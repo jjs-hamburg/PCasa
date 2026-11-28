@@ -110,9 +110,34 @@ public sealed class BrowseCacheRepository
     public IReadOnlyList<BrowseThumbnailIndexEntry> GetGalleryProjection(
         int tier, CancellationToken cancellationToken = default,
         Func<bool>? isCurrent = null)
-        => ReadIndex(tier, imageId: null, includeMissing: true, orderByPath: false,
-            cancellationToken: cancellationToken, isCurrent: isCurrent,
-            deferLocations: true);
+    {
+        void CheckCurrent()
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (isCurrent is not null && !isCurrent())
+                throw new OperationCanceledException(cancellationToken);
+        }
+        CheckCurrent();
+        using (var connection = _database.OpenConnection())
+        using (var tx = connection.BeginTransaction(deferred: true))
+        using (var command = connection.CreateCommand())
+        {
+            command.Transaction = tx;
+            command.Parameters.AddWithValue("$tier", tier);
+            command.CommandText = "SELECT EXISTS(SELECT 1 FROM gallery_projection_tiers WHERE tier=$tier);";
+            if (Convert.ToInt32(command.ExecuteScalar()) != 0)
+            {
+                command.CommandText = GalleryProjectionStore.ReadSql;
+                using var reader = command.ExecuteReader();
+                var result = ReadRows(reader, Interlocked.Increment(ref _locationSnapshot), CheckCurrent);
+                return result;
+            }
+        }
+        // An unconfigured tier (e.g. an in-flight old view after a profile
+        // change) retains the original exact query, not a partial gallery.
+        return ReadIndex(tier, imageId: null, includeMissing: true, orderByPath: false,
+            cancellationToken: cancellationToken, isCurrent: isCurrent, deferLocations: true);
+    }
 
     // One local indexed lookup per page/tier, not per photograph. Match the
     // source stamp and dimensions of the immutable gallery row before using
@@ -275,6 +300,12 @@ public sealed class BrowseCacheRepository
             command.Parameters.AddWithValue("$photoFolderId", requestedFolderId);
 
         using var reader = command.ExecuteReader();
+        return ReadRows(reader, locationSnapshot, CheckCurrent);
+    }
+
+    private static IReadOnlyList<BrowseThumbnailIndexEntry> ReadRows(
+        SqliteDataReader reader, long locationSnapshot, Action CheckCurrent)
+    {
         var result = new List<BrowseThumbnailIndexEntry>();
         while (reader.Read())
         {

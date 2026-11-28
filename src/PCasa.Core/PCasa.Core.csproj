@@ -15,6 +15,7 @@
        These implementations are compiled ONLY into the portable assembly. -->
   <ItemGroup>
     <Compile Include="../PCasa.App/Data/LocalDatabase.cs" Link="Data/LocalDatabase.cs" />
+    <Compile Include="../PCasa.App/Data/GalleryProjectionStore.cs" Link="Data/GalleryProjectionStore.cs" />
     <Compile Include="../PCasa.App/Data/OriginalWriteFailureRepository.cs" Link="Data/OriginalWriteFailureRepository.cs" />
     <Compile Include="../PCasa.App/Services/PcasaDataPaths.cs" Link="Services/PcasaDataPaths.cs" />
     <Compile Include="../PCasa.App/Services/PCasaDiagnostics.cs" Link="Services/PCasaDiagnostics.cs" />

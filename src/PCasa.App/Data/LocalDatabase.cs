@@ -842,6 +842,7 @@ public sealed class LocalDatabase
             mutations.ExecuteNonQuery();
         }
         ResetAlpha64TaskState(connection);
+        GalleryProjectionStore.Initialize(connection);
     }
 
     // One-time, transactional task reset authorized for the Alpha.64 upgrade.

@@ -76,6 +76,7 @@ public sealed class BrowseThumbnailProfileRepository
             tracking.Parameters.AddWithValue("$csv", csv);
             tracking.ExecuteNonQuery();
         }
+        GalleryProjectionStore.SynchronizeTiers(connection, transaction, profile.Tiers);
         transaction.Commit();
     }
 }
