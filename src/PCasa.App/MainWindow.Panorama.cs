@@ -90,7 +90,9 @@ public partial class MainWindow
             var inputs = imageIds.Select(id => (Id: id, Path: selectedById[id])).ToArray();
             if (inputs.Any(input => VideoFormats.IsVideo(input.Path)))
                 throw new NotSupportedException("Mehrfachbearbeitung nur für Bilder.");
-            if (!isPanorama && !program.MatchesMultiple(inputs.Select(x => x.Path).ToArray()))
+            var rawDevelopment = !isPanorama && inputs.All(input => RawImageSource.IsRawPath(input.Path));
+            if (!isPanorama && !(rawDevelopment && inputs.Length == 1 && program.Matches(inputs[0].Path)) &&
+                !program.MatchesMultiple(inputs.Select(x => x.Path).ToArray()))
                 throw new InvalidOperationException(
                     "Dieses Programm unterstützt nicht alle ausgewählten Bildformate.");
 
@@ -377,6 +379,30 @@ public partial class MainWindow
                 return true;
             }
 
+            RawOutputTarget[]? rawTargets = null;
+            var selectedOutputs = review.Outputs;
+            if (RawDevelopment.IsSession(session))
+            {
+                var dialog = new RawOutputWindow(RawOutputOptions.Load()) { Owner = this };
+                if (dialog.ShowDialog() != true || dialog.Selection is not { } options)
+                    return false;
+                var plan = await Task.Run(() => RawDevelopment.Plan(session, review.Outputs, options));
+                options.Save();
+                if (plan.Length == 0)
+                {
+                    // All existing results were deliberately skipped.
+                    _externalBatchReview = null;
+                    _panoramaSession = null;
+                    ReleasePanoramaEditorProcess();
+                    ResumeSchedulerAfterExternalEdit();
+                    PanoramaTransaction.Cleanup(session);
+                    if (_viewerOpen && _viewerImageInfo?.Id == session.ImageIds[0]) ShowViewerImage();
+                    return true;
+                }
+                selectedOutputs = plan.Select(item => review.Outputs[item.OutputIndex]).ToArray();
+                rawTargets = plan.Select((item, index) => item with { OutputIndex = index }).ToArray();
+            }
+
             var label = decision == ExternalEditDecision.Save
                 ? UiLanguage.T("Speichern") : UiLanguage.T("Als Kopie speichern");
             var key = "external:batch-commit:" + Guid.NewGuid().ToString("N");
@@ -385,7 +411,7 @@ public partial class MainWindow
             var catalogWarnings = new List<string>();
             try
             {
-                var outputs = review.Outputs.Select(output =>
+                var outputs = selectedOutputs.Select(output =>
                 {
                     var info = new FileInfo(output.Path);
                     return new BatchResultInput(output.SourceIndex, output.Path,
@@ -393,7 +419,7 @@ public partial class MainWindow
                 }).ToArray();
                 var accepted = _scheduler.EnqueueDurableRecipeAsync(key, ExternalBatchCommitType,
                     System.Text.Json.JsonSerializer.Serialize(new ExternalBatchCommitRecipe(
-                        session, decision, outputs)), SchedulerPriority.ManualAction);
+                        session, decision, outputs, RawTargets: rawTargets)), SchedulerPriority.ManualAction);
                 await accepted;
                 if (_shutdownStarted || Dispatcher.HasShutdownStarted) return true;
                 saved = ReadWriteRecipe<ExternalBatchCommitRecipe>(key).Prepared!
@@ -404,7 +430,7 @@ public partial class MainWindow
             // A preview has the FIRST INPUT's identity until the result is
             // indexed. Keep edit tools disabled while switching to the real
             // panorama image ID; otherwise Crop could write the first source.
-            if (session.IsPanorama && saved.Length == 1)
+            if ((session.IsPanorama || RawDevelopment.IsSession(session)) && saved.Length == 1)
             {
                 try
                 {
@@ -427,7 +453,7 @@ public partial class MainWindow
             PanoramaTransaction.Cleanup(session);
             UpdateEditControls();
             // If the activation failed, discard the misleading preview.
-            if (session.IsPanorama && _viewerOpen &&
+            if ((session.IsPanorama || RawDevelopment.IsSession(session)) && _viewerOpen &&
                 _viewerImageInfo?.Id == session.ImageIds[0])
                 ShowViewerImage();
             await RefreshBrowseGalleryAsync(forceIndexReload: true);
