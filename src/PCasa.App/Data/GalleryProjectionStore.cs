@@ -13,8 +13,9 @@ internal static class GalleryProjectionStore
     internal const string ReadSql = """
         SELECT image_id,photo_folder_id,tier,'',0,0,
                pixel_width,pixel_height,file_name,has_gps,has_tags,is_raw,
-               file_size,modified_ticks,created_ticks,capture_date,
-               original_width,original_height,NULL,has_import_error
+               file_size,modified_ticks,created_ticks,
+               CASE WHEN capture_ticks IS NULL THEN capture_date END,
+               original_width,original_height,NULL,has_import_error,capture_ticks
         FROM gallery_projection WHERE tier=$tier ORDER BY image_id;
         """;
 
@@ -23,14 +24,34 @@ internal static class GalleryProjectionStore
         using var check = connection.CreateCommand();
         check.CommandText = """
             SELECT EXISTS(SELECT 1 FROM catalog_migrations
-                WHERE migration_key='gallery-projection-v1');
+                WHERE migration_key='gallery-projection-v2');
             """;
         if (Convert.ToInt32(check.ExecuteScalar()) != 0) return;
 
         using var tx = connection.BeginTransaction();
         using var cmd = connection.CreateCommand();
         cmd.Transaction = tx;
+        // v1 was an intermediate candidate; if present, discard only its
+        // derived tables and triggers. Source data and thumbnail packs stay.
         cmd.CommandText = """
+            DROP TRIGGER IF EXISTS gp_images_insert;
+            DROP TRIGGER IF EXISTS gp_images_update;
+            DROP TRIGGER IF EXISTS gp_images_delete;
+            DROP TRIGGER IF EXISTS gp_image_exif_insert;
+            DROP TRIGGER IF EXISTS gp_image_exif_update;
+            DROP TRIGGER IF EXISTS gp_image_exif_delete;
+            DROP TRIGGER IF EXISTS gp_image_tags_insert;
+            DROP TRIGGER IF EXISTS gp_image_tags_update;
+            DROP TRIGGER IF EXISTS gp_image_tags_delete;
+            DROP TRIGGER IF EXISTS gp_thumbnail_insert;
+            DROP TRIGGER IF EXISTS gp_thumbnail_update;
+            DROP TRIGGER IF EXISTS gp_thumbnail_delete;
+            DROP TRIGGER IF EXISTS gp_folder_insert;
+            DROP TRIGGER IF EXISTS gp_folder_update;
+            DROP TRIGGER IF EXISTS gp_folder_delete;
+            DROP VIEW IF EXISTS gallery_projection_source;
+            DROP TABLE IF EXISTS gallery_projection;
+            DROP TABLE IF EXISTS gallery_projection_tiers;
             CREATE TABLE gallery_projection_tiers(tier INTEGER PRIMARY KEY);
             CREATE TABLE gallery_projection(
                 tier INTEGER NOT NULL,
@@ -49,6 +70,20 @@ internal static class GalleryProjectionStore
                 original_width INTEGER NOT NULL,
                 original_height INTEGER NOT NULL,
                 has_import_error INTEGER NOT NULL,
+                -- Persist exact canonical wall-clock dates; unusual formats
+                -- keep the established .NET parser as a compatibility fallback.
+                capture_ticks INTEGER GENERATED ALWAYS AS (
+                    CASE WHEN length(capture_date)=19
+                    AND capture_date GLOB '[0-9][0-9][0-9][0-9]:[0-9][0-9]:[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9]'
+                    AND substr(capture_date,1,4)<>'0000'
+                    AND substr(capture_date,12,2) BETWEEN '00' AND '23'
+                    AND substr(capture_date,15,2) BETWEEN '00' AND '59'
+                    AND substr(capture_date,18,2) BETWEEN '00' AND '59'
+                    AND date(substr(capture_date,1,4)||'-'||substr(capture_date,6,2)||'-'||substr(capture_date,9,2)||substr(capture_date,11),'+0 days')=
+                        substr(capture_date,1,4)||'-'||substr(capture_date,6,2)||'-'||substr(capture_date,9,2)
+                    THEN (unixepoch(substr(capture_date,1,4)||'-'||substr(capture_date,6,2)||'-'||substr(capture_date,9,2)||substr(capture_date,11))+62135596800)*10000000
+                    ELSE NULL END
+                ) STORED,
                 PRIMARY KEY(tier,image_id)
             ) WITHOUT ROWID;
             CREATE INDEX idx_gallery_projection_image ON gallery_projection(image_id);
@@ -133,7 +168,7 @@ internal static class GalleryProjectionStore
             .Select(s => int.TryParse(s, out var tier) ? tier : 0)).Tiers;
         SynchronizeTiers(connection, tx, tiers);
         cmd.CommandText = """
-            INSERT INTO catalog_migrations(migration_key) VALUES('gallery-projection-v1');
+            INSERT INTO catalog_migrations(migration_key) VALUES('gallery-projection-v2');
             """;
         cmd.ExecuteNonQuery();
         tx.Commit();

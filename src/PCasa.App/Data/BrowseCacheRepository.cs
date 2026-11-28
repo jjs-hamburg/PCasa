@@ -129,7 +129,8 @@ public sealed class BrowseCacheRepository
             {
                 command.CommandText = GalleryProjectionStore.ReadSql;
                 using var reader = command.ExecuteReader();
-                var result = ReadRows(reader, Interlocked.Increment(ref _locationSnapshot), CheckCurrent);
+                var result = ReadRows(reader, Interlocked.Increment(ref _locationSnapshot), CheckCurrent,
+                    hasPreparedCaptureTicks: true);
                 return result;
             }
         }
@@ -304,7 +305,8 @@ public sealed class BrowseCacheRepository
     }
 
     private static IReadOnlyList<BrowseThumbnailIndexEntry> ReadRows(
-        SqliteDataReader reader, long locationSnapshot, Action CheckCurrent)
+        SqliteDataReader reader, long locationSnapshot, Action CheckCurrent,
+        bool hasPreparedCaptureTicks = false)
     {
         var result = new List<BrowseThumbnailIndexEntry>();
         while (reader.Read())
@@ -313,8 +315,10 @@ public sealed class BrowseCacheRepository
             // allocating and sorting every remaining catalog row.
             if ((result.Count & 255) == 0) CheckCurrent();
             var hasCaptureDate = !reader.IsDBNull(15);
-            var captureTicks = hasCaptureDate
-                ? GalleryFolderOrdering.ParseCaptureDateTicks(reader.GetString(15)) : null;
+            long? captureTicks = hasPreparedCaptureTicks && !reader.IsDBNull(20)
+                ? reader.GetInt64(20)
+                : hasCaptureDate
+                    ? GalleryFolderOrdering.ParseCaptureDateTicks(reader.GetString(15)) : null;
             result.Add(new BrowseThumbnailIndexEntry(
                 reader.GetInt64(0),
                 reader.GetInt64(1),

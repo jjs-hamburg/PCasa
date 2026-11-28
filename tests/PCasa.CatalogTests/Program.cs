@@ -4654,8 +4654,27 @@ internal static class Program
         CompareProjection(192);
         Mutate("UPDATE image_exif SET date_time_original='2024:05:25 10:20:30',gps_latitude=48.5,gps_longitude=9.2 WHERE image_id=$id;");
         CompareProjection(96);
-        Mutate("UPDATE image_exif SET date_time_original='invalid-date' WHERE image_id=$id;");
-        CompareProjection(96);
+        // Normal wall-clock timestamps are materialized as integer ticks;
+        // offsets, fractional seconds and invalid calendar dates must still
+        // match the original parser precisely, without UTC conversion.
+        foreach (var value in new[] { "0001:01:01 00:00:00", "9999:12:31 23:59:59",
+                     "2024:02:29 23:59:59", "2023:02:29 12:00:00",
+                     "2024:05:25 10:20:30.1234567", "2024:05:25 10:20:30+02:00",
+                     "2024:05:25 24:00:00", "invalid-date" })
+        {
+            Mutate("UPDATE image_exif SET date_time_original='" + value + "' WHERE image_id=$id;");
+            CompareProjection(96);
+        }
+        Mutate("UPDATE image_exif SET date_time_original='2024:05:25 10:20:30' WHERE image_id=$id;");
+        using (var conn = db.OpenConnection())
+        using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = "SELECT capture_ticks FROM gallery_projection WHERE image_id=$id AND tier=96;";
+            cmd.Parameters.AddWithValue("$id", changedId);
+            if (cmd.ExecuteScalar() is not long ticks ||
+                ticks != new DateTime(2024,5,25,10,20,30).Ticks)
+                throw new Exception("Canonical capture date was not persisted as exact integer ticks.");
+        }
         Mutate("UPDATE image_tags SET keywords='ProjectionTest' WHERE image_id=$id;");
         CompareProjection(192);
         using (var conn = db.OpenConnection())
@@ -4684,6 +4703,16 @@ internal static class Program
         CompareProjection(192); // Unregistered tier uses the exact old query.
         db.Initialize();
         CompareProjection(256);
+        // A fully initialized catalog must not rewrite its persistent state.
+        using (var conn = db.OpenConnection())
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "PRAGMA data_version;";
+            var before = Convert.ToInt64(cmd.ExecuteScalar());
+            db.Initialize();
+            if (Convert.ToInt64(cmd.ExecuteScalar()) != before)
+                throw new Exception("A current schema was written again on restart.");
+        }
         ordered = cache.GetGalleryIndex(96).OrderBy(image => image.ImageId);
         // A superseded request must never return even a partial index.
         var checks = 0;
