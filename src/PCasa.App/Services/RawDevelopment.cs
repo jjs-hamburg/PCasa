@@ -31,8 +31,31 @@ public sealed record RawOutputOptions(RawOutputLocation Location = RawOutputLoca
 
 public sealed record RawOutputTarget(int OutputIndex, string Target, string? ExistingHash);
 
+public sealed record RawOutputSnapshot(int SourceIndex, string Path, long Size, DateTime ModifiedUtc);
+
 public static class RawDevelopment
 {
+    // Two identical observations in the UI are required; opening without
+    // write sharing also excludes exports currently held open by a writer.
+    public static RawOutputSnapshot[]? ReadStableOutputSnapshot(IEnumerable<ExternalBatchOutput> outputs)
+    {
+        try
+        {
+            var snapshot = new List<RawOutputSnapshot>();
+            foreach (var output in outputs.OrderBy(o => o.Path, StringComparer.OrdinalIgnoreCase))
+            {
+                using var stream = File.Open(output.Path, FileMode.Open, FileAccess.Read, FileShare.Read);
+                var info = new FileInfo(output.Path);
+                if (stream.Length <= 0 || stream.Length != info.Length) return null;
+                snapshot.Add(new RawOutputSnapshot(output.SourceIndex, output.Path,
+                    info.Length, info.LastWriteTimeUtc));
+            }
+            return snapshot.ToArray();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        { return null; }
+    }
+
     public static bool IsSession(PanoramaSession session) => !session.IsPanorama &&
         session.Sources.Length > 0 && session.Sources.All(RawImageSource.IsRawPath);
 

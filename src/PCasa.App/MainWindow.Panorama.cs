@@ -16,11 +16,14 @@ public partial class MainWindow
         public PanoramaSession Session { get; } = session;
         public ExternalBatchOutput[] Outputs { get; set; } = [];
         public bool Busy { get; set; }
+        public BatchResultInput[]? RawCandidate { get; set; }
+        public bool RawOfferFailed { get; set; }
     }
     private ExternalBatchReview? _externalBatchReview;
     private bool _panoramaImportRunning;
     private bool _panoramaLaunchPending;
     private bool _panoramaActivationHooked;
+    private System.Windows.Threading.DispatcherTimer? _rawReturnTimer;
     // The launched external process is tracked until its session ends.
     // A mere Alt+Tab back to PCasa must NOT be treated as editor exit.
     private Process? _panoramaEditorProcess;
@@ -49,21 +52,81 @@ public partial class MainWindow
     {
         if (_panoramaActivationHooked) return;
         _panoramaActivationHooked = true;
-        Activated += async (_, _) =>
+        // RAW programs can keep running, hand off to another process or
+        // reuse an existing instance. Returning focus and stable exports,
+        // not the launcher process lifetime, own the RAW output decision.
+        _rawReturnTimer = new System.Windows.Threading.DispatcherTimer(
+            System.Windows.Threading.DispatcherPriority.Background)
+            { Interval = TimeSpan.FromSeconds(1) };
+        _rawReturnTimer.Tick += async (_, _) =>
         {
-            if (_panoramaSession is { } session &&
-                !_panoramaImportRunning && !_panoramaLaunchPending &&
-                ExternalBatchEditorHasExited())
-            {
-                try { await TryImportPanoramaAsync(session); }
-                catch (Exception ex)
-                {
-                    PCasaDiagnostics.Write("Panorama.Result", ex);
-                    if (!Dispatcher.HasShutdownStarted)
-                        ShowFileActionError(ex);
-                }
-            }
+            if (IsActive && _panoramaSession is { } session && RawDevelopment.IsSession(session))
+                await CheckExternalBatchReturnAsync(activation: false);
         };
+        Closed += (_, _) => _rawReturnTimer.Stop();
+        _rawReturnTimer.Start();
+        Activated += async (_, _) => await CheckExternalBatchReturnAsync(activation: true);
+    }
+
+    private async Task CheckExternalBatchReturnAsync(bool activation)
+    {
+        if (_panoramaSession is not { } session || _panoramaImportRunning ||
+            _panoramaLaunchPending || _externalBatchReview is not { Busy: false } review ||
+            HasPendingExternalWrites()) return;
+        try
+        {
+            if (RawDevelopment.IsSession(session))
+            {
+                if (activation) review.RawOfferFailed = false;
+                if (!review.RawOfferFailed) await TryReturnRawDevelopmentAsync(session, review);
+            }
+            else if (activation && ExternalBatchEditorHasExited())
+                await TryImportPanoramaAsync(session);
+        }
+        catch (Exception ex)
+        {
+            PCasaDiagnostics.Write("Panorama.Result", ex);
+            // Do not repeatedly interrupt the user if an ambiguous export
+            // needs correction in the external editor.
+            review.RawOfferFailed = true;
+            if (!Dispatcher.HasShutdownStarted)
+                ShowFileActionError(ex);
+        }
+    }
+
+    private async Task TryReturnRawDevelopmentAsync(PanoramaSession session, ExternalBatchReview review)
+    {
+        if (!IsActive || !ReferenceEquals(_externalBatchReview, review)) return;
+        _panoramaImportRunning = true;
+        bool ready = false;
+        try
+        {
+            var observed = await Task.Run(() =>
+            {
+                var outputs = PanoramaTransaction.FindMultipleResults(session);
+                return RawDevelopment.ReadStableOutputSnapshot(outputs);
+            });
+            if (!ReferenceEquals(_panoramaSession, session) || !ReferenceEquals(_externalBatchReview, review))
+                return;
+            if (!IsActive || observed is null || observed.Length == 0)
+            {
+                review.RawCandidate = null;
+                return;
+            }
+            var current = observed.Select(item =>
+                new BatchResultInput(item.SourceIndex, item.Path, item.Size, item.ModifiedUtc)).ToArray();
+            ready = review.RawCandidate is { } previous && previous.SequenceEqual(current);
+            review.RawCandidate = current;
+            if (ready)
+                review.Outputs = current.Select(item =>
+                    new ExternalBatchOutput(item.SourceIndex, item.Path)).ToArray();
+        }
+        finally { _panoramaImportRunning = false; }
+        if (!ready || !IsActive || !ReferenceEquals(_panoramaSession, session)) return;
+        // Open the destination dialog directly from gallery OR viewer.
+        // No preview, no click on a disabled Save Copy footer required.
+        if (!await CompleteExternalBatchReviewAsync(ExternalEditDecision.SaveCopy))
+            review.RawOfferFailed = true;
     }
 
     private async Task StartPanoramaAsync(
@@ -385,7 +448,30 @@ public partial class MainWindow
             {
                 var dialog = new RawOutputWindow(RawOutputOptions.Load()) { Owner = this };
                 if (dialog.ShowDialog() != true || dialog.Selection is not { } options)
-                    return false;
+                {
+                    // Explicit Cancel abandons only this session's exchange copies.
+                    _externalBatchReview = null;
+                    _panoramaSession = null;
+                    ReleasePanoramaEditorProcess();
+                    ResumeSchedulerAfterExternalEdit();
+                    PanoramaTransaction.Cleanup(session);
+                    if (_viewerOpen && _viewerImageInfo?.Id == session.ImageIds[0]) ShowViewerImage();
+                    return true;
+                }
+                // The modal dialog may have been open while the developer
+                // continued writing exports. Recheck the exact observed set.
+                if (review.RawCandidate is { } observed)
+                {
+                    var current = await Task.Run(() => RawDevelopment.ReadStableOutputSnapshot(
+                        PanoramaTransaction.FindMultipleResults(session)));
+                    if (current is null || !observed.SequenceEqual(current.Select(item =>
+                        new BatchResultInput(item.SourceIndex, item.Path, item.Size, item.ModifiedUtc))))
+                    {
+                        review.RawCandidate = null;
+                        review.Outputs = [];
+                        return false;
+                    }
+                }
                 var plan = await Task.Run(() => RawDevelopment.Plan(session, review.Outputs, options));
                 options.Save();
                 if (plan.Length == 0)
@@ -430,7 +516,7 @@ public partial class MainWindow
             // A preview has the FIRST INPUT's identity until the result is
             // indexed. Keep edit tools disabled while switching to the real
             // panorama image ID; otherwise Crop could write the first source.
-            if ((session.IsPanorama || RawDevelopment.IsSession(session)) && saved.Length == 1)
+            if (session.IsPanorama && saved.Length == 1)
             {
                 try
                 {
@@ -457,8 +543,8 @@ public partial class MainWindow
                 _viewerImageInfo?.Id == session.ImageIds[0])
                 ShowViewerImage();
             await RefreshBrowseGalleryAsync(forceIndexReload: true);
-            StatusText.Text = UiLanguage.T(session.IsPanorama
-                ? "Panorama erstellen" : "Mehrfachbearbeitung") +
+            StatusText.Text = (RawDevelopment.IsSession(session) ? UiLanguage.T("RAW-Entwicklung") :
+                UiLanguage.T(session.IsPanorama ? "Panorama erstellen" : "Mehrfachbearbeitung")) +
                 ": " + saved.Length + " " + UiLanguage.T("Bilder gespeichert");
             if (catalogWarnings.Count > 0)
                 PcasaDialog.Show(this,
