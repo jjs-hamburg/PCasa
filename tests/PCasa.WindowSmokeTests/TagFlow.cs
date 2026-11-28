@@ -437,7 +437,8 @@ internal static class TagFlow
             var folderOrderMethod = typeof(MainWindow).GetMethod(
                 "CaptureGalleryFolderOrder",
                 System.Reflection.BindingFlags.Instance |
-                System.Reflection.BindingFlags.NonPublic)!;
+                System.Reflection.BindingFlags.NonPublic,
+                binder: null, types: Type.EmptyTypes, modifiers: null)!;
             IReadOnlyDictionary<long, int> CaptureOrder()
                 => (IReadOnlyDictionary<long, int>)folderOrderMethod.Invoke(window, null)!;
             var orderBeforeExpansion = CaptureOrder();
