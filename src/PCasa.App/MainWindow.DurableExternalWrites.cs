@@ -254,7 +254,7 @@ public partial class MainWindow
         DateTime CreatedUtc, DateTime ModifiedUtc, string? OriginalHash);
     private sealed record ExternalBatchCommitRecipe(PanoramaSession Session,
         ExternalEditDecision Decision, BatchResultInput[] Outputs,
-        BatchResultPrepared[]? Prepared = null);
+        BatchResultPrepared[]? Prepared = null, RawOutputTarget[]? RawTargets = null);
 
     private SchedulerTaskPackage BuildExternalBatchCommitPackage(string key, string payload)
     {
@@ -262,6 +262,10 @@ public partial class MainWindow
             ?? throw new InvalidDataException("Invalid external batch recipe.");
         var session = request.Session;
         var replace = request.Decision == ExternalEditDecision.Save;
+        var raw = RawDevelopment.IsSession(session) && request.RawTargets is not null;
+        if (raw && (replace || request.RawTargets!.Length != request.Outputs.Length ||
+            request.RawTargets.Where((target, index) => target.OutputIndex != index).Any()))
+            throw new InvalidDataException("Invalid RAW output plan.");
         if (request.Outputs.Length == 0 || session.IsPanorama && (request.Outputs.Length != 1 || replace) ||
             replace && !PanoramaTransaction.CanSaveMultiple(session,
                 request.Outputs.Select(item => new ExternalBatchOutput(item.SourceIndex, item.Path)).ToArray()))
@@ -332,11 +336,17 @@ public partial class MainWindow
                 var stem = Path.GetFileNameWithoutExtension(source);
                 if (session.IsPanorama) stem += "-" + session.Inputs.Length + "px-Panorama";
                 var desired = Path.Combine(Path.GetDirectoryName(source)!, stem + result.Extension);
-                var target = replace ? source : ExternalCopyNames.NextAvailable(desired, reserved);
+                var rawTarget = raw ? request.RawTargets![index] : null;
+                var target = rawTarget?.Target ?? (replace ? source : ExternalCopyNames.NextAvailable(desired, reserved));
+                if (raw && (RawImageSource.IsRawPath(target) || RawImageSource.IsRawPath(staged) ||
+                    FolderExclusionRules.IsAtOrBelow(target, session.Directory) ||
+                    session.Sources.Contains(target, StringComparer.OrdinalIgnoreCase) ||
+                    !reserved.Add(target)))
+                    throw new IOException("Invalid RAW output destination.");
                 reserved.Add(target);
                 prepared.Add(new BatchResultPrepared(staged, target, WriteHash(staged),
                     File.GetCreationTimeUtc(source), output.ModifiedUtc,
-                    replace ? session.InputHashes![sourceIndex] : null));
+                    replace ? session.InputHashes![sourceIndex] : rawTarget?.ExistingHash));
             }
             request = request with { Prepared = prepared.ToArray() };
             PersistWriteRecipe(key, request);
@@ -351,6 +361,7 @@ public partial class MainWindow
                 token.ThrowIfCancellationRequested();
                 _scheduler.ReportProgress(key, UiLanguage.T("Externe Bearbeitung"), i,
                     request.Outputs.Length, item.Target);
+                if (raw) Directory.CreateDirectory(Path.GetDirectoryName(item.Target)!);
                 using (SourceFileLocks.Enter(item.Target, token))
                 {
                     var presence = SourceFilePresence.Probe(item.Target);
@@ -358,7 +369,8 @@ public partial class MainWindow
                     {
                         if (WriteHash(item.Staged) != item.Hash)
                             throw new IOException("Staged external batch result changed.");
-                        if (replace)
+                        var overwrite = replace || raw && item.OriginalHash is not null;
+                        if (overwrite)
                         {
                             if (presence != FilePresence.Present || WriteHash(item.Target) != item.OriginalHash)
                                 throw new IOException("Ein Original wurde seit Beginn der externen Bearbeitung verändert.");
@@ -367,10 +379,14 @@ public partial class MainWindow
                         else if (presence != FilePresence.ConfirmedMissing)
                             throw new IOException("External result target is not confirmed free.");
                         ExternalEditTransaction.CopyAtomic(item.Staged, item.Target,
-                            replace, token, creationUtc: item.CreatedUtc, modifiedUtc: item.ModifiedUtc);
+                            overwrite, token, creationUtc: item.CreatedUtc, modifiedUtc: item.ModifiedUtc);
                     }
                 }
-                IndexAcceptedExternalResult(item.Target, token);
+                var owner = raw ? FolderExclusionRules.FindOwner(item.Target, _folderRepository.GetAll()) : null;
+                if (!raw || owner is not null &&
+                    !FolderExclusionRules.IsExcluded(Path.GetDirectoryName(item.Target)!,
+                        _folderRepository.GetExcludedPaths(owner.Id), _folderRepository.GetIncludedPaths(owner.Id)))
+                    IndexAcceptedExternalResult(item.Target, token);
                 _scheduler.ReportProgress(key, UiLanguage.T("Externe Bearbeitung"), i + 1,
                     request.Outputs.Length, item.Target);
                 return Task.CompletedTask;

@@ -1,0 +1,98 @@
+using System.IO;
+using System.Text.Json;
+
+namespace PCasa.App.Services;
+
+public enum RawOutputLocation { Original, Parallel, Custom }
+public enum RawOutputCollision { Skip, Overwrite, Copy }
+
+public sealed record RawOutputOptions(RawOutputLocation Location = RawOutputLocation.Original,
+    string? CustomDirectory = null, RawOutputCollision Collision = RawOutputCollision.Skip)
+{
+    private static string SettingsPath => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "PCasa", "raw-output.json");
+
+    public static RawOutputOptions Load()
+    {
+        try { return JsonSerializer.Deserialize<RawOutputOptions>(File.ReadAllText(SettingsPath)) ?? new(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        { return new(); }
+    }
+
+    public void Save()
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath)!);
+        var temp = SettingsPath + ".tmp";
+        File.WriteAllText(temp, JsonSerializer.Serialize(this));
+        File.Move(temp, SettingsPath, overwrite: true);
+    }
+}
+
+public sealed record RawOutputTarget(int OutputIndex, string Target, string? ExistingHash);
+
+public static class RawDevelopment
+{
+    public static bool IsSession(PanoramaSession session) => !session.IsPanorama &&
+        session.Sources.Length > 0 && session.Sources.All(RawImageSource.IsRawPath);
+
+    public static string Destination(string source, string output, RawOutputOptions options)
+    {
+        if (!RawImageSource.IsRawPath(source) || !EditableImageFormats.SupportsExternalResult(output) ||
+            RawImageSource.IsRawPath(output))
+            throw new InvalidDataException("Ungültiges RAW-Entwicklungsergebnis.");
+        var extension = Path.GetExtension(output).ToUpperInvariant();
+        var folder = Path.GetDirectoryName(Path.GetFullPath(source))!;
+        var directory = options.Location switch
+        {
+            RawOutputLocation.Original => folder,
+            RawOutputLocation.Parallel when Path.GetDirectoryName(folder) is not null => folder + extension,
+            RawOutputLocation.Custom when !string.IsNullOrWhiteSpace(options.CustomDirectory) &&
+                Path.IsPathFullyQualified(options.CustomDirectory) => Path.GetFullPath(options.CustomDirectory),
+            _ => throw new InvalidDataException("Ungültiges Ausgabeverzeichnis.")
+        };
+        return Path.Combine(directory, Path.GetFileNameWithoutExtension(source) + extension);
+    }
+
+    public static RawOutputTarget[] Plan(PanoramaSession session, ExternalBatchOutput[] outputs,
+        RawOutputOptions options, CancellationToken token = default)
+    {
+        if (!IsSession(session)) throw new InvalidDataException("Ungültige RAW-Sitzung.");
+        var reserved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var plan = new List<RawOutputTarget>();
+        for (var i = 0; i < outputs.Length; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            var output = outputs[i];
+            if (output.SourceIndex < 0 || output.SourceIndex >= session.Sources.Length ||
+                !string.Equals(Path.GetDirectoryName(Path.GetFullPath(output.Path)),
+                    Path.GetFullPath(session.Directory), StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Ungültige Ergebnis-Zuordnung.");
+            var target = Destination(session.Sources[output.SourceIndex], output.Path, options);
+            if (FolderExclusionRules.IsAtOrBelow(target, session.Directory))
+                throw new InvalidDataException("Das Ausgabeverzeichnis darf nicht im Austauschverzeichnis liegen.");
+            if (session.Sources.Contains(target, StringComparer.OrdinalIgnoreCase))
+                throw new InvalidDataException("RAW-Originale dürfen nicht überschrieben werden.");
+            string? hash = null;
+            var presence = SourceFilePresence.Probe(target);
+            // A not-yet-created output directory is valid. Existing targets
+            // must never be overwritten without a known original identity.
+            if (reserved.Contains(target) || presence == FilePresence.Present)
+            {
+                if (options.Collision == RawOutputCollision.Skip) continue;
+                if (options.Collision == RawOutputCollision.Copy)
+                    target = ExternalCopyNames.NextAvailable(target, reserved);
+                else
+                {
+                    if (reserved.Contains(target))
+                        throw new IOException("Mehrere Ergebnisse haben denselben Zieldateinamen: " + target);
+                    using var stream = File.OpenRead(target);
+                    hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(stream));
+                }
+            }
+            reserved.Add(target);
+            plan.Add(new RawOutputTarget(i, target, hash));
+        }
+        return plan.ToArray();
+    }
+}

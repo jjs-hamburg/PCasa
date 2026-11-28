@@ -470,6 +470,45 @@ internal static class ExternalEditSmokeFlow
                 !File.ReadAllBytes(conflictPhoto).SequenceEqual(conflictBytes))
                 throw new Exception("Conflicting original trapped the session or was overwritten on Cancel.");
 
+            // RAW development paths preserve the original stem and use the
+            // real export extension. Single and multi use the same mapping.
+            var rawParent = Path.Combine(root, "Portugal");
+            Directory.CreateDirectory(rawParent);
+            var rawOriginal = Path.Combine(rawParent, "DSC1234.ARW");
+            File.WriteAllBytes(rawOriginal, cameraBytes);
+            var rawBatch = PanoramaTransaction.Begin([(123L, rawOriginal)], [], null, null,
+                isPanorama: false, workspaceRoot: Path.Combine(root, "RawDevelopment"));
+            try
+            {
+                var jpg = Path.ChangeExtension(rawBatch.Inputs[0], ".jpg");
+                WriteJpeg(jpg, 83);
+                var outputs = PanoramaTransaction.FindMultipleResults(rawBatch);
+                if (outputs.Length != 1 || outputs[0].SourceIndex != 0 ||
+                    PanoramaTransaction.CanSaveMultiple(rawBatch, outputs))
+                    throw new Exception("RAW development output mapping failed.");
+                var planned = RawDevelopment.Plan(rawBatch, outputs,
+                    new RawOutputOptions(RawOutputLocation.Parallel));
+                var expected = Path.Combine(root, "Portugal.JPG", "DSC1234.JPG");
+                if (planned.Length != 1 || planned[0].Target != expected)
+                    throw new Exception("RAW development parallel folder name changed.");
+                Directory.CreateDirectory(Path.GetDirectoryName(expected)!);
+                WriteJpeg(expected, 80);
+                if (RawDevelopment.Plan(rawBatch, outputs,
+                    new RawOutputOptions(RawOutputLocation.Parallel)).Length != 0)
+                    throw new Exception("RAW skip replaced an existing result.");
+                var overwrite = RawDevelopment.Plan(rawBatch, outputs,
+                    new RawOutputOptions(RawOutputLocation.Parallel, Collision: RawOutputCollision.Overwrite));
+                if (overwrite.Single().ExistingHash is null || overwrite.Single().Target != expected)
+                    throw new Exception("RAW overwrite lacked existing-file identity.");
+                var copies = RawDevelopment.Plan(rawBatch, outputs,
+                    new RawOutputOptions(RawOutputLocation.Parallel, Collision: RawOutputCollision.Copy));
+                if (copies.Single().Target != Path.Combine(root, "Portugal.JPG", "DSC1234-Kopie.JPG"))
+                    throw new Exception("RAW copy naming differs from existing naming rule.");
+                if (!File.ReadAllBytes(rawOriginal).SequenceEqual(cameraBytes))
+                    throw new Exception("RAW development modified the original.");
+            }
+            finally { PanoramaTransaction.Cleanup(rawBatch); }
+
             // Panorama is the SAME flat workspace as a single external
             // session: no extra Panorama root and no session-GUID folder.
             var flatPano = PanoramaTransaction.Begin(

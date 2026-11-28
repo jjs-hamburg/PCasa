@@ -60,7 +60,9 @@ public static class PanoramaTransaction
         CancellationToken token = default, Action<long, long>? progress = null,
         bool isPanorama = true, string? workspaceRoot = null)
     {
-        if (images.Length < 2) throw new ArgumentException(
+        var rawDevelopment = !isPanorama && images.Length > 0 &&
+            images.All(image => RawImageSource.IsRawPath(image.Path));
+        if (images.Length < (rawDevelopment ? 1 : 2)) throw new ArgumentException(
             "Für ein Panorama sind mindestens zwei Bilder erforderlich.");
         if (images.Any(image => VideoFormats.IsVideo(image.Path)))
             throw new NotSupportedException("Videos können keine Panoramabilder bilden.");
@@ -201,15 +203,17 @@ public static class PanoramaTransaction
         if (session.IsPanorama)
             throw new InvalidOperationException("Panorama erwartet genau ein Ergebnis.");
         if (!Directory.Exists(session.Directory)) return [];
+        var rawDevelopment = RawDevelopment.IsSession(session);
         var inputs = session.Inputs.ToHashSet(StringComparer.OrdinalIgnoreCase);
         var exports = Directory.EnumerateFiles(session.Directory)
             .Where(path => !inputs.Contains(path) &&
                 (EditableImageFormats.SupportsExternalResult(path) ||
-                 RawImageSource.IsRawPath(path)) &&
+                 (!rawDevelopment && RawImageSource.IsRawPath(path))) &&
                 new FileInfo(path).Length > 0)
             .Select(path => new ExternalBatchOutput(MatchSourceIndex(session, path), path))
             .ToList();
 
+        if (rawDevelopment) return exports.ToArray(); // Never import altered RAW inputs.
         for (var index = 0; index < session.Inputs.Length; index++)
         {
             if (exports.Any(result => result.SourceIndex == index))
@@ -232,6 +236,14 @@ public static class PanoramaTransaction
 
         // Local input names include a four-digit ordinal so identical
         // camera filenames from different folders remain distinguishable.
+        var exactStaged = Enumerable.Range(0, session.Inputs.Length)
+            .Where(i => stem.Equals(Path.GetFileNameWithoutExtension(session.Inputs[i]),
+                StringComparison.OrdinalIgnoreCase)).ToArray();
+        if (exactStaged.Length == 1) return exactStaged[0];
+        var exactOriginal = Enumerable.Range(0, session.Sources.Length)
+            .Where(i => stem.Equals(Path.GetFileNameWithoutExtension(session.Sources[i]),
+                StringComparison.OrdinalIgnoreCase)).ToArray();
+        if (exactOriginal.Length == 1) return exactOriginal[0];
         var staged = Enumerable.Range(0, session.Inputs.Length)
             .Where(i => Match(stem, Path.GetFileNameWithoutExtension(session.Inputs[i])))
             .ToArray();
@@ -409,7 +421,7 @@ public static class PanoramaTransaction
     public static bool CanSaveMultiple(PanoramaSession session,
         IReadOnlyList<ExternalBatchOutput> results)
     {
-        if (session.IsPanorama || results.Count != session.Sources.Length)
+        if (session.IsPanorama || session.Sources.Any(RawImageSource.IsRawPath) || results.Count != session.Sources.Length)
             return false;
         return results.Select(result => result.SourceIndex).Distinct().Count()
                 == session.Sources.Length &&

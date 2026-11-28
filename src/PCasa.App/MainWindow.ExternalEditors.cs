@@ -321,6 +321,12 @@ public partial class MainWindow
                 await HasUnfinishedImageEditAsync(id))
                 throw new InvalidOperationException(UiLanguage.T(
                     "Für dieses Bild ist ein Speicherauftrag noch nicht abgeschlossen. Bitte im Taskmanager prüfen."));
+            if (previous is null && RawImageSource.IsRawPath(source))
+            {
+                _externalEditLaunchPending = false;
+                await StartPanoramaAsync([id], editor, isPanorama: false);
+                return;
+            }
             if (_cropActive) EndCrop();
             if (_straightenActive) LeaveStraighten();
             if (_brightnessActive) LeaveBrightness();
