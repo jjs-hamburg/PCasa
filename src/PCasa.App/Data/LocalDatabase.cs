@@ -59,6 +59,8 @@ public sealed class LocalDatabase
             journalMode.ExecuteScalar();
         }
 
+        if (HasCurrentSchema(connection)) return;
+
         using (var command = connection.CreateCommand())
         {
             command.CommandText =
@@ -842,6 +844,50 @@ public sealed class LocalDatabase
             mutations.ExecuteNonQuery();
         }
         ResetAlpha64TaskState(connection);
+        GalleryProjectionStore.Initialize(connection);
+        // Only a fully completed initialization may publish this marker.
+        // A changed schema cookie (including a future migration or an
+        // externally altered schema) forces the ordinary idempotent path.
+        using var ready = connection.CreateCommand();
+        ready.CommandText = "INSERT OR REPLACE INTO catalog_migrations(migration_key) VALUES($key);";
+        ready.Parameters.AddWithValue("$key", CurrentSchemaKey(connection));
+        ready.ExecuteNonQuery();
+    }
+
+    private static string CurrentSchemaKey(SqliteConnection connection)
+    {
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = "PRAGMA schema_version;";
+        return "alpha81-schema-ready-v1:" + Convert.ToInt64(cmd.ExecuteScalar());
+    }
+
+    private static bool HasCurrentSchema(SqliteConnection connection)
+    {
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='catalog_migrations');";
+        if (Convert.ToInt32(cmd.ExecuteScalar()) == 0) return false;
+        cmd.CommandText = "SELECT EXISTS(SELECT 1 FROM catalog_migrations WHERE migration_key=$key);";
+        cmd.Parameters.AddWithValue("$key", CurrentSchemaKey(connection));
+        if (Convert.ToInt32(cmd.ExecuteScalar()) == 0) return false;
+
+        // These are the few non-schema invariants previously reseeded on
+        // every launch. A restored/partially repaired catalog still gets
+        // the complete initialization if any of them is missing.
+        cmd.CommandText = """
+            SELECT EXISTS(SELECT 1 FROM browse_cache_settings WHERE id=1)
+               AND EXISTS(SELECT 1 FROM cache_maintenance WHERE id=1)
+               AND EXISTS(SELECT 1 FROM scan_review_cycle WHERE id=1)
+               AND EXISTS(SELECT 1 FROM catalog_check_sequence WHERE id=1)
+               AND EXISTS(SELECT 1 FROM catalog_migrations WHERE migration_key='gallery-projection-v2')
+               AND EXISTS(SELECT 1 FROM catalog_migrations WHERE migration_key='alpha64-task-reset')
+               AND EXISTS(SELECT 1 FROM preview_cache_migrations WHERE name='psd-merged-thumbnail-v2')
+               AND EXISTS(SELECT 1 FROM browse_cache_tracking b
+                    JOIN browse_cache_settings s ON s.id=b.id AND s.tiers_csv=b.tiers_csv WHERE b.id=1)
+               AND NOT EXISTS(SELECT 1 FROM monitored_folders m
+                    WHERE NOT EXISTS(SELECT 1 FROM scheduler_sources s WHERE s.canonical_path=m.canonical_path));
+            """;
+        cmd.Parameters.Clear();
+        return Convert.ToInt32(cmd.ExecuteScalar()) != 0;
     }
 
     // One-time, transactional task reset authorized for the Alpha.64 upgrade.
