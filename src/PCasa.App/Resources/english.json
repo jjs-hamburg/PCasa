@@ -1055,5 +1055,11 @@
   "Eingeklappte Ordner in flacher Ansicht ausblenden": "Hide collapsed folders in flat view",
   "Upgrade": "Upgrade",
   "Setup speichern unter": "Save setup as",
-  "Verfeinerung …": "Refining …"
+  "Verfeinerung …": "Refining …",
+  "RAW-Entwicklung": "RAW development",
+  "Originalverzeichnis": "Original folder",
+  "Parallelverzeichnis (z. B. Portugal.JPG)": "Sibling folder (e.g. Portugal.JPG)",
+  "Zielverzeichnis": "Destination folder",
+  "Wenn Zieldateien bereits vorhanden sind:": "If destination files already exist:",
+  "Überschreiben": "Overwrite"
 }
