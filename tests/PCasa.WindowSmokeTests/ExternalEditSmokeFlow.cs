@@ -483,6 +483,14 @@ internal static class ExternalEditSmokeFlow
                 var jpg = Path.ChangeExtension(rawBatch.Inputs[0], ".jpg");
                 WriteJpeg(jpg, 83);
                 var outputs = PanoramaTransaction.FindMultipleResults(rawBatch);
+                var firstSnapshot = RawDevelopment.ReadStableOutputSnapshot(outputs);
+                var secondSnapshot = RawDevelopment.ReadStableOutputSnapshot(outputs);
+                if (firstSnapshot is null || secondSnapshot is null ||
+                    !firstSnapshot.SequenceEqual(secondSnapshot) || firstSnapshot.Length != 1)
+                    throw new Exception("Completed RAW export could not be observed stably.");
+                using (var writing = new FileStream(jpg, FileMode.Open, FileAccess.Write, FileShare.ReadWrite))
+                    if (RawDevelopment.ReadStableOutputSnapshot(outputs) is not null)
+                        throw new Exception("RAW export was accepted while a writer still owned it.");
                 if (outputs.Length != 1 || outputs[0].SourceIndex != 0 ||
                     PanoramaTransaction.CanSaveMultiple(rawBatch, outputs))
                     throw new Exception("RAW development output mapping failed.");
