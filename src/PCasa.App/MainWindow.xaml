@@ -938,10 +938,10 @@
                 <Grid>
                     <Grid x:Name="FolderTreePanel">
                     <Grid.RowDefinitions>
-                        <RowDefinition Height="36" />
+                        <RowDefinition Height="34" />
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
-                    <Grid Height="36">
+                    <Grid Height="34">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="*" />
@@ -1651,7 +1651,7 @@
                     </Grid.RowDefinitions>
                     <!-- This narrow row is OUTSIDE the scrollable gallery.
                          Its folder titles and photos retain their own virtual layout. -->
-                    <Border x:Name="GalleryNavigationBar" Grid.Row="0" Height="36"
+                    <Border x:Name="GalleryNavigationBar" Grid.Row="0" Height="34"
                             Background="{DynamicResource PcasaPanelBrush}"
                             BorderBrush="{DynamicResource PcasaDividerBrush}" BorderThickness="0,0,0,1">
                         <Border.Style>
@@ -2077,10 +2077,10 @@
                     Background="{DynamicResource PcasaPanelBrush}">
                 <Grid Margin="10,0,10,12">
                     <Grid.RowDefinitions>
-                        <RowDefinition Height="36"/>
+                        <RowDefinition Height="34"/>
                         <RowDefinition Height="*"/>
                     </Grid.RowDefinitions>
-                    <Grid x:Name="InfoSidebarHeader" Margin="4,0,0,0" Height="36" VerticalAlignment="Center">
+                    <Grid x:Name="InfoSidebarHeader" Margin="4,0,0,0" Height="34" VerticalAlignment="Center">
  <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
  <TextBlock x:Name="SidePanelHeading" Grid.Column="0" Text="{loc:Tr Key='Bildinformationen'}" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center"/>
  <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
