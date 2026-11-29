@@ -48,6 +48,14 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
                 CHECK(x+width<=1.000001 AND y+height<=1.000001));
             CREATE INDEX IF NOT EXISTS ix_face_observations_image ON face_observations(image_id);
             CREATE INDEX IF NOT EXISTS ix_face_observations_person ON face_observations(person_id);
+            CREATE TABLE IF NOT EXISTS face_vector_buckets (
+                face_id INTEGER NOT NULL REFERENCES face_observations(id) ON DELETE CASCADE,
+                model_key TEXT NOT NULL,
+                band INTEGER NOT NULL,
+                bucket INTEGER NOT NULL,
+                PRIMARY KEY(face_id,band));
+            CREATE INDEX IF NOT EXISTS ix_face_vector_bucket
+                ON face_vector_buckets(model_key,band,bucket,face_id);
             CREATE TABLE IF NOT EXISTS face_rejected_assignments (
                 face_id INTEGER NOT NULL REFERENCES face_observations(id) ON DELETE CASCADE,
                 person_id INTEGER NOT NULL REFERENCES face_people(id) ON DELETE CASCADE,
@@ -345,18 +353,23 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
             for(var n=0;n<face.Embedding.Count;n++)
                 System.Buffers.Binary.BinaryPrimitives.WriteSingleLittleEndian(bytes.AsSpan(n*4,4),face.Embedding[n]);
             cmd.Parameters.Clear();
+            var personId=FaceVectorGrouping.ChooseOrCreate(db,tx,modelKey,ticket.ImageId,
+                face.Embedding,token);
             cmd.CommandText="""
-                INSERT INTO face_observations(image_id,x,y,width,height,detection_score,embedding)
-                VALUES($id,$x,$y,$w,$h,$score,$embedding);
+                INSERT INTO face_observations(image_id,person_id,x,y,width,height,detection_score,embedding)
+                VALUES($id,$person,$x,$y,$w,$h,$score,$embedding) RETURNING id;
                 """;
             cmd.Parameters.AddWithValue("$id",ticket.ImageId);
+            cmd.Parameters.AddWithValue("$person",(object?)personId??DBNull.Value);
             cmd.Parameters.AddWithValue("$x",face.X);
             cmd.Parameters.AddWithValue("$y",face.Y);
             cmd.Parameters.AddWithValue("$w",face.Width);
             cmd.Parameters.AddWithValue("$h",face.Height);
             cmd.Parameters.AddWithValue("$score",face.DetectionScore);
             cmd.Parameters.AddWithValue("$embedding",bytes);
-            cmd.ExecuteNonQuery();
+            var faceId=Convert.ToInt64(cmd.ExecuteScalar());
+            if(personId is not null)
+                FaceVectorGrouping.Index(db,tx,faceId,modelKey,face.Embedding);
         }
         token.ThrowIfCancellationRequested();
         tx.Commit();

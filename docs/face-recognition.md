@@ -93,3 +93,17 @@ rejection and original preservation. The existing scheduler can execute
 backfill with this adapter; desktop admission and production runtime
 packaging remain disabled. Error isolation and continuous idle admission
 need further work; no claim of small-face accuracy or reanalysis yet.
+
+Grouping foundation: new valid 256-dimensional observations acquire an
+unknown identity or a conservative existing match in the same transaction.
+The persistent SQLite locality-sensitive index uses 12 deterministic bands
+of 10 bits, exact/one-bit-neighbor probes and a bounded 256-reference
+candidate result. Exact cosine similarity and a margin decide a match;
+ambiguous or truncated searches create an unknown group. Model versions
+never mix. Unknown groups use a stable oldest representative, named
+groups use manually confirmed/corrected references, and same-image
+duplicate assignments are forbidden. No automatic merges of existing
+identities. Foreign-key cascades erase the vector index on deletion.
+The thresholds are provisional, and approximate candidate retrieval,
+large-library timings, recall, manual correction operations and rebuilding
+previous unassigned observations need testing/work before exposure.

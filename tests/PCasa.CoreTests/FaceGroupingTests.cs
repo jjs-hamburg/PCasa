@@ -1,0 +1,89 @@
+using Microsoft.Data.Sqlite;
+using PCasa.App.Data;
+using PCasa.App.Services;
+
+internal static class FaceGroupingTests
+{
+    public static void Run(string parent)
+    {
+        var db=new LocalDatabase(Path.Combine(parent,"face-grouping.db"));
+        db.Initialize();db.Initialize();
+        var root=Path.Combine(parent,"face-grouping");
+        Directory.CreateDirectory(root);
+        var folders=new FolderRepository(db);
+        folders.Add(root);
+        var owner=folders.GetAll().Single().Id;
+        var faces=new FaceCatalogRepository(db);
+        faces.SetFolderEnabled(owner,root,true);
+        for(int i=1;i<=7;i++)
+        {
+            using var c=db.OpenConnection();
+            using var cmd=c.CreateCommand();
+            cmd.CommandText="""
+                INSERT INTO images(id,folder_id,local_path,canonical_path,file_name,extension,
+                  file_size,modified_utc_ticks,width,height,thumbnail_path,indexed_utc)
+                VALUES($id,$owner,$path,$path,$name,'.jpg',1,1,100,100,'','now')
+                """;
+            cmd.Parameters.AddWithValue("$id",i);
+            cmd.Parameters.AddWithValue("$owner",owner);
+            cmd.Parameters.AddWithValue("$path",Path.Combine(root,i+".jpg"));
+            cmd.Parameters.AddWithValue("$name",i+".jpg");
+            cmd.ExecuteNonQuery();
+        }
+        var a=Enumerable.Repeat(1f/16,256).ToArray();
+        var b=a.Select(x=>-x).ToArray();
+        FaceCatalogRepository.Observation Obs(float[] v,double x=0.1)
+            =>new(x,0.1,0.3,0.3,0.9,v);
+        void Complete(long id,string model,params FaceCatalogRepository.Observation[] observations)
+        {
+            if(!faces.TryComplete(faces.TryBegin(id)!,model,new byte[32],observations))
+                throw new Exception("Grouping publication.");
+        }
+        long Person(long id)
+        {
+            using var c=db.OpenConnection();
+            using var cmd=c.CreateCommand();
+            cmd.CommandText="SELECT person_id FROM face_observations WHERE image_id=$id ORDER BY id LIMIT 1";
+            cmd.Parameters.AddWithValue("$id",id);
+            return Convert.ToInt64(cmd.ExecuteScalar());
+        }
+        void Exec(string sql)
+        {
+            using var c=db.OpenConnection();using var cmd=c.CreateCommand();
+            cmd.CommandText=sql;cmd.ExecuteNonQuery();
+        }
+        long Count(string sql)
+        {
+            using var c=db.OpenConnection();using var cmd=c.CreateCommand();
+            cmd.CommandText=sql;return Convert.ToInt64(cmd.ExecuteScalar());
+        }
+        const string model="synthetic-model";
+        Complete(1,model,Obs(a));
+        Complete(2,model,Obs(a));
+        if(Person(1)!=Person(2))throw new Exception("Identical vectors not grouped.");
+        Complete(3,model,Obs(b));
+        if(Person(1)==Person(3))throw new Exception("Opposite vectors grouped.");
+        // Named but not confirmed: automatic matches must not become reference data.
+        Exec($"UPDATE face_people SET tag_key='ANNA',tag='Anna' WHERE id={Person(1)}");
+        Complete(4,model,Obs(a));
+        if(Person(4)==Person(1))throw new Exception("Unconfirmed named reference used.");
+        Exec($"DELETE FROM images WHERE id=4");
+        Exec("UPDATE face_observations SET assignment_state=1 WHERE image_id=1");
+        Complete(5,model,Obs(a),Obs(a,0.6));
+        if(Person(5)!=Person(1)||Count("SELECT COUNT(DISTINCT person_id) FROM face_observations WHERE image_id=5")!=2)
+            throw new Exception("Confirmed reference or same-image guard failed.");
+        Complete(6,"other-model",Obs(a));
+        if(Person(6)==Person(1))throw new Exception("Model versions mixed.");
+        // Two equal candidates (one confirmed, one separate unknown) are ambiguous.
+        Complete(7,model,Obs(a));
+        if(Person(7)==Person(1)||Person(7)==Person(3))
+            throw new Exception("Ambiguous face must remain separate.");
+        if(Count("SELECT COUNT(*) FROM face_vector_buckets")!=7*12)
+            throw new Exception("Persistent vector index missing.");
+        faces.SetFolderEnabled(owner,root,false);
+        if(Count("SELECT COUNT(*) FROM face_vector_buckets")!=0||
+            Count("SELECT COUNT(*) FROM face_observations")!=0||
+            Count("SELECT COUNT(*) FROM face_people")!=1)
+            throw new Exception("Disable did not purge index and unknowns.");
+    }
+}

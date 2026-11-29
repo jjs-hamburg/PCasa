@@ -18,6 +18,7 @@ try
     database.Initialize(); // migrations must be idempotent on every host
     await FaceFolderPolicyTests.Run(directory);
     IntelFacePipelineTests.Run();
+    FaceGroupingTests.Run(directory);
     using (var connection = database.OpenConnection())
     using (var command = connection.CreateCommand())
     {
