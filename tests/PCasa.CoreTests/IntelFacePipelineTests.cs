@@ -1,0 +1,61 @@
+using PCasa.App.Services;
+
+internal static class IntelFacePipelineTests
+{
+    public static void Run()
+    {
+        var tensors=new Stub();
+        var pipeline=new IntelFacePipeline(tensors);
+        var rgb=Enumerable.Range(0,16).SelectMany(_=>new byte[]{10,20,30}).ToArray();
+        var result=pipeline.Analyze(rgb,4,4);
+        if(result.Observations.Count!=1||result.Observations[0].Embedding.Count!=256||
+            Math.Abs(result.Observations[0].Embedding[0]-0.6f)>0.00001||
+            result.PixelFingerprint.Length!=32||tensors.LandmarkCalls!=1||
+            tensors.EmbeddingCalls!=1||result.Observations[0].X!=0)
+            throw new Exception("Intel face pipeline regression.");
+        if(!pipeline.Analyze(rgb,4,4).PixelFingerprint.SequenceEqual(result.PixelFingerprint))
+            throw new Exception("Pixel identity not deterministic.");
+        tensors.Empty=true;
+        if(pipeline.Analyze(rgb,4,4).Observations.Count!=0)
+            throw new Exception("Zero-face detector result.");
+        var nativeDirectory=Environment.GetEnvironmentVariable("PCASA_FACE_MODEL_TEST_DIR");
+        if(!string.IsNullOrWhiteSpace(nativeDirectory))
+        {
+            using var native=new OpenVinoFaceTensors(nativeDirectory);
+            if(native.Detect(new float[3*300*300]).Length!=1400||
+                native.Landmarks(new float[3*48*48]).Length!=10||
+                native.Embed(new float[3*128*128]).Length!=256)
+                throw new Exception("OpenVINO native output contract.");
+        }
+    }
+
+    private sealed class Stub : IIntelFaceTensors
+    {
+        public bool Empty;
+        public int LandmarkCalls,EmbeddingCalls;
+        public float[] Detect(float[] input)
+        {
+            if(input.Length!=270000||input[0]!=30||input[90000]!=20||input[180000]!=10)
+                throw new Exception("Detector BGR NCHW contract.");
+            var output=new float[1400];
+            if(Empty){output[0]=-1;return output;}
+            output[1]=1;output[2]=0.9f;output[5]=1;output[6]=1;output[7]=-1;
+            return output;
+        }
+        public float[] Landmarks(float[] input)
+        {
+            LandmarkCalls++;
+            if(input.Length!=3*48*48)throw new Exception("Landmark input.");
+            return new float[]{0.31556875f,0.4615741f,0.6826229f,0.4615741f,
+                0.5002625f,0.6405054f,0.349471875f,0.82469196f,0.65343646f,0.82469196f};
+        }
+        public float[] Embed(float[] input)
+        {
+            EmbeddingCalls++;
+            if(input.Length!=3*128*128||Math.Abs(input[64*128+64]-30)>0.001)
+                throw new Exception("Aligned embedding input.");
+            var output=new float[256];output[0]=3;output[1]=4;
+            return output;
+        }
+    }
+}

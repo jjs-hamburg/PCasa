@@ -1,0 +1,59 @@
+{
+  "modelKey": "intel-omz-2023.0-fp32-v1",
+  "files": [
+    {
+      "name": "face-detection-retail-0004.xml",
+      "size": 105340,
+      "sha384": "1933e7a49baafaf809c4d4c89d6380f018cccdd3be9f96360bc5de3f3008412fbb262236e06fddb3ecdbb5a6a990d010",
+      "url": "https://storage.openvinotoolkit.org/repositories/open_model_zoo/2023.0/models_bin/1/face-detection-retail-0004/FP32/face-detection-retail-0004.xml",
+      "model": "face-detection-retail-0004",
+      "license": "Apache-2.0",
+      "manifest": "https://github.com/openvinotoolkit/open_model_zoo/blob/master/models/intel/face-detection-retail-0004/model.yml"
+    },
+    {
+      "name": "face-detection-retail-0004.bin",
+      "size": 2352984,
+      "sha384": "a2b4fa6dc07a37fb70d3ff11c207e19c167d45b6db5392e7e759b924df8ce16dbcdb8edff682c38820cc2e54bf6fdabf",
+      "url": "https://storage.openvinotoolkit.org/repositories/open_model_zoo/2023.0/models_bin/1/face-detection-retail-0004/FP32/face-detection-retail-0004.bin",
+      "model": "face-detection-retail-0004",
+      "license": "Apache-2.0",
+      "manifest": "https://github.com/openvinotoolkit/open_model_zoo/blob/master/models/intel/face-detection-retail-0004/model.yml"
+    },
+    {
+      "name": "landmarks-regression-retail-0009.xml",
+      "size": 43654,
+      "sha384": "f551a3f78308205aee2b921b1127d6a085414bcdd2dbc525c19acf70e88aa84033dc3f97ec16cd363d4cba12a461983c",
+      "url": "https://storage.openvinotoolkit.org/repositories/open_model_zoo/2023.0/models_bin/1/landmarks-regression-retail-0009/FP32/landmarks-regression-retail-0009.xml",
+      "model": "landmarks-regression-retail-0009",
+      "license": "Apache-2.0",
+      "manifest": "https://github.com/openvinotoolkit/open_model_zoo/blob/master/models/intel/landmarks-regression-retail-0009/model.yml"
+    },
+    {
+      "name": "landmarks-regression-retail-0009.bin",
+      "size": 762464,
+      "sha384": "ea8afdd4f0eec7273b21bd55c439d3255dd476411175675646e75349241ff81e50bf8f30fbced3f9d683bdc32bfa3db2",
+      "url": "https://storage.openvinotoolkit.org/repositories/open_model_zoo/2023.0/models_bin/1/landmarks-regression-retail-0009/FP32/landmarks-regression-retail-0009.bin",
+      "model": "landmarks-regression-retail-0009",
+      "license": "Apache-2.0",
+      "manifest": "https://github.com/openvinotoolkit/open_model_zoo/blob/master/models/intel/landmarks-regression-retail-0009/model.yml"
+    },
+    {
+      "name": "face-reidentification-retail-0095.xml",
+      "size": 237585,
+      "sha384": "d5adadadf98f45459bf740b0d5cb425b029ef81133280d3b4f9d0ba0d565b8e21b834c3d030448b8926d849340a8ca7a",
+      "url": "https://storage.openvinotoolkit.org/repositories/open_model_zoo/2023.0/models_bin/1/face-reidentification-retail-0095/FP32/face-reidentification-retail-0095.xml",
+      "model": "face-reidentification-retail-0095",
+      "license": "Apache-2.0",
+      "manifest": "https://github.com/openvinotoolkit/open_model_zoo/blob/master/models/intel/face-reidentification-retail-0095/model.yml"
+    },
+    {
+      "name": "face-reidentification-retail-0095.bin",
+      "size": 4427256,
+      "sha384": "953bb75f16d4e7faa0a19700871e6107726cb83e0e062215a841848335694a1e274c61efacab81b4d240d935fe30efda",
+      "url": "https://storage.openvinotoolkit.org/repositories/open_model_zoo/2023.0/models_bin/1/face-reidentification-retail-0095/FP32/face-reidentification-retail-0095.bin",
+      "model": "face-reidentification-retail-0095",
+      "license": "Apache-2.0",
+      "manifest": "https://github.com/openvinotoolkit/open_model_zoo/blob/master/models/intel/face-reidentification-retail-0095/model.yml"
+    }
+  ]
+}

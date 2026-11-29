@@ -47,3 +47,16 @@ scope. Tests run against the production scheduler with a fake model adapter.
 The desktop composition deliberately does not register or admit face jobs
 until real inference is available. Import handoff, model files, UI and
 reanalysis are not implemented by this step.
+
+Fourth foundation step: the three OMZ FP32 original artifacts are pinned to
+upstream storage URLs, sizes and SHA-384 checksums in assets/face-models.
+The explicit developer download script verifies integrity; nothing downloads
+at application startup. The managed RGB24 pipeline performs detection,
+landmark alignment, normalized 256-float embeddings and SHA-256 pixel
+identity. OpenVinoFaceTensors binds directly to the 2025.4 C API on CPU.
+The core test verifies preprocessing with deterministic tensors; the optional
+native test is enabled by PCASA_FACE_MODEL_TEST_DIR with the runtime supplied
+on the loader path. Native execution, runtime redistribution audit, runtime
+packaging, source decoding handoff and host composition are not yet verified.
+The baseline detector scales the entire image to 300x300; small-face tiling
+and threshold calibration on real photo collections remain necessary.

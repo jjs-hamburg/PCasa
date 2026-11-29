@@ -10,6 +10,7 @@ try
     database.Initialize();
     database.Initialize(); // migrations must be idempotent on every host
     await FaceFolderPolicyTests.Run(directory);
+    IntelFacePipelineTests.Run();
     using (var connection = database.OpenConnection())
     using (var command = connection.CreateCommand())
     {
