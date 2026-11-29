@@ -124,7 +124,8 @@ public partial class MainWindow
     private sealed record ExternalCommitRecipe(long ImageId, ExternalEditSnapshot Snapshot,
         ExternalEditDecision Decision, string ResultPath, long ResultSize,
         DateTime ResultWriteUtc, PhotoEditStep[] InternalSteps,
-        string? StagedPath = null, string? Target = null, string? CandidateHash = null);
+        string? StagedPath = null, string? Target = null, string? CandidateHash = null,
+        string? ChosenTarget = null, string? ExistingTargetHash = null);
 
     private SchedulerTaskPackage BuildExternalCommitPackage(string key, string payload)
     {
@@ -184,7 +185,7 @@ public partial class MainWindow
                             throw new IOException("External result target changed during recovery.");
                         request = request with { Target = target, CandidateHash = candidate };
                         PersistWriteRecipe(key, request);
-                    });
+                    }, chosenTarget: request.ChosenTarget, existingTargetHash: request.ExistingTargetHash);
                 if (committed is null || request.Target is null)
                     throw new IOException("External edit did not publish its accepted result.");
             }
@@ -262,8 +263,9 @@ public partial class MainWindow
             ?? throw new InvalidDataException("Invalid external batch recipe.");
         var session = request.Session;
         var replace = request.Decision == ExternalEditDecision.Save;
-        var raw = RawDevelopment.IsSession(session) && request.RawTargets is not null;
-        if (raw && (replace || request.RawTargets!.Length != request.Outputs.Length ||
+        var planned = request.RawTargets is not null;
+        var raw = RawDevelopment.IsSession(session) && planned;
+        if (planned && (replace || request.RawTargets!.Length != request.Outputs.Length ||
             request.RawTargets.Where((target, index) => target.OutputIndex != index).Any()))
             throw new InvalidDataException("Invalid RAW output plan.");
         if (request.Outputs.Length == 0 || session.IsPanorama && (request.Outputs.Length != 1 || replace) ||
@@ -336,9 +338,9 @@ public partial class MainWindow
                 var stem = Path.GetFileNameWithoutExtension(source);
                 if (session.IsPanorama) stem += "-" + session.Inputs.Length + "px-Panorama";
                 var desired = Path.Combine(Path.GetDirectoryName(source)!, stem + result.Extension);
-                var rawTarget = raw ? request.RawTargets![index] : null;
+                var rawTarget = planned ? request.RawTargets![index] : null;
                 var target = rawTarget?.Target ?? (replace ? source : ExternalCopyNames.NextAvailable(desired, reserved));
-                if (raw && (RawImageSource.IsRawPath(target) || RawImageSource.IsRawPath(staged) ||
+                if (planned && ((raw && (RawImageSource.IsRawPath(target) || RawImageSource.IsRawPath(staged))) ||
                     FolderExclusionRules.IsAtOrBelow(target, session.Directory) ||
                     session.Sources.Contains(target, StringComparer.OrdinalIgnoreCase) ||
                     !reserved.Add(target)))
@@ -369,7 +371,7 @@ public partial class MainWindow
                     {
                         if (WriteHash(item.Staged) != item.Hash)
                             throw new IOException("Staged external batch result changed.");
-                        var overwrite = replace || raw && item.OriginalHash is not null;
+                        var overwrite = replace || planned && item.OriginalHash is not null;
                         if (overwrite)
                         {
                             if (presence != FilePresence.Present || WriteHash(item.Target) != item.OriginalHash)

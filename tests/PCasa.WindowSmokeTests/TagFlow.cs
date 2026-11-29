@@ -917,9 +917,9 @@ internal static class TagFlow
             var fullscreenCorners = (System.Windows.Shapes.Path?)window.FindName(
                 "GpsFullscreenCorners")
                 ?? throw new Exception("GPS fullscreen glyph missing.");
-            if (gpsExpand.Width != 33 || gpsExpand.Height != 31 ||
-                gpsFullscreen.Width != 33 || gpsFullscreen.Height != 31 ||
-                sidebarClose.Width != 31 || sidebarClose.Height != 31 ||
+            if (gpsExpand.Width != 30 || gpsExpand.Height != 27 ||
+                gpsFullscreen.Width != 30 || gpsFullscreen.Height != 27 ||
+                sidebarClose.Width != 30 || sidebarClose.Height != 27 ||
                 expandArrow.StrokeThickness > 2.3 ||
                 fullscreenCorners.StrokeThickness > 2.3)
                 throw new Exception("Compact GPS/Tags/Info header button size or slim stroke regression.");
@@ -1921,15 +1921,21 @@ internal static class TagFlow
                 gpsColumn.ActualWidth <= normalGpsWidth ||
                 !galleryColumn.Width.IsStar ||
                 !selected.SetEquals(selectionBeforeLayout) ||
-                gpsMapHost.ActualWidth <= normalMapWidth)
-                throw new Exception("GPS expansion changed selection or did not enlarge the map.");
+                gpsMapHost.ActualWidth <= normalMapWidth ||
+                Grid.GetRow(gpsMapHost) != 0 || Grid.GetRowSpan(gpsMapHost) != 3 ||
+                Math.Abs(RelativePosition(gpsSearchField).X - originalSearch.X) > 2 ||
+                Math.Abs(RelativePosition(gpsSearchField).Y - originalSearch.Y) > 2)
+                throw new Exception("GPS expansion changed selection, moved its controls or did not enlarge the map.");
             CheckFixedRows();
             Click(gpsFullscreen);
             window.UpdateLayout();
             if (Grid.GetColumn(sidebarPanel) != 0 ||
                 Grid.GetColumnSpan(sidebarPanel) != workspace.ColumnDefinitions.Count ||
-                gpsMapHost.ActualWidth <= normalMapWidth)
-                throw new Exception("GPS fullscreen is not an in-place workspace overlay.");
+                gpsMapHost.ActualWidth <= normalMapWidth ||
+                Grid.GetRow(gpsMapHost) != 0 || Grid.GetRowSpan(gpsMapHost) != 3 ||
+                Math.Abs(RelativePosition(gpsSearchField).X - originalSearch.X) > 2 ||
+                Math.Abs(RelativePosition(gpsSearchField).Y - originalSearch.Y) > 2)
+                throw new Exception("GPS fullscreen is not an in-place workspace overlay with fixed controls.");
             CheckFixedRows();
             Console.WriteLine("PASS: GPS search, action and footer rows retain their positions in both map modes.");
 

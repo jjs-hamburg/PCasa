@@ -101,8 +101,8 @@ public static class JpegCropWriter
 
     public static void SaveAsCopy(string originalPath, string copyPath,
         IReadOnlyList<PhotoEditStep> operations, CancellationToken token,
-        Action<string>? beforePublish = null)
-        => SaveCore(originalPath, copyPath, operations, token, beforePublish: beforePublish);
+        Action<string>? beforePublish = null, string? existingCopyHash = null)
+        => SaveCore(originalPath, copyPath, operations, token, beforePublish: beforePublish, existingCopyHash: existingCopyHash);
 
     // An external editor has not yet committed its result to the gallery.
     // Apply approved internal adjustments to that EXISTING isolated output,
@@ -189,7 +189,7 @@ public static class JpegCropWriter
 
     private static void SaveCore(string originalPath, string? copyPath,
         IReadOnlyList<PhotoEditStep> operations, CancellationToken token,
-        bool captureUndo = true, Action<string>? beforePublish = null)
+        bool captureUndo = true, Action<string>? beforePublish = null, string? existingCopyHash = null)
     {
         var extension = Path.GetExtension(originalPath);
         if (!EditableImageFormats.Supports(originalPath))
@@ -229,7 +229,7 @@ public static class JpegCropWriter
         try
         {
             token.ThrowIfCancellationRequested();
-            if (destination is not null && File.Exists(destination))
+            if (destination is not null && existingCopyHash is null && File.Exists(destination))
                 throw new IOException("Die Bildkopie existiert bereits: " +
                     Path.GetFileName(destination));
             EditableImageFormats.ValidateStillImage(fullPath);
@@ -265,7 +265,17 @@ public static class JpegCropWriter
                 // process or durable retry therefore cannot destroy a copy.
                 beforePublish?.Invoke(staged);
                 token.ThrowIfCancellationRequested();
-                try { File.Move(staged, destination); }
+                try
+                {
+                    if (existingCopyHash is not null)
+                    {
+                        using (var existing = File.OpenRead(destination))
+                            if (Convert.ToHexString(SHA256.HashData(existing)) != existingCopyHash)
+                                throw new IOException("Die Zieldatei wurde verändert.");
+                        new UndoHistoryService(UndoOptions.Load()).CaptureBeforeSave(destination, token);
+                    }
+                    File.Move(staged, destination, overwrite: existingCopyHash is not null);
+                }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
                     FileLockDiagnostics.ReportFailure("Image.Edit.SaveCopy.Move:" +

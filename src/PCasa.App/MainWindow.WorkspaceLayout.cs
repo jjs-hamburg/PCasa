@@ -1,3 +1,4 @@
+using CefSharp;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -62,8 +63,8 @@ public partial class MainWindow
     {
         if (_sidebarMode != "GPS" || _gpsExpanded || _gpsFullscreen)
             return;
-        if (GpsControlsPanel.ActualWidth >= 360)
-            _gpsNormalControlWidth = GpsControlsPanel.ActualWidth;
+        if (GpsControlsFrame.ActualWidth >= 360)
+            _gpsNormalControlWidth = GpsControlsFrame.ActualWidth;
         if (InfoSidebarHeader.ActualWidth >= 350)
             _gpsNormalHeaderWidth = InfoSidebarHeader.ActualWidth;
     }
@@ -131,20 +132,24 @@ public partial class MainWindow
         {
             var fallback = Math.Max(400, BrowseWorkspaceGrid.ActualWidth *
                 WorkspaceFraction(_appearance.SidebarFraction, 0.25, 0.17, 0.48) - 20);
-            GpsControlsPanel.Width = _gpsNormalControlWidth >= 360
+            GpsControlsFrame.Width = _gpsNormalControlWidth >= 360
                 ? _gpsNormalControlWidth : fallback;
             InfoSidebarHeader.Width = _gpsNormalHeaderWidth >= 350
                 ? _gpsNormalHeaderWidth : Math.Max(360, fallback - 4);
-            GpsControlsPanel.HorizontalAlignment = HorizontalAlignment.Right;
+            GpsControlsFrame.HorizontalAlignment = HorizontalAlignment.Right;
             InfoSidebarHeader.HorizontalAlignment = HorizontalAlignment.Right;
         }
         else
         {
-            GpsControlsPanel.Width = double.NaN;
+            GpsControlsFrame.Width = double.NaN;
             InfoSidebarHeader.Width = double.NaN;
-            GpsControlsPanel.HorizontalAlignment = HorizontalAlignment.Stretch;
+            GpsControlsFrame.HorizontalAlignment = HorizontalAlignment.Stretch;
             InfoSidebarHeader.HorizontalAlignment = HorizontalAlignment.Stretch;
         }
+        Grid.SetRow(GpsMapHost, gps && (expanded || fullscreen) ? 0 : 2);
+        Grid.SetRowSpan(GpsMapHost, gps && (expanded || fullscreen) ? 3 : 1);
+        if (_gpsBrowserReady && !_gpsGoogleWebsiteActive && _gpsBrowser is { IsDisposed: false } browser)
+            browser.ExecuteScriptAsync("window.pcasaSetControlsInset?.(" + (gps && (expanded || fullscreen) ? "true" : "false") + ")");
         GpsCoordinatesText.Visibility = gps
             ? Visibility.Visible : Visibility.Collapsed;
 

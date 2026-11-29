@@ -821,7 +821,7 @@ internal static class CropFlow
             var fingerprint = Activator.CreateInstance(fingerprintType,
                 new object?[] { originalHash, candidateHash })!;
             replay.Invoke(null, new object?[] { path, path, fingerprint, null, null,
-                CancellationToken.None });
+                CancellationToken.None, null });
             if (PublicationHash(path) != candidateHash)
                 throw new Exception("A recovered image edit modified its committed result.");
             Console.WriteLine("PASS: Replayed relative image edit recognizes the already published candidate.");

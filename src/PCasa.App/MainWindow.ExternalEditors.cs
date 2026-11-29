@@ -842,6 +842,14 @@ public partial class MainWindow
                             decision, result, review.ResultSize, review.ResultWriteUtc,
                             review.InternalEditsStaged ? [] : internalSteps);
                     }
+                    if (decision == ExternalEditDecision.SaveCopy)
+                    {
+                        var desired = Path.Combine(Path.GetDirectoryName(request.Snapshot.OriginalPath)!,
+                            Path.GetFileNameWithoutExtension(request.Snapshot.OriginalPath) + Path.GetExtension(request.ResultPath));
+                        var plan = await ChooseSaveTargetsAsync([desired], [request.Snapshot.OriginalPath]);
+                        if (plan is null) return false;
+                        request = request with { ChosenTarget = plan[0].Target, ExistingTargetHash = plan[0].ExistingHash };
+                    }
                     var accepted = _scheduler.EnqueueDurableRecipeAsync(saveKey,
                         ExternalCommitType, System.Text.Json.JsonSerializer.Serialize(request),
                         SchedulerPriority.ManualAction);

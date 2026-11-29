@@ -15,7 +15,7 @@ public partial class MainWindow
 {
     private sealed record EditWriteRecipe(
         long ImageId, long FolderId, string Path, PhotoEditStep[] Steps,
-        string? CopyPath = null, WriteFingerprint? Fingerprint = null);
+        string? CopyPath = null, WriteFingerprint? Fingerprint = null, string? ExistingCopyHash = null);
 
     private PhotoEditSession? _photoEditSession;
     private PhotoEditStep? _pendingAutomaticEdit;
@@ -597,9 +597,16 @@ public partial class MainWindow
                 // A NAS File.Exists must never block the WPF dispatcher.
                 // Persist this exact destination in the durable recipe so a
                 // resumed operation cannot silently make -Kopie-2 instead.
-                var copyPath = await Task.Run(() =>
-                    JpegCropWriter.GetAvailableCopyPath(request.Path));
-                request = request with { CopyPath = copyPath };
+                var desired = ExternalCopyNames.Candidate(request.Path, 1);
+                var plan = await ChooseSaveTargetsAsync([desired], [request.Path], internalCopy: true);
+                if (plan is null)
+                {
+                    _cropSavePending = false;
+                    EndVisibleManualOperation(key);
+                    UpdateEditControls();
+                    return;
+                }
+                request = request with { CopyPath = plan[0].Target, ExistingCopyHash = plan[0].ExistingHash };
             }
             var task = _scheduler.EnqueueDurableRecipeAsync(key, "image-edit-v2",
                 JsonSerializer.Serialize(request), SchedulerPriority.ManualAction);
@@ -652,10 +659,10 @@ public partial class MainWindow
                 {
                     if (request.CopyPath is { Length: > 0 } destination)
                         JpegCropWriter.SaveAsCopy(request.Path, destination,
-                            request.Steps, token, beforePublish);
+                            request.Steps, token, beforePublish, request.ExistingCopyHash);
                     else
                         JpegCropWriter.Save(request.Path, request.Steps, token, beforePublish);
-                }, token);
+                }, token, request.ExistingCopyHash);
             if (request.CopyPath is null)
                 ReindexDurableImage(request.ImageId, request.FolderId, request.Path);
             _scheduler.ReportProgress(key, request.CopyPath is null

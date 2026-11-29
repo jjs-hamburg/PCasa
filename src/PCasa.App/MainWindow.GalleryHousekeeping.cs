@@ -270,8 +270,9 @@ public partial class MainWindow
                 Math.Max(1, BrowseScrollViewer.ViewportHeight),
                 hidden, _activePhotoFolderId)
             : null;
-        if (!BrowseSurface.SetHiddenFolders(hidden))
-            return;
+        var visibilityChanged = BrowseSurface.SetHiddenFolders(hidden);
+        UpdateGalleryInformation();
+        if (!visibilityChanged) return;
         if (position is not { } original)
             return;
 

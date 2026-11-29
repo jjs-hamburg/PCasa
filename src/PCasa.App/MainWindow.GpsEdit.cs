@@ -581,6 +581,9 @@ public partial class MainWindow
             _gpsAreaFilterIds = ids;
             GpsClearAreaButton.IsEnabled = true;
             await ApplyTagFilterAsync(scrollToTop: true);
+            await RefreshGpsMapAsync();
+            // Area-mode changes must republish even when the point set is identical.
+            await PublishGpsClustersAsync();
             GpsEditStatus.Text = UiLanguage.Format(
                 "{0} Fotos im Kartenausschnitt.", ids.Count);
         }
@@ -598,5 +601,7 @@ public partial class MainWindow
         _gpsAreaFilterIds = null;
         GpsClearAreaButton.IsEnabled = false;
         await ApplyTagFilterAsync();
+        await RefreshGpsMapAsync();
+        await PublishGpsClustersAsync();
     }
 }
