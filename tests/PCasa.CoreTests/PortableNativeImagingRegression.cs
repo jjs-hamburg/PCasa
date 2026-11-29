@@ -95,6 +95,20 @@ internal static class PortableNativeImagingRegression
         if (unchanged.Updated != 0 || unchanged.Unchanged != 3 || unchanged.Failed != 0 || fakeFace.Calls!=2)
             throw new Exception("Native import rebuilt unchanged originals.");
 
+        // Re-enable clears all receipts, then run actual libvips backfill
+        // on the same files with the production scheduler and adapter.
+        var originalFingerprint=ReadPixelFingerprint(database,jpegId);
+        faceCatalog.SetFolderEnabled(root.Id,originals,false);
+        faceCatalog.SetFolderEnabled(root.Id,originals,true);
+        var backfill=new VipsFaceInference(new IntelFacePipeline(fakeFace),media);
+        var stale=faceCatalog.TryBegin(jpegId)! with { ModifiedUtcTicks=0 };
+        if(backfill.AnalyzeAndPublish(stale,_=>throw new Exception("Stale publication"),CancellationToken.None))
+            throw new Exception("Stale backfill source accepted.");
+        RunBackfill(database,faceCatalog,backfill,originals).GetAwaiter().GetResult();
+        if(fakeFace.Calls!=5 || faceCatalog.Pending(0,64).Count!=0 ||
+            !ReadPixelFingerprint(database,jpegId).SequenceEqual(originalFingerprint))
+            throw new Exception("Native backfill must use the identical pixel pipeline.");
+
         var placeholder = media.CreateImportErrorPlaceholder(
             Path.Combine(originals, "invalid.jpg"), 1, 1, CancellationToken.None);
         using (var decoded = Image.NewFromFile(placeholder.Path))
@@ -109,6 +123,24 @@ internal static class PortableNativeImagingRegression
 
         Console.WriteLine("PASS: native libvips JPEG, PNG, PSD, packed tiers, error preview and ExifTool metadata.");
     }
+    private static byte[] ReadPixelFingerprint(LocalDatabase database,long id)
+    {
+        using var db=database.OpenConnection();
+        using var cmd=db.CreateCommand();
+        cmd.CommandText="SELECT pixel_fingerprint FROM face_analysis WHERE image_id=$id";
+        cmd.Parameters.AddWithValue("$id",id);
+        return (byte[])cmd.ExecuteScalar()!;
+    }
+
+    private static async Task RunBackfill(LocalDatabase database,FaceCatalogRepository faces,
+        IFaceInference inference,string directory)
+    {
+        await using var scheduler=new PCasaScheduler();
+        scheduler.EnableDurablePackages(database);
+        var jobs=new FaceAnalysisScheduler(scheduler,faces,inference);
+        await jobs.EnqueueAsync(directory,true,true).WaitAsync(TimeSpan.FromSeconds(30));
+    }
+
     private sealed class EmptyDetector : IIntelFaceTensors
     {
         public int Calls { get; private set; }

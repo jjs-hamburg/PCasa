@@ -127,16 +127,7 @@ public class VipsThumbnailCache : IFaceImportMedia
         using var header=Image.NewFromFile(sourcePath,access:Enums.Access.Sequential);
         var width=header.Width;
         var height=header.Height;
-        using var decoded=VipsImageSource.LoadDisplayThumbnail(sourcePath,
-            originalSourcePath,1600,1600,token);
-        using var color=decoded.Colourspace(Enums.Interpretation.Srgb);
-        using var flat=color.HasAlpha()
-            ? color.Flatten(background:new[]{255.0,255.0,255.0}) : color.Copy();
-        using var bytes=flat.Cast(Enums.BandFormat.Uchar,shift:true);
-        bytes.SetProgress(new Progress<int>(_=>{}),token);
-        using var resident=bytes.CopyMemory();
-        token.ThrowIfCancellationRequested();
-        if(resident.Bands!=3) throw new InvalidDataException("Expected three RGB bands.");
+        using var resident=VipsFacePixels.Load(sourcePath,originalSourcePath,token);
         consume(resident.WriteToMemory<byte>(),resident.Width,resident.Height);
         token.ThrowIfCancellationRequested();
         var cachePath=GetCachePath(canonicalPath,fileSize,modifiedUtcTicks,false,false);

@@ -80,3 +80,16 @@ Native libvips integration tests exercise JPEG/PNG, zero-face receipts,
 original preservation and unchanged reimports. RAW/PSD, additional large
 thumbnail tiers, general backfill decoding, small-face tiling and pixel
 reconciliation need further work. No desktop feature admission yet.
+
+Backfill now uses VipsFaceInference, retaining the existing per-file read
+lease until atomic publication. Ordinary still images use the existing
+short-lived snapshot mechanism for a single original transfer, including
+hash verification; RAW/PSD use their established resolver rather than create
+duplicate preview caches. Confirmed metadata-only writes use the current
+file stamp instead of a potentially historical full-file hash. Import and
+backfill share VipsFacePixels, and the native imaging regression compares
+the exact pixel fingerprints and checks JPEG, PNG, PSD, stale-source
+rejection and original preservation. The existing scheduler can execute
+backfill with this adapter; desktop admission and production runtime
+packaging remain disabled. Error isolation and continuous idle admission
+need further work; no claim of small-face accuracy or reanalysis yet.

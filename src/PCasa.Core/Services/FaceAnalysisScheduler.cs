@@ -13,6 +13,12 @@ public interface IFaceInference
     // Synchronous by design: source leases use a thread-affine Monitor.
     FaceInferenceResult Analyze(
         FaceCatalogRepository.AnalysisTicket source, CancellationToken token);
+
+    // Production adapters retain their read lease through publication.
+    // A stale source returns false and remains pending for catalog refresh.
+    bool AnalyzeAndPublish(FaceCatalogRepository.AnalysisTicket source,
+        Func<FaceInferenceResult,bool> publish,CancellationToken token)
+        => publish(Analyze(source,token));
 }
 
 // One reconstructable recipe per admitted scope; no persistent per-image
@@ -96,10 +102,12 @@ public sealed class FaceAnalysisScheduler
                 {
                     if (_catalog.TryBegin(ticket.ImageId)==ticket)
                     {
-                        var result=_inference.Analyze(ticket,token);
-                        CheckYield(token);
-                        _catalog.TryComplete(ticket,result.ModelKey,
-                            result.PixelFingerprint,result.Observations,token);
+                        _inference.AnalyzeAndPublish(ticket,result =>
+                        {
+                            CheckYield(token);
+                            return _catalog.TryComplete(ticket,result.ModelKey,
+                                result.PixelFingerprint,result.Observations,token);
+                        },token);
                     }
                 }
                 cursor=ticket.ImageId;

@@ -209,13 +209,19 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
     // transaction. Never store an analysis result based on a stale ticket.
     public sealed record AnalysisTicket(long ImageId, string LocalPath,
         long FileSize, long ModifiedUtcTicks, string IndexedUtc,
-        long PolicyRevision, string? SourceSha256);
+        long PolicyRevision, string? SourceSha256)
+    {
+        // A confirmed metadata-only write may preserve the timestamp and
+        // leave the old full-file SHA in the catalog. It is not pixel identity.
+        public bool HasMetadataWriteReceipt { get; init; }
+    }
     public sealed record Observation(double X,double Y,double Width,double Height,
         double DetectionScore, IReadOnlyList<float> Embedding);
 
     private static AnalysisTicket ReadTicket(SqliteDataReader row, long revision)
         => new(row.GetInt64(0),row.GetString(1),row.GetInt64(2),row.GetInt64(3),
-            row.GetString(4),revision,row.IsDBNull(5) ? null : row.GetString(5));
+            row.GetString(4),revision,row.IsDBNull(5) ? null : row.GetString(5))
+        { HasMetadataWriteReceipt = row.GetInt64(6)!=0 };
 
     // Keyset paging, not one scheduler job per image. Empty policy returns
     // before touching the image table. A completed zero-face receipt counts.
@@ -241,7 +247,11 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
         cmd.Transaction=tx;
         cmd.CommandText="""
             SELECT i.id,i.local_path,i.file_size,i.modified_utc_ticks,i.indexed_utc,
-                   CASE WHEN i.content_sha256 IS NOT NULL THEN hex(i.content_sha256) END
+                   CASE WHEN i.content_sha256 IS NOT NULL THEN hex(i.content_sha256) END,
+                   EXISTS(SELECT 1 FROM metadata_write_receipts m
+                          WHERE m.image_id=i.id AND m.file_size=i.file_size
+                            AND m.modified_utc_ticks=i.modified_utc_ticks
+                            AND m.created_utc_ticks=i.created_utc_ticks)
             FROM images i
             WHERE i.id>$after AND i.import_error IS NULL
               AND NOT EXISTS(SELECT 1 FROM face_analysis a WHERE a.image_id=i.id)
@@ -278,7 +288,11 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
         cmd.Transaction=tx;
         cmd.CommandText="""
             SELECT i.id,i.local_path,i.file_size,i.modified_utc_ticks,i.indexed_utc,
-                   CASE WHEN i.content_sha256 IS NOT NULL THEN hex(i.content_sha256) END
+                   CASE WHEN i.content_sha256 IS NOT NULL THEN hex(i.content_sha256) END,
+                   EXISTS(SELECT 1 FROM metadata_write_receipts m
+                          WHERE m.image_id=i.id AND m.file_size=i.file_size
+                            AND m.modified_utc_ticks=i.modified_utc_ticks
+                            AND m.created_utc_ticks=i.created_utc_ticks)
             FROM images i WHERE i.id=$id AND i.import_error IS NULL
               AND lower(i.extension) IN ('.jpg','.jpeg','.png','.tif','.tiff','.bmp','.webp','.arw','.psd')
               AND NOT EXISTS(SELECT 1 FROM face_analysis a WHERE a.image_id=i.id);
