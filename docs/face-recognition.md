@@ -35,3 +35,15 @@ File relocation into a disabled folder removes its analysis; folder rename
 rebases rules and purges disabled data; backup remapping includes the rules.
 Reanalysis with reconciliation, import and scheduler wiring, and complete
 root ownership transition handling remain separate tasks.
+
+Third foundation step: the portable FaceAnalysisScheduler registers a durable
+recipe in the existing PCasaScheduler. It admits explicit P0 and idle P4
+requests; folder-scoped keyset pages and atomic analysis receipts avoid
+per-image jobs and skip completed work on replay. Source locks are synchronous.
+Old policy revisions retire pending recipes at execution; active deletion
+and idle admission must be wired into the host when the real model adapter
+is available. A manual request can overtake an idle request in the same
+scope. Tests run against the production scheduler with a fake model adapter.
+The desktop composition deliberately does not register or admit face jobs
+until real inference is available. Import handoff, model files, UI and
+reanalysis are not implemented by this step.

@@ -1,9 +1,10 @@
 using PCasa.App.Data;
 using Microsoft.Data.Sqlite;
+using PCasa.App.Services;
 
 internal static class FaceFolderPolicyTests
 {
-    public static void Run(string parent)
+    public static async Task Run(string parent)
     {
         var db = new LocalDatabase(Path.Combine(parent,"face-policy.db"));
         db.Initialize();
@@ -81,6 +82,45 @@ internal static class FaceFolderPolicyTests
         Check(faces.TryBegin(5) is not null,"Canceled analysis remains pending");
         using(var c=db.OpenConnection())
             Check(Count(c,"face_analysis")==3 && Count(c,"face_observations")==2,"No partial or duplicate results");
+
+        // Use the production durable scheduler and a deterministic model
+        // adapter. No inference runtime or source files are required here.
+        Check(faces.Pending(0,64,sibling,false).Count==0,"Scoped pending excludes other folders");
+        Check(faces.Pending(0,64,disabled,false).Single().ImageId==5,"Exact folder scope");
+        var inference=new FakeInference();
+        await using(var scheduler=new PCasaScheduler())
+        {
+            scheduler.EnableDurablePackages(db);
+            var jobs=new FaceAnalysisScheduler(scheduler,faces,inference);
+            await jobs.EnqueueAsync(sibling,false,true).WaitAsync(TimeSpan.FromSeconds(10));
+            Check(inference.Calls==0,"Unrelated folder not analyzed");
+            await jobs.EnqueueAsync(disabled,false,true).WaitAsync(TimeSpan.FromSeconds(10));
+            Check(inference.Calls==1 && faces.TryBegin(5) is null,"P0 durable backfill");
+            await jobs.EnqueueAsync(disabled,false,true).WaitAsync(TimeSpan.FromSeconds(10));
+            Check(inference.Calls==1,"Replay skips zero-face receipt");
+            Check(new DurablePackageJournal(db).Pending().Count==0,"No residual scheduler jobs");
+        }
+        faces.SetFolderEnabled(id,disabled,false);
+        await using(var scheduler=new PCasaScheduler())
+        {
+            scheduler.EnableDurablePackages(db);
+            var jobs=new FaceAnalysisScheduler(scheduler,faces,inference);
+            await jobs.EnqueueAsync(disabled,false,true);
+            Check(inference.Calls==1,"Disabled scope never admitted");
+        }
+    }
+
+    private sealed class FakeInference : IFaceInference
+    {
+        public int Calls { get; private set; }
+        public FaceInferenceResult Analyze(FaceCatalogRepository.AnalysisTicket source,
+            CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            Calls++;
+            return new FaceInferenceResult("test",new byte[32],
+                Array.Empty<FaceCatalogRepository.Observation>());
+        }
     }
 
     private static void AddImage(SqliteConnection c,long root,long id,string path,long? person)

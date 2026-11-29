@@ -1,0 +1,116 @@
+using System.Text.Json;
+using PCasa.App.Data;
+
+namespace PCasa.App.Services;
+
+// The model adapter must validate source identity against the ticket while
+// the source is locked, and fingerprint upright pixels, not file metadata.
+public sealed record FaceInferenceResult(string ModelKey, byte[] PixelFingerprint,
+    IReadOnlyList<FaceCatalogRepository.Observation> Observations);
+
+public interface IFaceInference
+{
+    // Synchronous by design: source leases use a thread-affine Monitor.
+    FaceInferenceResult Analyze(
+        FaceCatalogRepository.AnalysisTicket source, CancellationToken token);
+}
+
+// One reconstructable recipe per admitted scope; no persistent per-image
+// jobs and no additional executor. Catalog receipts are the durable cursor.
+public sealed class FaceAnalysisScheduler
+{
+    public const string RecipeType = "face-analysis-v1";
+    private const int PageSize = 64;
+    private readonly PCasaScheduler _scheduler;
+    private readonly FaceCatalogRepository _catalog;
+    private readonly IFaceInference _inference;
+    private readonly object _admission = new();
+
+    public sealed record Recipe(string? Directory, bool Recursive,
+        long PolicyRevision, bool Manual);
+
+    public FaceAnalysisScheduler(PCasaScheduler scheduler,
+        FaceCatalogRepository catalog, IFaceInference inference)
+    {
+        _scheduler = scheduler;
+        _catalog = catalog;
+        _inference = inference;
+        scheduler.RegisterDurablePackageType(RecipeType, BuildPackage);
+    }
+
+    // Called by the host's existing manual/idle admission coordinator.
+    // A manual request may overtake an idle recipe for the same directory.
+    // The catalog receipts prevent duplicate inference of committed images.
+    public Task EnqueueAsync(string? directory, bool recursive, bool manual,
+        CancellationToken token = default)
+    {
+        if (manual && directory is null)
+            throw new ArgumentException("Manual face analysis requires a directory.",nameof(directory));
+        token.ThrowIfCancellationRequested();
+        lock (_admission)
+        {
+            var policy = _catalog.ReadPolicy();
+            if (!policy.HasEnabledRules ||
+                (directory is not null && !policy.IsEnabled(directory)))
+                return Task.CompletedTask;
+            var recipe = new Recipe(directory is null ? null :
+                FolderExclusionRules.Normalize(directory),recursive,policy.Revision,manual);
+            var payload = JsonSerializer.Serialize(recipe);
+            if (_scheduler.HasActiveDurablePackage(RecipeType,payload))
+                return Task.CompletedTask;
+            var key = "face:analysis:" + Guid.NewGuid().ToString("N");
+            return _scheduler.EnqueueDurableRecipeAsync(key,RecipeType,payload,
+                manual ? SchedulerPriority.ManualAction : SchedulerPriority.Idle,
+                SchedulerWorkKind.CatalogScan,token);
+        }
+    }
+
+    private SchedulerTaskPackage BuildPackage(string key,string payload)
+    {
+        var recipe = JsonSerializer.Deserialize<Recipe>(payload)
+            ?? throw new InvalidDataException("Invalid face analysis recipe.");
+        var package = new SchedulerTaskPackage(key);
+        package.AddStep(token =>
+        {
+            Execute(recipe,token);
+            return Task.CompletedTask;
+        });
+        return package;
+    }
+
+    private void Execute(Recipe recipe,CancellationToken token)
+    {
+        long cursor=0;
+        while (true)
+        {
+            CheckYield(token);
+            if (_catalog.ReadPolicy().Revision != recipe.PolicyRevision) return;
+            var page = _catalog.Pending(cursor,PageSize,recipe.Directory,recipe.Recursive);
+            if (page.Count==0) return;
+            foreach (var ticket in page)
+            {
+                CheckYield(token);
+                if (ticket.PolicyRevision != recipe.PolicyRevision) return;
+                // Do not hold a SQLite write transaction during inference.
+                using (SourceFileLocks.Enter(ticket.LocalPath,token))
+                {
+                    if (_catalog.TryBegin(ticket.ImageId)==ticket)
+                    {
+                        var result=_inference.Analyze(ticket,token);
+                        CheckYield(token);
+                        _catalog.TryComplete(ticket,result.ModelKey,
+                            result.PixelFingerprint,result.Observations,token);
+                    }
+                }
+                cursor=ticket.ImageId;
+            }
+        }
+    }
+
+    private void CheckYield(CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (_scheduler.GracefulShutdownRequested)
+            throw new OperationCanceledException(token);
+    }
+}

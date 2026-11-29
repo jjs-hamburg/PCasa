@@ -219,17 +219,23 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
 
     // Keyset paging, not one scheduler job per image. Empty policy returns
     // before touching the image table. A completed zero-face receipt counts.
-    public IReadOnlyList<AnalysisTicket> Pending(long afterImageId, int limit)
+    public IReadOnlyList<AnalysisTicket> Pending(long afterImageId, int limit,
+        string? directory = null, bool recursive = true)
     {
         if (limit is < 1 or > 1024) throw new ArgumentOutOfRangeException(nameof(limit));
         using var db = database.OpenConnection();
         using var tx = db.BeginTransaction(deferred:true);
         var policy = ReadPolicy(db,tx);
         if (!policy.HasEnabledRules) return Array.Empty<AnalysisTicket>();
+        var scope = directory is null ? null : FolderExclusionRules.Normalize(directory);
         db.CreateFunction<string,long>("face_pending_enabled", path =>
         {
             var parent=Path.GetDirectoryName(path);
-            return parent is not null && policy.IsEnabled(parent) ? 1L : 0L;
+            if (parent is null || !policy.IsEnabled(parent)) return 0L;
+            if (scope is null) return 1L;
+            return (recursive ? FolderExclusionRules.IsAtOrBelow(parent,scope)
+                : string.Equals(FolderExclusionRules.Normalize(parent),scope,
+                    StringComparison.OrdinalIgnoreCase)) ? 1L : 0L;
         });
         using var cmd=db.CreateCommand();
         cmd.Transaction=tx;
