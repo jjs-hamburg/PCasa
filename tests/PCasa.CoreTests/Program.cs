@@ -2,6 +2,13 @@ using PCasa.App.Data;
 using PCasa.App.Models;
 using PCasa.App.Services;
 
+if (args.Contains("--native-face"))
+{
+    IntelFacePipelineTests.RunNative();
+    Console.WriteLine("Native Intel face inference passed.");
+    return;
+}
+
 var directory = Path.Combine(Path.GetTempPath(), "PCasa.CoreTests-" + Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(directory);
 try

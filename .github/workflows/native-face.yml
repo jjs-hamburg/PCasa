@@ -1,0 +1,42 @@
+name: Native Intel Face Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: native-face-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native-face:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      # Python is only an acquisition mechanism for CI, not a PCasa runtime
+      # dependency. All inference below is performed by the C# C-ABI binding.
+      - name: Acquire pinned OpenVINO runtime for testing
+        run: python -m pip install --disable-pip-version-check openvino==2025.4.0
+      - name: Configure native library loader
+        run: python tools/configure_face_ci_runtime.py
+      - name: Download and verify original Intel model files
+        shell: pwsh
+        run: |
+          $destination = Join-Path $env:RUNNER_TEMP 'pcasa-face-models'
+          ./tools/fetch_face_models.ps1 -Destination $destination
+          "PCASA_FACE_MODEL_TEST_DIR=$destination" >> $env:GITHUB_ENV
+      - name: Execute real Intel models through the C ABI
+        run: dotnet run --project tests/PCasa.CoreTests/PCasa.CoreTests.csproj --configuration Release -- --native-face

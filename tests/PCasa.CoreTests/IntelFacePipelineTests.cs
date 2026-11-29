@@ -18,15 +18,33 @@ internal static class IntelFacePipelineTests
         tensors.Empty=true;
         if(pipeline.Analyze(rgb,4,4).Observations.Count!=0)
             throw new Exception("Zero-face detector result.");
+    }
+
+    // Dedicated CI entry point: missing runtime or models is a test failure,
+    // not a silent skip. Run all three native networks independently and
+    // then use the same managed pipeline as the application.
+    public static void RunNative()
+    {
         var nativeDirectory=Environment.GetEnvironmentVariable("PCASA_FACE_MODEL_TEST_DIR");
-        if(!string.IsNullOrWhiteSpace(nativeDirectory))
-        {
-            using var native=new OpenVinoFaceTensors(nativeDirectory);
-            if(native.Detect(new float[3*300*300]).Length!=1400||
-                native.Landmarks(new float[3*48*48]).Length!=10||
-                native.Embed(new float[3*128*128]).Length!=256)
-                throw new Exception("OpenVINO native output contract.");
-        }
+        if(string.IsNullOrWhiteSpace(nativeDirectory)||!Directory.Exists(nativeDirectory))
+            throw new InvalidOperationException("PCASA_FACE_MODEL_TEST_DIR is required.");
+        using var native=new OpenVinoFaceTensors(nativeDirectory);
+        var detector=native.Detect(new float[3*300*300]);
+        var landmarks=native.Landmarks(new float[3*48*48]);
+        var embedding=native.Embed(new float[3*128*128]);
+        if(detector.Length!=1400||landmarks.Length!=10||embedding.Length!=256||
+            detector.Any(v=>!float.IsFinite(v))||landmarks.Any(v=>!float.IsFinite(v))||
+            embedding.Any(v=>!float.IsFinite(v))||embedding.All(v=>v==0))
+            throw new Exception("OpenVINO native output contract.");
+        var pixels=new byte[300*300*3];
+        Array.Fill(pixels,(byte)127);
+        var pipeline=new IntelFacePipeline(native);
+        var result=pipeline.Analyze(pixels,300,300);
+        if(result.PixelFingerprint.Length!=32||result.ModelKey!=IntelFacePipeline.ModelKey)
+            throw new Exception("Native pipeline result.");
+        // Repeated calls and a new runtime instance must be safe.
+        if(!pipeline.Analyze(pixels,300,300).PixelFingerprint.SequenceEqual(result.PixelFingerprint))
+            throw new Exception("Native pixel identity.");
     }
 
     private sealed class Stub : IIntelFaceTensors

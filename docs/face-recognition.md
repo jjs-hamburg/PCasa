@@ -60,3 +60,12 @@ on the loader path. Native execution, runtime redistribution audit, runtime
 packaging, source decoding handoff and host composition are not yet verified.
 The baseline detector scales the entire image to 300x300; small-face tiling
 and threshold calibration on real photo collections remain necessary.
+
+Native verification: a dedicated required-to-execute CI test now acquires
+the exact OpenVINO 2025.4.0 wheel on Windows and Linux and verifies all six
+original FP32 files before running the three C ABI sessions. The wheel is
+a CI acquisition mechanism only; it is not part of the PCasa installer.
+The test fails on missing libraries, models, wrong tensor shape/type or
+non-finite model outputs. This does not yet certify recognition accuracy
+or production redistribution. macOS native verification, final runtime
+packaging, and decoded-pixel handoff are still separate tasks.
