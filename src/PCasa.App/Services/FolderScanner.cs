@@ -113,16 +113,19 @@ public sealed class FolderScanner
     private readonly Func<IImportExifReader> _exifReaderFactory;
     private readonly FolderRepository _folderRepository;
     private readonly BrowseThumbnailProfileRepository _browseProfile;
+    private readonly IntelFacePipeline? _facePipeline;
 
     public FolderScanner(
         ImageCatalogRepository catalog,
         IFolderImportMedia thumbnailCache,
         FolderRepository? folderRepository = null,
         BrowseThumbnailProfileRepository? profileRepository = null,
-        Func<IImportExifReader>? exifReaderFactory = null)
+        Func<IImportExifReader>? exifReaderFactory = null,
+        IntelFacePipeline? facePipeline = null)
     {
         _browseProfile = profileRepository ?? new BrowseThumbnailProfileRepository(new LocalDatabase());
         _catalog = catalog;
+        _facePipeline = facePipeline;
         _thumbnailCache = thumbnailCache;
         _exifReaderFactory = exifReaderFactory ?? (() => new ImageExifReader());
         _folderRepository = folderRepository ?? new FolderRepository(new LocalDatabase());
@@ -207,6 +210,8 @@ public sealed class FolderScanner
                 $"Der einzulesende Ordner ist nicht erreichbar: {scanRoot}");
         }
 
+        var faceCatalog = _facePipeline is null ? null : new FaceCatalogRepository(_catalog.Database);
+        var facePolicy = faceCatalog?.ReadPolicy();
         var preparationClock = Stopwatch.StartNew();
         var progressClock = Stopwatch.StartNew();
         var catalogCountClock = Stopwatch.StartNew();
@@ -753,14 +758,34 @@ public sealed class FolderScanner
                         hashMs = (imageClock?.ElapsedMilliseconds ?? 0) - imageStage;
                         imageStage += hashMs;
                         var renderPath = _thumbnailCache.ResolveSource(mediaPath, cancellationToken);
-                        var thumbnail = _thumbnailCache.CreateOrUpdate(
-                            renderPath,
-                            fingerprint is null ? canonicalPath :
-                                canonicalPath + "|sha256:" + Convert.ToHexString(fingerprint),
-                            fileLength,
-                            modifiedUtcTicks,
-                            originalSourcePath: mediaPath,
-                            cancellationToken: cancellationToken);
+                        var cacheIdentity = fingerprint is null ? canonicalPath :
+                            canonicalPath + "|sha256:" + Convert.ToHexString(fingerprint);
+                        FaceInferenceResult? faceResult = null;
+                        // First import only: existing receipts/manual corrections
+                        // must not be overwritten during content reanalysis.
+                        var shareFacePixels = existing is null &&
+                            facePolicy?.IsEnabled(photoFolderLocalPath) == true &&
+                            _thumbnailCache is IFaceImportMedia &&
+                            (extension.Equals(".jpg",StringComparison.OrdinalIgnoreCase) ||
+                             extension.Equals(".jpeg",StringComparison.OrdinalIgnoreCase) ||
+                             extension.Equals(".png",StringComparison.OrdinalIgnoreCase));
+                        var thumbnail = shareFacePixels
+                            ? ((IFaceImportMedia)_thumbnailCache).CreateOrUpdateWithFacePixels(
+                                renderPath,cacheIdentity,fileLength,modifiedUtcTicks,mediaPath,
+                                (rgb,w,h) =>
+                                {
+                                    try { faceResult = _facePipeline!.Analyze(rgb,w,h,cancellationToken); }
+                                    catch (OperationCanceledException) { throw; }
+                                    catch (Exception ex)
+                                    {
+                                        // Inference failure must not turn a valid
+                                        // photo into an import-error placeholder.
+                                        PCasaDiagnostics.Write("Scan.FaceInference",ex);
+                                    }
+                                },cancellationToken)
+                            : _thumbnailCache.CreateOrUpdate(renderPath,cacheIdentity,fileLength,
+                                modifiedUtcTicks,originalSourcePath:mediaPath,
+                                cancellationToken:cancellationToken);
 
                         cancellationToken.ThrowIfCancellationRequested();
 
@@ -819,6 +844,27 @@ public sealed class FolderScanner
                             // writes and idle cleanup later reclaims orphan bytes.
                             scanSession.FlushPending();
                             packStore.Dispose();
+                        }
+
+                        // Publication follows the ordinary catalog transaction
+                        // and stays inside the original read/source-lock lease.
+                        // If interrupted here, the durable backfill finds it.
+                        if (faceResult is not null && faceCatalog is not null)
+                        {
+                            try
+                            {
+                                if (_catalog.GetImageId(canonicalPath) is long imageId &&
+                                    faceCatalog.TryBegin(imageId) is { } ticket &&
+                                    ticket.PolicyRevision == facePolicy!.Revision &&
+                                    ticket.FileSize == fileLength &&
+                                    ticket.ModifiedUtcTicks == modifiedUtcTicks &&
+                                    ticket.SourceSha256 == (fingerprint is null ? null : Convert.ToHexString(fingerprint)) &&
+                                    string.Equals(ticket.LocalPath,localPath,StringComparison.OrdinalIgnoreCase))
+                                    faceCatalog.TryComplete(ticket,faceResult.ModelKey,
+                                        faceResult.PixelFingerprint,faceResult.Observations,cancellationToken);
+                            }
+                            catch (OperationCanceledException) { throw; }
+                            catch (Exception ex) { PCasaDiagnostics.Write("Scan.FacePublication",ex); }
                         }
 
                         commitMs = (imageClock?.ElapsedMilliseconds ?? 0) - imageStage;

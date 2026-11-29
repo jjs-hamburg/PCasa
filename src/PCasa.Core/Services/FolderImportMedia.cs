@@ -23,6 +23,16 @@ public interface IFolderImportMedia
     bool IsDecodeFailure(Exception exception);
 }
 
+// Optional shared-pixel path. Existing hosts/test doubles need not change.
+// The callback runs synchronously during thumbnail creation and retains no
+// native image object. RGB24 is upright and has a bounded longest edge.
+public interface IFaceImportMedia
+{
+    ThumbnailResult CreateOrUpdateWithFacePixels(string sourcePath,string canonicalPath,
+        long fileSize,long modifiedUtcTicks,string originalSourcePath,
+        Action<byte[],int,int> consume,CancellationToken token);
+}
+
 public interface IImportThumbnailStore : IDisposable
 {
     IReadOnlyList<ImportThumbnailTier> PrepareTiers(string sourcePath,

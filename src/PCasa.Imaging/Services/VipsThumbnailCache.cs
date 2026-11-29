@@ -5,7 +5,7 @@ using NetVips;
 
 namespace PCasa.App.Services;
 
-public class VipsThumbnailCache
+public class VipsThumbnailCache : IFaceImportMedia
 {
     private readonly Func<string, (int Width, int Height)> _psdDimensions;
     private readonly Action<string, byte[], int, CancellationToken> _writePlaceholder;
@@ -113,6 +113,46 @@ public class VipsThumbnailCache
                 File.Delete(temporaryPath);
             }
         }
+    }
+
+    // Explicit opt-in path for new JPEG/PNG imports. One bounded, resident
+    // upright decode feeds the analysis and the ordinary 512px thumbnail.
+    // The scanner's existing NAS snapshot is used unchanged.
+    public ThumbnailResult CreateOrUpdateWithFacePixels(string sourcePath,string canonicalPath,
+        long fileSize,long modifiedUtcTicks,string originalSourcePath,
+        Action<byte[],int,int> consume,CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        NativeImageCachePolicy.EnsureConfigured();
+        using var header=Image.NewFromFile(sourcePath,access:Enums.Access.Sequential);
+        var width=header.Width;
+        var height=header.Height;
+        using var decoded=VipsImageSource.LoadDisplayThumbnail(sourcePath,
+            originalSourcePath,1600,1600,token);
+        using var color=decoded.Colourspace(Enums.Interpretation.Srgb);
+        using var flat=color.HasAlpha()
+            ? color.Flatten(background:new[]{255.0,255.0,255.0}) : color.Copy();
+        using var bytes=flat.Cast(Enums.BandFormat.Uchar,shift:true);
+        bytes.SetProgress(new Progress<int>(_=>{}),token);
+        using var resident=bytes.CopyMemory();
+        token.ThrowIfCancellationRequested();
+        if(resident.Bands!=3) throw new InvalidDataException("Expected three RGB bands.");
+        consume(resident.WriteToMemory<byte>(),resident.Width,resident.Height);
+        token.ThrowIfCancellationRequested();
+        var cachePath=GetCachePath(canonicalPath,fileSize,modifiedUtcTicks,false,false);
+        Directory.CreateDirectory(Path.GetDirectoryName(cachePath)!);
+        var temp=cachePath+"."+Guid.NewGuid().ToString("N")+".tmp.jpg";
+        try
+        {
+            double scale=Math.Min(1.0,ThumbnailSize/(double)Math.Max(resident.Width,resident.Height));
+            using var thumbnail=scale<1 ? resident.Resize(scale) : resident.Copy();
+            thumbnail.SetProgress(new Progress<int>(_=>{}),token);
+            thumbnail.Jpegsave(temp,q:82,optimizeCoding:true,keep:Enums.ForeignKeep.None);
+            token.ThrowIfCancellationRequested();
+            File.Move(temp,cachePath,overwrite:true);
+            return new ThumbnailResult(cachePath,width,height);
+        }
+        finally { if(File.Exists(temp)) File.Delete(temp); }
     }
 
     // A per-file local thumbnail, deliberately distinct from any successful

@@ -69,3 +69,14 @@ The test fails on missing libraries, models, wrong tensor shape/type or
 non-finite model outputs. This does not yet certify recognition accuracy
 or production redistribution. macOS native verification, final runtime
 packaging, and decoded-pixel handoff are still separate tasks.
+
+Shared import pixels: an optional scanner pipeline uses one bounded upright
+RGB decode (1600px maximum) for new JPEG/PNG imports and the ordinary 512px
+thumbnail. The existing local NAS JPEG snapshot is reused. The ordinary
+import commits first, face results publish under the same source lease and
+policy revision, and inference failure does not invalidate a valid photo.
+Existing imports and disabled folders retain the unchanged fast path.
+Native libvips integration tests exercise JPEG/PNG, zero-face receipts,
+original preservation and unchanged reimports. RAW/PSD, additional large
+thumbnail tiers, general backfill decoding, small-face tiling and pixel
+reconciliation need further work. No desktop feature admission yet.

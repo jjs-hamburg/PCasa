@@ -55,11 +55,21 @@ internal static class PortableNativeImagingRegression
         var catalog = new ImageCatalogRepository(database);
         var profiles = new BrowseThumbnailProfileRepository(database);
         var media = new PortableImportMedia(thumbs, packs, Path.Combine(sandbox, "psd"));
-        var scanner = new FolderScanner(catalog, media, roots, profiles);
+        var faceCatalog=new FaceCatalogRepository(database);
+        faceCatalog.SetFolderEnabled(root.Id,originals,true);
+        var fakeFace=new EmptyDetector();
+        var scanner = new FolderScanner(catalog, media, roots, profiles,
+            facePipeline:new IntelFacePipeline(fakeFace));
         var imported = scanner.Scan(root);
         if (imported.Updated != 3 || imported.Failed != 0)
             throw new Exception($"Native import failed: {imported}");
         var jpegId = catalog.GetImageId(jpeg) ?? throw new Exception("Native JPEG not indexed.");
+        if(fakeFace.Calls!=2 || faceCatalog.TryBegin(jpegId) is not null)
+            throw new Exception("Shared native RGB import must complete JPEG/PNG face analysis.");
+        var pngId=catalog.GetImageId(png) ?? throw new Exception("PNG not indexed.");
+        if(faceCatalog.TryBegin(pngId) is not null ||
+            faceCatalog.Pending(0,64).Count!=1)
+            throw new Exception("PSD must remain for separate face backfill.");
         var tags = new TagCatalogOperations(database);
         if (tags.GetKeywords(jpegId)?.Contains("portable native test") != true)
             throw new Exception("Native keywords were not imported.");
@@ -82,7 +92,7 @@ internal static class PortableNativeImagingRegression
         }
 
         var unchanged = scanner.Scan(root);
-        if (unchanged.Updated != 0 || unchanged.Unchanged != 3 || unchanged.Failed != 0)
+        if (unchanged.Updated != 0 || unchanged.Unchanged != 3 || unchanged.Failed != 0 || fakeFace.Calls!=2)
             throw new Exception("Native import rebuilt unchanged originals.");
 
         var placeholder = media.CreateImportErrorPlaceholder(
@@ -98,5 +108,18 @@ internal static class PortableNativeImagingRegression
             throw new Exception("Import created a file alongside an original.");
 
         Console.WriteLine("PASS: native libvips JPEG, PNG, PSD, packed tiers, error preview and ExifTool metadata.");
+    }
+    private sealed class EmptyDetector : IIntelFaceTensors
+    {
+        public int Calls { get; private set; }
+        public float[] Detect(float[] input)
+        {
+            Calls++;
+            if(input.Length!=270000||input.Any(x=>!float.IsFinite(x)))
+                throw new Exception("Shared RGB decode.");
+            var result=new float[1400];result[0]=-1;return result;
+        }
+        public float[] Landmarks(float[] input)=>throw new Exception("No face expected.");
+        public float[] Embed(float[] input)=>throw new Exception("No face expected.");
     }
 }
