@@ -26,3 +26,12 @@ Before exposing the feature, integrate:
   with removal and cache reclamation on deactivation.
 - person tag controls, gallery filter and corrections, then optional read-only
   CardDAV/GEDCOM links. No new UI copy is introduced by the foundation.
+
+Second foundation step: bounded keyset pending pages, admission tickets and
+atomic insert-only completion (including zero-face receipts). The ticket
+checks policy revision and current catalog source identity. Source reads
+must still hold the existing source lock/snapshot during inference.
+File relocation into a disabled folder removes its analysis; folder rename
+rebases rules and purges disabled data; backup remapping includes the rules.
+Reanalysis with reconciliation, import and scheduler wiring, and complete
+root ownership transition handling remain separate tasks.

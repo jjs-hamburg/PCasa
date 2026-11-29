@@ -51,6 +51,36 @@ internal static class FaceFolderPolicyTests
         Check(faces.ReadPolicy().IsEnabled(disabled),"Re-enable");
         using (var c=db.OpenConnection())
             Check(Count(c,"face_analysis")==1,"Re-enable must not resurrect data");
+
+        var pending=faces.Pending(0,2);
+        Check(pending.Select(x=>x.ImageId).SequenceEqual(new long[]{1,2}),"Bounded pending page");
+        Check(faces.Pending(2,2).Select(x=>x.ImageId).SequenceEqual(new long[]{5}),"Keyset skips completed images");
+        var stale=pending[0];
+        faces.SetFolderEnabled(id,disabled,false);
+        faces.SetFolderEnabled(id,disabled,true);
+        var pixelHash=new byte[32];
+        var sample=new FaceCatalogRepository.Observation(0.1,0.1,0.5,0.5,0.9,new float[]{0.1f,0.2f});
+        Check(!faces.TryComplete(stale,"test",pixelHash,new[]{sample}),"Reject result across disable/re-enable");
+        var ticket=faces.TryBegin(1)!;
+        Check(faces.TryComplete(ticket,"test",pixelHash,new[]{sample}),"Commit one observation");
+        Check(!faces.TryComplete(ticket,"test",pixelHash,new[]{sample}),"Duplicate analysis cannot overwrite");
+        var empty=faces.TryBegin(2)!;
+        Check(faces.TryComplete(empty,"test",pixelHash,Array.Empty<FaceCatalogRepository.Observation>()),"Commit zero-face receipt");
+        Check(faces.TryBegin(2) is null,"Zero-face result is complete");
+        var changed=faces.TryBegin(5)!;
+        using(var c=db.OpenConnection())
+            Exec(c,"UPDATE images SET modified_utc_ticks=2 WHERE id=5");
+        Check(!faces.TryComplete(changed,"test",pixelHash,new[]{sample}),"Reject stale source");
+        var canceled=faces.TryBegin(5)!;
+        try
+        {
+            faces.TryComplete(canceled,"test",pixelHash,new[]{sample},new CancellationToken(true));
+            throw new Exception("Canceled analysis succeeded");
+        }
+        catch(OperationCanceledException) { }
+        Check(faces.TryBegin(5) is not null,"Canceled analysis remains pending");
+        using(var c=db.OpenConnection())
+            Check(Count(c,"face_analysis")==3 && Count(c,"face_observations")==2,"No partial or duplicate results");
     }
 
     private static void AddImage(SqliteConnection c,long root,long id,string path,long? person)

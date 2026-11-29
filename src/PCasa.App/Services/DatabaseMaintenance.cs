@@ -550,6 +550,7 @@ public sealed class DatabaseMaintenance
             ("images","local_path",false),
             ("images","canonical_path",true),
             ("excluded_folders","local_path",false),
+            ("face_folder_rules","local_path",false),
             ("created_photo_directories","local_path",false)
         })
         {
@@ -564,6 +565,7 @@ public sealed class DatabaseMaintenance
             ("images","local_path"),
             ("images","canonical_path"),
             ("excluded_folders","local_path"),
+            ("face_folder_rules","local_path"),
             ("created_photo_directories","local_path")
         })
         {

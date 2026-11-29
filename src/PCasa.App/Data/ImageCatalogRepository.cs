@@ -706,6 +706,8 @@ public sealed class CatalogScanSession : IDisposable
             }
         }
 
+        FaceCatalogRepository.ImageLocationChanged(_connection,_transaction!,imageId,destinationPath);
+
         using (var empty = _connection.CreateCommand())
         {
             empty.Transaction = _transaction;

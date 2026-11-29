@@ -75,6 +75,7 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
     {
         private readonly Dictionary<string, bool> _rules;
         public long Revision { get; }
+        public bool HasEnabledRules => _rules.ContainsValue(true);
         internal FolderPolicy(long revision, Dictionary<string,bool> rules)
         {
             Revision = revision;
@@ -154,9 +155,18 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
         cmd.Parameters.AddWithValue("$enabled",enabled ? 1 : 0);
         cmd.ExecuteNonQuery();
 
-        // Only already analysed images are examined, not all catalog images.
-        // The same policy evaluator is used by the scanner and cleanup.
+        var removed = PurgeDisabled(db,tx);
+        tx.Commit();
+        return removed;
+    }
+
+    // Used by catalog transactions which change path identity, without
+    // opening a second writer connection. No original files are accessed.
+    internal static int PurgeDisabled(SqliteConnection db, SqliteTransaction tx)
+    {
         var policy = ReadPolicy(db,tx);
+        using var cmd = db.CreateCommand();
+        cmd.Transaction = tx;
         db.CreateFunction<string?,long>("face_directory_enabled", path =>
         {
             var parent = path is null ? null : Path.GetDirectoryName(path);
@@ -168,8 +178,168 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
                 SELECT a.image_id FROM face_analysis a JOIN images i ON i.id=a.image_id
                 WHERE face_directory_enabled(i.local_path)=0);
             """;
-        var removed = cmd.ExecuteNonQuery();
+        return cmd.ExecuteNonQuery();
+    }
+
+    internal static void FolderPathsChanged(SqliteConnection db, SqliteTransaction tx)
+    {
+        using var cmd = db.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "UPDATE face_policy_state SET revision=revision+1 WHERE id=1";
+        cmd.ExecuteNonQuery();
+        PurgeDisabled(db,tx);
+    }
+
+    internal static void ImageLocationChanged(SqliteConnection db, SqliteTransaction tx,
+        long imageId, string destination)
+    {
+        using var cmd = db.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "SELECT EXISTS(SELECT 1 FROM face_analysis WHERE image_id=$id)";
+        cmd.Parameters.AddWithValue("$id",imageId);
+        if (Convert.ToInt64(cmd.ExecuteScalar()) == 0) return;
+        var directory = Path.GetDirectoryName(destination);
+        if (directory is not null && ReadPolicy(db,tx).IsEnabled(directory)) return;
+        cmd.CommandText = "DELETE FROM face_analysis WHERE image_id=$id";
+        cmd.ExecuteNonQuery();
+    }
+
+    // An analysis ticket binds work to the actual catalog source and the
+    // policy revision at admission. Inference must occur OUTSIDE a write
+    // transaction. Never store an analysis result based on a stale ticket.
+    public sealed record AnalysisTicket(long ImageId, string LocalPath,
+        long FileSize, long ModifiedUtcTicks, string IndexedUtc,
+        long PolicyRevision, string? SourceSha256);
+    public sealed record Observation(double X,double Y,double Width,double Height,
+        double DetectionScore, IReadOnlyList<float> Embedding);
+
+    private static AnalysisTicket ReadTicket(SqliteDataReader row, long revision)
+        => new(row.GetInt64(0),row.GetString(1),row.GetInt64(2),row.GetInt64(3),
+            row.GetString(4),revision,row.IsDBNull(5) ? null : row.GetString(5));
+
+    // Keyset paging, not one scheduler job per image. Empty policy returns
+    // before touching the image table. A completed zero-face receipt counts.
+    public IReadOnlyList<AnalysisTicket> Pending(long afterImageId, int limit)
+    {
+        if (limit is < 1 or > 1024) throw new ArgumentOutOfRangeException(nameof(limit));
+        using var db = database.OpenConnection();
+        using var tx = db.BeginTransaction(deferred:true);
+        var policy = ReadPolicy(db,tx);
+        if (!policy.HasEnabledRules) return Array.Empty<AnalysisTicket>();
+        db.CreateFunction<string,long>("face_pending_enabled", path =>
+        {
+            var parent=Path.GetDirectoryName(path);
+            return parent is not null && policy.IsEnabled(parent) ? 1L : 0L;
+        });
+        using var cmd=db.CreateCommand();
+        cmd.Transaction=tx;
+        cmd.CommandText="""
+            SELECT i.id,i.local_path,i.file_size,i.modified_utc_ticks,i.indexed_utc,
+                   CASE WHEN i.content_sha256 IS NOT NULL THEN hex(i.content_sha256) END
+            FROM images i
+            WHERE i.id>$after AND i.import_error IS NULL
+              AND NOT EXISTS(SELECT 1 FROM face_analysis a WHERE a.image_id=i.id)
+              AND lower(i.extension) IN ('.jpg','.jpeg','.png','.tif','.tiff','.bmp','.webp','.arw','.psd')
+              AND face_pending_enabled(i.local_path)=1
+            ORDER BY i.id LIMIT $limit;
+            """;
+        cmd.Parameters.AddWithValue("$after",afterImageId);
+        cmd.Parameters.AddWithValue("$limit",limit);
+        var result=new List<AnalysisTicket>();
+        using (var row=cmd.ExecuteReader())
+            while(row.Read()) result.Add(ReadTicket(row,policy.Revision));
         tx.Commit();
-        return removed;
+        return result;
+    }
+
+    // Also usable by the import path after its existing image commit,
+    // while the scanner still owns the source snapshot.
+    public AnalysisTicket? TryBegin(long imageId)
+    {
+        using var db=database.OpenConnection();
+        using var tx=db.BeginTransaction(deferred:true);
+        var policy=ReadPolicy(db,tx);
+        if (!policy.HasEnabledRules) return null;
+        var ticket=ReadCurrentTicket(db,tx,imageId,policy);
+        tx.Commit();
+        return ticket;
+    }
+
+    private static AnalysisTicket? ReadCurrentTicket(SqliteConnection db,
+        SqliteTransaction tx,long imageId,FolderPolicy policy)
+    {
+        using var cmd=db.CreateCommand();
+        cmd.Transaction=tx;
+        cmd.CommandText="""
+            SELECT i.id,i.local_path,i.file_size,i.modified_utc_ticks,i.indexed_utc,
+                   CASE WHEN i.content_sha256 IS NOT NULL THEN hex(i.content_sha256) END
+            FROM images i WHERE i.id=$id AND i.import_error IS NULL
+              AND lower(i.extension) IN ('.jpg','.jpeg','.png','.tif','.tiff','.bmp','.webp','.arw','.psd')
+              AND NOT EXISTS(SELECT 1 FROM face_analysis a WHERE a.image_id=i.id);
+            """;
+        cmd.Parameters.AddWithValue("$id",imageId);
+        using var row=cmd.ExecuteReader();
+        if(!row.Read()) return null;
+        var ticket=ReadTicket(row,policy.Revision);
+        var directory=Path.GetDirectoryName(ticket.LocalPath);
+        return directory is not null && policy.IsEnabled(directory) ? ticket : null;
+    }
+
+    // Initial analysis is insert-only. Future reanalysis needs a separate
+    // reconciliation path for manually corrected observations; never
+    // destroy those corrections as a side effect of a duplicate job.
+    public bool TryComplete(AnalysisTicket ticket,string modelKey,
+        byte[] pixelFingerprint,IReadOnlyList<Observation> observations,
+        CancellationToken token=default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(modelKey);
+        if(pixelFingerprint.Length!=32) throw new ArgumentException("Expected SHA-256 pixel fingerprint.",nameof(pixelFingerprint));
+        foreach(var face in observations)
+        {
+            if(!double.IsFinite(face.X)||!double.IsFinite(face.Y)||
+                !double.IsFinite(face.Width)||!double.IsFinite(face.Height)||
+                !double.IsFinite(face.DetectionScore)||face.X<0||face.Y<0||
+                face.Width<=0||face.Height<=0||face.X+face.Width>1.000001||
+                face.Y+face.Height>1.000001||face.DetectionScore<0||face.DetectionScore>1||
+                face.Embedding.Count==0||face.Embedding.Any(x=>!float.IsFinite(x)))
+                throw new ArgumentException("Invalid face observation.",nameof(observations));
+        }
+        token.ThrowIfCancellationRequested();
+        using var db=database.OpenConnection();
+        using var tx=db.BeginTransaction();
+        var policy=ReadPolicy(db,tx);
+        if(ticket!=ReadCurrentTicket(db,tx,ticket.ImageId,policy)) return false;
+        using var cmd=db.CreateCommand();
+        cmd.Transaction=tx;
+        cmd.CommandText="INSERT INTO face_analysis VALUES($id,$model,$pixels,$now)";
+        cmd.Parameters.AddWithValue("$id",ticket.ImageId);
+        cmd.Parameters.AddWithValue("$model",modelKey);
+        cmd.Parameters.AddWithValue("$pixels",pixelFingerprint);
+        cmd.Parameters.AddWithValue("$now",DateTime.UtcNow.ToString("O"));
+        cmd.ExecuteNonQuery();
+        foreach(var face in observations)
+        {
+            token.ThrowIfCancellationRequested();
+            // Fixed little-endian IEEE754 float representation on all hosts.
+            var bytes=new byte[checked(face.Embedding.Count*4)];
+            for(var n=0;n<face.Embedding.Count;n++)
+                System.Buffers.Binary.BinaryPrimitives.WriteSingleLittleEndian(bytes.AsSpan(n*4,4),face.Embedding[n]);
+            cmd.Parameters.Clear();
+            cmd.CommandText="""
+                INSERT INTO face_observations(image_id,x,y,width,height,detection_score,embedding)
+                VALUES($id,$x,$y,$w,$h,$score,$embedding);
+                """;
+            cmd.Parameters.AddWithValue("$id",ticket.ImageId);
+            cmd.Parameters.AddWithValue("$x",face.X);
+            cmd.Parameters.AddWithValue("$y",face.Y);
+            cmd.Parameters.AddWithValue("$w",face.Width);
+            cmd.Parameters.AddWithValue("$h",face.Height);
+            cmd.Parameters.AddWithValue("$score",face.DetectionScore);
+            cmd.Parameters.AddWithValue("$embedding",bytes);
+            cmd.ExecuteNonQuery();
+        }
+        token.ThrowIfCancellationRequested();
+        tx.Commit();
+        return true;
     }
 }

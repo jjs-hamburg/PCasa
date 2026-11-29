@@ -232,6 +232,7 @@ public sealed class CatalogRenameService(LocalDatabase database)
                 Path.GetFileName(Path.TrimEndingDirectorySeparator(targetPath)));
             folderName.ExecuteNonQuery();
         }
+        FaceCatalogRepository.FolderPathsChanged(db,tx);
         // Mark the SQLite part complete IN THE SAME transaction as every
         // path rewrite. Recovery can then finish Undo / appearance without
         // mistakenly replaying a previously committed path change.
