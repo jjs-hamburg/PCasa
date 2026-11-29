@@ -1,0 +1,311 @@
+using Microsoft.Data.Sqlite;
+
+namespace PCasa.App.Data;
+
+public enum FaceAssignmentState { Automatic=0, Confirmed=1, Corrected=2, Ignored=3 }
+
+// All manual decisions operate on face IDs, never entire photos, and are
+// catalog transactions. The regular tag service remains the sole writer of
+// image tags. A registered person may exist without a single detected face.
+public sealed class FacePersonOperations(LocalDatabase database)
+{
+    public sealed record Person(long Id,string? Tag,string? GivenName,string? FamilyName,
+        long FaceCount,long ImageCount,long? RepresentativeFaceId);
+    public sealed record Face(long Id,long ImageId,long? PersonId,FaceAssignmentState State,
+        double X,double Y,double Width,double Height);
+    public sealed record Selection(long FaceId,long? ExpectedPersonId,FaceAssignmentState ExpectedState);
+
+    // Name an unknown group or register a person without photos. The same
+    // case-insensitive tag always maps to one registered identity. Naming
+    // never implicitly merges an unrelated existing group.
+    public long Register(string tag,string? givenName=null,string? familyName=null,
+        long? unknownGroupId=null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tag);
+        tag=tag.Trim();
+        var key=tag.ToUpperInvariant();
+        using var db=database.OpenConnection();
+        using var tx=db.BeginTransaction();
+        using var cmd=Command(db,tx,"SELECT id FROM face_people WHERE tag_key=$key",("$key",key));
+        var existing=cmd.ExecuteScalar();
+        if(existing is not null)
+        {
+            var id=Convert.ToInt64(existing);
+            if(unknownGroupId is not null&&unknownGroupId!=id)
+                throw new InvalidOperationException("Person already exists; use explicit merge.");
+            tx.Commit();return id;
+        }
+        cmd.Parameters.Clear();
+        cmd.CommandText=unknownGroupId is null
+            ? "INSERT INTO face_people(tag_key,tag,given_name,family_name) VALUES($key,$tag,$given,$family) RETURNING id"
+            : "UPDATE face_people SET tag_key=$key,tag=$tag,given_name=$given,family_name=$family WHERE id=$id AND tag_key IS NULL RETURNING id";
+        cmd.Parameters.AddWithValue("$key",key);
+        cmd.Parameters.AddWithValue("$tag",tag);
+        cmd.Parameters.AddWithValue("$given",Clean(givenName));
+        cmd.Parameters.AddWithValue("$family",Clean(familyName));
+        if(unknownGroupId is long group)cmd.Parameters.AddWithValue("$id",group);
+        var result=cmd.ExecuteScalar()??throw new InvalidOperationException("Unknown group no longer exists.");
+        // Naming a group does not certify every automatic assignment.
+        tx.Commit();return Convert.ToInt64(result);
+    }
+
+    public bool SetNameParts(long personId,string? givenName,string? familyName)
+    {
+        using var db=database.OpenConnection();
+        using var cmd=db.CreateCommand();
+        cmd.CommandText="UPDATE face_people SET given_name=$given,family_name=$family WHERE id=$id AND tag_key IS NOT NULL";
+        cmd.Parameters.AddWithValue("$id",personId);
+        cmd.Parameters.AddWithValue("$given",Clean(givenName));
+        cmd.Parameters.AddWithValue("$family",Clean(familyName));
+        return cmd.ExecuteNonQuery()==1;
+    }
+
+    // Pages for the gallery person filter. No embeddings or original images
+    // are loaded. Unnamed groups and registered people use the same IDs.
+    public IReadOnlyList<Person> People(long afterId=0,int limit=128,bool? known=null)
+    {
+        CheckLimit(limit);
+        using var db=database.OpenConnection();
+        using var cmd=db.CreateCommand();
+        cmd.CommandText="""
+            SELECT p.id,p.tag,p.given_name,p.family_name,
+                   (SELECT COUNT(*) FROM face_observations f WHERE f.person_id=p.id AND f.assignment_state!=3),
+                   (SELECT COUNT(DISTINCT image_id) FROM face_observations f WHERE f.person_id=p.id AND f.assignment_state!=3),
+                   (SELECT f.id FROM face_observations f WHERE f.person_id=p.id AND f.assignment_state!=3
+                    ORDER BY (f.assignment_state IN (1,2)) DESC,f.detection_score DESC,f.id LIMIT 1)
+            FROM face_people p WHERE p.id>$after AND
+                ($known IS NULL OR (p.tag_key IS NOT NULL)=$known)
+            ORDER BY p.id LIMIT $limit;
+            """;
+        cmd.Parameters.AddWithValue("$after",afterId);
+        cmd.Parameters.AddWithValue("$limit",limit);
+        cmd.Parameters.AddWithValue("$known",known is null?DBNull.Value:(object)(known.Value?1:0));
+        var result=new List<Person>();
+        using var row=cmd.ExecuteReader();
+        while(row.Read())result.Add(new(row.GetInt64(0),OptionalString(row,1),
+            OptionalString(row,2),OptionalString(row,3),row.GetInt64(4),row.GetInt64(5),
+            row.IsDBNull(6)?null:row.GetInt64(6)));
+        return result;
+    }
+
+    public IReadOnlyList<Face> Faces(long personId,long afterFaceId=0,int limit=128)
+    {
+        CheckLimit(limit);
+        using var db=database.OpenConnection();
+        using var cmd=db.CreateCommand();
+        cmd.CommandText="""
+            SELECT id,image_id,person_id,assignment_state,x,y,width,height
+            FROM face_observations WHERE person_id=$id AND id>$after AND assignment_state!=3
+            ORDER BY id LIMIT $limit
+            """;
+        cmd.Parameters.AddWithValue("$id",personId);
+        cmd.Parameters.AddWithValue("$after",afterFaceId);
+        cmd.Parameters.AddWithValue("$limit",limit);
+        var result=new List<Face>();
+        using var row=cmd.ExecuteReader();
+        while(row.Read())result.Add(ReadFace(row));
+        return result;
+    }
+
+    public IReadOnlyList<Face> ImageFaces(long imageId)
+    {
+        using var db=database.OpenConnection();
+        using var cmd=db.CreateCommand();
+        cmd.CommandText="""
+            SELECT id,image_id,person_id,assignment_state,x,y,width,height
+            FROM face_observations WHERE image_id=$id ORDER BY id
+            """;
+        cmd.Parameters.AddWithValue("$id",imageId);
+        var result=new List<Face>();
+        using var row=cmd.ExecuteReader();
+        while(row.Read())result.Add(ReadFace(row));
+        return result;
+    }
+
+    public IReadOnlyList<long> ImageIds(long personId,long afterImageId=0,int limit=256)
+    {
+        CheckLimit(limit);
+        using var db=database.OpenConnection();
+        using var cmd=db.CreateCommand();
+        cmd.CommandText="""
+            SELECT DISTINCT image_id FROM face_observations
+            WHERE person_id=$id AND image_id>$after AND assignment_state!=3
+            ORDER BY image_id LIMIT $limit
+            """;
+        cmd.Parameters.AddWithValue("$id",personId);
+        cmd.Parameters.AddWithValue("$after",afterImageId);
+        cmd.Parameters.AddWithValue("$limit",limit);
+        var result=new List<long>();
+        using var row=cmd.ExecuteReader();
+        while(row.Read())result.Add(row.GetInt64(0));
+        return result;
+    }
+
+    public int Confirm(IReadOnlyCollection<Selection> selection,CancellationToken token=default)
+        => Change(selection,Mode.Confirm,null,token);
+    public int Assign(IReadOnlyCollection<Selection> selection,long personId,CancellationToken token=default)
+        => Change(selection,Mode.Assign,personId,token);
+    // Each rejected observation becomes an independent unknown identity:
+    // rejecting several faces does not assert that they depict one person.
+    public int Reject(IReadOnlyCollection<Selection> selection,CancellationToken token=default)
+        => Change(selection,Mode.Reject,null,token);
+    public int Ignore(IReadOnlyCollection<Selection> selection,CancellationToken token=default)
+        => Change(selection,Mode.Ignore,null,token);
+
+    private enum Mode { Confirm,Assign,Reject,Ignore }
+    private int Change(IReadOnlyCollection<Selection> selection,Mode mode,long? target,
+        CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if(selection.Count==0)return 0;
+        if(selection.Select(x=>x.FaceId).Distinct().Count()!=selection.Count)
+            throw new ArgumentException("Duplicate selected face.",nameof(selection));
+        using var db=database.OpenConnection();
+        using var tx=db.BeginTransaction();
+        if(target is long person)RequirePerson(db,tx,person);
+        foreach(var item in selection)
+        {
+            token.ThrowIfCancellationRequested();
+            using var read=Command(db,tx,
+                "SELECT person_id,assignment_state FROM face_observations WHERE id=$id",("$id",item.FaceId));
+            using(var row=read.ExecuteReader())
+            {
+                if(!row.Read()||(row.IsDBNull(0)?(long?)null:row.GetInt64(0))!=item.ExpectedPersonId||
+                    row.GetInt64(1)!=(long)item.ExpectedState)
+                    throw new InvalidOperationException("Face selection is stale.");
+            }
+            long? next=target;
+            var state=FaceAssignmentState.Corrected;
+            switch(mode)
+            {
+                case Mode.Confirm:
+                    if(item.ExpectedPersonId is null||item.ExpectedState==FaceAssignmentState.Ignored)
+                        throw new InvalidOperationException("No assigned face to confirm.");
+                    next=item.ExpectedPersonId;
+                    state=FaceAssignmentState.Confirmed;
+                    break;
+                case Mode.Reject:
+                    if(item.ExpectedPersonId is null)
+                        throw new InvalidOperationException("No assigned face to reject.");
+                    using(var create=Command(db,tx,"INSERT INTO face_people(tag_key,tag) VALUES(NULL,NULL) RETURNING id"))
+                        next=Convert.ToInt64(create.ExecuteScalar());
+                    break;
+                case Mode.Ignore:
+                    next=null;state=FaceAssignmentState.Ignored;break;
+            }
+            if(item.ExpectedPersonId is long old&&old!=next)
+            {
+                using var rejected=Command(db,tx,
+                    "INSERT OR IGNORE INTO face_rejected_assignments VALUES($face,$person)",
+                    ("$face",item.FaceId),("$person",old));
+                rejected.ExecuteNonQuery();
+            }
+            if(next is long assigned)
+            {
+                using var clear=Command(db,tx,
+                    "DELETE FROM face_rejected_assignments WHERE face_id=$face AND person_id=$person",
+                    ("$face",item.FaceId),("$person",assigned));
+                clear.ExecuteNonQuery();
+            }
+            using var update=Command(db,tx,
+                "UPDATE face_observations SET person_id=$person,assignment_state=$state WHERE id=$face",
+                ("$person",(object?)next??DBNull.Value),("$state",(int)state),("$face",item.FaceId));
+            update.ExecuteNonQuery();
+            // Index buckets describe the embedding, not the group. Ignored
+            // observations are excluded by the vector query's state guard.
+            if(next is not null)
+                EnsureIndexed(db,tx,item.FaceId);
+            if(item.ExpectedPersonId is long previous&&previous!=next)
+                DeleteEmptyUnknown(db,tx,previous);
+        }
+        token.ThrowIfCancellationRequested();
+        tx.Commit();return selection.Count;
+    }
+
+    // Only an unknown source may be merged here. A registered source may
+    // carry a distinct tag and external identity, so never silently discard it.
+    // A deliberate manual assignment may represent a collage/reflection.
+    public int MergeUnknown(long sourceId,long targetId,CancellationToken token=default)
+    {
+        if(sourceId==targetId)return 0;
+        token.ThrowIfCancellationRequested();
+        using var db=database.OpenConnection();
+        using var tx=db.BeginTransaction();
+        RequirePerson(db,tx,targetId);
+        using(var source=Command(db,tx,
+            "SELECT EXISTS(SELECT 1 FROM face_people WHERE id=$id AND tag_key IS NULL)",("$id",sourceId)))
+            if(Convert.ToInt64(source.ExecuteScalar())==0)
+                throw new InvalidOperationException("Source must be an unknown person.");
+        // Preserve rejections of the source as rejections of the merged
+        // identity except where an explicit assignment now takes precedence.
+        using(var reject=Command(db,tx,"""
+            INSERT OR IGNORE INTO face_rejected_assignments(face_id,person_id)
+            SELECT face_id,$target FROM face_rejected_assignments WHERE person_id=$source;
+            """,("$source",sourceId),("$target",targetId)))reject.ExecuteNonQuery();
+        using(var update=Command(db,tx,"""
+            UPDATE face_observations SET person_id=$target,assignment_state=2
+            WHERE person_id=$source AND assignment_state!=3;
+            """,("$source",sourceId),("$target",targetId)))
+        {
+            int count=update.ExecuteNonQuery();
+            using(var clear=Command(db,tx,"""
+                DELETE FROM face_rejected_assignments WHERE person_id=$target AND face_id IN
+                    (SELECT id FROM face_observations WHERE person_id=$target);
+                """,("$target",targetId)))clear.ExecuteNonQuery();
+            DeleteEmptyUnknown(db,tx,sourceId);
+            token.ThrowIfCancellationRequested();
+            tx.Commit();return count;
+        }
+    }
+
+    private static void EnsureIndexed(SqliteConnection db,SqliteTransaction tx,long faceId)
+    {
+        using var cmd=Command(db,tx,"""
+            SELECT a.model_key,f.embedding FROM face_observations f
+            JOIN face_analysis a ON a.image_id=f.image_id
+            WHERE f.id=$id AND NOT EXISTS(SELECT 1 FROM face_vector_buckets b WHERE b.face_id=f.id)
+            """,("$id",faceId));
+        string model;byte[] embedding;
+        using(var row=cmd.ExecuteReader())
+        {
+            if(!row.Read())return;
+            model=row.GetString(0);embedding=(byte[])row.GetValue(1);
+        }
+        if(embedding.Length!=256*4)return;
+        var vector=new float[256];
+        for(int i=0;i<vector.Length;i++)
+            vector[i]=System.Buffers.Binary.BinaryPrimitives.ReadSingleLittleEndian(embedding.AsSpan(i*4,4));
+        FaceVectorGrouping.Index(db,tx,faceId,model,vector);
+    }
+
+    private static void DeleteEmptyUnknown(SqliteConnection db,SqliteTransaction tx,long id)
+    {
+        using var cmd=Command(db,tx,"""
+            DELETE FROM face_people WHERE id=$id AND tag_key IS NULL
+              AND NOT EXISTS(SELECT 1 FROM face_observations WHERE person_id=$id);
+            """,("$id",id));
+        cmd.ExecuteNonQuery();
+    }
+    private static void RequirePerson(SqliteConnection db,SqliteTransaction tx,long id)
+    {
+        using var cmd=Command(db,tx,"SELECT EXISTS(SELECT 1 FROM face_people WHERE id=$id)",("$id",id));
+        if(Convert.ToInt64(cmd.ExecuteScalar())==0)
+            throw new InvalidOperationException("Person no longer exists.");
+    }
+    private static SqliteCommand Command(SqliteConnection db,SqliteTransaction tx,string sql,
+        params (string Key,object Value)[] parameters)
+    {
+        var cmd=db.CreateCommand();cmd.Transaction=tx;cmd.CommandText=sql;
+        foreach(var p in parameters)cmd.Parameters.AddWithValue(p.Key,p.Value);
+        return cmd;
+    }
+    private static Face ReadFace(SqliteDataReader r)=>new(r.GetInt64(0),r.GetInt64(1),
+        r.IsDBNull(2)?null:r.GetInt64(2),(FaceAssignmentState)r.GetInt32(3),
+        r.GetDouble(4),r.GetDouble(5),r.GetDouble(6),r.GetDouble(7));
+    private static string? OptionalString(SqliteDataReader r,int i)=>r.IsDBNull(i)?null:r.GetString(i);
+    private static object Clean(string? value)=>string.IsNullOrWhiteSpace(value)?DBNull.Value:value.Trim();
+    private static void CheckLimit(int limit)
+    {
+        if(limit is <1 or >1024)throw new ArgumentOutOfRangeException(nameof(limit));
+    }
+}

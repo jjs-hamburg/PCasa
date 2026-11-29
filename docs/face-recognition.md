@@ -107,3 +107,16 @@ identities. Foreign-key cascades erase the vector index on deletion.
 The thresholds are provisional, and approximate candidate retrieval,
 large-library timings, recall, manual correction operations and rebuilding
 previous unassigned observations need testing/work before exposure.
+
+Manual person operations: stable named/unknown IDs, explicit naming and
+case-insensitive tag identity, structured name parts, paged recognition
+projections, confirmation, rejection into separate unknown groups, ignore,
+reassignment and explicit unknown-group merge. Batch changes validate the
+selected face identity and state, then commit or roll back together.
+Normal image tags remain independent; naming alone does not certify all
+automatic observations. A registered source cannot be merged by the
+unknown-group operation (distinct tags/external links must not be lost).
+Manual assignments may deliberately override the automatic same-image guard.
+Rejected identities are recorded while they exist, and automatic grouping
+never rewrites existing observations. Reanalysis reconciliation must consume
+these decisions; this step does not implement reanalysis or UI controls.

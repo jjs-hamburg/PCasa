@@ -19,6 +19,7 @@ try
     await FaceFolderPolicyTests.Run(directory);
     IntelFacePipelineTests.Run();
     FaceGroupingTests.Run(directory);
+    FacePersonOperationsTests.Run(directory);
     using (var connection = database.OpenConnection())
     using (var command = connection.CreateCommand())
     {

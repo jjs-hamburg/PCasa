@@ -1,0 +1,85 @@
+using PCasa.App.Data;
+
+internal static class FacePersonOperationsTests
+{
+    public static void Run(string parent)
+    {
+        var db=new LocalDatabase(Path.Combine(parent,"face-people.db"));
+        db.Initialize();
+        var root=Path.Combine(parent,"person-photos");Directory.CreateDirectory(root);
+        var folders=new FolderRepository(db);folders.Add(root);
+        var owner=folders.GetAll().Single().Id;
+        var catalog=new FaceCatalogRepository(db);
+        catalog.SetFolderEnabled(owner,root,true);
+        using(var c=db.OpenConnection())
+        {
+            for(int i=1;i<=4;i++)
+            {
+                using var cmd=c.CreateCommand();
+                cmd.CommandText="""
+                    INSERT INTO images(id,folder_id,local_path,canonical_path,file_name,extension,
+                        file_size,modified_utc_ticks,width,height,thumbnail_path,indexed_utc)
+                    VALUES($id,$owner,$path,$path,$name,'.jpg',1,1,100,100,'','now');
+                    """;
+                cmd.Parameters.AddWithValue("$id",i);
+                cmd.Parameters.AddWithValue("$owner",owner);
+                cmd.Parameters.AddWithValue("$path",Path.Combine(root,i+".jpg"));
+                cmd.Parameters.AddWithValue("$name",i+".jpg");
+                cmd.ExecuteNonQuery();
+            }
+            using var tags=c.CreateCommand();
+            tags.CommandText="INSERT INTO image_tags VALUES(1,'Existing',1)";
+            tags.ExecuteNonQuery();
+        }
+        var a=Enumerable.Repeat(1f/16,256).ToArray();
+        var b=a.Select(x=>-x).ToArray();
+        for(int i=1;i<=4;i++)
+        {
+            var vector=i==3?b:a;
+            var observation=new FaceCatalogRepository.Observation(0.1,0.1,0.5,0.5,0.9,vector);
+            Check(catalog.TryComplete(catalog.TryBegin(i)!,"test",new byte[32],new[]{observation}),"Analyze");
+        }
+        var ops=new FacePersonOperations(db);
+        var groups=ops.People(known:false);
+        Check(groups.Count==2,"Unknown groups");
+        var group=groups.Single(x=>x.ImageCount==3);
+        var other=groups.Single(x=>x.ImageCount==1);
+        var named=ops.Register(" Anna ","Anna","Meyer",group.Id);
+        Check(named==group.Id&&ops.Register("anna")==named&&ops.People(known:true).Single().Tag=="Anna","Naming and tag identity");
+        var faces=ops.Faces(named);
+        Check(faces.All(x=>x.State==FaceAssignmentState.Automatic),"Naming does not confirm all faces");
+        FacePersonOperations.Selection Sel(FacePersonOperations.Face f)=>new(f.Id,f.PersonId,f.State);
+        ops.Confirm(new[]{Sel(faces[0])});
+        ops.Reject(new[]{Sel(faces[1])});
+        var rejected=ops.ImageFaces(faces[1].ImageId).Single();
+        Check(rejected.PersonId!=named&&rejected.State==FaceAssignmentState.Corrected,"Rejected face separate");
+        var fresh=new FacePersonOperations(db);
+        Check(fresh.ImageIds(named).SequenceEqual(new long[]{1,4}),"Recognition filter independent of tags");
+        bool stale=false;
+        try { fresh.Assign(new[]{Sel(rejected),Sel(faces[0])},other.Id); }
+        catch(InvalidOperationException){stale=true;}
+        Check(stale&&fresh.ImageFaces(rejected.ImageId).Single()==rejected,"Stale multi-edit rolls back");
+        fresh.Assign(new[]{Sel(rejected)},other.Id);
+        Check(fresh.People(known:false).Count==1,"Orphan unknown removed");
+        Check(fresh.MergeUnknown(other.Id,named)==2&&fresh.ImageIds(named).Count==4,"Explicit merge");
+        var ignored=fresh.ImageFaces(3).Single();
+        fresh.Ignore(new[]{Sel(ignored)});
+        ignored=fresh.ImageFaces(3).Single();
+        Check(ignored.PersonId is null&&ignored.State==FaceAssignmentState.Ignored&&fresh.ImageIds(named).Count==3,"Ignore persists");
+        fresh.Assign(new[]{Sel(ignored)},named);
+        Check(fresh.ImageIds(named).Count==4,"Explicit correction overrides ignore");
+        Check(fresh.SetNameParts(named,"Anna","Meyer")&&fresh.People(known:true).Single().FamilyName=="Meyer","Structured names");
+        using(var c=db.OpenConnection())
+        using(var cmd=c.CreateCommand())
+        {
+            cmd.CommandText="SELECT keywords FROM image_tags WHERE image_id=1";
+            Check((string?)cmd.ExecuteScalar()=="Existing","Original tag projection untouched");
+        }
+        catalog.SetFolderEnabled(owner,root,false);
+        Check(fresh.People().Single().Id==named&&fresh.ImageIds(named).Count==0,"Named person survives disable");
+    }
+    private static void Check(bool condition,string message)
+    {
+        if(!condition)throw new Exception("Face person operations: "+message);
+    }
+}
