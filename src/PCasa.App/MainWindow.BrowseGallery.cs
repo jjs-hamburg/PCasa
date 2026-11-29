@@ -826,7 +826,7 @@ public partial class MainWindow
             _selectedImageIds.Clear();
             _activePhotoFolderId = null;
             BrowseSurface.SetSelection(_selectedImageIds);
-            SelectionText.Text = "Auswahl: 0";
+            UpdateGalleryInformation();
             UpdateComparisonButtons();
             _ = UpdateSidebarContentAsync();
             EmptyPanel.Visibility = Visibility.Visible;
@@ -1064,7 +1064,7 @@ public partial class MainWindow
         if (string.IsNullOrWhiteSpace(TagSearchBox.Text) && !DateFilterActive && !AttributeFilterActive)
             if (!_isScanning && !_manualScanRunning && _visibleManualWindow is null)
             StatusText.Text = UiLanguage.Format("{0:N0} Bilder", imageCount);
-        SelectionText.Text = UiLanguage.Format("Auswahl: {0:N0}", _selectedImageIds.Count);
+        UpdateGalleryInformation();
     }
 
     private void PublishStartupGalleryOnce()
@@ -2195,7 +2195,7 @@ public partial class MainWindow
     private void ApplyGallerySelection()
     {
         BrowseSurface.SetSelection(_selectedImageIds);
-        SelectionText.Text = UiLanguage.Format("Auswahl: {0:N0}", _selectedImageIds.Count);
+        UpdateGalleryInformation();
         UpdateComparisonButtons();
         _ = UpdateSidebarContentAsync();
     }

@@ -40,12 +40,6 @@ internal sealed class RawOutputWindow : Window
             if (System.IO.Directory.Exists(path.Text)) picker.InitialDirectory = path.Text;
             if (picker.ShowDialog(this) == true) { path.Text = picker.FolderName; modes[2].IsChecked = true; }
         };
-        panel.Children.Add(new TextBlock { Text = UiLanguage.T("Wenn Zieldateien bereits vorhanden sind:"),
-            Margin = new Thickness(0, 14, 0, 4) });
-        var conflict = new ComboBox { ItemsSource = new[] { UiLanguage.T("Überspringen"),
-            UiLanguage.T("Überschreiben"), UiLanguage.T("Als Kopie speichern") },
-            SelectedIndex = Enum.IsDefined(previous.Collision) ? (int)previous.Collision : 0 };
-        panel.Children.Add(conflict);
         var buttons = new StackPanel { Orientation = Orientation.Horizontal,
             HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 16, 0, 0) };
         var ok = new Button { Content = UiLanguage.T("Speichern"), IsDefault = true, MinWidth = 100 };
@@ -60,7 +54,7 @@ internal sealed class RawOutputWindow : Window
         ok.Click += (_, _) =>
         {
             Selection = new RawOutputOptions((RawOutputLocation)Array.FindIndex(modes, m => m.IsChecked == true),
-                path.Text, (RawOutputCollision)conflict.SelectedIndex);
+                path.Text);
             DialogResult = true;
         };
     }

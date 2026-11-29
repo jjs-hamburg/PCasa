@@ -221,8 +221,8 @@
         </Style>
         <Style x:Key="PcasaFolderIconButtonStyle" TargetType="Button"
                BasedOn="{StaticResource PcasaFooterIconButtonStyle}">
-            <Setter Property="Width" Value="31"/>
-            <Setter Property="Height" Value="29"/>
+            <Setter Property="Width" Value="30"/>
+            <Setter Property="Height" Value="27"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
@@ -938,10 +938,10 @@
                 <Grid>
                     <Grid x:Name="FolderTreePanel">
                     <Grid.RowDefinitions>
-                        <RowDefinition Height="44" />
+                        <RowDefinition Height="36" />
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
-                    <Grid Height="44">
+                    <Grid Height="36">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="*" />
@@ -1651,7 +1651,7 @@
                     </Grid.RowDefinitions>
                     <!-- This narrow row is OUTSIDE the scrollable gallery.
                          Its folder titles and photos retain their own virtual layout. -->
-                    <Border x:Name="GalleryNavigationBar" Grid.Row="0" Height="33"
+                    <Border x:Name="GalleryNavigationBar" Grid.Row="0" Height="36"
                             Background="{DynamicResource PcasaPanelBrush}"
                             BorderBrush="{DynamicResource PcasaDividerBrush}" BorderThickness="0,0,0,1">
                         <Border.Style>
@@ -1665,6 +1665,7 @@
                             </Style>
                         </Border.Style>
                         <Grid>
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                             <StackPanel x:Name="GalleryRotationButtons" Orientation="Horizontal"
                                         HorizontalAlignment="Left" VerticalAlignment="Center"
                                         Margin="10,1,0,1" Visibility="Collapsed">
@@ -1689,7 +1690,11 @@
                                     </Canvas></Viewbox>
                                 </Button>
                             </StackPanel>
-                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right"
+                        <Border Grid.Column="1" Height="16" VerticalAlignment="Center" Margin="7,0,7,0" CornerRadius="2" ClipToBounds="True">
+                            <Border.Background><SolidColorBrush Color="#527B98" Opacity="0.35"/></Border.Background>
+                            <TextBlock x:Name="SelectionText" FontSize="11" FontWeight="Normal" Margin="6,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource PcasaTextBrush}"/>
+                        </Border>
+                        <StackPanel Grid.Column="2" Orientation="Horizontal" HorizontalAlignment="Right"
                                     VerticalAlignment="Center" Margin="0,1,9,1">
                             <!-- These NEW symbols precede the SIX unchanged approved icons. -->
                             <primitives:ToggleButton x:Name="GalleryRememberPositionToggle"
@@ -2070,29 +2075,29 @@
             <Border x:Name="InfoSidebarPanel" Grid.Column="4"
                     Visibility="Collapsed"
                     Background="{DynamicResource PcasaPanelBrush}">
-                <Grid Margin="10,12">
+                <Grid Margin="10,0,10,12">
                     <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="36"/>
                         <RowDefinition Height="*"/>
                     </Grid.RowDefinitions>
-                    <Grid x:Name="InfoSidebarHeader" Margin="4,0,0,9">
+                    <Grid x:Name="InfoSidebarHeader" Margin="4,0,0,0" Height="36" VerticalAlignment="Center">
  <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
  <TextBlock x:Name="SidePanelHeading" Grid.Column="0" Text="{loc:Tr Key='Bildinformationen'}" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center"/>
  <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
  <TextBlock x:Name="GpsCoordinatesText" Visibility="Collapsed" Margin="11,0,2,0" FontSize="12" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Text="{loc:Tr Key='GPS-Positionen werden geladen'}" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
-  <Button x:Name="GpsCopyButton" Height="29" Padding="3,1" Margin="2,0,5,0" IsEnabled="False" Width="27" Click="GpsCopy_Click" ToolTip="{loc:Tr Key='GPS-Koordinaten kopieren'}" ToolTipService.ShowOnDisabled="True"><Button.Style><Style TargetType="Button" BasedOn="{StaticResource PcasaStatusButtonStyle}"><Style.Triggers><Trigger Property="IsEnabled" Value="False"><Setter Property="Visibility" Value="Collapsed"/></Trigger></Style.Triggers></Style></Button.Style>
+  <Button x:Name="GpsCopyButton" Height="27" Padding="3,1" Margin="2,0,5,0" IsEnabled="False" Width="30" Click="GpsCopy_Click" ToolTip="{loc:Tr Key='GPS-Koordinaten kopieren'}" ToolTipService.ShowOnDisabled="True"><Button.Style><Style TargetType="Button" BasedOn="{StaticResource PcasaStatusButtonStyle}"><Style.Triggers><Trigger Property="IsEnabled" Value="False"><Setter Property="Visibility" Value="Collapsed"/></Trigger></Style.Triggers></Style></Button.Style>
  <Viewbox Width="17" Height="17"><Canvas Width="24" Height="24"><Rectangle Canvas.Left="7" Canvas.Top="7" Width="13" Height="14" Stroke="{DynamicResource PcasaTextBrush}" StrokeThickness="1.7"/><Path Data="M4,17 V3 H17 V5" Stroke="{DynamicResource PcasaTextBrush}" StrokeThickness="1.7" Fill="Transparent"/></Canvas></Viewbox>
  </Button>
  </StackPanel>
  <StackPanel Grid.Column="2" Orientation="Horizontal" HorizontalAlignment="Right">
 
- <Button x:Name="GpsExpandButton" Width="33" Height="31" Padding="0" Margin="0,0,4,0" Visibility="Collapsed" ToolTip="{loc:Tr Key='GPS-Leiste vergrößern'}" Style="{StaticResource PcasaStatusButtonStyle}" Click="GpsExpand_Click">
+ <Button x:Name="GpsExpandButton" Width="30" Height="27" Padding="0" Margin="0,0,3,0" VerticalAlignment="Center" Visibility="Collapsed" ToolTip="{loc:Tr Key='GPS-Leiste vergrößern'}" Style="{StaticResource PcasaStatusButtonStyle}" Click="GpsExpand_Click">
  <Viewbox Width="20" Height="20"><Canvas Width="32" Height="32"><Path Data="M28,5 L28,27" Stroke="{DynamicResource PcasaTextBrush}" StrokeThickness="1.6"/><Path x:Name="GpsExpandArrow" Data="M25,16 L6,16 M15,7 L6,16 L15,25" Stroke="{DynamicResource PcasaTextBrush}" Fill="Transparent" StrokeThickness="1.65" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/></Canvas></Viewbox>
  </Button>
- <Button x:Name="GpsFullscreenButton" Width="33" Height="31" Padding="0" Margin="0,0,4,0" Visibility="Collapsed" ToolTip="{loc:Tr Key='GPS-Vollbild'}" Style="{StaticResource PcasaStatusButtonStyle}" Click="GpsFullscreen_Click">
+ <Button x:Name="GpsFullscreenButton" Width="30" Height="27" Padding="0" Margin="0,0,3,0" VerticalAlignment="Center" Visibility="Collapsed" ToolTip="{loc:Tr Key='GPS-Vollbild'}" Style="{StaticResource PcasaStatusButtonStyle}" Click="GpsFullscreen_Click">
  <Viewbox Width="20" Height="20"><Canvas Width="32" Height="32"><Path x:Name="GpsFullscreenCorners" Data="M12,4 L4,4 L4,12 M20,4 L28,4 L28,12 M28,20 L28,28 L20,28 M12,28 L4,28 L4,20" Stroke="{DynamicResource PcasaTextBrush}" Fill="Transparent" StrokeThickness="1.65" StrokeStartLineCap="Square" StrokeEndLineCap="Square"/></Canvas></Viewbox>
  </Button>
- <Button x:Name="CloseSidebarButton" Width="31" Height="31" Padding="0" Style="{StaticResource PcasaStatusButtonStyle}" ToolTip="{loc:Tr Key='Seitenleiste schließen'}" Click="CloseSidebar_Click"><ContentControl Template="{StaticResource PcasaCloseGlyphTemplate}" Width="19" Height="19"/></Button>
+ <Button x:Name="CloseSidebarButton" Width="30" Height="27" VerticalAlignment="Center" Padding="0" Style="{StaticResource PcasaStatusButtonStyle}" ToolTip="{loc:Tr Key='Seitenleiste schließen'}" Click="CloseSidebar_Click"><ContentControl Template="{StaticResource PcasaCloseGlyphTemplate}" Width="19" Height="19"/></Button>
  </StackPanel></Grid>
                     <ScrollViewer x:Name="GeneralSidebarScroll" Grid.Row="1" VerticalScrollBarVisibility="Auto">
                         <StackPanel>
@@ -2162,7 +2167,7 @@
                             <RowDefinition Height="*"/>
                             <RowDefinition Height="Auto"/>
                         </Grid.RowDefinitions>
-                        <Border Grid.Row="0" BorderBrush="{DynamicResource PcasaToolbarFrameBrush}"
+                        <Border x:Name="GpsControlsFrame" Grid.Row="0" Panel.ZIndex="20" Background="{DynamicResource PcasaPanelBrush}" BorderBrush="{DynamicResource PcasaToolbarFrameBrush}"
          BorderThickness="1" CornerRadius="5" Padding="7"
          Margin="0,0,0,5">
  <Grid x:Name="GpsControlsPanel" Grid.Row="0">
@@ -2216,7 +2221,7 @@
  <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center"><Viewbox Width="18" Height="18" Margin="0,0,3,0"><Canvas Width="24" Height="24"><Path Data="M4,6 H20 M9,6 V3 H15 V6 M7,8 L8,21 H16 L17,8 M10,11 V18 M14,11 V18" Stroke="{DynamicResource PcasaTextBrush}" Fill="Transparent" StrokeThickness="1.7" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/></Canvas></Viewbox><TextBlock x:Name="GpsRemoveButtonCaption" Text="{loc:Tr Key='GPS entfernen'}" FontSize="12" VerticalAlignment="Center"/></StackPanel>
  </Button></WrapPanel>
 <TextBlock Grid.Row="3" Text="{loc:Tr Key='GPS-Quellen'}" FontSize="10" Margin="2,0,0,2" Foreground="{DynamicResource PcasaMutedTextBrush}"/>
-<StackPanel Grid.Row="4" Orientation="Horizontal" Margin="0,0,0,6"><ToggleButton x:Name="GpsFilmstripToggle" Width="37" Height="29" Margin="0,0,4,2" Padding="4" ToolTip="{loc:Tr Key='GPS Filmstrip'}" Checked="GpsFilmstripToggle_Changed" Unchecked="GpsFilmstripToggle_Changed" ToolTipService.ShowOnDisabled="True">
+<StackPanel Grid.Row="4" Orientation="Horizontal" Margin="0,0,0,6"><ToggleButton x:Name="GpsFilmstripToggle" Width="37" Height="29" Margin="0,0,4,2" Padding="4" ToolTip="{loc:Tr Key='GPS-Quellbilder'}" Checked="GpsFilmstripToggle_Changed" Unchecked="GpsFilmstripToggle_Changed" ToolTipService.ShowOnDisabled="True">
    <Viewbox Width="22" Height="22"><Canvas Width="28" Height="28"><Rectangle Canvas.Left="3" Canvas.Top="4" Width="22" Height="20" RadiusX="2" Stroke="{DynamicResource PcasaTextBrush}" StrokeThickness="1.8"/><Ellipse Canvas.Left="17" Canvas.Top="8" Width="4" Height="4" Stroke="{DynamicResource PcasaTextBrush}" StrokeThickness="1.5"/><Path Data="M5,21 L11,14 L15,18 L18,15 L23,21" Stroke="{DynamicResource PcasaTextBrush}" StrokeThickness="1.8" Fill="Transparent"/></Canvas></Viewbox>
   </ToggleButton><ToggleButton x:Name="GpsGpxToggle" Height="29" Margin="0,0,4,2"
                 Padding="4" Width="37" ToolTip="{loc:Tr Key='GPX-Import'}" Checked="GpsGpxToggle_Changed"
@@ -2361,7 +2366,7 @@
                             </Grid>
                         </Border>
                         <Border x:Name="GpsFilmstripPanel" Grid.Row="3"
-                                Height="173" Margin="0,4,0,0"
+                                Height="202" Margin="0,4,0,0"
                                 BorderBrush="#343638" BorderThickness="1"
                                 Background="#0D0E0F" Visibility="Collapsed"
                                 ClipToBounds="True">
@@ -2369,6 +2374,7 @@
                                 <Grid.RowDefinitions>
                                     <RowDefinition Height="31"/>
                                     <RowDefinition Height="*"/>
+                                    <RowDefinition Height="29"/>
                                 </Grid.RowDefinitions>
                                 <Grid Grid.Row="0" Background="#202224" Margin="2,1,2,1">
                                     <Grid.ColumnDefinitions>
@@ -2376,7 +2382,7 @@
                                         <ColumnDefinition Width="*"/>
                                     </Grid.ColumnDefinitions>
                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="5,0,0,0">
-                                        <TextBlock Text="{loc:Tr Key='GPS Filmstrip'}" Foreground="#E0E2E3" FontSize="12" FontWeight="SemiBold"/>
+                                        <TextBlock Text="{loc:Tr Key='GPS-Quellbilder'}" Foreground="#E0E2E3" FontSize="12" FontWeight="SemiBold"/>
                                         <TextBlock Text=" (" Foreground="#B9BBBD" FontSize="12"/>
                                         <TextBlock x:Name="GpsFilmstripCountText" Text="0" Foreground="#B9BBBD" FontSize="12"/>
                                         <TextBlock Text=")" Foreground="#B9BBBD" FontSize="12"/>
@@ -2396,16 +2402,10 @@
                                                               StrokeLineJoin="Round" Fill="Transparent"/>
                                                     </Canvas>
                                                 </Viewbox>
-                                                <TextBlock x:Name="GpsFilmstripFreezeCaption" Text="{loc:Tr Key='Als GPS-Quelle fixieren'}" FontSize="12"/>
+                                                <TextBlock x:Name="GpsFilmstripFreezeCaption" Text="{loc:Tr Key='Quelle fixieren'}" FontSize="12"/>
                                             </StackPanel>
                                         </ToggleButton>
-                                        <Button x:Name="GpsFilmstripToGalleryButton"
-                                                Height="27" Margin="2,1" Padding="6,1"
-                                                IsEnabled="False" Click="GpsFilmstripToGallery_Click"
-                                                ToolTip="{loc:Tr Key='GPS auf Galerieauswahl übertragen'}"
-                                                ToolTipService.ShowOnDisabled="True">
-                                            <TextBlock Text="{loc:Tr Key='GPS → Galerie'}" FontSize="12"/>
-                                        </Button>
+
                                     </StackPanel>
                                 </Grid>
                             <ListBox x:Name="GpsFilmstripList" Grid.Row="1"
@@ -2460,6 +2460,13 @@
                                     </DataTemplate>
                                 </ListBox.ItemTemplate>
                             </ListBox>
+                                        <Button x:Name="GpsFilmstripToGalleryButton"
+                                                Grid.Row="2" HorizontalAlignment="Stretch" Height="27" Margin="2,1" Padding="6,1"
+                                                IsEnabled="False" Click="GpsFilmstripToGallery_Click"
+                                                ToolTip="{loc:Tr Key='GPS auf ausgewählte Galeriebilder übertragen'}"
+                                                ToolTipService.ShowOnDisabled="True">
+                                            <TextBlock Text="{loc:Tr Key='GPS auf ausgewählte Galeriebilder übertragen'}" FontSize="12"/>
+                                        </Button>
                             </Grid>
                         </Border>
                     </Grid>
@@ -2678,10 +2685,7 @@
                             </Canvas>
                         </Viewbox>
                     </Button>
-                    <TextBlock x:Name="SelectionText"
-                           VerticalAlignment="Center"
-                           Foreground="{DynamicResource PcasaMutedTextBrush}"
-                           Text="{loc:Tr Key='Auswahl: 0'}" />
+
                 </StackPanel>
             </Grid>
         </Border>

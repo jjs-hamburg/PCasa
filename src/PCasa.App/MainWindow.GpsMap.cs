@@ -523,6 +523,7 @@ public partial class MainWindow
                 _gpsBrowserReady = true;
                 GpsMapStatus.Visibility = Visibility.Collapsed;
                 ApplyGpsMapProvider();
+                _gpsBrowser.ExecuteScriptAsync("window.pcasaSetControlsInset?.(" + (_gpsExpanded || _gpsFullscreen ? "true" : "false") + ")");
                 _ = PublishGpsClustersAsync(fitSelection: _selectedImageIds.Count > 0);
                 // Restore an old viewport ONLY if no current GPS selection
                 // owns the camera. Otherwise the transfer's fitBounds must
@@ -651,12 +652,14 @@ public partial class MainWindow
         // active filmstrip source. Send ONLY that marker to the existing
         // clustering pipeline; simply highlighting one among many leaves
         // the unrelated clusters visible (the reported regression).
-        var snapshot = _gpsFilmstripFocusActive &&
+        var snapshot = _gpsAreaFilterIds is null && _gpsFilmstripFocusActive &&
             GpsFilmstripList.SelectedItem is GpsFilmstripEntry source
             ? _gpsPoints.Where(p => p.Id == source.Id).ToArray()
             : _gpsPoints.ToArray();
+        if (_gpsAreaFilterIds is { } area)
+            snapshot = snapshot.Where(p => area.Contains(p.Id)).ToArray();
         var fitPoints = snapshot.Where(p => p.Selected).ToArray();
-        if (fitSelection && fitPoints.Length > 0)
+        if (_gpsAreaFilterIds is null && fitSelection && fitPoints.Length > 0)
         {
             // Old code clustered at the PREVIOUS camera zoom, committed
             // hundreds of overlapping markers, then animated fitBounds.
@@ -849,6 +852,8 @@ public partial class MainWindow
         var queryIds = includeStripSource && !selectedIds.Contains(stripSourceId!.Value)
             ? selectedIds.Append(stripSourceId!.Value).ToArray()
             : selectedIds;
+        if (_gpsAreaFilterIds is { } areaIds)
+            queryIds = queryIds.Concat(areaIds).Distinct().ToArray();
         // The previous selection's map and coordinates must not masquerade
         // as the newly selected 6,000 photos while catalog reads are queued.
         // Keep the scheduler as the only read owner; publish loading state
@@ -946,6 +951,7 @@ public partial class MainWindow
             // Selected still means a gallery target, except while explicitly
             // focusing the source for map display.
             points = points.Select(p => p with { Selected =
+                (_gpsAreaFilterIds is { } area && area.Contains(p.Id)) ||
                 galleryTargetIds.Contains(p.Id) ||
                 (_gpsFilmstripFocusActive &&
                  stripSourceId == p.Id) }).ToList();
@@ -1020,7 +1026,7 @@ public partial class MainWindow
                 var firstPhotoFit = !_gpsPhotoCameraEstablished &&
                     points.Any(p => p.Selected);
                 var photoChanged = selectionChanged || sourceFocusChanged;
-                if (!firstPhotoFit && photoChanged && focused is not null &&
+                if (_gpsAreaFilterIds is null && !firstPhotoFit && photoChanged && focused is not null &&
                     _gpsBrowserReady &&
                     _gpsBrowser is { IsDisposed: false } currentMap)
                 {

@@ -326,6 +326,10 @@ body{font-family:Segoe UI,sans-serif;background:#dfded9}
    post({type:'viewport',lat:p.lat,lon:p.lng,zoom:map.getZoom(),
      fitVersion:latestFitQueryVersion,cameraRevision});
  });
+ window.pcasaSetControlsInset = expanded => {
+   const nav=map.getContainer().querySelector(".maplibregl-ctrl-top-right");
+   if(nav){nav.style.top=expanded?"8px":"";nav.style.right=expanded?"auto":"";nav.style.left=expanded?"8px":"";}
+ };
  window.pcasaResize = () => {map.resize();drawClusters();};
  map.on('load',()=>{fallback.remove();});
 })();

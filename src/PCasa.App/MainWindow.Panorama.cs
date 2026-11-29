@@ -472,7 +472,12 @@ public partial class MainWindow
                         return false;
                     }
                 }
-                var plan = await Task.Run(() => RawDevelopment.Plan(session, review.Outputs, options));
+                var desired = review.Outputs.Select(output => RawDevelopment.Destination(
+                    session.Sources[output.SourceIndex], output.Path, options)).ToArray();
+                if (desired.Any(target => FolderExclusionRules.IsAtOrBelow(target, session.Directory)))
+                    throw new IOException("Das Ausgabeverzeichnis darf nicht im Austauschverzeichnis liegen.");
+                var plan = await ChooseSaveTargetsAsync(desired, session.Sources);
+                if (plan is null) return false;
                 options.Save();
                 if (plan.Length == 0)
                 {
@@ -487,6 +492,19 @@ public partial class MainWindow
                 }
                 selectedOutputs = plan.Select(item => review.Outputs[item.OutputIndex]).ToArray();
                 rawTargets = plan.Select((item, index) => item with { OutputIndex = index }).ToArray();
+            }
+
+            else if (decision == ExternalEditDecision.SaveCopy)
+            {
+                var desired = review.Outputs.Select(output =>
+                {
+                    var source = session.Sources[session.IsPanorama ? 0 : output.SourceIndex];
+                    var stem = Path.GetFileNameWithoutExtension(source);
+                    if (session.IsPanorama) stem += "-" + session.Inputs.Length + "px-Panorama";
+                    return Path.Combine(Path.GetDirectoryName(source)!, stem + Path.GetExtension(output.Path));
+                }).ToArray();
+                rawTargets = await ChooseSaveTargetsAsync(desired, session.Sources);
+                if (rawTargets is null) return false;
             }
 
             var label = decision == ExternalEditDecision.Save

@@ -664,7 +664,8 @@ public static class ExternalEditTransaction
     public static string? Commit(ExternalEditSnapshot requested, string? result,
         ExternalEditDecision decision, CancellationToken token = default,
         Action<long, long>? progress = null, UndoOptions? undoOptions = null,
-        Action<string, string>? beforePublish = null)
+        Action<string, string>? beforePublish = null, string? chosenTarget = null,
+        string? existingTargetHash = null)
     {
         lock (Gate)
         {
@@ -786,19 +787,33 @@ public static class ExternalEditTransaction
                       !RawImageSource.IsRawPath(source))) &&
                     session.Finalizing is null)
                     ExternalResultMetadata.CopyAll(session.OriginalPath, source, token);
-                var destination = session.FinalTarget ??
+                var destination = session.FinalTarget ?? chosenTarget ??
                     UniqueCopyDestination(source, session.OriginalPath);
+                if (chosenTarget is not null && (!destination.Equals(chosenTarget, StringComparison.OrdinalIgnoreCase) ||
+                    destination.Equals(session.OriginalPath, StringComparison.OrdinalIgnoreCase)))
+                    throw new IOException("Invalid confirmed copy destination.");
                 var copying = session with
                 {
                     Finalizing = decision, FinalTarget = destination
                 };
                 if (session.Finalizing is null) WritePending(copying);
                 beforePublish?.Invoke(destination, Hash(source));
-                if (!File.Exists(destination))
-                    CopyAtomic(source, destination, replace: false, token,
-                        progress, originalCreatedUtc, sourceModifiedUtc);
-                else if (Hash(destination) != Hash(source))
-                    throw new IOException("ExternalEdit: Kopie besitzt einen anderen Inhalt.");
+                using (SourceFileLocks.Enter(destination, token))
+                {
+                    var presence = SourceFilePresence.Probe(destination);
+                    if (presence == FilePresence.ConfirmedMissing && existingTargetHash is null)
+                        CopyAtomic(source, destination, replace: false, token,
+                            progress, originalCreatedUtc, sourceModifiedUtc);
+                    else if (presence == FilePresence.Present && Hash(destination) == Hash(source)) { }
+                    else if (presence == FilePresence.Present && existingTargetHash is not null &&
+                        Hash(destination) == existingTargetHash)
+                    {
+                        new UndoHistoryService(undoOptions ?? UndoOptions.Load()).CaptureBeforeSave(destination, token);
+                        CopyAtomic(source, destination, replace: true, token,
+                            progress, originalCreatedUtc, sourceModifiedUtc);
+                    }
+                    else throw new IOException("ExternalEdit: Kopie besitzt einen anderen Inhalt.");
+                }
                 Finish(session);
                 return destination;
             }

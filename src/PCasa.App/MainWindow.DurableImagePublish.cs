@@ -35,7 +35,7 @@ public partial class MainWindow
     // or restore twice, and an unrelated new file is never overwritten.
     private static void PublishDurableImage(string source, string destination,
         WriteFingerprint? fingerprint, Action<WriteFingerprint> persist,
-        Action<Action<string>> publish, CancellationToken token)
+        Action<Action<string>> publish, CancellationToken token, string? existingCopyHash = null)
     {
         using var guard = SourceFileLocks.EnterPair(source, destination, token);
         bool copy = !string.Equals(source, destination, StringComparison.OrdinalIgnoreCase);
@@ -47,8 +47,10 @@ public partial class MainWindow
         var sourceHash = WriteHash(source);
         if (state is not null && sourceHash != state.OriginalHash)
             throw new IOException("Image changed since the write was prepared: " + source);
-        if (copy && SourceFilePresence.Probe(destination) != FilePresence.ConfirmedMissing)
-            throw new IOException("Image copy destination is not confirmed free: " + destination);
+        if (copy && (existingCopyHash is null
+                ? SourceFilePresence.Probe(destination) != FilePresence.ConfirmedMissing
+                : SourceFilePresence.Probe(destination) != FilePresence.Present || WriteHash(destination) != existingCopyHash))
+            throw new IOException("Image copy destination changed: " + destination);
         state ??= new WriteFingerprint(sourceHash);
         persist(state);
         publish(staged =>
