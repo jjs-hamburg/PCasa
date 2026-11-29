@@ -3779,6 +3779,9 @@ internal static class Program
                 !gpsActions.Children.Contains(gpsReplace) ||
                 !gpsActions.Children.Contains(gpsRemove) ||
                 Grid.GetRow(gpsStrip) != 1 ||
+                Grid.GetRow(gpsTransfer) != 2 ||
+                !ReferenceEquals(gpsTransfer.Parent, gpsStrip.Parent) ||
+                gpsTransfer.HorizontalAlignment != HorizontalAlignment.Stretch ||
                 !ToolTipService.GetShowOnDisabled(gpsReplace) ||
                 !ToolTipService.GetShowOnDisabled(gpsRemove) ||
                 !ToolTipService.GetShowOnDisabled(gpsTransfer) ||
