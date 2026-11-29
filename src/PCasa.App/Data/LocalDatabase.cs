@@ -845,6 +845,7 @@ public sealed class LocalDatabase
         }
         ResetAlpha64TaskState(connection);
         GalleryProjectionStore.Initialize(connection);
+        FaceCatalogRepository.Initialize(connection);
         // Only a fully completed initialization may publish this marker.
         // A changed schema cookie (including a future migration or an
         // externally altered schema) forces the ordinary idempotent path.
@@ -858,7 +859,7 @@ public sealed class LocalDatabase
     {
         using var cmd = connection.CreateCommand();
         cmd.CommandText = "PRAGMA schema_version;";
-        return "alpha81-schema-ready-v1:" + Convert.ToInt64(cmd.ExecuteScalar());
+        return "alpha81-schema-ready-v2:" + Convert.ToInt64(cmd.ExecuteScalar());
     }
 
     private static bool HasCurrentSchema(SqliteConnection connection)

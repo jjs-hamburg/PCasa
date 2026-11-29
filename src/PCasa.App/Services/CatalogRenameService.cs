@@ -190,6 +190,7 @@ public sealed class CatalogRenameService(LocalDatabase database)
             ("monitored_folders", "canonical_path", true),
             ("created_photo_directories", "local_path", false),
             ("excluded_folders", "local_path", false),
+            ("face_folder_rules", "local_path", false),
             ("initial_scan_directories", "local_path", false),
             ("initial_scan_file_cursors", "local_directory", false),
             ("scan_resume_jobs", "scan_root", false),

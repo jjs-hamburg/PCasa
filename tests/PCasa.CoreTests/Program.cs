@@ -9,6 +9,7 @@ try
     var database = new LocalDatabase(Path.Combine(directory, "catalog.db"));
     database.Initialize();
     database.Initialize(); // migrations must be idempotent on every host
+    FaceFolderPolicyTests.Run(directory);
     using (var connection = database.OpenConnection())
     using (var command = connection.CreateCommand())
     {

@@ -1,0 +1,28 @@
+# Face recognition foundation
+
+Face recognition is opt-in, off for every folder on installation and upgrade.
+The nearest explicit folder rule wins; explicit child exceptions remain intact.
+Face policy and the analysis receipts live in SQLite, not in scheduler jobs.
+A successful analysis receipt may have zero observations. Observations use
+normalized upright-image coordinates; model-key and pixel fingerprint identify
+the analysis. Unknown people have stable numeric identities, registered people
+have a normal tag and an invariant comparison key. No face metadata is written
+to originals or sidecars.
+
+The first implementation adds the portable schema and policy repository,
+transactional cleanup when a policy changes, cascades for deleted images,
+and preservation of known people and their external links. It is not yet an
+inference implementation or a user-visible feature.
+
+Before exposing the feature, integrate:
+- source/policy revision fencing at publication (including exclusion, rename,
+  relocation, re-enable and stale results); purge data moved to disabled folders;
+  reconcile rule ownership on catalog root changes and backup path remapping.
+- shared decoder handoff at import; durable central scheduler recipe for
+  backfill, manual P0 and background idle processing, cancel/restart safety.
+- model/runtime distribution and license inventory, pixel identity independent
+  of metadata-only edits, preservation of manual corrections on reanalysis.
+- bounded vector search and face crops in the existing thumbnail infrastructure,
+  with removal and cache reclamation on deactivation.
+- person tag controls, gallery filter and corrections, then optional read-only
+  CardDAV/GEDCOM links. No new UI copy is introduced by the foundation.

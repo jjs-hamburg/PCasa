@@ -1,0 +1,96 @@
+using PCasa.App.Data;
+using Microsoft.Data.Sqlite;
+
+internal static class FaceFolderPolicyTests
+{
+    public static void Run(string parent)
+    {
+        var db = new LocalDatabase(Path.Combine(parent,"face-policy.db"));
+        db.Initialize();
+        db.Initialize();
+        var root = Path.Combine(parent,"face-photos");
+        var disabled = Path.Combine(root,"Album");
+        var exception = Path.Combine(disabled,"Keep");
+        var sibling = Path.Combine(root,"Albums");
+        Directory.CreateDirectory(root);
+        var folders = new FolderRepository(db);
+        folders.Add(root);
+        var id = folders.GetAll().Single().Id;
+        var faces = new FaceCatalogRepository(db);
+        Check(!faces.ReadPolicy().IsEnabled(root),"Default must be off");
+        faces.SetFolderEnabled(id,root,true);
+        faces.SetFolderEnabled(id,exception,true);
+        var before = faces.ReadPolicy();
+        Check(before.IsEnabled(disabled) && before.IsEnabled(sibling),"Inheritance");
+        using (var c = db.OpenConnection())
+        {
+            Exec(c,"INSERT INTO face_people(id,tag_key,tag) VALUES(1,'ANNA','Anna'),(2,NULL,NULL),(3,NULL,NULL)");
+            Exec(c,"INSERT INTO face_external_links VALUES(1,'gedcom','tree','P1')");
+            AddImage(c,id,1,Path.Combine(disabled,"a.jpg"),1);
+            AddImage(c,id,2,Path.Combine(disabled,"b.jpg"),2);
+            AddImage(c,id,3,Path.Combine(exception,"c.jpg"),3);
+            AddImage(c,id,4,Path.Combine(sibling,"d.jpg"),1);
+            AddImage(c,id,5,Path.Combine(disabled,"empty.jpg"),null);
+            Exec(c,"INSERT INTO image_tags(image_id,keywords,source_modified_utc_ticks) VALUES(1,'Anna',1)");
+            Exec(c,"INSERT INTO face_rejected_assignments VALUES(2,1)");
+        }
+        Check(faces.SetFolderEnabled(id,disabled,false)==3,"Must remove both faces and no-face receipt");
+        var after = new FaceCatalogRepository(db).ReadPolicy();
+        Check(after.Revision>before.Revision && !after.IsEnabled(disabled) &&
+            after.IsEnabled(exception) && after.IsEnabled(sibling),"Child overrides, boundary, restart");
+        using (var c = db.OpenConnection())
+        {
+            Check(Count(c,"face_analysis")==2 && Count(c,"face_observations")==2,"Unrelated results survive");
+            Check(Count(c,"face_people")==2 && Count(c,"face_external_links")==1 &&
+                Count(c,"face_rejected_assignments")==0 && Count(c,"image_tags")==1,"Only orphan unknowns and face relations removed");
+            Check(Count(c,"images")==5,"Never delete catalog photos");
+            Exec(c,"DELETE FROM images WHERE id=3");
+            Check(Count(c,"face_people")==1 && Count(c,"face_analysis")==1,"Image deletion cascades");
+        }
+        faces.SetFolderEnabled(id,disabled,true);
+        Check(faces.ReadPolicy().IsEnabled(disabled),"Re-enable");
+        using (var c=db.OpenConnection())
+            Check(Count(c,"face_analysis")==1,"Re-enable must not resurrect data");
+    }
+
+    private static void AddImage(SqliteConnection c,long root,long id,string path,long? person)
+    {
+        using var cmd=c.CreateCommand();
+        cmd.CommandText="""
+            INSERT INTO images(id,folder_id,local_path,canonical_path,file_name,extension,
+                file_size,modified_utc_ticks,width,height,thumbnail_path,indexed_utc)
+            VALUES($id,$root,$path,$path,$name,'.jpg',1,1,100,100,'','now');
+            INSERT INTO face_analysis VALUES($id,'test',X'01','now');
+            """;
+        cmd.Parameters.AddWithValue("$id",id);
+        cmd.Parameters.AddWithValue("$root",root);
+        cmd.Parameters.AddWithValue("$path",path);
+        cmd.Parameters.AddWithValue("$name",Path.GetFileName(path));
+        cmd.ExecuteNonQuery();
+        if (person is null) return;
+        cmd.Parameters.Clear();
+        cmd.CommandText="""
+            INSERT INTO face_observations(id,image_id,person_id,x,y,width,height,detection_score,embedding)
+            VALUES($id,$id,$person,0.1,0.1,0.5,0.5,0.9,X'01020304');
+            """;
+        cmd.Parameters.AddWithValue("$id",id);
+        cmd.Parameters.AddWithValue("$person",person.Value);
+        cmd.ExecuteNonQuery();
+    }
+    private static void Exec(SqliteConnection c,string sql)
+    {
+        using var cmd=c.CreateCommand();
+        cmd.CommandText=sql;
+        cmd.ExecuteNonQuery();
+    }
+    private static int Count(SqliteConnection c,string table)
+    {
+        using var cmd=c.CreateCommand();
+        cmd.CommandText="SELECT COUNT(*) FROM "+table;
+        return Convert.ToInt32(cmd.ExecuteScalar());
+    }
+    private static void Check(bool condition,string description)
+    {
+        if (!condition) throw new Exception("Face policy: "+description);
+    }
+}
