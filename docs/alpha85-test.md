@@ -1,5 +1,9 @@
 # PCasa 0.1.Alpha.85 – Gesichtserkennung und Personenregister
 
+**Historisch: Ab Alpha.86 ist die Gesichtserkennung vollständig im normalen
+Setup enthalten. Die unten beschriebene Zusatzinstallation entfällt.**
+
+
 Erste umfassende Praxis-Testversion der Gesichtserkennung. Die bisherigen
 Foto-, Tag- und Ordnerfunktionen bleiben unabhängig davon nutzbar.
 

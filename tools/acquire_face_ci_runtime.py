@@ -1,7 +1,7 @@
 """Acquire the same CI-only wheel, preserving its exact license evidence.
 
-This is NOT the release payload or an approval baseline. Do not distribute
-the wheel or its libraries in PCasa until each native component is reviewed.
+The full wheel is not a release payload. Alpha.86 uses the independently
+reviewed exact Windows subset through the build packaging script.
 """
 import csv
 import hashlib

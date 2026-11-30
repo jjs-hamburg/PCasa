@@ -213,6 +213,9 @@ jobs:
       - name: Supply hash-pinned dynamic libvips DLLs for actual release
         shell: pwsh
         run: ./tools/prepare-dynamic-libvips.ps1 -PublishDir publish/PCasa -EvidenceDir license-audit/dynamic-libvips
+      - name: Package verified OpenVINO CPU runtime and Intel face models
+        shell: pwsh
+        run: ./tools/Package-PCasaFaceRuntime.ps1 -PublishDir publish/PCasa
       - name: Export exact Chromium/CEF third-party credits for offline installation
         shell: pwsh
         timeout-minutes: 3
@@ -336,6 +339,14 @@ jobs:
               if ($expected -ne $actual) { throw "Setup $mode changed payload file: $relative" }
             }
             Write-Host "PASS: setup $mode preserves $($sourceFiles.Count) publish files byte-for-byte"
+            # The actual installed directories must execute all three models,
+            # with no manual post-install action or ambient runtime search.
+            $env:PCASA_FACE_RUNTIME_TEST_DIR = Join-Path $target 'face-runtime'
+            $env:PCASA_FACE_MODEL_TEST_DIR = Join-Path $target 'face-models'
+            dotnet run --project tests/PCasa.CoreTests/PCasa.CoreTests.csproj --configuration Release -- --native-face
+            if ($LASTEXITCODE -ne 0) { throw "Installed native face inference failed: $mode" }
+            Remove-Item Env:PCASA_FACE_RUNTIME_TEST_DIR,Env:PCASA_FACE_MODEL_TEST_DIR
+            if (Test-Path (Join-Path $target 'face-setup')) { throw 'Legacy manual face setup still installed' }
             $marker = Test-Path (Join-Path $target "PCasa.all-users")
             if ($marker -ne ($mode -eq "ALLUSERS")) {
               throw "Setup $mode selected the wrong catalog data scope"
@@ -372,6 +383,9 @@ jobs:
                 "PresentationFramework.dll", "System.Private.CoreLib.dll")) {
               Set-Content -Path (Join-Path $target $legacy) -Value "legacy-runtime"
             }
+            # Retire only the former Alpha.85 helper directory on upgrade.
+            New-Item -ItemType Directory -Force -Path (Join-Path $target 'face-setup') | Out-Null
+            Set-Content -LiteralPath (Join-Path $target 'face-setup/Install-PCasaFaceRuntime.cmd') -Value 'legacy helper'
             $upgrade = Start-Process -FilePath $installer -ArgumentList $args -Wait -PassThru
             if ($upgrade.ExitCode -ne 0) {
               throw "Setup $mode in-place upgrade failed (exit code $($upgrade.ExitCode))"
@@ -382,6 +396,10 @@ jobs:
                 throw "Setup $mode failed to remove legacy self-contained $legacy"
               }
             }
+            if (Test-Path (Join-Path $target 'face-setup/Install-PCasaFaceRuntime.cmd')) {
+              throw "Setup $mode retained the obsolete manual launcher"
+            }
+            & ./tools/Test-PCasaFacePayload.ps1 -PublishDir $target
             if (Test-Path -LiteralPath $retiredTexture) {
               throw "Setup $mode left retired bundled Leinwand texture installed"
             }

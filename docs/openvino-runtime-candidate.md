@@ -1,4 +1,11 @@
-# OpenVINO Windows x64 candidate, 2025.4.0
+# OpenVINO Windows x64 evidence, 2025.4.0
+
+**Alpha.86 supersedes the earlier candidate-only and manual-installation
+decisions below.** The exact subset is approved for the PCasa build based
+on the version-specific [redistribution review](../assets/face-models/REDISTRIBUTION.md).
+The single ordinary installer now includes the verified native DLLs,
+models, notices and source references. The following sections preserve
+the historical evidence and previous Alpha.85 workflow.
 
 Evidence: [native CI run 46388540689](https://github.com/jjs-hamburg/PCasa/actions/runs/46388540689),
 Windows artifact 15361956807, wheel SHA-256 recorded in

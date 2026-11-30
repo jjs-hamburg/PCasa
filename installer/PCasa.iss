@@ -87,6 +87,14 @@ Name: "{localappdata}\PCasa\GPX"; Check: IsCurrentUserSelected
 Name: "{localappdata}\PCasa\Undo"; Check: IsCurrentUserSelected
 
 [InstallDelete]
+; Alpha.85 shipped a temporary manual acquisition helper.
+Type: files; Name: "{app}\face-setup\Install-PCasaFaceRuntime.cmd"
+Type: files; Name: "{app}\face-setup\Install-PCasaFaceRuntime.ps1"
+Type: files; Name: "{app}\face-setup\manifest.json"
+Type: files; Name: "{app}\face-setup\openvino-win-x64-candidate.json"
+Type: files; Name: "{app}\face-setup\intel-models-LICENSE.txt"
+Type: dirifempty; Name: "{app}\face-setup"
+
 ; Retire only the bundled legacy texture names on upgrade. Never clear the whole
 ; user-editable Texturen folder (users may have added their own JPGs).
 Type: files; Name: "{app}\\Texturen\\Leinwand hell.jpg"

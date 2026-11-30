@@ -1,8 +1,8 @@
 param(
     [string]$Destination = (Split-Path -Parent $PSScriptRoot)
 )
-# Explicit local acquisition from the original publishers. The PCasa installer
-# distributes this script and manifests, never the wheel or model binaries.
+# Build/CI acquisition from the original publishers. Alpha.86 bundles the
+# exact verified subset; this helper is no longer shipped to users.
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $Destination = [IO.Path]::GetFullPath($Destination)

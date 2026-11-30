@@ -180,21 +180,8 @@ $requiredFiles = @(
 )
 foreach ($file in $requiredFiles) { Assert-PublishedFile $file }
 
-# The public release includes the local acquisition helper only. A successful
-# native CI test does not grant permission to redistribute its binary payload.
-foreach ($file in @('Install-PCasaFaceRuntime.ps1','Install-PCasaFaceRuntime.cmd',
-    'manifest.json','openvino-win-x64-candidate.json','intel-models-LICENSE.txt')) {
-    Assert-PublishedFile "face-setup/$file"
-}
-foreach ($item in $inventory) {
-    $relative = $item.Path.Replace('\','/')
-    if ($relative -match '(^|/)(face-runtime|face-models)/' -or
-        $relative -match '(^|/)(openvino[^/]*\.dll|tbb(?:12|bind_2_5|malloc|malloc_proxy)\.dll)$' -or
-        $relative -match '(^|/)(face-detection-retail-0004|landmarks-regression-retail-0009|face-reidentification-retail-0095)\.(bin|xml)$') {
-        throw "Unapproved face runtime/model in public release: $relative"
-    }
-}
-Write-Host 'PASS: face setup helper only; native payload is not redistributed.'
+# Version-specific face recognition baseline; no unreviewed native payload.
+& (Join-Path $PSScriptRoot '../../tools/Test-PCasaFacePayload.ps1') -PublishDir $publishPath
 
 # License texts under the checked-in, version-pinned native baseline are the
 # source of truth. Compare every installed copy byte-for-byte (via SHA256),

@@ -23,7 +23,7 @@ jobs:
       - name: Parse PowerShell setup and audit scripts before expensive tests
         shell: pwsh
         run: |
-          foreach ($script in @('.github/scripts/audit-published-licenses.ps1','tools/Install-PCasaFaceRuntime.ps1')) {
+          foreach ($script in @('.github/scripts/audit-published-licenses.ps1','tools/Install-PCasaFaceRuntime.ps1','tools/Package-PCasaFaceRuntime.ps1','tools/Test-PCasaFacePayload.ps1')) {
             $tokens = $null
             $errors = $null
             [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD $script), [ref]$tokens, [ref]$errors) | Out-Null

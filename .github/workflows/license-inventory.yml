@@ -90,6 +90,9 @@ jobs:
           if ($actual -ne '4d3a83e136eb6f63fa8f4062e8343f87bfdc65afaab2eb30175d9ac844b88555') {
             throw 'Old static native DLL remains in published PCasa'
           }
+      - name: Package verified OpenVINO CPU runtime and Intel face models
+        shell: pwsh
+        run: ./tools/Package-PCasaFaceRuntime.ps1 -PublishDir publish/PCasa
       - name: Export complete credits from bundled Chromium/CEF
         shell: pwsh
         timeout-minutes: 3

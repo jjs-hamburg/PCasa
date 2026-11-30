@@ -56,6 +56,9 @@ jobs:
         shell: pwsh
         run: ./tools/prepare-dynamic-libvips.ps1 -PublishDir publish/PCasa -EvidenceDir license-audit/dynamic-libvips
 
+      - name: Package verified OpenVINO CPU runtime and Intel face models
+        shell: pwsh
+        run: ./tools/Package-PCasaFaceRuntime.ps1 -PublishDir publish/PCasa
       - name: Generate actual Chromium/CefSharp third-party credits
         shell: pwsh
         run: |

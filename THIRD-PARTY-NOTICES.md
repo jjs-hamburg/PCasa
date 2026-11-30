@@ -76,6 +76,18 @@ carries `exiftool/exiftool_files/LICENSE` and the complete
 63 license/notice-name entries), pinned to its audited SHA-256.
 These files must remain present when distributing the executable.
 
+OpenVINO 2025.4.0 CPU/IR native runtime and Intel Open Model Zoo 2023.0
+FP32 models are bundled in the normal Alpha.86 installer. The exact
+eight DLLs and six model files are verified against the pinned
+manifests. The original OpenVINO/oneTBB/oneDNN/runtime notices are in
+`face-runtime/licenses/`; the original model license is in
+`face-models/LICENSE.txt`. The version-specific redistribution review,
+source references and manifests are installed under
+`Licenses/Native/OpenVINO-2025.4.0/`. These materials retain their own
+licenses. The review found no identified incompatible condition for
+this exact payload, without claiming legal certification or complete
+training dataset provenance.
+
 **Known outstanding release compliance work:** For the exact published files,
 verify and include the complete Chromium/CEF third-party notices and libvips
 native codec/dependency licenses. Verify the LGPL source, relinking/replacement

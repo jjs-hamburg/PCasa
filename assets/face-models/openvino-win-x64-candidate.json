@@ -1,5 +1,5 @@
 {
-  "status": "candidate-not-approved-for-redistribution",
+  "status": "approved-exact-payload-for-pcasa-alpha86",
   "wheel": "openvino-2025.4.0-20398-cp312-cp312-win_amd64.whl",
   "sha256": "ab7b52a8798a3e6c9dead7d15e1e569935936d4cd4fc976a398dfd11e0ee60b6",
   "evidenceRun": "https://github.com/jjs-hamburg/PCasa/actions/runs/46388540689",
@@ -50,5 +50,12 @@
     "licensing/onetbb_third-party-programs.txt",
     "licensing/onednn_third-party-programs.txt",
     "licensing/runtime-third-party-programs.txt"
-  ]
+  ],
+  "noticeSha256": {
+    "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+    "licensing/onetbb_third-party-programs.txt": "b10997cc50652ba6ab365e3bc43e13057681cd4a56533b46171529bd249749f3",
+    "licensing/onednn_third-party-programs.txt": "f1b16991dfe8488f3f5f07cccba575c31c91175a9f2c8d9e1569665f86e0b2f6",
+    "licensing/runtime-third-party-programs.txt": "7a8dce1367db91f163881aac0476e6e565dd47a22601ce58f4dc883c78cdb8e5"
+  },
+  "source": "https://github.com/openvinotoolkit/openvino/tree/7a975177ff432c687e5619e8fb22e4bf265e48b7"
 }
