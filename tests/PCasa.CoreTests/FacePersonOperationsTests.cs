@@ -98,7 +98,25 @@ internal static class FacePersonOperationsTests
             cmd.CommandText="SELECT keywords FROM image_tags WHERE image_id=1";
             Check((string?)cmd.ExecuteScalar()=="Existing","Original tag projection untouched");
         }
+        var filter=new FacePersonFilter(db);
+        Check(filter.Letters(false).ContainsKey("A")&&filter.Letters(true).ContainsKey("M"),
+            "Given/family name directory");
+        var tile=filter.Page("M",true,0).Single();
+        Check(tile.PersonId==named&&tile.ImageCount==4&&tile.DisplayName=="Meyer, Anna",
+            "Representative and count for recognized images");
+        Check(filter.ImageIds(new[]{named,named}).SetEquals(new long[]{1,2,3,4}),
+            "Distinct recognition membership");
+        fresh.Reject(new[]{Sel(fresh.ImageFaces(3).Single())});
+        var unknown=filter.Page("?",false,0).Single();
+        Check(unknown.Tag is null&&unknown.ImageId==3&&unknown.Width>0&&
+            filter.ImageIds(new[]{named,unknown.PersonId}).SetEquals(new long[]{1,2,3,4}),
+            "Unknown groups are selectable and combine with known people");
+        classifications.Set("Anna",false);
+        Check(filter.ImageIds(new[]{named}).Count==3&&filter.Page("A",false,0).Single().PersonId==named,
+            "Recognition filtering ignores person tag classification");
         catalog.SetFolderEnabled(owner,root,false);
+        Check(filter.Letters(false).Count==0&&filter.ImageIds(new[]{named}).Count==0,
+            "Disabled results disappear from filter");
         Check(fresh.People().Single().Id==named&&fresh.ImageIds(named).Count==0,"Named person survives disable");
     }
     private static void Check(bool condition,string message)

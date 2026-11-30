@@ -716,6 +716,8 @@
                                               IsCheckable="True" Click="GalleryAttributeFilterOption_Click"/>
                                     <MenuItem x:Name="GalleryAttributeDateMenu" Header="{loc:Tr Key='Datum'}" Tag="Date"
                                               IsCheckable="True" Click="GalleryAttributeFilterOption_Click"/>
+                                    <MenuItem x:Name="GalleryAttributePeopleMenu" Header="{loc:Tr Key='Personen'}" Tag="People"
+                                              IsCheckable="True" Click="GalleryAttributeFilterOption_Click"/>
                                     <MenuItem x:Name="GalleryAttributeImportErrorMenu" Header="{loc:Tr Key='Einlesefehler'}" Tag="ImportError"
                                               IsCheckable="True" Click="GalleryAttributeFilterOption_Click"/>
                                 </ContextMenu></Button.ContextMenu>

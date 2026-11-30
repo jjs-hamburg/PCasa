@@ -12,6 +12,7 @@ public partial class MainWindow
     // The existing gallery index already carries GPS, tag and RAW flags.
     // No second catalog query, scan, index or projection is introduced.
     private string CurrentAttributeFilter =>
+        _personFilterIds.Count > 0 ? "People" :
         DateFilterActive ? "Date" :
         _appearance.GalleryAttributeFilter is "Gps" or "Tags" or "Raw" or "Video" or "ImportError"
             ? _appearance.GalleryAttributeFilter : "None";
@@ -41,6 +42,7 @@ public partial class MainWindow
         GalleryAttributeFilterLabel.Text = UiLanguage.T(filter switch
         {
             "Date" => "Datum",
+            "People" => "Personen",
             "Gps" => inverse ? "Ohne GPS" : "Mit GPS",
             "Tags" => inverse ? "Ohne Tags" : "Mit Tags",
             "Raw" => inverse ? "Ohne RAW" : "Nur RAW",
@@ -49,6 +51,7 @@ public partial class MainWindow
             _ => "Filter"
         });
         GalleryAttributeDateMenu.IsChecked = filter == "Date";
+        GalleryAttributePeopleMenu.IsChecked = filter == "People";
         GalleryAttributeGpsMenu.IsChecked = filter == "Gps";
         GalleryAttributeTagsMenu.IsChecked = filter == "Tags";
         GalleryAttributeRawMenu.IsChecked = filter == "Raw";
@@ -77,6 +80,12 @@ public partial class MainWindow
     private async void GalleryAttributeFilterOption_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not MenuItem { Tag: string choice }) return;
+        if (choice == "People")
+        {
+            await OpenGalleryPersonFilterAsync();
+            SyncGalleryAttributeFilterUi();
+            return;
+        }
         if (choice == "Date")
         {
             await OpenGalleryDateFilterAsync();
@@ -144,7 +153,7 @@ public partial class MainWindow
 
     private async Task ChangeGalleryAttributeFilterAsync(string next, bool inverted, bool force = false)
     {
-        if (next is not ("None" or "Gps" or "Tags" or "Raw" or "Video" or "ImportError" or "Date")) return;
+        if (next is not ("None" or "Gps" or "Tags" or "Raw" or "Video" or "ImportError" or "Date" or "People")) return;
         if (!force && CurrentAttributeFilter == next &&
             _appearance.GalleryAttributeFilterInverted == inverted) return;
 
@@ -157,7 +166,8 @@ public partial class MainWindow
         var originalOffset = BrowseScrollViewer.VerticalOffset;
         var change = ++_attributeFilterChangeVersion;
         if (next != "Date") _galleryDateFrom = _galleryDateUntil = null;
-        _appearance.GalleryAttributeFilter = next == "Date" ? "None" : next;
+        if (next != "People") _personFilterIds.Clear();
+        _appearance.GalleryAttributeFilter = next is "Date" or "People" ? "None" : next;
         _appearance.GalleryAttributeFilterInverted = inverted;
         SyncGalleryAttributeFilterUi();
         SaveAppearance();

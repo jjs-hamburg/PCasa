@@ -28,6 +28,7 @@ public partial class MainWindow
         public bool GallerySortDescending { get; set; }
         public string GalleryAttributeFilter { get; set; } = "None";
         public bool GalleryAttributeFilterInverted { get; set; }
+        public bool PersonIndexByFamilyName { get; set; }
         // New profiles show confirmed checks by default. An existing saved
         // explicit Problems/None selection is always respected.
         public string FolderStatusMode { get; set; } = "Always";

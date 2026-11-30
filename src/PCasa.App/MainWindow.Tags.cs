@@ -184,6 +184,14 @@ public partial class MainWindow
                 }, () => version == _tagSearchVersion,
                 cancellationToken: cancellationToken);
         }
+        HashSet<long>? recognizedImageIds = null;
+        if (_personFilterIds.Count > 0)
+        {
+            var people = _personFilterIds.ToArray();
+            recognizedImageIds = await _galleryCatalogReader.ReadAsync(
+                token => new FacePersonFilter(_database).ImageIds(people, token),
+                () => version == _tagSearchVersion, cancellationToken: cancellationToken);
+        }
         cancellationToken.ThrowIfCancellationRequested();
         if (version != _tagSearchVersion ||
             !string.Equals(query, TagSearchBox.Text.Trim(), StringComparison.Ordinal))
@@ -233,7 +241,10 @@ public partial class MainWindow
         // The compact property selector is an additional AND criterion
         // of this ONE gallery projection; its inversion complements only
         // that property, not the independent WAS/WO/NOT search.
-        if (DateFilterActive)
+        if (recognizedImageIds is not null)
+            scope = scope.Where(image => recognizedImageIds.Contains(image.ImageId) !=
+                _appearance.GalleryAttributeFilterInverted).ToArray();
+        else if (DateFilterActive)
             scope = GalleryFolderOrdering.FilterDateRange(scope, _galleryDateField,
                 _galleryDateFrom!.Value, _galleryDateUntil,
                 _appearance.GalleryAttributeFilterInverted);
@@ -291,7 +302,9 @@ public partial class MainWindow
                 query.Length == 0 ? UiLanguage.T("Keine Bilder mit diesen Eigenschaften gefunden") :
                 _invertFilterResults ? UiLanguage.T("Keine übrigen Bilder gefunden") :
                 _searchFileNames ? UiLanguage.T("Keine passenden Dateinamen gefunden") : UiLanguage.T("Keine passenden Tags gefunden");
-        EmptyPanelDescription.Text = query.Length == 0
+        EmptyPanelDescription.Text = _personFilterIds.Count > 0 && query.Length == 0
+            ? string.Empty
+            : query.Length == 0
             ? UiLanguage.T("Ordner im Menü einlesen, um die Galerie zu füllen.")
             : _searchFileNames ? UiLanguage.T("Gesucht wird in den katalogisierten Dateinamen.")
                 : UiLanguage.T("Gesucht wird im lokalen Tag-Index. Bei der ersten Nutzung werden Tags noch im Hintergrund erfasst.");

@@ -199,3 +199,17 @@ Cancel leaves it unchanged. An already present keyword creates no
 duplicate metadata write. Existing named tags auto-check in the input.
 The opt-out state is intended for the later person-register projection;
 recognition filtering remains independent of ordinary keyword marks.
+
+Gallery person filter: the existing attribute-filter dropdown opens a
+fixed A–Z / ? index (an additional # bucket is shown only for names
+outside the Latin alphabet). Given/family-name ordering is persisted;
+selection is by stable person ID and survives letters and pages. Only
+recognized, non-ignored, non-dirty observations enter the filter, not
+keyword classifications. Multi-selection uses a union of image IDs,
+with duplicate images eliminated. One bounded page of 48 people uses
+the existing packed thumbnail cache for representative face crops,
+never original-image or NAS access. Missing cached previews use the
+person glyph; no separate crop store. OK applies the one existing
+gallery filter, Cancel preserves the previous selection. Corrections
+and group naming UI, live refresh after background-only face changes,
+and production runtime distribution remain open.
