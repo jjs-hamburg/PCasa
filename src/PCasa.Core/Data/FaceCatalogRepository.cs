@@ -447,9 +447,19 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
             clear.Parameters.AddWithValue("$id",ticket.ImageId);
             clear.ExecuteNonQuery();
         }
+        var affectedPeople=new HashSet<long>();
+        void ReadPeople()
+        {
+            using var people=db.CreateCommand();people.Transaction=tx;
+            people.CommandText="SELECT DISTINCT person_id FROM face_observations WHERE image_id=$id AND person_id IS NOT NULL AND assignment_state!=3";
+            people.Parameters.AddWithValue("$id",ticket.ImageId);
+            using var rows=people.ExecuteReader();
+            while(rows.Read())affectedPeople.Add(rows.GetInt64(0));
+        }
         var preserved = new Dictionary<int,long>();
         if(ticket.ReanalysisRevision!=0)
         {
+            ReadPeople(); // previously assigned people may lose this image
             using var old=db.CreateCommand();
             old.Transaction=tx;
             old.CommandText="SELECT model_key,pixel_fingerprint FROM face_analysis WHERE image_id=$id";
@@ -469,7 +479,9 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
                 old.CommandText="DELETE FROM face_reanalysis WHERE image_id=$id";
                 old.ExecuteNonQuery();
                 token.ThrowIfCancellationRequested();
-                tx.Commit();return true;
+                tx.Commit();
+                database.NotifyFaceMembershipCommitted(affectedPeople.ToArray());
+                return true;
             }
             preserved=FaceReconciliation.Prepare(db,tx,ticket.ImageId,
                 previousModel==modelKey,observations,token);
@@ -513,8 +525,11 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
             cmd.Parameters.AddWithValue("$score",face.DetectionScore);
             cmd.Parameters.AddWithValue("$embedding",bytes);
             var faceId=Convert.ToInt64(cmd.ExecuteScalar());
-            if(personId is not null)
+            if(personId is long person)
+            {
+                affectedPeople.Add(person);
                 FaceVectorGrouping.Index(db,tx,faceId,modelKey,face.Embedding);
+            }
         }
         cmd.Parameters.Clear();
         cmd.CommandText="DELETE FROM face_reanalysis WHERE image_id=$id";
@@ -522,6 +537,7 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
         cmd.ExecuteNonQuery();
         token.ThrowIfCancellationRequested();
         tx.Commit();
+        database.NotifyFaceMembershipCommitted(affectedPeople.ToArray());
         return true;
     }
 }

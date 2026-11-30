@@ -7,6 +7,20 @@ public sealed class LocalDatabase
 {
     public string DatabasePath { get; }
 
+    // Shared by the scanner and durable face jobs using this database.
+    // Notifications never run inside the write transaction.
+    public event Action<IReadOnlyCollection<long>>? FaceMembershipCommitted;
+
+    internal void NotifyFaceMembershipCommitted(IReadOnlyCollection<long> people)
+    {
+        if(people.Count==0||FaceMembershipCommitted is not { } handlers)return;
+        foreach(Action<IReadOnlyCollection<long>> handler in handlers.GetInvocationList())
+        {
+            try{handler(people);}
+            catch(Exception ex){PCasa.App.Services.PCasaDiagnostics.Write("Face.MembershipNotification",ex);}
+        }
+    }
+
     public LocalDatabase(string? databasePath = null)
     {
         DatabasePath = databasePath ?? Path.Combine(

@@ -15,7 +15,7 @@ internal static class FaceGroupingTests
         var owner=folders.GetAll().Single().Id;
         var faces=new FaceCatalogRepository(db);
         faces.SetFolderEnabled(owner,root,true);
-        for(int i=1;i<=7;i++)
+        for(int i=1;i<=8;i++)
         {
             using var c=db.OpenConnection();
             using var cmd=c.CreateCommand();
@@ -58,8 +58,28 @@ internal static class FaceGroupingTests
             cmd.CommandText=sql;return Convert.ToInt64(cmd.ExecuteScalar());
         }
         const string model="synthetic-model";
+        var notifications=new List<long[]>();
+        db.FaceMembershipCommitted+=people=>
+        {
+            // A second connection must already see the committed group.
+            foreach(var person in people)
+                if(new FacePersonFilter(db).ImageIds(new[]{person}).Count==0)
+                    throw new Exception("Notification preceded commit.");
+            notifications.Add(people.ToArray());
+        };
         Complete(1,model,Obs(a));
-        Complete(2,model,Obs(a));
+        if(notifications.Count!=1||notifications[0].Single()!=Person(1))
+            throw new Exception("Initial membership notification missing.");
+        // Scanner and scheduler own separate repository instances.
+        var secondRepository=new FaceCatalogRepository(db);
+        var secondTicket=secondRepository.TryBegin(2)!;
+        if(!secondRepository.TryComplete(secondTicket,model,new byte[32],new[]{Obs(a)})||
+            notifications.Count!=2||notifications[1].Single()!=Person(1))
+            throw new Exception("Shared catalog membership notification missing.");
+        if(secondRepository.TryComplete(secondTicket,model,new byte[32],new[]{Obs(a)})||notifications.Count!=2)
+            throw new Exception("Rejected ticket emitted a notification.");
+        Complete(8,model);
+        if(notifications.Count!=2)throw new Exception("Zero-face result refreshed people.");
         if(Person(1)!=Person(2))throw new Exception("Identical vectors not grouped.");
         Complete(3,model,Obs(b));
         if(Person(1)==Person(3))throw new Exception("Opposite vectors grouped.");

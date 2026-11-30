@@ -309,3 +309,15 @@ changed identity evidence can invalidate the link, requiring explicit
 relinking rather than silently matching a different person. The configured
 path identifies the source. Ambiguous duplicate UIDs are excluded.
 The source file is opened only for reading, never written.
+
+
+Committed recognition results now notify the shared catalog owner of the
+affected person IDs (including previous IDs for reanalysis). Both import
+and backlog processing publish through the same repository. The active
+gallery person filter receives only intersecting updates, coalesces them
+for one second, and reevaluates the existing combined filter off the
+dispatcher via the foreground reader. An unchanged projection is not
+repainted; a surviving viewport image keeps its anchor. Zero-face imports
+do not trigger refresh. Manual corrections continue to refresh explicitly.
+No periodic database scan, extra source read, or secondary scheduler.
+The open person picker remains a snapshot until its normal page reload.

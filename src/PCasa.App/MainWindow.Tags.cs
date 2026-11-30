@@ -170,10 +170,12 @@ public partial class MainWindow
 
     private async Task ApplyTagFilterAsync(
         bool scrollToTop = false,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool preserveFaceAnchor = false)
     {
         if (_browsePageCache is null) return;
         var version = ++_tagSearchVersion;
+        Volatile.Write(ref _observedFaceFilterPeople,_personFilterIds.ToArray());
         var query = TagSearchBox.Text.Trim();
         HashSet<long>? imageIds = null;
         if (query.Length > 0 && !_searchFileNames)
@@ -287,9 +289,12 @@ public partial class MainWindow
             var matchingIds = desired.Select(image => image.ImageId).ToHashSet();
             desired = scope.Where(image => !matchingIds.Contains(image.ImageId)).ToArray();
         }
-        if (!ReferenceEquals(_displayedBrowseIndex, desired) &&
+        bool projectionChanged=!ReferenceEquals(_displayedBrowseIndex, desired) &&
             (_displayedBrowseIndex.Count != desired.Count ||
-             !_displayedBrowseIndex.SequenceEqual(desired)))
+             !_displayedBrowseIndex.SequenceEqual(desired));
+        if(preserveFaceAnchor&&!projectionChanged)return;
+        var faceAnchor=preserveFaceAnchor?CaptureGalleryAnchor():null;
+        if (projectionChanged)
         {
             _displayedBrowseIndex = desired;
             _browsePageCache.SetIndex(desired);
@@ -334,6 +339,9 @@ public partial class MainWindow
         }
         else if (scrollToTop && nowFiltered)
             BrowseScrollViewer.ScrollToTop();
+        else if(faceAnchor is { } anchor &&
+            BrowseSurface.GetImageAnchorOffset(anchor.ImageId,anchor.RelativeY) is double top)
+            BrowseScrollViewer.ScrollToVerticalOffset(Math.Clamp(top,0,BrowseScrollViewer.ScrollableHeight));
         BrowseSurface.SetViewport(BrowseScrollViewer.VerticalOffset,
             Math.Max(1, BrowseScrollViewer.ViewportHeight));
     }

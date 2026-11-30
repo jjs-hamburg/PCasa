@@ -96,6 +96,8 @@ public partial class MainWindow : Window
         _imageCatalog = new ImageCatalogRepository(_database);
         var thumbnailMedia = new ThumbnailCache();
         _faceCatalog = new FaceCatalogRepository(_database);
+        _database.FaceMembershipCommitted += OnFaceMembershipCommitted;
+        Closed += (_,_) => _database.FaceMembershipCommitted -= OnFaceMembershipCommitted;
         var modelDirectory = Path.Combine(AppContext.BaseDirectory, "face-models");
         var runtimeDirectory = Path.Combine(AppContext.BaseDirectory, "face-runtime");
         _faceRuntimeAvailable = WindowsFaceRuntime.IsPresent(runtimeDirectory) &&

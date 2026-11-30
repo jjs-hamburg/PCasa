@@ -17,6 +17,44 @@ public partial class MainWindow
     private bool _preferFaceIdle = true;
     private long _lastFaceRootId;
 
+    // Worker notifications only intersect an immutable UI selection.
+    // At most one delayed dispatcher refresh is pending or running.
+    private long[] _observedFaceFilterPeople=Array.Empty<long>();
+    private int _faceFilterRefreshDirty;
+    private int _faceFilterRefreshScheduled;
+
+    private void OnFaceMembershipCommitted(IReadOnlyCollection<long> people)
+    {
+        var selected=Volatile.Read(ref _observedFaceFilterPeople);
+        if(selected.Length==0||!people.Any(p=>Array.IndexOf(selected,p)>=0))return;
+        Interlocked.Exchange(ref _faceFilterRefreshDirty,1);
+        ScheduleFaceFilterRefresh();
+    }
+
+    private void ScheduleFaceFilterRefresh()
+    {
+        if(Dispatcher.HasShutdownStarted||Interlocked.CompareExchange(ref _faceFilterRefreshScheduled,1,0)!=0)return;
+        _=Dispatcher.BeginInvoke(new Action(async ()=>
+        {
+            try
+            {
+                await Task.Delay(1000);
+                Interlocked.Exchange(ref _faceFilterRefreshDirty,0);
+                if(_shutdownStarted||Dispatcher.HasShutdownStarted||!_browseInitialized||
+                    _personFilterIds.Count==0||_browsePageCache is null)return;
+                await ApplyTagFilterAsync(preserveFaceAnchor:true);
+            }
+            catch(OperationCanceledException){}
+            catch(Exception ex){PCasaDiagnostics.Write("Face.FilterRefresh",ex);}
+            finally
+            {
+                Interlocked.Exchange(ref _faceFilterRefreshScheduled,0);
+                if(Volatile.Read(ref _faceFilterRefreshDirty)!=0&&!_shutdownStarted)
+                    ScheduleFaceFilterRefresh();
+            }
+        }),System.Windows.Threading.DispatcherPriority.Background);
+    }
+
     private async Task AdmitFaceIdleAsync(string directory)
     {
         if (_faceAdmissionRunning || !_faceRuntimeAvailable || _shutdownStarted)
