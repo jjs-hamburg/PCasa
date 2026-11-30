@@ -1,0 +1,148 @@
+using System.Windows;
+using System.Windows.Controls;
+using PCasa.App.Data;
+using PCasa.App.Services;
+
+namespace PCasa.App;
+
+public partial class MainWindow
+{
+    private string? _registryExactTagQuery;
+
+    private async void PersonRegister_Click(object sender,RoutedEventArgs e)
+    {
+        if(_shutdownStarted)return;
+        try
+        {
+            var picker=new GalleryPersonFilterWindow(_database,Array.Empty<long>(),
+                _appearance.PersonIndexByFamilyName,singleSelection:true,registryOnly:true){Owner=this};
+            if(picker.ShowDialog()!=true||picker.Selection.Count!=1)return;
+            _appearance.PersonIndexByFamilyName=picker.ByFamilyName;
+            SaveAppearance();
+            var id=picker.Selection.Single();
+            while(!_shutdownStarted)
+            {
+                var details=await _galleryCatalogReader.ReadAsync(token=>new PersonRegister(_database).Read(id,token));
+                if(details is null||_shutdownStarted)return;
+                var window=new PersonRegisterDetailsWindow(details){Owner=this};
+                if(window.ShowDialog()!=true)return;
+                if(window.ShowImages)
+                {
+                    await ShowRegisteredPersonPhotosAsync(details.Tag);
+                    return;
+                }
+                var names=new PersonRegisterNamesWindow(details){Owner=this};
+                if(names.ShowDialog()!=true)continue;
+                var given=names.GivenName;var family=names.FamilyName;
+                await RunPersonGroupMutationAsync((ops,token)=>
+                {
+                    token.ThrowIfCancellationRequested();
+                    if(!ops.SetNameParts(id,given,family))
+                        throw new InvalidOperationException("Person no longer exists.");
+                });
+            }
+        }
+        catch(OperationCanceledException){}
+        catch(Exception ex)
+        {
+            PCasaDiagnostics.Write("Face.PersonRegister",ex);
+            if(!_shutdownStarted&&!Dispatcher.HasShutdownStarted)
+                PcasaDialog.Show(this,ex.Message,"PCasa",MessageBoxButton.OK,MessageBoxImage.Error);
+        }
+    }
+
+    private async Task ShowRegisteredPersonPhotosAsync(string tag)
+    {
+        // Use the ordinary gallery and the existing search scope; no new
+        // image viewer. A register link searches one complete keyword.
+        SearchTagsMode.IsChecked=true;
+        SearchAllScope.IsChecked=true;
+        InvertFilterToggle.IsChecked=false;
+        GalleryViewFilterToggle.IsChecked=false;
+        _registryExactTagQuery=tag;
+        TagSearchBox.Text=tag;
+        await ChangeGalleryAttributeFilterAsync("None",false,force:true);
+        await ApplyTagFilterAsync(scrollToTop:true);
+    }
+}
+
+internal sealed class PersonRegisterDetailsWindow : Window
+{
+    public bool ShowImages {get;private set;}
+    public PersonRegisterDetailsWindow(PersonRegister.Details person)
+    {
+        Title=UiLanguage.T("Personenregister");
+        Width=460;SizeToContent=SizeToContent.Height;
+        ResizeMode=ResizeMode.NoResize;ShowInTaskbar=false;
+        WindowStartupLocation=WindowStartupLocation.CenterOwner;
+        SetResourceReference(BackgroundProperty,"PcasaPanelBrush");
+        SetResourceReference(ForegroundProperty,"PcasaTextBrush");
+        var root=new StackPanel{Margin=new Thickness(14)};
+        Content=root;
+        root.Children.Add(new TextBlock{Text=person.Tag,FontSize=20,FontWeight=FontWeights.SemiBold,
+            TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,12)});
+        void Row(string caption,string value)
+        {
+            var grid=new Grid{Margin=new Thickness(0,3,0,3)};
+            grid.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});
+            grid.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});
+            grid.Children.Add(new TextBlock{Text=UiLanguage.T(caption),TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,6,0)});
+            var text=new TextBlock{Text=value,TextWrapping=TextWrapping.Wrap};
+            Grid.SetColumn(text,1);grid.Children.Add(text);
+            root.Children.Add(grid);
+        }
+        Row("Vorname",person.GivenName??"–");
+        Row("Nachname",person.FamilyName??"–");
+        Row("Bilder mit Personentag",person.TaggedImages.ToString("N0"));
+        Row("Bilder mit erkanntem Gesicht",person.RecognizedImages.ToString("N0"));
+        Row("Bilder mit bestätigter Zuordnung",person.ConfirmedImages.ToString("N0"));
+        root.Children.Add(new Separator{Margin=new Thickness(0,8,0,8)});
+        Row("Verknüpfungen",person.Links.Count.ToString("N0"));
+        foreach(var link in person.Links)
+            root.Children.Add(new TextBlock{Text=link.Provider+" · "+link.SourceKey+" · "+link.ExternalId,
+                TextWrapping=TextWrapping.Wrap});
+        var actions=new WrapPanel{HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,14,0,0)};
+        var edit=new Button{Content=UiLanguage.T("Name bearbeiten"),Margin=new Thickness(3),Padding=new Thickness(8,4,8,4)};
+        edit.Click+=(_,_)=>DialogResult=true;
+        var show=new Button{Content=UiLanguage.T("Bilder anzeigen"),Margin=new Thickness(3),Padding=new Thickness(8,4,8,4),
+            IsEnabled=person.TaggedImages>0};
+        show.Click+=(_,_)=>{ShowImages=true;DialogResult=true;};
+        actions.Children.Add(edit);actions.Children.Add(show);
+        actions.Children.Add(new Button{Content=UiLanguage.T("Schließen"),IsCancel=true,Margin=new Thickness(3),Padding=new Thickness(8,4,8,4)});
+        root.Children.Add(actions);
+    }
+}
+
+internal sealed class PersonRegisterNamesWindow : Window
+{
+    private readonly TextBox _given=new();
+    private readonly TextBox _family=new();
+    public string GivenName=>_given.Text.Trim();
+    public string FamilyName=>_family.Text.Trim();
+
+    public PersonRegisterNamesWindow(PersonRegister.Details person)
+    {
+        Title=UiLanguage.T("Name bearbeiten");
+        Width=380;SizeToContent=SizeToContent.Height;
+        ResizeMode=ResizeMode.NoResize;ShowInTaskbar=false;
+        WindowStartupLocation=WindowStartupLocation.CenterOwner;
+        SetResourceReference(BackgroundProperty,"PcasaPanelBrush");
+        SetResourceReference(ForegroundProperty,"PcasaTextBrush");
+        var root=new StackPanel{Margin=new Thickness(12)};
+        Content=root;
+        root.Children.Add(new TextBlock{Text=person.Tag,FontWeight=FontWeights.SemiBold,Margin=new Thickness(0,0,0,8)});
+        void Field(string caption,TextBox input,string? value)
+        {
+            root.Children.Add(new TextBlock{Text=UiLanguage.T(caption),Margin=new Thickness(0,0,0,3)});
+            input.Text=value??"";input.Margin=new Thickness(0,0,0,8);
+            root.Children.Add(input);
+        }
+        Field("Vorname",_given,person.GivenName);
+        Field("Nachname",_family,person.FamilyName);
+        var actions=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right};
+        actions.Children.Add(new Button{Content=UiLanguage.T("Abbrechen"),IsCancel=true,MinWidth=85,Margin=new Thickness(0,0,6,0)});
+        var ok=new Button{Content=UiLanguage.T("OK"),IsDefault=true,MinWidth=65};
+        ok.Click+=(_,_)=>DialogResult=true;
+        actions.Children.Add(ok);root.Children.Add(actions);
+    }
+}

@@ -244,3 +244,16 @@ ignored observations exist in the selected photos. A restored face
 becomes a new unknown group or is explicitly assigned to a chosen
 person; no image files or tags are written. Missing preview tiles
 remain protected from blind correction.
+
+The person register reuses the alphabetical picker, but displays only
+registered person tags (including those without face observations);
+opted-out tags remain recognized identities but are not register entries.
+A detail view shows structured names, exact ordinary-tag image count,
+recognized and manually confirmed/corrected image counts, and stored
+external links. Editing name parts does not rename the image keyword.
+The Show images action uses the ordinary gallery tag-search projection
+with exact keyword membership, not face matches or token prefixes.
+The exact mode ends when the search text changes. Statistics use a
+single local tag-index scan only on explicit detail access; no file
+access or duplicate gallery. CardDAV/GEDCOM readers and link management
+are not yet implemented.

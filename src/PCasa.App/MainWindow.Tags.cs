@@ -128,6 +128,8 @@ public partial class MainWindow
 
     private async void TagSearchBox_TextChanged(object sender, TextChangedEventArgs e)
     {
+        if(!string.Equals(TagSearchBox.Text.Trim(),_registryExactTagQuery,StringComparison.Ordinal))
+            _registryExactTagQuery=null;
         // NOT is a persistent filter mode, not an action. Clearing a query
         // makes all images visible but must not silently uncheck the toggle.
         ClearTagSearchButton.Visibility = string.IsNullOrEmpty(TagSearchBox.Text)
@@ -176,11 +178,15 @@ public partial class MainWindow
         HashSet<long>? imageIds = null;
         if (query.Length > 0 && !_searchFileNames)
         {
+            var exactPersonTag = string.Equals(query,_registryExactTagQuery,StringComparison.Ordinal)
+                ? _registryExactTagQuery : null;
             imageIds = await _galleryCatalogReader.ReadAsync(
                 token =>
                 {
                     token.ThrowIfCancellationRequested();
-                    return new ImageTagRepository(_database).SearchImageIds(query);
+                    return exactPersonTag is not null
+                        ? new PersonRegister(_database).TaggedImageIds(exactPersonTag,token)
+                        : new ImageTagRepository(_database).SearchImageIds(query);
                 }, () => version == _tagSearchVersion,
                 cancellationToken: cancellationToken);
         }

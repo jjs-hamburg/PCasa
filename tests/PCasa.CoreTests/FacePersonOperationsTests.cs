@@ -140,7 +140,24 @@ internal static class FacePersonOperationsTests
         classifications.Set("Anna",false);
         Check(filter.ImageIds(new[]{named}).Count==3&&filter.Page("A",false,0).Single().PersonId==named,
             "Recognition filtering ignores person tag classification");
+        var register=new PersonRegister(db);
+        Check(register.Read(named) is null&&!filter.Letters(false,includeRegisteredWithoutFaces:true,registryOnly:true).ContainsKey("A"),
+            "Opted-out tag excluded from register but not recognition");
+        classifications.Set("Anna",true);
+        using(var c=db.OpenConnection())
+        using(var cmd=c.CreateCommand())
+        {
+            cmd.CommandText="UPDATE image_tags SET keywords='Anna Maria' WHERE image_id=1; INSERT INTO image_tags VALUES(2,' anna ',1);";
+            cmd.ExecuteNonQuery();
+        }
+        var details=register.Read(named)!;
+        Check(details.TaggedImages==1&&details.RecognizedImages==3&&register.TaggedImageIds("Anna").SetEquals(new[]{2L}),
+            "Exact ordinary tag statistics independent of recognition");
+        Check(filter.Page("A",false,0,includeRegisteredWithoutFaces:true,registryOnly:true).Single().PersonId==named,
+            "Register uses same alphabetical directory");
         catalog.SetFolderEnabled(owner,root,false);
+        Check(register.Read(named)!.TaggedImages==1&&register.Read(named)!.RecognizedImages==0,
+            "Register and tagged photos survive face exclusion");
         Check(filter.Letters(false).Count==0&&filter.ImageIds(new[]{named}).Count==0,
             "Disabled results disappear from filter");
         Check(fresh.People().Single().Id==named&&fresh.ImageIds(named).Count==0,"Named person survives disable");

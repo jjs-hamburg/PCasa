@@ -59,6 +59,7 @@ internal sealed class GalleryPersonFilterWindow : Window
     private readonly LocalDatabase _database;
     private readonly HashSet<long> _selection;
     private readonly bool _singleSelection;
+    private readonly bool _registryOnly;
     private readonly Func<Action<FacePersonOperations,CancellationToken>,Task>? _groupWrite;
     private bool _groupBusy;
     private readonly List<(long Source,long Target)> _mergedGroups=new();
@@ -80,14 +81,16 @@ internal sealed class GalleryPersonFilterWindow : Window
 
     public GalleryPersonFilterWindow(LocalDatabase database,IEnumerable<long> selected,bool byFamily,
         bool singleSelection=false,
-        Func<Action<FacePersonOperations,CancellationToken>,Task>? groupWrite=null)
+        Func<Action<FacePersonOperations,CancellationToken>,Task>? groupWrite=null,
+        bool registryOnly=false)
     {
         _database=database;
+        _registryOnly=registryOnly;
         _singleSelection=singleSelection;
         _groupWrite=groupWrite;
         _selection=selected.ToHashSet();
         ByFamilyName=byFamily;
-        Title=UiLanguage.T("Personen");
+        Title=registryOnly?UiLanguage.T("Personenregister"):UiLanguage.T("Personen");
         Width=690;Height=740;MinWidth=520;MinHeight=450;
         WindowStartupLocation=WindowStartupLocation.CenterOwner;
         ShowInTaskbar=false;
@@ -149,7 +152,7 @@ internal sealed class GalleryPersonFilterWindow : Window
         var token=NewLoad();var sort=ByFamilyName;
         try
         {
-            var letters=await Task.Run(()=>new FacePersonFilter(_database).Letters(sort,token,includeRegisteredWithoutFaces:_singleSelection),token);
+            var letters=await Task.Run(()=>new FacePersonFilter(_database).Letters(sort,token,includeRegisteredWithoutFaces:_singleSelection||_registryOnly,registryOnly:_registryOnly),token);
             if(token.IsCancellationRequested||_closed)return;
             _letters.Clear();
             foreach(var pair in letters)_letters.Add(pair.Key,pair.Value);
@@ -201,7 +204,7 @@ internal sealed class GalleryPersonFilterWindow : Window
         {
             var page=await Task.Run(()=>
             {
-                var people=new FacePersonFilter(_database).Page(letter,sort,offset,token,includeRegisteredWithoutFaces:_singleSelection);
+                var people=new FacePersonFilter(_database).Page(letter,sort,offset,token,includeRegisteredWithoutFaces:_singleSelection||_registryOnly,registryOnly:_registryOnly);
                 using var crops=new FacePreviewReader(_database);
                 var result=new List<(FacePersonFilter.Tile Person,BitmapSource? Crop)>();
                 foreach(var person in people)
@@ -262,10 +265,11 @@ internal sealed class GalleryPersonFilterWindow : Window
         if(_groupBusy||_groupWrite is null)return;
         var dialog=new FaceGroupNameWindow{Owner=this};
         if(dialog.ShowDialog()!=true)return;
+        var tag=dialog.TagName;var given=dialog.GivenName;var family=dialog.FamilyName;
         await CommitGroupAsync((o,token)=>
         {
             token.ThrowIfCancellationRequested();
-            o.Register(dialog.TagName,dialog.GivenName,dialog.FamilyName,source);
+            o.Register(tag,given,family,source);
         },null);
     }
 

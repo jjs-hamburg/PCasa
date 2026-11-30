@@ -58,14 +58,16 @@ public sealed class FacePersonFilter(LocalDatabase database)
         """+" "+VisibleFace+")";
 
     public IReadOnlyDictionary<string,int> Letters(bool byFamily,CancellationToken token=default,
-        bool includeRegisteredWithoutFaces=false)
+        bool includeRegisteredWithoutFaces=false,bool registryOnly=false)
     {
         token.ThrowIfCancellationRequested();
         using var db=database.OpenConnection();
         Configure(db);
         using var cmd=db.CreateCommand();
         cmd.CommandText="SELECT face_filter_letter(p.tag,p.given_name,p.family_name,$sort), COUNT(*) FROM face_people p WHERE "+
-            "("+VisiblePerson+" OR ($include=1 AND p.tag_key IS NOT NULL)) GROUP BY 1";
+            "("+VisiblePerson+" OR ($include=1 AND p.tag_key IS NOT NULL))"+
+            " AND ($registry=0 OR (p.tag_key IS NOT NULL AND NOT EXISTS(SELECT 1 FROM face_person_tag_opt_out o WHERE o.person_id=p.id))) GROUP BY 1";
+        cmd.Parameters.AddWithValue("$registry",registryOnly?1:0);
         cmd.Parameters.AddWithValue("$include",includeRegisteredWithoutFaces?1:0);
         cmd.Parameters.AddWithValue("$sort",byFamily?1:0);
         using var rows=cmd.ExecuteReader();
@@ -79,7 +81,7 @@ public sealed class FacePersonFilter(LocalDatabase database)
     }
 
     public IReadOnlyList<Tile> Page(string letter,bool byFamily,int offset,CancellationToken token=default,
-        bool includeRegisteredWithoutFaces=false)
+        bool includeRegisteredWithoutFaces=false,bool registryOnly=false)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(offset);
         token.ThrowIfCancellationRequested();
@@ -93,6 +95,8 @@ public sealed class FacePersonFilter(LocalDatabase database)
                 WHERE face_filter_letter(p.tag,p.given_name,p.family_name,$sort)=$letter AND
             """+" ("+VisiblePerson+" OR ($include=1 AND p.tag_key IS NOT NULL))"+"""
             
+                AND ($registry=0 OR (p.tag_key IS NOT NULL AND NOT EXISTS(
+                    SELECT 1 FROM face_person_tag_opt_out o WHERE o.person_id=p.id)))
                 ORDER BY display COLLATE face_filter_order,p.id
                 LIMIT $limit OFFSET $offset
             )
@@ -110,6 +114,7 @@ public sealed class FacePersonFilter(LocalDatabase database)
             """;
         cmd.Parameters.AddWithValue("$sort",byFamily?1:0);
         cmd.Parameters.AddWithValue("$include",includeRegisteredWithoutFaces?1:0);
+        cmd.Parameters.AddWithValue("$registry",registryOnly?1:0);
         cmd.Parameters.AddWithValue("$letter",letter);
         cmd.Parameters.AddWithValue("$limit",PageSize);
         cmd.Parameters.AddWithValue("$offset",offset);
