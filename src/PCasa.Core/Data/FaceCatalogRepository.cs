@@ -114,6 +114,11 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
             _rules = rules;
         }
 
+        // A disabled parent may contain explicitly enabled descendants.
+        public bool HasEnabledAtOrBelow(string directory)
+            => IsEnabled(directory) || _rules.Any(rule => rule.Value &&
+                FolderExclusionRules.IsAtOrBelow(rule.Key, directory));
+
         public bool IsEnabled(string directory)
         {
             string? current = FolderExclusionRules.Normalize(directory);

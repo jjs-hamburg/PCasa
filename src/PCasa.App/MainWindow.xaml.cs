@@ -94,7 +94,19 @@ public partial class MainWindow : Window
         _folderRepository = new FolderRepository(_database);
         _folderRepository.ReleaseStartupImportPauses();
         _imageCatalog = new ImageCatalogRepository(_database);
-        _folderScanner = new FolderScanner(_imageCatalog, new ThumbnailCache(), _folderRepository);
+        var thumbnailMedia = new ThumbnailCache();
+        _faceCatalog = new FaceCatalogRepository(_database);
+        var modelDirectory = Path.Combine(AppContext.BaseDirectory, "face-models");
+        _faceRuntimeAvailable = File.Exists(Path.Combine(AppContext.BaseDirectory, "openvino_c.dll")) &&
+            Directory.Exists(modelDirectory);
+        _faceTensors = new LazyFaceTensors(modelDirectory);
+        var facePipeline = new IntelFacePipeline(_faceTensors);
+        // Keep recovery registered even if the payload is absent.
+        _faceJobs = new FaceAnalysisScheduler(_scheduler, _faceCatalog,
+            new PCasaFaceRuntimeInference(_faceRuntimeAvailable,
+                new VipsFaceInference(facePipeline, thumbnailMedia)));
+        _folderScanner = new FolderScanner(_imageCatalog, thumbnailMedia, _folderRepository,
+            facePipeline: _faceRuntimeAvailable ? facePipeline : null);
         InitializeAppearance();
         foreach (var recovered in renameRecovery.Applied)
         {

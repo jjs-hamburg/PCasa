@@ -305,6 +305,7 @@ public partial class MainWindow
                     if (criticalWorkActive)
                     {
                         await disposal;
+                        _faceTensors.Dispose();
                     }
                     else
                     {
@@ -317,6 +318,7 @@ public partial class MainWindow
                         if (ReferenceEquals(finished, disposal))
                         {
                             await disposal;
+                            _faceTensors.Dispose();
                         }
                         else
                         {
@@ -330,7 +332,10 @@ public partial class MainWindow
                                 if (task.Exception is not null)
                                     PCasaDiagnostics.Write("Shutdown.LateWorker",
                                         task.Exception);
-                            }, TaskContinuationOptions.OnlyOnFaulted);
+                                // Dispose only after the delayed workers stop.
+                                try { _faceTensors.Dispose(); }
+                                catch (Exception ex) { PCasaDiagnostics.Write("Shutdown.FaceRuntime", ex); }
+                            }, TaskScheduler.Default);
                         }
                     }
                 }

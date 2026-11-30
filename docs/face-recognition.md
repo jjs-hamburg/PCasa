@@ -161,3 +161,17 @@ Model/runtime faults propagate to the existing scheduler. The existing
 scheduler reports attempted-image progress. The host still needs to wire
 availability/reconnect, fair idle admission, recipe presentation and
 runtime lifecycle; no production enablement yet.
+
+Desktop composition shares one lazy verified model runtime between
+the scanner and durable face recipes, registers recovery even if the
+runtime is absent, and disposes native sessions only after workers
+have drained. The existing background monitor admits bounded face work
+on reachable, fully imported roots in round-robin order, alternating
+eligible inventory reviews and face slices. No additional timer or
+analysis executor. Reconnect clears source-version failure records.
+The task manager displays the existing recipe and its progress. A
+disabled ancestor with explicit enabled descendants can be selected
+for recursive automatic admission. The current installer still does
+not include OpenVINO; no feature enablement without a staged runtime.
+The folder context UI, person filters and registry remain to be wired.
+Large-library runtime/scan fairness measurements remain outstanding.

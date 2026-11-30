@@ -37,6 +37,8 @@ internal static class FaceFolderPolicyTests
         }
         Check(faces.SetFolderEnabled(id,disabled,false)==3,"Must remove both faces and no-face receipt");
         var after = new FaceCatalogRepository(db).ReadPolicy();
+        Check(after.HasEnabledAtOrBelow(disabled), "Disabled parent with enabled child is eligible for recursive analysis");
+        Check(!after.HasEnabledAtOrBelow(Path.Combine(disabled,"NoException")), "Disabled leaf is not eligible");
         Check(after.Revision>before.Revision && !after.IsEnabled(disabled) &&
             after.IsEnabled(exception) && after.IsEnabled(sibling),"Child overrides, boundary, restart");
         using (var c = db.OpenConnection())

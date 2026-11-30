@@ -277,6 +277,12 @@ public partial class MainWindow
         var wasOffline = _backgroundOfflineRootPaths.ToArray();
         var initialAvailabilitySnapshot = _backgroundFirstMonitorSnapshot;
         var deletionVersion = _automaticDeletionVersion;
+        var considerFaceWork = _faceRuntimeAvailable && enabled && !_faceAdmissionRunning &&
+            !_backgroundWorkerRunning && !HasRunnableBackgroundRequests() &&
+            !_initialScanActive && !_initialScanPumpRunning &&
+            !_manualContextScanActive && !_manualScanAllActive && !_manualFileTransferActive;
+        var lastFaceRoot = _lastFaceRootId;
+        var preferFaces = _preferFaceIdle;
 
         try
         {
@@ -284,7 +290,7 @@ public partial class MainWindow
             // construction can block in the OS. Never do either on Dispatcher.
             var (folders, availability, exclusions, inclusions, pendingInitialIds,
                 interruptedInventories, durableChanges, dueRootReviews,
-                reconnectedFolderIds) = await _scheduler.RunAsync(
+                reconnectedFolderIds, faceCandidate) = await _scheduler.RunAsync(
                 $"background:monitor-probe:{Guid.NewGuid():N}",
                 SchedulerPriority.Background,
                 token =>
@@ -310,7 +316,11 @@ public partial class MainWindow
                                 StringComparison.OrdinalIgnoreCase))))
                         .Select(folder => folder.Id).ToArray();
                     foreach (var recoveredId in reconnected)
+                    {
                         _folderRepository.ReleaseRootReviewRetryOnReconnect(recoveredId);
+                        if (_faceRuntimeAvailable)
+                            _faceCatalog.ReleaseSourceFailures(roots.Single(root => root.Id == recoveredId).LocalPath);
+                    }
                     // Capture pending first imports in this SAME scheduled
                     // monitor snapshot, not by a second SQLite read on WPF.
                     var pending = _folderRepository.GetPendingInitialScans()
@@ -324,8 +334,28 @@ public partial class MainWindow
                     // Never schedule a new review from a WPF timer alone.
                     var due = _folderRepository.GetDueRootReviewIds(DateTime.UtcNow);
                     var changes = _folderRepository.GetPendingAutomaticChanges();
+                    MonitoredFolder? faceCandidate = null;
+                    if (considerFaceWork && !_scheduler.HasActiveDurablePackageType(FaceAnalysisScheduler.RecipeType) &&
+                        (preferFaces || _scheduler.IsExternalTaskPaused(PCasaScheduler.ContinuousReviewKey) ||
+                         !due.Any(id => states.TryGetValue(id, out var reachable) && reachable)))
+                    {
+                        var policy = _faceCatalog.ReadPolicy();
+                        if (policy.HasEnabledRules)
+                            foreach (var candidate in roots
+                                .Where(root => !pending.Contains(root.Id) &&
+                                    states.TryGetValue(root.Id, out var available) && available &&
+                                    policy.HasEnabledAtOrBelow(root.LocalPath))
+                                .OrderBy(root => root.Id <= lastFaceRoot).ThenBy(root => root.Id))
+                            {
+                                token.ThrowIfCancellationRequested();
+                                if (_faceCatalog.Pending(0, 1, candidate.LocalPath, true, includeFailed: false).Count == 0)
+                                    continue;
+                                faceCandidate = candidate;
+                                break;
+                            }
+                    }
                     return (roots, states, rules, includedRules, pending, inventories, changes, due,
-                        reconnected);
+                        reconnected, faceCandidate);
                 }, cancellationToken: _backgroundLifetime?.Token ?? default,
                 workKind: SchedulerWorkKind.SourceProbe);
 
@@ -452,7 +482,9 @@ public partial class MainWindow
             // exclusively from the persisted catalog sequence.
             var reviewPaused = _scheduler.IsExternalTaskPaused(
                 PCasaScheduler.ContinuousReviewKey);
-            var idleCandidate = !reviewPaused && idleSlotFree
+            var takeFaceSlot = idleSlotFree && faceCandidate is not null &&
+                !_faceAdmissionRunning;
+            var idleCandidate = !takeFaceSlot && !reviewPaused && idleSlotFree
                 ? dueRootReviews.FirstOrDefault(id =>
                     availability.TryGetValue(id, out var reachable) && reachable)
                 : 0L;
@@ -541,13 +573,23 @@ public partial class MainWindow
                     // A newly queued cycle is not followed by a second one
                     // before the first has completed. Watcher events retain
                     // their own higher placement in the same scheduler.
-                    if (idleReviewDue) idleCandidate = 0;
+                    if (idleReviewDue)
+                    {
+                        idleCandidate = 0;
+                        _preferFaceIdle = true;
+                    }
                 }
+            }
+            if (takeFaceSlot && faceCandidate is not null && !HasRunnableBackgroundRequests())
+            {
+                _lastFaceRootId = faceCandidate.Id;
+                _preferFaceIdle = false;
+                _ = AdmitFaceIdleAsync(faceCandidate.LocalPath);
             }
             _backgroundFirstMonitorSnapshot = false;
             _scheduler.NotifyTaskViewChanged();
             if (idleCandidate == 0L && dueRootReviews.Count > 0 &&
-                reachableDue > 0 && idleSlotFree &&
+                reachableDue > 0 && idleSlotFree && !takeFaceSlot &&
                 _backgroundPending.Count == 0)
                 PCasaDiagnostics.WriteMessage("Scan.IdleQueue",
                     "Eligible idle root did not enter the scan queue. " +

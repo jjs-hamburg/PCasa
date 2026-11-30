@@ -110,7 +110,9 @@ public sealed class SchedulerTaskView
                     // One confirmed scan counter, read from the SAME durable
                     // receipt as the floating progress window. A queued job
                     // restored after restart has no in-memory snapshot yet.
-                    var progress = record.Type == "manual-folder-scan-v1"
+                    var progress = record.Type == FaceAnalysisScheduler.RecipeType && snapshot is { Total: 0 }
+                        ? snapshot.Processed.ToString("N0")
+                        : record.Type == "manual-folder-scan-v1"
                         ? UiLanguage.Format("{0:N0} Bilder",
                             scanProgress.CountCataloguedInDirectory(path))
                         : snapshot is { Total: > 0 }
@@ -372,7 +374,7 @@ public sealed class SchedulerTaskView
         // The authoritative root of a manual scan is immutable in the
         // durable recipe. A yield/restart clears CurrentPath by design; it
         // must never erase the folder shown in this task's tile.
-        if (item.Type == "manual-folder-scan-v1" &&
+        if ((item.Type == "manual-folder-scan-v1" || item.Type == FaceAnalysisScheduler.RecipeType) &&
             DirectoryFromRecipe(item.Payload) is string root)
         {
             _initialDirectoryByKey[item.Key] = root;
@@ -532,6 +534,7 @@ public sealed class SchedulerTaskView
             "external-commit-v1" or "external-batch-commit-v1" => UiLanguage.T("Externe Bearbeitung"),
             "tag-recovery-v1" or "tag-recovery-v2" => UiLanguage.T("Tags wiederherstellen"),
             "manual-folder-scan-v1" => UiLanguage.T("Ordner aktualisieren"),
+            FaceAnalysisScheduler.RecipeType => UiLanguage.T("Gesichtserkennung"),
             "import-error-retry-v1" => UiLanguage.T("Erneut einlesen"),
             "manual-scan-all-v1" => UiLanguage.T("Alle Ordner einlesen"),
             "gallery-transfer-v1" or "transfer-reconcile-v1" => UiLanguage.T("Dateien übertragen"),

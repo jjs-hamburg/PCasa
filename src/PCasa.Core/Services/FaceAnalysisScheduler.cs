@@ -62,7 +62,8 @@ public sealed class FaceAnalysisScheduler
         {
             var policy = _catalog.ReadPolicy();
             if (!policy.HasEnabledRules ||
-                (directory is not null && !policy.IsEnabled(directory)))
+                (directory is not null && !(recursive
+                    ? policy.HasEnabledAtOrBelow(directory) : policy.IsEnabled(directory))))
                 return Task.CompletedTask;
             var recipe = new Recipe(directory is null ? null :
                 FolderExclusionRules.Normalize(directory),recursive,policy.Revision,manual);
