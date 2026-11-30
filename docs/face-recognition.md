@@ -143,3 +143,8 @@ binaries are uploaded as evidence. This is an audit input, not approval
 for redistribution. The Windows release installer and desktop feature
 admission remain unchanged until the exact native component licenses,
 runtime dependency subset and loader layout have been reviewed.
+
+Windows runtime evidence reviewed: see docs/openvino-runtime-candidate.md.
+CI now exercises a hash-locked CPU/IR-only candidate from the exact
+Windows wheel without installing the full package. This is intentionally
+not yet a released installer payload.

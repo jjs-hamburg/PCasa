@@ -36,8 +36,18 @@ jobs:
           name: openvino-2025.4.0-evidence-${{ runner.os }}
           path: face-runtime-evidence/
           if-no-files-found: error
-      - name: Configure native library loader
+      - name: Configure native library loader (Linux)
+        if: runner.os == 'Linux'
         run: python tools/configure_face_ci_runtime.py
+      - name: Verify isolated Windows runtime layout
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $dir = $env:PCASA_FACE_RUNTIME_TEST_DIR
+          if (-not $dir -or -not (Test-Path (Join-Path $dir 'openvino_c.dll'))) { throw 'Missing candidate runtime' }
+          Get-ChildItem -LiteralPath $dir -File | Select-Object Name,Length | Format-Table
+          # Explicitly check the chosen directory is first in PATH.
+          if (($env:Path -split ';')[0] -ne $dir) { throw 'Candidate runtime is not first in PATH' }
       - name: Download and verify original Intel model files
         shell: pwsh
         run: |

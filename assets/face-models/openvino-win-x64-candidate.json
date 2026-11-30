@@ -1,0 +1,54 @@
+{
+  "status": "candidate-not-approved-for-redistribution",
+  "wheel": "openvino-2025.4.0-20398-cp312-cp312-win_amd64.whl",
+  "sha256": "ab7b52a8798a3e6c9dead7d15e1e569935936d4cd4fc976a398dfd11e0ee60b6",
+  "evidenceRun": "https://github.com/jjs-hamburg/PCasa/actions/runs/46388540689",
+  "files": [
+    {
+      "name": "openvino.dll",
+      "size": 15141744,
+      "sha256": "018190d77f7d06676bde0c9f95e8140bea6810eff401031d1ff5afafe59ec5f7"
+    },
+    {
+      "name": "openvino_c.dll",
+      "size": 222576,
+      "sha256": "acdbe8e4ccfe7418a26c2c53f729f34795d87a6a2b553db446243728670ea3f8"
+    },
+    {
+      "name": "openvino_intel_cpu_plugin.dll",
+      "size": 41650544,
+      "sha256": "51857251b86a5fd4fe08ca23b44f4a9353ce6eede4705330a9bef1924ca238db"
+    },
+    {
+      "name": "openvino_ir_frontend.dll",
+      "size": 446832,
+      "sha256": "5136bdad4f4f0721fd393cae26030501e3b0d2c093193ba05342d75d95c6cd65"
+    },
+    {
+      "name": "tbb12.dll",
+      "size": 192880,
+      "sha256": "3fb1ac6b4d5d844c3b238ef129a3fb6190d73afe2558d5176ce2575612fa534e"
+    },
+    {
+      "name": "tbbbind_2_5.dll",
+      "size": 210800,
+      "sha256": "b7777673936fc22381bf8c615bf1ffdcf629943e63d47c7975d529d993ca7c11"
+    },
+    {
+      "name": "tbbmalloc.dll",
+      "size": 110960,
+      "sha256": "cb9d8a8107b199715d2b9996e21c98b7188d047a69b771964ce6afbf942607d6"
+    },
+    {
+      "name": "tbbmalloc_proxy.dll",
+      "size": 44400,
+      "sha256": "d2f47575143098ce3567e132c91fa89a72ea751b3c50991a7b8a857396abdf46"
+    }
+  ],
+  "notices": [
+    "LICENSE",
+    "licensing/onetbb_third-party-programs.txt",
+    "licensing/onednn_third-party-programs.txt",
+    "licensing/runtime-third-party-programs.txt"
+  ]
+}

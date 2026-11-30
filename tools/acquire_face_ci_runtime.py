@@ -51,8 +51,36 @@ with zipfile.ZipFile(wheel) as archive, (root / "wheel-files.csv").open(
             notices += 1
     if not notices:
         raise RuntimeError("Wheel notices missing")
-subprocess.run([sys.executable, "-m", "pip", "install", "--disable-pip-version-check",
-                str(wheel.resolve())], check=True)
+if sys.platform == "win32":
+    # Test only the hash-locked native subset. Do not install the full wheel
+    # on Windows: an accidental dependency on an omitted DLL must fail.
+    import json
+    import os
+    baseline = json.loads(Path("assets/face-models/openvino-win-x64-candidate.json").read_text(encoding="utf-8"))
+    if wheel.name != baseline["wheel"] or digest != baseline["sha256"]:
+        raise RuntimeError("OpenVINO wheel differs from reviewed evidence")
+    destination = Path(os.environ["RUNNER_TEMP"]) / "pcasa-face-runtime"
+    destination.mkdir()
+    with zipfile.ZipFile(wheel) as archive:
+        for item in baseline["files"]:
+            data = archive.read("openvino/libs/" + item["name"])
+            if len(data) != item["size"] or hashlib.sha256(data).hexdigest() != item["sha256"]:
+                raise RuntimeError("Native component mismatch: " + item["name"])
+            (destination / item["name"]).write_bytes(data)
+        licenses = destination / "licenses"
+        for name in baseline["notices"]:
+            data = archive.read("openvino-2025.4.0.dist-info/licenses/" + name)
+            target = licenses / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+    with open(os.environ["GITHUB_PATH"], "a", encoding="utf-8") as out:
+        out.write(str(destination) + "\n")
+    with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as out:
+        out.write("PCASA_FACE_RUNTIME_TEST_DIR=" + str(destination) + "\n")
+    print("Testing CPU/IR native subset:", ", ".join(item["name"] for item in baseline["files"]))
+else:
+    subprocess.run([sys.executable, "-m", "pip", "install", "--disable-pip-version-check",
+                    str(wheel.resolve())], check=True)
 # Evidence only: do not upload the runtime binaries as project artifacts.
 wheel.unlink()
 downloads.rmdir()
