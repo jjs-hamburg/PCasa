@@ -83,5 +83,12 @@
              CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
+  <!-- Local acquisition only: no unapproved native payload is redistributed. -->
+  <ItemGroup>
+    <Content Include="../../tools/Install-PCasaFaceRuntime.ps1" Link="face-setup/Install-PCasaFaceRuntime.ps1" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="../../tools/Install-PCasaFaceRuntime.cmd" Link="face-setup/Install-PCasaFaceRuntime.cmd" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="../../assets/face-models/manifest.json;../../assets/face-models/openvino-win-x64-candidate.json;../../assets/face-models/intel-models-LICENSE.txt" Link="face-setup/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
   <Import Project="../../PCasa.Version.props" />
 </Project>

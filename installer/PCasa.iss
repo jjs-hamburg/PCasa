@@ -138,6 +138,12 @@ Source: "..\default-textures\*.jpg"; DestDir: "{commonappdata}\PCasa\Texturen"; 
 Source: "..\default-textures\*.jpg"; DestDir: "{localappdata}\PCasa\Texturen"; Flags: ignoreversion onlyifdoesntexist; Check: IsCurrentUserSelected
 Source: "Check-DesktopRuntime.ps1"; Flags: dontcopy
 
+[UninstallDelete]
+; Only the explicitly installed optional local face payload. Upgrades leave
+; these two directories intact; personal face catalog remains user data.
+Type: filesandordirs; Name: "{app}\face-runtime"
+Type: filesandordirs; Name: "{app}\face-models"
+
 [Registry]
 Root: HKCU; Subkey: "Software\\PCasa"; ValueType: string; ValueName: "PendingSetupLanguage"; ValueData: "{language}"; Check: not IsUpgrade
 

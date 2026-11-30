@@ -28,8 +28,26 @@ jobs:
           python-version: '3.12'
       # Python is only an acquisition mechanism for CI, not a PCasa runtime
       # dependency. All inference below is performed by the C# C-ABI binding.
-      - name: Acquire pinned OpenVINO runtime for testing
+      - name: Acquire pinned OpenVINO runtime for testing (Linux)
+        if: runner.os == 'Linux'
         run: python tools/acquire_face_ci_runtime.py
+      - name: Install using the actual local acquisition script (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'pcasa-face-install'
+          $setup = Join-Path $root 'face-setup'
+          New-Item -ItemType Directory -Force -Path $setup | Out-Null
+          Copy-Item tools/Install-PCasaFaceRuntime.ps1 $setup
+          Copy-Item assets/face-models/manifest.json,assets/face-models/openvino-win-x64-candidate.json,assets/face-models/intel-models-LICENSE.txt $setup
+          & (Join-Path $setup 'Install-PCasaFaceRuntime.ps1')
+          & (Join-Path $setup 'Install-PCasaFaceRuntime.ps1')
+          "PCASA_FACE_RUNTIME_TEST_DIR=$(Join-Path $root 'face-runtime')" >> $env:GITHUB_ENV
+          "PCASA_FACE_MODEL_TEST_DIR=$(Join-Path $root 'face-models')" >> $env:GITHUB_ENV
+          New-Item -ItemType Directory -Force -Path face-runtime-evidence | Out-Null
+          Copy-Item (Join-Path $root 'face-runtime/licenses') face-runtime-evidence -Recurse
+          Get-ChildItem -LiteralPath (Join-Path $root 'face-runtime'),(Join-Path $root 'face-models') -File -Recurse |
+            Get-FileHash -Algorithm SHA256 | Export-Csv -NoTypeInformation face-runtime-evidence/installed-file-hashes.csv
       - name: Upload native runtime inventory and upstream notices
         uses: actions/upload-artifact@v4
         with:
@@ -47,7 +65,8 @@ jobs:
           if (-not $dir -or -not (Test-Path (Join-Path $dir 'openvino_c.dll'))) { throw 'Missing candidate runtime' }
           Get-ChildItem -LiteralPath $dir -File | Select-Object Name,Length | Format-Table
           # No PATH modification: the application uses the absolute runtime directory.
-      - name: Download and verify original Intel model files
+      - name: Download and verify original Intel model files (Linux)
+        if: runner.os == 'Linux'
         shell: pwsh
         run: |
           $destination = Join-Path $env:RUNNER_TEMP 'pcasa-face-models'

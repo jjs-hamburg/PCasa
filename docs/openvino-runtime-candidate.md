@@ -60,3 +60,23 @@ under GPLv3 plus GCC runtime exception; it does not demonstrate that the code
 is present in the exact Windows DLL. Keep the notice and investigate actual
 Windows binary/source mapping before redistribution. No additional inference
 runtime packages or external providers are introduced.
+
+## Explicit local installation for the practical test
+
+The next ordinary setup ships only the acquisition script and pinned manifests
+under `face-setup`. Close PCasa, right-click `Install-PCasaFaceRuntime.cmd`,
+choose Run as administrator, then start PCasa again. The script downloads the
+original pinned wheel from PyPI, extracts only eight approved-for-testing DLLs
+and the four original notice files, and downloads the six original Intel
+model files directly from Intel. It verifies all hashes before replacing any
+existing files, retains the Intel model license, and leaves no wheel or staging
+copy on successful completion. It does not install Python or change PATH.
+Re-running an intact installation is an offline verification/no-op. Ordinary
+upgrades preserve the optional directories; uninstall removes them.
+
+Windows native CI uses the same script in the shipped directory layout and
+runs it twice before native inference. The public release audit explicitly
+rejects bundled native/model payloads. This is local acquisition, not an
+assertion of legal clearance for redistribution or of training-data rights.
+No automatic download on startup, no new upgrade prompts. The actual user
+machine still needs the upcoming release and a real-world inference test.
