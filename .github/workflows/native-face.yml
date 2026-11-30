@@ -20,6 +20,15 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+      - name: Parse PowerShell setup and audit scripts before expensive tests
+        shell: pwsh
+        run: |
+          foreach ($script in @('.github/scripts/audit-published-licenses.ps1','tools/Install-PCasaFaceRuntime.ps1')) {
+            $tokens = $null
+            $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PWD $script), [ref]$tokens, [ref]$errors) | Out-Null
+            if ($errors.Count -gt 0) { throw "$script : $($errors -join '; ')" }
+          }
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
