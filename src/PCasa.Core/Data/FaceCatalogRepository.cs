@@ -119,6 +119,15 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
             => IsEnabled(directory) || _rules.Any(rule => rule.Value &&
                 FolderExclusionRules.IsAtOrBelow(rule.Key, directory));
 
+        // A dialog can stage rules without changing persistent state.
+        public FolderPolicy WithOverrides(IReadOnlyDictionary<string,bool> changes)
+        {
+            var rules=new Dictionary<string,bool>(_rules,StringComparer.OrdinalIgnoreCase);
+            foreach(var change in changes)
+                rules[FolderExclusionRules.Normalize(change.Key)]=change.Value;
+            return new FolderPolicy(Revision,rules);
+        }
+
         public bool IsEnabled(string directory)
         {
             string? current = FolderExclusionRules.Normalize(directory);

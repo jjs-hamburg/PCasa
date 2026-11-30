@@ -264,6 +264,42 @@ public sealed class FolderManagerSelectionService
                 modified = true;
             }
 
+            // All staged face rules are installed before any face results
+            // are purged. Only the final accepted folder selection matters.
+            // A staged change for a subsequently removed/excluded directory
+            // is intentionally ignored. Newly created roots already have IDs.
+            bool faceModified = false;
+            using (var faceRule = Command(connection, transaction, """
+                INSERT INTO face_folder_rules(monitored_folder_id,local_path,enabled)
+                VALUES($id,$path,$enabled)
+                ON CONFLICT(monitored_folder_id,local_path) DO UPDATE SET enabled=excluded.enabled
+                WHERE face_folder_rules.enabled!=excluded.enabled;
+                """))
+            {
+                var ownerParameter = faceRule.Parameters.Add("$id", SqliteType.Integer);
+                var pathParameter = faceRule.Parameters.Add("$path", SqliteType.Text);
+                var enabledParameter = faceRule.Parameters.Add("$enabled", SqliteType.Integer);
+                foreach (var (path, enabled) in selection.FaceRules)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var normalized = FolderExclusionRules.Normalize(path);
+                    var owner = retainedRoots.FirstOrDefault(root =>
+                        FolderExclusionRules.IsAtOrBelow(normalized, root.Path));
+                    if (owner.Id == 0 || FolderExclusionRules.IsExcluded(normalized,
+                        owner.Excluded, owner.Included)) continue;
+                    ownerParameter.Value = owner.Id;
+                    pathParameter.Value = normalized;
+                    enabledParameter.Value = enabled ? 1 : 0;
+                    faceModified |= faceRule.ExecuteNonQuery() > 0;
+                }
+            }
+            // A root removal can cascade-delete an enabling rule while
+            // rehomed images survive. Fence old tickets and remove any face
+            // analysis which no longer has an effective enabling rule.
+            if (faceModified || modified)
+                FaceCatalogRepository.FolderPathsChanged(connection, transaction);
+            modified |= faceModified;
+
             if (reclaim)
             {
                 using var maintenance = Command(connection, transaction, """

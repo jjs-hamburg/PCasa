@@ -41,6 +41,8 @@ public partial class FolderManagerWindow : Window
         new(StringComparer.OrdinalIgnoreCase);
     private bool _busy;
     private long _nextTemporaryRootId = -1;
+    private readonly FaceCatalogRepository.FolderPolicy? _facePolicy;
+    private readonly Dictionary<string,bool> _faceChanges = new(StringComparer.OrdinalIgnoreCase);
 
     // No catalog or watcher change occurs while this dialog is open.
     // DialogResult true exposes the selection, false drops it entirely.
@@ -52,15 +54,18 @@ public partial class FolderManagerWindow : Window
             root.ServerSyncEnabled,
             _inclusions.TryGetValue(root.Id, out var included)
                 ? included.ToArray() : Array.Empty<string>())).ToArray(),
-        true);
+        true) { FaceRules = _faceChanges.ToDictionary(x=>x.Key,x=>x.Value,StringComparer.OrdinalIgnoreCase) };
 
     public FolderManagerWindow(
         IReadOnlyList<(MonitoredFolder Folder, IReadOnlyList<string> ExcludedPaths)> configuration,
         ForegroundReadService foregroundReadService, bool serverDatabaseConfigured,
         IReadOnlyList<PhotoFolderSummary>? catalogPhotoFolders = null,
-        IReadOnlyDictionary<long, IReadOnlyList<string>>? includedByRoot = null)
+        IReadOnlyDictionary<long, IReadOnlyList<string>>? includedByRoot = null,
+        FaceCatalogRepository.FolderPolicy? facePolicy = null)
     {
+        _facePolicy = facePolicy;
         InitializeComponent();
+        FacePolicyCheckBox.Visibility = facePolicy is null ? Visibility.Collapsed : Visibility.Visible;
         _catalogPhotoFolders = catalogPhotoFolders ?? Array.Empty<PhotoFolderSummary>();
         _foregroundReadService = foregroundReadService;
         _monitoredRoots = configuration.Select(item => item.Folder).ToArray();
@@ -575,8 +580,31 @@ public partial class FolderManagerWindow : Window
         UpdateSelectedDetails();
     }
 
+    private bool FaceFolderIncluded(string path)
+    {
+        var owner=FolderExclusionRules.FindOwner(path,_monitoredRoots);
+        return owner is not null && !FolderExclusionRules.IsExcluded(path,
+            _exclusions.GetValueOrDefault(owner.Id) ?? Array.Empty<string>(),
+            _inclusions.GetValueOrDefault(owner.Id) ?? Array.Empty<string>());
+    }
+
+    private void FacePolicy_Click(object sender,RoutedEventArgs e)
+    {
+        if(_facePolicy is null || _selected is null || !FaceFolderIncluded(_selected.LocalPath))return;
+        var path=FolderExclusionRules.Normalize(_selected.LocalPath);
+        _faceChanges[path]=FacePolicyCheckBox.IsChecked==true;
+        UpdateSelectedDetails();
+    }
+
     private void UpdateSelectedDetails()
     {
+        if(FacePolicyCheckBox is not null)
+        {
+            FacePolicyCheckBox.IsEnabled=_facePolicy is not null && _selected is not null &&
+                FaceFolderIncluded(_selected.LocalPath) && !_busy;
+            FacePolicyCheckBox.IsChecked=FacePolicyCheckBox.IsEnabled &&
+                _facePolicy!.WithOverrides(_faceChanges).IsEnabled(_selected!.LocalPath);
+        }
         SelectedFolderText.Text = _selected?.LocalPath ?? UiLanguage.T("Bitte links einen Ordner auswählen.");
         SelectedModeText.Text = _selected is null ? ""
             : _selected.Root is null ? UiLanguage.T("Laufwerk oder Pfadgruppe mit überwachten Unterordnern.")

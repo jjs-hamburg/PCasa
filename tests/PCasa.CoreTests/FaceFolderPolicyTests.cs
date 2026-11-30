@@ -110,6 +110,32 @@ internal static class FaceFolderPolicyTests
             await jobs.EnqueueAsync(disabled,false,true);
             Check(inference.Calls==1,"Disabled scope never admitted");
         }
+
+        // Staging is a pure projection: closing the manager without OK
+        // does not change policy revision or discard face data.
+        var persisted=faces.ReadPolicy();
+        var staged=new Dictionary<string,bool>(StringComparer.OrdinalIgnoreCase)
+        { [root]=false, [sibling]=true };
+        var projection=persisted.WithOverrides(staged);
+        Check(!projection.IsEnabled(root)&&projection.IsEnabled(sibling),
+            "Staged rules use inheritance and explicit exceptions");
+        Check(faces.ReadPolicy().Revision==persisted.Revision&&
+            faces.ReadPolicy().IsEnabled(root),"Staging has no database effects");
+        using(var c=db.OpenConnection())
+            Check(Count(c,"face_analysis")==1,"Cancel leaves face results intact");
+        var manager=new FolderManagerSelectionService(db);
+        var choice=new FolderManagerSelection(new[]{new FolderManagerRootChoice(root,Array.Empty<string>(),false)},true);
+        Check(manager.Apply(choice with {FaceRules=staged}),"Face-only selection is a change");
+        Check(!faces.ReadPolicy().IsEnabled(root)&&faces.ReadPolicy().IsEnabled(sibling),
+            "Final selection persisted");
+        using(var c=db.OpenConnection())
+            Check(Count(c,"face_analysis")==1,"Batch rule application preserves enabled child results");
+        Check(!manager.Apply(choice with {FaceRules=staged}),"Identical selection is a no-op");
+        staged[sibling]=false;
+        Check(manager.Apply(choice with {FaceRules=staged}),"Disable last analyzed folder");
+        using(var c=db.OpenConnection())
+            Check(Count(c,"face_analysis")==0&&Count(c,"images")==4,
+                "Accepted face rule removes only analysis, never images");
     }
 
     private sealed class FakeInference : IFaceInference

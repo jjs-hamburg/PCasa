@@ -5,7 +5,11 @@ namespace PCasa.App.Data;
 // scheduler-owned transaction only after the user confirms OK.
 public sealed record FolderManagerSelection(
     IReadOnlyList<FolderManagerRootChoice> Roots,
-    bool BackgroundScanEnabled);
+    bool BackgroundScanEnabled)
+{
+    public IReadOnlyDictionary<string,bool> FaceRules { get; init; } =
+        new Dictionary<string,bool>(StringComparer.OrdinalIgnoreCase);
+}
 
 public sealed record FolderManagerRootChoice(
     string LocalPath,

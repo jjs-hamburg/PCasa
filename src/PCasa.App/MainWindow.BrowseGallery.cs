@@ -1416,7 +1416,8 @@ public partial class MainWindow
                     token.ThrowIfCancellationRequested();
                     return (
                         Configuration: ReadFolderTreeConfigurationSnapshot(),
-                        CatalogFolders: _imageCatalog.GetPhotoFolders());
+                        CatalogFolders: _imageCatalog.GetPhotoFolders(),
+                        FacePolicy: _faceRuntimeAvailable ? _faceCatalog.ReadPolicy() : null);
                 });
             if (Dispatcher.HasShutdownStarted) return;
             var window = new FolderManagerWindow(
@@ -1426,7 +1427,8 @@ public partial class MainWindow
                 serverDatabaseConfigured: false,
                 catalogPhotoFolders: folderSnapshot.CatalogFolders,
                 includedByRoot: folderSnapshot.Configuration.ToDictionary(
-                    root => root.Folder.Id, root => root.IncludedPaths))
+                    root => root.Folder.Id, root => root.IncludedPaths),
+                facePolicy: folderSnapshot.FacePolicy)
             {
                 Owner = this
             };
@@ -1523,6 +1525,8 @@ public partial class MainWindow
         {
             EndVisibleManualOperation(operationKey);
             _folderManagerCommitPending = false;
+            if (!_shutdownStarted && selection.FaceRules.Count>0)
+                RefreshBackgroundMonitor();
         }
     }
 

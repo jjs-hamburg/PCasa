@@ -184,3 +184,5 @@ Policy writes are P0 scheduler work and retain child exceptions;
 manual analysis uses the existing durable recipe, not a second job.
 The folder manager's staged OK/Cancel configuration is not yet extended
 with face policy changes. Production installer enablement remains gated.
+
+Folder manager: the selected included folder has the same face-policy checkbox as the gallery context menu. The dialog projects staged rules without accessing SQLite or modifying face data. OK applies the final rules inside the existing folder-manager catalog transaction, resolving new monitored root IDs and ignoring changes for folders removed from the final selection. The complete rule set is applied before purging disabled results; Cancel discards the staged changes. Root removals fence old tickets and purge rehomed images' face results if their enabling rules disappeared. Explicit face rules belonging to a removed monitored root are not transferred automatically to newly selected roots. The manager checkbox is hidden without the staged face runtime.
