@@ -69,9 +69,9 @@ public sealed class FacePersonOperations(LocalDatabase database)
         using var cmd=db.CreateCommand();
         cmd.CommandText="""
             SELECT p.id,p.tag,p.given_name,p.family_name,
-                   (SELECT COUNT(*) FROM face_observations f WHERE f.person_id=p.id AND f.assignment_state!=3),
-                   (SELECT COUNT(DISTINCT image_id) FROM face_observations f WHERE f.person_id=p.id AND f.assignment_state!=3),
-                   (SELECT f.id FROM face_observations f WHERE f.person_id=p.id AND f.assignment_state!=3
+                   (SELECT COUNT(*) FROM face_observations f WHERE f.person_id=p.id AND f.assignment_state!=3 AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=f.image_id)),
+                   (SELECT COUNT(DISTINCT image_id) FROM face_observations f WHERE f.person_id=p.id AND f.assignment_state!=3 AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=f.image_id)),
+                   (SELECT f.id FROM face_observations f WHERE f.person_id=p.id AND f.assignment_state!=3 AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=f.image_id)
                     ORDER BY (f.assignment_state IN (1,2)) DESC,f.detection_score DESC,f.id LIMIT 1)
             FROM face_people p WHERE p.id>$after AND
                 ($known IS NULL OR (p.tag_key IS NOT NULL)=$known)
@@ -96,6 +96,7 @@ public sealed class FacePersonOperations(LocalDatabase database)
         cmd.CommandText="""
             SELECT id,image_id,person_id,assignment_state,x,y,width,height
             FROM face_observations WHERE person_id=$id AND id>$after AND assignment_state!=3
+              AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=face_observations.image_id)
             ORDER BY id LIMIT $limit
             """;
         cmd.Parameters.AddWithValue("$id",personId);
@@ -113,7 +114,8 @@ public sealed class FacePersonOperations(LocalDatabase database)
         using var cmd=db.CreateCommand();
         cmd.CommandText="""
             SELECT id,image_id,person_id,assignment_state,x,y,width,height
-            FROM face_observations WHERE image_id=$id ORDER BY id
+            FROM face_observations WHERE image_id=$id
+              AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=$id) ORDER BY id
             """;
         cmd.Parameters.AddWithValue("$id",imageId);
         var result=new List<Face>();
@@ -130,6 +132,7 @@ public sealed class FacePersonOperations(LocalDatabase database)
         cmd.CommandText="""
             SELECT DISTINCT image_id FROM face_observations
             WHERE person_id=$id AND image_id>$after AND assignment_state!=3
+              AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=face_observations.image_id)
             ORDER BY image_id LIMIT $limit
             """;
         cmd.Parameters.AddWithValue("$id",personId);
@@ -167,7 +170,7 @@ public sealed class FacePersonOperations(LocalDatabase database)
         {
             token.ThrowIfCancellationRequested();
             using var read=Command(db,tx,
-                "SELECT person_id,assignment_state FROM face_observations WHERE id=$id",("$id",item.FaceId));
+                "SELECT person_id,assignment_state FROM face_observations WHERE id=$id AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=face_observations.image_id)",("$id",item.FaceId));
             using(var row=read.ExecuteReader())
             {
                 if(!row.Read()||(row.IsDBNull(0)?(long?)null:row.GetInt64(0))!=item.ExpectedPersonId||

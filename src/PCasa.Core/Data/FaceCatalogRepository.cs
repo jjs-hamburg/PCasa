@@ -34,6 +34,23 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
                 model_key TEXT NOT NULL,
                 pixel_fingerprint BLOB NOT NULL,
                 completed_utc TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS face_reanalysis (
+                image_id INTEGER PRIMARY KEY REFERENCES face_analysis(image_id) ON DELETE CASCADE,
+                revision INTEGER NOT NULL DEFAULT 1);
+            -- Only the content ingestion path updates content_sha256.
+            -- Direct tag/GPS/date writes do not touch this column.
+            CREATE TRIGGER IF NOT EXISTS face_mark_content_change
+            AFTER UPDATE OF content_sha256, width, height, import_error ON images
+            WHEN (OLD.content_sha256 IS NOT NEW.content_sha256 OR
+                  OLD.width IS NOT NEW.width OR OLD.height IS NOT NEW.height OR
+                  OLD.import_error IS NOT NEW.import_error OR
+                  (NEW.content_sha256 IS NULL AND
+                   (OLD.file_size IS NOT NEW.file_size OR OLD.modified_utc_ticks IS NOT NEW.modified_utc_ticks)))
+              AND EXISTS(SELECT 1 FROM face_analysis WHERE image_id=NEW.id)
+            BEGIN
+                INSERT INTO face_reanalysis(image_id,revision) VALUES(NEW.id,1)
+                ON CONFLICT(image_id) DO UPDATE SET revision=revision+1;
+            END;
             CREATE TABLE IF NOT EXISTS face_observations (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 image_id INTEGER NOT NULL REFERENCES face_analysis(image_id) ON DELETE CASCADE,
@@ -222,6 +239,7 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
         // A confirmed metadata-only write may preserve the timestamp and
         // leave the old full-file SHA in the catalog. It is not pixel identity.
         public bool HasMetadataWriteReceipt { get; init; }
+        public long ReanalysisRevision { get; init; }
     }
     public sealed record Observation(double X,double Y,double Width,double Height,
         double DetectionScore, IReadOnlyList<float> Embedding);
@@ -229,7 +247,8 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
     private static AnalysisTicket ReadTicket(SqliteDataReader row, long revision)
         => new(row.GetInt64(0),row.GetString(1),row.GetInt64(2),row.GetInt64(3),
             row.GetString(4),revision,row.IsDBNull(5) ? null : row.GetString(5))
-        { HasMetadataWriteReceipt = row.GetInt64(6)!=0 };
+        { HasMetadataWriteReceipt = row.GetInt64(6)!=0,
+          ReanalysisRevision = row.GetInt64(7) };
 
     // Keyset paging, not one scheduler job per image. Empty policy returns
     // before touching the image table. A completed zero-face receipt counts.
@@ -259,10 +278,12 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
                    EXISTS(SELECT 1 FROM metadata_write_receipts m
                           WHERE m.image_id=i.id AND m.file_size=i.file_size
                             AND m.modified_utc_ticks=i.modified_utc_ticks
-                            AND m.created_utc_ticks=i.created_utc_ticks)
+                            AND m.created_utc_ticks=i.created_utc_ticks),
+                   COALESCE((SELECT revision FROM face_reanalysis r WHERE r.image_id=i.id),0)
             FROM images i
             WHERE i.id>$after AND i.import_error IS NULL
-              AND NOT EXISTS(SELECT 1 FROM face_analysis a WHERE a.image_id=i.id)
+              AND (NOT EXISTS(SELECT 1 FROM face_analysis a WHERE a.image_id=i.id)
+                   OR EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=i.id))
               AND lower(i.extension) IN ('.jpg','.jpeg','.png','.tif','.tiff','.bmp','.webp','.arw','.psd')
               AND face_pending_enabled(i.local_path)=1
             ORDER BY i.id LIMIT $limit;
@@ -300,10 +321,12 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
                    EXISTS(SELECT 1 FROM metadata_write_receipts m
                           WHERE m.image_id=i.id AND m.file_size=i.file_size
                             AND m.modified_utc_ticks=i.modified_utc_ticks
-                            AND m.created_utc_ticks=i.created_utc_ticks)
+                            AND m.created_utc_ticks=i.created_utc_ticks),
+                   COALESCE((SELECT revision FROM face_reanalysis r WHERE r.image_id=i.id),0)
             FROM images i WHERE i.id=$id AND i.import_error IS NULL
               AND lower(i.extension) IN ('.jpg','.jpeg','.png','.tif','.tiff','.bmp','.webp','.arw','.psd')
-              AND NOT EXISTS(SELECT 1 FROM face_analysis a WHERE a.image_id=i.id);
+              AND (NOT EXISTS(SELECT 1 FROM face_analysis a WHERE a.image_id=i.id)
+                   OR EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=i.id));
             """;
         cmd.Parameters.AddWithValue("$id",imageId);
         using var row=cmd.ExecuteReader();
@@ -313,9 +336,8 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
         return directory is not null && policy.IsEnabled(directory) ? ticket : null;
     }
 
-    // Initial analysis is insert-only. Future reanalysis needs a separate
-    // reconciliation path for manually corrected observations; never
-    // destroy those corrections as a side effect of a duplicate job.
+    // Initial publication or explicitly marked reanalysis. Duplicate or
+    // stale tickets cannot modify existing observations.
     public bool TryComplete(AnalysisTicket ticket,string modelKey,
         byte[] pixelFingerprint,IReadOnlyList<Observation> observations,
         CancellationToken token=default)
@@ -339,20 +361,57 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
         if(ticket!=ReadCurrentTicket(db,tx,ticket.ImageId,policy)) return false;
         using var cmd=db.CreateCommand();
         cmd.Transaction=tx;
-        cmd.CommandText="INSERT INTO face_analysis VALUES($id,$model,$pixels,$now)";
+        var preserved = new Dictionary<int,long>();
+        if(ticket.ReanalysisRevision!=0)
+        {
+            using var old=db.CreateCommand();
+            old.Transaction=tx;
+            old.CommandText="SELECT model_key,pixel_fingerprint FROM face_analysis WHERE image_id=$id";
+            old.Parameters.AddWithValue("$id",ticket.ImageId);
+            string previousModel;
+            byte[] previousPixels;
+            using(var row=old.ExecuteReader())
+            {
+                if(!row.Read())return false;
+                previousModel=row.GetString(0);
+                previousPixels=(byte[])row.GetValue(1);
+            }
+            if(previousModel==modelKey&&previousPixels.SequenceEqual(pixelFingerprint))
+            {
+                // Metadata-only or byte-level rewrite with identical pixels:
+                // retain every existing face ID, correction and rejection.
+                old.CommandText="DELETE FROM face_reanalysis WHERE image_id=$id";
+                old.ExecuteNonQuery();
+                token.ThrowIfCancellationRequested();
+                tx.Commit();return true;
+            }
+            preserved=FaceReconciliation.Prepare(db,tx,ticket.ImageId,
+                previousModel==modelKey,observations,token);
+        }
+        cmd.CommandText="""
+            INSERT INTO face_analysis VALUES($id,$model,$pixels,$now)
+            ON CONFLICT(image_id) DO UPDATE SET model_key=excluded.model_key,
+                pixel_fingerprint=excluded.pixel_fingerprint,completed_utc=excluded.completed_utc;
+            """;
         cmd.Parameters.AddWithValue("$id",ticket.ImageId);
         cmd.Parameters.AddWithValue("$model",modelKey);
         cmd.Parameters.AddWithValue("$pixels",pixelFingerprint);
         cmd.Parameters.AddWithValue("$now",DateTime.UtcNow.ToString("O"));
         cmd.ExecuteNonQuery();
-        foreach(var face in observations)
+        for(int index=0;index<observations.Count;index++)
         {
+            var face=observations[index];
             token.ThrowIfCancellationRequested();
             // Fixed little-endian IEEE754 float representation on all hosts.
             var bytes=new byte[checked(face.Embedding.Count*4)];
             for(var n=0;n<face.Embedding.Count;n++)
                 System.Buffers.Binary.BinaryPrimitives.WriteSingleLittleEndian(bytes.AsSpan(n*4,4),face.Embedding[n]);
             cmd.Parameters.Clear();
+            if(preserved.TryGetValue(index,out long existingFace))
+            {
+                FaceReconciliation.Refresh(db,tx,existingFace,modelKey,face,bytes);
+                continue;
+            }
             var personId=FaceVectorGrouping.ChooseOrCreate(db,tx,modelKey,ticket.ImageId,
                 face.Embedding,token);
             cmd.CommandText="""
@@ -371,6 +430,10 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
             if(personId is not null)
                 FaceVectorGrouping.Index(db,tx,faceId,modelKey,face.Embedding);
         }
+        cmd.Parameters.Clear();
+        cmd.CommandText="DELETE FROM face_reanalysis WHERE image_id=$id";
+        cmd.Parameters.AddWithValue("$id",ticket.ImageId);
+        cmd.ExecuteNonQuery();
         token.ThrowIfCancellationRequested();
         tx.Commit();
         return true;

@@ -120,3 +120,16 @@ Manual assignments may deliberately override the automatic same-image guard.
 Rejected identities are recorded while they exist, and automatic grouping
 never rewrites existing observations. Reanalysis reconciliation must consume
 these decisions; this step does not implement reanalysis or UI controls.
+
+Reanalysis: content ingestion changes mark an existing receipt dirty without
+deleting its face decisions. Direct metadata-only writes do not change the
+content columns. Dirty observations are withheld from filter/reference
+queries; pending tickets carry a persistent revision. Same-model identical
+pixel fingerprints preserve all face IDs, assignments and rejections. For
+changed pixels, mutually unique cosine matches within the same photo retain
+the old face IDs and update boxes/embeddings. Ambiguous or removed faces
+are not assigned an old manual decision; model changes do not compare
+incompatible vectors. Cleanup and publication are atomic. This is a
+conservative baseline, not a guarantee across heavy edits or model upgrades.
+Rotation-specific coordinate transforms, full metadata-only external
+rewrite detection and manual review of unmatched old decisions remain open.

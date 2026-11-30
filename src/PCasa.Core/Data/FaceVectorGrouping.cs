@@ -96,12 +96,14 @@ internal static class FaceVectorGrouping
                   JOIN face_observations f ON f.id=b.face_id
                   JOIN face_people p ON p.id=f.person_id
                  WHERE f.image_id!=$image AND f.assignment_state!=3
+                   AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=f.image_id)
                    AND (f.assignment_state IN (1,2)
                      OR (p.tag_key IS NULL AND f.id=(
                         SELECT MIN(s.id) FROM face_observations s
                          JOIN face_analysis a ON a.image_id=s.image_id
                          WHERE s.person_id=f.person_id AND s.assignment_state!=3
-                           AND a.model_key=$model)))
+                           AND a.model_key=$model
+                           AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=s.image_id))))
                  GROUP BY b.face_id
                  ORDER BY hits DESC,b.face_id LIMIT $limit
             )
@@ -145,7 +147,7 @@ internal static class FaceVectorGrouping
         return Convert.ToInt64(cmd.ExecuteScalar());
     }
 
-    private static double Cosine(IReadOnlyList<float> query,byte[] stored)
+    internal static double Cosine(IReadOnlyList<float> query,byte[] stored)
     {
         if(stored.Length!=Dimensions*4)return -1;
         double dot=0,a=0,b=0;

@@ -20,6 +20,7 @@ try
     IntelFacePipelineTests.Run();
     FaceGroupingTests.Run(directory);
     FacePersonOperationsTests.Run(directory);
+    FaceReanalysisTests.Run(directory);
     using (var connection = database.OpenConnection())
     using (var command = connection.CreateCommand())
     {
