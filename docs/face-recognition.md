@@ -294,3 +294,18 @@ phone fields can be added. Address, organization, birthday and unsupported
 encoded/URI fields are displayed read-only. Missing/ambiguous UIDs are not
 selectable. Contacts are refreshed on demand, not at application startup.
 No offline contact cache or server deletion. Real-server test still required.
+
+GEDCOM is optional and strictly read-only. Options stores an absolute file
+path in the personal profile. Opening or refreshing the GEDCOM person
+view rereads the file (no startup parsing and no separate persistent
+genealogy cache). GEDCOM 5.5.1 and 7 UTF-8/ASCII/Unicode with BOM detection
+are supported; legacy ANSEL is rejected. Names are ranked by exact match,
+all given-name tokens regardless of order, nickname, and alternate NAME
+records (including birth names); no auto-link. Date expressions are
+preserved, and birth/death and direct family relationships are shown.
+UID/_UID takes precedence for persistent identity. If absent, the fallback
+hash includes the XREF and name/birth/death evidence: renumbered exports or
+changed identity evidence can invalidate the link, requiring explicit
+relinking rather than silently matching a different person. The configured
+path identifies the source. Ambiguous duplicate UIDs are excluded.
+The source file is opened only for reading, never written.

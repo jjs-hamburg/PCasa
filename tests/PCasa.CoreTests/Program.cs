@@ -24,6 +24,7 @@ try
     await FaceSchedulerAdmissionTests.Run(directory);
     await CardDavClientTests.Run();
     CardDavVCardTests.Run();
+    GedcomDocumentTests.Run(directory);
     using (var connection = database.OpenConnection())
     using (var command = connection.CreateCommand())
     {

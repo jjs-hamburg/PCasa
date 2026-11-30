@@ -27,7 +27,10 @@ public partial class MainWindow
                 CardDavSettings? cardDav=null;
                 try{cardDav=CardDavSettings.Load();}
                 catch(Exception ex){PCasaDiagnostics.Write("CardDAV.Settings",new InvalidOperationException(ex.GetType().Name));}
-                var window=new PersonRegisterDetailsWindow(details,cardDav is not null){Owner=this};
+                GedcomSettings? gedcom=null;
+                try{gedcom=GedcomSettings.Load();}
+                catch(Exception ex){PCasaDiagnostics.Write("GEDCOM.Settings",new InvalidOperationException(ex.GetType().Name));}
+                var window=new PersonRegisterDetailsWindow(details,cardDav is not null,gedcom is not null){Owner=this};
                 if(window.ShowDialog()!=true)return;
                 if(window.ShowImages)
                 {
@@ -46,6 +49,20 @@ public partial class MainWindow
                         });
                     }){Owner=this};
                     contactWindow.ShowDialog();
+                    continue;
+                }
+                if(window.OpenGedcom&&gedcom is not null)
+                {
+                    var genealogy=new GedcomPersonWindow(details,gedcom,async (link,remove)=>
+                    {
+                        await RunPersonGroupMutationAsync((_,token)=>
+                        {
+                            var register=new PersonRegister(_database);
+                            if(remove)register.RemoveLink(id,link,token);
+                            else register.SetLink(id,link,token);
+                        });
+                    }){Owner=this};
+                    genealogy.ShowDialog();
                     continue;
                 }
                 var names=new PersonRegisterNamesWindow(details){Owner=this};
@@ -87,7 +104,8 @@ internal sealed class PersonRegisterDetailsWindow : Window
 {
     public bool ShowImages {get;private set;}
     public bool OpenCardDav {get;private set;}
-    public PersonRegisterDetailsWindow(PersonRegister.Details person,bool cardDavAvailable=false)
+    public bool OpenGedcom {get;private set;}
+    public PersonRegisterDetailsWindow(PersonRegister.Details person,bool cardDavAvailable=false,bool gedcomAvailable=false)
     {
         Title=UiLanguage.T("Personenregister");
         Width=460;SizeToContent=SizeToContent.Height;
@@ -130,6 +148,12 @@ internal sealed class PersonRegisterDetailsWindow : Window
             var cardDav=new Button{Content="CardDAV",Margin=new Thickness(3),Padding=new Thickness(8,4,8,4)};
             cardDav.Click+=(_,_)=>{OpenCardDav=true;DialogResult=true;};
             actions.Children.Add(cardDav);
+        }
+        if(gedcomAvailable)
+        {
+            var gedcom=new Button{Content="GEDCOM",Margin=new Thickness(3),Padding=new Thickness(8,4,8,4)};
+            gedcom.Click+=(_,_)=>{OpenGedcom=true;DialogResult=true;};
+            actions.Children.Add(gedcom);
         }
         actions.Children.Add(new Button{Content=UiLanguage.T("Schließen"),IsCancel=true,Margin=new Thickness(3),Padding=new Thickness(8,4,8,4)});
         root.Children.Add(actions);
