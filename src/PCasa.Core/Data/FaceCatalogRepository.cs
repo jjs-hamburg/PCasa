@@ -34,6 +34,13 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
                 model_key TEXT NOT NULL,
                 pixel_fingerprint BLOB NOT NULL,
                 completed_utc TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS face_source_failures (
+                image_id INTEGER PRIMARY KEY REFERENCES images(id) ON DELETE CASCADE,
+                file_size INTEGER NOT NULL,
+                modified_utc_ticks INTEGER NOT NULL,
+                indexed_utc TEXT NOT NULL,
+                reanalysis_revision INTEGER NOT NULL,
+                message TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS face_reanalysis (
                 image_id INTEGER PRIMARY KEY REFERENCES face_analysis(image_id) ON DELETE CASCADE,
                 revision INTEGER NOT NULL DEFAULT 1);
@@ -203,7 +210,14 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
                 SELECT a.image_id FROM face_analysis a JOIN images i ON i.id=a.image_id
                 WHERE face_directory_enabled(i.local_path)=0);
             """;
-        return cmd.ExecuteNonQuery();
+        int removed=cmd.ExecuteNonQuery();
+        cmd.CommandText="""
+            DELETE FROM face_source_failures WHERE image_id IN
+                (SELECT i.id FROM images i JOIN face_source_failures f ON f.image_id=i.id
+                 WHERE face_directory_enabled(i.local_path)=0);
+            """;
+        cmd.ExecuteNonQuery();
+        return removed;
     }
 
     internal static void FolderPathsChanged(SqliteConnection db, SqliteTransaction tx)
@@ -220,12 +234,12 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
     {
         using var cmd = db.CreateCommand();
         cmd.Transaction = tx;
-        cmd.CommandText = "SELECT EXISTS(SELECT 1 FROM face_analysis WHERE image_id=$id)";
+        cmd.CommandText = "SELECT EXISTS(SELECT 1 FROM face_analysis WHERE image_id=$id UNION ALL SELECT 1 FROM face_source_failures WHERE image_id=$id)";
         cmd.Parameters.AddWithValue("$id",imageId);
         if (Convert.ToInt64(cmd.ExecuteScalar()) == 0) return;
         var directory = Path.GetDirectoryName(destination);
         if (directory is not null && ReadPolicy(db,tx).IsEnabled(directory)) return;
-        cmd.CommandText = "DELETE FROM face_analysis WHERE image_id=$id";
+        cmd.CommandText = "DELETE FROM face_analysis WHERE image_id=$id; DELETE FROM face_source_failures WHERE image_id=$id;";
         cmd.ExecuteNonQuery();
     }
 
@@ -253,7 +267,7 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
     // Keyset paging, not one scheduler job per image. Empty policy returns
     // before touching the image table. A completed zero-face receipt counts.
     public IReadOnlyList<AnalysisTicket> Pending(long afterImageId, int limit,
-        string? directory = null, bool recursive = true)
+        string? directory = null, bool recursive = true, bool includeFailed = true)
     {
         if (limit is < 1 or > 1024) throw new ArgumentOutOfRangeException(nameof(limit));
         using var db = database.OpenConnection();
@@ -285,9 +299,15 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
               AND (NOT EXISTS(SELECT 1 FROM face_analysis a WHERE a.image_id=i.id)
                    OR EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=i.id))
               AND lower(i.extension) IN ('.jpg','.jpeg','.png','.tif','.tiff','.bmp','.webp','.arw','.psd')
+              AND ($includeFailed=1 OR NOT EXISTS(
+                  SELECT 1 FROM face_source_failures f WHERE f.image_id=i.id
+                    AND f.file_size=i.file_size AND f.modified_utc_ticks=i.modified_utc_ticks
+                    AND f.indexed_utc=i.indexed_utc AND f.reanalysis_revision=
+                      COALESCE((SELECT revision FROM face_reanalysis r WHERE r.image_id=i.id),0)))
               AND face_pending_enabled(i.local_path)=1
             ORDER BY i.id LIMIT $limit;
             """;
+        cmd.Parameters.AddWithValue("$includeFailed",includeFailed?1:0);
         cmd.Parameters.AddWithValue("$after",afterImageId);
         cmd.Parameters.AddWithValue("$limit",limit);
         var result=new List<AnalysisTicket>();
@@ -295,6 +315,46 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
             while(row.Read()) result.Add(ReadTicket(row,policy.Revision));
         tx.Commit();
         return result;
+    }
+
+    // Failure is not a completed zero-face result. Automatic admission
+    // skips this exact catalog version; explicit manual requests can retry.
+    public bool RecordSourceFailure(AnalysisTicket ticket,string message)
+    {
+        using var db=database.OpenConnection();
+        using var tx=db.BeginTransaction();
+        if(ticket!=ReadCurrentTicket(db,tx,ticket.ImageId,ReadPolicy(db,tx)))return false;
+        using var cmd=db.CreateCommand();cmd.Transaction=tx;
+        cmd.CommandText="""
+            INSERT INTO face_source_failures VALUES($id,$size,$ticks,$indexed,$revision,$message)
+            ON CONFLICT(image_id) DO UPDATE SET file_size=excluded.file_size,
+                modified_utc_ticks=excluded.modified_utc_ticks,indexed_utc=excluded.indexed_utc,
+                reanalysis_revision=excluded.reanalysis_revision,message=excluded.message;
+            """;
+        cmd.Parameters.AddWithValue("$id",ticket.ImageId);
+        cmd.Parameters.AddWithValue("$size",ticket.FileSize);
+        cmd.Parameters.AddWithValue("$ticks",ticket.ModifiedUtcTicks);
+        cmd.Parameters.AddWithValue("$indexed",ticket.IndexedUtc);
+        cmd.Parameters.AddWithValue("$revision",ticket.ReanalysisRevision);
+        cmd.Parameters.AddWithValue("$message",message);
+        cmd.ExecuteNonQuery();tx.Commit();return true;
+    }
+
+    // Called after confirmed source-root reconnect, not on every idle tick.
+    public int ReleaseSourceFailures(string directory)
+    {
+        directory=FolderExclusionRules.Normalize(directory);
+        using var db=database.OpenConnection();
+        using var tx=db.BeginTransaction();
+        db.CreateFunction<string,long>("face_retry_scope",path=>
+            FolderExclusionRules.IsAtOrBelow(path,directory)?1L:0L);
+        using var cmd=db.CreateCommand();cmd.Transaction=tx;
+        cmd.CommandText="""
+            DELETE FROM face_source_failures WHERE image_id IN
+                (SELECT f.image_id FROM face_source_failures f JOIN images i ON i.id=f.image_id
+                 WHERE face_retry_scope(i.local_path)=1);
+            """;
+        int count=cmd.ExecuteNonQuery();tx.Commit();return count;
     }
 
     // Also usable by the import path after its existing image commit,
@@ -361,6 +421,13 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
         if(ticket!=ReadCurrentTicket(db,tx,ticket.ImageId,policy)) return false;
         using var cmd=db.CreateCommand();
         cmd.Transaction=tx;
+        using(var clear=db.CreateCommand())
+        {
+            clear.Transaction=tx;
+            clear.CommandText="DELETE FROM face_source_failures WHERE image_id=$id";
+            clear.Parameters.AddWithValue("$id",ticket.ImageId);
+            clear.ExecuteNonQuery();
+        }
         var preserved = new Dictionary<int,long>();
         if(ticket.ReanalysisRevision!=0)
         {

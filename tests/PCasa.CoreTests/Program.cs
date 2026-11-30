@@ -21,6 +21,7 @@ try
     FaceGroupingTests.Run(directory);
     FacePersonOperationsTests.Run(directory);
     FaceReanalysisTests.Run(directory);
+    await FaceSchedulerAdmissionTests.Run(directory);
     using (var connection = database.OpenConnection())
     using (var command = connection.CreateCommand())
     {

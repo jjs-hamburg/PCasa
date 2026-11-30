@@ -148,3 +148,16 @@ Windows runtime evidence reviewed: see docs/openvino-runtime-candidate.md.
 CI now exercises a hash-locked CPU/IR-only candidate from the exact
 Windows wheel without installing the full package. This is intentionally
 not yet a released installer payload.
+
+Scheduler admission: idle recipes now process at most 64 candidate images,
+never enqueue an empty automatic job, and admit only one automatic recipe
+while any face recipe is outstanding. Manual recipes cover the requested
+scope. Source I/O and decoder errors are isolated per catalog version in
+face_source_failures, not mistaken for zero-face results; automatic retries
+are released by a changed catalog version or confirmed root reconnect,
+and manual requests may retry immediately. The failure records are purged
+on disabling a directory, moving an image out of scope, or deletion.
+Model/runtime faults propagate to the existing scheduler. The existing
+scheduler reports attempted-image progress. The host still needs to wire
+availability/reconnect, fair idle admission, recipe presentation and
+runtime lifecycle; no production enablement yet.

@@ -8,6 +8,11 @@ namespace PCasa.App.Services;
 public sealed record FaceInferenceResult(string ModelKey, byte[] PixelFingerprint,
     IReadOnlyList<FaceCatalogRepository.Observation> Observations);
 
+// The adapter distinguishes per-source I/O/decode failures from model
+// failures. Only the former may be isolated and retried per image.
+public sealed class FaceSourceException(string message,Exception inner)
+    : IOException(message,inner);
+
 public interface IFaceInference
 {
     // Synchronous by design: source leases use a thread-affine Monitor.
@@ -62,8 +67,13 @@ public sealed class FaceAnalysisScheduler
             var recipe = new Recipe(directory is null ? null :
                 FolderExclusionRules.Normalize(directory),recursive,policy.Revision,manual);
             var payload = JsonSerializer.Serialize(recipe);
-            if (_scheduler.HasActiveDurablePackage(RecipeType,payload))
+            if (_scheduler.HasActiveDurablePackage(RecipeType,payload) ||
+                (!manual && _scheduler.HasActiveDurablePackageType(RecipeType)))
                 return Task.CompletedTask;
+            // Do not create empty automatic journal entries on every idle
+            // probe. Manual admission can explicitly retry failed sources.
+            if(_catalog.Pending(0,1,recipe.Directory,recipe.Recursive,
+                includeFailed:manual).Count==0)return Task.CompletedTask;
             var key = "face:analysis:" + Guid.NewGuid().ToString("N");
             return _scheduler.EnqueueDurableRecipeAsync(key,RecipeType,payload,
                 manual ? SchedulerPriority.ManualAction : SchedulerPriority.Idle,
@@ -78,21 +88,27 @@ public sealed class FaceAnalysisScheduler
         var package = new SchedulerTaskPackage(key);
         package.AddStep(token =>
         {
-            Execute(recipe,token);
+            Execute(key,recipe,token);
             return Task.CompletedTask;
         });
         return package;
     }
 
-    private void Execute(Recipe recipe,CancellationToken token)
+    private void Execute(string key,Recipe recipe,CancellationToken token)
     {
         long cursor=0;
+        int processed=0;
+        int failed=0;
+        // Limit automatic work to one page per idle admission, leaving
+        // opportunities for the existing continuous inventory review.
+        // Manual P0 work covers the requested scope.
         while (true)
         {
             CheckYield(token);
             if (_catalog.ReadPolicy().Revision != recipe.PolicyRevision) return;
-            var page = _catalog.Pending(cursor,PageSize,recipe.Directory,recipe.Recursive);
-            if (page.Count==0) return;
+            var page = _catalog.Pending(cursor,PageSize,recipe.Directory,recipe.Recursive,
+                includeFailed:recipe.Manual);
+            if (page.Count==0) break;
             foreach (var ticket in page)
             {
                 CheckYield(token);
@@ -102,17 +118,37 @@ public sealed class FaceAnalysisScheduler
                 {
                     if (_catalog.TryBegin(ticket.ImageId)==ticket)
                     {
-                        _inference.AnalyzeAndPublish(ticket,result =>
+                        try
+                        {
+                            if(!_inference.AnalyzeAndPublish(ticket,result =>
+                            {
+                                CheckYield(token);
+                                return _catalog.TryComplete(ticket,result.ModelKey,
+                                    result.PixelFingerprint,result.Observations,token);
+                            },token))
+                            {
+                                CheckYield(token);
+                                if(_catalog.RecordSourceFailure(ticket,"Source changed before analysis."))
+                                    failed++;
+                            }
+                        }
+                        catch(FaceSourceException ex)
                         {
                             CheckYield(token);
-                            return _catalog.TryComplete(ticket,result.ModelKey,
-                                result.PixelFingerprint,result.Observations,token);
-                        },token);
+                            if(_catalog.RecordSourceFailure(ticket,ex.Message))failed++;
+                            PCasaDiagnostics.Write("Face.Source",ex);
+                        }
                     }
                 }
                 cursor=ticket.ImageId;
+                processed++;
+                _scheduler.ReportProgress(key,"face-analysis",processed,
+                    recipe.Manual?0:page.Count,ticket.LocalPath);
             }
+            if(!recipe.Manual)break;
         }
+        if(failed>0)
+            PCasaDiagnostics.WriteMessage("Face.SourceFailures",$"Deferred {failed} source(s) in {key}.");
     }
 
     private void CheckYield(CancellationToken token)
