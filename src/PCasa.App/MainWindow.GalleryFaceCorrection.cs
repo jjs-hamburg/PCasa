@@ -1,0 +1,182 @@
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using PCasa.App.Data;
+using PCasa.App.Services;
+
+namespace PCasa.App;
+
+public partial class MainWindow
+{
+    private async Task CorrectGalleryFacesAsync(long[] images,long[] people)
+    {
+        if(_shutdownStarted||images.Length==0||people.Length==0)return;
+        try
+        {
+            var dialog=new GalleryFaceCorrectionWindow(_database,images,people,
+                _appearance.PersonIndexByFamilyName){Owner=this};
+            if(dialog.ShowDialog()!=true)return;
+            var selection=dialog.Selection.ToArray();
+            if(selection.Length==0)return;
+            var action=dialog.Action;
+            var target=dialog.Target;
+            await _scheduler.EnqueueAsync("face:correction:"+Guid.NewGuid().ToString("N"),
+                SchedulerPriority.ManualAction,token=>
+                {
+                    var ops=new FacePersonOperations(_database);
+                    switch(action)
+                    {
+                        case GalleryFaceCorrectionWindow.Decision.Confirm:ops.Confirm(selection,token);break;
+                        case GalleryFaceCorrectionWindow.Decision.Reject:ops.Reject(selection,token);break;
+                        case GalleryFaceCorrectionWindow.Decision.Ignore:ops.Ignore(selection,token);break;
+                        case GalleryFaceCorrectionWindow.Decision.Assign:
+                            if(target is long person)ops.Assign(selection,person,token);
+                            break;
+                    }
+                    return Task.CompletedTask;
+                });
+            if(!_shutdownStarted&&!Dispatcher.HasShutdownStarted)
+                await ApplyTagFilterAsync();
+        }
+        catch(OperationCanceledException){}
+        catch(Exception ex)
+        {
+            PCasaDiagnostics.Write("Face.GalleryCorrection",ex);
+            if(!_shutdownStarted&&!Dispatcher.HasShutdownStarted)
+                PcasaDialog.Show(this,ex.Message,"PCasa",MessageBoxButton.OK,MessageBoxImage.Error);
+        }
+    }
+}
+
+internal sealed class GalleryFaceCorrectionWindow : Window
+{
+    internal enum Decision { Confirm,Reject,Ignore,Assign }
+    private const int PageSize=48;
+    private readonly LocalDatabase _database;
+    private readonly long[] _images,_people;
+    private readonly bool _byFamily;
+    private readonly Dictionary<long,FacePersonOperations.Selection> _selection=new();
+    private readonly UniformGrid _tiles=new(){Columns=6,Rows=8};
+    private readonly Button _previous=new(){Content="‹",Width=36,IsEnabled=false};
+    private readonly Button _next=new(){Content="›",Width=36,IsEnabled=false};
+    private readonly TextBlock _count=new(){VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(8,0,0,0)};
+    private readonly List<Button> _commands=new();
+    private readonly List<long> _pageStarts=new(){0};
+    private int _page;
+    private CancellationTokenSource? _load;
+    private bool _closed;
+    public Decision Action {get;private set;}
+    public long? Target {get;private set;}
+    public IReadOnlyCollection<FacePersonOperations.Selection> Selection=>_selection.Values;
+
+    public GalleryFaceCorrectionWindow(LocalDatabase database,long[] images,long[] people,bool byFamily)
+    {
+        _database=database;_images=images;_people=people;_byFamily=byFamily;
+        Title=UiLanguage.T("Gesichter korrigieren");
+        Width=760;Height=740;MinWidth=650;MinHeight=450;
+        WindowStartupLocation=WindowStartupLocation.CenterOwner;ShowInTaskbar=false;
+        SetResourceReference(BackgroundProperty,"PcasaPanelBrush");
+        SetResourceReference(ForegroundProperty,"PcasaTextBrush");
+        var root=new DockPanel{Margin=new Thickness(10)};
+        Content=root;
+        var footer=new StackPanel{Margin=new Thickness(0,8,0,0)};
+        DockPanel.SetDock(footer,Dock.Bottom);root.Children.Add(footer);
+        var nav=new DockPanel{Margin=new Thickness(0,0,0,6)};
+        var clear=new Button{Content=UiLanguage.T("Auswahl löschen"),Margin=new Thickness(6,0,0,0)};
+        clear.Click+=(_,_)=>{
+            _selection.Clear();
+            foreach(var tile in _tiles.Children.OfType<ToggleButton>())tile.IsChecked=false;
+            Sync();
+        };
+        DockPanel.SetDock(clear,Dock.Right);nav.Children.Add(clear);
+        var pages=new StackPanel{Orientation=Orientation.Horizontal};
+        pages.Children.Add(_previous);pages.Children.Add(_next);pages.Children.Add(_count);
+        nav.Children.Add(pages);footer.Children.Add(nav);
+        var actions=new WrapPanel{HorizontalAlignment=HorizontalAlignment.Right};
+        footer.Children.Add(actions);
+        void Add(string label,Decision action)
+        {
+            var button=new Button{Content=UiLanguage.T(label),Margin=new Thickness(3),Padding=new Thickness(7,4,7,4)};
+            button.Click+=(_,_)=>Accept(action);
+            _commands.Add(button);actions.Children.Add(button);
+        }
+        Add("Zuordnung bestätigen",Decision.Confirm);
+        Add("Zuordnung entfernen",Decision.Reject);
+        Add("Person zuordnen",Decision.Assign);
+        Add("Gesicht ignorieren",Decision.Ignore);
+        actions.Children.Add(new Button{Content=UiLanguage.T("Abbrechen"),IsCancel=true,Margin=new Thickness(3)});
+        root.Children.Add(_tiles);
+        _previous.Click+=async (_,_)=>{if(_page>0){_page--;await LoadAsync();}};
+        _next.Click+=async (_,_)=>{if(_page+1<_pageStarts.Count){_page++;await LoadAsync();}};
+        Loaded+=async (_,_)=>await LoadAsync();
+        Closed+=(_,_)=>{_closed=true;_load?.Cancel();_load?.Dispose();};
+        Sync();
+    }
+
+    private void Accept(Decision action)
+    {
+        if(_selection.Count==0)return;
+        if(action==Decision.Assign)
+        {
+            var picker=new GalleryPersonFilterWindow(_database,Array.Empty<long>(),_byFamily,
+                singleSelection:true){Owner=this};
+            if(picker.ShowDialog()!=true||picker.Selection.Count!=1)return;
+            Target=picker.Selection.Single();
+        }
+        Action=action;
+        DialogResult=true;
+    }
+
+    private void Sync()
+    {
+        _count.Text=_selection.Count.ToString("N0");
+        foreach(var button in _commands)button.IsEnabled=_selection.Count>0;
+    }
+
+    private async Task LoadAsync()
+    {
+        if(_closed)return;
+        _load?.Cancel();_load?.Dispose();_load=new CancellationTokenSource();
+        var token=_load.Token;var after=_pageStarts[_page];var pageNumber=_page;
+        _tiles.Children.Clear();_previous.IsEnabled=false;_next.IsEnabled=false;
+        try
+        {
+            var page=await Task.Run(()=>
+            {
+                var faces=new FacePersonOperations(_database).SelectedFaces(_images,_people,after,PageSize+1,token);
+                using var previews=new FacePreviewReader(_database);
+                var result=new List<(FacePersonOperations.Face Face,BitmapSource? Preview)>();
+                foreach(var face in faces.Take(PageSize))
+                {
+                    token.ThrowIfCancellationRequested();
+                    BitmapSource? preview=null;
+                    try{preview=previews.Load(face.ImageId,face.X,face.Y,face.Width,face.Height,token);}
+                    catch(OperationCanceledException){throw;}
+                    catch(Exception ex){PCasaDiagnostics.Write("Face.CorrectionCrop",ex);}
+                    result.Add((face,preview));
+                }
+                return (Rows:result,More:faces.Count>PageSize);
+            },token);
+            if(_closed||token.IsCancellationRequested)return;
+            if(_pageStarts.Count>pageNumber+1)
+                _pageStarts.RemoveRange(pageNumber+1,_pageStarts.Count-pageNumber-1);
+            if(page.More&&page.Rows.Count>0)_pageStarts.Add(page.Rows[^1].Face.Id);
+            _previous.IsEnabled=_page>0;_next.IsEnabled=page.More;
+            foreach(var (face,preview) in page.Rows)
+            {
+                var content=new StackPanel();
+                if(preview is not null)content.Children.Add(new Image{Source=preview,Height=46,Stretch=Stretch.Uniform});
+                else content.Children.Add(new TextBlock{Text="👤",FontSize=22,Height=46,TextAlignment=TextAlignment.Center});
+                content.Children.Add(new TextBlock{Text=face.State==FaceAssignmentState.Automatic?"?":"✓",TextAlignment=TextAlignment.Center});
+                var tile=new ToggleButton{Content=content,IsEnabled=preview is not null,Margin=new Thickness(2),IsChecked=_selection.ContainsKey(face.Id)};
+                tile.Checked+=(_,_)=>{_selection[face.Id]=new(face.Id,face.PersonId,face.State);Sync();};
+                tile.Unchecked+=(_,_)=>{_selection.Remove(face.Id);Sync();};
+                _tiles.Children.Add(tile);
+            }
+        }
+        catch(OperationCanceledException){}
+        catch(Exception ex){PCasaDiagnostics.Write("Face.CorrectionPage",ex);}
+    }
+}

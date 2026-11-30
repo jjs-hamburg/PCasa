@@ -145,6 +145,50 @@ public sealed class FacePersonOperations(LocalDatabase database)
         return result;
     }
 
+    // Read a bounded page of the faces relevant to a captured gallery
+    // selection. An active person filter restricts the faces, not merely
+    // the images; a second person in the same picture is not preselected.
+    public IReadOnlyList<Face> SelectedFaces(IReadOnlyCollection<long> imageIds,
+        IReadOnlyCollection<long> people,long afterFaceId=0,int limit=48,
+        CancellationToken token=default)
+    {
+        CheckLimit(limit);
+        token.ThrowIfCancellationRequested();
+        using var db=database.OpenConnection();
+        using var cmd=db.CreateCommand();
+        cmd.CommandText="""
+            SELECT f.id,f.image_id,f.person_id,f.assignment_state,f.x,f.y,f.width,f.height
+            FROM json_each($images) i JOIN face_observations f ON f.image_id=i.value
+            WHERE f.id>$after
+              AND ($all=1 OR (f.assignment_state!=3 AND f.person_id IN
+                    (SELECT value FROM json_each($people))))
+              AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=f.image_id)
+            ORDER BY f.id LIMIT $limit
+            """;
+        cmd.Parameters.AddWithValue("$images",System.Text.Json.JsonSerializer.Serialize(imageIds.Distinct()));
+        cmd.Parameters.AddWithValue("$people",System.Text.Json.JsonSerializer.Serialize(people));
+        cmd.Parameters.AddWithValue("$all",people.Count==0?1:0);
+        cmd.Parameters.AddWithValue("$after",afterFaceId);
+        cmd.Parameters.AddWithValue("$limit",limit);
+        var result=new List<Face>();
+        using var row=cmd.ExecuteReader();
+        while(row.Read()){token.ThrowIfCancellationRequested();result.Add(ReadFace(row));}
+        return result;
+    }
+
+    // Exact tag lookup includes registered people without detected faces.
+    // No implicit creation or merge occurs while the dialog is being edited.
+    public long? FindRegistered(string tag)
+    {
+        if(string.IsNullOrWhiteSpace(tag))return null;
+        using var db=database.OpenConnection();
+        using var cmd=db.CreateCommand();
+        cmd.CommandText="SELECT id FROM face_people WHERE tag_key=$key";
+        cmd.Parameters.AddWithValue("$key",tag.Trim().ToUpperInvariant());
+        var result=cmd.ExecuteScalar();
+        return result is null?null:Convert.ToInt64(result);
+    }
+
     public int Confirm(IReadOnlyCollection<Selection> selection,CancellationToken token=default)
         => Change(selection,Mode.Confirm,null,token);
     public int Assign(IReadOnlyCollection<Selection> selection,long personId,CancellationToken token=default)

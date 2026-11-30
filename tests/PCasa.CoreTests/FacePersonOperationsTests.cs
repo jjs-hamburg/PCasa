@@ -98,6 +98,15 @@ internal static class FacePersonOperationsTests
             cmd.CommandText="SELECT keywords FROM image_tags WHERE image_id=1";
             Check((string?)cmd.ExecuteScalar()=="Existing","Original tag projection untouched");
         }
+        Check(fresh.FindRegistered(" anna ")==named&&fresh.FindRegistered("missing") is null,
+            "Exact registered identity lookup");
+        Check(fresh.SelectedFaces(new[]{1L,2L,2L},new[]{named},limit:1).Count==1,
+            "Bounded gallery face selection");
+        var firstPage=fresh.SelectedFaces(new[]{1L,2L},new[]{named},limit:1);
+        Check(fresh.SelectedFaces(new[]{1L,2L},new[]{named},firstPage[0].Id).Single().Id>firstPage[0].Id,
+            "Face selection keyset pagination");
+        Check(fresh.SelectedFaces(new[]{1L,2L},new[]{long.MaxValue}).Count==0,
+            "Face correction respects person scope");
         var filter=new FacePersonFilter(db);
         Check(filter.Letters(false).ContainsKey("A")&&filter.Letters(true).ContainsKey("M"),
             "Given/family name directory");

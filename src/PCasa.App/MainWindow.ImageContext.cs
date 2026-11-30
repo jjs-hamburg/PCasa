@@ -43,6 +43,12 @@ public partial class MainWindow
         var thumbnailIds = SelectThumbnailIds(id, _selectedImageIds,
             _displayedBrowseIndex);
         var selectedSet = thumbnailIds.ToHashSet();
+        if (_personFilterIds.Count > 0 && !_appearance.GalleryAttributeFilterInverted && thumbnailIds.Length > 0)
+        {
+            var capturedPeople = _personFilterIds.ToArray();
+            AddContextAction(menu, "Gesichter korrigieren",
+                () => _ = CorrectGalleryFacesAsync(thumbnailIds, capturedPeople));
+        }
         if (_displayedBrowseIndex.Any(image => selectedSet.Contains(image.ImageId) &&
                 FilenameCaptureDateWriter.Supports(image.FileName)))
             AddContextAction(menu, "Aufnahmedatum aus Dateinamen übernehmen",

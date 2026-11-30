@@ -57,14 +57,16 @@ public sealed class FacePersonFilter(LocalDatabase database)
         EXISTS(SELECT 1 FROM face_observations f WHERE f.person_id=p.id AND
         """+" "+VisibleFace+")";
 
-    public IReadOnlyDictionary<string,int> Letters(bool byFamily,CancellationToken token=default)
+    public IReadOnlyDictionary<string,int> Letters(bool byFamily,CancellationToken token=default,
+        bool includeRegisteredWithoutFaces=false)
     {
         token.ThrowIfCancellationRequested();
         using var db=database.OpenConnection();
         Configure(db);
         using var cmd=db.CreateCommand();
         cmd.CommandText="SELECT face_filter_letter(p.tag,p.given_name,p.family_name,$sort), COUNT(*) FROM face_people p WHERE "+
-            VisiblePerson+" GROUP BY 1";
+            "("+VisiblePerson+" OR ($include=1 AND p.tag_key IS NOT NULL)) GROUP BY 1";
+        cmd.Parameters.AddWithValue("$include",includeRegisteredWithoutFaces?1:0);
         cmd.Parameters.AddWithValue("$sort",byFamily?1:0);
         using var rows=cmd.ExecuteReader();
         var result=new Dictionary<string,int>(StringComparer.Ordinal);
@@ -76,7 +78,8 @@ public sealed class FacePersonFilter(LocalDatabase database)
         return result;
     }
 
-    public IReadOnlyList<Tile> Page(string letter,bool byFamily,int offset,CancellationToken token=default)
+    public IReadOnlyList<Tile> Page(string letter,bool byFamily,int offset,CancellationToken token=default,
+        bool includeRegisteredWithoutFaces=false)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(offset);
         token.ThrowIfCancellationRequested();
@@ -88,16 +91,17 @@ public sealed class FacePersonFilter(LocalDatabase database)
                 SELECT p.id,p.tag,face_filter_name(p.tag,p.given_name,p.family_name,$sort) AS display
                 FROM face_people p
                 WHERE face_filter_letter(p.tag,p.given_name,p.family_name,$sort)=$letter AND
-            """+" "+VisiblePerson+"""
+            """+" ("+VisiblePerson+" OR ($include=1 AND p.tag_key IS NOT NULL))"+"""
             
                 ORDER BY display COLLATE face_filter_order,p.id
                 LIMIT $limit OFFSET $offset
             )
-            SELECT p.id,p.tag,p.display,f.image_id,f.x,f.y,f.width,f.height,
+            SELECT p.id,p.tag,p.display,COALESCE(f.image_id,0),COALESCE(f.x,0),COALESCE(f.y,0),
+                COALESCE(f.width,0),COALESCE(f.height,0),
                    (SELECT COUNT(DISTINCT g.image_id) FROM face_observations g
                     WHERE g.person_id=p.id AND g.assignment_state!=3 AND NOT EXISTS(
                         SELECT 1 FROM face_reanalysis r WHERE r.image_id=g.image_id))
-            FROM page p JOIN face_observations f ON f.id=(
+            FROM page p LEFT JOIN face_observations f ON f.id=(
                 SELECT f.id FROM face_observations f WHERE f.person_id=p.id AND
             """+" "+VisibleFace+"""
             
@@ -105,6 +109,7 @@ public sealed class FacePersonFilter(LocalDatabase database)
             ORDER BY p.display COLLATE face_filter_order,p.id
             """;
         cmd.Parameters.AddWithValue("$sort",byFamily?1:0);
+        cmd.Parameters.AddWithValue("$include",includeRegisteredWithoutFaces?1:0);
         cmd.Parameters.AddWithValue("$letter",letter);
         cmd.Parameters.AddWithValue("$limit",PageSize);
         cmd.Parameters.AddWithValue("$offset",offset);

@@ -213,3 +213,17 @@ person glyph; no separate crop store. OK applies the one existing
 gallery filter, Cancel preserves the previous selection. Corrections
 and group naming UI, live refresh after background-only face changes,
 and production runtime distribution remain open.
+
+Face corrections: in a non-inverted people filter, the gallery image
+context action opens a bounded page of the faces belonging to the
+captured selected photos AND selected people. No face is selected by
+default. Select individual visible crops across pages; confirm,
+reject, reassign or ignore only the selected face IDs. Reassignment
+uses the same alphabetical picker in single-selection mode, including
+registered people without observations. Missing cached previews
+disable the corresponding correction tile rather than permitting a
+blind assignment. The existing P0 scheduler commits each batch
+atomically, checks the expected group and assignment state, and
+refreshes the one gallery projection after completion. No original
+image or ordinary tag is changed. Naming/merging groups and
+reinstating ignored faces through UI remain separate work.

@@ -32,6 +32,7 @@ internal sealed class GalleryPersonFilterWindow : Window
 {
     private readonly LocalDatabase _database;
     private readonly HashSet<long> _selection;
+    private readonly bool _singleSelection;
     private readonly UniformGrid _alphabet = new() { Columns = 9 };
     private readonly UniformGrid _tiles = new() { Columns = 6, Rows = 8 };
     private readonly Button _previous = new() { Content = "‹", Width = 35 };
@@ -46,9 +47,11 @@ internal sealed class GalleryPersonFilterWindow : Window
     public bool ByFamilyName { get; private set; }
     public IReadOnlyCollection<long> Selection => _selection;
 
-    public GalleryPersonFilterWindow(LocalDatabase database,IEnumerable<long> selected,bool byFamily)
+    public GalleryPersonFilterWindow(LocalDatabase database,IEnumerable<long> selected,bool byFamily,
+        bool singleSelection=false)
     {
         _database=database;
+        _singleSelection=singleSelection;
         _selection=selected.ToHashSet();
         ByFamilyName=byFamily;
         Title=UiLanguage.T("Personen");
@@ -112,7 +115,7 @@ internal sealed class GalleryPersonFilterWindow : Window
         var token=NewLoad();var sort=ByFamilyName;
         try
         {
-            var letters=await Task.Run(()=>new FacePersonFilter(_database).Letters(sort,token),token);
+            var letters=await Task.Run(()=>new FacePersonFilter(_database).Letters(sort,token,includeRegisteredWithoutFaces:_singleSelection),token);
             if(token.IsCancellationRequested||_closed)return;
             _letters.Clear();
             foreach(var pair in letters)_letters.Add(pair.Key,pair.Value);
@@ -164,10 +167,8 @@ internal sealed class GalleryPersonFilterWindow : Window
         {
             var page=await Task.Run(()=>
             {
-                var people=new FacePersonFilter(_database).Page(letter,sort,offset,token);
-                var cache=new BrowseCacheRepository(_database);
-                var tiers=new BrowseThumbnailProfileRepository(_database).Get().Tiers.OrderByDescending(x=>x).ToArray();
-                using var reader=new PackedThumbnailReader(cache);
+                var people=new FacePersonFilter(_database).Page(letter,sort,offset,token,includeRegisteredWithoutFaces:_singleSelection);
+                using var crops=new FacePreviewReader(_database);
                 var result=new List<(FacePersonFilter.Tile Person,BitmapSource? Crop)>();
                 foreach(var person in people)
                 {
@@ -175,19 +176,8 @@ internal sealed class GalleryPersonFilterWindow : Window
                     BitmapSource? crop=null;
                     try
                     {
-                        foreach(var tier in tiers)
-                        {
-                            var entry=cache.GetIndexEntry(tier,person.ImageId);
-                            if(entry is null)continue;
-                            var bitmap=reader.Load(entry,token);
-                            if(bitmap is null)continue;
-                            int x=Math.Clamp((int)(person.X*bitmap.PixelWidth),0,bitmap.PixelWidth-1);
-                            int y=Math.Clamp((int)(person.Y*bitmap.PixelHeight),0,bitmap.PixelHeight-1);
-                            int w=Math.Clamp((int)Math.Ceiling(person.Width*bitmap.PixelWidth),1,bitmap.PixelWidth-x);
-                            int h=Math.Clamp((int)Math.Ceiling(person.Height*bitmap.PixelHeight),1,bitmap.PixelHeight-y);
-                            var cropped=new CroppedBitmap(bitmap,new Int32Rect(x,y,w,h));
-                            cropped.Freeze();crop=cropped;break;
-                        }
+                        if(person.ImageId!=0)
+                            crop=crops.Load(person.ImageId,person.X,person.Y,person.Width,person.Height,token);
                     }
                     catch(OperationCanceledException){throw;}
                     catch(Exception ex){PCasaDiagnostics.Write("Face.FilterCrop",ex);}
@@ -206,7 +196,15 @@ internal sealed class GalleryPersonFilterWindow : Window
                 panel.Children.Add(new TextBlock { Text=person.Tag is null?"?":person.DisplayName,TextTrimming=TextTrimming.CharacterEllipsis,TextAlignment=TextAlignment.Center });
                 panel.Children.Add(new TextBlock { Text=person.ImageCount.ToString("N0"),TextAlignment=TextAlignment.Center,FontSize=10 });
                 var tile=new ToggleButton { Content=panel,IsChecked=_selection.Contains(person.PersonId),Margin=new Thickness(2),Padding=new Thickness(2) };
-                tile.Checked+=(_,_)=>{_selection.Add(person.PersonId);SyncCount();};
+                tile.Checked+=(_,_)=>{
+                    if(_singleSelection)
+                    {
+                        _selection.Clear();
+                        foreach(var other in _tiles.Children.OfType<ToggleButton>())
+                            if(!ReferenceEquals(other,tile))other.IsChecked=false;
+                    }
+                    _selection.Add(person.PersonId);SyncCount();
+                };
                 tile.Unchecked+=(_,_)=>{_selection.Remove(person.PersonId);SyncCount();};
                 _tiles.Children.Add(tile);
             }
