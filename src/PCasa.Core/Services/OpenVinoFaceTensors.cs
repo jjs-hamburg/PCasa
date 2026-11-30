@@ -12,14 +12,17 @@ public sealed class OpenVinoFaceTensors : IIntelFaceTensors, IDisposable
     private readonly Session[] _sessions=new Session[3];
     private bool _disposed;
 
-    public OpenVinoFaceTensors(string modelDirectory)
+    public OpenVinoFaceTensors(string modelDirectory,string? runtimeDirectory=null)
     {
+        if(OperatingSystem.IsWindows())
+            WindowsFaceRuntime.Load(runtimeDirectory??Path.Combine(AppContext.BaseDirectory,"face-runtime"));
         try
         {
             Check(Native.ov_core_create(out _core),"create core");
             _sessions[0]=new Session(_core,modelDirectory,IntelFacePipeline.DetectionModel,300,1400);
             _sessions[1]=new Session(_core,modelDirectory,IntelFacePipeline.LandmarkModel,48,10);
             _sessions[2]=new Session(_core,modelDirectory,IntelFacePipeline.EmbeddingModel,128,256);
+            if(OperatingSystem.IsWindows())WindowsFaceRuntime.VerifyLoaded();
         }
         catch { Dispose(); throw; }
     }

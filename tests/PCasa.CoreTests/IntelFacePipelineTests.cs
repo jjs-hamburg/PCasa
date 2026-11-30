@@ -37,10 +37,16 @@ internal static class IntelFacePipelineTests
         var nativeDirectory=Environment.GetEnvironmentVariable("PCASA_FACE_MODEL_TEST_DIR");
         if(string.IsNullOrWhiteSpace(nativeDirectory)||!Directory.Exists(nativeDirectory))
             throw new InvalidOperationException("PCASA_FACE_MODEL_TEST_DIR is required.");
-        using var native=new LazyFaceTensors(nativeDirectory);
+        var runtimeDirectory=Environment.GetEnvironmentVariable("PCASA_FACE_RUNTIME_TEST_DIR");
+        if(OperatingSystem.IsWindows()&&string.IsNullOrWhiteSpace(runtimeDirectory))
+            throw new InvalidOperationException("PCASA_FACE_RUNTIME_TEST_DIR is required.");
+        Console.WriteLine("Initializing verified native face runtime.");
+        using var native=new LazyFaceTensors(nativeDirectory,runtimeDirectory);
         if(native.IsInitialized)throw new Exception("Native runtime must be lazy.");
         var detector=native.Detect(new float[3*300*300]);
+        Console.WriteLine("Native detector passed.");
         var landmarks=native.Landmarks(new float[3*48*48]);
+        Console.WriteLine("Native landmarks passed.");
         var embedding=native.Embed(new float[3*128*128]);
         if(detector.Length!=1400||landmarks.Length!=10||embedding.Length!=256||
             detector.Any(v=>!float.IsFinite(v))||landmarks.Any(v=>!float.IsFinite(v))||

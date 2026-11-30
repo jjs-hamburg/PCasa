@@ -73,8 +73,7 @@ if sys.platform == "win32":
             target = licenses / name
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(data)
-    with open(os.environ["GITHUB_PATH"], "a", encoding="utf-8") as out:
-        out.write(str(destination) + "\n")
+    # The Windows app and test load the absolute path; no ambient PATH entry.
     with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as out:
         out.write("PCASA_FACE_RUNTIME_TEST_DIR=" + str(destination) + "\n")
     print("Testing CPU/IR native subset:", ", ".join(item["name"] for item in baseline["files"]))

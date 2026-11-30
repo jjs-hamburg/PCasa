@@ -46,8 +46,7 @@ jobs:
           $dir = $env:PCASA_FACE_RUNTIME_TEST_DIR
           if (-not $dir -or -not (Test-Path (Join-Path $dir 'openvino_c.dll'))) { throw 'Missing candidate runtime' }
           Get-ChildItem -LiteralPath $dir -File | Select-Object Name,Length | Format-Table
-          # A fresh PowerShell process may add its own directory to PATH.
-          # The inference step explicitly prepends our candidate again.
+          # No PATH modification: the application uses the absolute runtime directory.
       - name: Download and verify original Intel model files
         shell: pwsh
         run: |
@@ -57,8 +56,7 @@ jobs:
       - name: Execute real Intel models through the C ABI
         shell: pwsh
         run: |
-          if ($IsWindows) {
-            $env:Path = $env:PCASA_FACE_RUNTIME_TEST_DIR + ';' + $env:Path
-          }
-          dotnet run --project tests/PCasa.CoreTests/PCasa.CoreTests.csproj --configuration Release -- --native-face
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet build tests/PCasa.CoreTests/PCasa.CoreTests.csproj --configuration Release
+          if ($LASTEXITCODE -ne 0) { throw 'Native face test build failed' }
+          dotnet tests/PCasa.CoreTests/bin/Release/net10.0/PCasa.CoreTests.dll --native-face
+          if ($LASTEXITCODE -ne 0) { throw "Native face test exit code $LASTEXITCODE" }

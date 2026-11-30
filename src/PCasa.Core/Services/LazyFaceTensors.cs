@@ -13,8 +13,8 @@ public sealed class LazyFaceTensors : IIntelFaceTensors, IDisposable
     private bool _disposed;
     public LazyFaceTensors(Func<IIntelFaceTensors> factory)
         => _factory=factory??throw new ArgumentNullException(nameof(factory));
-    public LazyFaceTensors(string modelDirectory)
-        : this(()=>CreateVerified(modelDirectory)) { }
+    public LazyFaceTensors(string modelDirectory,string? runtimeDirectory=null)
+        : this(()=>CreateVerified(modelDirectory,runtimeDirectory)) { }
 
     public bool IsInitialized { get { lock(_gate)return _runtime is not null; } }
     public float[] Detect(float[] input)=>Run(input,static (r,x)=>r.Detect(x));
@@ -52,7 +52,7 @@ public sealed class LazyFaceTensors : IIntelFaceTensors, IDisposable
         ("face-reidentification-retail-0095.bin",4427256,"953BB75F16D4E7FAA0A19700871E6107726CB83E0E062215A841848335694A1E274C61EFACAB81B4D240D935FE30EFDA"),
     ];
 
-    private static IIntelFaceTensors CreateVerified(string directory)
+    private static IIntelFaceTensors CreateVerified(string directory,string? runtimeDirectory)
     {
         // Hold read leases until the native reader has finished loading
         // every verified file. A corrupt model must not yield a receipt.
@@ -69,7 +69,7 @@ public sealed class LazyFaceTensors : IIntelFaceTensors, IDisposable
                         StringComparison.Ordinal))
                     throw new InvalidDataException("Invalid face model: "+model.Name);
             }
-            return new OpenVinoFaceTensors(directory);
+            return new OpenVinoFaceTensors(directory,runtimeDirectory);
         }
         finally { foreach(var stream in leases)stream.Dispose(); }
     }

@@ -27,3 +27,36 @@ native test. Failure means the candidate needs investigation; the normal
 installer must not pick up unreviewed files. A successful native test
 establishes functional sufficiency on the runner, not legal clearance
 or compatibility with every Windows machine.
+
+## Private native loader and distribution evidence
+
+The Windows application now looks for the eight components exclusively in
+`face-runtime` next to the executable; no ambient PATH fallback. The six
+models remain in `face-models`. SHA-256 verification is deferred until first
+inference, as is native initialization. The CI test uses the same loader,
+with a separate absolute test directory and no addition to PATH. It logs
+individual inference milestones and checks actual module paths. This is
+not a distribution approval. The normal public installer remains unchanged.
+
+Reinspection of the original Windows evidence archive (artifact 15361956807)
+confirmed these exact notice digests:
+
+| Original wheel notice | Bytes | SHA-256 |
+| --- | ---: | --- |
+| LICENSE | 11357 | c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4 |
+| licensing/onetbb_third-party-programs.txt | 46979 | b10997cc50652ba6ab365e3bc43e13057681cd4a56533b46171529bd249749f3 |
+| licensing/onednn_third-party-programs.txt | 28475 | f1b16991dfe8488f3f5f07cccba575c31c91175a9f2c8d9e1569665f86e0b2f6 |
+| licensing/runtime-third-party-programs.txt | 98131 | 7a8dce1367db91f163881aac0476e6e565dd47a22601ce58f4dc883c78cdb8e5 |
+
+Open Model Zoo publishes a dedicated Apache-2.0 license in its Intel
+models directory (https://github.com/openvinotoolkit/open_model_zoo/blob/master/models/intel/LICENSE).
+The exact model manifest for the embedding network identifies the pinned
+2023.0 binaries (https://github.com/openvinotoolkit/open_model_zoo/blob/master/models/intel/face-reidentification-retail-0095/model.yml).
+The upstream dataset document identifies LFW as **evaluation** data for
+that network, not proof of training provenance
+(https://github.com/openvinotoolkit/open_model_zoo/blob/master/data/datasets.md).
+The oneTBB notice describes the GCC/libstdc++ exception-propagation workaround
+under GPLv3 plus GCC runtime exception; it does not demonstrate that the code
+is present in the exact Windows DLL. Keep the notice and investigate actual
+Windows binary/source mapping before redistribution. No additional inference
+runtime packages or external providers are introduced.

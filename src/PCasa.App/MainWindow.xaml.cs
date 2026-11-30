@@ -97,9 +97,10 @@ public partial class MainWindow : Window
         var thumbnailMedia = new ThumbnailCache();
         _faceCatalog = new FaceCatalogRepository(_database);
         var modelDirectory = Path.Combine(AppContext.BaseDirectory, "face-models");
-        _faceRuntimeAvailable = File.Exists(Path.Combine(AppContext.BaseDirectory, "openvino_c.dll")) &&
+        var runtimeDirectory = Path.Combine(AppContext.BaseDirectory, "face-runtime");
+        _faceRuntimeAvailable = WindowsFaceRuntime.IsPresent(runtimeDirectory) &&
             Directory.Exists(modelDirectory);
-        _faceTensors = new LazyFaceTensors(modelDirectory);
+        _faceTensors = new LazyFaceTensors(modelDirectory,runtimeDirectory);
         var facePipeline = new IntelFacePipeline(_faceTensors);
         // Keep recovery registered even if the payload is absent.
         _faceJobs = new FaceAnalysisScheduler(_scheduler, _faceCatalog,
