@@ -89,7 +89,19 @@ internal static class FacePersonOperationsTests
         fresh.Ignore(new[]{Sel(ignored)});
         ignored=fresh.ImageFaces(3).Single();
         Check(ignored.PersonId is null&&ignored.State==FaceAssignmentState.Ignored&&fresh.ImageIds(named).Count==3,"Ignore persists");
-        fresh.Assign(new[]{Sel(ignored)},named);
+        Check(fresh.SelectedFaces(new[]{1L,3L},Array.Empty<long>(),ignoredOnly:true).Single()==ignored,
+            "Ignored face recovery query is exact");
+        fresh.RestoreIgnored(new[]{Sel(ignored)});
+        var restored=fresh.ImageFaces(3).Single();
+        Check(restored.PersonId is not null&&restored.PersonId!=named&&restored.State==FaceAssignmentState.Corrected,
+            "Restore creates an independent unknown, not a guessed assignment");
+        Check(fresh.SelectedFaces(new[]{3L},Array.Empty<long>(),ignoredOnly:true).Count==0,
+            "Restored face is no longer ignored");
+        bool restoreStale=false;
+        try{fresh.RestoreIgnored(new[]{Sel(ignored)});}
+        catch(InvalidOperationException){restoreStale=true;}
+        Check(restoreStale,"Stale restore rejected");
+        fresh.Assign(new[]{Sel(restored)},named);
         Check(fresh.ImageIds(named).Count==4,"Explicit correction overrides ignore");
         Check(fresh.SetNameParts(named,"Anna","Meyer")&&fresh.People(known:true).Single().FamilyName=="Meyer","Structured names");
         using(var c=db.OpenConnection())
@@ -120,6 +132,11 @@ internal static class FacePersonOperationsTests
         Check(unknown.Tag is null&&unknown.ImageId==3&&unknown.Width>0&&
             filter.ImageIds(new[]{named,unknown.PersonId}).SetEquals(new long[]{1,2,3,4}),
             "Unknown groups are selectable and combine with known people");
+        bool duplicateName=false;
+        try{fresh.Register("anna",unknownGroupId:unknown.PersonId);}
+        catch(InvalidOperationException){duplicateName=true;}
+        Check(duplicateName&&fresh.ImageIds(unknown.PersonId).Single()==3,
+            "Naming does not silently merge an existing identity");
         classifications.Set("Anna",false);
         Check(filter.ImageIds(new[]{named}).Count==3&&filter.Page("A",false,0).Single().PersonId==named,
             "Recognition filtering ignores person tag classification");

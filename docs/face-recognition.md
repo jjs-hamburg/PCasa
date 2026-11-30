@@ -227,3 +227,20 @@ atomically, checks the expected group and assignment state, and
 refreshes the one gallery projection after completion. No original
 image or ordinary tag is changed. Naming/merging groups and
 reinstating ignored faces through UI remain separate work.
+
+Unknown group naming and explicit merging are now available on the
+unknown face tile in the alphabetical filter picker. Naming uses a
+tag plus optional structured names, retains the stable group identity
+and never implicitly merges a duplicate name. Merge uses the same
+single-target alphabetical picker (known or unknown, including
+registered people without observations). It preserves confirmed
+assignments and rejection records except contradictions with the
+explicit new assignment; external links follow the surviving group.
+Both actions are explicit scheduler-owned commits; Cancel in the
+outer picker discards only the filter draft, not completed group
+actions. Existing filter selections follow merged group IDs. The
+ordinary gallery image context offers ignored-face recovery when
+ignored observations exist in the selected photos. A restored face
+becomes a new unknown group or is explicitly assigned to a chosen
+person; no image files or tags are written. Missing preview tiles
+remain protected from blind correction.

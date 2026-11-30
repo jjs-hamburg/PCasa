@@ -49,6 +49,14 @@ public partial class MainWindow
             AddContextAction(menu, "Gesichter korrigieren",
                 () => _ = CorrectGalleryFacesAsync(thumbnailIds, capturedPeople));
         }
+        if (thumbnailIds.Length>0)
+        {
+            var ignored=new MenuItem{Header=UiLanguage.T("Ignorierte Gesichter wiederherstellen"),
+                Visibility=Visibility.Collapsed};
+            ignored.Click+=(_,_)=>_ = CorrectGalleryFacesAsync(thumbnailIds,Array.Empty<long>(),ignoredOnly:true);
+            menu.Items.Add(ignored);
+            _=ShowIgnoredFaceActionAsync(menu,ignored,thumbnailIds);
+        }
         if (_displayedBrowseIndex.Any(image => selectedSet.Contains(image.ImageId) &&
                 FilenameCaptureDateWriter.Supports(image.FileName)))
             AddContextAction(menu, "Aufnahmedatum aus Dateinamen übernehmen",
@@ -144,6 +152,20 @@ public partial class MainWindow
         AddContextAction(menu, "Duplizieren", () => DuplicateImage(id));
         AddContextAction(menu, "Löschen", () => _ = DeleteSelectedImagesAsync());
         menu.IsOpen = true;
+    }
+
+    private async Task ShowIgnoredFaceActionAsync(ContextMenu parent,MenuItem item,long[] images)
+    {
+        try
+        {
+            var available=await _galleryCatalogReader.ReadAsync(token=>
+                new FacePersonOperations(_database).SelectedFaces(images,Array.Empty<long>(),
+                    limit:1,token:token,ignoredOnly:true).Count>0);
+            if(!Dispatcher.HasShutdownStarted&&!_shutdownStarted&&parent.Items.Contains(item)&&available)
+                item.Visibility=Visibility.Visible;
+        }
+        catch(OperationCanceledException){}
+        catch(Exception ex){PCasaDiagnostics.Write("Face.IgnoredContext",ex);}
     }
 
     private async Task EnableImageRenameIfAvailableAsync(

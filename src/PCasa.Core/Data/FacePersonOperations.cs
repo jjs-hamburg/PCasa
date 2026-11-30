@@ -150,7 +150,7 @@ public sealed class FacePersonOperations(LocalDatabase database)
     // the images; a second person in the same picture is not preselected.
     public IReadOnlyList<Face> SelectedFaces(IReadOnlyCollection<long> imageIds,
         IReadOnlyCollection<long> people,long afterFaceId=0,int limit=48,
-        CancellationToken token=default)
+        CancellationToken token=default,bool ignoredOnly=false)
     {
         CheckLimit(limit);
         token.ThrowIfCancellationRequested();
@@ -160,14 +160,16 @@ public sealed class FacePersonOperations(LocalDatabase database)
             SELECT f.id,f.image_id,f.person_id,f.assignment_state,f.x,f.y,f.width,f.height
             FROM json_each($images) i JOIN face_observations f ON f.image_id=i.value
             WHERE f.id>$after
-              AND ($all=1 OR (f.assignment_state!=3 AND f.person_id IN
-                    (SELECT value FROM json_each($people))))
+              AND (($ignored=1 AND f.assignment_state=3) OR
+                   ($ignored=0 AND ($all=1 OR (f.assignment_state!=3 AND f.person_id IN
+                    (SELECT value FROM json_each($people))))))
               AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=f.image_id)
             ORDER BY f.id LIMIT $limit
             """;
         cmd.Parameters.AddWithValue("$images",System.Text.Json.JsonSerializer.Serialize(imageIds.Distinct()));
         cmd.Parameters.AddWithValue("$people",System.Text.Json.JsonSerializer.Serialize(people));
         cmd.Parameters.AddWithValue("$all",people.Count==0?1:0);
+        cmd.Parameters.AddWithValue("$ignored",ignoredOnly?1:0);
         cmd.Parameters.AddWithValue("$after",afterFaceId);
         cmd.Parameters.AddWithValue("$limit",limit);
         var result=new List<Face>();
@@ -200,7 +202,10 @@ public sealed class FacePersonOperations(LocalDatabase database)
     public int Ignore(IReadOnlyCollection<Selection> selection,CancellationToken token=default)
         => Change(selection,Mode.Ignore,null,token);
 
-    private enum Mode { Confirm,Assign,Reject,Ignore }
+    public int RestoreIgnored(IReadOnlyCollection<Selection> selection,CancellationToken token=default)
+        => Change(selection,Mode.Restore,null,token);
+
+    private enum Mode { Confirm,Assign,Reject,Ignore,Restore }
     private int Change(IReadOnlyCollection<Selection> selection,Mode mode,long? target,
         CancellationToken token)
     {
@@ -235,6 +240,11 @@ public sealed class FacePersonOperations(LocalDatabase database)
                 case Mode.Reject:
                     if(item.ExpectedPersonId is null)
                         throw new InvalidOperationException("No assigned face to reject.");
+                    goto case Mode.Restore;
+                case Mode.Restore:
+                    if(mode==Mode.Restore && (item.ExpectedState!=FaceAssignmentState.Ignored ||
+                        item.ExpectedPersonId is not null))
+                        throw new InvalidOperationException("Face is no longer ignored.");
                     using(var create=Command(db,tx,"INSERT INTO face_people(tag_key,tag) VALUES(NULL,NULL) RETURNING id"))
                         next=Convert.ToInt64(create.ExecuteScalar());
                     break;
@@ -290,8 +300,16 @@ public sealed class FacePersonOperations(LocalDatabase database)
             INSERT OR IGNORE INTO face_rejected_assignments(face_id,person_id)
             SELECT face_id,$target FROM face_rejected_assignments WHERE person_id=$source;
             """,("$source",sourceId),("$target",targetId)))reject.ExecuteNonQuery();
+        // A whole-group merge is explicit, but confirmed observations
+        // remain confirmed. Preserve external links if a legacy unknown
+        // group happens to carry them.
+        using(var links=Command(db,tx,"""
+            INSERT OR IGNORE INTO face_external_links(person_id,provider,source_key,external_id)
+            SELECT $target,provider,source_key,external_id FROM face_external_links WHERE person_id=$source;
+            """,("$source",sourceId),("$target",targetId)))links.ExecuteNonQuery();
         using(var update=Command(db,tx,"""
-            UPDATE face_observations SET person_id=$target,assignment_state=2
+            UPDATE face_observations SET person_id=$target,
+                assignment_state=CASE WHEN assignment_state=1 THEN 1 ELSE 2 END
             WHERE person_id=$source AND assignment_state!=3;
             """,("$source",sourceId),("$target",targetId)))
         {

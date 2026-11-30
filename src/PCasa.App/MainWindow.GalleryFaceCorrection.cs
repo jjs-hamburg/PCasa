@@ -10,13 +10,13 @@ namespace PCasa.App;
 
 public partial class MainWindow
 {
-    private async Task CorrectGalleryFacesAsync(long[] images,long[] people)
+    private async Task CorrectGalleryFacesAsync(long[] images,long[] people,bool ignoredOnly=false)
     {
-        if(_shutdownStarted||images.Length==0||people.Length==0)return;
+        if(_shutdownStarted||images.Length==0||(!ignoredOnly&&people.Length==0))return;
         try
         {
             var dialog=new GalleryFaceCorrectionWindow(_database,images,people,
-                _appearance.PersonIndexByFamilyName){Owner=this};
+                _appearance.PersonIndexByFamilyName,ignoredOnly){Owner=this};
             if(dialog.ShowDialog()!=true)return;
             var selection=dialog.Selection.ToArray();
             if(selection.Length==0)return;
@@ -31,6 +31,7 @@ public partial class MainWindow
                         case GalleryFaceCorrectionWindow.Decision.Confirm:ops.Confirm(selection,token);break;
                         case GalleryFaceCorrectionWindow.Decision.Reject:ops.Reject(selection,token);break;
                         case GalleryFaceCorrectionWindow.Decision.Ignore:ops.Ignore(selection,token);break;
+                        case GalleryFaceCorrectionWindow.Decision.Restore:ops.RestoreIgnored(selection,token);break;
                         case GalleryFaceCorrectionWindow.Decision.Assign:
                             if(target is long person)ops.Assign(selection,person,token);
                             break;
@@ -52,11 +53,12 @@ public partial class MainWindow
 
 internal sealed class GalleryFaceCorrectionWindow : Window
 {
-    internal enum Decision { Confirm,Reject,Ignore,Assign }
+    internal enum Decision { Confirm,Reject,Ignore,Assign,Restore }
     private const int PageSize=48;
     private readonly LocalDatabase _database;
     private readonly long[] _images,_people;
     private readonly bool _byFamily;
+    private readonly bool _ignoredOnly;
     private readonly Dictionary<long,FacePersonOperations.Selection> _selection=new();
     private readonly UniformGrid _tiles=new(){Columns=6,Rows=8};
     private readonly Button _previous=new(){Content="‹",Width=36,IsEnabled=false};
@@ -71,10 +73,10 @@ internal sealed class GalleryFaceCorrectionWindow : Window
     public long? Target {get;private set;}
     public IReadOnlyCollection<FacePersonOperations.Selection> Selection=>_selection.Values;
 
-    public GalleryFaceCorrectionWindow(LocalDatabase database,long[] images,long[] people,bool byFamily)
+    public GalleryFaceCorrectionWindow(LocalDatabase database,long[] images,long[] people,bool byFamily,bool ignoredOnly=false)
     {
-        _database=database;_images=images;_people=people;_byFamily=byFamily;
-        Title=UiLanguage.T("Gesichter korrigieren");
+        _database=database;_images=images;_people=people;_byFamily=byFamily;_ignoredOnly=ignoredOnly;
+        Title=ignoredOnly?UiLanguage.T("Ignorierte Gesichter wiederherstellen"):UiLanguage.T("Gesichter korrigieren");
         Width=760;Height=740;MinWidth=650;MinHeight=450;
         WindowStartupLocation=WindowStartupLocation.CenterOwner;ShowInTaskbar=false;
         SetResourceReference(BackgroundProperty,"PcasaPanelBrush");
@@ -102,10 +104,18 @@ internal sealed class GalleryFaceCorrectionWindow : Window
             button.Click+=(_,_)=>Accept(action);
             _commands.Add(button);actions.Children.Add(button);
         }
-        Add("Zuordnung bestätigen",Decision.Confirm);
-        Add("Zuordnung entfernen",Decision.Reject);
-        Add("Person zuordnen",Decision.Assign);
-        Add("Gesicht ignorieren",Decision.Ignore);
+        if(ignoredOnly)
+        {
+            Add("Wiederherstellen",Decision.Restore);
+            Add("Person zuordnen",Decision.Assign);
+        }
+        else
+        {
+            Add("Zuordnung bestätigen",Decision.Confirm);
+            Add("Zuordnung entfernen",Decision.Reject);
+            Add("Person zuordnen",Decision.Assign);
+            Add("Gesicht ignorieren",Decision.Ignore);
+        }
         actions.Children.Add(new Button{Content=UiLanguage.T("Abbrechen"),IsCancel=true,Margin=new Thickness(3)});
         root.Children.Add(_tiles);
         _previous.Click+=async (_,_)=>{if(_page>0){_page--;await LoadAsync();}};
@@ -145,7 +155,7 @@ internal sealed class GalleryFaceCorrectionWindow : Window
         {
             var page=await Task.Run(()=>
             {
-                var faces=new FacePersonOperations(_database).SelectedFaces(_images,_people,after,PageSize+1,token);
+                var faces=new FacePersonOperations(_database).SelectedFaces(_images,_people,after,PageSize+1,token,ignoredOnly:_ignoredOnly);
                 using var previews=new FacePreviewReader(_database);
                 var result=new List<(FacePersonOperations.Face Face,BitmapSource? Preview)>();
                 foreach(var face in faces.Take(PageSize))
@@ -169,7 +179,7 @@ internal sealed class GalleryFaceCorrectionWindow : Window
                 var content=new StackPanel();
                 if(preview is not null)content.Children.Add(new Image{Source=preview,Height=46,Stretch=Stretch.Uniform});
                 else content.Children.Add(new TextBlock{Text="👤",FontSize=22,Height=46,TextAlignment=TextAlignment.Center});
-                content.Children.Add(new TextBlock{Text=face.State==FaceAssignmentState.Automatic?"?":"✓",TextAlignment=TextAlignment.Center});
+                content.Children.Add(new TextBlock{Text=face.State==FaceAssignmentState.Ignored?"–":face.State==FaceAssignmentState.Automatic?"?":"✓",TextAlignment=TextAlignment.Center});
                 var tile=new ToggleButton{Content=content,IsEnabled=preview is not null,Margin=new Thickness(2),IsChecked=_selection.ContainsKey(face.Id)};
                 tile.Checked+=(_,_)=>{_selection[face.Id]=new(face.Id,face.PersonId,face.State);Sync();};
                 tile.Unchecked+=(_,_)=>{_selection.Remove(face.Id);Sync();};

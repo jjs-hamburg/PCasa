@@ -16,13 +16,39 @@ public partial class MainWindow
     {
         if (_shutdownStarted) return;
         var dialog = new GalleryPersonFilterWindow(_database, _personFilterIds,
-            _appearance.PersonIndexByFamilyName) { Owner = this };
-        if (dialog.ShowDialog() != true) return;
+            _appearance.PersonIndexByFamilyName, groupWrite: RunPersonGroupMutationAsync) { Owner = this };
+        bool accepted=dialog.ShowDialog()==true;
+        // Group commands are explicit, committed actions; Cancel only
+        // discards the filter draft. Remap an already-active filter even
+        // if its group was merged while the picker was open.
+        foreach(var (source,target) in dialog.MergedGroups)
+            if(_personFilterIds.Remove(source))_personFilterIds.Add(target);
+        if (!accepted)
+        {
+            if(dialog.GroupsChanged&&!_shutdownStarted)
+            {
+                await ApplyTagFilterAsync();
+                if(_sidebarMode=="Tags")await RefreshTagSidebarAsync();
+            }
+            return;
+        }
         _appearance.PersonIndexByFamilyName = dialog.ByFamilyName;
         _personFilterIds.Clear();
         _personFilterIds.UnionWith(dialog.Selection);
         await ChangeGalleryAttributeFilterAsync(_personFilterIds.Count == 0 ? "None" : "People",
             false, force: true);
+        if(dialog.GroupsChanged&&_sidebarMode=="Tags")await RefreshTagSidebarAsync();
+    }
+
+    private async Task RunPersonGroupMutationAsync(Action<FacePersonOperations,CancellationToken> mutation)
+    {
+        await _scheduler.EnqueueAsync("face:group:"+Guid.NewGuid().ToString("N"),
+            SchedulerPriority.ManualAction,token=>
+            {
+                token.ThrowIfCancellationRequested();
+                mutation(new FacePersonOperations(_database),token);
+                return Task.CompletedTask;
+            });
     }
 }
 
@@ -33,6 +59,11 @@ internal sealed class GalleryPersonFilterWindow : Window
     private readonly LocalDatabase _database;
     private readonly HashSet<long> _selection;
     private readonly bool _singleSelection;
+    private readonly Func<Action<FacePersonOperations,CancellationToken>,Task>? _groupWrite;
+    private bool _groupBusy;
+    private readonly List<(long Source,long Target)> _mergedGroups=new();
+    public IReadOnlyList<(long Source,long Target)> MergedGroups=>_mergedGroups;
+    public bool GroupsChanged { get; private set; }
     private readonly UniformGrid _alphabet = new() { Columns = 9 };
     private readonly UniformGrid _tiles = new() { Columns = 6, Rows = 8 };
     private readonly Button _previous = new() { Content = "‹", Width = 35 };
@@ -48,10 +79,12 @@ internal sealed class GalleryPersonFilterWindow : Window
     public IReadOnlyCollection<long> Selection => _selection;
 
     public GalleryPersonFilterWindow(LocalDatabase database,IEnumerable<long> selected,bool byFamily,
-        bool singleSelection=false)
+        bool singleSelection=false,
+        Func<Action<FacePersonOperations,CancellationToken>,Task>? groupWrite=null)
     {
         _database=database;
         _singleSelection=singleSelection;
+        _groupWrite=groupWrite;
         _selection=selected.ToHashSet();
         ByFamilyName=byFamily;
         Title=UiLanguage.T("Personen");
@@ -99,6 +132,7 @@ internal sealed class GalleryPersonFilterWindow : Window
         DrawAlphabet();
         SyncCount();SyncNav();
         Loaded+=async (_,_)=>await ReloadLettersAsync();
+        Closing+=(_,e)=>{if(_groupBusy)e.Cancel=true;};
         Closed+=(_,_)=>{_closed=true;_load?.Cancel();_load?.Dispose();_load=null;};
     }
 
@@ -206,10 +240,111 @@ internal sealed class GalleryPersonFilterWindow : Window
                     _selection.Add(person.PersonId);SyncCount();
                 };
                 tile.Unchecked+=(_,_)=>{_selection.Remove(person.PersonId);SyncCount();};
+                if(_groupWrite is not null && !_singleSelection && person.Tag is null && crop is not null)
+                {
+                    var menu=new ContextMenu();
+                    var name=new MenuItem{Header=UiLanguage.T("Person benennen")};
+                    name.Click+=async (_,_)=>await NameGroupAsync(person.PersonId);
+                    var merge=new MenuItem{Header=UiLanguage.T("Personengruppen zusammenführen")};
+                    merge.Click+=async (_,_)=>await MergeGroupAsync(person.PersonId);
+                    menu.Items.Add(name);menu.Items.Add(merge);
+                    tile.ContextMenu=menu;
+                }
                 _tiles.Children.Add(tile);
             }
         }
         catch(OperationCanceledException){}
         catch(Exception ex){PCasaDiagnostics.Write("Face.FilterPage",ex);}
+    }
+
+    private async Task NameGroupAsync(long source)
+    {
+        if(_groupBusy||_groupWrite is null)return;
+        var dialog=new FaceGroupNameWindow{Owner=this};
+        if(dialog.ShowDialog()!=true)return;
+        await CommitGroupAsync((o,token)=>
+        {
+            token.ThrowIfCancellationRequested();
+            o.Register(dialog.TagName,dialog.GivenName,dialog.FamilyName,source);
+        },null);
+    }
+
+    private async Task MergeGroupAsync(long source)
+    {
+        if(_groupBusy||_groupWrite is null)return;
+        var picker=new GalleryPersonFilterWindow(_database,Array.Empty<long>(),ByFamilyName,
+            singleSelection:true){Owner=this};
+        if(picker.ShowDialog()!=true||picker.Selection.Count!=1)return;
+        var target=picker.Selection.Single();
+        if(source==target)return;
+        await CommitGroupAsync((ops,token)=>ops.MergeUnknown(source,target,token),(source,target));
+    }
+
+    private async Task CommitGroupAsync(
+        Action<FacePersonOperations,CancellationToken> mutation,
+        (long Source,long Target)? merge)
+    {
+        if(_groupWrite is null||_groupBusy||_closed)return;
+        _groupBusy=true;
+        var previous=IsEnabled;
+        IsEnabled=false;
+        try
+        {
+            await _groupWrite(mutation);
+            GroupsChanged=true;
+            if(merge is { } pair)
+            {
+                _mergedGroups.Add(pair);
+                if(_selection.Remove(pair.Source))_selection.Add(pair.Target);
+                SyncCount();
+            }
+            await ReloadLettersAsync();
+        }
+        catch(OperationCanceledException){}
+        catch(Exception ex)
+        {
+            PCasaDiagnostics.Write("Face.GroupMutation",ex);
+            PcasaDialog.Show(this,ex.Message,"PCasa",MessageBoxButton.OK,MessageBoxImage.Error);
+        }
+        finally{_groupBusy=false;IsEnabled=previous;}
+    }
+
+}
+
+
+internal sealed class FaceGroupNameWindow : Window
+{
+    private readonly TextBox _tag=new();
+    private readonly TextBox _given=new();
+    private readonly TextBox _family=new();
+    public string TagName=>_tag.Text.Trim();
+    public string GivenName=>_given.Text.Trim();
+    public string FamilyName=>_family.Text.Trim();
+
+    public FaceGroupNameWindow()
+    {
+        Title=UiLanguage.T("Person benennen");
+        SizeToContent=SizeToContent.Height;
+        Width=380;ResizeMode=ResizeMode.NoResize;ShowInTaskbar=false;
+        WindowStartupLocation=WindowStartupLocation.CenterOwner;
+        SetResourceReference(BackgroundProperty,"PcasaPanelBrush");
+        SetResourceReference(ForegroundProperty,"PcasaTextBrush");
+        var root=new StackPanel{Margin=new Thickness(12)};
+        Content=root;
+        void Field(string label,TextBox box)
+        {
+            root.Children.Add(new TextBlock{Text=UiLanguage.T(label),Margin=new Thickness(0,0,0,3)});
+            box.Margin=new Thickness(0,0,0,8);root.Children.Add(box);
+        }
+        Field("Tag eingeben",_tag);
+        Field("Vorname",_given);
+        Field("Nachname",_family);
+        var actions=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right};
+        actions.Children.Add(new Button{Content=UiLanguage.T("Abbrechen"),IsCancel=true,MinWidth=85,Margin=new Thickness(0,0,6,0)});
+        var ok=new Button{Content=UiLanguage.T("OK"),IsDefault=true,MinWidth=65,IsEnabled=false};
+        ok.Click+=(_,_)=>{if(TagName.Length>0)DialogResult=true;};
+        _tag.TextChanged+=(_,_)=>ok.IsEnabled=TagName.Length>0;
+        actions.Children.Add(ok);root.Children.Add(actions);
+        Loaded+=(_,_)=>_tag.Focus();
     }
 }
