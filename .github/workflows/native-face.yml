@@ -46,8 +46,8 @@ jobs:
           $dir = $env:PCASA_FACE_RUNTIME_TEST_DIR
           if (-not $dir -or -not (Test-Path (Join-Path $dir 'openvino_c.dll'))) { throw 'Missing candidate runtime' }
           Get-ChildItem -LiteralPath $dir -File | Select-Object Name,Length | Format-Table
-          # Explicitly check the chosen directory is first in PATH.
-          if (($env:Path -split ';')[0] -ne $dir) { throw 'Candidate runtime is not first in PATH' }
+          # A fresh PowerShell process may add its own directory to PATH.
+          # The inference step explicitly prepends our candidate again.
       - name: Download and verify original Intel model files
         shell: pwsh
         run: |
@@ -55,4 +55,10 @@ jobs:
           ./tools/fetch_face_models.ps1 -Destination $destination
           "PCASA_FACE_MODEL_TEST_DIR=$destination" >> $env:GITHUB_ENV
       - name: Execute real Intel models through the C ABI
-        run: dotnet run --project tests/PCasa.CoreTests/PCasa.CoreTests.csproj --configuration Release -- --native-face
+        shell: pwsh
+        run: |
+          if ($IsWindows) {
+            $env:Path = $env:PCASA_FACE_RUNTIME_TEST_DIR + ';' + $env:Path
+          }
+          dotnet run --project tests/PCasa.CoreTests/PCasa.CoreTests.csproj --configuration Release -- --native-face
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

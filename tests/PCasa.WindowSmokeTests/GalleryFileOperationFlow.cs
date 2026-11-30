@@ -14,8 +14,25 @@ internal static class GalleryFileOperationFlow
 {
     public static int Run()
     {
-        var root = Path.Combine(Path.GetTempPath(),
-            "PCasa-Explorer-Gallery-" + Guid.NewGuid().ToString("N"));
+        // SourceFileLocks intentionally uses a bounded stripe table.
+        // Pick a fixture where the deliberately locked source does not
+        // share a stripe with either path of the independent first move.
+        // Otherwise the test itself can block both moves by construction.
+        string root;
+        do
+        {
+            root=Path.Combine(Path.GetTempPath(),
+                "PCasa-Explorer-Gallery-"+Guid.NewGuid().ToString("N"));
+            var blocked=SourceFileLocks.ForPath(Path.Combine(root,"Batch","test-Kopie.jpg"));
+            var independentSource=SourceFileLocks.ForPath(Path.Combine(root,"Batch","renamed-manually.jpg"));
+            var independentTarget=SourceFileLocks.ForPath(Path.Combine(root,"MidFlight","renamed-manually.jpg"));
+            var priorityBlock=SourceFileLocks.ForPath(Path.Combine(root,"Source","priority-scan-photo.jpg"));
+            if(!ReferenceEquals(blocked,independentSource)&&
+               !ReferenceEquals(blocked,independentTarget)&&
+               !ReferenceEquals(priorityBlock,SourceFileLocks.ForPath(Path.Combine(root,"Source","priority-move-photo.jpg")))&&
+               !ReferenceEquals(priorityBlock,SourceFileLocks.ForPath(Path.Combine(root,"Destination","priority-move-photo.jpg"))))
+                break;
+        }while(true);
         var first = Path.Combine(root, "Source");
         var second = Path.Combine(root, "Destination");
         var third = Path.Combine(root, "Moved");

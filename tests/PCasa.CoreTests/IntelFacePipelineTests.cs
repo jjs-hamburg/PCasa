@@ -55,6 +55,20 @@ internal static class IntelFacePipelineTests
         // Repeated calls and a new runtime instance must be safe.
         if(!pipeline.Analyze(pixels,300,300).PixelFingerprint.SequenceEqual(result.PixelFingerprint))
             throw new Exception("Native pixel identity.");
+        if(OperatingSystem.IsWindows() &&
+            Environment.GetEnvironmentVariable("PCASA_FACE_RUNTIME_TEST_DIR") is { Length: > 0 } runtime)
+        {
+            using var process=System.Diagnostics.Process.GetCurrentProcess();
+            var required=new[]{"openvino_c.dll","openvino.dll","openvino_intel_cpu_plugin.dll","openvino_ir_frontend.dll","tbb12.dll"};
+            foreach(var moduleName in required)
+            {
+                var module=process.Modules.Cast<System.Diagnostics.ProcessModule>()
+                    .SingleOrDefault(m=>string.Equals(m.ModuleName,moduleName,StringComparison.OrdinalIgnoreCase));
+                var expected=Path.GetFullPath(Path.Combine(runtime,moduleName));
+                if(module is null||!string.Equals(Path.GetFullPath(module.FileName),expected,StringComparison.OrdinalIgnoreCase))
+                    throw new Exception($"Wrong native runtime module {moduleName}: {module?.FileName}");
+            }
+        }
     }
 
     private sealed class Stub : IIntelFaceTensors
