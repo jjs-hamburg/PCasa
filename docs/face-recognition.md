@@ -321,3 +321,5 @@ repainted; a surviving viewport image keeps its anchor. Zero-face imports
 do not trigger refresh. Manual corrections continue to refresh explicitly.
 No periodic database scan, extra source read, or secondary scheduler.
 The open person picker remains a snapshot until its normal page reload.
+
+First practical test release: [Alpha.85 installation and test guide](alpha85-test.md).
