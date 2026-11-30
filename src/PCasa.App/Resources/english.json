@@ -528,6 +528,8 @@
   "Optionen": "Options",
   "Ordner": "Folder",
   "Gesichtserkennung": "Face recognition",
+  "Gesichtserkennung aktiviert": "Face recognition enabled",
+  "Gesichtserkennung jetzt ausführen": "Run face recognition now",
   "Ordner aktualisieren": "Update folder",
   "Ordner anlegen": "Create folder",
   "Ordner anlegen … ": "Creating folder… ",

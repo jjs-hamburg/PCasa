@@ -1,6 +1,8 @@
 using PCasa.App.Data;
 using PCasa.App.Services;
 using System.IO;
+using System.Windows;
+using System.Windows.Controls;
 
 namespace PCasa.App;
 
@@ -33,6 +35,105 @@ public partial class MainWindow
             _faceAdmissionRunning = false;
             if (!_shutdownStarted && !_backgroundMonitorClosing && !Dispatcher.HasShutdownStarted)
                 RefreshBackgroundMonitor();
+        }
+    }
+
+    // A context menu is a short-lived projection of the durable policy.
+    // Capture the clicked directory; never apply to a later selection.
+    private sealed record FaceFolderTarget(long OwnerId,string Path);
+    private int _faceMenuRevision;
+    private bool _facePolicyChangePending;
+
+    private async Task PrepareFaceFolderMenuAsync(ContextMenu menu, FolderTreeTag? folder)
+    {
+        int revision=++_faceMenuRevision;
+        var toggle=menu.Items.OfType<MenuItem>().FirstOrDefault(i=>i.Name=="ContextFaceEnabledMenuItem");
+        var run=menu.Items.OfType<MenuItem>().FirstOrDefault(i=>i.Name=="ContextFaceRunMenuItem");
+        if(toggle is null||run is null)return;
+        toggle.Visibility=run.Visibility=Visibility.Collapsed;
+        toggle.Tag=run.Tag=null;
+        if(!_faceRuntimeAvailable||_facePolicyChangePending||folder is null||_shutdownStarted)return;
+        var root=DisplayedMonitoredRoot(folder.FullPath);
+        if(root is null||FolderExclusionRules.IsExcluded(folder.FullPath,
+            DisplayedExcludedPaths(root.Id),DisplayedIncludedPaths(root.Id)))return;
+        var target=new FaceFolderTarget(root.Id,folder.FullPath);
+        try
+        {
+            var policy=await Task.Run(()=>_faceCatalog.ReadPolicy());
+            if(!menu.IsOpen||revision!=_faceMenuRevision||_shutdownStarted||
+                _facePolicyChangePending||ContextFolder()?.FullPath!=target.Path)return;
+            toggle.Tag=run.Tag=target;
+            toggle.IsChecked=policy.IsEnabled(target.Path);
+            toggle.Visibility=Visibility.Visible;
+            run.Visibility=toggle.IsChecked?Visibility.Visible:Visibility.Collapsed;
+            run.IsEnabled=!IsPathKnownOffline(target.Path);
+        }
+        catch(Exception ex){PCasaDiagnostics.Write("Face.FolderMenu",ex);}
+    }
+
+    private bool ValidateFaceFolderTarget(FaceFolderTarget target)
+    {
+        var owner=FolderExclusionRules.FindOwner(target.Path,_folderRepository.GetAll());
+        return owner?.Id==target.OwnerId&&
+            !FolderExclusionRules.IsExcluded(target.Path,
+                _folderRepository.GetExcludedPaths(target.OwnerId),
+                _folderRepository.GetIncludedPaths(target.OwnerId));
+    }
+
+    private async void FolderContext_FaceEnabled_Click(object sender,RoutedEventArgs e)
+    {
+        if(sender is not MenuItem {Tag:FaceFolderTarget target} item||
+            !_faceRuntimeAvailable||_facePolicyChangePending||_shutdownStarted)return;
+        bool enable=item.IsChecked;
+        _facePolicyChangePending=true;
+        ++_faceMenuRevision;
+        try
+        {
+            // The one scheduler preempts background inference before the
+            // policy write. Repository revision also fences stale results.
+            await _scheduler.EnqueueAsync("face:policy:"+Guid.NewGuid().ToString("N"),
+                SchedulerPriority.ManualAction, token=>
+                {
+                    token.ThrowIfCancellationRequested();
+                    if(ValidateFaceFolderTarget(target))
+                        _faceCatalog.SetFolderEnabled(target.OwnerId,target.Path,enable);
+                    return Task.CompletedTask;
+                });
+        }
+        catch(OperationCanceledException){}
+        catch(Exception ex)
+        {
+            PCasaDiagnostics.Write("Face.FolderPolicy",ex);
+            if(!_shutdownStarted)PcasaDialog.Show(this,ex.Message,"PCasa",
+                MessageBoxButton.OK,MessageBoxImage.Error);
+        }
+        finally
+        {
+            _facePolicyChangePending=false;
+            if(!_shutdownStarted)RefreshBackgroundMonitor();
+        }
+    }
+
+    private async void FolderContext_FaceRun_Click(object sender,RoutedEventArgs e)
+    {
+        if(sender is not MenuItem {Tag:FaceFolderTarget target}||
+            !_faceRuntimeAvailable||_facePolicyChangePending||_shutdownStarted)return;
+        try
+        {
+            // Do not await a nested durable job from inside a scheduler job.
+            // Admission revalidates the scope/policy in the repository.
+            await Task.Run(async ()=>
+            {
+                if(ValidateFaceFolderTarget(target)&&_faceCatalog.ReadPolicy().IsEnabled(target.Path))
+                    await _faceJobs.EnqueueAsync(target.Path,true,true);
+            });
+        }
+        catch(OperationCanceledException){}
+        catch(Exception ex)
+        {
+            PCasaDiagnostics.Write("Face.ManualAdmission",ex);
+            if(!_shutdownStarted)PcasaDialog.Show(this,ex.Message,"PCasa",
+                MessageBoxButton.OK,MessageBoxImage.Error);
         }
     }
 

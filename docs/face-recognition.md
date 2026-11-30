@@ -175,3 +175,12 @@ for recursive automatic admission. The current installer still does
 not include OpenVINO; no feature enablement without a staged runtime.
 The folder context UI, person filters and registry remain to be wired.
 Large-library runtime/scan fairness measurements remain outstanding.
+
+Gallery folder context menu uses the effective inherited face policy.
+The checkbox and manual recursive analysis action are shown only for
+included catalog folders with a staged native runtime. Policy queries
+run off Dispatcher and actions retain the selected path identity.
+Policy writes are P0 scheduler work and retain child exceptions;
+manual analysis uses the existing durable recipe, not a second job.
+The folder manager's staged OK/Cancel configuration is not yet extended
+with face policy changes. Production installer enablement remains gated.
