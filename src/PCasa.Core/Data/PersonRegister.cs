@@ -39,6 +39,48 @@ public sealed class PersonRegister(LocalDatabase database)
         return result;
     }
 
+    // One explicit link per configured provider/source; prevent assigning
+    // the same external identity to two unrelated PCasa persons.
+    public void SetLink(long id,Link link,CancellationToken token=default)
+    {
+        token.ThrowIfCancellationRequested();
+        if(link.Provider is not ("carddav" or "gedcom")||
+            string.IsNullOrWhiteSpace(link.SourceKey)||string.IsNullOrWhiteSpace(link.ExternalId))
+            throw new ArgumentException("Invalid person link.");
+        using var db=database.OpenConnection();
+        using var tx=db.BeginTransaction();
+        using var cmd=db.CreateCommand();cmd.Transaction=tx;
+        cmd.CommandText="SELECT EXISTS(SELECT 1 FROM face_people WHERE id=$id AND tag_key IS NOT NULL)";
+        cmd.Parameters.AddWithValue("$id",id);
+        if(Convert.ToInt64(cmd.ExecuteScalar())==0)throw new InvalidOperationException("Person no longer exists.");
+        cmd.Parameters.AddWithValue("$provider",link.Provider);
+        cmd.Parameters.AddWithValue("$source",link.SourceKey);
+        cmd.Parameters.AddWithValue("$external",link.ExternalId);
+        cmd.CommandText="""
+            SELECT EXISTS(SELECT 1 FROM face_external_links WHERE provider=$provider AND
+                source_key=$source AND external_id=$external AND person_id<>$id)
+            """;
+        if(Convert.ToInt64(cmd.ExecuteScalar())!=0)
+            throw new InvalidOperationException("External identity already linked to another person.");
+        cmd.CommandText="""
+            DELETE FROM face_external_links WHERE person_id=$id AND provider=$provider AND source_key=$source;
+            INSERT INTO face_external_links(person_id,provider,source_key,external_id)
+                VALUES($id,$provider,$source,$external);
+            """;
+        cmd.ExecuteNonQuery();token.ThrowIfCancellationRequested();tx.Commit();
+    }
+
+    public void RemoveLink(long id,Link link,CancellationToken token=default)
+    {
+        token.ThrowIfCancellationRequested();
+        using var db=database.OpenConnection();
+        using var cmd=db.CreateCommand();
+        cmd.CommandText="DELETE FROM face_external_links WHERE person_id=$id AND provider=$provider AND source_key=$source AND external_id=$external";
+        cmd.Parameters.AddWithValue("$id",id);cmd.Parameters.AddWithValue("$provider",link.Provider);
+        cmd.Parameters.AddWithValue("$source",link.SourceKey);cmd.Parameters.AddWithValue("$external",link.ExternalId);
+        cmd.ExecuteNonQuery();
+    }
+
     public Details? Read(long id,CancellationToken token=default)
     {
         token.ThrowIfCancellationRequested();

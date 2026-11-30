@@ -150,6 +150,21 @@ internal static class FacePersonOperationsTests
             cmd.CommandText="UPDATE image_tags SET keywords='Anna Maria' WHERE image_id=1; INSERT INTO image_tags VALUES(2,' anna ',1);";
             cmd.ExecuteNonQuery();
         }
+        var link=new PersonRegister.Link("carddav","book","https://contacts.example/a.vcf");
+        register.SetLink(named,link);
+        Check(register.Read(named)!.Links.Single()==link,"Persist explicit contact link");
+        var second=fresh.Register("Second person");
+        bool duplicateLink=false;
+        try{register.SetLink(second,link);}catch(InvalidOperationException){duplicateLink=true;}
+        Check(duplicateLink&&register.Read(second)!.Links.Count==0,"No duplicate external identity");
+        register.RemoveLink(named,link);
+        Check(register.Read(named)!.Links.Count==0,"Unlink only local relationship");
+        using(var c=db.OpenConnection())
+        using(var cmd=c.CreateCommand())
+        {
+            cmd.CommandText="DELETE FROM face_people WHERE tag_key='SECOND PERSON'";
+            cmd.ExecuteNonQuery();
+        }
         var details=register.Read(named)!;
         Check(details.TaggedImages==1&&details.RecognizedImages==3&&register.TaggedImageIds("Anna").SetEquals(new[]{2L}),
             "Exact ordinary tag statistics independent of recognition");

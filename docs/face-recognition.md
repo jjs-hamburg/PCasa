@@ -281,3 +281,16 @@ account independently of password changes. No network request at
 application startup. The WPF smoke suite tests password persistence
 and recovery in an isolated temporary directory. Person-register
 contact linking and vCard editing are still separate work.
+
+CardDAV person-register integration: explicit contact selection (name search
+is only a suggestion), one UID link per account/address book, duplicate
+external identity guard, unlink without server deletion, fresh GET before
+conditional editing, and explicit contact creation. No contact data copied
+to the catalog except the link. vCard 3/4 editor preserves unedited property
+lines, folded photos, custom properties, groups and parameters, including
+the other structured name components. Editable fields are formatted name,
+given/family name, plain email, plain phone and notes; additional email and
+phone fields can be added. Address, organization, birthday and unsupported
+encoded/URI fields are displayed read-only. Missing/ambiguous UIDs are not
+selectable. Contacts are refreshed on demand, not at application startup.
+No offline contact cache or server deletion. Real-server test still required.

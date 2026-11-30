@@ -24,12 +24,29 @@ public partial class MainWindow
             {
                 var details=await _galleryCatalogReader.ReadAsync(token=>new PersonRegister(_database).Read(id,token));
                 if(details is null||_shutdownStarted)return;
-                var window=new PersonRegisterDetailsWindow(details){Owner=this};
+                CardDavSettings? cardDav=null;
+                try{cardDav=CardDavSettings.Load();}
+                catch(Exception ex){PCasaDiagnostics.Write("CardDAV.Settings",new InvalidOperationException(ex.GetType().Name));}
+                var window=new PersonRegisterDetailsWindow(details,cardDav is not null){Owner=this};
                 if(window.ShowDialog()!=true)return;
                 if(window.ShowImages)
                 {
                     await ShowRegisteredPersonPhotosAsync(details.Tag);
                     return;
+                }
+                if(window.OpenCardDav&&cardDav is not null)
+                {
+                    var contactWindow=new CardDavPersonWindow(details,cardDav,async (link,remove)=>
+                    {
+                        await RunPersonGroupMutationAsync((_,token)=>
+                        {
+                            var register=new PersonRegister(_database);
+                            if(remove)register.RemoveLink(id,link,token);
+                            else register.SetLink(id,link,token);
+                        });
+                    }){Owner=this};
+                    contactWindow.ShowDialog();
+                    continue;
                 }
                 var names=new PersonRegisterNamesWindow(details){Owner=this};
                 if(names.ShowDialog()!=true)continue;
@@ -69,7 +86,8 @@ public partial class MainWindow
 internal sealed class PersonRegisterDetailsWindow : Window
 {
     public bool ShowImages {get;private set;}
-    public PersonRegisterDetailsWindow(PersonRegister.Details person)
+    public bool OpenCardDav {get;private set;}
+    public PersonRegisterDetailsWindow(PersonRegister.Details person,bool cardDavAvailable=false)
     {
         Title=UiLanguage.T("Personenregister");
         Width=460;SizeToContent=SizeToContent.Height;
@@ -98,9 +116,8 @@ internal sealed class PersonRegisterDetailsWindow : Window
         Row("Bilder mit bestätigter Zuordnung",person.ConfirmedImages.ToString("N0"));
         root.Children.Add(new Separator{Margin=new Thickness(0,8,0,8)});
         Row("Verknüpfungen",person.Links.Count.ToString("N0"));
-        foreach(var link in person.Links)
-            root.Children.Add(new TextBlock{Text=link.Provider+" · "+link.SourceKey+" · "+link.ExternalId,
-                TextWrapping=TextWrapping.Wrap});
+        foreach(var provider in person.Links.GroupBy(l=>l.Provider))
+            Row(provider.Key=="carddav"?"CardDAV":"GEDCOM",provider.Count().ToString("N0"));
         var actions=new WrapPanel{HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,14,0,0)};
         var edit=new Button{Content=UiLanguage.T("Name bearbeiten"),Margin=new Thickness(3),Padding=new Thickness(8,4,8,4)};
         edit.Click+=(_,_)=>DialogResult=true;
@@ -108,6 +125,12 @@ internal sealed class PersonRegisterDetailsWindow : Window
             IsEnabled=person.TaggedImages>0};
         show.Click+=(_,_)=>{ShowImages=true;DialogResult=true;};
         actions.Children.Add(edit);actions.Children.Add(show);
+        if(cardDavAvailable)
+        {
+            var cardDav=new Button{Content="CardDAV",Margin=new Thickness(3),Padding=new Thickness(8,4,8,4)};
+            cardDav.Click+=(_,_)=>{OpenCardDav=true;DialogResult=true;};
+            actions.Children.Add(cardDav);
+        }
         actions.Children.Add(new Button{Content=UiLanguage.T("Schließen"),IsCancel=true,Margin=new Thickness(3),Padding=new Thickness(8,4,8,4)});
         root.Children.Add(actions);
     }
