@@ -269,3 +269,15 @@ XML external entities are prohibited. The test suite uses a scripted HTTP
 handler to verify request semantics and conflicts without external credentials.
 Real-server interoperability, vCard field-preserving editing, credential storage,
 configuration UI, source links and GEDCOM are separate subsequent slices.
+
+CardDAV configuration is available under Options. URL, username and
+password are entered explicitly, connection testing discovers address
+books, and one selected address book is stored. Credentials and
+configuration are per Windows user in LocalAppData; only the DPAPI
+CurrentUser-encrypted password is written. Disabling/removing and
+confirming removes the saved configuration, not remote contacts or
+catalog links. The stable source key identifies the address book and
+account independently of password changes. No network request at
+application startup. The WPF smoke suite tests password persistence
+and recovery in an isolated temporary directory. Person-register
+contact linking and vCard editing are still separate work.

@@ -562,6 +562,8 @@
                                   Click="BrowseFolderManager_Click"/>
                         <MenuItem x:Name="PersonRegisterMenuItem" Header="{loc:Tr Key='Personenregister'}"
                                   Click="PersonRegister_Click"/>
+                        <MenuItem x:Name="CardDavOptionsMenuItem" Header="CardDAV"
+                                  Click="CardDavOptions_Click"/>
                         <MenuItem Header="{loc:Tr Key='Sprache'}">
                             <MenuItem x:Name="LanguageGermanMenu" Header="{loc:Tr Key='Deutsch'}" Tag="de"
                                       IsCheckable="True" Click="AppearanceLanguage_Click"/>

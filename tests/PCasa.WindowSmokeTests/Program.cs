@@ -58,6 +58,7 @@ internal static class Program
             ExternalEditSmokeFlow.Run();
             PsdCompositeSmokeFlow.Run();
             LocalizationFlow.Run();
+            CardDavSettingsFlow.Run();
             var canDeletePermanently = typeof(PCasa.App.MainWindow).GetMethod(
                 "MayDeletePermanently",
                 System.Reflection.BindingFlags.Static |
@@ -358,7 +359,7 @@ internal static class Program
                 .Select(item => item.Header?.ToString()).ToArray();
             if (!optionLabels.SequenceEqual(new[]
                 {
-                    "Ordnermanager", "Personenregister", "Sprache", "Externe Programme",
+                    "Ordnermanager", "Personenregister", "CardDAV", "Sprache", "Externe Programme",
                     "GPX Import", "Slideshow", "Taskmanager...",
                     "Datenbankverwaltung...", "Schreibfehler (GPS/Tags)"
                 }))
