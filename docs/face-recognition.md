@@ -257,3 +257,15 @@ The exact mode ends when the search text changes. Statistics use a
 single local tag-index scan only on explicit detail access; no file
 access or duplicate gallery. CardDAV/GEDCOM readers and link management
 are not yet implemented.
+
+
+External contact integration update: CardDAV is now intended to be read/write,
+GEDCOM remains read-only. The first CardDAV slice is a portable HTTP client
+with HTTPS Basic authentication, same-origin-only discovery and redirects,
+direct address-book and principal/home discovery, REPORT/GET reads, strong
+ETag If-Match updates and If-None-Match creation. No DELETE operation, automatic
+write retries or TLS certificate bypass. Responses are size- and time-bounded;
+XML external entities are prohibited. The test suite uses a scripted HTTP
+handler to verify request semantics and conflicts without external credentials.
+Real-server interoperability, vCard field-preserving editing, credential storage,
+configuration UI, source links and GEDCOM are separate subsequent slices.

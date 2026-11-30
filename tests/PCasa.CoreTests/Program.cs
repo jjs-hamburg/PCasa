@@ -22,6 +22,7 @@ try
     FacePersonOperationsTests.Run(directory);
     FaceReanalysisTests.Run(directory);
     await FaceSchedulerAdmissionTests.Run(directory);
+    await CardDavClientTests.Run();
     using (var connection = database.OpenConnection())
     using (var command = connection.CreateCommand())
     {
