@@ -2271,6 +2271,8 @@ internal static class TagFlow
                 ?? throw new Exception("Tag AND selector missing.");
             var tagOr = (RadioButton?)window.FindName("TagLogicOr")
                 ?? throw new Exception("Tag OR selector missing.");
+            var personMark = (CheckBox?)window.FindName("TagPersonCheckBox")
+                ?? throw new Exception("Person classification checkbox missing.");
             const string editableTag = "PCasa UI München";
             selected.Clear();
             foreach (var imageId in editorIds) selected.Add(imageId);
@@ -2312,6 +2314,7 @@ internal static class TagFlow
                 "Test P0 did not finish after unblocking.");
             Console.WriteLine("PASS: Tag sidebar reads existing tags during blocked manual P0.");
             tagInput.Text = editableTag;
+            personMark.IsChecked = true;
             addTag.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, addTag));
             var tagOk = (Button?)window.FindName("TagDraftOkButton")
                 ?? throw new Exception("Tag OK button missing.");
@@ -2329,6 +2332,8 @@ internal static class TagFlow
                         .Any(label => label.Text.Contains(editableTag,
                             StringComparison.Ordinal))),
                 "Cancel did not restore the original tag list.");
+            if(new PersonTagOperations(db).ReadTags().Contains(editableTag))
+                throw new Exception("Cancel persisted an unconfirmed person tag.");
             // A staged batch is not tied to the currently selected folder.
             // Different photos receive different tags. Only ONE OK produces
             // a durable package; switching photos, folders or clearing the
@@ -2653,7 +2658,29 @@ internal static class TagFlow
                 .Single(row => row.Children.OfType<TextBlock>()
                     .Any(label => label.Text.Contains(editableTag,
                         StringComparison.Ordinal)));
-            var removeTag = keywordRow.Children.OfType<Button>().Single();
+            var personIcon = keywordRow.Children.OfType<Button>()
+                .Single(button => Equals(button.Tag, "person-tag"));
+            personIcon.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, personIcon));
+            Until(window, () => new PersonTagOperations(db).ReadTags().Contains(editableTag) &&
+                tagRows.Children.OfType<DockPanel>().Any(row =>
+                    row.Children.OfType<TextBlock>().Any(label=>label.Text.Contains(editableTag)) &&
+                    row.Children.OfType<Button>().Any(button=>Equals(button.Tag,"person-tag") &&
+                        button.IsEnabled && button.Content is TextBlock glyph && glyph.Text=="👤")),
+                "Person icon did not classify existing tag globally.");
+            var refreshedRow=tagRows.Children.OfType<DockPanel>().Single(row =>
+                row.Children.OfType<TextBlock>().Any(label=>label.Text.Contains(editableTag)));
+            var refreshedIcon=refreshedRow.Children.OfType<Button>().Single(button=>Equals(button.Tag,"person-tag"));
+            refreshedIcon.RaiseEvent(new RoutedEventArgs(Button.ClickEvent,refreshedIcon));
+            Until(window, () => !new PersonTagOperations(db).ReadTags().Contains(editableTag) &&
+                tagRows.Children.OfType<DockPanel>().Any(row =>
+                    row.Children.OfType<TextBlock>().Any(label=>label.Text.Contains(editableTag)) &&
+                    row.Children.OfType<Button>().Any(button=>Equals(button.Tag,"person-tag") &&
+                        button.IsEnabled && button.Content is TextBlock glyph && glyph.Text=="🏷")),
+                "Person icon did not restore ordinary tag classification.");
+            keywordRow=tagRows.Children.OfType<DockPanel>().Single(row =>
+                row.Children.OfType<TextBlock>().Any(label=>label.Text.Contains(editableTag)));
+            var removeTag = keywordRow.Children.OfType<Button>()
+                .Single(button => !Equals(button.Tag, "person-tag"));
             removeTag.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, removeTag));
             if (!tagOk.IsEnabled) throw new Exception("Staged tag removal did not enable OK.");
             tagOk.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, tagOk));

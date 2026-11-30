@@ -375,11 +375,13 @@ public partial class MainWindow
                         StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
                         .ToHashSet(StringComparer.OrdinalIgnoreCase);
                 }
-                return original;
+                return (Original: original, PersonTags: new PersonTagOperations(_database).ReadTags());
             }, () => revision == _tagSidebarRefreshVersion);
             if (revision != _tagSidebarRefreshVersion || _sidebarMode != "Tags") return;
             _tagSidebarCountImageIds = selected.OrderBy(id => id).ToArray();
-            _tagSidebarOriginalTags = counts;
+            _tagSidebarOriginalTags = counts.Original;
+            _personTagKeys = counts.PersonTags;
+            if(IsPersonTag(TagEntryBox.Text.Trim()))TagPersonCheckBox.IsChecked=true;
             RenderTagRows();
         }
         catch (Exception ex)
@@ -438,8 +440,28 @@ public partial class MainWindow
             remove.Click += (_, _) => StageTagChange(pair.Key, remove: true);
             DockPanel.SetDock(remove, Dock.Right);
             row.Children.Add(remove);
+            var personGlyph = new Button
+            {
+                Tag = "person-tag",
+                Content = new TextBlock
+                {
+                    Text = IsPersonTag(pair.Key) ? "👤" : "🏷",
+                    FontFamily = new System.Windows.Media.FontFamily("Segoe UI Symbol"),
+                    FontSize = 14
+                },
+                Width = 22, Height = 22,
+                Background = System.Windows.Media.Brushes.Transparent,
+                BorderThickness = new Thickness(0),
+                Template = template,
+                Cursor = System.Windows.Input.Cursors.Hand,
+                VerticalAlignment = VerticalAlignment.Center,
+                IsEnabled = !_personTagMutation
+            };
+            personGlyph.Click += (_, _) => _ = TogglePersonTagAsync(pair.Key);
+            DockPanel.SetDock(personGlyph, Dock.Left);
+            row.Children.Add(personGlyph);
             row.Children.Add(new TextBlock {
-                Text = $"🏷  {pair.Key}  [{pair.Value}]",
+                Text = $"{pair.Key}  [{pair.Value}]",
                 VerticalAlignment = VerticalAlignment.Center,
                 TextTrimming = TextTrimming.CharacterEllipsis,
                 ToolTip = pair.Key
@@ -804,6 +826,65 @@ public partial class MainWindow
     }
 
     private readonly TagEditDraft _tagDraft = new();
+    private IReadOnlySet<string> _personTagKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _draftPersonTags = new(StringComparer.OrdinalIgnoreCase);
+    private bool _personTagMutation;
+
+    private bool IsPersonTag(string tag)
+        => _draftPersonTags.Contains(tag) || _personTagKeys.Contains(tag);
+
+    private void StageTagAddition(string value, bool fromSuggestion = false)
+    {
+        var tag = value.Trim();
+        if (tag.Length == 0 || _tagWriteActive || _selectedImageIds.Count == 0)
+        {
+            StageTagChange(value, remove: false);
+            return;
+        }
+        if (TagPersonCheckBox.IsChecked == true || (fromSuggestion && IsPersonTag(tag)))
+            _draftPersonTags.Add(tag);
+        StageTagChange(tag, remove: false);
+    }
+
+    private async Task TogglePersonTagAsync(string tag)
+    {
+        if (_personTagMutation || _shutdownStarted) return;
+        // A newly staged tag has no committed keyword yet. Its person mark
+        // belongs to the same draft and Cancel discards it.
+        bool persisted = _tagSidebarOriginalTags.Values.Any(set => set.Contains(tag));
+        if (_draftPersonTags.Remove(tag) && !_personTagKeys.Contains(tag))
+        {
+            RenderTagRows();
+            return;
+        }
+        if (!persisted && !_personTagKeys.Contains(tag))
+        {
+            _draftPersonTags.Add(tag);
+            RenderTagRows();
+            return;
+        }
+        var enable = !_personTagKeys.Contains(tag);
+        _personTagMutation = true;
+        RenderTagRows();
+        try
+        {
+            await _scheduler.EnqueueAsync("face:person-tag:" + Guid.NewGuid().ToString("N"),
+                SchedulerPriority.ManualAction, token =>
+                {
+                    token.ThrowIfCancellationRequested();
+                    new PersonTagOperations(_database).Set(tag, enable);
+                    return Task.CompletedTask;
+                });
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { PCasaDiagnostics.Write("Tags.PersonClassification", ex); }
+        finally
+        {
+            _personTagMutation = false;
+            if (!_shutdownStarted && !Dispatcher.HasShutdownStarted)
+                await RefreshTagSidebarAsync();
+        }
+    }
 
     // Draft changes never mutate SQLite or the originals. One OK is one package.
     private void StageTagChange(string tag, bool remove)
@@ -840,6 +921,7 @@ public partial class MainWindow
     {
         if (_tagWriteActive) return;
         _tagDraft.Clear();
+        _draftPersonTags.Clear();
         TagEntryBox.Clear();
         RefreshTagDraftControls();
         // Discard the entire draft and reload the unchanged, authoritative
@@ -852,7 +934,7 @@ public partial class MainWindow
     // Optional ImageEdits leaves old tag-edit-v1 recipes readable without
     // migrations. Newly submitted tag-edit-v2 recipes express per-image changes.
     private sealed record DurableTagEdit(long[] ImageIds, DurableTagChange[] Changes,
-        DurableTagImageEdit[]? ImageEdits = null);
+        DurableTagImageEdit[]? ImageEdits = null, string[]? PersonTags = null);
 
     // Exactly reproducible steps: one local commit, then one step per image.
     // A restart never needs an in-memory closure to reconstruct this package.
@@ -881,7 +963,7 @@ public partial class MainWindow
             // ONE atomic SQLite intent/projection commit for the entire
             // multi-selection draft. Only then begin per-original write steps.
             var count = new ImageTagRepository(_database)
-                .QueueTagEdits(perImage, ownerKey: key);
+                .QueueTagEdits(perImage, ownerKey: key, personTags: request.PersonTags);
             _scheduler.ReportProgress(key, "Tags lokal gesichert", 0,
                 request.ImageIds.Length);
             if (!Dispatcher.HasShutdownStarted)
@@ -934,7 +1016,8 @@ public partial class MainWindow
             ids, Array.Empty<DurableTagChange>(),
             snapshot.Select(entry => new DurableTagImageEdit(entry.ImageId,
                 entry.Changes.Select(edit =>
-                    new DurableTagChange(edit.Tag, edit.Remove)).ToArray())).ToArray()));
+                    new DurableTagChange(edit.Tag, edit.Remove)).ToArray())).ToArray(),
+            _draftPersonTags.ToArray()));
         var package = BuildTagEditPackage(key, payload);
 
         _tagWriteActive = true;
@@ -948,6 +1031,7 @@ public partial class MainWindow
             // The edit is accepted. The next manual action MUST be possible
             // immediately, even if this package later waits for slow I/O.
             _tagDraft.Clear();
+            _draftPersonTags.Clear();
             TagEntryBox.Clear();
             if (!single)
                 StatusText.Text = UiLanguage.T("Tag-Paket P0 vorgemerkt · SQLite und Originaldateien folgen");
@@ -1021,6 +1105,8 @@ public partial class MainWindow
             TagEntryClearButton.Visibility =
                 string.IsNullOrEmpty(TagEntryBox.Text)
                     ? Visibility.Collapsed : Visibility.Visible;
+        if (TagPersonCheckBox is not null)
+            TagPersonCheckBox.IsChecked = IsPersonTag(TagEntryBox.Text.Trim());
         if (_acceptingTagSuggestion || TagSuggestionsPopup is null ||
             _scheduler is null || _database is null) return;
         var query = TagEntryBox.Text.Trim();
@@ -1067,7 +1153,7 @@ public partial class MainWindow
             TagSuggestionsPopup.IsOpen = false;
             // Selection stages the tag immediately; the existing OK button
             // remains responsible for committing the edits.
-            StageTagChange(value, remove: false);
+            StageTagAddition(value, fromSuggestion: true);
             TagEntryBox.Focus();
         }
         finally { _acceptingTagSuggestion = false; }
@@ -1086,7 +1172,7 @@ public partial class MainWindow
     private void TagAdd_Click(object sender, RoutedEventArgs e)
     {
         TagSuggestionsPopup.IsOpen = false;
-        StageTagChange(TagEntryBox.Text, remove: false);
+        StageTagAddition(TagEntryBox.Text);
     }
 
     private void TagEntry_KeyDown(object sender,
@@ -1122,7 +1208,7 @@ public partial class MainWindow
         if (e.Key == System.Windows.Input.Key.Enter)
         {
             e.Handled = true;
-            StageTagChange(TagEntryBox.Text, remove: false);
+            StageTagAddition(TagEntryBox.Text);
         }
     }
 

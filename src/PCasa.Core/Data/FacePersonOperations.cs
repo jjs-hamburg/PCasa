@@ -33,6 +33,7 @@ public sealed class FacePersonOperations(LocalDatabase database)
             var id=Convert.ToInt64(existing);
             if(unknownGroupId is not null&&unknownGroupId!=id)
                 throw new InvalidOperationException("Person already exists; use explicit merge.");
+            PersonTagOperations.Set(db,tx,tag,true);
             tx.Commit();return id;
         }
         cmd.Parameters.Clear();

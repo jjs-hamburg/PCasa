@@ -285,7 +285,7 @@ public class TagCatalogOperations
     // not another job queue or an additional metadata writer.
     public int QueueTagEdits(IReadOnlyList<(
         long ImageId, IReadOnlyList<(string Tag, bool Remove)> Edits)> editsByImage,
-        string? ownerKey = null)
+        string? ownerKey = null, IReadOnlyCollection<string>? personTags = null)
     {
         using var db = _database.OpenConnection();
         using var tx = db.BeginTransaction();
@@ -368,6 +368,16 @@ public class TagCatalogOperations
             }
             count++;
             }
+        }
+        if(personTags is not null)
+        {
+            // Only classify an accepted add intent from this very package.
+            // Retrying the first durable step is idempotent.
+            var adds=editsByImage.SelectMany(x=>x.Edits)
+                .Where(x=>!x.Remove).Select(x=>x.Tag.Trim())
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            foreach(var tag in personTags.Distinct(StringComparer.OrdinalIgnoreCase))
+                if(adds.Contains(tag.Trim()))PersonTagOperations.Set(db,tx,tag,true);
         }
         tx.Commit();
         return count;

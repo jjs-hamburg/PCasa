@@ -2485,7 +2485,13 @@
                             <RowDefinition Height="*"/>
                             <RowDefinition Height="Auto"/>
                         </Grid.RowDefinitions>
-                        <TextBlock Text="{loc:Tr Key='Tag hinzufügen'}" FontSize="12" Margin="3,0,0,5"/>
+                        <DockPanel Margin="3,0,2,5">
+                            <CheckBox x:Name="TagPersonCheckBox" DockPanel.Dock="Right"
+                                      Content="{loc:Tr Key='Person'}" FontSize="12"
+                                      VerticalAlignment="Center"/>
+                            <TextBlock Text="{loc:Tr Key='Tag hinzufügen'}" FontSize="12"
+                                       VerticalAlignment="Center"/>
+                        </DockPanel>
                         <Grid Grid.Row="1" Margin="2,0,2,10">
                             <DockPanel>
                             <Button x:Name="TagAddButton" DockPanel.Dock="Right" Content="+" Width="30" Height="27"

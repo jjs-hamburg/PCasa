@@ -46,6 +46,29 @@ internal static class FacePersonOperationsTests
         var other=groups.Single(x=>x.ImageCount==1);
         var named=ops.Register(" Anna ","Anna","Meyer",group.Id);
         Check(named==group.Id&&ops.Register("anna")==named&&ops.People(known:true).Single().Tag=="Anna","Naming and tag identity");
+        var classifications=new PersonTagOperations(db);
+        Check(classifications.ReadTags().Contains("anna"),"Named group is a person tag");
+        classifications.Set(" ANNA ",false);
+        Check(!classifications.ReadTags().Contains("Anna")&&ops.ImageIds(named).Count==3,
+            "Unmarking a tag preserves named identity and observations");
+        classifications.Set("anna",true);
+        Check(classifications.ReadTags().Contains("Anna")&&ops.People(known:true).Single().Id==named,
+            "Reclassifying reuses the same identity");
+        classifications.Set("Unused",false);
+        Check(ops.People(known:true).Count==1,"Unmarking ordinary tag creates no person");
+        var tagService=new TagCatalogOperations(db,_=>null);
+        tagService.QueueTagEdits(new[]{(ImageId:1L,Edits:(IReadOnlyList<(string Tag,bool Remove)>)new[]{("Existing",false)})},
+            personTags:new[]{"Existing","Not added"});
+        Check(classifications.ReadTags().Contains("Existing")&&!classifications.ReadTags().Contains("Not added"),
+            "Accepted existing tag classification without duplicate metadata job");
+        using(var c=db.OpenConnection())
+        using(var cmd=c.CreateCommand())
+        {
+            cmd.CommandText="SELECT COUNT(*) FROM pending_tag_edits";
+            Check(Convert.ToInt32(cmd.ExecuteScalar())==0,"Classification alone never queues original write");
+            cmd.CommandText="DELETE FROM face_people WHERE tag_key='EXISTING'";
+            cmd.ExecuteNonQuery();
+        }
         var faces=ops.Faces(named);
         Check(faces.All(x=>x.State==FaceAssignmentState.Automatic),"Naming does not confirm all faces");
         FacePersonOperations.Selection Sel(FacePersonOperations.Face f)=>new(f.Id,f.PersonId,f.State);

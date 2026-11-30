@@ -859,7 +859,7 @@ public sealed class LocalDatabase
     {
         using var cmd = connection.CreateCommand();
         cmd.CommandText = "PRAGMA schema_version;";
-        return "alpha81-schema-ready-v5:" + Convert.ToInt64(cmd.ExecuteScalar());
+        return "alpha81-schema-ready-v6:" + Convert.ToInt64(cmd.ExecuteScalar());
     }
 
     private static bool HasCurrentSchema(SqliteConnection connection)
