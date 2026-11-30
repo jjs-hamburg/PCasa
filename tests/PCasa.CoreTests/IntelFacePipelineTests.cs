@@ -5,9 +5,15 @@ internal static class IntelFacePipelineTests
     public static void Run()
     {
         var tensors=new Stub();
-        var pipeline=new IntelFacePipeline(tensors);
+        int factoryCalls=0;
+        using var lazy=new LazyFaceTensors(()=>{factoryCalls++;return tensors;});
+        var pipeline=new IntelFacePipeline(lazy);
+        if(lazy.IsInitialized||factoryCalls!=0)
+            throw new Exception("Face runtime loaded before first inference.");
         var rgb=Enumerable.Range(0,16).SelectMany(_=>new byte[]{10,20,30}).ToArray();
         var result=pipeline.Analyze(rgb,4,4);
+        if(!lazy.IsInitialized||factoryCalls!=1)
+            throw new Exception("Face runtime initialization missing.");
         if(result.Observations.Count!=1||result.Observations[0].Embedding.Count!=256||
             Math.Abs(result.Observations[0].Embedding[0]-0.6f)>0.00001||
             result.PixelFingerprint.Length!=32||tensors.LandmarkCalls!=1||
@@ -18,6 +24,9 @@ internal static class IntelFacePipelineTests
         tensors.Empty=true;
         if(pipeline.Analyze(rgb,4,4).Observations.Count!=0)
             throw new Exception("Zero-face detector result.");
+        if(factoryCalls!=1)throw new Exception("Face runtime recreated per photo.");
+        using var unused=new LazyFaceTensors(()=>throw new Exception("Unused runtime must not load."));
+        unused.Dispose();
     }
 
     // Dedicated CI entry point: missing runtime or models is a test failure,
@@ -28,7 +37,8 @@ internal static class IntelFacePipelineTests
         var nativeDirectory=Environment.GetEnvironmentVariable("PCASA_FACE_MODEL_TEST_DIR");
         if(string.IsNullOrWhiteSpace(nativeDirectory)||!Directory.Exists(nativeDirectory))
             throw new InvalidOperationException("PCASA_FACE_MODEL_TEST_DIR is required.");
-        using var native=new OpenVinoFaceTensors(nativeDirectory);
+        using var native=new LazyFaceTensors(nativeDirectory);
+        if(native.IsInitialized)throw new Exception("Native runtime must be lazy.");
         var detector=native.Detect(new float[3*300*300]);
         var landmarks=native.Landmarks(new float[3*48*48]);
         var embedding=native.Embed(new float[3*128*128]);

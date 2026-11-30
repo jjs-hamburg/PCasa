@@ -133,3 +133,13 @@ incompatible vectors. Cleanup and publication are atomic. This is a
 conservative baseline, not a guarantee across heavy edits or model upgrades.
 Rotation-specific coordinate transforms, full metadata-only external
 rewrite detection and manual review of unmatched old decisions remain open.
+
+Runtime deployment preparation: LazyFaceTensors initializes the native
+runtime only on first inference, verifies the six original model files
+against compiled-in sizes and SHA-384 hashes and reuses one runtime.
+The native CI run now records the exact selected 2025.4.0 wheel hash,
+complete per-file SHA-256 inventory and upstream notice files; no wheel
+binaries are uploaded as evidence. This is an audit input, not approval
+for redistribution. The Windows release installer and desktop feature
+admission remain unchanged until the exact native component licenses,
+runtime dependency subset and loader layout have been reviewed.
