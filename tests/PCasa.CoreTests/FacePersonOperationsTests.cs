@@ -85,10 +85,10 @@ internal static class FacePersonOperationsTests
         Check(initialFilter.Page("A",false,0,registryOnly:true,pendingOnly:true).Single().ImageCount==2,"Confirmed face leaves pending review");
         using(var c=db.OpenConnection())using(var cmd=c.CreateCommand())
         {
-            cmd.CommandText="SELECT COUNT(*) FROM pending_tag_edits WHERE image_id=1 AND tag=\x27Anna\x27 AND desired_present=1".Replace("\\x27","\x27");
+            cmd.CommandText="SELECT COUNT(*) FROM pending_tag_edits WHERE image_id=1 AND tag='Anna' AND desired_present=1";
             Check(Convert.ToInt32(cmd.ExecuteScalar())==1,"Confirmed face queues durable tag");
             // Isolate remaining legacy operations assertions.
-            cmd.CommandText="DELETE FROM pending_tag_edits; UPDATE image_tags SET keywords=\x27Existing\x27 WHERE image_id=1";
+            cmd.CommandText="DELETE FROM pending_tag_edits; UPDATE image_tags SET keywords='Existing' WHERE image_id=1";
             cmd.ExecuteNonQuery();
         }
         ops.Reject(new[]{Sel(faces[1])});
