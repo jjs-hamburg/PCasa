@@ -67,6 +67,7 @@ internal static class ExifToolProcessRegistry
     {
         lock (Gate)
         {
+            if(_stopping&&Owned.Count==0&&_processJob is null)return;
             _stopping = true;
             // Job close is the final OS-level fallback. Try the normal
             // per-child kill first so errors can be logged with their PIDs.

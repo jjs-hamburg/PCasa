@@ -65,7 +65,9 @@ public partial class MainWindow
             // Admission does SQLite work off Dispatcher; the actual analysis
             // is exclusively a recipe of the existing scheduler.
             var token = _backgroundLifetime?.Token ?? default;
-            await Task.Run(() => _faceJobs.EnqueueAsync(directory, true, false, token), token);
+            await Task.Run(() => _faceJobs.EnqueueAsync(directory,true,false,token,
+                accepted:(key,completion)=>_=Dispatcher.BeginInvoke(new Action(()=>
+                    ObserveFacePresentation(key,completion,directory)))),token);
         }
         catch (OperationCanceledException) { }
         catch (Exception ex) { PCasaDiagnostics.Write("Face.IdleAdmission", ex); }

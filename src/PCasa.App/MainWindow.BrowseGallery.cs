@@ -293,7 +293,7 @@ public partial class MainWindow
         else if(key.StartsWith("face:analysis:",StringComparison.Ordinal))
         {
             var record=new DurablePackageJournal(_database).Pending().FirstOrDefault(p=>p.Key==key);
-            if(record is not null&&System.Text.Json.JsonSerializer.Deserialize<FaceAnalysisScheduler.Recipe>(record.Payload) is {Manual:true} face)
+            if(record is not null&&System.Text.Json.JsonSerializer.Deserialize<FaceAnalysisScheduler.Recipe>(record.Payload) is { } face)
                 ObserveFacePresentation(key,completion,face.Directory);
         }
         else if (key.StartsWith("catalog:complete-scan:", StringComparison.Ordinal) ||
