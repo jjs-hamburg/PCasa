@@ -23,7 +23,7 @@ internal static class MetadataFileWriter
     {
         using var input=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read);
         Span<byte> header=stackalloc byte[8];
-        int n=input.ReadAtLeast(header,8,throwIfEndOfStream:false);
+        int n=input.ReadAtLeast(header,8,false);
         if(n>=2&&header[0]==255&&header[1]==216)return ".jpg";
         if(n==8&&header.SequenceEqual(new byte[]{137,80,78,71,13,10,26,10}))return ".png";
         return null;
