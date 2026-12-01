@@ -62,6 +62,8 @@ internal sealed class GalleryPersonFilterWindow : Window
     private readonly bool _singleSelection;
     private readonly bool _registryOnly;
     public bool PendingOnly {get;private set;}
+    public int RegistryTab=>_ignoredPeopleOnly?2:PendingOnly?1:0;
+    public string? ActiveLetter=>_letter;
     public bool OpenIgnored {get;private set;}
     private bool _ignoredPeopleOnly;
     private readonly Func<Action<FacePersonOperations,CancellationToken>,Task>? _groupWrite;
@@ -80,16 +82,20 @@ internal sealed class GalleryPersonFilterWindow : Window
     private string? _letter;
     private int _offset;
     private bool _closed;
+    private int _registerRefreshQueued;
     public bool ByFamilyName { get; private set; }
     public IReadOnlyCollection<long> Selection => _selection;
 
     public GalleryPersonFilterWindow(LocalDatabase database,IEnumerable<long> selected,bool byFamily,
         bool singleSelection=false,
         Func<Action<FacePersonOperations,CancellationToken>,Task>? groupWrite=null,
-        bool registryOnly=false)
+        bool registryOnly=false,int initialRegistryTab=0,string? initialLetter=null)
     {
         _database=database;
         _registryOnly=registryOnly;
+        _letter=initialLetter;
+        PendingOnly=registryOnly&&initialRegistryTab==1;
+        _ignoredPeopleOnly=registryOnly&&initialRegistryTab==2;
         _singleSelection=singleSelection;
         _groupWrite=groupWrite;
         _selection=selected.ToHashSet();
@@ -115,8 +121,8 @@ internal sealed class GalleryPersonFilterWindow : Window
             tabs.Items.Add(new TabItem{Header=UiLanguage.T("Personen")});
             tabs.Items.Add(new TabItem{Header=UiLanguage.T("Zu bestätigen")});
             tabs.Items.Add(new TabItem{Header=UiLanguage.T("Ignoriert")});
-            tabs.SelectedIndex=0;
-            var ignoredFaces=new Button{Content=UiLanguage.T("Ignorierte Gesichter wiederherstellen"),Visibility=Visibility.Collapsed,HorizontalAlignment=HorizontalAlignment.Right};
+            tabs.SelectedIndex=RegistryTab;
+            var ignoredFaces=new Button{Content=UiLanguage.T("Ignorierte Gesichter wiederherstellen"),Visibility=_ignoredPeopleOnly?Visibility.Visible:Visibility.Collapsed,HorizontalAlignment=HorizontalAlignment.Right};
             ignoredFaces.Click+=(_,_)=>{OpenIgnored=true;DialogResult=true;};
             tabs.SelectionChanged+=async (_,_)=>
             {
@@ -159,7 +165,22 @@ internal sealed class GalleryPersonFilterWindow : Window
         SyncCount();SyncNav();
         Loaded+=async (_,_)=>await ReloadLettersAsync();
         Closing+=(_,e)=>{if(_groupBusy)e.Cancel=true;};
-        Closed+=(_,_)=>{_closed=true;_load?.Cancel();_load?.Dispose();_load=null;};
+        if(registryOnly)_database.FaceMembershipCommitted+=OnRegisterMembershipChanged;
+        Closed+=(_,_)=>{_closed=true;_database.FaceMembershipCommitted-=OnRegisterMembershipChanged;_load?.Cancel();_load?.Dispose();_load=null;};
+    }
+
+    private void OnRegisterMembershipChanged(IReadOnlyCollection<long> people)
+    {
+        if(Dispatcher.HasShutdownStarted||Interlocked.Exchange(ref _registerRefreshQueued,1)!=0)return;
+        _=Dispatcher.BeginInvoke(new Action(async ()=>
+        {
+            try
+            {
+                await Task.Delay(750);
+                if(!_closed&&!_groupBusy)await ReloadLettersAsync(preservePage:true);
+            }
+            finally{Interlocked.Exchange(ref _registerRefreshQueued,0);}
+        }),System.Windows.Threading.DispatcherPriority.Background);
     }
 
     private CancellationToken NewLoad()
@@ -169,7 +190,7 @@ internal sealed class GalleryPersonFilterWindow : Window
         return _load.Token;
     }
 
-    private async Task ReloadLettersAsync()
+    private async Task ReloadLettersAsync(bool preservePage=false)
     {
         if(_closed)return;
         var token=NewLoad();var sort=ByFamilyName;
@@ -180,8 +201,13 @@ internal sealed class GalleryPersonFilterWindow : Window
             _letters.Clear();
             foreach(var pair in letters)_letters.Add(pair.Key,pair.Value);
             if(_letter is null||!_letters.ContainsKey(_letter))
+            {
                 _letter="ABCDEFGHIJKLMNOPQRSTUVWXYZ?#".Select(c=>c.ToString()).FirstOrDefault(_letters.ContainsKey);
-            _offset=0;
+                _offset=0;
+            }
+            else if(preservePage)
+                _offset=Math.Min(_offset,Math.Max(0,(_letters[_letter]-1)/FacePersonFilter.PageSize*FacePersonFilter.PageSize));
+            else _offset=0;
             DrawAlphabet();
             await LoadPageAsync();
         }

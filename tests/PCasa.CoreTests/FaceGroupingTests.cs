@@ -15,7 +15,7 @@ internal static class FaceGroupingTests
         var owner=folders.GetAll().Single().Id;
         var faces=new FaceCatalogRepository(db);
         faces.SetFolderEnabled(owner,root,true);
-        for(int i=1;i<=8;i++)
+        for(int i=1;i<=11;i++)
         {
             using var c=db.OpenConnection();
             using var cmd=c.CreateCommand();
@@ -100,6 +100,16 @@ internal static class FaceGroupingTests
             throw new Exception("Ambiguous face must remain separate.");
         if(Count("SELECT COUNT(*) FROM face_vector_buckets")!=7*12)
             throw new Exception("Persistent vector index missing.");
+        float[] Angle(double degree)
+        {
+            var vector=new float[256];var radians=degree*Math.PI/180;
+            vector[0]=(float)Math.Cos(radians);vector[1]=(float)Math.Sin(radians);return vector;
+        }
+        Complete(9,"multi-reference",Obs(Angle(0)));
+        Complete(10,"multi-reference",Obs(Angle(35)));
+        Complete(11,"multi-reference",Obs(Angle(70)));
+        if(Person(9)!=Person(10)||Person(10)!=Person(11))
+            throw new Exception("A valid second reference was not considered in exact small-library search.");
         faces.SetFolderEnabled(owner,root,false);
         if(Count("SELECT COUNT(*) FROM face_vector_buckets")!=0||
             Count("SELECT COUNT(*) FROM face_observations")!=0||

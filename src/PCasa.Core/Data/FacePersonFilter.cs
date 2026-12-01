@@ -70,7 +70,7 @@ public sealed class FacePersonFilter(LocalDatabase database)
         using var cmd=db.CreateCommand();
         cmd.CommandText="SELECT face_filter_letter(p.tag,p.given_name,p.family_name,$sort), COUNT(*) FROM face_people p WHERE "+
             "("+VisiblePerson+" OR ($include=1 AND p.tag_key IS NOT NULL))"+
-            " AND ($registry=0 OR "+RegisterPerson+") AND ($pending=0 OR ("+PendingPerson+")) AND EXISTS(SELECT 1 WHERE $ignored=EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=p.id)) GROUP BY 1";
+            " AND ($registry=0 OR $ignored=1 OR "+RegisterPerson+") AND ($pending=0 OR ("+PendingPerson+")) AND $ignored=EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=p.id) GROUP BY 1";
         cmd.Parameters.AddWithValue("$registry",registryOnly?1:0);
         cmd.Parameters.AddWithValue("$pending",pendingOnly?1:0);
         cmd.Parameters.AddWithValue("$ignored",ignoredPeopleOnly?1:0);
@@ -101,7 +101,7 @@ public sealed class FacePersonFilter(LocalDatabase database)
                 WHERE face_filter_letter(p.tag,p.given_name,p.family_name,$sort)=$letter AND
             """+" ("+VisiblePerson+" OR ($include=1 AND p.tag_key IS NOT NULL))"+"""
             
-                AND ($registry=0 OR (p.tag_key IS NULL OR NOT EXISTS(
+                AND ($registry=0 OR $ignored=1 OR (p.tag_key IS NULL OR NOT EXISTS(
                     SELECT 1 FROM face_person_tag_opt_out o WHERE o.person_id=p.id)))
                 AND ($pending=0 OR (p.tag_key IS NOT NULL AND EXISTS(SELECT 1 FROM face_observations f WHERE f.person_id=p.id AND f.assignment_state=0 AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=f.image_id))))
                 AND $ignored=EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=p.id)

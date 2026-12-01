@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using Microsoft.Data.Sqlite;
+using PCasa.App.Services;
 
 namespace PCasa.App.Data;
 
@@ -12,6 +13,8 @@ internal static class FaceVectorGrouping
     private const int Bands=12;
     private const int Bits=10;
     private const int CandidateLimit=256;
+    private const int ExactSearchLibraryLimit=512;
+    private static int _diagnosticCount;
 
     // Conservative initial values, not measured recognition accuracy.
     private const double MinimumCosine=0.75;
@@ -73,11 +76,24 @@ internal static class FaceVectorGrouping
         if(buckets is null)return null;
         using var cmd=db.CreateCommand();
         cmd.Transaction=tx;
-        // Unknown clusters only match their oldest non-ignored representative;
-        // this prevents transitive chains of merely similar faces. Named people
-        // require manually confirmed/corrected reference faces. Never merge
-        // two existing person identities or assign one person twice in a photo.
-        // Exact bucket and one-bit neighbors improve candidate recall.
+        // Use up to four stable early references for unknown identities,
+        // not only their first portrait. Named references still require a
+        // deliberate confirmation. Avoid an unbounded nearest-neighbor scan.
+        // In small libraries an exact search also rules out LSH recall errors.
+        cmd.CommandText=$"SELECT COUNT(*) FROM (SELECT id FROM face_observations LIMIT {ExactSearchLibraryLimit+1})";
+        bool exact=Convert.ToInt64(cmd.ExecuteScalar())<=ExactSearchLibraryLimit;
+        const string referencePredicate="""
+            f.image_id!=$image AND f.assignment_state!=3
+            AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=f.image_id)
+            AND (f.assignment_state IN (1,2)
+                 OR (p.tag_key IS NULL AND f.id IN (
+                    SELECT s.id FROM face_observations s
+                    JOIN face_analysis a ON a.image_id=s.image_id
+                    WHERE s.person_id=f.person_id AND s.assignment_state!=3
+                      AND a.model_key=$model
+                      AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=s.image_id)
+                    ORDER BY s.id LIMIT 4)))
+            """;
         var values=new List<string>();
         for(int i=0;i<Bands;i++)
         {
@@ -87,7 +103,12 @@ internal static class FaceVectorGrouping
                 values.Add($"({i},{key})");
             }
         }
-        cmd.CommandText=$"""
+        cmd.CommandText=exact?$"""
+            SELECT f.person_id,f.embedding FROM face_observations f
+            JOIN face_people p ON p.id=f.person_id
+            JOIN face_analysis a ON a.image_id=f.image_id
+            WHERE a.model_key=$model AND {referencePredicate}
+            """:$"""
             WITH probes(band,bucket) AS (VALUES {string.Join(",",values)}),
             candidates AS (
                 SELECT b.face_id,COUNT(*) AS hits
@@ -95,15 +116,7 @@ internal static class FaceVectorGrouping
                     ON b.model_key=$model AND b.band=q.band AND b.bucket=q.bucket
                   JOIN face_observations f ON f.id=b.face_id
                   JOIN face_people p ON p.id=f.person_id
-                 WHERE f.image_id!=$image AND f.assignment_state!=3
-                   AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=f.image_id)
-                   AND (f.assignment_state IN (1,2)
-                     OR (p.tag_key IS NULL AND f.id=(
-                        SELECT MIN(s.id) FROM face_observations s
-                         JOIN face_analysis a ON a.image_id=s.image_id
-                         WHERE s.person_id=f.person_id AND s.assignment_state!=3
-                           AND a.model_key=$model
-                           AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=s.image_id))))
+                 WHERE {referencePredicate}
                  GROUP BY b.face_id
                  ORDER BY hits DESC,b.face_id LIMIT $limit
             )
@@ -112,7 +125,7 @@ internal static class FaceVectorGrouping
             """;
         cmd.Parameters.AddWithValue("$model",model);
         cmd.Parameters.AddWithValue("$image",imageId);
-        cmd.Parameters.AddWithValue("$limit",CandidateLimit+1);
+        if(!exact)cmd.Parameters.AddWithValue("$limit",CandidateLimit+1);
         var scores=new Dictionary<long,double>();
         int count=0;
         using(var row=cmd.ExecuteReader())
@@ -126,10 +139,20 @@ internal static class FaceVectorGrouping
                 if(!scores.TryGetValue(person,out var old)||score>old)scores[person]=score;
             }
         }
-        // A truncated candidate set cannot establish a safe margin.
-        if(count<=CandidateLimit&&scores.Count>0)
+        // A truncated approximate candidate set cannot establish a safe margin.
+        var ranked=scores.OrderByDescending(x=>x.Value).ThenBy(x=>x.Key).Take(2).ToArray();
+        void Diagnose(string decision)
         {
-            var ordered=scores.OrderByDescending(x=>x.Value).ThenBy(x=>x.Key).Take(2).ToArray();
+            // Limited diagnostic sample per process; no image paths, names,
+            // pixel data or embeddings in the log.
+            if(Interlocked.Increment(ref _diagnosticCount)>250)return;
+            string best=ranked.Length>0?ranked[0].Value.ToString("F4",System.Globalization.CultureInfo.InvariantCulture):"none";
+            string second=ranked.Length>1?ranked[1].Value.ToString("F4",System.Globalization.CultureInfo.InvariantCulture):"none";
+            PCasaDiagnostics.WriteMessage("Face.Grouping",$"image={imageId}; search={(exact?"exact":"index")}; references={count}; people={scores.Count}; best={best}; second={second}; decision={decision}");
+        }
+        if((exact||count<=CandidateLimit)&&scores.Count>0)
+        {
+            var ordered=ranked;
             var best=ordered[0];
             if(best.Value>=MinimumCosine&&
                 (ordered.Length==1||best.Value-ordered[1].Value>=MinimumMargin))
@@ -138,9 +161,11 @@ internal static class FaceVectorGrouping
                 cmd.CommandText="SELECT EXISTS(SELECT 1 FROM face_observations WHERE image_id=$image AND person_id=$person)";
                 cmd.Parameters.AddWithValue("$image",imageId);
                 cmd.Parameters.AddWithValue("$person",best.Key);
-                if(Convert.ToInt64(cmd.ExecuteScalar())==0)return best.Key;
+                if(Convert.ToInt64(cmd.ExecuteScalar())==0){Diagnose("matched");return best.Key;}
+                Diagnose("same-image");
             }
         }
+        Diagnose(!exact&&count>CandidateLimit?"candidate-limit":ranked.Length==0?"no-candidate":ranked[0].Value<MinimumCosine?"low-similarity":"ambiguous-or-duplicate");
         token.ThrowIfCancellationRequested();
         cmd.Parameters.Clear();
         cmd.CommandText="INSERT INTO face_people(tag_key,tag) VALUES(NULL,NULL) RETURNING id";

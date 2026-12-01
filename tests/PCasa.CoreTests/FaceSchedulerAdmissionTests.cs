@@ -38,7 +38,21 @@ internal static class FaceSchedulerAdmissionTests
         await jobs.EnqueueAsync(root,true,false);
         Check(scheduler.Snapshot().Count==count&&inference.Calls==66,"No empty automatic job or immediate retry");
         inference.Fail=false;
-        await jobs.EnqueueAsync(root,true,true).WaitAsync(TimeSpan.FromSeconds(30));
+        var idleStarted=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseIdle=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var idle=scheduler.EnqueueAsync("test:inventory",SchedulerPriority.Idle,async token=>
+        {
+            idleStarted.TrySetResult();
+            await releaseIdle.Task.WaitAsync(token);
+        },workKind:SchedulerWorkKind.CatalogScan);
+        await idleStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        try
+        {
+            await jobs.EnqueueAsync(root,true,true).WaitAsync(TimeSpan.FromSeconds(15));
+            Check(!idle.IsCompleted,"Manual face analysis overtakes running inventory");
+        }
+        finally{releaseIdle.TrySetResult();}
+        await idle.WaitAsync(TimeSpan.FromSeconds(15));
         Check(inference.Calls==67&&faces.Pending(0,128).Count==0,"Manual retry");
         using(var c=db.OpenConnection())
         using(var cmd=c.CreateCommand())

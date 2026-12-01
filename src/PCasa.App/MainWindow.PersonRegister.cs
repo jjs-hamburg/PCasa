@@ -14,11 +14,13 @@ public partial class MainWindow
         if(_shutdownStarted)return;
         try
         {
+            int registryTab=0;string? letter=null;
             while(!_shutdownStarted)
             {
             var picker=new GalleryPersonFilterWindow(_database,Array.Empty<long>(),
-                _appearance.PersonIndexByFamilyName,singleSelection:true,groupWrite:RunPersonGroupMutationAsync,registryOnly:true){Owner=this};
+                _appearance.PersonIndexByFamilyName,singleSelection:true,groupWrite:RunPersonGroupMutationAsync,registryOnly:true,initialRegistryTab:registryTab,initialLetter:letter){Owner=this};
             if(picker.ShowDialog()!=true)return;
+            registryTab=picker.RegistryTab;letter=picker.ActiveLetter;
             if(picker.OpenIgnored)
             {
                 await CorrectGalleryFacesAsync(Array.Empty<long>(),Array.Empty<long>(),ignoredOnly:true,allImages:true);
