@@ -20,6 +20,7 @@ public sealed class FaceRegrouping(LocalDatabase database)
 
     public int Replay(CancellationToken token,Action<int,int>? progress=null,Action? checkYield=null)
     {
+        token.ThrowIfCancellationRequested();checkYield?.Invoke();
         using var db=database.OpenConnection();using var tx=db.BeginTransaction();
         using var cmd=db.CreateCommand();cmd.Transaction=tx;
         cmd.CommandText="SELECT EXISTS(SELECT 1 FROM catalog_migrations WHERE migration_key=$key)";
@@ -78,9 +79,18 @@ public sealed class FaceRegrouping(LocalDatabase database)
               AND NOT EXISTS(SELECT 1 FROM face_observations f WHERE f.person_id=face_people.id)
               AND NOT EXISTS(SELECT 1 FROM face_rejected_assignments r WHERE r.person_id=face_people.id)
               AND NOT EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=face_people.id);
-            INSERT INTO catalog_migrations(migration_key) VALUES($key);
             """;
-        cmd.Parameters.AddWithValue("$key",Marker);cmd.ExecuteNonQuery();
+        cmd.ExecuteNonQuery();
+        // Keep the completion receipt in a dedicated statement and verify
+        // that it exists before publishing the regrouping transaction.
+        using(var receipt=db.CreateCommand())
+        {
+            receipt.Transaction=tx;
+            receipt.CommandText="INSERT INTO catalog_migrations(migration_key) VALUES($key) RETURNING migration_key";
+            receipt.Parameters.AddWithValue("$key",Marker);
+            if(!string.Equals(receipt.ExecuteScalar() as string,Marker,StringComparison.Ordinal))
+                throw new InvalidOperationException("Face regroup completion receipt was not stored.");
+        }
         token.ThrowIfCancellationRequested();checkYield?.Invoke();tx.Commit();
         database.NotifyFaceMembershipCommitted(changed.ToArray());
         PCasaDiagnostics.WriteMessage("Face.Regroup",$"replayed={done}; affectedGroups={changed.Count}");

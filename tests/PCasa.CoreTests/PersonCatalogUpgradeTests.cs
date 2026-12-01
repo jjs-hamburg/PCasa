@@ -115,7 +115,12 @@ internal static class PersonCatalogUpgradeTests
             bool cancelled=false;try{regroup.Replay(cancel.Token);}catch(OperationCanceledException){cancelled=true;}
             Check(cancelled&&regroup.Needed()&&filter.ImageIds(new[]{unknown},reviewOnly:true).SetEquals(new[]{3L}),"Cancelled regroup rolls back");
         }
-        Check(regroup.Replay(default)>0&&!regroup.Needed()&&regroup.Replay(default)==0,"One-time regroup receipt");
+        // Both the named automatic suggestion and the remaining unknown
+        // face are eligible, whereas the explicitly confirmed face is not.
+        var replayed=regroup.Replay(default);
+        Check(replayed==2,$"Regroup eligible count: expected 2, actual {replayed}");
+        Check(!new FaceRegrouping(new LocalDatabase(path)).Needed(),"Regroup receipt persists on a fresh connection");
+        Check(regroup.Replay(default)==0,"Regroup does not replay twice");
         Check(new FacePersonOperations(db).Faces(namedTarget).Any(f=>f.Id==confirmedFace.Id&&f.State==FaceAssignmentState.Confirmed),"Replay preserves confirmed identity");
         var journal=new DurablePackageJournal(db);
         journal.Put("test:external","external-commit-v1","{}",SchedulerPriority.ManualAction,SchedulerWorkKind.Catalog);
