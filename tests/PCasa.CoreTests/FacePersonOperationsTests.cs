@@ -46,6 +46,12 @@ internal static class FacePersonOperationsTests
         var other=groups.Single(x=>x.ImageCount==1);
         var initialFilter=new FacePersonFilter(db);
         Check(initialFilter.Letters(false,registryOnly:true)["?"]==2&&initialFilter.Page("?",false,0,registryOnly:true).Count==2,"Unknown people visible in register");
+        var ignoredGroup=groups.Single(x=>x.ImageCount==1);
+        ops.SetPersonIgnored(ignoredGroup.Id,true);
+        Check(initialFilter.Page("?",false,0,registryOnly:true).Count==1&&initialFilter.ImageIds(new[]{ignoredGroup.Id}).Count==0,"Ignored person hidden from register and filter");
+        Check(initialFilter.Page("?",false,0,registryOnly:true,ignoredPeopleOnly:true).Single().PersonId==ignoredGroup.Id,"Ignored identity remains in recovery register");
+        new FacePersonOperations(db).SetPersonIgnored(ignoredGroup.Id,false);
+        Check(initialFilter.Page("?",false,0,registryOnly:true).Count==2,"Restore same identity");
         var named=ops.Register(" Anna ","Anna","Meyer",group.Id);
         Check(named==group.Id&&ops.Register("anna")==named&&ops.People(known:true).Single().Tag=="Anna","Naming and tag identity");
         var classifications=new PersonTagOperations(db);

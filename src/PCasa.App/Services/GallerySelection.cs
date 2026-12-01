@@ -65,6 +65,13 @@ public sealed class GallerySelection
         FocusedId = imageId;
     }
 
+    public void SelectAll(IReadOnlyList<BrowseThumbnailIndexEntry> scope,HashSet<long> selected)
+    {
+        selected.Clear();
+        foreach(var image in scope)selected.Add(image.ImageId);
+        AnchorId=FocusedId=scope.Count==0?null:scope[0].ImageId;
+    }
+
     public void SelectFolder(long folderId,
         IReadOnlyList<BrowseThumbnailIndexEntry> visible, HashSet<long> selected)
     {

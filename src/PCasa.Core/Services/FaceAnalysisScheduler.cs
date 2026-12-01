@@ -99,7 +99,7 @@ public sealed class FaceAnalysisScheduler
     {
         long cursor=0;
         int processed=0;
-        int failed=0;
+        int failed=0,completed=0,detectedFaces=0,skipped=0;
         // Limit automatic work to one page per idle admission, leaving
         // opportunities for the existing continuous inventory review.
         // Manual P0 work covers the requested scope.
@@ -121,17 +121,22 @@ public sealed class FaceAnalysisScheduler
                     {
                         try
                         {
+                            int detected=0;
                             if(!_inference.AnalyzeAndPublish(ticket,result =>
                             {
                                 CheckYield(token);
-                                return _catalog.TryComplete(ticket,result.ModelKey,
+                                var committed=_catalog.TryComplete(ticket,result.ModelKey,
                                     result.PixelFingerprint,result.Observations,token);
+                                if(committed)detected=result.Observations.Count;
+                                return committed;
                             },token))
                             {
                                 CheckYield(token);
                                 if(_catalog.RecordSourceFailure(ticket,"Source changed before analysis."))
                                     failed++;
+                                else skipped++;
                             }
+                            else { completed++;detectedFaces+=detected; }
                         }
                         catch(FaceSourceException ex)
                         {
@@ -140,6 +145,7 @@ public sealed class FaceAnalysisScheduler
                             PCasaDiagnostics.Write("Face.Source",ex);
                         }
                     }
+                    else skipped++;
                 }
                 cursor=ticket.ImageId;
                 processed++;
@@ -148,8 +154,7 @@ public sealed class FaceAnalysisScheduler
             }
             if(!recipe.Manual)break;
         }
-        if(failed>0)
-            PCasaDiagnostics.WriteMessage("Face.SourceFailures",$"Deferred {failed} source(s) in {key}.");
+        PCasaDiagnostics.WriteMessage("Face.AnalysisResult",$"{key}: attempted={processed}, committed={completed}, detectedFaces={detectedFaces}, sourceFailures={failed}, skipped={skipped}.");
     }
 
     private void CheckYield(CancellationToken token)

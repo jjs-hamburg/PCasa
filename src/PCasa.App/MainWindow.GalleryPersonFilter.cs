@@ -63,6 +63,7 @@ internal sealed class GalleryPersonFilterWindow : Window
     private readonly bool _registryOnly;
     public bool PendingOnly {get;private set;}
     public bool OpenIgnored {get;private set;}
+    private bool _ignoredPeopleOnly;
     private readonly Func<Action<FacePersonOperations,CancellationToken>,Task>? _groupWrite;
     private bool _groupBusy;
     private readonly List<(long Source,long Target)> _mergedGroups=new();
@@ -115,14 +116,17 @@ internal sealed class GalleryPersonFilterWindow : Window
             tabs.Items.Add(new TabItem{Header=UiLanguage.T("Zu bestätigen")});
             tabs.Items.Add(new TabItem{Header=UiLanguage.T("Ignoriert")});
             tabs.SelectedIndex=0;
+            var ignoredFaces=new Button{Content=UiLanguage.T("Ignorierte Gesichter wiederherstellen"),Visibility=Visibility.Collapsed,HorizontalAlignment=HorizontalAlignment.Right};
+            ignoredFaces.Click+=(_,_)=>{OpenIgnored=true;DialogResult=true;};
             tabs.SelectionChanged+=async (_,_)=>
             {
-                if(tabs.SelectedIndex==2){OpenIgnored=true;DialogResult=true;return;}
+                _ignoredPeopleOnly=tabs.SelectedIndex==2;
+                ignoredFaces.Visibility=_ignoredPeopleOnly?Visibility.Visible:Visibility.Collapsed;
                 PendingOnly=tabs.SelectedIndex==1;
                 _selection.Clear();SyncCount();_letter=null;
                 await ReloadLettersAsync();
             };
-            header.Children.Add(tabs);
+            header.Children.Add(tabs);header.Children.Add(ignoredFaces);
         }
         header.Children.Add(order);
         header.Children.Add(_alphabet);
@@ -142,7 +146,7 @@ internal sealed class GalleryPersonFilterWindow : Window
         };
         var cancel=new Button { Content=UiLanguage.T("Abbrechen"),IsCancel=true,MinWidth=85,Margin=new Thickness(0,0,6,0) };
         var ok=new Button { Content=UiLanguage.T("OK"),IsDefault=true,MinWidth=65 };
-        ok.Click+=(_,_)=>DialogResult=true;
+        ok.Click+=(_,_)=>{if(!_ignoredPeopleOnly)DialogResult=true;};
         actions.Children.Add(clear);actions.Children.Add(cancel);actions.Children.Add(ok);
         var nav=new StackPanel { Orientation=Orientation.Horizontal };
         nav.Children.Add(_previous);nav.Children.Add(_page);nav.Children.Add(_next);nav.Children.Add(_count);
@@ -171,7 +175,7 @@ internal sealed class GalleryPersonFilterWindow : Window
         var token=NewLoad();var sort=ByFamilyName;
         try
         {
-            var letters=await Task.Run(()=>new FacePersonFilter(_database).Letters(sort,token,includeRegisteredWithoutFaces:_singleSelection||_registryOnly,registryOnly:_registryOnly,pendingOnly:PendingOnly),token);
+            var letters=await Task.Run(()=>new FacePersonFilter(_database).Letters(sort,token,includeRegisteredWithoutFaces:_singleSelection||_registryOnly,registryOnly:_registryOnly,pendingOnly:PendingOnly,ignoredPeopleOnly:_ignoredPeopleOnly),token);
             if(token.IsCancellationRequested||_closed)return;
             _letters.Clear();
             foreach(var pair in letters)_letters.Add(pair.Key,pair.Value);
@@ -223,7 +227,7 @@ internal sealed class GalleryPersonFilterWindow : Window
         {
             var page=await Task.Run(()=>
             {
-                var people=new FacePersonFilter(_database).Page(letter,sort,offset,token,includeRegisteredWithoutFaces:_singleSelection||_registryOnly,registryOnly:_registryOnly,pendingOnly:PendingOnly);
+                var people=new FacePersonFilter(_database).Page(letter,sort,offset,token,includeRegisteredWithoutFaces:_singleSelection||_registryOnly,registryOnly:_registryOnly,pendingOnly:PendingOnly,ignoredPeopleOnly:_ignoredPeopleOnly);
                 using var crops=new FacePreviewReader(_database);
                 var result=new List<(FacePersonFilter.Tile Person,BitmapSource? Crop)>();
                 foreach(var person in people)
@@ -262,14 +266,35 @@ internal sealed class GalleryPersonFilterWindow : Window
                     _selection.Add(person.PersonId);SyncCount();
                 };
                 tile.Unchecked+=(_,_)=>{_selection.Remove(person.PersonId);SyncCount();};
-                if(_groupWrite is not null && (!_singleSelection||_registryOnly) && person.Tag is null && crop is not null)
+                if(_groupWrite is not null && (!_singleSelection||_registryOnly))
                 {
                     var menu=new ContextMenu();
-                    var name=new MenuItem{Header=UiLanguage.T("Person benennen")};
-                    name.Click+=async (_,_)=>await NameGroupAsync(person.PersonId);
-                    var merge=new MenuItem{Header=UiLanguage.T("Personengruppen zusammenführen")};
-                    merge.Click+=async (_,_)=>await MergeGroupAsync(person.PersonId);
-                    menu.Items.Add(name);menu.Items.Add(merge);
+                    if(_ignoredPeopleOnly)
+                    {
+                        var restore=new MenuItem{Header=UiLanguage.T("Wiederherstellen")};
+                        restore.Click+=async (_,_)=>await IgnorePersonAsync(person.PersonId,false);
+                        menu.Items.Add(restore);
+                    }
+                    else
+                    {
+                        if(person.Tag is null && crop is not null)
+                        {
+                            var name=new MenuItem{Header=UiLanguage.T("Person benennen")};
+                            name.Click+=async (_,_)=>await NameGroupAsync(person.PersonId);
+                            var merge=new MenuItem{Header=UiLanguage.T("Personen zusammenführen")};
+                            merge.Click+=async (_,_)=>await MergeGroupAsync(person.PersonId);
+                            menu.Items.Add(name);menu.Items.Add(merge);
+                        }
+                        if(person.FaceId!=0&&crop is not null)
+                        {
+                            var notFace=new MenuItem{Header=UiLanguage.T("Kein Gesicht")};
+                            notFace.Click+=async (_,_)=>await CommitGroupAsync((o,t)=>o.Ignore(new[]{new FacePersonOperations.Selection(person.FaceId,person.PersonId,person.State)},t),null);
+                            menu.Items.Add(notFace);
+                        }
+                        var ignore=new MenuItem{Header=UiLanguage.T("Person ignorieren")};
+                        ignore.Click+=async (_,_)=>await IgnorePersonAsync(person.PersonId,true);
+                        menu.Items.Add(ignore);
+                    }
                     tile.ContextMenu=menu;
                 }
                 _tiles.Children.Add(tile);
@@ -277,6 +302,13 @@ internal sealed class GalleryPersonFilterWindow : Window
         }
         catch(OperationCanceledException){}
         catch(Exception ex){PCasaDiagnostics.Write("Face.FilterPage",ex);}
+    }
+
+    private async Task IgnorePersonAsync(long personId,bool ignore)
+    {
+        if(_groupBusy||_groupWrite is null)return;
+        await CommitGroupAsync((o,t)=>o.SetPersonIgnored(personId,ignore,t),null);
+        _selection.Remove(personId);SyncCount();
     }
 
     private async Task NameGroupAsync(long source)

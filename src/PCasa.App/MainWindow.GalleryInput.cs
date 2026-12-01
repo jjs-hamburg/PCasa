@@ -41,6 +41,12 @@ public partial class MainWindow
         }
         if (ctrl && e.Key == Key.A)
         {
+            if(galleryHasFocus&&(AttributeFilterActive||!string.IsNullOrWhiteSpace(_lastAppliedTagQuery)||_gpsAreaFilterIds is not null))
+            {
+                _gallerySelection.SelectAll(_displayedBrowseIndex,_selectedImageIds);
+                ApplyGallerySelection();
+                e.Handled=true;return;
+            }
             // The selected TREE item is authoritative, not the current scroll
             // position or last image under the mouse.
             if ((FoldersTree.SelectedItem as TreeViewItem)?.Tag is

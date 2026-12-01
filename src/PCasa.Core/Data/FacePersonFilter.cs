@@ -10,7 +10,8 @@ namespace PCasa.App.Data;
 public sealed class FacePersonFilter(LocalDatabase database)
 {
     public sealed record Tile(long PersonId,string? Tag,string DisplayName,
-        long ImageId,double X,double Y,double Width,double Height,long ImageCount);
+        long ImageId,double X,double Y,double Width,double Height,long ImageCount,
+        long FaceId=0,FaceAssignmentState State=FaceAssignmentState.Automatic);
     public const int PageSize=48;
 
     private static string Name(string? tag,string? given,string? family,bool byFamily)
@@ -61,7 +62,7 @@ public sealed class FacePersonFilter(LocalDatabase database)
     private const string RegisterPerson = "(p.tag_key IS NULL OR NOT EXISTS(SELECT 1 FROM face_person_tag_opt_out o WHERE o.person_id=p.id))";
 
     public IReadOnlyDictionary<string,int> Letters(bool byFamily,CancellationToken token=default,
-        bool includeRegisteredWithoutFaces=false,bool registryOnly=false,bool pendingOnly=false)
+        bool includeRegisteredWithoutFaces=false,bool registryOnly=false,bool pendingOnly=false,bool ignoredPeopleOnly=false)
     {
         token.ThrowIfCancellationRequested();
         using var db=database.OpenConnection();
@@ -69,9 +70,10 @@ public sealed class FacePersonFilter(LocalDatabase database)
         using var cmd=db.CreateCommand();
         cmd.CommandText="SELECT face_filter_letter(p.tag,p.given_name,p.family_name,$sort), COUNT(*) FROM face_people p WHERE "+
             "("+VisiblePerson+" OR ($include=1 AND p.tag_key IS NOT NULL))"+
-            " AND ($registry=0 OR "+RegisterPerson+") AND ($pending=0 OR ("+PendingPerson+")) GROUP BY 1";
+            " AND ($registry=0 OR "+RegisterPerson+") AND ($pending=0 OR ("+PendingPerson+")) AND EXISTS(SELECT 1 WHERE $ignored=EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=p.id)) GROUP BY 1";
         cmd.Parameters.AddWithValue("$registry",registryOnly?1:0);
         cmd.Parameters.AddWithValue("$pending",pendingOnly?1:0);
+        cmd.Parameters.AddWithValue("$ignored",ignoredPeopleOnly?1:0);
         cmd.Parameters.AddWithValue("$include",includeRegisteredWithoutFaces?1:0);
         cmd.Parameters.AddWithValue("$sort",byFamily?1:0);
         using var rows=cmd.ExecuteReader();
@@ -85,7 +87,7 @@ public sealed class FacePersonFilter(LocalDatabase database)
     }
 
     public IReadOnlyList<Tile> Page(string letter,bool byFamily,int offset,CancellationToken token=default,
-        bool includeRegisteredWithoutFaces=false,bool registryOnly=false,bool pendingOnly=false)
+        bool includeRegisteredWithoutFaces=false,bool registryOnly=false,bool pendingOnly=false,bool ignoredPeopleOnly=false)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(offset);
         token.ThrowIfCancellationRequested();
@@ -102,6 +104,7 @@ public sealed class FacePersonFilter(LocalDatabase database)
                 AND ($registry=0 OR (p.tag_key IS NULL OR NOT EXISTS(
                     SELECT 1 FROM face_person_tag_opt_out o WHERE o.person_id=p.id)))
                 AND ($pending=0 OR (p.tag_key IS NOT NULL AND EXISTS(SELECT 1 FROM face_observations f WHERE f.person_id=p.id AND f.assignment_state=0 AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=f.image_id))))
+                AND $ignored=EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=p.id)
                 ORDER BY display COLLATE face_filter_order,p.id
                 LIMIT $limit OFFSET $offset
             )
@@ -109,7 +112,8 @@ public sealed class FacePersonFilter(LocalDatabase database)
                 COALESCE(f.width,0),COALESCE(f.height,0),
                    (SELECT COUNT(DISTINCT g.image_id) FROM face_observations g
                     WHERE g.person_id=p.id AND g.assignment_state!=3 AND ($pending=0 OR g.assignment_state=0) AND NOT EXISTS(
-                        SELECT 1 FROM face_reanalysis r WHERE r.image_id=g.image_id))
+                        SELECT 1 FROM face_reanalysis r WHERE r.image_id=g.image_id)),
+                COALESCE(f.id,0),COALESCE(f.assignment_state,0)
             FROM page p LEFT JOIN face_observations f ON f.id=(
                 SELECT f.id FROM face_observations f WHERE f.person_id=p.id AND ($pending=0 OR f.assignment_state=0) AND
             """+" "+VisibleFace+"""
@@ -121,6 +125,7 @@ public sealed class FacePersonFilter(LocalDatabase database)
         cmd.Parameters.AddWithValue("$include",includeRegisteredWithoutFaces?1:0);
         cmd.Parameters.AddWithValue("$registry",registryOnly?1:0);
         cmd.Parameters.AddWithValue("$pending",pendingOnly?1:0);
+        cmd.Parameters.AddWithValue("$ignored",ignoredPeopleOnly?1:0);
         cmd.Parameters.AddWithValue("$letter",letter);
         cmd.Parameters.AddWithValue("$limit",PageSize);
         cmd.Parameters.AddWithValue("$offset",offset);
@@ -131,7 +136,7 @@ public sealed class FacePersonFilter(LocalDatabase database)
             token.ThrowIfCancellationRequested();
             result.Add(new(rows.GetInt64(0),rows.IsDBNull(1)?null:rows.GetString(1),
                 rows.GetString(2),rows.GetInt64(3),rows.GetDouble(4),rows.GetDouble(5),
-                rows.GetDouble(6),rows.GetDouble(7),rows.GetInt64(8)));
+                rows.GetDouble(6),rows.GetDouble(7),rows.GetInt64(8),rows.GetInt64(9),(FaceAssignmentState)rows.GetInt32(10)));
         }
         return result;
     }
@@ -147,6 +152,7 @@ public sealed class FacePersonFilter(LocalDatabase database)
         cmd.CommandText="""
             SELECT DISTINCT f.image_id FROM json_each($people) p
             JOIN face_observations f ON f.person_id=p.value WHERE
+            NOT EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=f.person_id) AND
             """+" "+VisibleFace;
         cmd.Parameters.AddWithValue("$people",JsonSerializer.Serialize(people));
         using var rows=cmd.ExecuteReader();

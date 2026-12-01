@@ -167,6 +167,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
             FROM face_observations f
             WHERE f.id>$after AND ($allImages=1 OR f.image_id IN (SELECT value FROM json_each($images)))
               AND ($pending=0 OR (f.assignment_state=0 AND EXISTS(SELECT 1 FROM face_people p WHERE p.id=f.person_id AND p.tag_key IS NOT NULL)))
+              AND NOT EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=f.person_id)
               AND (($ignored=1 AND f.assignment_state=3) OR
                    ($ignored=0 AND f.assignment_state!=3 AND ($all=1 OR f.person_id IN
                     (SELECT value FROM json_each($people)))))
@@ -198,6 +199,17 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
         cmd.Parameters.AddWithValue("$key",tag.Trim().ToUpperInvariant());
         var result=cmd.ExecuteScalar();
         return result is null?null:Convert.ToInt64(result);
+    }
+
+    public void SetPersonIgnored(long personId,bool ignored,CancellationToken token=default)
+    {
+        token.ThrowIfCancellationRequested();
+        using var db=database.OpenConnection();
+        using var tx=db.BeginTransaction();
+        RequirePerson(db,tx,personId);
+        using var cmd=Command(db,tx,ignored?"INSERT OR IGNORE INTO face_ignored_people(person_id) VALUES($id)":"DELETE FROM face_ignored_people WHERE person_id=$id",("$id",personId));
+        cmd.ExecuteNonQuery();token.ThrowIfCancellationRequested();tx.Commit();
+        database.NotifyFaceMembershipCommitted(new[]{personId});
     }
 
     public int Confirm(IReadOnlyCollection<Selection> selection,CancellationToken token=default)
@@ -311,6 +323,12 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
             INSERT OR IGNORE INTO face_rejected_assignments(face_id,person_id)
             SELECT face_id,$target FROM face_rejected_assignments WHERE person_id=$source;
             """,("$source",sourceId),("$target",targetId)))reject.ExecuteNonQuery();
+        var movedFaces=new List<long>();
+        if(tagConfirmed)
+        {
+            using var moved=Command(db,tx,"SELECT id FROM face_observations WHERE person_id=$source AND assignment_state!=3",("$source",sourceId));
+            using var rows=moved.ExecuteReader();while(rows.Read())movedFaces.Add(rows.GetInt64(0));
+        }
         // A whole-group merge is explicit, but confirmed observations
         // remain confirmed. Preserve external links if a legacy unknown
         // group happens to carry them.
@@ -330,7 +348,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
                     (SELECT id FROM face_observations WHERE person_id=$target);
                 """,("$target",targetId)))clear.ExecuteNonQuery();
             DeleteEmptyUnknown(db,tx,sourceId);
-            if(tagConfirmed)QueueConfirmedTags(db,tx,targetId,null);
+            if(tagConfirmed)QueueConfirmedTags(db,tx,null,movedFaces.ToArray());
             token.ThrowIfCancellationRequested();
             tx.Commit();return count;
         }
@@ -343,6 +361,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
         using var cmd=Command(db,tx,"""
             SELECT DISTINCT f.image_id,p.tag FROM face_observations f JOIN face_people p ON p.id=f.person_id
             WHERE f.assignment_state IN(1,2) AND p.tag_key IS NOT NULL
+              AND NOT EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=p.id)
               AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=f.image_id)
               AND (($person IS NOT NULL AND f.person_id=$person) OR f.id IN (SELECT value FROM json_each($faces)))
             """,("$person",(object?)personId??DBNull.Value),("$faces",System.Text.Json.JsonSerializer.Serialize(faceIds??Array.Empty<long>())));
