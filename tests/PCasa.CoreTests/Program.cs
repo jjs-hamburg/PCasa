@@ -20,6 +20,7 @@ try
     IntelFacePipelineTests.Run();
     FaceGroupingTests.Run(directory);
     FacePersonOperationsTests.Run(directory);
+    PersonCatalogUpgradeTests.Run(directory);
     FaceReanalysisTests.Run(directory);
     await FaceSchedulerAdmissionTests.Run(directory);
     await CardDavClientTests.Run();

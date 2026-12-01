@@ -201,7 +201,7 @@ public partial class MainWindow
             var people = _personFilterIds.ToArray();
             var reviewTab=_peopleWorkspace?_peopleRegister?.RegistryTab??0:0;
             recognizedImageIds = await _galleryCatalogReader.ReadAsync(
-                token => new FacePersonFilter(_database).ImageIds(people, token,pendingOnly:reviewTab==1,ignoredPeopleOnly:reviewTab==2),
+                token => new FacePersonFilter(_database).ImageIds(people, token,pendingOnly:reviewTab==1,ignoredPeopleOnly:reviewTab==2,includePersonTags:true),
                 () => version == _tagSearchVersion, cancellationToken: cancellationToken);
         }
         cancellationToken.ThrowIfCancellationRequested();

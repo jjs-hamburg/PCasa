@@ -44,6 +44,14 @@ internal static class PersonRegisterFlow
         if(people.Count!=2)throw new Exception("Fixture needs two independent people.");
         var known=ops.Register("Anna","Anna","Meyer",people[0].Id);
         var unknown=people[1].Id;
+        // A person classified from existing metadata alone has no crop.
+        new PersonTagOperations(db).Set("Zora",true);
+        using(var c=db.OpenConnection())using(var cmd=c.CreateCommand())
+        {
+            cmd.CommandText="INSERT INTO image_tags VALUES(1,'Zora',1)";
+            cmd.ExecuteNonQuery();
+        }
+        var tagOnly=ops.People(known:true).Single(p=>p.Tag=="Zora").Id;
         var host=new Window{Owner=main,Width=320,Height=600,ShowInTaskbar=false};
         var type=typeof(MainWindow).Assembly.GetType("PCasa.App.PersonRegisterPanel")!;
         var panel=(UserControl)Activator.CreateInstance(type,
@@ -72,6 +80,11 @@ internal static class PersonRegisterFlow
             PumpUntil(()=>tiles.Children.OfType<ToggleButton>().Any(),"Named face tile did not render.");
             tiles.Children.OfType<ToggleButton>().Single().IsChecked=true;
             if(!selected.Contains(known))throw new Exception("Known person tile was not selectable.");
+            if(!Letter("Z").IsEnabled)throw new Exception("Classified tag-only person missing.");
+            Letter("Z").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            PumpUntil(()=>tiles.Children.OfType<ToggleButton>().Any(),"Tag-only person did not render.");
+            tiles.Children.OfType<ToggleButton>().Single().IsChecked=true;
+            if(!selected.Contains(tagOnly))throw new Exception("Tag-only person tile not selectable.");
         }
         finally
         {

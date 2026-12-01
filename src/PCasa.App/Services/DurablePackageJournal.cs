@@ -19,9 +19,46 @@ public sealed class DurablePackageJournal
 {
     private readonly LocalDatabase _database;
 
+    // Initialization belongs to database/scheduler startup, not to the
+    // many short-lived journal readers. Weak ownership also permits a new
+    // database instance after a restore to initialize its own schema.
+    private sealed class SchemaState { public bool Ready; }
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<LocalDatabase,SchemaState>
+        SchemaStates=new();
+
     public DurablePackageJournal(LocalDatabase database)
     {
-        _database = database;
+        _database=database;
+        var state=SchemaStates.GetValue(database,_=>new SchemaState());
+        lock(state)
+        {
+            if(state.Ready)return;
+            InitializeSchema();
+            state.Ready=true;
+        }
+    }
+
+    private DurablePackageJournal(LocalDatabase database,bool existing)
+        =>_database=database;
+
+    public static DurablePackageJournal OpenExisting(LocalDatabase database)
+        =>new(database,true);
+
+    // One WAL read, with no DDL, migrations or state writes on the dispatcher.
+    public bool HasPendingExternalWrites()
+    {
+        using var db=_database.OpenConnection();
+        using var cmd=db.CreateCommand();
+        cmd.CommandText="""
+            SELECT EXISTS(SELECT 1 FROM scheduler_packages
+              WHERE state IN ('queued','running','deferred','paused')
+                AND package_type IN ('external-commit-v1','external-batch-commit-v1'));
+            """;
+        return Convert.ToInt32(cmd.ExecuteScalar())!=0;
+    }
+
+    private void InitializeSchema()
+    {
         using var db = _database.OpenConnection();
         using var cmd = db.CreateCommand();
         cmd.CommandText = """

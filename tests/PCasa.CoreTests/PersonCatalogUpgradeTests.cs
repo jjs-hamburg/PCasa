@@ -1,0 +1,109 @@
+using PCasa.App.Data;
+using PCasa.App.Services;
+
+internal static class PersonCatalogUpgradeTests
+{
+    internal static void Run(string parent)
+    {
+        var root=Path.Combine(parent,"person-upgrade");Directory.CreateDirectory(root);
+        var path=Path.Combine(root,"catalog.db");
+        var db=new LocalDatabase(path);db.Initialize();
+        var folders=new FolderRepository(db);folders.Add(root);
+        var owner=folders.GetAll().Single().Id;
+        var catalog=new FaceCatalogRepository(db);catalog.SetFolderEnabled(owner,root,true);
+        using(var c=db.OpenConnection())
+        for(int i=1;i<=5;i++)
+        {
+            using var cmd=c.CreateCommand();
+            cmd.CommandText="""
+                INSERT INTO images(id,folder_id,local_path,canonical_path,file_name,extension,
+                    file_size,modified_utc_ticks,width,height,thumbnail_path,indexed_utc)
+                VALUES($id,$owner,$path,$path,$name,'.jpg',1,1,100,100,'','now');
+                """;
+            cmd.Parameters.AddWithValue("$id",i);cmd.Parameters.AddWithValue("$owner",owner);
+            cmd.Parameters.AddWithValue("$path",Path.Combine(root,i+".jpg"));
+            cmd.Parameters.AddWithValue("$name",i+".jpg");cmd.ExecuteNonQuery();
+        }
+        var v=Enumerable.Repeat(1f/16,256).ToArray();
+        for(int i=1;i<=2;i++)
+        {
+            var vector=i==1?v:v.Select(x=>-x).ToArray();
+            Check(catalog.TryComplete(catalog.TryBegin(i)!,"test",new byte[32],
+                new[]{new FaceCatalogRepository.Observation(.1,.1,.5,.5,.9,vector)}),"Seed faces");
+        }
+        var ops=new FacePersonOperations(db);
+        var people=ops.People(known:false);
+        var named=ops.Register("Anna","Anna","Meyer",people.Single(p=>ops.ImageIds(p.Id).Contains(1L)).Id);
+        var unknown=people.Single(p=>p.Id!=named).Id;
+        new PersonTagOperations(db).Set("Zora",true);
+        var tagOnly=ops.People(known:true).Single(p=>p.Tag=="Zora").Id;
+        new PersonTagOperations(db).Set("Åse; Øst",true);
+        var unicode=ops.People(known:true).Single(p=>p.Tag=="Åse; Øst").Id;
+        using(var c=db.OpenConnection())using(var cmd=c.CreateCommand())
+        {
+            cmd.CommandText="""
+                INSERT INTO image_tags VALUES(1,'Anna',1);
+                INSERT INTO image_tags VALUES(2,'Anna Maria',1);
+                INSERT INTO image_tags VALUES(3,' anna '||char(10)||'Zora',1);
+                INSERT INTO image_tags VALUES(4,'Zora'||char(13)||char(10)||'Åse; Øst',1);
+                INSERT INTO image_tags VALUES(5,'Zoraya'||char(10)||'Anna Maria',1);
+                DROP TABLE face_ignored_people;
+                """;
+            cmd.ExecuteNonQuery();
+            // The old application stored a ready key with the exact current
+            // SQLite schema cookie. Merely changing the cookie is insufficient.
+            cmd.CommandText="PRAGMA schema_version";
+            var cookie=Convert.ToInt64(cmd.ExecuteScalar());
+            cmd.CommandText="INSERT OR REPLACE INTO catalog_migrations(migration_key) VALUES($key)";
+            cmd.Parameters.AddWithValue("$key","alpha81-schema-ready-v6:"+cookie);
+            cmd.ExecuteNonQuery();
+        }
+        db=new LocalDatabase(path);db.Initialize();db.Initialize();
+        var filter=new FacePersonFilter(db);
+        Check(filter.Letters(false,includeRegisteredWithoutFaces:true).ContainsKey("Z")&&
+            filter.Letters(false,includeRegisteredWithoutFaces:true).ContainsKey("?"),"Upgrade keeps tag-only and unknown identities");
+        Check(new PersonTagOperations(db).ReadTags().SetEquals(new[]{"Anna","Zora","Åse; Øst"}),"Preserve classifications");
+        Check(filter.ImageIds(new[]{named},includePersonTags:true).SetEquals(new long[]{1,3}),"Union exact tag and recognition without duplicate/prefix");
+        Check(filter.Page("A",false,0,includeRegisteredWithoutFaces:true).Single(p=>p.PersonId==named).ImageCount==2,"Tile counts union");
+        Check(filter.ImageIds(new[]{tagOnly,unknown},includePersonTags:true).SetEquals(new long[]{2,3,4}),"Multiple selected people");
+        var tagTile=filter.Page("Z",false,0,includeRegisteredWithoutFaces:true).Single();
+        Check(tagTile.PersonId==tagOnly&&tagTile.FaceId==0&&tagTile.ImageCount==2,"Tag-only tile and count");
+        Check(filter.ImageIds(new[]{unicode},includePersonTags:true).SetEquals(new long[]{4}),"Exact Unicode punctuation tag");
+        Check(filter.ImageIds(new[]{named},pendingOnly:true,includePersonTags:true).SetEquals(new long[]{1}),"Pending review excludes tag-only photos");
+        new FacePersonOperations(db).SetPersonIgnored(tagOnly,true);
+        Check(!filter.Letters(false,includeRegisteredWithoutFaces:true).ContainsKey("Z")&&
+            filter.ImageIds(new[]{tagOnly},includePersonTags:true).Count==0&&
+            filter.ImageIds(new[]{tagOnly},ignoredPeopleOnly:true,includePersonTags:true).SetEquals(new long[]{3,4}),"Ignore applies to tags and faces");
+        new FacePersonOperations(db).SetPersonIgnored(tagOnly,false);
+        new PersonTagOperations(db).Set("Zora",false);
+        Check(!filter.Letters(false,includeRegisteredWithoutFaces:true).ContainsKey("Z"),"Opted-out tag-only person hidden");
+        // Verify even a falsely stamped current schema repairs missing tables.
+        using(var c=db.OpenConnection())using(var cmd=c.CreateCommand())
+        {
+            cmd.CommandText="DROP TABLE face_ignored_people;";cmd.ExecuteNonQuery();
+            cmd.CommandText="PRAGMA schema_version";
+            var cookie=Convert.ToInt64(cmd.ExecuteScalar());
+            cmd.CommandText="INSERT OR REPLACE INTO catalog_migrations(migration_key) VALUES($key)";
+            cmd.Parameters.AddWithValue("$key","catalog-schema-ready-v7:"+cookie);cmd.ExecuteNonQuery();
+        }
+        db.Initialize();
+        Check(filter.ImageIds(new[]{named},includePersonTags:true).SetEquals(new long[]{1,3}),"Repair falsely stamped schema");
+
+        var journal=new DurablePackageJournal(db);
+        journal.Put("test:external","external-commit-v1","{}",SchedulerPriority.ManualAction,SchedulerWorkKind.Catalog);
+        using(var writer=db.OpenConnection())using(var tx=writer.BeginTransaction())
+        {
+            using var cmd=writer.CreateCommand();cmd.Transaction=tx;
+            cmd.CommandText="UPDATE face_policy_state SET revision=revision+1 WHERE id=1";
+            cmd.ExecuteNonQuery();
+            // WAL readers must be able to check for accepted writes while a
+            // different connection owns the write lock. No schema writes.
+            Check(DurablePackageJournal.OpenExisting(db).HasPendingExternalWrites(),"Shutdown query under write lock");
+            Check(new DurablePackageJournal(db).Pending().Any(p=>p.Key=="test:external"),"Repeated journal reader under write lock");
+            tx.Rollback();
+        }
+        Console.WriteLine("PASS: Legacy catalog upgrade, person tags without inference, exact combined memberships and read-only journal during active writer.");
+    }
+    private static void Check(bool value,string label)
+    {if(!value)throw new Exception("Person catalog upgrade: "+label);}
+}

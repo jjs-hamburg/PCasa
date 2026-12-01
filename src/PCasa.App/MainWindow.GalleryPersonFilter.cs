@@ -62,7 +62,7 @@ internal sealed class GalleryPersonFilterWindow : Window
         WindowStartupLocation=WindowStartupLocation.CenterOwner;ShowInTaskbar=false;
         SetResourceReference(BackgroundProperty,"PcasaPanelBrush");
         SetResourceReference(ForegroundProperty,"PcasaTextBrush");
-        _panel=new PersonRegisterPanel(database,selected,byFamily,this,singleSelection,groupWrite,registryOnly);
+        _panel=new PersonRegisterPanel(database,selected,byFamily,this,singleSelection,groupWrite,registryOnly,initialRegistryTab,initialLetter);
         _panel.AcceptRequested+=()=>DialogResult=true;
         _panel.CancelRequested+=()=>DialogResult=false;
         Content=_panel;
@@ -189,7 +189,7 @@ internal sealed class PersonRegisterPanel : UserControl
         // Loaded may occur before the parent is visible. The host also calls
         // RefreshAsync explicitly when it reveals the register.
         Loaded+=async (_,_)=>{if(!_embedded)await ReloadLettersAsync(preservePage:true);};
-        if(registryOnly)_database.FaceMembershipCommitted+=OnRegisterMembershipChanged;
+        _database.FaceMembershipCommitted+=OnRegisterMembershipChanged;
     }
     public void ClosePanel()
     {
@@ -231,7 +231,7 @@ internal sealed class PersonRegisterPanel : UserControl
         var token=NewLoad();var sort=ByFamilyName;
         try
         {
-            var letters=await Task.Run(()=>new FacePersonFilter(_database).Letters(sort,token,includeRegisteredWithoutFaces:_singleSelection||_registryOnly,registryOnly:false,pendingOnly:PendingOnly,ignoredPeopleOnly:_ignoredPeopleOnly),token);
+            var letters=await Task.Run(()=>new FacePersonFilter(_database).Letters(sort,token,includeRegisteredWithoutFaces:true,registryOnly:false,pendingOnly:PendingOnly,ignoredPeopleOnly:_ignoredPeopleOnly),token);
             if(token.IsCancellationRequested||_closed)return;
             _letters.Clear();
             foreach(var pair in letters)_letters.Add(pair.Key,pair.Value);
@@ -288,7 +288,7 @@ internal sealed class PersonRegisterPanel : UserControl
         {
             var page=await Task.Run(()=>
             {
-                var people=new FacePersonFilter(_database).Page(letter,sort,offset,token,includeRegisteredWithoutFaces:_singleSelection||_registryOnly,registryOnly:false,pendingOnly:PendingOnly,ignoredPeopleOnly:_ignoredPeopleOnly);
+                var people=new FacePersonFilter(_database).Page(letter,sort,offset,token,includeRegisteredWithoutFaces:true,registryOnly:false,pendingOnly:PendingOnly,ignoredPeopleOnly:_ignoredPeopleOnly);
                 using var crops=new FacePreviewReader(_database);
                 var result=new List<(FacePersonFilter.Tile Person,BitmapSource? Crop)>();
                 foreach(var person in people)

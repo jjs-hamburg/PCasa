@@ -11,8 +11,7 @@ public partial class MainWindow
     private const string ExternalBatchCommitType = "external-batch-commit-v1";
 
     private bool HasPendingExternalWrites()
-        => new DurablePackageJournal(_database).Pending().Any(row =>
-            row.Type is ExternalCommitType or ExternalBatchCommitType);
+        => DurablePackageJournal.OpenExisting(_database).HasPendingExternalWrites();
 
     // The durable writer and its manifest are one user operation. Stop
     // only matching accepted recipes; unrelated writes are not discarded.

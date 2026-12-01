@@ -52,7 +52,7 @@ public sealed class SchedulerTaskView
     {
         _scheduler = scheduler;
         _database = database;
-        _journal = new DurablePackageJournal(database);
+        _journal = DurablePackageJournal.OpenExisting(database);
         _originalFailures = new OriginalWriteFailureRepository(database);
         _canMoveAutomatic = canMoveAutomatic;
         _canResumeAutomatic = canResumeAutomatic;

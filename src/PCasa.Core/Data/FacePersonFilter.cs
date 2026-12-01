@@ -6,7 +6,8 @@ using Microsoft.Data.Sqlite;
 namespace PCasa.App.Data;
 
 // Directory and membership queries for the gallery's ONE filter pipeline.
-// Membership never joins image_tags and never loads embeddings or originals.
+// Recognition and classified ordinary tags share one person identity.
+ // All membership reads use the local catalog, never embeddings or originals.
 public sealed class FacePersonFilter(LocalDatabase database)
 {
     public sealed record Tile(long PersonId,string? Tag,string DisplayName,
@@ -59,6 +60,7 @@ public sealed class FacePersonFilter(LocalDatabase database)
         """+" "+VisibleFace+")";
 
     private const string PendingPerson = "p.tag_key IS NOT NULL AND EXISTS(SELECT 1 FROM face_observations f WHERE f.person_id=p.id AND f.assignment_state=0 AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=f.image_id))";
+    private const string ClassifiedTag = "p.tag_key IS NOT NULL AND NOT EXISTS(SELECT 1 FROM face_person_tag_opt_out o WHERE o.person_id=p.id)";
     private const string RegisterPerson = "(p.tag_key IS NULL OR NOT EXISTS(SELECT 1 FROM face_person_tag_opt_out o WHERE o.person_id=p.id))";
 
     public IReadOnlyDictionary<string,int> Letters(bool byFamily,CancellationToken token=default,
@@ -69,7 +71,7 @@ public sealed class FacePersonFilter(LocalDatabase database)
         Configure(db);
         using var cmd=db.CreateCommand();
         cmd.CommandText="SELECT face_filter_letter(p.tag,p.given_name,p.family_name,$sort), COUNT(*) FROM face_people p WHERE "+
-            "("+VisiblePerson+" OR ($include=1 AND p.tag_key IS NOT NULL))"+
+            "("+VisiblePerson+" OR ($include=1 AND "+ClassifiedTag+"))"+
             " AND ($registry=0 OR $ignored=1 OR "+RegisterPerson+") AND ($pending=0 OR ("+PendingPerson+")) AND $ignored=EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=p.id) GROUP BY 1";
         cmd.Parameters.AddWithValue("$registry",registryOnly?1:0);
         cmd.Parameters.AddWithValue("$pending",pendingOnly?1:0);
@@ -99,7 +101,7 @@ public sealed class FacePersonFilter(LocalDatabase database)
                 SELECT p.id,p.tag,face_filter_name(p.tag,p.given_name,p.family_name,$sort) AS display
                 FROM face_people p
                 WHERE face_filter_letter(p.tag,p.given_name,p.family_name,$sort)=$letter AND
-            """+" ("+VisiblePerson+" OR ($include=1 AND p.tag_key IS NOT NULL))"+"""
+            """+" ("+VisiblePerson+" OR ($include=1 AND "+ClassifiedTag+"))"+"""
             
                 AND ($registry=0 OR $ignored=1 OR (p.tag_key IS NULL OR NOT EXISTS(
                     SELECT 1 FROM face_person_tag_opt_out o WHERE o.person_id=p.id)))
@@ -138,12 +140,93 @@ public sealed class FacePersonFilter(LocalDatabase database)
                 rows.GetString(2),rows.GetInt64(3),rows.GetDouble(4),rows.GetDouble(5),
                 rows.GetDouble(6),rows.GetDouble(7),rows.GetInt64(8),rows.GetInt64(9),(FaceAssignmentState)rows.GetInt32(10)));
         }
+        // Counts in the normal and ignored-person directory refer to the
+        // union of exact tags and face memberships, not a sum of duplicates.
+        rows.Close();
+        if(includeRegisteredWithoutFaces&&!pendingOnly&&result.Count>0)
+        {
+            var tagged=ReadTaggedMembership(db,result.Select(x=>x.PersonId).ToArray(),ignoredPeopleOnly,token);
+            foreach(var pair in tagged)
+            {
+                if(pair.Value.Count==0)continue;
+                using var overlap=db.CreateCommand();
+                overlap.CommandText="""
+                    SELECT DISTINCT f.image_id FROM face_observations f
+                    WHERE f.person_id=$id AND
+                    """+" "+VisibleFace;
+                overlap.Parameters.AddWithValue("$id",pair.Key);
+                using var matches=overlap.ExecuteReader();
+                while(matches.Read())
+                {
+                    token.ThrowIfCancellationRequested();
+                    pair.Value.Remove(matches.GetInt64(0));
+                }
+            }
+            for(int i=0;i<result.Count;i++)
+                if(tagged.TryGetValue(result[i].PersonId,out var ids))
+                    result[i]=result[i] with {ImageCount=result[i].ImageCount+ids.Count};
+        }
+        return result;
+    }
+
+    // Exact tag comparison uses the same OrdinalIgnoreCase/trim/newline
+    // semantics as the tag editor and PersonRegister. Scan the local tag
+    // projection at most once for the requested page/selection, not once
+    // per person. Restrict common names via the existing FTS index, then
+    // verify the complete tag to reject prefixes and unrelated words.
+    private static Dictionary<long,HashSet<long>> ReadTaggedMembership(
+        SqliteConnection db,IReadOnlyCollection<long> people,bool ignored,CancellationToken token)
+    {
+        var byTag=new Dictionary<string,long>(StringComparer.OrdinalIgnoreCase);
+        using(var identities=db.CreateCommand())
+        {
+            identities.CommandText="""
+                SELECT p.id,p.tag FROM face_people p JOIN json_each($people) j ON p.id=j.value
+                WHERE
+                """+" "+ClassifiedTag+
+                " AND $ignored=EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=p.id)";
+            identities.Parameters.AddWithValue("$people",JsonSerializer.Serialize(people));
+            identities.Parameters.AddWithValue("$ignored",ignored?1:0);
+            using var rows=identities.ExecuteReader();
+            while(rows.Read())
+            {
+                token.ThrowIfCancellationRequested();
+                byTag[rows.GetString(1).Trim()]=rows.GetInt64(0);
+            }
+        }
+        var result=byTag.Values.Distinct().ToDictionary(id=>id,_=>new HashSet<long>());
+        if(result.Count==0)return result;
+        using var cmd=db.CreateCommand();
+        // An ASCII first word bounded by spaces/end has a stable unicode61
+        // token. Other names (including punctuation-only tags) fall back
+        // to the exact local metadata scan; never silently miss a person.
+        var terms=byTag.Keys.Select(tag=>System.Text.RegularExpressions.Regex.Match(tag,@"^[A-Za-z0-9]+(?= |$)")).ToArray();
+        if(terms.All(match=>match.Success))
+        {
+            cmd.CommandText="""
+                SELECT t.image_id,t.keywords FROM image_tags_fts f
+                JOIN image_tags t ON t.image_id=f.rowid
+                WHERE image_tags_fts MATCH $terms;
+                """;
+            cmd.Parameters.AddWithValue("$terms",string.Join(" OR ",
+                terms.Select(m=>"\""+m.Value+"\"").Distinct(StringComparer.OrdinalIgnoreCase)));
+        }
+        else cmd.CommandText="SELECT image_id,keywords FROM image_tags WHERE keywords<>'';";
+        using var reader=cmd.ExecuteReader();
+        while(reader.Read())
+        {
+            token.ThrowIfCancellationRequested();
+            long id=reader.GetInt64(0);
+            foreach(var tag in reader.GetString(1).Split(new[]{'\n','\r'},
+                StringSplitOptions.RemoveEmptyEntries|StringSplitOptions.TrimEntries))
+                if(byTag.TryGetValue(tag,out var person))result[person].Add(id);
+        }
         return result;
     }
 
     // One bound JSON parameter avoids SQLite's host parameter limit for
     // large selections. UNION semantics: an image appears only once.
-    public HashSet<long> ImageIds(IReadOnlyCollection<long> people,CancellationToken token=default,bool pendingOnly=false,bool ignoredPeopleOnly=false)
+    public HashSet<long> ImageIds(IReadOnlyCollection<long> people,CancellationToken token=default,bool pendingOnly=false,bool ignoredPeopleOnly=false,bool includePersonTags=false)
     {
         token.ThrowIfCancellationRequested();
         if(people.Count==0)return new();
@@ -165,6 +248,10 @@ public sealed class FacePersonFilter(LocalDatabase database)
             token.ThrowIfCancellationRequested();
             result.Add(rows.GetInt64(0));
         }
+        rows.Close();
+        if(includePersonTags&&!pendingOnly)
+            foreach(var ids in ReadTaggedMembership(db,people,ignoredPeopleOnly,token).Values)
+                result.UnionWith(ids);
         return result;
     }
 }

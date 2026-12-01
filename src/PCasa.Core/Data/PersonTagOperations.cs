@@ -25,7 +25,12 @@ public sealed class PersonTagOperations(LocalDatabase database)
         using var db=database.OpenConnection();
         using var tx=db.BeginTransaction();
         Set(db,tx,tag,enabled);
+        using var cmd=db.CreateCommand();cmd.Transaction=tx;
+        cmd.CommandText="SELECT id FROM face_people WHERE tag_key=$key";
+        cmd.Parameters.AddWithValue("$key",tag.Trim().ToUpperInvariant());
+        var id=cmd.ExecuteScalar();
         tx.Commit();
+        if(id is long person)database.NotifyFaceMembershipCommitted(new[]{person});
     }
 
     internal static void Set(SqliteConnection db,SqliteTransaction tx,string tag,bool enabled)

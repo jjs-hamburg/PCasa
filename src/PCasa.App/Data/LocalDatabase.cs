@@ -873,7 +873,7 @@ public sealed class LocalDatabase
     {
         using var cmd = connection.CreateCommand();
         cmd.CommandText = "PRAGMA schema_version;";
-        return "alpha81-schema-ready-v6:" + Convert.ToInt64(cmd.ExecuteScalar());
+        return "catalog-schema-ready-v7:" + Convert.ToInt64(cmd.ExecuteScalar());
     }
 
     private static bool HasCurrentSchema(SqliteConnection connection)
@@ -884,6 +884,18 @@ public sealed class LocalDatabase
         cmd.CommandText = "SELECT EXISTS(SELECT 1 FROM catalog_migrations WHERE migration_key=$key);";
         cmd.Parameters.AddWithValue("$key", CurrentSchemaKey(connection));
         if (Convert.ToInt32(cmd.ExecuteScalar()) == 0) return false;
+
+        // Never trust a ready marker alone when a restored or partially
+        // migrated catalog lacks a required face table.
+        cmd.CommandText = """
+            SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN (
+                'face_folder_rules','face_policy_state','face_people',
+                'face_person_tag_opt_out','face_ignored_people','face_analysis',
+                'face_source_failures','face_reanalysis','face_observations',
+                'face_vector_buckets','face_rejected_assignments','face_external_links');
+            """;
+        cmd.Parameters.Clear();
+        if(Convert.ToInt32(cmd.ExecuteScalar())!=12)return false;
 
         // These are the few non-schema invariants previously reseeded on
         // every launch. A restored/partially repaired catalog still gets
