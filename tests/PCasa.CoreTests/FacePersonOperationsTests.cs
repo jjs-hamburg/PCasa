@@ -44,6 +44,8 @@ internal static class FacePersonOperationsTests
         Check(groups.Count==2,"Unknown groups");
         var group=groups.Single(x=>x.ImageCount==3);
         var other=groups.Single(x=>x.ImageCount==1);
+        var initialFilter=new FacePersonFilter(db);
+        Check(initialFilter.Letters(false,registryOnly:true)["?"]==2&&initialFilter.Page("?",false,0,registryOnly:true).Count==2,"Unknown people visible in register");
         var named=ops.Register(" Anna ","Anna","Meyer",group.Id);
         Check(named==group.Id&&ops.Register("anna")==named&&ops.People(known:true).Single().Tag=="Anna","Naming and tag identity");
         var classifications=new PersonTagOperations(db);
@@ -72,7 +74,17 @@ internal static class FacePersonOperationsTests
         var faces=ops.Faces(named);
         Check(faces.All(x=>x.State==FaceAssignmentState.Automatic),"Naming does not confirm all faces");
         FacePersonOperations.Selection Sel(FacePersonOperations.Face f)=>new(f.Id,f.PersonId,f.State);
-        ops.Confirm(new[]{Sel(faces[0])});
+        Check(initialFilter.Page("A",false,0,registryOnly:true,pendingOnly:true).Single().ImageCount==3,"Pending register shows automatic matches");
+        new FacePersonOperations(db,tagConfirmed:true).Confirm(new[]{Sel(faces[0])});
+        Check(initialFilter.Page("A",false,0,registryOnly:true,pendingOnly:true).Single().ImageCount==2,"Confirmed face leaves pending review");
+        using(var c=db.OpenConnection())using(var cmd=c.CreateCommand())
+        {
+            cmd.CommandText="SELECT COUNT(*) FROM pending_tag_edits WHERE image_id=1 AND tag=\x27Anna\x27 AND desired_present=1".Replace("\\x27","\x27");
+            Check(Convert.ToInt32(cmd.ExecuteScalar())==1,"Confirmed face queues durable tag");
+            // Isolate remaining legacy operations assertions.
+            cmd.CommandText="DELETE FROM pending_tag_edits; UPDATE image_tags SET keywords=\x27Existing\x27 WHERE image_id=1";
+            cmd.ExecuteNonQuery();
+        }
         ops.Reject(new[]{Sel(faces[1])});
         var rejected=ops.ImageFaces(faces[1].ImageId).Single();
         Check(rejected.PersonId!=named&&rejected.State==FaceAssignmentState.Corrected,"Rejected face separate");

@@ -10,13 +10,13 @@ namespace PCasa.App;
 
 public partial class MainWindow
 {
-    private async Task CorrectGalleryFacesAsync(long[] images,long[] people,bool ignoredOnly=false)
+    private async Task CorrectGalleryFacesAsync(long[] images,long[] people,bool ignoredOnly=false,bool pendingOnly=false,bool allImages=false)
     {
-        if(_shutdownStarted||images.Length==0||(!ignoredOnly&&people.Length==0))return;
+        if(_shutdownStarted||(!allImages&&images.Length==0)||(!ignoredOnly&&people.Length==0))return;
         try
         {
             var dialog=new GalleryFaceCorrectionWindow(_database,images,people,
-                _appearance.PersonIndexByFamilyName,ignoredOnly){Owner=this};
+                _appearance.PersonIndexByFamilyName,ignoredOnly,pendingOnly,allImages){Owner=this};
             if(dialog.ShowDialog()!=true)return;
             var selection=dialog.Selection.ToArray();
             if(selection.Length==0)return;
@@ -25,7 +25,7 @@ public partial class MainWindow
             await _scheduler.EnqueueAsync("face:correction:"+Guid.NewGuid().ToString("N"),
                 SchedulerPriority.ManualAction,token=>
                 {
-                    var ops=new FacePersonOperations(_database);
+                    var ops=new FacePersonOperations(_database,tagConfirmed:true);
                     switch(action)
                     {
                         case GalleryFaceCorrectionWindow.Decision.Confirm:ops.Confirm(selection,token);break;
@@ -39,7 +39,10 @@ public partial class MainWindow
                     return Task.CompletedTask;
                 });
             if(!_shutdownStarted&&!Dispatcher.HasShutdownStarted)
+            {
+                StartPendingTagDrain();
                 await ApplyTagFilterAsync();
+            }
         }
         catch(OperationCanceledException){}
         catch(Exception ex)
@@ -58,7 +61,7 @@ internal sealed class GalleryFaceCorrectionWindow : Window
     private readonly LocalDatabase _database;
     private readonly long[] _images,_people;
     private readonly bool _byFamily;
-    private readonly bool _ignoredOnly;
+    private readonly bool _ignoredOnly,_pendingOnly,_allImages;
     private readonly Dictionary<long,FacePersonOperations.Selection> _selection=new();
     private readonly UniformGrid _tiles=new(){Columns=6,Rows=8};
     private readonly Button _previous=new(){Content="‹",Width=36,IsEnabled=false};
@@ -73,9 +76,9 @@ internal sealed class GalleryFaceCorrectionWindow : Window
     public long? Target {get;private set;}
     public IReadOnlyCollection<FacePersonOperations.Selection> Selection=>_selection.Values;
 
-    public GalleryFaceCorrectionWindow(LocalDatabase database,long[] images,long[] people,bool byFamily,bool ignoredOnly=false)
+    public GalleryFaceCorrectionWindow(LocalDatabase database,long[] images,long[] people,bool byFamily,bool ignoredOnly=false,bool pendingOnly=false,bool allImages=false)
     {
-        _database=database;_images=images;_people=people;_byFamily=byFamily;_ignoredOnly=ignoredOnly;
+        _database=database;_images=images;_people=people;_byFamily=byFamily;_ignoredOnly=ignoredOnly;_pendingOnly=pendingOnly;_allImages=allImages;
         Title=ignoredOnly?UiLanguage.T("Ignorierte Gesichter wiederherstellen"):UiLanguage.T("Gesichter korrigieren");
         Width=760;Height=740;MinWidth=650;MinHeight=450;
         WindowStartupLocation=WindowStartupLocation.CenterOwner;ShowInTaskbar=false;
@@ -93,6 +96,9 @@ internal sealed class GalleryFaceCorrectionWindow : Window
             Sync();
         };
         DockPanel.SetDock(clear,Dock.Right);nav.Children.Add(clear);
+        var selectPage=new Button{Content=UiLanguage.T("Alle auswählen"),Margin=new Thickness(6,0,0,0)};
+        selectPage.Click+=(_,_)=>{foreach(var tile in _tiles.Children.OfType<ToggleButton>())if(tile.IsEnabled)tile.IsChecked=true;};
+        DockPanel.SetDock(selectPage,Dock.Right);nav.Children.Add(selectPage);
         var pages=new StackPanel{Orientation=Orientation.Horizontal};
         pages.Children.Add(_previous);pages.Children.Add(_next);pages.Children.Add(_count);
         nav.Children.Add(pages);footer.Children.Add(nav);
@@ -155,7 +161,7 @@ internal sealed class GalleryFaceCorrectionWindow : Window
         {
             var page=await Task.Run(()=>
             {
-                var faces=new FacePersonOperations(_database).SelectedFaces(_images,_people,after,PageSize+1,token,ignoredOnly:_ignoredOnly);
+                var faces=new FacePersonOperations(_database).SelectedFaces(_images,_people,after,PageSize+1,token,ignoredOnly:_ignoredOnly,pendingOnly:_pendingOnly,allImages:_allImages);
                 using var previews=new FacePreviewReader(_database);
                 var result=new List<(FacePersonOperations.Face Face,BitmapSource? Preview)>();
                 foreach(var face in faces.Take(PageSize))

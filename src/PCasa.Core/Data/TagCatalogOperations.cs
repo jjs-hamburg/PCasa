@@ -289,6 +289,15 @@ public class TagCatalogOperations
     {
         using var db = _database.OpenConnection();
         using var tx = db.BeginTransaction();
+        var count = QueueTagEdits(db,tx,editsByImage,ownerKey,personTags);
+        tx.Commit();
+        return count;
+    }
+
+    internal static int QueueTagEdits(SqliteConnection db,SqliteTransaction tx,
+        IReadOnlyList<(long ImageId,IReadOnlyList<(string Tag,bool Remove)> Edits)> editsByImage,
+        string? ownerKey=null,IReadOnlyCollection<string>? personTags=null)
+    {
         var count = 0;
         foreach (var (id, edits) in editsByImage)
         {
@@ -379,7 +388,6 @@ public class TagCatalogOperations
             foreach(var tag in personTags.Distinct(StringComparer.OrdinalIgnoreCase))
                 if(adds.Contains(tag.Trim()))PersonTagOperations.Set(db,tx,tag,true);
         }
-        tx.Commit();
         return count;
     }
 

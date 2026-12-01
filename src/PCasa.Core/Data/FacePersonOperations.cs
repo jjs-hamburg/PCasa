@@ -7,7 +7,7 @@ public enum FaceAssignmentState { Automatic=0, Confirmed=1, Corrected=2, Ignored
 // All manual decisions operate on face IDs, never entire photos, and are
 // catalog transactions. The regular tag service remains the sole writer of
 // image tags. A registered person may exist without a single detected face.
-public sealed class FacePersonOperations(LocalDatabase database)
+public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirmed=false)
 {
     public sealed record Person(long Id,string? Tag,string? GivenName,string? FamilyName,
         long FaceCount,long ImageCount,long? RepresentativeFaceId);
@@ -46,8 +46,14 @@ public sealed class FacePersonOperations(LocalDatabase database)
         cmd.Parameters.AddWithValue("$family",Clean(familyName));
         if(unknownGroupId is long group)cmd.Parameters.AddWithValue("$id",group);
         var result=cmd.ExecuteScalar()??throw new InvalidOperationException("Unknown group no longer exists.");
-        // Naming a group does not certify every automatic assignment.
-        tx.Commit();return Convert.ToInt64(result);
+        var personId=Convert.ToInt64(result);
+        if(tagConfirmed&&unknownGroupId is not null)
+        {
+            using var confirm=Command(db,tx,"UPDATE face_observations SET assignment_state=1 WHERE person_id=$id AND assignment_state=0 AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=face_observations.image_id)",("$id",personId));
+            confirm.ExecuteNonQuery();
+            QueueConfirmedTags(db,tx,personId,null);
+        }
+        tx.Commit();return personId;
     }
 
     public bool SetNameParts(long personId,string? givenName,string? familyName)
@@ -150,7 +156,7 @@ public sealed class FacePersonOperations(LocalDatabase database)
     // the images; a second person in the same picture is not preselected.
     public IReadOnlyList<Face> SelectedFaces(IReadOnlyCollection<long> imageIds,
         IReadOnlyCollection<long> people,long afterFaceId=0,int limit=48,
-        CancellationToken token=default,bool ignoredOnly=false)
+        CancellationToken token=default,bool ignoredOnly=false,bool pendingOnly=false,bool allImages=false)
     {
         CheckLimit(limit);
         token.ThrowIfCancellationRequested();
@@ -158,11 +164,12 @@ public sealed class FacePersonOperations(LocalDatabase database)
         using var cmd=db.CreateCommand();
         cmd.CommandText="""
             SELECT f.id,f.image_id,f.person_id,f.assignment_state,f.x,f.y,f.width,f.height
-            FROM json_each($images) i JOIN face_observations f ON f.image_id=i.value
-            WHERE f.id>$after
+            FROM face_observations f
+            WHERE f.id>$after AND ($allImages=1 OR f.image_id IN (SELECT value FROM json_each($images)))
+              AND ($pending=0 OR (f.assignment_state=0 AND EXISTS(SELECT 1 FROM face_people p WHERE p.id=f.person_id AND p.tag_key IS NOT NULL)))
               AND (($ignored=1 AND f.assignment_state=3) OR
-                   ($ignored=0 AND ($all=1 OR (f.assignment_state!=3 AND f.person_id IN
-                    (SELECT value FROM json_each($people))))))
+                   ($ignored=0 AND f.assignment_state!=3 AND ($all=1 OR f.person_id IN
+                    (SELECT value FROM json_each($people)))))
               AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=f.image_id)
             ORDER BY f.id LIMIT $limit
             """;
@@ -170,6 +177,8 @@ public sealed class FacePersonOperations(LocalDatabase database)
         cmd.Parameters.AddWithValue("$people",System.Text.Json.JsonSerializer.Serialize(people));
         cmd.Parameters.AddWithValue("$all",people.Count==0?1:0);
         cmd.Parameters.AddWithValue("$ignored",ignoredOnly?1:0);
+        cmd.Parameters.AddWithValue("$pending",pendingOnly?1:0);
+        cmd.Parameters.AddWithValue("$allImages",allImages?1:0);
         cmd.Parameters.AddWithValue("$after",afterFaceId);
         cmd.Parameters.AddWithValue("$limit",limit);
         var result=new List<Face>();
@@ -276,6 +285,8 @@ public sealed class FacePersonOperations(LocalDatabase database)
             if(item.ExpectedPersonId is long previous&&previous!=next)
                 DeleteEmptyUnknown(db,tx,previous);
         }
+        if(tagConfirmed&&(mode is Mode.Confirm or Mode.Assign))
+            QueueConfirmedTags(db,tx,null,selection.Select(s=>s.FaceId).ToArray());
         token.ThrowIfCancellationRequested();
         tx.Commit();return selection.Count;
     }
@@ -319,9 +330,30 @@ public sealed class FacePersonOperations(LocalDatabase database)
                     (SELECT id FROM face_observations WHERE person_id=$target);
                 """,("$target",targetId)))clear.ExecuteNonQuery();
             DeleteEmptyUnknown(db,tx,sourceId);
+            if(tagConfirmed)QueueConfirmedTags(db,tx,targetId,null);
             token.ThrowIfCancellationRequested();
             tx.Commit();return count;
         }
+    }
+
+    // The face decision and existing durable metadata intent commit together.
+    // Never remove any existing keyword, including manually set person tags.
+    private static void QueueConfirmedTags(SqliteConnection db,SqliteTransaction tx,long? personId,long[]? faceIds)
+    {
+        using var cmd=Command(db,tx,"""
+            SELECT DISTINCT f.image_id,p.tag FROM face_observations f JOIN face_people p ON p.id=f.person_id
+            WHERE f.assignment_state IN(1,2) AND p.tag_key IS NOT NULL
+              AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=f.image_id)
+              AND (($person IS NOT NULL AND f.person_id=$person) OR f.id IN (SELECT value FROM json_each($faces)))
+            """,("$person",(object?)personId??DBNull.Value),("$faces",System.Text.Json.JsonSerializer.Serialize(faceIds??Array.Empty<long>())));
+        var edits=new Dictionary<long,List<(string Tag,bool Remove)>>();
+        using(var rows=cmd.ExecuteReader())while(rows.Read())
+        {
+            var image=rows.GetInt64(0);
+            if(!edits.TryGetValue(image,out var list))edits[image]=list=new();
+            list.Add((rows.GetString(1),false));
+        }
+        TagCatalogOperations.QueueTagEdits(db,tx,edits.Select(x=>(ImageId:x.Key,Edits:(IReadOnlyList<(string Tag,bool Remove)>)x.Value)).ToArray());
     }
 
     private static void EnsureIndexed(SqliteConnection db,SqliteTransaction tx,long faceId)

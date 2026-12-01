@@ -46,9 +46,10 @@ public partial class MainWindow
             SchedulerPriority.ManualAction,token=>
             {
                 token.ThrowIfCancellationRequested();
-                mutation(new FacePersonOperations(_database),token);
+                mutation(new FacePersonOperations(_database,tagConfirmed:true),token);
                 return Task.CompletedTask;
             });
+        if(!_shutdownStarted)StartPendingTagDrain();
     }
 }
 
@@ -60,6 +61,8 @@ internal sealed class GalleryPersonFilterWindow : Window
     private readonly HashSet<long> _selection;
     private readonly bool _singleSelection;
     private readonly bool _registryOnly;
+    public bool PendingOnly {get;private set;}
+    public bool OpenIgnored {get;private set;}
     private readonly Func<Action<FacePersonOperations,CancellationToken>,Task>? _groupWrite;
     private bool _groupBusy;
     private readonly List<(long Source,long Target)> _mergedGroups=new();
@@ -105,6 +108,22 @@ internal sealed class GalleryPersonFilterWindow : Window
         var first=new RadioButton { Content=UiLanguage.T("Vorname"),GroupName="FaceNameOrder",IsChecked=!byFamily,Margin=new Thickness(0,0,12,0) };
         var last=new RadioButton { Content=UiLanguage.T("Nachname"),GroupName="FaceNameOrder",IsChecked=byFamily };
         order.Children.Add(first);order.Children.Add(last);
+        if(registryOnly)
+        {
+            var tabs=new TabControl{Height=30,Margin=new Thickness(0,0,0,6)};
+            tabs.Items.Add(new TabItem{Header=UiLanguage.T("Personen")});
+            tabs.Items.Add(new TabItem{Header=UiLanguage.T("Zu bestätigen")});
+            tabs.Items.Add(new TabItem{Header=UiLanguage.T("Ignoriert")});
+            tabs.SelectedIndex=0;
+            tabs.SelectionChanged+=async (_,_)=>
+            {
+                if(tabs.SelectedIndex==2){OpenIgnored=true;DialogResult=true;return;}
+                PendingOnly=tabs.SelectedIndex==1;
+                _selection.Clear();SyncCount();_letter=null;
+                await ReloadLettersAsync();
+            };
+            header.Children.Add(tabs);
+        }
         header.Children.Add(order);
         header.Children.Add(_alphabet);
         first.Checked+=async (_,_)=>{ByFamilyName=false;await ReloadLettersAsync();};
@@ -152,7 +171,7 @@ internal sealed class GalleryPersonFilterWindow : Window
         var token=NewLoad();var sort=ByFamilyName;
         try
         {
-            var letters=await Task.Run(()=>new FacePersonFilter(_database).Letters(sort,token,includeRegisteredWithoutFaces:_singleSelection||_registryOnly,registryOnly:_registryOnly),token);
+            var letters=await Task.Run(()=>new FacePersonFilter(_database).Letters(sort,token,includeRegisteredWithoutFaces:_singleSelection||_registryOnly,registryOnly:_registryOnly,pendingOnly:PendingOnly),token);
             if(token.IsCancellationRequested||_closed)return;
             _letters.Clear();
             foreach(var pair in letters)_letters.Add(pair.Key,pair.Value);
@@ -204,7 +223,7 @@ internal sealed class GalleryPersonFilterWindow : Window
         {
             var page=await Task.Run(()=>
             {
-                var people=new FacePersonFilter(_database).Page(letter,sort,offset,token,includeRegisteredWithoutFaces:_singleSelection||_registryOnly,registryOnly:_registryOnly);
+                var people=new FacePersonFilter(_database).Page(letter,sort,offset,token,includeRegisteredWithoutFaces:_singleSelection||_registryOnly,registryOnly:_registryOnly,pendingOnly:PendingOnly);
                 using var crops=new FacePreviewReader(_database);
                 var result=new List<(FacePersonFilter.Tile Person,BitmapSource? Crop)>();
                 foreach(var person in people)
@@ -243,7 +262,7 @@ internal sealed class GalleryPersonFilterWindow : Window
                     _selection.Add(person.PersonId);SyncCount();
                 };
                 tile.Unchecked+=(_,_)=>{_selection.Remove(person.PersonId);SyncCount();};
-                if(_groupWrite is not null && !_singleSelection && person.Tag is null && crop is not null)
+                if(_groupWrite is not null && (!_singleSelection||_registryOnly) && person.Tag is null && crop is not null)
                 {
                     var menu=new ContextMenu();
                     var name=new MenuItem{Header=UiLanguage.T("Person benennen")};
@@ -263,10 +282,13 @@ internal sealed class GalleryPersonFilterWindow : Window
     private async Task NameGroupAsync(long source)
     {
         if(_groupBusy||_groupWrite is null)return;
-        var dialog=new FaceGroupNameWindow{Owner=this};
+        var dialog=new FaceGroupNameWindow(_database){Owner=this};
         if(dialog.ShowDialog()!=true)return;
         var tag=dialog.TagName;var given=dialog.GivenName;var family=dialog.FamilyName;
-        await CommitGroupAsync((o,token)=>
+        var existing=await Task.Run(()=>new FacePersonOperations(_database).FindRegistered(tag));
+        if(existing is long target&&target!=source)
+            await CommitGroupAsync((o,token)=>o.MergeUnknown(source,target,token),(source,target));
+        else await CommitGroupAsync((o,token)=>
         {
             token.ThrowIfCancellationRequested();
             o.Register(tag,given,family,source);
@@ -325,7 +347,7 @@ internal sealed class FaceGroupNameWindow : Window
     public string GivenName=>_given.Text.Trim();
     public string FamilyName=>_family.Text.Trim();
 
-    public FaceGroupNameWindow()
+    public FaceGroupNameWindow(LocalDatabase database)
     {
         Title=UiLanguage.T("Person benennen");
         SizeToContent=SizeToContent.Height;
@@ -341,6 +363,50 @@ internal sealed class FaceGroupNameWindow : Window
             box.Margin=new Thickness(0,0,0,8);root.Children.Add(box);
         }
         Field("Tag eingeben",_tag);
+        var suggestions=new ListBox{MaxHeight=128,Visibility=Visibility.Collapsed,Margin=new Thickness(0,0,0,8)};
+        root.Children.Add(suggestions);
+        CancellationTokenSource? load=null;
+        bool applying=false,manualGiven=false,manualFamily=false,updatingNames=false;
+        void AcceptSuggestion()
+        {
+            if(suggestions.SelectedItem is not string value)return;
+            applying=true;_tag.Text=value;applying=false;
+            suggestions.Visibility=Visibility.Collapsed;_tag.Focus();_tag.CaretIndex=_tag.Text.Length;
+        }
+        suggestions.PreviewMouseLeftButtonUp+=(_,_)=>AcceptSuggestion();
+        _given.TextChanged+=(_,_)=>{if(!updatingNames)manualGiven=true;};
+        _family.TextChanged+=(_,_)=>{if(!updatingNames)manualFamily=true;};
+        _tag.TextChanged+=async (_,_)=>
+        {
+            var words=TagName.Split((char[]?)null,StringSplitOptions.RemoveEmptyEntries);
+            updatingNames=true;
+            if(!manualGiven)_given.Text=words.Length>1?string.Join(" ",words.Take(words.Length-1)):words.FirstOrDefault()??"";
+            if(!manualFamily)_family.Text=words.Length>1?words[^1]:"";
+            updatingNames=false;
+            load?.Cancel();load?.Dispose();load=null;
+            suggestions.Visibility=Visibility.Collapsed;
+            if(applying||TagName.Length==0)return;
+            var current=load=new CancellationTokenSource();var token=current.Token;var query=TagName;
+            try
+            {
+                await Task.Delay(150,token);
+                var result=await Task.Run(()=>new ImageTagRepository(database).SuggestExistingTags(query,8,token),token);
+                if(token.IsCancellationRequested||query!=TagName)return;
+                suggestions.ItemsSource=result;suggestions.SelectedIndex=0;
+                suggestions.Visibility=result.Count>0?Visibility.Visible:Visibility.Collapsed;
+            }
+            catch(OperationCanceledException){}
+            catch(Exception ex){PCasaDiagnostics.Write("Face.NameSuggestions",ex);}
+        };
+        _tag.PreviewKeyDown+=(_,e)=>
+        {
+            if(suggestions.Visibility!=Visibility.Visible)return;
+            if(e.Key==System.Windows.Input.Key.Down){suggestions.SelectedIndex=Math.Min(suggestions.Items.Count-1,suggestions.SelectedIndex+1);e.Handled=true;}
+            else if(e.Key==System.Windows.Input.Key.Up){suggestions.SelectedIndex=Math.Max(0,suggestions.SelectedIndex-1);e.Handled=true;}
+            else if(e.Key==System.Windows.Input.Key.Enter){AcceptSuggestion();e.Handled=true;}
+            else if(e.Key==System.Windows.Input.Key.Escape){suggestions.Visibility=Visibility.Collapsed;e.Handled=true;}
+        };
+        Closed+=(_,_)=>{load?.Cancel();load?.Dispose();};
         Field("Vorname",_given);
         Field("Nachname",_family);
         var actions=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right};
