@@ -12,7 +12,7 @@ internal static class PersonRegisterFlow
     internal static void Run(MainWindow main)
     {
         if(main.FindName("GalleryAttributePeopleMenu") is not MenuItem {Visibility:Visibility.Visible}||
-            main.FindName("PersonRegisterMenuItem") is not MenuItem {Visibility:Visibility.Collapsed})
+            main.FindName("PersonRegisterMenuItem") is not null)
             throw new Exception("Person filter must stay available; old Options register must disappear.");
         var root=Path.Combine(Path.GetTempPath(),"pcasa-register-smoke-"+Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);

@@ -560,8 +560,6 @@
                     <MenuItem Header="{loc:Tr Key='Optionen'}" Margin="0,0,12,0" HorizontalAlignment="Left">
                         <MenuItem Header="{loc:Tr Key='Ordnermanager'}"
                                   Click="BrowseFolderManager_Click"/>
-                        <MenuItem x:Name="PersonRegisterMenuItem" Header="{loc:Tr Key='Personenregister'}"
-                                  Visibility="Collapsed" Click="PersonRegister_Click"/>
                         <MenuItem x:Name="CardDavOptionsMenuItem" Header="CardDAV"
                                   Click="CardDavOptions_Click"/>
                         <MenuItem x:Name="GedcomOptionsMenuItem" Header="GEDCOM"
