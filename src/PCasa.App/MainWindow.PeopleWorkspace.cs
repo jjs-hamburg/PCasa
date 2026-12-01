@@ -151,13 +151,15 @@ public partial class MainWindow
         }
     }
 
+    private bool FaceReviewActive=>_peopleWorkspace&&_peopleRegister?.ReviewActive==true;
     private long _peopleSelectionVersion;
     private async Task NameReviewSelectionAsync(FacePersonFilter.Tile person)
     {
         if(_peopleRegister?.ReviewPersonId!=person.PersonId||_shutdownStarted)return;
-        // Never silently confirm invisible photos from collapsed directories.
-        var images=_displayedBrowseIndex.Where(x=>_selectedImageIds.Contains(x.ImageId)&&
-            !BrowseSurface.HiddenFolderIds.Contains(x.PhotoFolderId)).Select(x=>x.ImageId).ToArray();
+        // The review gallery temporarily exposes every matching folder.
+        // Commit precisely the selection, independent of tree expansion.
+        var images=_displayedBrowseIndex.Where(x=>_selectedImageIds.Contains(x.ImageId))
+            .Select(x=>x.ImageId).ToArray();
         if(images.Length==0)return;
         var dialog=new FaceGroupNameWindow(_database,person.Tag){Owner=this};
         if(dialog.ShowDialog()!=true)return;
@@ -235,11 +237,11 @@ public partial class MainWindow
             _personFilterIds.Clear();_personFilterIds.UnionWith(_peopleRegister.Selection);
             _selectedImageIds.Clear();_gallerySelection.Reset();ApplyGallerySelection();
             await ApplyTagFilterAsync(preserveFaceAnchor:true);
-            if(version!=_peopleSelectionVersion)return;
-            if(_peopleRegister.ReviewActive)
+            if(version!=_peopleSelectionVersion||!_peopleWorkspace)return;
+            if(FaceReviewActive)
             {
                 _selectedImageIds.Clear();
-                _selectedImageIds.UnionWith(_displayedBrowseIndex.Where(x=>!BrowseSurface.HiddenFolderIds.Contains(x.PhotoFolderId)).Select(x=>x.ImageId));
+                _selectedImageIds.UnionWith(_displayedBrowseIndex.Select(x=>x.ImageId));
                 ApplyGallerySelection();
                 BrowseScrollViewer.ScrollToTop();
             }

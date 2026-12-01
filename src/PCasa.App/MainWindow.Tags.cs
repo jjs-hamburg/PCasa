@@ -201,7 +201,7 @@ public partial class MainWindow
         {
             var people = _personFilterIds.ToArray();
             var reviewTab=_peopleWorkspace?_peopleRegister?.RegistryTab??0:0;
-            bool review=_peopleWorkspace&&_peopleRegister?.ReviewActive==true;
+            bool review=FaceReviewActive;
             recognizedImageIds = await _galleryCatalogReader.ReadAsync(
                 token => new FacePersonFilter(_database).ImageIds(people, token,pendingOnly:reviewTab==1,ignoredPeopleOnly:reviewTab==2,includePersonTags:true,reviewOnly:review),
                 () => version == _tagSearchVersion, cancellationToken: cancellationToken);
@@ -303,7 +303,13 @@ public partial class MainWindow
              !_displayedBrowseIndex.SequenceEqual(desired));
         RenderPersonSelection(personNames);
         BrowseSurface.SetFilteredCounts(query.Length>0||AttributeFilterActive||DateFilterActive||_gpsAreaFilterIds is not null);
-        if(preserveFaceAnchor&&!projectionChanged)return;
+        if(preserveFaceAnchor&&!projectionChanged)
+        {
+            // The same image IDs can be displayed in normal filtering and
+            // face review. Refresh the visibility mask even in that case.
+            UpdateGalleryFolderVisibility();
+            return;
+        }
         var faceAnchor=preserveFaceAnchor?CaptureGalleryAnchor():null;
         if (projectionChanged)
         {

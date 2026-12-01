@@ -210,7 +210,10 @@ public partial class MainWindow
     // no second tree walk with different hide semantics.
     private IReadOnlySet<long> GetGalleryHiddenFolderIds()
     {
-        if (!_appearance.HideCollapsedFolders)
+        // Reviewing a face group is a temporary gallery-only exception:
+        // every matching image must be available for explicit confirmation.
+        // Never modify the saved collapse option or the tree expansion state.
+        if (FaceReviewActive || !_appearance.HideCollapsedFolders)
             return new HashSet<long>();
         // A flat list has no expandable ancestors. Preserve the ORIGINAL
         // tree's collapsed state independently of the current projection.

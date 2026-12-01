@@ -76,6 +76,32 @@ internal static class PersonRegisterFlow
             tile.IsChecked=true;
             IReadOnlyCollection<long> Selected()=>(IReadOnlyCollection<long>)type.GetProperty("Selection")!.GetValue(panel)!;
             if(!Selected().SequenceEqual(new[]{unknown}))throw new Exception("Unknown person tile was not selectable.");
+            // A review identity bypasses the gallery's collapse mask without
+            // mutating the normal workspace or the saved tree settings.
+            var mainType=typeof(MainWindow);
+            var workspaceField=mainType.GetField("_peopleWorkspace",flags)!;
+            var registerField=mainType.GetField("_peopleRegister",flags)!;
+            var originalWorkspace=workspaceField.GetValue(main);
+            var originalRegister=registerField.GetValue(main);
+            var appearanceField=mainType.GetField("_appearance",flags)!;
+            var appearance=appearanceField.GetValue(main)!;
+            var hideProperty=appearance.GetType().GetProperty("HideCollapsedFolders")!;
+            var originalHide=hideProperty.GetValue(appearance);
+            try
+            {
+                hideProperty.SetValue(appearance,true);
+                workspaceField.SetValue(main,true);
+                registerField.SetValue(main,panel);
+                var hidden=(IReadOnlySet<long>)mainType.GetMethod("GetGalleryHiddenFolderIds",flags)!.Invoke(main,null)!;
+                if(hidden.Count!=0||!Equals(hideProperty.GetValue(appearance),true))
+                    throw new Exception("Face review must bypass collapsed folders without changing the saved option.");
+            }
+            finally
+            {
+                registerField.SetValue(main,originalRegister);
+                workspaceField.SetValue(main,originalWorkspace);
+                hideProperty.SetValue(appearance,originalHide);
+            }
             if(tiles.Children.OfType<ToggleButton>().Select(x=>x.Height).Distinct().Count()!=1)
                 throw new Exception("Review tiles must have a fixed common height.");
             Letter("A").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
