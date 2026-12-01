@@ -72,7 +72,8 @@ public sealed class FaceRegrouping(LocalDatabase database)
             var next=FaceVectorGrouping.ChooseOrCreate(db,tx,item.Model,item.Image,item.Vector,token,item.Id);
             id.Value=item.Id;person.Value=(object?)next??DBNull.Value;attach.ExecuteNonQuery();
             if(next is long target)changed.Add(target);
-            progress?.Invoke(++done,work.Count);
+            done++;
+            progress?.Invoke(done,work.Count);
         }
         cmd.CommandText="""
             DELETE FROM face_people WHERE tag_key IS NULL
