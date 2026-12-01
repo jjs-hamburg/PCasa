@@ -95,10 +95,10 @@ internal static class PersonCatalogUpgradeTests
         Check(review.Count==2&&review.Any(p=>p.PersonId==named&&p.Tag=="Anna")&&
             review.Any(p=>p.PersonId==unknown&&p.Tag is null),"Unified review queue");
         Check(filter.ImageIds(new[]{named},includePersonTags:true,reviewOnly:true).SetEquals(new[]{1L}),"Review excludes metadata-only images");
-        var vector=v.Select(x=>-x).ToArray();
+        var partialVector=v.Select(x=>-x).ToArray();
         catalog=new FaceCatalogRepository(db);
         Check(catalog.TryComplete(catalog.TryBegin(3)!,"test",new byte[32],
-            new[]{new FaceCatalogRepository.Observation(.1,.1,.5,.5,.9,vector)}),"Seed partial naming");
+            new[]{new FaceCatalogRepository.Observation(.1,.1,.5,.5,.9,partialVector)}),"Seed partial naming");
         var before=filter.ImageIds(new[]{unknown},reviewOnly:true);
         Check(before.SetEquals(new[]{2L,3L}),"Unknown group before partial naming");
         var namedTarget=new FacePersonOperations(db,tagConfirmed:true).NameSelected(unknown,new[]{2L},"Berta","Berta","",default);

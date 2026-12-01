@@ -437,8 +437,8 @@ internal sealed class PersonRegisterPanel : UserControl
                                 var details=new MenuItem{Header=UiLanguage.T("Name bearbeiten")};
                                 details.Click+=(_,_)=>PersonDetailsRequested?.Invoke(person.PersonId);menu.Items.Add(details);
                             }
-                            var review=new MenuItem{Header=UiLanguage.T(PendingOnly?"Zuordnung bestätigen":"Gesichter korrigieren")};
-                            review.Click+=(_,_)=>ReviewRequested?.Invoke(person.PersonId);menu.Items.Add(review);
+                            var reviewMenu=new MenuItem{Header=UiLanguage.T(PendingOnly?"Zuordnung bestätigen":"Gesichter korrigieren")};
+                            reviewMenu.Click+=(_,_)=>ReviewRequested?.Invoke(person.PersonId);menu.Items.Add(reviewMenu);
                         }
                         if(!review&&person.Tag is null && crop is not null)
                         {
