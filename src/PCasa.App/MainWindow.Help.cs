@@ -439,7 +439,7 @@ public partial class MainWindow
         _upgradeProgressWindow?.SetPhase("PCasa wird beendet …",lockCancel:true);
         static string Quote(string value)=>"'"+value.Replace("'","''",StringComparison.Ordinal)+"'";
         var language=UiLanguage.Current.Code=="en"?"en":"de";
-        var command=$"""
+        var command=$$"""
             $ErrorActionPreference='Stop'
             $watch=[System.Diagnostics.Stopwatch]::StartNew()
             $parent=Get-Process -Id {{Environment.ProcessId}} -ErrorAction SilentlyContinue
