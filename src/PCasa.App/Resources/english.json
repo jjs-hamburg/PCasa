@@ -1140,5 +1140,9 @@
   "Zu bestätigen": "To confirm",
   "Register": "Register",
   "Nur Ordner mit Treffern": "Only folders with matches",
-  "Galerie": "Gallery"
+  "Galerie": "Gallery",
+  "Upgrade wird vorbereitet …": "Preparing upgrade …",
+  "Installer wird überprüft …": "Verifying installer …",
+  "Laufende Schreibvorgänge werden abgeschlossen …": "Finishing active writes …",
+  "PCasa wird beendet …": "Closing PCasa …"
 }

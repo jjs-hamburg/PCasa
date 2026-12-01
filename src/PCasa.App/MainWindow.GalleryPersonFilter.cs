@@ -12,7 +12,25 @@ public partial class MainWindow
 {
     private readonly HashSet<long> _personFilterIds = new();
 
-    private Task OpenGalleryPersonFilterAsync()=>OpenPeopleWorkspaceAsync();
+    private async Task OpenGalleryPersonFilterAsync()
+    {
+        if(_shutdownStarted)return;
+        var dialog=new GalleryPersonFilterWindow(_database,_personFilterIds,
+            _appearance.PersonIndexByFamilyName,groupWrite:RunPersonGroupMutationAsync){Owner=this};
+        bool accepted=dialog.ShowDialog()==true;
+        foreach(var (source,target) in dialog.MergedGroups)
+            if(_personFilterIds.Remove(source))_personFilterIds.Add(target);
+        if(accepted)
+        {
+            _appearance.PersonIndexByFamilyName=dialog.ByFamilyName;
+            _personFilterIds.Clear();_personFilterIds.UnionWith(dialog.Selection);
+            if(_peopleWorkspace&&_peopleRegister is not null)
+                await _peopleRegister.ReplaceSelectionAsync(_personFilterIds);
+            await ChangeGalleryAttributeFilterAsync(_personFilterIds.Count==0?"None":"People",false,force:true);
+        }
+        else if(dialog.GroupsChanged&&!_shutdownStarted)await ApplyTagFilterAsync();
+        if(dialog.GroupsChanged&&_sidebarMode=="Tags")await RefreshTagSidebarAsync();
+    }
 
     private async Task RunPersonGroupMutationAsync(Action<FacePersonOperations,CancellationToken> mutation)
     {
@@ -33,6 +51,8 @@ internal sealed class GalleryPersonFilterWindow : Window
 {
     private readonly PersonRegisterPanel _panel;
     public bool ByFamilyName=>_panel.ByFamilyName;
+    public bool GroupsChanged=>_panel.GroupsChanged;
+    public IReadOnlyList<(long Source,long Target)> MergedGroups=>_panel.MergedGroups;
     public IReadOnlyCollection<long> Selection=>_panel.Selection;
     public GalleryPersonFilterWindow(LocalDatabase database,IEnumerable<long> selected,bool byFamily,
         bool singleSelection=false,Func<Action<FacePersonOperations,CancellationToken>,Task>? groupWrite=null,
@@ -165,8 +185,10 @@ internal sealed class PersonRegisterPanel : UserControl
         else root.Children.Add(_tiles);
         DrawAlphabet();
         SyncCount();SyncNav();
-        Loaded+=async (_,_)=>{if(IsVisible)await ReloadLettersAsync(preservePage:true);};
-        IsVisibleChanged+=async (_,_)=>{if(IsLoaded&&IsVisible&&!_closed)await ReloadLettersAsync(preservePage:true);};
+        // A modal filter and the embedded register share the same initial read.
+        // Loaded may occur before the parent is visible. The host also calls
+        // RefreshAsync explicitly when it reveals the register.
+        Loaded+=async (_,_)=>{if(!_embedded)await ReloadLettersAsync(preservePage:true);};
         if(registryOnly)_database.FaceMembershipCommitted+=OnRegisterMembershipChanged;
     }
     public void ClosePanel()
@@ -175,6 +197,12 @@ internal sealed class PersonRegisterPanel : UserControl
         _load?.Cancel();_load?.Dispose();_load=null;
     }
     public Task RefreshAsync()=>ReloadLettersAsync(preservePage:true);
+    public async Task ReplaceSelectionAsync(IEnumerable<long> ids)
+    {
+        var selection=ids.ToArray();
+        _selection.Clear();_selection.UnionWith(selection);SyncCount();
+        await ReloadLettersAsync(preservePage:true);
+    }
 
     private void OnRegisterMembershipChanged(IReadOnlyCollection<long> people)
     {
@@ -203,7 +231,7 @@ internal sealed class PersonRegisterPanel : UserControl
         var token=NewLoad();var sort=ByFamilyName;
         try
         {
-            var letters=await Task.Run(()=>new FacePersonFilter(_database).Letters(sort,token,includeRegisteredWithoutFaces:_singleSelection||_registryOnly,registryOnly:_registryOnly,pendingOnly:PendingOnly,ignoredPeopleOnly:_ignoredPeopleOnly),token);
+            var letters=await Task.Run(()=>new FacePersonFilter(_database).Letters(sort,token,includeRegisteredWithoutFaces:_singleSelection||_registryOnly,registryOnly:false,pendingOnly:PendingOnly,ignoredPeopleOnly:_ignoredPeopleOnly),token);
             if(token.IsCancellationRequested||_closed)return;
             _letters.Clear();
             foreach(var pair in letters)_letters.Add(pair.Key,pair.Value);
@@ -260,7 +288,7 @@ internal sealed class PersonRegisterPanel : UserControl
         {
             var page=await Task.Run(()=>
             {
-                var people=new FacePersonFilter(_database).Page(letter,sort,offset,token,includeRegisteredWithoutFaces:_singleSelection||_registryOnly,registryOnly:_registryOnly,pendingOnly:PendingOnly,ignoredPeopleOnly:_ignoredPeopleOnly);
+                var people=new FacePersonFilter(_database).Page(letter,sort,offset,token,includeRegisteredWithoutFaces:_singleSelection||_registryOnly,registryOnly:false,pendingOnly:PendingOnly,ignoredPeopleOnly:_ignoredPeopleOnly);
                 using var crops=new FacePreviewReader(_database);
                 var result=new List<(FacePersonFilter.Tile Person,BitmapSource? Crop)>();
                 foreach(var person in people)

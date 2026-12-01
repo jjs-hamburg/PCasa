@@ -10,7 +10,9 @@ internal sealed class UpdateDownloadWindow : Window
     private readonly TextBlock _status;
     private readonly ProgressBar _bar;
     private readonly CancellationTokenSource _cancel = new();
-    private bool _finished;
+    private bool _finished,_closed,_locked;
+    private long _lastProgressTick;
+    private int _progressQueued;
     private readonly Button _retry;
     private readonly Button _cancelButton;
     private TaskCompletionSource<bool>? _retryDecision;
@@ -68,13 +70,17 @@ internal sealed class UpdateDownloadWindow : Window
         content.Children.Add(actions);
         Closing += (_, e) =>
         {
+            if(_locked&&!_finished){e.Cancel=true;return;}
             if (!_finished) _cancel.Cancel();
             _retryDecision?.TrySetResult(false);
         };
+        Closed+=(_,_)=>_closed=true;
     }
 
     internal async Task<bool> AskRetryAsync(Exception failure)
     {
+        if(!Dispatcher.CheckAccess())
+            return await (await Dispatcher.InvokeAsync(()=>AskRetryAsync(failure)));
         if (_finished || _cancel.IsCancellationRequested) return false;
         _bar.IsIndeterminate = false;
         _status.Text = UiLanguage.T("Download unterbrochen. Die Verbindung kann erneut versucht werden.")
@@ -97,9 +103,34 @@ internal sealed class UpdateDownloadWindow : Window
         return retry && !_cancel.IsCancellationRequested;
     }
 
-    internal void Update(long transferred, long? total)
+    internal Task SetPhaseAsync(string phase)=>Dispatcher.InvokeAsync(()=>SetPhase(phase)).Task;
+
+    internal void SetPhase(string phase,bool lockCancel=false)
     {
-        if (_finished) return;
+        if(_finished||_closed)return;
+        _locked=lockCancel;
+        _cancelButton.IsEnabled=!lockCancel;
+        _status.Text=UiLanguage.T(phase);
+        _bar.IsIndeterminate=true;
+        Interlocked.Exchange(ref _lastProgressTick,0);
+    }
+
+    internal void Update(long transferred,long? total)
+    {
+        var now=Environment.TickCount64;
+        if(total!=transferred&&now-Interlocked.Read(ref _lastProgressTick)<250)return;
+        if(Interlocked.Exchange(ref _progressQueued,1)!=0)return;
+        Interlocked.Exchange(ref _lastProgressTick,now);
+        _=Dispatcher.BeginInvoke(new Action(()=>
+        {
+            Interlocked.Exchange(ref _progressQueued,0);
+            RenderProgress(transferred,total);
+        }),System.Windows.Threading.DispatcherPriority.Normal);
+    }
+
+    private void RenderProgress(long transferred, long? total)
+    {
+        if (_finished||_closed||_locked) return;
         if (total is > 0)
         {
             _bar.IsIndeterminate = false;
@@ -114,8 +145,9 @@ internal sealed class UpdateDownloadWindow : Window
 
     internal void Finish()
     {
-        _finished = true;
-        Close();
+        if(_finished)return;
+        _finished=true;
+        if(!_closed)Close();
         _cancel.Dispose();
     }
 }

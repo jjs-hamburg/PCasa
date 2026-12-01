@@ -290,6 +290,12 @@ public partial class MainWindow
             BeginVisibleManualOperation(key, title, ids.Length);
             _ = ObserveGalleryRotationAsync(completion, key, ids, title);
         }
+        else if(key.StartsWith("face:analysis:",StringComparison.Ordinal))
+        {
+            var record=new DurablePackageJournal(_database).Pending().FirstOrDefault(p=>p.Key==key);
+            if(record is not null&&System.Text.Json.JsonSerializer.Deserialize<FaceAnalysisScheduler.Recipe>(record.Payload) is {Manual:true} face)
+                ObserveFacePresentation(key,completion,face.Directory);
+        }
         else if (key.StartsWith("catalog:complete-scan:", StringComparison.Ordinal) ||
                  key.StartsWith("catalog:scan-all:", StringComparison.Ordinal))
         {

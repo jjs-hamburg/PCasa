@@ -48,7 +48,25 @@ internal static class FaceSchedulerAdmissionTests
         await idleStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
         try
         {
-            await jobs.EnqueueAsync(root,true,true).WaitAsync(TimeSpan.FromSeconds(15));
+            string? admittedKey=null;
+            Task? admittedCompletion=null;
+            var progress=new System.Collections.Concurrent.ConcurrentQueue<SchedulerJobSnapshot>();
+            void Capture(SchedulerJobSnapshot snapshot)
+            {
+                if(snapshot.Key.StartsWith("face:analysis:",StringComparison.Ordinal))progress.Enqueue(snapshot);
+            }
+            scheduler.ProgressChanged+=Capture;
+            try
+            {
+                await jobs.EnqueueAsync(root,true,true,accepted:(key,completion)=>
+                {admittedKey=key;admittedCompletion=completion;}).WaitAsync(TimeSpan.FromSeconds(15));
+                Check(admittedKey is not null&&admittedCompletion?.IsCompletedSuccessfully==true,
+                    "Presenter receives the same durable identity and completion");
+                Check(progress.Any(x=>x.Key==admittedKey&&x.Phase=="Gesichtserkennung"&&x.Processed==0&&x.Priority==SchedulerPriority.ManualAction)&&
+                    progress.Any(x=>x.Key==admittedKey&&x.Phase=="Gesichtserkennung"&&x.Processed==1),
+                    "Face analysis publishes initial and real processed progress to scheduler");
+            }
+            finally{scheduler.ProgressChanged-=Capture;}
             Check(!idle.IsCompleted,"Manual face analysis overtakes running inventory");
         }
         finally{releaseIdle.TrySetResult();}

@@ -22,58 +22,28 @@ public partial class MainWindow
     private bool _checkingForUpdates;
     private bool _updateDownloadActive;
 
-    // Downloading a verified installer over a slow link should not compete
-    // with running NAS scans, thumbnail building or source availability probes.
-    // Preserve each durable scheduler job's exact cursor for user cancellation.
-    private async Task<IReadOnlyList<string>> PauseReadsForUpdateAsync()
+    private UpdateDownloadWindow? _upgradeProgressWindow;
+    private string? _pendingUpgradeInstaller;
+
+    // Suspend new background admissions only. Never persist an update's
+    // transient suspension as a user pause. Normal shutdown owns draining.
+    private void SuspendUpdateAdmissions()
     {
-        _updateDownloadActive = true;
+        _updateDownloadActive=true;
         _backgroundDebounceTimer?.Stop();
         _backgroundMonitorRefreshTimer?.Stop();
         _cacheMaintenanceTimer?.Stop();
-        _backgroundCurrentScanCancellation?.Cancel();
-        _initialScanCancellation?.Cancel();
-        _browseCacheCancellation?.Cancel();
-        _cacheMaintenanceCancellation?.Cancel();
-
-        var pausedByUpdate = new List<string>();
-        try
-        {
-            foreach (var job in _scheduler.Snapshot().Where(job =>
-                         (job.State is SchedulerJobState.Queued or
-                             SchedulerJobState.Running or SchedulerJobState.YieldRequested) &&
-                         (job.WorkKind is SchedulerWorkKind.CatalogScan or
-                             SchedulerWorkKind.InitialImport)))
-            {
-                if (await _scheduler.PauseDurableTaskAsync(job.Key))
-                    pausedByUpdate.Add(job.Key);
-            }
-            return pausedByUpdate;
-        }
-        catch
-        {
-            ResumeReadsAfterCanceledUpdate(pausedByUpdate);
-            throw;
-        }
     }
 
-    private void ResumeReadsAfterCanceledUpdate(IReadOnlyList<string> pausedByUpdate)
+    private void ResumeUpdateAdmissions()
     {
-        foreach (var key in pausedByUpdate)
-        {
-            try { _scheduler.ResumeDurableTask(key); }
-            catch (Exception ex) { PCasaDiagnostics.Write("Update.ResumeReads", ex); }
-        }
-        _updateDownloadActive = false;
-        if (!_shutdownStarted && !Dispatcher.HasShutdownStarted)
-        {
-            _backgroundMonitorRefreshTimer?.Start();
-            _cacheMaintenanceTimer?.Start();
-            if (_backgroundPending.Count > 0 &&
-                _backgroundScanSettings?.Enabled == true)
-                _backgroundDebounceTimer?.Start();
-            QueuePendingInitialScans();
-        }
+        _updateDownloadActive=false;
+        if(_shutdownStarted||Dispatcher.HasShutdownStarted)return;
+        _backgroundMonitorRefreshTimer?.Start();
+        _cacheMaintenanceTimer?.Start();
+        if(_backgroundPending.Count>0&&_backgroundScanSettings?.Enabled==true)
+            _backgroundDebounceTimer?.Start();
+        QueuePendingInitialScans();
     }
 
     private static HttpClient CreateReleaseClient()
@@ -229,42 +199,37 @@ public partial class MainWindow
             {
                 // Only truly unsaved edits may prevent a controlled close.
                 if (_viewerOpen && !ConfirmCropExit()) return;
-                var paused = await PauseReadsForUpdateAsync();
-                var installerStarted = false;
+                var window=new UpdateDownloadWindow(this,latest.Value.ToString());
+                _upgradeProgressWindow=window;
+                window.SetPhase("Upgrade wird vorbereitet …");
+                window.Show();
+                SuspendUpdateAdmissions();
                 try
                 {
-                var downloaded = await DownloadVerifiedInstallerAsync(
-                    latest.Value.ToString(), installerUrl, installerDigest, installerBytes);
-                if (downloaded is not null)
-                {
-                    // PowerShell is used only as an OS launcher. It waits for
-                    // THIS process to release the SQLite catalog/scheduler
-                    // before opening the downloaded, hash-verified installer.
-                    var quoted = downloaded.Replace("'", "''", StringComparison.Ordinal);
-                    var language = UiLanguage.Current.Code == "en" ? "en" : "de";
-                    var command = $"Wait-Process -Id {Environment.ProcessId} -ErrorAction SilentlyContinue; " +
-                        $"Start-Process -FilePath '{quoted}' -ArgumentList '/SILENT /SUPPRESSMSGBOXES /NORESTART /PCASAUPGRADE /LANG={language}'";
-                    var start = new ProcessStartInfo("powershell.exe")
-                    {
-                        UseShellExecute = false,
-                        CreateNoWindow = true
-                    };
-                    start.ArgumentList.Add("-NoProfile");
-                    start.ArgumentList.Add("-NonInteractive");
-                    start.ArgumentList.Add("-WindowStyle");
-                    start.ArgumentList.Add("Hidden");
-                    start.ArgumentList.Add("-Command");
-                    start.ArgumentList.Add(command);
-                    using var helper = Process.Start(start) ??
-                        throw new IOException("PCasa update launcher could not be started.");
-                    installerStarted = true;
+                    _pendingUpgradeInstaller=await DownloadVerifiedInstallerAsync(
+                        latest.Value.ToString(),installerUrl,installerDigest,installerBytes,window);
+                    if(_pendingUpgradeInstaller is null)return;
+                    // Closing still owns the unsaved-edit review. A rejected
+                    // close must never leave a launcher waiting for a later exit.
+                    if(_cropSavePending)return;
+                    window.SetPhase("Laufende Schreibvorgänge werden abgeschlossen …",lockCancel:true);
                     Close();
-                }
                 }
                 finally
                 {
-                    if (!installerStarted)
-                        ResumeReadsAfterCanceledUpdate(paused);
+                    if(!_shutdownStarted)
+                    {
+                        var abandoned=_pendingUpgradeInstaller;
+                        _pendingUpgradeInstaller=null;
+                        _upgradeProgressWindow=null;
+                        window.Finish();
+                        if(abandoned is not null)
+                        {
+                            try{File.Delete(abandoned);}
+                            catch(IOException ex){PCasaDiagnostics.Write("Update.Cleanup",ex);}
+                        }
+                        ResumeUpdateAdmissions();
+                    }
                 }
             }
         }
@@ -289,14 +254,31 @@ public partial class MainWindow
     }
 
     private async Task<string?> DownloadVerifiedInstallerAsync(
-        string version, string url, string expectedDigest, long expectedBytes)
+        string version,string url,string expectedDigest,long expectedBytes,
+        UpdateDownloadWindow? existingWindow=null)
     {
-        var downloadWindow = new UpdateDownloadWindow(this, version);
+        var downloadWindow=existingWindow??new UpdateDownloadWindow(this,version);
+        if(existingWindow is null)downloadWindow.Show();
+        try
+        {
+            return await Task.Run(()=>DownloadInstallerWorkerAsync(
+                version,url,expectedDigest,expectedBytes,downloadWindow));
+        }
+        finally
+        {
+            if(existingWindow is null)downloadWindow.Finish();
+        }
+    }
+
+    private async Task<string?> DownloadInstallerWorkerAsync(
+        string version,string url,string expectedDigest,long expectedBytes,UpdateDownloadWindow downloadWindow)
+    {
+        var watch=Stopwatch.StartNew();
+        await downloadWindow.SetPhaseAsync("Installer wird heruntergeladen …");
         var folder = Path.Combine(Path.GetTempPath(), "PCasa-Updates");
         var filename = "PCasa-Setup-" + version + "-" + Guid.NewGuid().ToString("N") + ".exe";
         var destination = Path.Combine(folder, filename);
         var partial = destination + ".part";
-        downloadWindow.Show();
         var automaticRetryCount = 0;
         try
         {
@@ -389,7 +371,11 @@ public partial class MainWindow
                     }
                 }
             downloadWindow.Cancellation.ThrowIfCancellationRequested();
-            await using (var verify = File.OpenRead(partial))
+            PCasaDiagnostics.WriteMessage("Update.Download",$"Download complete in {watch.ElapsedMilliseconds} ms.");
+            var verification=Stopwatch.StartNew();
+            await downloadWindow.SetPhaseAsync("Installer wird überprüft …");
+            await using (var verify = new FileStream(partial,FileMode.Open,FileAccess.Read,FileShare.Read,
+                131072,FileOptions.Asynchronous|FileOptions.SequentialScan))
             {
                 var actual = Convert.ToHexString(await SHA256.HashDataAsync(
                     verify, downloadWindow.Cancellation));
@@ -398,6 +384,7 @@ public partial class MainWindow
                     throw new CryptographicException("Installer SHA-256 verification failed.");
             }
             File.Move(partial, destination);
+            PCasaDiagnostics.WriteMessage("Update.Verify",$"SHA-256 verified in {verification.ElapsedMilliseconds} ms.");
                 return destination;
                 }
                 catch (Exception ex) when (
@@ -417,6 +404,7 @@ public partial class MainWindow
                         var retryDelay = TimeSpan.FromSeconds(
                             Math.Min(8, 1 << automaticRetryCount));
                         automaticRetryCount++;
+                        await downloadWindow.SetPhaseAsync("Installer wird heruntergeladen …");
                         await Task.Delay(retryDelay, downloadWindow.Cancellation);
                         continue;
                     }
@@ -436,12 +424,78 @@ public partial class MainWindow
         }
         finally
         {
-            downloadWindow.Finish();
             try { if (File.Exists(partial)) File.Delete(partial); }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
         }
     }
+    // Start only once the real shutdown has been accepted and its critical
+    // work has settled. The helper survives this process and waits for the
+    // exact PID, including WPF/CEF cleanup, before launching the same installer.
+    private void StartUpgradeHandoff()
+    {
+        if(_pendingUpgradeInstaller is not { } downloaded)return;
+        _pendingUpgradeInstaller=null;
+        _upgradeProgressWindow?.SetPhase("PCasa wird beendet …",lockCancel:true);
+        static string Quote(string value)=>"'"+value.Replace("'","''",StringComparison.Ordinal)+"'";
+        var language=UiLanguage.Current.Code=="en"?"en":"de";
+        var command=$"""
+            $ErrorActionPreference='Stop'
+            $watch=[System.Diagnostics.Stopwatch]::StartNew()
+            $parent=Get-Process -Id {{Environment.ProcessId}} -ErrorAction SilentlyContinue
+            $form=$null
+            try {
+                if ($parent -and -not $parent.HasExited) {
+                    Add-Type -AssemblyName System.Windows.Forms
+                    Add-Type -AssemblyName System.Drawing
+                    $form=New-Object System.Windows.Forms.Form
+                    $form.Text='PCasa – Upgrade'
+                    $form.ClientSize=New-Object System.Drawing.Size(440,92)
+                    $form.StartPosition='CenterScreen'
+                    $form.FormBorderStyle='FixedDialog'
+                    $form.ControlBox=$false
+                    $label=New-Object System.Windows.Forms.Label
+                    $label.Text={{Quote(UiLanguage.T("PCasa wird beendet …"))}}
+                    $label.SetBounds(14,14,410,24)
+                    $bar=New-Object System.Windows.Forms.ProgressBar
+                    $bar.Style='Marquee'
+                    $bar.SetBounds(14,46,410,16)
+                    $form.Controls.Add($label)
+                    $form.Controls.Add($bar)
+                    $timer=New-Object System.Windows.Forms.Timer
+                    $timer.Interval=150
+                    $timer.Add_Tick({
+                        if ($parent.HasExited) {
+                            $timer.Stop()
+                            $form.Close()
+                        }
+                    })
+                    $timer.Start()
+                    [void]$form.ShowDialog()
+                    $timer.Dispose()
+                }
+            } catch {
+                # A failure of the optional handoff presentation must not
+                # skip the process wait or the already verified installation.
+            }
+            if ($parent -and -not $parent.HasExited) { $parent.WaitForExit() }
+            if ($form) { $form.Dispose() }
+            try {
+                Add-Content -LiteralPath {{Quote(PCasaDiagnostics.LogPath)}} -Value ("[Update.Handoff] Parent exit wait: "+$watch.ElapsedMilliseconds+" ms") -Encoding UTF8
+            } catch {}
+            Start-Process -FilePath {{Quote(downloaded)}} -ArgumentList '/SILENT /SUPPRESSMSGBOXES /NORESTART /PCASAUPGRADE /LANG={{language}}'
+            """;
+        var start=new ProcessStartInfo("powershell.exe"){UseShellExecute=false,CreateNoWindow=true};
+        start.ArgumentList.Add("-NoProfile");
+        start.ArgumentList.Add("-NonInteractive");
+        start.ArgumentList.Add("-STA");
+        start.ArgumentList.Add("-WindowStyle");start.ArgumentList.Add("Hidden");
+        start.ArgumentList.Add("-EncodedCommand");
+        start.ArgumentList.Add(Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(command)));
+        using var helper=Process.Start(start)??throw new IOException("PCasa update launcher could not be started.");
+        PCasaDiagnostics.WriteMessage("Update.Handoff","Verified installer launcher started.");
+    }
+
 }
 
 /// <summary>

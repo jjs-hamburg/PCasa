@@ -12,6 +12,7 @@ public partial class MainWindow
     // The existing gallery index already carries GPS, tag and RAW flags.
     // No second catalog query, scan, index or projection is introduced.
     private string CurrentAttributeFilter =>
+        !_peopleWorkspace&&_personFilterIds.Count>0 ? "People" :
         DateFilterActive ? "Date" :
         _appearance.GalleryAttributeFilter is "Gps" or "Tags" or "Raw" or "Video" or "ImportError"
             ? _appearance.GalleryAttributeFilter : "None";

@@ -254,12 +254,13 @@ public partial class MainWindow
         // of this ONE gallery projection; its inversion complements only
         // that property, not the independent WAS/WO/NOT search.
         if (recognizedImageIds is not null)
-            scope = scope.Where(image => recognizedImageIds.Contains(image.ImageId)).ToArray();
+            scope = scope.Where(image => recognizedImageIds.Contains(image.ImageId)!=
+                (!_peopleWorkspace&&_appearance.GalleryAttributeFilterInverted)).ToArray();
         if (DateFilterActive)
             scope = GalleryFolderOrdering.FilterDateRange(scope, _galleryDateField,
                 _galleryDateFrom!.Value, _galleryDateUntil,
                 _appearance.GalleryAttributeFilterInverted);
-        else if (CurrentAttributeFilter!="None")
+        else if (CurrentAttributeFilter is not ("None" or "People"))
             scope = scope.Where(image => AttributeFilterMatches(
                 image, CurrentAttributeFilter,
                 _appearance.GalleryAttributeFilterInverted)).ToArray();

@@ -164,7 +164,8 @@ public partial class MainWindow
             await Task.Run(async ()=>
             {
                 if(ValidateFaceFolderTarget(target)&&_faceCatalog.ReadPolicy().IsEnabled(target.Path))
-                    await _faceJobs.EnqueueAsync(target.Path,true,true);
+                    await _faceJobs.EnqueueAsync(target.Path,true,true,accepted:(key,completion)=>
+                        _=Dispatcher.BeginInvoke(new Action(()=>ObserveFacePresentation(key,completion,target.Path))));
             });
         }
         catch(OperationCanceledException){}
@@ -173,6 +174,25 @@ public partial class MainWindow
             PCasaDiagnostics.Write("Face.ManualAdmission",ex);
             if(!_shutdownStarted)PcasaDialog.Show(this,ex.Message,"PCasa",
                 MessageBoxButton.OK,MessageBoxImage.Error);
+        }
+    }
+
+    private void ObserveFacePresentation(string key,Task completion,string? directory)
+    {
+        if(_shutdownStarted||Dispatcher.HasShutdownStarted||completion.IsCompleted)return;
+        if(_visibleManualOperations.ContainsKey(key))return;
+        BeginVisibleManualOperationForDirectory(key,"Gesichtserkennung",0,directory);
+        _=FinishFacePresentationAsync(key,completion);
+    }
+
+    private async Task FinishFacePresentationAsync(string key,Task completion)
+    {
+        try{await completion;}
+        catch(OperationCanceledException){}
+        catch(Exception ex){PCasaDiagnostics.Write("Face.Presentation",ex);}
+        finally
+        {
+            if(!Dispatcher.HasShutdownStarted)EndVisibleManualOperation(key);
         }
     }
 

@@ -561,7 +561,7 @@
                         <MenuItem Header="{loc:Tr Key='Ordnermanager'}"
                                   Click="BrowseFolderManager_Click"/>
                         <MenuItem x:Name="PersonRegisterMenuItem" Header="{loc:Tr Key='Personenregister'}"
-                                  Click="PersonRegister_Click"/>
+                                  Visibility="Collapsed" Click="PersonRegister_Click"/>
                         <MenuItem x:Name="CardDavOptionsMenuItem" Header="CardDAV"
                                   Click="CardDavOptions_Click"/>
                         <MenuItem x:Name="GedcomOptionsMenuItem" Header="GEDCOM"
@@ -729,7 +729,7 @@
                                               IsCheckable="True" Click="GalleryAttributeFilterOption_Click"/>
                                     <MenuItem x:Name="GalleryAttributeDateMenu" Header="{loc:Tr Key='Datum'}" Tag="Date"
                                               IsCheckable="True" Click="GalleryAttributeFilterOption_Click"/>
-                                    <MenuItem x:Name="GalleryAttributePeopleMenu" Visibility="Collapsed" Header="{loc:Tr Key='Personen'}" Tag="People"
+                                    <MenuItem x:Name="GalleryAttributePeopleMenu" Header="{loc:Tr Key='Personen'}" Tag="People"
                                               IsCheckable="True" Click="GalleryAttributeFilterOption_Click"/>
                                     <MenuItem x:Name="GalleryAttributeImportErrorMenu" Header="{loc:Tr Key='Einlesefehler'}" Tag="ImportError"
                                               IsCheckable="True" Click="GalleryAttributeFilterOption_Click"/>

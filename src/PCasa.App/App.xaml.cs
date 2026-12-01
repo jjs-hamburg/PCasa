@@ -210,11 +210,15 @@ public partial class App : Application
         // the Windows kill-on-close job is the final crash-safe fallback.
         try
         {
+            var exitWatch=Stopwatch.StartNew();
             ExifToolProcessRegistry.StopAll();
+            PCasaDiagnostics.WriteMessage("Shutdown.ExitMetadata",$"Final metadata cleanup: {exitWatch.ElapsedMilliseconds} ms.");
+            exitWatch.Restart();
             // GPS uses the open-source CEF engine only if its panel was opened.
             // Shutdown after WPF closes the owned map browser, not on every
             // incidental sidebar switch.
             if (CefSharp.Cef.IsInitialized is true) CefSharp.Cef.Shutdown();
+            PCasaDiagnostics.WriteMessage("Shutdown.Cef",$"CEF shutdown: {exitWatch.ElapsedMilliseconds} ms.");
         }
         finally
         {

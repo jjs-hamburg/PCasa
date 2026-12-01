@@ -262,7 +262,7 @@ public partial class MainWindow
         // applies the disabled visual state to every child and makes
         // the folder tree unreadable while the shutdown dialog is shown.
         MainLayout.IsHitTestVisible = false;
-        if (busy)
+        if (busy&&_upgradeProgressWindow is null)
         {
             _shutdownProgressWindow = new ShutdownProgressWindow { Owner = this };
             _shutdownProgressWindow.Show();
@@ -289,6 +289,7 @@ public partial class MainWindow
             }
             await Task.Run(async () =>
             {
+                var stage=System.Diagnostics.Stopwatch.StartNew();
                 // The one scheduler cancels all jobs and journals completed
                 // durable steps. A non-cancellable NAS directory READ may still
                 // be blocked inside Windows for minutes, however. Never keep
@@ -296,6 +297,8 @@ public partial class MainWindow
                 // Active manual mutations / native metadata writers DO require
                 // the normal full drain, to protect originals and package steps.
                 await _scheduler.PrepareGracefulShutdownAsync();
+                PCasaDiagnostics.WriteMessage("Shutdown.Drain",$"Scheduler drain: {stage.ElapsedMilliseconds} ms.");
+                stage.Restart();
                 var criticalWorkActive = ExifToolKeywordWriter.HasActiveWrites ||
                     _scheduler.Snapshot().Any(job =>
                         job.WorkKind == SchedulerWorkKind.Catalog &&
@@ -347,8 +350,11 @@ public partial class MainWindow
                     // Full drain for active source edits; otherwise no native
                     // source writer is active and read-only ExifTool children
                     // can be stopped even when an OS probe remains blocked.
+                    PCasaDiagnostics.WriteMessage("Shutdown.Dispose",$"Scheduler/runtime disposal: {stage.ElapsedMilliseconds} ms.");
+                    stage.Restart();
                     ExifToolProcessRegistry.StopAll();
                     ExifToolKeywordWriter.StopAll();
+                    PCasaDiagnostics.WriteMessage("Shutdown.Native",$"Native metadata cleanup: {stage.ElapsedMilliseconds} ms.");
                 }
             });
         }
@@ -371,7 +377,18 @@ public partial class MainWindow
             _shutdownProgressWindow = null;
             _shutdownFinished = true;
             if (!Dispatcher.HasShutdownStarted)
+            {
+                try{StartUpgradeHandoff();}
+                catch(Exception ex)
+                {
+                    PCasaDiagnostics.Write("Update.Handoff",ex);
+                    _upgradeProgressWindow?.Finish();
+                    PcasaDialog.Show(this,ex.Message,"PCasa",MessageBoxButton.OK,MessageBoxImage.Error);
+                }
+                _upgradeProgressWindow?.Finish();
+                _upgradeProgressWindow=null;
                 Close();
+            }
         }
     }
 

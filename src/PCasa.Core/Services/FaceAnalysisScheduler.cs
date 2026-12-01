@@ -53,7 +53,7 @@ public sealed class FaceAnalysisScheduler
     // A manual request may overtake an idle recipe for the same directory.
     // The catalog receipts prevent duplicate inference of committed images.
     public Task EnqueueAsync(string? directory, bool recursive, bool manual,
-        CancellationToken token = default)
+        CancellationToken token = default,Action<string,Task>? accepted=null)
     {
         if (manual && directory is null)
             throw new ArgumentException("Manual face analysis requires a directory.",nameof(directory));
@@ -76,9 +76,11 @@ public sealed class FaceAnalysisScheduler
             if(_catalog.Pending(0,1,recipe.Directory,recipe.Recursive,
                 includeFailed:manual).Count==0)return Task.CompletedTask;
             var key = "face:analysis:" + Guid.NewGuid().ToString("N");
-            return _scheduler.EnqueueDurableRecipeAsync(key,RecipeType,payload,
+            var completion=_scheduler.EnqueueDurableRecipeAsync(key,RecipeType,payload,
                 manual ? SchedulerPriority.ManualAction : SchedulerPriority.Idle,
                 SchedulerWorkKind.CatalogScan,token);
+            accepted?.Invoke(key,completion);
+            return completion;
         }
     }
 
@@ -100,6 +102,7 @@ public sealed class FaceAnalysisScheduler
         long cursor=0;
         int processed=0;
         int failed=0,completed=0,detectedFaces=0,skipped=0;
+        _scheduler.ReportProgress(key,"Gesichtserkennung",0,0,recipe.Directory);
         // Limit automatic work to one page per idle admission, leaving
         // opportunities for the existing continuous inventory review.
         // Manual P0 work covers the requested scope.
@@ -149,7 +152,7 @@ public sealed class FaceAnalysisScheduler
                 }
                 cursor=ticket.ImageId;
                 processed++;
-                _scheduler.ReportProgress(key,"face-analysis",processed,
+                _scheduler.ReportProgress(key,"Gesichtserkennung",processed,
                     recipe.Manual?0:page.Count,ticket.LocalPath);
             }
             if(!recipe.Manual)break;

@@ -19,7 +19,7 @@ public partial class MainWindow
         bool InvertSearch,bool CurrentFolder,bool TreeScope,bool GalleryScope,string? SearchRoot,
         string Attribute,bool InvertAttribute,DateTime? From,DateTime? Until,
         GalleryDateParts Start,GalleryDateParts? End,GallerySortField DateField,HashSet<long>? Gps,
-        GallerySearchNavigationSession SearchSession,long[] Selection,
+        GallerySearchNavigationSession SearchSession,long[] Selection,long[] PersonSelection,
         (long ImageId,double RelativeY)? Anchor,long? Folder,double Scroll);
 
     private WorkspaceNavigation CaptureWorkspaceNavigation()=>new(TagSearchBox.Text,_registryExactTagQuery,
@@ -27,7 +27,7 @@ public partial class MainWindow
         GalleryViewFilterToggle.IsChecked==true,_searchRootPath,_appearance.GalleryAttributeFilter,
         _appearance.GalleryAttributeFilterInverted,_galleryDateFrom,_galleryDateUntil,
         _galleryDateStartParts,_galleryDateEndParts,_galleryDateField,_gpsAreaFilterIds,
-        _tagSearchNavigation,_selectedImageIds.ToArray(),CaptureGalleryAnchor(),_activePhotoFolderId,
+        _tagSearchNavigation,_selectedImageIds.ToArray(),_personFilterIds.ToArray(),CaptureGalleryAnchor(),_activePhotoFolderId,
         BrowseScrollViewer.VerticalOffset);
 
     private void RestoreWorkspaceFilters(WorkspaceNavigation? state)
@@ -76,6 +76,7 @@ public partial class MainWindow
         await SwitchWorkspaceAsync(true);
         PeopleRegisterRadio.IsChecked=true;
         ApplyFolderViewVisibility();
+        if(_peopleRegister is not null)await _peopleRegister.RefreshAsync();
     }
 
     private void EnsurePeopleRegister()
@@ -120,8 +121,10 @@ public partial class MainWindow
             _personFilterIds.Clear();
             if(people&&_peopleRegister is not null)_personFilterIds.UnionWith(_peopleRegister.Selection);
             var state=people?_peopleWorkspaceNavigation:_normalWorkspaceNavigation;
+            if(!people&&state is not null)_personFilterIds.UnionWith(state.PersonSelection);
             RestoreWorkspaceFilters(state);
             ApplyFolderViewVisibility();UpdateSearchFolderToolbarWidth();
+            if(PeopleRegisterVisible&&_peopleRegister is not null)await _peopleRegister.RefreshAsync();
             await ApplyTagFilterAsync();
             if(state is not null)
             {
@@ -162,10 +165,11 @@ public partial class MainWindow
         catch(Exception ex){PCasaDiagnostics.Write("Gallery.PeopleSelection",ex);}
     }
 
-    private void PeopleSidebar_Changed(object sender,RoutedEventArgs e)
+    private async void PeopleSidebar_Changed(object sender,RoutedEventArgs e)
     {
         if(!_browseInitialized||_switchingWorkspaceMode||!_peopleWorkspace)return;
         ApplyFolderViewVisibility();UpdateSearchFolderToolbarWidth();
+        if(PeopleRegisterVisible&&_peopleRegister is not null)await _peopleRegister.RefreshAsync();
     }
 
     private void MatchingFolders_Changed(object sender,RoutedEventArgs e)

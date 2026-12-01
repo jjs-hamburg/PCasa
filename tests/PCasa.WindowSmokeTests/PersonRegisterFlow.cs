@@ -1,0 +1,95 @@
+using System.IO;
+using System.Reflection;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Threading;
+using PCasa.App;
+using PCasa.App.Data;
+
+internal static class PersonRegisterFlow
+{
+    internal static void Run(MainWindow main)
+    {
+        if(main.FindName("GalleryAttributePeopleMenu") is not MenuItem {Visibility:Visibility.Visible}||
+            main.FindName("PersonRegisterMenuItem") is not MenuItem {Visibility:Visibility.Collapsed})
+            throw new Exception("Person filter must stay available; old Options register must disappear.");
+        var root=Path.Combine(Path.GetTempPath(),"pcasa-register-smoke-"+Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        var db=new LocalDatabase(Path.Combine(root,"catalog.db"));
+        db.Initialize();
+        var folders=new FolderRepository(db);folders.Add(root);
+        var owner=folders.GetAll().Single().Id;
+        var catalog=new FaceCatalogRepository(db);
+        catalog.SetFolderEnabled(owner,root,true);
+        using(var c=db.OpenConnection())
+        for(int i=1;i<=2;i++)
+        {
+            using var cmd=c.CreateCommand();
+            cmd.CommandText="""
+                INSERT INTO images(id,folder_id,local_path,canonical_path,file_name,extension,
+                    file_size,modified_utc_ticks,width,height,thumbnail_path,indexed_utc)
+                VALUES($id,$owner,$path,$path,$name,'.jpg',1,1,100,100,'','now')
+                """;
+            cmd.Parameters.AddWithValue("$id",i);cmd.Parameters.AddWithValue("$owner",owner);
+            cmd.Parameters.AddWithValue("$path",Path.Combine(root,i+".jpg"));
+            cmd.Parameters.AddWithValue("$name",i+".jpg");cmd.ExecuteNonQuery();
+            var vector=Enumerable.Repeat(i==1?1f/16:-1f/16,256).ToArray();
+            if(!catalog.TryComplete(catalog.TryBegin(i)!,"test",new byte[32],
+                new[]{new FaceCatalogRepository.Observation(.1,.1,.5,.5,.9,vector)}))
+                throw new Exception("Failed to seed recognized face.");
+        }
+        var ops=new FacePersonOperations(db);
+        var people=ops.People(known:false);
+        if(people.Count!=2)throw new Exception("Fixture needs two independent people.");
+        var known=ops.Register("Anna","Anna","Meyer",people[0].Id);
+        var unknown=people[1].Id;
+        var host=new Window{Owner=main,Width=320,Height=600,ShowInTaskbar=false};
+        var type=typeof(MainWindow).Assembly.GetType("PCasa.App.PersonRegisterPanel")!;
+        var panel=(UserControl)Activator.CreateInstance(type,
+            new object?[]{db,Array.Empty<long>(),false,host,false,null,true,0,null,true})!;
+        host.Content=panel;
+        const BindingFlags flags=BindingFlags.Instance|BindingFlags.NonPublic;
+        var alphabet=(UniformGrid)type.GetField("_alphabet",flags)!.GetValue(panel)!;
+        var tiles=(UniformGrid)type.GetField("_tiles",flags)!.GetValue(panel)!;
+        var close=type.GetMethod("ClosePanel")!;
+        Button Letter(string value)=>alphabet.Children.OfType<Button>().Single(b=>Equals(b.Content,value));
+        try
+        {
+            host.Show();
+            var load=(Task)type.GetMethod("RefreshAsync")!.Invoke(panel,null)!;
+            PumpUntil(()=>load.IsCompleted,"Register refresh did not complete.");
+            load.GetAwaiter().GetResult();
+            if(!Letter("A").IsEnabled||!Letter("?").IsEnabled)
+                throw new Exception("Visible register does not enable known and unknown letters.");
+            Letter("?").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            PumpUntil(()=>tiles.Children.OfType<ToggleButton>().Any(),"Unknown face tile did not render.");
+            var tile=tiles.Children.OfType<ToggleButton>().Single();
+            tile.IsChecked=true;
+            var selected=(IReadOnlyCollection<long>)type.GetProperty("Selection")!.GetValue(panel)!;
+            if(!selected.Contains(unknown))throw new Exception("Unknown person tile was not selectable.");
+            Letter("A").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            PumpUntil(()=>tiles.Children.OfType<ToggleButton>().Any(),"Named face tile did not render.");
+            tiles.Children.OfType<ToggleButton>().Single().IsChecked=true;
+            if(!selected.Contains(known))throw new Exception("Known person tile was not selectable.");
+        }
+        finally
+        {
+            close.Invoke(panel,null);host.Close();
+        }
+        Console.WriteLine("PASS: Real register alphabet, known/unknown tiles and selection; original filter retained.");
+    }
+
+    private static void PumpUntil(Func<bool> ready,string error)
+    {
+        var deadline=DateTime.UtcNow.AddSeconds(15);
+        while(!ready()&&DateTime.UtcNow<deadline)
+        {
+            var frame=new DispatcherFrame();
+            Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.Background,new Action(()=>frame.Continue=false));
+            Dispatcher.PushFrame(frame);
+            Thread.Sleep(10);
+        }
+        if(!ready())throw new Exception(error);
+    }
+}
