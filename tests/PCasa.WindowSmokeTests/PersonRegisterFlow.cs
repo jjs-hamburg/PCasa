@@ -71,20 +71,23 @@ internal static class PersonRegisterFlow
             if(!Letter("A").IsEnabled||!Letter("?").IsEnabled)
                 throw new Exception("Visible register does not enable known and unknown letters.");
             Letter("?").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            PumpUntil(()=>tiles.Children.OfType<ToggleButton>().Any(),"Unknown face tile did not render.");
-            var tile=tiles.Children.OfType<ToggleButton>().Single();
+            PumpUntil(()=>tiles.Children.OfType<ToggleButton>().Count()==2,"Combined unknown/pending review did not render.");
+            var tile=tiles.Children.OfType<ToggleButton>().Single(x=>Equals(x.Tag,unknown));
             tile.IsChecked=true;
-            var selected=(IReadOnlyCollection<long>)type.GetProperty("Selection")!.GetValue(panel)!;
-            if(!selected.Contains(unknown))throw new Exception("Unknown person tile was not selectable.");
+            IReadOnlyCollection<long> Selected()=>(IReadOnlyCollection<long>)type.GetProperty("Selection")!.GetValue(panel)!;
+            if(!Selected().SequenceEqual(new[]{unknown}))throw new Exception("Unknown person tile was not selectable.");
+            if(tiles.Children.OfType<ToggleButton>().Select(x=>x.Height).Distinct().Count()!=1)
+                throw new Exception("Review tiles must have a fixed common height.");
             Letter("A").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             PumpUntil(()=>tiles.Children.OfType<ToggleButton>().Any(),"Named face tile did not render.");
             tiles.Children.OfType<ToggleButton>().Single().IsChecked=true;
-            if(!selected.Contains(known))throw new Exception("Known person tile was not selectable.");
+            if(!Selected().SequenceEqual(new[]{known}))throw new Exception("Known person tile was not selectable.");
             if(!Letter("Z").IsEnabled)throw new Exception("Classified tag-only person missing.");
             Letter("Z").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             PumpUntil(()=>tiles.Children.OfType<ToggleButton>().Any(),"Tag-only person did not render.");
             tiles.Children.OfType<ToggleButton>().Single().IsChecked=true;
-            if(!selected.Contains(tagOnly))throw new Exception("Tag-only person tile not selectable.");
+            if(!Selected().Contains(tagOnly)||!Selected().Contains(known))
+                throw new Exception("Named selection must survive alphabetical navigation.");
         }
         finally
         {

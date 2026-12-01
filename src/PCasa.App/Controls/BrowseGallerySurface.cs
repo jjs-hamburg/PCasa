@@ -160,6 +160,13 @@ public sealed class BrowseGallerySurface : FrameworkElement
         InvalidateVisual();
     }
 
+    private bool _filteredCounts;
+    public void SetFilteredCounts(bool filtered)
+    {
+        if(_filteredCounts==filtered)return;
+        _filteredCounts=filtered;InvalidateVisual();
+    }
+
     public void SetData(
         IReadOnlyList<BrowseThumbnailIndexEntry> index,
         IReadOnlyList<PhotoFolderSummary> folders,
@@ -884,7 +891,7 @@ public sealed class BrowseGallerySurface : FrameworkElement
         drawingContext.DrawText(name, new Point(HorizontalMargin, y));
 
         var count = new FormattedText(
-            $"{section.Folder.ImageCount:N0} Bilder",
+            $"{(_filteredCounts?section.ImageCount:section.Folder.ImageCount):N0} Bilder",
             CultureInfo.CurrentUICulture,
             FlowDirection.LeftToRight,
             new Typeface("Segoe UI"),

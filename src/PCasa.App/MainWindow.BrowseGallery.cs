@@ -203,6 +203,7 @@ public partial class MainWindow
         _ = CompleteBrowseStartupMaintenanceAsync();
         StartTagBackfill();
         _startupRecoveryComplete = true;
+        _=AdmitFaceRegroupAsync();
         LogStartupStage("durable-recovery-registered");
         BeginDeferredBackgroundMonitoring();
     }
@@ -289,6 +290,10 @@ public partial class MainWindow
             var title = SchedulerTaskView.GalleryRotationCaption;
             BeginVisibleManualOperation(key, title, ids.Length);
             _ = ObserveGalleryRotationAsync(completion, key, ids, title);
+        }
+        else if(key.StartsWith("face:regroup:",StringComparison.Ordinal))
+        {
+            ObserveFaceRegroup(key,completion);
         }
         else if(key.StartsWith("face:analysis:",StringComparison.Ordinal))
         {

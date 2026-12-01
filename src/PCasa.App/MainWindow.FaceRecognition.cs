@@ -179,6 +179,49 @@ public partial class MainWindow
         }
     }
 
+    private SchedulerTaskPackage BuildFaceRegroupPackage(string key,string payload)
+    {
+        var package=new SchedulerTaskPackage(key);
+        package.AddStep(token=>
+        {
+            new FaceRegrouping(_database).Replay(token,(done,total)=>
+                _scheduler.ReportProgress(key,"Gesichtserkennung",done,total,null),()=>
+                {
+                    if(_scheduler.GracefulShutdownRequested)
+                        throw new OperationCanceledException(token);
+                });
+            return Task.CompletedTask;
+        });
+        return package;
+    }
+
+    private async Task AdmitFaceRegroupAsync()
+    {
+        try
+        {
+            var token=_backgroundLifetime?.Token??default;
+            await Task.Run(()=>
+            {
+                if(!new FaceRegrouping(_database).Needed()||
+                    _scheduler.HasActiveDurablePackageType("face-regroup-v1"))return;
+                var key="face:regroup:"+Guid.NewGuid().ToString("N");
+                var completion=_scheduler.EnqueueDurableRecipeAsync(key,"face-regroup-v1","{}",
+                    SchedulerPriority.Idle,SchedulerWorkKind.CatalogScan,token);
+                _=Dispatcher.BeginInvoke(new Action(()=>ObserveFaceRegroup(key,completion)));
+            },token);
+        }
+        catch(OperationCanceledException){}
+        catch(Exception ex){PCasaDiagnostics.Write("Face.RegroupAdmission",ex);}
+    }
+
+    private void ObserveFaceRegroup(string key,Task completion)
+    {
+        if(_shutdownStarted||Dispatcher.HasShutdownStarted||completion.IsCompleted||
+            _visibleManualOperations.ContainsKey(key))return;
+        BeginVisibleManualOperationForDirectory(key,"Gesichtserkennung",0,null);
+        _=FinishFacePresentationAsync(key,completion);
+    }
+
     private void ObserveFacePresentation(string key,Task completion,string? directory)
     {
         if(_shutdownStarted||Dispatcher.HasShutdownStarted||completion.IsCompleted)return;

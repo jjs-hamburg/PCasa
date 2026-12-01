@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using PCasa.App.Data;
 using PCasa.App.Models;
 using PCasa.App.Services;
@@ -85,7 +86,7 @@ public partial class MainWindow
         _peopleRegister=new PersonRegisterPanel(_database,Array.Empty<long>(),_appearance.PersonIndexByFamilyName,
             this,groupWrite:RunPersonGroupMutationAsync,registryOnly:true,embedded:true);
         _peopleRegister.SelectionChanged+=()=>_ = PublishPeopleSelectionAsync();
-        _peopleRegister.RegisterChanged+=()=>_ = PublishPeopleSelectionAsync();
+        _peopleRegister.NameReviewRequested+=NameReviewSelectionAsync;
         _peopleRegister.PersonDetailsRequested+=async id=>
         {
             await OpenPersonDetailsAsync(id);
@@ -150,15 +151,98 @@ public partial class MainWindow
         }
     }
 
+    private long _peopleSelectionVersion;
+    private async Task NameReviewSelectionAsync(FacePersonFilter.Tile person)
+    {
+        if(_peopleRegister?.ReviewPersonId!=person.PersonId||_shutdownStarted)return;
+        // Never silently confirm invisible photos from collapsed directories.
+        var images=_displayedBrowseIndex.Where(x=>_selectedImageIds.Contains(x.ImageId)&&
+            !BrowseSurface.HiddenFolderIds.Contains(x.PhotoFolderId)).Select(x=>x.ImageId).ToArray();
+        if(images.Length==0)return;
+        var dialog=new FaceGroupNameWindow(_database,person.Tag){Owner=this};
+        if(dialog.ShowDialog()!=true)return;
+        var tag=dialog.TagName;var given=dialog.GivenName;var family=dialog.FamilyName;
+        try
+        {
+            await RunPersonGroupMutationAsync((ops,token)=>ops.NameSelected(person.PersonId,images,tag,given,family,token));
+            await _peopleRegister.FinishReviewAsync(person.PersonId);
+            await PublishPeopleSelectionAsync();
+        }
+        catch(OperationCanceledException){}
+        catch(Exception ex)
+        {
+            PCasaDiagnostics.Write("Face.NameSelection",ex);
+            if(!_shutdownStarted)PcasaDialog.Show(this,ex.Message,"PCasa",MessageBoxButton.OK,MessageBoxImage.Error);
+        }
+    }
+
+    private async Task RemovePersonSelectionAsync(long id)
+    {
+        if(_peopleWorkspace&&_peopleRegister is not null)
+        {
+            await _peopleRegister.RemoveSelectedAsync(id);
+            return;
+        }
+        _personFilterIds.Remove(id);
+        await ChangeGalleryAttributeFilterAsync(_personFilterIds.Count==0?"None":"People",
+            _personFilterIds.Count>0&&_appearance.GalleryAttributeFilterInverted,force:true);
+    }
+
+    private async void PersonSelectionClear_Click(object sender,RoutedEventArgs e)
+    {
+        if(_peopleWorkspace&&_peopleRegister is not null)await _peopleRegister.ClearSelectionAsync();
+        else
+        {
+            _personFilterIds.Clear();
+            await ChangeGalleryAttributeFilterAsync("None",false,force:true);
+        }
+    }
+
+    private async void PersonSelection_Drop(object sender,DragEventArgs e)
+    {
+        if(!_peopleWorkspace||_peopleRegister is null||
+            !e.Data.GetDataPresent(PersonRegisterPanel.PersonDragFormat))return;
+        if(long.TryParse(e.Data.GetData(PersonRegisterPanel.PersonDragFormat) as string,out var id))
+            await _peopleRegister.AddNamedSelectionAsync(id);
+        e.Handled=true;
+    }
+
+    private void RenderPersonSelection(IReadOnlyDictionary<long,string> names)
+    {
+        if(PersonSelectionPanel is null)return;
+        PersonSelectionPanel.Visibility=names.Count>0||PeopleRegisterVisible?Visibility.Visible:Visibility.Collapsed;
+        PersonSelectionRows.Children.Clear();
+        foreach(var pair in names.OrderBy(x=>x.Value,StringComparer.CurrentCultureIgnoreCase))
+        {
+            var id=pair.Key;
+            var row=new DockPanel{Margin=new Thickness(0,1,0,1)};
+            var remove=new Button{Content="×",Width=22,Height=22,Padding=new Thickness(0)};
+            remove.Click+=async (_,_)=>await RemovePersonSelectionAsync(id);
+            DockPanel.SetDock(remove,Dock.Right);row.Children.Add(remove);
+            row.Children.Add(new TextBlock{Text=pair.Value,TextTrimming=TextTrimming.CharacterEllipsis,
+                VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(2,0,4,0)});
+            PersonSelectionRows.Children.Add(row);
+        }
+    }
+
     private async Task PublishPeopleSelectionAsync()
     {
         if(!_peopleWorkspace||_switchingWorkspaceMode||_peopleRegister is null||_shutdownStarted)return;
         try
         {
+            var version=++_peopleSelectionVersion;
             _appearance.PersonIndexByFamilyName=_peopleRegister.ByFamilyName;
             _personFilterIds.Clear();_personFilterIds.UnionWith(_peopleRegister.Selection);
             _selectedImageIds.Clear();_gallerySelection.Reset();ApplyGallerySelection();
             await ApplyTagFilterAsync(preserveFaceAnchor:true);
+            if(version!=_peopleSelectionVersion)return;
+            if(_peopleRegister.ReviewActive)
+            {
+                _selectedImageIds.Clear();
+                _selectedImageIds.UnionWith(_displayedBrowseIndex.Where(x=>!BrowseSurface.HiddenFolderIds.Contains(x.PhotoFolderId)).Select(x=>x.ImageId));
+                ApplyGallerySelection();
+                BrowseScrollViewer.ScrollToTop();
+            }
             if(_sidebarMode=="Tags")await RefreshTagSidebarAsync();
         }
         catch(OperationCanceledException){}
@@ -170,6 +254,8 @@ public partial class MainWindow
         if(!_browseInitialized||_switchingWorkspaceMode||!_peopleWorkspace)return;
         ApplyFolderViewVisibility();UpdateSearchFolderToolbarWidth();
         if(PeopleRegisterVisible&&_peopleRegister is not null)await _peopleRegister.RefreshAsync();
+        if(PersonSelectionPanel is not null)
+            PersonSelectionPanel.Visibility=_personFilterIds.Count>0||PeopleRegisterVisible?Visibility.Visible:Visibility.Collapsed;
     }
 
     private void MatchingFolders_Changed(object sender,RoutedEventArgs e)

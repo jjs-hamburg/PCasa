@@ -89,6 +89,34 @@ internal static class PersonCatalogUpgradeTests
         db.Initialize();
         Check(filter.ImageIds(new[]{named},includePersonTags:true).SetEquals(new long[]{1,3}),"Repair falsely stamped schema");
 
+        // A named automatic suggestion appears in the question-mark
+        // directory without pulling ordinary tagged images into review.
+        var review=filter.Page("?",false,0,reviewQueue:true);
+        Check(review.Count==2&&review.Any(p=>p.PersonId==named&&p.Tag=="Anna")&&
+            review.Any(p=>p.PersonId==unknown&&p.Tag is null),"Unified review queue");
+        Check(filter.ImageIds(new[]{named},includePersonTags:true,reviewOnly:true).SetEquals(new[]{1L}),"Review excludes metadata-only images");
+        var vector=v.Select(x=>-x).ToArray();
+        catalog=new FaceCatalogRepository(db);
+        Check(catalog.TryComplete(catalog.TryBegin(3)!,"test",new byte[32],
+            new[]{new FaceCatalogRepository.Observation(.1,.1,.5,.5,.9,vector)}),"Seed partial naming");
+        var before=filter.ImageIds(new[]{unknown},reviewOnly:true);
+        Check(before.SetEquals(new[]{2L,3L}),"Unknown group before partial naming");
+        var namedTarget=new FacePersonOperations(db,tagConfirmed:true).NameSelected(unknown,new[]{2L},"Berta","Berta","",default);
+        Check(filter.ImageIds(new[]{unknown},reviewOnly:true).SetEquals(new[]{3L}),"Partial naming retains source group");
+        Check(filter.ImageIds(new[]{namedTarget},reviewOnly:true).Count==0&&
+            filter.ImageIds(new[]{namedTarget},includePersonTags:true).SetEquals(new[]{2L}),"Confirmed image exits review");
+        // Preserve manual naming, ignored identity and all face IDs during
+        // the one-time rebuild, and make the receipt idempotent.
+        var confirmedFace=new FacePersonOperations(db).Faces(namedTarget).Single();
+        var regroup=new FaceRegrouping(db);
+        using(var cancel=new CancellationTokenSource())
+        {
+            cancel.Cancel();
+            bool cancelled=false;try{regroup.Replay(cancel.Token);}catch(OperationCanceledException){cancelled=true;}
+            Check(cancelled&&regroup.Needed()&&filter.ImageIds(new[]{unknown},reviewOnly:true).SetEquals(new[]{3L}),"Cancelled regroup rolls back");
+        }
+        Check(regroup.Replay(default)>0&&!regroup.Needed()&&regroup.Replay(default)==0,"One-time regroup receipt");
+        Check(new FacePersonOperations(db).Faces(namedTarget).Any(f=>f.Id==confirmedFace.Id&&f.State==FaceAssignmentState.Confirmed),"Replay preserves confirmed identity");
         var journal=new DurablePackageJournal(db);
         journal.Put("test:external","external-commit-v1","{}",SchedulerPriority.ManualAction,SchedulerWorkKind.Catalog);
         using(var writer=db.OpenConnection())using(var tx=writer.BeginTransaction())

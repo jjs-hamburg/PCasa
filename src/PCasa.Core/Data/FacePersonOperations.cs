@@ -226,6 +226,51 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
     public int RestoreIgnored(IReadOnlyCollection<Selection> selection,CancellationToken token=default)
         => Change(selection,Mode.Restore,null,token);
 
+    // One atomic partial naming operation. Only the faces of the selected
+    // review identity in explicitly selected photos are touched.
+    public long NameSelected(long source,IReadOnlyCollection<long> images,string tag,
+        string? given,string? family,CancellationToken token=default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tag);
+        if(images.Count==0)throw new InvalidOperationException("No photos selected.");
+        tag=tag.Trim();
+        using var db=database.OpenConnection();using var tx=db.BeginTransaction();
+        using var read=Command(db,tx,"""
+            SELECT f.id FROM face_observations f JOIN face_people p ON p.id=f.person_id
+            JOIN json_each($images) j ON j.value=f.image_id
+            WHERE p.id=$source AND f.assignment_state!=3
+                AND (p.tag_key IS NULL OR f.assignment_state=0)
+                AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=f.image_id)
+                AND NOT EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=p.id)
+            """,("$source",source),("$images",System.Text.Json.JsonSerializer.Serialize(images)));
+        var faces=new List<long>();
+        using(var rows=read.ExecuteReader())
+            while(rows.Read()){token.ThrowIfCancellationRequested();faces.Add(rows.GetInt64(0));}
+        if(faces.Count==0)throw new InvalidOperationException("Face selection is stale.");
+        PersonTagOperations.Set(db,tx,tag,true);
+        using var identity=Command(db,tx,"SELECT id FROM face_people WHERE tag_key=$key",("$key",tag.ToUpperInvariant()));
+        long target=Convert.ToInt64(identity.ExecuteScalar());
+        using(var name=Command(db,tx,"UPDATE face_people SET given_name=COALESCE(given_name,$given),family_name=COALESCE(family_name,$family) WHERE id=$id",
+            ("$given",Clean(given)),("$family",Clean(family)),("$id",target)))name.ExecuteNonQuery();
+        foreach(var face in faces)
+        {
+            token.ThrowIfCancellationRequested();
+            if(source!=target)
+            {
+                using var rejection=Command(db,tx,"INSERT OR IGNORE INTO face_rejected_assignments VALUES($face,$source)",("$face",face),("$source",source));
+                rejection.ExecuteNonQuery();
+            }
+            using(var clear=Command(db,tx,"DELETE FROM face_rejected_assignments WHERE face_id=$face AND person_id=$person",("$face",face),("$person",target)))clear.ExecuteNonQuery();
+            using(var update=Command(db,tx,"UPDATE face_observations SET person_id=$person,assignment_state=1 WHERE id=$face",("$person",target),("$face",face)))update.ExecuteNonQuery();
+            EnsureIndexed(db,tx,face);
+        }
+        if(tagConfirmed)QueueConfirmedTags(db,tx,null,faces.ToArray());
+        if(source!=target)DeleteEmptyUnknown(db,tx,source);
+        token.ThrowIfCancellationRequested();tx.Commit();
+        database.NotifyFaceMembershipCommitted(new[]{source,target});
+        return target;
+    }
+
     private enum Mode { Confirm,Assign,Reject,Ignore,Restore }
     private int Change(IReadOnlyCollection<Selection> selection,Mode mode,long? target,
         CancellationToken token)

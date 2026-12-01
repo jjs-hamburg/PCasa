@@ -64,7 +64,7 @@ public sealed class FacePersonFilter(LocalDatabase database)
     private const string RegisterPerson = "(p.tag_key IS NULL OR NOT EXISTS(SELECT 1 FROM face_person_tag_opt_out o WHERE o.person_id=p.id))";
 
     public IReadOnlyDictionary<string,int> Letters(bool byFamily,CancellationToken token=default,
-        bool includeRegisteredWithoutFaces=false,bool registryOnly=false,bool pendingOnly=false,bool ignoredPeopleOnly=false)
+        bool includeRegisteredWithoutFaces=false,bool registryOnly=false,bool pendingOnly=false,bool ignoredPeopleOnly=false,bool reviewQueue=false)
     {
         token.ThrowIfCancellationRequested();
         using var db=database.OpenConnection();
@@ -85,12 +85,23 @@ public sealed class FacePersonFilter(LocalDatabase database)
             token.ThrowIfCancellationRequested();
             result.Add(rows.GetString(0),rows.GetInt32(1));
         }
+        rows.Close();
+        if(reviewQueue&&!ignoredPeopleOnly)
+        {
+            using var pending=db.CreateCommand();
+            pending.CommandText="SELECT COUNT(*) FROM face_people p WHERE "+PendingPerson+
+                " AND NOT EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=p.id)";
+            var count=Convert.ToInt32(pending.ExecuteScalar());
+            if(count>0)result["?"]=result.GetValueOrDefault("?")+count;
+        }
         return result;
     }
 
     public IReadOnlyList<Tile> Page(string letter,bool byFamily,int offset,CancellationToken token=default,
-        bool includeRegisteredWithoutFaces=false,bool registryOnly=false,bool pendingOnly=false,bool ignoredPeopleOnly=false)
+        bool includeRegisteredWithoutFaces=false,bool registryOnly=false,bool pendingOnly=false,bool ignoredPeopleOnly=false,bool reviewQueue=false)
     {
+        if(reviewQueue&&letter=="?"&&!ignoredPeopleOnly)
+            return ReviewPage(offset,token);
         ArgumentOutOfRangeException.ThrowIfNegative(offset);
         token.ThrowIfCancellationRequested();
         using var db=database.OpenConnection();
@@ -169,6 +180,56 @@ public sealed class FacePersonFilter(LocalDatabase database)
         return result;
     }
 
+    // The question-mark work queue contains both unnamed identities and
+    // pending suggestions for named identities. Known name rows remain
+    // available for ordinary filtering, but review never includes tag-only photos.
+    private IReadOnlyList<Tile> ReviewPage(int offset,CancellationToken token)
+    {
+        using var db=database.OpenConnection();using var cmd=db.CreateCommand();
+        cmd.CommandText="""
+            WITH page AS (
+                SELECT p.id,p.tag,p.tag_key FROM face_people p
+                WHERE NOT EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=p.id)
+                AND EXISTS(SELECT 1 FROM face_observations f WHERE f.person_id=p.id
+                    AND (p.tag_key IS NULL OR f.assignment_state=0) AND
+            """+" "+VisibleFace+"""
+                )
+                ORDER BY p.id LIMIT $limit OFFSET $offset
+            )
+            SELECT p.id,p.tag,COALESCE(p.tag,''),f.image_id,f.x,f.y,f.width,f.height,
+                (SELECT COUNT(DISTINCT g.image_id) FROM face_observations g WHERE g.person_id=p.id
+                    AND g.assignment_state!=3 AND (p.tag_key IS NULL OR g.assignment_state=0)
+                    AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=g.image_id)),
+                f.id,f.assignment_state
+            FROM page p JOIN face_observations f ON f.id=(
+                SELECT f.id FROM face_observations f WHERE f.person_id=p.id
+                    AND (p.tag_key IS NULL OR f.assignment_state=0) AND
+            """+" "+VisibleFace+"""
+                ORDER BY f.detection_score DESC,f.id LIMIT 1)
+            ORDER BY p.id
+            """;
+        cmd.Parameters.AddWithValue("$limit",PageSize);cmd.Parameters.AddWithValue("$offset",offset);
+        var result=new List<Tile>();using var rows=cmd.ExecuteReader();
+        while(rows.Read())
+        {
+            token.ThrowIfCancellationRequested();
+            result.Add(new(rows.GetInt64(0),rows.IsDBNull(1)?null:rows.GetString(1),
+                rows.GetString(2),rows.GetInt64(3),rows.GetDouble(4),rows.GetDouble(5),
+                rows.GetDouble(6),rows.GetDouble(7),rows.GetInt64(8),rows.GetInt64(9),(FaceAssignmentState)rows.GetInt32(10)));
+        }
+        return result;
+    }
+
+    public IReadOnlyDictionary<long,string> Names(IReadOnlyCollection<long> people,CancellationToken token=default)
+    {
+        using var db=database.OpenConnection();using var cmd=db.CreateCommand();
+        cmd.CommandText="SELECT p.id,COALESCE(p.tag,'?') FROM face_people p JOIN json_each($people) j ON p.id=j.value";
+        cmd.Parameters.AddWithValue("$people",JsonSerializer.Serialize(people));
+        using var rows=cmd.ExecuteReader();var result=new Dictionary<long,string>();
+        while(rows.Read()){token.ThrowIfCancellationRequested();result[rows.GetInt64(0)]=rows.GetString(1);}
+        return result;
+    }
+
     // Exact tag comparison uses the same OrdinalIgnoreCase/trim/newline
     // semantics as the tag editor and PersonRegister. Scan the local tag
     // projection at most once for the requested page/selection, not once
@@ -226,7 +287,7 @@ public sealed class FacePersonFilter(LocalDatabase database)
 
     // One bound JSON parameter avoids SQLite's host parameter limit for
     // large selections. UNION semantics: an image appears only once.
-    public HashSet<long> ImageIds(IReadOnlyCollection<long> people,CancellationToken token=default,bool pendingOnly=false,bool ignoredPeopleOnly=false,bool includePersonTags=false)
+    public HashSet<long> ImageIds(IReadOnlyCollection<long> people,CancellationToken token=default,bool pendingOnly=false,bool ignoredPeopleOnly=false,bool includePersonTags=false,bool reviewOnly=false)
     {
         token.ThrowIfCancellationRequested();
         if(people.Count==0)return new();
@@ -234,11 +295,14 @@ public sealed class FacePersonFilter(LocalDatabase database)
         using var cmd=db.CreateCommand();
         cmd.CommandText="""
             SELECT DISTINCT f.image_id FROM json_each($people) p
-            JOIN face_observations f ON f.person_id=p.value WHERE
+            JOIN face_observations f ON f.person_id=p.value
+            JOIN face_people identity ON identity.id=f.person_id WHERE
             $ignored=EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=f.person_id) AND
             ($pending=0 OR f.assignment_state=0) AND
+            ($review=0 OR identity.tag_key IS NULL OR f.assignment_state=0) AND
             """+" "+VisibleFace;
         cmd.Parameters.AddWithValue("$people",JsonSerializer.Serialize(people));
+        cmd.Parameters.AddWithValue("$review",reviewOnly?1:0);
         cmd.Parameters.AddWithValue("$pending",pendingOnly?1:0);
         cmd.Parameters.AddWithValue("$ignored",ignoredPeopleOnly?1:0);
         using var rows=cmd.ExecuteReader();
@@ -249,7 +313,7 @@ public sealed class FacePersonFilter(LocalDatabase database)
             result.Add(rows.GetInt64(0));
         }
         rows.Close();
-        if(includePersonTags&&!pendingOnly)
+        if(includePersonTags&&!pendingOnly&&!reviewOnly)
             foreach(var ids in ReadTaggedMembership(db,people,ignoredPeopleOnly,token).Values)
                 result.UnionWith(ids);
         return result;

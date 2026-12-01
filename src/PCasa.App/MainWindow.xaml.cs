@@ -108,6 +108,7 @@ public partial class MainWindow : Window
         _faceJobs = new FaceAnalysisScheduler(_scheduler, _faceCatalog,
             new PCasaFaceRuntimeInference(_faceRuntimeAvailable,
                 new VipsFaceInference(facePipeline, thumbnailMedia)));
+        _scheduler.RegisterDurablePackageType("face-regroup-v1",BuildFaceRegroupPackage);
         _folderScanner = new FolderScanner(_imageCatalog, thumbnailMedia, _folderRepository,
             facePipeline: _faceRuntimeAvailable ? facePipeline : null);
         InitializeAppearance();

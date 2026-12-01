@@ -13,12 +13,12 @@ internal static class FaceVectorGrouping
     private const int Bands=12;
     private const int Bits=10;
     private const int CandidateLimit=256;
-    private const int ExactSearchLibraryLimit=512;
+    private const int ExactSearchLibraryLimit=10000;
     private static int _diagnosticCount;
 
     // Conservative initial values, not measured recognition accuracy.
-    private const double MinimumCosine=0.75;
-    private const double MinimumMargin=0.08;
+    private const double MinimumCosine=0.50;
+    private const double MinimumMargin=0.03;
     private static readonly sbyte[] Planes=CreatePlanes();
 
     private static sbyte[] CreatePlanes()
@@ -70,29 +70,24 @@ internal static class FaceVectorGrouping
     }
 
     internal static long? ChooseOrCreate(SqliteConnection db,SqliteTransaction tx,
-        string model,long imageId,IReadOnlyList<float> vector,CancellationToken token)
+        string model,long imageId,IReadOnlyList<float> vector,CancellationToken token,long? existingFaceId=null)
     {
         var buckets=Buckets(vector);
         if(buckets is null)return null;
         using var cmd=db.CreateCommand();
         cmd.Transaction=tx;
-        // Use up to four stable early references for unknown identities,
-        // not only their first portrait. Named references still require a
-        // deliberate confirmation. Avoid an unbounded nearest-neighbor scan.
-        // In small libraries an exact search also rules out LSH recall errors.
+        // Exact search for small/medium libraries. For bigger catalogs the
+        // bucket index narrows candidates, but final ranking is exact.
         cmd.CommandText=$"SELECT COUNT(*) FROM (SELECT id FROM face_observations LIMIT {ExactSearchLibraryLimit+1})";
         bool exact=Convert.ToInt64(cmd.ExecuteScalar())<=ExactSearchLibraryLimit;
         const string referencePredicate="""
             f.image_id!=$image AND f.assignment_state!=3
             AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=f.image_id)
-            AND (f.assignment_state IN (1,2)
-                 OR (p.tag_key IS NULL AND f.id IN (
-                    SELECT s.id FROM face_observations s
-                    JOIN face_analysis a ON a.image_id=s.image_id
-                    WHERE s.person_id=f.person_id AND s.assignment_state!=3
-                      AND a.model_key=$model
-                      AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=s.image_id)
-                    ORDER BY s.id LIMIT 4)))
+            AND (f.assignment_state IN (1,2) OR p.tag_key IS NULL)
+            AND NOT EXISTS(SELECT 1 FROM face_observations same
+                WHERE same.image_id=$image AND same.person_id=f.person_id AND same.assignment_state!=3)
+            AND NOT EXISTS(SELECT 1 FROM face_rejected_assignments rejected
+                WHERE rejected.face_id=$existing AND rejected.person_id=f.person_id)
             """;
         var values=new List<string>();
         for(int i=0;i<Bands;i++)
@@ -125,6 +120,7 @@ internal static class FaceVectorGrouping
             """;
         cmd.Parameters.AddWithValue("$model",model);
         cmd.Parameters.AddWithValue("$image",imageId);
+        cmd.Parameters.AddWithValue("$existing",(object?)existingFaceId??DBNull.Value);
         if(!exact)cmd.Parameters.AddWithValue("$limit",CandidateLimit+1);
         var scores=new Dictionary<long,double>();
         int count=0;
@@ -157,12 +153,7 @@ internal static class FaceVectorGrouping
             if(best.Value>=MinimumCosine&&
                 (ordered.Length==1||best.Value-ordered[1].Value>=MinimumMargin))
             {
-                cmd.Parameters.Clear();
-                cmd.CommandText="SELECT EXISTS(SELECT 1 FROM face_observations WHERE image_id=$image AND person_id=$person)";
-                cmd.Parameters.AddWithValue("$image",imageId);
-                cmd.Parameters.AddWithValue("$person",best.Key);
-                if(Convert.ToInt64(cmd.ExecuteScalar())==0){Diagnose("matched");return best.Key;}
-                Diagnose("same-image");
+                Diagnose("matched");return best.Key;
             }
         }
         Diagnose(!exact&&count>CandidateLimit?"candidate-limit":ranked.Length==0?"no-candidate":ranked[0].Value<MinimumCosine?"low-similarity":"ambiguous-or-duplicate");
