@@ -1,0 +1,232 @@
+using System.Windows;
+using System.Windows.Controls;
+using PCasa.App.Data;
+using PCasa.App.Models;
+using PCasa.App.Services;
+
+namespace PCasa.App;
+
+public partial class MainWindow
+{
+    private bool _peopleWorkspace,_switchingWorkspaceMode;
+    private PersonRegisterPanel? _peopleRegister;
+    private bool PeopleRegisterVisible=>_peopleWorkspace&&PeopleRegisterRadio?.IsChecked==true;
+    private WorkspaceNavigation? _normalWorkspaceNavigation,_peopleWorkspaceNavigation;
+    private Dictionary<long,int>? _matchingFolderCounts;
+    private Dictionary<string,int>? _matchingPathCounts;
+
+    private sealed record WorkspaceNavigation(string Query,string? ExactTag,bool FileNames,
+        bool InvertSearch,bool CurrentFolder,bool TreeScope,bool GalleryScope,string? SearchRoot,
+        string Attribute,bool InvertAttribute,DateTime? From,DateTime? Until,
+        GalleryDateParts Start,GalleryDateParts? End,GallerySortField DateField,HashSet<long>? Gps,
+        GallerySearchNavigationSession SearchSession,long[] Selection,
+        (long ImageId,double RelativeY)? Anchor,long? Folder,double Scroll);
+
+    private WorkspaceNavigation CaptureWorkspaceNavigation()=>new(TagSearchBox.Text,_registryExactTagQuery,
+        _searchFileNames,_invertFilterResults,_searchCurrentFolderOnly,_searchWithinTree,
+        GalleryViewFilterToggle.IsChecked==true,_searchRootPath,_appearance.GalleryAttributeFilter,
+        _appearance.GalleryAttributeFilterInverted,_galleryDateFrom,_galleryDateUntil,
+        _galleryDateStartParts,_galleryDateEndParts,_galleryDateField,_gpsAreaFilterIds,
+        _tagSearchNavigation,_selectedImageIds.ToArray(),CaptureGalleryAnchor(),_activePhotoFolderId,
+        BrowseScrollViewer.VerticalOffset);
+
+    private void RestoreWorkspaceFilters(WorkspaceNavigation? state)
+    {
+        _tagSearchCancellation?.Cancel();
+        _tagSearchVersion++;
+        _tagSearchNavigation=state?.SearchSession??new GallerySearchNavigationSession();
+        SearchFileNameMode.IsChecked=state?.FileNames==true;SearchTagsMode.IsChecked=state?.FileNames!=true;
+        SearchCurrentScope.IsChecked=state?.CurrentFolder==true;
+        SearchTreeScope.IsChecked=state?.TreeScope==true&&state?.CurrentFolder!=true;
+        SearchAllScope.IsChecked=state?.TreeScope!=true;
+        InvertFilterToggle.IsChecked=state?.InvertSearch==true;
+        GalleryViewFilterToggle.IsChecked=state?.GalleryScope==true;
+        _searchFileNames=state?.FileNames??false;
+        _invertFilterResults=state?.InvertSearch??false;
+        _searchCurrentFolderOnly=state?.CurrentFolder??false;
+        _searchWithinTree=state?.TreeScope??false;
+        _searchRootPath=state?.SearchRoot;
+        _appearance.SearchGalleryViewOnly=GalleryViewFilterToggle.IsChecked==true;
+        _appearance.GalleryAttributeFilter=state?.Attribute??"None";
+        _appearance.GalleryAttributeFilterInverted=state?.InvertAttribute??false;
+        _galleryDateFrom=state?.From;_galleryDateUntil=state?.Until;
+        _galleryDateStartParts=state?.Start??new GalleryDateParts(DateTime.Today.Year);
+        _galleryDateEndParts=state?.End;_galleryDateField=state?.DateField??GallerySortField.Captured;
+        _gpsAreaFilterIds=state?.Gps;
+        TagSearchBox.Text=state?.Query??string.Empty;
+        _registryExactTagQuery=state?.ExactTag;
+        _lastAppliedTagQuery=TagSearchBox.Text.Trim();
+        _lastAppliedGpsAreaFilter=_gpsAreaFilterIds is not null;
+        _activePhotoFolderId=state?.Folder;
+        _selectedImageIds.Clear();_gallerySelection.Reset();
+        _pendingGalleryAnchor=null;
+        SyncGalleryAttributeFilterUi();
+    }
+
+    private async void WorkspaceMode_Changed(object sender,RoutedEventArgs e)
+    {
+        if(!_browseInitialized||_switchingWorkspaceMode||PeopleGalleryRadio is null||
+            NormalGalleryRadio is null||_shutdownStarted)return;
+        await SwitchWorkspaceAsync(PeopleGalleryRadio.IsChecked==true);
+    }
+
+    private async Task OpenPeopleWorkspaceAsync()
+    {
+        if(_shutdownStarted||!_browseInitialized)return;
+        await SwitchWorkspaceAsync(true);
+        PeopleRegisterRadio.IsChecked=true;
+        ApplyFolderViewVisibility();
+    }
+
+    private void EnsurePeopleRegister()
+    {
+        if(_peopleRegister is not null)return;
+        _peopleRegister=new PersonRegisterPanel(_database,Array.Empty<long>(),_appearance.PersonIndexByFamilyName,
+            this,groupWrite:RunPersonGroupMutationAsync,registryOnly:true,embedded:true);
+        _peopleRegister.SelectionChanged+=()=>_ = PublishPeopleSelectionAsync();
+        _peopleRegister.RegisterChanged+=()=>_ = PublishPeopleSelectionAsync();
+        _peopleRegister.PersonDetailsRequested+=async id=>
+        {
+            await OpenPersonDetailsAsync(id);
+            if(_peopleRegister is not null)await _peopleRegister.RefreshAsync();
+        };
+        _peopleRegister.ReviewRequested+=async id=>
+        {
+            await CorrectGalleryFacesAsync(Array.Empty<long>(),new[]{id},
+                pendingOnly:_peopleRegister.PendingOnly,allImages:true);
+        };
+        _peopleRegister.IgnoredFacesRequested+=async ()=>await CorrectGalleryFacesAsync(
+            Array.Empty<long>(),Array.Empty<long>(),ignoredOnly:true,allImages:true);
+        PeopleRegisterHost.Content=_peopleRegister;
+        Closed+=(_,_)=>_peopleRegister.ClosePanel();
+    }
+
+    private async Task SwitchWorkspaceAsync(bool people)
+    {
+        if(_switchingWorkspaceMode||_peopleWorkspace==people||_shutdownStarted)return;
+        _switchingWorkspaceMode=true;
+        try
+        {
+            if(_peopleWorkspace)_peopleWorkspaceNavigation=CaptureWorkspaceNavigation();
+            else _normalWorkspaceNavigation=CaptureWorkspaceNavigation();
+            _peopleWorkspace=people;
+            if(people)
+            {
+                EnsurePeopleRegister();
+                if(_peopleWorkspaceNavigation is null)PeopleRegisterRadio.IsChecked=true;
+            }
+            NormalGalleryRadio.IsChecked=!people;PeopleGalleryRadio.IsChecked=people;
+            PeopleSidebarChoices.Visibility=people?Visibility.Visible:Visibility.Collapsed;
+            _personFilterIds.Clear();
+            if(people&&_peopleRegister is not null)_personFilterIds.UnionWith(_peopleRegister.Selection);
+            var state=people?_peopleWorkspaceNavigation:_normalWorkspaceNavigation;
+            RestoreWorkspaceFilters(state);
+            ApplyFolderViewVisibility();UpdateSearchFolderToolbarWidth();
+            await ApplyTagFilterAsync();
+            if(state is not null)
+            {
+                var valid=_displayedBrowseIndex.Select(i=>i.ImageId).ToHashSet();
+                _selectedImageIds.UnionWith(state.Selection.Where(valid.Contains));
+                if(state.Folder is long folder&&_displayedBrowseIndex.Any(x=>x.PhotoFolderId==folder))
+                    UpdateActiveFolderDisplay(folder,updateTreeSelection:true);
+                BrowseScrollViewer.UpdateLayout();
+                if(state.Anchor is { } anchor&&BrowseSurface.GetImageAnchorOffset(anchor.ImageId,anchor.RelativeY) is double top)
+                    BrowseScrollViewer.ScrollToVerticalOffset(Math.Clamp(top,0,BrowseScrollViewer.ScrollableHeight));
+                else BrowseScrollViewer.ScrollToVerticalOffset(Math.Min(state.Scroll,BrowseScrollViewer.ScrollableHeight));
+            }
+            else BrowseScrollViewer.ScrollToTop();
+            BrowseSurface.SetViewport(BrowseScrollViewer.VerticalOffset,Math.Max(1,BrowseScrollViewer.ViewportHeight));
+            ApplyGallerySelection();
+        }
+        catch(OperationCanceledException){}
+        catch(Exception ex){PCasaDiagnostics.Write("Gallery.PeopleWorkspace",ex);}
+        finally
+        {
+            _switchingWorkspaceMode=false;
+            NormalGalleryRadio.IsChecked=!_peopleWorkspace;PeopleGalleryRadio.IsChecked=_peopleWorkspace;
+        }
+    }
+
+    private async Task PublishPeopleSelectionAsync()
+    {
+        if(!_peopleWorkspace||_switchingWorkspaceMode||_peopleRegister is null||_shutdownStarted)return;
+        try
+        {
+            _appearance.PersonIndexByFamilyName=_peopleRegister.ByFamilyName;
+            _personFilterIds.Clear();_personFilterIds.UnionWith(_peopleRegister.Selection);
+            _selectedImageIds.Clear();_gallerySelection.Reset();ApplyGallerySelection();
+            await ApplyTagFilterAsync(preserveFaceAnchor:true);
+            if(_sidebarMode=="Tags")await RefreshTagSidebarAsync();
+        }
+        catch(OperationCanceledException){}
+        catch(Exception ex){PCasaDiagnostics.Write("Gallery.PeopleSelection",ex);}
+    }
+
+    private void PeopleSidebar_Changed(object sender,RoutedEventArgs e)
+    {
+        if(!_browseInitialized||_switchingWorkspaceMode||!_peopleWorkspace)return;
+        ApplyFolderViewVisibility();UpdateSearchFolderToolbarWidth();
+    }
+
+    private void MatchingFolders_Changed(object sender,RoutedEventArgs e)
+    {
+        if(!_folderTreeInitialized||OnlyMatchingFoldersCheck is null)return;
+        _appearance.OnlyMatchingFolders=OnlyMatchingFoldersCheck.IsChecked==true;
+        ApplyMatchingFolderProjection();UpdateGalleryFolderVisibility();SaveAppearance();
+    }
+
+    private void RefreshMatchingFolderProjection()
+    {
+        bool filtered=_peopleWorkspace||CurrentAttributeFilter!="None"||
+            !string.IsNullOrWhiteSpace(TagSearchBox?.Text)||_gpsAreaFilterIds is not null;
+        if(filtered)
+        {
+            _matchingFolderCounts=new();
+            foreach(var image in _displayedBrowseIndex)
+                _matchingFolderCounts[image.PhotoFolderId]=_matchingFolderCounts.GetValueOrDefault(image.PhotoFolderId)+1;
+            _matchingPathCounts=new(StringComparer.OrdinalIgnoreCase);
+            foreach(var folder in _photoFolders)
+                if(_matchingFolderCounts.TryGetValue(folder.Id,out var count))
+                    foreach(var part in GetFolderPathHierarchy(folder.LocalPath))
+                        _matchingPathCounts[part.FullPath]=_matchingPathCounts.GetValueOrDefault(part.FullPath)+count;
+        }
+        else
+        {
+            if(_matchingFolderCounts is null)return;
+            _matchingFolderCounts=null;_matchingPathCounts=null;
+        }
+        ApplyMatchingFolderProjection();
+    }
+
+    private void ApplyMatchingTreeItem(TreeViewItem item,string path,string label)
+    {
+        int count=_matchingPathCounts is null?_folderCountTotals.GetValueOrDefault(path):_matchingPathCounts.GetValueOrDefault(path);
+        if(_matchingPathCounts is not null)
+        {
+            item.Header=count>0?$"{label} ({count:N0})":label;
+            item.Visibility=_appearance.OnlyMatchingFolders&&count==0?Visibility.Collapsed:Visibility.Visible;
+        }
+        else
+        {
+            item.Visibility=Visibility.Visible;
+            if(_folderCountTotals.ContainsKey(path))item.Header=count>0?$"{label} ({count:N0})":label;
+        }
+    }
+
+    private void ApplyMatchingFolderProjection()
+    {
+        if(FoldersTree is null||FlatFoldersTree is null)return;
+        foreach(var (path,item) in _folderCountItems)
+            ApplyMatchingTreeItem(item,path,_folderCountLabels.GetValueOrDefault(path)??GetFolderPathHierarchy(path)[^1].DisplayName);
+        var catalog=_photoFolders.ToDictionary(f=>f.Id);
+        foreach(var item in FlatFoldersTree.Items.OfType<TreeViewItem>())
+        {
+            if(item.Tag is not FolderTreeTag{PhotoFolderId:long id} tag)continue;
+            int count=_matchingFolderCounts is null?(_liveFolderCountSummaries.GetValueOrDefault(id)??catalog.GetValueOrDefault(id))?.ImageCount??0:
+                _matchingFolderCounts.GetValueOrDefault(id);
+            item.Visibility=_matchingFolderCounts is not null&&_appearance.OnlyMatchingFolders&&count==0?Visibility.Collapsed:Visibility.Visible;
+            if(_flatFolderDisplayNames.TryGetValue(tag.FullPath,out var name))item.Header=$"{name} ({count:N0})";
+        }
+        UpdateFolderImageTotal();
+    }
+}

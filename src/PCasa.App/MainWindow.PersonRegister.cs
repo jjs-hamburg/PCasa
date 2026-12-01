@@ -9,32 +9,13 @@ public partial class MainWindow
 {
     private string? _registryExactTagQuery;
 
-    private async void PersonRegister_Click(object sender,RoutedEventArgs e)
+    private async void PersonRegister_Click(object sender,RoutedEventArgs e)=>await OpenPeopleWorkspaceAsync();
+
+    private async Task OpenPersonDetailsAsync(long id)
     {
         if(_shutdownStarted)return;
         try
         {
-            int registryTab=0;string? letter=null;
-            while(!_shutdownStarted)
-            {
-            var picker=new GalleryPersonFilterWindow(_database,Array.Empty<long>(),
-                _appearance.PersonIndexByFamilyName,singleSelection:true,groupWrite:RunPersonGroupMutationAsync,registryOnly:true,initialRegistryTab:registryTab,initialLetter:letter){Owner=this};
-            if(picker.ShowDialog()!=true)return;
-            registryTab=picker.RegistryTab;letter=picker.ActiveLetter;
-            if(picker.OpenIgnored)
-            {
-                await CorrectGalleryFacesAsync(Array.Empty<long>(),Array.Empty<long>(),ignoredOnly:true,allImages:true);
-                continue;
-            }
-            if(picker.Selection.Count!=1)return;
-            _appearance.PersonIndexByFamilyName=picker.ByFamilyName;
-            SaveAppearance();
-            var id=picker.Selection.Single();
-            if(picker.PendingOnly||await _galleryCatalogReader.ReadAsync(token=>new PersonRegister(_database).Read(id,token)) is null)
-            {
-                await CorrectGalleryFacesAsync(Array.Empty<long>(),new[]{id},pendingOnly:picker.PendingOnly,allImages:true);
-                continue;
-            }
             while(!_shutdownStarted)
             {
                 var details=await _galleryCatalogReader.ReadAsync(token=>new PersonRegister(_database).Read(id,token));
@@ -89,7 +70,6 @@ public partial class MainWindow
                     if(!ops.SetNameParts(id,given,family))
                         throw new InvalidOperationException("Person no longer exists.");
                 });
-            }
             }
         }
         catch(OperationCanceledException){}

@@ -12,12 +12,11 @@ public partial class MainWindow
     // The existing gallery index already carries GPS, tag and RAW flags.
     // No second catalog query, scan, index or projection is introduced.
     private string CurrentAttributeFilter =>
-        _personFilterIds.Count > 0 ? "People" :
         DateFilterActive ? "Date" :
         _appearance.GalleryAttributeFilter is "Gps" or "Tags" or "Raw" or "Video" or "ImportError"
             ? _appearance.GalleryAttributeFilter : "None";
 
-    private bool AttributeFilterActive => CurrentAttributeFilter != "None";
+    private bool AttributeFilterActive => _peopleWorkspace || CurrentAttributeFilter != "None";
 
     private static bool AttributeFilterMatches(
         BrowseThumbnailIndexEntry image, string filter, bool inverted)
@@ -98,7 +97,7 @@ public partial class MainWindow
 
     private async void GalleryAttributeFilterInvert_Click(object sender, RoutedEventArgs e)
     {
-        if (!AttributeFilterActive) return;
+        if (CurrentAttributeFilter=="None") return;
         await ChangeGalleryAttributeFilterAsync(
             CurrentAttributeFilter, !_appearance.GalleryAttributeFilterInverted);
     }
@@ -166,7 +165,7 @@ public partial class MainWindow
         var originalOffset = BrowseScrollViewer.VerticalOffset;
         var change = ++_attributeFilterChangeVersion;
         if (next != "Date") _galleryDateFrom = _galleryDateUntil = null;
-        if (next != "People") _personFilterIds.Clear();
+        if (!_peopleWorkspace && next != "People") _personFilterIds.Clear();
         _appearance.GalleryAttributeFilter = next is "Date" or "People" ? "None" : next;
         _appearance.GalleryAttributeFilterInverted = inverted;
         SyncGalleryAttributeFilterUi();

@@ -7,7 +7,7 @@ public partial class MainWindow
 {
     // Image identity, not folder-relative pixels, owns the scroll position.
     private (long ImageId, double RelativeY)? _pendingGalleryAnchor;
-    private readonly GallerySearchNavigationSession _tagSearchNavigation = new();
+    private GallerySearchNavigationSession _tagSearchNavigation = new();
     private bool _restoringGalleryLayoutAnchor;
     private int _galleryLayoutRestoreRevision;
 

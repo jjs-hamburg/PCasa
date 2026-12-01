@@ -94,7 +94,7 @@ public sealed class SchedulerTaskView
                         "completed" => "Abgeschlossen",
                         "deferred" => "Fehler",
                         "paused" => "Angehalten",
-                        _ when snapshot?.State == SchedulerJobState.Running => "Läuft",
+                        _ when snapshot?.State is SchedulerJobState.Running or SchedulerJobState.YieldRequested => "Läuft",
                         _ when snapshot?.State == SchedulerJobState.Failed => "Fehler",
                         _ => "Wartet"
                     };
@@ -320,6 +320,18 @@ public sealed class SchedulerTaskView
                         status, job.Error, (int)job.Priority, job.QueueOrder,
                         false, true, false, job.State is SchedulerJobState.Queued or
                             SchedulerJobState.Running or SchedulerJobState.YieldRequested or SchedulerJobState.Failed, job.WorkKind));
+                }
+
+                // The live worker may start while the journal snapshot is being
+                // read. Keep face analysis visible until its durable row catches up.
+                foreach(var job in latest.Values.Where(j=>j.Key.StartsWith("face:analysis:",StringComparison.Ordinal)&&
+                    j.State is SchedulerJobState.Queued or SchedulerJobState.Running or SchedulerJobState.YieldRequested))
+                {
+                    if(rows.Any(r=>r.Key==job.Key))continue;
+                    rows.Add(new SchedulerTaskViewItem(job.Key,UiLanguage.T("Gesichtserkennung"),
+                        CurrentDirectory(job.CurrentPath),job.Total>0?$"{job.Processed:N0}/{job.Total:N0}":job.Processed.ToString("N0"),
+                        job.State==SchedulerJobState.Queued?"Wartet":"Läuft",job.Error,
+                        (int)job.Priority,job.QueueOrder,true,job.State==SchedulerJobState.Queued,false,true,job.WorkKind));
                 }
 
                 // Actual running work first, then the scheduler's effective

@@ -69,6 +69,7 @@ public partial class MainWindow
         _searchWithinTree = SearchTreeScope.IsChecked == true ||
             SearchCurrentScope.IsChecked == true;
         _searchCurrentFolderOnly = SearchCurrentScope.IsChecked == true;
+        if(_switchingWorkspaceMode)return;
         if (_searchWithinTree)
             CaptureTagSearchRoot();
         if (TagSearchBox is null || _browsePageCache is null)
@@ -92,7 +93,7 @@ public partial class MainWindow
         if (SearchFileNameMode is null || TagSearchBox is null) return;
         _searchFileNames = SearchFileNameMode.IsChecked == true;
         TagSearchBox.ToolTip = _searchFileNames ? UiLanguage.T("Dateinamen suchen") : UiLanguage.T("Tags suchen");
-        if (_browsePageCache is null) return;
+        if (_switchingWorkspaceMode||_browsePageCache is null) return;
         try { await ApplyTagFilterAsync(true); }
         catch (OperationCanceledException) { }
         catch (Exception ex) { PCasaDiagnostics.Write("Search.Mode", ex); }
@@ -102,6 +103,7 @@ public partial class MainWindow
     {
         if (InvertFilterToggle is null) return;
         _invertFilterResults = InvertFilterToggle.IsChecked == true;
+        if(_switchingWorkspaceMode)return;
         if (_browsePageCache is null || string.IsNullOrWhiteSpace(TagSearchBox.Text)) return;
         try { await ApplyTagFilterAsync(true); }
         catch (OperationCanceledException) { }
@@ -112,6 +114,7 @@ public partial class MainWindow
     {
         if (GalleryViewFilterToggle is null) return;
         _appearance.SearchGalleryViewOnly = GalleryViewFilterToggle.IsChecked == true;
+        if(_switchingWorkspaceMode)return;
         SaveAppearance();
         if (_browsePageCache is null || TagSearchBox is null ||
             string.IsNullOrWhiteSpace(TagSearchBox.Text)) return;
@@ -134,7 +137,7 @@ public partial class MainWindow
         // makes all images visible but must not silently uncheck the toggle.
         ClearTagSearchButton.Visibility = string.IsNullOrEmpty(TagSearchBox.Text)
             ? Visibility.Collapsed : Visibility.Visible;
-        if (!_browseInitialized || _browsePageCache is null)
+        if (_switchingWorkspaceMode||!_browseInitialized || _browsePageCache is null)
             return;
         _tagSearchCancellation?.Cancel();
         _tagSearchCancellation?.Dispose();
@@ -193,11 +196,12 @@ public partial class MainWindow
                 cancellationToken: cancellationToken);
         }
         HashSet<long>? recognizedImageIds = null;
-        if (_personFilterIds.Count > 0)
+        if (_peopleWorkspace || _personFilterIds.Count > 0)
         {
             var people = _personFilterIds.ToArray();
+            var reviewTab=_peopleWorkspace?_peopleRegister?.RegistryTab??0:0;
             recognizedImageIds = await _galleryCatalogReader.ReadAsync(
-                token => new FacePersonFilter(_database).ImageIds(people, token),
+                token => new FacePersonFilter(_database).ImageIds(people, token,pendingOnly:reviewTab==1,ignoredPeopleOnly:reviewTab==2),
                 () => version == _tagSearchVersion, cancellationToken: cancellationToken);
         }
         cancellationToken.ThrowIfCancellationRequested();
@@ -217,7 +221,7 @@ public partial class MainWindow
         var nowFiltered = query.Length > 0 || _gpsAreaFilterIds is not null;
         var enteringSearch = !wasFiltered && nowFiltered;
         var leavingSearch = wasFiltered && !nowFiltered;
-        if (enteringSearch)
+        if (enteringSearch&&!_switchingWorkspaceMode)
             _tagSearchNavigation.Begin(new GallerySearchNavigationSession.Snapshot(
                 CaptureGalleryAnchor(),
                 _activePhotoFolderId,
@@ -250,13 +254,12 @@ public partial class MainWindow
         // of this ONE gallery projection; its inversion complements only
         // that property, not the independent WAS/WO/NOT search.
         if (recognizedImageIds is not null)
-            scope = scope.Where(image => recognizedImageIds.Contains(image.ImageId) !=
-                _appearance.GalleryAttributeFilterInverted).ToArray();
-        else if (DateFilterActive)
+            scope = scope.Where(image => recognizedImageIds.Contains(image.ImageId)).ToArray();
+        if (DateFilterActive)
             scope = GalleryFolderOrdering.FilterDateRange(scope, _galleryDateField,
                 _galleryDateFrom!.Value, _galleryDateUntil,
                 _appearance.GalleryAttributeFilterInverted);
-        else if (AttributeFilterActive)
+        else if (CurrentAttributeFilter!="None")
             scope = scope.Where(image => AttributeFilterMatches(
                 image, CurrentAttributeFilter,
                 _appearance.GalleryAttributeFilterInverted)).ToArray();
@@ -300,6 +303,7 @@ public partial class MainWindow
             _browsePageCache.SetIndex(desired);
         }
         BrowseSurface.SetData(_displayedBrowseIndex, _photoFolders, _browsePageCache);
+        RefreshMatchingFolderProjection();
         // Ordinary search still ignores collapsed folders. The new optional
         // Galerieansicht mode limits the scope above, using the same
         // gallery mask; it never mutates the user's folder expansion state.
@@ -332,7 +336,7 @@ public partial class MainWindow
         _lastAppliedTagQuery = query;
         _lastAppliedGpsAreaFilter = _gpsAreaFilterIds is not null;
         BrowseScrollViewer.UpdateLayout();
-        if (leavingSearch)
+        if (leavingSearch&&!_switchingWorkspaceMode)
         {
             if (_tagSearchNavigation.End() is { } original)
                 RestoreTagSearchNavigation(original);

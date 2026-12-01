@@ -143,7 +143,7 @@ public sealed class FacePersonFilter(LocalDatabase database)
 
     // One bound JSON parameter avoids SQLite's host parameter limit for
     // large selections. UNION semantics: an image appears only once.
-    public HashSet<long> ImageIds(IReadOnlyCollection<long> people,CancellationToken token=default)
+    public HashSet<long> ImageIds(IReadOnlyCollection<long> people,CancellationToken token=default,bool pendingOnly=false,bool ignoredPeopleOnly=false)
     {
         token.ThrowIfCancellationRequested();
         if(people.Count==0)return new();
@@ -152,9 +152,12 @@ public sealed class FacePersonFilter(LocalDatabase database)
         cmd.CommandText="""
             SELECT DISTINCT f.image_id FROM json_each($people) p
             JOIN face_observations f ON f.person_id=p.value WHERE
-            NOT EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=f.person_id) AND
+            $ignored=EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=f.person_id) AND
+            ($pending=0 OR f.assignment_state=0) AND
             """+" "+VisibleFace;
         cmd.Parameters.AddWithValue("$people",JsonSerializer.Serialize(people));
+        cmd.Parameters.AddWithValue("$pending",pendingOnly?1:0);
+        cmd.Parameters.AddWithValue("$ignored",ignoredPeopleOnly?1:0);
         using var rows=cmd.ExecuteReader();
         var result=new HashSet<long>();
         while(rows.Read())

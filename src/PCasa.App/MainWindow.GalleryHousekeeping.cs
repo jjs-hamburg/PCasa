@@ -261,6 +261,10 @@ public partial class MainWindow
                 ? new HashSet<long>()
                 : GetGalleryHiddenFolderIds();
 
+        if(_matchingFolderCounts is not null&&_appearance.OnlyMatchingFolders)
+            hidden=hidden.Concat(_photoFolders.Where(folder=>!_matchingFolderCounts.ContainsKey(folder.Id))
+                .Select(folder=>folder.Id)).ToHashSet();
+
         // Save the *folder-relative viewport pixel*, independent of image
         // selection, before the old layout is invalidated. This captures
         // arbitrary rows, headers and gaps, not just a live folder edge.

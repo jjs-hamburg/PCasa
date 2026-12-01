@@ -628,6 +628,13 @@
                             </Canvas>
                         </Viewbox>
                     </Button>
+                    <StackPanel Grid.Column="0" Orientation="Horizontal" HorizontalAlignment="Left"
+                                Margin="49,0,0,0" VerticalAlignment="Center">
+                        <RadioButton x:Name="NormalGalleryRadio" GroupName="GalleryWorkspaceMode"
+                                     Content="{loc:Tr Key='Galerie'}" IsChecked="True" Checked="WorkspaceMode_Changed" Margin="0,0,8,0"/>
+                        <RadioButton x:Name="PeopleGalleryRadio" GroupName="GalleryWorkspaceMode"
+                                     Content="{loc:Tr Key='Personen'}" Checked="WorkspaceMode_Changed"/>
+                    </StackPanel>
                     <StackPanel x:Name="FolderViewModeChoices" Grid.Column="0"
                                 Orientation="Horizontal" HorizontalAlignment="Right"
                                 VerticalAlignment="Center" Margin="0,0,6,0">
@@ -722,7 +729,7 @@
                                               IsCheckable="True" Click="GalleryAttributeFilterOption_Click"/>
                                     <MenuItem x:Name="GalleryAttributeDateMenu" Header="{loc:Tr Key='Datum'}" Tag="Date"
                                               IsCheckable="True" Click="GalleryAttributeFilterOption_Click"/>
-                                    <MenuItem x:Name="GalleryAttributePeopleMenu" Header="{loc:Tr Key='Personen'}" Tag="People"
+                                    <MenuItem x:Name="GalleryAttributePeopleMenu" Visibility="Collapsed" Header="{loc:Tr Key='Personen'}" Tag="People"
                                               IsCheckable="True" Click="GalleryAttributeFilterOption_Click"/>
                                     <MenuItem x:Name="GalleryAttributeImportErrorMenu" Header="{loc:Tr Key='Einlesefehler'}" Tag="ImportError"
                                               IsCheckable="True" Click="GalleryAttributeFilterOption_Click"/>
@@ -946,10 +953,20 @@
                 <Grid>
                     <Grid x:Name="FolderTreePanel">
                     <Grid.RowDefinitions>
-                        <RowDefinition Height="34" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
-                    <Grid Height="34">
+                    <StackPanel Grid.Row="0" Margin="7,3,7,0">
+                        <StackPanel x:Name="PeopleSidebarChoices" Orientation="Horizontal" Visibility="Collapsed" Margin="0,0,0,4">
+                            <RadioButton x:Name="PeopleFoldersRadio" GroupName="PeopleSidebarMode" Content="{loc:Tr Key='Ordner'}"
+                                         IsChecked="True" Checked="PeopleSidebar_Changed" Margin="0,0,10,0"/>
+                            <RadioButton x:Name="PeopleRegisterRadio" GroupName="PeopleSidebarMode" Content="{loc:Tr Key='Register'}" Checked="PeopleSidebar_Changed"/>
+                        </StackPanel>
+                        <CheckBox x:Name="OnlyMatchingFoldersCheck" Content="{loc:Tr Key='Nur Ordner mit Treffern'}"
+                                  Checked="MatchingFolders_Changed" Unchecked="MatchingFolders_Changed" IsChecked="True"/>
+                    </StackPanel>
+                    <Grid x:Name="FolderSidebarHeader" Grid.Row="1" Height="34">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="*" />
@@ -1006,7 +1023,7 @@
                         </StackPanel>
                     </Grid>
                     <TreeView x:Name="FoldersTree" ToolTipService.IsEnabled="False"
-                              Grid.Row="1"
+                              Grid.Row="2"
                               Background="Transparent"
                               BorderThickness="0"
                               ClipToBounds="True"
@@ -1058,7 +1075,7 @@
                     </TreeView>
                     <!-- Independent flat projection: never clears, selects or scrolls
                          the real tree. Hidden preserves its measured viewport. -->
-                    <TreeView x:Name="FlatFoldersTree" Grid.Row="1"
+                    <TreeView x:Name="FlatFoldersTree" Grid.Row="2"
                               Visibility="Collapsed" ToolTipService.IsEnabled="False"
                               Background="Transparent" BorderThickness="0"
                               ClipToBounds="True"
@@ -1072,6 +1089,7 @@
                               PreviewDragOver="FolderTreeFiles_DragOver"
                               PreviewDragLeave="DragTarget_Leave"
                               PreviewDrop="FolderTreeFiles_Drop"/>
+                    <ContentControl x:Name="PeopleRegisterHost" Grid.Row="2" Visibility="Collapsed"/>
                 </Grid>
                 <Grid x:Name="ViewerEditingPanel" Visibility="Collapsed">
                     <Grid.RowDefinitions>

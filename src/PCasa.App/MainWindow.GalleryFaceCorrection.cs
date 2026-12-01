@@ -13,6 +13,7 @@ public partial class MainWindow
     private async Task CorrectGalleryFacesAsync(long[] images,long[] people,bool ignoredOnly=false,bool pendingOnly=false,bool allImages=false)
     {
         if(_shutdownStarted||(!allImages&&images.Length==0)||(!ignoredOnly&&people.Length==0))return;
+        if(_peopleWorkspace&&_peopleRegister?.PendingOnly==true&&!ignoredOnly)pendingOnly=true;
         try
         {
             var dialog=new GalleryFaceCorrectionWindow(_database,images,people,
@@ -42,6 +43,7 @@ public partial class MainWindow
             {
                 StartPendingTagDrain();
                 await ApplyTagFilterAsync();
+                if(_peopleRegister is not null)await _peopleRegister.RefreshAsync();
             }
         }
         catch(OperationCanceledException){}

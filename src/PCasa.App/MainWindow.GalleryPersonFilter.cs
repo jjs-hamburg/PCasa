@@ -12,33 +12,7 @@ public partial class MainWindow
 {
     private readonly HashSet<long> _personFilterIds = new();
 
-    private async Task OpenGalleryPersonFilterAsync()
-    {
-        if (_shutdownStarted) return;
-        var dialog = new GalleryPersonFilterWindow(_database, _personFilterIds,
-            _appearance.PersonIndexByFamilyName, groupWrite: RunPersonGroupMutationAsync) { Owner = this };
-        bool accepted=dialog.ShowDialog()==true;
-        // Group commands are explicit, committed actions; Cancel only
-        // discards the filter draft. Remap an already-active filter even
-        // if its group was merged while the picker was open.
-        foreach(var (source,target) in dialog.MergedGroups)
-            if(_personFilterIds.Remove(source))_personFilterIds.Add(target);
-        if (!accepted)
-        {
-            if(dialog.GroupsChanged&&!_shutdownStarted)
-            {
-                await ApplyTagFilterAsync();
-                if(_sidebarMode=="Tags")await RefreshTagSidebarAsync();
-            }
-            return;
-        }
-        _appearance.PersonIndexByFamilyName = dialog.ByFamilyName;
-        _personFilterIds.Clear();
-        _personFilterIds.UnionWith(dialog.Selection);
-        await ChangeGalleryAttributeFilterAsync(_personFilterIds.Count == 0 ? "None" : "People",
-            false, force: true);
-        if(dialog.GroupsChanged&&_sidebarMode=="Tags")await RefreshTagSidebarAsync();
-    }
+    private Task OpenGalleryPersonFilterAsync()=>OpenPeopleWorkspaceAsync();
 
     private async Task RunPersonGroupMutationAsync(Action<FacePersonOperations,CancellationToken> mutation)
     {
@@ -57,6 +31,33 @@ public partial class MainWindow
 // never change the draft selection. Only OK applies it to the gallery.
 internal sealed class GalleryPersonFilterWindow : Window
 {
+    private readonly PersonRegisterPanel _panel;
+    public bool ByFamilyName=>_panel.ByFamilyName;
+    public IReadOnlyCollection<long> Selection=>_panel.Selection;
+    public GalleryPersonFilterWindow(LocalDatabase database,IEnumerable<long> selected,bool byFamily,
+        bool singleSelection=false,Func<Action<FacePersonOperations,CancellationToken>,Task>? groupWrite=null,
+        bool registryOnly=false,int initialRegistryTab=0,string? initialLetter=null)
+    {
+        Title=UiLanguage.T("Personen");Width=690;Height=740;MinWidth=520;MinHeight=450;
+        WindowStartupLocation=WindowStartupLocation.CenterOwner;ShowInTaskbar=false;
+        SetResourceReference(BackgroundProperty,"PcasaPanelBrush");
+        SetResourceReference(ForegroundProperty,"PcasaTextBrush");
+        _panel=new PersonRegisterPanel(database,selected,byFamily,this,singleSelection,groupWrite,registryOnly);
+        _panel.AcceptRequested+=()=>DialogResult=true;
+        _panel.CancelRequested+=()=>DialogResult=false;
+        Content=_panel;
+        Closing+=(_,e)=>{if(_panel.Busy)e.Cancel=true;};
+        Closed+=(_,_)=>_panel.ClosePanel();
+    }
+}
+
+internal sealed class PersonRegisterPanel : UserControl
+{
+    private readonly Window _owner;
+    private readonly bool _embedded;
+    public bool Busy=>_groupBusy;
+    public event Action? AcceptRequested,CancelRequested,IgnoredFacesRequested,SelectionChanged,RegisterChanged;
+    public event Action<long>? PersonDetailsRequested,ReviewRequested;
     private readonly LocalDatabase _database;
     private readonly HashSet<long> _selection;
     private readonly bool _singleSelection;
@@ -86,11 +87,12 @@ internal sealed class GalleryPersonFilterWindow : Window
     public bool ByFamilyName { get; private set; }
     public IReadOnlyCollection<long> Selection => _selection;
 
-    public GalleryPersonFilterWindow(LocalDatabase database,IEnumerable<long> selected,bool byFamily,
-        bool singleSelection=false,
-        Func<Action<FacePersonOperations,CancellationToken>,Task>? groupWrite=null,
-        bool registryOnly=false,int initialRegistryTab=0,string? initialLetter=null)
+    public PersonRegisterPanel(LocalDatabase database,IEnumerable<long> selected,bool byFamily,Window owner,
+        bool singleSelection=false,Func<Action<FacePersonOperations,CancellationToken>,Task>? groupWrite=null,
+        bool registryOnly=false,int initialRegistryTab=0,string? initialLetter=null,bool embedded=false)
     {
+        _owner=owner;_embedded=embedded;
+        if(embedded){_tiles.Columns=2;_tiles.Rows=0;_alphabet.Columns=7;}
         _database=database;
         _registryOnly=registryOnly;
         _letter=initialLetter;
@@ -100,13 +102,9 @@ internal sealed class GalleryPersonFilterWindow : Window
         _groupWrite=groupWrite;
         _selection=selected.ToHashSet();
         ByFamilyName=byFamily;
-        Title=registryOnly?UiLanguage.T("Personenregister"):UiLanguage.T("Personen");
-        Width=690;Height=740;MinWidth=520;MinHeight=450;
-        WindowStartupLocation=WindowStartupLocation.CenterOwner;
-        ShowInTaskbar=false;
         SetResourceReference(BackgroundProperty,"PcasaPanelBrush");
         SetResourceReference(ForegroundProperty,"PcasaTextBrush");
-        var root=new DockPanel { Margin=new Thickness(10) };
+        var root=new DockPanel { Margin=new Thickness(embedded?5:10) };
         Content=root;
         var header=new StackPanel();
         DockPanel.SetDock(header,Dock.Top);
@@ -123,13 +121,13 @@ internal sealed class GalleryPersonFilterWindow : Window
             tabs.Items.Add(new TabItem{Header=UiLanguage.T("Ignoriert")});
             tabs.SelectedIndex=RegistryTab;
             var ignoredFaces=new Button{Content=UiLanguage.T("Ignorierte Gesichter wiederherstellen"),Visibility=_ignoredPeopleOnly?Visibility.Visible:Visibility.Collapsed,HorizontalAlignment=HorizontalAlignment.Right};
-            ignoredFaces.Click+=(_,_)=>{OpenIgnored=true;DialogResult=true;};
+            ignoredFaces.Click+=(_,_)=>IgnoredFacesRequested?.Invoke();
             tabs.SelectionChanged+=async (_,_)=>
             {
                 _ignoredPeopleOnly=tabs.SelectedIndex==2;
                 ignoredFaces.Visibility=_ignoredPeopleOnly?Visibility.Visible:Visibility.Collapsed;
                 PendingOnly=tabs.SelectedIndex==1;
-                _selection.Clear();SyncCount();_letter=null;
+                _selection.Clear();SyncCount();_letter=null;SelectionChanged?.Invoke();
                 await ReloadLettersAsync();
             };
             header.Children.Add(tabs);header.Children.Add(ignoredFaces);
@@ -148,26 +146,35 @@ internal sealed class GalleryPersonFilterWindow : Window
         clear.Click+=(_,_)=>{
             _selection.Clear();
             foreach(var tile in _tiles.Children.OfType<ToggleButton>())tile.IsChecked=false;
-            SyncCount();
+            SyncCount();SelectionChanged?.Invoke();
         };
         var cancel=new Button { Content=UiLanguage.T("Abbrechen"),IsCancel=true,MinWidth=85,Margin=new Thickness(0,0,6,0) };
         var ok=new Button { Content=UiLanguage.T("OK"),IsDefault=true,MinWidth=65 };
-        ok.Click+=(_,_)=>{if(!_ignoredPeopleOnly)DialogResult=true;};
-        actions.Children.Add(clear);actions.Children.Add(cancel);actions.Children.Add(ok);
+        ok.Click+=(_,_)=>{if(!_ignoredPeopleOnly)AcceptRequested?.Invoke();};
+        cancel.Click+=(_,_)=>CancelRequested?.Invoke();
+        actions.Children.Add(clear);
+        if(!embedded){actions.Children.Add(cancel);actions.Children.Add(ok);}
+        else DockPanel.SetDock(actions,Dock.Bottom);
         var nav=new StackPanel { Orientation=Orientation.Horizontal };
         nav.Children.Add(_previous);nav.Children.Add(_page);nav.Children.Add(_next);nav.Children.Add(_count);
         footer.Children.Add(nav);
         _page.Margin=new Thickness(7,0,7,0);_count.Margin=new Thickness(8,0,0,0);
         _previous.Click+=async (_,_)=>{_offset=Math.Max(0,_offset-FacePersonFilter.PageSize);await LoadPageAsync();};
         _next.Click+=async (_,_)=>{_offset+=FacePersonFilter.PageSize;await LoadPageAsync();};
-        root.Children.Add(_tiles);
+        if(embedded)root.Children.Add(new ScrollViewer{Content=_tiles,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled});
+        else root.Children.Add(_tiles);
         DrawAlphabet();
         SyncCount();SyncNav();
-        Loaded+=async (_,_)=>await ReloadLettersAsync();
-        Closing+=(_,e)=>{if(_groupBusy)e.Cancel=true;};
+        Loaded+=async (_,_)=>{if(IsVisible)await ReloadLettersAsync(preservePage:true);};
+        IsVisibleChanged+=async (_,_)=>{if(IsLoaded&&IsVisible&&!_closed)await ReloadLettersAsync(preservePage:true);};
         if(registryOnly)_database.FaceMembershipCommitted+=OnRegisterMembershipChanged;
-        Closed+=(_,_)=>{_closed=true;_database.FaceMembershipCommitted-=OnRegisterMembershipChanged;_load?.Cancel();_load?.Dispose();_load=null;};
     }
+    public void ClosePanel()
+    {
+        _closed=true;_database.FaceMembershipCommitted-=OnRegisterMembershipChanged;
+        _load?.Cancel();_load?.Dispose();_load=null;
+    }
+    public Task RefreshAsync()=>ReloadLettersAsync(preservePage:true);
 
     private void OnRegisterMembershipChanged(IReadOnlyCollection<long> people)
     {
@@ -177,7 +184,7 @@ internal sealed class GalleryPersonFilterWindow : Window
             try
             {
                 await Task.Delay(750);
-                if(!_closed&&!_groupBusy)await ReloadLettersAsync(preservePage:true);
+                if(!_closed&&!_groupBusy&&IsVisible)await ReloadLettersAsync(preservePage:true);
             }
             finally{Interlocked.Exchange(ref _registerRefreshQueued,0);}
         }),System.Windows.Threading.DispatcherPriority.Background);
@@ -289,9 +296,9 @@ internal sealed class GalleryPersonFilterWindow : Window
                         foreach(var other in _tiles.Children.OfType<ToggleButton>())
                             if(!ReferenceEquals(other,tile))other.IsChecked=false;
                     }
-                    _selection.Add(person.PersonId);SyncCount();
+                    _selection.Add(person.PersonId);SyncCount();SelectionChanged?.Invoke();
                 };
-                tile.Unchecked+=(_,_)=>{_selection.Remove(person.PersonId);SyncCount();};
+                tile.Unchecked+=(_,_)=>{_selection.Remove(person.PersonId);SyncCount();SelectionChanged?.Invoke();};
                 if(_groupWrite is not null && (!_singleSelection||_registryOnly))
                 {
                     var menu=new ContextMenu();
@@ -303,6 +310,16 @@ internal sealed class GalleryPersonFilterWindow : Window
                     }
                     else
                     {
+                        if(_embedded)
+                        {
+                            if(person.Tag is not null)
+                            {
+                                var details=new MenuItem{Header=UiLanguage.T("Name bearbeiten")};
+                                details.Click+=(_,_)=>PersonDetailsRequested?.Invoke(person.PersonId);menu.Items.Add(details);
+                            }
+                            var review=new MenuItem{Header=UiLanguage.T(PendingOnly?"Zuordnung bestätigen":"Gesichter korrigieren")};
+                            review.Click+=(_,_)=>ReviewRequested?.Invoke(person.PersonId);menu.Items.Add(review);
+                        }
                         if(person.Tag is null && crop is not null)
                         {
                             var name=new MenuItem{Header=UiLanguage.T("Person benennen")};
@@ -334,13 +351,13 @@ internal sealed class GalleryPersonFilterWindow : Window
     {
         if(_groupBusy||_groupWrite is null)return;
         await CommitGroupAsync((o,t)=>o.SetPersonIgnored(personId,ignore,t),null);
-        _selection.Remove(personId);SyncCount();
+        _selection.Remove(personId);SyncCount();SelectionChanged?.Invoke();
     }
 
     private async Task NameGroupAsync(long source)
     {
         if(_groupBusy||_groupWrite is null)return;
-        var dialog=new FaceGroupNameWindow(_database){Owner=this};
+        var dialog=new FaceGroupNameWindow(_database){Owner=_owner};
         if(dialog.ShowDialog()!=true)return;
         var tag=dialog.TagName;var given=dialog.GivenName;var family=dialog.FamilyName;
         var existing=await Task.Run(()=>new FacePersonOperations(_database).FindRegistered(tag));
@@ -357,7 +374,7 @@ internal sealed class GalleryPersonFilterWindow : Window
     {
         if(_groupBusy||_groupWrite is null)return;
         var picker=new GalleryPersonFilterWindow(_database,Array.Empty<long>(),ByFamilyName,
-            singleSelection:true){Owner=this};
+            singleSelection:true){Owner=_owner};
         if(picker.ShowDialog()!=true||picker.Selection.Count!=1)return;
         var target=picker.Selection.Single();
         if(source==target)return;
@@ -383,12 +400,13 @@ internal sealed class GalleryPersonFilterWindow : Window
                 SyncCount();
             }
             await ReloadLettersAsync();
+            RegisterChanged?.Invoke();SelectionChanged?.Invoke();
         }
         catch(OperationCanceledException){}
         catch(Exception ex)
         {
             PCasaDiagnostics.Write("Face.GroupMutation",ex);
-            PcasaDialog.Show(this,ex.Message,"PCasa",MessageBoxButton.OK,MessageBoxImage.Error);
+            PcasaDialog.Show(_owner,ex.Message,"PCasa",MessageBoxButton.OK,MessageBoxImage.Error);
         }
         finally{_groupBusy=false;IsEnabled=previous;}
     }

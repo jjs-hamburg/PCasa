@@ -559,7 +559,7 @@ public partial class MainWindow : Window
     {
         if (FolderImageTotalText is not null)
             FolderImageTotalText.Text =
-                $"({(_liveCatalogImageCount ?? _lastCatalogImageCount):N0})";
+                $"({(_matchingFolderCounts is not null?_displayedBrowseIndex.Count:(_liveCatalogImageCount ?? _lastCatalogImageCount)):N0})";
     }
 
     private void RefreshVisibleFolderCounts() => RefreshVisibleFolderCountsCore(null);
@@ -595,6 +595,7 @@ public partial class MainWindow : Window
         _folderCountItems.Clear();
         _folderCountLabels.Clear();
         IndexNodes(FoldersTree);
+        ApplyMatchingFolderProjection();
         void IndexNodes(ItemsControl container)
         {
             foreach (var item in container.Items.OfType<TreeViewItem>())
@@ -680,6 +681,7 @@ public partial class MainWindow : Window
             }
 
             _folderCountTotals.TryGetValue(path, out var count);
+            if(_matchingPathCounts is not null)count=_matchingPathCounts.GetValueOrDefault(path);
             var expected = count > 0 ? $"{label} ({count:N0})" : label;
             if (!string.Equals(item.Header as string, expected,
                 StringComparison.Ordinal))
@@ -884,6 +886,7 @@ public partial class MainWindow : Window
         };
 
         ToolTipService.SetIsEnabled(item, false);
+        if(_matchingPathCounts is not null)ApplyMatchingTreeItem(item,node.FullPath,node.DisplayName);
 
         if (node.PhotoFolderId is long photoFolderId)
         {
@@ -959,6 +962,7 @@ public partial class MainWindow : Window
         _folderCountLabels[tag.FullPath] = label;
         if (!_rebuildingFolderTree && _folderCountTotals.TryGetValue(tag.FullPath, out var count))
             item.Header = count > 0 ? $"{label} ({count:N0})" : label;
+        ApplyMatchingTreeItem(item,tag.FullPath,label);
         foreach (var child in item.Items.OfType<TreeViewItem>())
             RegisterMaterializedFolderCounts(child);
     }

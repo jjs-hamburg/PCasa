@@ -57,10 +57,12 @@ public partial class MainWindow
         if (FoldersTree is null || FlatFoldersTree is null) return;
         // Hidden (not Collapsed) keeps the actual tree's scroll extent and
         // pixel position measured while only the flat list receives clicks.
-        FoldersTree.Visibility = _appearance.FlatFolderView
-            ? Visibility.Hidden : Visibility.Visible;
-        FlatFoldersTree.Visibility = _appearance.FlatFolderView
-            ? Visibility.Visible : Visibility.Collapsed;
+        bool register=PeopleRegisterVisible;
+        FoldersTree.Visibility = register||_appearance.FlatFolderView ? Visibility.Hidden : Visibility.Visible;
+        FlatFoldersTree.Visibility = !register&&_appearance.FlatFolderView ? Visibility.Visible : Visibility.Collapsed;
+        if(PeopleRegisterHost is not null)PeopleRegisterHost.Visibility=register?Visibility.Visible:Visibility.Collapsed;
+        if(FolderSidebarHeader is not null)FolderSidebarHeader.Visibility=register?Visibility.Collapsed:Visibility.Visible;
+        if(OnlyMatchingFoldersCheck is not null)OnlyMatchingFoldersCheck.Visibility=register?Visibility.Collapsed:Visibility.Visible;
     }
 
     private void UpdateFlatCollapsedPathsFromTree()
@@ -102,6 +104,7 @@ public partial class MainWindow
             }
         }
         finally { _syncingFolderSelection = false; }
+        ApplyMatchingFolderProjection();
         if (oldScroll is double offset && offset > 0)
             _ = Dispatcher.BeginInvoke(new Action(() =>
                 FindTreeScrollViewer(FlatFoldersTree)?.ScrollToVerticalOffset(offset)),
@@ -117,12 +120,12 @@ public partial class MainWindow
             FolderViewModeChoices is null)
             return;
         var visible = FolderSidebarPanel.Visibility == Visibility.Visible;
-        FolderViewModeChoices.Visibility = visible
+        FolderViewModeChoices.Visibility = visible&&!PeopleRegisterVisible
             ? Visibility.Visible : Visibility.Collapsed;
         var width = visible && FolderSidebarPanel.ActualWidth > 0
             ? FolderSidebarPanel.ActualWidth
-            : 45;
-        SearchFolderToolbarColumn.Width = new GridLength(Math.Max(45, width));
+            : 190;
+        SearchFolderToolbarColumn.Width = new GridLength(Math.Max(visible?270:190,width));
     }
 
     private void PopulateFlatFolderList(
@@ -199,7 +202,7 @@ public partial class MainWindow
                 !catalog.TryGetValue(id, out var folder)) continue;
             var label = _flatFolderDisplayNames.GetValueOrDefault(tag.FullPath);
             if (label is null) continue;
-            var expected = $"{label} ({folder.ImageCount:N0})";
+            var expected = $"{label} ({(_matchingFolderCounts is not null?_matchingFolderCounts.GetValueOrDefault(id):folder.ImageCount):N0})";
             if (!string.Equals(item.Header as string, expected,
                     StringComparison.Ordinal))
                 item.Header = expected;

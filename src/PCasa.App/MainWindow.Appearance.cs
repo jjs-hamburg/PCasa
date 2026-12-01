@@ -29,6 +29,7 @@ public partial class MainWindow
         public string GalleryAttributeFilter { get; set; } = "None";
         public bool GalleryAttributeFilterInverted { get; set; }
         public bool PersonIndexByFamilyName { get; set; }
+        public bool OnlyMatchingFolders { get; set; } = true;
         // New profiles show confirmed checks by default. An existing saved
         // explicit Problems/None selection is always respected.
         public string FolderStatusMode { get; set; } = "Always";
@@ -159,6 +160,7 @@ public partial class MainWindow
         ApplyAppearance();
         ApplyTooltipSetting();
         SyncGallerySortMenu();
+        if(OnlyMatchingFoldersCheck is not null)OnlyMatchingFoldersCheck.IsChecked=_appearance.OnlyMatchingFolders;
         SyncGalleryAttributeFilterUi();
         UiLanguage.Current.PropertyChanged += AppearanceUiLanguageChanged;
         RestoreWindowPlacement();
