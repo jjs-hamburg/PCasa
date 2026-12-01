@@ -255,6 +255,8 @@ internal static class Program
             JpegTagAndGpsPrototypeRoundTrip, failures);
         Run("Optimized original JPEG Tag and GPS writes atomically replace only verified JPEGs",
             JpegOriginalWriterRoundTrip, failures);
+        Run("PNG with JPEG suffix retains actual image data during metadata writes",
+            DisguisedPngMetadataRoundTrip, failures);
         Run("MPF dual-image JPEG staging retains second picture, offset and HDR payload during Tag/GPS edits",
             MpfStagedWriterPreservesBothImages, failures);
         Run("Adaptive Tag/GPS timeouts track real throughput per source without probes",
@@ -6807,6 +6809,34 @@ internal static class Program
             Buffer.BlockCopy(payload, 0, segment, 4, payload.Length);
             return segment;
         }
+    }
+
+    private static void DisguisedPngMetadataRoundTrip()
+    {
+        using var sandbox=new Sandbox();
+        var path=Path.Combine(sandbox.Images,"gemini.jpg");
+        var pixels=Enumerable.Repeat((byte)120,64*64*4).ToArray();
+        var bitmap=BitmapSource.Create(64,64,96,96,PixelFormats.Bgr32,null,pixels,64*4);
+        var encoder=new PngBitmapEncoder();encoder.Frames.Add(BitmapFrame.Create(bitmap));
+        using(var stream=File.Create(path))encoder.Save(stream);
+        var stamp=File.GetLastWriteTimeUtc(path);
+        using var writer=new ExifToolKeywordWriter.Session{ForceStagedJpegWrites=true};
+        writer.Write(path,new[]{"Gemini","Person"});
+        if(MetadataFileWriter.ImageContainer(path)!=".png"||
+            !writer.ReadSnapshot(path).Xmp.Contains("Gemini")||
+            !writer.ReadSnapshot(path).Combined.Contains("Person"))
+            throw new Exception("Disguised PNG keywords did not persist.");
+        writer.WriteGps(path,53.5,10.25);
+        writer.WriteExactExifDates(path,new Dictionary<string,string?>{["EXIF:DateTimeOriginal"]="2024:01:02 03:04:05"});
+        if(writer.LastVerifiedExif is not { } meta||
+            meta.DateTimeOriginal!="2024:01:02 03:04:05"||
+            meta.GpsLatitude is not double lat||Math.Abs(lat-53.5)>.0001||
+            !ImageExifReader.SourceFileMatches(meta.Json,path,true))
+            throw new Exception("Disguised PNG metadata not verified.");
+        writer.Write(path,Array.Empty<string>());
+        if(writer.ReadSnapshot(path).Combined.Count!=0||
+            File.GetLastWriteTimeUtc(path)!=stamp||Directory.GetFiles(sandbox.Images).Length!=1)
+            throw new Exception("PNG metadata deletion, timestamp or cleanup failed.");
     }
 
     private static void JpegOriginalWriterRoundTrip()

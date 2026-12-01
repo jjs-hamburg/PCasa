@@ -220,6 +220,42 @@ public sealed class FacePersonFilter(LocalDatabase database)
         return result;
     }
 
+    public sealed record Bounds(double X,double Y,double Width,double Height);
+
+    public IReadOnlyDictionary<long,Bounds[]> ReviewBounds(IReadOnlyCollection<long> people,CancellationToken token=default)
+    {
+        if(people.Count==0)return new Dictionary<long,Bounds[]>();
+        using var db=database.OpenConnection();using var cmd=db.CreateCommand();
+        cmd.CommandText="""
+            SELECT f.image_id,f.x,f.y,f.width,f.height
+            FROM json_each($people) j JOIN face_observations f ON f.person_id=j.value
+            JOIN face_people p ON p.id=f.person_id
+            WHERE (p.tag_key IS NULL OR f.assignment_state=0)
+              AND NOT EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=p.id)
+              AND EXISTS(SELECT 1 FROM face_observations g WHERE g.image_id=f.image_id AND g.id!=f.id AND g.assignment_state!=3)
+              AND
+            """+" "+VisibleFace;
+        cmd.Parameters.AddWithValue("$people",JsonSerializer.Serialize(people));
+        using var rows=cmd.ExecuteReader();
+        var result=new Dictionary<long,List<Bounds>>();
+        while(rows.Read())
+        {
+            token.ThrowIfCancellationRequested();long image=rows.GetInt64(0);
+            if(!result.TryGetValue(image,out var list))result[image]=list=new();
+            list.Add(new(rows.GetDouble(1),rows.GetDouble(2),rows.GetDouble(3),rows.GetDouble(4)));
+        }
+        return result.ToDictionary(p=>p.Key,p=>p.Value.ToArray());
+    }
+
+    public HashSet<long> AnalyzedImages(CancellationToken token=default)
+    {
+        using var db=database.OpenConnection();using var cmd=db.CreateCommand();
+        cmd.CommandText="SELECT a.image_id FROM face_analysis a WHERE NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=a.image_id)";
+        using var rows=cmd.ExecuteReader();var ids=new HashSet<long>();
+        while(rows.Read()){token.ThrowIfCancellationRequested();ids.Add(rows.GetInt64(0));}
+        return ids;
+    }
+
     public IReadOnlyDictionary<long,string> Names(IReadOnlyCollection<long> people,CancellationToken token=default)
     {
         using var db=database.OpenConnection();using var cmd=db.CreateCommand();

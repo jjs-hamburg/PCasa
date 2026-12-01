@@ -85,7 +85,7 @@ public partial class MainWindow
         if(_peopleRegister is not null)return;
         _peopleRegister=new PersonRegisterPanel(_database,Array.Empty<long>(),_appearance.PersonIndexByFamilyName,
             this,groupWrite:RunPersonGroupMutationAsync,registryOnly:true,embedded:true);
-        _peopleRegister.SelectionChanged+=()=>_ = PublishPeopleSelectionAsync();
+        _peopleRegister.SelectionChanged+=()=>_peopleSelectionTask=PublishPeopleSelectionAsync();
         _peopleRegister.NameReviewRequested+=NameReviewSelectionAsync;
         _peopleRegister.PersonDetailsRequested+=async id=>
         {
@@ -153,21 +153,37 @@ public partial class MainWindow
 
     private bool FaceReviewActive=>_peopleWorkspace&&_peopleRegister?.ReviewActive==true;
     private long _peopleSelectionVersion;
-    private async Task NameReviewSelectionAsync(FacePersonFilter.Tile person)
+    private Task _peopleSelectionTask=Task.CompletedTask;
+    private async Task NameReviewSelectionAsync(FacePersonFilter.Tile person,bool useRegister)
     {
-        if(_peopleRegister?.ReviewPersonId!=person.PersonId||_shutdownStarted)return;
+        await _peopleSelectionTask;
+        if(_peopleRegister is null||!_peopleRegister.ReviewSelection.Contains(person.PersonId)||_shutdownStarted)return;
+        var sources=_peopleRegister.ReviewSelection.ToArray();
         // The review gallery temporarily exposes every matching folder.
         // Commit precisely the selection, independent of tree expansion.
         var images=_displayedBrowseIndex.Where(x=>_selectedImageIds.Contains(x.ImageId))
             .Select(x=>x.ImageId).ToArray();
         if(images.Length==0)return;
-        var dialog=new FaceGroupNameWindow(_database,person.Tag){Owner=this};
-        if(dialog.ShowDialog()!=true)return;
-        var tag=dialog.TagName;var given=dialog.GivenName;var family=dialog.FamilyName;
         try
         {
-            await RunPersonGroupMutationAsync((ops,token)=>ops.NameSelected(person.PersonId,images,tag,given,family,token));
-            await _peopleRegister.FinishReviewAsync(person.PersonId);
+            string tag;string? given=null,family=null;
+            if(useRegister)
+            {
+                var picker=new GalleryPersonFilterWindow(_database,Array.Empty<long>(),_peopleRegister.ByFamilyName,
+                    singleSelection:true,namedOnly:true){Owner=this};
+                if(picker.ShowDialog()!=true||picker.Selection.Count!=1)return;
+                var names=await Task.Run(()=>new FacePersonFilter(_database).Names(picker.Selection));
+                if(!names.TryGetValue(picker.Selection.Single(),out var existing)||existing=="?")return;
+                tag=existing;
+            }
+            else
+            {
+                var dialog=new FaceGroupNameWindow(_database,sources.Length==1?person.Tag:null){Owner=this};
+                if(dialog.ShowDialog()!=true)return;
+                tag=dialog.TagName;given=dialog.GivenName;family=dialog.FamilyName;
+            }
+            await RunPersonGroupMutationAsync((ops,token)=>ops.NameSelected(sources,images,tag,given,family,token));
+            await _peopleRegister.FinishReviewAsync(sources);
             await PublishPeopleSelectionAsync();
         }
         catch(OperationCanceledException){}
@@ -204,8 +220,11 @@ public partial class MainWindow
     {
         if(!_peopleWorkspace||_peopleRegister is null||
             !e.Data.GetDataPresent(PersonRegisterPanel.PersonDragFormat))return;
-        if(long.TryParse(e.Data.GetData(PersonRegisterPanel.PersonDragFormat) as string,out var id))
-            await _peopleRegister.AddNamedSelectionAsync(id);
+        if(e.Data.GetData(PersonRegisterPanel.PersonDragFormat) is string values)
+        {
+            var ids=values.Split(',').Select(s=>long.TryParse(s,out var id)?id:0).Where(id=>id>0).ToArray();
+            if(ids.Length>0)await _peopleRegister.AddNamedSelectionsAsync(ids);
+        }
         e.Handled=true;
     }
 
@@ -236,7 +255,12 @@ public partial class MainWindow
             _appearance.PersonIndexByFamilyName=_peopleRegister.ByFamilyName;
             _personFilterIds.Clear();_personFilterIds.UnionWith(_peopleRegister.Selection);
             _selectedImageIds.Clear();_gallerySelection.Reset();ApplyGallerySelection();
-            await ApplyTagFilterAsync(preserveFaceAnchor:true);
+            if(_scanGalleryPublicationDeferred)
+            {
+                _scanGalleryPublicationDeferred=false;
+                await RefreshBrowseGalleryAsync(forceIndexReload:true,warmViewport:false);
+            }
+            else await ApplyTagFilterAsync(preserveFaceAnchor:true);
             if(version!=_peopleSelectionVersion||!_peopleWorkspace)return;
             if(FaceReviewActive)
             {

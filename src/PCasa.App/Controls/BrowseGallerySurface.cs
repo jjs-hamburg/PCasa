@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Input;
 using System.Windows.Media;
 using PCasa.App.Models;
+using PCasa.App.Data;
 using PCasa.App.Services;
 
 namespace PCasa.App.Controls;
@@ -56,6 +57,43 @@ public sealed class BrowseGallerySurface : FrameworkElement
     private IReadOnlyList<PhotoFolderSummary> _folders =
         Array.Empty<PhotoFolderSummary>();
     private IReadOnlyDictionary<long, int> _previewRotations = new Dictionary<long, int>();
+    private IReadOnlySet<long> _analyzedFaceImages=new HashSet<long>();
+    private IReadOnlyDictionary<long,FacePersonFilter.Bounds[]> _faceReviewBounds=new Dictionary<long,FacePersonFilter.Bounds[]>();
+    private static readonly Pen FaceOutlineDark=new(Brushes.Black,2.4);
+    private static readonly Pen FaceOutlineLight=new(Brushes.White,1);
+
+    internal void SetFaceAnalysisIds(IReadOnlySet<long> ids)
+    {
+        _analyzedFaceImages=ids;InvalidateVisual();
+    }
+
+    internal void SetFaceReviewBounds(IReadOnlyDictionary<long,FacePersonFilter.Bounds[]> bounds)
+    {
+        _faceReviewBounds=bounds;InvalidateVisual();
+    }
+
+    private void DrawFaceReviewBounds(DrawingContext dc,long imageId,Rect imageRect)
+    {
+        if(!_faceReviewBounds.TryGetValue(imageId,out var faces))return;
+        int turns=((_previewRotations.GetValueOrDefault(imageId)%4)+4)%4;
+        foreach(var face in faces)
+        {
+            double x=face.X,y=face.Y,w=face.Width,h=face.Height;
+            (x,y,w,h)=turns switch
+            {
+                1=>(1-y-h,x,h,w),
+                2=>(1-x-w,1-y-h,w,h),
+                3=>(y,1-x-w,h,w),
+                _=>(x,y,w,h)
+            };
+            var rect=new Rect(imageRect.X+x*imageRect.Width,imageRect.Y+y*imageRect.Height,
+                w*imageRect.Width,h*imageRect.Height);
+            rect.Intersect(imageRect);
+            if(rect.IsEmpty)continue;
+            dc.DrawRectangle(null,FaceOutlineDark,rect);
+            dc.DrawRectangle(null,FaceOutlineLight,rect);
+        }
+    }
 
     public void SetPreviewRotations(IReadOnlyDictionary<long, int> rotations)
     {
@@ -969,6 +1007,7 @@ public sealed class BrowseGallerySurface : FrameworkElement
                     }
 
                     drawingContext.DrawImage(bitmap, imageRect);
+                    DrawFaceReviewBounds(drawingContext,entry.ImageId,imageRect);
                     if (VideoFormats.IsVideo(entry.FileName))
                     {
                         // Always recognizable by shape, independent of color settings.
@@ -991,7 +1030,8 @@ public sealed class BrowseGallerySurface : FrameworkElement
                         ThumbnailStatusIconRenderer.Draw(drawingContext, imageRect,
                             entry.HasGps, entry.HasTags, entry.IsRaw, pixelsPerDip,
                             entry.HasRestore,
-                            entry.FileName.EndsWith(".psd", StringComparison.OrdinalIgnoreCase));
+                            entry.FileName.EndsWith(".psd", StringComparison.OrdinalIgnoreCase),
+                            _analyzedFaceImages.Contains(entry.ImageId));
 
                     if (_selectedImageIds.Contains(entry.ImageId))
                     {

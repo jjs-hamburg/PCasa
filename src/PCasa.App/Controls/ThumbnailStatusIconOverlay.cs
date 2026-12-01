@@ -22,12 +22,14 @@ internal static class ThumbnailStatusIconRenderer
         "M 4.5,0 C 2,0 0,2 0,4.5 C 0,7 4.5,12 4.5,12 C 4.5,12 9,7 9,4.5 C 9,2 7,0 4.5,0 Z");
     private static readonly Geometry TagIconGeometry = Geometry.Parse(
         "M 0,0 L 6,0 L 10,4 L 5,9 L 0,4 Z");
+    private static readonly Pen FaceScanPen=new(Brushes.White,.9);
+    private static readonly Geometry FaceScanGeometry=Geometry.Parse("M 0,3 L 0,0 L 3,0 M 7,0 L 10,0 L 10,3 M 10,7 L 10,10 L 7,10 M 3,10 L 0,10 L 0,7");
     private static readonly Pen GpsOutlinePen = new(Brushes.White, 0.5);
     private static readonly Pen TagOutlinePen = new(Brushes.DimGray, 0.8);
 
     public static void Draw(DrawingContext context, Rect imageRect,
         bool hasGps, bool hasTags, bool isRaw, double dpi,
-        bool hasRestore = false, bool isPsd = false)
+        bool hasRestore = false, bool isPsd = false, bool hasFaceAnalysis = false)
     {
         var x = imageRect.Right - 11;
         var y = imageRect.Bottom - 14;
@@ -37,6 +39,14 @@ internal static class ThumbnailStatusIconRenderer
             context.DrawGeometry(null, RestorePen, RestoreGeometry);
             context.Pop();
             x -= 15;
+        }
+        if(hasFaceAnalysis)
+        {
+            context.PushTransform(new TranslateTransform(x-1,y+1));
+            context.DrawRoundedRectangle(RawIconBrush,null,new Rect(-1,-1,13,13),2,2);
+            context.DrawGeometry(null,FaceScanPen,FaceScanGeometry);
+            context.DrawEllipse(null,FaceScanPen,new Point(5,5),2,2.6);
+            context.Pop();x-=15;
         }
         if (hasGps)
         {

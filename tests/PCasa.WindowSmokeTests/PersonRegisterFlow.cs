@@ -112,8 +112,14 @@ internal static class PersonRegisterFlow
             Letter("Z").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             PumpUntil(()=>tiles.Children.OfType<ToggleButton>().Any(),"Tag-only person did not render.");
             tiles.Children.OfType<ToggleButton>().Single().IsChecked=true;
-            if(!Selected().Contains(tagOnly)||!Selected().Contains(known))
-                throw new Exception("Named selection must survive alphabetical navigation.");
+            if(!Selected().SequenceEqual(new[]{tagOnly}))
+                throw new Exception("Register click must replace the transient name selection.");
+            var add=(Task)type.GetMethod("AddNamedSelectionsAsync")!.Invoke(panel,new object[]{new[]{known,tagOnly}})!;
+            PumpUntil(()=>add.IsCompleted,"Person list did not accept group drag.");
+            add.GetAwaiter().GetResult();
+            var named=(IReadOnlyCollection<long>)type.GetProperty("NamedSelection")!.GetValue(panel)!;
+            if(!named.Contains(tagOnly)||!named.Contains(known))
+                throw new Exception("Saved person selection must retain all dropped names.");
         }
         finally
         {

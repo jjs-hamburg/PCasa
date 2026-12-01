@@ -197,6 +197,7 @@ public partial class MainWindow
         }
         HashSet<long>? recognizedImageIds = null;
         IReadOnlyDictionary<long,string> personNames=new Dictionary<long,string>();
+        IReadOnlyDictionary<long,FacePersonFilter.Bounds[]> reviewBounds=new Dictionary<long,FacePersonFilter.Bounds[]>();
         if (_peopleWorkspace || _personFilterIds.Count > 0)
         {
             var people = _personFilterIds.ToArray();
@@ -205,8 +206,13 @@ public partial class MainWindow
             recognizedImageIds = await _galleryCatalogReader.ReadAsync(
                 token => new FacePersonFilter(_database).ImageIds(people, token,pendingOnly:reviewTab==1,ignoredPeopleOnly:reviewTab==2,includePersonTags:true,reviewOnly:review),
                 () => version == _tagSearchVersion, cancellationToken: cancellationToken);
+            if(review)
+                reviewBounds=await _galleryCatalogReader.ReadAsync(
+                    token=>new FacePersonFilter(_database).ReviewBounds(people,token),
+                    ()=>version==_tagSearchVersion,cancellationToken:cancellationToken);
+            var listPeople=_peopleWorkspace&&_peopleRegister is not null?_peopleRegister.NamedSelection.ToArray():people;
             personNames=await _galleryCatalogReader.ReadAsync(
-                token=>new FacePersonFilter(_database).Names(people,token),
+                token=>new FacePersonFilter(_database).Names(listPeople,token),
                 ()=>version==_tagSearchVersion,cancellationToken:cancellationToken);
         }
         cancellationToken.ThrowIfCancellationRequested();
@@ -302,7 +308,8 @@ public partial class MainWindow
             (_displayedBrowseIndex.Count != desired.Count ||
              !_displayedBrowseIndex.SequenceEqual(desired));
         RenderPersonSelection(personNames);
-        BrowseSurface.SetFilteredCounts(query.Length>0||AttributeFilterActive||DateFilterActive||_gpsAreaFilterIds is not null);
+        BrowseSurface.SetFaceReviewBounds(reviewBounds);
+        BrowseSurface.SetFilteredCounts(_peopleWorkspace||query.Length>0||AttributeFilterActive||DateFilterActive||_gpsAreaFilterIds is not null);
         if(preserveFaceAnchor&&!projectionChanged)
         {
             // The same image IDs can be displayed in normal filtering and
@@ -339,7 +346,7 @@ public partial class MainWindow
                 : UiLanguage.T("Gesucht wird im lokalen Tag-Index. Bei der ersten Nutzung werden Tags noch im Hintergrund erfasst.");
         var searchStatus = query.Length > 0
             ? UiLanguage.Format("{0:N0} Bilder {1} {2}: {3}", desired.Count, _invertFilterResults ? UiLanguage.T("ohne") : UiLanguage.T("mit"), _searchFileNames ? UiLanguage.T("Dateiname") : UiLanguage.T("Tags"), query)
-            : AttributeFilterActive || DateFilterActive ? UiLanguage.Format("{0:N0} Bilder", desired.Count)
+            : _peopleWorkspace || AttributeFilterActive || DateFilterActive ? UiLanguage.Format("{0:N0} Bilder", desired.Count)
             : UiLanguage.Format("{0:N0} Bilder", _lastCatalogImageCount);
         // A search refresh is still allowed while Tag files are being
         // written. The manual progress presenter owns the status bar for the

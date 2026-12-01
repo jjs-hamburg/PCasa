@@ -210,10 +210,9 @@ public partial class MainWindow
     // no second tree walk with different hide semantics.
     private IReadOnlySet<long> GetGalleryHiddenFolderIds()
     {
-        // Reviewing a face group is a temporary gallery-only exception:
-        // every matching image must be available for explicit confirmation.
-        // Never modify the saved collapse option or the tree expansion state.
-        if (FaceReviewActive || !_appearance.HideCollapsedFolders)
+        // In the person workspace identities, not tree expansion, define
+        // visibility. Normal gallery filters retain the appearance option.
+        if (_peopleWorkspace || !_appearance.HideCollapsedFolders)
             return new HashSet<long>();
         // A flat list has no expandable ancestors. Preserve the ORIGINAL
         // tree's collapsed state independently of the current projection.
@@ -259,7 +258,7 @@ public partial class MainWindow
     private void UpdateGalleryFolderVisibility(bool preserveGalleryAnchor = true)
     {
         IReadOnlySet<long> hidden =
-            !string.IsNullOrWhiteSpace(TagSearchBox?.Text) ||
+            (!string.IsNullOrWhiteSpace(TagSearchBox?.Text) && CurrentAttributeFilter!="People") ||
                 (CurrentAttributeFilter == "ImportError" && !_appearance.GalleryAttributeFilterInverted)
                 ? new HashSet<long>()
                 : GetGalleryHiddenFolderIds();

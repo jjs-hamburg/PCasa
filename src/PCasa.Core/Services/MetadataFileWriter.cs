@@ -17,6 +17,76 @@ internal static class MetadataFileWriter
     private sealed record Picture(byte[] Tail, string[] ProtectedApp, string[] MpfEntries);
     private static long _samples;
 
+    // Recognize the container, not the filename. A .jpg can contain PNG
+    // data, and ExifTool must receive a correctly suffixed local candidate.
+    internal static string? ImageContainer(string path)
+    {
+        using var input=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read);
+        Span<byte> header=stackalloc byte[8];
+        int n=input.ReadAtLeast(header,8,throwIfEndOfStream:false);
+        if(n>=2&&header[0]==255&&header[1]==216)return ".jpg";
+        if(n==8&&header.SequenceEqual(new byte[]{137,80,78,71,13,10,26,10}))return ".png";
+        return null;
+    }
+
+    // Hash every non-editable PNG chunk, in order (including IDAT, palette,
+    // transparency, color profile, animation, unknown/provenance chunks).
+    // Only the specific EXIF/XMP/IPTC storage chunks may be rewritten.
+    // The compressed picture data is never decoded or re-encoded.
+    private static byte[] InspectPng(string path,CancellationToken token)
+    {
+        using var input=File.OpenRead(path);
+        using var hash=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var signature=new byte[8];input.ReadExactly(signature);
+        if(!signature.AsSpan().SequenceEqual(new byte[]{137,80,78,71,13,10,26,10}))
+            throw new InvalidDataException("Missing PNG signature.");
+        var header=new byte[8];var buffer=new byte[65536];var crc=new byte[4];
+        bool first=true,hasData=false,ended=false;
+        while(input.Position<input.Length)
+        {
+            token.ThrowIfCancellationRequested();input.ReadExactly(header);
+            uint length=BinaryPrimitives.ReadUInt32BigEndian(header);
+            string type=System.Text.Encoding.ASCII.GetString(header,4,4);
+            if(length>int.MaxValue||length+4L>input.Length-input.Position)
+                throw new InvalidDataException("Invalid PNG chunk length.");
+            if(first&&(type!="IHDR"||length!=13))throw new InvalidDataException("Missing PNG IHDR.");
+            first=false;
+            if(type=="IDAT")hasData=true;
+            int prefix=0;
+            bool editable=type=="eXIf";
+            if(type is "tEXt" or "zTXt" or "iTXt")
+            {
+                prefix=(int)Math.Min(length,80u);input.ReadExactly(buffer.AsSpan(0,prefix));
+                int zero=Array.IndexOf(buffer,(byte)0,0,prefix);
+                if(zero>=0)
+                {
+                    string key=System.Text.Encoding.ASCII.GetString(buffer,0,zero);
+                    editable=key is "XML:com.adobe.xmp" or "Raw profile type xmp" or
+                        "Raw profile type iptc" or "Raw profile type exif" or "Raw profile type APP1";
+                }
+            }
+            if(!editable){hash.AppendData(header);hash.AppendData(buffer,0,prefix);}
+            long remaining=length-prefix;
+            while(remaining>0)
+            {
+                token.ThrowIfCancellationRequested();
+                int n=(int)Math.Min(remaining,buffer.Length);input.ReadExactly(buffer.AsSpan(0,n));
+                if(!editable)hash.AppendData(buffer,0,n);
+                remaining-=n;
+            }
+            input.ReadExactly(crc);if(!editable)hash.AppendData(crc);
+            if(type=="IEND")
+            {
+                if(length!=0||!hasData)throw new InvalidDataException("Invalid PNG IEND.");
+                ended=true;break;
+            }
+        }
+        if(!ended)throw new InvalidDataException("Missing PNG IEND.");
+        // Preserve any original trailer as well.
+        int count;while((count=input.Read(buffer))!=0){token.ThrowIfCancellationRequested();hash.AppendData(buffer,0,count);}
+        return hash.GetHashAndReset();
+    }
+
     internal static ImageExifData WriteStagedJpeg(string source, IReadOnlyList<string> commands,
         ExifToolKeywordWriter.Session session, Action<string> edit, CancellationToken token)
     {
@@ -34,7 +104,18 @@ internal static class MetadataFileWriter
         {
             Copy(source, local, token);
             download = timer.ElapsedMilliseconds;
-            var beforePicture = Inspect(local);
+            string format=ImageContainer(local)??throw new InvalidDataException("Unsupported actual JPEG/PNG container.");
+            if(!Path.GetExtension(local).Equals(format,StringComparison.OrdinalIgnoreCase)&&
+                !(format==".jpg"&&Path.GetExtension(local).Equals(".jpeg",StringComparison.OrdinalIgnoreCase)))
+            {
+                var correctPath=Path.ChangeExtension(local,format);
+                File.Move(local,correctPath);local=correctPath;
+            }
+            // Never route an orientation-only JPEG mutation to a disguised PNG.
+            if(format==".png"&&commands.Any(c=>c.StartsWith("-IFD0:Orientation",StringComparison.Ordinal)))
+                throw new NotSupportedException("JPEG orientation requires an actual JPEG file.");
+            var beforePicture=format==".jpg"?Inspect(local):null;
+            var beforePng=format==".png"?InspectPng(local,token):null;
             using var readerLease = MetadataWriteScope.RentReader();
             var reader = readerLease.Value;
             var before = reader.Read(local, token);
@@ -44,11 +125,16 @@ internal static class MetadataFileWriter
             native = timer.ElapsedMilliseconds - download;
             var after = reader.Read(local, token);
             var afterTags = session.ReadSnapshot(local, token);
-            var afterPicture = Inspect(local);
-            if (!beforePicture.Tail.SequenceEqual(afterPicture.Tail) ||
-                !beforePicture.ProtectedApp.SequenceEqual(afterPicture.ProtectedApp) ||
-                !beforePicture.MpfEntries.SequenceEqual(afterPicture.MpfEntries))
-                throw new InvalidDataException("JPEG picture data or protected APP/MPF structure changed.");
+            if(beforePicture is not null)
+            {
+                var afterPicture=Inspect(local);
+                if(!beforePicture.Tail.SequenceEqual(afterPicture.Tail)||
+                   !beforePicture.ProtectedApp.SequenceEqual(afterPicture.ProtectedApp)||
+                   !beforePicture.MpfEntries.SequenceEqual(afterPicture.MpfEntries))
+                    throw new InvalidDataException("JPEG picture data or protected APP/MPF structure changed.");
+            }
+            else if(beforePng is null||!beforePng.SequenceEqual(InspectPng(local,token)))
+                throw new InvalidDataException("PNG picture data or protected chunks changed.");
             Verify(commands, before, after, beforeTags, afterTags);
             validation = timer.ElapsedMilliseconds - download - native;
             token.ThrowIfCancellationRequested();

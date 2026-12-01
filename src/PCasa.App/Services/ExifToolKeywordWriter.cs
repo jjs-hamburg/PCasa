@@ -277,7 +277,7 @@ public static class ExifToolKeywordWriter
                     "Ungültige GPS-Koordinaten.");
             var extension = Path.GetExtension(imagePath).ToLowerInvariant();
             if (extension is not (".jpg" or ".jpeg" or ".tif" or ".tiff"
-                or ".dng" or ".nef" or ".arw" or ".cr2" or ".psd"))
+                or ".dng" or ".nef" or ".arw" or ".cr2" or ".psd" or ".png"))
                 throw new NotSupportedException(
                     "GPS-Direktschreiben für " + extension +
                     " ist nicht verifiziert. Keine Sidecars werden erzeugt.");
@@ -402,9 +402,19 @@ public static class ExifToolKeywordWriter
             long? knownSourceLengthBytes = null)
         {
             LastVerifiedExif = null;
-            if (Path.GetExtension(imagePath).ToLowerInvariant() is ".jpg" or ".jpeg" &&
-                (ForceStagedJpegWrites || AdaptiveMetadataWriteTimeout.SourceKey(imagePath)
-                    .StartsWith("SMB:", StringComparison.Ordinal)))
+            var extension=Path.GetExtension(imagePath).ToLowerInvariant();
+            // The SMB copy already provides the signature: do not make a
+            // separate NAS round trip. Local JPEGs keep their fast native
+            // path; PNGs and mismatched containers use verified staging.
+            bool staged=false;
+            if(extension is ".jpg" or ".jpeg" or ".png")
+            {
+                staged=ForceStagedJpegWrites||extension==".png"||
+                    AdaptiveMetadataWriteTimeout.SourceKey(imagePath).StartsWith("SMB:",StringComparison.Ordinal);
+                if(!staged)
+                    staged=MetadataFileWriter.ImageContainer(imagePath)!=".jpg";
+            }
+            if (staged)
             {
                 LastVerifiedExif = MetadataFileWriter.WriteStagedJpeg(imagePath, commands,
                     this, local => ExecuteNativeMetadataEdit(local, commands, cancellationToken),

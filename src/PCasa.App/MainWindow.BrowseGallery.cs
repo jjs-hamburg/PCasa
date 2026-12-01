@@ -175,6 +175,11 @@ public partial class MainWindow
 
         // Restore presenters before admitting the persistent recipes.
         RestoreVisiblePendingManualScans();
+        // One narrowly scoped upgrade recovery, before existing packages
+        // are admitted. It never writes an original or creates a new queue.
+        int revived=0;
+        try{revived=_originalWriteFailures.RetryLegacyJpegSignatureFailures();}
+        catch(Exception ex){PCasaDiagnostics.Write("Tags.SignatureUpgrade",ex);}
         var unresolvedPackages = _scheduler.RecoverDurablePackages(
             ObserveRecoveredDurablePackage);
         // A recipe or journal cursor that cannot be reconstructed is NOT a
@@ -203,6 +208,7 @@ public partial class MainWindow
         _ = CompleteBrowseStartupMaintenanceAsync();
         StartTagBackfill();
         _startupRecoveryComplete = true;
+        if(revived>0)StartPendingTagDrain();
         _=AdmitFaceRegroupAsync();
         LogStartupStage("durable-recovery-registered");
         BeginDeferredBackgroundMonitoring();
@@ -989,6 +995,7 @@ public partial class MainWindow
             _browseIndex.Count > 0 ? 1 : 0);
 
         await ApplyTagFilterAsync();
+        _=RefreshFaceBadgesAsync();
         if (!_startupGalleryPublished)
             LogStartupStage("filtered-gallery-projection-ready");
         if (!_restoreBadgeChecking) _ = RefreshRestoreBadgesAsync();

@@ -14,6 +14,25 @@ public partial class MainWindow
     private readonly FaceAnalysisScheduler _faceJobs;
     private readonly bool _faceRuntimeAvailable;
     private bool _faceAdmissionRunning;
+    private bool _faceBadgeReadRunning,_faceBadgeReadDirty;
+    private async Task RefreshFaceBadgesAsync()
+    {
+        _faceBadgeReadDirty=true;
+        if(_faceBadgeReadRunning||_shutdownStarted)return;
+        _faceBadgeReadRunning=true;
+        try
+        {
+            do
+            {
+                _faceBadgeReadDirty=false;
+                var ids=await _galleryCatalogReader.ReadAsync(token=>new FacePersonFilter(_database).AnalyzedImages(token));
+                if(!_shutdownStarted)BrowseSurface.SetFaceAnalysisIds(ids);
+            }while(_faceBadgeReadDirty&&!_shutdownStarted);
+        }
+        catch(OperationCanceledException){}
+        catch(Exception ex){PCasaDiagnostics.Write("Face.AnalysisBadges",ex);}
+        finally{_faceBadgeReadRunning=false;}
+    }
     private bool _preferFaceIdle = true;
     private long _lastFaceRootId;
 
@@ -126,6 +145,11 @@ public partial class MainWindow
         if(sender is not MenuItem {Tag:FaceFolderTarget target} item||
             !_faceRuntimeAvailable||_facePolicyChangePending||_shutdownStarted)return;
         bool enable=item.IsChecked;
+        if(!enable&&PcasaDialog.Show(this,UiLanguage.T("Gesichtserkennung für diesen Ordner deaktivieren? Gespeicherte Gesichtsdaten werden entfernt. Bereits geschriebene Namenstags bleiben erhalten."),
+            "PCasa",MessageBoxButton.YesNo,MessageBoxImage.Warning)!=MessageBoxResult.Yes)
+        {
+            item.IsChecked=true;return;
+        }
         _facePolicyChangePending=true;
         ++_faceMenuRevision;
         try
@@ -140,6 +164,12 @@ public partial class MainWindow
                         _faceCatalog.SetFolderEnabled(target.OwnerId,target.Path,enable);
                     return Task.CompletedTask;
                 });
+            if(!_shutdownStarted)
+            {
+                await RefreshFaceBadgesAsync();
+                if(_peopleRegister is not null)await _peopleRegister.RefreshAsync();
+                if(_personFilterIds.Count>0)await ApplyTagFilterAsync(preserveFaceAnchor:true);
+            }
         }
         catch(OperationCanceledException){}
         catch(Exception ex)
@@ -237,7 +267,11 @@ public partial class MainWindow
         catch(Exception ex){PCasaDiagnostics.Write("Face.Presentation",ex);}
         finally
         {
-            if(!Dispatcher.HasShutdownStarted)EndVisibleManualOperation(key);
+            if(!Dispatcher.HasShutdownStarted)
+            {
+                EndVisibleManualOperation(key);
+                if(!_shutdownStarted)await RefreshFaceBadgesAsync();
+            }
         }
     }
 

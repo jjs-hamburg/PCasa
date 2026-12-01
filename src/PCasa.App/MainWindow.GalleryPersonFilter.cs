@@ -57,13 +57,14 @@ internal sealed class GalleryPersonFilterWindow : Window
     public IReadOnlyCollection<long> Selection=>_panel.Selection;
     public GalleryPersonFilterWindow(LocalDatabase database,IEnumerable<long> selected,bool byFamily,
         bool singleSelection=false,Func<Action<FacePersonOperations,CancellationToken>,Task>? groupWrite=null,
-        bool registryOnly=false,int initialRegistryTab=0,string? initialLetter=null)
+        bool registryOnly=false,int initialRegistryTab=0,string? initialLetter=null,bool namedOnly=false)
     {
         Title=UiLanguage.T("Personen");Width=690;Height=740;MinWidth=520;MinHeight=450;
         WindowStartupLocation=WindowStartupLocation.CenterOwner;ShowInTaskbar=false;
         SetResourceReference(BackgroundProperty,"PcasaPanelBrush");
         SetResourceReference(ForegroundProperty,"PcasaTextBrush");
         _panel=new PersonRegisterPanel(database,selected,byFamily,this,singleSelection,groupWrite,registryOnly,initialRegistryTab,initialLetter);
+        _panel.NamedOnly=namedOnly;
         _panel.AcceptRequested+=()=>DialogResult=true;
         _panel.CancelRequested+=()=>DialogResult=false;
         Content=_panel;
@@ -79,9 +80,15 @@ internal sealed class PersonRegisterPanel : UserControl
     public bool Busy=>_groupBusy;
     public event Action? AcceptRequested,CancelRequested,IgnoredFacesRequested,SelectionChanged,RegisterChanged;
     public event Action<long>? PersonDetailsRequested,ReviewRequested;
-    public event Func<FacePersonFilter.Tile,Task>? NameReviewRequested;
-    public long? ReviewPersonId {get;private set;}
-    public bool ReviewActive=>_embedded&&ReviewPersonId is not null;
+    public event Func<FacePersonFilter.Tile,bool,Task>? NameReviewRequested;
+    private readonly HashSet<long> _reviewSelection=new();
+    private readonly HashSet<long> _registerSelection=new();
+    private long? _registerAnchor;
+    private bool _emptyReview;
+    public bool NamedOnly {get;set;}
+    public long? ReviewPersonId=>_reviewSelection.Count==0?null:_reviewSelection.First();
+    public IReadOnlyCollection<long> ReviewSelection=>_reviewSelection;
+    public bool ReviewActive=>_embedded&&_reviewSelection.Count>0;
     public const string PersonDragFormat="PCasa.PersonId";
     private bool _syncingTiles;
     private readonly LocalDatabase _database;
@@ -111,35 +118,63 @@ internal sealed class PersonRegisterPanel : UserControl
     private bool _closed;
     private int _registerRefreshQueued;
     public bool ByFamilyName { get; private set; }
-    public IReadOnlyCollection<long> Selection => ReviewPersonId is long review?new[]{review}:_selection;
+    public IReadOnlyCollection<long> Selection => ReviewActive?_reviewSelection:
+        _embedded&&(_registerSelection.Count>0||_emptyReview)?_registerSelection:_selection;
     public IReadOnlyCollection<long> NamedSelection=>_selection;
+
+    private void ClearTransient()
+    {
+        _reviewSelection.Clear();_registerSelection.Clear();_registerAnchor=null;_emptyReview=false;
+    }
     public async Task RemoveSelectedAsync(long id)
     {
-        if(ReviewPersonId==id)ReviewPersonId=null;
-        _selection.Remove(id);SyncCount();
+        ClearTransient();_selection.Remove(id);SyncCount();
         await LoadPageAsync();SelectionChanged?.Invoke();
     }
     public async Task ClearSelectionAsync()
     {
-        ReviewPersonId=null;_selection.Clear();SyncCount();
+        ClearTransient();_selection.Clear();SyncCount();
         await LoadPageAsync();SelectionChanged?.Invoke();
     }
-    public async Task AddNamedSelectionAsync(long id)
+    public Task AddNamedSelectionAsync(long id)=>AddNamedSelectionsAsync(new[]{id});
+    public async Task AddNamedSelectionsAsync(IEnumerable<long> ids)
     {
-        ReviewPersonId=null;_selection.Add(id);SyncCount();
+        var added=ids.ToArray();ClearTransient();_selection.UnionWith(added);SyncCount();
         await LoadPageAsync();SelectionChanged?.Invoke();
     }
-    public async Task FinishReviewAsync(long source)
+    public async Task FinishReviewAsync(IReadOnlyCollection<long> sources)
     {
-        var remaining=await Task.Run(()=>new FacePersonFilter(_database).ImageIds(new[]{source},reviewOnly:true));
-        ReviewPersonId=remaining.Count>0?source:null;
-        if(ReviewPersonId is null)
+        var remaining=await Task.Run(()=>
         {
-            var next=await Task.Run(()=>new FacePersonFilter(_database).Page("?",ByFamilyName,0,reviewQueue:true));
-            ReviewPersonId=next.FirstOrDefault()?.PersonId;
-        }
+            var filter=new FacePersonFilter(_database);
+            return sources.Where(id=>filter.ImageIds(new[]{id},reviewOnly:true).Count>0).ToArray();
+        });
+        ClearTransient();_reviewSelection.UnionWith(remaining);
+        _emptyReview=remaining.Length==0;
         _letter="?";_offset=0;
         await ReloadLettersAsync();SyncCount();
+    }
+
+    private void ExplorerSelect(long id,bool review,ModifierKeys modifiers)
+    {
+        var target=review?_reviewSelection:_registerSelection;
+        var other=review?_registerSelection:_reviewSelection;
+        other.Clear();_emptyReview=review;
+        var ctrl=modifiers.HasFlag(ModifierKeys.Control);
+        if(modifiers.HasFlag(ModifierKeys.Shift))
+        {
+            var order=_tiles.Children.OfType<ToggleButton>().Select(t=>(long)t.Tag).ToArray();
+            int end=Array.IndexOf(order,id),begin=_registerAnchor is long anchor?Array.IndexOf(order,anchor):-1;
+            if(begin<0)begin=end;
+            if(!ctrl)target.Clear();
+            if(end>=0)for(int i=Math.Min(begin,end);i<=Math.Max(begin,end);i++)target.Add(order[i]);
+        }
+        else if(ctrl)
+        {
+            if(!target.Add(id))target.Remove(id);
+            _registerAnchor??=id;
+        }
+        else{target.Clear();target.Add(id);_registerAnchor=id;}
     }
 
     public PersonRegisterPanel(LocalDatabase database,IEnumerable<long> selected,bool byFamily,Window owner,
@@ -175,7 +210,7 @@ internal sealed class PersonRegisterPanel : UserControl
             var ignored=new MenuItem{Header=UiLanguage.T("Ignoriert")};
             ignored.Click+=async (_,_)=>{
                 _ignoredPeopleOnly=!_ignoredPeopleOnly;PendingOnly=false;
-                ReviewPersonId=null;_selection.Clear();_letter=null;
+                ClearTransient();_selection.Clear();_letter=null;
                 ignored.Header=UiLanguage.T(_ignoredPeopleOnly?"Personen":"Ignoriert");
                 SyncCount();SelectionChanged?.Invoke();await ReloadLettersAsync();
             };
@@ -200,8 +235,7 @@ internal sealed class PersonRegisterPanel : UserControl
         var ok=new Button { Content=UiLanguage.T("OK"),IsDefault=true,MinWidth=65 };
         ok.Click+=(_,_)=>{if(!_ignoredPeopleOnly)AcceptRequested?.Invoke();};
         cancel.Click+=(_,_)=>CancelRequested?.Invoke();
-        actions.Children.Add(clear);
-        if(!embedded){actions.Children.Add(cancel);actions.Children.Add(ok);}
+        if(!embedded){actions.Children.Add(clear);actions.Children.Add(cancel);actions.Children.Add(ok);}
         else DockPanel.SetDock(actions,Dock.Bottom);
         var nav=new StackPanel { Orientation=Orientation.Horizontal };
         nav.Children.Add(_previous);nav.Children.Add(_page);nav.Children.Add(_next);nav.Children.Add(_count);
@@ -227,7 +261,7 @@ internal sealed class PersonRegisterPanel : UserControl
     public async Task ReplaceSelectionAsync(IEnumerable<long> ids)
     {
         var selection=ids.ToArray();
-        ReviewPersonId=null;_selection.Clear();_selection.UnionWith(selection);SyncCount();
+        ClearTransient();_selection.Clear();_selection.UnionWith(selection);SyncCount();
         await ReloadLettersAsync(preservePage:true);
     }
 
@@ -261,7 +295,7 @@ internal sealed class PersonRegisterPanel : UserControl
             var letters=await Task.Run(()=>new FacePersonFilter(_database).Letters(sort,token,includeRegisteredWithoutFaces:true,registryOnly:false,pendingOnly:PendingOnly,ignoredPeopleOnly:_ignoredPeopleOnly,reviewQueue:_embedded),token);
             if(token.IsCancellationRequested||_closed)return;
             _letters.Clear();
-            foreach(var pair in letters)_letters.Add(pair.Key,pair.Value);
+            foreach(var pair in letters)if(!NamedOnly||pair.Key!="?")_letters.Add(pair.Key,pair.Value);
             if(_letter is null||!_letters.ContainsKey(_letter))
             {
                 _letter="ABCDEFGHIJKLMNOPQRSTUVWXYZ?#".Select(c=>c.ToString()).FirstOrDefault(_letters.ContainsKey);
@@ -290,7 +324,10 @@ internal sealed class PersonRegisterPanel : UserControl
                 IsEnabled=_letters.ContainsKey(letter),
                 FontWeight=letter==_letter?FontWeights.Bold:FontWeights.Normal
             };
-            button.Click+=async (_,_)=>{_letter=letter;_offset=0;DrawAlphabet();await LoadPageAsync();};
+            button.Click+=async (_,_)=>{
+                if(_embedded&&_letter!=letter){ClearTransient();_emptyReview=letter=="?";SyncCount();SelectionChanged?.Invoke();}
+                _letter=letter;_offset=0;DrawAlphabet();await LoadPageAsync();
+            };
             _alphabet.Children.Add(button);
         }
     }
@@ -342,12 +379,14 @@ internal sealed class PersonRegisterPanel : UserControl
                 var panel=new DockPanel{LastChildFill=true};
                 if(portraits)
                 {
-                    var portrait=new StackPanel();
+                    var portrait=new Grid{ClipToBounds=true};
                     if(crop is not null)
-                        portrait.Children.Add(new Image{Source=crop,Height=104,Stretch=Stretch.Uniform});
+                        portrait.Children.Add(new Image{Source=crop,Stretch=Stretch.UniformToFill});
                     else
-                        portrait.Children.Add(new TextBlock{Text="?",FontSize=30,Height=104,TextAlignment=TextAlignment.Center});
-                    portrait.Children.Add(new TextBlock{Text=(person.Tag is null?"":"✎  ")+person.ImageCount.ToString("N0"),TextAlignment=TextAlignment.Center});
+                        portrait.Children.Add(new TextBlock{Text="?",FontSize=30,VerticalAlignment=VerticalAlignment.Center,TextAlignment=TextAlignment.Center});
+                    portrait.Children.Add(new TextBlock{Text=(person.Tag is null?"":"✎  ")+person.ImageCount.ToString("N0"),
+                        VerticalAlignment=VerticalAlignment.Bottom,TextAlignment=TextAlignment.Center,
+                        Foreground=Brushes.White,Background=new SolidColorBrush(Color.FromArgb(180,0,0,0)),Padding=new Thickness(2)});
                     panel.Children.Add(portrait);
                 }
                 else
@@ -356,10 +395,14 @@ internal sealed class PersonRegisterPanel : UserControl
                     DockPanel.SetDock(count,Dock.Right);panel.Children.Add(count);
                     panel.Children.Add(new TextBlock{Text=person.DisplayName,TextTrimming=TextTrimming.CharacterEllipsis,VerticalAlignment=VerticalAlignment.Center});
                 }
+                bool Selected(long id)=>review?_reviewSelection.Contains(id):
+                    _embedded?_registerSelection.Contains(id):_selection.Contains(id);
                 var tile=new ToggleButton{Content=panel,Tag=person.PersonId,
-                    IsChecked=review?ReviewPersonId==person.PersonId:ReviewPersonId is null&&_selection.Contains(person.PersonId),
-                    Height=portraits?136:27,Margin=new Thickness(2),Padding=new Thickness(2),
-                    HorizontalContentAlignment=HorizontalAlignment.Stretch,VerticalContentAlignment=VerticalAlignment.Center};
+                    IsChecked=Selected(person.PersonId),
+                    Height=portraits?136:22,Margin=portraits?new Thickness(2):new Thickness(0,0,0,1),
+                    Padding=portraits?new Thickness(0):new Thickness(3,0,3,0),
+                    HorizontalContentAlignment=HorizontalAlignment.Stretch,
+                    VerticalContentAlignment=portraits?VerticalAlignment.Stretch:VerticalAlignment.Center};
                 void SyncTiles()
                 {
                     _syncingTiles=true;
@@ -367,17 +410,16 @@ internal sealed class PersonRegisterPanel : UserControl
                     {
                         foreach(var other in _tiles.Children.OfType<ToggleButton>())
                             if(other.Tag is long id)
-                                other.IsChecked=review?ReviewPersonId==id:ReviewPersonId is null&&_selection.Contains(id);
+                                other.IsChecked=Selected(id);
                     }
                     finally{_syncingTiles=false;}
                     SyncCount();SelectionChanged?.Invoke();
                 }
                 tile.Checked+=(_,_)=>{
                     if(_syncingTiles)return;
-                    if(review)ReviewPersonId=person.PersonId;
+                    if(_embedded)ExplorerSelect(person.PersonId,review,Keyboard.Modifiers);
                     else
                     {
-                        ReviewPersonId=null;
                         if(_singleSelection)_selection.Clear();
                         _selection.Add(person.PersonId);
                     }
@@ -385,23 +427,27 @@ internal sealed class PersonRegisterPanel : UserControl
                 };
                 tile.Unchecked+=(_,_)=>{
                     if(_syncingTiles)return;
-                    if(review)
-                    {
-                        if(ReviewPersonId==person.PersonId)ReviewPersonId=null;
-                    }
+                    if(_embedded)ExplorerSelect(person.PersonId,review,Keyboard.Modifiers);
                     else _selection.Remove(person.PersonId);
                     SyncTiles();
                 };
-                if(!portraits)
+                if(_embedded&&!portraits&&!_ignoredPeopleOnly)
                 {
                     Point dragStart=default;
-                    tile.PreviewMouseLeftButtonDown+=(_,e)=>dragStart=e.GetPosition(tile);
+                    bool dragReady=false;
+                    tile.PreviewMouseLeftButtonDown+=(_,e)=>{dragStart=e.GetPosition(tile);dragReady=true;};
+                    tile.PreviewMouseLeftButtonUp+=(_,_)=>dragReady=false;
                     tile.PreviewMouseMove+=(_,e)=>{
-                        if(e.LeftButton!=MouseButtonState.Pressed)return;
+                        if(!dragReady||e.LeftButton!=MouseButtonState.Pressed)return;
                         var pos=e.GetPosition(tile);
                         if(Math.Abs(pos.X-dragStart.X)<SystemParameters.MinimumHorizontalDragDistance&&
                            Math.Abs(pos.Y-dragStart.Y)<SystemParameters.MinimumVerticalDragDistance)return;
-                        DragDrop.DoDragDrop(tile,new DataObject(PersonDragFormat,person.PersonId.ToString()),DragDropEffects.Copy);
+                        dragReady=false;
+                        if(!_registerSelection.Contains(person.PersonId))
+                        {
+                            ExplorerSelect(person.PersonId,false,ModifierKeys.None);SyncTiles();
+                        }
+                        DragDrop.DoDragDrop(tile,new DataObject(PersonDragFormat,string.Join(",",_registerSelection)),DragDropEffects.Copy);
                     };
                 }
                 if(_groupWrite is not null && (!_singleSelection||_registryOnly))
@@ -417,18 +463,19 @@ internal sealed class PersonRegisterPanel : UserControl
                     {
                         if(review)
                         {
-                            var name=new MenuItem{Header=UiLanguage.T("Name")};
-                            name.Click+=async (_,_)=>{
-                                if(ReviewPersonId!=person.PersonId)
+                            async Task NameReview(bool useRegister)
+                            {
+                                if(!_reviewSelection.Contains(person.PersonId))
                                 {
-                                    ReviewPersonId=person.PersonId;SyncTiles();
-                                    // Selection publication is asynchronous; an
-                                    // unselected tile must first be reviewed.
-                                    return;
+                                    ExplorerSelect(person.PersonId,true,ModifierKeys.None);SyncTiles();
                                 }
-                                if(NameReviewRequested is not null)await NameReviewRequested(person);
-                            };
-                            menu.Items.Add(name);
+                                if(NameReviewRequested is not null)await NameReviewRequested(person,useRegister);
+                            }
+                            var name=new MenuItem{Header=UiLanguage.T("Name")};
+                            name.Click+=async (_,_)=>await NameReview(false);
+                            var assign=new MenuItem{Header=UiLanguage.T("Person zuordnen")};
+                            assign.Click+=async (_,_)=>await NameReview(true);
+                            menu.Items.Add(name);menu.Items.Add(assign);
                         }
                         if(_embedded&&!review)
                         {
@@ -474,7 +521,7 @@ internal sealed class PersonRegisterPanel : UserControl
     {
         if(_groupBusy||_groupWrite is null)return;
         await CommitGroupAsync((o,t)=>o.SetPersonIgnored(personId,ignore,t),null);
-        if(ReviewPersonId==personId)ReviewPersonId=null;
+        _reviewSelection.Remove(personId);_registerSelection.Remove(personId);
         _selection.Remove(personId);SyncCount();SelectionChanged?.Invoke();
     }
 

@@ -107,6 +107,22 @@ public sealed class OriginalWriteFailureRepository
         return Convert.ToInt32(cmd.ExecuteScalar());
     }
 
+    // Alpha.91 only: revive pending tag edits blocked by the old JPEG
+    // suffix assumption. Other failure records and discarded edits stay put.
+    public int RetryLegacyJpegSignatureFailures()
+    {
+        using var db=database.OpenConnection();using var tx=db.BeginTransaction();
+        using var cmd=db.CreateCommand();cmd.Transaction=tx;
+        cmd.CommandText="INSERT OR IGNORE INTO catalog_migrations(migration_key) VALUES('alpha91-jpeg-signature-retry')";
+        if(cmd.ExecuteNonQuery()==0){tx.Commit();return 0;}
+        cmd.CommandText="""
+            DELETE FROM original_write_failures
+            WHERE kind='tags' AND resolved=0 AND last_error LIKE '%Missing JPEG SOI.%'
+              AND EXISTS(SELECT 1 FROM pending_tag_edits e WHERE e.image_id=original_write_failures.image_id)
+            """;
+        int count=cmd.ExecuteNonQuery();tx.Commit();return count;
+    }
+
     public bool IsParked(string kind, long imageId, string? packageKey = null)
     {
         using var db = database.OpenConnection();
