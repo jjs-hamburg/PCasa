@@ -130,7 +130,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
         while(rows.Read())
         {
             token.ThrowIfCancellationRequested();
-            if(rows.GetString(1).Split(new[]{'\\n','\\r'},StringSplitOptions.RemoveEmptyEntries|StringSplitOptions.TrimEntries)
+            if(rows.GetString(1).Split(new[]{'\n','\r'},StringSplitOptions.RemoveEmptyEntries|StringSplitOptions.TrimEntries)
                 .Contains(previous,StringComparer.OrdinalIgnoreCase))
                 edits.Add((rows.GetInt64(0),new[]{(previous,true),(tag,false)}));
         }

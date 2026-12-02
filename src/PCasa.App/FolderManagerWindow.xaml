@@ -134,10 +134,6 @@
                         Padding="14,7" Margin="0,0,8,0" Click="AddFolder_Click" />
                 <Button x:Name="RemoveFolderButton" Content="{loc:Tr Key='Wurzel entfernen'}"
                         Padding="14,7" Click="RemoveFolder_Click" />
-                <CheckBox x:Name="FacePolicyCheckBox" Margin="12,0,0,0"
-                          VerticalAlignment="Center" Visibility="Collapsed"
-                          Content="{loc:Tr Key='Gesichtserkennung aktiviert'}"
-                          Click="FacePolicy_Click"/>
             </StackPanel>
             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
                 <Button x:Name="CancelButton" Content="{loc:Tr Key='Abbruch'}"

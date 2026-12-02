@@ -36,6 +36,20 @@ internal sealed class FolderTreeTag : INotifyPropertyChanged
     public string FullPath { get; }
     public long? PhotoFolderId { get; }
 
+    private int _facePolicyState=-1;
+    public int FacePolicyState
+    {
+        get=>_facePolicyState;
+        set {if(_facePolicyState==value)return;_facePolicyState=value;OnPropertyChanged();}
+    }
+    public System.Windows.Input.ICommand? FacePolicyCommand {get;set;}
+    internal sealed class FaceCommand(Action action) : System.Windows.Input.ICommand
+    {
+        public event EventHandler? CanExecuteChanged {add{} remove{}}
+        public bool CanExecute(object? parameter)=>true;
+        public void Execute(object? parameter)=>action();
+    }
+
     private bool _hasPendingTagWrites;
     public bool HasPendingTagWrites
     {

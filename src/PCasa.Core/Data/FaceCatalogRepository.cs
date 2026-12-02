@@ -139,6 +139,28 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
             _rules = rules;
         }
 
+        // Aggregate only catalogued image directories; no filesystem walk.
+        // 0=off, 1=on, 2=mixed. Missing entries have no images.
+        public IReadOnlyDictionary<string,int> DirectoryStates(IEnumerable<string> imageDirectories)
+        {
+            var result=new Dictionary<string,int>(StringComparer.OrdinalIgnoreCase);
+            foreach(var directory in imageDirectories)
+            {
+                string? current=NormalizeCatalogPath(directory);
+                int value=IsEnabled(current)?1:0;
+                while(current is not null)
+                {
+                    if(result.TryGetValue(current,out int previous))
+                        result[current]=previous==value?value:2;
+                    else result.Add(current,value);
+                    var parent=Path.GetDirectoryName(current);
+                    if(parent is null||string.Equals(current,parent,StringComparison.OrdinalIgnoreCase))break;
+                    current=NormalizeCatalogPath(parent);
+                }
+            }
+            return result;
+        }
+
         // A disabled parent may contain explicitly enabled descendants.
         public bool HasEnabledAtOrBelow(string directory)
             => IsEnabled(directory) || _rules.Any(rule => rule.Value &&

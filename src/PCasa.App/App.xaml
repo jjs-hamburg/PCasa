@@ -569,6 +569,7 @@
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="15" />
                                 <ColumnDefinition Width="12" />
+                                <ColumnDefinition Width="20" />
                             </Grid.ColumnDefinitions>
 
                             <Grid Grid.Column="0"
@@ -607,6 +608,17 @@
                                        TextTrimming="CharacterEllipsis"
                                        TextWrapping="NoWrap"
                                        ToolTipService.IsEnabled="False" />
+                            <Button x:Name="FacePolicyButton" Grid.Column="4" Width="20" Height="19"
+                                    BorderThickness="0" Padding="0" Background="Transparent" Visibility="Hidden"
+                                    ToolTipService.IsEnabled="False"
+                                    Command="{Binding RelativeSource={RelativeSource AncestorType=TreeViewItem}, Path=Tag.FacePolicyCommand}">
+                                <Grid>
+                                    <TextBlock x:Name="FacePolicyGlyph" Text="👤" FontFamily="Segoe UI Symbol"
+                                               FontSize="13" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                    <Path x:Name="FacePolicySlash" Data="M 3,3 L 15,16" StrokeThickness="1.5"
+                                          Stroke="{DynamicResource PcasaTextBrush}" Visibility="Collapsed"/>
+                                </Grid>
+                            </Button>
                             <TextBlock x:Name="FolderStatusIcon" Grid.Column="2"
                                        FontFamily="Segoe UI Symbol"
                                        FontSize="13" FontWeight="SemiBold"
@@ -649,6 +661,18 @@
                         </Grid>
 
                         <DataTemplate.Triggers>
+                            <DataTrigger Binding="{Binding RelativeSource={RelativeSource AncestorType=TreeViewItem}, Path=Tag.FacePolicyState}" Value="0">
+                                <Setter TargetName="FacePolicyButton" Property="Visibility" Value="Visible"/>
+                                <Setter TargetName="FacePolicyGlyph" Property="Opacity" Value=".45"/>
+                                <Setter TargetName="FacePolicySlash" Property="Visibility" Value="Visible"/>
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding RelativeSource={RelativeSource AncestorType=TreeViewItem}, Path=Tag.FacePolicyState}" Value="1">
+                                <Setter TargetName="FacePolicyButton" Property="Visibility" Value="Visible"/>
+                            </DataTrigger>
+                            <DataTrigger Binding="{Binding RelativeSource={RelativeSource AncestorType=TreeViewItem}, Path=Tag.FacePolicyState}" Value="2">
+                                <Setter TargetName="FacePolicyButton" Property="Visibility" Value="Visible"/>
+                                <Setter TargetName="FacePolicyGlyph" Property="Opacity" Value=".45"/>
+                            </DataTrigger>
                             <DataTrigger Binding="{Binding RelativeSource={RelativeSource AncestorType=TreeViewItem}, Path=Tag.PhotoFolderId}"
                                          Value="{x:Null}">
                                 <Setter TargetName="FolderGlyph" Property="Visibility" Value="Visible" />

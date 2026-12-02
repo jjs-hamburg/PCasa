@@ -15,6 +15,48 @@ public partial class MainWindow
     private readonly bool _faceRuntimeAvailable;
     private bool _faceAdmissionRunning;
     private bool _faceBadgeReadRunning,_faceBadgeReadDirty;
+    private FaceCatalogRepository.FolderPolicy? _displayFacePolicy;
+    private IReadOnlyDictionary<string,int> _displayFaceStates=new Dictionary<string,int>();
+    private void ConfigureFaceFolderTag(FolderTreeTag tag)
+    {
+        var path=Path.TrimEndingDirectorySeparator(CatalogPathPolicy.NormalizeSeparators(tag.FullPath));
+        tag.FacePolicyState=_faceRuntimeAvailable?_displayFaceStates.GetValueOrDefault(path,-1):-1;
+        tag.FacePolicyCommand=new FolderTreeTag.FaceCommand(()=>ToggleFaceFolderTag(tag));
+    }
+
+    private void UpdateFaceFolderStates(FaceCatalogRepository.FolderPolicy policy)
+    {
+        _displayFacePolicy=policy;
+        var folders=_photoFolders.ToDictionary(f=>f.Id);
+        foreach(var (id,latest) in _liveFolderCountSummaries)
+        {
+            if(latest is null)folders.Remove(id);else folders[id]=latest;
+        }
+        _displayFaceStates=policy.DirectoryStates(folders.Values.Where(f=>f.ImageCount>0).Select(f=>f.LocalPath));
+        void Update(ItemsControl parent)
+        {
+            foreach(var item in parent.Items.OfType<TreeViewItem>())
+            {
+                if(item.Tag is FolderTreeTag tag)
+                    tag.FacePolicyState=_faceRuntimeAvailable?_displayFaceStates.GetValueOrDefault(
+                        Path.TrimEndingDirectorySeparator(CatalogPathPolicy.NormalizeSeparators(tag.FullPath)),-1):-1;
+                Update(item);
+            }
+        }
+        if(FoldersTree is not null)Update(FoldersTree);
+        if(FlatFoldersTree is not null)Update(FlatFoldersTree);
+    }
+
+    private void ToggleFaceFolderTag(FolderTreeTag tag)
+    {
+        if(_displayFacePolicy is null||tag.FacePolicyState<0||_facePolicyChangePending||_shutdownStarted)return;
+        var owner=DisplayedMonitoredRoot(tag.FullPath);
+        if(owner is null)return;
+        // Reuse the existing P0 policy operation and confirmation.
+        var item=new MenuItem{Tag=new FaceFolderTarget(owner.Id,tag.FullPath),
+            IsCheckable=true,IsChecked=!_displayFacePolicy.IsEnabled(tag.FullPath)};
+        FolderContext_FaceEnabled_Click(item,new RoutedEventArgs());
+    }
     private async Task RefreshFaceBadgesAsync()
     {
         _faceBadgeReadDirty=true;
@@ -25,8 +67,14 @@ public partial class MainWindow
             do
             {
                 _faceBadgeReadDirty=false;
-                var ids=await _galleryCatalogReader.ReadAsync(token=>new FacePersonFilter(_database).AnalyzedImages(token));
-                if(!_shutdownStarted)BrowseSurface.SetFaceAnalysisIds(ids);
+                var state=await _galleryCatalogReader.ReadAsync(token=>(
+                    Ids:new FacePersonFilter(_database).AnalyzedImages(token),
+                    Policy:_faceCatalog.ReadPolicy()));
+                if(!_shutdownStarted)
+                {
+                    BrowseSurface.SetFaceAnalysisIds(state.Ids);
+                    UpdateFaceFolderStates(state.Policy);
+                }
             }while(_faceBadgeReadDirty&&!_shutdownStarted);
         }
         catch(OperationCanceledException){}
@@ -124,7 +172,7 @@ public partial class MainWindow
                 _facePolicyChangePending||ContextFolder()?.FullPath!=target.Path)return;
             toggle.Tag=run.Tag=target;
             toggle.IsChecked=policy.IsEnabled(target.Path);
-            toggle.Visibility=Visibility.Visible;
+            toggle.Visibility=Visibility.Collapsed;
             run.Visibility=toggle.IsChecked?Visibility.Visible:Visibility.Collapsed;
             run.IsEnabled=!IsPathKnownOffline(target.Path);
         }
