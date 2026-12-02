@@ -4662,6 +4662,16 @@ internal static class Program
         }
         if(cache.ResolveThumbnailLocations(new[]{metadataEntry}).Count!=0)
             throw new Exception("Unverified file size change resolved an obsolete thumbnail.");
+        // Restore the source-size fixture before the existing EXIF checks.
+        // The deliberately unverified size above invalidates cached EXIF
+        // by design, so it must not leak into the independent date test.
+        using(var conn=db.OpenConnection())using(var cmd=conn.CreateCommand())
+        {
+            cmd.CommandText="UPDATE images SET file_size=$size WHERE id=$id";
+            cmd.Parameters.AddWithValue("$size",metadataEntry.FileSize);
+            cmd.Parameters.AddWithValue("$id",metadataEntry.ImageId);
+            cmd.ExecuteNonQuery();
+        }
         // Compare the persistent projection to the old join after real
         // mutations, including transaction rollback and a new tier profile.
         void CompareProjection(int tier)
