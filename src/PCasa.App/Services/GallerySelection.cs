@@ -25,11 +25,53 @@ public sealed class GallerySelection
         FocusedId = null;
     }
 
+    // The canvas already hit-tested the actual displayed entry. A normal
+    // click or CTRL click must not scan the complete gallery to rediscover it.
+    public void ClickKnown(BrowseThumbnailIndexEntry entry,System.Windows.Input.ModifierKeys modifiers,
+        IReadOnlyList<BrowseThumbnailIndexEntry> visible,HashSet<long> selected,
+        IReadOnlySet<long>? hiddenFolderIds=null)
+    {
+        if(hiddenFolderIds?.Contains(entry.PhotoFolderId)==true)return;
+        if(modifiers.HasFlag(System.Windows.Input.ModifierKeys.Shift))
+        {Click(entry.ImageId,modifiers,visible,selected,hiddenFolderIds);return;}
+        SelectSingle(entry.ImageId,modifiers.HasFlag(System.Windows.Input.ModifierKeys.Control),selected);
+    }
+
+    private void SelectSingle(long imageId,bool ctrl,HashSet<long> selected)
+    {
+        if(ctrl)
+        {
+            if(!selected.Add(imageId))selected.Remove(imageId);
+            AnchorId??=imageId;
+        }
+        else
+        {
+            selected.Clear();selected.Add(imageId);AnchorId=imageId;
+        }
+        FocusedId=imageId;
+    }
+
+    private IReadOnlyList<BrowseThumbnailIndexEntry>? _positionIndex;
+    private Dictionary<long,int>? _positions;
+    private int Position(IReadOnlyList<BrowseThumbnailIndexEntry> index,long id)
+    {
+        // Immutable gallery projections are replaced, not edited in place.
+        // Build once only for range selection/keyboard navigation; normal
+        // clicks take the already hit-tested ID path above.
+        if(!ReferenceEquals(_positionIndex,index))
+        {
+            var positions=new Dictionary<long,int>(index.Count);
+            for(int i=0;i<index.Count;i++)positions[index[i].ImageId]=i;
+            _positions=positions;_positionIndex=index;
+        }
+        return _positions!.GetValueOrDefault(id,-1);
+    }
+
     public void Click(long imageId, System.Windows.Input.ModifierKeys modifiers,
         IReadOnlyList<BrowseThumbnailIndexEntry> visible, HashSet<long> selected,
         IReadOnlySet<long>? hiddenFolderIds = null)
     {
-        var position = Find(visible, imageId);
+        var position = Position(visible, imageId);
         if (position < 0 ||
             hiddenFolderIds?.Contains(visible[position].PhotoFolderId) == true)
             return;
@@ -38,7 +80,7 @@ public sealed class GallerySelection
 
         if (shift)
         {
-            var anchor = AnchorId is long saved ? Find(visible, saved) : -1;
+            var anchor = AnchorId is long saved ? Position(visible, saved) : -1;
             if (anchor < 0 ||
                 hiddenFolderIds?.Contains(visible[anchor].PhotoFolderId) == true)
                 anchor = position;
@@ -51,17 +93,7 @@ public sealed class GallerySelection
                     selected.Add(visible[i].ImageId);
             AnchorId = visible[anchor].ImageId;
         }
-        else if (ctrl)
-        {
-            if (!selected.Add(imageId)) selected.Remove(imageId);
-            AnchorId ??= imageId;
-        }
-        else
-        {
-            selected.Clear();
-            selected.Add(imageId);
-            AnchorId = imageId;
-        }
+        else SelectSingle(imageId,ctrl,selected);
         FocusedId = imageId;
     }
 
@@ -88,7 +120,7 @@ public sealed class GallerySelection
         IReadOnlySet<long>? hiddenFolderIds = null)
     {
         if (visible.Count == 0) return null;
-        var position = FocusedId is long id ? Find(visible, id) : -1;
+        var position = FocusedId is long id ? Position(visible, id) : -1;
         var next = Math.Clamp(position < 0 ? (delta < 0 ? visible.Count - 1 : 0) :
             position + delta, 0, visible.Count - 1);
         var direction = Math.Sign(delta);

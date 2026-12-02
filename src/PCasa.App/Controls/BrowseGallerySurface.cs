@@ -724,6 +724,7 @@ public sealed class BrowseGallerySurface : FrameworkElement
     protected override void OnRender(DrawingContext drawingContext)
     {
         base.OnRender(drawingContext);
+        var renderWatch=System.Diagnostics.Stopwatch.StartNew();
         EnsureLayout();
         drawingContext.DrawRectangle(_galleryBackground, null,
             new Rect(0, Math.Max(0, _viewportTop), Math.Max(1, ActualWidth),
@@ -746,6 +747,9 @@ public sealed class BrowseGallerySurface : FrameworkElement
         // Expanded filename is rendered in the gallery itself, never as a
         // transient WPF tooltip. Draw it over adjacent cells.
         DrawHoveredFilenameOverlay(drawingContext, pixelsPerDip);
+        if(renderWatch.ElapsedMilliseconds>=32)
+            PCasaDiagnostics.WriteMessage("Gallery.SlowRender",
+                $"UiMs={renderWatch.ElapsedMilliseconds}; Index={_index.Count}; Offset={_viewportTop:F0}");
     }
 
     protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
@@ -1469,15 +1473,16 @@ public sealed class BrowseGallerySurface : FrameworkElement
         InvalidateVisual();
     }
 
+    private int _pageRenderPending;
     private void PageCache_PageReady(object? sender, EventArgs e)
     {
-        if (Dispatcher.CheckAccess())
-        {
+        if(Dispatcher.HasShutdownStarted||Interlocked.Exchange(ref _pageRenderPending,1)!=0)return;
+        // A group of decoded pages needs one render notification, not one
+        // normal-priority Dispatcher callback per completed page.
+        _=Dispatcher.BeginInvoke(new Action(()=>{
+            Interlocked.Exchange(ref _pageRenderPending,0);
             InvalidateVisual();
-            return;
-        }
-
-        _ = Dispatcher.BeginInvoke(InvalidateVisual);
+        }),System.Windows.Threading.DispatcherPriority.Render);
     }
 
     // Shared by the caption and its full-name hover overlay.

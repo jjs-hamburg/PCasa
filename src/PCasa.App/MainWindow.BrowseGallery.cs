@@ -2198,28 +2198,41 @@ public partial class MainWindow
         // A genuine thumbnail click is independent of GPS map focus; it
         // supersedes any earlier tree-folder anchor.
         MarkExplicitGalleryNavigation();
-        _gallerySelection.Click(e.ImageId, e.Modifiers,
-            _displayedBrowseIndex, _selectedImageIds, BrowseSurface.HiddenFolderIds);
+        var watch=System.Diagnostics.Stopwatch.StartNew();
+        if(!_dragPublishedImages.TryGetValue(e.ImageId,out var selectedImage))return;
+        _gallerySelection.ClickKnown(selectedImage,e.Modifiers,
+            _displayedBrowseIndex,_selectedImageIds,BrowseSurface.HiddenFolderIds);
         ApplyGallerySelection();
 
-        // Explicit thumbnail selection identifies its source folder. Ordinary
-        // scroll does NOT select a different folder in the independent tree.
-        var selectedImage = _displayedBrowseIndex.FirstOrDefault(entry =>
-            entry.ImageId == e.ImageId);
-        if (selectedImage is not null)
-        {
-            _activePhotoFolderId = selectedImage.PhotoFolderId;
-            UpdateActiveFolderDisplay(selectedImage.PhotoFolderId, updateTreeSelection: true);
-        }
+        // The folder tree is independent; do not reselect and scroll an
+        // already selected node for every photo click in the same folder.
+        _activePhotoFolderId=selectedImage.PhotoFolderId;
+        UpdateActiveFolderDisplay(selectedImage.PhotoFolderId,updateTreeSelection:true);
         Keyboard.Focus(BrowseSurface);
+        if(watch.ElapsedMilliseconds>=32)
+            PCasaDiagnostics.WriteMessage("Gallery.SlowSelection",
+                $"UiMs={watch.ElapsedMilliseconds}; Selected={_selectedImageIds.Count}; Index={_displayedBrowseIndex.Count}");
     }
 
     private void ApplyGallerySelection()
     {
         BrowseSurface.SetSelection(_selectedImageIds);
-        UpdateGalleryInformation();
         UpdateComparisonButtons();
-        _ = UpdateSidebarContentAsync();
+        UpdateGalleryInformation();
+        ScheduleSelectionSidebar();
+    }
+
+    private long _selectionSidebarVersion;
+    private async void ScheduleSelectionSidebar()
+    {
+        // Let the selected frame render first, then coalesce rapid CTRL/
+        // keyboard selections. Never publish an obsolete sidebar request.
+        var version=++_selectionSidebarVersion;
+        _sidebarInfoRequests.Begin(_sidebarMode??"",_selectedImageIds);
+        ++_tagSidebarRefreshVersion;
+        await Task.Delay(65);
+        if(version!=_selectionSidebarVersion||_shutdownStarted||Dispatcher.HasShutdownStarted)return;
+        await UpdateSidebarContentAsync();
     }
 
     private void BrowseWindow_Closed(object? sender, EventArgs e)

@@ -390,14 +390,18 @@ internal sealed class PersonRegisterPanel : UserControl
         {
             var letters=await Task.Run(()=>new FacePersonFilter(_database).Letters(sort,token,includeRegisteredWithoutFaces:true,registryOnly:false,pendingOnly:PendingOnly,ignoredPeopleOnly:_ignoredPeopleOnly,reviewQueue:_embedded),token);
             if(token.IsCancellationRequested||_closed)return;
+            var previousLetter=_letter;
+            var nextLetters=letters.Where(pair=>!NamedOnly||pair.Key!="?").ToDictionary(pair=>pair.Key,pair=>pair.Value);
+            bool alphabetChanged=!_letters.Keys.ToHashSet().SetEquals(nextLetters.Keys);
             _letters.Clear();
-            foreach(var pair in letters)if(!NamedOnly||pair.Key!="?")_letters.Add(pair.Key,pair.Value);
+            foreach(var pair in nextLetters)_letters.Add(pair.Key,pair.Value);
             if(_letter is null||(!preservePage&&!_letters.ContainsKey(_letter)))
             {
                 _letter="ABCDEFGHIJKLMNOPQRSTUVWXYZ?#".Select(c=>c.ToString()).FirstOrDefault(_letters.ContainsKey);
                 
             }
-            DrawAlphabet();
+            if(alphabetChanged||previousLetter!=_letter||_alphabet.Children.Count==0)DrawAlphabet();
+            SyncCount();
             await LoadPageAsync();
         }
         catch(OperationCanceledException){}
@@ -507,6 +511,7 @@ internal sealed class PersonRegisterPanel : UserControl
                 return result.DistinctBy(x=>x.PersonId).ToArray();
             },token);
             if(token.IsCancellationRequested||_closed)return;
+            if(same&&page.SequenceEqual(_tileRows)){SyncNav();return;}
             double offsetBefore=same?(_restoringVisibility||!IsVisible?_visibleTileOffset:_scroll.VerticalOffset):0;
             int oldColumns=Math.Max(1,_realizedColumns);
             int oldIndex=Math.Clamp((int)(offsetBefore/TileHeight)*oldColumns,0,_tileRows.Length);
@@ -532,7 +537,14 @@ internal sealed class PersonRegisterPanel : UserControl
             target=Math.Clamp(target,0,Math.Max(0,_tileExtent.Height-_scroll.ViewportHeight));
             _visibleTileOffset=target;
             _scroll.ScrollToVerticalOffset(target);
-            RealizeTiles(target,force:true);
+            // The currently materialized slice is the only set of controls
+            // that needs replacing. A changed offscreen count is not reason
+            // to recreate controls or cancel their portrait reads.
+            bool sliceSame=same&&_realizedColumns==TileColumns&&
+                _realizedFirst>=0&&_realizedLast<=page.Length&&_realizedLast<=oldRows.Length&&
+                page.Skip(_realizedFirst).Take(_realizedLast-_realizedFirst)
+                    .SequenceEqual(oldRows.Skip(_realizedFirst).Take(_realizedLast-_realizedFirst));
+            RealizeTiles(target,force:!sliceSame);
             SyncNav();
         }
         catch(OperationCanceledException){}

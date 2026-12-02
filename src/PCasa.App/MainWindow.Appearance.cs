@@ -969,6 +969,7 @@ public partial class MainWindow
                 }
             }
         }
+        catch(OperationCanceledException) { /* Superseded selection. */ }
         catch (Exception ex)
         {
             PCasaDiagnostics.Write("Sidebar.ReadInfo", ex);

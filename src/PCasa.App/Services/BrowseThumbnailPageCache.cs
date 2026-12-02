@@ -91,9 +91,20 @@ public sealed class BrowseThumbnailPageCache : IDisposable
             // Keep previous retained pixels across several quick transfers:
             // a completed thumbnail page may not have loaded between two
             // commits. The bridge remains strictly bounded by its byte cap.
+            // Keep complete pages at the same ordinal when every logical
+            // thumbnail identity is unchanged. Metadata/face-only updates
+            // must not evict already decoded images from unrelated pages.
             _retainedAliases.Clear();
-            foreach (var page in _pages.Values)
+            foreach (var page in _pages.Values.ToArray())
             {
+                var startIndex=page.PageNumber*PageSize;
+                var count=Math.Min(PageSize,index.Count-startIndex);
+                bool unchanged=page.Bitmaps is { } existing&&count==existing.Length&&count>0;
+                if(unchanged)
+                    for(int i=0;i<count;i++)
+                        if(ThumbnailContentKey.From(_index[startIndex+i])!=ThumbnailContentKey.From(index[startIndex+i]))
+                        {unchanged=false;break;}
+                if(unchanged)continue;
                 if (page.Bitmaps is { } decoded)
                 {
                     var start = page.PageNumber * PageSize;
@@ -116,11 +127,10 @@ public sealed class BrowseThumbnailPageCache : IDisposable
                 }
                 page.Cancellation.Cancel();
                 page.Cancellation.Dispose();
+                if(page.LruNode is not null)_lru.Remove(page.LruNode);
+                _decodedBytes-=page.EstimatedBytes;
+                _pages.Remove(page.PageNumber);
             }
-
-            _pages.Clear();
-            _lru.Clear();
-            _decodedBytes = 0;
             _index = index;
         }
     }

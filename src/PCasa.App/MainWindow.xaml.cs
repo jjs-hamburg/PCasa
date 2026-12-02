@@ -1086,6 +1086,7 @@ public partial class MainWindow : Window
             return;
         }
 
+        if(treeItem.IsSelected)return;
         _syncingFolderSelection = true;
         try
         {
