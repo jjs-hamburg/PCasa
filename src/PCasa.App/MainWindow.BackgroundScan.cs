@@ -1807,10 +1807,10 @@ public partial class MainWindow
                             // automatic queue. The detector shares the scanner's walker.
                             if (request.Kind == BackgroundFolderChangeKind.RescanRoot)
                             {
-                                inventoryResult = new CatalogInventoryCheck(_database).Check(
-                                    folder,
+                                inventoryResult = new CatalogInventoryCheck(_database).CheckRoot(
+                                    folder,sourceState.Value.Generation,reviewEpoch,
                                     _folderRepository.GetExcludedPaths(folder.Id),
-                                    _folderRepository.GetIncludedPaths(folder.Id), token,
+                                    _folderRepository.GetIncludedPaths(folder.Id), token,scanResume,
                                     (count, path) => scanProgress.Report(
                                         new ScanProgress(count, 0, count, 0, path)));
                                 token.ThrowIfCancellationRequested();

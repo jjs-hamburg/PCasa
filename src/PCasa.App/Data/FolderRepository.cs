@@ -580,6 +580,14 @@ public sealed class FolderRepository
             accepted.Add(AcceptAutomaticChange(db, tx,
                 $"automatic:{folderId}:{change.Kind}:{path}", normalized));
         }
+        // A completed inventory and all of its change receipts have one
+        // commit point. A crash before this transaction leaves the frontier.
+        using(var clear=db.CreateCommand())
+        {
+            clear.Transaction=tx;
+            clear.CommandText="DELETE FROM scan_review_frontier WHERE root_id=$id";
+            clear.Parameters.AddWithValue("$id",folderId);clear.ExecuteNonQuery();
+        }
         AdvanceCheckSequence(db, tx, folderId);
         tx.Commit();
         return accepted;

@@ -52,6 +52,7 @@ public sealed class FolderScanner
     public sealed class ScanResumeState : IDisposable
     {
         internal IEnumerator<string>? Enumerator;
+        internal CatalogInventoryCheck.ReviewCursor? RootReviewCursor;
         internal string? CurrentFile;
         internal CancellationToken DifferenceToken;
         internal Action<string>? DifferenceUnchangedHandler;
@@ -82,6 +83,7 @@ public sealed class FolderScanner
         {
             Enumerator?.Dispose();
             Enumerator = null;
+            RootReviewCursor?.Dispose();RootReviewCursor=null;
             CurrentFile = null;
             DifferenceToken = default;
             DifferenceUnchangedHandler = null;
@@ -1422,7 +1424,7 @@ public sealed class FolderScanner
         }
     }
 
-    private static EnumerationOptions InventoryEnumerationOptions() => new()
+    internal static EnumerationOptions InventoryEnumerationOptions() => new()
     {
         RecurseSubdirectories = false,
         IgnoreInaccessible = false,
@@ -1431,7 +1433,7 @@ public sealed class FolderScanner
         BufferSize = 64 * 1024
     };
 
-    private static IEnumerable<FileSystemInfo> EnumerateDirectoryEntries(
+    internal static IEnumerable<FileSystemInfo> EnumerateDirectoryEntries(
         string directory, EnumerationOptions options)
     {
         IEnumerator<FileSystemInfo> iterator;

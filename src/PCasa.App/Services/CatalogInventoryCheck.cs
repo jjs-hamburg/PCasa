@@ -196,6 +196,171 @@ public sealed class CatalogInventoryCheck(LocalDatabase database)
         }
     }
 
+    // A P4 scan owns a durable directory frontier, independent of scheduler
+    // attempts. The active native enumeration is retained across cooperative
+    // yields; across process restarts only the unfinished directory is read
+    // again. No decoder or source-file open belongs to this path.
+    internal sealed class ReviewCursor : IDisposable
+    {
+        internal readonly long Generation,Epoch;
+        internal readonly string Directory;
+        internal readonly IEnumerator<FileSystemInfo> Entries;
+        internal readonly Dictionary<string,FileStamp> Remaining;
+        internal readonly List<string> Children=new();
+        internal readonly List<BackgroundFolderChange> Changes=new();
+        internal int Checked;
+        internal bool Ended;
+        internal bool Present=true;
+        internal ReviewCursor(long generation,long epoch,string directory,
+            IEnumerator<FileSystemInfo> entries,Dictionary<string,FileStamp> remaining)
+        {Generation=generation;Epoch=epoch;Directory=directory;Entries=entries;Remaining=remaining;}
+        public void Dispose()=>Entries.Dispose();
+    }
+
+    internal CatalogInventoryCheckResult CheckRoot(MonitoredFolder root,long generation,long epoch,
+        IReadOnlyCollection<string> exclusions,IReadOnlyCollection<string> inclusions,
+        CancellationToken token,FolderScanner.ScanResumeState resume,Action<int,string>? progress=null)
+    {
+        var scanRoot=FolderExclusionRules.Normalize(root.LocalPath);
+        using var db=database.OpenConnection();
+        Microsoft.Data.Sqlite.SqliteCommand Command(string sql,Microsoft.Data.Sqlite.SqliteTransaction? tx=null)
+        {
+            var c=db.CreateCommand();c.Transaction=tx;c.CommandText=sql;
+            c.Parameters.AddWithValue("$id",root.Id);c.Parameters.AddWithValue("$generation",generation);
+            c.Parameters.AddWithValue("$epoch",epoch);return c;
+        }
+        token.ThrowIfCancellationRequested();
+        using(var tx=db.BeginTransaction())
+        {
+            using var seed=Command("""
+                DELETE FROM scan_review_frontier WHERE root_id=$id AND
+                    (generation!=$generation OR epoch!=$epoch);
+                INSERT OR IGNORE INTO scan_review_frontier(root_id,generation,epoch,directory)
+                    VALUES($id,$generation,$epoch,$root);
+                """,tx);
+            seed.Parameters.AddWithValue("$root",scanRoot);seed.ExecuteNonQuery();tx.Commit();
+        }
+        if(resume.RootReviewCursor is { } stale&&(stale.Generation!=generation||stale.Epoch!=epoch))
+        {stale.Dispose();resume.RootReviewCursor=null;}
+        int count;
+        using(var total=Command("SELECT COALESCE(SUM(checked_files),0) FROM scan_review_frontier WHERE root_id=$id AND generation=$generation AND epoch=$epoch"))
+            count=Convert.ToInt32(total.ExecuteScalar());
+        int completed=0;
+        try
+        {
+            while(true)
+            {
+                token.ThrowIfCancellationRequested();
+                string? directory;
+                using(var next=Command("""
+                    SELECT directory FROM scan_review_frontier WHERE root_id=$id AND generation=$generation
+                    AND epoch=$epoch AND completed=0 ORDER BY directory LIMIT 1
+                    """))directory=next.ExecuteScalar() as string;
+                if(directory is null)break;
+                var state=resume.RootReviewCursor;
+                if(state is null||!string.Equals(state.Directory,directory,StringComparison.OrdinalIgnoreCase))
+                {
+                    state?.Dispose();resume.RootReviewCursor=null;
+                    var excluded=FolderExclusionRules.IsExcluded(directory,exclusions,inclusions);
+                    var known=excluded?new Dictionary<string,FileStamp>(StringComparer.OrdinalIgnoreCase)
+                        :ReadDirectory(database,root.Id,directory,token);
+                    state=new ReviewCursor(generation,epoch,directory,
+                        FolderScanner.EnumerateDirectoryEntries(directory,FolderScanner.InventoryEnumerationOptions()).GetEnumerator(),known);
+                    resume.RootReviewCursor=state;
+                }
+                bool skipFiles=FolderExclusionRules.IsExcluded(directory,exclusions,inclusions);
+                while(!state.Ended)
+                {
+                    token.ThrowIfCancellationRequested();
+                    bool more;
+                    try{more=state.Entries.MoveNext();}
+                    catch(IOException)
+                    {
+                        // Only a successfully read parent can prove a child
+                        // disappeared. Offline or inaccessible is not missing.
+                        var parent=Path.GetDirectoryName(directory);
+                        if(parent is null||directory==scanRoot||!Directory.Exists(parent)||
+                            FolderScanner.EnumerateDirectoryEntries(parent,FolderScanner.InventoryEnumerationOptions())
+                                .Any(x=>string.Equals(x.FullName,directory,StringComparison.OrdinalIgnoreCase)))throw;
+                        state.Present=false;state.Remaining.Clear();state.Children.Clear();state.Changes.Clear();state.Checked=0;more=false;
+                    }
+                    if(!more){state.Ended=true;break;}
+                    var entry=state.Entries.Current;
+                    if(entry is DirectoryInfo child)
+                    {
+                        if(!FolderExclusionRules.IsExcluded(child.FullName,exclusions,inclusions)||
+                            FolderExclusionRules.MayContainIncludedDescendant(child.FullName,inclusions))
+                            state.Children.Add(FolderExclusionRules.Normalize(child.FullName));
+                    }
+                    else if(!skipFiles&&entry is FileInfo file&&CatalogMediaFormats.IsSupported(file.FullName))
+                    {
+                        state.Checked++;
+                        if(!state.Remaining.Remove(file.FullName,out var old)||IsChanged(root,old,file))
+                            state.Changes.Add(new BackgroundFolderChange(root.Id,file.FullName,BackgroundFolderChangeKind.ScanFile,false,
+                                ForceExifRefresh:old is not null&&CreationChanged(root,old,file)));
+                        if(state.Checked%128==0)progress?.Invoke(count+state.Checked,directory);
+                    }
+                }
+                token.ThrowIfCancellationRequested();
+                // Remaining known filenames are deletions only at a complete
+                // directory boundary. The parent/child frontier and the
+                // differences are committed atomically, before another yield.
+                var changes=state.Changes.Concat(state.Remaining.Keys.Select(path=>
+                    new BackgroundFolderChange(root.Id,path,BackgroundFolderChangeKind.RemovePath,false))).ToArray();
+                using(var tx=db.BeginTransaction())
+                {
+                    using(var fence=Command("""
+                        SELECT EXISTS(SELECT 1 FROM monitored_folders m JOIN scheduler_sources s
+                            ON s.canonical_path=m.canonical_path WHERE m.id=$id AND s.generation=$generation
+                            AND s.scan_epoch=$epoch AND s.desired_present=1)
+                        """,tx))
+                        if(Convert.ToInt32(fence.ExecuteScalar())==0)throw new OperationCanceledException("Review source changed.");
+                    using(var done=Command("""
+                        UPDATE scan_review_frontier SET completed=$state,checked_files=$count,changes_json=$changes
+                        WHERE root_id=$id AND generation=$generation AND epoch=$epoch AND directory=$directory
+                        """,tx))
+                    {
+                        done.Parameters.AddWithValue("$state",state.Present?1:2);
+                        done.Parameters.AddWithValue("$count",state.Checked);
+                        done.Parameters.AddWithValue("$changes",System.Text.Json.JsonSerializer.Serialize(changes));
+                        done.Parameters.AddWithValue("$directory",directory);done.ExecuteNonQuery();
+                    }
+                    using(var add=Command("""
+                        INSERT OR IGNORE INTO scan_review_frontier(root_id,generation,epoch,directory)
+                        VALUES($id,$generation,$epoch,$directory)
+                        """,tx))
+                    {
+                        var value=add.Parameters.Add("$directory",Microsoft.Data.Sqlite.SqliteType.Text);
+                        foreach(var child in state.Children){value.Value=child;add.ExecuteNonQuery();}
+                    }
+                    tx.Commit();
+                }
+                count+=state.Checked;completed++;resume.ImageFilesSeen=count;
+                state.Dispose();resume.RootReviewCursor=null;
+                progress?.Invoke(count,directory);
+            }
+            var visited=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var results=new List<BackgroundFolderChange>();
+            using(var rows=Command("""
+                SELECT directory,completed,changes_json FROM scan_review_frontier
+                WHERE root_id=$id AND generation=$generation AND epoch=$epoch
+                """))
+            using(var reader=rows.ExecuteReader())
+                while(reader.Read())
+                {
+                    token.ThrowIfCancellationRequested();
+                    if(reader.GetInt32(1)==1)visited.Add(reader.GetString(0));
+                    results.AddRange(System.Text.Json.JsonSerializer.Deserialize<BackgroundFolderChange[]>(reader.GetString(2))??[]);
+                }
+            return FinishCheck(root,scanRoot,exclusions,inclusions,token,progress,count,visited,
+                new HashSet<string>(StringComparer.OrdinalIgnoreCase),results);
+        }
+        finally
+        {
+            PCasaDiagnostics.WriteMessage("Scan.ReviewFrontier",$"Root={scanRoot}; Checked={count}; NewCompletedDirectories={completed}; ActiveDirectory={resume.RootReviewCursor?.Directory??"(none)"}");
+        }
+    }
+
     public CatalogInventoryCheckResult Check(MonitoredFolder root,
         IReadOnlyCollection<string> exclusions,
         IReadOnlyCollection<string> inclusions,
@@ -232,6 +397,15 @@ public sealed class CatalogInventoryCheck(LocalDatabase database)
             else added.Add(change);
         }
 
+        added.AddRange(changes);
+        return FinishCheck(root,scanRoot,exclusions,inclusions,token,progress,count,visited,missing,added);
+    }
+
+    private CatalogInventoryCheckResult FinishCheck(MonitoredFolder root,string scanRoot,
+        IReadOnlyCollection<string> exclusions,IReadOnlyCollection<string> inclusions,
+        CancellationToken token,Action<int,string>? progress,int count,HashSet<string> visited,
+        HashSet<string> missing,List<BackgroundFolderChange> changes)
+    {
         // An inaccessible or interrupted traversal never reaches this point.
         // Missing subtrees are submitted at their highest missing ancestor
         // so the existing removal handler can revalidate its reachable parent.
@@ -274,7 +448,6 @@ public sealed class CatalogInventoryCheck(LocalDatabase database)
             changes.Add(new BackgroundFolderChange(root.Id, path,
                 BackgroundFolderChangeKind.RemovePath, false));
         progress?.Invoke(count, scanRoot);
-        added.AddRange(changes);
-        return new CatalogInventoryCheckResult(count, added);
+        return new CatalogInventoryCheckResult(count, changes);
     }
 }

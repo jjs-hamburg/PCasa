@@ -860,6 +860,22 @@ public sealed class LocalDatabase
         ResetAlpha64TaskState(connection);
         GalleryProjectionStore.Initialize(connection);
         FaceCatalogRepository.Initialize(connection);
+        using(var review=connection.CreateCommand())
+        {
+            review.CommandText="""
+                CREATE TABLE IF NOT EXISTS scan_review_frontier(
+                    root_id INTEGER NOT NULL REFERENCES monitored_folders(id) ON DELETE CASCADE,
+                    generation INTEGER NOT NULL,epoch INTEGER NOT NULL,
+                    directory TEXT NOT NULL COLLATE NOCASE,
+                    completed INTEGER NOT NULL DEFAULT 0,
+                    checked_files INTEGER NOT NULL DEFAULT 0,
+                    changes_json TEXT NOT NULL DEFAULT '[]',
+                    PRIMARY KEY(root_id,generation,epoch,directory));
+                CREATE INDEX IF NOT EXISTS ix_review_frontier_pending
+                    ON scan_review_frontier(root_id,generation,epoch,completed,directory);
+                """;
+            review.ExecuteNonQuery();
+        }
         // Only a fully completed initialization may publish this marker.
         // A changed schema cookie (including a future migration or an
         // externally altered schema) forces the ordinary idempotent path.
@@ -873,7 +889,7 @@ public sealed class LocalDatabase
     {
         using var cmd = connection.CreateCommand();
         cmd.CommandText = "PRAGMA schema_version;";
-        return "catalog-schema-ready-v7:" + Convert.ToInt64(cmd.ExecuteScalar());
+        return "catalog-schema-ready-v8:" + Convert.ToInt64(cmd.ExecuteScalar());
     }
 
     private static bool HasCurrentSchema(SqliteConnection connection)
