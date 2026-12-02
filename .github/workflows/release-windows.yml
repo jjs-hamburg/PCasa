@@ -135,7 +135,8 @@ jobs:
             $head = gh api "repos/$env:GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha'
             if ($LASTEXITCODE -ne 0) { throw 'Cannot verify current main revision' }
             if ($head -ne $env:GITHUB_SHA) { Write-Host 'Superseded release candidate; no publication.'; exit 0 }
-            $response = gh api "repos/$env:GITHUB_REPOSITORY/commits/$env:GITHUB_SHA/check-runs?per_page=100"
+            $nonce = [guid]::NewGuid().ToString('N')
+            $response = gh api -H 'Cache-Control: no-cache' "repos/$env:GITHUB_REPOSITORY/commits/$env:GITHUB_SHA/check-runs?per_page=100&pcasa_check=$nonce"
             if ($LASTEXITCODE -ne 0) { throw 'Cannot verify required checks' }
             $checks = ($response | ConvertFrom-Json).check_runs
             $pending = @()
@@ -143,6 +144,17 @@ jobs:
               $check = $checks | Where-Object { $_.name -eq $name -and $_.app.slug -eq 'github-actions' } | Sort-Object id -Descending | Select-Object -First 1
               if ($null -eq $check -or $check.status -ne 'completed') { $pending += $name; continue }
               if ($check.conclusion -ne 'success') { throw "Required check ${name} failed: $($check.conclusion); no release published." }
+            }
+            # Validate the enclosing workflow runs as well, not merely
+            # individual check-run receipts (which may lag a cancelled
+            # or restarted Actions attempt).
+            $runResponse = gh api -H 'Cache-Control: no-cache' "repos/$env:GITHUB_REPOSITORY/actions/runs?head_sha=$env:GITHUB_SHA&per_page=100&pcasa_check=$nonce"
+            if ($LASTEXITCODE -ne 0) { throw 'Cannot verify mandatory workflow attempts' }
+            $runs = ($runResponse | ConvertFrom-Json).workflow_runs
+            foreach ($path in @('scheduler-consistency-tests.yml','portable-core.yml','native-face.yml','license-inventory.yml')) {
+              $run = $runs | Where-Object { $_.path -eq ".github/workflows/$path" -and $_.head_sha -eq $env:GITHUB_SHA -and $_.event -eq 'push' } | Sort-Object id -Descending | Select-Object -First 1
+              if ($null -eq $run -or $run.status -ne 'completed') { $pending += $path; continue }
+              if ($run.conclusion -ne 'success') { throw "Required workflow $path did not succeed: $($run.conclusion)" }
             }
             if ($pending.Count -eq 0) { break }
             Write-Host "Required checks still pending: $($pending -join ', ')"

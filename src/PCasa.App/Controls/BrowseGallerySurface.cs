@@ -205,11 +205,15 @@ public sealed class BrowseGallerySurface : FrameworkElement
         _filteredCounts=filtered;InvalidateVisual();
     }
 
+    public void SetData(IReadOnlyList<BrowseThumbnailIndexEntry> index,
+        IReadOnlyList<PhotoFolderSummary> folders,BrowseThumbnailPageCache pageCache)
+        =>SetData(index,folders,pageCache,null);
+
     public void SetData(
         IReadOnlyList<BrowseThumbnailIndexEntry> index,
         IReadOnlyList<PhotoFolderSummary> folders,
         BrowseThumbnailPageCache pageCache,
-        IReadOnlyList<BrowseThumbnailIndexEntry>? geometryEquivalentTo=null)
+        IReadOnlyList<BrowseThumbnailIndexEntry>? geometryEquivalentTo)
     {
         ArgumentNullException.ThrowIfNull(index);
         ArgumentNullException.ThrowIfNull(folders);
@@ -1372,6 +1376,7 @@ public sealed class BrowseGallerySurface : FrameworkElement
 
     private void BuildLayout(double width)
     {
+        var layoutWatch=System.Diagnostics.Stopwatch.StartNew();
         _layoutWidth = Math.Max(1, width);
         _thumbnailHeight = Math.Max(72, _thumbnailWidth * 0.72);
         _sections.Clear();
@@ -1477,6 +1482,9 @@ public sealed class BrowseGallerySurface : FrameworkElement
         }
 
         _totalHeight = Math.Max(1, y);
+        if(layoutWatch.ElapsedMilliseconds>=32)
+            PCasaDiagnostics.WriteMessage("Gallery.SlowLayout",
+                $"UiMs={layoutWatch.ElapsedMilliseconds}; Index={_index.Count}; Folders={_sections.Count}");
     }
 
     private void InvalidateLayout()

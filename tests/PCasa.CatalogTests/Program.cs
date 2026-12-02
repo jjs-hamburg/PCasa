@@ -4518,6 +4518,38 @@ internal static class Program
         cache.SetIndex(entries.ToArray());
         if (!cache.TryGet(0, out var second) || !ReferenceEquals(first, second))
             throw new Exception("Reapplying identical index evicted decoded image pages.");
+        cache.SetIndex(new[]{entries[0] with {HasTags=!entries[0].HasTags}});
+        if(!cache.TryGet(0,out var tagged)||!ReferenceEquals(first,tagged))
+            throw new Exception("Metadata-only projection discarded an unchanged bitmap.");
+        using var deferredCache=new BrowseThumbnailPageCache(locations:new BrowseCacheRepository(db));
+        var projected=new BrowseCacheRepository(db).GetGalleryProjection(tier);
+        deferredCache.SetIndex(projected);
+        deferredCache.WarmRangeAsync(0,0).GetAwaiter().GetResult();
+        if(!deferredCache.TryGet(0,out var packed)||packed is null)
+            throw new Exception("Deferred projection did not load.");
+        using(var conn=db.OpenConnection())using(var cmd=conn.CreateCommand())
+        {
+            cmd.CommandText="UPDATE images SET file_name='metadata-only-rename.jpg' WHERE id=$id";
+            cmd.Parameters.AddWithValue("$id",projected[0].ImageId);cmd.ExecuteNonQuery();
+        }
+        var fresh=new BrowseCacheRepository(db).GetGalleryProjection(tier);
+        if(fresh[0].DeferredLocationSnapshot!=projected[0].DeferredLocationSnapshot)
+            throw new Exception("Unchanged packed thumbnail lost its per-image identity on catalog refresh.");
+        deferredCache.SetIndex(fresh);
+        if(!deferredCache.TryGet(0,out var retained)||!ReferenceEquals(packed,retained))
+            throw new Exception("Compact metadata projection emptied a loaded page.");
+        using(var conn=db.OpenConnection())using(var cmd=conn.CreateCommand())
+        {
+            cmd.CommandText="UPDATE thumbnail_entries SET byte_offset=byte_offset+1 WHERE image_id=$id AND tier=$tier";
+            cmd.Parameters.AddWithValue("$id",fresh[0].ImageId);
+            cmd.Parameters.AddWithValue("$tier",tier);cmd.ExecuteNonQuery();
+        }
+        var changed=new BrowseCacheRepository(db).GetGalleryProjection(tier);
+        if(changed[0].DeferredLocationSnapshot==fresh[0].DeferredLocationSnapshot)
+            throw new Exception("Changed packed span did not invalidate its content receipt.");
+        deferredCache.SetIndex(changed);
+        if(deferredCache.TryGet(0,out var obsolete)&&ReferenceEquals(packed,obsolete))
+            throw new Exception("Changed packed span reused an obsolete bitmap.");
 
         cache.SetIndex(Array.Empty<BrowseThumbnailIndexEntry>());
         if (cache.Count != 0 || cache.TryGet(0, out _))
@@ -8360,8 +8392,8 @@ internal static class Program
             new BrowseThumbnailIndexEntry(i + 1, i < 5 ? 10 : 20,
                 192, "test.pack", 0, 100, 96, 96)).ToArray();
         var selected = new HashSet<long>();
-        model.Click(2, System.Windows.Input.ModifierKeys.None, visible, selected);
-        model.Click(4, System.Windows.Input.ModifierKeys.Control, visible, selected);
+        model.ClickKnown(visible[1], System.Windows.Input.ModifierKeys.None, visible, selected);
+        model.ClickKnown(visible[3], System.Windows.Input.ModifierKeys.Control, visible, selected);
         if (!GallerySelection.PreserveGroupUntilDragDecision(2,
                 System.Windows.Input.ModifierKeys.None, selected) ||
             !GallerySelection.PreserveGroupUntilDragDecision(2,

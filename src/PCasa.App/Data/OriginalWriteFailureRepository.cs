@@ -17,6 +17,7 @@ public sealed class OriginalWriteFailureRepository
         this.database = database;
         using var connection = database.OpenConnection();
         EnsureSchema(connection); // one migration on service creation, never per photo
+        ParkUnsupportedPendingTags();
     }
 
     public const string Gps = "gps";
@@ -121,6 +122,31 @@ public sealed class OriginalWriteFailureRepository
               AND EXISTS(SELECT 1 FROM pending_tag_edits e WHERE e.image_id=original_write_failures.image_id)
             """;
         int count=cmd.ExecuteNonQuery();tx.Commit();return count;
+    }
+
+    // Older accepted intents can refer to a currently unsupported writer.
+    // Keep their desired tags and show the existing write-error entry, but
+    // do not reopen the original or repeatedly schedule a hopeless retry.
+    public int ParkUnsupportedPendingTags()
+    {
+        using var db=database.OpenConnection();using var cmd=db.CreateCommand();
+        cmd.CommandText="""
+            INSERT INTO original_write_failures(kind,image_id,package_key,file_path,
+                attempts,last_error,last_attempt_utc,resolved)
+            SELECT 'tags',i.id,COALESCE(MIN(p.owner_key),'tags:unsupported-format'),i.local_path,
+                $max,'NotSupportedException: Schreiben von Tags in '||lower(i.extension)||' wird nicht unterstützt.',
+                $now,0
+            FROM pending_tag_edits p JOIN images i ON i.id=p.image_id
+            WHERE lower(i.extension) NOT IN('.jpg','.jpeg','.tif','.tiff','.arw')
+            GROUP BY i.id
+            ON CONFLICT(kind,image_id) DO UPDATE SET
+                attempts=excluded.attempts,last_error=excluded.last_error,
+                last_attempt_utc=excluded.last_attempt_utc,resolved=0
+            WHERE original_write_failures.resolved!=0 OR original_write_failures.attempts<$max;
+            """;
+        cmd.Parameters.AddWithValue("$max",MaximumAttempts);
+        cmd.Parameters.AddWithValue("$now",DateTimeOffset.UtcNow.ToString("O"));
+        return cmd.ExecuteNonQuery();
     }
 
     public bool IsParked(string kind, long imageId, string? packageKey = null)

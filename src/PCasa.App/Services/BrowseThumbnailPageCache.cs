@@ -70,6 +70,9 @@ public sealed class BrowseThumbnailPageCache : IDisposable
     }
 
     public void SetIndex(IReadOnlyList<BrowseThumbnailIndexEntry> index)
+        =>SetIndex(index,knownDifferent:false);
+
+    public void SetIndex(IReadOnlyList<BrowseThumbnailIndexEntry> index,bool knownDifferent)
     {
         ArgumentNullException.ThrowIfNull(index);
 
@@ -79,7 +82,7 @@ public sealed class BrowseThumbnailPageCache : IDisposable
             // The index describes image identity and packed byte locations.
             // Reapplying the same data must not discard already decoded pages.
             if (ReferenceEquals(_index, index) ||
-                (_index.Count == index.Count && _index.SequenceEqual(index)))
+                (!knownDifferent&&_index.Count == index.Count && _index.SequenceEqual(index)))
                 return;
             _generation++;
 

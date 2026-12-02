@@ -329,7 +329,7 @@ public partial class MainWindow
         if (projectionChanged)
         {
             _displayedBrowseIndex = desired;
-            _browsePageCache.SetIndex(desired);
+            _browsePageCache.SetIndex(desired,knownDifferent:true);
         }
         BrowseSurface.SetData(_displayedBrowseIndex, _photoFolders, _browsePageCache,
             computed.sameGeometry?oldProjection:null);
@@ -402,12 +402,14 @@ public partial class MainWindow
     }
 
     private int _tagSidebarRefreshVersion;
+    private CancellationTokenSource? _tagSidebarReadCancellation;
     private long[] _tagSidebarCountImageIds = Array.Empty<long>();
     private Dictionary<long, HashSet<string>> _tagSidebarOriginalTags = new();
 
     private async Task RefreshTagSidebarAsync()
     {
         var revision = ++_tagSidebarRefreshVersion;
+        _tagSidebarReadCancellation?.Cancel();
         var selected = _selectedImageIds.ToArray();
         // Selection only changes the editor's projection; uncommitted edits
         // for other photos (and other folders) remain in the ONE draft.
@@ -420,6 +422,8 @@ public partial class MainWindow
                 Margin = new Thickness(5), TextWrapping = TextWrapping.Wrap });
             return;
         }
+        using var readCancellation=new CancellationTokenSource();
+        _tagSidebarReadCancellation=readCancellation;
         try
         {
             var counts = await _galleryCatalogReader.ReadAsync(
@@ -429,7 +433,8 @@ public partial class MainWindow
                 var repository = new ImageTagRepository(_database);
                 var original=repository.GetKeywordsForSelection(selected,token);
                 return (Original: original, PersonTags: new PersonTagOperations(_database).ReadTags());
-            }, () => revision == _tagSidebarRefreshVersion);
+            }, () => revision == _tagSidebarRefreshVersion,
+                cancellationToken:readCancellation.Token);
             if (revision != _tagSidebarRefreshVersion || _sidebarMode != "Tags") return;
             _tagSidebarCountImageIds = selected.OrderBy(id => id).ToArray();
             _tagSidebarOriginalTags = counts.Original;
@@ -443,6 +448,11 @@ public partial class MainWindow
             PCasaDiagnostics.Write("Tags.Sidebar", ex);
             if (revision == _tagSidebarRefreshVersion)
                 TagRowsPanel.Children.Add(new TextBlock { Text = UiLanguage.T("Tags konnten nicht gelesen werden.") });
+        }
+        finally
+        {
+            if(ReferenceEquals(_tagSidebarReadCancellation,readCancellation))
+                _tagSidebarReadCancellation=null;
         }
     }
 
@@ -606,6 +616,7 @@ public partial class MainWindow
             // Failed originals are parked for deliberate review. They stay
             // pending in SQLite, but must never spin through P0 recovery.
             var errorStore = _originalWriteFailures;
+            errorStore.ParkUnsupportedPendingTags();
             var parked = errorStore.Unresolved()
                 .Where(error => error.Kind == OriginalWriteFailureRepository.Tags)
                 .Select(error => error.ImageId).ToHashSet();
@@ -643,7 +654,7 @@ public partial class MainWindow
                     var edits = repo.PendingEditsForImage(imageId);
                     if (edits.Count > 0)
                     {
-                        TryWriteOriginal(OriginalWriteFailureRepository.Tags,
+                        bool wrote=TryWriteOriginal(OriginalWriteFailureRepository.Tags,
                             key, imageId, originalPath, token, () =>
                         {
                             using var writerLease = MetadataWriteScope.RentWriter();
@@ -653,6 +664,7 @@ public partial class MainWindow
                                     "Tags in Originaldateien schreiben",
                                     confirmed, images.Length, path));
                         });
+                        if(!wrote)failures.Add(imageId+": "+originalPath);
                     }
                 }
                 catch (OperationCanceledException) { throw; }

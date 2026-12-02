@@ -2230,10 +2230,22 @@ public partial class MainWindow
         var version=++_selectionSidebarVersion;
         _sidebarInfoRequests.Invalidate();
         ++_tagSidebarRefreshVersion;
+        _tagSidebarReadCancellation?.Cancel();
         ++_gpsQueryRevision;
-        await Task.Delay(65);
-        if(version!=_selectionSidebarVersion||_shutdownStarted||Dispatcher.HasShutdownStarted)return;
-        await UpdateSidebarContentAsync();
+        if(_sidebarMode=="GPS")
+        {
+            // Old coordinates must not be actionable for a new selection.
+            _gpsCurrentCoordinates=null;
+            GpsCopyButton.IsEnabled=false;
+        }
+        try
+        {
+            if(_selectedImageIds.Count!=0)await Task.Delay(65);
+            if(version!=_selectionSidebarVersion||_shutdownStarted||Dispatcher.HasShutdownStarted)return;
+            await UpdateSidebarContentAsync();
+        }
+        catch(OperationCanceledException){}
+        catch(Exception ex){PCasaDiagnostics.Write("Gallery.SelectionSidebar",ex);}
     }
 
     private void BrowseWindow_Closed(object? sender, EventArgs e)

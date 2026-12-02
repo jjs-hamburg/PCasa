@@ -134,7 +134,7 @@ public partial class MainWindow
             var token = _backgroundLifetime?.Token ?? default;
             await Task.Run(() => _faceJobs.EnqueueAsync(directory,true,false,token,
                 accepted:(key,completion)=>_=Dispatcher.BeginInvoke(new Action(()=>
-                    ObserveFacePresentation(key,completion,directory)))),token);
+                    _=FinishFacePresentationAsync(key,completion)))),token);
         }
         catch (OperationCanceledException) { }
         catch (Exception ex) { PCasaDiagnostics.Write("Face.IdleAdmission", ex); }
@@ -309,8 +309,9 @@ public partial class MainWindow
 
     private void ObserveFaceRegroup(string key,Task completion)
     {
-        if(_shutdownStarted||Dispatcher.HasShutdownStarted||_visibleManualOperations.ContainsKey(key))return;
-        if(!completion.IsCompleted)BeginVisibleManualOperationForDirectory(key,"Gesichtserkennung",0,null);
+        if(_shutdownStarted||Dispatcher.HasShutdownStarted)return;
+        // Automatic grouping is P4/idle work, never the active foreground
+        // progress window. Its actual task remains visible in Task Manager.
         _=FinishFaceRegroupAsync(key,completion);
     }
 
