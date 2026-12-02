@@ -73,16 +73,13 @@ public partial class MainWindow
         if (errorIds.Length > 0)
             AddContextAction(menu, "Erneut einlesen",
                 () => _ = RetryImportErrorsAsync(errorIds));
-        var errorSet = errorIds.ToHashSet();
-        var validThumbnailIds = thumbnailIds.Where(imageId =>
-            !errorSet.Contains(imageId)).ToArray();
-        if (validThumbnailIds.Length > 0)
+        if (thumbnailIds.Length > 0)
         {
-            var captured = validThumbnailIds;
+            var captured = thumbnailIds;
             AddContextAction(menu, captured.Length > 1
                 ? "Vorschaubilder aktualisieren"
                 : "Vorschaubild aktualisieren",
-                () => _ = RefreshThumbnailsAsync(captured));
+                () => _ = RefreshThumbnailsIncludingErrorsAsync(captured,errorIds));
         }
         // Panorama is a multi-selection action only. The menu item does not
         // exist when no panorama-capable program was configured.
@@ -193,6 +190,16 @@ public partial class MainWindow
         IEnumerable<long> candidates = selectedIds.Contains(clickedId)
             ? selectedIds : new[] { clickedId };
         return candidates.Where(galleryIds.Contains).Distinct().ToArray();
+    }
+
+    private async Task RefreshThumbnailsIncludingErrorsAsync(long[] imageIds,long[] errors)
+    {
+        // A broken import needs a catalog repair, not just another pack
+        // written over an entry that still claims the source is invalid.
+        if(errors.Length>0)await RetryImportErrorsAsync(errors);
+        var invalid=errors.ToHashSet();
+        var valid=imageIds.Where(id=>!invalid.Contains(id)).ToArray();
+        if(valid.Length>0)await RefreshThumbnailsAsync(valid);
     }
 
     private async Task RefreshThumbnailsAsync(long[] imageIds)

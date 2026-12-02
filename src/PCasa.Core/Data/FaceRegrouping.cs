@@ -10,12 +10,12 @@ namespace PCasa.App.Data;
 public sealed class FaceRegrouping(LocalDatabase database)
 {
     public const string Marker="face-grouping-alpha90-v1";
-    public const string SuggestionsMarker="face-named-suggestions-alpha96-v2";
+    public const string SuggestionsMarker="face-named-suggestions-alpha98-v3";
     private const string CursorPrefix=SuggestionsMarker+":resolve:";
     private const string LimitPrefix=SuggestionsMarker+":limit:";
 
-    // Reference comparisons are immutable for the same observation IDs.
-    // Invalidation starts a new resolution pass, never erases their receipts.
+    // Reference comparisons remain valid until either embedding changes.
+    // Reconciliation retires precisely the affected receipts via a trigger.
     internal static void InvalidateSuggestions(SqliteConnection db,SqliteTransaction tx)
     {
         using var cmd=db.CreateCommand();cmd.Transaction=tx;
@@ -68,6 +68,46 @@ public sealed class FaceRegrouping(LocalDatabase database)
             upper=Convert.ToInt64(max.ExecuteScalar());StoreMarker(LimitPrefix,upper);
         }
         int compared=0,referenceBatches=0;
+        // A preserved observation ID may have new pixels. Its pairs below
+        // the per-reference high-water mark have their own bounded queue.
+        var dirty=new List<(long Face,long Reference,byte[] Candidate,byte[] ReferenceBytes)>();
+        using(var read=Command("""
+            SELECT d.face_id,d.reference_face_id,f.embedding,r.embedding
+            FROM face_named_dirty_pairs d
+            JOIN face_observations f ON f.id=d.face_id
+            JOIN face_observations r ON r.id=d.reference_face_id
+            JOIN face_people p ON p.id=r.person_id
+            JOIN face_analysis fa ON fa.image_id=f.image_id
+            JOIN face_analysis ra ON ra.image_id=r.image_id
+            WHERE r.assignment_state IN(1,2) AND p.tag_key IS NOT NULL
+              AND f.assignment_state=0 AND f.image_id!=r.image_id AND fa.model_key=ra.model_key
+              AND NOT EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=p.id)
+              AND NOT EXISTS(SELECT 1 FROM face_reanalysis z WHERE z.image_id=r.image_id)
+            ORDER BY d.reference_face_id,d.face_id LIMIT $limit
+            """,("$limit",compareBudget)))
+        using(var rows=read.ExecuteReader())
+            while(rows.Read())dirty.Add((rows.GetInt64(0),rows.GetInt64(1),(byte[])rows.GetValue(2),(byte[])rows.GetValue(3)));
+        foreach(var pair in dirty)
+        {
+            token.ThrowIfCancellationRequested();
+            if(pair.ReferenceBytes.Length==1024)
+            {
+                var vector=new float[256];
+                for(int i=0;i<256;i++)vector[i]=BinaryPrimitives.ReadSingleLittleEndian(pair.ReferenceBytes.AsSpan(i*4,4));
+                double score=FaceVectorGrouping.Cosine(vector,pair.Candidate);
+                if(score>=FaceVectorGrouping.SuggestionScoreFloor)
+                {
+                    using var save=Command("""
+                        INSERT OR REPLACE INTO face_named_similarity(face_id,reference_face_id,score)
+                        VALUES($face,$reference,$score)
+                        """,("$face",pair.Face),("$reference",pair.Reference),("$score",score));
+                    save.ExecuteNonQuery();
+                }
+            }
+            using var retire=Command("DELETE FROM face_named_dirty_pairs WHERE face_id=$face AND reference_face_id=$reference",
+                ("$face",pair.Face),("$reference",pair.Reference));
+            retire.ExecuteNonQuery();compared++;
+        }
         bool comparisonComplete=false;
         while(compared<compareBudget&&referenceBatches<32)
         {
@@ -95,7 +135,6 @@ public sealed class FaceRegrouping(LocalDatabase database)
                 JOIN face_people p ON p.id=f.person_id JOIN face_analysis a ON a.image_id=f.image_id
                 WHERE f.id>$cursor AND f.id<=$upper AND f.image_id!=$image
                     AND f.assignment_state=0 AND a.model_key=$model
-                    AND NOT EXISTS(SELECT 1 FROM face_reanalysis z WHERE z.image_id=f.image_id)
                 ORDER BY f.id LIMIT $limit
                 """,("$cursor",cursor),("$upper",upper),("$image",image),("$model",model),("$limit",limit)))
             using(var rows=read.ExecuteReader())

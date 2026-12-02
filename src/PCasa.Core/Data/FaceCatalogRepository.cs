@@ -107,6 +107,35 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
                 PRIMARY KEY(face_id,reference_face_id));
             CREATE INDEX IF NOT EXISTS ix_face_named_similarity_reference
                 ON face_named_similarity(reference_face_id);
+            CREATE TABLE IF NOT EXISTS face_named_dirty_pairs(
+                face_id INTEGER NOT NULL REFERENCES face_observations(id) ON DELETE CASCADE,
+                reference_face_id INTEGER NOT NULL REFERENCES face_observations(id) ON DELETE CASCADE,
+                PRIMARY KEY(face_id,reference_face_id));
+            CREATE INDEX IF NOT EXISTS ix_face_named_dirty_reference
+                ON face_named_dirty_pairs(reference_face_id);
+            -- Existing face IDs survive reconciliation, but their embeddings
+            -- need not. Retire only affected scores and frontier receipts.
+            CREATE TRIGGER IF NOT EXISTS face_invalidate_similarity
+            AFTER UPDATE OF embedding ON face_observations
+            WHEN OLD.embedding IS NOT NEW.embedding
+            BEGIN
+                INSERT OR IGNORE INTO face_named_dirty_pairs(face_id,reference_face_id)
+                    SELECT NEW.id,reference_face_id FROM face_named_reference_progress
+                    WHERE last_face_id>=NEW.id AND reference_face_id!=NEW.id;
+                DELETE FROM face_named_similarity
+                    WHERE face_id=NEW.id OR reference_face_id=NEW.id;
+                DELETE FROM face_named_reference_progress WHERE reference_face_id=NEW.id;
+                DELETE FROM face_named_dirty_pairs WHERE reference_face_id=NEW.id;
+                DELETE FROM catalog_migrations
+                    WHERE migration_key LIKE 'face-named-suggestions-alpha98-v3%';
+            END;
+            -- v2 scores cannot prove their embeddings were unchanged.
+            -- One conservative migration, not a recurrent full replay.
+            DELETE FROM face_named_similarity WHERE NOT EXISTS(
+                SELECT 1 FROM catalog_migrations WHERE migration_key='face-similarity-alpha98-v3');
+            DELETE FROM face_named_reference_progress WHERE NOT EXISTS(
+                SELECT 1 FROM catalog_migrations WHERE migration_key='face-similarity-alpha98-v3');
+            INSERT OR IGNORE INTO catalog_migrations(migration_key) VALUES('face-similarity-alpha98-v3');
             CREATE TABLE IF NOT EXISTS face_rejected_assignments (
                 face_id INTEGER NOT NULL REFERENCES face_observations(id) ON DELETE CASCADE,
                 person_id INTEGER NOT NULL REFERENCES face_people(id) ON DELETE CASCADE,
@@ -538,6 +567,7 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
                 // retain every existing face ID, correction and rejection.
                 old.CommandText="DELETE FROM face_reanalysis WHERE image_id=$id";
                 old.ExecuteNonQuery();
+                FaceRegrouping.InvalidateSuggestions(db,tx);
                 token.ThrowIfCancellationRequested();
                 tx.Commit();
                 database.NotifyFaceMembershipCommitted(affectedPeople.ToArray());
@@ -595,6 +625,7 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
         cmd.CommandText="DELETE FROM face_reanalysis WHERE image_id=$id";
         cmd.Parameters.AddWithValue("$id",ticket.ImageId);
         cmd.ExecuteNonQuery();
+        FaceRegrouping.InvalidateSuggestions(db,tx);
         token.ThrowIfCancellationRequested();
         tx.Commit();
         database.NotifyFaceMembershipCommitted(affectedPeople.ToArray());

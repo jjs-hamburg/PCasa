@@ -86,8 +86,14 @@ public partial class MainWindow
                 return;
             }
 
-            using var response = await ReleaseClient.GetAsync(
-                "https://api.github.com/repos/jjs-hamburg/PCasa/releases?per_page=40");
+            // A new release may be visible by tag before a cached list is
+            // refreshed. Revalidate on every explicit update check.
+            using var releaseRequest = new HttpRequestMessage(HttpMethod.Get,
+                "https://api.github.com/repos/jjs-hamburg/PCasa/releases?per_page=40&pcasa_check="+
+                Guid.NewGuid().ToString("N"));
+            releaseRequest.Headers.CacheControl=new System.Net.Http.Headers.CacheControlHeaderValue
+                {NoCache=true,NoStore=true,MaxAge=TimeSpan.Zero};
+            using var response = await ReleaseClient.SendAsync(releaseRequest);
             response.EnsureSuccessStatusCode();
             await using var stream = await response.Content.ReadAsStreamAsync();
             using var json = await JsonDocument.ParseAsync(stream);
