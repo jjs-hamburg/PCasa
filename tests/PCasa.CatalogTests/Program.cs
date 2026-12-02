@@ -2098,8 +2098,8 @@ internal static class Program
         try
         {
             db.Initialize();
-            using var resumed=new FolderScanner.ScanResumeState();
-            var recovered=new CatalogInventoryCheck(db).CheckRoot(root,generation,epoch,[],[],CancellationToken.None,resumed);
+            using var recoveredReviewCursor=new FolderScanner.ScanResumeState();
+            var recovered=new CatalogInventoryCheck(db).CheckRoot(root,generation,epoch,[],[],CancellationToken.None,recoveredReviewCursor);
             if(recovered.CheckedFiles!=comparison.CheckedFiles||
                 !recovered.Changes.ToHashSet().SetEquals(comparison.Changes)||
                 recovered.Changes.Any(x=>x.Path==afterCheckpoint))
