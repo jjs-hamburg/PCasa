@@ -259,6 +259,7 @@ internal static class Program
             DisguisedPngMetadataRoundTrip, failures);
         Run("Naming two faces on one image preserves both face identities and all cached tiers",
             SequentialFaceNamingKeepsThumbnails, failures);
+        Run("Explicit multiple face IDs in one photo and BMP decoder repair", SamePhotoFacesAndBmpRepair, failures);
         Run("MPF dual-image JPEG staging retains second picture, offset and HDR payload during Tag/GPS edits",
             MpfStagedWriterPreservesBothImages, failures);
         Run("Adaptive Tag/GPS timeouts track real throughput per source without probes",
@@ -6921,8 +6922,16 @@ internal static class Program
         var locations=tiers.ToDictionary(t=>t,t=>cache.ResolveThumbnailLocations(new[]{projections[t]})[id]);
         using var writer=new ExifToolKeywordWriter.Session{ForceStagedJpegWrites=true};
         var tags=new ImageTagRepository(db);
+        void CheckViewerHash()
+        {
+            var info=new PhotoViewerImageRepository(db).Get(id)!;
+            var verified=PhotoViewerImageLoader.LoadVerified(info,512,CancellationToken.None);
+            if(info.ContentFingerprint is null||!info.ContentFingerprint.SequenceEqual(verified.Hash))
+                throw new Exception("Opening the metadata-only edited original would force recataloguing.");
+        }
         long first=ops.NameSelected(people[0].Id,new[]{id},"First test name","First","",default);
         tags.ApplyPendingImageEdits(id,tags.PendingEditsForImage(id),writer,default);
+        CheckViewerHash();
         if(!filter.ImageIds(new[]{people[1].Id},reviewOnly:true).Contains(id)||
            !filter.ImageIds(new[]{first},includePersonTags:true).Contains(id)||
            catalog.TryBegin(id) is not null)
@@ -6936,6 +6945,7 @@ internal static class Program
         }
         long second=ops.NameSelected(people[1].Id,new[]{id},"Second test name","Second","",default);
         tags.ApplyPendingImageEdits(id,tags.PendingEditsForImage(id),writer,default);
+        CheckViewerHash();
         if(catalog.TryBegin(id) is not null||
             ops.Faces(first).Single().Id!=before[0].Id||
             ops.Faces(second).Single().Id!=before[1].Id||
@@ -6949,6 +6959,62 @@ internal static class Program
                 entry.ByteOffset!=locations[tier].ByteOffset||entry.ByteLength!=locations[tier].ByteLength)
                 throw new Exception("Second name write lost a cached thumbnail tier.");
         }
+    }
+
+    private static void SamePhotoFacesAndBmpRepair()
+    {
+        using var sandbox=new Sandbox();
+        var jpg=Path.Combine(sandbox.Images,"two-appearances.jpg");
+        var bmp=Path.Combine(sandbox.Images,"windows-bitmap.bmp");
+        WriteJpeg(jpg);
+        var pixels=Enumerable.Repeat((byte)120,40*24*3).ToArray();
+        var bitmap=BitmapSource.Create(40,24,96,96,PixelFormats.Bgr24,null,pixels,40*3);
+        var encoder=new BmpBitmapEncoder();encoder.Frames.Add(BitmapFrame.Create(bitmap));
+        using(var output=File.Create(bmp))encoder.Save(output);
+        var (db,root,scanner)=sandbox.Prepare();
+        var result=scanner.Scan(root);
+        if(result.Failed!=0)throw new Exception("BMP failed in actual Windows import pipeline.");
+        var repository=new ImageCatalogRepository(db);
+        var jpgId=repository.GetImageId(jpg)!.Value;
+        var bmpId=repository.GetImageId(bmp)!.Value;
+        var faceCatalog=new FaceCatalogRepository(db);
+        faceCatalog.SetFolderEnabled(root.Id,root.LocalPath,true);
+        var vector=Enumerable.Repeat(1f/16,256).ToArray();
+        if(!faceCatalog.TryComplete(faceCatalog.TryBegin(jpgId)!,"test",new byte[32],new[]{
+            new FaceCatalogRepository.Observation(.1,.1,.3,.3,.9,vector),
+            new FaceCatalogRepository.Observation(.6,.1,.3,.3,.9,vector.Select(x=>-x).ToArray())}))
+            throw new Exception("Same-photo face fixture failed.");
+        var ops=new FacePersonOperations(db,tagConfirmed:true);
+        var groups=ops.ImageFaces(jpgId).Select(f=>f.PersonId!.Value).Distinct().ToArray();
+        if(groups.Length!=2)throw new Exception("Fixture needs two independently selectable faces.");
+        var named=ops.NameSelected(groups,new[]{jpgId},"Same person",null,null);
+        if(ops.ImageFaces(jpgId).Count(f=>f.PersonId==named&&f.State==FaceAssignmentState.Confirmed)!=2)
+            throw new Exception("Two selected observations on the same photo were not assigned.");
+        var tags=new ImageTagRepository(db);
+        if(tags.PendingEditsForImage(jpgId).Count!=1)
+            throw new Exception("Same-photo assignment queued duplicate original tags.");
+        if(tags.QueueTagEdit(new[]{bmpId},"Unsupported BMP original tag",false)!=0||
+            tags.PendingEditsForImage(bmpId).Count!=0)
+            throw new Exception("Unsupported BMP write was admitted.");
+        using(var dbConnection=db.OpenConnection())using(var cmd=dbConnection.CreateCommand())
+        {
+            cmd.CommandText="UPDATE images SET import_error='previous decoder',import_decoder_revision=0 WHERE id=$id";
+            cmd.Parameters.AddWithValue("$id",bmpId);cmd.ExecuteNonQuery();
+        }
+        var inventory=new CatalogInventoryCheck(db).Check(root,[],[],CancellationToken.None);
+        if(!inventory.Changes.Any(x=>x.Path==bmp&&x.Kind==BackgroundFolderChangeKind.ScanFile&&x.ForceExifRefresh))
+            throw new Exception("Old BMP import error was not automatically scheduled for retry.");
+        if(scanner.ScanFile(root,bmp,forceExifRefresh:true).Failed!=0)
+            throw new Exception("Old BMP decoder entry could not be repaired.");
+        foreach(var tier in new BrowseThumbnailProfileRepository(db).Get().Tiers)
+        {
+            var entry=new BrowseCacheRepository(db).GetGalleryIndex(tier).Single(x=>x.ImageId==bmpId);
+            using var reader=new PackedThumbnailReader();
+            if(entry.HasImportError||reader.Load(entry,CancellationToken.None) is null)
+                throw new Exception("BMP has no valid packed thumbnail in tier "+tier);
+        }
+        if(new CatalogInventoryCheck(db).Check(root,[],[],CancellationToken.None).Changes.Count!=0)
+            throw new Exception("Repaired decoder entry was repeatedly requested.");
     }
 
     private static void DisguisedPngMetadataRoundTrip()
@@ -7443,7 +7509,7 @@ internal static class Program
             using var state = stateDb.CreateCommand();
             state.CommandText = """
                 SELECT i.file_size, i.modified_utc_ticks,
-                       x.source_file_size, x.source_modified_utc_ticks
+                       x.source_file_size, x.source_modified_utc_ticks,i.content_sha256
                 FROM images i LEFT JOIN image_exif x ON x.image_id = i.id
                 WHERE i.id = $id;
                 """;
@@ -7453,7 +7519,8 @@ internal static class Program
                 row.GetInt64(0) != new FileInfo(path).Length ||
                 row.GetInt64(1) != originalWriteTime.Ticks ||
                 row.IsDBNull(2) || row.GetInt64(2) != row.GetInt64(0) ||
-                row.GetInt64(3) != originalWriteTime.Ticks)
+                row.GetInt64(3) != originalWriteTime.Ticks||
+                row.IsDBNull(4)||!((byte[])row.GetValue(4)).SequenceEqual(SHA256.HashData(File.ReadAllBytes(path))))
                 throw new Exception("Tag-only edit invalidated catalog EXIF/cache fingerprint.");
             var scan = scanner.Scan(root);
             if (scan.Updated != 0 ||

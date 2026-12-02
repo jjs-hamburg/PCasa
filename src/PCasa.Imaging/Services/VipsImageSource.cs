@@ -259,8 +259,22 @@ public static class VipsImageSource
             "PCasa", "raw-previews", hash[..2], hash + ".jpg");
         lock (SourceFileLocks.ForPath(path))
         {
-            if (File.Exists(destination) && new FileInfo(destination).Length > 1024)
-                return destination;
+            bool ValidPreview(string candidate)
+            {
+                try
+                {
+                    using var preview=Image.Thumbnail(candidate,64,height:64,size:Enums.Size.Down);
+                    preview.SetProgress(new Progress<int>(_=>{}),token);
+                    using var decoded=preview.CopyMemory();
+                    return decoded.Width>0&&decoded.Height>0;
+                }
+                catch(VipsException){token.ThrowIfCancellationRequested();return false;}
+            }
+            if(File.Exists(destination))
+            {
+                if(ValidPreview(destination))return destination;
+                File.Delete(destination);
+            }
 
             var executable = Environment.GetEnvironmentVariable("PCASA_EXIFTOOL_PATH");
             if (string.IsNullOrWhiteSpace(executable))
@@ -288,6 +302,7 @@ public static class VipsImageSource
                             input.ReadByte() != 0xD8)
                             continue;
                     }
+                    if(!ValidPreview(temporary))continue;
                     File.Move(temporary, destination, overwrite: true);
                     return destination;
                 }

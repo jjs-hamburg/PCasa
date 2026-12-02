@@ -54,7 +54,8 @@ public sealed class VipsFaceInference(IntelFacePipeline pipeline,
     {
         try{return operation();}
         catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or
-            NetVips.VipsException or InvalidDataException)
+            NetVips.VipsException or InvalidDataException or NotSupportedException or FormatException or
+            System.Runtime.InteropServices.COMException)
         {throw new FaceSourceException(ex.Message,ex);}
     }
 

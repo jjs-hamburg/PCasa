@@ -175,5 +175,20 @@ internal static class FaceGroupingTests
             throw new Exception("New reference did not compare only its missing pair.");
         if(ops.ImageFaces(4).Single().PersonId==known)
             throw new Exception("Opposite unmatched face became a suggestion.");
+        // A preserved ID may get new pixels; only the affected pairs
+        // below both per-reference frontiers must be recomputed.
+        var changed=ops.ImageFaces(4).Single();
+        using(var dbConnection=db.OpenConnection())using(var cmd=dbConnection.CreateCommand())
+        {
+            cmd.CommandText="UPDATE face_observations SET embedding=$bytes WHERE id=$id";
+            cmd.Parameters.AddWithValue("$id",changed.Id);
+            var bytes=new byte[1024];
+            for(int i=0;i<256;i++)
+                System.Buffers.Binary.BinaryPrimitives.WriteSingleLittleEndian(bytes.AsSpan(i*4,4),vector[i]);
+            cmd.Parameters.AddWithValue("$bytes",bytes);cmd.ExecuteNonQuery();
+        }
+        if(!regrouping.SuggestionsNeeded()||regrouping.SuggestBatch()!=2||
+            regrouping.SuggestionsNeeded()||ops.ImageFaces(4).Single().PersonId!=known)
+            throw new Exception("Changed candidate vector did not invalidate just its two stored reference pairs.");
     }
 }

@@ -12,6 +12,8 @@ on:
 
 permissions:
   contents: write
+  checks: read
+  actions: read
 
 concurrency:
   group: pcasa-windows-release-${{ github.ref }}
@@ -118,6 +120,51 @@ jobs:
             Write-Host "Release $($v.Tag) already exists; do not overwrite it."
             exit 0
           }
+          # All mandatory suites must pass on the EXACT revision used for
+          # this installer. Building an artifact is not permission to publish.
+          $required = @(
+            'catalog-regressions',
+            'portable-core (ubuntu-latest)',
+            'portable-core (macos-latest)',
+            'native-face (ubuntu-latest)',
+            'native-face (windows-latest)',
+            'license-evidence'
+          )
+          $deadline = (Get-Date).AddMinutes(25)
+          do {
+            $head = gh api "repos/$env:GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha'
+            if ($LASTEXITCODE -ne 0) { throw 'Cannot verify current main revision' }
+            if ($head -ne $env:GITHUB_SHA) { Write-Host 'Superseded release candidate; no publication.'; exit 0 }
+            $response = gh api "repos/$env:GITHUB_REPOSITORY/commits/$env:GITHUB_SHA/check-runs?per_page=100"
+            if ($LASTEXITCODE -ne 0) { throw 'Cannot verify required checks' }
+            $checks = ($response | ConvertFrom-Json).check_runs
+            $pending = @()
+            foreach ($name in $required) {
+              $check = $checks | Where-Object { $_.name -eq $name -and $_.app.slug -eq 'github-actions' } | Sort-Object id -Descending | Select-Object -First 1
+              if ($null -eq $check -or $check.status -ne 'completed') { $pending += $name; continue }
+              if ($check.conclusion -ne 'success') { throw "Required check ${name} failed: $($check.conclusion); no release published." }
+            }
+            if ($pending.Count -eq 0) { break }
+            Write-Host "Required checks still pending: $($pending -join ', ')"
+            if ((Get-Date) -ge $deadline) { throw 'Required checks did not complete; no release published.' }
+            Start-Sleep -Seconds 15
+          } while ($true)
+          $head = gh api "repos/$env:GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha'
+          if ($LASTEXITCODE -ne 0 -or $head -ne $env:GITHUB_SHA) { throw 'Release candidate is no longer current.' }
           gh release create $v.Tag $v.InstallerPath --target $env:GITHUB_SHA --title "PCasa $($v.Product)" --generate-notes --prerelease
           if ($LASTEXITCODE -ne 0) { throw "GitHub Release $($v.Tag) creation failed" }
           Write-Host "Published https://github.com/jjs-hamburg/PCasa/releases/tag/$($v.Tag)"
+          $assetName = Split-Path -Leaf $v.InstallerPath
+          $available = $false
+          for ($attempt=0; $attempt -lt 12; $attempt++) {
+            $nonce = [guid]::NewGuid().ToString('N')
+            $releases = gh api -H 'Cache-Control: no-cache' "repos/$env:GITHUB_REPOSITORY/releases?per_page=40&pcasa_check=$nonce"
+            if ($LASTEXITCODE -eq 0) {
+              $release = $releases | ConvertFrom-Json | Where-Object { $_.tag_name -eq $v.Tag -and -not $_.draft } | Select-Object -First 1
+              if ($release -and ($release.assets | Where-Object { $_.name -eq $assetName -and $_.digest -like 'sha256:*' })) {
+                $available=$true;break
+              }
+            }
+            Start-Sleep -Seconds 5
+          }
+          if (-not $available) { throw 'Published installer was not yet visible in the update API.' }
