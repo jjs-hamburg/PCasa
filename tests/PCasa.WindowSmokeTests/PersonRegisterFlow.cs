@@ -107,7 +107,8 @@ internal static class PersonRegisterFlow
             var count=(TextBlock)type.GetField("_count",flags)!.GetValue(panel)!;
             if(count.Text!=2.ToString("N0"))throw new Exception("Review footer must show total tiles, not selected tiles.");
             var scroll=(ScrollViewer)type.GetField("_scroll",flags)!.GetValue(panel)!;
-            if(!ReferenceEquals(scroll.Content,tiles))throw new Exception("Review must use a continuous scrolling tile surface.");
+            if(scroll.Content is not Canvas extent||!extent.Children.Contains(tiles))
+                throw new Exception("Review must use a continuous scrolling tile surface.");
             // More than the previous 48-name page: every name belongs to
             // the same scroll extent, including classified tags without faces.
             for(int i=0;i<55;i++)new PersonTagOperations(db).Set($"Zora {i:D2}",true);
@@ -115,8 +116,18 @@ internal static class PersonRegisterFlow
             PumpUntil(()=>refresh.IsCompleted,"Expanded register refresh did not complete.");
             refresh.GetAwaiter().GetResult();
             Letter("Z").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            PumpUntil(()=>tiles.Children.OfType<ToggleButton>().Count()==56,"Continuous person list stopped at old page boundary.");
-            if(count.Text!=56.ToString("N0"))throw new Exception("Long person list total is wrong.");
+            var rowsField=type.GetField("_tileRows",flags)!;
+            PumpUntil(()=>((Array)rowsField.GetValue(panel)!).Length==56,"Continuous person list stopped at old page boundary.");
+            if(count.Text!=56.ToString("N0")||extent.Height<56*23)
+                throw new Exception("Long person list total or scroll extent is wrong.");
+            if(tiles.Children.Count>=56)throw new Exception("Off-screen people must not all have WPF controls.");
+            var last=(Button)type.GetField("_last",flags)!.GetValue(panel)!;
+            last.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            PumpUntil(()=>scroll.VerticalOffset>0&&Math.Abs(scroll.VerticalOffset-scroll.ScrollableHeight)<1,
+                "End navigation did not scroll through the continuous list.");
+            var first=(Button)type.GetField("_first",flags)!.GetValue(panel)!;
+            first.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            PumpUntil(()=>scroll.VerticalOffset<1,"Start navigation did not return to beginning.");
             Letter("A").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             PumpUntil(()=>tiles.Children.OfType<ToggleButton>().Any(),"Named face tile did not render.");
             tiles.Children.OfType<ToggleButton>().Single().IsChecked=true;

@@ -312,6 +312,8 @@ public partial class MainWindow
         BrowseSurface.SetFilteredCounts(_peopleWorkspace||query.Length>0||AttributeFilterActive||DateFilterActive||_gpsAreaFilterIds is not null);
         if(preserveFaceAnchor&&!projectionChanged)
         {
+            EmptyPanel.Visibility=!_viewerOpen&&desired.Count==0&&BrowseSurface.EmptyNavigationFolderId is null
+                ?Visibility.Visible:Visibility.Collapsed;
             // The same image IDs can be displayed in normal filtering and
             // face review. Refresh the visibility mask even in that case.
             UpdateGalleryFolderVisibility();
