@@ -240,7 +240,7 @@ public partial class MainWindow
     private void RenderPersonSelection(IReadOnlyDictionary<long,string> names)
     {
         if(PersonSelectionPanel is null)return;
-        PersonSelectionPanel.Visibility=Visibility.Collapsed;
+        PersonSelectionPanel.Visibility=!_peopleWorkspace&&names.Count>0?Visibility.Visible:Visibility.Collapsed;
         if(_peopleWorkspace)return;
         PersonSelectionRows.Children.Clear();
         foreach(var pair in names.OrderBy(x=>x.Value,StringComparer.CurrentCultureIgnoreCase))

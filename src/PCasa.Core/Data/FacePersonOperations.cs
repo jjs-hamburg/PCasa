@@ -52,6 +52,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
             using var confirm=Command(db,tx,"UPDATE face_observations SET assignment_state=1 WHERE person_id=$id AND assignment_state=0 AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=face_observations.image_id)",("$id",personId));
             confirm.ExecuteNonQuery();
             QueueConfirmedTags(db,tx,personId,null);
+            FaceRegrouping.InvalidateSuggestions(db,tx);
         }
         tx.Commit();return personId;
     }
@@ -118,6 +119,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
             move.ExecuteNonQuery();
         }
         if(tagConfirmed)QueueConfirmedTags(db,tx,target,null);
+        FaceRegrouping.InvalidateSuggestions(db,tx);
         token.ThrowIfCancellationRequested();tx.Commit();
         database.NotifyFaceMembershipCommitted(sources.Append(target).Distinct().ToArray());
     }
@@ -350,6 +352,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
         if(tagConfirmed)QueueConfirmedTags(db,tx,null,faces.Select(f=>f.Id).ToArray());
         foreach(var source in sources.Distinct())
             if(source!=target)DeleteEmptyUnknown(db,tx,source);
+        FaceRegrouping.InvalidateSuggestions(db,tx);
         token.ThrowIfCancellationRequested();tx.Commit();
         database.NotifyFaceMembershipCommitted(sources.Append(target).Distinct().ToArray());
         return target;
@@ -457,6 +460,8 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
         if(ignoreOthers)IgnoreOtherUnknownFaces(db,tx,selection.Select(s=>s.FaceId).ToArray());
         if(tagConfirmed&&(mode is Mode.Confirm or Mode.Assign))
             QueueConfirmedTags(db,tx,null,selection.Select(s=>s.FaceId).ToArray());
+        if(mode is Mode.Confirm or Mode.Assign or Mode.Reject or Mode.Restore)
+            FaceRegrouping.InvalidateSuggestions(db,tx);
         token.ThrowIfCancellationRequested();
         tx.Commit();
         database.NotifyFaceMembershipCommitted(selection.Where(x=>x.ExpectedPersonId.HasValue)
@@ -510,6 +515,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
                 """,("$target",targetId)))clear.ExecuteNonQuery();
             DeleteEmptyUnknown(db,tx,sourceId);
             if(tagConfirmed)QueueConfirmedTags(db,tx,null,movedFaces.ToArray());
+            FaceRegrouping.InvalidateSuggestions(db,tx);
             token.ThrowIfCancellationRequested();
             tx.Commit();return count;
         }

@@ -65,36 +65,38 @@ internal static class FaceVectorGrouping
         var bucket=cmd.Parameters.Add("$bucket",SqliteType.Integer);
         for(int i=0;i<Bands;i++)
         {
-            band.Value=i;bucket.Value=buckets[i];cmd.ExecuteNonQuery();
+            band.Value=i;bucket.Value=buckets![i];cmd.ExecuteNonQuery();
         }
     }
 
     internal static long? ChooseOrCreate(SqliteConnection db,SqliteTransaction tx,
-        string model,long imageId,IReadOnlyList<float> vector,CancellationToken token,long? existingFaceId=null)
+        string model,long imageId,IReadOnlyList<float> vector,CancellationToken token,long? existingFaceId=null,bool namedOnly=false)
     {
-        var buckets=Buckets(vector);
-        if(buckets is null)return null;
+        var buckets=namedOnly?null:Buckets(vector);
+        if(vector.Count!=Dimensions||(!namedOnly&&buckets is null))return null;
         using var cmd=db.CreateCommand();
         cmd.Transaction=tx;
         // Exact search for small/medium libraries. For bigger catalogs the
         // bucket index narrows candidates, but final ranking is exact.
         cmd.CommandText=$"SELECT COUNT(*) FROM (SELECT id FROM face_observations LIMIT {ExactSearchLibraryLimit+1})";
-        bool exact=Convert.ToInt64(cmd.ExecuteScalar())<=ExactSearchLibraryLimit;
-        const string referencePredicate="""
+        bool exact=namedOnly||Convert.ToInt64(cmd.ExecuteScalar())<=ExactSearchLibraryLimit;
+        string referencePredicate="""
             f.image_id!=$image AND f.assignment_state!=3
             AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=f.image_id)
             AND (f.assignment_state IN (1,2) OR p.tag_key IS NULL)
+            AND NOT EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=p.id)
             AND NOT EXISTS(SELECT 1 FROM face_observations same
                 WHERE same.image_id=$image AND same.person_id=f.person_id AND same.assignment_state!=3)
             AND NOT EXISTS(SELECT 1 FROM face_rejected_assignments rejected
                 WHERE rejected.face_id=$existing AND rejected.person_id=f.person_id)
             """;
+        if(namedOnly)referencePredicate+=" AND p.tag_key IS NOT NULL AND f.assignment_state IN (1,2)";
         var values=new List<string>();
-        for(int i=0;i<Bands;i++)
+        if(!exact)for(int i=0;i<Bands;i++)
         {
             for(int flip=-1;flip<Bits;flip++)
             {
-                int key=flip<0?buckets[i]:buckets[i]^(1<<flip);
+                int key=flip<0?buckets![i]:buckets![i]^(1<<flip);
                 values.Add($"({i},{key})");
             }
         }
@@ -153,10 +155,15 @@ internal static class FaceVectorGrouping
             if(best.Value>=MinimumCosine&&
                 (ordered.Length==1||best.Value-ordered[1].Value>=MinimumMargin))
             {
-                Diagnose("matched");return best.Key;
+                Diagnose(namedOnly?"named-suggestion":"matched");return best.Key;
             }
         }
         Diagnose(!exact&&count>CandidateLimit?"candidate-limit":ranked.Length==0?"no-candidate":ranked[0].Value<MinimumCosine?"low-similarity":"ambiguous-or-duplicate");
+        if(namedOnly)return null;
+        // A very large unknown reference set must not bury named,
+        // manually confirmed references behind the approximate candidate cap.
+        if(!exact&&count>CandidateLimit&&ChooseOrCreate(db,tx,model,imageId,vector,token,existingFaceId,namedOnly:true) is long known)
+            return known;
         token.ThrowIfCancellationRequested();
         cmd.Parameters.Clear();
         cmd.CommandText="INSERT INTO face_people(tag_key,tag) VALUES(NULL,NULL) RETURNING id";

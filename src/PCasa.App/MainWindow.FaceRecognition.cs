@@ -262,12 +262,14 @@ public partial class MainWindow
         var package=new SchedulerTaskPackage(key);
         package.AddStep(token=>
         {
-            new FaceRegrouping(_database).Replay(token,(done,total)=>
+            var regrouping=new FaceRegrouping(_database);
+            regrouping.Replay(token,(done,total)=>
                 _scheduler.ReportProgress(key,"Gesichtserkennung",done,total,null),()=>
                 {
                     if(_scheduler.GracefulShutdownRequested)
                         throw new OperationCanceledException(token);
                 });
+            regrouping.SuggestBatch(token);
             return Task.CompletedTask;
         });
         return package;
@@ -280,7 +282,8 @@ public partial class MainWindow
             var token=_backgroundLifetime?.Token??default;
             await Task.Run(()=>
             {
-                if(!new FaceRegrouping(_database).Needed()||
+                var regrouping=new FaceRegrouping(_database);
+                if((!regrouping.Needed()&&!regrouping.SuggestionsNeeded())||
                     _scheduler.HasActiveDurablePackageType("face-regroup-v1"))return;
                 var key="face:regroup:"+Guid.NewGuid().ToString("N");
                 var completion=_scheduler.EnqueueDurableRecipeAsync(key,"face-regroup-v1","{}",
@@ -294,10 +297,15 @@ public partial class MainWindow
 
     private void ObserveFaceRegroup(string key,Task completion)
     {
-        if(_shutdownStarted||Dispatcher.HasShutdownStarted||completion.IsCompleted||
-            _visibleManualOperations.ContainsKey(key))return;
-        BeginVisibleManualOperationForDirectory(key,"Gesichtserkennung",0,null);
-        _=FinishFacePresentationAsync(key,completion);
+        if(_shutdownStarted||Dispatcher.HasShutdownStarted||_visibleManualOperations.ContainsKey(key))return;
+        if(!completion.IsCompleted)BeginVisibleManualOperationForDirectory(key,"Gesichtserkennung",0,null);
+        _=FinishFaceRegroupAsync(key,completion);
+    }
+
+    private async Task FinishFaceRegroupAsync(string key,Task completion)
+    {
+        await FinishFacePresentationAsync(key,completion);
+        if(completion.IsCompletedSuccessfully&&!_shutdownStarted)await AdmitFaceRegroupAsync();
     }
 
     private void ObserveFacePresentation(string key,Task completion,string? directory)

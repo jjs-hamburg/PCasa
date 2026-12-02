@@ -42,6 +42,7 @@ public partial class MainWindow
             if(!_shutdownStarted&&!Dispatcher.HasShutdownStarted)
             {
                 StartPendingTagDrain();
+                await AdmitFaceRegroupAsync();
                 await ApplyTagFilterAsync(preserveFaceAnchor:true);
                 if(_peopleRegister is not null)await _peopleRegister.RefreshAsync();
             }

@@ -194,7 +194,7 @@ public sealed class FacePersonFilter(LocalDatabase database)
                     AND (p.tag_key IS NULL OR f.assignment_state=0) AND
             """+" "+VisibleFace+"""
                 )
-                ORDER BY p.id LIMIT $limit OFFSET $offset
+                ORDER BY (p.tag_key IS NULL),p.id LIMIT $limit OFFSET $offset
             )
             SELECT p.id,p.tag,COALESCE(p.tag,''),f.image_id,f.x,f.y,f.width,f.height,
                 (SELECT COUNT(DISTINCT g.image_id) FROM face_observations g WHERE g.person_id=p.id
@@ -206,7 +206,7 @@ public sealed class FacePersonFilter(LocalDatabase database)
                     AND (p.tag_key IS NULL OR f.assignment_state=0) AND
             """+" "+VisibleFace+"""
                 ORDER BY f.detection_score DESC,f.id LIMIT 1)
-            ORDER BY p.id
+            ORDER BY (p.tag_key IS NULL),p.id
             """;
         cmd.Parameters.AddWithValue("$limit",PageSize);cmd.Parameters.AddWithValue("$offset",offset);
         var result=new List<Tile>();using var rows=cmd.ExecuteReader();

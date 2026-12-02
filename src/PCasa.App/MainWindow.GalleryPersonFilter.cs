@@ -42,7 +42,7 @@ public partial class MainWindow
                 mutation(new FacePersonOperations(_database,tagConfirmed:true),token);
                 return Task.CompletedTask;
             });
-        if(!_shutdownStarted)StartPendingTagDrain();
+        if(!_shutdownStarted){StartPendingTagDrain();await AdmitFaceRegroupAsync();}
     }
 }
 
@@ -408,6 +408,7 @@ internal sealed class PersonRegisterPanel : UserControl
         if(_closed)return;
         var token=NewLoad();var letter=_letter;var sort=ByFamilyName;
         bool same=letter==_renderedLetter&&sort==_renderedByFamily&&_ignoredPeopleOnly==_renderedIgnored&&PendingOnly==_renderedPending;
+        if(!same){_cropLoad?.Cancel();_portraits.Clear();_tiles.Children.Clear();_scroll.ScrollToTop();}
         bool portraits=letter=="?";
         bool review=portraits&&_embedded&&!_ignoredPeopleOnly;
         try
