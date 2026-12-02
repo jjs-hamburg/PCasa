@@ -125,6 +125,10 @@ public static class ExifDateMetadata
 
     public static void SaveExplicit(string path, Fields updated,
         CancellationToken token = default, UndoOptions? undoOptions = null)
+        =>SaveExplicitCore(path,updated,token,false);
+
+    internal static (OriginalFileMutationReceipts.MetadataHashProof? Proof,ImageExifData? Exif)
+        SaveExplicitCore(string path,Fields updated,CancellationToken token,bool captureHash)
     {
         if (RawImageSource.IsRawPath(path))
             throw new NotSupportedException(
@@ -135,11 +139,12 @@ public static class ExifDateMetadata
             ParseEditableDate(updated.ModifyDate));
         using var lease = SourceFileLocks.Enter(path, token);
         var initial = ReadFields(path, token);
-        if (normalized == initial) return;
+        if (normalized == initial) return default;
         var beforeModifiedUtc = File.GetLastWriteTimeUtc(path);
         var beforeCreatedUtc = File.GetCreationTimeUtc(path);
         using var writerLease = MetadataWriteScope.RentWriter();
         var writer = writerLease.Value;
+        writer.CaptureMetadataHash=captureHash;
         writer.WriteExactExifDates(path, new Dictionary<string, string?>
             {
                 ["EXIF:DateTimeOriginal"] = normalized.DateTimeOriginal,
@@ -161,6 +166,7 @@ public static class ExifDateMetadata
         File.SetCreationTimeUtc(path, beforeCreatedUtc);
         File.SetLastWriteTimeUtc(path, now > beforeModifiedUtc
             ? now : beforeModifiedUtc.AddMilliseconds(1));
+        return (writer.LastMetadataHash,writer.LastVerifiedExif);
     }
 
     // Other services must not write arbitrary -stay_open commands. This

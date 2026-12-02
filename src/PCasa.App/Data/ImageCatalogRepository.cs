@@ -787,6 +787,32 @@ public sealed class CatalogScanSession : IDisposable
         RegisterWrite();
     }
 
+    public bool HasFaceAnalysis(string canonicalPath)
+    {
+        using var cmd=_connection.CreateCommand();cmd.Transaction=_transaction;
+        cmd.CommandText="SELECT EXISTS(SELECT 1 FROM face_analysis a JOIN images i ON i.id=a.image_id WHERE i.canonical_path=$path)";
+        cmd.Parameters.AddWithValue("$path",canonicalPath);
+        return Convert.ToInt32(cmd.ExecuteScalar())!=0;
+    }
+
+    // A legacy metadata write may leave an old full-file hash. During its
+    // one necessary repair, preserve all observations if the standardized
+    // face input is identical. Clear the reanalysis flag BEFORE publishing
+    // the catalog transaction, not after the gallery has lost membership.
+    public void PreserveIdenticalFacePixels(string canonicalPath,byte[] pixels)
+    {
+        EnsureTransaction();
+        using var cmd=_connection.CreateCommand();cmd.Transaction=_transaction;
+        cmd.CommandText="""
+            DELETE FROM face_reanalysis WHERE image_id IN(
+                SELECT i.id FROM images i JOIN face_analysis a ON a.image_id=i.id
+                WHERE i.canonical_path=$path AND a.pixel_fingerprint=$pixels);
+            """;
+        cmd.Parameters.AddWithValue("$path",canonicalPath);
+        cmd.Parameters.AddWithValue("$pixels",pixels);
+        if(cmd.ExecuteNonQuery()>0)FaceRegrouping.InvalidateSuggestions(_connection,_transaction!);
+    }
+
     public void Upsert(CatalogImageData image, byte[]? fingerprint = null)
     {
         ThrowIfDisposed();

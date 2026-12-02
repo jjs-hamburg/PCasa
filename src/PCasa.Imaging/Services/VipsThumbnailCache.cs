@@ -115,6 +115,12 @@ public class VipsThumbnailCache : IFaceImportMedia
         }
     }
 
+    public byte[] ReadFacePixelFingerprint(string renderedPath,string originalPath,CancellationToken token)
+    {
+        using var pixels=VipsFacePixels.Load(renderedPath,originalPath,token);
+        return IntelFacePipeline.PixelFingerprint(pixels.WriteToMemory<byte>(),pixels.Width,pixels.Height);
+    }
+
     // Explicit opt-in path for new JPEG/PNG imports. One bounded, resident
     // upright decode feeds the analysis and the ordinary 512px thumbnail.
     // The scanner's existing NAS snapshot is used unchanged.

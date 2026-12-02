@@ -763,10 +763,13 @@ public sealed class FolderScanner
                         var cacheIdentity = fingerprint is null ? canonicalPath :
                             canonicalPath + "|sha256:" + Convert.ToHexString(fingerprint);
                         FaceInferenceResult? faceResult = null;
-                        // First import only: existing receipts/manual corrections
-                        // must not be overwritten during content reanalysis.
-                        var shareFacePixels = existing is null &&
-                            facePolicy?.IsEnabled(photoFolderLocalPath) == true &&
+                        byte[]? verifiedFacePixels=null;
+                        bool existingFaces=existing is not null&&_thumbnailCache is IFaceImportMedia&&
+                            scanSession.HasFaceAnalysis(canonicalPath);
+                        // First import may infer; existing images only compare
+                        // their previous RGB input, never replace decisions here.
+                        var shareFacePixels = (existingFaces||(existing is null&&
+                            facePolicy?.IsEnabled(photoFolderLocalPath)==true)) &&
                             _thumbnailCache is IFaceImportMedia &&
                             (extension.Equals(".jpg",StringComparison.OrdinalIgnoreCase) ||
                              extension.Equals(".jpeg",StringComparison.OrdinalIgnoreCase) ||
@@ -776,7 +779,11 @@ public sealed class FolderScanner
                                 renderPath,cacheIdentity,fileLength,modifiedUtcTicks,mediaPath,
                                 (rgb,w,h) =>
                                 {
-                                    try { faceResult = _facePipeline!.Analyze(rgb,w,h,cancellationToken); }
+                                    try
+                                    {
+                                        if(existingFaces)verifiedFacePixels=IntelFacePipeline.PixelFingerprint(rgb,w,h);
+                                        else faceResult=_facePipeline!.Analyze(rgb,w,h,cancellationToken);
+                                    }
                                     catch (OperationCanceledException) { throw; }
                                     catch (Exception ex)
                                     {
@@ -789,6 +796,12 @@ public sealed class FolderScanner
                                 modifiedUtcTicks,originalSourcePath:mediaPath,
                                 cancellationToken:cancellationToken);
 
+                        if(existingFaces&&!shareFacePixels&&_thumbnailCache is IFaceImportMedia verification)
+                        {
+                            try{verifiedFacePixels=verification.ReadFacePixelFingerprint(renderPath,mediaPath,cancellationToken);}
+                            catch(OperationCanceledException){throw;}
+                            catch(Exception ex){PCasaDiagnostics.Write("Scan.FacePixelVerification",ex);}
+                        }
                         cancellationToken.ThrowIfCancellationRequested();
 
                         thumbnailMs = (imageClock?.ElapsedMilliseconds ?? 0) - imageStage;
@@ -836,6 +849,8 @@ public sealed class FolderScanner
                                 file.Name, extension.ToLowerInvariant(), fileLength,
                                 modifiedUtcTicks, thumbnail.Width, thumbnail.Height,
                                 thumbnail.Path, createdUtcTicks), fingerprint);
+                            if(verifiedFacePixels is not null)
+                                scanSession.PreserveIdenticalFacePixels(canonicalPath,verifiedFacePixels);
                             scanSession.SaveExif(canonicalPath, modifiedUtcTicks, fileLength, exif);
                             if (keywords is not null)
                                 scanSession.SaveTags(canonicalPath, modifiedUtcTicks, keywords);

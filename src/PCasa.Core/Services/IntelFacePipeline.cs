@@ -28,6 +28,18 @@ public sealed class IntelFacePipeline(IIntelFaceTensors tensors)
         (0.6534364583333333,0.8246919642857142)
     ];
 
+    public static byte[] PixelFingerprint(byte[] rgb,int width,int height)
+    {
+        if(width<=0||height<=0||rgb.Length!=checked(width*height*3))
+            throw new ArgumentException("Invalid RGB24 dimensions.");
+        using var hash=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        Span<byte> dimensions=stackalloc byte[8];
+        BinaryPrimitives.WriteInt32LittleEndian(dimensions,width);
+        BinaryPrimitives.WriteInt32LittleEndian(dimensions[4..],height);
+        hash.AppendData(dimensions);hash.AppendData(rgb);
+        return hash.GetHashAndReset();
+    }
+
     // RGB24, tightly packed, EXIF orientation already applied by the caller.
     // This also accepts the existing decoder's pixels; no file I/O here.
     public FaceInferenceResult Analyze(byte[] rgb,int width,int height,
@@ -36,13 +48,7 @@ public sealed class IntelFacePipeline(IIntelFaceTensors tensors)
         if(width<=0||height<=0||rgb.Length!=checked(width*height*3))
             throw new ArgumentException("Invalid RGB24 dimensions.");
         token.ThrowIfCancellationRequested();
-        using var hash=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        Span<byte> dimensions=stackalloc byte[8];
-        BinaryPrimitives.WriteInt32LittleEndian(dimensions,width);
-        BinaryPrimitives.WriteInt32LittleEndian(dimensions[4..],height);
-        hash.AppendData(dimensions);
-        hash.AppendData(rgb);
-        var fingerprint=hash.GetHashAndReset();
+        var fingerprint=PixelFingerprint(rgb,width,height);
         var detections=tensors.Detect(Sample(rgb,width,height,300,
             (u,v)=>(u,v),token));
         if(detections.Length!=1400) throw new InvalidDataException("Unexpected detector output shape.");

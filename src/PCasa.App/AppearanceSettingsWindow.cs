@@ -480,7 +480,7 @@ public sealed class AppearanceSettingsWindow : Window
             }
             catch(Exception ex){PCasaDiagnostics.Write("Appearance.LivePreview",ex);}
             finally{Values=committed;}
-        }),System.Windows.Threading.DispatcherPriority.Background);
+        }),System.Windows.Threading.DispatcherPriority.Input);
     }
 
     private void CaptureValues()

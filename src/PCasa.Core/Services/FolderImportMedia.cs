@@ -31,6 +31,8 @@ public interface IFaceImportMedia
     ThumbnailResult CreateOrUpdateWithFacePixels(string sourcePath,string canonicalPath,
         long fileSize,long modifiedUtcTicks,string originalSourcePath,
         Action<byte[],int,int> consume,CancellationToken token);
+    byte[]? ReadFacePixelFingerprint(string renderedPath,string originalPath,CancellationToken token)
+        =>null;
 }
 
 public interface IImportThumbnailStore : IDisposable

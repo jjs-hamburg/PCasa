@@ -545,16 +545,21 @@ public partial class MainWindow
         // Apply/OK; Cancel or X restores the last applied snapshot.
         void Preview(AppearanceDialogValues candidate, bool persist)
         {
-            bool visualChanged=candidate.Theme!=_appearance.Theme||candidate.Background!=_appearance.Background||
-                candidate.Texture!=_appearance.TextureFileName||candidate.FolderStatus!=_appearance.FolderStatusMode||
-                candidate.FileNames!=_appearance.ShowThumbnailFileNames||candidate.BoldFileNames!=_appearance.BoldThumbnailFileNames||
+            bool themeChanged=candidate.Theme!=_appearance.Theme;
+            bool backgroundChanged=candidate.Background!=_appearance.Background||
+                candidate.Texture!=_appearance.TextureFileName;
+            bool geometryChanged=candidate.FileNames!=_appearance.ShowThumbnailFileNames||
+                candidate.CaptionSize!=_appearance.ThumbnailFilenameFontSize;
+            bool galleryOptionsChanged=geometryChanged||candidate.FolderStatus!=_appearance.FolderStatusMode||
+                candidate.BoldFileNames!=_appearance.BoldThumbnailFileNames||
                 candidate.Icons!=_appearance.ShowThumbnailIcons||candidate.Shadows!=(_appearance.ShowThumbnailShadows==true)||
-                candidate.ShadowStrength!=_appearance.ThumbnailShadowStrength||candidate.CaptionSize!=_appearance.ThumbnailFilenameFontSize;
+                candidate.ShadowStrength!=_appearance.ThumbnailShadowStrength;
+            bool layoutChanged=themeChanged||geometryChanged;
             bool tooltipsChanged=candidate.Tooltips!=_appearance.TooltipsEnabled;
             var visibilityChanged = candidate.HideCollapsed != _appearance.HideCollapsedFolders;
             var flatVisibilityChanged = _appearance.FlatFolderView &&
                 candidate.HideCollapsedInFlat != _appearance.HideCollapsedInFlatView;
-            if(visualChanged||visibilityChanged||flatVisibilityChanged)
+            if(layoutChanged||visibilityChanged||flatVisibilityChanged)
             {
                 _pendingGalleryAnchor = originalGalleryAnchor;
                 _restoringGalleryLayoutAnchor = true;
@@ -573,7 +578,9 @@ public partial class MainWindow
             _appearance.ThumbnailShadowStrength = candidate.ShadowStrength;
             _appearance.TooltipsEnabled = candidate.Tooltips;
             _appearance.ThumbnailFilenameFontSize = candidate.CaptionSize;
-            if(visualChanged)ApplyAppearance();
+            if(themeChanged||backgroundChanged||galleryOptionsChanged)
+                ApplyAppearanceCore(themeChanged,galleryOptionsChanged,
+                    backgroundChanged||themeChanged&&candidate.Background=="Auto");
             if(tooltipsChanged)ApplyTooltipSetting();
             if (visibilityChanged)
             {
@@ -582,7 +589,7 @@ public partial class MainWindow
             }
             if (flatVisibilityChanged)
                 RefreshFlatFolderList();
-            if(visualChanged||visibilityChanged||flatVisibilityChanged)
+            if(layoutChanged||visibilityChanged||flatVisibilityChanged)
                 _ = Dispatcher.BeginInvoke(new Action(() =>
                     RestoreAppearanceGalleryAnchor(originalGalleryAnchor,
                         originalGalleryOffset, originalNavigationVersion, originalActiveFolderId)),
@@ -605,10 +612,16 @@ public partial class MainWindow
         else Preview(current, false);
     }
 
-    private void ApplyAppearance()
+    private void ApplyAppearance()=>ApplyAppearanceCore(true,true,true);
+
+    private void ApplyAppearanceCore(bool applyTheme,bool applyGalleryOptions,bool applyBackground)
     {
+        var clock=System.Diagnostics.Stopwatch.StartNew();
         var mode = _appearance.Theme;
         var useLight = mode == "Light" || (mode == "System" && IsWindowsLightTheme());
+        long themeMs=0,paletteMs=0;
+        if(applyTheme)
+        {
         // WPF's built-in controls and window chrome must use the SAME mode as
         // our PCasa brushes. Changing brushes alone left Fluent.Dark controls
         // (radio buttons, buttons and title bars) white on light panels.
@@ -617,6 +630,7 @@ public partial class MainWindow
         var themeMode=mode == "System" ? ThemeMode.System : useLight ? ThemeMode.Light : ThemeMode.Dark;
         if(Application.Current.ThemeMode!=themeMode)Application.Current.ThemeMode=themeMode;
 #pragma warning restore WPF0001
+        themeMs=clock.ElapsedMilliseconds;
         SetColor("PcasaWindowBrush", useLight ? "#F5F5F2" : "#202122");
         SetColor("PcasaTopBrush", useLight ? "#E9E9E7" : "#1A1B1D");
         SetColor("PcasaPanelBrush", useLight ? "#F0F0EE" : "#252628");
@@ -630,10 +644,10 @@ public partial class MainWindow
         SetColor("PcasaHoverBrush", useLight ? "#E0EBF4" : "#303235");
         SetColor("PcasaSearchActiveBrush", useLight ? "#D8D8D6" : "#424447");
         SetColor("PcasaSearchActiveTextBrush", useLight ? "#212121" : "#F5F5F5");
-        var actualBackground = _appearance.Background == "Auto"
-            ? (useLight ? "Light" : "Dark") : _appearance.Background;
-
-
+        paletteMs=clock.ElapsedMilliseconds-themeMs;
+        }
+        if(applyGalleryOptions)
+        {
         GalleryViewFilterToggle.IsChecked = _appearance.SearchGalleryViewOnly;
         UpdateAllFoldersButtonState();
         BrowseSurface.SetThumbnailAnnotations(_appearance.ShowThumbnailFileNames, _appearance.ShowThumbnailIcons);
@@ -655,11 +669,25 @@ public partial class MainWindow
         if (ThumbnailSpacingSlider is not null)
             ThumbnailSpacingSlider.Value = _appearance.ThumbnailSpacing;
         BrowseSurface.SetThumbnailSpacing(_appearance.ThumbnailSpacing);
+        }
+        if(applyBackground)
+        {
+        var actualBackground=_appearance.Background=="Auto"?(useLight?"Light":"Dark"):_appearance.Background;
         var background = ResolveGalleryBackground(actualBackground,
             VisualTreeHelper.GetDpi(BrowseSurface), useLight, out var isLight);
         BrowseSurface.SetLightTheme(isLight);
         BrowseScrollViewer.Background = background;
         BrowseSurface.SetGalleryBackground(background);
+        }
+        if(applyTheme)
+        {
+            var elapsed=clock.ElapsedMilliseconds;
+            PCasaDiagnostics.WriteMessage("Appearance.ThemeTiming",
+                $"Mode={mode}; WpfThemeMs={themeMs}; PaletteMs={paletteMs}; OtherMs={elapsed-themeMs-paletteMs}");
+            _=Dispatcher.BeginInvoke(new Action(()=>PCasaDiagnostics.WriteMessage("Appearance.ThemeRender",
+                $"Mode={mode}; DispatcherRenderMs={clock.ElapsedMilliseconds}")),
+                System.Windows.Threading.DispatcherPriority.Render);
+        }
     }
 
     private static bool IsWindowsLightTheme()
@@ -679,7 +707,11 @@ public partial class MainWindow
         // can auto-freeze Freezables even if the original dictionary said Freeze=False.
         // DynamicResource consumers pick up the replacement automatically.
         var color=(Color)ColorConverter.ConvertFromString(hex);
-        if(Application.Current.Resources[resource] is SolidColorBrush current&&current.Color==color)return;
+        if(Application.Current.Resources[resource] is SolidColorBrush current)
+        {
+            if(current.Color==color)return;
+            if(!current.IsFrozen){current.Color=color;return;}
+        }
         Application.Current.Resources[resource] = new SolidColorBrush(color);
     }
 
