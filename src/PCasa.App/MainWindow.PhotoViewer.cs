@@ -1622,11 +1622,19 @@ public partial class MainWindow
         // Restore after the viewer overlay has been removed. Resolve the
         // image's CURRENT gallery position only after WPF has measured the
         // latest catalog projection, and do not override later user navigation.
-        _ = Dispatcher.BeginInvoke(() =>
+        _ = Dispatcher.BeginInvoke(new Action(async () =>
         {
             if (Dispatcher.HasShutdownStarted ||
                 navigationVersion != _explicitGalleryNavigationVersion)
                 return;
+            if(_peopleWorkspace&&_peopleRegister is not null)
+            {
+                _personFilterIds.Clear();_personFilterIds.UnionWith(_peopleRegister.Selection);
+                try{await ApplyTagFilterAsync(preserveFaceAnchor:true);}
+                catch(OperationCanceledException){}
+                catch(Exception ex){PCasaDiagnostics.Write("Gallery.PeopleViewerReturn",ex);}
+                if(_viewerOpen||navigationVersion!=_explicitGalleryNavigationVersion)return;
+            }
             BrowseScrollViewer.UpdateLayout();
             double? target = null;
             if (returnToCurrent && lastImageId is long currentId)
@@ -1652,6 +1660,6 @@ public partial class MainWindow
                     _restoringGalleryLayoutAnchor = false;
             }, DispatcherPriority.ContextIdle);
             Keyboard.Focus(BrowseSurface);
-        }, DispatcherPriority.Loaded);
+        }), DispatcherPriority.Loaded);
     }
 }

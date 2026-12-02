@@ -54,9 +54,12 @@ public sealed class FaceRegrouping(LocalDatabase database)
              WHERE f.id>$cursor AND f.assignment_state=0 AND p.tag_key IS NULL
                AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=f.image_id)
                AND NOT EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=f.person_id)
-               AND EXISTS(SELECT 1 FROM face_people named JOIN face_observations ref ON ref.person_id=named.id
-                   JOIN face_analysis ra ON ra.image_id=ref.image_id
-                   WHERE named.tag_key IS NOT NULL AND ref.assignment_state IN (1,2) AND ra.model_key=a.model_key)
+               AND a.model_key IN (SELECT DISTINCT ra.model_key
+                   FROM face_people named
+                   CROSS JOIN face_observations reference ON reference.person_id=named.id
+                   JOIN face_analysis ra ON ra.image_id=reference.image_id
+                   WHERE named.tag_key IS NOT NULL AND reference.assignment_state IN (1,2)
+                     AND NOT EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=named.id))
              ORDER BY f.id LIMIT $limit
             """;
         cmd.Parameters.AddWithValue("$cursor",cursor);cmd.Parameters.AddWithValue("$limit",batchSize);

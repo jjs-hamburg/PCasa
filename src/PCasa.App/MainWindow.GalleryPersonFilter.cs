@@ -115,7 +115,6 @@ internal sealed class PersonRegisterPanel : UserControl
     private readonly Button _previous = new() { Content = "‹", Width = 35 };
     private readonly Button _next = new() { Content = "›", Width = 35 };
     private readonly TextBlock _count = new() { VerticalAlignment = VerticalAlignment.Center };
-    private readonly TextBlock _page = new() { VerticalAlignment = VerticalAlignment.Center };
     private readonly Button _first = new() { Content = "«", Width = 35 };
     private readonly Button _last = new() { Content = "»", Width = 35 };
     private readonly ScrollViewer _scroll = new() { VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled };
@@ -129,7 +128,6 @@ internal sealed class PersonRegisterPanel : UserControl
     private readonly Dictionary<string,int> _letters = new(StringComparer.Ordinal);
     private CancellationTokenSource? _load;
     private string? _letter;
-    private int _offset;
     private bool _closed;
     private int _registerRefreshQueued;
     public bool ByFamilyName { get; private set; }
@@ -166,7 +164,7 @@ internal sealed class PersonRegisterPanel : UserControl
         });
         ClearTransient();_reviewSelection.UnionWith(remaining);
         _emptyReview=remaining.Length==0;
-        _letter="?";_offset=0;
+        _letter="?";
         await ReloadLettersAsync(preservePage:true);SyncCount();
     }
 
@@ -320,9 +318,8 @@ internal sealed class PersonRegisterPanel : UserControl
             if(_letter is null||(!preservePage&&!_letters.ContainsKey(_letter)))
             {
                 _letter="ABCDEFGHIJKLMNOPQRSTUVWXYZ?#".Select(c=>c.ToString()).FirstOrDefault(_letters.ContainsKey);
-                _offset=0;
+                
             }
-            else _offset=0;
             DrawAlphabet();
             await LoadPageAsync();
         }
@@ -345,7 +342,7 @@ internal sealed class PersonRegisterPanel : UserControl
             };
             button.Click+=async (_,_)=>{
                 if(_embedded&&_letter!=letter){ClearTransient();_emptyReview=letter=="?";SyncCount();SelectionChanged?.Invoke();}
-                _letter=letter;_offset=0;DrawAlphabet();await LoadPageAsync();
+                _letter=letter;DrawAlphabet();await LoadPageAsync();
             };
             _alphabet.Children.Add(button);
         }
@@ -416,6 +413,11 @@ internal sealed class PersonRegisterPanel : UserControl
             var page=letter is null?Array.Empty<FacePersonFilter.Tile>():await Task.Run(()=>
             {
                 var filter=new FacePersonFilter(_database);
+                // Review metadata is one consistent SQLite statement, not
+                // repeated OFFSET scans over an evolving queue.
+                if(review)return filter.Page(letter,sort,0,token,includeRegisteredWithoutFaces:true,
+                    registryOnly:false,pendingOnly:PendingOnly,ignoredPeopleOnly:_ignoredPeopleOnly,
+                    reviewQueue:true,limit:int.MaxValue).ToArray();
                 var result=new List<FacePersonFilter.Tile>();
                 for(int offset=0;;offset+=FacePersonFilter.PageSize)
                 {
@@ -424,7 +426,7 @@ internal sealed class PersonRegisterPanel : UserControl
                     result.AddRange(batch);
                     if(batch.Count<FacePersonFilter.PageSize)break;
                 }
-                return result.ToArray();
+                return result.DistinctBy(x=>x.PersonId).ToArray();
             },token);
             if(token.IsCancellationRequested||_closed)return;
             double offsetBefore=same?_scroll.VerticalOffset:0;

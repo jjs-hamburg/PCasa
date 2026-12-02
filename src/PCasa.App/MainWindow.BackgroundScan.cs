@@ -647,6 +647,9 @@ public partial class MainWindow
                     }
                 }
             }
+            // Resume a pending named-reference pass after a recovered
+            // durable batch, including a catalog with no unanalysed files.
+            if(considerFaceWork&&!HasRunnableBackgroundRequests())_=AdmitFaceRegroupAsync();
             if (takeFaceSlot && faceCandidate is not null && !HasRunnableBackgroundRequests())
             {
                 _lastFaceRootId = faceCandidate.Id;

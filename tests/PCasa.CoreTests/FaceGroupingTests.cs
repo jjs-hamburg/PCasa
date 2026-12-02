@@ -115,5 +115,56 @@ internal static class FaceGroupingTests
             Count("SELECT COUNT(*) FROM face_observations")!=0||
             Count("SELECT COUNT(*) FROM face_people")!=1)
             throw new Exception("Disable did not purge index and unknowns.");
+        NamedSuggestions(parent);
+    }
+
+    private static void NamedSuggestions(string parent)
+    {
+        var db=new LocalDatabase(Path.Combine(parent,"face-named-suggestions.db"));
+        db.Initialize();
+        var root=Path.Combine(parent,"face-named-suggestions");Directory.CreateDirectory(root);
+        var folders=new FolderRepository(db);folders.Add(root);
+        var owner=folders.GetAll().Single().Id;
+        var catalog=new FaceCatalogRepository(db);catalog.SetFolderEnabled(owner,root,true);
+        var ops=new FacePersonOperations(db);
+        var vector=Enumerable.Repeat(1f/16,256).ToArray();
+        for(int i=1;i<=3;i++)
+        {
+            using(var c=db.OpenConnection())using(var cmd=c.CreateCommand())
+            {
+                cmd.CommandText="""
+                    INSERT INTO images(id,folder_id,local_path,canonical_path,file_name,extension,
+                        file_size,modified_utc_ticks,width,height,thumbnail_path,indexed_utc)
+                    VALUES($id,$owner,$path,$path,$name,'.jpg',1,1,100,100,'','now')
+                    """;
+                cmd.Parameters.AddWithValue("$id",i);cmd.Parameters.AddWithValue("$owner",owner);
+                cmd.Parameters.AddWithValue("$path",Path.Combine(root,i+".jpg"));cmd.Parameters.AddWithValue("$name",i+".jpg");cmd.ExecuteNonQuery();
+            }
+            if(!catalog.TryComplete(catalog.TryBegin(i)!,"test",new byte[32],
+                new[]{new FaceCatalogRepository.Observation(.1,.1,.3,.3,.9,vector)}))
+                throw new Exception("Failed to seed named suggestion fixture.");
+            if(i==1)ops.Register("Anna","Anna",null,ops.ImageFaces(1).Single().PersonId);
+        }
+        var original=ops.ImageFaces(1).Single();long known=original.PersonId!.Value;
+        var unknown=ops.ImageFaces(2).Single();
+        var rejected=ops.ImageFaces(3).Single();
+        if(unknown.PersonId==known)throw new Exception("Unconfirmed reference must not generate a suggestion.");
+        ops.Assign(new[]{new FacePersonOperations.Selection(rejected.Id,rejected.PersonId,rejected.State)},known);
+        rejected=ops.ImageFaces(3).Single();
+        ops.Reject(new[]{new FacePersonOperations.Selection(rejected.Id,rejected.PersonId,rejected.State)});
+        var regrouping=new FaceRegrouping(db);
+        regrouping.SuggestBatch();
+        if(regrouping.SuggestionsNeeded())throw new Exception("Suggestion completion receipt missing.");
+        ops.Confirm(new[]{new FacePersonOperations.Selection(original.Id,original.PersonId,original.State)});
+        if(!regrouping.SuggestionsNeeded())throw new Exception("New reference did not invalidate suggestion pass.");
+        regrouping.SuggestBatch();
+        var proposed=ops.ImageFaces(2).Single();
+        if(proposed.PersonId!=known||proposed.State!=FaceAssignmentState.Automatic)
+            throw new Exception("Previously unknown stored face was not proposed for the confirmed reference.");
+        if(ops.ImageFaces(3).Single().PersonId==known)
+            throw new Exception("Previously rejected name was proposed again.");
+        var queue=new FacePersonFilter(db).Page("?",false,0,reviewQueue:true,limit:100);
+        if(queue.Count<2||queue[0].PersonId!=known||queue[0].Tag!="Anna")
+            throw new Exception("Named proposals must precede unnamed groups.");
     }
 }

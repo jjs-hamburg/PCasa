@@ -101,8 +101,8 @@ internal static class FaceVectorGrouping
             }
         }
         cmd.CommandText=exact?$"""
-            SELECT f.person_id,f.embedding FROM face_observations f
-            JOIN face_people p ON p.id=f.person_id
+            SELECT f.person_id,f.embedding FROM face_people p
+            CROSS JOIN face_observations f ON p.id=f.person_id
             JOIN face_analysis a ON a.image_id=f.image_id
             WHERE a.model_key=$model AND {referencePredicate}
             """:$"""

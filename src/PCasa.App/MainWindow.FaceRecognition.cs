@@ -275,8 +275,10 @@ public partial class MainWindow
         return package;
     }
 
+    private int _faceRegroupAdmissionRunning;
     private async Task AdmitFaceRegroupAsync()
     {
+        if(_shutdownStarted||Interlocked.Exchange(ref _faceRegroupAdmissionRunning,1)!=0)return;
         try
         {
             var token=_backgroundLifetime?.Token??default;
@@ -293,6 +295,7 @@ public partial class MainWindow
         }
         catch(OperationCanceledException){}
         catch(Exception ex){PCasaDiagnostics.Write("Face.RegroupAdmission",ex);}
+        finally{Interlocked.Exchange(ref _faceRegroupAdmissionRunning,0);}
     }
 
     private void ObserveFaceRegroup(string key,Task completion)

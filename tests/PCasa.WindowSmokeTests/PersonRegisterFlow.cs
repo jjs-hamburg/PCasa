@@ -104,6 +104,19 @@ internal static class PersonRegisterFlow
             }
             if(tiles.Children.OfType<ToggleButton>().Select(x=>x.Height).Distinct().Count()!=1)
                 throw new Exception("Review tiles must have a fixed common height.");
+            var count=(TextBlock)type.GetField("_count",flags)!.GetValue(panel)!;
+            if(count.Text!=2.ToString("N0"))throw new Exception("Review footer must show total tiles, not selected tiles.");
+            var scroll=(ScrollViewer)type.GetField("_scroll",flags)!.GetValue(panel)!;
+            if(!ReferenceEquals(scroll.Content,tiles))throw new Exception("Review must use a continuous scrolling tile surface.");
+            // More than the previous 48-name page: every name belongs to
+            // the same scroll extent, including classified tags without faces.
+            for(int i=0;i<55;i++)new PersonTagOperations(db).Set($"Zora {i:D2}",true);
+            var refresh=(Task)type.GetMethod("RefreshAsync")!.Invoke(panel,null)!;
+            PumpUntil(()=>refresh.IsCompleted,"Expanded register refresh did not complete.");
+            refresh.GetAwaiter().GetResult();
+            Letter("Z").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            PumpUntil(()=>tiles.Children.OfType<ToggleButton>().Count()==56,"Continuous person list stopped at old page boundary.");
+            if(count.Text!=56.ToString("N0"))throw new Exception("Long person list total is wrong.");
             Letter("A").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             PumpUntil(()=>tiles.Children.OfType<ToggleButton>().Any(),"Named face tile did not render.");
             tiles.Children.OfType<ToggleButton>().Single().IsChecked=true;
@@ -111,7 +124,7 @@ internal static class PersonRegisterFlow
             if(!Letter("Z").IsEnabled)throw new Exception("Classified tag-only person missing.");
             Letter("Z").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             PumpUntil(()=>tiles.Children.OfType<ToggleButton>().Any(),"Tag-only person did not render.");
-            tiles.Children.OfType<ToggleButton>().Single().IsChecked=true;
+            tiles.Children.OfType<ToggleButton>().Single(x=>Equals(x.Tag,tagOnly)).IsChecked=true;
             if(!Selected().SequenceEqual(new[]{tagOnly}))
                 throw new Exception("Register click must replace the transient name selection.");
             var add=(Task)type.GetMethod("AddNamedSelectionsAsync")!.Invoke(panel,new object[]{new[]{known,tagOnly}})!;

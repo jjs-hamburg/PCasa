@@ -641,7 +641,11 @@ public partial class MainWindow
         BrowseSurface.SetFilenameFontSize(_appearance.ThumbnailFilenameFontSize);
         BrowseSurface.SetShadowStrength(_appearance.ShowThumbnailShadows == true
             ? _appearance.ThumbnailShadowStrength : "Aus");
-        ApplyFolderStatusMode();
+        if(_appliedFolderStatusMode!=_appearance.FolderStatusMode)
+        {
+            ApplyFolderStatusMode();
+            _appliedFolderStatusMode=_appearance.FolderStatusMode;
+        }
         if (ThumbnailSizeSlider is not null)
             ThumbnailSizeSlider.Value = Math.Clamp(_appearance.ThumbnailWidth, 72, 600);
         _appearance.ThumbnailSpacing = Math.Clamp(_appearance.ThumbnailSpacing, 0, 160);
@@ -676,6 +680,12 @@ public partial class MainWindow
         Application.Current.Resources[resource] = new SolidColorBrush(color);
     }
 
+    private string? _cachedGalleryTexture;
+    private DateTime _cachedGalleryTextureWriteTime;
+    private BitmapSource? _cachedGalleryTextureBitmap;
+    private bool _cachedGalleryTextureLight;
+    private string? _appliedFolderStatusMode;
+
     private Brush ResolveGalleryBackground(string mode, DpiScale dpi,
         bool designIsLight, out bool isLight)
     {
@@ -689,9 +699,16 @@ public partial class MainWindow
         {
             try
             {
-                var bitmap = GalleryTextureLibrary.LoadBitmap(selected);
-                isLight = GalleryTextureLibrary.IsLight(bitmap);
-                return GalleryTextureLibrary.CreateBrush(bitmap, dpi);
+                var stamp=File.GetLastWriteTimeUtc(selected);
+                if(_cachedGalleryTextureBitmap is null||_cachedGalleryTexture!=selected||_cachedGalleryTextureWriteTime!=stamp)
+                {
+                    var bitmap=GalleryTextureLibrary.LoadBitmap(selected);
+                    _cachedGalleryTextureLight=GalleryTextureLibrary.IsLight(bitmap);
+                    _cachedGalleryTextureBitmap=bitmap;
+                    _cachedGalleryTexture=selected;_cachedGalleryTextureWriteTime=stamp;
+                }
+                isLight=_cachedGalleryTextureLight;
+                return GalleryTextureLibrary.CreateBrush(_cachedGalleryTextureBitmap,dpi);
             }
             catch (Exception ex)
             {

@@ -98,10 +98,11 @@ public sealed class FacePersonFilter(LocalDatabase database)
     }
 
     public IReadOnlyList<Tile> Page(string letter,bool byFamily,int offset,CancellationToken token=default,
-        bool includeRegisteredWithoutFaces=false,bool registryOnly=false,bool pendingOnly=false,bool ignoredPeopleOnly=false,bool reviewQueue=false)
+        bool includeRegisteredWithoutFaces=false,bool registryOnly=false,bool pendingOnly=false,bool ignoredPeopleOnly=false,bool reviewQueue=false,int limit=PageSize)
     {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limit);
         if(reviewQueue&&letter=="?"&&!ignoredPeopleOnly)
-            return ReviewPage(offset,token);
+            return ReviewPage(offset,token,limit);
         ArgumentOutOfRangeException.ThrowIfNegative(offset);
         token.ThrowIfCancellationRequested();
         using var db=database.OpenConnection();
@@ -140,7 +141,7 @@ public sealed class FacePersonFilter(LocalDatabase database)
         cmd.Parameters.AddWithValue("$pending",pendingOnly?1:0);
         cmd.Parameters.AddWithValue("$ignored",ignoredPeopleOnly?1:0);
         cmd.Parameters.AddWithValue("$letter",letter);
-        cmd.Parameters.AddWithValue("$limit",PageSize);
+        cmd.Parameters.AddWithValue("$limit",limit);
         cmd.Parameters.AddWithValue("$offset",offset);
         var result=new List<Tile>();
         using var rows=cmd.ExecuteReader();
@@ -183,7 +184,7 @@ public sealed class FacePersonFilter(LocalDatabase database)
     // The question-mark work queue contains both unnamed identities and
     // pending suggestions for named identities. Known name rows remain
     // available for ordinary filtering, but review never includes tag-only photos.
-    private IReadOnlyList<Tile> ReviewPage(int offset,CancellationToken token)
+    private IReadOnlyList<Tile> ReviewPage(int offset,CancellationToken token,int limit)
     {
         using var db=database.OpenConnection();using var cmd=db.CreateCommand();
         cmd.CommandText="""
@@ -208,7 +209,7 @@ public sealed class FacePersonFilter(LocalDatabase database)
                 ORDER BY f.detection_score DESC,f.id LIMIT 1)
             ORDER BY (p.tag_key IS NULL),p.id
             """;
-        cmd.Parameters.AddWithValue("$limit",PageSize);cmd.Parameters.AddWithValue("$offset",offset);
+        cmd.Parameters.AddWithValue("$limit",limit);cmd.Parameters.AddWithValue("$offset",offset);
         var result=new List<Tile>();using var rows=cmd.ExecuteReader();
         while(rows.Read())
         {
