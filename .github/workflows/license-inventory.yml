@@ -4,25 +4,8 @@ on:
     branches:
       - main
       - 'setup-*'
-    paths:
-      - '.github/workflows/license-inventory.yml'
-      - '.github/scripts/audit-published-licenses.ps1'
-      - 'tools/collect_third_party_licenses.ps1'
-      - 'THIRD-PARTY-NOTICES.md'
-      - 'LICENSES-*'
-      - 'license-baseline/**'
-      - 'src/PCasa.App/PCasa.App.csproj'
-      - 'Directory.Packages.props'
-      - 'PCasa.Version.props'
-      - 'tools/Get-PCasaReleaseVersion.ps1'
-      - 'tools/Test-PCasaReleaseVersion.ps1'
-      - 'tools/Build-PCasaInstaller.ps1'
-      - 'license-baseline/APPROVED-*'
-      - '.github/scripts/install-exiftool.ps1'
-      - '.github/scripts/install-maplibre.ps1'
-      - 'tools/prepare-dynamic-libvips.ps1'
-      - 'tools/audit-exiftool-perl-native.ps1'
-      - 'Directory.Packages.props'
+    # Every main revision is independently eligible for the gated release.
+    # A same-version correction must also produce its own license evidence.
   pull_request:
     paths:
       - '.github/workflows/license-inventory.yml'
