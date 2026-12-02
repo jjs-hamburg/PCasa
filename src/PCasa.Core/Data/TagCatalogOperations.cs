@@ -172,7 +172,7 @@ public class TagCatalogOperations
         using (SourceFileLocks.Enter(path, cancellationToken))
         {
         var ext = Path.GetExtension(path).ToLowerInvariant();
-        if (ext is not (".jpg" or ".jpeg" or ".tif" or ".tiff" or ".arw"))
+        if (!SupportsOriginalTagWrite(ext))
             throw new NotSupportedException($"Schreiben von Tags in {ext} wird nicht unterstützt.");
         // A tag edit must not invalidate pixels, EXIF or packed thumbnails.
         // Retain their cache identity only when the original file matched
@@ -196,9 +196,10 @@ public class TagCatalogOperations
         if (!remove) original.Add(tag);
         cancellationToken.ThrowIfCancellationRequested();
         using var ownMutation = OriginalFileMutationReceipts.Begin(path);
-        if (_optimizedWrite?.Invoke(path, original,
-                session, cancellationToken) != true)
-            session.Write(path, original, cancellationToken);
+        session.CaptureMetadataHash=true;
+        var optimized=_optimizedWrite?.Invoke(path, original,session,cancellationToken)==true;
+        if(!optimized)session.Write(path,original,cancellationToken);
+        var hashProof=optimized?null:session.LastMetadataHash;
         // Even ExifTool -P may round a subsecond file timestamp on Windows.
         // Restore the EXACT source timestamp under the per-image write lock.
         // Otherwise the existing file scanner needlessly decodes the same
@@ -264,7 +265,10 @@ public class TagCatalogOperations
             update.ExecuteNonQuery();
         }
         if (metadataOnly)
+        {
+            OriginalFileMutationReceipts.RecordVerifiedHash(db,transaction,imageId,after,hashProof);
             OriginalFileMutationReceipts.RecordConfirmed(db, transaction, imageId, after);
+        }
         transaction.Commit();
         if (metadataOnly) ownMutation.Confirm(newSize, newTicks);
         }
@@ -294,6 +298,9 @@ public class TagCatalogOperations
         return count;
     }
 
+    public static bool SupportsOriginalTagWrite(string extension)
+        =>extension.ToLowerInvariant() is ".jpg" or ".jpeg" or ".tif" or ".tiff" or ".arw";
+
     internal static int QueueTagEdits(SqliteConnection db,SqliteTransaction tx,
         IReadOnlyList<(long ImageId,IReadOnlyList<(string Tag,bool Remove)> Edits)> editsByImage,
         string? ownerKey=null,IReadOnlyCollection<string>? personTags=null)
@@ -308,7 +315,7 @@ public class TagCatalogOperations
             using var read = db.CreateCommand();
             read.Transaction = tx;
             read.CommandText = """
-                SELECT i.modified_utc_ticks, COALESCE(t.keywords, '')
+                SELECT i.modified_utc_ticks, COALESCE(t.keywords, ''),i.extension
                 FROM images i LEFT JOIN image_tags t ON t.image_id=i.id
                 WHERE i.id=$id;
                 """;
@@ -317,7 +324,7 @@ public class TagCatalogOperations
             string words;
             using (var reader = read.ExecuteReader())
             {
-                if (!reader.Read()) continue;
+                if (!reader.Read()||!SupportsOriginalTagWrite(reader.GetString(2))) continue;
                 ticks = reader.GetInt64(0);
                 words = reader.GetString(1);
             }
@@ -508,7 +515,7 @@ public class TagCatalogOperations
             indexedTicks = reader.GetInt64(2);
         }
         var ext = Path.GetExtension(path).ToLowerInvariant();
-        if (ext is not (".jpg" or ".jpeg" or ".tif" or ".tiff" or ".arw"))
+        if (!SupportsOriginalTagWrite(ext))
             throw new NotSupportedException($"Schreiben von Tags in {ext} wird nicht unterstützt.");
         // This reports the REAL file path before a possibly slow NAS/source
         // lock. The scheduler still owns all progress and job state.
@@ -566,6 +573,7 @@ public class TagCatalogOperations
                 (ext != ".arw" && !iptc.SetEquals(target));
             using var ownMutation = changed || fieldsDiffer
                 ? OriginalFileMutationReceipts.Begin(path) : null;
+            OriginalFileMutationReceipts.MetadataHashProof? hashProof=null;
             if (changed || fieldsDiffer)
             {
                 token.ThrowIfCancellationRequested();
@@ -579,10 +587,13 @@ public class TagCatalogOperations
                     uncertain.Parameters.AddWithValue("$id", imageId);
                     uncertain.ExecuteNonQuery();
                 }
-                if (_optimizedWrite?.Invoke(path, tags,
-                        writer, token) != true)
-                    writer.Write(path, tags, token,
-                        knownSourceLengthBytes: oldSize);
+                writer.CaptureMetadataHash=true;
+                var optimized=_optimizedWrite?.Invoke(path,tags,writer,token)==true;
+                if(!optimized)
+                {
+                    writer.Write(path,tags,token,knownSourceLengthBytes:oldSize);
+                    hashProof=writer.LastMetadataHash;
+                }
                 if (File.GetLastWriteTimeUtc(path).Ticks != oldTicks)
                     File.SetLastWriteTimeUtc(path,
                         new DateTime(oldTicks, DateTimeKind.Utc));
@@ -696,7 +707,10 @@ public class TagCatalogOperations
             }
             if (ownMutation is not null && oldSize == indexedSize &&
                 oldTicks == indexedTicks && newTicks == oldTicks)
+            {
+                OriginalFileMutationReceipts.RecordVerifiedHash(db,tx,imageId,after,hashProof);
                 OriginalFileMutationReceipts.RecordConfirmed(db, tx, imageId, after);
+            }
             tx.Commit();
             if (oldSize == indexedSize && oldTicks == indexedTicks && newTicks == oldTicks)
                 ownMutation?.Confirm(newSize, newTicks);

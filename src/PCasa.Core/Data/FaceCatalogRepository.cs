@@ -53,11 +53,16 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
             CREATE TABLE IF NOT EXISTS face_reanalysis (
                 image_id INTEGER PRIMARY KEY REFERENCES face_analysis(image_id) ON DELETE CASCADE,
                 revision INTEGER NOT NULL DEFAULT 1);
-            -- Only the content ingestion path updates content_sha256.
-            -- Direct tag/GPS/date writes do not touch this column.
-            CREATE TRIGGER IF NOT EXISTS face_mark_content_change
+            -- Verified metadata transitions are scoped to one transaction.
+            CREATE TABLE IF NOT EXISTS metadata_hash_transition(
+                image_id INTEGER PRIMARY KEY REFERENCES images(id) ON DELETE CASCADE,
+                old_hash BLOB NOT NULL,new_hash BLOB NOT NULL);
+            DROP TRIGGER IF EXISTS face_mark_content_change;
+            CREATE TRIGGER face_mark_content_change
             AFTER UPDATE OF content_sha256, width, height, import_error ON images
-            WHEN (OLD.content_sha256 IS NOT NEW.content_sha256 OR
+            WHEN ((OLD.content_sha256 IS NOT NEW.content_sha256 AND NOT EXISTS(
+                  SELECT 1 FROM metadata_hash_transition h WHERE h.image_id=NEW.id
+                    AND h.old_hash=OLD.content_sha256 AND h.new_hash=NEW.content_sha256)) OR
                   OLD.width IS NOT NEW.width OR OLD.height IS NOT NEW.height OR
                   OLD.import_error IS NOT NEW.import_error OR
                   (NEW.content_sha256 IS NULL AND

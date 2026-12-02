@@ -30,6 +30,47 @@ public static class OriginalFileMutationReceipts
     // not mask external edits which deliberately preserve timestamps.
     private static readonly TimeSpan DurableDeliveryWindow = TimeSpan.FromMinutes(2);
 
+    public sealed record MetadataHashProof(string Path,byte[] Before,byte[] After);
+
+    internal static byte[] HashFile(string path,CancellationToken token=default)
+    {
+        using var input=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read,
+            128*1024,FileOptions.SequentialScan);
+        return System.Security.Cryptography.SHA256.HashDataAsync(input,token).AsTask().GetAwaiter().GetResult();
+    }
+
+    // Only a proven transition of the current catalog revision preserves
+    // pixel caches. Never bless a same-stamp external content change.
+    internal static bool RecordVerifiedHash(SqliteConnection db,SqliteTransaction tx,
+        long imageId,FileInfo after,MetadataHashProof? proof)
+    {
+        if(proof is null||proof.Before.Length!=32||proof.After.Length!=32||
+            !string.Equals(Path.GetFullPath(proof.Path),after.FullName,StringComparison.OrdinalIgnoreCase))return false;
+        using var guard=db.CreateCommand();guard.Transaction=tx;
+        guard.CommandText="""
+            INSERT INTO metadata_hash_transition(image_id,old_hash,new_hash)
+            SELECT id,$before,$after FROM images WHERE id=$id AND content_sha256=$before
+                AND file_size=$size AND modified_utc_ticks=$ticks
+            ON CONFLICT(image_id) DO UPDATE SET old_hash=excluded.old_hash,new_hash=excluded.new_hash;
+            """;
+        guard.Parameters.AddWithValue("$id",imageId);
+        guard.Parameters.AddWithValue("$before",proof.Before);
+        guard.Parameters.AddWithValue("$after",proof.After);
+        guard.Parameters.AddWithValue("$size",after.Length);
+        guard.Parameters.AddWithValue("$ticks",after.LastWriteTimeUtc.Ticks);
+        if(guard.ExecuteNonQuery()!=1)
+        {
+            PCasaDiagnostics.WriteMessage("Metadata.HashBaseline",$"ImageId={imageId}; baseline differs; leave for content verification.");
+            return false;
+        }
+        guard.CommandText="""
+            UPDATE images SET content_sha256=$after WHERE id=$id AND content_sha256=$before;
+            DELETE FROM metadata_hash_transition WHERE image_id=$id;
+            """;
+        guard.ExecuteNonQuery();
+        return true;
+    }
+
     public static void RecordConfirmed(SqliteConnection db, SqliteTransaction tx,
         long imageId, FileInfo after)
     {

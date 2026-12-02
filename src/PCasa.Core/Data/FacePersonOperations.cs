@@ -329,11 +329,8 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
         using(var rows=read.ExecuteReader())
             while(rows.Read()){token.ThrowIfCancellationRequested();faces.Add((rows.GetInt64(0),rows.GetInt64(1),rows.GetInt64(2)));}
         if(faces.Count==0)throw new InvalidOperationException("Face selection is stale.");
-        // A gallery photo selection cannot distinguish multiple selected
-        // review groups on the same image. Leave those photos in review;
-        // every unambiguous selection can still be committed.
-        faces=faces.GroupBy(f=>f.Image).Where(g=>g.Count()==1).SelectMany(g=>g).ToList();
-        if(faces.Count==0)return 0;
+        // Explicit people and image selection identifies observations,
+        // including multiple appearances of the same person in one photo.
         PersonTagOperations.Set(db,tx,tag,true);
         using var identity=Command(db,tx,"SELECT id FROM face_people WHERE tag_key=$key",("$key",tag.ToUpperInvariant()));
         long target=Convert.ToInt64(identity.ExecuteScalar());

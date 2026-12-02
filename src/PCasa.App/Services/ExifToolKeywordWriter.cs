@@ -396,12 +396,17 @@ public static class ExifToolKeywordWriter
         // formats retain their established native path; benchmarks covered JPEG.
         internal bool ForceStagedJpegWrites { get; set; }
         internal ImageExifData? LastVerifiedExif { get; private set; }
+        internal bool CaptureMetadataHash { get; set; }
+        internal OriginalFileMutationReceipts.MetadataHashProof? LastMetadataHash { get; private set; }
 
         private void ExecuteMetadataEdit(string imagePath,
             IReadOnlyList<string> commands, CancellationToken cancellationToken,
             long? knownSourceLengthBytes = null)
         {
             LastVerifiedExif = null;
+            LastMetadataHash = null;
+            bool capture=CaptureMetadataHash&&!commands.Any(c=>c.StartsWith("-IFD0:Orientation",StringComparison.Ordinal))&&
+                !VideoFormats.IsVideo(imagePath);
             var extension=Path.GetExtension(imagePath).ToLowerInvariant();
             // The SMB copy already provides the signature: do not make a
             // separate NAS round trip. Local JPEGs keep their fast native
@@ -418,10 +423,15 @@ public static class ExifToolKeywordWriter
             {
                 LastVerifiedExif = MetadataFileWriter.WriteStagedJpeg(imagePath, commands,
                     this, local => ExecuteNativeMetadataEdit(local, commands, cancellationToken),
-                    cancellationToken);
+                    cancellationToken,capture,out var proof);
+                LastMetadataHash=proof;
                 return;
             }
+            var before=capture?OriginalFileMutationReceipts.HashFile(imagePath,cancellationToken):null;
             ExecuteNativeMetadataEdit(imagePath, commands, cancellationToken, knownSourceLengthBytes);
+            if(before is not null)
+                LastMetadataHash=new OriginalFileMutationReceipts.MetadataHashProof(imagePath,before,
+                    OriginalFileMutationReceipts.HashFile(imagePath,CancellationToken.None));
         }
 
         private void ExecuteNativeMetadataEdit(string imagePath,

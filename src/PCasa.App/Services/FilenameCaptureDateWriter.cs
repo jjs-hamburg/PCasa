@@ -75,17 +75,20 @@ public sealed class FilenameCaptureDateWriter(LocalDatabase database, UndoOption
             throw new IOException("Datei wurde außerhalb von PCasa verändert: " + path);
         using var receipt = OriginalFileMutationReceipts.Begin(path);
         ImageExifData? stagedExif = null;
+        OriginalFileMutationReceipts.MetadataHashProof? hashProof=null;
         if (!applied)
         {
             token.ThrowIfCancellationRequested();
             using var writerLease = MetadataWriteScope.RentWriter();
             var writer = writerLease.Value;
+            writer.CaptureMetadataHash=true;
             if (video) writer.WriteMp4CaptureDate(path, target, token);
             else writer.WriteExactExifDates(path, new Dictionary<string, string?>
             {
                 ["EXIF:DateTimeOriginal"] = target
             }, token);
             stagedExif = writer.LastVerifiedExif;
+            hashProof=writer.LastMetadataHash;
             // Once a native mutation has completed, finish verification and
             // catalog publication even if a newer P0 requested a yield.
             File.SetCreationTimeUtc(path, originalCreated);
@@ -142,6 +145,7 @@ public sealed class FilenameCaptureDateWriter(LocalDatabase database, UndoOption
             exif.Parameters.AddWithValue("$alt", (object?)verified.GpsAltitude ?? DBNull.Value);
             exif.ExecuteNonQuery();
         }
+        OriginalFileMutationReceipts.RecordVerifiedHash(db,tx,imageId,after,hashProof);
         OriginalFileMutationReceipts.RecordConfirmed(db, tx, imageId, after);
         tx.Commit();
         receipt.Confirm(after.Length, after.LastWriteTimeUtc.Ticks);

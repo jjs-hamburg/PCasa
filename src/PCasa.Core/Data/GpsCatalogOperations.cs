@@ -117,6 +117,7 @@ public class GpsCatalogOperations(LocalDatabase database,
             };
             using var ownMutation = shouldWrite ? OriginalFileMutationReceipts.Begin(path) : null;
             ImageExifData? stagedExif = null;
+            OriginalFileMutationReceipts.MetadataHashProof? hashProof=null;
             if (shouldWrite)
             {
                 token.ThrowIfCancellationRequested();
@@ -124,11 +125,14 @@ public class GpsCatalogOperations(LocalDatabase database,
                 var writer = writerLease.Value;
                 var targetLatitude = mode == EditMode.Remove ? null : latitude;
                 var targetLongitude = mode == EditMode.Remove ? null : longitude;
-                if (optimizedWrite?.Invoke(path,
-                        targetLatitude, targetLongitude, writer, token) != true)
-                    writer.WriteGps(path, targetLatitude, targetLongitude, token,
-                        knownSourceLengthBytes: before.Length);
-                stagedExif = writer.LastVerifiedExif;
+                writer.CaptureMetadataHash=true;
+                var optimized=optimizedWrite?.Invoke(path,targetLatitude,targetLongitude,writer,token)==true;
+                if(!optimized)
+                {
+                    writer.WriteGps(path,targetLatitude,targetLongitude,token,knownSourceLengthBytes:before.Length);
+                    hashProof=writer.LastMetadataHash;
+                    stagedExif=writer.LastVerifiedExif;
+                }
                 writeMilliseconds = elapsed.ElapsedMilliseconds - readMilliseconds;
                 // Never cancel between the physical write and catalog commit.
                 if (File.GetLastWriteTimeUtc(path).Ticks != indexedTicks)
@@ -194,7 +198,10 @@ public class GpsCatalogOperations(LocalDatabase database,
                 exif.ExecuteNonQuery();
             }
             if (shouldWrite || alreadyApplied)
+            {
+                OriginalFileMutationReceipts.RecordVerifiedHash(db,tx,imageId,after,hashProof);
                 OriginalFileMutationReceipts.RecordConfirmed(db, tx, imageId, after);
+            }
             tx.Commit();
             ownMutation?.Confirm(after.Length, after.LastWriteTimeUtc.Ticks);
             PCasaDiagnostics.WriteMessage("GPS.Edit.Timing",

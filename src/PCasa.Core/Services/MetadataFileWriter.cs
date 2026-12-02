@@ -88,8 +88,10 @@ internal static class MetadataFileWriter
     }
 
     internal static ImageExifData WriteStagedJpeg(string source, IReadOnlyList<string> commands,
-        ExifToolKeywordWriter.Session session, Action<string> edit, CancellationToken token)
+        ExifToolKeywordWriter.Session session, Action<string> edit, CancellationToken token,
+        bool captureHash,out OriginalFileMutationReceipts.MetadataHashProof? proof)
     {
+        proof=null;
         token.ThrowIfCancellationRequested();
         source = Path.GetFullPath(source);
         var info = new FileInfo(source);
@@ -104,6 +106,7 @@ internal static class MetadataFileWriter
         {
             Copy(source, local, token);
             download = timer.ElapsedMilliseconds;
+            var beforeHash=captureHash?Hash(local):null;
             string format=ImageContainer(local)??throw new InvalidDataException("Unsupported actual JPEG/PNG container.");
             if(!Path.GetExtension(local).Equals(format,StringComparison.OrdinalIgnoreCase)&&
                 !(format==".jpg"&&Path.GetExtension(local).Equals(".jpeg",StringComparison.OrdinalIgnoreCase)))
@@ -142,7 +145,8 @@ internal static class MetadataFileWriter
             upload = timer.ElapsedMilliseconds - download - native - validation;
             // One sequential remote read before the commit; no remote ExifTool
             // audit after publishing. Same bytes as the verified local candidate.
-            if (!Hash(local).SequenceEqual(Hash(stage)))
+            var candidateHash=Hash(local);
+            if (!candidateHash.SequenceEqual(Hash(stage)))
                 throw new IOException("Uploaded metadata candidate failed SHA-256 verification.");
             transport = timer.ElapsedMilliseconds - download - native - validation - upload;
             File.SetCreationTimeUtc(stage, created);
@@ -172,6 +176,8 @@ internal static class MetadataFileWriter
             if (ordinal <= 8 || ordinal % 25 == 0)
                 PCasaDiagnostics.WriteMessage("Metadata.Stage.Profile",
                     $"DownloadMs={download}; LocalReadEditMs={native}; VerifyMs={validation}; UploadMs={upload}; TransportVerifyMs={transport}; TotalMs={timer.ElapsedMilliseconds}; File={Path.GetFileName(source)}");
+            if(beforeHash is not null)
+                proof=new OriginalFileMutationReceipts.MetadataHashProof(source,beforeHash,candidateHash);
             return verified;
         }
         finally
