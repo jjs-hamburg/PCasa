@@ -567,9 +567,9 @@
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="19" />
                                 <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="20" />
                                 <ColumnDefinition Width="15" />
                                 <ColumnDefinition Width="12" />
-                                <ColumnDefinition Width="20" />
                             </Grid.ColumnDefinitions>
 
                             <Grid Grid.Column="0"
@@ -608,7 +608,7 @@
                                        TextTrimming="CharacterEllipsis"
                                        TextWrapping="NoWrap"
                                        ToolTipService.IsEnabled="False" />
-                            <Button x:Name="FacePolicyButton" Grid.Column="4" Width="20" Height="19"
+                            <Button x:Name="FacePolicyButton" Grid.Column="2" Width="20" Height="19"
                                     BorderThickness="0" Padding="0" Background="Transparent" Visibility="Hidden"
                                     ToolTipService.IsEnabled="False"
                                     Command="{Binding RelativeSource={RelativeSource AncestorType=TreeViewItem}, Path=Tag.FacePolicyCommand}">
@@ -619,13 +619,13 @@
                                           Stroke="{DynamicResource PcasaTextBrush}" Visibility="Collapsed"/>
                                 </Grid>
                             </Button>
-                            <TextBlock x:Name="FolderStatusIcon" Grid.Column="2"
+                            <TextBlock x:Name="FolderStatusIcon" Grid.Column="3"
                                        FontFamily="Segoe UI Symbol"
                                        FontSize="13" FontWeight="SemiBold"
                                        HorizontalAlignment="Center" VerticalAlignment="Center"
                                        Visibility="Collapsed"
  />
-                            <Ellipse Grid.Column="3" Width="7" Height="7"
+                            <Ellipse Grid.Column="4" Width="7" Height="7"
                                      Fill="#DF4A54" HorizontalAlignment="Center"
                                      VerticalAlignment="Center"
                                      ToolTipService.IsEnabled="False">
@@ -641,7 +641,7 @@
                                     </Style>
                                 </Ellipse.Style>
                             </Ellipse>
-                            <Ellipse Grid.Column="3" Width="7" Height="7"
+                            <Ellipse Grid.Column="4" Width="7" Height="7"
                                      Stroke="#DF4A54" StrokeThickness="1.5"
                                      Fill="Transparent" HorizontalAlignment="Center"
                                      VerticalAlignment="Center"
