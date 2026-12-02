@@ -204,18 +204,21 @@ public partial class MainWindow
         var acceptedExternal = HasPendingExternalWrites();
         var acceptedImageEdit = _photoEditSession is { } session &&
             _pendingEditImageIds.Contains(session.ImageId);
-        var unsaved = _tagDraft.HasChanges || _gpsDraft is not null ||
-            (_infoDatesEditing && !_infoDatesSaving &&
-             (InfoDateOriginal.Text != ExifDateMetadata.DisplayDate(_infoDatesOriginal.DateTimeOriginal) ||
-              InfoDateCreated.Text != ExifDateMetadata.DisplayDate(_infoDatesOriginal.CreateDate) ||
-              InfoDateModified.Text != ExifDateMetadata.DisplayDate(_infoDatesOriginal.ModifyDate))) ||
-            (!acceptedImageEdit && !acceptedExternal &&
-                (_photoEditSession?.HasChanges == true || GetPendingLiveEditStep() is not null)) ||
-            (!acceptedExternal &&
-                (_externalEditReview?.ResultPath is not null ||
-                 _externalBatchReview is { Outputs.Length: > 0 }));
-        if (unsaved)
+        // A map pin is a prospective destination, not an edit. Accepted
+        // metadata and image writes are owned by the durable journal.
+        bool unsavedTags=_tagDraft.HasChanges;
+        bool unsavedDates=_infoDatesEditing&&!_infoDatesSaving&&
+            (InfoDateOriginal.Text != ExifDateMetadata.DisplayDate(_infoDatesOriginal.DateTimeOriginal) ||
+             InfoDateCreated.Text != ExifDateMetadata.DisplayDate(_infoDatesOriginal.CreateDate) ||
+             InfoDateModified.Text != ExifDateMetadata.DisplayDate(_infoDatesOriginal.ModifyDate));
+        bool unsavedImage=_viewerOpen&&!acceptedImageEdit&&!acceptedExternal&&
+            (_photoEditSession?.HasChanges==true||GetPendingLiveEditStep() is not null);
+        bool unsavedExternal=!acceptedExternal&&
+            (_externalEditReview?.ResultPath is not null||_externalBatchReview is {Outputs.Length:>0});
+        if(unsavedTags||unsavedDates||unsavedImage||unsavedExternal)
         {
+            PCasaDiagnostics.WriteMessage("Shutdown.UnsavedDraft",
+                $"Tags={unsavedTags}; Dates={unsavedDates}; Image={unsavedImage}; External={unsavedExternal}");
             _shutdownReviewOpen = true;
             try
             {

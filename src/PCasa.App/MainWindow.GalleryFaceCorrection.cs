@@ -10,14 +10,84 @@ namespace PCasa.App;
 
 public partial class MainWindow
 {
-    private async Task CorrectGalleryFacesAsync(long[] images,long[] people,bool ignoredOnly=false,bool pendingOnly=false,bool allImages=false)
+    private async Task ShowAssignFaceActionAsync(ContextMenu menu,MenuItem item,long[] images,long[] people,bool review)
     {
-        if(_shutdownStarted||(!allImages&&images.Length==0)||(!ignoredOnly&&people.Length==0))return;
+        try
+        {
+            var exists=await Task.Run(()=>new FacePersonOperations(_database).SelectedFaces(images,people,
+                limit:1,reviewOnly:review).Count>0);
+            if(menu.IsOpen&&exists)item.Visibility=Visibility.Visible;
+        }
+        catch(OperationCanceledException){}
+        catch(Exception ex){PCasaDiagnostics.Write("Face.AssignContext",ex);}
+    }
+
+    private async Task AssignGalleryPhotoFacesAsync(long[] images,long[] people,bool review)
+    {
+        try
+        {
+            if(_shutdownStarted||_viewerOpen||images.Length==0)return;
+            var faces=await Task.Run(()=>{
+                var ops=new FacePersonOperations(_database);var result=new List<FacePersonOperations.Face>();
+                long after=0;
+                while(true)
+                {
+                    var batch=ops.SelectedFaces(images,people,after,128,reviewOnly:review);
+                    result.AddRange(batch);
+                    if(batch.Count<128)break;after=batch[^1].Id;
+                }
+                return result;
+            });
+            if(faces.Count==0)return;
+            if(faces.GroupBy(x=>x.ImageId).Any(g=>g.Count()>1))
+            {
+                await CorrectGalleryFacesAsync(images,people,reviewOnly:review,assignOnly:true);
+                return;
+            }
+            var name=faces.Select(x=>x.PersonId).Distinct().ToArray();
+            string? proposed=null;
+            if(name.Length==1&&name[0] is long id)
+                proposed=await Task.Run(()=>new FacePersonFilter(_database).Names(new[]{id}).GetValueOrDefault(id));
+            if(proposed=="?")proposed=null;
+            var picker=new FaceGroupNameWindow(_database,proposed,allowIgnoreOthers:true){Owner=this};
+            if(picker.ShowDialog()!=true)return;
+            var selections=faces.Select(x=>new FacePersonOperations.Selection(x.Id,x.PersonId,x.State)).ToArray();
+            await RunPersonGroupMutationAsync((ops,token)=>ops.AssignNamed(selections,picker.TagName,picker.GivenName,picker.FamilyName,picker.IgnoreOthers,token));
+            await RefreshAfterGalleryFaceCorrectionAsync();
+        }
+        catch(OperationCanceledException){}
+        catch(Exception ex)
+        {
+            PCasaDiagnostics.Write("Face.AssignGalleryPhoto",ex);
+            if(!_shutdownStarted)PcasaDialog.Show(this,ex.Message,"PCasa",MessageBoxButton.OK,MessageBoxImage.Error);
+        }
+    }
+
+    private async Task RefreshAfterGalleryFaceCorrectionAsync()
+    {
+        if(_shutdownStarted||Dispatcher.HasShutdownStarted)return;
+        var before=_selectedImageIds.ToHashSet();
+        if(FaceReviewActive&&_peopleRegister is not null)
+        {
+            await _peopleRegister.FinishReviewAsync(_peopleRegister.ReviewSelection.ToArray());
+            await PublishPeopleSelectionAsync(preserveSelection:true,previousSelection:before);
+        }
+        else
+        {
+            await ApplyTagFilterAsync(preserveFaceAnchor:true);
+            if(_peopleRegister is not null)await _peopleRegister.RefreshAsync();
+        }
+    }
+
+    private async Task CorrectGalleryFacesAsync(long[] images,long[] people,bool ignoredOnly=false,bool pendingOnly=false,bool allImages=false,
+        bool reviewOnly=false,bool assignOnly=false)
+    {
+        if(_shutdownStarted||(!allImages&&images.Length==0)||(!ignoredOnly&&people.Length==0&&allImages))return;
         if(_peopleWorkspace&&_peopleRegister?.PendingOnly==true&&!ignoredOnly)pendingOnly=true;
         try
         {
             var dialog=new GalleryFaceCorrectionWindow(_database,images,people,
-                _appearance.PersonIndexByFamilyName,ignoredOnly,pendingOnly,allImages){Owner=this};
+                _appearance.PersonIndexByFamilyName,ignoredOnly,pendingOnly,allImages,reviewOnly,assignOnly){Owner=this};
             if(dialog.ShowDialog()!=true)return;
             var selection=dialog.Selection.ToArray();
             if(selection.Length==0)return;
@@ -43,8 +113,7 @@ public partial class MainWindow
             {
                 StartPendingTagDrain();
                 await AdmitFaceRegroupAsync();
-                await ApplyTagFilterAsync(preserveFaceAnchor:true);
-                if(_peopleRegister is not null)await _peopleRegister.RefreshAsync();
+                await RefreshAfterGalleryFaceCorrectionAsync();
             }
         }
         catch(OperationCanceledException){}
@@ -64,7 +133,7 @@ internal sealed class GalleryFaceCorrectionWindow : Window
     private readonly LocalDatabase _database;
     private readonly long[] _images,_people;
     private readonly bool _byFamily;
-    private readonly bool _ignoredOnly,_pendingOnly,_allImages;
+    private readonly bool _ignoredOnly,_pendingOnly,_allImages,_reviewOnly;
     private readonly Dictionary<long,FacePersonOperations.Selection> _selection=new();
     private readonly UniformGrid _tiles=new(){Columns=6,Rows=8};
     private readonly Button _previous=new(){Content="‹",Width=36,IsEnabled=false};
@@ -82,9 +151,9 @@ internal sealed class GalleryFaceCorrectionWindow : Window
     public bool IgnoreOthers {get;private set;}
     public IReadOnlyCollection<FacePersonOperations.Selection> Selection=>_selection.Values;
 
-    public GalleryFaceCorrectionWindow(LocalDatabase database,long[] images,long[] people,bool byFamily,bool ignoredOnly=false,bool pendingOnly=false,bool allImages=false)
+    public GalleryFaceCorrectionWindow(LocalDatabase database,long[] images,long[] people,bool byFamily,bool ignoredOnly=false,bool pendingOnly=false,bool allImages=false,bool reviewOnly=false,bool assignOnly=false)
     {
-        _database=database;_images=images;_people=people;_byFamily=byFamily;_ignoredOnly=ignoredOnly;_pendingOnly=pendingOnly;_allImages=allImages;
+        _database=database;_images=images;_people=people;_byFamily=byFamily;_ignoredOnly=ignoredOnly;_pendingOnly=pendingOnly;_allImages=allImages;_reviewOnly=reviewOnly;
         Title=ignoredOnly?UiLanguage.T("Ignorierte Gesichter wiederherstellen"):UiLanguage.T("Gesichter korrigieren");
         Width=760;Height=740;MinWidth=650;MinHeight=450;
         WindowStartupLocation=WindowStartupLocation.CenterOwner;ShowInTaskbar=false;
@@ -116,7 +185,8 @@ internal sealed class GalleryFaceCorrectionWindow : Window
             button.Click+=(_,_)=>Accept(action);
             _commands.Add(button);actions.Children.Add(button);
         }
-        if(ignoredOnly)
+        if(assignOnly)Add("Person zuordnen",Decision.Assign);
+        else if(ignoredOnly)
         {
             Add("Wiederherstellen",Decision.Restore);
             Add("Person zuordnen",Decision.Assign);
@@ -166,7 +236,7 @@ internal sealed class GalleryFaceCorrectionWindow : Window
         {
             var page=await Task.Run(()=>
             {
-                var faces=new FacePersonOperations(_database).SelectedFaces(_images,_people,after,PageSize+1,token,ignoredOnly:_ignoredOnly,pendingOnly:_pendingOnly,allImages:_allImages);
+                var faces=new FacePersonOperations(_database).SelectedFaces(_images,_people,after,PageSize+1,token,ignoredOnly:_ignoredOnly,pendingOnly:_pendingOnly,allImages:_allImages,reviewOnly:_reviewOnly);
                 using var previews=new FacePreviewReader(_database);
                 var result=new List<(FacePersonOperations.Face Face,BitmapSource? Preview)>();
                 foreach(var face in faces.Take(PageSize))

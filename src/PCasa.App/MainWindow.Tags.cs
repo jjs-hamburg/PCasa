@@ -438,6 +438,7 @@ public partial class MainWindow
             if(IsPersonTag(TagEntryBox.Text.Trim()))TagPersonCheckBox.IsChecked=true;
             RenderTagRows();
         }
+        catch (OperationCanceledException) { /* Superseded selection/read. */ }
         catch (Exception ex)
         {
             PCasaDiagnostics.Write("Tags.Sidebar", ex);

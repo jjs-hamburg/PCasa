@@ -87,6 +87,7 @@ public partial class MainWindow
             this,groupWrite:RunPersonGroupMutationAsync,registryOnly:true,embedded:true);
         _peopleRegister.SelectionChanged+=()=>_peopleSelectionTask=PublishPeopleSelectionAsync();
         _peopleRegister.NameReviewRequested+=NameReviewSelectionAsync;
+        _peopleRegister.ConfirmReviewRequested+=ConfirmReviewSelectionAsync;
         _peopleRegister.PersonDetailsRequested+=async id=>
         {
             await OpenPersonDetailsAsync(id);
@@ -168,7 +169,8 @@ public partial class MainWindow
         {
             var dialog=new FaceGroupNameWindow(_database,sources.Length==1?person.Tag:null,allowIgnoreOthers:true){Owner=this};
             if(dialog.ShowDialog()!=true)return;
-            await AssignReviewSelectionAsync(dialog.TagName,dialog.GivenName,dialog.FamilyName,dialog.IgnoreOthers);
+            await AssignReviewSelectionAsync(dialog.TagName,dialog.GivenName,dialog.FamilyName,dialog.IgnoreOthers,
+                sourceOverride:sources,imageOverride:images);
         }
         catch(OperationCanceledException){}
         catch(Exception ex)
@@ -179,7 +181,17 @@ public partial class MainWindow
     }
 
     private bool _assigningReview;
-    private async Task AssignReviewSelectionAsync(string tag,string? given=null,string? family=null,bool ignore=false)
+    private async Task ConfirmReviewSelectionAsync(FacePersonFilter.Tile person)
+    {
+        if(person.Tag is null)return;
+        await _peopleSelectionTask;
+        // A checkmark confirms this proposed identity only, even when
+        // multiple groups are selected. No dialog and no other identities.
+        await AssignReviewSelectionAsync(person.Tag,sourceOverride:new[]{person.PersonId});
+    }
+
+    private async Task AssignReviewSelectionAsync(string tag,string? given=null,string? family=null,bool ignore=false,
+        long[]? sourceOverride=null,long[]? imageOverride=null)
     {
         if(_assigningReview)return;
         _assigningReview=true;
@@ -187,12 +199,14 @@ public partial class MainWindow
         {
             await _peopleSelectionTask;
             if(_shutdownStarted||_viewerOpen||_peopleRegister is null||!FaceReviewActive)return;
-            var sources=_peopleRegister.ReviewSelection.ToArray();
-            var images=_displayedBrowseIndex.Where(x=>_selectedImageIds.Contains(x.ImageId)).Select(x=>x.ImageId).ToArray();
+            var sources=sourceOverride??_peopleRegister.ReviewSelection.ToArray();
+            var images=imageOverride??_displayedBrowseIndex.Where(x=>_selectedImageIds.Contains(x.ImageId)).Select(x=>x.ImageId).ToArray();
             if(sources.Length==0||images.Length==0)return;
+            var selectedBefore=_selectedImageIds.ToHashSet();
+            var allSources=_peopleRegister.ReviewSelection.ToArray();
             await RunPersonGroupMutationAsync((ops,token)=>ops.NameSelected(sources,images,tag,given,family,token,ignore));
-            await _peopleRegister.FinishReviewAsync(sources);
-            await PublishPeopleSelectionAsync();
+            await _peopleRegister.FinishReviewAsync(allSources);
+            await PublishPeopleSelectionAsync(preserveSelection:true,previousSelection:selectedBefore);
         }
         catch(OperationCanceledException){}
         catch(Exception ex)
@@ -256,15 +270,15 @@ public partial class MainWindow
         }
     }
 
-    private async Task PublishPeopleSelectionAsync()
+    private async Task PublishPeopleSelectionAsync(bool preserveSelection=false,HashSet<long>? previousSelection=null)
     {
-        if(!_peopleWorkspace||_switchingWorkspaceMode||_peopleRegister is null||_shutdownStarted)return;
+        if(!_peopleWorkspace||_switchingWorkspaceMode||_peopleRegister is null||_shutdownStarted||_viewerOpen)return;
         try
         {
             var version=++_peopleSelectionVersion;
             _appearance.PersonIndexByFamilyName=_peopleRegister.ByFamilyName;
             _personFilterIds.Clear();_personFilterIds.UnionWith(_peopleRegister.Selection);
-            _selectedImageIds.Clear();_gallerySelection.Reset();ApplyGallerySelection();
+            if(!preserveSelection){_selectedImageIds.Clear();_gallerySelection.Reset();ApplyGallerySelection();}
             if(_scanGalleryPublicationDeferred)
             {
                 _scanGalleryPublicationDeferred=false;
@@ -280,9 +294,11 @@ public partial class MainWindow
             if(FaceReviewActive)
             {
                 _selectedImageIds.Clear();
-                _selectedImageIds.UnionWith(_displayedBrowseIndex.Select(x=>x.ImageId));
+                var available=_displayedBrowseIndex.Select(x=>x.ImageId);
+                _selectedImageIds.UnionWith(preserveSelection&&previousSelection is not null
+                    ?available.Where(previousSelection.Contains):available);
                 ApplyGallerySelection();
-                BrowseScrollViewer.ScrollToTop();
+                if(!preserveSelection)BrowseScrollViewer.ScrollToTop();
             }
             if(_sidebarMode=="Tags")await RefreshTagSidebarAsync();
         }

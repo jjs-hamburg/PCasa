@@ -81,6 +81,9 @@ internal sealed class PersonRegisterPanel : UserControl
     public event Action? AcceptRequested,CancelRequested,IgnoredFacesRequested,SelectionChanged,RegisterChanged;
     public event Action<long>? PersonDetailsRequested,ReviewRequested;
     public event Func<FacePersonFilter.Tile,bool,Task>? NameReviewRequested;
+    public event Func<FacePersonFilter.Tile,Task>? ConfirmReviewRequested;
+    private int _openTileMenus;
+    private bool _refreshAfterMenu;
     private readonly HashSet<long> _reviewSelection=new();
     private readonly HashSet<long> _registerSelection=new();
     private long? _registerAnchor;
@@ -130,7 +133,7 @@ internal sealed class PersonRegisterPanel : UserControl
 
     private void RealizeTiles(double? requestedOffset=null,bool force=false)
     {
-        if(_closed||_realizingTiles||(_restoringTiles&&!force))return;
+        if(_closed||_realizingTiles||_openTileMenus>0||(_restoringTiles&&!force))return;
         _realizingTiles=true;
         try
         {
@@ -350,6 +353,7 @@ internal sealed class PersonRegisterPanel : UserControl
     private async Task ReloadLettersAsync(bool preservePage=false)
     {
         if(_closed)return;
+        if(_openTileMenus>0){_refreshAfterMenu=true;return;}
         var token=NewLoad();var sort=ByFamilyName;
         try
         {
@@ -440,6 +444,7 @@ internal sealed class PersonRegisterPanel : UserControl
     private async Task LoadPageAsync()
     {
         if(_closed)return;
+        if(_openTileMenus>0){_refreshAfterMenu=true;return;}
         var token=NewLoad();var letter=_letter;var sort=ByFamilyName;
         bool same=letter==_renderedLetter&&sort==_renderedByFamily&&_ignoredPeopleOnly==_renderedIgnored&&PendingOnly==_renderedPending;
         if(!same)
@@ -537,6 +542,21 @@ internal sealed class PersonRegisterPanel : UserControl
             Padding=portraits?new Thickness(0):new Thickness(3,0,3,0),
             HorizontalContentAlignment=HorizontalAlignment.Stretch,
             VerticalContentAlignment=portraits?VerticalAlignment.Stretch:VerticalAlignment.Center};
+        async Task ConfirmProposal()
+        {
+            if(!_reviewSelection.Contains(person.PersonId))
+            {
+                ExplorerSelect(person.PersonId,true,ModifierKeys.None);SyncTiles();
+            }
+            if(ConfirmReviewRequested is not null)await ConfirmReviewRequested(person);
+        }
+        if(review&&person.Tag is not null)
+        {
+            var accept=new Button{Content="✓",Width=25,Height=23,Padding=new Thickness(0),
+                HorizontalAlignment=HorizontalAlignment.Right,VerticalAlignment=VerticalAlignment.Top};
+            accept.Click+=async (_,e)=>{e.Handled=true;await ConfirmProposal();};
+            if(panel.Children[0] is Grid portrait)portrait.Children.Add(accept);
+        }
         void SyncTiles()
         {
             _syncingTiles=true;
@@ -612,6 +632,11 @@ internal sealed class PersonRegisterPanel : UserControl
                         }
                         if(NameReviewRequested is not null)await NameReviewRequested(person,useRegister);
                     }
+                    if(person.Tag is not null)
+                    {
+                        var confirm=new MenuItem{Header=UiLanguage.T("Zuordnung bestätigen")};
+                        confirm.Click+=async (_,_)=>await ConfirmProposal();menu.Items.Add(confirm);
+                    }
                     var assign=new MenuItem{Header=UiLanguage.T("Person zuordnen")};
                     assign.Click+=async (_,_)=>await NameReview(true);
                     menu.Items.Add(assign);
@@ -653,6 +678,16 @@ internal sealed class PersonRegisterPanel : UserControl
                     menu.Items.Add(ignore);
                 }
             }
+            menu.Opened+=(_,_)=>{_openTileMenus++;_load?.Cancel();};
+            menu.Closed+=(_,_)=>{
+                _openTileMenus=Math.Max(0,_openTileMenus-1);
+                if(_openTileMenus==0&&_refreshAfterMenu)
+                {
+                    _refreshAfterMenu=false;
+                    _=Dispatcher.BeginInvoke(new Action(async ()=>await ReloadLettersAsync(preservePage:true)),
+                        System.Windows.Threading.DispatcherPriority.Background);
+                }
+            };
             tile.ContextMenu=menu;
             tile.PreviewMouseRightButtonDown+=(_,_)=>{
                 if(_embedded&&!Selected(person.PersonId))
@@ -842,7 +877,7 @@ internal sealed class FaceGroupNameWindow : Window
         if(initialTag is not null)_tag.Text=initialTag;
         Loaded+=async (_,_)=>{
             _tag.Focus();
-            if(initialTag is not null)return;
+            if(initialTag is not null){_tag.SelectAll();return;}
             var current=load=new CancellationTokenSource();
             try{await LoadNamesAsync("",current.Token);}catch(OperationCanceledException){}
             catch(Exception ex){PCasaDiagnostics.Write("Face.NameSuggestions",ex);}

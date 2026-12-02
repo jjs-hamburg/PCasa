@@ -228,7 +228,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
     // the images; a second person in the same picture is not preselected.
     public IReadOnlyList<Face> SelectedFaces(IReadOnlyCollection<long> imageIds,
         IReadOnlyCollection<long> people,long afterFaceId=0,int limit=48,
-        CancellationToken token=default,bool ignoredOnly=false,bool pendingOnly=false,bool allImages=false)
+        CancellationToken token=default,bool ignoredOnly=false,bool pendingOnly=false,bool allImages=false,bool reviewOnly=false)
     {
         CheckLimit(limit);
         token.ThrowIfCancellationRequested();
@@ -239,6 +239,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
             FROM face_observations f
             WHERE f.id>$after AND ($allImages=1 OR f.image_id IN (SELECT value FROM json_each($images)))
               AND ($pending=0 OR (f.assignment_state=0 AND EXISTS(SELECT 1 FROM face_people p WHERE p.id=f.person_id AND p.tag_key IS NOT NULL)))
+              AND ($review=0 OR f.assignment_state=0 OR EXISTS(SELECT 1 FROM face_people p WHERE p.id=f.person_id AND p.tag_key IS NULL))
               AND NOT EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=f.person_id)
               AND (($ignored=1 AND f.assignment_state=3) OR
                    ($ignored=0 AND f.assignment_state!=3 AND ($all=1 OR f.person_id IN
@@ -252,6 +253,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
         cmd.Parameters.AddWithValue("$ignored",ignoredOnly?1:0);
         cmd.Parameters.AddWithValue("$pending",pendingOnly?1:0);
         cmd.Parameters.AddWithValue("$allImages",allImages?1:0);
+        cmd.Parameters.AddWithValue("$review",reviewOnly?1:0);
         cmd.Parameters.AddWithValue("$after",afterFaceId);
         cmd.Parameters.AddWithValue("$limit",limit);
         var result=new List<Face>();

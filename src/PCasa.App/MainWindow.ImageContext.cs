@@ -51,6 +51,12 @@ public partial class MainWindow
         }
         if (thumbnailIds.Length>0)
         {
+            var assign=new MenuItem{Header=UiLanguage.T("Person zuordnen"),Visibility=Visibility.Collapsed};
+            var capturedPeople=_peopleWorkspace?_personFilterIds.ToArray():Array.Empty<long>();
+            bool review=FaceReviewActive;
+            assign.Click+=(_,_)=>_=AssignGalleryPhotoFacesAsync(thumbnailIds,capturedPeople,review);
+            menu.Items.Add(assign);
+            _=ShowAssignFaceActionAsync(menu,assign,thumbnailIds,capturedPeople,review);
             var ignored=new MenuItem{Header=UiLanguage.T("Ignorierte Gesichter wiederherstellen"),
                 Visibility=Visibility.Collapsed};
             ignored.Click+=(_,_)=>_ = CorrectGalleryFacesAsync(thumbnailIds,Array.Empty<long>(),ignoredOnly:true);
