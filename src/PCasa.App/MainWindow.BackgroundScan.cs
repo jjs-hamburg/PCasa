@@ -288,9 +288,8 @@ public partial class MainWindow
         {
             // Both Directory.Exists on a dead UNC share and FileSystemWatcher
             // construction can block in the OS. Never do either on Dispatcher.
-            var (folders, availability, exclusions, inclusions, pendingInitialIds,
-                interruptedInventories, durableChanges, dueRootReviews,
-                reconnectedFolderIds, faceCandidate) = await _scheduler.RunAsync(
+            var (folders, availability, exclusions, inclusions,
+                reconnectedFolderIds) = await _scheduler.RunAsync(
                 $"background:monitor-probe:{Guid.NewGuid():N}",
                 SchedulerPriority.Background,
                 token =>
@@ -315,14 +314,46 @@ public partial class MainWindow
                                 folder.LocalPath,
                                 StringComparison.OrdinalIgnoreCase))))
                         .Select(folder => folder.Id).ToArray();
-                    foreach (var recoveredId in reconnected)
+                    return (roots, states, rules, includedRules, reconnected);
+                }, cancellationToken: _backgroundLifetime?.Token ?? default,
+                workKind: SchedulerWorkKind.SourceProbe);
+
+            if (_backgroundMonitorClosing || Dispatcher.HasShutdownStarted)
+                return;
+
+            // Reachability probes must never become concurrent SQLite writers.
+            // Perform reconnect housekeeping in the normal catalog mutation
+            // lane, after all network probing has returned. A shutdown can
+            // safely discard this idempotent work; startup retries it.
+            if (reconnectedFolderIds.Length != 0)
+                await _scheduler.RunAsync(
+                    $"background:monitor-reconnect:{Guid.NewGuid():N}",
+                    SchedulerPriority.Background,
+                    token =>
                     {
-                        _folderRepository.ReleaseRootReviewRetryOnReconnect(recoveredId);
-                        if (_faceRuntimeAvailable)
-                            _faceCatalog.ReleaseSourceFailures(roots.Single(root => root.Id == recoveredId).LocalPath);
-                    }
-                    // Capture pending first imports in this SAME scheduled
-                    // monitor snapshot, not by a second SQLite read on WPF.
+                        foreach (var recoveredId in reconnectedFolderIds)
+                        {
+                            token.ThrowIfCancellationRequested();
+                            _folderRepository.ReleaseRootReviewRetryOnReconnect(recoveredId);
+                            if (_faceRuntimeAvailable)
+                                _faceCatalog.ReleaseSourceFailures(folders.Single(root => root.Id == recoveredId).LocalPath);
+                        }
+                        return true;
+                    }, cancellationToken: _backgroundLifetime?.Token ?? default,
+                    workKind: SchedulerWorkKind.Catalog);
+
+            if (_backgroundMonitorClosing || Dispatcher.HasShutdownStarted)
+                return;
+
+            var (pendingInitialIds, interruptedInventories, durableChanges,
+                dueRootReviews, faceCandidate) = await _scheduler.RunAsync(
+                $"background:monitor-snapshot:{Guid.NewGuid():N}",
+                SchedulerPriority.Background,
+                token =>
+                {
+                    token.ThrowIfCancellationRequested();
+                    // Read committed catalog state after reconnect housekeeping,
+                    // never on the Dispatcher.
                     var pending = _folderRepository.GetPendingInitialScans()
                         .Select(root => root.Id).ToHashSet();
                     // Read the already committed inventory identities in
@@ -337,13 +368,13 @@ public partial class MainWindow
                     MonitoredFolder? faceCandidate = null;
                     if (considerFaceWork && !_scheduler.HasActiveDurablePackageType(FaceAnalysisScheduler.RecipeType) &&
                         (preferFaces || _scheduler.IsExternalTaskPaused(PCasaScheduler.ContinuousReviewKey) ||
-                         !due.Any(id => states.TryGetValue(id, out var reachable) && reachable)))
+                         !due.Any(id => availability.TryGetValue(id, out var reachable) && reachable)))
                     {
                         var policy = _faceCatalog.ReadPolicy();
                         if (policy.HasEnabledRules)
-                            foreach (var candidate in roots
+                            foreach (var candidate in folders
                                 .Where(root => !pending.Contains(root.Id) &&
-                                    states.TryGetValue(root.Id, out var available) && available &&
+                                    availability.TryGetValue(root.Id, out var available) && available &&
                                     policy.HasEnabledAtOrBelow(root.LocalPath))
                                 .OrderBy(root => root.Id <= lastFaceRoot).ThenBy(root => root.Id))
                             {
@@ -354,10 +385,9 @@ public partial class MainWindow
                                 break;
                             }
                     }
-                    return (roots, states, rules, includedRules, pending, inventories, changes, due,
-                        reconnected, faceCandidate);
+                    return (pending, inventories, changes, due, faceCandidate);
                 }, cancellationToken: _backgroundLifetime?.Token ?? default,
-                workKind: SchedulerWorkKind.SourceProbe);
+                workKind: SchedulerWorkKind.CatalogRead);
 
             if (_backgroundMonitorClosing || Dispatcher.HasShutdownStarted)
             {

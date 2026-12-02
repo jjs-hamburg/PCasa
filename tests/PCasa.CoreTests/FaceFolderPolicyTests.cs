@@ -35,6 +35,16 @@ internal static class FaceFolderPolicyTests
             Exec(c,"INSERT INTO image_tags(image_id,keywords,source_modified_utc_ticks) VALUES(1,'Anna',1)");
             Exec(c,"INSERT INTO face_rejected_assignments VALUES(2,1)");
         }
+        // A reconnect releases failures below the exact catalog path, not
+        // adjacent sibling names, and needs no existing source directories.
+        using (var c=db.OpenConnection())
+            Exec(c,"INSERT INTO face_source_failures VALUES(1,1,1,'now',0,'offline'),(3,1,1,'now',0,'offline'),(4,1,1,'now',0,'offline')");
+        Check(faces.ReleaseSourceFailures(disabled)==2,"Reconnect releases exact subtree, including nested directory");
+        using (var c=db.OpenConnection())
+        {
+            Check(Count(c,"face_source_failures")==1,"Adjacent sibling failure must survive reconnect");
+            Exec(c,"DELETE FROM face_source_failures");
+        }
         Check(faces.SetFolderEnabled(id,disabled,false)==3,"Must remove both faces and no-face receipt");
         var after = new FaceCatalogRepository(db).ReadPolicy();
         Check(after.HasEnabledAtOrBelow(disabled), "Disabled parent with enabled child is eligible for recursive analysis");

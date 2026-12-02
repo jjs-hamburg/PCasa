@@ -110,6 +110,22 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
         tx.Commit();
     }
 
+    // Stored image paths and folder rules are already absolute catalog
+    // identities. GetFullPath on Windows can expand short names via the
+    // filesystem (including SMB), even inside a SQLite scalar callback.
+    // Never do that while holding a catalog transaction.
+    private static string NormalizeCatalogPath(string path)
+        => Path.TrimEndingDirectorySeparator(CatalogPathPolicy.NormalizeSeparators(path));
+
+    private static bool IsCatalogPathAtOrBelow(string path, string root)
+    {
+        var p = NormalizeCatalogPath(path);
+        var r = NormalizeCatalogPath(root);
+        return string.Equals(p, r, StringComparison.OrdinalIgnoreCase) ||
+            p.StartsWith(r.EndsWith(Path.DirectorySeparatorChar) ? r : r + Path.DirectorySeparatorChar,
+                StringComparison.OrdinalIgnoreCase);
+    }
+
     // Immutable-by-interface snapshot for a directory walk: no database
     // query per image and no file-system enumeration.
     public sealed class FolderPolicy
@@ -126,26 +142,26 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
         // A disabled parent may contain explicitly enabled descendants.
         public bool HasEnabledAtOrBelow(string directory)
             => IsEnabled(directory) || _rules.Any(rule => rule.Value &&
-                FolderExclusionRules.IsAtOrBelow(rule.Key, directory));
+                IsCatalogPathAtOrBelow(rule.Key, directory));
 
         // A dialog can stage rules without changing persistent state.
         public FolderPolicy WithOverrides(IReadOnlyDictionary<string,bool> changes)
         {
             var rules=new Dictionary<string,bool>(_rules,StringComparer.OrdinalIgnoreCase);
             foreach(var change in changes)
-                rules[FolderExclusionRules.Normalize(change.Key)]=change.Value;
+                rules[NormalizeCatalogPath(change.Key)]=change.Value;
             return new FolderPolicy(Revision,rules);
         }
 
         public bool IsEnabled(string directory)
         {
-            string? current = FolderExclusionRules.Normalize(directory);
+            string? current = NormalizeCatalogPath(directory);
             while (current is not null)
             {
                 if (_rules.TryGetValue(current, out var enabled)) return enabled;
                 var parent = Path.GetDirectoryName(current);
                 if (parent is null || string.Equals(parent,current,StringComparison.OrdinalIgnoreCase)) break;
-                current = FolderExclusionRules.Normalize(parent);
+                current = NormalizeCatalogPath(parent);
             }
             return false;
         }
@@ -170,7 +186,7 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
         var rules = new Dictionary<string,bool>(StringComparer.OrdinalIgnoreCase);
         using var reader = cmd.ExecuteReader();
         while (reader.Read())
-            rules[FolderExclusionRules.Normalize(reader.GetString(0))] = reader.GetInt64(1)!=0;
+            rules[NormalizeCatalogPath(reader.GetString(0))] = reader.GetInt64(1)!=0;
         return new FolderPolicy(revision,rules);
     }
 
@@ -178,7 +194,7 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
     // explicit child exceptions. Publication and cleanup share a transaction.
     public int SetFolderEnabled(long monitoredFolderId, string directory, bool enabled)
     {
-        directory = FolderExclusionRules.Normalize(directory);
+        directory = NormalizeCatalogPath(directory);
         using var db = database.OpenConnection();
         using var tx = db.BeginTransaction();
         using var cmd = db.CreateCommand();
@@ -190,8 +206,8 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
         {
             while (reader.Read())
             {
-                var root = FolderExclusionRules.Normalize(reader.GetString(1));
-                if (root.Length > depth && FolderExclusionRules.IsAtOrBelow(directory,root))
+                var root = NormalizeCatalogPath(reader.GetString(1));
+                if (root.Length > depth && IsCatalogPathAtOrBelow(directory,root))
                 {
                     owner = reader.GetInt64(0);
                     depth = root.Length;
@@ -297,14 +313,14 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
         using var tx = db.BeginTransaction(deferred:true);
         var policy = ReadPolicy(db,tx);
         if (!policy.HasEnabledRules) return Array.Empty<AnalysisTicket>();
-        var scope = directory is null ? null : FolderExclusionRules.Normalize(directory);
+        var scope = directory is null ? null : NormalizeCatalogPath(directory);
         db.CreateFunction<string,long>("face_pending_enabled", path =>
         {
             var parent=Path.GetDirectoryName(path);
             if (parent is null || !policy.IsEnabled(parent)) return 0L;
             if (scope is null) return 1L;
-            return (recursive ? FolderExclusionRules.IsAtOrBelow(parent,scope)
-                : string.Equals(FolderExclusionRules.Normalize(parent),scope,
+            return (recursive ? IsCatalogPathAtOrBelow(parent,scope)
+                : string.Equals(NormalizeCatalogPath(parent),scope,
                     StringComparison.OrdinalIgnoreCase)) ? 1L : 0L;
         });
         using var cmd=db.CreateCommand();
@@ -366,11 +382,11 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
     // Called after confirmed source-root reconnect, not on every idle tick.
     public int ReleaseSourceFailures(string directory)
     {
-        directory=FolderExclusionRules.Normalize(directory);
+        directory=NormalizeCatalogPath(directory);
         using var db=database.OpenConnection();
         using var tx=db.BeginTransaction();
         db.CreateFunction<string,long>("face_retry_scope",path=>
-            FolderExclusionRules.IsAtOrBelow(path,directory)?1L:0L);
+            IsCatalogPathAtOrBelow(path,directory)?1L:0L);
         using var cmd=db.CreateCommand();cmd.Transaction=tx;
         cmd.CommandText="""
             DELETE FROM face_source_failures WHERE image_id IN
