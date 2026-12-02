@@ -859,6 +859,7 @@ public sealed class LocalDatabase
             mutations.ExecuteNonQuery();
         }
         ResetAlpha64TaskState(connection);
+        EnsureColumn(connection,"thumbnail_entries","cache_revision","INTEGER NOT NULL DEFAULT 0");
         GalleryProjectionStore.Initialize(connection);
         FaceCatalogRepository.Initialize(connection);
         using(var review=connection.CreateCommand())
@@ -890,7 +891,7 @@ public sealed class LocalDatabase
     {
         using var cmd = connection.CreateCommand();
         cmd.CommandText = "PRAGMA schema_version;";
-        return "catalog-schema-ready-v11:" + Convert.ToInt64(cmd.ExecuteScalar());
+        return "catalog-schema-ready-v12:" + Convert.ToInt64(cmd.ExecuteScalar());
     }
 
     private static bool HasCurrentSchema(SqliteConnection connection)
@@ -923,7 +924,7 @@ public sealed class LocalDatabase
                AND EXISTS(SELECT 1 FROM cache_maintenance WHERE id=1)
                AND EXISTS(SELECT 1 FROM scan_review_cycle WHERE id=1)
                AND EXISTS(SELECT 1 FROM catalog_check_sequence WHERE id=1)
-               AND EXISTS(SELECT 1 FROM catalog_migrations WHERE migration_key='gallery-projection-v2')
+               AND EXISTS(SELECT 1 FROM catalog_migrations WHERE migration_key='gallery-projection-v3')
                AND EXISTS(SELECT 1 FROM catalog_migrations WHERE migration_key='alpha64-task-reset')
                AND EXISTS(SELECT 1 FROM preview_cache_migrations WHERE name='psd-merged-thumbnail-v2')
                AND EXISTS(SELECT 1 FROM browse_cache_tracking b

@@ -239,74 +239,80 @@ public partial class MainWindow
                 (FoldersTree.SelectedItem as TreeViewItem)?.Tag is FolderTreeTag selected
                     ? selected.FullPath : null));
 
-        // The chosen scope is the universe. Inverting search results
-        // complements the match WITHIN that universe, never all folders.
-        IReadOnlyList<BrowseThumbnailIndexEntry> scope = _browseIndex;
-        if (query.Length > 0 && _searchWithinTree)
+        // Capture every WPF-dependent option before entering the worker.
+        // Filtering, inversion and equality comparison are pure projection
+        // work over immutable catalog data, not Dispatcher work.
+        var indexSnapshot=_browseIndex;
+        var oldProjection=_displayedBrowseIndex;
+        var folderSnapshot=_photoFolders;
+        var withinTree=_searchWithinTree;
+        var onlyCurrentFolder=_searchCurrentFolderOnly;
+        var rootPath=_searchRootPath;
+        var invertAttribute=_appearance.GalleryAttributeFilterInverted;
+        var invertPeople=!_peopleWorkspace&&invertAttribute;
+        var dateActive=DateFilterActive;
+        var dateField=_galleryDateField;
+        var dateFrom=_galleryDateFrom;
+        var dateUntil=_galleryDateUntil;
+        var attribute=CurrentAttributeFilter;
+        var gpsArea=_gpsAreaFilterIds;
+        var searchNames=_searchFileNames;
+        var invertSearch=_invertFilterResults;
+        var hiddenGalleryFolders=query.Length>0&&GalleryViewFilterToggle.IsChecked==true
+            ?GetGalleryHiddenFolderIds():null;
+        var computed=await Task.Run(()=>
         {
-            if (_searchRootPath is string rootPath)
+            cancellationToken.ThrowIfCancellationRequested();
+            IReadOnlyList<BrowseThumbnailIndexEntry> scope=indexSnapshot;
+            if(query.Length>0&&withinTree)
             {
-                var included = _photoFolders.Where(folder =>
-                    (_searchCurrentFolderOnly
-                        ? string.Equals(FolderExclusionRules.Normalize(folder.LocalPath),
-                            FolderExclusionRules.Normalize(rootPath),
-                            StringComparison.OrdinalIgnoreCase)
-                        : IsPathWithinTagSearchRoot(folder.CanonicalPath, rootPath) ||
-                          IsPathWithinTagSearchRoot(folder.LocalPath, rootPath)))
-                    .Select(folder => folder.Id).ToHashSet();
-                scope = _browseIndex.Where(image =>
-                    included.Contains(image.PhotoFolderId)).ToArray();
+                if(rootPath is not null)
+                {
+                    var included=folderSnapshot.Where(folder=>onlyCurrentFolder
+                        ?string.Equals(FolderExclusionRules.Normalize(folder.LocalPath),
+                            FolderExclusionRules.Normalize(rootPath),StringComparison.OrdinalIgnoreCase)
+                        :IsPathWithinTagSearchRoot(folder.CanonicalPath,rootPath)||
+                            IsPathWithinTagSearchRoot(folder.LocalPath,rootPath))
+                        .Select(folder=>folder.Id).ToHashSet();
+                    scope=scope.Where(image=>included.Contains(image.PhotoFolderId)).ToArray();
+                }
+                else scope=Array.Empty<BrowseThumbnailIndexEntry>();
             }
-            else
-                scope = Array.Empty<BrowseThumbnailIndexEntry>();
-        }
-
-        // The compact property selector is an additional AND criterion
-        // of this ONE gallery projection; its inversion complements only
-        // that property, not the independent WAS/WO/NOT search.
-        if (recognizedImageIds is not null)
-            scope = scope.Where(image => recognizedImageIds.Contains(image.ImageId)!=
-                (!_peopleWorkspace&&_appearance.GalleryAttributeFilterInverted)).ToArray();
-        if (DateFilterActive)
-            scope = GalleryFolderOrdering.FilterDateRange(scope, _galleryDateField,
-                _galleryDateFrom!.Value, _galleryDateUntil,
-                _appearance.GalleryAttributeFilterInverted);
-        else if (CurrentAttributeFilter is not ("None" or "People"))
-            scope = scope.Where(image => AttributeFilterMatches(
-                image, CurrentAttributeFilter,
-                _appearance.GalleryAttributeFilterInverted)).ToArray();
-
-        // GPS bounds are one criterion of the existing gallery filter,
-        // not an independent list, renderer or thumbnail ownership.
-        if (_gpsAreaFilterIds is { } area)
-            scope = scope.Where(image => area.Contains(image.ImageId)).ToArray();
-
-        // The selected WO? scope is narrowed to the folders which would
-        // actually be displayed by the ordinary gallery (including its
-        // "Eingeklappte Ordner ausblenden" option). NOT complements only
-        // within this resulting universe, not the entire catalog.
-        if (query.Length > 0 && GalleryViewFilterToggle.IsChecked == true)
-        {
-            var hiddenGalleryFolders = GetGalleryHiddenFolderIds();
-            if (hiddenGalleryFolders.Count > 0)
-                scope = scope.Where(image =>
-                    !hiddenGalleryFolders.Contains(image.PhotoFolderId)).ToArray();
-        }
-
-        IReadOnlyList<BrowseThumbnailIndexEntry> desired =
-            query.Length == 0 ? scope :
-            _searchFileNames
-                ? scope.Where(image => image.FileName.Contains(
-                    query, StringComparison.OrdinalIgnoreCase)).ToArray()
-                : scope.Where(image => imageIds!.Contains(image.ImageId)).ToArray();
-        if (query.Length > 0 && _invertFilterResults)
-        {
-            var matchingIds = desired.Select(image => image.ImageId).ToHashSet();
-            desired = scope.Where(image => !matchingIds.Contains(image.ImageId)).ToArray();
-        }
-        bool projectionChanged=!ReferenceEquals(_displayedBrowseIndex, desired) &&
-            (_displayedBrowseIndex.Count != desired.Count ||
-             !_displayedBrowseIndex.SequenceEqual(desired));
+            if(recognizedImageIds is not null)
+                scope=scope.Where(image=>recognizedImageIds.Contains(image.ImageId)!=invertPeople).ToArray();
+            if(dateActive&&dateFrom.HasValue)
+                scope=GalleryFolderOrdering.FilterDateRange(scope,dateField,dateFrom.Value,dateUntil,invertAttribute);
+            else if(attribute is not ("None" or "People"))
+                scope=scope.Where(image=>AttributeFilterMatches(image,attribute,invertAttribute)).ToArray();
+            if(gpsArea is not null)scope=scope.Where(image=>gpsArea.Contains(image.ImageId)).ToArray();
+            if(hiddenGalleryFolders is {Count:>0})
+                scope=scope.Where(image=>!hiddenGalleryFolders.Contains(image.PhotoFolderId)).ToArray();
+            IReadOnlyList<BrowseThumbnailIndexEntry> desired=query.Length==0?scope:
+                searchNames?scope.Where(image=>image.FileName.Contains(query,StringComparison.OrdinalIgnoreCase)).ToArray():
+                scope.Where(image=>imageIds!.Contains(image.ImageId)).ToArray();
+            if(query.Length>0&&invertSearch)
+            {
+                var matching=desired.Select(image=>image.ImageId).ToHashSet();
+                desired=scope.Where(image=>!matching.Contains(image.ImageId)).ToArray();
+            }
+            cancellationToken.ThrowIfCancellationRequested();
+            bool changed=!ReferenceEquals(oldProjection,desired)&&
+                (oldProjection.Count!=desired.Count||!oldProjection.SequenceEqual(desired));
+            bool sameGeometry=oldProjection.Count==desired.Count;
+            if(changed&&sameGeometry)
+                for(int i=0;i<desired.Count;i++)
+                {
+                    var a=oldProjection[i];var b=desired[i];
+                    if(a.ImageId!=b.ImageId||a.PhotoFolderId!=b.PhotoFolderId||
+                        a.PixelWidth!=b.PixelWidth||a.PixelHeight!=b.PixelHeight)
+                    {sameGeometry=false;break;}
+                }
+            return (desired,changed,sameGeometry);
+        },cancellationToken);
+        if(version!=_tagSearchVersion||!ReferenceEquals(indexSnapshot,_browseIndex)||
+            !ReferenceEquals(oldProjection,_displayedBrowseIndex))return;
+        var desired=computed.desired;
+        bool projectionChanged=computed.changed;
         RenderPersonSelection(personNames);
         BrowseSurface.SetFaceReviewBounds(reviewBounds);
         BrowseSurface.SetFilteredCounts(_peopleWorkspace||query.Length>0||AttributeFilterActive||DateFilterActive||_gpsAreaFilterIds is not null);
@@ -325,7 +331,8 @@ public partial class MainWindow
             _displayedBrowseIndex = desired;
             _browsePageCache.SetIndex(desired);
         }
-        BrowseSurface.SetData(_displayedBrowseIndex, _photoFolders, _browsePageCache);
+        BrowseSurface.SetData(_displayedBrowseIndex, _photoFolders, _browsePageCache,
+            computed.sameGeometry?oldProjection:null);
         RefreshMatchingFolderProjection();
         // Ordinary search still ignores collapsed folders. The new optional
         // Galerieansicht mode limits the scope above, using the same
@@ -420,15 +427,7 @@ public partial class MainWindow
             {
                 token.ThrowIfCancellationRequested();
                 var repository = new ImageTagRepository(_database);
-                var original = new Dictionary<long, HashSet<string>>();
-                foreach (var id in selected)
-                {
-                    token.ThrowIfCancellationRequested();
-                    var value = repository.GetKeywords(id) ?? string.Empty;
-                    original[id] = value.Split(new[] { (char)10, (char)13 },
-                        StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
-                        .ToHashSet(StringComparer.OrdinalIgnoreCase);
-                }
+                var original=repository.GetKeywordsForSelection(selected,token);
                 return (Original: original, PersonTags: new PersonTagOperations(_database).ReadTags());
             }, () => revision == _tagSidebarRefreshVersion);
             if (revision != _tagSidebarRefreshVersion || _sidebarMode != "Tags") return;

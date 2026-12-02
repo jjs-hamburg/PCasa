@@ -105,8 +105,8 @@ public sealed class BrowseCacheRepository
 
     // Exact ordering, filter metadata and geometry, but no packed byte
     // locations or legacy path strings for photographs outside the viewport.
-    // Each snapshot has its own identity: a same-stamp thumbnail rebuild
-    // must not reuse pixels from an earlier, unresolved catalog snapshot.
+    // A prepared packed row has a stable revision across snapshots.
+    // Unpacked fallbacks keep the conservative per-snapshot identity.
     public IReadOnlyList<BrowseThumbnailIndexEntry> GetGalleryProjection(
         int tier, CancellationToken cancellationToken = default,
         Func<bool>? isCurrent = null)
@@ -175,7 +175,9 @@ public sealed class BrowseCacheRepository
                        EXISTS(SELECT 1 FROM metadata_write_receipts m
                          WHERE m.image_id=i.id AND m.file_size=i.file_size
                            AND m.modified_utc_ticks=i.modified_utc_ticks
-                           AND m.created_utc_ticks=i.created_utc_ticks)
+                           AND m.created_utc_ticks=i.created_utc_ticks),
+                       CASE WHEN te.image_id IS NULL THEN 0
+                         WHEN te.cache_revision=0 THEN -te.rowid ELSE te.cache_revision END
                 FROM images i LEFT JOIN thumbnail_entries te
                   ON te.image_id=i.id AND te.tier=$tier
                   AND te.source_modified_utc_ticks=i.modified_utc_ticks
@@ -189,7 +191,8 @@ public sealed class BrowseCacheRepository
                 if (entry.ModifiedUtcTicks != reader.GetInt64(1) ||
                     (entry.FileSize != reader.GetInt64(2) && reader.GetInt32(9)==0) ||
                     entry.PixelWidth != reader.GetInt32(6) ||
-                    entry.PixelHeight != reader.GetInt32(7)) continue;
+                    entry.PixelHeight != reader.GetInt32(7) ||
+                    (entry.DeferredLocationSnapshot<0&&entry.DeferredLocationSnapshot!=reader.GetInt64(10))) continue;
                 result[entry.ImageId] = entry with
                 {
                     FileSize = reader.GetInt64(2),
@@ -346,7 +349,8 @@ public sealed class BrowseCacheRepository
                 reader.IsDBNull(18) ? null : reader.GetString(18),
                 HasImportError: reader.GetInt32(19) != 0,
                 HasInvalidCaptureDate: hasCaptureDate && captureTicks is null,
-                DeferredLocationSnapshot: locationSnapshot));
+                DeferredLocationSnapshot: hasPreparedCaptureTicks&&reader.GetInt64(21)!=0
+                    ?reader.GetInt64(21):locationSnapshot));
         }
 
         CheckCurrent();

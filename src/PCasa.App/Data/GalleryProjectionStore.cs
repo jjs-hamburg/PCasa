@@ -15,7 +15,7 @@ internal static class GalleryProjectionStore
                pixel_width,pixel_height,file_name,has_gps,has_tags,is_raw,
                file_size,modified_ticks,created_ticks,
                CASE WHEN capture_ticks IS NULL THEN capture_date END,
-               original_width,original_height,NULL,has_import_error,capture_ticks
+               original_width,original_height,NULL,has_import_error,capture_ticks,packed_revision
         FROM gallery_projection WHERE tier=$tier ORDER BY image_id;
         """;
 
@@ -24,7 +24,7 @@ internal static class GalleryProjectionStore
         using var check = connection.CreateCommand();
         check.CommandText = """
             SELECT EXISTS(SELECT 1 FROM catalog_migrations
-                WHERE migration_key='gallery-projection-v2');
+                WHERE migration_key='gallery-projection-v3');
             """;
         if (Convert.ToInt32(check.ExecuteScalar()) != 0) return;
 
@@ -46,6 +46,8 @@ internal static class GalleryProjectionStore
             DROP TRIGGER IF EXISTS gp_thumbnail_insert;
             DROP TRIGGER IF EXISTS gp_thumbnail_update;
             DROP TRIGGER IF EXISTS gp_thumbnail_delete;
+            DROP TRIGGER IF EXISTS gp_thumbnail_revision_insert;
+            DROP TRIGGER IF EXISTS gp_thumbnail_revision_update;
             DROP TRIGGER IF EXISTS gp_folder_insert;
             DROP TRIGGER IF EXISTS gp_folder_update;
             DROP TRIGGER IF EXISTS gp_folder_delete;
@@ -70,6 +72,7 @@ internal static class GalleryProjectionStore
                 original_width INTEGER NOT NULL,
                 original_height INTEGER NOT NULL,
                 has_import_error INTEGER NOT NULL,
+                packed_revision INTEGER NOT NULL,
                 -- Persist exact canonical wall-clock dates; unusual formats
                 -- keep the established .NET parser as a compatibility fallback.
                 capture_ticks INTEGER GENERATED ALWAYS AS (
@@ -105,7 +108,9 @@ internal static class GalleryProjectionStore
                              json_extract(x.exif_json,'$."EXIF:DateTimeOriginal"'),
                              json_extract(x.exif_json,'$.DateTimeOriginal')) END) AS capture_date,
                 i.width AS original_width, i.height AS original_height,
-                CASE WHEN i.import_error IS NOT NULL THEN 1 ELSE 0 END AS has_import_error
+                CASE WHEN i.import_error IS NOT NULL THEN 1 ELSE 0 END AS has_import_error,
+                CASE WHEN te.image_id IS NULL THEN 0
+                    WHEN te.cache_revision=0 THEN -te.rowid ELSE te.cache_revision END AS packed_revision
             FROM gallery_projection_tiers p
             CROSS JOIN images i
             CROSS JOIN photo_folders pf ON pf.id=i.photo_folder_id
@@ -146,11 +151,20 @@ internal static class GalleryProjectionStore
                 Refresh("image_id IN (OLD.image_id,NEW.image_id)"));
             Trigger("gp_" + table + "_delete", "DELETE", table, Refresh("image_id=OLD.image_id"));
         }
-        // Packed byte locations are NOT stored here. Compaction that merely
-        // moves bytes therefore requires no projection update.
+        // A compact row carries a stable packed-content receipt, not the
+        // physical pack path. Existing rows have a distinct negative rowid;
+        // every new/replaced span gets a fresh negative 62-bit nonce.
+        // Metadata-only updates leave this identity alone. No pack bytes
+        // need reading during an index reload.
+        const string renew="""
+            UPDATE thumbnail_entries SET cache_revision=-(4611686018427387904+abs(random()%4611686018427387903))
+            WHERE image_id=NEW.image_id AND tier=NEW.tier;
+            """;
+        Trigger("gp_thumbnail_revision_insert","INSERT","thumbnail_entries",renew);
+        Trigger("gp_thumbnail_revision_update","UPDATE OF pack_file,byte_offset,byte_length,pixel_width,pixel_height","thumbnail_entries",renew);
         Trigger("gp_thumbnail_insert", "INSERT", "thumbnail_entries",
             Refresh("image_id=NEW.image_id AND tier=NEW.tier"));
-        Trigger("gp_thumbnail_update", "UPDATE OF image_id,tier,pixel_width,pixel_height,source_modified_utc_ticks", "thumbnail_entries",
+        Trigger("gp_thumbnail_update", "UPDATE OF image_id,tier,pixel_width,pixel_height,source_modified_utc_ticks,cache_revision", "thumbnail_entries",
             Refresh("(image_id=OLD.image_id AND tier=OLD.tier) OR (image_id=NEW.image_id AND tier=NEW.tier)"));
         Trigger("gp_thumbnail_delete", "DELETE", "thumbnail_entries",
             Refresh("image_id=OLD.image_id AND tier=OLD.tier"));
@@ -168,7 +182,7 @@ internal static class GalleryProjectionStore
             .Select(s => int.TryParse(s, out var tier) ? tier : 0)).Tiers;
         SynchronizeTiers(connection, tx, tiers);
         cmd.CommandText = """
-            INSERT INTO catalog_migrations(migration_key) VALUES('gallery-projection-v2');
+            INSERT INTO catalog_migrations(migration_key) VALUES('gallery-projection-v3');
             """;
         cmd.ExecuteNonQuery();
         tx.Commit();

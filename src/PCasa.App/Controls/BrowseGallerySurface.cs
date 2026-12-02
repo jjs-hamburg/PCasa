@@ -208,7 +208,8 @@ public sealed class BrowseGallerySurface : FrameworkElement
     public void SetData(
         IReadOnlyList<BrowseThumbnailIndexEntry> index,
         IReadOnlyList<PhotoFolderSummary> folders,
-        BrowseThumbnailPageCache pageCache)
+        BrowseThumbnailPageCache pageCache,
+        IReadOnlyList<BrowseThumbnailIndexEntry>? geometryEquivalentTo=null)
     {
         ArgumentNullException.ThrowIfNull(index);
         ArgumentNullException.ThrowIfNull(folders);
@@ -218,6 +219,7 @@ public sealed class BrowseGallerySurface : FrameworkElement
         // Preserve visible sections and decoded images when the index and
         // folder layout have not changed.
         var sameIndex = ReferenceEquals(_index, index);
+        var sameGeometry=geometryEquivalentTo is not null&&ReferenceEquals(_index,geometryEquivalentTo);
         var sameFolders = _folders.Count == folders.Count &&
             _folders.Zip(folders).All(pair =>
                 pair.First.Id == pair.Second.Id &&
@@ -242,7 +244,7 @@ public sealed class BrowseGallerySurface : FrameworkElement
         }
         _index = index;
         _folders = folders;
-        if (!sameIndex || !sameFolders)
+        if ((!sameIndex&&!sameGeometry) || !sameFolders)
             InvalidateLayout();
         else
             InvalidateVisual();
@@ -1037,34 +1039,41 @@ public sealed class BrowseGallerySurface : FrameworkElement
                             entry.FileName.EndsWith(".psd", StringComparison.OrdinalIgnoreCase),
                             _analyzedFaceImages.Contains(entry.ImageId));
 
-                    if (_selectedImageIds.Contains(entry.ImageId))
-                    {
-                        var selection = new Rect(
-                            imageRect.X + 1,
-                            imageRect.Y + 1,
-                            Math.Max(0, imageRect.Width - 2),
-                            Math.Max(0, imageRect.Height - 2));
-                        drawingContext.DrawRectangle(null, SelectionPen, selection);
-                    }
+                }
+                // Selection is a UI state, independent of bitmap readiness.
+                if(_selectedImageIds.Contains(entry.ImageId))
+                {
+                    var selection=new Rect(imageRect.X+1,imageRect.Y+1,
+                        Math.Max(0,imageRect.Width-2),Math.Max(0,imageRect.Height-2));
+                    drawingContext.DrawRectangle(null,SelectionPen,selection);
                 }
                 if (_showFileNames && !string.IsNullOrEmpty(entry.FileName))
                 {
-                    var caption = new FormattedText(entry.FileName,
-                        CultureInfo.CurrentUICulture, FlowDirection.LeftToRight,
-                        _boldFileNames ? BoldFilenameTypeface : RegularFilenameTypeface, _filenameFontSize, _mutedBrush, pixelsPerDip)
-                    {
-                        // Text width stays column-aligned, but the baseline
-                        // belongs to the individual image, as in Picasa.
-                        MaxTextWidth = Math.Max(1, _thumbnailWidth),
-                        MaxTextHeight = FileLabelHeight,
-                        Trimming = TextTrimming.CharacterEllipsis
-                    };
+                    var caption=GetFilenameCaption(entry.FileName,pixelsPerDip);
                     drawingContext.DrawText(caption,
                         new Point(cellX + (_thumbnailWidth - caption.Width) / 2,
                                   CaptionTop(imageRect)));
                 }
             }
         }
+    }
+
+    private readonly Dictionary<string,FormattedText> _filenameCaptions=new(StringComparer.Ordinal);
+    private (double Width,double Height,double Dpi,bool Bold,int Font,Brush Brush,string Culture)? _captionStyle;
+    private FormattedText GetFilenameCaption(string filename,double dpi)
+    {
+        var style=(_thumbnailWidth,FileLabelHeight,dpi,_boldFileNames,_filenameFontSize,
+            _mutedBrush,CultureInfo.CurrentUICulture.Name);
+        if(_captionStyle!=style)
+        {
+            _filenameCaptions.Clear();_captionStyle=style;
+        }
+        if(_filenameCaptions.TryGetValue(filename,out var existing))return existing;
+        var text=new FormattedText(filename,CultureInfo.CurrentUICulture,FlowDirection.LeftToRight,
+            _boldFileNames?BoldFilenameTypeface:RegularFilenameTypeface,_filenameFontSize,_mutedBrush,dpi)
+        {MaxTextWidth=Math.Max(1,_thumbnailWidth),MaxTextHeight=FileLabelHeight,Trimming=TextTrimming.CharacterEllipsis};
+        if(_filenameCaptions.Count>=2048)_filenameCaptions.Clear();
+        _filenameCaptions[filename]=text;return text;
     }
 
     private void DrawHoveredFilenameOverlay(DrawingContext drawingContext,
@@ -1118,6 +1127,11 @@ public sealed class BrowseGallerySurface : FrameworkElement
         drawingContext.DrawText(full, new Point(left + 6, top + 4));
     }
 
+    private static readonly Dictionary<byte,SolidColorBrush> ShadowBrushes=new byte[]{12,20,24,31,41,62,76,112,150}
+        .Distinct().ToDictionary(alpha=>alpha,alpha=>{
+            var brush=new SolidColorBrush(Color.FromArgb(alpha,0,0,0));brush.Freeze();return brush;});
+    private static readonly double[] ShadowFactors={1.8,1.4,1.0};
+
     private void DrawEdgeShadow(DrawingContext drawingContext, Rect imageRect)
     {
         // Same upper-left light direction for every strength. Each step
@@ -1128,7 +1142,7 @@ public sealed class BrowseGallerySurface : FrameworkElement
             "Stark" => (8.0, (byte)62, (byte)150),
             _ => (3.0, (byte)24, (byte)76)
         };
-        foreach (var factor in new[] { 1.8, 1.4, 1.0 })
+        foreach (var factor in ShadowFactors)
         {
             var offset = depth * factor;
             var rect = new Rect(imageRect.X + offset, imageRect.Y + offset,
@@ -1136,7 +1150,7 @@ public sealed class BrowseGallerySurface : FrameworkElement
             var alpha = factor > 1.4 ? (byte)(outerAlpha / 2)
                 : factor > 1 ? outerAlpha : coreAlpha;
             drawingContext.DrawRectangle(
-                new SolidColorBrush(Color.FromArgb(alpha, 0, 0, 0)), null, rect);
+                ShadowBrushes[alpha], null, rect);
         }
     }
 

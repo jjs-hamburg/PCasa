@@ -2228,8 +2228,9 @@ public partial class MainWindow
         // Let the selected frame render first, then coalesce rapid CTRL/
         // keyboard selections. Never publish an obsolete sidebar request.
         var version=++_selectionSidebarVersion;
-        _sidebarInfoRequests.Begin(_sidebarMode??"",_selectedImageIds);
+        _sidebarInfoRequests.Invalidate();
         ++_tagSidebarRefreshVersion;
+        ++_gpsQueryRevision;
         await Task.Delay(65);
         if(version!=_selectionSidebarVersion||_shutdownStarted||Dispatcher.HasShutdownStarted)return;
         await UpdateSidebarContentAsync();

@@ -123,6 +123,32 @@ public class TagCatalogOperations
             .Take(maximum).Select(kv => kv.Key).ToArray();
     }
 
+    public Dictionary<long,HashSet<string>> GetKeywordsForSelection(
+        IReadOnlyCollection<long> imageIds,CancellationToken token=default)
+    {
+        var result=new Dictionary<long,HashSet<string>>(imageIds.Count);
+        foreach(var id in imageIds)result[id]=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        using var db=_database.OpenConnection();
+        using var tx=db.BeginTransaction(deferred:true);
+        foreach(var batch in imageIds.Chunk(400))
+        {
+            token.ThrowIfCancellationRequested();
+            using var cmd=db.CreateCommand();cmd.Transaction=tx;
+            var parameters=batch.Select((_,i)=>"$id"+i).ToArray();
+            cmd.CommandText="SELECT image_id,keywords FROM image_tags WHERE image_id IN ("+string.Join(",",parameters)+")";
+            for(int i=0;i<batch.Length;i++)cmd.Parameters.AddWithValue(parameters[i],batch[i]);
+            using var rows=cmd.ExecuteReader();
+            while(rows.Read())
+            {
+                token.ThrowIfCancellationRequested();
+                result[rows.GetInt64(0)]=(rows.IsDBNull(1)?string.Empty:rows.GetString(1))
+                    .Split(new[]{(char)10,(char)13},StringSplitOptions.TrimEntries|StringSplitOptions.RemoveEmptyEntries)
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            }
+        }
+        return result;
+    }
+
     public string? GetKeywords(long imageId)
     {
         using var db = _database.OpenConnection();
