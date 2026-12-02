@@ -1,4 +1,7 @@
 using NetVips;
+using System.IO;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
 
 namespace PCasa.App.Services;
 
@@ -6,6 +9,48 @@ namespace PCasa.App.Services;
 // The shared decoder has no WPF dependency.
 public static class RawImageSource
 {
+    static RawImageSource()
+    {
+        VipsImageSource.HostDimensions=ReadWicDimensions;
+        VipsImageSource.HostThumbnail=LoadWicThumbnail;
+    }
+    public static void Configure() { }
+
+    private static (int Width,int Height) ReadWicDimensions(string path)
+    {
+        using var input=File.Open(path,FileMode.Open,FileAccess.Read,FileShare.Read);
+        var frame=BitmapDecoder.Create(input,BitmapCreateOptions.DelayCreation,BitmapCacheOption.None).Frames[0];
+        return (frame.PixelWidth,frame.PixelHeight);
+    }
+
+    private static Image LoadWicThumbnail(string path,int width,int height,CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        using var input=File.Open(path,FileMode.Open,FileAccess.Read,FileShare.Read);
+        var frame=BitmapDecoder.Create(input,BitmapCreateOptions.DelayCreation,BitmapCacheOption.None).Frames[0];
+        int w=frame.PixelWidth,h=frame.PixelHeight;
+        if(w<=0||h<=0)throw new FileFormatException("Invalid WIC dimensions.");
+        double scale=Math.Min(1.0,Math.Min(width/(double)w,height/(double)h));
+        input.Position=0;
+        var bitmap=new BitmapImage();
+        bitmap.BeginInit();bitmap.CacheOption=BitmapCacheOption.OnLoad;
+        if(scale<1)
+        {
+            if(w>=h)bitmap.DecodePixelWidth=Math.Max(1,(int)Math.Round(w*scale));
+            else bitmap.DecodePixelHeight=Math.Max(1,(int)Math.Round(h*scale));
+        }
+        bitmap.StreamSource=input;bitmap.EndInit();bitmap.Freeze();
+        var oriented=ExifOrientation.Apply(bitmap,input);
+        var rgb=new FormatConvertedBitmap(oriented,PixelFormats.Rgb24,null,0);
+        rgb.Freeze();
+        int stride=checked(rgb.PixelWidth*3);
+        var bytes=new byte[checked(stride*rgb.PixelHeight)];
+        rgb.CopyPixels(bytes,stride,0);
+        token.ThrowIfCancellationRequested();
+        using var pixels=Image.NewFromMemory(bytes,rgb.PixelWidth,rgb.PixelHeight,3,Enums.BandFormat.Uchar);
+        using var srgb=pixels.Copy(interpretation:Enums.Interpretation.Srgb);
+        return srgb.CopyMemory();
+    }
     public static bool IsRawPath(string path) => VipsImageSource.IsRawPath(path);
     public static bool IsPsdPath(string path) => VipsImageSource.IsPsdPath(path);
 

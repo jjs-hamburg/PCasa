@@ -181,6 +181,7 @@ public sealed class LocalDatabase
         EnsureColumn(connection, "images", "content_sha256", "BLOB NULL");
         EnsureColumn(connection, "images", "import_error", "TEXT NULL");
         EnsureColumn(connection, "images", "import_attempt_utc", "TEXT NULL");
+        EnsureColumn(connection, "images", "import_decoder_revision", "INTEGER NOT NULL DEFAULT 0");
 
         // One metadata row per photo, deleted by the existing image FK.
         // The complete EXIF JSON is kept alongside indexed camera/GPS fields.
@@ -889,7 +890,7 @@ public sealed class LocalDatabase
     {
         using var cmd = connection.CreateCommand();
         cmd.CommandText = "PRAGMA schema_version;";
-        return "catalog-schema-ready-v10:" + Convert.ToInt64(cmd.ExecuteScalar());
+        return "catalog-schema-ready-v11:" + Convert.ToInt64(cmd.ExecuteScalar());
     }
 
     private static bool HasCurrentSchema(SqliteConnection connection)

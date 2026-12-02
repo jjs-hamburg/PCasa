@@ -5,7 +5,8 @@ namespace PCasa.App.Services;
 
 public sealed class ThumbnailCache : VipsThumbnailCache, IFolderImportMedia
 {
-    public ThumbnailCache() : base(PsdCompositePreview.GetDimensions, WritePlaceholder) { }
+    public ThumbnailCache() : base(PsdCompositePreview.GetDimensions, WritePlaceholder)
+        => RawImageSource.Configure();
 
     bool IFolderImportMedia.IsRawPath(string path) => RawImageSource.IsRawPath(path);
 
@@ -20,7 +21,8 @@ public sealed class ThumbnailCache : VipsThumbnailCache, IFolderImportMedia
         => PCasa.App.Data.ImageTagRepository.ReadKeywords(path);
 
     bool IFolderImportMedia.IsDecodeFailure(Exception exception)
-        => exception is VipsException;
+        => exception is VipsException or NotSupportedException or FileFormatException
+            or System.Runtime.InteropServices.COMException;
 
     // Preserve the Windows JPEG encoder and its existing output.
     private static void WritePlaceholder(string temporary, byte[] pixels, int size,

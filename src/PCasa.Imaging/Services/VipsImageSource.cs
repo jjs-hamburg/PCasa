@@ -44,6 +44,27 @@ public static class VipsImageSource
 {
     public static bool IsRawPath(string path) => CatalogMediaFormats.IsRawPath(path);
 
+    // Optional host decoder, injected by Windows composition. The portable
+    // imaging assembly remains free of WPF and new native dependencies.
+    public static Func<string,(int Width,int Height)>? HostDimensions { private get; set; }
+    public static Func<string,int,int,CancellationToken,Image>? HostThumbnail { private get; set; }
+    private static bool CanUseHost(string path)=>Path.GetExtension(path).ToLowerInvariant()
+        is ".bmp" or ".jpg" or ".jpeg" or ".png" or ".gif" or ".tif" or ".tiff";
+
+    public static (int Width,int Height) ReadDimensions(string path)
+    {
+        NativeImageCachePolicy.EnsureConfigured();
+        if(HostDimensions is { } bmp&&Path.GetExtension(path).Equals(".bmp",StringComparison.OrdinalIgnoreCase))
+            return bmp(path);
+        try
+        {
+            using var header=Image.NewFromFile(path,access:Enums.Access.Sequential);
+            return (header.Width,header.Height);
+        }
+        catch(VipsException) when(HostDimensions is not null&&CanUseHost(path))
+        {return HostDimensions!(path);}
+    }
+
     public static bool IsPsdPath(string path) =>
         Path.GetExtension(path).Equals(".psd", StringComparison.OrdinalIgnoreCase);
 
@@ -88,15 +109,45 @@ public static class VipsImageSource
     {
         token.ThrowIfCancellationRequested();
         NativeImageCachePolicy.EnsureConfigured();
-        if (!IsRawPath(originalPath))
-            return Image.Thumbnail(renderedPath, width, height: height,
-                size: Enums.Size.Down);
+        if(!IsRawPath(originalPath))
+        {
+            var host=HostThumbnail;
+            if(host is not null&&Path.GetExtension(renderedPath).Equals(".bmp",StringComparison.OrdinalIgnoreCase))
+                return host(renderedPath,width,height,token);
+            if(host is null||!CanUseHost(renderedPath))
+                return Image.Thumbnail(renderedPath,width,height:height,size:Enums.Size.Down);
+            try
+            {
+                // A header or lazy pipeline alone is not proof of decoding.
+                // Evaluate the bounded thumbnail inside the fallback boundary.
+                using var native=Image.Thumbnail(renderedPath,width,height:height,size:Enums.Size.Down);
+                native.SetProgress(new Progress<int>(_=>{}),token);
+                return native.CopyMemory();
+            }
+            catch(VipsException)
+            {
+                token.ThrowIfCancellationRequested();
+                return host(renderedPath,width,height,token);
+            }
+        }
 
-        var orientation = GetRawOrientation(originalPath, token);
-        using var pixels = Image.Thumbnail(renderedPath, width, height: height,
-            size: Enums.Size.Down, noRotate: true);
-        token.ThrowIfCancellationRequested();
-        return ApplyOrientation(pixels, orientation);
+        Image DecodeRaw(string path)
+        {
+            var orientation=GetRawOrientation(originalPath,token);
+            using var pixels=Image.Thumbnail(path,width,height:height,size:Enums.Size.Down,noRotate:true);
+            pixels.SetProgress(new Progress<int>(_=>{}),token);
+            using var oriented=ApplyOrientation(pixels,orientation);
+            oriented.SetProgress(new Progress<int>(_=>{}),token);
+            var resident=oriented.CopyMemory();
+            if(token.IsCancellationRequested){resident.Dispose();token.ThrowIfCancellationRequested();}
+            return resident;
+        }
+        try{return DecodeRaw(renderedPath);}
+        catch(VipsException) when(string.Equals(renderedPath,originalPath,StringComparison.OrdinalIgnoreCase))
+        {
+            token.ThrowIfCancellationRequested();
+            return DecodeRaw(ExtractEmbeddedPreview(originalPath,token));
+        }
     }
 
     public static int GetRawOrientation(string path,

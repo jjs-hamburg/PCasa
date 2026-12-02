@@ -51,5 +51,5 @@ public sealed class PortableImportMedia : VipsThumbnailCache, IFolderImportMedia
         }
     }
 
-    public bool IsDecodeFailure(Exception exception) => exception is VipsException;
+    public bool IsDecodeFailure(Exception exception) => exception is VipsException or NotSupportedException;
 }

@@ -12,7 +12,7 @@ public sealed record CatalogInventoryCheckResult(
 // no dependency on an image decoder, ExifTool or either thumbnail store.
 public sealed class CatalogInventoryCheck(LocalDatabase database)
 {
-    internal sealed record FileStamp(long Size, long Modified, long? Created);
+    internal sealed record FileStamp(long Size,long Modified,long? Created,bool NeedsDecoderRetry=false);
 
     // One directory's LOCAL catalog stamps. No source-file opens, thumbnail
     // probes, EXIF queries or per-image SQL lookups in the detection stage.
@@ -23,7 +23,8 @@ public sealed class CatalogInventoryCheck(LocalDatabase database)
         using var db = database.OpenConnection();
         using var cmd = db.CreateCommand();
         cmd.CommandText = """
-            SELECT i.local_path,i.file_size,i.modified_utc_ticks,i.created_utc_ticks
+            SELECT i.local_path,i.file_size,i.modified_utc_ticks,i.created_utc_ticks,
+                   i.import_error IS NOT NULL AND i.import_decoder_revision<1
             FROM photo_folders f JOIN images i ON i.photo_folder_id=f.id
             WHERE f.monitored_folder_id=$id AND f.local_path=$path COLLATE NOCASE
               AND i.folder_id=$id;
@@ -34,8 +35,11 @@ public sealed class CatalogInventoryCheck(LocalDatabase database)
         while (reader.Read())
         {
             token.ThrowIfCancellationRequested();
-            known[reader.GetString(0)] = new FileStamp(reader.GetInt64(1),
-                reader.GetInt64(2), reader.IsDBNull(3) ? null : reader.GetInt64(3));
+            var path=reader.GetString(0);
+            bool retry=reader.GetBoolean(4)&&(Path.GetExtension(path).ToLowerInvariant()
+                is ".bmp" or ".jpg" or ".jpeg" || CatalogMediaFormats.IsRawPath(path));
+            known[path] = new FileStamp(reader.GetInt64(1),
+                reader.GetInt64(2), reader.IsDBNull(3) ? null : reader.GetInt64(3),retry);
         }
         return known;
     }
@@ -45,7 +49,7 @@ public sealed class CatalogInventoryCheck(LocalDatabase database)
             entry.CreationTimeUtc.Ticks != created;
 
     internal static bool IsChanged(MonitoredFolder root, FileStamp old, FileInfo entry)
-        => old.Size != entry.Length || old.Modified != entry.LastWriteTimeUtc.Ticks ||
+        => old.NeedsDecoderRetry||old.Size != entry.Length || old.Modified != entry.LastWriteTimeUtc.Ticks ||
             CreationChanged(root, old, entry);
 
     internal sealed record Difference(string Path, bool IsNew, bool ForceExifRefresh);
@@ -160,7 +164,7 @@ public sealed class CatalogInventoryCheck(LocalDatabase database)
                         try
                         {
                             if (IsChanged(root, old, file))
-                                difference = new Difference(path, false, CreationChanged(root, old, file));
+                                difference = new Difference(path,false,old.NeedsDecoderRetry||CreationChanged(root,old,file));
                         }
                         finally { stamps += Stopwatch.GetTimestamp() - stampStart; }
                     }
@@ -297,7 +301,7 @@ public sealed class CatalogInventoryCheck(LocalDatabase database)
                         state.Checked++;
                         if(!state.Remaining.Remove(file.FullName,out var old)||IsChanged(root,old,file))
                             state.Changes.Add(new BackgroundFolderChange(root.Id,file.FullName,BackgroundFolderChangeKind.ScanFile,false,
-                                ForceExifRefresh:old is not null&&CreationChanged(root,old,file)));
+                                ForceExifRefresh:old is not null&&(old.NeedsDecoderRetry||CreationChanged(root,old,file))));
                         if(state.Checked%128==0)progress?.Invoke(count+state.Checked,directory);
                     }
                 }

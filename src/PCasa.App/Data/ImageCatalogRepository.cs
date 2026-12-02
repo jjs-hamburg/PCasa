@@ -514,7 +514,7 @@ public sealed class CatalogScanSession : IDisposable
                 width,
                 height,
                 thumbnail_path,
-                indexed_utc, import_error, import_attempt_utc, content_sha256
+                indexed_utc, import_error, import_attempt_utc, content_sha256,import_decoder_revision
             )
             VALUES (
                 $folderId,
@@ -529,7 +529,7 @@ public sealed class CatalogScanSession : IDisposable
                 $width,
                 $height,
                 $thumbnailPath,
-                $indexedUtc, $importError, $indexedUtc, $contentSha256
+                $indexedUtc, $importError, $indexedUtc, $contentSha256,1
             )
             ON CONFLICT(canonical_path) DO UPDATE SET
                 folder_id = excluded.folder_id,
@@ -546,7 +546,8 @@ public sealed class CatalogScanSession : IDisposable
                 indexed_utc = excluded.indexed_utc,
                 import_error = excluded.import_error,
                 import_attempt_utc = excluded.import_attempt_utc,
-                content_sha256 = excluded.content_sha256;
+                content_sha256 = excluded.content_sha256,
+                import_decoder_revision=excluded.import_decoder_revision;
             """;
 
         _upsert.Parameters.Add("$folderId", SqliteType.Integer);

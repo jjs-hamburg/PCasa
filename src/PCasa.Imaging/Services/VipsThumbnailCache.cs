@@ -45,7 +45,7 @@ public class VipsThumbnailCache : IFaceImportMedia
         if (File.Exists(cachePath))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            using var header = Image.NewFromFile(sourcePath, access: Enums.Access.Sequential);
+            var header = VipsImageSource.ReadDimensions(sourcePath);
             cancellationToken.ThrowIfCancellationRequested();
             var rotated = rawSource && VipsImageSource.GetRawOrientation(originalSourcePath)
                 is 5 or 6 or 7 or 8;
@@ -66,7 +66,7 @@ public class VipsThumbnailCache : IFaceImportMedia
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
-            using var header = Image.NewFromFile(sourcePath, access: Enums.Access.Sequential);
+            var header = VipsImageSource.ReadDimensions(sourcePath);
             cancellationToken.ThrowIfCancellationRequested();
             var rotated = rawSource && VipsImageSource.GetRawOrientation(originalSourcePath)
                 is 5 or 6 or 7 or 8;
@@ -124,7 +124,7 @@ public class VipsThumbnailCache : IFaceImportMedia
     {
         token.ThrowIfCancellationRequested();
         NativeImageCachePolicy.EnsureConfigured();
-        using var header=Image.NewFromFile(sourcePath,access:Enums.Access.Sequential);
+        var header=VipsImageSource.ReadDimensions(sourcePath);
         var width=header.Width;
         var height=header.Height;
         using var resident=VipsFacePixels.Load(sourcePath,originalSourcePath,token);
