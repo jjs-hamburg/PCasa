@@ -1180,10 +1180,16 @@ internal static class Program
             var chosen = System.IO.Path.GetFileName(textures[0]);
             ConfigureAppearance(dlg =>
             {
-                var tile = Descendants<Button>(dlg).FirstOrDefault(button =>
+                // Texture previews are decoded asynchronously to keep the
+                // appearance dialog responsive. Wait for the actual decoded
+                // swatch, then exercise the same one-click persistence path.
+                Button? FindTile() => Descendants<Button>(dlg).FirstOrDefault(button =>
                     button.Tag is string name &&
-                    string.Equals(name, chosen, StringComparison.OrdinalIgnoreCase))
-                    ?? throw new Exception("Texture filmstrip has no JPG tile.");
+                    string.Equals(name, chosen, StringComparison.OrdinalIgnoreCase) &&
+                    button.Content is Border { Child: Image { Source: BitmapSource } });
+                Until(dlg, () => FindTile() is not null,
+                    "Texture filmstrip has no decoded JPG tile.");
+                var tile = FindTile() ?? throw new Exception("Decoded JPG tile disappeared.");
                 tile.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, tile));
             });
             if (window.FindName("GalleryBackgroundTextureMenu") is not null ||
