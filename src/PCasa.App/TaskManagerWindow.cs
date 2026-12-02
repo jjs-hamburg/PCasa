@@ -184,7 +184,7 @@ public sealed class TaskManagerWindow : Window
             foreach(var button in new[]{_up,_down,_startNow,_pauseResume,_delete})
             {
                 var item=new MenuItem{Header=button.Content,IsEnabled=button.IsEnabled};
-                item.Click+=(_,_)=>button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent,button));
+                item.Click+=(_,_)=>button.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent,button));
                 menu.Items.Add(item);
             }
         };
