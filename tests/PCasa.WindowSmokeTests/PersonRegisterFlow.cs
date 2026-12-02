@@ -106,6 +106,28 @@ internal static class PersonRegisterFlow
                 throw new Exception("Review tiles must have a fixed common height.");
             var count=(TextBlock)type.GetField("_count",flags)!.GetValue(panel)!;
             if(count.Text!=2.ToString("N0"))throw new Exception("Review footer must show total tiles, not selected tiles.");
+            // The suggested identity owns a direct checkmark action,
+            // independent of the context menu and without a name dialog.
+            var suggested=tiles.Children.OfType<ToggleButton>().Single(x=>Equals(x.Tag,known));
+            var portrait=(Grid)((DockPanel)suggested.Content).Children[0];
+            var acceptProposal=portrait.Children.OfType<Button>().Single(x=>Equals(x.Content,"✓"));
+            long accepted=0;
+            Func<FacePersonFilter.Tile,Task> acceptedHandler=person=>{accepted=person.PersonId;return Task.CompletedTask;};
+            var confirmEvent=type.GetEvent("ConfirmReviewRequested")!;
+            confirmEvent.AddEventHandler(panel,acceptedHandler);
+            acceptProposal.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            PumpUntil(()=>accepted==known,"One-click confirmation did not invoke the proposed identity.");
+            confirmEvent.RemoveEventHandler(panel,acceptedHandler);
+            var pickerType=typeof(MainWindow).Assembly.GetType("PCasa.App.FaceGroupNameWindow")!;
+            var picker=(Window)Activator.CreateInstance(pickerType,new object?[]{db,"Anna",true})!;
+            picker.Owner=host;
+            picker.Loaded+=(_,_)=>picker.Dispatcher.BeginInvoke(new Action(()=>{
+                var entry=(TextBox)pickerType.GetField("_tag",flags)!.GetValue(picker)!;
+                if(entry.Text!="Anna"||entry.SelectedText!="Anna")
+                    throw new Exception("Wrong-name correction must preselect the proposed tag.");
+                picker.Close();
+            }),DispatcherPriority.ContextIdle);
+            picker.ShowDialog();
             var scroll=(ScrollViewer)type.GetField("_scroll",flags)!.GetValue(panel)!;
             if(scroll.Content is not Canvas extent||!extent.Children.Contains(tiles))
                 throw new Exception("Review must use a continuous scrolling tile surface.");

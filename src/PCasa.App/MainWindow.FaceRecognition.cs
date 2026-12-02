@@ -269,7 +269,16 @@ public partial class MainWindow
                     if(_scheduler.GracefulShutdownRequested)
                         throw new OperationCanceledException(token);
                 });
-            regrouping.SuggestBatch(token);
+            // A single durable recipe owns the whole pass. Its database
+            // reference/candidate cursors are checkpointed per batch.
+            // Cooperative yield keeps the same task and does not replay a
+            // committed comparison. No full gallery badge refresh per batch.
+            while(regrouping.SuggestionsNeeded())
+            {
+                token.ThrowIfCancellationRequested();
+                if(_scheduler.GracefulShutdownRequested)throw new OperationCanceledException(token);
+                regrouping.SuggestBatch(token);
+            }
             return Task.CompletedTask;
         });
         return package;
@@ -307,7 +316,15 @@ public partial class MainWindow
 
     private async Task FinishFaceRegroupAsync(string key,Task completion)
     {
-        await FinishFacePresentationAsync(key,completion);
+        try{await completion;}
+        catch(OperationCanceledException){}
+        catch(Exception ex){PCasaDiagnostics.Write("Face.RegroupPresentation",ex);}
+        finally
+        {
+            if(!Dispatcher.HasShutdownStarted)EndVisibleManualOperation(key);
+        }
+        // Regrouping changes memberships, not analysis status or folder
+        // policy. Its commit notifications already refresh the people list.
         if(completion.IsCompletedSuccessfully&&!_shutdownStarted)await AdmitFaceRegroupAsync();
     }
 

@@ -1663,9 +1663,10 @@ public partial class MainWindow
         try
         {
             if(!_peopleWorkspace||_peopleRegister is null)return;
+            var version=++_peopleSelectionVersion;
             _personFilterIds.Clear();_personFilterIds.UnionWith(_peopleRegister.Selection);
             await ApplyTagFilterAsync(preserveFaceAnchor:true);
-            if(_viewerOpen||!_peopleWorkspace)return;
+            if(_viewerOpen||!_peopleWorkspace||version!=_peopleSelectionVersion)return;
             var valid=_displayedBrowseIndex.Select(x=>x.ImageId).ToHashSet();
             _selectedImageIds.Clear();_selectedImageIds.UnionWith(selection.Where(valid.Contains));
             ApplyGallerySelection();

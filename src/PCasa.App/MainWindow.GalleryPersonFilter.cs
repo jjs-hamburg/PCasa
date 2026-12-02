@@ -84,6 +84,9 @@ internal sealed class PersonRegisterPanel : UserControl
     public event Func<FacePersonFilter.Tile,Task>? ConfirmReviewRequested;
     private int _openTileMenus;
     private bool _refreshAfterMenu;
+    private double _visibleTileOffset;
+    private bool _hiddenNeedsRefresh;
+    private bool _restoringVisibility;
     private readonly HashSet<long> _reviewSelection=new();
     private readonly HashSet<long> _registerSelection=new();
     private long? _registerAnchor;
@@ -133,7 +136,7 @@ internal sealed class PersonRegisterPanel : UserControl
 
     private void RealizeTiles(double? requestedOffset=null,bool force=false)
     {
-        if(_closed||_realizingTiles||_openTileMenus>0||(_restoringTiles&&!force))return;
+        if(_closed||!IsVisible||_realizingTiles||_openTileMenus>0||(_restoringTiles&&!force))return;
         _realizingTiles=true;
         try
         {
@@ -305,7 +308,31 @@ internal sealed class PersonRegisterPanel : UserControl
         _next.Click+=(_,_)=>_scroll.PageDown();
         _last.Click+=(_,_)=>_scroll.ScrollToEnd();
         _scroll.Content=_tileExtent;
-        _scroll.ScrollChanged+=(_,_)=>{SyncNav();RealizeTiles();};
+        _scroll.ScrollChanged+=(_,_)=>{
+            if(!IsVisible||_restoringVisibility)return;
+            _visibleTileOffset=_scroll.VerticalOffset;
+            SyncNav();RealizeTiles();
+        };
+        // The viewer temporarily hides the left gallery panel. WPF may
+        // measure a zero viewport and reset its ScrollViewer offset then.
+        // Never treat that layout transition as a user navigation.
+        IsVisibleChanged+=(_,_)=>{
+            if(!IsVisible){_cropLoad?.Cancel();_restoringVisibility=true;return;}
+            _restoringVisibility=true;
+            _=Dispatcher.BeginInvoke(new Action(async ()=>{
+                try
+                {
+                    if(_closed||!IsVisible)return;
+                    _scroll.UpdateLayout();_scroll.ScrollToVerticalOffset(_visibleTileOffset);
+                    RealizeTiles(_visibleTileOffset,force:true);
+                    if(_hiddenNeedsRefresh)
+                    {
+                        _hiddenNeedsRefresh=false;await ReloadLettersAsync(preservePage:true);
+                    }
+                }
+                finally{_restoringVisibility=false;SyncNav();}
+            }),System.Windows.Threading.DispatcherPriority.Loaded);
+        };
         root.Children.Add(_scroll);
         DrawAlphabet();
         SyncCount();SyncNav();
@@ -337,7 +364,11 @@ internal sealed class PersonRegisterPanel : UserControl
             try
             {
                 await Task.Delay(750);
-                if(!_closed&&!_groupBusy&&IsVisible)await ReloadLettersAsync(preservePage:true);
+                if(!_closed&&!_groupBusy)
+                {
+                    if(IsVisible)await ReloadLettersAsync(preservePage:true);
+                    else _hiddenNeedsRefresh=true;
+                }
             }
             finally{Interlocked.Exchange(ref _registerRefreshQueued,0);}
         }),System.Windows.Threading.DispatcherPriority.Background);
@@ -476,7 +507,7 @@ internal sealed class PersonRegisterPanel : UserControl
                 return result.DistinctBy(x=>x.PersonId).ToArray();
             },token);
             if(token.IsCancellationRequested||_closed)return;
-            double offsetBefore=same?_scroll.VerticalOffset:0;
+            double offsetBefore=same?(_restoringVisibility||!IsVisible?_visibleTileOffset:_scroll.VerticalOffset):0;
             int oldColumns=Math.Max(1,_realizedColumns);
             int oldIndex=Math.Clamp((int)(offsetBefore/TileHeight)*oldColumns,0,_tileRows.Length);
             var oldRows=_tileRows;
@@ -499,6 +530,7 @@ internal sealed class PersonRegisterPanel : UserControl
             }
             double target=anchor>=0?anchor/TileColumns*TileHeight+relative:offsetBefore;
             target=Math.Clamp(target,0,Math.Max(0,_tileExtent.Height-_scroll.ViewportHeight));
+            _visibleTileOffset=target;
             _scroll.ScrollToVerticalOffset(target);
             RealizeTiles(target,force:true);
             SyncNav();
