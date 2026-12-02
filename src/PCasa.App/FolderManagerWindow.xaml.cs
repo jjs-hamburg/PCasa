@@ -52,9 +52,21 @@ public partial class FolderManagerWindow : Window
             _catalogPhotoFolders.Where(f=>f.ImageCount>0).Select(f=>f.LocalPath));
     }
 
-    private FrameworkElement CreateFaceFolderHeader(ManagedNode node,string name)
+    // Keep the original text content (including count), checkbox
+    // semantics and accessibility separate from its optional policy glyph.
+    public static readonly DependencyProperty FaceGlyphProperty =
+        DependencyProperty.RegisterAttached("FaceGlyph",typeof(FrameworkElement),
+            typeof(FolderManagerWindow),new PropertyMetadata(null));
+    public static FrameworkElement? GetFaceGlyph(DependencyObject target)
+        => (FrameworkElement?)target.GetValue(FaceGlyphProperty);
+    public static void SetFaceGlyph(DependencyObject target,FrameworkElement? value)
+        => target.SetValue(FaceGlyphProperty,value);
+
+    private static string FolderLabel(ManagedNode node,string name)
+        => node.CatalogImageCount>0?$"{name} ({node.CatalogImageCount:N0})":name;
+
+    private FrameworkElement CreateFaceFolderGlyph(ManagedNode node)
     {
-        var row=new StackPanel{Orientation=Orientation.Horizontal};
         int state=_faceDirectoryStates.GetValueOrDefault(Path.TrimEndingDirectorySeparator(CatalogPathPolicy.NormalizeSeparators(node.LocalPath)),-1);
         var glyph=new Grid{Width=22,Height=19,Margin=new Thickness(0,0,4,0),
             VerticalAlignment=VerticalAlignment.Center,Tag="face-policy-glyph",
@@ -74,16 +86,13 @@ public partial class FolderManagerWindow : Window
             }
             if(FaceFolderIncluded(node.LocalPath))glyph.Cursor=Cursors.Hand;
         }
-        row.Children.Add(glyph);
-        row.Children.Add(new TextBlock{Text=node.CatalogImageCount>0?$"{name} ({node.CatalogImageCount:N0})":name,
-            VerticalAlignment=VerticalAlignment.Center});
-        return row;
+        return glyph;
     }
 
     private bool TryToggleFaceGlyph(CheckBox box,MouseButtonEventArgs e)
     {
-        if(box.Tag is not TreeViewItem {Tag:ManagedNode node}||box.Content is not StackPanel row||
-            row.Children[0] is not Grid glyph||glyph.Children.Count==0)return false;
+        if(box.Tag is not TreeViewItem {Tag:ManagedNode node}||
+            GetFaceGlyph(box) is not Grid glyph||glyph.Children.Count==0||!glyph.IsVisible)return false;
         var point=e.GetPosition(glyph);
         if(point.X<0||point.X>glyph.ActualWidth||point.Y<0||point.Y>glyph.ActualHeight)return false;
         if(_facePolicy is null||!FaceFolderIncluded(node.LocalPath))return true;
@@ -361,7 +370,7 @@ public partial class FolderManagerWindow : Window
 
         var checkbox = new CheckBox
         {
-            Content = CreateFaceFolderHeader(node,name),
+            Content = FolderLabel(node,name),
             VerticalAlignment = VerticalAlignment.Center,
             Padding = new Thickness(1, 0, 1, 0),
             IsChecked = DisplayIncludedState(node),
@@ -370,6 +379,7 @@ public partial class FolderManagerWindow : Window
             IsThreeState = true,
             IsEnabled = CanToggle(node)
         };
+        SetFaceGlyph(checkbox,CreateFaceFolderGlyph(node));
         checkbox.SetResourceReference(Control.ForegroundProperty, "PcasaTextBrush");
         checkbox.Style = (Style)FindResource("ManagerFolderCheckBoxStyle");
 
@@ -692,7 +702,8 @@ public partial class FolderManagerWindow : Window
             var name = node.Label ?? Path.GetFileName(
                 Path.TrimEndingDirectorySeparator(node.LocalPath));
             if (string.IsNullOrEmpty(name)) name = node.LocalPath;
-            checkBox.Content = CreateFaceFolderHeader(node,name);
+            checkBox.Content = FolderLabel(node,name);
+            SetFaceGlyph(checkBox,CreateFaceFolderGlyph(node));
             checkBox.SetResourceReference(Control.ForegroundProperty, "PcasaTextBrush");
         }
 

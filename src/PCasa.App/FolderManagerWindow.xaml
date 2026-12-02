@@ -1,5 +1,6 @@
 <Window x:Class="PCasa.App.FolderManagerWindow"
         xmlns:loc="clr-namespace:PCasa.App.Services"
+        xmlns:local="clr-namespace:PCasa.App"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="{loc:Tr Key='PCasa – Ordnermanager'}"
@@ -27,7 +28,9 @@
                                 <Rectangle x:Name="PartialMark" Width="10" Height="10"
                                            Fill="#929292" Visibility="Collapsed"/>
                             </Grid>
-                            <ContentPresenter Margin="6,0,0,0"
+                            <ContentPresenter Content="{Binding RelativeSource={RelativeSource TemplatedParent}, Path=(local:FolderManagerWindow.FaceGlyph)}"
+                                              Margin="6,0,0,0" VerticalAlignment="Center"/>
+                            <ContentPresenter ContentSource="Content"
                                               VerticalAlignment="Center"
                                               RecognizesAccessKey="False"/>
                         </StackPanel>
