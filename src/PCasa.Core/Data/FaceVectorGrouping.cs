@@ -17,8 +17,9 @@ internal static class FaceVectorGrouping
     private static int _diagnosticCount;
 
     // Conservative initial values, not measured recognition accuracy.
-    private const double MinimumCosine=0.50;
-    private const double MinimumMargin=0.03;
+    internal const double MinimumCosine=0.50;
+    internal const double MinimumMargin=0.03;
+    internal const double SuggestionScoreFloor=MinimumCosine-MinimumMargin;
     private static readonly sbyte[] Planes=CreatePlanes();
 
     private static sbyte[] CreatePlanes()

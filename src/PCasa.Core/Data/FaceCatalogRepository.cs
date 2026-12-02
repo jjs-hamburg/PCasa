@@ -89,6 +89,19 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
                 PRIMARY KEY(face_id,band));
             CREATE INDEX IF NOT EXISTS ix_face_vector_bucket
                 ON face_vector_buckets(model_key,band,bucket,face_id);
+            -- Sparse exact cosine receipts and a high-water cursor per
+            -- immutable reference observation. FK cascades invalidate
+            -- scores when the source image is reanalysed or removed.
+            CREATE TABLE IF NOT EXISTS face_named_reference_progress(
+                reference_face_id INTEGER PRIMARY KEY REFERENCES face_observations(id) ON DELETE CASCADE,
+                last_face_id INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS face_named_similarity(
+                face_id INTEGER NOT NULL REFERENCES face_observations(id) ON DELETE CASCADE,
+                reference_face_id INTEGER NOT NULL REFERENCES face_observations(id) ON DELETE CASCADE,
+                score REAL NOT NULL,
+                PRIMARY KEY(face_id,reference_face_id));
+            CREATE INDEX IF NOT EXISTS ix_face_named_similarity_reference
+                ON face_named_similarity(reference_face_id);
             CREATE TABLE IF NOT EXISTS face_rejected_assignments (
                 face_id INTEGER NOT NULL REFERENCES face_observations(id) ON DELETE CASCADE,
                 person_id INTEGER NOT NULL REFERENCES face_people(id) ON DELETE CASCADE,

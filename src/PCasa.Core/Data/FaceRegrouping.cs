@@ -10,15 +10,18 @@ namespace PCasa.App.Data;
 public sealed class FaceRegrouping(LocalDatabase database)
 {
     public const string Marker="face-grouping-alpha90-v1";
-    public const string SuggestionsMarker="face-named-suggestions-alpha95-v1";
-    private const string CursorPrefix=SuggestionsMarker+":";
-    // Invalidate in the same transaction as the manual reference change.
+    public const string SuggestionsMarker="face-named-suggestions-alpha96-v2";
+    private const string CursorPrefix=SuggestionsMarker+":resolve:";
+    private const string LimitPrefix=SuggestionsMarker+":limit:";
+
+    // Reference comparisons are immutable for the same observation IDs.
+    // Invalidation starts a new resolution pass, never erases their receipts.
     internal static void InvalidateSuggestions(SqliteConnection db,SqliteTransaction tx)
     {
         using var cmd=db.CreateCommand();cmd.Transaction=tx;
         cmd.CommandText="DELETE FROM catalog_migrations WHERE migration_key=$done OR migration_key LIKE $prefix";
         cmd.Parameters.AddWithValue("$done",SuggestionsMarker);
-        cmd.Parameters.AddWithValue("$prefix",CursorPrefix+"%");
+        cmd.Parameters.AddWithValue("$prefix",SuggestionsMarker+":%");
         cmd.ExecuteNonQuery();
     }
 
@@ -30,78 +33,162 @@ public sealed class FaceRegrouping(LocalDatabase database)
         return Convert.ToInt64(cmd.ExecuteScalar())!=0;
     }
 
-    // One bounded transaction and durable cursor. No source-image access,
-    // no regrouping of confirmed/rejected faces, no tag writes until confirmation.
+    // Only new (reference, observation) pairs receive a cosine calculation.
+    // The sparse cache retains every value capable of affecting the .50/.03
+    // decision. Ranking uses the CURRENT identities, rejection records and
+    // visibility, not a potentially stale person ID cached with the vector.
     public int SuggestBatch(CancellationToken token=default)
     {
-        const int batchSize=64;
+        const int compareBudget=256, resolveBudget=64;
         token.ThrowIfCancellationRequested();
         using var db=database.OpenConnection();using var tx=db.BeginTransaction();
-        using var cmd=db.CreateCommand();cmd.Transaction=tx;
-        cmd.CommandText="SELECT EXISTS(SELECT 1 FROM catalog_migrations WHERE migration_key=$key)";
-        cmd.Parameters.AddWithValue("$key",SuggestionsMarker);
-        if(Convert.ToInt64(cmd.ExecuteScalar())!=0)return 0;
-        cmd.Parameters.Clear();
-        cmd.CommandText="SELECT migration_key FROM catalog_migrations WHERE migration_key LIKE $prefix LIMIT 1";
-        cmd.Parameters.AddWithValue("$prefix",CursorPrefix+"%");
-        var marker=cmd.ExecuteScalar() as string;
-        long cursor=marker is not null&&long.TryParse(marker[CursorPrefix.Length..],out var position)?position:0;
-        cmd.Parameters.Clear();
-        cmd.CommandText="""
-            SELECT f.id,f.image_id,f.person_id,a.model_key,f.embedding
-              FROM face_observations f JOIN face_analysis a ON a.image_id=f.image_id
-              JOIN face_people p ON p.id=f.person_id
-             WHERE f.id>$cursor AND f.assignment_state=0 AND p.tag_key IS NULL
-               AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=f.image_id)
-               AND NOT EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=f.person_id)
-               AND a.model_key IN (SELECT DISTINCT ra.model_key
-                   FROM face_people named
-                   CROSS JOIN face_observations reference ON reference.person_id=named.id
-                   JOIN face_analysis ra ON ra.image_id=reference.image_id
-                   WHERE named.tag_key IS NOT NULL AND reference.assignment_state IN (1,2)
-                     AND NOT EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=named.id))
-             ORDER BY f.id LIMIT $limit
-            """;
-        cmd.Parameters.AddWithValue("$cursor",cursor);cmd.Parameters.AddWithValue("$limit",batchSize);
-        var work=new List<(long Id,long Image,long Person,string Model,byte[] Bytes)>();
-        using(var rows=cmd.ExecuteReader())
-            while(rows.Read())work.Add((rows.GetInt64(0),rows.GetInt64(1),rows.GetInt64(2),rows.GetString(3),(byte[])rows.GetValue(4)));
-        var changed=new HashSet<long>();int matched=0;
-        foreach(var item in work)
+        SqliteCommand Command(string sql,params (string Name,object Value)[] parameters)
+        {
+            var c=db.CreateCommand();c.Transaction=tx;c.CommandText=sql;
+            foreach(var (name,value) in parameters)c.Parameters.AddWithValue(name,value);
+            return c;
+        }
+        long ReadMarker(string prefix)
+        {
+            using var c=Command("SELECT migration_key FROM catalog_migrations WHERE migration_key LIKE $key LIMIT 1",("$key",prefix+"%"));
+            return c.ExecuteScalar() is string key&&long.TryParse(key[prefix.Length..],out var value)?value:-1;
+        }
+        void StoreMarker(string prefix,long value)
+        {
+            using var c=Command("DELETE FROM catalog_migrations WHERE migration_key LIKE $prefix; INSERT INTO catalog_migrations(migration_key) VALUES($key)",
+                ("$prefix",prefix+"%"),("$key",prefix+value.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+            c.ExecuteNonQuery();
+        }
+        using(var done=Command("SELECT EXISTS(SELECT 1 FROM catalog_migrations WHERE migration_key=$key)",("$key",SuggestionsMarker)))
+            if(Convert.ToInt64(done.ExecuteScalar())!=0)return 0;
+        long upper=ReadMarker(LimitPrefix);
+        if(upper<0)
+        {
+            using var max=Command("SELECT COALESCE(MAX(id),0) FROM face_observations");
+            upper=Convert.ToInt64(max.ExecuteScalar());StoreMarker(LimitPrefix,upper);
+        }
+        int compared=0,referenceBatches=0;
+        bool comparisonComplete=false;
+        while(compared<compareBudget&&referenceBatches<32)
         {
             token.ThrowIfCancellationRequested();
-            if(item.Bytes.Length!=1024)continue;
-            var vector=new float[256];
-            for(int i=0;i<256;i++)vector[i]=BinaryPrimitives.ReadSingleLittleEndian(item.Bytes.AsSpan(i*4,4));
-            if(vector.Any(x=>!float.IsFinite(x))||vector.All(x=>x==0))continue;
-            if(FaceVectorGrouping.ChooseOrCreate(db,tx,item.Model,item.Image,vector,token,item.Id,namedOnly:true) is not long target)continue;
-            using var update=db.CreateCommand();update.Transaction=tx;
-            update.CommandText="UPDATE face_observations SET person_id=$person WHERE id=$id AND assignment_state=0";
-            update.Parameters.AddWithValue("$person",target);update.Parameters.AddWithValue("$id",item.Id);
-            update.ExecuteNonQuery();changed.Add(item.Person);changed.Add(target);matched++;
+            long reference=0,image=0,cursor=0;string model="";byte[] bytes=[];
+            using(var next=Command("""
+                SELECT r.id,r.image_id,a.model_key,r.embedding,COALESCE(c.last_face_id,0)
+                FROM face_people p CROSS JOIN face_observations r ON r.person_id=p.id
+                JOIN face_analysis a ON a.image_id=r.image_id
+                LEFT JOIN face_named_reference_progress c ON c.reference_face_id=r.id
+                WHERE p.tag_key IS NOT NULL AND r.assignment_state IN(1,2)
+                    AND COALESCE(c.last_face_id,0)<$upper
+                    AND NOT EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=p.id)
+                    AND NOT EXISTS(SELECT 1 FROM face_reanalysis z WHERE z.image_id=r.image_id)
+                ORDER BY r.id LIMIT 1
+                """,("$upper",upper)))
+            using(var rows=next.ExecuteReader())
+                if(rows.Read()){reference=rows.GetInt64(0);image=rows.GetInt64(1);model=rows.GetString(2);bytes=(byte[])rows.GetValue(3);cursor=rows.GetInt64(4);}
+            if(reference==0){comparisonComplete=true;break;}
+            referenceBatches++;
+            int limit=compareBudget-compared;
+            var work=new List<(long Id,byte[] Bytes)>();
+            using(var read=Command("""
+                SELECT f.id,f.embedding FROM face_observations f
+                JOIN face_people p ON p.id=f.person_id JOIN face_analysis a ON a.image_id=f.image_id
+                WHERE f.id>$cursor AND f.id<=$upper AND f.image_id!=$image
+                    AND f.assignment_state=0 AND p.tag_key IS NULL AND a.model_key=$model
+                    AND NOT EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=p.id)
+                    AND NOT EXISTS(SELECT 1 FROM face_reanalysis z WHERE z.image_id=f.image_id)
+                ORDER BY f.id LIMIT $limit
+                """,("$cursor",cursor),("$upper",upper),("$image",image),("$model",model),("$limit",limit)))
+            using(var rows=read.ExecuteReader())
+                while(rows.Read()){token.ThrowIfCancellationRequested();work.Add((rows.GetInt64(0),(byte[])rows.GetValue(1)));}
+            if(bytes.Length==1024)
+            {
+                var vector=new float[256];
+                for(int i=0;i<256;i++)vector[i]=BinaryPrimitives.ReadSingleLittleEndian(bytes.AsSpan(i*4,4));
+                using var score=Command("""
+                    INSERT OR REPLACE INTO face_named_similarity(face_id,reference_face_id,score)
+                    VALUES($id,$reference,$score)
+                    """,("$reference",reference));
+                var id=score.Parameters.Add("$id",SqliteType.Integer);
+                var value=score.Parameters.Add("$score",SqliteType.Real);
+                foreach(var item in work)
+                {
+                    token.ThrowIfCancellationRequested();
+                    var cosine=FaceVectorGrouping.Cosine(vector,item.Bytes);
+                    if(cosine>=FaceVectorGrouping.SuggestionScoreFloor)
+                    {id.Value=item.Id;value.Value=cosine;score.ExecuteNonQuery();}
+                }
+            }
+            compared+=work.Count;
+            using(var save=Command("""
+                INSERT INTO face_named_reference_progress(reference_face_id,last_face_id) VALUES($ref,$cursor)
+                ON CONFLICT(reference_face_id) DO UPDATE SET last_face_id=excluded.last_face_id
+                """,("$ref",reference),("$cursor",work.Count<limit?upper:work[^1].Id)))save.ExecuteNonQuery();
         }
-        cmd.Parameters.Clear();
-        cmd.CommandText="DELETE FROM catalog_migrations WHERE migration_key LIKE $prefix";
-        cmd.Parameters.AddWithValue("$prefix",CursorPrefix+"%");
-        cmd.ExecuteNonQuery();cmd.Parameters.Clear();
-        cmd.CommandText="INSERT INTO catalog_migrations(migration_key) VALUES($key)";
-        cmd.Parameters.AddWithValue("$key",work.Count<batchSize?SuggestionsMarker:CursorPrefix+work[^1].Id.ToString(System.Globalization.CultureInfo.InvariantCulture));
-        cmd.ExecuteNonQuery();
+
+        // Do not publish a suggestion until ALL new references were compared;
+        // otherwise the first reference could win before a better competitor.
+        var changed=new HashSet<long>();int matched=0,resolved=0;
+        if(comparisonComplete)
+        {
+            long cursor=Math.Max(0,ReadMarker(CursorPrefix));
+            var candidates=new List<(long Id,long Image,long Person)>();
+            using(var read=Command("""
+                SELECT f.id,f.image_id,f.person_id FROM face_observations f JOIN face_people p ON p.id=f.person_id
+                WHERE f.id>$cursor AND f.id<=$upper AND f.assignment_state=0 AND p.tag_key IS NULL
+                    AND NOT EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=p.id)
+                    AND NOT EXISTS(SELECT 1 FROM face_reanalysis z WHERE z.image_id=f.image_id)
+                    AND EXISTS(SELECT 1 FROM face_named_similarity s WHERE s.face_id=f.id AND s.score>=$minimum)
+                ORDER BY f.id LIMIT $limit
+                """,("$cursor",cursor),("$upper",upper),("$minimum",FaceVectorGrouping.MinimumCosine),("$limit",resolveBudget)))
+            using(var rows=read.ExecuteReader())
+                while(rows.Read())candidates.Add((rows.GetInt64(0),rows.GetInt64(1),rows.GetInt64(2)));
+            foreach(var candidate in candidates)
+            {
+                token.ThrowIfCancellationRequested();resolved++;
+                var ranked=new List<(long Person,double Score)>();
+                using(var read=Command("""
+                    SELECT r.person_id,MAX(s.score) FROM face_named_similarity s
+                    JOIN face_observations r ON r.id=s.reference_face_id JOIN face_people p ON p.id=r.person_id
+                    WHERE s.face_id=$id AND r.assignment_state IN(1,2) AND p.tag_key IS NOT NULL
+                        AND r.image_id!=$image
+                        AND NOT EXISTS(SELECT 1 FROM face_reanalysis z WHERE z.image_id=r.image_id)
+                        AND NOT EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=r.person_id)
+                        AND NOT EXISTS(SELECT 1 FROM face_rejected_assignments z WHERE z.face_id=$id AND z.person_id=r.person_id)
+                        AND NOT EXISTS(SELECT 1 FROM face_observations same WHERE same.image_id=$image
+                            AND same.person_id=r.person_id AND same.assignment_state!=3)
+                    GROUP BY r.person_id ORDER BY MAX(s.score) DESC,r.person_id LIMIT 2
+                    """,("$id",candidate.Id),("$image",candidate.Image)))
+                using(var rows=read.ExecuteReader())
+                    while(rows.Read())ranked.Add((rows.GetInt64(0),rows.GetDouble(1)));
+                if(ranked.Count==0||ranked[0].Score<FaceVectorGrouping.MinimumCosine||
+                    (ranked.Count>1&&ranked[0].Score-ranked[1].Score<FaceVectorGrouping.MinimumMargin))continue;
+                using var update=Command("UPDATE face_observations SET person_id=$person WHERE id=$id AND assignment_state=0",
+                    ("$person",ranked[0].Person),("$id",candidate.Id));
+                update.ExecuteNonQuery();changed.Add(candidate.Person);changed.Add(ranked[0].Person);matched++;
+            }
+            if(candidates.Count<resolveBudget)
+            {
+                using var done=Command("""
+                    DELETE FROM catalog_migrations WHERE migration_key LIKE $prefix;
+                    INSERT INTO catalog_migrations(migration_key) VALUES($key)
+                    """,("$prefix",SuggestionsMarker+":%"),("$key",SuggestionsMarker));done.ExecuteNonQuery();
+            }
+            else StoreMarker(CursorPrefix,candidates[^1].Id);
+        }
         if(matched>0)
         {
-            cmd.Parameters.Clear();
-            cmd.CommandText="""
+            using var clear=Command("""
                 DELETE FROM face_people WHERE tag_key IS NULL
                 AND NOT EXISTS(SELECT 1 FROM face_observations f WHERE f.person_id=face_people.id)
                 AND NOT EXISTS(SELECT 1 FROM face_rejected_assignments r WHERE r.person_id=face_people.id)
                 AND NOT EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=face_people.id)
-                """;
-            cmd.ExecuteNonQuery();
+                """);clear.ExecuteNonQuery();
         }
         token.ThrowIfCancellationRequested();tx.Commit();
         if(changed.Count>0)database.NotifyFaceMembershipCommitted(changed.ToArray());
-        PCasaDiagnostics.WriteMessage("Face.NamedSuggestions",$"examined={work.Count}; suggested={matched}; cursor={cursor}");
-        return work.Count;
+        PCasaDiagnostics.WriteMessage("Face.NamedSuggestions",$"compared={compared}; referenceBatches={referenceBatches}; resolved={resolved}; suggested={matched}; upper={upper}; comparisonsComplete={comparisonComplete}");
+        return compared;
     }
 
     public bool Needed()

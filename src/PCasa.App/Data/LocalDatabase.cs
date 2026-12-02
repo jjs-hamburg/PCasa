@@ -908,10 +908,11 @@ public sealed class LocalDatabase
                 'face_folder_rules','face_policy_state','face_people',
                 'face_person_tag_opt_out','face_ignored_people','face_analysis',
                 'face_source_failures','face_reanalysis','face_observations',
-                'face_vector_buckets','face_rejected_assignments','face_external_links');
+                'face_vector_buckets','face_rejected_assignments','face_external_links',
+                'face_named_reference_progress','face_named_similarity','scan_review_frontier');
             """;
         cmd.Parameters.Clear();
-        if(Convert.ToInt32(cmd.ExecuteScalar())!=12)return false;
+        if(Convert.ToInt32(cmd.ExecuteScalar())!=15)return false;
 
         // These are the few non-schema invariants previously reseeded on
         // every launch. A restored/partially repaired catalog still gets

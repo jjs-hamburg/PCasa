@@ -282,7 +282,8 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
         using var tx=db.BeginTransaction();
         RequirePerson(db,tx,personId);
         using var cmd=Command(db,tx,ignored?"INSERT OR IGNORE INTO face_ignored_people(person_id) VALUES($id)":"DELETE FROM face_ignored_people WHERE person_id=$id",("$id",personId));
-        cmd.ExecuteNonQuery();token.ThrowIfCancellationRequested();tx.Commit();
+        cmd.ExecuteNonQuery();FaceRegrouping.InvalidateSuggestions(db,tx);
+        token.ThrowIfCancellationRequested();tx.Commit();
         database.NotifyFaceMembershipCommitted(new[]{personId});
     }
 
@@ -462,8 +463,8 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
         if(ignoreOthers)IgnoreOtherUnknownFaces(db,tx,selection.Select(s=>s.FaceId).ToArray());
         if(tagConfirmed&&(mode is Mode.Confirm or Mode.Assign))
             QueueConfirmedTags(db,tx,null,selection.Select(s=>s.FaceId).ToArray());
-        if(mode is Mode.Confirm or Mode.Assign or Mode.Reject or Mode.Restore)
-            FaceRegrouping.InvalidateSuggestions(db,tx);
+        // Ignoring a confirmed reference can also change the margin.
+        FaceRegrouping.InvalidateSuggestions(db,tx);
         token.ThrowIfCancellationRequested();
         tx.Commit();
         database.NotifyFaceMembershipCommitted(selection.Where(x=>x.ExpectedPersonId.HasValue)
