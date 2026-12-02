@@ -2071,6 +2071,41 @@ internal static class Program
         // Detected differences must survive a process exit immediately
         // after acknowledging the review, before the UI receives them.
         var epoch = folders.GetScanEpoch(root.CanonicalPath);
+        // Interrupt the actual P4 detector after a committed directory
+        // boundary and reopen with a NEW in-memory cursor. A file added to
+        // the already completed root belongs to the watcher/next round,
+        // not to a hidden re-enumeration of that directory.
+        using(var paused=new CancellationTokenSource())
+        using(var cursor=new FolderScanner.ScanResumeState())
+        {
+            try
+            {
+                new CatalogInventoryCheck(db).CheckRoot(root,generation,epoch,[],[],paused.Token,cursor,
+                    (_,path)=>
+                    {
+                        if(!string.Equals(path,FolderExclusionRules.Normalize(root.LocalPath),StringComparison.OrdinalIgnoreCase))return;
+                        using var c=db.OpenConnection();using var q=c.CreateCommand();
+                        q.CommandText="SELECT COUNT(*) FROM scan_review_frontier WHERE root_id=$id AND completed=1";
+                        q.Parameters.AddWithValue("$id",root.Id);
+                        if(Convert.ToInt32(q.ExecuteScalar())>0)paused.Cancel();
+                    });
+                throw new Exception("P4 frontier interruption was ignored.");
+            }
+            catch(OperationCanceledException) when(paused.IsCancellationRequested){}
+        }
+        var afterCheckpoint=Path.Combine(root.LocalPath,"after-review-checkpoint.jpg");
+        WriteJpeg(afterCheckpoint);
+        try
+        {
+            db.Initialize();
+            using var resumed=new FolderScanner.ScanResumeState();
+            var recovered=new CatalogInventoryCheck(db).CheckRoot(root,generation,epoch,[],[],CancellationToken.None,resumed);
+            if(recovered.CheckedFiles!=comparison.CheckedFiles||
+                !recovered.Changes.ToHashSet().SetEquals(comparison.Changes)||
+                recovered.Changes.Any(x=>x.Path==afterCheckpoint))
+                throw new Exception("P4 frontier did not resume its original directory inventory.");
+        }
+        finally{File.Delete(afterCheckpoint);}
         var beforeReceipt = verified.GetDueRootReviewIds(now);
         if (verified.CompleteRootCheck(root.Id, generation + 1, epoch,
                 comparison.Changes) is not null ||
@@ -2092,6 +2127,13 @@ internal static class Program
             comparison.Changes);
         if (committed is null || committed.Count != comparison.Changes.Count)
             throw new Exception("Completed review did not accept its discoveries.");
+        using(var c=db.OpenConnection())using(var q=c.CreateCommand())
+        {
+            q.CommandText="SELECT COUNT(*) FROM scan_review_frontier WHERE root_id=$id";
+            q.Parameters.AddWithValue("$id",root.Id);
+            if(Convert.ToInt32(q.ExecuteScalar())!=0)
+                throw new Exception("Completed review did not retire its frontier atomically.");
+        }
         db.Initialize();
         var reopenedChanges = new FolderRepository(db).GetPendingAutomaticChanges();
         if (reopenedChanges.Count != committed.Count ||

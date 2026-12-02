@@ -678,7 +678,7 @@ internal sealed class PersonRegisterPanel : UserControl
                     menu.Items.Add(ignore);
                 }
             }
-            menu.Opened+=(_,_)=>{_openTileMenus++;_load?.Cancel();};
+            menu.Opened+=(_,_)=>{_openTileMenus++;_refreshAfterMenu=true;_load?.Cancel();};
             menu.Closed+=(_,_)=>{
                 _openTileMenus=Math.Max(0,_openTileMenus-1);
                 if(_openTileMenus==0&&_refreshAfterMenu)

@@ -128,7 +128,7 @@ internal static class FaceGroupingTests
         var catalog=new FaceCatalogRepository(db);catalog.SetFolderEnabled(owner,root,true);
         var ops=new FacePersonOperations(db);
         var vector=Enumerable.Repeat(1f/16,256).ToArray();
-        for(int i=1;i<=3;i++)
+        for(int i=1;i<=4;i++)
         {
             using(var c=db.OpenConnection())using(var cmd=c.CreateCommand())
             {
@@ -141,7 +141,7 @@ internal static class FaceGroupingTests
                 cmd.Parameters.AddWithValue("$path",Path.Combine(root,i+".jpg"));cmd.Parameters.AddWithValue("$name",i+".jpg");cmd.ExecuteNonQuery();
             }
             if(!catalog.TryComplete(catalog.TryBegin(i)!,"test",new byte[32],
-                new[]{new FaceCatalogRepository.Observation(.1,.1,.3,.3,.9,vector)}))
+                new[]{new FaceCatalogRepository.Observation(.1,.1,.3,.3,.9,i==4?vector.Select(x=>-x).ToArray():vector)}))
                 throw new Exception("Failed to seed named suggestion fixture.");
             if(i==1)ops.Register("Anna","Anna",null,ops.ImageFaces(1).Single().PersonId);
         }
@@ -166,5 +166,14 @@ internal static class FaceGroupingTests
         var queue=new FacePersonFilter(db).Page("?",false,0,reviewQueue:true,limit:100);
         if(queue.Count<2||queue[0].PersonId!=known||queue[0].Tag!="Anna")
             throw new Exception("Named proposals must precede unnamed groups.");
+        var confirmed=ops.ImageFaces(1).Single();
+        ops.Confirm(new[]{new FacePersonOperations.Selection(confirmed.Id,confirmed.PersonId,confirmed.State)});
+        if(regrouping.SuggestBatch()!=0||regrouping.SuggestionsNeeded())
+            throw new Exception("Unchanged reference repeated a stored comparison.");
+        ops.Confirm(new[]{new FacePersonOperations.Selection(proposed.Id,proposed.PersonId,proposed.State)});
+        if(regrouping.SuggestBatch()!=1||regrouping.SuggestionsNeeded())
+            throw new Exception("New reference did not compare only its missing pair.");
+        if(ops.ImageFaces(4).Single().PersonId==known)
+            throw new Exception("Opposite unmatched face became a suggestion.");
     }
 }

@@ -85,6 +85,9 @@ internal static class FacePersonOperationsTests
         Check(initialFilter.Page("A",false,0,registryOnly:true,pendingOnly:true).Single().ImageCount==2,"Confirmed face leaves pending review");
         Check(initialFilter.ImageIds(new[]{named},pendingOnly:true).SetEquals(faces.Skip(1).Select(f=>f.ImageId)),
             "Pending gallery excludes confirmed photos");
+        Check(ops.SelectedFaces(new[]{1L,2L,4L},new[]{named},reviewOnly:true).Count==2&&
+            ops.SelectedFaces(new[]{1L},new[]{named},reviewOnly:true).Count==0,
+            "Direct photo assignment from review cannot target a confirmed face");
         using(var c=db.OpenConnection())using(var cmd=c.CreateCommand())
         {
             cmd.CommandText="SELECT COUNT(*) FROM pending_tag_edits WHERE image_id=1 AND tag='Anna' AND desired_present=1";

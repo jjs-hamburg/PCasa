@@ -1600,13 +1600,11 @@ public partial class MainWindow
             _ = UpdateSidebarContentAsync();
         }
         _gpsSelectionBeforeViewer = null;
+        // Do not intersect the opening selection with an intermediate,
+        // possibly empty projection. The same task fences subsequent
+        // review actions, including a context menu opened immediately.
         if(_peopleSelectionBeforeViewer is { } peopleSelection&&_peopleWorkspace)
-        {
-            var valid=_displayedBrowseIndex.Select(x=>x.ImageId).ToHashSet();
-            _selectedImageIds.Clear();_selectedImageIds.UnionWith(peopleSelection.Where(valid.Contains));
-            ApplyGallerySelection();
-            _=UpdateSidebarContentAsync();
-        }
+            _peopleSelectionTask=RestorePeopleViewerSelectionAsync(peopleSelection);
         _peopleSelectionBeforeViewer=null;
         EmptyPanel.Visibility=_displayedBrowseIndex.Count==0&&BrowseSurface.EmptyNavigationFolderId is null?Visibility.Visible:Visibility.Collapsed;
 
@@ -1629,10 +1627,7 @@ public partial class MainWindow
                 return;
             if(_peopleWorkspace&&_peopleRegister is not null)
             {
-                _personFilterIds.Clear();_personFilterIds.UnionWith(_peopleRegister.Selection);
-                try{await ApplyTagFilterAsync(preserveFaceAnchor:true);}
-                catch(OperationCanceledException){}
-                catch(Exception ex){PCasaDiagnostics.Write("Gallery.PeopleViewerReturn",ex);}
+                await _peopleSelectionTask;
                 if(_viewerOpen||navigationVersion!=_explicitGalleryNavigationVersion)return;
             }
             BrowseScrollViewer.UpdateLayout();
@@ -1662,4 +1657,23 @@ public partial class MainWindow
             Keyboard.Focus(BrowseSurface);
         }), DispatcherPriority.Loaded);
     }
+
+    private async Task RestorePeopleViewerSelectionAsync(long[] selection)
+    {
+        try
+        {
+            if(!_peopleWorkspace||_peopleRegister is null)return;
+            _personFilterIds.Clear();_personFilterIds.UnionWith(_peopleRegister.Selection);
+            await ApplyTagFilterAsync(preserveFaceAnchor:true);
+            if(_viewerOpen||!_peopleWorkspace)return;
+            var valid=_displayedBrowseIndex.Select(x=>x.ImageId).ToHashSet();
+            _selectedImageIds.Clear();_selectedImageIds.UnionWith(selection.Where(valid.Contains));
+            ApplyGallerySelection();
+            EmptyPanel.Visibility=_displayedBrowseIndex.Count==0&&BrowseSurface.EmptyNavigationFolderId is null
+                ?Visibility.Visible:Visibility.Collapsed;
+        }
+        catch(OperationCanceledException){}
+        catch(Exception ex){PCasaDiagnostics.Write("Gallery.PeopleViewerReturn",ex);}
+    }
+
 }

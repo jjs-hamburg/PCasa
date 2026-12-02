@@ -94,8 +94,7 @@ public sealed class FaceRegrouping(LocalDatabase database)
                 SELECT f.id,f.embedding FROM face_observations f
                 JOIN face_people p ON p.id=f.person_id JOIN face_analysis a ON a.image_id=f.image_id
                 WHERE f.id>$cursor AND f.id<=$upper AND f.image_id!=$image
-                    AND f.assignment_state=0 AND p.tag_key IS NULL AND a.model_key=$model
-                    AND NOT EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=p.id)
+                    AND f.assignment_state=0 AND a.model_key=$model
                     AND NOT EXISTS(SELECT 1 FROM face_reanalysis z WHERE z.image_id=f.image_id)
                 ORDER BY f.id LIMIT $limit
                 """,("$cursor",cursor),("$upper",upper),("$image",image),("$model",model),("$limit",limit)))

@@ -217,7 +217,7 @@ public sealed class CatalogInventoryCheck(LocalDatabase database)
         public void Dispose()=>Entries.Dispose();
     }
 
-    internal CatalogInventoryCheckResult CheckRoot(MonitoredFolder root,long generation,long epoch,
+    public CatalogInventoryCheckResult CheckRoot(MonitoredFolder root,long generation,long epoch,
         IReadOnlyCollection<string> exclusions,IReadOnlyCollection<string> inclusions,
         CancellationToken token,FolderScanner.ScanResumeState resume,Action<int,string>? progress=null)
     {

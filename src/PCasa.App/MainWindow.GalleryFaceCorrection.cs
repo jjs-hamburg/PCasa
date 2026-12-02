@@ -16,7 +16,8 @@ public partial class MainWindow
         {
             var exists=await Task.Run(()=>new FacePersonOperations(_database).SelectedFaces(images,people,
                 limit:1,reviewOnly:review).Count>0);
-            if(menu.IsOpen&&exists)item.Visibility=Visibility.Visible;
+            if(!_shutdownStarted&&!Dispatcher.HasShutdownStarted&&menu.Items.Contains(item)&&exists)
+                item.Visibility=Visibility.Visible;
         }
         catch(OperationCanceledException){}
         catch(Exception ex){PCasaDiagnostics.Write("Face.AssignContext",ex);}
@@ -52,7 +53,8 @@ public partial class MainWindow
             var picker=new FaceGroupNameWindow(_database,proposed,allowIgnoreOthers:true){Owner=this};
             if(picker.ShowDialog()!=true)return;
             var selections=faces.Select(x=>new FacePersonOperations.Selection(x.Id,x.PersonId,x.State)).ToArray();
-            await RunPersonGroupMutationAsync((ops,token)=>ops.AssignNamed(selections,picker.TagName,picker.GivenName,picker.FamilyName,picker.IgnoreOthers,token));
+            var tag=picker.TagName;var given=picker.GivenName;var family=picker.FamilyName;var ignore=picker.IgnoreOthers;
+            await RunPersonGroupMutationAsync((ops,token)=>ops.AssignNamed(selections,tag,given,family,ignore,token));
             await RefreshAfterGalleryFaceCorrectionAsync();
         }
         catch(OperationCanceledException){}
