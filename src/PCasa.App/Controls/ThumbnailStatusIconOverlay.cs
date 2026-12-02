@@ -40,14 +40,6 @@ internal static class ThumbnailStatusIconRenderer
             context.Pop();
             x -= 15;
         }
-        if(hasFaceAnalysis)
-        {
-            context.PushTransform(new TranslateTransform(x-1,y+1));
-            context.DrawRoundedRectangle(RawIconBrush,null,new Rect(-1,-1,13,13),2,2);
-            context.DrawGeometry(null,FaceScanPen,FaceScanGeometry);
-            context.DrawEllipse(null,FaceScanPen,new Point(5,5),2,2.6);
-            context.Pop();x-=15;
-        }
         if (hasGps)
         {
             context.PushTransform(new TranslateTransform(x, y));
@@ -55,6 +47,13 @@ internal static class ThumbnailStatusIconRenderer
             context.DrawEllipse(Brushes.White, null, new Point(4.5, 4.3), 1.6, 1.6);
             context.Pop();
             x -= 15;
+        }
+        if(hasFaceAnalysis)
+        {
+            var face = new FormattedText("👤",CultureInfo.InvariantCulture,FlowDirection.LeftToRight,
+                new Typeface("Segoe UI Symbol"),11,Brushes.White,dpi);
+            context.DrawText(face,new Point(x-1,y));
+            x-=15;
         }
         if (hasTags)
         {

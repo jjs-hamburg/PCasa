@@ -166,23 +166,10 @@ public partial class MainWindow
         if(images.Length==0)return;
         try
         {
-            string tag;string? given=null,family=null;
-            if(useRegister)
-            {
-                var picker=new GalleryPersonFilterWindow(_database,Array.Empty<long>(),_peopleRegister.ByFamilyName,
-                    singleSelection:true,namedOnly:true){Owner=this};
-                if(picker.ShowDialog()!=true||picker.Selection.Count!=1)return;
-                var names=await Task.Run(()=>new FacePersonFilter(_database).Names(picker.Selection));
-                if(!names.TryGetValue(picker.Selection.Single(),out var existing)||existing=="?")return;
-                tag=existing;
-            }
-            else
-            {
-                var dialog=new FaceGroupNameWindow(_database,sources.Length==1?person.Tag:null){Owner=this};
-                if(dialog.ShowDialog()!=true)return;
-                tag=dialog.TagName;given=dialog.GivenName;family=dialog.FamilyName;
-            }
-            await RunPersonGroupMutationAsync((ops,token)=>ops.NameSelected(sources,images,tag,given,family,token));
+            var dialog=new FaceGroupNameWindow(_database,sources.Length==1?person.Tag:null,allowIgnoreOthers:true){Owner=this};
+            if(dialog.ShowDialog()!=true)return;
+            var tag=dialog.TagName;var given=dialog.GivenName;var family=dialog.FamilyName;var ignore=dialog.IgnoreOthers;
+            await RunPersonGroupMutationAsync((ops,token)=>ops.NameSelected(sources,images,tag,given,family,token,ignore));
             await _peopleRegister.FinishReviewAsync(sources);
             await PublishPeopleSelectionAsync();
         }

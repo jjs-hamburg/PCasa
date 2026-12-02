@@ -106,7 +106,12 @@ internal sealed class PersonRegisterPanel : UserControl
     public IReadOnlyList<(long Source,long Target)> MergedGroups=>_mergedGroups;
     public bool GroupsChanged { get; private set; }
     private readonly UniformGrid _alphabet = new() { Columns = 9 };
-    private readonly UniformGrid _tiles = new() { Columns = 6, Rows = 8 };
+    private readonly UniformGrid _tiles = new() { Columns = 1 };
+    private bool _portraitLayout;
+    private void UpdateTileColumns()
+    {
+        _tiles.Columns=_portraitLayout?Math.Max(1,(int)(_tiles.ActualWidth/124)):1;
+    }
     private readonly Button _previous = new() { Content = "‹", Width = 35 };
     private readonly Button _next = new() { Content = "›", Width = 35 };
     private readonly TextBlock _count = new() { VerticalAlignment = VerticalAlignment.Center };
@@ -183,6 +188,7 @@ internal sealed class PersonRegisterPanel : UserControl
     {
         _owner=owner;_embedded=embedded;
         _tiles.Columns=1;_tiles.Rows=0;_tiles.VerticalAlignment=VerticalAlignment.Top;
+        _tiles.SizeChanged+=(_,_)=>UpdateTileColumns();
         if(embedded)_alphabet.Columns=7;
         _database=database;
         _registryOnly=registryOnly;
@@ -350,7 +356,7 @@ internal sealed class PersonRegisterPanel : UserControl
         if(letter is null)return;
         bool portraits=letter=="?";
         bool review=portraits&&_embedded&&!_ignoredPeopleOnly;
-        _tiles.Columns=portraits?(_embedded?2:4):1;
+        _portraitLayout=portraits;UpdateTileColumns();
         try
         {
             var page=await Task.Run(()=>
@@ -387,7 +393,7 @@ internal sealed class PersonRegisterPanel : UserControl
                             HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center});
                     else
                         portrait.Children.Add(new TextBlock{Text="?",FontSize=30,VerticalAlignment=VerticalAlignment.Center,TextAlignment=TextAlignment.Center});
-                    var countLabel=new TextBlock{Text=(person.Tag is null?"":"✎  ")+person.ImageCount.ToString("N0"),
+                    var countLabel=new TextBlock{Text=(person.Tag is null?"":person.Tag+" · ")+person.ImageCount.ToString("N0"),TextTrimming=TextTrimming.CharacterEllipsis,
                         TextAlignment=TextAlignment.Center,FontSize=11,Padding=new Thickness(1)};
                     Grid.SetRow(countLabel,1);portrait.Children.Add(countLabel);
                     panel.Children.Add(portrait);
@@ -402,7 +408,7 @@ internal sealed class PersonRegisterPanel : UserControl
                     _embedded?_registerSelection.Contains(id):_selection.Contains(id);
                 var tile=new ToggleButton{Content=panel,Tag=person.PersonId,
                     IsChecked=Selected(person.PersonId),
-                    Height=portraits?136:22,Margin=portraits?new Thickness(2):new Thickness(0,0,0,1),
+                    Width=portraits?120:double.NaN,Height=portraits?136:22,Margin=portraits?new Thickness(2):new Thickness(0,0,0,1),
                     Padding=portraits?new Thickness(0):new Thickness(3,0,3,0),
                     HorizontalContentAlignment=HorizontalAlignment.Stretch,
                     VerticalContentAlignment=portraits?VerticalAlignment.Stretch:VerticalAlignment.Center};
@@ -481,11 +487,9 @@ internal sealed class PersonRegisterPanel : UserControl
                                 }
                                 if(NameReviewRequested is not null)await NameReviewRequested(person,useRegister);
                             }
-                            var name=new MenuItem{Header=UiLanguage.T("Name")};
-                            name.Click+=async (_,_)=>await NameReview(false);
                             var assign=new MenuItem{Header=UiLanguage.T("Person zuordnen")};
                             assign.Click+=async (_,_)=>await NameReview(true);
-                            menu.Items.Add(name);menu.Items.Add(assign);
+                            menu.Items.Add(assign);
                         }
                         if(_embedded&&!review)
                         {
@@ -493,6 +497,12 @@ internal sealed class PersonRegisterPanel : UserControl
                             {
                                 var details=new MenuItem{Header=UiLanguage.T("Name bearbeiten")};
                                 details.Click+=(_,_)=>PersonDetailsRequested?.Invoke(person.PersonId);menu.Items.Add(details);
+                            }
+                            if(person.Tag is not null)
+                            {
+                                var merge=new MenuItem{Header=UiLanguage.T("Personen zusammenführen")};
+                                merge.Click+=async (_,_)=>await MergeNamedAsync(person.PersonId);
+                                menu.Items.Add(merge);
                             }
                             var reviewMenu=new MenuItem{Header=UiLanguage.T(PendingOnly?"Zuordnung bestätigen":"Gesichter korrigieren")};
                             reviewMenu.Click+=(_,_)=>ReviewRequested?.Invoke(person.PersonId);menu.Items.Add(reviewMenu);
@@ -519,6 +529,10 @@ internal sealed class PersonRegisterPanel : UserControl
                         }
                     }
                     tile.ContextMenu=menu;
+                    tile.PreviewMouseRightButtonDown+=(_,_)=>{
+                        if(_embedded&&!Selected(person.PersonId))
+                        {ExplorerSelect(person.PersonId,review,ModifierKeys.None);SyncTiles();}
+                    };
                 }
                 _tiles.Children.Add(tile);
             }
@@ -549,6 +563,20 @@ internal sealed class PersonRegisterPanel : UserControl
             token.ThrowIfCancellationRequested();
             o.Register(tag,given,family,source);
         },null);
+    }
+
+    private async Task MergeNamedAsync(long source)
+    {
+        if(_groupBusy||_groupWrite is null)return;
+        var sources=(_registerSelection.Contains(source)?_registerSelection.ToArray():new[]{source});
+        var picker=new FaceGroupNameWindow(_database){Owner=_owner};
+        if(picker.ShowDialog()!=true)return;
+        var tag=picker.TagName;var given=picker.GivenName;var family=picker.FamilyName;
+        await CommitGroupAsync((ops,token)=>{
+            var target=ops.FindRegistered(tag)??ops.Register(tag,given,family);
+            ops.MergePeople(sources,target,token);
+        },null);
+        _registerSelection.Clear();SyncCount();SelectionChanged?.Invoke();
     }
 
     private async Task MergeGroupAsync(long source)
@@ -603,10 +631,12 @@ internal sealed class FaceGroupNameWindow : Window
     public string TagName=>_tag.Text.Trim();
     public string GivenName=>_given.Text.Trim();
     public string FamilyName=>_family.Text.Trim();
+    private readonly CheckBox _ignoreOthers=new(){Margin=new Thickness(0,0,0,8)};
+    public bool IgnoreOthers=>_ignoreOthers.IsChecked==true;
 
-    public FaceGroupNameWindow(LocalDatabase database,string? initialTag=null)
+    public FaceGroupNameWindow(LocalDatabase database,string? initialTag=null,bool allowIgnoreOthers=false)
     {
-        Title=UiLanguage.T("Person benennen");
+        Title=UiLanguage.T("Person zuordnen");
         SizeToContent=SizeToContent.Height;
         Width=380;ResizeMode=ResizeMode.NoResize;ShowInTaskbar=false;
         WindowStartupLocation=WindowStartupLocation.CenterOwner;
@@ -620,7 +650,7 @@ internal sealed class FaceGroupNameWindow : Window
             box.Margin=new Thickness(0,0,0,8);root.Children.Add(box);
         }
         Field("Tag eingeben",_tag);
-        var suggestions=new ListBox{MaxHeight=128,Visibility=Visibility.Collapsed,Margin=new Thickness(0,0,0,8)};
+        var suggestions=new ListBox{MaxHeight=220,Margin=new Thickness(0,0,0,8)};
         root.Children.Add(suggestions);
         CancellationTokenSource? load=null;
         bool applying=false,manualGiven=false,manualFamily=false,updatingNames=false;
@@ -630,7 +660,21 @@ internal sealed class FaceGroupNameWindow : Window
             applying=true;_tag.Text=value;applying=false;
             suggestions.Visibility=Visibility.Collapsed;_tag.Focus();_tag.CaretIndex=_tag.Text.Length;
         }
-        suggestions.PreviewMouseLeftButtonUp+=(_,_)=>AcceptSuggestion();
+        suggestions.MouseDoubleClick+=(_,_)=>{if(suggestions.SelectedItem is string){AcceptSuggestion();DialogResult=true;}};
+        async Task LoadNamesAsync(string query,CancellationToken token)
+        {
+            var result=await Task.Run(()=>{
+                using var db=database.OpenConnection();using var cmd=db.CreateCommand();
+                cmd.CommandText="SELECT tag FROM face_people WHERE tag_key IS NOT NULL AND instr(tag_key,$query)>0 ORDER BY tag COLLATE NOCASE LIMIT 500";
+                cmd.Parameters.AddWithValue("$query",query.ToUpperInvariant());
+                var names=new List<string>();using var rows=cmd.ExecuteReader();
+                while(rows.Read()){token.ThrowIfCancellationRequested();names.Add(rows.GetString(0));}
+                return names;
+            },token);
+            if(token.IsCancellationRequested||query!=TagName)return;
+            suggestions.ItemsSource=result;suggestions.SelectedIndex=0;
+            suggestions.Visibility=result.Count>0?Visibility.Visible:Visibility.Collapsed;
+        }
         _given.TextChanged+=(_,_)=>{if(!updatingNames)manualGiven=true;};
         _family.TextChanged+=(_,_)=>{if(!updatingNames)manualFamily=true;};
         _tag.TextChanged+=async (_,_)=>
@@ -642,15 +686,12 @@ internal sealed class FaceGroupNameWindow : Window
             updatingNames=false;
             load?.Cancel();load?.Dispose();load=null;
             suggestions.Visibility=Visibility.Collapsed;
-            if(applying||TagName.Length==0)return;
+            if(applying)return;
             var current=load=new CancellationTokenSource();var token=current.Token;var query=TagName;
             try
             {
                 await Task.Delay(150,token);
-                var result=await Task.Run(()=>new ImageTagRepository(database).SuggestExistingTags(query,8,token),token);
-                if(token.IsCancellationRequested||query!=TagName)return;
-                suggestions.ItemsSource=result;suggestions.SelectedIndex=0;
-                suggestions.Visibility=result.Count>0?Visibility.Visible:Visibility.Collapsed;
+                await LoadNamesAsync(query,token);
             }
             catch(OperationCanceledException){}
             catch(Exception ex){PCasaDiagnostics.Write("Face.NameSuggestions",ex);}
@@ -666,6 +707,11 @@ internal sealed class FaceGroupNameWindow : Window
         Closed+=(_,_)=>{load?.Cancel();load?.Dispose();};
         Field("Vorname",_given);
         Field("Nachname",_family);
+        if(allowIgnoreOthers)
+        {
+            _ignoreOthers.Content=UiLanguage.T("Alle übrigen unbekannten Gesichter auf den ausgewählten Fotos ignorieren");
+            root.Children.Add(_ignoreOthers);
+        }
         var actions=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right};
         actions.Children.Add(new Button{Content=UiLanguage.T("Abbrechen"),IsCancel=true,MinWidth=85,Margin=new Thickness(0,0,6,0)});
         var ok=new Button{Content=UiLanguage.T("OK"),IsDefault=true,MinWidth=65,IsEnabled=false};
@@ -673,6 +719,12 @@ internal sealed class FaceGroupNameWindow : Window
         _tag.TextChanged+=(_,_)=>ok.IsEnabled=TagName.Length>0;
         actions.Children.Add(ok);root.Children.Add(actions);
         if(initialTag is not null)_tag.Text=initialTag;
-        Loaded+=(_,_)=>_tag.Focus();
+        Loaded+=async (_,_)=>{
+            _tag.Focus();
+            if(initialTag is not null)return;
+            var current=load=new CancellationTokenSource();
+            try{await LoadNamesAsync("",current.Token);}catch(OperationCanceledException){}
+            catch(Exception ex){PCasaDiagnostics.Write("Face.NameSuggestions",ex);}
+        };
     }
 }

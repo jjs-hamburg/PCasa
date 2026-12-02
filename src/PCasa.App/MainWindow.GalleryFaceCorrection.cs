@@ -22,7 +22,7 @@ public partial class MainWindow
             var selection=dialog.Selection.ToArray();
             if(selection.Length==0)return;
             var action=dialog.Action;
-            var target=dialog.Target;
+            var tag=dialog.TargetTag;var given=dialog.TargetGiven;var family=dialog.TargetFamily;var ignore=dialog.IgnoreOthers;
             await _scheduler.EnqueueAsync("face:correction:"+Guid.NewGuid().ToString("N"),
                 SchedulerPriority.ManualAction,token=>
                 {
@@ -34,7 +34,7 @@ public partial class MainWindow
                         case GalleryFaceCorrectionWindow.Decision.Ignore:ops.Ignore(selection,token);break;
                         case GalleryFaceCorrectionWindow.Decision.Restore:ops.RestoreIgnored(selection,token);break;
                         case GalleryFaceCorrectionWindow.Decision.Assign:
-                            if(target is long person)ops.Assign(selection,person,token);
+                            if(tag is not null)ops.AssignNamed(selection,tag,given,family,ignore,token);
                             break;
                     }
                     return Task.CompletedTask;
@@ -42,7 +42,7 @@ public partial class MainWindow
             if(!_shutdownStarted&&!Dispatcher.HasShutdownStarted)
             {
                 StartPendingTagDrain();
-                await ApplyTagFilterAsync();
+                await ApplyTagFilterAsync(preserveFaceAnchor:true);
                 if(_peopleRegister is not null)await _peopleRegister.RefreshAsync();
             }
         }
@@ -75,7 +75,10 @@ internal sealed class GalleryFaceCorrectionWindow : Window
     private CancellationTokenSource? _load;
     private bool _closed;
     public Decision Action {get;private set;}
-    public long? Target {get;private set;}
+    public string? TargetTag {get;private set;}
+    public string? TargetGiven {get;private set;}
+    public string? TargetFamily {get;private set;}
+    public bool IgnoreOthers {get;private set;}
     public IReadOnlyCollection<FacePersonOperations.Selection> Selection=>_selection.Values;
 
     public GalleryFaceCorrectionWindow(LocalDatabase database,long[] images,long[] people,bool byFamily,bool ignoredOnly=false,bool pendingOnly=false,bool allImages=false)
@@ -138,10 +141,9 @@ internal sealed class GalleryFaceCorrectionWindow : Window
         if(_selection.Count==0)return;
         if(action==Decision.Assign)
         {
-            var picker=new GalleryPersonFilterWindow(_database,Array.Empty<long>(),_byFamily,
-                singleSelection:true){Owner=this};
-            if(picker.ShowDialog()!=true||picker.Selection.Count!=1)return;
-            Target=picker.Selection.Single();
+            var picker=new FaceGroupNameWindow(_database,allowIgnoreOthers:true){Owner=this};
+            if(picker.ShowDialog()!=true)return;
+            TargetTag=picker.TagName;TargetGiven=picker.GivenName;TargetFamily=picker.FamilyName;IgnoreOthers=picker.IgnoreOthers;
         }
         Action=action;
         DialogResult=true;

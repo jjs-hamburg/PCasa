@@ -63,12 +63,11 @@ public partial class MainWindow
                 }
                 var names=new PersonRegisterNamesWindow(details){Owner=this};
                 if(names.ShowDialog()!=true)continue;
-                var given=names.GivenName;var family=names.FamilyName;
+                var given=names.GivenName;var family=names.FamilyName;var tag=names.TagName;
                 await RunPersonGroupMutationAsync((ops,token)=>
                 {
                     token.ThrowIfCancellationRequested();
-                    if(!ops.SetNameParts(id,given,family))
-                        throw new InvalidOperationException("Person no longer exists.");
+                    ops.RenamePerson(id,tag,given,family,token);
                 });
             }
         }
@@ -158,6 +157,8 @@ internal sealed class PersonRegisterDetailsWindow : Window
 
 internal sealed class PersonRegisterNamesWindow : Window
 {
+    private readonly TextBox _tag=new();
+    public string TagName=>_tag.Text.Trim();
     private readonly TextBox _given=new();
     private readonly TextBox _family=new();
     public string GivenName=>_given.Text.Trim();
@@ -173,19 +174,20 @@ internal sealed class PersonRegisterNamesWindow : Window
         SetResourceReference(ForegroundProperty,"PcasaTextBrush");
         var root=new StackPanel{Margin=new Thickness(12)};
         Content=root;
-        root.Children.Add(new TextBlock{Text=person.Tag,FontWeight=FontWeights.SemiBold,Margin=new Thickness(0,0,0,8)});
+ 
         void Field(string caption,TextBox input,string? value)
         {
             root.Children.Add(new TextBlock{Text=UiLanguage.T(caption),Margin=new Thickness(0,0,0,3)});
             input.Text=value??"";input.Margin=new Thickness(0,0,0,8);
             root.Children.Add(input);
         }
+        Field("Name",_tag,person.Tag);
         Field("Vorname",_given,person.GivenName);
         Field("Nachname",_family,person.FamilyName);
         var actions=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right};
         actions.Children.Add(new Button{Content=UiLanguage.T("Abbrechen"),IsCancel=true,MinWidth=85,Margin=new Thickness(0,0,6,0)});
         var ok=new Button{Content=UiLanguage.T("OK"),IsDefault=true,MinWidth=65};
-        ok.Click+=(_,_)=>DialogResult=true;
+        ok.Click+=(_,_)=>{if(TagName.Length>0)DialogResult=true;};
         actions.Children.Add(ok);root.Children.Add(actions);
     }
 }
