@@ -69,6 +69,44 @@ public partial class MainWindow
             _gpsNormalHeaderWidth = InfoSidebarHeader.ActualWidth;
     }
 
+    private double? PreferredLeftWidth(bool viewer)
+        => viewer ? _appearance.ViewerEditingSidebarWidth : _appearance.FolderSidebarWidth;
+
+    private void StoreLeftWidth(bool viewer,double width)
+    {
+        if(viewer)_appearance.ViewerEditingSidebarWidth=width;
+        else _appearance.FolderSidebarWidth=width;
+    }
+
+    private void ApplyFixedLeftWidth(bool showFolder,double fallbackFraction)
+    {
+        FolderSidebarColumn.MinWidth=showFolder?170:0;
+        if(!showFolder)
+        {
+            FolderSidebarColumn.Width=new GridLength(0);
+            return;
+        }
+        var preferred=PreferredLeftWidth(_viewerOpen);
+        if(preferred is not double width||!double.IsFinite(width)||width<170)
+        {
+            var total=BrowseWorkspaceGrid.ActualWidth;
+            if(total<=0)
+            {
+                // Initial WPF measure: the first SizeChanged event migrates
+                // the saved fraction, independently of the right sidebar.
+                FolderSidebarColumn.Width=new GridLength(fallbackFraction,GridUnitType.Star);
+                return;
+            }
+            width=Math.Max(170,(total-5)*fallbackFraction);
+            StoreLeftWidth(_viewerOpen,width);
+        }
+        // Keep the requested width for future restores even if a temporarily
+        // tiny window cannot fit it. Right-panel visibility never affects it.
+        var max=BrowseWorkspaceGrid.ActualWidth>0
+            ? Math.Max(170,BrowseWorkspaceGrid.ActualWidth-250):width;
+        FolderSidebarColumn.Width=new GridLength(Math.Min(width,max));
+    }
+
     private void ApplyWorkspaceLayout()
     {
         if (!_workspaceLayoutReady) return;
@@ -98,9 +136,7 @@ public partial class MainWindow
         sidebarFraction = Math.Min(sidebarFraction, 0.78 - folderFraction);
         var galleryFraction = 1 - folderFraction - sidebarFraction;
 
-        FolderSidebarColumn.MinWidth = showFolder ? 170 : 0;
-        FolderSidebarColumn.Width = showFolder
-            ? new GridLength(folderFraction, GridUnitType.Star) : new GridLength(0);
+        ApplyFixedLeftWidth(showFolder,folderFraction);
         FolderSidebarDividerColumn.Width = new GridLength(showFolder ? 5 : 0);
         FolderSidebarPanel.Visibility = showFolder ? Visibility.Visible : Visibility.Collapsed;
         FolderSidebarSplitter.Visibility = showFolder ? Visibility.Visible : Visibility.Collapsed;
@@ -228,6 +264,13 @@ public partial class MainWindow
 
     private void BrowseWorkspace_SizeChanged(object sender, SizeChangedEventArgs e)
     {
+        if(_workspaceLayoutReady&&FolderSidebarPanel.Visibility==Visibility.Visible)
+        {
+            var fraction=_viewerOpen
+                ? WorkspaceFraction(_appearance.ViewerEditingSidebarFraction,0.22,0.12,0.42)
+                : WorkspaceFraction(_appearance.FolderSidebarFraction,0.22,0.12,0.42);
+            ApplyFixedLeftWidth(true,fraction);
+        }
         UpdateSearchFolderToolbarWidth();
         if (_gpsFullscreen && _sidebarMode == "GPS")
             UpdateGpsPhotoOverlayPlacement();
@@ -286,14 +329,15 @@ public partial class MainWindow
     private void WorkspaceSplitter_DragCompleted(object sender, DragCompletedEventArgs e)
     {
         CaptureGpsControlPlacement();
-        // One proportion owner for both WPF splitters; persist ratios, never
-        // the temporary pixel widths GridSplitter uses during a drag.
+        // Each divider owns only its adjacent sidebar preference. In
+        // particular a right-side drag must never save a new left width.
         var denominator = FolderSidebarColumn.ActualWidth +
             GalleryWorkspaceColumn.ActualWidth + InfoSidebarColumn.ActualWidth;
         if (denominator > 0 && !_gpsFullscreen)
         {
-            if (FolderSidebarPanel.IsVisible)
+            if (ReferenceEquals(sender,FolderSidebarSplitter)&&FolderSidebarPanel.IsVisible)
             {
+                StoreLeftWidth(_viewerOpen,FolderSidebarColumn.ActualWidth);
                 var widthFraction = Math.Clamp(
                     FolderSidebarColumn.ActualWidth / denominator, 0.12, 0.42);
                 if (_viewerOpen)
@@ -301,7 +345,7 @@ public partial class MainWindow
                 else
                     _appearance.FolderSidebarFraction = widthFraction;
             }
-            if (_sidebarMode is not null)
+            if (ReferenceEquals(sender,InfoSidebarSplitter)&&_sidebarMode is not null)
             {
                 var widthFraction = InfoSidebarColumn.ActualWidth / denominator;
                 if (_sidebarMode == "GPS" && _gpsExpanded)
