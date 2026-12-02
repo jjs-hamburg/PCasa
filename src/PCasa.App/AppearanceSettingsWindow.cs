@@ -456,17 +456,31 @@ public sealed class AppearanceSettingsWindow : Window
         DialogResult = true;
     }
 
+    private bool _previewQueued;
+    private AppearanceDialogValues? _lastPreview;
     private void PublishPreview()
     {
-        if (!IsLoaded) return;
-        try
+        if (!IsLoaded || _previewQueued) return;
+        _previewQueued=true;
+        // A radio transition raises both Unchecked and Checked. A global
+        // Fluent theme change invalidates control templates; never do it
+        // inside that routed event (or while the caller is using the tree).
+        _=Dispatcher.BeginInvoke(new Action(() =>
         {
-            var old = Values;
-            CaptureValues();
-            if(Values!=old)PreviewChanged?.Invoke(Values);
-            Values = old;
-        }
-        catch (Exception ex) { PCasaDiagnostics.Write("Appearance.LivePreview", ex); }
+            _previewQueued=false;
+            if(!IsVisible)return;
+            var committed=Values;
+            try
+            {
+                CaptureValues();
+                var candidate=Values;
+                if(candidate==(_lastPreview??committed))return;
+                PreviewChanged?.Invoke(candidate);
+                _lastPreview=candidate;
+            }
+            catch(Exception ex){PCasaDiagnostics.Write("Appearance.LivePreview",ex);}
+            finally{Values=committed;}
+        }),System.Windows.Threading.DispatcherPriority.Background);
     }
 
     private void CaptureValues()
