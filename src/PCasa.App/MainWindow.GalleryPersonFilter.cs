@@ -116,6 +116,16 @@ internal sealed class PersonRegisterPanel : UserControl
     private readonly Button _next = new() { Content = "›", Width = 35 };
     private readonly TextBlock _count = new() { VerticalAlignment = VerticalAlignment.Center };
     private readonly TextBlock _page = new() { VerticalAlignment = VerticalAlignment.Center };
+    private readonly Button _first = new() { Content = "«", Width = 35 };
+    private readonly Button _last = new() { Content = "»", Width = 35 };
+    private readonly ScrollViewer _scroll = new() { VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled };
+    private readonly Dictionary<long,(FacePersonFilter.Tile Person,Image Image,TextBlock Placeholder)> _portraits=new();
+    private CancellationTokenSource? _cropLoad;
+    private bool _restoringTiles;
+    private string? _renderedLetter;
+    private bool _renderedByFamily;
+    private bool _renderedIgnored;
+    private bool _renderedPending;
     private readonly Dictionary<string,int> _letters = new(StringComparer.Ordinal);
     private CancellationTokenSource? _load;
     private string? _letter;
@@ -157,7 +167,7 @@ internal sealed class PersonRegisterPanel : UserControl
         ClearTransient();_reviewSelection.UnionWith(remaining);
         _emptyReview=remaining.Length==0;
         _letter="?";_offset=0;
-        await ReloadLettersAsync();SyncCount();
+        await ReloadLettersAsync(preservePage:true);SyncCount();
     }
 
     private void ExplorerSelect(long id,bool review,ModifierKeys modifiers)
@@ -244,12 +254,16 @@ internal sealed class PersonRegisterPanel : UserControl
         if(!embedded){actions.Children.Add(clear);actions.Children.Add(cancel);actions.Children.Add(ok);}
         else DockPanel.SetDock(actions,Dock.Bottom);
         var nav=new StackPanel { Orientation=Orientation.Horizontal };
-        nav.Children.Add(_previous);nav.Children.Add(_page);nav.Children.Add(_next);nav.Children.Add(_count);
+        nav.Children.Add(_first);nav.Children.Add(_previous);nav.Children.Add(_next);nav.Children.Add(_last);nav.Children.Add(_count);
         footer.Children.Add(nav);
-        _page.Margin=new Thickness(7,0,7,0);_count.Margin=new Thickness(8,0,0,0);
-        _previous.Click+=async (_,_)=>{_offset=Math.Max(0,_offset-FacePersonFilter.PageSize);await LoadPageAsync();};
-        _next.Click+=async (_,_)=>{_offset+=FacePersonFilter.PageSize;await LoadPageAsync();};
-        root.Children.Add(new ScrollViewer{Content=_tiles,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled});
+        _count.Margin=new Thickness(8,0,0,0);
+        _first.Click+=(_,_)=>_scroll.ScrollToTop();
+        _previous.Click+=(_,_)=>_scroll.PageUp();
+        _next.Click+=(_,_)=>_scroll.PageDown();
+        _last.Click+=(_,_)=>_scroll.ScrollToEnd();
+        _scroll.Content=_tiles;
+        _scroll.ScrollChanged+=(_,_)=>{SyncNav();if(!_restoringTiles)_=LoadVisibleCropsAsync();};
+        root.Children.Add(_scroll);
         DrawAlphabet();
         SyncCount();SyncNav();
         // A modal filter and the embedded register share the same initial read.
@@ -262,6 +276,7 @@ internal sealed class PersonRegisterPanel : UserControl
     {
         _closed=true;_database.FaceMembershipCommitted-=OnRegisterMembershipChanged;
         _load?.Cancel();_load?.Dispose();_load=null;
+        _cropLoad?.Cancel();_cropLoad?.Dispose();_cropLoad=null;
     }
     public Task RefreshAsync()=>ReloadLettersAsync(preservePage:true);
     public async Task ReplaceSelectionAsync(IEnumerable<long> ids)
@@ -302,13 +317,11 @@ internal sealed class PersonRegisterPanel : UserControl
             if(token.IsCancellationRequested||_closed)return;
             _letters.Clear();
             foreach(var pair in letters)if(!NamedOnly||pair.Key!="?")_letters.Add(pair.Key,pair.Value);
-            if(_letter is null||!_letters.ContainsKey(_letter))
+            if(_letter is null||(!preservePage&&!_letters.ContainsKey(_letter)))
             {
                 _letter="ABCDEFGHIJKLMNOPQRSTUVWXYZ?#".Select(c=>c.ToString()).FirstOrDefault(_letters.ContainsKey);
                 _offset=0;
             }
-            else if(preservePage)
-                _offset=Math.Min(_offset,Math.Max(0,(_letters[_letter]-1)/FacePersonFilter.PageSize*FacePersonFilter.PageSize));
             else _offset=0;
             DrawAlphabet();
             await LoadPageAsync();
@@ -338,49 +351,93 @@ internal sealed class PersonRegisterPanel : UserControl
         }
     }
 
-    private void SyncCount()=>_count.Text=Selection.Count.ToString("N0");
+    private void SyncCount()=>_count.Text=(_letter is null?0:_letters.GetValueOrDefault(_letter)).ToString("N0");
 
     private void SyncNav()
     {
-        int total=_letter is not null?_letters.GetValueOrDefault(_letter):0;
-        _previous.IsEnabled=_offset>0;
-        _next.IsEnabled=_offset+FacePersonFilter.PageSize<total;
-        _page.Text=total==0?"0":$"{_offset/FacePersonFilter.PageSize+1}/{(total+FacePersonFilter.PageSize-1)/FacePersonFilter.PageSize}";
+        SyncCount();
+        _first.IsEnabled=_previous.IsEnabled=_scroll.VerticalOffset>0.5;
+        _last.IsEnabled=_next.IsEnabled=_scroll.VerticalOffset+0.5<_scroll.ScrollableHeight;
+    }
+
+    // Only decode portraits within the viewport and one adjacent row.
+    // Releasing off-screen bitmap references bounds image memory.
+    private async Task LoadVisibleCropsAsync()
+    {
+        if(_closed||_restoringTiles||!_portraitLayout||_portraits.Count==0||!IsVisible)return;
+        _cropLoad?.Cancel();_cropLoad?.Dispose();_cropLoad=new CancellationTokenSource();
+        var token=_cropLoad.Token;
+        int columns=Math.Max(1,_tiles.Columns);
+        int start=Math.Max(0,((int)(_scroll.VerticalOffset/140)-1)*columns);
+        int end=Math.Min(_tiles.Children.Count,((int)Math.Ceiling((_scroll.VerticalOffset+Math.Max(140,_scroll.ViewportHeight))/140)+1)*columns);
+        var visible=new HashSet<long>();
+        for(int i=start;i<end;i++)
+            if(_tiles.Children[i] is ToggleButton {Tag:long id})visible.Add(id);
+        foreach(var pair in _portraits)
+            if(!visible.Contains(pair.Key)&&pair.Value.Image.Source is not null)
+            {pair.Value.Image.Source=null;pair.Value.Placeholder.Visibility=Visibility.Visible;}
+        var work=visible.Where(id=>_portraits.TryGetValue(id,out var item)&&item.Image.Source is null&&item.Person.ImageId!=0)
+            .Select(id=>_portraits[id].Person).ToArray();
+        if(work.Length==0)return;
+        try
+        {
+            await Task.Delay(45,token);
+            var results=await Task.Run(()=>{
+                using var reader=new FacePreviewReader(_database);
+                var crops=new List<(long Id,BitmapSource? Bitmap)>();
+                foreach(var person in work)
+                {
+                    token.ThrowIfCancellationRequested();
+                    try{crops.Add((person.PersonId,reader.Load(person.ImageId,person.X,person.Y,person.Width,person.Height,token)));}
+                    catch(OperationCanceledException){throw;}
+                    catch(Exception ex){PCasaDiagnostics.Write("Face.FilterCrop",ex);}
+                }
+                return crops;
+            },token);
+            if(token.IsCancellationRequested||_closed)return;
+            foreach(var (id,bitmap) in results)
+                if(bitmap is not null&&_portraits.TryGetValue(id,out var item))
+                {item.Image.Source=bitmap;item.Placeholder.Visibility=Visibility.Collapsed;}
+        }
+        catch(OperationCanceledException){}
+        catch(Exception ex){PCasaDiagnostics.Write("Face.FilterCrop",ex);}
     }
 
     private async Task LoadPageAsync()
     {
         if(_closed)return;
-        var token=NewLoad();var letter=_letter;var offset=_offset;var sort=ByFamilyName;
-        _tiles.Children.Clear();SyncNav();
-        if(letter is null)return;
+        var token=NewLoad();var letter=_letter;var sort=ByFamilyName;
+        bool same=letter==_renderedLetter&&sort==_renderedByFamily&&_ignoredPeopleOnly==_renderedIgnored&&PendingOnly==_renderedPending;
         bool portraits=letter=="?";
         bool review=portraits&&_embedded&&!_ignoredPeopleOnly;
-        _portraitLayout=portraits;UpdateTileColumns();
         try
         {
-            var page=await Task.Run(()=>
+            var page=letter is null?Array.Empty<FacePersonFilter.Tile>():await Task.Run(()=>
             {
-                var people=new FacePersonFilter(_database).Page(letter,sort,offset,token,includeRegisteredWithoutFaces:true,registryOnly:false,pendingOnly:PendingOnly,ignoredPeopleOnly:_ignoredPeopleOnly,reviewQueue:_embedded);
-                using var crops=new FacePreviewReader(_database);
-                var result=new List<(FacePersonFilter.Tile Person,BitmapSource? Crop)>();
-                foreach(var person in people)
+                var filter=new FacePersonFilter(_database);
+                var result=new List<FacePersonFilter.Tile>();
+                for(int offset=0;;offset+=FacePersonFilter.PageSize)
                 {
                     token.ThrowIfCancellationRequested();
-                    BitmapSource? crop=null;
-                    try
-                    {
-                        if(portraits&&person.ImageId!=0)
-                            crop=crops.Load(person.ImageId,person.X,person.Y,person.Width,person.Height,token);
-                    }
-                    catch(OperationCanceledException){throw;}
-                    catch(Exception ex){PCasaDiagnostics.Write("Face.FilterCrop",ex);}
-                    result.Add((person,crop));
+                    var batch=filter.Page(letter,sort,offset,token,includeRegisteredWithoutFaces:true,registryOnly:false,pendingOnly:PendingOnly,ignoredPeopleOnly:_ignoredPeopleOnly,reviewQueue:_embedded);
+                    result.AddRange(batch);
+                    if(batch.Count<FacePersonFilter.PageSize)break;
                 }
-                return result;
+                return result.ToArray();
             },token);
             if(token.IsCancellationRequested||_closed)return;
-            foreach(var (person,crop) in page)
+            double offsetBefore=same?_scroll.VerticalOffset:0;
+            int oldColumns=Math.Max(1,_tiles.Columns);
+            int oldIndex=(int)(offsetBefore/(_portraitLayout?140:23))*oldColumns;
+            var oldOrder=_tiles.Children.OfType<ToggleButton>().Select(x=>(long)x.Tag).ToArray();
+            long[] anchorCandidates=same?oldOrder.Skip(oldIndex).Concat(oldOrder.Take(oldIndex).Reverse()).ToArray():Array.Empty<long>();
+            double relative=offsetBefore%(_portraitLayout?140:23);
+            _restoringTiles=true;
+            _cropLoad?.Cancel();
+            _tiles.Children.Clear();_portraits.Clear();
+            _portraitLayout=portraits;UpdateTileColumns();
+            _renderedLetter=letter;_renderedByFamily=sort;_renderedIgnored=_ignoredPeopleOnly;_renderedPending=PendingOnly;
+            foreach(var person in page)
             {
                 var panel=new DockPanel{LastChildFill=true};
                 if(portraits)
@@ -388,11 +445,10 @@ internal sealed class PersonRegisterPanel : UserControl
                     var portrait=new Grid{ClipToBounds=true};
                     portrait.RowDefinitions.Add(new RowDefinition{Height=new GridLength(1,GridUnitType.Star)});
                     portrait.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});
-                    if(crop is not null)
-                        portrait.Children.Add(new Image{Source=crop,Stretch=Stretch.Uniform,
-                            HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center});
-                    else
-                        portrait.Children.Add(new TextBlock{Text="?",FontSize=30,VerticalAlignment=VerticalAlignment.Center,TextAlignment=TextAlignment.Center});
+                    var image=new Image{Stretch=Stretch.Uniform,HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center};
+                    var placeholder=new TextBlock{Text="?",FontSize=30,VerticalAlignment=VerticalAlignment.Center,TextAlignment=TextAlignment.Center};
+                    portrait.Children.Add(image);portrait.Children.Add(placeholder);
+                    _portraits[person.PersonId]=(person,image,placeholder);
                     var countLabel=new TextBlock{Text=(person.Tag is null?"":person.Tag+" · ")+person.ImageCount.ToString("N0"),TextTrimming=TextTrimming.CharacterEllipsis,
                         TextAlignment=TextAlignment.Center,FontSize=11,Padding=new Thickness(1)};
                     Grid.SetRow(countLabel,1);portrait.Children.Add(countLabel);
@@ -507,7 +563,7 @@ internal sealed class PersonRegisterPanel : UserControl
                             var reviewMenu=new MenuItem{Header=UiLanguage.T(PendingOnly?"Zuordnung bestätigen":"Gesichter korrigieren")};
                             reviewMenu.Click+=(_,_)=>ReviewRequested?.Invoke(person.PersonId);menu.Items.Add(reviewMenu);
                         }
-                        if(!review&&person.Tag is null && crop is not null)
+                        if(!review&&person.Tag is null && person.ImageId!=0)
                         {
                             var name=new MenuItem{Header=UiLanguage.T("Person benennen")};
                             name.Click+=async (_,_)=>await NameGroupAsync(person.PersonId);
@@ -515,7 +571,7 @@ internal sealed class PersonRegisterPanel : UserControl
                             merge.Click+=async (_,_)=>await MergeGroupAsync(person.PersonId);
                             menu.Items.Add(name);menu.Items.Add(merge);
                         }
-                        if(person.FaceId!=0&&crop is not null)
+                        if(person.FaceId!=0&&person.ImageId!=0)
                         {
                             var notFace=new MenuItem{Header=UiLanguage.T("Kein Gesicht")};
                             notFace.Click+=async (_,_)=>await CommitGroupAsync((o,t)=>o.Ignore(new[]{new FacePersonOperations.Selection(person.FaceId,person.PersonId,person.State)},t),null);
@@ -536,9 +592,17 @@ internal sealed class PersonRegisterPanel : UserControl
                 }
                 _tiles.Children.Add(tile);
             }
+            _scroll.UpdateLayout();
+            var positions=page.Select((person,index)=>(person.PersonId,index)).ToDictionary(x=>x.PersonId,x=>x.index);
+            var anchor=anchorCandidates.FirstOrDefault(positions.ContainsKey);
+            double target=anchor!=0?positions[anchor]/Math.Max(1,_tiles.Columns)*(portraits?140:23)+relative:offsetBefore;
+            _scroll.ScrollToVerticalOffset(Math.Max(0,target));
+            SyncNav();
         }
         catch(OperationCanceledException){}
         catch(Exception ex){PCasaDiagnostics.Write("Face.FilterPage",ex);}
+        finally{_restoringTiles=false;}
+        await LoadVisibleCropsAsync();
     }
 
     private async Task IgnorePersonAsync(long personId,bool ignore)
@@ -608,7 +672,7 @@ internal sealed class PersonRegisterPanel : UserControl
                 if(_selection.Remove(pair.Source))_selection.Add(pair.Target);
                 SyncCount();
             }
-            await ReloadLettersAsync();
+            await ReloadLettersAsync(preservePage:true);
             RegisterChanged?.Invoke();SelectionChanged?.Invoke();
         }
         catch(OperationCanceledException){}
@@ -638,7 +702,7 @@ internal sealed class FaceGroupNameWindow : Window
     {
         Title=UiLanguage.T("Person zuordnen");
         SizeToContent=SizeToContent.Height;
-        Width=380;ResizeMode=ResizeMode.NoResize;ShowInTaskbar=false;
+        Width=520;MinWidth=440;ResizeMode=ResizeMode.CanResize;ShowInTaskbar=false;
         WindowStartupLocation=WindowStartupLocation.CenterOwner;
         SetResourceReference(BackgroundProperty,"PcasaPanelBrush");
         SetResourceReference(ForegroundProperty,"PcasaTextBrush");
@@ -709,7 +773,7 @@ internal sealed class FaceGroupNameWindow : Window
         Field("Nachname",_family);
         if(allowIgnoreOthers)
         {
-            _ignoreOthers.Content=UiLanguage.T("Alle übrigen unbekannten Gesichter auf den ausgewählten Fotos ignorieren");
+            _ignoreOthers.Content=new TextBlock{Text=UiLanguage.T("Alle übrigen unbekannten Gesichter auf den ausgewählten Fotos ignorieren"),TextWrapping=TextWrapping.Wrap,MaxWidth=450};
             root.Children.Add(_ignoreOthers);
         }
         var actions=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right};

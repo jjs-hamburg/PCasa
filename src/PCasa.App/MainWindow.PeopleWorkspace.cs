@@ -168,7 +168,28 @@ public partial class MainWindow
         {
             var dialog=new FaceGroupNameWindow(_database,sources.Length==1?person.Tag:null,allowIgnoreOthers:true){Owner=this};
             if(dialog.ShowDialog()!=true)return;
-            var tag=dialog.TagName;var given=dialog.GivenName;var family=dialog.FamilyName;var ignore=dialog.IgnoreOthers;
+            await AssignReviewSelectionAsync(dialog.TagName,dialog.GivenName,dialog.FamilyName,dialog.IgnoreOthers);
+        }
+        catch(OperationCanceledException){}
+        catch(Exception ex)
+        {
+            PCasaDiagnostics.Write("Face.NameSelection",ex);
+            if(!_shutdownStarted)PcasaDialog.Show(this,ex.Message,"PCasa",MessageBoxButton.OK,MessageBoxImage.Error);
+        }
+    }
+
+    private bool _assigningReview;
+    private async Task AssignReviewSelectionAsync(string tag,string? given=null,string? family=null,bool ignore=false)
+    {
+        if(_assigningReview)return;
+        _assigningReview=true;
+        try
+        {
+            await _peopleSelectionTask;
+            if(_shutdownStarted||_viewerOpen||_peopleRegister is null||!FaceReviewActive)return;
+            var sources=_peopleRegister.ReviewSelection.ToArray();
+            var images=_displayedBrowseIndex.Where(x=>_selectedImageIds.Contains(x.ImageId)).Select(x=>x.ImageId).ToArray();
+            if(sources.Length==0||images.Length==0)return;
             await RunPersonGroupMutationAsync((ops,token)=>ops.NameSelected(sources,images,tag,given,family,token,ignore));
             await _peopleRegister.FinishReviewAsync(sources);
             await PublishPeopleSelectionAsync();
@@ -179,6 +200,7 @@ public partial class MainWindow
             PCasaDiagnostics.Write("Face.NameSelection",ex);
             if(!_shutdownStarted)PcasaDialog.Show(this,ex.Message,"PCasa",MessageBoxButton.OK,MessageBoxImage.Error);
         }
+        finally{_assigningReview=false;}
     }
 
     private async Task RemovePersonSelectionAsync(long id)
@@ -218,7 +240,8 @@ public partial class MainWindow
     private void RenderPersonSelection(IReadOnlyDictionary<long,string> names)
     {
         if(PersonSelectionPanel is null)return;
-        PersonSelectionPanel.Visibility=names.Count>0||PeopleRegisterVisible?Visibility.Visible:Visibility.Collapsed;
+        PersonSelectionPanel.Visibility=Visibility.Collapsed;
+        if(_peopleWorkspace)return;
         PersonSelectionRows.Children.Clear();
         foreach(var pair in names.OrderBy(x=>x.Value,StringComparer.CurrentCultureIgnoreCase))
         {
@@ -273,7 +296,7 @@ public partial class MainWindow
         ApplyFolderViewVisibility();UpdateSearchFolderToolbarWidth();
         if(PeopleRegisterVisible&&_peopleRegister is not null)await _peopleRegister.RefreshAsync();
         if(PersonSelectionPanel is not null)
-            PersonSelectionPanel.Visibility=_personFilterIds.Count>0||PeopleRegisterVisible?Visibility.Visible:Visibility.Collapsed;
+            PersonSelectionPanel.Visibility=Visibility.Collapsed;
     }
 
     private void MatchingFolders_Changed(object sender,RoutedEventArgs e)

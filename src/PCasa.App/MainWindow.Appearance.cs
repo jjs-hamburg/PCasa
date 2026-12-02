@@ -542,11 +542,20 @@ public partial class MainWindow
         // Apply/OK; Cancel or X restores the last applied snapshot.
         void Preview(AppearanceDialogValues candidate, bool persist)
         {
+            bool visualChanged=candidate.Theme!=_appearance.Theme||candidate.Background!=_appearance.Background||
+                candidate.Texture!=_appearance.TextureFileName||candidate.FolderStatus!=_appearance.FolderStatusMode||
+                candidate.FileNames!=_appearance.ShowThumbnailFileNames||candidate.BoldFileNames!=_appearance.BoldThumbnailFileNames||
+                candidate.Icons!=_appearance.ShowThumbnailIcons||candidate.Shadows!=(_appearance.ShowThumbnailShadows==true)||
+                candidate.ShadowStrength!=_appearance.ThumbnailShadowStrength||candidate.CaptionSize!=_appearance.ThumbnailFilenameFontSize;
+            bool tooltipsChanged=candidate.Tooltips!=_appearance.TooltipsEnabled;
             var visibilityChanged = candidate.HideCollapsed != _appearance.HideCollapsedFolders;
             var flatVisibilityChanged = _appearance.FlatFolderView &&
                 candidate.HideCollapsedInFlat != _appearance.HideCollapsedInFlatView;
-            _pendingGalleryAnchor = originalGalleryAnchor;
-            _restoringGalleryLayoutAnchor = true;
+            if(visualChanged||visibilityChanged||flatVisibilityChanged)
+            {
+                _pendingGalleryAnchor = originalGalleryAnchor;
+                _restoringGalleryLayoutAnchor = true;
+            }
             _appearance.Theme = candidate.Theme;
             _appearance.Background = candidate.Background;
             _appearance.TextureFileName = candidate.Texture;
@@ -561,8 +570,8 @@ public partial class MainWindow
             _appearance.ThumbnailShadowStrength = candidate.ShadowStrength;
             _appearance.TooltipsEnabled = candidate.Tooltips;
             _appearance.ThumbnailFilenameFontSize = candidate.CaptionSize;
-            ApplyAppearance();
-            ApplyTooltipSetting();
+            if(visualChanged)ApplyAppearance();
+            if(tooltipsChanged)ApplyTooltipSetting();
             if (visibilityChanged)
             {
                 UpdateGalleryFolderVisibility();
@@ -570,12 +579,11 @@ public partial class MainWindow
             }
             if (flatVisibilityChanged)
                 RefreshFlatFolderList();
-            RestoreAppearanceGalleryAnchor(originalGalleryAnchor,
-                originalGalleryOffset, originalNavigationVersion, originalActiveFolderId);
-            _ = Dispatcher.BeginInvoke(new Action(() =>
-                RestoreAppearanceGalleryAnchor(originalGalleryAnchor,
-                    originalGalleryOffset, originalNavigationVersion, originalActiveFolderId)),
-                System.Windows.Threading.DispatcherPriority.Loaded);
+            if(visualChanged||visibilityChanged||flatVisibilityChanged)
+                _ = Dispatcher.BeginInvoke(new Action(() =>
+                    RestoreAppearanceGalleryAnchor(originalGalleryAnchor,
+                        originalGalleryOffset, originalNavigationVersion, originalActiveFolderId)),
+                    System.Windows.Threading.DispatcherPriority.Loaded);
             if (Enum.TryParse<PhotoSequenceScope>(candidate.SequenceScope,
                     out var sequence) && Enum.IsDefined(sequence))
             {
@@ -603,8 +611,8 @@ public partial class MainWindow
         // (radio buttons, buttons and title bars) white on light panels.
         // Application-level theme ownership also covers future dialogs.
 #pragma warning disable WPF0001 // .NET 10 WPF Fluent ThemeMode is experimental
-        Application.Current.ThemeMode = mode == "System"
-            ? ThemeMode.System : useLight ? ThemeMode.Light : ThemeMode.Dark;
+        var themeMode=mode == "System" ? ThemeMode.System : useLight ? ThemeMode.Light : ThemeMode.Dark;
+        if(Application.Current.ThemeMode!=themeMode)Application.Current.ThemeMode=themeMode;
 #pragma warning restore WPF0001
         SetColor("PcasaWindowBrush", useLight ? "#F5F5F2" : "#202122");
         SetColor("PcasaTopBrush", useLight ? "#E9E9E7" : "#1A1B1D");
@@ -663,8 +671,9 @@ public partial class MainWindow
         // Never mutate an existing WPF resource brush: StaticResource lookups
         // can auto-freeze Freezables even if the original dictionary said Freeze=False.
         // DynamicResource consumers pick up the replacement automatically.
-        Application.Current.Resources[resource] =
-            new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex));
+        var color=(Color)ColorConverter.ConvertFromString(hex);
+        if(Application.Current.Resources[resource] is SolidColorBrush current&&current.Color==color)return;
+        Application.Current.Resources[resource] = new SolidColorBrush(color);
     }
 
     private Brush ResolveGalleryBackground(string mode, DpiScale dpi,

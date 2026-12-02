@@ -166,7 +166,7 @@ public sealed class AppearanceSettingsWindow : Window
             }
         };
         background.Children.Add(openTextureFolder);
-        PopulateTextures();
+        Loaded+=async (_,_)=>await PopulateTexturesAsync();
 
         // One filename card owns all three choices, including the font sizes.
         var names = Section(left, "Dateinamen");
@@ -352,23 +352,27 @@ public sealed class AppearanceSettingsWindow : Window
         panel.Children.Add(check);
     }
 
-    private void PopulateTextures()
+    private async Task PopulateTexturesAsync()
     {
         _textureItems.Children.Clear();
         _textureFrames.Clear();
-        foreach (var path in GalleryTextureLibrary.GetFiles())
+        try
         {
-            var name = Path.GetFileName(path);
-            try
+            var paths=await Task.Run(()=>GalleryTextureLibrary.GetFiles().ToArray());
+            foreach(var path in paths)
             {
-                using var input = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                var bitmap = new BitmapImage();
-                bitmap.BeginInit();
-                bitmap.CacheOption = BitmapCacheOption.OnLoad;
-                bitmap.DecodePixelWidth = 112;
-                bitmap.StreamSource = input;
-                bitmap.EndInit();
-                bitmap.Freeze();
+                if(!IsVisible)return;
+                var name=Path.GetFileName(path);
+                try
+                {
+                    var bitmap=await Task.Run(()=>{
+                        using var input=File.Open(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete);
+                        var result=new BitmapImage();
+                        result.BeginInit();result.CacheOption=BitmapCacheOption.OnLoad;
+                        result.DecodePixelWidth=112;result.StreamSource=input;result.EndInit();result.Freeze();
+                        return result;
+                    });
+                    if(!IsVisible)return;
                 var thumb = new Image
                 {
                     Source = bitmap, Width = 88, Height = 65,
@@ -398,12 +402,14 @@ public sealed class AppearanceSettingsWindow : Window
                 };
                 _textureItems.Children.Add(button);
             }
-            catch (Exception ex)
-            {
-                PCasaDiagnostics.Write("Appearance.TexturePreview", ex);
+                catch (Exception ex)
+                {
+                    PCasaDiagnostics.Write("Appearance.TexturePreview", ex);
+                }
             }
+            UpdateTextureSelection();
         }
-        UpdateTextureSelection();
+        catch(Exception ex){PCasaDiagnostics.Write("Appearance.TexturePreview",ex);}
     }
 
     private void ScrollTextures(double amount)
@@ -457,7 +463,7 @@ public sealed class AppearanceSettingsWindow : Window
         {
             var old = Values;
             CaptureValues();
-            PreviewChanged?.Invoke(Values);
+            if(Values!=old)PreviewChanged?.Invoke(Values);
             Values = old;
         }
         catch (Exception ex) { PCasaDiagnostics.Write("Appearance.LivePreview", ex); }

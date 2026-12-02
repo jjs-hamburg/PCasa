@@ -330,7 +330,7 @@ public partial class MainWindow
         // gallery mask; it never mutates the user's folder expansion state.
         UpdateGalleryFolderVisibility(preserveGalleryAnchor: false);
         BrowseSurface.SetSelection(_selectedImageIds);
-        EmptyPanel.Visibility = desired.Count == 0 &&
+        EmptyPanel.Visibility = !_viewerOpen && desired.Count == 0 &&
             BrowseSurface.EmptyNavigationFolderId is null
                 ? Visibility.Visible : Visibility.Collapsed;
         EmptyPanelHeading.Text = query.Length == 0 && !AttributeFilterActive && !DateFilterActive
@@ -509,15 +509,26 @@ public partial class MainWindow
                 VerticalAlignment = VerticalAlignment.Center,
                 IsEnabled = !_personTagMutation
             };
-            personGlyph.Click += (_, _) => _ = TogglePersonTagAsync(pair.Key);
+            personGlyph.Click += async (_, _) =>
+            {
+                if(FaceReviewActive&&!_viewerOpen&&IsPersonTag(pair.Key))
+                    await AssignReviewSelectionAsync(pair.Key);
+                else await TogglePersonTagAsync(pair.Key);
+            };
             DockPanel.SetDock(personGlyph, Dock.Left);
             row.Children.Add(personGlyph);
-            row.Children.Add(new TextBlock {
+            var label=new TextBlock {
                 Text = $"{pair.Key}  [{pair.Value}]",
                 VerticalAlignment = VerticalAlignment.Center,
                 TextTrimming = TextTrimming.CharacterEllipsis,
                 ToolTip = pair.Key
-            });
+            };
+            if(FaceReviewActive&&!_viewerOpen&&IsPersonTag(pair.Key))
+            {
+                label.Cursor=System.Windows.Input.Cursors.Hand;
+                label.MouseLeftButtonUp+=async (_,e)=>{e.Handled=true;await AssignReviewSelectionAsync(pair.Key);};
+            }
+            row.Children.Add(label);
             TagRowsPanel.Children.Add(row);
         }
     }

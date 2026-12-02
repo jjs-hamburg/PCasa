@@ -22,6 +22,7 @@ public partial class MainWindow
     // ordinary viewer temporarily singles out one picture; restore the
     // original gallery selection upon leaving so the GPS strip never shrinks.
     private long[]? _gpsSelectionBeforeViewer;
+    private long[]? _peopleSelectionBeforeViewer;
 
     private int _viewerCurrentIndex = -1;
     private PhotoSequence? _viewerSequence;
@@ -94,6 +95,7 @@ public partial class MainWindow
             return;
         }
 
+        _peopleSelectionBeforeViewer=_peopleWorkspace?_selectedImageIds.ToArray():null;
         _gpsSelectionBeforeViewer =
             _sidebarMode == "GPS" && _appearance.ShowGpsFilmstrip
                 ? _selectedImageIds.ToArray() : null;
@@ -103,6 +105,7 @@ public partial class MainWindow
         _viewerOpeningFocusedImageId = _gallerySelection.FocusedId ?? e.ImageId;
         _viewerCurrentIndex = index;
         _viewerOpen = true;
+        EmptyPanel.Visibility=Visibility.Collapsed;
         if (!_viewerNavigatorWired)
         {
             PhotoViewerNavigator.CenterRequested += ViewerNavigator_CenterRequested;
@@ -1528,7 +1531,7 @@ public partial class MainWindow
         var lastGalleryIndex = lastImageId is long id
             ? GallerySelection.Find(_displayedBrowseIndex, id) : -1;
         var settings = PhotoViewerSettings.Load();
-        var returnToCurrent = settings.ReturnPosition == ViewerReturnPosition.CurrentImage;
+        var returnToCurrent = !_peopleWorkspace&&settings.ReturnPosition == ViewerReturnPosition.CurrentImage;
         var returnAnchor = returnToCurrent && lastImageId is long current
             ? ((long ImageId, double RelativeY)?)(current, 0)
             : _viewerOpeningGalleryAnchor;
@@ -1597,6 +1600,15 @@ public partial class MainWindow
             _ = UpdateSidebarContentAsync();
         }
         _gpsSelectionBeforeViewer = null;
+        if(_peopleSelectionBeforeViewer is { } peopleSelection&&_peopleWorkspace)
+        {
+            var valid=_displayedBrowseIndex.Select(x=>x.ImageId).ToHashSet();
+            _selectedImageIds.Clear();_selectedImageIds.UnionWith(peopleSelection.Where(valid.Contains));
+            ApplyGallerySelection();
+            _=UpdateSidebarContentAsync();
+        }
+        _peopleSelectionBeforeViewer=null;
+        EmptyPanel.Visibility=_displayedBrowseIndex.Count==0&&BrowseSurface.EmptyNavigationFolderId is null?Visibility.Visible:Visibility.Collapsed;
 
         // The return location and focus belong to IMAGE IDs, not to the
         // ordinal/pixel position they had before new scan results arrived.
