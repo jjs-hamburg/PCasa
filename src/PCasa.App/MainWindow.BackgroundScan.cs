@@ -253,6 +253,62 @@ public partial class MainWindow
     }
 
     private long _automaticDeletionVersion;
+    private readonly HashSet<long> _backgroundReconnectPending = new();
+    private bool _backgroundReconnectRunning;
+
+    // Reconnect bookkeeping is a catalog mutation, but publication of the
+    // independent monitor snapshot must not await the catalog owner. An
+    // unrelated first import can be suspended in source I/O indefinitely.
+    private void QueueReconnectHousekeeping(IEnumerable<MonitoredFolder> folders,
+        IEnumerable<long> reconnectedIds)
+    {
+        _backgroundReconnectPending.UnionWith(reconnectedIds);
+        var roots = folders.ToArray();
+        _backgroundReconnectPending.IntersectWith(roots.Select(root => root.Id));
+        if (_backgroundReconnectRunning || _backgroundReconnectPending.Count == 0)
+            return;
+        var pending = roots.Where(root => _backgroundReconnectPending.Contains(root.Id)).ToArray();
+        _backgroundReconnectRunning = true;
+        _ = CompleteReconnectHousekeepingAsync(pending);
+    }
+
+    private async Task CompleteReconnectHousekeepingAsync(MonitoredFolder[] pending)
+    {
+        try
+        {
+            await _scheduler.RunAsync(
+                $"background:monitor-reconnect:{Guid.NewGuid():N}",
+                SchedulerPriority.Background,
+                token =>
+                {
+                    foreach (var root in pending)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        _folderRepository.ReleaseRootReviewRetryOnReconnect(root.Id);
+                        if (_faceRuntimeAvailable)
+                            _faceCatalog.ReleaseSourceFailures(root.LocalPath);
+                    }
+                    return true;
+                }, cancellationToken: _backgroundLifetime?.Token ?? default,
+                workKind: SchedulerWorkKind.Catalog);
+            foreach (var root in pending)
+                _backgroundReconnectPending.Remove(root.Id);
+        }
+        catch (OperationCanceledException) when (_backgroundMonitorClosing ||
+            _backgroundLifetime?.IsCancellationRequested == true)
+        {
+            // Startup performs the idempotent reconnect housekeeping again.
+        }
+        catch (Exception ex)
+        {
+            // Retain pending IDs for the next monitor tick.
+            PCasaDiagnostics.Write("Background.ReconnectHousekeeping", ex);
+        }
+        finally
+        {
+            _backgroundReconnectRunning = false;
+        }
+    }
 
     private async void RefreshBackgroundMonitor()
     {
@@ -321,29 +377,9 @@ public partial class MainWindow
             if (_backgroundMonitorClosing || Dispatcher.HasShutdownStarted)
                 return;
 
-            // Reachability probes must never become concurrent SQLite writers.
-            // Perform reconnect housekeeping in the normal catalog mutation
-            // lane, after all network probing has returned. A shutdown can
-            // safely discard this idempotent work; startup retries it.
-            if (reconnectedFolderIds.Length != 0)
-                await _scheduler.RunAsync(
-                    $"background:monitor-reconnect:{Guid.NewGuid():N}",
-                    SchedulerPriority.Background,
-                    token =>
-                    {
-                        foreach (var recoveredId in reconnectedFolderIds)
-                        {
-                            token.ThrowIfCancellationRequested();
-                            _folderRepository.ReleaseRootReviewRetryOnReconnect(recoveredId);
-                            if (_faceRuntimeAvailable)
-                                _faceCatalog.ReleaseSourceFailures(folders.Single(root => root.Id == recoveredId).LocalPath);
-                        }
-                        return true;
-                    }, cancellationToken: _backgroundLifetime?.Token ?? default,
-                    workKind: SchedulerWorkKind.Catalog);
-
-            if (_backgroundMonitorClosing || Dispatcher.HasShutdownStarted)
-                return;
+            // Schedule reconnect writes without making the independent
+            // monitor or watcher publication wait for their completion.
+            QueueReconnectHousekeeping(folders, reconnectedFolderIds);
 
             var (pendingInitialIds, interruptedInventories, durableChanges,
                 dueRootReviews, faceCandidate) = await _scheduler.RunAsync(
@@ -352,8 +388,9 @@ public partial class MainWindow
                 token =>
                 {
                     token.ThrowIfCancellationRequested();
-                    // Read committed catalog state after reconnect housekeeping,
-                    // never on the Dispatcher.
+                    // Read the currently committed catalog independently of
+                    // queued reconnect writes. The next monitor tick observes
+                    // their effects; never hold watcher publication for them.
                     var pending = _folderRepository.GetPendingInitialScans()
                         .Select(root => root.Id).ToHashSet();
                     // Read the already committed inventory identities in
