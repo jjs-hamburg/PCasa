@@ -47,23 +47,28 @@ public partial class MainWindow
     private async Task<bool> MoveGlobalTaskAsync(string key, string targetKey,
         IReadOnlyList<SchedulerTaskOrderItem> allAcceptedKeys)
     {
-        if (key == PCasaScheduler.ContinuousReviewKey ||
-            targetKey == PCasaScheduler.ContinuousReviewKey) return false;
+        return await MoveGlobalTasksAsync(new[]{key},targetKey,allAcceptedKeys);
+    }
+
+    private async Task<bool> MoveGlobalTasksAsync(IReadOnlyCollection<string> keys,string targetKey,
+        IReadOnlyList<SchedulerTaskOrderItem> allAcceptedKeys)
+    {
+        if(keys.Contains(PCasaScheduler.ContinuousReviewKey)||
+            targetKey==PCasaScheduler.ContinuousReviewKey)return false;
         var moved = await Task.Run(() =>
-            _scheduler.MoveTaskGlobally(key, targetKey, allAcceptedKeys));
+            _scheduler.MoveTasksGlobally(keys, targetKey, allAcceptedKeys));
         if (!moved) return false;
 
         // Both ends of a move can change which first import is next.
         // The active import may have been selected before that move, or
         // the pending-root lookup may still be running on a worker.
-        var movedImport = TryInitialTaskId(key, out var importId);
-        var targetedImport = TryInitialTaskId(targetKey, out _);
-        if (movedImport || targetedImport)
-        {
-            if (movedImport)
-                _initialScanAttempted.Remove(importId);
-            ReconsiderInitialImportOrder();
-        }
+        bool movedImport=false;
+        foreach(var key in keys)
+            if(TryInitialTaskId(key,out var importId))
+            {
+                movedImport=true;_initialScanAttempted.Remove(importId);
+            }
+        if(movedImport||TryInitialTaskId(targetKey,out _))ReconsiderInitialImportOrder();
 
         // Every automatic scan (including ScanFile/"Import file") belongs
         // to the SAME scan owner. Previously only full-root reviews received
@@ -71,7 +76,7 @@ public partial class MainWindow
         // work changed its displayed rank without changing the in-flight
         // batch. This does NOT create or duplicate any scanner work.
         var changesAutomaticOrder =
-            key.StartsWith("automatic:", StringComparison.Ordinal) ||
+            keys.Any(key=>key.StartsWith("automatic:",StringComparison.Ordinal)) ||
             targetKey.StartsWith("automatic:", StringComparison.Ordinal);
         if (changesAutomaticOrder)
         {
@@ -230,6 +235,7 @@ public partial class MainWindow
             pauseInitialImport: PauseTaskAsync,
             resumePausedTask: ResumePausedTaskAsync,
             moveGlobalTask: MoveGlobalTaskAsync,
+            moveGlobalTasks: MoveGlobalTasksAsync,
             deleteDurableTask: async key =>
             {
                 const string sessionPrefix = "external:session:";

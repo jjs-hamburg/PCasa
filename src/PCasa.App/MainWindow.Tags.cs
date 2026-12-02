@@ -781,6 +781,7 @@ public partial class MainWindow
             {
                 EndVisibleManualOperation(key);
                 _ = RefreshPendingTagDotsAsync();
+                if(!_shutdownStarted)ScheduleCatalogGalleryPublication();
                 // Old V1/edited packages may have left file writes pending.
                 // Reuse the one durable v2 recipe; never create a second worker.
                 StartPendingTagDrain();
@@ -873,6 +874,7 @@ public partial class MainWindow
             {
                 EndVisibleManualOperation(key);
                 _ = RefreshPendingTagDotsAsync();
+                if(!_shutdownStarted)ScheduleCatalogGalleryPublication();
             }
         }
     }
@@ -1133,6 +1135,7 @@ public partial class MainWindow
             {
                 EndVisibleManualOperation(key);
                 _ = RefreshPendingTagDotsAsync();
+                if(!_shutdownStarted)ScheduleCatalogGalleryPublication();
                 // Earlier failures may have been held behind other active
                 // tag-edit-v1 jobs. Only the LAST completion can start the
                 // one durable V2 drain; never create a second writer queue.

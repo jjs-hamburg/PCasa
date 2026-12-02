@@ -380,13 +380,16 @@ internal sealed class PersonRegisterPanel : UserControl
                 if(portraits)
                 {
                     var portrait=new Grid{ClipToBounds=true};
+                    portrait.RowDefinitions.Add(new RowDefinition{Height=new GridLength(1,GridUnitType.Star)});
+                    portrait.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});
                     if(crop is not null)
-                        portrait.Children.Add(new Image{Source=crop,Stretch=Stretch.UniformToFill});
+                        portrait.Children.Add(new Image{Source=crop,Stretch=Stretch.Uniform,
+                            HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center});
                     else
                         portrait.Children.Add(new TextBlock{Text="?",FontSize=30,VerticalAlignment=VerticalAlignment.Center,TextAlignment=TextAlignment.Center});
-                    portrait.Children.Add(new TextBlock{Text=(person.Tag is null?"":"✎  ")+person.ImageCount.ToString("N0"),
-                        VerticalAlignment=VerticalAlignment.Bottom,TextAlignment=TextAlignment.Center,
-                        Foreground=Brushes.White,Background=new SolidColorBrush(Color.FromArgb(180,0,0,0)),Padding=new Thickness(2)});
+                    var countLabel=new TextBlock{Text=(person.Tag is null?"":"✎  ")+person.ImageCount.ToString("N0"),
+                        TextAlignment=TextAlignment.Center,FontSize=11,Padding=new Thickness(1)};
+                    Grid.SetRow(countLabel,1);portrait.Children.Add(countLabel);
                     panel.Children.Add(portrait);
                 }
                 else
@@ -431,6 +434,13 @@ internal sealed class PersonRegisterPanel : UserControl
                     else _selection.Remove(person.PersonId);
                     SyncTiles();
                 };
+                if(NamedOnly&&_singleSelection&&!portraits&&person.Tag is not null)
+                    tile.PreviewMouseLeftButtonDown+=(_,e)=>
+                    {
+                        if(e.ClickCount!=2)return;
+                        _selection.Clear();_selection.Add(person.PersonId);
+                        SyncTiles();e.Handled=true;AcceptRequested?.Invoke();
+                    };
                 if(_embedded&&!portraits&&!_ignoredPeopleOnly)
                 {
                     Point dragStart=default;

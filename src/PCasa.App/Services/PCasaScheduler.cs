@@ -537,7 +537,13 @@ public sealed class PCasaScheduler : IAsyncDisposable
     public bool MoveTaskGlobally(string key, string targetKey,
         IReadOnlyList<SchedulerTaskOrderItem> acceptedTaskKeys)
     {
-        if (key == ContinuousReviewKey || targetKey == ContinuousReviewKey)
+        return MoveTasksGlobally(new[]{key},targetKey,acceptedTaskKeys);
+    }
+
+    public bool MoveTasksGlobally(IReadOnlyCollection<string> keys,string targetKey,
+        IReadOnlyList<SchedulerTaskOrderItem> acceptedTaskKeys)
+    {
+        if(keys.Contains(ContinuousReviewKey)||targetKey==ContinuousReviewKey)
             return false;
         acceptedTaskKeys = acceptedTaskKeys.Where(item =>
             item.Key != ContinuousReviewKey).ToArray();
@@ -547,7 +553,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            var order = store.Reorder(acceptedTaskKeys, key, targetKey);
+            var order = store.ReorderGroup(acceptedTaskKeys, keys, targetKey);
             if (order is null) return false;
             foreach (var (id, placement) in order)
             {

@@ -168,6 +168,13 @@ internal static class GlobalTaskOrderFlow
             if (!Equals(gpsRow.GetType().GetProperty("Title")?.GetValue(gpsRow),
                     "GPS schreiben"))
                 throw new Exception("Accepted GPS v2 shows a technical recipe instead of a task title.");
+            if(grid.SelectionMode!=DataGridSelectionMode.Extended||grid.ContextMenu is null)
+                throw new Exception("Taskmanager requires Explorer selection and a row context menu.");
+            grid.SelectedItems.Add(gpsRow);
+            grid.SelectedItems.Add(grid.Items.Cast<object>().Single(item=>RowKey(item)==reviewKey));
+            manager.RequestRefresh();
+            AwaitWithPump(()=>grid.SelectedItems.Count==2,"Taskmanager lost multiple selection.");
+            grid.UnselectAll();
             var initial = VisibleKeys(grid);
             var reviewIndex = Array.IndexOf(initial, reviewKey);
             if (reviewIndex < 1)
@@ -224,6 +231,20 @@ internal static class GlobalTaskOrderFlow
                     throw new Exception("Executor ignored global order: " +
                         string.Join(" -> ", executed));
             }
+            // Group moves use the same persistent order and preserve the
+            // original relative order, even when crossing priority levels.
+            var groupDb=new LocalDatabase(Path.Combine(root,"group-order.db"));groupDb.Initialize();
+            var groupStore=new SchedulerTaskOrderStore(groupDb);
+            var order=new[]{
+                new SchedulerTaskOrderItem("a",SchedulerPriority.ManualAction),
+                new SchedulerTaskOrderItem("b",SchedulerPriority.ManualAction),
+                new SchedulerTaskOrderItem("c",SchedulerPriority.Background),
+                new SchedulerTaskOrderItem("d",SchedulerPriority.Idle)};
+            var group=groupStore.ReorderGroup(order,new[]{"d","c"},"a");
+            if(group is null||!group.OrderBy(x=>x.Value.Order).Select(x=>x.Key).SequenceEqual(new[]{"c","d","a","b"})||
+                group["c"].PriorityOverride!=SchedulerPriority.ManualAction||
+                group["d"].PriorityOverride!=SchedulerPriority.ManualAction)
+                throw new Exception("Multi-task order lost relative ordering or priority.");
             AssertDefaultP0AndBackgroundSafety(root);
             AssertManualScanYieldsBeforeGps(root);
             AssertOwnedMetadataChangeStaysInItsPackage(root);

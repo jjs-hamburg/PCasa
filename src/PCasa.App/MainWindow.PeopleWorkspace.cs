@@ -262,6 +262,11 @@ public partial class MainWindow
             }
             else await ApplyTagFilterAsync(preserveFaceAnchor:true);
             if(version!=_peopleSelectionVersion||!_peopleWorkspace)return;
+            // A new review selection can replace the cache index without a
+            // scroll change. Explicitly schedule its actual visible pages.
+            BrowseScrollViewer.UpdateLayout();
+            BrowseSurface.SetViewport(BrowseScrollViewer.VerticalOffset,
+                Math.Max(1,BrowseScrollViewer.ViewportHeight));
             if(FaceReviewActive)
             {
                 _selectedImageIds.Clear();

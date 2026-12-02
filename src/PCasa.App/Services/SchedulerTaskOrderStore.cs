@@ -338,22 +338,28 @@ public sealed class SchedulerTaskOrderStore
         IReadOnlyList<SchedulerTaskOrderItem> orderedItems,
         string movedKey, string targetKey)
     {
-        if (movedKey == targetKey) return null;
+        return ReorderGroup(orderedItems,new[]{movedKey},targetKey);
+    }
+
+    public IReadOnlyDictionary<string,SchedulerStoredTaskOrder>? ReorderGroup(
+        IReadOnlyList<SchedulerTaskOrderItem> orderedItems,
+        IReadOnlyCollection<string> movedKeys,string targetKey)
+    {
+        var selected=movedKeys.ToHashSet(StringComparer.Ordinal);
+        if(selected.Count==0||selected.Contains(targetKey))return null;
         if (orderedItems.Count != orderedItems.Select(x=>x.Key)
                 .Distinct(StringComparer.Ordinal).Count())
             throw new InvalidOperationException("Doppelte Auftragsidentitäten.");
         var list = orderedItems.Select(item => item.Key).ToList();
         var priorities = orderedItems.ToDictionary(
             item => item.Key, item => item.Priority, StringComparer.Ordinal);
-        var source = list.IndexOf(movedKey);
-        var destination = list.IndexOf(targetKey);
-        if (source < 0 || destination < 0)
-            return null;
-        list.RemoveAt(source);
-        // Reordering DOWN inserts AFTER the target; reordering UP inserts
-        // BEFORE it. Without this distinction the Down button was a no-op.
-        var newTarget = list.IndexOf(targetKey);
-        list.Insert(source < destination ? newTarget + 1 : newTarget, movedKey);
+        var group=list.Where(selected.Contains).ToArray();
+        var destination=list.IndexOf(targetKey);
+        if(group.Length!=selected.Count||destination<0)return null;
+        var source=list.IndexOf(group[0]);
+        list.RemoveAll(selected.Contains);
+        var newTarget=list.IndexOf(targetKey);
+        list.InsertRange(source<destination?newTarget+1:newTarget,group);
         using var db = _database.OpenConnection();
         using var tx = db.BeginTransaction();
         var existingOverrides = new Dictionary<string,SchedulerPriority>(
@@ -373,7 +379,7 @@ public sealed class SchedulerTaskOrderStore
         // Only the MOVED job adopts the target's effective priority.
         // Other P4 scans must NOT become manual P0 work simply because
         // the user rearranged two unrelated GPS jobs.
-        existingOverrides[movedKey] = priorities[targetKey];
+        foreach(var movedKey in group)existingOverrides[movedKey] = priorities[targetKey];
         var changed =
             new Dictionary<string,SchedulerStoredTaskOrder>(StringComparer.Ordinal);
         for (var i=0; i<list.Count; i++)

@@ -171,7 +171,11 @@ public sealed class BrowseCacheRepository
                        COALESCE(te.pixel_height,i.height),
                        CASE WHEN te.image_id IS NULL AND
                          (LOWER(i.extension) <> '.psd' OR i.import_error IS NOT NULL)
-                         THEN i.thumbnail_path ELSE NULL END
+                         THEN i.thumbnail_path ELSE NULL END,
+                       EXISTS(SELECT 1 FROM metadata_write_receipts m
+                         WHERE m.image_id=i.id AND m.file_size=i.file_size
+                           AND m.modified_utc_ticks=i.modified_utc_ticks
+                           AND m.created_utc_ticks=i.created_utc_ticks)
                 FROM images i LEFT JOIN thumbnail_entries te
                   ON te.image_id=i.id AND te.tier=$tier
                   AND te.source_modified_utc_ticks=i.modified_utc_ticks
@@ -183,11 +187,12 @@ public sealed class BrowseCacheRepository
                 cancellationToken.ThrowIfCancellationRequested();
                 var entry = requested[reader.GetInt64(0)];
                 if (entry.ModifiedUtcTicks != reader.GetInt64(1) ||
-                    entry.FileSize != reader.GetInt64(2) ||
+                    (entry.FileSize != reader.GetInt64(2) && reader.GetInt32(9)==0) ||
                     entry.PixelWidth != reader.GetInt32(6) ||
                     entry.PixelHeight != reader.GetInt32(7)) continue;
                 result[entry.ImageId] = entry with
                 {
+                    FileSize = reader.GetInt64(2),
                     PackFile = reader.GetString(3),
                     ByteOffset = reader.GetInt64(4),
                     ByteLength = reader.GetInt32(5),

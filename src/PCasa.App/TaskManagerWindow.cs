@@ -34,6 +34,7 @@ public sealed class TaskManagerWindow : Window
     private readonly Func<string,Task<bool>> _deleteDurableTask;
     private readonly Func<string,string,IReadOnlyList<SchedulerTaskOrderItem>,Task<bool>>
         _moveGlobalTask;
+    private readonly Func<IReadOnlyCollection<string>,string,IReadOnlyList<SchedulerTaskOrderItem>,Task<bool>> _moveGlobalTasks;
     private Dictionary<string, IReadOnlyList<OriginalWriteFailureRepository.FailedFile>> _failedRows = new();
     private readonly DataGrid _list = new();
     private readonly ObservableCollection<TaskRow> _visible = new();
@@ -52,6 +53,29 @@ public sealed class TaskManagerWindow : Window
     // an actual scheduler change notification.
     private Point? _dragOrigin;
     private string? _dragKey;
+    private TaskRow? _pendingSingleClick;
+    private string[] _dragKeys=Array.Empty<string>();
+
+    private void TaskRightMouseDown(object sender,MouseButtonEventArgs e)
+    {
+        var row=TaskAt(e.OriginalSource as DependencyObject);
+        if(row is null){_list.UnselectAll();return;}
+        if(!_list.SelectedItems.Contains(row))
+        {
+            _list.UnselectAll();_list.SelectedItem=row;
+        }
+        // Keep the Explorer selection when opening a row's context menu.
+        e.Handled=true;
+    }
+
+    private void TaskMouseUp(object sender,MouseButtonEventArgs e)
+    {
+        if(_pendingSingleClick is not { } row)return;
+        _pendingSingleClick=null;_dragOrigin=null;_dragKey=null;
+        var current=_visible.FirstOrDefault(x=>x.Key==row.Key);
+        if(current is not null){_list.UnselectAll();_list.SelectedItem=current;}
+        e.Handled=true;
+    }
     private const string TaskDragFormat = "PCasa.TaskManager.TaskKey";
 
     public TaskManagerWindow(PCasaScheduler scheduler, LocalDatabase database,
@@ -67,7 +91,8 @@ public sealed class TaskManagerWindow : Window
         Func<string,Task<bool>>? resumePausedTask = null,
         Func<string,string,IReadOnlyList<SchedulerTaskOrderItem>,Task<bool>>?
             moveGlobalTask = null,
-        Func<string,Task<bool>>? deleteDurableTask = null)
+        Func<string,Task<bool>>? deleteDurableTask = null,
+        Func<IReadOnlyCollection<string>,string,IReadOnlyList<SchedulerTaskOrderItem>,Task<bool>>? moveGlobalTasks = null)
     {
         _scheduler = scheduler;
         _taskView = scheduler.CreateTaskView(database,
@@ -87,6 +112,8 @@ public sealed class TaskManagerWindow : Window
             (key => Task.Run(() => scheduler.DeleteDurableTaskAsync(key)));
         _moveGlobalTask = moveGlobalTask ?? ((key, target, accepted) =>
             Task.Run(() => scheduler.MoveTaskGlobally(key, target, accepted)));
+        _moveGlobalTasks=moveGlobalTasks??((keys,target,accepted)=>
+            Task.Run(()=>scheduler.MoveTasksGlobally(keys,target,accepted)));
         Title = "PCasa – " + UiLanguage.T("Taskmanager");
         Width = 940; Height = 465;
         MinWidth = 760; MinHeight = 330;
@@ -125,7 +152,7 @@ public sealed class TaskManagerWindow : Window
         _list.CanUserReorderColumns = false;
         _list.CanUserSortColumns = false; // actual scheduler dispatch order
         _list.ItemsSource = _visible;
-        _list.SelectionMode = DataGridSelectionMode.Single;
+        _list.SelectionMode = DataGridSelectionMode.Extended;
         _list.SelectionUnit = DataGridSelectionUnit.FullRow;
         _list.HeadersVisibility = DataGridHeadersVisibility.Column;
         _list.RowHeaderWidth = 0;
@@ -146,6 +173,21 @@ public sealed class TaskManagerWindow : Window
         // never merely the DataGrid's visual sort order.
         _list.AllowDrop = true;
         _list.PreviewMouseLeftButtonDown += TaskMouseDown;
+        _list.PreviewMouseLeftButtonUp += TaskMouseUp;
+        _list.PreviewMouseRightButtonDown += TaskRightMouseDown;
+        _list.ContextMenu = new ContextMenu();
+        _list.ContextMenuOpening += (_,e)=>
+        {
+            if(SelectedRows().Length==0){e.Handled=true;return;}
+            UpdateActions();
+            var menu=_list.ContextMenu;menu.Items.Clear();
+            foreach(var button in new[]{_up,_down,_startNow,_pauseResume,_delete})
+            {
+                var item=new MenuItem{Header=button.Content,IsEnabled=button.IsEnabled};
+                item.Click+=(_,_)=>button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent,button));
+                menu.Items.Add(item);
+            }
+        };
         _list.PreviewMouseMove += TaskMouseMove;
         _list.DragOver += TaskDragOver;
         _list.Drop += TaskDrop;
@@ -380,6 +422,14 @@ public sealed class TaskManagerWindow : Window
     private void TaskMouseDown(object sender, MouseButtonEventArgs e)
     {
         var row = TaskAt(e.OriginalSource as DependencyObject);
+        _pendingSingleClick=null;
+        if(Keyboard.Modifiers!=ModifierKeys.None){_dragOrigin=null;_dragKey=null;return;}
+        if(row is not null&&_list.SelectedItems.Contains(row)&&_list.SelectedItems.Count>1)
+        {
+            _pendingSingleClick=row;e.Handled=true;
+        }
+        _dragKeys=row is null?Array.Empty<string>():
+            _list.SelectedItems.Contains(row)?SelectedRows().Select(x=>x.Key).ToArray():new[]{row.Key};
         _dragOrigin = row is not null && !InformationalExternal(row) &&
             !IsContinuousReview(row) &&
             row.Status != "Abgeschlossen"
@@ -403,13 +453,15 @@ public sealed class TaskManagerWindow : Window
             Math.Abs(now.Y - origin.Y) < SystemParameters.MinimumVerticalDragDistance)
             return;
         var key = _dragKey;
+        _pendingSingleClick=null;
+        var keys=_dragKeys.Length>0?_dragKeys:new[]{key};
         _dragOrigin = null;
         _dragKey = null;
         _refreshTimer.Stop();
         try
         {
             System.Windows.DragDrop.DoDragDrop(_list,
-                new DataObject(TaskDragFormat, key), DragDropEffects.Move);
+                new DataObject(TaskDragFormat, keys), DragDropEffects.Move);
         }
         finally
         {
@@ -420,17 +472,12 @@ public sealed class TaskManagerWindow : Window
 
     private void TaskDragOver(object sender, DragEventArgs e)
     {
-        var key = e.Data.GetDataPresent(TaskDragFormat)
-            ? e.Data.GetData(TaskDragFormat) as string : null;
+        var keys = e.Data.GetDataPresent(TaskDragFormat)
+            ? e.Data.GetData(TaskDragFormat) as string[] : null;
         var target = TaskAt(e.OriginalSource as DependencyObject);
-        var source = _all.FirstOrDefault(row => row.Key == key);
-        e.Effects = !_acting && source is not null && !_deleting.Contains(source.Key) &&
-            (target is null || !_deleting.Contains(target.Key)) &&
-            !InformationalExternal(source) && !InformationalExternal(target) &&
-            !IsContinuousReview(source) && !IsContinuousReview(target) &&
-            target is not null && source.Key != target.Key &&
-            source.Status != "Abgeschlossen" &&
-            target.Status != "Abgeschlossen"
+        var sources=_all.Where(row=>keys?.Contains(row.Key)==true).ToArray();
+        e.Effects = !_acting && keys is {Length:>0}&&sources.Length==keys.Length&&
+            sources.All(CanReorder)&&target is not null&&CanReorder(target)&&!keys.Contains(target.Key)
                 ? DragDropEffects.Move : DragDropEffects.None;
         e.Handled = true;
     }
@@ -439,12 +486,10 @@ public sealed class TaskManagerWindow : Window
     {
         TaskDragOver(sender, e);
         if (e.Effects != DragDropEffects.Move) return;
-        var key = e.Data.GetData(TaskDragFormat) as string;
+        var keys = e.Data.GetData(TaskDragFormat) as string[];
         var target = TaskAt(e.OriginalSource as DependencyObject);
-        if (key is null || target is null) return;
-        var targetKey = target.Key;
-        var ordered = AcceptedOrder();
-        _ = PerformAsync(key, () => _moveGlobalTask(key, targetKey, ordered));
+        if(keys is not {Length:>0}||target is null)return;
+        MoveSelection(keys,target.Key);
     }
 
     private SchedulerTaskOrderItem[] AcceptedOrder() =>
@@ -482,10 +527,42 @@ public sealed class TaskManagerWindow : Window
         !InformationalExternal(item) && !IsContinuousReview(item)).ToArray();
 
     private TaskRow? Selection => _list.SelectedItem as TaskRow;
+    private TaskRow[] SelectedRows()
+    {
+        var selected=_list.SelectedItems.Cast<TaskRow>().Select(row=>row.Key).ToHashSet(StringComparer.Ordinal);
+        return _visible.Where(row=>selected.Contains(row.Key)).ToArray();
+    }
+    private bool CanReorder(TaskRow row)=>!_deleting.Contains(row.Key)&&
+        !InformationalExternal(row)&&!IsContinuousReview(row)&&row.Status!="Abgeschlossen";
+    private TaskRow? MoveTarget(TaskRow[] rows,int direction)
+    {
+        if(rows.Length==0||rows.Any(row=>!CanReorder(row)))return null;
+        var visible=MovableVisibleRows();
+        var keys=rows.Select(row=>row.Key).ToHashSet(StringComparer.Ordinal);
+        int edge=direction<0?Array.FindIndex(visible,row=>keys.Contains(row.Key)):
+            Array.FindLastIndex(visible,row=>keys.Contains(row.Key));
+        int target=edge+direction;
+        return edge>=0&&target>=0&&target<visible.Length?visible[target]:null;
+    }
+    private void MoveSelection(string[] keys,string target)
+    {
+        var accepted=AcceptedOrder();
+        _=PerformAsync(keys[0],()=>keys.Length==1?_moveGlobalTask(keys[0],target,accepted):
+            _moveGlobalTasks(keys,target,accepted));
+    }
+    private bool CanStart(TaskRow row)=>!_deleting.Contains(row.Key)&&!InformationalExternal(row)&&
+        !IsContinuousReview(row)&&(row is {Status:"Fehler",Retryable:true}||
+        (row is {Status:"Wartet" or "Angehalten"}&&(_startAutomaticNow is not null||row.Durable)));
+    private bool CanResume(TaskRow row)=>!_deleting.Contains(row.Key)&&!InformationalExternal(row)&&
+        row.Status=="Angehalten"&&(row.Durable||_resumePausedTask is not null||
+        IsInitialImport(row.Key)&&_resumeAutomaticScan is not null);
+    private bool CanPause(TaskRow row)=>!_deleting.Contains(row.Key)&&!InformationalExternal(row)&&
+        (row.Status is "Läuft" or "Wartet")&&(row.Durable||_scheduler.CanPauseSessionTask(row.Key)||
+        _pauseInitialImport is not null&&(IsInitialImport(row.Key)||row.Key.StartsWith("automatic:",StringComparison.Ordinal)));
 
     private void ApplyFilters()
     {
-        var key = Selection?.Key;
+        var keys=SelectedRows().Select(row=>row.Key).ToHashSet(StringComparer.Ordinal);
         var filtered = _all.Where(row => IsContinuousReview(row) || (row.Status switch
         {
             "Läuft" => _running.IsChecked == true,
@@ -519,37 +596,29 @@ public sealed class TaskManagerWindow : Window
             foreach (var row in filtered)
                 _visible.Add(row);
         }
-        if (key is not null)
-            _list.SelectedItem = _visible.FirstOrDefault(item => item.Key == key);
+        var current=SelectedRows().Select(row=>row.Key).ToHashSet(StringComparer.Ordinal);
+        var wanted=_visible.Where(row=>keys.Contains(row.Key)).ToArray();
+        if(!current.SetEquals(wanted.Select(row=>row.Key)))
+        {
+            _list.UnselectAll();
+            foreach(var row in wanted)_list.SelectedItems.Add(row);
+        }
         UpdateActions();
     }
 
     private void UpdateActions()
     {
         var row = Selection;
-        var busy = _acting || (row is not null && _deleting.Contains(row.Key));
-        _up.IsEnabled = !busy && row is not null && CanMove(row, -1);
-        _down.IsEnabled = !busy && row is not null && CanMove(row, 1);
-        _startNow.IsEnabled = !busy && !InformationalExternal(row) &&
-            !IsContinuousReview(row) &&
-            (row is { Status: "Fehler", Retryable: true } ||
-             (row is { Status: "Wartet" or "Angehalten" } &&
-              (_startAutomaticNow is not null || row.Durable)));
-        var canResume = row is { Status: "Angehalten" } &&
-            (row.Durable || _resumePausedTask is not null ||
-             IsInitialImport(row.Key) && _resumeAutomaticScan is not null);
-        var canPause = row is { Status: "Läuft" or "Wartet" } &&
-            (row.Durable || _scheduler.CanPauseSessionTask(row.Key) || _pauseInitialImport is not null &&
-             (IsInitialImport(row.Key) ||
-              row.Key.StartsWith("automatic:", StringComparison.Ordinal)));
-        _pauseResume.Content = UiLanguage.T(canResume ? "Fortsetzen" : "Pausieren");
-        _pauseResume.IsEnabled = !busy && !InformationalExternal(row) &&
-            (canResume || canPause);
-        _pauseResume.ToolTip = UiLanguage.T(
-            canResume ? "Erstimport mit gespeichertem Fortschritt fortsetzen" :
-            canPause ? "Erstimport am nächsten sicheren Punkt pausieren" :
-            "Für diese Auftragsart ist sicheres Pausieren noch nicht verfügbar");
-        _delete.IsEnabled = !busy && row is { Deletable: true };
+        var selected=SelectedRows();
+        var busy=_acting||selected.Any(r=>_deleting.Contains(r.Key));
+        _up.IsEnabled=!busy&&MoveTarget(selected,-1) is not null;
+        _down.IsEnabled=!busy&&MoveTarget(selected,1) is not null;
+        _startNow.IsEnabled=!busy&&selected.Length>0&&selected.All(CanStart);
+        var canResume=selected.Length>0&&selected.All(CanResume);
+        var canPause=selected.Length>0&&selected.All(CanPause);
+        _pauseResume.Content=UiLanguage.T(canResume?"Fortsetzen":"Pausieren");
+        _pauseResume.IsEnabled=!busy&&(canResume||canPause);
+        _delete.IsEnabled=!busy&&selected.Length>0&&selected.All(r=>r.Deletable);
         const string moveInfo =
             "Aufträge frei verschieben. Die neue Reihenfolge wird im Scheduler gespeichert; " +
             "laufende Dateischreibvorgänge geben ihren Platz am nächsten sicheren Schritt frei.";
@@ -606,127 +675,100 @@ public sealed class TaskManagerWindow : Window
 
     private void StartNow()
     {
-        var row = Selection;
-        if (row is null || IsContinuousReview(row)) return;
-        if (row is { Status: "Fehler", Retryable: true })
+        var rows=SelectedRows();
+        if(rows.Length==0||!rows.All(CanStart))return;
+        // Promotion is LIFO: promote in reverse visible order.
+        _=PerformAsync(rows[0].Key,async ()=>
         {
-            RetryFailed(row);
-            return;
-        }
-        if (row.Status is not ("Wartet" or "Angehalten")) return;
-        if (_scheduler.IsSessionTask(row.Key))
-            _ = PerformAsync(row.Key, () => Task.Run(() =>
-                _scheduler.SetSessionTaskPaused(row.Key, false) && _scheduler.PromoteTaskNow(row.Key)));
-        else if (row.Durable)
-            _ = PerformAsync(row.Key, () => Task.Run(() =>
-                _scheduler.PromoteTaskNow(row.Key) &&
-                (row.Status != "Angehalten" || _scheduler.ResumeDurableTask(row.Key))));
-        else if (_startAutomaticNow is not null)
-            _ = PerformAsync(row.Key, () => _startAutomaticNow(row.Key));
+            foreach(var row in rows.Reverse())
+            {
+                if(row is {Status:"Fehler",Retryable:true})
+                {
+                    if(_scheduler.IsSessionTask(row.Key))
+                    {
+                        if(!await _scheduler.CancelActiveTaskAsync(row.Key))return false;
+                    }
+                    else if(_failedRows.TryGetValue(row.Key,out var files))
+                        foreach(var file in files)await _retryFailedFile!(file);
+                    else if(!await Task.Run(()=>_scheduler.PromoteTaskNow(row.Key)&&_scheduler.RetryDurableTask(row.Key)))
+                        return false;
+                }
+                else if(_scheduler.IsSessionTask(row.Key))
+                {
+                    if(!await Task.Run(()=>_scheduler.SetSessionTaskPaused(row.Key,false)&&_scheduler.PromoteTaskNow(row.Key)))return false;
+                }
+                else if(row.Durable)
+                {
+                    if(!await Task.Run(()=>_scheduler.PromoteTaskNow(row.Key)&&
+                        (row.Status!="Angehalten"||_scheduler.ResumeDurableTask(row.Key))))return false;
+                }
+                else if(_startAutomaticNow is not null&&!await _startAutomaticNow(row.Key))return false;
+            }
+            return true;
+        });
     }
 
     private void Move(int direction)
     {
-        var row = Selection;
-        if (row is null || !CanMove(row, direction)) return;
-        var visible = MovableVisibleRows();
-        var index = Array.FindIndex(visible, item => item.Key == row.Key);
-        var neighbor = visible[index + direction];
-        var accepted = AcceptedOrder();
-        _ = PerformAsync(row.Key, () =>
-            _moveGlobalTask(row.Key, neighbor.Key, accepted));
-    }
-
-    private void RetryFailed(TaskRow row)
-    {
-        if (_scheduler.IsSessionTask(row.Key))
-            _ = PerformDeleteAsync(row.Key, () => _scheduler.CancelActiveTaskAsync(row.Key));
-        else if (_failedRows.TryGetValue(row.Key, out var failedFiles))
-        {
-            _ = PerformAsync(row.Key, async () =>
-            {
-                foreach (var file in failedFiles)
-                    await _retryFailedFile!(file);
-                return true;
-            });
-            return;
-        }
-        _ = PerformAsync(row.Key, () => Task.Run(() =>
-        {
-            if (!_scheduler.PromoteTaskNow(row.Key) ||
-                !_scheduler.RetryDurableTask(row.Key))
-                throw new InvalidOperationException("Der Auftrag ist nicht mehr fehlerhaft.");
-            return true;
-        }));
+        var rows=SelectedRows();var target=MoveTarget(rows,direction);
+        if(target is not null)MoveSelection(rows.Select(row=>row.Key).ToArray(),target.Key);
     }
 
     private void PauseResume()
     {
-        var row = Selection;
-        if (row is null) return;
-        if (_scheduler.IsSessionTask(row.Key))
+        var rows=SelectedRows();
+        if(rows.Length==0)return;
+        bool resume=rows.All(CanResume);
+        if(!resume&&!rows.All(CanPause))return;
+        _=PerformAsync(rows[0].Key,async ()=>
         {
-            _ = PerformAsync(row.Key, () => Task.Run(() =>
-                _scheduler.SetSessionTaskPaused(row.Key, row.Status != "Angehalten")));
-            return;
-        }
-        if (row.Durable)
-        {
-            if (row.Status == "Angehalten")
-                _ = PerformAsync(row.Key, () => Task.Run(() =>
-                    _scheduler.ResumeDurableTask(row.Key)));
-            else if (row.Status is "Läuft" or "Wartet")
-                _ = PerformAsync(row.Key, () => _scheduler.PauseDurableTaskAsync(row.Key));
-            return;
-        }
-        if (row.Status == "Angehalten")
-        {
-            if (_resumePausedTask is not null)
-                _ = PerformAsync(row.Key, () => _resumePausedTask(row.Key));
-            else if (IsInitialImport(row.Key) && _resumeAutomaticScan is not null)
-                _ = PerformAsync(row.Key, () => _resumeAutomaticScan(row.Key));
-        }
-        else if (row.Status is "Läuft" or "Wartet" &&
-                 _pauseInitialImport is not null)
-            _ = PerformAsync(row.Key, () => _pauseInitialImport(row.Key));
+            bool success=true;
+            foreach(var row in rows)
+            {
+                if(_scheduler.IsSessionTask(row.Key))
+                    success&=await Task.Run(()=>_scheduler.SetSessionTaskPaused(row.Key,!resume));
+                else if(row.Durable)
+                    success&=resume?await Task.Run(()=>_scheduler.ResumeDurableTask(row.Key)):
+                        await _scheduler.PauseDurableTaskAsync(row.Key);
+                else if(resume&&_resumePausedTask is not null)
+                    success&=await _resumePausedTask(row.Key);
+                else if(resume&&_resumeAutomaticScan is not null&&IsInitialImport(row.Key))
+                    success&=await _resumeAutomaticScan(row.Key);
+                else if(!resume&&_pauseInitialImport is not null)
+                    success&=await _pauseInitialImport(row.Key);
+            }
+            return success;
+        });
     }
 
     private void Delete()
     {
-        var row = Selection;
-        if (row is not { Deletable: true } || _deleting.Contains(row.Key)) return;
-        var prompt = IsInitialImport(row.Key)
-            ? UiLanguage.Format(
-                "Scanauftrag '{0}' aus der Warteschlange löschen? Bereits eingelesene Fotos, Katalogeinträge und bestätigte Scanpositionen bleiben erhalten.",
-                row.Title)
-            : !row.Durable && !_scheduler.IsSessionTask(row.Key) && !_failedRows.ContainsKey(row.Key)
-                ? UiLanguage.Format(
-                    "Auftrag '{0}' stoppen? Der bestätigte Einlesefortschritt bleibt erhalten.",
-                    row.Title)
-                : UiLanguage.Format(
-                    "Auftrag '{0}' wirklich löschen? Bereits erfolgreich geschriebene Dateien werden nicht zurückgesetzt.",
-                    row.Title);
-        if (PcasaDialog.Show(this, prompt, UiLanguage.T("Task löschen"),
-            MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
-            return;
-        if (_failedRows.TryGetValue(row.Key, out var failedFiles))
+        var rows=SelectedRows();
+        if(rows.Length==0||rows.Any(row=>!row.Deletable||_deleting.Contains(row.Key)))return;
+        var row=rows[0];
+        var prompt=rows.Length>1?UiLanguage.Format(
+            "{0} ausgewählte Aufträge wirklich löschen? Bereits eingelesene Fotos und erfolgreich geschriebene Dateien bleiben erhalten.",rows.Length):
+            IsInitialImport(row.Key)?UiLanguage.Format(
+                "Scanauftrag '{0}' aus der Warteschlange löschen? Bereits eingelesene Fotos, Katalogeinträge und bestätigte Scanpositionen bleiben erhalten.",row.Title):
+            !row.Durable&&!_scheduler.IsSessionTask(row.Key)&&!_failedRows.ContainsKey(row.Key)?UiLanguage.Format(
+                "Auftrag '{0}' stoppen? Der bestätigte Einlesefortschritt bleibt erhalten.",row.Title):
+            UiLanguage.Format("Auftrag '{0}' wirklich löschen? Bereits erfolgreich geschriebene Dateien werden nicht zurückgesetzt.",row.Title);
+        if(PcasaDialog.Show(this,prompt,UiLanguage.T("Task löschen"),MessageBoxButton.YesNo,MessageBoxImage.Warning)!=MessageBoxResult.Yes)return;
+        foreach(var selected in rows)
         {
-            _ = PerformDeleteAsync(row.Key, async () =>
-            {
-                foreach (var file in failedFiles)
-                    await _discardFailedFile!(file);
-                return true;
-            });
+            if(_failedRows.TryGetValue(selected.Key,out var failedFiles))
+                _=PerformDeleteAsync(selected.Key,async ()=>
+                {
+                    foreach(var file in failedFiles)await _discardFailedFile!(file);
+                    return true;
+                });
+            else if(selected.Key.StartsWith("external:session:",StringComparison.Ordinal))
+                _=PerformDeleteAsync(selected.Key,()=>_deleteDurableTask(selected.Key));
+            else if(!selected.Durable&&_stopAutomaticScan is not null)
+                _=PerformDeleteAsync(selected.Key,()=>_stopAutomaticScan(selected.Key));
+            else
+                _=PerformDeleteAsync(selected.Key,()=>_deleteDurableTask(selected.Key));
         }
-        // Initial imports and watcher scans use the single original scan
-        // owner, never the durable manual-package deleter. For an initial
-        // import this delegate removes the queued intent even if held.
-        else if (row.Key.StartsWith("external:session:", StringComparison.Ordinal))
-            _ = PerformDeleteAsync(row.Key, () => _deleteDurableTask(row.Key));
-        else if (!row.Durable && _stopAutomaticScan is not null)
-            _ = PerformDeleteAsync(row.Key, () => _stopAutomaticScan(row.Key));
-        else
-            _ = PerformDeleteAsync(row.Key, () => _deleteDurableTask(row.Key));
     }
 
     // A stop may wait for an uncancellable SMB call. Only its own row

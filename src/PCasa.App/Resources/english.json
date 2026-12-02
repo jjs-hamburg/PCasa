@@ -742,6 +742,7 @@
   "Tags suchen (SQLite-Index)": "Search Tags (SQLite index)",
   "Tags überprüfen": "Check tags",
   "Tags wiederherstellen": "Recover tags",
+  "{0} ausgewählte Aufträge wirklich löschen? Bereits eingelesene Fotos und erfolgreich geschriebene Dateien bleiben erhalten.": "Delete {0} selected tasks? Already imported photos and successfully written files will be retained.",
   "Task löschen": "Delete task",
   "Taskmanager": "Task Manager",
   "Taskmanager: Auftrag konnte nicht aktiviert werden.": "Task Manager: could not activate the task.",

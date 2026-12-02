@@ -257,6 +257,8 @@ internal static class Program
             JpegOriginalWriterRoundTrip, failures);
         Run("PNG with JPEG suffix retains actual image data during metadata writes",
             DisguisedPngMetadataRoundTrip, failures);
+        Run("Naming two faces on one image preserves both face identities and all cached tiers",
+            SequentialFaceNamingKeepsThumbnails, failures);
         Run("MPF dual-image JPEG staging retains second picture, offset and HDR payload during Tag/GPS edits",
             MpfStagedWriterPreservesBothImages, failures);
         Run("Adaptive Tag/GPS timeouts track real throughput per source without probes",
@@ -4629,6 +4631,37 @@ internal static class Program
         if (cache.ResolveThumbnailLocations(new[] { projection[0] with
             { ModifiedUtcTicks = projection[0].ModifiedUtcTicks + 1 } }).Count != 0)
             throw new Exception("A stale source stamp resolved another thumbnail revision.");
+        // A verified metadata-only write changes file size without changing
+        // the cached pixels. Old compact gallery pages must remain resolvable.
+        var metadataEntry=projection[0];
+        using(var conn=db.OpenConnection())using(var tx=conn.BeginTransaction())
+        {
+            using var cmd=conn.CreateCommand();cmd.Transaction=tx;
+            cmd.CommandText="UPDATE images SET file_size=file_size+17,created_utc_ticks=COALESCE(created_utc_ticks,1) WHERE id=$id";
+            cmd.Parameters.AddWithValue("$id",metadataEntry.ImageId);cmd.ExecuteNonQuery();
+            if(cache.ResolveThumbnailLocations(new[]{metadataEntry}).Count!=1)
+                throw new Exception("Uncommitted metadata write changed the read snapshot.");
+            cmd.CommandText="""
+                INSERT INTO metadata_write_receipts(image_id,file_size,modified_utc_ticks,created_utc_ticks,confirmed_utc_ticks)
+                SELECT id,file_size,modified_utc_ticks,created_utc_ticks,1 FROM images WHERE id=$id
+                ON CONFLICT(image_id) DO UPDATE SET file_size=excluded.file_size,
+                    modified_utc_ticks=excluded.modified_utc_ticks,created_utc_ticks=excluded.created_utc_ticks;
+                """;
+            cmd.ExecuteNonQuery();tx.Commit();
+        }
+        var afterMetadata=cache.ResolveThumbnailLocations(new[]{metadataEntry});
+        if(!afterMetadata.TryGetValue(metadataEntry.ImageId,out var confirmedEntry)||
+            confirmedEntry.FileSize!=metadataEntry.FileSize+17||
+            confirmedEntry.PackFile!=resolved[metadataEntry.ImageId].PackFile||
+            confirmedEntry.ByteOffset!=resolved[metadataEntry.ImageId].ByteOffset)
+            throw new Exception("Confirmed metadata-only size change lost the existing thumbnail.");
+        using(var conn=db.OpenConnection())using(var cmd=conn.CreateCommand())
+        {
+            cmd.CommandText="DELETE FROM metadata_write_receipts WHERE image_id=$id";
+            cmd.Parameters.AddWithValue("$id",metadataEntry.ImageId);cmd.ExecuteNonQuery();
+        }
+        if(cache.ResolveThumbnailLocations(new[]{metadataEntry}).Count!=0)
+            throw new Exception("Unverified file size change resolved an obsolete thumbnail.");
         // Compare the persistent projection to the old join after real
         // mutations, including transaction rollback and a new tier profile.
         void CompareProjection(int tier)
@@ -6808,6 +6841,61 @@ internal static class Program
             segment[3] = (byte)length;
             Buffer.BlockCopy(payload, 0, segment, 4, payload.Length);
             return segment;
+        }
+    }
+
+    private static void SequentialFaceNamingKeepsThumbnails()
+    {
+        using var sandbox=new Sandbox();
+        var path=Path.Combine(sandbox.Images,"two-faces.jpg");
+        WriteJpeg(path);
+        var (db,root,scanner)=sandbox.Prepare();
+        if(scanner.Scan(root).Failed!=0)throw new Exception("Cannot seed face metadata test.");
+        var id=new ImageCatalogRepository(db).GetImageId(path)??throw new Exception("No image.");
+        var catalog=new FaceCatalogRepository(db);catalog.SetFolderEnabled(root.Id,root.LocalPath,true);
+        var vector=Enumerable.Repeat(1f/16,256).ToArray();
+        if(!catalog.TryComplete(catalog.TryBegin(id)!,"test",new byte[32],new[]{
+            new FaceCatalogRepository.Observation(.1,.1,.3,.4,.9,vector),
+            new FaceCatalogRepository.Observation(.6,.1,.3,.4,.9,vector.Select(x=>-x).ToArray())}))
+            throw new Exception("Cannot seed two faces.");
+        var ops=new FacePersonOperations(db,tagConfirmed:true);
+        var people=ops.People(known:false);
+        if(people.Count!=2)throw new Exception("Two groups expected.");
+        var filter=new FacePersonFilter(db);
+        var before=people.Select(p=>ops.Faces(p.Id).Single()).ToArray();
+        var cache=new BrowseCacheRepository(db);
+        var tiers=new BrowseThumbnailProfileRepository(db).Get().Tiers;
+        var projections=tiers.ToDictionary(t=>t,t=>cache.GetGalleryProjection(t).Single(x=>x.ImageId==id));
+        var locations=tiers.ToDictionary(t=>t,t=>cache.ResolveThumbnailLocations(new[]{projections[t]})[id]);
+        using var writer=new ExifToolKeywordWriter.Session{ForceStagedJpegWrites=true};
+        var tags=new ImageTagRepository(db);
+        long first=ops.NameSelected(people[0].Id,new[]{id},"First test name","First","",default);
+        tags.ApplyPendingImageEdits(id,tags.PendingEditsForImage(id),writer,default);
+        if(!filter.ImageIds(new[]{people[1].Id},reviewOnly:true).Contains(id)||
+           !filter.ImageIds(new[]{first},includePersonTags:true).Contains(id)||
+           catalog.TryBegin(id) is not null)
+            throw new Exception("First name write invalidated the other face or its photo.");
+        foreach(var tier in tiers)
+        {
+            var resolved=cache.ResolveThumbnailLocations(new[]{projections[tier]});
+            if(!resolved.TryGetValue(id,out var entry)||entry.PackFile!=locations[tier].PackFile||
+                entry.ByteOffset!=locations[tier].ByteOffset||entry.ByteLength!=locations[tier].ByteLength)
+                throw new Exception("First name write lost a cached thumbnail tier.");
+        }
+        long second=ops.NameSelected(people[1].Id,new[]{id},"Second test name","Second","",default);
+        tags.ApplyPendingImageEdits(id,tags.PendingEditsForImage(id),writer,default);
+        if(catalog.TryBegin(id) is not null||
+            ops.Faces(first).Single().Id!=before[0].Id||
+            ops.Faces(second).Single().Id!=before[1].Id||
+            !filter.ImageIds(new[]{first},includePersonTags:true).Contains(id)||
+            !filter.ImageIds(new[]{second},includePersonTags:true).Contains(id))
+            throw new Exception("Second name write changed face identity or membership.");
+        foreach(var tier in tiers)
+        {
+            var resolved=cache.ResolveThumbnailLocations(new[]{projections[tier]});
+            if(!resolved.TryGetValue(id,out var entry)||entry.PackFile!=locations[tier].PackFile||
+                entry.ByteOffset!=locations[tier].ByteOffset||entry.ByteLength!=locations[tier].ByteLength)
+                throw new Exception("Second name write lost a cached thumbnail tier.");
         }
     }
 
