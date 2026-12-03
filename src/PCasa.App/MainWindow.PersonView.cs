@@ -144,7 +144,7 @@ public partial class MainWindow
                         if(entry is not null)
                         {
                             var remote=entry.Card.ContactFields();
-                            state=state with {Values=remote};
+                            state=state with {Values=remote,CardConflicts=Array.Empty<string>(),CardCandidates=remote};
                             previewAvailable=true;
                         }
                     }
@@ -200,7 +200,7 @@ public partial class MainWindow
                     }
                     catch(OperationCanceledException)when(token.IsCancellationRequested){return;}
                     catch(Exception ex){PCasaDiagnostics.Write("CardDAV.FirstCommit",new InvalidOperationException(ex.GetType().Name));}
-                    if(!token.IsCancellationRequested&&loading is not null)loading.Text=UiLanguage.T("Verknüpfter Kontakt nicht verfügbar.");
+                    if(!token.IsCancellationRequested&&loading is not null)loading.Text=UiLanguage.T("CardDAV-Vorgang fehlgeschlagen.");
                 }
             }
             else if(ged is not null&&gedLink is not null)
@@ -375,7 +375,7 @@ public partial class MainWindow
             if(settings is null){new GedcomOptionsWindow(null){Owner=this}.ShowDialog();settings=GedcomSettings.Load();}
             if(settings is not null)new GedcomPersonWindow(details,settings,WriteLink){Owner=this}.ShowDialog();
         }
-        if(carddav)await SyncCardDavAfterEditAsync(id);
+        if(carddav&&_loadingPersonViewId!=id)await SyncCardDavAfterEditAsync(id);
         await RefreshPersonViewAsync();
     }
     private void StartGedcomRefreshTimer()
@@ -450,7 +450,7 @@ public partial class MainWindow
         try
         {
             await RunPersonGroupMutationAsync((_,token)=>new PersonRegister(_database).SetPortrait(personId,imageId,token));
-            if(CurrentPersonViewId==personId)await RefreshPersonViewAsync();
+            if(CurrentPersonViewId==personId){_personViewLoad?.Cancel();await RefreshPersonViewAsync();}
         }
         catch(Exception ex){PCasaDiagnostics.Write("Person.TitleImage",ex);}
     }

@@ -17,8 +17,9 @@ internal sealed class PersonPortraitPickerWindow : Window
     private readonly ScrollViewer _scroll=new(){VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled};
     private bool _hasMore=true;
     private readonly TextBlock _status=new(){TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,6,0,6)};
-    private long _after;
-    private bool _busy,_closed;
+    private IReadOnlyList<PersonRegister.Portrait>? _choices;
+    private int _next;
+    private bool _busy,_filling,_closed;
     public long? SelectedImageId{get;private set;}
     public PersonPortraitPickerWindow(LocalDatabase database,long personId,string name)
     {
@@ -54,38 +55,48 @@ internal sealed class PersonPortraitPickerWindow : Window
 
     private async Task FillViewportAsync()
     {
-        if(_busy||_closed||!IsLoaded)return;
-        while(_hasMore&&!_closed&&_scroll.ScrollableHeight-_scroll.VerticalOffset<=Math.Max(160,_scroll.ViewportHeight))
+        // Layout can synchronously raise another ScrollChanged event.
+        // Own the entire fill loop, including the layout call.
+        if(_filling||_closed||!IsLoaded)return;
+        _filling=true;
+        try
         {
-            await LoadMoreAsync();
-            if(_closed)return;
-            _scroll.UpdateLayout();
+            while(_hasMore&&!_closed&&_scroll.ScrollableHeight-_scroll.VerticalOffset<=Math.Max(160,_scroll.ViewportHeight))
+            {
+                await LoadMoreAsync();
+                if(_closed)return;
+                _scroll.UpdateLayout();
+            }
         }
+        finally{_filling=false;}
     }
 
     private async Task LoadMoreAsync()
     {
         if(_busy||_closed||!_hasMore)return;
         _busy=true;_status.Text=UiLanguage.T("Vorschaudaten werden vorbereitet");
-        var token=_lifetime.Token;var after=_after;
+        var token=_lifetime.Token;
         try
         {
+            // Capture the complete candidate list once; only decode
+            // small batches of previews as the viewport advances.
+            _choices??=await Task.Run(()=>new PersonRegister(_database).PortraitChoices(_personId,0,int.MaxValue,token),token);
+            if(_closed)return;
+            var choices=_choices.Skip(_next).Take(BatchSize).ToArray();
             var batch=await Task.Run(()=>
             {
-                var choices=new PersonRegister(_database).PortraitChoices(_personId,after,BatchSize+1,token);
                 using var reader=new FacePreviewReader(_database);
                 var photos=new List<(long Id,BitmapSource? Bitmap)>();
-                foreach(var p in choices.Take(BatchSize))
+                foreach(var p in choices)
                 {
                     token.ThrowIfCancellationRequested();
                     photos.Add((p.ImageId,Compact(reader.Load(p.ImageId,p.X,p.Y,p.Width,p.Height,token))));
                 }
-                return (photos,hasMore:choices.Count>BatchSize);
+                return photos;
             },token);
             if(_closed)return;
-            foreach(var (id,bitmap) in batch.photos)
+            foreach(var (id,bitmap) in batch)
             {
-                _after=id;
                 var button=new Button{Width=108,Height=140,Margin=new Thickness(3),Padding=new Thickness(2),
                     HorizontalContentAlignment=HorizontalAlignment.Stretch,VerticalContentAlignment=VerticalAlignment.Stretch};
                 if(bitmap is null)
@@ -101,7 +112,8 @@ internal sealed class PersonPortraitPickerWindow : Window
                 _photos.Children.Add(button);
             }
             _status.Text=_photos.Children.Count==0?UiLanguage.T("Keine Fotos mit Personentag vorhanden."):"";
-            _hasMore=batch.hasMore&&batch.photos.Count>0;
+            _next+=choices.Length;
+            _hasMore=_next<_choices.Count;
         }
         catch(OperationCanceledException){_hasMore=false;}
         catch(Exception ex)

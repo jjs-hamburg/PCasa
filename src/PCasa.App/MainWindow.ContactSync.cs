@@ -57,9 +57,25 @@ public partial class MainWindow
     }
     private static (string Given,string Family) RemoteName(CardDavVCard card)
         =>card.NameParts??PersonName.PartsForTag(card.DisplayName);
-    private async Task SyncCardDavAsync(CardDavSettings settings,bool force,CancellationToken token,long? onlyPerson=null,bool refreshView=true)
+    private async Task SyncCardDavAsync(CardDavSettings settings,bool force,CancellationToken token,long? onlyPerson=null,bool refreshView=true,bool background=false)
     {
         if(_shutdownStarted)return;
+        if(onlyPerson is null)
+        {
+            // A whole-address-book poll must not monopolize the contact
+            // gate while successive background scheduler writes are pending.
+            // Keep each merge/upload/commit serialized, but yield the gate
+            // between contacts so a manual request can enter.
+            var linked=await Task.Run(()=>new PersonContactStore(_database).Linked(settings.SourceKey,token),token);
+            foreach(var (personId,_) in linked.OrderByDescending(x=>x.Id==CurrentPersonViewId))
+            {
+                token.ThrowIfCancellationRequested();
+                if(_shutdownStarted||CardDavSettings.Load()?.SourceKey!=settings.SourceKey)break;
+                await SyncCardDavAsync(settings,force,token,personId,refreshView,background:true);
+                force=false;
+            }
+            return;
+        }
         await _contactSyncGate.WaitAsync(token);
         bool changed=false;bool renamed=false;
         try
@@ -69,7 +85,7 @@ public partial class MainWindow
             if(links.Length==0)return;
             var snapshot=await CardDavSourceCache.ReadAsync(settings,force,token);
             var entries=snapshot.Entries.ToDictionary(x=>x.Identity,StringComparer.Ordinal);
-            if(!force&&onlyPerson is not null&&links.Any(link=>!entries.ContainsKey(link.ExternalId)))
+            if(!force&&!background&&links.Any(link=>!entries.ContainsKey(link.ExternalId)))
             {
                 snapshot=await CardDavSourceCache.ReadAsync(settings,true,token);
                 entries=snapshot.Entries.ToDictionary(x=>x.Identity,StringComparer.Ordinal);
@@ -188,7 +204,7 @@ public partial class MainWindow
                         state.LocalName==next.LocalName&&state.RemoteName==next.RemoteName&&state.CardNameCandidate==next.CardNameCandidate&&
                         state.CardConflicts.SequenceEqual(next.CardConflicts)&&ContactProfile.Equal(state.Values,next.Values)&&
                         ContactProfile.Equal(state.Remote,next.Remote)&&ContactProfile.Equal(state.CardCandidates,next.CardCandidates))continue;
-                    if(await CommitContactAsync(id,next,details,rename,force||onlyPerson is not null?SchedulerPriority.ManualAction:SchedulerPriority.Background,token))
+                    if(await CommitContactAsync(id,next,details,rename,background?SchedulerPriority.Background:SchedulerPriority.ManualAction,token))
                     {changed|=CurrentPersonViewId==id;renamed|=rename is not null;}
                     else PCasaDiagnostics.WriteMessage("CardDAV.Sync","Contact commit rejected by revision or identity fence.");
                 }
