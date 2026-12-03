@@ -41,6 +41,7 @@
   "90° nach rechts drehen": "Rotate 90° right",
   "Ab hier": "From here",
   "Ab Versuch 3: Erneut oder Verwerfen direkt in der Zeile wählen.": "After 3 attempts: choose Retry or Discard in the row.",
+  "Zurückgestellte Fehler: Erneut oder Verwerfen direkt in der Zeile wählen.": "Deferred write errors: choose Retry or Discard directly in the row.",
   "Abbrechen": "Cancel",
   "Abbruch": "Cancel",
   "Abbruch angefordert": "Stop requested",
