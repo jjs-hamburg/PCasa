@@ -23,6 +23,8 @@ public partial class MainWindow
     // original gallery selection upon leaving so the GPS strip never shrinks.
     private long[]? _gpsSelectionBeforeViewer;
     private long[]? _peopleSelectionBeforeViewer;
+    private IReadOnlyDictionary<long,FacePersonFilter.Bounds[]>? _viewerFaceReviewBounds;
+    private const string ViewerFaceOverlayTag="face-review-viewer-overlay";
 
     private int _viewerCurrentIndex = -1;
     private int _viewerNavigationDirection = 1;
@@ -97,6 +99,7 @@ public partial class MainWindow
         }
 
         _peopleSelectionBeforeViewer=_peopleWorkspace?_selectedImageIds.ToArray():null;
+        _viewerFaceReviewBounds=FaceReviewActive?BrowseSurface.CaptureReviewBounds():null;
         _gpsSelectionBeforeViewer =
             _sidebarMode == "GPS" && _appearance.ShowGpsFilmstrip
                 ? _selectedImageIds.ToArray() : null;
@@ -669,6 +672,26 @@ public partial class MainWindow
             height * dpi.DpiScaleY / logicalHeight);
     }
 
+    private void ApplyViewerFaceReviewOverlay(Grid canvas,double width,double height)
+    {
+        foreach(var old in canvas.Children.OfType<Canvas>().Where(c=>Equals(c.Tag,ViewerFaceOverlayTag)).ToArray())canvas.Children.Remove(old);
+        if(_viewerFaceReviewBounds is null||_viewerSequence is null||_viewerCurrentIndex<0||_viewerCurrentIndex>=_viewerSequence.Count||
+            !_viewerFaceReviewBounds.TryGetValue(_viewerSequence.At(_viewerCurrentIndex).ImageId,out var bounds))return;
+        var overlay=new Canvas{Tag=ViewerFaceOverlayTag,Width=width,Height=height,HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center,IsHitTestVisible=false,ClipToBounds=true};
+        Panel.SetZIndex(overlay,1);
+        foreach(var face in bounds)
+        {
+            var rect=new Rect(face.X*width,face.Y*height,face.Width*width,face.Height*height);rect.Intersect(new Rect(0,0,width,height));
+            if(rect.IsEmpty)continue;
+            foreach(var (brush,stroke) in new[]{(Brushes.Black,3.0),(Brushes.White,1.3)})
+            {
+                var outline=new System.Windows.Shapes.Rectangle{Width=rect.Width,Height=rect.Height,Stroke=brush,StrokeThickness=stroke,IsHitTestVisible=false};
+                Canvas.SetLeft(outline,rect.X);Canvas.SetTop(outline,rect.Y);overlay.Children.Add(outline);
+            }
+        }
+        canvas.Children.Add(overlay);
+    }
+
     private void ApplyViewerImageLayout()
     {
         if (!_viewerOpen)
@@ -713,6 +736,7 @@ public partial class MainWindow
         image.Height = imageHeight;
         canvas.Width = canvasWidth;
         canvas.Height = canvasHeight;
+        ApplyViewerFaceReviewOverlay(canvas,imageWidth,imageHeight);
 
         UpdateViewerZoomControls(CurrentViewerZoomPercent());
         var version = ++_viewerZoomLayoutVersion;
@@ -1576,6 +1600,8 @@ public partial class MainWindow
         var fallbackOffset = _viewerOpeningScrollOffset;
         var navigationVersion = _explicitGalleryNavigationVersion;
         _viewerOpen = false;
+        _viewerFaceReviewBounds=null;
+        foreach(var old in PhotoViewerCanvas.Children.OfType<Canvas>().Where(c=>Equals(c.Tag,ViewerFaceOverlayTag)).ToArray())PhotoViewerCanvas.Children.Remove(old);
         _viewerCurrentIndex = -1;
         _viewerSequence = null;
         _viewerDecodeCancellation?.Cancel();

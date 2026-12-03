@@ -20,6 +20,7 @@ internal sealed class PersonContactPanel : UserControl
     private Dictionary<string,string> _accepted;
     private readonly HashSet<string> _resolved=new(StringComparer.Ordinal);
     private readonly StackPanel _root=new();
+    private Panel _section=null!;
     private readonly List<Action> _collect=new();
     private readonly Button _saveButton=new(){MinWidth=90,IsEnabled=false};
     private readonly Button _cancelButton=new(){MinWidth=90,IsEnabled=false,Margin=new Thickness(6,0,0,0)};
@@ -37,7 +38,7 @@ internal sealed class PersonContactPanel : UserControl
         _given=parts.Given;_family=parts.Family;
         _nameResolved=PersonName.Consistent(person.Tag,person.GivenName,person.FamilyName)||
             string.IsNullOrWhiteSpace(person.GivenName)&&string.IsNullOrWhiteSpace(person.FamilyName);
-        Content=_root;MaxWidth=920;HorizontalAlignment=HorizontalAlignment.Left;
+        Content=_root;HorizontalAlignment=HorizontalAlignment.Stretch;HorizontalContentAlignment=HorizontalAlignment.Stretch;
         _saveButton.Content=UiLanguage.T("Speichern");_cancelButton.Content=UiLanguage.T("Abbrechen");
         _saveButton.Click+=async (_,_)=>await SaveAsync();
         _cancelButton.Click+=(_,_)=>{if(!_saving)_cancel();};
@@ -58,9 +59,17 @@ internal sealed class PersonContactPanel : UserControl
     };
     private TextBox Input(string value,bool multiline=false)
     {
-        var box=new TextBox{Text=value,Margin=new Thickness(0,2,0,5),MinWidth=200,MinHeight=25};
+        var box=new TextBox{Text=value,Margin=new Thickness(0,2,0,5),MinWidth=60,MinHeight=25};
         if(multiline){box.AcceptsReturn=true;box.TextWrapping=TextWrapping.Wrap;box.MinHeight=55;box.VerticalScrollBarVisibility=ScrollBarVisibility.Auto;}
         box.TextChanged+=(_,_)=>Changed();return box;
+    }
+    private void FieldRow(string label,TextBox box,Panel? parent=null)
+    {
+        var row=new Grid{Margin=new Thickness(0,1,0,1)};
+        row.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});
+        row.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(2,GridUnitType.Star)});
+        var caption=Caption(label);caption.TextWrapping=TextWrapping.Wrap;caption.VerticalAlignment=VerticalAlignment.Center;caption.Margin=new Thickness(0,0,8,0);
+        row.Children.Add(caption);Grid.SetColumn(box,1);row.Children.Add(box);(parent??_section).Children.Add(row);
     }
     private static TextBlock Caption(string label)=>new(){Text=UiLanguage.T(label),FontWeight=FontWeights.SemiBold,Margin=new Thickness(0,4,0,1)};
     private static string Display(string key,string value)=>key is "BDAY" or "DEATHDATE"?PersonDateFormatting.CardDav(value,UiLanguage.Current.Code):value;
@@ -75,7 +84,7 @@ internal sealed class PersonContactPanel : UserControl
     }
     private void Choice(string description,string left,string right,Action useLeft,Action useRight)
     {
-        _root.Children.Add(new TextBlock{Text="⚠ "+description,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,3,0,2)});
+        _section.Children.Add(new TextBlock{Text="⚠ "+description,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,3,0,2)});
         var row=new WrapPanel{Margin=new Thickness(0,0,0,6)};
         void Add(string text,Action action)
         {
@@ -83,7 +92,7 @@ internal sealed class PersonContactPanel : UserControl
             b.Click+=(_,_)=>{try{Collect();action();Build();Changed();}catch(Exception ex){PcasaDialog.Show(Window.GetWindow(this),ex.Message,"PCasa",MessageBoxButton.OK,MessageBoxImage.Warning);}};
             row.Children.Add(b);
         }
-        Add(left,useLeft);Add(right,useRight);_root.Children.Add(row);
+        Add(left,useLeft);Add(right,useRight);_section.Children.Add(row);
     }
     private void Build()
     {
@@ -91,8 +100,15 @@ internal sealed class PersonContactPanel : UserControl
         try
         {
             _root.Children.Clear();_collect.Clear();
-            _root.Children.Add(Caption("Vorname"));var given=Input(_given);_root.Children.Add(given);
-            _root.Children.Add(Caption("Nachname"));var family=Input(_family);_root.Children.Add(family);
+            var columns=new Grid();
+            columns.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});
+            columns.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});
+            var left=new StackPanel{Margin=new Thickness(0,0,12,0)};
+            var right=new StackPanel{Margin=new Thickness(12,0,0,0)};
+            Grid.SetColumn(right,1);columns.Children.Add(left);columns.Children.Add(right);_root.Children.Add(columns);
+            _section=left;
+            var given=Input(_given);FieldRow("Vorname",given);
+            var family=Input(_family);FieldRow("Nachname",family);
             given.TextChanged+=(_,_)=>{if(!_building)_nameResolved=true;};
             family.TextChanged+=(_,_)=>{if(!_building)_nameResolved=true;};
             _collect.Add(()=>{_given=given.Text.Trim();_family=family.Text.Trim();});
@@ -108,11 +124,11 @@ internal sealed class PersonContactPanel : UserControl
                 Choice(UiLanguage.T("Gleichzeitige Änderungen in PCasa und CardDAV."),
                     "PCasa: "+_person.Tag,"CardDAV: "+_initial.CardNameCandidate,
                     ()=>_resolved.Add("N"),()=>{(_given,_family)=PersonName.PartsForTag(_initial.CardNameCandidate);_resolved.Add("N");_nameResolved=true;});
-            var dates=new[]{"BDAY","BIRTHPLACE","DEATHDATE","DEATHPLACE"};
-            foreach(var key in dates){Scalar(key);GenealogyConflict(key);CardConflict(key);}
+            Scalar("BDAY");GenealogyConflict("BDAY");CardConflict("BDAY");
             Organisation();CardConflict("ORG");
             Scalar("TITLE");CardConflict("TITLE");
             Multi("EMAIL");CardConflict("EMAIL");Multi("TEL");CardConflict("TEL");
+            _section=right;
             Multi("ADR");CardConflict("ADR");
             Scalar("URL");CardConflict("URL");Scalar("NOTE",true);CardConflict("NOTE");
             var buttons=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,10,0,8)};
@@ -127,8 +143,7 @@ internal sealed class PersonContactPanel : UserControl
     private void Scalar(string key,bool multiline=false)
     {
         var existing=ContactProfile.Get(_values,key);var original=ContactProfile.Scalar(_values,key);
-        _root.Children.Add(Caption(Label(key)));
-        var box=Input(Display(key,original),multiline);_root.Children.Add(box);
+        var box=Input(Display(key,original),multiline);FieldRow(Label(key),box);
         _collect.Add(()=>
         {
             string value=key is "BDAY" or "DEATHDATE"?ReadDate(box.Text,original):box.Text.Trim();
@@ -139,8 +154,8 @@ internal sealed class PersonContactPanel : UserControl
         if(key is "BDAY" or "DEATHDATE")
         {
             var raw=key=="BDAY"?_genealogyPerson?.Birth.Date:_genealogyPerson?.Death.Date;
-            if(!string.IsNullOrWhiteSpace(raw)&&!_genealogy.ContainsKey(key))
-                _root.Children.Add(new TextBlock{Text="GEDCOM: "+PersonDateFormatting.Gedcom(raw,UiLanguage.Current.Code),TextWrapping=TextWrapping.Wrap});
+            if(_genealogyPerson?.IsDeceased!=true&&!string.IsNullOrWhiteSpace(raw)&&!_genealogy.ContainsKey(key))
+                _section.Children.Add(new TextBlock{Text="GEDCOM: "+PersonDateFormatting.Gedcom(raw,UiLanguage.Current.Code),TextWrapping=TextWrapping.Wrap});
         }
     }
     private void Organisation()
@@ -148,8 +163,8 @@ internal sealed class PersonContactPanel : UserControl
         var existing=ContactProfile.Get(_values,"ORG");var value=existing.FirstOrDefault();
         var parts=value?.Parts??Array.Empty<string>();
         string At(int i)=>i<parts.Length?parts[i]:"";
-        _root.Children.Add(Caption("Firma"));var company=Input(At(0));_root.Children.Add(company);
-        _root.Children.Add(Caption("Abteilung"));var department=Input(At(1));_root.Children.Add(department);
+        var company=Input(At(0));FieldRow("Firma",company);
+        var department=Input(At(1));FieldRow("Abteilung",department);
         _collect.Add(()=>
         {
             if(company.Text==At(0)&&department.Text==At(1))return;
@@ -171,8 +186,8 @@ internal sealed class PersonContactPanel : UserControl
         var values=ContactProfile.Get(_values,key).ToList();
         var heading=new DockPanel{Margin=new Thickness(0,4,0,0)};
         var add=new Button{Content="+",Width=25,Height=23,HorizontalAlignment=HorizontalAlignment.Right};
-        DockPanel.SetDock(add,Dock.Right);heading.Children.Add(add);heading.Children.Add(Caption(Label(key)));_root.Children.Add(heading);
-        var rows=new StackPanel();_root.Children.Add(rows);
+        DockPanel.SetDock(add,Dock.Right);heading.Children.Add(add);heading.Children.Add(Caption(Label(key)));_section.Children.Add(heading);
+        var rows=new StackPanel();_section.Children.Add(rows);
         var readers=new List<Func<ContactValue?>>();
         void Row(ContactValue item)
         {
@@ -188,7 +203,7 @@ internal sealed class PersonContactPanel : UserControl
             {
                 while(parts.Count<7)parts.Add("");
                 var names=new[]{"Postfach","Adresszusatz","Straße","Ort","Bundesland oder Region","Postleitzahl","Land"};
-                for(int i=0;i<7;i++){body.Children.Add(Caption(names[i]));var box=Input(parts[i]);body.Children.Add(box);fields.Add(box);}
+                for(int i=0;i<7;i++){var box=Input(parts[i]);FieldRow(names[i],box,body);fields.Add(box);}
             }
             else{var box=Input(parts.FirstOrDefault()??"");body.Children.Add(box);fields.Add(box);}
             bool removed=false;
@@ -207,6 +222,7 @@ internal sealed class PersonContactPanel : UserControl
             });
         }
         foreach(var value in values)Row(value);
+        if(values.Count==0)Row(new ContactValue(key,key=="ADR"?Enumerable.Repeat("",7).ToArray():new[]{""}));
         add.Click+=(_,_)=>{Row(new ContactValue(key,key=="ADR"?Enumerable.Repeat("",7).ToArray():new[]{""}));Changed();};
         _collect.Add(()=>
         {

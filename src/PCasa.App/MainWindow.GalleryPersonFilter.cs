@@ -884,13 +884,20 @@ internal sealed class FaceGroupNameWindow : Window
         var suggestions=new ListBox{MaxHeight=220,Margin=new Thickness(0,0,0,8)};
         root.Children.Add(suggestions);
         CancellationTokenSource? load=null;
-        bool applying=false,updatingNames=false;
+        bool applying=false,updatingNames=false,settingSuggestions=false;
+        bool selectedByUser=false;
+        var ok=new Button{Content=UiLanguage.T("OK"),IsDefault=true,MinWidth=65,IsEnabled=false};
+        void UpdateOk()=>ok.IsEnabled=TagName.Length>0||selectedByUser&&suggestions.SelectedItem is string;
         void AcceptSuggestion()
         {
             if(suggestions.SelectedItem is not string value)return;
+            load?.Cancel();
             applying=true;_tag.Text=value;applying=false;
+            selectedByUser=false;UpdateOk();
             suggestions.Visibility=Visibility.Collapsed;_tag.Focus();_tag.CaretIndex=_tag.Text.Length;
         }
+        suggestions.SelectionChanged+=(_,_)=>{if(!settingSuggestions)selectedByUser=suggestions.SelectedItem is string;UpdateOk();};
+        suggestions.PreviewMouseLeftButtonDown+=(_,e)=>{if(e.OriginalSource is DependencyObject source&&ItemsControl.ContainerFromElement(suggestions,source) is ListBoxItem){selectedByUser=true;UpdateOk();}};
         suggestions.MouseDoubleClick+=(_,_)=>{if(suggestions.SelectedItem is string){AcceptSuggestion();DialogResult=true;}};
         async Task LoadNamesAsync(string query,CancellationToken token)
         {
@@ -903,14 +910,15 @@ internal sealed class FaceGroupNameWindow : Window
                 return names;
             },token);
             if(token.IsCancellationRequested||query!=TagName)return;
-            suggestions.ItemsSource=result;suggestions.SelectedIndex=0;
+            settingSuggestions=true;try{suggestions.ItemsSource=result;suggestions.SelectedIndex=0;}finally{settingSuggestions=false;}selectedByUser=false;UpdateOk();
             suggestions.Visibility=result.Count>0?Visibility.Visible:Visibility.Collapsed;
         }
-        void FromParts(){if(updatingNames)return;updatingNames=true;try{_tag.Text=PersonName.Compose(GivenName,FamilyName);}finally{updatingNames=false;}}
+        void FromParts(){if(updatingNames)return;selectedByUser=false;load?.Cancel();suggestions.Visibility=Visibility.Collapsed;updatingNames=true;try{_tag.Text=PersonName.Compose(GivenName,FamilyName);}finally{updatingNames=false;}UpdateOk();}
         _given.TextChanged+=(_,_)=>FromParts();_family.TextChanged+=(_,_)=>FromParts();
         _tag.TextChanged+=async (_,_)=>
         {
             if(updatingNames)return;
+            selectedByUser=false;UpdateOk();
             var parts=PersonName.PartsForTag(TagName);
             updatingNames=true;_given.Text=parts.Given;_family.Text=parts.Family;updatingNames=false;
             load?.Cancel();load?.Dispose();load=null;
@@ -931,7 +939,7 @@ internal sealed class FaceGroupNameWindow : Window
             if(e.Key==System.Windows.Input.Key.Down){suggestions.SelectedIndex=Math.Min(suggestions.Items.Count-1,suggestions.SelectedIndex+1);e.Handled=true;}
             else if(e.Key==System.Windows.Input.Key.Up){suggestions.SelectedIndex=Math.Max(0,suggestions.SelectedIndex-1);e.Handled=true;}
             else if(e.Key==System.Windows.Input.Key.Enter){AcceptSuggestion();e.Handled=true;}
-            else if(e.Key==System.Windows.Input.Key.Escape){suggestions.Visibility=Visibility.Collapsed;e.Handled=true;}
+            else if(e.Key==System.Windows.Input.Key.Escape){selectedByUser=false;suggestions.Visibility=Visibility.Collapsed;UpdateOk();e.Handled=true;}
         };
         Closed+=(_,_)=>{load?.Cancel();load?.Dispose();};
         Field("Vorname",_given);
@@ -943,9 +951,7 @@ internal sealed class FaceGroupNameWindow : Window
         }
         var actions=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right};
         actions.Children.Add(new Button{Content=UiLanguage.T("Abbrechen"),IsCancel=true,MinWidth=85,Margin=new Thickness(0,0,6,0)});
-        var ok=new Button{Content=UiLanguage.T("OK"),IsDefault=true,MinWidth=65,IsEnabled=false};
-        ok.Click+=(_,_)=>{if(TagName.Length>0)DialogResult=true;};
-        _tag.TextChanged+=(_,_)=>ok.IsEnabled=TagName.Length>0;
+        ok.Click+=(_,_)=>{if(selectedByUser&&suggestions.Visibility==Visibility.Visible&&suggestions.SelectedItem is string)AcceptSuggestion();if(TagName.Length>0&&PersonName.Consistent(TagName,GivenName,FamilyName))DialogResult=true;};
         actions.Children.Add(ok);root.Children.Add(actions);
         if(initialTag is not null)_tag.Text=initialTag;
         Loaded+=async (_,_)=>{

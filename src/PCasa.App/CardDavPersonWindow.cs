@@ -64,7 +64,7 @@ internal sealed class CardDavPersonWindow : Window
         _search.TextChanged+=(_,_)=>Filter();
         _list.SelectionChanged+=(_,_)=>Sync();
         Loaded+=async (_,_)=>await RunAsync(()=>LoadAsync(false));
-        _list.MouseDoubleClick+=async (_,_)=>{if(_linkButton.IsEnabled)await RunAsync(LinkAsync);};
+        _list.MouseDoubleClick+=async (_,_)=>{if(_linkButton.IsEnabled)await RunAsync(async()=>{await LinkAsync();if(!_closed)DialogResult=true;});};
         Closed+=async (_,_)=>{_closed=true;await _lifetime.CancelAsync();};
         Sync();
     }

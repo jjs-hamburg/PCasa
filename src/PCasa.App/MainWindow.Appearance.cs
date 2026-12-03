@@ -680,6 +680,7 @@ public partial class MainWindow
             VisualTreeHelper.GetDpi(BrowseSurface), useLight, out var isLight);
         BrowseSurface.SetLightTheme(isLight);
         BrowseScrollViewer.Background = background;
+        if(PersonInformationPanel is not null)PersonInformationPanel.Background=background;
         BrowseSurface.SetGalleryBackground(background);
         }
         if(applyTheme)
@@ -772,6 +773,7 @@ public partial class MainWindow
             useLight, out var isLight);
         BrowseSurface.SetLightTheme(isLight);
         BrowseScrollViewer.Background = background;
+        if(PersonInformationPanel is not null)PersonInformationPanel.Background=background;
         BrowseSurface.SetGalleryBackground(background);
     }
 

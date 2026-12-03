@@ -70,6 +70,7 @@ public partial class MainWindow
             if(PersonPhotosTab.IsChecked==true)return;
             if(gedLink is not null)StartGedcomRefreshTimer();
             PersonInformationPanel.Visibility=Visibility.Visible;
+            PersonInformationScroll.HorizontalScrollBarVisibility=PersonOverviewTab.IsChecked==true?ScrollBarVisibility.Disabled:ScrollBarVisibility.Auto;
             var content=new StackPanel{Margin=new Thickness(18),HorizontalAlignment=HorizontalAlignment.Stretch};
             PersonInformationContent.Content=content;
             if(PersonOverviewTab.IsChecked==true)
@@ -79,9 +80,14 @@ public partial class MainWindow
                 var portraitPlaceholder=new TextBlock{Text=UiLanguage.T("Titelbild auswählen"),TextWrapping=TextWrapping.Wrap,
                     VerticalAlignment=VerticalAlignment.Center,TextAlignment=TextAlignment.Center,Margin=new Thickness(8)};
                 var portraitFrame=new Grid();portraitFrame.Children.Add(portrait);portraitFrame.Children.Add(portraitPlaceholder);
-                var portraitButton=new Button{Width=144,Height=192,Content=portraitFrame,Padding=new Thickness(2),
+                if(_appearance.ShowThumbnailShadows==true)portrait.Effect=new System.Windows.Media.Effects.DropShadowEffect{BlurRadius=8,ShadowDepth=_appearance.ThumbnailShadowStrength=="Stark"?8:_appearance.ThumbnailShadowStrength=="Normal"?5:3,Opacity=.48,Color=Colors.Black,Direction=315};
+                var portraitButton=new Button{Width=144,Height=192,Content=portraitFrame,Padding=new Thickness(2),Background=Brushes.Transparent,BorderThickness=new Thickness(0),
                     HorizontalContentAlignment=HorizontalAlignment.Stretch,VerticalContentAlignment=VerticalAlignment.Stretch,
                     Cursor=System.Windows.Input.Cursors.Hand,Margin=new Thickness(0,0,20,0)};
+                var template=new ControlTemplate(typeof(Button));
+                template.VisualTree=new FrameworkElementFactory(typeof(ContentPresenter));
+                portraitButton.Template=template;
+                portraitButton.HorizontalContentAlignment=HorizontalAlignment.Stretch;
                 System.Windows.Automation.AutomationProperties.SetName(portraitButton,UiLanguage.T("Titelbild auswählen"));
                 portraitButton.Click+=async (_,_)=>await ChoosePersonTitleImageAsync(id.Value,details.Tag);
                 DockPanel.SetDock(portraitButton,Dock.Left);header.Children.Add(portraitButton);
@@ -95,6 +101,7 @@ public partial class MainWindow
                 SourceButton("CardDAV",cardLink is not null,true);SourceButton("GEDCOM",gedLink is not null,false);
                 var identity=new StackPanel();header.Children.Add(identity);
                 identity.Children.Add(new TextBlock{Text=details.Tag,FontSize=26,FontWeight=FontWeights.SemiBold,TextWrapping=TextWrapping.Wrap});
+                var life=new TextBlock{TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,4,0,0),Visibility=Visibility.Collapsed};identity.Children.Add(life);
                 var counts=new TextBlock{Margin=new Thickness(0,8,0,0)};identity.Children.Add(counts);
                 // Names and contact fields share the integrated editor.
                 content.Children.Add(header);
@@ -110,6 +117,20 @@ public partial class MainWindow
                 counts.Text=string.Format(UiLanguage.T("{0} Fotos"),photoCount);
                 portrait.Source=bitmap;
                 portraitPlaceholder.Visibility=bitmap is null?Visibility.Visible:Visibility.Collapsed;
+                // Wait for the first real contact snapshot instead of presenting an editable empty profile.
+                bool contactReady=true;
+                if(card is not null&&cardLink is not null&&(state.Source!=cardLink.SourceKey||state.ExternalId!=cardLink.ExternalId||state.ReadVersion==0))
+                {
+                    var loading=new TextBlock{Text=UiLanguage.T("Kontakte werden geladen …"),Margin=new Thickness(0,4,0,8)};content.Children.Add(loading);
+                    try{await SyncCardDavAsync(card,false,token,id.Value,refreshView:false);}
+                    catch(OperationCanceledException)when(token.IsCancellationRequested){return;}
+                    catch(Exception ex){PCasaDiagnostics.Write("CardDAV.FirstRead",new InvalidOperationException(ex.GetType().Name));}
+                    if(token.IsCancellationRequested)return;
+                    state=await Task.Run(()=>new PersonContactStore(_database).Read(id.Value,token),token);
+                    contactReady=state.Source==cardLink.SourceKey&&state.ExternalId==cardLink.ExternalId&&state.ReadVersion>0;
+                    content.Children.Remove(loading);
+                    if(!contactReady)content.Children.Add(new TextBlock{Text=UiLanguage.T("Verknüpfter Kontakt nicht verfügbar."),Margin=new Thickness(0,4,0,8)});
+                }
                 var genealogy=new Dictionary<string,string>();
                 GedcomDocument.Person? genealogyPerson=null;
                 if(ged is not null&&gedLink is not null)
@@ -120,6 +141,12 @@ public partial class MainWindow
                         if(token.IsCancellationRequested)return;
                         _displayedGedcom=doc;genealogyPerson=doc.Find(gedLink.ExternalId);
                         genealogy=GenealogyValues(genealogyPerson);
+                        if(genealogyPerson is {IsDeceased:true} deceased)
+                        {
+                            string LifeEvent(GedcomDocument.Event e)=>string.Join(" ",new[]{PersonDateFormatting.Gedcom(e.Date,UiLanguage.Current.Code),e.Place.Length>0?"("+e.Place+")":""}.Where(x=>x.Length>0));
+                            life.Text=string.Join(" – ",new[]{LifeEvent(deceased.Birth).Length>0?"* "+LifeEvent(deceased.Birth):"","† "+LifeEvent(deceased.Death)}.Where(x=>x.Length>0)).Trim();life.Visibility=Visibility.Visible;
+                            genealogy.Clear();
+                        }
                         state=await FillGenealogyFieldsAsync(details,state,genealogy,cardLink,token);
                     }
                     catch(OperationCanceledException)when(token.IsCancellationRequested){return;}
@@ -132,8 +159,7 @@ public partial class MainWindow
                     (values,given,family,accepted,resolved)=>SavePersonContactAsync(details,baseline,values,given,family,accepted,resolved,token),
                     ()=>{_contactPanel?.MarkSaved();_=RefreshPersonViewAsync();});
                 _contactPanel=form;_contactPanelId=id;content.Children.Add(form);
-                if(cardLink is not null&&(state.Source!=cardLink.SourceKey||state.ExternalId!=cardLink.ExternalId))
-                    _=SyncCardDavAfterEditAsync(id.Value);
+                form.IsEnabled=contactReady;
             }
             else if(ged is not null&&gedLink is not null)
             {

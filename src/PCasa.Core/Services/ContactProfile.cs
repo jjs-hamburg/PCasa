@@ -6,7 +6,7 @@ namespace PCasa.App.Services;
 public sealed record ContactValue(string Prefix,string[] Parts);
 public static class ContactProfile
 {
-    public static readonly string[] Groups={"ORG","TITLE","EMAIL","TEL","ADR","URL","BDAY","BIRTHPLACE","DEATHDATE","DEATHPLACE","NOTE"};
+    public static readonly string[] Groups={"ORG","TITLE","EMAIL","TEL","ADR","URL","BDAY","NOTE"};
     public static ContactValue[] Get(IReadOnlyDictionary<string,ContactValue[]> values,string key)=>values.TryGetValue(key,out var v)?v:Array.Empty<ContactValue>();
     public static string Scalar(IReadOnlyDictionary<string,ContactValue[]> values,string key)=>Get(values,key).FirstOrDefault()?.Parts.FirstOrDefault()??"";
     public static void SetScalar(Dictionary<string,ContactValue[]> values,string key,string text)

@@ -14,6 +14,7 @@ public sealed class GedcomDocument
     public sealed record Person(string Xref,string ExternalId,IReadOnlyList<Name> Names,Event Birth,Event Death)
     {
         public string Display=>Names.FirstOrDefault()?.Display??Xref;
+        public bool IsDeceased {get;init;}
     }
     public enum Parentage { Unspecified, Birth, Step, Adopted, Foster, Other }
     public sealed record ChildRelation(Person Child,Parentage Kind);
@@ -195,7 +196,8 @@ public sealed class GedcomDocument
             {
                 var names=node.Children.Where(n=>n.Tag=="NAME").Select(ParseName).ToArray();
                 var birth=GetEvent(node,"BIRT");var death=GetEvent(node,"DEAT");
-                people.Add(new(id,Identity(node,names,birth,death),names,birth,death));
+                people.Add(new Person(id,Identity(node,names,birth,death),names,birth,death)
+                {IsDeceased=death.Date.Length>0||death.Place.Length>0||string.Equals(node.First("DEAT")?.Value.Trim(),"Y",StringComparison.OrdinalIgnoreCase)});
                 foreach(var link in node.Children.Where(n=>n.Tag=="FAMC"))
                 {
                     var pedi=link.First("PEDI");

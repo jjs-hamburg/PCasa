@@ -78,8 +78,13 @@ public sealed class CardDavVCard
     private static string Escape(string text)=>text.Replace("\\","\\\\").Replace("\r\n","\n")
         .Replace('\r','\n').Replace("\n","\\n").Replace(";","\\;").Replace(",","\\,");
 
+    private static bool ReadableCharset(Line l)
+    {
+        var charset=l.Prefix.Split(';').FirstOrDefault(p=>p.StartsWith("CHARSET=",StringComparison.OrdinalIgnoreCase));
+        return charset is null||charset[8..].Trim('"').Equals("UTF-8",StringComparison.OrdinalIgnoreCase);
+    }
     private static bool Plain(Line l)=>!l.Prefix.Contains("ENCODING=",StringComparison.OrdinalIgnoreCase)
-        &&!l.Prefix.Contains("CHARSET=",StringComparison.OrdinalIgnoreCase)
+        &&ReadableCharset(l)
         &&!l.Prefix.Contains("VALUE=URI",StringComparison.OrdinalIgnoreCase);
 
     public string? Uid=>_lines.FirstOrDefault(l=>l.Name=="UID") is { } uid?Unescape(uid.Value):null;
@@ -148,7 +153,7 @@ public sealed class CardDavVCard
 
     private static string ProfileKey(string name)=>name switch {"X-BIRTHPLACE"=>"BIRTHPLACE","X-DEATHDATE"=>"DEATHDATE","X-DEATHPLACE"=>"DEATHPLACE",_=>name};
     private static bool UriValue(Line l)=>l.Name=="URL"||l.Prefix.Contains("VALUE=URI",StringComparison.OrdinalIgnoreCase)||l.Name=="TEL"&&l.Value.StartsWith("tel:",StringComparison.OrdinalIgnoreCase);
-    private static bool ProfilePlain(Line l)=>Plain(l)||((l.Name is "TEL" or "URL")&&UriValue(l)&&!l.Prefix.Contains("ENCODING=",StringComparison.OrdinalIgnoreCase)&&!l.Prefix.Contains("CHARSET=",StringComparison.OrdinalIgnoreCase));
+    private static bool ProfilePlain(Line l)=>Plain(l)||((l.Name is "TEL" or "URL")&&UriValue(l)&&!l.Prefix.Contains("ENCODING=",StringComparison.OrdinalIgnoreCase)&&ReadableCharset(l));
     public Dictionary<string,ContactValue[]> ContactFields()
     {
         return _lines.Where(l=>ProfilePlain(l)&&ContactProfile.Groups.Contains(ProfileKey(l.Name),StringComparer.Ordinal))

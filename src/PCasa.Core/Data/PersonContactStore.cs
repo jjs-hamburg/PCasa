@@ -11,6 +11,7 @@ public sealed class PersonContactStore(LocalDatabase database)
         public long Revision {get;init;}
         public string Source {get;init;}="";
         public string ExternalId {get;init;}="";
+        public int ReadVersion {get;init;}
         public Dictionary<string,ContactValue[]> Values {get;init;}=new(StringComparer.Ordinal);
         public Dictionary<string,ContactValue[]> Remote {get;init;}=new(StringComparer.Ordinal);
         public string LocalName {get;init;}="";

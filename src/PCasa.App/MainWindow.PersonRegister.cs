@@ -75,6 +75,8 @@ public partial class MainWindow
                 {
                     var contactWindow=new CardDavPersonWindow(details,cardDav,(link,remove)=>WritePersonExternalLinkAsync(id,link,remove)){Owner=this};
                     contactWindow.ShowDialog();
+                    await SyncCardDavAfterEditAsync(id);
+                    await RefreshPersonViewAsync();
                     continue;
                 }
                 if(window.OpenGedcom&&gedcom is not null)

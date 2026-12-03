@@ -1544,7 +1544,11 @@ public partial class MainWindow
             EndVisibleManualOperation(operationKey);
             _folderManagerCommitPending = false;
             if (!_shutdownStarted && selection.FaceRules.Count>0)
+            {
+                var enabledPath=selection.FaceRules.FirstOrDefault(x=>x.Value).Key;
+                if(durableCommitted&&enabledPath is not null)_=AdmitFaceIdleAsync(enabledPath);
                 RefreshBackgroundMonitor();
+            }
         }
     }
 

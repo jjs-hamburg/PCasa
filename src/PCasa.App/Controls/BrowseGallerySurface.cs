@@ -72,12 +72,15 @@ public sealed class BrowseGallerySurface : FrameworkElement
         _faceReviewBounds=bounds;InvalidateVisual();
     }
 
+    internal IReadOnlyDictionary<long,FacePersonFilter.Bounds[]> CaptureReviewBounds()=>_faceReviewBounds;
+
     private void DrawFaceReviewBounds(DrawingContext dc,long imageId,Rect imageRect)
     {
         if(!_faceReviewBounds.TryGetValue(imageId,out var faces))return;
         int turns=((_previewRotations.GetValueOrDefault(imageId)%4)+4)%4;
         foreach(var face in faces)
         {
+            if(!face.ShowInGallery)continue;
             double x=face.X,y=face.Y,w=face.Width,h=face.Height;
             (x,y,w,h)=turns switch
             {

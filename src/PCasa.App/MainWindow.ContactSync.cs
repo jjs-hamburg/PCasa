@@ -57,7 +57,7 @@ public partial class MainWindow
     }
     private static (string Given,string Family) RemoteName(CardDavVCard card)
         =>card.NameParts??PersonName.PartsForTag(card.DisplayName);
-    private async Task SyncCardDavAsync(CardDavSettings settings,bool force,CancellationToken token,long? onlyPerson=null)
+    private async Task SyncCardDavAsync(CardDavSettings settings,bool force,CancellationToken token,long? onlyPerson=null,bool refreshView=true)
     {
         if(_shutdownStarted)return;
         await _contactSyncGate.WaitAsync(token);
@@ -69,11 +69,16 @@ public partial class MainWindow
             if(links.Length==0)return;
             var snapshot=await CardDavSourceCache.ReadAsync(settings,force,token);
             var entries=snapshot.Entries.ToDictionary(x=>x.Identity,StringComparer.Ordinal);
+            if(!force&&onlyPerson is not null&&links.Any(link=>!entries.ContainsKey(link.ExternalId)))
+            {
+                snapshot=await CardDavSourceCache.ReadAsync(settings,true,token);
+                entries=snapshot.Entries.ToDictionary(x=>x.Identity,StringComparer.Ordinal);
+            }
             foreach(var (id,externalId) in links)
             {
                 token.ThrowIfCancellationRequested();
                 if(_shutdownStarted||CardDavSettings.Load()?.SourceKey!=settings.SourceKey)break;
-                if(!entries.TryGetValue(externalId,out var entry))continue;
+                if(!entries.TryGetValue(externalId,out var entry)){PCasaDiagnostics.WriteMessage("CardDAV.Sync","Linked contact not in snapshot.");continue;}
                 // Do not refresh a contact the user is currently editing.
                 if(_contactPanelId==id&&_contactPanel?.Dirty==true)continue;
                 try
@@ -81,8 +86,10 @@ public partial class MainWindow
                     var pair=await Task.Run(()=>(Details:new PersonRegister(_database).Read(id,token,includeTagCount:false),State:store.Read(id,token)),token);
                     var details=pair.Details;var state=pair.State;
                     if(details is null||!details.Links.Contains(new PersonRegister.Link("carddav",settings.SourceKey,externalId)))continue;
-                    bool initial=state.Source!=settings.SourceKey||state.ExternalId!=externalId;
+                    bool initial=state.Source!=settings.SourceKey||state.ExternalId!=externalId||state.ReadVersion==0&&state.Remote.Count==0;
+                    bool firstVerifiedRead=initial||state.ReadVersion==0;
                     var remote=entry.Card.ContactFields();
+                    if(remote.Count==0&&state.Remote.Count>0){PCasaDiagnostics.WriteMessage("CardDAV.Sync","Empty readable contact snapshot; retained previous fields.");continue;}
                     var merge=ContactProfile.Merge(state.Values,state.Remote,remote,initial);
                     var conflicts=merge.Conflicts.ToList();
                     var remoteParts=RemoteName(entry.Card);var remoteName=PersonName.Compose(remoteParts.Given,remoteParts.Family);
@@ -116,13 +123,14 @@ public partial class MainWindow
                     // baseline for any group with a concurrent edit conflict.
                     var finalRemote=remote;var actualRemoteName=remoteName;
                     bool uploaded=false;
-                    if(merge.Upload.Count>0||uploadName)
+                    // First import is read-only. Never use an uninitialized local profile to modify the server.
+                    if(!firstVerifiedRead&&(merge.Upload.Count>0||uploadName))
                     {
                         // The ETag obtained with this exact contact protects
                         // other edits. Never issue an unconditional PUT.
-                        var payload=entry.Card.ApplyContactFields(merge.Upload,uploadName?localParts.Given:null,uploadName?localParts.Family:null);
                         try
                         {
+                            var payload=entry.Card.ApplyContactFields(merge.Upload,uploadName?localParts.Given:null,uploadName?localParts.Family:null);
                             using var client=settings.Connect();
                             var original=entry.Contact;
                             if(string.IsNullOrWhiteSpace(original.ETag)||original.ETag.StartsWith("W/",StringComparison.OrdinalIgnoreCase))
@@ -173,23 +181,24 @@ public partial class MainWindow
                         else if(!uploadName||uploaded)localBase=localName;
                         if(!uploadName||uploaded)remoteBase=actualRemoteName;
                     }
-                    var next=state with {Source=settings.SourceKey,ExternalId=externalId,Values=values,Remote=baseline,
+                    var next=state with {Source=settings.SourceKey,ExternalId=externalId,ReadVersion=1,Values=values,Remote=baseline,
                         LocalName=localBase,RemoteName=remoteBase,CardConflicts=conflicts.ToArray(),
                         CardCandidates=finalRemote,CardNameCandidate=actualRemoteName};
-                    if(rename is null&&state.Source==next.Source&&state.ExternalId==next.ExternalId&&
+                    if(rename is null&&state.Source==next.Source&&state.ExternalId==next.ExternalId&&state.ReadVersion==next.ReadVersion&&
                         state.LocalName==next.LocalName&&state.RemoteName==next.RemoteName&&state.CardNameCandidate==next.CardNameCandidate&&
                         state.CardConflicts.SequenceEqual(next.CardConflicts)&&ContactProfile.Equal(state.Values,next.Values)&&
                         ContactProfile.Equal(state.Remote,next.Remote)&&ContactProfile.Equal(state.CardCandidates,next.CardCandidates))continue;
-                    if(await CommitContactAsync(id,next,details,rename,force?SchedulerPriority.ManualAction:SchedulerPriority.Background,token))
+                    if(await CommitContactAsync(id,next,details,rename,force||onlyPerson is not null?SchedulerPriority.ManualAction:SchedulerPriority.Background,token))
                     {changed|=CurrentPersonViewId==id;renamed|=rename is not null;}
+                    else PCasaDiagnostics.WriteMessage("CardDAV.Sync","Contact commit rejected by revision or identity fence.");
                 }
                 catch(OperationCanceledException){throw;}
-                catch(Exception ex){PCasaDiagnostics.Write("CardDAV.ContactSync",new InvalidOperationException(ex.GetType().Name));}
+                catch(Exception ex){PCasaDiagnostics.Write("CardDAV.ContactSync",new InvalidOperationException(ex is Microsoft.Data.Sqlite.SqliteException sql?"SQLite "+sql.SqliteErrorCode:ex.GetType().Name));}
             }
         }
         finally{_contactSyncGate.Release();}
         if(!_shutdownStarted&&renamed&&_peopleRegister is not null)await _peopleRegister.RefreshAsync();
-        if(!_shutdownStarted&&changed&&PersonOverviewTab.IsChecked==true&&_contactPanel?.Dirty!=true)
+        if(refreshView&&!_shutdownStarted&&changed&&PersonOverviewTab.IsChecked==true&&_contactPanel?.Dirty!=true)
             await RefreshPersonViewAsync();
     }
     private async Task SyncCardDavAfterEditAsync(long id)
@@ -209,16 +218,14 @@ public partial class MainWindow
         var result=new Dictionary<string,string>();
         if(person is null)return result;
         if(ContactProfile.ExactGedcomDate(person.Birth.Date) is string birth)result["BDAY"]=birth;
-        if(ContactProfile.ExactGedcomDate(person.Death.Date) is string death)result["DEATHDATE"]=death;
-        if(person.Birth.Place.Length>0)result["BIRTHPLACE"]=person.Birth.Place;
-        if(person.Death.Place.Length>0)result["DEATHPLACE"]=person.Death.Place;
+
         return result;
     }
 
     private async Task<PersonContactStore.State> FillGenealogyFieldsAsync(PersonRegister.Details person,PersonContactStore.State state,
         Dictionary<string,string> genealogy,PersonRegister.Link? cardLink,CancellationToken token)
     {
-        if(cardLink is not null&&(state.Source!=cardLink.SourceKey||state.ExternalId!=cardLink.ExternalId))return state;
+        if(cardLink is not null&&(state.Source!=cardLink.SourceKey||state.ExternalId!=cardLink.ExternalId||state.ReadVersion==0))return state;
         var next=new Dictionary<string,ContactValue[]>(state.Values,StringComparer.Ordinal);
         foreach(var (key,value) in genealogy)
             if(ContactProfile.Scalar(next,key).Length==0&&!state.CardConflicts.Contains(key))ContactProfile.SetScalar(next,key,value);

@@ -200,8 +200,35 @@ internal static class PersonRegisterFlow
                 throw new Exception(name+" blocked closing during an active operation.");
             }
         }
+        VerifyNamePicker(main,db);
         TestGedcomRefresh(root);
         Console.WriteLine("PASS: Real register alphabet, all people, known/unknown tiles and selection; original filter retained; busy person dialogs close; GEDCOM refresh retains links and last good source.");
+    }
+
+    private static void VerifyNamePicker(MainWindow main,LocalDatabase db)
+    {
+        var type=typeof(MainWindow).Assembly.GetType("PCasa.App.FaceGroupNameWindow")!;
+        var dialog=(Window)Activator.CreateInstance(type,new object?[]{db,null,false})!;
+        dialog.Owner=main;
+        var root=(StackPanel)dialog.Content;
+        var list=root.Children.OfType<ListBox>().Single();
+        var ok=root.Children.OfType<StackPanel>().Last().Children.OfType<Button>().Single(b=>b.IsDefault);
+        Exception? error=null;
+        dialog.Loaded+=(_,_)=>Dispatcher.CurrentDispatcher.BeginInvoke(new Action(()=>
+        {
+            try
+            {
+                PumpUntil(()=>list.Items.Contains("Zora"),"Suggestions not available.");
+                list.SelectedItem="Zora";
+                if(!ok.IsEnabled)throw new Exception("Selected existing person cannot be accepted.");
+                ok.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            }
+            catch(Exception ex){error=ex;dialog.Close();}
+        }),DispatcherPriority.Background);
+        var accepted=dialog.ShowDialog();
+        if(error is not null)throw error;
+        if(accepted!=true||!Equals(type.GetProperty("TagName")!.GetValue(dialog),"Zora"))
+            throw new Exception("OK did not accept selected person.");
     }
 
     private static void TestGedcomRefresh(string root)

@@ -214,6 +214,7 @@ public partial class MainWindow
                 });
             if(!_shutdownStarted)
             {
+                if(enable)_=AdmitFaceIdleAsync(target.Path);
                 await RefreshFaceBadgesAsync();
                 if(_peopleRegister is not null)await _peopleRegister.RefreshAsync();
                 if(_personFilterIds.Count>0)await ApplyTagFilterAsync(preserveFaceAnchor:true);

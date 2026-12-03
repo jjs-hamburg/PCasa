@@ -92,6 +92,25 @@ internal static class PersonCatalogUpgradeTests
         db.Initialize();
         Check(filter.ImageIds(new[]{named},includePersonTags:true).SetEquals(new long[]{1,3}),"Repair falsely stamped schema");
 
+        // Actual SQLite roundtrip of a previously linked, unhydrated profile.
+        var register=new PersonRegister(db);
+        var link=new PersonRegister.Link("carddav","test-book","test-uid");register.SetLink(named,link);
+        var store=new PersonContactStore(db);var oldProfile=store.Read(named);
+        var vcard=CardDavVCard.Parse("BEGIN:VCARD\r\nVERSION:3.0\r\nUID:test-uid\r\nFN:Anna\r\nN:;Anna;;;\r\nEMAIL;CHARSET=UTF-8:anna@example.invalid\r\nTEL;TYPE=HOME:123\r\nADR;TYPE=HOME:;;Example Street;City;;12345;Germany\r\nBDAY:1990-01-02\r\nEND:VCARD\r\n");
+        var fields=vcard.ContactFields();var merged=ContactProfile.Merge(oldProfile.Values,oldProfile.Remote,fields,true);
+        var hydrated=oldProfile with {Source=link.SourceKey,ExternalId=link.ExternalId,ReadVersion=1,Values=merged.Local,Remote=fields};
+        Check(store.Linked(link.SourceKey).Single()==(named,link.ExternalId),"Existing link resolves without new identity");
+        Check(store.Write(named,hydrated,register.Read(named),null),"First linked profile is committed with existing name/link fence");
+        var persisted=new PersonContactStore(new LocalDatabase(path)).Read(named);
+        Check(persisted.ReadVersion==1&&ContactProfile.Scalar(persisted.Values,"EMAIL")=="anna@example.invalid"&&
+            ContactProfile.Scalar(persisted.Values,"TEL")=="123"&&ContactProfile.Get(persisted.Values,"ADR")[0].Parts[2]=="Example Street"&&
+            ContactProfile.Scalar(persisted.Values,"BDAY")=="1990-01-02","Existing linked contact data survives reopen");
+        Check(!store.Write(named,hydrated,register.Read(named),null),"Stale contact draft cannot erase newer data");
+        Check(!store.Write(long.MaxValue,oldProfile),"External data cannot create PCasa persons");
+        register.RemoveLink(named,link);
+        var singleBounds=filter.ReviewBounds(new[]{unknown})[2L].Single();
+        Check(!singleBounds.ShowInGallery&&singleBounds.Width>0,"Single-face viewer bounds retained without adding gallery marker");
+
         // A named automatic suggestion appears in the question-mark
         // directory without pulling ordinary tagged images into review.
         var review=filter.Page("?",false,0,reviewQueue:true);

@@ -211,19 +211,19 @@ public sealed class FacePersonFilter(LocalDatabase database)
         return result;
     }
 
-    public sealed record Bounds(double X,double Y,double Width,double Height);
+    public sealed record Bounds(double X,double Y,double Width,double Height,bool ShowInGallery=true);
 
     public IReadOnlyDictionary<long,Bounds[]> ReviewBounds(IReadOnlyCollection<long> people,CancellationToken token=default)
     {
         if(people.Count==0)return new Dictionary<long,Bounds[]>();
         using var db=database.OpenConnection();using var cmd=db.CreateCommand();
         cmd.CommandText="""
-            SELECT f.image_id,f.x,f.y,f.width,f.height
+            SELECT f.image_id,f.x,f.y,f.width,f.height,
+                EXISTS(SELECT 1 FROM face_observations g WHERE g.image_id=f.image_id AND g.id!=f.id AND g.assignment_state!=3)
             FROM json_each($people) j JOIN face_observations f ON f.person_id=j.value
             JOIN face_people p ON p.id=f.person_id
             WHERE (p.tag_key IS NULL OR f.assignment_state=0)
               AND NOT EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=p.id)
-              AND EXISTS(SELECT 1 FROM face_observations g WHERE g.image_id=f.image_id AND g.id!=f.id AND g.assignment_state!=3)
               AND
             """+" "+VisibleFace;
         cmd.Parameters.AddWithValue("$people",JsonSerializer.Serialize(people));
@@ -233,7 +233,7 @@ public sealed class FacePersonFilter(LocalDatabase database)
         {
             token.ThrowIfCancellationRequested();long image=rows.GetInt64(0);
             if(!result.TryGetValue(image,out var list))result[image]=list=new();
-            list.Add(new(rows.GetDouble(1),rows.GetDouble(2),rows.GetDouble(3),rows.GetDouble(4)));
+            list.Add(new(rows.GetDouble(1),rows.GetDouble(2),rows.GetDouble(3),rows.GetDouble(4),rows.GetInt64(5)!=0));
         }
         return result.ToDictionary(p=>p.Key,p=>p.Value.ToArray());
     }
