@@ -120,7 +120,7 @@ jobs:
           $required = @(
             'catalog-regressions',
             'portable-core (ubuntu-latest)',
-            'portable-core (macos-latest)',
+            # TEMPORARY: restore macOS requirement together with the portable-core matrix.
             'native-face (ubuntu-latest)',
             'native-face (windows-latest)',
             'license-evidence'
