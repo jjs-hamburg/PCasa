@@ -191,7 +191,7 @@ public partial class MainWindow
                     token.ThrowIfCancellationRequested();
                     return exactPersonTag is not null
                         ? new PersonRegister(_database).TaggedImageIds(exactPersonTag,token)
-                        : new ImageTagRepository(_database).SearchImageIds(query);
+                        : new ImageTagRepository(_database).SearchImageIdsCancelable(query,token);
                 }, () => version == _tagSearchVersion,
                 cancellationToken: cancellationToken);
         }

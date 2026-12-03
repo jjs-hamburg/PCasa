@@ -10,6 +10,8 @@ namespace PCasa.App;
 public partial class MainWindow
 {
     private CancellationTokenSource? _personViewLoad;
+    private long? _loadingPersonViewId;
+    private int _loadingPersonViewTab=-1;
     private bool _changingPersonTabs;
     private int _preferredPersonTab=1;
     private bool _gedcomToolbar,_switchingGedcomToolbar,_gedcomReflowQueued;
@@ -33,6 +35,8 @@ public partial class MainWindow
     {
         if(PersonInformationPanel is null||PersonViewTabs is null||_shutdownStarted)return;
         if(_contactPanel?.Dirty==true&&_contactPanelId==CurrentPersonViewId&&_preferredPersonTab==0&&!_viewerOpen)return;
+        var requestedId=CurrentPersonViewId;
+        if(!_viewerOpen&&requestedId is not null&&_loadingPersonViewId==requestedId&&_loadingPersonViewTab==_preferredPersonTab&&_personViewLoad is {IsCancellationRequested:false})return;
         _contactPanel=null;_contactPanelId=null;
         _personViewLoad?.Cancel();_personViewLoad?.Dispose();
         var token=(_personViewLoad=new CancellationTokenSource()).Token;
@@ -40,7 +44,8 @@ public partial class MainWindow
         _gedcomGraphHost=null;_rebuildGedcomGraph=null;
         SyncGedcomToolbar(false);
         _gedcomRefreshTimer?.Stop();
-        var id=CurrentPersonViewId;
+        var id=requestedId;
+        _loadingPersonViewId=id;_loadingPersonViewTab=_preferredPersonTab;
         PersonInformationPanel.Visibility=Visibility.Collapsed;
         PersonInformationContent.Content=null;
         if(id is null||_viewerOpen)
@@ -76,11 +81,10 @@ public partial class MainWindow
             if(PersonOverviewTab.IsChecked==true)
             {
                 var header=new DockPanel{LastChildFill=true,Margin=new Thickness(0,0,0,18)};
-                var portrait=new Image{Stretch=Stretch.Uniform};
+                var portrait=new PersonTitlePortrait(_appearance.ShowThumbnailShadows==true?_appearance.ThumbnailShadowStrength:"Aus");
                 var portraitPlaceholder=new TextBlock{Text=UiLanguage.T("Titelbild auswählen"),TextWrapping=TextWrapping.Wrap,
                     VerticalAlignment=VerticalAlignment.Center,TextAlignment=TextAlignment.Center,Margin=new Thickness(8)};
                 var portraitFrame=new Grid();portraitFrame.Children.Add(portrait);portraitFrame.Children.Add(portraitPlaceholder);
-                if(_appearance.ShowThumbnailShadows==true)portrait.Effect=new System.Windows.Media.Effects.DropShadowEffect{BlurRadius=8,ShadowDepth=_appearance.ThumbnailShadowStrength=="Stark"?8:_appearance.ThumbnailShadowStrength=="Normal"?5:3,Opacity=.48,Color=Colors.Black,Direction=315};
                 var portraitButton=new Button{Width=144,Height=192,Content=portraitFrame,Padding=new Thickness(2),Background=Brushes.Transparent,BorderThickness=new Thickness(0),
                     HorizontalContentAlignment=HorizontalAlignment.Stretch,VerticalContentAlignment=VerticalAlignment.Stretch,
                     Cursor=System.Windows.Input.Cursors.Hand,Margin=new Thickness(0,0,20,0)};
@@ -117,19 +121,37 @@ public partial class MainWindow
                 counts.Text=string.Format(UiLanguage.T("{0} Fotos"),photoCount);
                 portrait.Source=bitmap;
                 portraitPlaceholder.Visibility=bitmap is null?Visibility.Visible:Visibility.Collapsed;
-                // Wait for the first real contact snapshot instead of presenting an editable empty profile.
-                bool contactReady=true;
-                if(card is not null&&cardLink is not null&&(state.Source!=cardLink.SourceKey||state.ExternalId!=cardLink.ExternalId||state.ReadVersion==0))
+                // Display the actual remote snapshot without waiting for the
+                // scheduler to commit it. The preview is never editable or
+                // persisted as a user edit; the normal fenced sync owns writes.
+                bool contactReady=cardLink is null||(state.Source==cardLink.SourceKey&&state.ExternalId==cardLink.ExternalId&&state.ReadVersion>0);
+                bool previewAvailable=false;
+                TextBlock? loading=null;
+                if(card is not null&&cardLink is not null&&!contactReady)
                 {
-                    var loading=new TextBlock{Text=UiLanguage.T("Kontakte werden geladen …"),Margin=new Thickness(0,4,0,8)};content.Children.Add(loading);
-                    try{await SyncCardDavAsync(card,false,token,id.Value,refreshView:false);}
+                    loading=new TextBlock{Text=UiLanguage.T("Kontakte werden geladen …"),Margin=new Thickness(0,4,0,8)};content.Children.Add(loading);
+                    try
+                    {
+                        using var deadline=CancellationTokenSource.CreateLinkedTokenSource(token);
+                        deadline.CancelAfter(CardDavClient.ContactReadTimeout);
+                        var snapshot=await CardDavSourceCache.ReadAsync(card,false,deadline.Token);
+                        var entry=snapshot.Entries.FirstOrDefault(e=>e.Identity==cardLink.ExternalId);
+                        if(entry is null)
+                        {
+                            snapshot=await CardDavSourceCache.ReadAsync(card,true,deadline.Token);
+                            entry=snapshot.Entries.FirstOrDefault(e=>e.Identity==cardLink.ExternalId);
+                        }
+                        if(entry is not null)
+                        {
+                            var remote=entry.Card.ContactFields();
+                            state=state with {Values=remote};
+                            previewAvailable=true;
+                        }
+                    }
                     catch(OperationCanceledException)when(token.IsCancellationRequested){return;}
                     catch(Exception ex){PCasaDiagnostics.Write("CardDAV.FirstRead",new InvalidOperationException(ex.GetType().Name));}
                     if(token.IsCancellationRequested)return;
-                    state=await Task.Run(()=>new PersonContactStore(_database).Read(id.Value,token),token);
-                    contactReady=state.Source==cardLink.SourceKey&&state.ExternalId==cardLink.ExternalId&&state.ReadVersion>0;
-                    content.Children.Remove(loading);
-                    if(!contactReady)content.Children.Add(new TextBlock{Text=UiLanguage.T("Verknüpfter Kontakt nicht verfügbar."),Margin=new Thickness(0,4,0,8)});
+                    if(!previewAvailable)loading.Text=UiLanguage.T("Verknüpfter Kontakt nicht verfügbar.");
                 }
                 var genealogy=new Dictionary<string,string>();
                 GedcomDocument.Person? genealogyPerson=null;
@@ -147,7 +169,7 @@ public partial class MainWindow
                             life.Text=string.Join(" – ",new[]{LifeEvent(deceased.Birth).Length>0?"* "+LifeEvent(deceased.Birth):"","† "+LifeEvent(deceased.Death)}.Where(x=>x.Length>0)).Trim();life.Visibility=Visibility.Visible;
                             genealogy.Clear();
                         }
-                        state=await FillGenealogyFieldsAsync(details,state,genealogy,cardLink,token);
+                        if(contactReady)state=await FillGenealogyFieldsAsync(details,state,genealogy,cardLink,token);
                     }
                     catch(OperationCanceledException)when(token.IsCancellationRequested){return;}
                     catch(Exception ex){PCasaDiagnostics.Write("GEDCOM.Person",new InvalidOperationException(ex.GetType().Name));}
@@ -160,6 +182,26 @@ public partial class MainWindow
                     ()=>{_contactPanel?.MarkSaved();_=RefreshPersonViewAsync();});
                 _contactPanel=form;_contactPanelId=id;content.Children.Add(form);
                 form.IsEnabled=contactReady;
+                if(previewAvailable&&card is not null&&cardLink is not null)
+                {
+                    try
+                    {
+                        using var deadline=CancellationTokenSource.CreateLinkedTokenSource(token);
+                        deadline.CancelAfter(CardDavClient.ContactReadTimeout);
+                        await SyncCardDavAsync(card,false,deadline.Token,id.Value,refreshView:false);
+                        var committed=await Task.Run(()=>new PersonContactStore(_database).Read(id.Value,deadline.Token),deadline.Token);
+                        if(token.IsCancellationRequested)return;
+                        if(committed.Source==cardLink.SourceKey&&committed.ExternalId==cardLink.ExternalId&&committed.ReadVersion>0)
+                        {
+                            _loadingPersonViewId=null;
+                            await RefreshPersonViewAsync();
+                            return;
+                        }
+                    }
+                    catch(OperationCanceledException)when(token.IsCancellationRequested){return;}
+                    catch(Exception ex){PCasaDiagnostics.Write("CardDAV.FirstCommit",new InvalidOperationException(ex.GetType().Name));}
+                    if(!token.IsCancellationRequested&&loading is not null)loading.Text=UiLanguage.T("Verknüpfter Kontakt nicht verfügbar.");
+                }
             }
             else if(ged is not null&&gedLink is not null)
             {
@@ -226,6 +268,31 @@ public partial class MainWindow
                 PCasaDiagnostics.Write("Person.View",new InvalidOperationException(ex.GetType().Name));
                 PersonInformationContent.Content=new TextBlock{Text=UiLanguage.T("Personendaten konnten nicht geladen werden."),Margin=new Thickness(18)};
             }
+        }
+        finally
+        {
+            if(_personViewLoad?.Token==token)_loadingPersonViewId=null;
+        }
+    }
+
+    private sealed class PersonTitlePortrait(string shadowStrength):FrameworkElement
+    {
+        private BitmapSource? _source;
+        public BitmapSource? Source
+        {
+            get=>_source;
+            set{_source=value;InvalidateVisual();}
+        }
+        protected override void OnRender(DrawingContext dc)
+        {
+            base.OnRender(dc);
+            if(_source is null||ActualWidth<=16||ActualHeight<=16)return;
+            double reserve=shadowStrength=="Aus"?0:15;
+            var scale=Math.Min((ActualWidth-reserve)/_source.PixelWidth,(ActualHeight-reserve)/_source.PixelHeight);
+            var w=_source.PixelWidth*scale;var h=_source.PixelHeight*scale;
+            var rect=new Rect((ActualWidth-reserve-w)/2,(ActualHeight-reserve-h)/2,w,h);
+            PCasa.App.Controls.BrowseGallerySurface.DrawThumbnailShadow(dc,rect,shadowStrength);
+            dc.DrawImage(_source,rect);
         }
     }
 

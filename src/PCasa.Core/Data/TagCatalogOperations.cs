@@ -817,87 +817,57 @@ public class TagCatalogOperations
         return true;
     }
 
-    // Commas/semicolons separate distinct Tag requirements. Matching is
-    // AND across all supplied terms; no file/ExifTool/NAS reads are involved.
-    // A single unseparated query retains its established FTS-prefix behavior.
+    // Each comma/semicolon-separated requirement must occur as a literal
+    // contiguous substring of a distinct stored tag. Token-prefix FTS
+    // cannot supply complete candidates for arbitrary infixes, accents
+    // or punctuation. Read only the local keyword projection, never files.
     public HashSet<long> SearchImageIds(string text)
+        => SearchImageIdsCancelable(text, CancellationToken.None);
+
+    public HashSet<long> SearchImageIdsCancelable(string text, CancellationToken token)
     {
-        var tagParts = text.Split([',', ';'],
+        token.ThrowIfCancellationRequested();
+        var parts = text.Split([',', ';'],
                 StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        if (tagParts.Length == 0) return new HashSet<long>();
-        var groupedWords = tagParts.Select(part =>
-                Regex.Matches(part, @"[\p{L}\p{N}_]+")
-                    .Select(m => m.Value).ToArray())
-            .ToArray();
-        if (groupedWords.Any(group => group.Length == 0))
-            return new HashSet<long>();
-        // Quoted words neutralize FTS syntax, while the existing prefix match
-        // narrows candidate rows efficiently even in very large libraries.
-        var expression = string.Join(" AND ", groupedWords.Select(group =>
-            "(" + string.Join(" AND ", group.Select(word =>
-                "\"" + word.Replace("\"", "\"\"") + "\"*")) + ")"));
+        var matches = new HashSet<long>();
+        if (parts.Length == 0) return matches;
         using var db = _database.OpenConnection();
         using var cmd = db.CreateCommand();
-        cmd.CommandText = tagParts.Length == 1
-            ? "SELECT rowid FROM image_tags_fts WHERE image_tags_fts MATCH $terms;"
-            : """
-                SELECT f.rowid,t.keywords
-                FROM image_tags_fts f
-                JOIN image_tags t ON t.image_id=f.rowid
-                WHERE image_tags_fts MATCH $terms;
-                """;
-        cmd.Parameters.AddWithValue("$terms", expression);
+        cmd.CommandText = "SELECT image_id,keywords FROM image_tags WHERE keywords<>'';";
         using var reader = cmd.ExecuteReader();
-        var matches = new HashSet<long>();
         while (reader.Read())
         {
-            if (tagParts.Length == 1)
+            token.ThrowIfCancellationRequested();
+            var stored = reader.GetString(1).Split(['\n','\r'],
+                StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (parts.Length == 1)
             {
-                matches.Add(reader.GetInt64(0));
+                if (stored.Any(tag => tag.Contains(parts[0], StringComparison.OrdinalIgnoreCase)))
+                    matches.Add(reader.GetInt64(0));
                 continue;
             }
-            // FTS narrows the rows, but AND between words alone could match
-            // two different words in an unrelated long Tag. Require every
-            // input term to match an individual stored Tag (prefix of word
-            // sequence), without consuming one Tag twice.
-            var stored = reader.IsDBNull(1) ? Array.Empty<string>()
-                : reader.GetString(1).Split('\n',
-                    StringSplitOptions.RemoveEmptyEntries |
-                    StringSplitOptions.TrimEntries);
-            var tokensByTag = stored.Select(tag => Regex.Matches(tag,
-                    @"[\p{L}\p{N}_]+").Select(m => m.Value).ToArray())
-                .ToArray();
-            var assigned = new bool[stored.Length];
-            bool MatchesEvery(int termIndex)
+            if (stored.Length < parts.Length) continue;
+            // Bipartite matching preserves distinct-keyword AND semantics
+            // without exponential backtracking for overlapping requirements.
+            var assigned = Enumerable.Repeat(-1, stored.Length).ToArray();
+            bool Assign(int part, bool[] visited)
             {
-                if (termIndex == groupedWords.Length) return true;
-                var words = groupedWords[termIndex];
-                for (var tagIndex = 0; tagIndex < tokensByTag.Length; tagIndex++)
+                for (int i = 0; i < stored.Length; i++)
                 {
-                    if (assigned[tagIndex]) continue;
-                    var tokens = tokensByTag[tagIndex];
-                    var matchesPhrase = false;
-                    for (var start = 0; start + words.Length <= tokens.Length; start++)
-                    {
-                        var all = true;
-                        for (var word = 0; word < words.Length; word++)
-                            if (!tokens[start + word].StartsWith(words[word],
-                                StringComparison.OrdinalIgnoreCase))
-                            {
-                                all = false;
-                                break;
-                            }
-                        if (all) { matchesPhrase = true; break; }
-                    }
-                    if (!matchesPhrase) continue;
-                    assigned[tagIndex] = true;
-                    if (MatchesEvery(termIndex + 1)) return true;
-                    assigned[tagIndex] = false;
+                    if (visited[i] || !stored[i].Contains(parts[part], StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    visited[i] = true;
+                    if (assigned[i] >= 0 && !Assign(assigned[i], visited)) continue;
+                    assigned[i] = part;
+                    return true;
                 }
                 return false;
             }
-            if (MatchesEvery(0)) matches.Add(reader.GetInt64(0));
+            bool all = true;
+            for (int i = 0; i < parts.Length; i++)
+                if (!Assign(i, new bool[stored.Length])) { all = false; break; }
+            if (all) matches.Add(reader.GetInt64(0));
         }
         return matches;
     }

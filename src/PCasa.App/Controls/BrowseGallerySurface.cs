@@ -1151,10 +1151,14 @@ public sealed class BrowseGallerySurface : FrameworkElement
     private static readonly double[] ShadowFactors={1.8,1.4,1.0};
 
     private void DrawEdgeShadow(DrawingContext drawingContext, Rect imageRect)
+        => DrawThumbnailShadow(drawingContext, imageRect, _shadowStrength);
+
+    internal static void DrawThumbnailShadow(DrawingContext drawingContext, Rect imageRect, string strength)
     {
+        if (strength == "Aus") return;
         // Same upper-left light direction for every strength. Each step
         // increases offset and falloff without changing the thumbnail size.
-        var (depth, outerAlpha, coreAlpha) = _shadowStrength switch
+        var (depth, outerAlpha, coreAlpha) = strength switch
         {
             "Normal" => (5.0, (byte)41, (byte)112),
             "Stark" => (8.0, (byte)62, (byte)150),

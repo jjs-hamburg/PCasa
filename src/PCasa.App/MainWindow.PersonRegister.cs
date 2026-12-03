@@ -46,7 +46,7 @@ public partial class MainWindow
                     throw new InvalidOperationException("Person link was not committed.");
                 return Task.CompletedTask;
             });
-        if(!_shutdownStarted)_=RefreshPersonViewAsync();
+        if(!_shutdownStarted){_personViewLoad?.Cancel();_=RefreshPersonViewAsync();}
     }
 
     private async Task OpenPersonDetailsAsync(long id)

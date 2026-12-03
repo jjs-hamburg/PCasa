@@ -9066,6 +9066,25 @@ internal static class Program
             throw new Exception("Existing single-Tag prefix search was changed.");
         if (tags.SearchImageIds("Summer; Nice").Count != 0)
             throw new Exception("Tag AND query accepted a missing required Tag.");
+        tags.ChangeKeywords(ids[0], "Jan Schäfer", remove: false);
+        tags.ChangeKeywords(ids[1], "Jannis Schäfer", remove: false);
+        tags.ChangeKeywords(ids[2], "Jan", remove: false);
+        tags.ChangeKeywords(ids[2], "Schäfer", remove: false);
+        tags.ChangeKeywords(ids[3], "Schäfer Jan", remove: false);
+        if (!tags.SearchImageIds("jan schäfer").SetEquals(new[] { ids[0] }) ||
+            !tags.SearchImageIds("annis schä").SetEquals(new[] { ids[1] }) ||
+            !tags.SearchImageIds("Schäfer").SetEquals(ids) ||
+            !tags.SearchImageIds("Jan; Schäfer").SetEquals(new[] { ids[2] }) ||
+            !tags.SearchImageIds("ummer Tr").SetEquals(new[] { ids[0],ids[1] }))
+            throw new Exception("Literal tag substring search lost matches or accepted unrelated words.");
+        using var canceled = new CancellationTokenSource();
+        canceled.Cancel();
+        try
+        {
+            tags.SearchImageIdsCancelable("Jan",canceled.Token);
+            throw new Exception("Canceled tag search continued.");
+        }
+        catch(OperationCanceledException) { }
     }
 
     private static void MultiImageTagSearchStaysConsistent()

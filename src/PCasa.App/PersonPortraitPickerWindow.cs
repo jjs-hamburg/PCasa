@@ -14,7 +14,8 @@ internal sealed class PersonPortraitPickerWindow : Window
     private readonly long _personId;
     private readonly CancellationTokenSource _lifetime=new();
     private readonly WrapPanel _photos=new(){HorizontalAlignment=HorizontalAlignment.Left};
-    private readonly Button _more=new(){MinWidth=110};
+    private readonly ScrollViewer _scroll=new(){VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled};
+    private bool _hasMore=true;
     private readonly TextBlock _status=new(){TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,6,0,6)};
     private long _after;
     private bool _busy,_closed;
@@ -30,15 +31,12 @@ internal sealed class PersonPortraitPickerWindow : Window
         var root=new DockPanel{Margin=new Thickness(12)};Content=root;
         var footer=new DockPanel{Margin=new Thickness(0,8,0,0)};
         DockPanel.SetDock(footer,Dock.Bottom);root.Children.Add(footer);
-        _more.Content=UiLanguage.T("Weitere Fotos");
-        _more.Click+=async (_,_)=>await LoadMoreAsync();
-        DockPanel.SetDock(_more,Dock.Left);footer.Children.Add(_more);
         var close=new Button{Content=UiLanguage.T("Schließen"),IsCancel=true,MinWidth=90,HorizontalAlignment=HorizontalAlignment.Right};
         footer.Children.Add(close);
         DockPanel.SetDock(_status,Dock.Top);root.Children.Add(_status);
-        root.Children.Add(new ScrollViewer{Content=_photos,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,
-            HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled});
-        Loaded+=async (_,_)=>await LoadMoreAsync();
+        _scroll.Content=_photos;root.Children.Add(_scroll);
+        _scroll.ScrollChanged+=async (_,_)=>await FillViewportAsync();
+        Loaded+=async (_,_)=>await FillViewportAsync();
         Closed+=async (_,_)=>{_closed=true;await _lifetime.CancelAsync();};
     }
 
@@ -54,10 +52,21 @@ internal sealed class PersonPortraitPickerWindow : Window
         result.Freeze();return result;
     }
 
+    private async Task FillViewportAsync()
+    {
+        if(_busy||_closed||!IsLoaded)return;
+        while(_hasMore&&!_closed&&_scroll.ScrollableHeight-_scroll.VerticalOffset<=Math.Max(160,_scroll.ViewportHeight))
+        {
+            await LoadMoreAsync();
+            if(_closed)return;
+            _scroll.UpdateLayout();
+        }
+    }
+
     private async Task LoadMoreAsync()
     {
-        if(_busy||_closed)return;
-        _busy=true;_more.IsEnabled=false;_status.Text=UiLanguage.T("Vorschaudaten werden vorbereitet");
+        if(_busy||_closed||!_hasMore)return;
+        _busy=true;_status.Text=UiLanguage.T("Vorschaudaten werden vorbereitet");
         var token=_lifetime.Token;var after=_after;
         try
         {
@@ -92,14 +101,15 @@ internal sealed class PersonPortraitPickerWindow : Window
                 _photos.Children.Add(button);
             }
             _status.Text=_photos.Children.Count==0?UiLanguage.T("Keine Fotos mit Personentag vorhanden."):"";
-            _more.Visibility=batch.hasMore?Visibility.Visible:Visibility.Collapsed;
+            _hasMore=batch.hasMore&&batch.photos.Count>0;
         }
-        catch(OperationCanceledException){}
+        catch(OperationCanceledException){_hasMore=false;}
         catch(Exception ex)
         {
+            _hasMore=false;
             PCasaDiagnostics.Write("Person.PortraitPicker",ex);
             if(!_closed)_status.Text=UiLanguage.T("Personendaten konnten nicht geladen werden.");
         }
-        finally{_busy=false;if(!_closed)_more.IsEnabled=true;}
+        finally{_busy=false;}
     }
 }
