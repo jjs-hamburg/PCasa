@@ -445,7 +445,7 @@
                                 </Border.Effect>
                                 <Border Background="{StaticResource PcasaButtonDepthBrush}" CornerRadius="3"/>
                             </Border>
-                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" Margin="{TemplateBinding Padding}"/>
+                            <ContentPresenter HorizontalAlignment="Stretch" VerticalAlignment="Stretch" Margin="{TemplateBinding Padding}"/>
                             <Border x:Name="SelectionFrame" BorderThickness="3" CornerRadius="4"
                                     BorderBrush="{DynamicResource PcasaAccentBrush}" Visibility="Collapsed" IsHitTestVisible="False"/>
                         </Grid>

@@ -286,11 +286,26 @@ internal static class PersonRegisterFlow
         var bc=both.Children.OfType<Border>().ToDictionary(b=>(string)b.Tag);
         Equal((X(bc["partner"])+X(bc["focus"]))/2,X(bc["b"]),"first family center");
         Equal((X(bc["other"])+X(bc["focus"]))/2,X(bc["step"]),"second family center");
-        if(both.Children.OfType<System.Windows.Shapes.Path>().Count(p=>p.StrokeDashArray.Count>0)!=1)
+        if(both.Children.OfType<System.Windows.Shapes.Path>().Count(p=>p.StrokeDashArray is {Count:>0})!=1)
             throw new Exception("GEDCOM typed step-child leg lost or shared with unrelated children.");
         var complex=Layout(new[]{first,second,F(third,new[]{P("extra")})},12);Verify(complex);
         if(complex.Children.OfType<Border>().Count(b=>Equals(b.Tag,"focus"))!=2)
             throw new Exception("Complex GEDCOM families must have a separate unambiguous block.");
+        var sibling=P("sibling");var parent1=P("parent1");var parent2=P("parent2");
+        var ancestors=new PCasa.App.Services.GedcomDocument.FamilyView(true,new[]{parent1,parent2},
+            new[]{focus,sibling},empty,new[]{
+                new PCasa.App.Services.GedcomDocument.ChildRelation(focus,PCasa.App.Services.GedcomDocument.Parentage.Birth),
+                new PCasa.App.Services.GedcomDocument.ChildRelation(sibling,PCasa.App.Services.GedcomDocument.Parentage.Adopted)});
+        var threeRows=Layout(new[]{ancestors,first},12);Verify(threeRows);
+        var tc=threeRows.Children.OfType<Border>().ToDictionary(b=>(string)b.Tag);
+        Equal((X(tc["parent1"])+X(tc["parent2"]))/2,(X(tc["focus"])+X(tc["sibling"]))/2,"ancestor family center");
+        if(Y(tc["parent1"])>=Y(tc["focus"])||Y(tc["focus"])>=Y(tc["a"]))
+            throw new Exception("GEDCOM generation ordering lost.");
+        var singleParent=new PCasa.App.Services.GedcomDocument.FamilyView(false,new[]{focus},kids,empty,
+            kids.Select(x=>new PCasa.App.Services.GedcomDocument.ChildRelation(x,PCasa.App.Services.GedcomDocument.Parentage.Birth)).ToArray());
+        var single=Layout(new[]{singleParent},12);Verify(single);
+        var sc=single.Children.OfType<Border>().ToDictionary(b=>(string)b.Tag);
+        Equal(X(sc["focus"]),X(sc["b"]),"single parent center");
         var isolated=Layout(Array.Empty<PCasa.App.Services.GedcomDocument.FamilyView>(),12);Verify(isolated);
         var lone=isolated.Children.OfType<Border>().Single();
         Equal(Y(lone),16,"empty generations removed");

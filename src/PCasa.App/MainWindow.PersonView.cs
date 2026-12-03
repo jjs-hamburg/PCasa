@@ -226,22 +226,32 @@ public partial class MainWindow
                 Dictionary<long,BitmapSource?>? loadedPortraits=null;
                 FrameworkElement PersonCard(GedcomDocument.Person p)
                 {
-                    var stack=new StackPanel{Width=116,Margin=new Thickness(2)};
+                    var layout=new Grid{Margin=new Thickness(2)};
+                    layout.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});
+                    layout.RowDefinitions.Add(new RowDefinition{Height=new GridLength(1,GridUnitType.Star)});
+                    layout.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});
                     if(linked.TryGetValue(p.ExternalId,out var personId))
                     {
-                        var image=new Image{Height=58,Stretch=Stretch.Uniform};stack.Children.Add(image);
+                        var image=new Image{Height=58,Stretch=Stretch.Uniform};layout.Children.Add(image);
                         if(loadedPortraits is not null){image.Source=loadedPortraits.GetValueOrDefault(personId);image.Visibility=image.Source is null?Visibility.Collapsed:Visibility.Visible;}
                         else images.Add((personId,image));
                     }
-                    stack.Children.Add(new TextBlock{Text=p.Display,FontWeight=FontWeights.SemiBold,
-                        TextWrapping=TextWrapping.Wrap,TextAlignment=TextAlignment.Center,MaxHeight=46,TextTrimming=TextTrimming.CharacterEllipsis});
+                    // Scale down only unusually long names, rather than
+                    // clipping them or allowing a death date to overflow.
+                    var name=new Viewbox{Stretch=Stretch.Uniform,StretchDirection=StretchDirection.DownOnly,
+                        Child=new TextBlock{Width=116,Text=p.Display,FontWeight=FontWeights.SemiBold,
+                            TextWrapping=TextWrapping.Wrap,TextAlignment=TextAlignment.Center}};
+                    Grid.SetRow(name,1);layout.Children.Add(name);
                     if(p.Death.Date.Length>0)
-                        stack.Children.Add(new TextBlock{Text="† "+PersonDateFormatting.Gedcom(p.Death.Date,UiLanguage.Current.Code),
-                            TextTrimming=TextTrimming.CharacterEllipsis,TextAlignment=TextAlignment.Center,FontSize=10});
+                    {
+                        var death=new TextBlock{Text="† "+PersonDateFormatting.Gedcom(p.Death.Date,UiLanguage.Current.Code),
+                            TextTrimming=TextTrimming.CharacterEllipsis,TextAlignment=TextAlignment.Center,FontSize=10};
+                        Grid.SetRow(death,2);layout.Children.Add(death);
+                    }
                     // Identical surface, shadow, padding and size for every
                     // card. The focus is an overlay, not a different control.
                     bool selected=p.Xref==person.Xref;
-                    var b=new Button{Content=stack,Padding=new Thickness(3),Tag=selected?"Active":null};
+                    var b=new Button{Content=layout,Padding=new Thickness(3),Tag=selected?"Active":null};
                     b.SetResourceReference(FrameworkElement.StyleProperty,"PcasaGedcomCardStyle");
                     if(!selected&&linked.TryGetValue(p.ExternalId,out var target)&&target!=id)
                         b.Click+=async (_,_)=>{if(_peopleRegister is not null)await _peopleRegister.SelectRegisteredPersonAsync(target);};
