@@ -1182,5 +1182,17 @@
   "Titelbild auswählen": "Choose portrait",
   "Weitere Fotos": "More photos",
   "Vorschau nicht verfügbar": "Preview unavailable",
-  "Keine bestätigten Gesichter vorhanden.": "No confirmed faces available."
+  "Keine bestätigten Gesichter vorhanden.": "No confirmed faces available.",
+  "GEDCOM-Verzeichnis": "GEDCOM folder",
+  "Aktuelle GEDCOM-Datei": "Current GEDCOM file",
+  "PCasa-Person auswählen": "Select PCasa person",
+  "Ausgewählte Person": "Selected person",
+  "Eltern nicht angegeben": "Parents not recorded",
+  "Keine Kinder eingetragen": "No children recorded",
+  "Leiblich": "Biological",
+  "Stiefkind": "Stepchild",
+  "Adoption": "Adoption",
+  "Pflegekind": "Foster child",
+  "Andere Eltern-Kind-Beziehung": "Other parent–child relationship",
+  "Elternschaft nicht näher angegeben": "Parentage unspecified"
 }

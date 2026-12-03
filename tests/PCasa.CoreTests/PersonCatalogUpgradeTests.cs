@@ -66,6 +66,8 @@ internal static class PersonCatalogUpgradeTests
         Check(filter.ImageIds(new[]{named},includePersonTags:true).SetEquals(new long[]{1,3}),"Union exact tag and recognition without duplicate/prefix");
         Check(filter.Page("A",false,0,includeRegisteredWithoutFaces:true).Single(p=>p.PersonId==named).ImageCount==2,"Tile counts union");
         Check(filter.ImageIds(new[]{tagOnly,unknown},includePersonTags:true).SetEquals(new long[]{3,4})&&filter.ImageIds(new[]{unknown},reviewOnly:true).SetEquals(new[]{2L}),"Normal person gallery excludes unknown proposals");
+        var all=filter.Page("*",false,0,includeRegisteredWithoutFaces:true,registryOnly:true,limit:int.MaxValue);
+        Check(all.Select(p=>p.PersonId).ToHashSet().SetEquals(new[]{named,tagOnly,unicode}),"All named people, without review-only groups");
         var tagTile=filter.Page("Z",false,0,includeRegisteredWithoutFaces:true).Single();
         Check(tagTile.PersonId==tagOnly&&tagTile.FaceId==0&&tagTile.ImageCount==2,"Tag-only tile and count");
         Check(filter.ImageIds(new[]{unicode},includePersonTags:true).SetEquals(new long[]{4}),"Exact Unicode punctuation tag");

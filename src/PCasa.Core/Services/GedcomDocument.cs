@@ -15,9 +15,11 @@ public sealed class GedcomDocument
     {
         public string Display=>Names.FirstOrDefault()?.Display??Xref;
     }
-    public sealed record Relation(string Role,Person Person,Event? Marriage=null);
+    public enum Parentage { Unspecified, Birth, Step, Adopted, Foster, Other }
+    public sealed record ChildRelation(Person Child,Parentage Kind);
+    public sealed record Relation(string Role,Person Person,Event? Marriage=null,Parentage Kind=Parentage.Unspecified);
     public sealed record Match(Person Person,int Score);
-    private sealed record Family(string[] Parents,string[] Children,Event Marriage);
+    private sealed record Family(string Id,string[] Parents,string[] Children,Event Marriage);
     private sealed class Node(string tag,string value,string? xref)
     {
         public string Tag=tag,Value=value;
@@ -29,11 +31,13 @@ public sealed class GedcomDocument
     private readonly Dictionary<string,Person> _byXref;
     private readonly Dictionary<string,Person> _byIdentity;
     private readonly Dictionary<string,List<Family>> _families=new(StringComparer.Ordinal);
+    private readonly Dictionary<(string Person,string Family),Parentage> _parentage;
+    public DateTime? ExportDate {get;}
     public string Version{get;}
     public IReadOnlyList<Person> People{get;}
-    private GedcomDocument(string version,IReadOnlyList<Person> people,IEnumerable<Family> families)
+    private GedcomDocument(string version,IReadOnlyList<Person> people,IEnumerable<Family> families,Dictionary<(string,string),Parentage> parentage,DateTime? exportDate)
     {
-        Version=version;People=people;
+        Version=version;People=people;_parentage=parentage;ExportDate=exportDate;
         _byXref=people.ToDictionary(p=>p.Xref,StringComparer.Ordinal);
         // Ambiguous persistent identifiers are deliberately not linkable.
         _byIdentity=people.GroupBy(p=>p.ExternalId,StringComparer.Ordinal)
@@ -48,15 +52,35 @@ public sealed class GedcomDocument
 
     public Person? Find(string externalId)=>_byIdentity.GetValueOrDefault(externalId);
 
-    public sealed record FamilyView(bool ParentFamily,IReadOnlyList<Person> Parents,IReadOnlyList<Person> Children,Event Marriage);
+    // A folder is not sufficient evidence of a shared tree. Demand a
+    // strict majority of unambiguous permanent identities on BOTH sides.
+    // Where neither export has UIDs, only unchanged full fallback identities
+    // count. A large replacement or split requires explicit reconfiguration.
+    public bool IsSameTree(GedcomDocument candidate)
+    {
+        if(_byIdentity.Count!=People.Count||candidate._byIdentity.Count!=candidate.People.Count)return false;
+        var a=_byIdentity.Keys.Where(k=>k.StartsWith("uid:",StringComparison.Ordinal)).ToHashSet(StringComparer.Ordinal);
+        var b=candidate._byIdentity.Keys.Where(k=>k.StartsWith("uid:",StringComparison.Ordinal)).ToHashSet(StringComparer.Ordinal);
+        if(a.Count==0&&b.Count==0)
+        {
+            a=_byIdentity.Keys.ToHashSet(StringComparer.Ordinal);
+            b=candidate._byIdentity.Keys.ToHashSet(StringComparer.Ordinal);
+        }
+        int common=a.Count(b.Contains);
+        return common>0&&common>a.Count/2&&common>b.Count/2;
+    }
+
+    public sealed record FamilyView(bool ParentFamily,IReadOnlyList<Person> Parents,IReadOnlyList<Person> Children,Event Marriage,IReadOnlyList<ChildRelation> ChildRelations);
     public IReadOnlyList<FamilyView> ImmediateFamilies(Person person)
     {
         if(!_families.TryGetValue(person.Xref,out var families))return Array.Empty<FamilyView>();
         Person[] Resolve(IEnumerable<string> ids)=>ids.Distinct().Where(_byXref.ContainsKey).Select(id=>_byXref[id]).ToArray();
         return families.Select(f=>new FamilyView(f.Children.Contains(person.Xref,StringComparer.Ordinal),
-            Resolve(f.Parents),Resolve(f.Children),f.Marriage)).ToArray();
+            Resolve(f.Parents),Resolve(f.Children),f.Marriage,Resolve(f.Children).Select(c=>new ChildRelation(c,Kind(c.Xref,f.Id))).ToArray()))
+            .OrderByDescending(f=>f.ParentFamily).ToArray();
     }
 
+    private Parentage Kind(string child,string family)=>_parentage.GetValueOrDefault((child,family));
     public IReadOnlyList<Relation> Relations(Person person)
     {
         var result=new List<Relation>();
@@ -67,7 +91,7 @@ public sealed class GedcomDocument
             {
                 foreach(var id in ids)
                     if(id!=person.Xref&&_byXref.TryGetValue(id,out var related))
-                        result.Add(new(role,related,marriage));
+                        result.Add(new(role,related,marriage,role=="parent"?Kind(person.Xref,family.Id):role=="child"?Kind(id,family.Id):Parentage.Unspecified));
             }
             if(family.Children.Contains(person.Xref,StringComparer.Ordinal))
             {
@@ -163,6 +187,7 @@ public sealed class GedcomDocument
             return new(display,given,family,n.Get("NICK"));
         }
         var people=new List<Person>();var families=new List<Family>();
+        var parentage=new Dictionary<(string,string),Parentage>();
         foreach(var node in roots)
         {
             token.ThrowIfCancellationRequested();
@@ -171,12 +196,27 @@ public sealed class GedcomDocument
                 var names=node.Children.Where(n=>n.Tag=="NAME").Select(ParseName).ToArray();
                 var birth=GetEvent(node,"BIRT");var death=GetEvent(node,"DEAT");
                 people.Add(new(id,Identity(node,names,birth,death),names,birth,death));
+                foreach(var link in node.Children.Where(n=>n.Tag=="FAMC"))
+                {
+                    var pedi=link.First("PEDI");
+                    var raw=pedi?.Value.Trim().ToUpperInvariant()??"";
+                    if(raw=="OTHER")raw=pedi?.Get("PHRASE").Trim().ToUpperInvariant()??"OTHER";
+                    var kind=raw switch {"BIRTH"=>Parentage.Birth,"STEP" or "STEPCHILD"=>Parentage.Step,"ADOPTED" or "ADOPTIVE"=>Parentage.Adopted,"FOSTER"=>Parentage.Foster,""=>Parentage.Unspecified,_=>Parentage.Other};
+                    parentage[(id,link.Value.Trim())]=kind;
+                }
             }
-            else if(node.Tag=="FAM")
-                families.Add(new(node.Children.Where(n=>n.Tag is "HUSB" or "WIFE").Select(n=>n.Value.Trim()).ToArray(),
+            else if(node.Tag=="FAM"&&node.Xref is { } familyId)
+                families.Add(new(familyId,node.Children.Where(n=>n.Tag is "HUSB" or "WIFE").Select(n=>n.Value.Trim()).ToArray(),
                     node.Children.Where(n=>n.Tag=="CHIL").Select(n=>n.Value.Trim()).ToArray(),GetEvent(node,"MARR")));
         }
-        return new(version,people,families);
+        var date=header.First("DATE");
+        DateTime? export=null;
+        if(DateTime.TryParseExact(date?.Value,"d MMM yyyy",CultureInfo.InvariantCulture,DateTimeStyles.AllowWhiteSpaces,out var day))
+        {
+            var time=date?.Get("TIME").TrimEnd('Z')??"";
+            export=TimeSpan.TryParse(time,CultureInfo.InvariantCulture,out var clock)&&clock>=TimeSpan.Zero&&clock<TimeSpan.FromDays(1)?day.Date+clock:day.Date;
+        }
+        return new(version,people,families,parentage,export);
     }
 
     private static string[] Words(string value)

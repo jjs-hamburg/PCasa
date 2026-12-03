@@ -20,12 +20,33 @@ public partial class MainWindow
             var names=new PersonRegisterNamesWindow(details){Owner=this};
             if(names.ShowDialog()!=true)return;
             var tag=names.TagName;var given=names.GivenName;var family=names.FamilyName;
+            bool selected=CurrentPersonViewId==id;
             await RunPersonGroupMutationAsync((ops,token)=>ops.RenamePerson(id,tag,given,family,token));
-            if(_peopleRegister is not null)await _peopleRegister.RefreshAsync();
+            if(_peopleRegister is not null)
+            {
+                if(selected&&CurrentPersonViewId==id)await _peopleRegister.SelectRegisteredPersonAsync(id);
+                else await _peopleRegister.RefreshAsync();
+            }
             _=RefreshPersonViewAsync();
         }
         catch(OperationCanceledException){}
         catch(Exception ex){if(!_shutdownStarted)PcasaDialog.Show(this,ex.Message,"PCasa",MessageBoxButton.OK,MessageBoxImage.Error);}
+    }
+
+    private async Task WritePersonExternalLinkAsync(long id,PersonRegister.Link link,bool remove,bool requireUnlinked=false)
+    {
+        await _scheduler.EnqueueAsync("person:link:"+Guid.NewGuid().ToString("N"),
+            SchedulerPriority.ManualAction,token=>
+            {
+                var register=new PersonRegister(_database);
+                if(remove)register.RemoveLink(id,link,token);
+                else register.SetLink(id,link,token,requireUnlinked);
+                var actual=register.Read(id,token,includeTagCount:false);
+                if(actual is null||actual.Links.Contains(link)==remove)
+                    throw new InvalidOperationException("Person link was not committed.");
+                return Task.CompletedTask;
+            });
+        if(!_shutdownStarted)_=RefreshPersonViewAsync();
     }
 
     private async Task OpenPersonDetailsAsync(long id)
@@ -52,31 +73,16 @@ public partial class MainWindow
                 }
                 if(window.OpenCardDav&&cardDav is not null)
                 {
-                    var contactWindow=new CardDavPersonWindow(details,cardDav,async (link,remove)=>
-                    {
-                        await RunPersonGroupMutationAsync((_,token)=>
-                        {
-                            var register=new PersonRegister(_database);
-                            if(remove)register.RemoveLink(id,link,token);
-                            else register.SetLink(id,link,token);
-                        });
-                    }){Owner=this};
+                    var contactWindow=new CardDavPersonWindow(details,cardDav,(link,remove)=>WritePersonExternalLinkAsync(id,link,remove)){Owner=this};
                     contactWindow.ShowDialog();
                     continue;
                 }
                 if(window.OpenGedcom&&gedcom is not null)
                 {
-                    var genealogy=new GedcomPersonWindow(details,gedcom,async (link,remove)=>
-                    {
-                        await RunPersonGroupMutationAsync((_,token)=>
-                        {
-                            var register=new PersonRegister(_database);
-                            if(remove)register.RemoveLink(id,link,token);
-                            else register.SetLink(id,link,token);
-                        });
-                    }){Owner=this};
+                    var genealogy=new GedcomPersonWindow(details,gedcom,(link,remove)=>WritePersonExternalLinkAsync(id,link,remove)){Owner=this};
                     genealogy.ShowDialog();
-                    continue;
+                    _=RefreshPersonViewAsync();
+                    return;
                 }
                 var names=new PersonRegisterNamesWindow(details){Owner=this};
                 if(names.ShowDialog()!=true)continue;

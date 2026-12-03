@@ -12,6 +12,13 @@ internal static class CardDavVCardTests
         const string raw="BEGIN:VCARD\r\nVERSION:3.0\r\nUID:id1\r\nFN:Anna Meyer\r\nN:Meyer;Anna;Maria;Dr.;III\r\nitem1.EMAIL;TYPE=HOME:anna@example.org\r\nitem1.X-ABLabel:Home\r\nTEL;TYPE=WORK:123\r\nPHOTO;ENCODING=b:abcd\r\n efgh\r\nX-UNKNOWN;X-PARAM=\"a:b\":value\r\nEND:VCARD\r\n";
         var card=CardDavVCard.Parse(raw);
         Check(card.Edit(new Dictionary<int,string>())==raw,"unchanged roundtrip");
+        var addressRaw=raw.Replace("END:VCARD",@"ADR;TYPE=HOME:;;Example\; Street 36;Hamburg;;21029;Germany"+"\r\nORG:Example;Research;;\r\nEND:VCARD");
+        var address=CardDavVCard.Parse(addressRaw);
+        var field=address.Fields.Single(f=>f.Name=="ADR");
+        Check(address.DisplayValue(field,"de")=="Example; Street 36\n21029 Hamburg\nGermany"&&
+            address.DisplayValue(field,"en")=="Example; Street 36\n21029 Hamburg\nGermany","structured German address in either language, escaped punctuation");
+        Check(address.DisplayValue(address.Fields.Single(f=>f.Name=="ORG"),"en")=="Example\nResearch","empty organisation components hidden");
+        Check(address.Edit(new Dictionary<int,string>())==addressRaw,"display formatting does not rewrite vCard");
         var fn=card.Fields.Single(f=>f.Name=="FN");
         var email=card.Fields.Single(f=>f.Name=="EMAIL");
         var edited=card.Edit(new Dictionary<int,string>{{fn.Index,"Anna, Müller"},{email.Index,"new@example.org"}},

@@ -70,6 +70,10 @@ internal static class PersonRegisterFlow
             load.GetAwaiter().GetResult();
             if(!Letter("A").IsEnabled||!Letter("?").IsEnabled)
                 throw new Exception("Visible register does not enable known and unknown letters.");
+            var allButton=Letter(PCasa.App.Services.UiLanguage.T("Alle"));
+            if(!allButton.IsEnabled)throw new Exception("All-person directory missing.");
+            allButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            PumpUntil(()=>tiles.Children.OfType<ToggleButton>().Select(x=>x.Tag).ToHashSet().SetEquals(new object[]{known,tagOnly}),"All named people not rendered or review groups leaked.");
             Letter("?").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             PumpUntil(()=>tiles.Children.OfType<ToggleButton>().Count()==2,"Combined unknown/pending review did not render.");
             var tile=tiles.Children.OfType<ToggleButton>().Single(x=>Equals(x.Tag,unknown));
@@ -195,7 +199,54 @@ internal static class PersonRegisterFlow
                 throw new Exception(name+" blocked closing during an active operation.");
             }
         }
-        Console.WriteLine("PASS: Real register alphabet, known/unknown tiles and selection; original filter retained; busy person dialogs close.");
+        TestGedcomRefresh(root);
+        Console.WriteLine("PASS: Real register alphabet, all people, known/unknown tiles and selection; original filter retained; busy person dialogs close; GEDCOM refresh retains links and last good source.");
+    }
+
+    private static void TestGedcomRefresh(string root)
+    {
+        var folder=Path.Combine(root,"gedcom-refresh");
+        Directory.CreateDirectory(folder);
+        string Fixture(string date,string name,string uid)=>"0 HEAD\n1 GEDC\n2 VERS 5.5.1\n1 CHAR UTF-8\n1 DATE "+date+"\n0 @I1@ INDI\n1 NAME "+name+" /Example/\n1 _UID "+uid+"\n0 TRLR\n";
+        var old=Path.Combine(folder,"Z-old.ged");
+        var newer=Path.Combine(folder,"A-new.gedcom");
+        var foreign=Path.Combine(folder,"unrelated.ged");
+        var broken=Path.Combine(folder,"incomplete.ged");
+        File.WriteAllText(old,Fixture("1 JAN 2024","Original","stable"));
+        File.WriteAllText(newer,Fixture("1 JAN 2025","Renamed","stable"));
+        File.SetLastWriteTimeUtc(newer,DateTime.UtcNow.AddDays(-10));
+        File.WriteAllText(foreign,Fixture("1 JAN 2026","Foreign","unrelated"));
+        File.WriteAllText(broken,"0 HEAD\n1 GEDC\n2 VERS 5.5.1\n1 DATE 1 FEB 2026\n");
+        var assembly=typeof(MainWindow).Assembly;
+        var settingsType=assembly.GetType("PCasa.App.Services.GedcomSettings")!;
+        var cacheType=assembly.GetType("PCasa.App.Services.GedcomSourceCache")!;
+        var legacy=Activator.CreateInstance(settingsType,new object[]{old})!;
+        var settings=settingsType.GetMethod("ForFolder")!.Invoke(null,new[]{(object)folder,old,legacy})!;
+        string Key(object cfg)=>(string)settingsType.GetProperty("SourceKey")!.GetValue(cfg)!;
+        if(Key(settings)!=Key(legacy))throw new Exception("GEDCOM directory migration changed existing links.");
+        var other=Activator.CreateInstance(settingsType,new object[]{foreign})!;
+        const BindingFlags staticFlags=BindingFlags.Static|BindingFlags.NonPublic;
+        var method=cacheType.GetMethod("ReadAsync",staticFlags)!;
+        PCasa.App.Services.GedcomDocument Read(object cfg)=>
+            ((Task<PCasa.App.Services.GedcomDocument>)method.Invoke(null,new object[]{cfg,true,CancellationToken.None})!).GetAwaiter().GetResult();
+        var cacheFolder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"PCasa","GEDCOM-cache");
+        try
+        {
+            var doc=Read(settings);
+            if(doc.Find("uid:stable")?.Display!="Renamed Example"||
+                !Equals(cacheType.GetMethod("ActiveFile",staticFlags)!.Invoke(null,new[]{settings}),newer))
+                throw new Exception("GEDCOM did not select the newest valid matching export by header.");
+            File.Delete(old);File.Delete(newer);
+            Read(other); // Drop the first source from the session cache.
+            var restored=Read(settings);
+            if(restored.Find("uid:stable")?.Display!="Renamed Example")
+                throw new Exception("GEDCOM last-good snapshot not restored when source unavailable.");
+        }
+        finally
+        {
+            foreach(var key in new[]{Key(settings),Key(other)})
+                File.Delete(Path.Combine(cacheFolder,key+".snapshot"));
+        }
     }
 
     private static void PumpUntil(Func<bool> ready,string error)

@@ -42,25 +42,25 @@ public static class ExifDateMetadata
         {
             "dd.MM.yyyy HH:mm:ss", "dd.MM.yyyy H:mm:ss",
             "yyyy:MM:dd HH:mm:ss", "yyyy-MM-dd HH:mm:ss",
-            "yyyy/MM/dd HH:mm:ss"
+            "yyyy/MM/dd HH:mm:ss", "dd MMM yyyy HH:mm:ss", "dd MMM yyyy H:mm:ss"
         };
         if (!DateTime.TryParseExact(value.Trim(), formats,
                 CultureInfo.InvariantCulture, DateTimeStyles.None,
-                out var date) || date.Year < 1900 || date.Year > 9999)
+                out var date) && !DateTime.TryParseExact(value.Trim(),formats,CultureInfo.GetCultureInfo("en-GB"),DateTimeStyles.None,out date) || date.Year < 1900 || date.Year > 9999)
             throw new FormatException(
                 "Ungültiges EXIF-Datum. Format: TT.MM.JJJJ HH:MM:SS.");
         return date.ToString("yyyy:MM:dd HH:mm:ss", CultureInfo.InvariantCulture);
     }
 
-    public static string DisplayDate(string? date)
+    public static string DisplayDate(string? date)=>DisplayDate(date,"de");
+    public static string DisplayDate(string? date,string language)
     {
         if (string.IsNullOrWhiteSpace(date)) return "";
         try
         {
             var normalized = ParseEditableDate(date);
-            return DateTime.ParseExact(normalized!, "yyyy:MM:dd HH:mm:ss",
-                CultureInfo.InvariantCulture).ToString(
-                    "dd.MM.yyyy HH:mm:ss", CultureInfo.InvariantCulture);
+            var value=DateTime.ParseExact(normalized!, "yyyy:MM:dd HH:mm:ss",CultureInfo.InvariantCulture);
+            return PersonDateFormatting.Date(value,language)+" "+value.ToString("HH:mm:ss",CultureInfo.InvariantCulture);
         }
         catch (FormatException) { return date; }
     }

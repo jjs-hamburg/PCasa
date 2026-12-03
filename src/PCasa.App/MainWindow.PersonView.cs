@@ -12,6 +12,9 @@ public partial class MainWindow
     private CancellationTokenSource? _personViewLoad;
     private bool _changingPersonTabs;
     private int _preferredPersonTab=1;
+    private System.Windows.Threading.DispatcherTimer? _gedcomRefreshTimer;
+    private GedcomDocument? _displayedGedcom;
+    private bool _checkingGedcom;
     private long? CurrentPersonViewId=>_peopleWorkspace&&PeopleRegisterVisible&&!FaceReviewActive&&
         !EmptyFaceReview&&_peopleRegister?.RegistryTab==0&&_personFilterIds.Count==1
         ?_personFilterIds.First():null;
@@ -28,6 +31,8 @@ public partial class MainWindow
         if(PersonInformationPanel is null||PersonViewTabs is null||_shutdownStarted)return;
         _personViewLoad?.Cancel();_personViewLoad?.Dispose();
         var token=(_personViewLoad=new CancellationTokenSource()).Token;
+        _displayedGedcom=null;
+        _gedcomRefreshTimer?.Stop();
         var id=CurrentPersonViewId;
         PersonInformationPanel.Visibility=Visibility.Collapsed;
         PersonInformationContent.Content=null;
@@ -56,6 +61,7 @@ public partial class MainWindow
             }
             finally{_changingPersonTabs=false;}
             if(PersonPhotosTab.IsChecked==true)return;
+            if(gedLink is not null)StartGedcomRefreshTimer();
             PersonInformationPanel.Visibility=Visibility.Visible;
             var content=new StackPanel{Margin=new Thickness(18),HorizontalAlignment=HorizontalAlignment.Stretch};
             PersonInformationContent.Content=content;
@@ -112,7 +118,7 @@ public partial class MainWindow
                         cardState.Text=entry is null?UiLanguage.T("Verknüpfter Kontakt nicht verfügbar."):entry.Label;
                         if(entry is null)return;
                         foreach(var field in entry.Card.Fields.Where(f=>f.Name!="N"&&f.Name!="FN"))
-                            PersonField(cardPanel,field.Name switch{"EMAIL"=>"E-Mail","TEL"=>"Telefon","ADR"=>"Adresse","ORG"=>"Organisation","BDAY"=>"Geburtstag","NOTE"=>"Notiz",_=>field.Label},field.Value);
+                            PersonField(cardPanel,field.Name switch{"EMAIL"=>"E-Mail","TEL"=>"Telefon","ADR"=>"Adresse","ORG"=>"Organisation","BDAY"=>"Geburtstag","NOTE"=>"Notiz",_=>field.Label},field.Name=="BDAY"?PersonDateFormatting.CardDav(field.Value,UiLanguage.Current.Code):entry.Card.DisplayValue(field,UiLanguage.Current.Code));
                     }
                     catch(OperationCanceledException)when(token.IsCancellationRequested){}
                     catch(Exception ex){if(!token.IsCancellationRequested)cardState.Text=CardDavSourceCache.ErrorText(ex);}
@@ -124,6 +130,7 @@ public partial class MainWindow
                     {
                         var doc=await GedcomSourceCache.ReadAsync(ged,false,token);
                         if(token.IsCancellationRequested)return;
+                        _displayedGedcom=doc;
                         var p=doc.Find(gedLink.ExternalId);
                         gedState.Text=p is null?UiLanguage.T("Verknüpfte GEDCOM-Person nicht verfügbar."):p.Display;
                         if(p is null)return;
@@ -141,6 +148,7 @@ public partial class MainWindow
                 PersonSection(content,details.Tag);
                 var status=new TextBlock{Text=UiLanguage.T("GEDCOM wird geladen …")};content.Children.Add(status);
                 var doc=await GedcomSourceCache.ReadAsync(ged,false,token);
+                _displayedGedcom=doc;
                 var person=doc.Find(gedLink.ExternalId);
                 if(token.IsCancellationRequested)return;
                 if(person is null){status.Text=UiLanguage.T("Verknüpfte GEDCOM-Person nicht verfügbar.");return;}
@@ -157,34 +165,22 @@ public partial class MainWindow
                         var image=new Image{Height=90,Stretch=Stretch.Uniform};stack.Children.Add(image);images.Add((personId,image));
                     }
                     stack.Children.Add(new TextBlock{Text=p.Display,FontWeight=FontWeights.SemiBold,TextWrapping=TextWrapping.Wrap,TextAlignment=TextAlignment.Center});
-                    var dates=string.Join(" · ",new[]{p.Birth.Date.Length>0?"* "+p.Birth.Date:"",p.Death.Date.Length>0?"† "+p.Death.Date:""}.Where(s=>s.Length>0));
+                    var dates=string.Join(" · ",new[]{p.Birth.Date.Length>0?"* "+PersonDateFormatting.Gedcom(p.Birth.Date,UiLanguage.Current.Code):"",p.Death.Date.Length>0?"† "+PersonDateFormatting.Gedcom(p.Death.Date,UiLanguage.Current.Code):""}.Where(s=>s.Length>0));
                     stack.Children.Add(new TextBlock{Text=dates,TextWrapping=TextWrapping.Wrap,TextAlignment=TextAlignment.Center});
                     if(linked.TryGetValue(p.ExternalId,out var target)&&target!=id)
                     {
                         var b=new Button{Content=stack,Margin=new Thickness(3),Padding=new Thickness(3)};
                         b.Click+=async (_,_)=>{if(_peopleRegister is not null)await _peopleRegister.SelectRegisteredPersonAsync(target);};return b;
                     }
-                    var border=new Border{Child=stack,BorderThickness=new Thickness(target==id?2:1),Margin=new Thickness(3)};
+                    if(p.ExternalId!=person.ExternalId&&!linked.ContainsKey(p.ExternalId)&&doc.Find(p.ExternalId)==p)
+                    {
+                        var b=new Button{Content=stack,Margin=new Thickness(3),Padding=new Thickness(3)};
+                        b.Click+=async (_,_)=>await LinkGedcomRelativeAsync(ged,doc,p);return b;
+                    }
+                    var border=new Border{Child=stack,BorderThickness=new Thickness(p.ExternalId==person.ExternalId?2:1),Margin=new Thickness(3)};
                     border.SetResourceReference(Border.BorderBrushProperty,"PcasaDividerBrush");return border;
                 }
-                void Row(StackPanel container,IEnumerable<GedcomDocument.Person> people)
-                {
-                    var row=new WrapPanel{HorizontalAlignment=HorizontalAlignment.Center};foreach(var p in people)row.Children.Add(PersonCard(p));container.Children.Add(row);
-                }
-                foreach(var family in families)
-                {
-                    var block=new StackPanel{Margin=new Thickness(0,8,0,18)};
-                    PersonSection(block,family.ParentFamily?"Eltern / Geschwister":"Partner / Kinder");
-                    Row(block,family.Parents);
-                    if(!family.ParentFamily&&PersonEvent(family.Marriage).Length>0)PersonField(block,"Heirat",PersonEvent(family.Marriage));
-                    if(family.Children.Count>0)
-                    {
-                        block.Children.Add(new TextBlock{Text="│",FontSize=22,HorizontalAlignment=HorizontalAlignment.Center});
-                        block.Children.Add(new Separator{Margin=new Thickness(32,0,32,0)});
-                        Row(block,family.Children);
-                    }
-                    content.Children.Add(block);
-                }
+                content.Children.Add(GedcomFamilyGraph.Create(person,families,PersonCard));
                 var portraits=await Task.Run(()=>
                 {
                     var register=new PersonRegister(_database);
@@ -215,7 +211,7 @@ public partial class MainWindow
         row.Children.Add(new TextBlock{Text=UiLanguage.T(label),FontWeight=FontWeights.SemiBold});
         row.Children.Add(new TextBlock{Text=value,TextWrapping=TextWrapping.Wrap});panel.Children.Add(row);
     }
-    private static string PersonEvent(GedcomDocument.Event e)=>string.Join(" · ",new[]{e.Date,e.Place}.Where(x=>!string.IsNullOrWhiteSpace(x)));
+    private static string PersonEvent(GedcomDocument.Event e)=>string.Join(" · ",new[]{PersonDateFormatting.Gedcom(e.Date,UiLanguage.Current.Code),e.Place}.Where(x=>!string.IsNullOrWhiteSpace(x)));
     private void AddPersonAction(StackPanel panel,string label,Func<Task> action)
     {
         var b=new Button{Content=UiLanguage.T(label),HorizontalAlignment=HorizontalAlignment.Left,Margin=new Thickness(0,4,0,4),Padding=new Thickness(8,3,8,3)};
@@ -234,14 +230,7 @@ public partial class MainWindow
     {
         var details=await Task.Run(()=>new PersonRegister(_database).Read(id,includeTagCount:false));
         if(details is null||CurrentPersonViewId!=id)return;
-        async Task WriteLink(PersonRegister.Link link,bool remove)
-        {
-            await RunPersonGroupMutationAsync((_,token)=>
-            {
-                var register=new PersonRegister(_database);
-                if(remove)register.RemoveLink(id,link,token);else register.SetLink(id,link,token);
-            });
-        }
+        Task WriteLink(PersonRegister.Link link,bool remove)=>WritePersonExternalLinkAsync(id,link,remove);
         if(carddav)
         {
             var settings=CardDavSettings.Load();
@@ -256,6 +245,56 @@ public partial class MainWindow
         }
         await RefreshPersonViewAsync();
     }
+    private void StartGedcomRefreshTimer()
+    {
+        if(_gedcomRefreshTimer is null)
+        {
+            _gedcomRefreshTimer=new System.Windows.Threading.DispatcherTimer{Interval=TimeSpan.FromSeconds(10)};
+            _gedcomRefreshTimer.Tick+=async (_,_)=>await CheckGedcomRefreshAsync();
+            Closed+=(_,_)=>_gedcomRefreshTimer.Stop();
+        }
+        _gedcomRefreshTimer.Start();
+    }
+    private async Task CheckGedcomRefreshAsync()
+    {
+        if(_checkingGedcom||_shutdownStarted||_displayedGedcom is null||CurrentPersonViewId is null||
+            PersonInformationPanel.Visibility!=Visibility.Visible)return;
+        var previous=_displayedGedcom;var id=CurrentPersonViewId;var token=_personViewLoad?.Token??default;
+        _checkingGedcom=true;
+        try
+        {
+            var settings=GedcomSettings.Load();if(settings is null)return;
+            var document=await GedcomSourceCache.ReadAsync(settings,false,token);
+            if(!token.IsCancellationRequested&&id==CurrentPersonViewId&&ReferenceEquals(previous,_displayedGedcom)&&!ReferenceEquals(previous,document))
+                await RefreshPersonViewAsync();
+        }
+        catch(OperationCanceledException){}
+        catch(Exception ex){PCasaDiagnostics.Write("GEDCOM.Refresh",new InvalidOperationException(ex.GetType().Name));}
+        finally{_checkingGedcom=false;}
+    }
+
+    private async Task LinkGedcomRelativeAsync(GedcomSettings settings,GedcomDocument doc,GedcomDocument.Person person)
+    {
+        if(doc.Find(person.ExternalId)!=person)return;
+        try
+        {
+            var choices=await Task.Run(()=>new PersonRegister(_database).UnlinkedGedcomPeople(settings.SourceKey));
+            var dialog=new GedcomReverseLinkWindow(doc,person,choices){Owner=this};
+            if(dialog.ShowDialog()!=true||dialog.SelectedPersonId is not long id)return;
+            // Do not link a stale or ambiguous ID from a replaced export.
+            var latest=await GedcomSourceCache.ReadAsync(settings,false,CancellationToken.None);
+            if(latest.Find(person.ExternalId) is null)throw new InvalidOperationException("GEDCOM person no longer available.");
+            await WritePersonExternalLinkAsync(id,new("gedcom",settings.SourceKey,person.ExternalId),false,true);
+            await RefreshPersonViewAsync();
+        }
+        catch(OperationCanceledException){}
+        catch(Exception ex)
+        {
+            PCasaDiagnostics.Write("GEDCOM.ReverseLink",new InvalidOperationException(ex.GetType().Name));
+            if(!_shutdownStarted)PcasaDialog.Show(this,UiLanguage.T("GEDCOM-Vorgang fehlgeschlagen."),"GEDCOM",MessageBoxButton.OK,MessageBoxImage.Error);
+        }
+    }
+
     private async Task ChoosePersonTitleImageAsync(long personId,string name)
     {
         if(CurrentPersonViewId!=personId)return;

@@ -5,21 +5,36 @@ using System.Text.Json;
 
 namespace PCasa.App.Services;
 
-// Personal file selection. The GEDCOM itself is never written or copied.
+// Personal source configuration. Original GEDCOM exports are never written.
+// A private last-good snapshot is maintained separately from the source directory.
 internal sealed record GedcomSettings(string FilePath)
 {
     private static string ConfigPath=>Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"PCasa","gedcom.json");
 
-    public string SourceKey=>Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
+    // FilePath is the original anchor, not the current export. Retain the
+    // legacy key verbatim so existing catalog links need no destructive rewrite.
+    public string? DirectoryPath {get;init;}
+    public string? TreeId {get;init;}
+    public string FolderPath=>DirectoryPath??Path.GetDirectoryName(Path.GetFullPath(FilePath))!;
+    public string SourceKey=>TreeId??Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
         Path.GetFullPath(FilePath).ToUpperInvariant())));
+    public static GedcomSettings ForFolder(string folder,string anchor,GedcomSettings? previous)
+    {
+        folder=Path.GetFullPath(folder);
+        if(previous is not null&&string.Equals(Path.GetFullPath(previous.FolderPath),folder,StringComparison.OrdinalIgnoreCase))
+            return previous with { DirectoryPath=folder, TreeId=previous.SourceKey };
+        return new GedcomSettings(anchor){DirectoryPath=folder,TreeId=Guid.NewGuid().ToString("N")};
+    }
 
     public static GedcomSettings? Load()
     {
         if(!File.Exists(ConfigPath))return null;
         var settings=JsonSerializer.Deserialize<GedcomSettings>(File.ReadAllText(ConfigPath))
             ??throw new InvalidDataException("Invalid GEDCOM settings.");
-        if(!Path.IsPathFullyQualified(settings.FilePath))throw new InvalidDataException("Invalid GEDCOM path.");
+        if(!Path.IsPathFullyQualified(settings.FilePath)||!Path.IsPathFullyQualified(settings.FolderPath)||
+            (settings.TreeId is not null&&(!settings.TreeId.All(Uri.IsHexDigit)||settings.TreeId.Length is not (32 or 64))))
+            throw new InvalidDataException("Invalid GEDCOM path or identity.");
         return settings;
     }
 
@@ -30,7 +45,7 @@ internal sealed record GedcomSettings(string FilePath)
         var temporary=ConfigPath+"."+Guid.NewGuid().ToString("N")+".tmp";
         try
         {
-            File.WriteAllText(temporary,JsonSerializer.Serialize(new{FilePath}));
+            File.WriteAllText(temporary,JsonSerializer.Serialize(new{FilePath,DirectoryPath=FolderPath,TreeId=SourceKey}));
             File.Move(temporary,ConfigPath,true);
         }
         finally{if(File.Exists(temporary))File.Delete(temporary);}

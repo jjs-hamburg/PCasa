@@ -225,6 +225,13 @@ internal static class FacePersonOperationsTests
         bool duplicateLink=false;
         try{register.SetLink(second,link);}catch(InvalidOperationException){duplicateLink=true;}
         Check(duplicateLink&&register.Read(second)!.Links.Count==0,"No duplicate external identity");
+        var gedLink=new PersonRegister.Link("gedcom","test-source","uid:person");
+        register.SetLink(named,gedLink);
+        Check(!register.UnlinkedGedcomPeople("test-source").Any(c=>c.Id==named)&&register.UnlinkedGedcomPeople("test-source").Any(c=>c.Id==second),"Reverse link picker excludes already linked people");
+        bool replacementBlocked=false;
+        try{register.SetLink(named,gedLink with {ExternalId="uid:other"},default,true);}catch(InvalidOperationException){replacementBlocked=true;}
+        Check(replacementBlocked&&register.Read(named)!.Links.Contains(gedLink),"Reverse linking never silently replaces existing link");
+        register.RemoveLink(named,gedLink);
         register.RemoveLink(named,link);
         Check(register.Read(named)!.Links.Count==0,"Unlink only local relationship");
         using(var c=db.OpenConnection())

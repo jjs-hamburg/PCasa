@@ -131,7 +131,7 @@ public sealed class FacePersonFilter(LocalDatabase database)
             WITH page AS (
                 SELECT p.id,p.tag,face_filter_name(p.tag,p.given_name,p.family_name,$sort) AS display
                 FROM face_people p
-                WHERE face_filter_letter(p.tag,p.given_name,p.family_name,$sort)=$letter AND
+                WHERE (($letter='*' AND p.tag_key IS NOT NULL AND NOT EXISTS(SELECT 1 FROM face_person_tag_opt_out o WHERE o.person_id=p.id)) OR face_filter_letter(p.tag,p.given_name,p.family_name,$sort)=$letter) AND
             """+" ("+VisiblePerson+" OR ($include=1 AND "+ClassifiedTag+"))"+"""
             
                 AND ($registry=0 OR $ignored=1 OR (p.tag_key IS NULL OR NOT EXISTS(
@@ -319,7 +319,7 @@ public sealed class FacePersonFilter(LocalDatabase database)
         // token. Other names (including punctuation-only tags) fall back
         // to the exact local metadata scan; never silently miss a person.
         var terms=byTag.Keys.Select(tag=>System.Text.RegularExpressions.Regex.Match(tag,@"^[A-Za-z0-9]+(?= |$)")).ToArray();
-        if(terms.All(match=>match.Success))
+        if(terms.Length<=256&&terms.All(match=>match.Success))
         {
             cmd.CommandText="""
                 SELECT t.image_id,t.keywords FROM image_tags_fts f

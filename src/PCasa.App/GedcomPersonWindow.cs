@@ -18,6 +18,7 @@ internal sealed class GedcomPersonWindow : Window
     private readonly TextBox _search=new();
     private readonly CheckBox _suggested=new(){IsChecked=true};
     private readonly TextBlock _linked=new(){TextWrapping=TextWrapping.Wrap};
+    private readonly TextBlock _file=new(){TextWrapping=TextWrapping.Wrap};
     private readonly StackPanel _info=new();
     private readonly TextBlock _results=new();
     private readonly Button _linkButton=new(),_unlink=new(),_reload=new();
@@ -36,7 +37,7 @@ internal sealed class GedcomPersonWindow : Window
         var root=new DockPanel{Margin=new Thickness(12)};Content=root;
         var top=new StackPanel{Margin=new Thickness(0,0,0,8)};
         DockPanel.SetDock(top,Dock.Top);root.Children.Add(top);
-        top.Children.Add(new TextBlock{Text=settings.FilePath,TextWrapping=TextWrapping.Wrap});
+        _file.Text=GedcomSourceCache.ActiveFile(settings);top.Children.Add(_file);
         top.Children.Add(_linked);
         top.Children.Add(new TextBlock{Text=UiLanguage.T("Person suchen")});
         var searchRow=new DockPanel{Margin=new Thickness(0,8,0,0)};
@@ -67,7 +68,7 @@ internal sealed class GedcomPersonWindow : Window
         _suggested.Checked+=(_,_)=>Filter();_suggested.Unchecked+=(_,_)=>Filter();
         _list.SelectionChanged+=(_,_)=>{ShowDetails();Sync();};
         Loaded+=async (_,_)=>await RunAsync(()=>LoadAsync(false));
-        _list.MouseDoubleClick+=async (_,_)=>{if(_linkButton.IsEnabled)await RunAsync(LinkAsync);};
+        _list.MouseDoubleClick+=async (_,_)=>{if(_linkButton.IsEnabled)await RunAsync(async()=>{await LinkAsync();if(!_closed)DialogResult=true;});};
         Closed+=async (_,_)=>{_closed=true;await _lifetime.CancelAsync();};
         Sync();
     }
@@ -87,8 +88,8 @@ internal sealed class GedcomPersonWindow : Window
 
     private static string Label(GedcomDocument.Person person)
     {
-        var dates=string.Join(" · ",new[]{person.Birth.Date.Length>0?"* "+person.Birth.Date:"",
-            person.Death.Date.Length>0?"† "+person.Death.Date:""}.Where(s=>s.Length>0));
+        var dates=string.Join(" · ",new[]{person.Birth.Date.Length>0?"* "+PersonDateFormatting.Gedcom(person.Birth.Date,UiLanguage.Current.Code):"",
+            person.Death.Date.Length>0?"† "+PersonDateFormatting.Gedcom(person.Death.Date,UiLanguage.Current.Code):""}.Where(s=>s.Length>0));
         return person.Display+(dates.Length==0?"":" · "+dates);
     }
 
@@ -137,6 +138,7 @@ internal sealed class GedcomPersonWindow : Window
         },token);
         if(_closed)return;
         _document=loaded.doc;_all=loaded.all;_suggestions=loaded.suggestions;
+        _file.Text=GedcomSourceCache.ActiveFile(_settings);
         if(_suggestions.Length==0||(_link is not null&&!_suggestions.Any(c=>c.Person.ExternalId==_link.ExternalId)))
             _suggested.IsChecked=false;
         Filter();
@@ -170,9 +172,9 @@ internal sealed class GedcomPersonWindow : Window
         foreach(var nick in person.Names.Select(n=>n.Nickname).Where(n=>n.Length>0).Distinct())
             Text(UiLanguage.T("Rufname")+" · "+nick);
         if(person.Birth.Date.Length>0||person.Birth.Place.Length>0)
-            Text(UiLanguage.T("Geburt")+" · "+person.Birth.Date+" · "+person.Birth.Place);
+            Text(UiLanguage.T("Geburt")+" · "+PersonDateFormatting.Gedcom(person.Birth.Date,UiLanguage.Current.Code)+" · "+person.Birth.Place);
         if(person.Death.Date.Length>0||person.Death.Place.Length>0)
-            Text(UiLanguage.T("Tod")+" · "+person.Death.Date+" · "+person.Death.Place);
+            Text(UiLanguage.T("Tod")+" · "+PersonDateFormatting.Gedcom(person.Death.Date,UiLanguage.Current.Code)+" · "+person.Death.Place);
         var relations=_document.Relations(person);
         foreach(var group in relations.GroupBy(r=>r.Role))
         {
@@ -180,9 +182,9 @@ internal sealed class GedcomPersonWindow : Window
                 "partner"=>"Partner","child"=>"Kinder",_=>group.Key}),true);
             foreach(var relation in group)
             {
-                Text(Label(relation.Person));
+                Text(Label(relation.Person)+(relation.Role is "parent" or "child"?" · "+UiLanguage.T(PersonDateFormatting.ParentageLabel(relation.Kind)):""));
                 if(relation.Marriage is { } marriage&&(marriage.Date.Length>0||marriage.Place.Length>0))
-                    Text(UiLanguage.T("Heirat")+" · "+marriage.Date+" · "+marriage.Place);
+                    Text(UiLanguage.T("Heirat")+" · "+PersonDateFormatting.Gedcom(marriage.Date,UiLanguage.Current.Code)+" · "+marriage.Place);
             }
         }
     }

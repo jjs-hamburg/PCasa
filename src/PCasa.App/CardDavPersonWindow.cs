@@ -223,7 +223,9 @@ internal sealed class CardDavContactEditor : Window
             {
                 if(field.Name=="N"&&card.NameParts is not null)continue;
                 var box=new TextBox();
-                Field(field.Label,box,field.Value,!field.Editable);
+                var display=field.Editable?field.Value:field.Name=="BDAY"?PersonDateFormatting.CardDav(field.Value,UiLanguage.Current.Code):card.DisplayValue(field,UiLanguage.Current.Code);
+                Field(field.Label,box,display,!field.Editable);
+                if(!field.Editable){box.TextWrapping=TextWrapping.Wrap;box.AcceptsReturn=true;}
                 if(field.Editable)_fields.Add(field.Index,box);
             }
         }

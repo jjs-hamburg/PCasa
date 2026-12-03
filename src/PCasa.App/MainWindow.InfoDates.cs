@@ -35,11 +35,11 @@ public partial class MainWindow
             imageId is not null && path is not null
             ? Visibility.Visible : Visibility.Collapsed;
         InfoDateOriginal.Text =
-            ExifDateMetadata.DisplayDate(_infoDatesOriginal.DateTimeOriginal);
+            ExifDateMetadata.DisplayDate(_infoDatesOriginal.DateTimeOriginal,UiLanguage.Current.Code);
         InfoDateCreated.Text =
-            ExifDateMetadata.DisplayDate(_infoDatesOriginal.CreateDate);
+            ExifDateMetadata.DisplayDate(_infoDatesOriginal.CreateDate,UiLanguage.Current.Code);
         InfoDateModified.Text =
-            ExifDateMetadata.DisplayDate(_infoDatesOriginal.ModifyDate);
+            ExifDateMetadata.DisplayDate(_infoDatesOriginal.ModifyDate,UiLanguage.Current.Code);
         SetInfoDateEditing(false);
         InfoDatesEdit.Visibility = path is not null && CanManuallyEditExifDates(path) &&
             imageId is long id && _selectedImageIds.Count == 1 &&
@@ -98,8 +98,8 @@ public partial class MainWindow
         if (found.Time is null)
         {
             // WhatsApp encodes only the date. Never invent a clock time.
-            InfoDateOriginal.Text = found.Date.ToString(
-                "dd.MM.yyyy", System.Globalization.CultureInfo.InvariantCulture) + " ";
+            InfoDateOriginal.Text = found.Date.ToString(UiLanguage.Current.Code=="en"?"dd MMM yyyy":"dd.MM.yyyy",
+                System.Globalization.CultureInfo.GetCultureInfo(UiLanguage.Current.Code=="en"?"en-GB":"de-DE")) + " ";
             InfoDateOriginal.Focus();
             InfoDateOriginal.CaretIndex = InfoDateOriginal.Text.Length;
             MessageBox.Show(this,
@@ -108,18 +108,18 @@ public partial class MainWindow
                 MessageBoxImage.Information);
             return;
         }
-        InfoDateOriginal.Text = ExifDateMetadata.DisplayDate(found.AsExifDateTime);
+        InfoDateOriginal.Text = ExifDateMetadata.DisplayDate(found.AsExifDateTime,UiLanguage.Current.Code);
     }
 
     private void InfoDatesCancel_Click(object sender, RoutedEventArgs e)
     {
         if (_infoDatesSaving) return;
         InfoDateOriginal.Text = ExifDateMetadata.DisplayDate(
-            _infoDatesOriginal.DateTimeOriginal);
+            _infoDatesOriginal.DateTimeOriginal,UiLanguage.Current.Code);
         InfoDateCreated.Text = ExifDateMetadata.DisplayDate(
-            _infoDatesOriginal.CreateDate);
+            _infoDatesOriginal.CreateDate,UiLanguage.Current.Code);
         InfoDateModified.Text = ExifDateMetadata.DisplayDate(
-            _infoDatesOriginal.ModifyDate);
+            _infoDatesOriginal.ModifyDate,UiLanguage.Current.Code);
         SetInfoDateEditing(false);
     }
 

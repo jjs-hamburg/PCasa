@@ -387,8 +387,9 @@ internal sealed class PersonRegisterPanel : UserControl
         var letter=await Task.Run(()=>new FacePersonFilter(_database).LetterForPerson(id,sort));
         if(letter is null||_closed)return;
         ClearTransient();_registerSelection.Add(id);_registerAnchor=id;
-        _ignoredPeopleOnly=false;PendingOnly=false;_letter=letter;
-        await ReloadLettersAsync(preservePage:true);
+        _ignoredPeopleOnly=false;PendingOnly=false;
+        if(_letter!="*")_letter=letter;
+        DrawAlphabet();await ReloadLettersAsync(preservePage:true);
         SelectionChanged?.Invoke();
     }
 
@@ -428,6 +429,8 @@ internal sealed class PersonRegisterPanel : UserControl
             if(token.IsCancellationRequested||_closed)return;
             var previousLetter=_letter;
             var nextLetters=letters.Where(pair=>!NamedOnly||pair.Key!="?").ToDictionary(pair=>pair.Key,pair=>pair.Value);
+            var allCount=nextLetters.Where(pair=>pair.Key!="?").Sum(pair=>pair.Value);
+            if(allCount>0)nextLetters["*"]=allCount;
             bool alphabetChanged=!_letters.Keys.ToHashSet().SetEquals(nextLetters.Keys);
             _letters.Clear();
             foreach(var pair in nextLetters)_letters.Add(pair.Key,pair.Value);
@@ -448,12 +451,11 @@ internal sealed class PersonRegisterPanel : UserControl
     {
         _alphabet.Children.Clear();
         var alphabet="ABCDEFGHIJKLMNOPQRSTUVWXYZ?"+(_letters.ContainsKey("#")?"#":"");
-        foreach(var c in alphabet)
+        foreach(var letter in new[]{"*"}.Concat(alphabet.Select(c=>c.ToString())))
         {
-            var letter=c.ToString();
             var button=new Button
             {
-                Content=letter,Margin=new Thickness(1),Height=25,
+                Content=letter=="*"?UiLanguage.T("Alle"):letter,Margin=new Thickness(1),Height=25,
                 IsEnabled=_letters.ContainsKey(letter),
                 FontWeight=letter==_letter?FontWeights.Bold:FontWeights.Normal
             };

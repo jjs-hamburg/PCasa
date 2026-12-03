@@ -104,6 +104,37 @@ public sealed class CardDavVCard
         parts.Add(text[start..]);return parts;
     }
 
+    // Split the original escaped structure, not the already unescaped value.
+    public string DisplayValue(Field field,string language)
+    {
+        if(field.Index<0||field.Index>=_lines.Count)return field.Value;
+        var line=_lines[field.Index];
+        if(!Plain(line))return field.Value;
+        var parts=Components(line.Value).Select(Unescape).Select(x=>x.Trim()).ToArray();
+        if(line.Name=="ADR")
+        {
+            string Part(int i)=>i<parts.Length?parts[i]:"";
+            var country=Part(6);
+            bool postalFirst=country.Equals("Germany",StringComparison.OrdinalIgnoreCase)||
+                country.Equals("Deutschland",StringComparison.OrdinalIgnoreCase)||
+                country.Equals("DE",StringComparison.OrdinalIgnoreCase)||
+                country.Equals("Austria",StringComparison.OrdinalIgnoreCase)||
+                country.Equals("Österreich",StringComparison.OrdinalIgnoreCase)||
+                country.Equals("Switzerland",StringComparison.OrdinalIgnoreCase)||
+                country.Equals("Schweiz",StringComparison.OrdinalIgnoreCase)||
+                country.Equals("France",StringComparison.OrdinalIgnoreCase)||
+                country.Equals("Portugal",StringComparison.OrdinalIgnoreCase)||
+                country.Equals("Spain",StringComparison.OrdinalIgnoreCase)||
+                country.Length==0&&language=="de";
+            var postal=postalFirst
+                ?string.Join(" ",new[]{Part(5),Part(3)}.Where(x=>x.Length>0))
+                :string.Join(" ",new[]{Part(3),Part(4),Part(5)}.Where(x=>x.Length>0));
+            return string.Join("\n",new[]{Part(0),Part(1),Part(2),postal,postalFirst?Part(4):"",country}.Where(x=>x.Length>0));
+        }
+        if(line.Name is "ORG" or "N")return string.Join("\n",parts.Where(x=>x.Length>0));
+        return field.Value;
+    }
+
     public (string Given,string Family)? NameParts
     {
         get

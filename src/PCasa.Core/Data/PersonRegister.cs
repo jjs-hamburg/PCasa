@@ -41,7 +41,8 @@ public sealed class PersonRegister(LocalDatabase database)
 
     // One explicit link per configured provider/source; prevent assigning
     // the same external identity to two unrelated PCasa persons.
-    public void SetLink(long id,Link link,CancellationToken token=default)
+    public void SetLink(long id,Link link,CancellationToken token=default)=>SetLink(id,link,token,false);
+    public void SetLink(long id,Link link,CancellationToken token,bool requireUnlinked)
     {
         token.ThrowIfCancellationRequested();
         if(link.Provider is not ("carddav" or "gedcom")||
@@ -62,6 +63,11 @@ public sealed class PersonRegister(LocalDatabase database)
             """;
         if(Convert.ToInt64(cmd.ExecuteScalar())!=0)
             throw new InvalidOperationException("External identity already linked to another person.");
+        if(requireUnlinked)
+        {
+            cmd.CommandText="SELECT EXISTS(SELECT 1 FROM face_external_links WHERE person_id=$id AND provider=$provider AND source_key=$source AND external_id<>$external)";
+            if(Convert.ToInt64(cmd.ExecuteScalar())!=0)throw new InvalidOperationException("Person already linked.");
+        }
         cmd.CommandText="""
             DELETE FROM face_external_links WHERE person_id=$id AND provider=$provider AND source_key=$source;
             INSERT INTO face_external_links(person_id,provider,source_key,external_id)
@@ -160,6 +166,23 @@ public sealed class PersonRegister(LocalDatabase database)
         cmd.Parameters.AddWithValue("$source",sourceKey);
         using var rows=cmd.ExecuteReader();var result=new Dictionary<string,long>(StringComparer.Ordinal);
         while(rows.Read()){token.ThrowIfCancellationRequested();result.TryAdd(rows.GetString(0),rows.GetInt64(1));}
+        return result;
+    }
+
+    public sealed record LinkCandidate(long Id,string Name,string Given,string Family);
+    public IReadOnlyList<LinkCandidate> UnlinkedGedcomPeople(string sourceKey,CancellationToken token=default)
+    {
+        using var db=database.OpenConnection();using var cmd=db.CreateCommand();
+        cmd.CommandText="""
+            SELECT p.id,p.tag,COALESCE(p.given_name,''),COALESCE(p.family_name,'')
+            FROM face_people p WHERE p.tag_key IS NOT NULL AND NOT EXISTS(
+                SELECT 1 FROM face_person_tag_opt_out o WHERE o.person_id=p.id)
+            AND NOT EXISTS(SELECT 1 FROM face_external_links l WHERE l.person_id=p.id AND l.provider='gedcom' AND l.source_key=$source)
+            ORDER BY p.tag COLLATE NOCASE,p.id
+            """;
+        cmd.Parameters.AddWithValue("$source",sourceKey);
+        using var rows=cmd.ExecuteReader();var result=new List<LinkCandidate>();
+        while(rows.Read()){token.ThrowIfCancellationRequested();result.Add(new(rows.GetInt64(0),rows.GetString(1),rows.GetString(2),rows.GetString(3)));}
         return result;
     }
 
