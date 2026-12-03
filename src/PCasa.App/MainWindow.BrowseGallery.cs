@@ -2118,7 +2118,12 @@ public partial class MainWindow
         object sender, RoutedPropertyChangedEventArgs<double> e)
     {
         if (!_browseInitialized||_switchingGedcomToolbar) return;
-        if(_gedcomToolbar){_appearance.GedcomZoom=Math.Clamp(e.NewValue,0.01,150);ApplyGedcomZoom();ScheduleFooterSettingsSave();return;}
+        if(_gedcomToolbar)
+        {
+            if(_appearance.GedcomFitToScreen)SetGedcomFitMode(false);
+            _appearance.GedcomZoom=Math.Clamp(e.NewValue,0.01,150);
+            ApplyGedcomZoom();ScheduleFooterSettingsSave();return;
+        }
         _appearance.ThumbnailWidth = Math.Clamp(e.NewValue, 72, 600);
         if (!_thumbnailSizePreviewActive) ScheduleFooterSettingsSave();
 

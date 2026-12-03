@@ -203,6 +203,7 @@ internal static class PersonRegisterFlow
         VerifyNamePicker(main,db);
         TestGedcomRefresh(root);
         VerifyGedcomGeometry();
+        VerifyGedcomNavigationAndFit(main);
         VerifyContactDropdown(main);
         Console.WriteLine("PASS: Real register alphabet, all people, known/unknown tiles and selection; original filter retained; busy person dialogs close; GEDCOM refresh retains links and last good source.");
     }
@@ -250,6 +251,74 @@ internal static class PersonRegisterFlow
             PumpUntil(()=>!popup.IsOpen&&toggle.IsChecked==false,"Contact dropdown did not close.");
         }
         finally{host.Close();}
+    }
+
+    private static void VerifyGedcomNavigationAndFit(MainWindow main)
+    {
+        const BindingFlags instance=BindingFlags.Instance|BindingFlags.NonPublic;
+        var type=typeof(MainWindow);
+        var navType=type.Assembly.GetType("PCasa.App.GedcomNavigationFocus")!;
+        var nav=Activator.CreateInstance(navType,nonPublic:true)!;
+        const string input="""
+            0 HEAD
+            1 GEDC
+            2 VERS 5.5.1
+            0 @A@ INDI
+            1 NAME A /Example/
+            1 _UID a
+            0 @B@ INDI
+            1 NAME B /Example/
+            1 _UID b
+            0 @F@ FAM
+            1 HUSB @A@
+            1 CHIL @B@
+            0 TRLR
+            """;
+        var doc=PCasa.App.Services.GedcomDocument.Read(new StringReader(input));
+        var b=doc.Find("uid:b")!;
+        object? Resolve(long owner,string source,PCasa.App.Services.GedcomDocument document)=>
+            navType.GetMethod("Resolve")!.Invoke(nav,new object[]{owner,source,"uid:a",document});
+        if(!Equals(Resolve(1,"source",doc),doc.Find("uid:a")))
+            throw new Exception("GEDCOM navigation must start at the linked person.");
+        if(!Equals(navType.GetMethod("Navigate")!.Invoke(nav,new object[]{doc,b}),true)||
+            !Equals(Resolve(1,"source",doc),b))
+            throw new Exception("GEDCOM-only relative must become the focus without a catalog identity.");
+        var updated=PCasa.App.Services.GedcomDocument.Read(new StringReader(input.Replace("@B@","@NEW@")));
+        if(!Equals(Resolve(1,"source",updated),updated.Find("uid:b")))
+            throw new Exception("GEDCOM focus must follow persistent identity across re-export.");
+        if(!Equals(Resolve(2,"source",updated),updated.Find("uid:a")))
+            throw new Exception("New PCasa person must reset GEDCOM focus.");
+        var appearance=type.GetField("_appearance",instance)!.GetValue(main)!;
+        var property=appearance.GetType().GetProperty("GedcomFitToScreen")!;
+        var old=property.GetValue(appearance);
+        try
+        {
+            property.SetValue(appearance,true);
+            var serialized=System.Text.Json.JsonSerializer.Serialize(appearance,appearance.GetType());
+            using var json=System.Text.Json.JsonDocument.Parse(serialized);
+            if(!json.RootElement.GetProperty("GedcomFitToScreen").GetBoolean())
+                throw new Exception("GEDCOM fit mode must persist independently of the gallery zoom.");
+            var button=(Button)main.FindName("GedcomFitButton");
+            var toolbar=type.GetMethod("SyncGedcomToolbar",instance)!;
+            toolbar.Invoke(main,new object[]{true});
+            if(button.Visibility!=Visibility.Visible||button.BorderThickness!=new Thickness(2))
+                throw new Exception("Fit mode must visibly remain active when entering GEDCOM.");
+            toolbar.Invoke(main,new object[]{false});
+            if(button.Visibility!=Visibility.Collapsed||!Equals(property.GetValue(appearance),true))
+                throw new Exception("Leaving GEDCOM must preserve fit mode.");
+            toolbar.Invoke(main,new object[]{true});
+            if(button.BorderThickness!=new Thickness(2))
+                throw new Exception("Reentering GEDCOM must restore the active fit mode.");
+            var slider=(Slider)main.FindName("ThumbnailSizeSlider");
+            slider.Value=slider.Value>100?50:125;
+            if(!Equals(property.GetValue(appearance),false)||button.BorderThickness!=new Thickness(1))
+                throw new Exception("Manual GEDCOM zoom must disable automatic fit.");
+        }
+        finally
+        {
+            type.GetMethod("SyncGedcomToolbar",instance)!.Invoke(main,new object[]{false});
+            property.SetValue(appearance,old);
+        }
     }
 
     private static void VerifyGedcomGeometry()

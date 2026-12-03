@@ -20,6 +20,7 @@ public partial class MainWindow
     private System.Windows.Threading.DispatcherTimer? _gedcomRefreshTimer;
     private GedcomDocument? _displayedGedcom;
     private bool _checkingGedcom;
+    private readonly GedcomNavigationFocus _gedcomNavigation=new();
     private long? CurrentPersonViewId=>_peopleWorkspace&&PeopleRegisterVisible&&!FaceReviewActive&&
         !EmptyFaceReview&&_peopleRegister?.RegistryTab==0&&_personFilterIds.Count==1
         ?_personFilterIds.First():null;
@@ -36,6 +37,7 @@ public partial class MainWindow
         if(PersonInformationPanel is null||PersonViewTabs is null||_shutdownStarted)return;
         if(_contactPanel?.Dirty==true&&_contactPanelId==CurrentPersonViewId&&_preferredPersonTab==0&&!_viewerOpen)return;
         var requestedId=CurrentPersonViewId;
+        _gedcomNavigation.OwnerChanged(requestedId);
         if(!_viewerOpen&&requestedId is not null&&_loadingPersonViewId==requestedId&&_loadingPersonViewTab==_preferredPersonTab&&_personViewLoad is {IsCancellationRequested:false})return;
         _contactPanel=null;_contactPanelId=null;
         _personViewLoad?.Cancel();_personViewLoad?.Dispose();
@@ -215,16 +217,101 @@ public partial class MainWindow
             {
                 var status=new TextBlock{Text=UiLanguage.T("GEDCOM wird geladen …")};content.Children.Add(status);
                 var doc=await GedcomSourceCache.ReadAsync(ged,false,token);
-                _displayedGedcom=doc;
-                var person=doc.Find(gedLink.ExternalId);
                 if(token.IsCancellationRequested)return;
+                _displayedGedcom=doc;
+                var person=_gedcomNavigation.Resolve(id.Value,ged.SourceKey,gedLink.ExternalId,doc);
                 if(person is null){status.Text=UiLanguage.T("Verknüpfte GEDCOM-Person nicht verfügbar.");return;}
-                var families=doc.GraphFamilies(person);
                 var linked=await Task.Run(()=>new PersonRegister(_database).LinkedPeople(ged.SourceKey,token),token);
                 if(token.IsCancellationRequested)return;
-                status.Text=families.Count==0?UiLanguage.T("Keine direkten Verwandten gefunden."):"";
                 var images=new List<(long Id,Image Image)>();
-                Dictionary<long,BitmapSource?>? loadedPortraits=null;
+                // Reuse portraits as long as this document/view is open.
+                // Navigating to another card never changes catalog selection
+                // and never rereads the GEDCOM file just to move the focus.
+                var loadedPortraits=new Dictionary<long,BitmapSource?>();
+                var loadingPortraits=new HashSet<long>();
+                async Task LoadVisiblePortraitsAsync()
+                {
+                    var ids=images.Select(i=>i.Id).Distinct().Where(pid=>!loadedPortraits.ContainsKey(pid)&&loadingPortraits.Add(pid)).ToArray();
+                    if(ids.Length==0)return;
+                    try
+                    {
+                        var portraits=await Task.Run(()=>
+                        {
+                            var register=new PersonRegister(_database);
+                            return ids.ToDictionary(pid=>pid,pid=>LoadPersonPortrait(register,pid,token));
+                        },token);
+                        if(token.IsCancellationRequested)return;
+                        foreach(var (pid,bitmap) in portraits)loadedPortraits[pid]=bitmap;
+                        // Update only the cards from the current render.
+                        foreach(var (pid,image) in images)
+                        {
+                            if(!loadedPortraits.TryGetValue(pid,out var bitmap))continue;
+                            image.Source=bitmap;image.Visibility=bitmap is null?Visibility.Collapsed:Visibility.Visible;
+                        }
+                    }
+                    catch(OperationCanceledException){}
+                    catch(Exception ex){PCasaDiagnostics.Write("GEDCOM.Portraits",ex);}
+                    finally{loadingPortraits.ExceptWith(ids);}
+                }
+                bool ViewCurrent()=>!token.IsCancellationRequested&&CurrentPersonViewId==id&&
+                    ReferenceEquals(_displayedGedcom,doc)&&PersonFamilyTab.IsChecked==true;
+                void Navigate(GedcomDocument.Person target)
+                {
+                    if(!ViewCurrent()||!_gedcomNavigation.Navigate(doc,target))return;
+                    person=target;
+                    if(_gedcomGraphHost is not null&&_rebuildGedcomGraph is not null)
+                        _gedcomGraphHost.Content=_rebuildGedcomGraph();
+                    if(_appearance.GedcomFitToScreen)ScheduleGedcomFit();
+                    else
+                    {
+                        PersonInformationScroll.ScrollToHorizontalOffset(0);
+                        PersonInformationScroll.ScrollToVerticalOffset(0);
+                    }
+                }
+                ContextMenu? CardMenu(GedcomDocument.Person p)
+                {
+                    // Ambiguous external identities are navigable but must
+                    // never be used for a catalog association.
+                    if(doc.Find(p.ExternalId)!=p)return null;
+                    var menu=new ContextMenu();
+                    void Add(string label,Func<Task> run)
+                    {
+                        var item=new MenuItem();
+                        item.SetBinding(HeaderedItemsControl.HeaderProperty,UiLanguage.BindingFor(label));
+                        item.Click+=async (_,_)=>{
+                            if(!ViewCurrent())return;
+                            try{await run();}
+                            catch(OperationCanceledException){}
+                            catch(Exception ex){PCasaDiagnostics.Write("GEDCOM.CardAction",ex);}
+                        };
+                        menu.Items.Add(item);
+                    }
+                    if(linked.TryGetValue(p.ExternalId,out var target))
+                    {
+                        Add("PCasa-Person öffnen",async ()=>
+                        {
+                            if(_peopleRegister is null)return;
+                            _gedcomNavigation.Clear();
+                            _preferredPersonTab=0;
+                            await _peopleRegister.SelectRegisteredPersonAsync(target);
+                            if(CurrentPersonViewId==target)
+                            {
+                                _personViewLoad?.Cancel();
+                                await RefreshPersonViewAsync();
+                            }
+                        });
+                        Add("Zuordnung ändern",async ()=>
+                        {
+                            var registered=await Task.Run(()=>new PersonRegister(_database).Read(target,token,includeTagCount:false),token);
+                            if(!ViewCurrent()||registered is null||
+                                !registered.Links.Contains(new PersonRegister.Link("gedcom",ged.SourceKey,p.ExternalId)))return;
+                            new GedcomPersonWindow(registered,ged,(link,remove)=>WritePersonExternalLinkAsync(target,link,remove)){Owner=this}.ShowDialog();
+                            if(!_shutdownStarted)await RefreshPersonViewAsync();
+                        });
+                    }
+                    else Add("PCasa-Person zuordnen",()=>LinkGedcomRelativeAsync(ged,doc,p));
+                    return menu;
+                }
                 FrameworkElement PersonCard(GedcomDocument.Person p)
                 {
                     var layout=new Grid{Margin=new Thickness(2)};
@@ -234,7 +321,8 @@ public partial class MainWindow
                     if(linked.TryGetValue(p.ExternalId,out var personId))
                     {
                         var image=new Image{Height=58,Stretch=Stretch.Uniform};layout.Children.Add(image);
-                        if(loadedPortraits is not null){image.Source=loadedPortraits.GetValueOrDefault(personId);image.Visibility=image.Source is null?Visibility.Collapsed:Visibility.Visible;}
+                        if(loadedPortraits.TryGetValue(personId,out var bitmap))
+                        {image.Source=bitmap;image.Visibility=bitmap is null?Visibility.Collapsed:Visibility.Visible;}
                         else images.Add((personId,image));
                     }
                     // Scale down only unusually long names, rather than
@@ -254,29 +342,23 @@ public partial class MainWindow
                     bool selected=p.Xref==person.Xref;
                     var b=new Button{Content=layout,Padding=new Thickness(3),Tag=selected?"Active":null};
                     b.SetResourceReference(FrameworkElement.StyleProperty,"PcasaGedcomCardStyle");
-                    if(!selected&&linked.TryGetValue(p.ExternalId,out var target)&&target!=id)
-                        b.Click+=async (_,_)=>{if(_peopleRegister is not null)await _peopleRegister.SelectRegisteredPersonAsync(target);};
-                    else if(!selected&&!linked.ContainsKey(p.ExternalId)&&doc.Find(p.ExternalId)==p)
-                        b.Click+=async (_,_)=>await LinkGedcomRelativeAsync(ged,doc,p);
-                    else{b.IsHitTestVisible=false;b.Focusable=false;}
+                    if(!selected)b.Click+=(_,_)=>Navigate(p);
+                    b.ContextMenu=CardMenu(p);
                     return b;
                 }
                 _gedcomGraphHost=new ContentControl{HorizontalContentAlignment=HorizontalAlignment.Left};
-                _rebuildGedcomGraph=()=>{if(loadedPortraits is null)images.Clear();return GedcomFamilyGraph.Create(person,families,PersonCard,_appearance.GedcomSpacing);};
+                _rebuildGedcomGraph=()=>
+                {
+                    images.Clear();
+                    var families=doc.GraphFamilies(person);
+                    status.Text=families.Count==0?UiLanguage.T("Keine direkten Verwandten gefunden."):"";
+                    var graph=GedcomFamilyGraph.Create(person,families,PersonCard,_appearance.GedcomSpacing);
+                    _=LoadVisiblePortraitsAsync();
+                    return graph;
+                };
                 _gedcomGraphHost.Content=_rebuildGedcomGraph();
                 content.Children.Add(_gedcomGraphHost);
                 SyncGedcomToolbar(true);
-                var portraitIds=images.Select(i=>i.Id).Distinct().ToArray();
-                var portraits=await Task.Run(()=>
-                {
-                    var register=new PersonRegister(_database);
-                    return portraitIds.ToDictionary(p=>p,p=>LoadPersonPortrait(register,p,token));
-                },token);
-                if(token.IsCancellationRequested)return;
-                loadedPortraits=portraits;
-                foreach(var (pid,image) in images)
-                {image.Source=portraits.GetValueOrDefault(pid);if(image.Source is null)image.Visibility=Visibility.Collapsed;}
-                images.Clear();
             }
         }
         catch(OperationCanceledException){}
@@ -331,7 +413,9 @@ public partial class MainWindow
             ThumbnailSpacingSlider.Value=active?Math.Clamp(_appearance.GedcomSpacing,4,70):Math.Clamp(_appearance.ThumbnailSpacing,0,160);
             ThumbnailSizeSlider.SetBinding(FrameworkElement.ToolTipProperty,UiLanguage.BindingFor(active?"Zoom":"Thumbnailgröße"));
             ThumbnailSpacingSlider.SetBinding(FrameworkElement.ToolTipProperty,UiLanguage.BindingFor(active?"Personenabstand":"Thumbnailabstand"));
-            ApplyGedcomZoom();
+            UpdateGedcomFitControls();
+            if(active&&_appearance.GedcomFitToScreen)ScheduleGedcomFit();
+            else ApplyGedcomZoom();
         }
         finally{_switchingGedcomToolbar=false;}
     }
@@ -341,6 +425,7 @@ public partial class MainWindow
         {
             var zoom=Math.Clamp(_appearance.GedcomZoom,0.01,150)/100;
             _gedcomGraphHost.Margin=new Thickness(0);
+            _gedcomGraphHost.HorizontalAlignment=HorizontalAlignment.Left;
             _gedcomGraphHost.LayoutTransform=new ScaleTransform(zoom,zoom);
         }
     }
@@ -354,6 +439,7 @@ public partial class MainWindow
             {
                 _gedcomGraphHost.Margin=new Thickness(0);
                 _gedcomGraphHost.Content=_rebuildGedcomGraph();
+                ScheduleGedcomFit();
             }
         }),System.Windows.Threading.DispatcherPriority.Render);
     }

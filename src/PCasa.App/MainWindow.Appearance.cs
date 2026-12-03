@@ -40,6 +40,7 @@ public partial class MainWindow
         public bool TooltipsEnabled { get; set; } = true;
         public double ThumbnailSpacing { get; set; } = 10;
         public double ThumbnailWidth { get; set; } = 190;
+        public bool GedcomFitToScreen { get; set; }
         public double GedcomZoom { get; set; } = 75;
         public double GedcomSpacing { get; set; } = 12;
         public bool? ShowThumbnailShadows { get; set; }

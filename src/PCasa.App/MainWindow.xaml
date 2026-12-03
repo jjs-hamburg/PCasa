@@ -2113,7 +2113,7 @@
                     </Border>
                     <Border x:Name="PersonInformationPanel" Grid.RowSpan="2" Panel.ZIndex="20" Visibility="Collapsed"
                             Background="{DynamicResource PcasaWindowBrush}">
-                        <ScrollViewer x:Name="PersonInformationScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" PreviewMouseWheel="PersonInformationScroll_PreviewMouseWheel">
+                        <ScrollViewer x:Name="PersonInformationScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" ScrollChanged="PersonInformationScroll_ScrollChanged" PreviewMouseWheel="PersonInformationScroll_PreviewMouseWheel">
                             <ContentControl x:Name="PersonInformationContent" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Top"/>
                         </ScrollViewer>
                     </Border>
@@ -2697,7 +2697,7 @@
                                 ValueChanged="ThumbnailSpacingSlider_ValueChanged"
                                 VerticalAlignment="Center" ToolTip="{loc:Tr Key='Thumbnailabstand'}" />
                     </StackPanel>
-                    <Button x:Name="GedcomFitButton" Style="{StaticResource PcasaStatusButtonStyle}" Width="29" Height="25"
+                    <Button x:Name="GedcomFitButton" Style="{StaticResource PcasaFooterStateButtonStyle}" Width="29" Height="25"
                             Margin="0,0,10,0" Padding="3" Visibility="Collapsed" Click="GedcomFit_Click"
                             AutomationProperties.Name="Fit to Screen">
                         <Viewbox Width="18" Height="18"><Canvas Width="24" Height="24">
