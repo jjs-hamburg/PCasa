@@ -116,6 +116,9 @@ internal static class GedcomDocumentTests
             Check(!family.Relations(child).Any(r=>r.Person.ExternalId=="uid:former"),"missing biological relationship is not invented");
             Check(family.Relations(step).Single(r=>r.Person==child).Kind==GedcomDocument.Parentage.Step,"step child inverse relation");
             Check(family.ImmediateFamilies(step).Any(f=>f.ChildRelations.Any(c=>c.Child==child&&c.Kind==GedcomDocument.Parentage.Step)),"family graph receives relation type");
+            var graph=family.GraphFamilies(step);
+            Check(graph.Any(f=>f.Parents.Any(p=>p.ExternalId=="uid:parent")&&f.Children.Contains(child)),"graph receives other recorded parent family");
+            Check(!graph.Any(f=>f.Parents.Any(p=>p.ExternalId=="uid:former")&&f.Children.Contains(child)),"graph never invents missing parent");
             Check(family.ImmediateFamilies(family.Find("uid:parent")!).Count(f=>f.Children.Contains(child))==1,"child stays in original family");
             Check(family.ExportDate==new DateTime(2026,12,3,12,52,43,273),"export date and time independent of filename");
             var newer=GedcomDocument.Read(new StringReader(fixture.Replace("Parent /Example/","Renamed /Example/").Replace("@P@","@P99@")));

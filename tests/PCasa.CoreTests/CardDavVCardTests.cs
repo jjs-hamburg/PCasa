@@ -32,6 +32,9 @@ internal static class CardDavVCardTests
         var result=CardDavVCard.Parse(structured);
         Check(result.NameParts==("Anna","Changed")&&result.DisplayName=="Anna Changed"&&result.ContactFields()["ADR"][0].Parts[2]=="New; Street"&&ContactProfile.Scalar(result.ContactFields(),"BDAY")=="2000-01-02","Integrated contact edit preserves structured fields");
         Check(structured.Contains("X-UNKNOWN;X-PARAM=\"a:b\":value")&&structured.Contains("item1.X-ABLabel:Home")&&structured.Contains("N:Changed;Anna;Maria;Dr.;III"),"Unrelated vCard content and additional names preserved");
+        Check(ContactProfile.ChangeContactKind("item1.TEL;TYPE=HOME,VOICE;PREF=1;VALUE=uri","CELL")==
+            "item1.TEL;PREF=1;VALUE=uri;TYPE=VOICE,CELL","Type edit preserves group, preference, value type and other types");
+        Check(ContactProfile.ContactKind("TEL;TYPE=WORK,CELL")=="CELL","Typed mobile classification");
         Check(ContactProfile.ExactGedcomDate("ABT 1901") is null&&ContactProfile.ExactGedcomDate("2 JAN 2000")=="2000-01-02","No invented exact genealogy date");
         var fn=card.Fields.Single(f=>f.Name=="FN");
         var email=card.Fields.Single(f=>f.Name=="EMAIL");

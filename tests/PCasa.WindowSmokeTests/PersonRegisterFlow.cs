@@ -286,11 +286,28 @@ internal static class PersonRegisterFlow
         var bc=both.Children.OfType<Border>().ToDictionary(b=>(string)b.Tag);
         Equal((X(bc["partner"])+X(bc["focus"]))/2,X(bc["b"]),"first family center");
         Equal((X(bc["other"])+X(bc["focus"]))/2,X(bc["step"]),"second family center");
-        if(both.Children.OfType<System.Windows.Shapes.Path>().Count(p=>p.StrokeDashArray is {Count:>0})!=1)
-            throw new Exception("GEDCOM typed step-child leg lost or shared with unrelated children.");
+        if(!both.Children.OfType<System.Windows.Shapes.Path>().Any(p=>p.StrokeDashArray is {Count:>0}))
+            throw new Exception("GEDCOM typed step-child leg lost.");
         var complex=Layout(new[]{first,second,F(third,new[]{P("extra")})},12);Verify(complex);
-        if(complex.Children.OfType<Border>().Count(b=>Equals(b.Tag,"focus"))!=2)
-            throw new Exception("Complex GEDCOM families must have a separate unambiguous block.");
+        if(complex.Children.OfType<Border>().Count(b=>Equals(b.Tag,"focus"))!=1)
+            throw new Exception("Each GEDCOM person must appear exactly once.");
+        var biological=new PCasa.App.Services.GedcomDocument.FamilyView(false,new[]{partner,third},
+            new[]{step},empty,new[]{new PCasa.App.Services.GedcomDocument.ChildRelation(step,PCasa.App.Services.GedcomDocument.Parentage.Birth)});
+        var stepOnly=new PCasa.App.Services.GedcomDocument.FamilyView(false,new[]{focus},
+            new[]{step},empty,new[]{new PCasa.App.Services.GedcomDocument.ChildRelation(step,PCasa.App.Services.GedcomDocument.Parentage.Step)});
+        var blended=Layout(new[]{first,stepOnly,biological},12);Verify(blended);
+        var unique=blended.Children.OfType<Border>().ToArray();
+        if(unique.Select(b=>b.Tag).Distinct().Count()!=unique.Length)
+            throw new Exception("Blended GEDCOM duplicated a person.");
+        var stepCard=unique.Single(b=>Equals(b.Tag,"step"));
+        var incoming=blended.Children.OfType<System.Windows.Shapes.Path>().Where(p=>
+            p.Data is System.Windows.Media.LineGeometry l&&Math.Abs(l.EndPoint.Y-Y(stepCard))<.01&&
+            Math.Abs(l.EndPoint.X-X(stepCard))<=stepCard.Width/2).ToArray();
+        if(incoming.Length!=2||incoming.Count(p=>p.StrokeDashArray is {Count:>0})!=1)
+            throw new Exception("Blended GEDCOM must show biological bus and separate dashed step leg.");
+        var fit=typeof(MainWindow).GetMethod("GedcomFitZoom",BindingFlags.Static|BindingFlags.NonPublic)!;
+        Equal((double)fit.Invoke(null,new object[]{1000d,400d,200d,200d})!,20,"fit width below old minimum");
+        Equal((double)fit.Invoke(null,new object[]{400d,1000d,200d,100d})!,10,"fit height");
         var sibling=P("sibling");var parent1=P("parent1");var parent2=P("parent2");
         var ancestors=new PCasa.App.Services.GedcomDocument.FamilyView(true,new[]{parent1,parent2},
             new[]{focus,sibling},empty,new[]{

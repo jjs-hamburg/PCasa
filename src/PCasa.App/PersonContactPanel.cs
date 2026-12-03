@@ -175,11 +175,7 @@ internal sealed class PersonContactPanel : UserControl
     }
     private static string Kind(string prefix)
     {
-        var upper=prefix.ToUpperInvariant();
-        if(upper.Contains("CELL")||upper.Contains("MOBILE"))return "CELL";
-        if(upper.Contains("HOME"))return "HOME";
-        if(upper.Contains("WORK"))return "WORK";
-        return "";
+        return ContactProfile.ContactKind(prefix);
     }
     private void Multi(string key)
     {
@@ -217,7 +213,7 @@ internal sealed class PersonContactPanel : UserControl
                 var kind=types[Math.Max(0,combo.SelectedIndex)].Item1;
                 // Keep all original vCard parameters unless the user
                 // deliberately changed the classification.
-                var prefix=kind==oldKind?item.Prefix:key+(kind.Length>0?";TYPE="+kind:"");
+                var prefix=kind==oldKind?item.Prefix:ContactProfile.ChangeContactKind(item.Prefix,kind);
                 return new ContactValue(prefix,next);
             });
         }

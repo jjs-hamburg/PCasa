@@ -81,6 +81,25 @@ public sealed class GedcomDocument
             .OrderByDescending(f=>f.ParentFamily).ToArray();
     }
 
+    // Include the other recorded parent families of the focal person's
+    // displayed children, but not unrelated children or guessed spouses.
+    public IReadOnlyList<FamilyView> GraphFamilies(Person person)
+    {
+        if(!_families.TryGetValue(person.Xref,out var immediate))return Array.Empty<FamilyView>();
+        var childIds=immediate.Where(f=>f.Parents.Contains(person.Xref,StringComparer.Ordinal))
+            .SelectMany(f=>f.Children).ToHashSet(StringComparer.Ordinal);
+        var additional=childIds.SelectMany(id=>_families.GetValueOrDefault(id)??new List<Family>())
+            .Where(f=>f.Children.Any(childIds.Contains));
+        var own=immediate.Select(f=>f.Id).ToHashSet(StringComparer.Ordinal);
+        Person[] Resolve(IEnumerable<string> ids)=>ids.Distinct().Where(_byXref.ContainsKey).Select(id=>_byXref[id]).ToArray();
+        return immediate.Concat(additional).DistinctBy(f=>f.Id).Select(f=>
+        {
+            var children=Resolve(own.Contains(f.Id)?f.Children:f.Children.Where(childIds.Contains));
+            return new FamilyView(f.Children.Contains(person.Xref,StringComparer.Ordinal),Resolve(f.Parents),children,
+                f.Marriage,children.Select(child=>new ChildRelation(child,Kind(child.Xref,f.Id))).ToArray());
+        }).OrderByDescending(f=>f.ParentFamily).ToArray();
+    }
+
     private Parentage Kind(string child,string family)=>_parentage.GetValueOrDefault((child,family));
     public IReadOnlyList<Relation> Relations(Person person)
     {

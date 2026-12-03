@@ -50,7 +50,8 @@ public partial class MainWindow
         PersonInformationContent.Content=null;
         if(id is null||_viewerOpen)
         {
-            PersonViewTabs.Visibility=Visibility.Collapsed;return;
+            PersonViewTabs.Visibility=Visibility.Collapsed;
+            _loadingPersonViewId=null;return;
         }
         try
         {
@@ -218,7 +219,7 @@ public partial class MainWindow
                 var person=doc.Find(gedLink.ExternalId);
                 if(token.IsCancellationRequested)return;
                 if(person is null){status.Text=UiLanguage.T("Verknüpfte GEDCOM-Person nicht verfügbar.");return;}
-                var families=doc.ImmediateFamilies(person);
+                var families=doc.GraphFamilies(person);
                 var linked=await Task.Run(()=>new PersonRegister(_database).LinkedPeople(ged.SourceKey,token),token);
                 if(token.IsCancellationRequested)return;
                 status.Text=families.Count==0?UiLanguage.T("Keine direkten Verwandten gefunden."):"";
@@ -321,9 +322,10 @@ public partial class MainWindow
         try
         {
             _gedcomToolbar=active;
-            ThumbnailSizeSlider.Minimum=active?25:72;
+            GedcomFitButton.Visibility=active?Visibility.Visible:Visibility.Collapsed;
+            ThumbnailSizeSlider.Minimum=active?0.01:72;
             ThumbnailSizeSlider.Maximum=active?150:600;
-            ThumbnailSizeSlider.Value=active?Math.Clamp(_appearance.GedcomZoom,25,150):Math.Clamp(_appearance.ThumbnailWidth,72,600);
+            ThumbnailSizeSlider.Value=active?Math.Clamp(_appearance.GedcomZoom,0.01,150):Math.Clamp(_appearance.ThumbnailWidth,72,600);
             ThumbnailSpacingSlider.Minimum=active?4:0;
             ThumbnailSpacingSlider.Maximum=active?70:160;
             ThumbnailSpacingSlider.Value=active?Math.Clamp(_appearance.GedcomSpacing,4,70):Math.Clamp(_appearance.ThumbnailSpacing,0,160);
@@ -337,7 +339,7 @@ public partial class MainWindow
     {
         if(_gedcomGraphHost is not null)
         {
-            var zoom=Math.Clamp(_appearance.GedcomZoom,25,150)/100;
+            var zoom=Math.Clamp(_appearance.GedcomZoom,0.01,150)/100;
             _gedcomGraphHost.LayoutTransform=new ScaleTransform(zoom,zoom);
         }
     }

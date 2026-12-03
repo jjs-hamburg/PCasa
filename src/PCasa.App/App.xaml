@@ -290,8 +290,8 @@
                                 </ToggleButton>
                             </Grid>
                             <Popup x:Name="PART_Popup" Placement="Bottom" AllowsTransparency="True"
-                                Focusable="False" StaysOpen="False"
-                                IsOpen="{TemplateBinding IsDropDownOpen}"
+                                Focusable="False" StaysOpen="True"
+                                IsOpen="{Binding IsDropDownOpen, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}"
                                 PlacementTarget="{Binding RelativeSource={RelativeSource TemplatedParent}}">
                                 <Border x:Name="ChoicePopupFrame"
                                     MinWidth="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}"

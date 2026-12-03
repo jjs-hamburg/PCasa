@@ -6,199 +6,199 @@ using PCasa.App.Services;
 
 namespace PCasa.App;
 
-// Layout from explicit FAM records. Each family has one parent bus and
-// one child bus, with distinct child legs for the GEDCOM parentage type.
-// Normal one/two-partner views share a single focus card. More complex
-// overlapping families use independent blocks with a repeated focus,
-// rather than drawing ambiguous intersections or inventing relationships.
+// One visual node per GEDCOM XREF. FAM records determine the edges,
+// never the order, proximity or number of cards on a row.
 internal static class GedcomFamilyGraph
 {
     private const double W=130,H=112,Margin=16;
-    private sealed record Node(GedcomDocument.Person Person,double X,int Row);
-    private sealed record Link(Point[] Points,GedcomDocument.Parentage? Kind);
-    private sealed class Block
-    {
-        public List<Node> Nodes {get;}=new();
-        public List<Link> Links {get;}=new();
-        public double Left=>Nodes.Min(n=>n.X)-W/2;
-        public double Right=>Nodes.Max(n=>n.X)+W/2;
-    }
-
+    private sealed record Node(GedcomDocument.Person Person,int Row,double X);
+    private sealed record Edge(int Group,Point A,Point B,GedcomDocument.Parentage? Kind);
+    private sealed record Relation(string Parent,string Child,GedcomDocument.Parentage Kind);
+    private sealed record Bus(string[] Parents,Relation[] Children);
     public static FrameworkElement Create(GedcomDocument.Person focus,IReadOnlyList<GedcomDocument.FamilyView> families,
         Func<GedcomDocument.Person,FrameworkElement> card,double spacing=12)
     {
-        var gap=Math.Clamp(spacing,4,70);
-        var pitch=W+gap;
-        // Room for parent bus, vertical descent, child bus and child legs.
-        // The slider affects BOTH axes without ever collapsing these lanes.
-        var vertical=Math.Max(36,gap);
-        double Y(int row)=>Margin+row*(H+vertical);
-        double[] Centers(double center,int count)=>Enumerable.Range(0,count)
-            .Select(i=>center+(i-(count-1)/2.0)*pitch).ToArray();
-        double ChildWidth(GedcomDocument.FamilyView family)
-            =>family.ChildRelations.Count==0?0:W+(family.ChildRelations.Count-1)*pitch;
-        var blocks=new List<Block>();
-
-        void Line(Block block,GedcomDocument.Parentage? kind,params Point[] points)
-        {
-            var clean=new List<Point>();
-            foreach(var p in points)if(clean.Count==0||clean[^1]!=p)clean.Add(p);
-            if(clean.Count>=2)block.Links.Add(new(clean.ToArray(),kind));
-        }
-        void Family(Block block,int row,double[] parents,double[] ports,
-            (double X,GedcomDocument.Parentage Kind)[] children)
-        {
-            if(parents.Length==0)return;
-            var center=(parents.Min()+parents.Max())/2;
-            var from=Y(row)+H;
-            var to=Y(row+1);
-            var upper=from+vertical/4;
-            var lower=from+vertical*3/4;
-            // Each parent starts on its actual card edge. For the shared
-            // focus in two families use separate ports on opposite halves.
-            for(int i=0;i<parents.Length;i++)
-                Line(block,null,new Point(ports[i],from),new Point(ports[i],upper));
-            var min=Math.Min(ports.Min(),center);var max=Math.Max(ports.Max(),center);
-            Line(block,null,new Point(min,upper),new Point(max,upper));
-            if(children.Length==0)return;
-            var left=Math.Min(center,children.Min(c=>c.X));
-            var right=Math.Max(center,children.Max(c=>c.X));
-            Line(block,null,new Point(center,upper),new Point(center,lower));
-            Line(block,null,new Point(left,lower),new Point(right,lower));
-            foreach(var child in children)
-                Line(block,child.Kind,new Point(child.X,lower),new Point(child.X,to));
-        }
-
-        GedcomDocument.Person[] Partners(GedcomDocument.FamilyView f)=>f.Parents
-            .Where(p=>p.Xref!=focus.Xref).ToArray();
-
+        double gap=Math.Clamp(spacing,4,70),pitch=W+gap;
+        var nodes=new Dictionary<string,Node>(StringComparer.Ordinal);
+        nodes[focus.Xref]=new(focus,1,0);
         var ancestors=families.Where(f=>f.ParentFamily).ToArray();
-        var descendants=families.Where(f=>!f.ParentFamily&&f.Parents.Any(p=>p.Xref==focus.Xref)).ToArray();
-        var primary=new Block();
-        primary.Nodes.Add(new(focus,0,1));
-        blocks.Add(primary);
-
-        // Two ordinary partner families can share the focus without crossing:
-        // put partners on opposite sides, and solve only the minimum
-        // separation needed for the two complete, centered child rows.
-        bool shareTwo=descendants.Length>=2&&Partners(descendants[0]).Length==1&&Partners(descendants[1]).Length==1;
-        int primaryCount=shareTwo?2:Math.Min(1,descendants.Length);
-        if(shareTwo)
+        var descendants=families.Where(f=>!f.ParentFamily).ToArray();
+        // Direct recorded partners first. Additional recorded parents of a
+        // displayed child are peers, not automatically partners of focus.
+        var direct=descendants.Where(f=>f.Parents.Any(p=>p.Xref==focus.Xref)).ToArray();
+        var peers=direct.Concat(descendants).SelectMany(f=>f.Parents)
+            .Where(p=>p.Xref!=focus.Xref).DistinctBy(p=>p.Xref).ToArray();
+        var firstTwo=direct.Where(f=>f.Parents.Count==2).Take(2).ToArray();
+        double leftDistance=pitch,rightDistance=pitch;
+        if(firstTwo.Length==2&&firstTwo[0].Parents.Single(p=>p.Xref!=focus.Xref).Xref!=firstTwo[1].Parents.Single(p=>p.Xref!=focus.Xref).Xref)
         {
-            double leftDistance=pitch,rightDistance=pitch;
-            double leftWidth=ChildWidth(descendants[0]),rightWidth=ChildWidth(descendants[1]);
-            if(leftWidth>0&&rightWidth>0)
+            double Width(GedcomDocument.FamilyView f)=>f.Children.Count==0?0:W+(f.Children.Count-1)*pitch;
+            double extra=Math.Max(0,Width(firstTwo[0])+Width(firstTwo[1])+2*gap-2*pitch);
+            if(firstTwo[0].Children.Count>0&&firstTwo[1].Children.Count>0)
+                leftDistance+=extra/2;
+            if(firstTwo[0].Children.Count>0&&firstTwo[1].Children.Count>0)
+                rightDistance+=extra/2;
+            var a=firstTwo[0].Parents.Single(p=>p.Xref!=focus.Xref);
+            var b=firstTwo[1].Parents.Single(p=>p.Xref!=focus.Xref);
+            nodes[a.Xref]=new(a,1,-leftDistance);nodes[b.Xref]=new(b,1,rightDistance);
+        }
+        foreach(var p in peers)
+        {
+            if(nodes.ContainsKey(p.Xref))continue;
+            var row=nodes.Values.Where(n=>n.Row==1).ToArray();
+            double x=row.Max(n=>n.X)+pitch;
+            nodes.Add(p.Xref,new(p,1,x));
+        }
+        foreach(var p in ancestors.SelectMany(f=>f.Children).Where(p=>p.Xref!=focus.Xref).DistinctBy(p=>p.Xref))
+        {
+            if(nodes.ContainsKey(p.Xref))continue;
+            var row=nodes.Values.Where(n=>n.Row==1).ToArray();
+            nodes.Add(p.Xref,new(p,1,row.Min(n=>n.X)-pitch));
+        }
+        // Unique children: first assign ordinary multi-child groups, then
+        // other groups. Position each group around the actual parent center.
+        void Place(GedcomDocument.Person[] persons,int row,double center)
+        {
+            var fresh=persons.Where(p=>!nodes.ContainsKey(p.Xref)).DistinctBy(p=>p.Xref).ToArray();
+            if(fresh.Length==0)return;
+            var existing=nodes.Values.Where(n=>n.Row==row).Select(n=>n.X).ToArray();
+            double start=center-(fresh.Length-1)*pitch/2;
+            bool Free(double s)=>Enumerable.Range(0,fresh.Length).All(i=>existing.All(x=>Math.Abs(x-(s+i*pitch))>=pitch-.001));
+            if(!Free(start))
             {
-                double extra=Math.Max(0,leftWidth+rightWidth+2*gap-leftDistance-rightDistance);
-                leftDistance+=extra/2;rightDistance+=extra/2;
+                var candidates=existing.SelectMany(x=>new[]{x+pitch,x-fresh.Length*pitch}).Where(Free)
+                    .OrderBy(x=>Math.Abs(x-start)).ThenBy(x=>x).ToArray();
+                start=candidates.First();
             }
-            for(int i=0;i<2;i++)
+            for(int i=0;i<fresh.Length;i++)nodes.Add(fresh[i].Xref,new(fresh[i],row,start+i*pitch));
+        }
+        double Center(IEnumerable<GedcomDocument.Person> persons,int row)
+        {
+            var x=persons.Where(p=>nodes.TryGetValue(p.Xref,out var n)&&n.Row==row).Select(p=>nodes[p.Xref].X).ToArray();
+            return x.Length==0?0:(x.Min()+x.Max())/2;
+        }
+        foreach(var f in ancestors.OrderByDescending(f=>f.Children.Count))
+            Place(f.Parents.ToArray(),0,Center(f.Children,1));
+        foreach(var f in descendants.OrderByDescending(f=>f.Children.Count))
+            Place(f.Children.ToArray(),2,Center(f.Parents,1));
+
+        var relations=families.SelectMany(f=>f.Parents.SelectMany(p=>f.ChildRelations.Select(c=>new Relation(p.Xref,c.Child.Xref,c.Kind))))
+            .Where(r=>nodes.TryGetValue(r.Parent,out var p)&&nodes.TryGetValue(r.Child,out var c)&&p.Row+1==c.Row)
+            .GroupBy(r=>(r.Parent,r.Child)).Select(g=>g.OrderBy(r=>r.Kind==GedcomDocument.Parentage.Unspecified?1:0).First()).ToArray();
+        // Children with the same complete parent set AND relationship
+        // types share one bus. Mixed parentage gets separate direct legs.
+        // Parents without children keep an explicit partnership line.
+        var buses=new List<Bus>();
+        foreach(var group in relations.GroupBy(r=>r.Child)
+            .GroupBy(g=>string.Join("|",g.OrderBy(r=>r.Parent,StringComparer.Ordinal).Select(r=>r.Parent+":"+r.Kind))))
+        {
+            var first=group.First().ToArray();
+            if(first.Select(r=>r.Kind).Distinct().Count()==1)
+                buses.Add(new(first.Select(r=>r.Parent).ToArray(),group.Select(g=>g.First()).ToArray()));
+            else
+                foreach(var r in group.SelectMany(g=>g))buses.Add(new(new[]{r.Parent},new[]{r}));
+        }
+        foreach(var f in families.Where(f=>f.Children.Count==0&&f.Parents.Count>1))
+        {
+            var parents=f.Parents.Select(p=>p.Xref).Where(nodes.ContainsKey).Distinct().ToArray();
+            if(parents.Length>1&&parents.Select(p=>nodes[p].Row).Distinct().Count()==1&&
+                !buses.Any(b=>parents.All(b.Parents.Contains)))
+                buses.Add(new(parents,Array.Empty<Relation>()));
+        }
+        // Each bus gets its own horizontal lane. Independent connections
+        // never share an attachment point on a card or a horizontal lane.
+        var byRow=buses.GroupBy(b=>nodes[b.Parents[0]].Row).ToDictionary(g=>g.Key,g=>g.ToArray());
+        double GapFor(int row)=>Math.Max(Math.Max(36,gap),12+18*byRow.GetValueOrDefault(row,Array.Empty<Bus>()).Length);
+        double Y(int row)=>Margin+Enumerable.Range(0,row).Sum(r=>H+GapFor(r));
+        var ports=new Dictionary<(string Id,int Row),List<int>>();
+        for(int i=0;i<buses.Count;i++)
+        {
+            foreach(var p in buses[i].Parents.Concat(buses[i].Children.Select(c=>c.Child)).Distinct())
             {
-                var f=descendants[i];
-                var partner=Partners(f).Single();
-                var x=i==0?-leftDistance:rightDistance;
-                primary.Nodes.Add(new(partner,x,1));
-                var childX=Centers(x/2,f.ChildRelations.Count);
-                for(int j=0;j<childX.Length;j++)primary.Nodes.Add(new(f.ChildRelations[j].Child,childX[j],2));
-                Family(primary,1,new[]{0.0,x},new[]{i==0?-W/4:W/4,x},
-                    f.ChildRelations.Select((c,j)=>(childX[j],c.Kind)).ToArray());
+                int row=nodes[buses[i].Parents[0]].Row;
+                if(!ports.TryGetValue((p,row),out var list))ports[(p,row)]=list=new();
+                list.Add(i);
             }
         }
-        else if(primaryCount==1)
+        double Port(string id,int row,int index)
         {
-            AddDescendants(primary,descendants[0]);
+            var p=ports[(id,row)];
+            return nodes[id].X+(p.Count==1?0:(p.IndexOf(index)-(p.Count-1)/2.0)*Math.Min(16,100.0/p.Count));
         }
-
-        void AddDescendants(Block block,GedcomDocument.FamilyView f)
+        var edges=new List<Edge>();
+        void Line(int group,Point a,Point b,GedcomDocument.Parentage? kind=null)
+        {if(a!=b)edges.Add(new(group,a,b,kind));}
+        foreach(var (bus,index) in buses.Select((b,i)=>(b,i)))
         {
-            // First parent is the focus at x=0, other recorded parents
-            // immediately adjacent. No width reserved for imaginary cards.
-            var partners=Partners(f);
-            for(int i=0;i<partners.Length;i++)block.Nodes.Add(new(partners[i],(i+1)*pitch,1));
-            var parents=Enumerable.Range(0,partners.Length+1).Select(i=>i*pitch).ToArray();
-            var children=Centers((parents[0]+parents[^1])/2,f.ChildRelations.Count);
-            for(int i=0;i<children.Length;i++)block.Nodes.Add(new(f.ChildRelations[i].Child,children[i],2));
-            Family(block,1,parents,parents,f.ChildRelations.Select((c,i)=>(children[i],c.Kind)).ToArray());
-        }
-
-        void AddAncestors(Block block,GedcomDocument.FamilyView f)
-        {
-            // Siblings occupy free middle-row positions, never the positions
-            // of partners. Only the exact children of this FAM get a leg.
-            var siblings=f.ChildRelations.Where(c=>c.Child.Xref!=focus.Xref).ToArray();
-            var row=block.Nodes.Where(n=>n.Row==1).ToArray();
-            double left=row.Min(n=>n.X),right=row.Max(n=>n.X);
-            var childPositions=new List<(double X,GedcomDocument.Parentage Kind)>();
-            var own=f.ChildRelations.FirstOrDefault(c=>c.Child.Xref==focus.Xref);
-            if(own is not null)childPositions.Add((0,own.Kind));
-            foreach(var sibling in siblings)
+            int row=nodes[bus.Parents[0]].Row;
+            var all=byRow[row];int lane=Array.IndexOf(all,bus);
+            double from=Y(row)+H,to=Y(row+1);
+            double stride=GapFor(row)/all.Length;
+            double upper=from+lane*stride+stride*.25,lower=from+lane*stride+stride*.75;
+            double[] pp=bus.Parents.Select(p=>Port(p,row,index)).ToArray();
+            double center=(bus.Parents.Min(p=>nodes[p].X)+bus.Parents.Max(p=>nodes[p].X))/2;
+            foreach(double x in pp)Line(index,new(x,from),new(x,upper));
+            Line(index,new(Math.Min(pp.Min(),center),upper),new(Math.Max(pp.Max(),center),upper));
+            if(bus.Children.Length==0)continue;
+            var cp=bus.Children.Select(c=>Port(c.Child,row,index)).ToArray();
+            // A single-parent leg with a special relationship is dashed
+            // along its whole path, not merely the last few pixels.
+            var kind=bus.Children[0].Kind;
+            GedcomDocument.Parentage? directKind=bus.Parents.Length==1?kind:null;
+            if(directKind is not null)
             {
-                // Fill the shorter side first; tie goes left. Keep all
-                // actual cards spaced evenly within each side.
-                double x;
-                if(-left<=right){left-=pitch;x=left;}
-                else{right+=pitch;x=right;}
-                block.Nodes.Add(new(sibling.Child,x,1));
-                childPositions.Add((x,sibling.Kind));
+                edges.RemoveAll(e=>e.Group==index);
+                foreach(double x in pp)Line(index,new(x,from),new(x,upper),directKind);
+                Line(index,new(Math.Min(pp.Min(),center),upper),new(Math.Max(pp.Max(),center),upper),directKind);
             }
-            var center=childPositions.Count==0?0:
-                (childPositions.Min(c=>c.X)+childPositions.Max(c=>c.X))/2;
-            var parents=Centers(center,f.Parents.Count);
-            for(int i=0;i<parents.Length;i++)block.Nodes.Add(new(f.Parents[i],parents[i],0));
-            Family(block,0,parents,parents,childPositions.ToArray());
-        }
-
-        if(ancestors.Length>0)AddAncestors(primary,ancestors[0]);
-
-        // If a third family (or an unusual single-parent/multi-parent
-        // combination) cannot share the same focus without false crossings,
-        // render a self-contained additional family block. Its focus is the
-        // same record, not a new identity. Each block remains symmetric.
-        foreach(var f in ancestors.Skip(1))
-        {
-            var block=new Block();block.Nodes.Add(new(focus,0,1));
-            AddAncestors(block,f);blocks.Add(block);
-        }
-        foreach(var f in descendants.Skip(primaryCount))
-        {
-            var block=new Block();block.Nodes.Add(new(focus,0,1));
-            AddDescendants(block,f);blocks.Add(block);
-        }
-
-        // Pack occupied bounds, including wide child rows, not a guessed
-        // per-family span. Normalize away empty generation rows.
-        var firstRow=blocks.SelectMany(b=>b.Nodes).Min(n=>n.Row);
-        var lastRow=blocks.SelectMany(b=>b.Nodes).Max(n=>n.Row);
-        var canvas=new Canvas{HorizontalAlignment=HorizontalAlignment.Left,
-            Height=Y(lastRow)-Y(firstRow)+H+2*Margin};
-        var shiftY=firstRow*(H+vertical);
-        double next=Margin;
-        foreach(var block in blocks)
-        {
-            var offset=next-block.Left;
-            foreach(var link in block.Links)
+            Line(index,new(center,upper),new(center,lower),directKind);
+            Line(index,new(Math.Min(cp.Min(),center),lower),new(Math.Max(cp.Max(),center),lower),directKind);
+            foreach(var child in bus.Children)
             {
-                var points=link.Points.Select(p=>new Point(p.X+offset,p.Y-shiftY)).ToArray();
-                var figure=new PathFigure{StartPoint=points[0],IsClosed=false};
-                foreach(var point in points.Skip(1))figure.Segments.Add(new LineSegment(point,true));
-                var geometry=new PathGeometry();geometry.Figures.Add(figure);
-                var line=new System.Windows.Shapes.Path{Data=geometry,StrokeThickness=1.5,StrokeLineJoin=PenLineJoin.Round,
-                    IsHitTestVisible=false};
+                double x=Port(child.Child,row,index);
+                Line(index,new(x,lower),new(x,to),child.Kind);
+            }
+        }
+        var firstRow=nodes.Values.Min(n=>n.Row);var lastRow=nodes.Values.Max(n=>n.Row);
+        var minX=nodes.Values.Min(n=>n.X)-W/2;var maxX=nodes.Values.Max(n=>n.X)+W/2;
+        double dx=Margin-minX,dy=Margin-Y(firstRow);
+        double maxY=Math.Max(Y(lastRow)+H,edges.Select(e=>Math.Max(e.A.Y,e.B.Y)).DefaultIfEmpty(0).Max());
+        var canvas=new Canvas{Width=maxX-minX+2*Margin,Height=maxY+dy+Margin,HorizontalAlignment=HorizontalAlignment.Left};
+        // Break only the horizontal line at a crossing of unrelated
+        // routes. No dot or shared segment falsely suggests a connection.
+        foreach(var edge in edges)
+        {
+            var segments=new List<(Point A,Point B)>();
+            if(edge.A.Y==edge.B.Y)
+            {
+                double start=Math.Min(edge.A.X,edge.B.X),end=Math.Max(edge.A.X,edge.B.X),y=edge.A.Y;
+                foreach(double x in edges.Where(e=>e.Group!=edge.Group&&e.A.X==e.B.X&&
+                    e.A.X>start+3&&e.A.X<end-3&&y>=Math.Min(e.A.Y,e.B.Y)&&y<=Math.Max(e.A.Y,e.B.Y))
+                    .Select(e=>e.A.X).Distinct().OrderBy(x=>x))
+                {
+                    if(x-3>start)segments.Add((new(start,y),new(x-3,y)));
+                    start=Math.Max(start,x+3);
+                }
+                if(end>start)segments.Add((new(start,y),new(end,y)));
+            }
+            else segments.Add((edge.A,edge.B));
+            foreach(var (a,b) in segments)
+            {
+                var line=new System.Windows.Shapes.Path{Data=new LineGeometry(new(a.X+dx,a.Y+dy),new(b.X+dx,b.Y+dy)),
+                    StrokeThickness=1.5,IsHitTestVisible=false};
                 line.SetResourceReference(Shape.StrokeProperty,"PcasaMutedTextBrush");
-                if(link.Kind is GedcomDocument.Parentage.Step)line.StrokeDashArray=new DoubleCollection{5,3};
-                else if(link.Kind is GedcomDocument.Parentage.Adopted)line.StrokeDashArray=new DoubleCollection{1,3};
-                else if(link.Kind is GedcomDocument.Parentage.Foster or GedcomDocument.Parentage.Other)line.StrokeDashArray=new DoubleCollection{6,3,1,3};
+                if(edge.Kind is GedcomDocument.Parentage.Step)line.StrokeDashArray=new DoubleCollection{5,3};
+                else if(edge.Kind is GedcomDocument.Parentage.Adopted)line.StrokeDashArray=new DoubleCollection{1,3};
+                else if(edge.Kind is GedcomDocument.Parentage.Foster or GedcomDocument.Parentage.Other)line.StrokeDashArray=new DoubleCollection{6,3,1,3};
                 canvas.Children.Add(line);
             }
-            foreach(var n in block.Nodes)
-            {
-                var node=card(n.Person);node.Width=W;node.Height=H;node.Margin=new Thickness(0);
-                Canvas.SetLeft(node,n.X+offset-W/2);Canvas.SetTop(node,Y(n.Row)-shiftY);
-                Panel.SetZIndex(node,1);canvas.Children.Add(node);
-            }
-            next+=block.Right-block.Left+Math.Max(24,gap);
         }
-        canvas.Width=next-Math.Max(24,gap)+Margin;
+        foreach(var n in nodes.Values)
+        {
+            var element=card(n.Person);element.Width=W;element.Height=H;element.Margin=new Thickness(0);
+            Canvas.SetLeft(element,n.X+dx-W/2);Canvas.SetTop(element,Y(n.Row)+dy);
+            Panel.SetZIndex(element,1);canvas.Children.Add(element);
+        }
         return canvas;
     }
 }

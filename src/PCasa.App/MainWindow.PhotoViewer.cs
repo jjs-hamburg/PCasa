@@ -1625,7 +1625,6 @@ public partial class MainWindow
         window?.Close();
 
         PhotoViewerPanel.Visibility = Visibility.Collapsed;
-        _=RefreshPersonViewAsync();
         ViewerToolbar.Visibility = Visibility.Collapsed;
         BrowseToolbar.Visibility = Visibility.Visible;
         ViewerEditingPanel.Visibility = Visibility.Collapsed;
@@ -1669,6 +1668,8 @@ public partial class MainWindow
         if(_peopleSelectionBeforeViewer is { } peopleSelection&&_peopleWorkspace)
             _peopleSelectionTask=RestorePeopleViewerSelectionAsync(peopleSelection);
         _peopleSelectionBeforeViewer=null;
+        if(!_peopleWorkspace)_=RefreshPersonViewAsync();
+        else if(_peopleRegister is not null)_=RestorePersonTabsAfterViewerAsync(_peopleSelectionTask);
         EmptyPanel.Visibility=_displayedBrowseIndex.Count==0&&BrowseSurface.EmptyNavigationFolderId is null?Visibility.Visible:Visibility.Collapsed;
 
         // The return location and focus belong to IMAGE IDs, not to the
@@ -1721,6 +1722,20 @@ public partial class MainWindow
         }), DispatcherPriority.Loaded);
     }
 
+    private async Task RestorePersonTabsAfterViewerAsync(Task selection)
+    {
+        try
+        {
+            await selection;
+            if(!_viewerOpen&&_peopleWorkspace)
+            {
+                _loadingPersonViewId=null;
+                await RefreshPersonViewAsync();
+            }
+        }
+        catch(OperationCanceledException){}
+        catch(Exception ex){PCasaDiagnostics.Write("Gallery.PeopleViewerTabs",ex);}
+    }
     private async Task RestorePeopleViewerSelectionAsync(long[] selection)
     {
         try

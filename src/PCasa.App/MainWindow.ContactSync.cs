@@ -132,6 +132,7 @@ public partial class MainWindow
                 {
                     var pair=await Task.Run(()=>(Details:new PersonRegister(_database).Read(id,token,includeTagCount:false),State:store.Read(id,token)),token);
                     var details=pair.Details;var state=pair.State;
+                    if(_contactPanelId==id&&_contactPanel?.Dirty==true)continue;
                     if(details is null||!details.Links.Contains(new PersonRegister.Link("carddav",settings.SourceKey,externalId)))continue;
                     bool initial=state.Source!=settings.SourceKey||state.ExternalId!=externalId||state.ReadVersion==0&&state.Remote.Count==0;
                     bool firstVerifiedRead=initial||state.ReadVersion==0;
@@ -172,6 +173,24 @@ public partial class MainWindow
                     var finalRemote=remote;var actualRemoteName=remoteName;
                     bool uploaded=false;
                     // First import is read-only. Never use an uninitialized local profile to modify the server.
+                    // Keep unresolved groups out of uploads until the user
+                    // has explicitly chosen a side.
+                    foreach(var key in state.CardConflicts.Where(k=>k!="N"))
+                    {
+                        if(!ContactProfile.Equal(ContactProfile.Get(state.Values,key),ContactProfile.Get(remote,key)))
+                        {
+                            if(!conflicts.Contains(key))conflicts.Add(key);
+                            merge.Upload.Remove(key);
+                            var held=ContactProfile.Get(state.Values,key);
+                            if(held.Length==0)merge.Local.Remove(key);else merge.Local[key]=held;
+                        }
+                    }
+                    if(state.CardConflicts.Contains("N")&&localName!=remoteName)
+                    {
+                        if(!conflicts.Contains("N"))conflicts.Add("N");
+                        uploadName=false;rename=null;
+                    }
+                    if(_contactPanelId==id&&_contactPanel?.Dirty==true)continue;
                     if(!firstVerifiedRead&&(merge.Upload.Count>0||uploadName))
                     {
                         // The ETag obtained with this exact contact protects
@@ -236,6 +255,7 @@ public partial class MainWindow
                         state.LocalName==next.LocalName&&state.RemoteName==next.RemoteName&&state.CardNameCandidate==next.CardNameCandidate&&
                         state.CardConflicts.SequenceEqual(next.CardConflicts)&&ContactProfile.Equal(state.Values,next.Values)&&
                         ContactProfile.Equal(state.Remote,next.Remote)&&ContactProfile.Equal(state.CardCandidates,next.CardCandidates))continue;
+                    if(!uploaded&&_contactPanelId==id&&_contactPanel?.Dirty==true)continue;
                     if(await CommitContactAsync(id,next,details,rename,background?SchedulerPriority.Background:SchedulerPriority.ManualAction,token,ownsGate:true))
                     {changed|=CurrentPersonViewId==id;renamed|=rename is not null;}
                     else PCasaDiagnostics.WriteMessage("CardDAV.Sync","Contact commit rejected by revision or identity fence.");
@@ -309,8 +329,29 @@ public partial class MainWindow
         try
         {
             var store=new PersonContactStore(_database);
-            var latest=await Task.Run(()=>store.Read(person.Id,token),token);
-            if(latest.Revision!=baseline.Revision)throw new InvalidOperationException(UiLanguage.T("Personendaten wurden zwischenzeitlich geändert."));
+            var pair=await Task.Run(()=>(State:store.Read(person.Id,token),
+                Details:new PersonRegister(_database).Read(person.Id,token,includeTagCount:false)),token);
+            var latest=pair.State;var current=pair.Details;
+            if(current is null||!current.Links.SequenceEqual(person.Links)||
+                latest.Source!=baseline.Source||latest.ExternalId!=baseline.ExternalId)
+                throw new InvalidOperationException(UiLanguage.T("Personendaten wurden zwischenzeitlich geändert."));
+            // Rebase the user's draft against the current local snapshot.
+            // Unchanged fields follow the current data; overlapping edits
+            // remain visible as conflicts, not as a rejected whole form.
+            var rebased=ContactProfile.Merge(values,baseline.Values,latest.Values,false);
+            var conflicts=latest.CardConflicts.Concat(rebased.Conflicts).ToHashSet(StringComparer.Ordinal);
+            var candidates=new Dictionary<string,ContactValue[]>(latest.CardCandidates,StringComparer.Ordinal);
+            foreach(var key in rebased.Conflicts)
+            {
+                var v=ContactProfile.Get(latest.Values,key);
+                if(v.Length==0)candidates.Remove(key);else candidates[key]=v;
+                resolved.Remove(key);
+            }
+            var originalParts=PersonName.PartsForTag(person.Tag,person.GivenName,person.FamilyName);
+            var currentParts=PersonName.PartsForTag(current.Tag,current.GivenName,current.FamilyName);
+            if((given,family)==originalParts){(given,family)=currentParts;}
+            else if(currentParts!=originalParts&&currentParts!=(given,family))
+                throw new InvalidOperationException(UiLanguage.T("Namensangaben stimmen nicht überein."));
             var tag=PersonName.Compose(given,family);
             if(tag.Length==0)throw new InvalidOperationException(UiLanguage.T("Ungültiger Name."));
             var remote=new Dictionary<string,ContactValue[]>(latest.Remote,StringComparer.Ordinal);
@@ -319,13 +360,18 @@ public partial class MainWindow
                 var actual=ContactProfile.Get(latest.CardCandidates,key);
                 if(actual.Length==0)remote.Remove(key);else remote[key]=actual;
             }
-            var next=latest with {Values=values,AcceptedGedcom=accepted,Remote=remote,
+            var receipts=new Dictionary<string,string>(latest.AcceptedGedcom,StringComparer.Ordinal);
+            foreach(var key in baseline.AcceptedGedcom.Keys.Concat(accepted.Keys).Distinct())
+            {
+                if(baseline.AcceptedGedcom.GetValueOrDefault(key)==accepted.GetValueOrDefault(key))continue;
+                if(accepted.TryGetValue(key,out var value))receipts[key]=value;else receipts.Remove(key);
+            }
+            var next=latest with {Values=rebased.Local,AcceptedGedcom=receipts,Remote=remote,CardCandidates=candidates,
                 RemoteName=resolved.Contains("N")?latest.CardNameCandidate:latest.RemoteName,
                 LocalName=resolved.Contains("N")&&tag==latest.CardNameCandidate?tag:latest.LocalName,
-                CardConflicts=latest.CardConflicts.Where(k=>!resolved.Contains(k)).ToArray()};
-            var parts=PersonName.PartsForTag(person.Tag,person.GivenName,person.FamilyName);
-            (string Given,string Family)? rename=tag!=person.Tag||given!=person.GivenName||family!=(person.FamilyName??"")?(given,family):null;
-            if(!await CommitContactAsync(person.Id,next,person,rename,SchedulerPriority.ManualAction,token,ownsGate:true))
+                CardConflicts=conflicts.Where(k=>!resolved.Contains(k)).ToArray()};
+            (string Given,string Family)? rename=tag!=current.Tag||given!=current.GivenName||family!=(current.FamilyName??"")?(given,family):null;
+            if(!await CommitContactAsync(person.Id,next,current,rename,SchedulerPriority.ManualAction,token,ownsGate:true))
                 throw new InvalidOperationException(UiLanguage.T("Personendaten wurden zwischenzeitlich geändert."));
         }
         finally{_contactSyncGate.Release();}

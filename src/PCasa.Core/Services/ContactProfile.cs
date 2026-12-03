@@ -53,5 +53,30 @@ public static class ContactProfile
         }
         return new(next,upload,conflicts.ToArray());
     }
+    // A type edit must preserve the property group, VALUE, PREF and
+    // unrelated TYPE tokens (including custom labels).
+    private static string[] TypeParts(string prefix)=>prefix.Split(';').Skip(1)
+        .Where(p=>p.StartsWith("TYPE=",StringComparison.OrdinalIgnoreCase))
+        .SelectMany(p=>p[5..].Trim('"').Split(',',StringSplitOptions.RemoveEmptyEntries|StringSplitOptions.TrimEntries)).ToArray();
+    private static bool IsKind(string type)=>type.Equals("HOME",StringComparison.OrdinalIgnoreCase)||
+        type.Equals("WORK",StringComparison.OrdinalIgnoreCase)||type.Equals("CELL",StringComparison.OrdinalIgnoreCase)||
+        type.Equals("MOBILE",StringComparison.OrdinalIgnoreCase);
+    public static string ContactKind(string prefix)
+    {
+        var kinds=TypeParts(prefix).Concat(prefix.Split(';').Skip(1).Where(IsKind)).Select(x=>x.ToUpperInvariant()).ToArray();
+        if(kinds.Contains("CELL")||kinds.Contains("MOBILE"))return "CELL";
+        if(kinds.Contains("HOME"))return "HOME";
+        return kinds.Contains("WORK")?"WORK":"";
+    }
+    public static string ChangeContactKind(string prefix,string kind)
+    {
+        var parts=prefix.Split(';');
+        var result=new List<string>{parts[0]};
+        var types=TypeParts(prefix).Where(x=>!IsKind(x)).ToList();
+        if(kind.Length>0)types.Add(kind);
+        result.AddRange(parts.Skip(1).Where(p=>!p.StartsWith("TYPE=",StringComparison.OrdinalIgnoreCase)&&!IsKind(p)));
+        if(types.Count>0)result.Add("TYPE="+string.Join(",",types));
+        return string.Join(";",result);
+    }
     public static string GedcomReceipt(string local,string genealogy)=>JsonSerializer.Serialize(new[]{local,genealogy});
 }
