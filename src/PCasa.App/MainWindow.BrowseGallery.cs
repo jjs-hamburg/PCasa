@@ -1004,7 +1004,7 @@ public partial class MainWindow
 
         BrowseSurface.SetThumbnailWidth(ThumbnailSizeSlider.Value);
         BrowseSurface.SetSelection(_selectedImageIds);
-        EmptyPanel.Visibility = !_viewerOpen && _displayedBrowseIndex.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        EmptyPanel.Visibility = !_viewerOpen && !EmptyFaceReview && _displayedBrowseIndex.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
 
         await Dispatcher.InvokeAsync(
             () =>
@@ -1801,7 +1801,7 @@ public partial class MainWindow
             previous != photoFolderId)
         {
             BrowseSurface.SetEmptyNavigationFolder(null);
-            EmptyPanel.Visibility = !_viewerOpen && _displayedBrowseIndex.Count == 0
+            EmptyPanel.Visibility = !_viewerOpen && !EmptyFaceReview && _displayedBrowseIndex.Count == 0
                 ? Visibility.Visible : Visibility.Collapsed;
         }
 

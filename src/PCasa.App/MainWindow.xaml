@@ -1088,7 +1088,7 @@
                               PreviewDragOver="FolderTreeFiles_DragOver"
                               PreviewDragLeave="DragTarget_Leave"
                               PreviewDrop="FolderTreeFiles_Drop"/>
-                    <ContentControl x:Name="PeopleRegisterHost" Grid.Row="2" Visibility="Collapsed"/>
+                    <ContentControl x:Name="PeopleRegisterHost" Grid.Row="2" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" Visibility="Collapsed"/>
                     <Border x:Name="PersonSelectionPanel" Grid.Row="3" Visibility="Collapsed" BorderThickness="0,1,0,0"
                             BorderBrush="{DynamicResource PcasaTextBrush}" Margin="7,4,7,5" Padding="0,4,0,0"
                             AllowDrop="True" Drop="PersonSelection_Drop">

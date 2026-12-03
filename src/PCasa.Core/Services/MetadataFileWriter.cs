@@ -26,7 +26,69 @@ internal static class MetadataFileWriter
         int n=input.ReadAtLeast(header,8,false);
         if(n>=2&&header[0]==255&&header[1]==216)return ".jpg";
         if(n==8&&header.SequenceEqual(new byte[]{137,80,78,71,13,10,26,10}))return ".png";
+        if(n>=6&&(header[..6].SequenceEqual("GIF87a"u8)||header[..6].SequenceEqual("GIF89a"u8)))return ".gif";
         return null;
+    }
+
+    // Preserve screen descriptor, palettes, frames, animation timing, ICC,
+    // comments, unknown extensions and trailer. Only the XMP application
+    // extension is editable. GIF87a -> GIF89a is a valid metadata upgrade.
+    private static byte[] InspectGif(string path,CancellationToken token)
+    {
+        using var input=File.OpenRead(path);
+        using var hash=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var signature=new byte[6];input.ReadExactly(signature);
+        if(!signature.AsSpan().SequenceEqual("GIF87a"u8)&&!signature.AsSpan().SequenceEqual("GIF89a"u8))
+            throw new InvalidDataException("Invalid GIF signature.");
+        byte[] Read(int count){var bytes=new byte[count];input.ReadExactly(bytes);return bytes;}
+        void Keep(int count)=>hash.AppendData(Read(count));
+        int Byte(){int v=input.ReadByte();if(v<0)throw new EndOfStreamException();return v;}
+        void Blocks(bool keep)
+        {
+            while(true)
+            {
+                token.ThrowIfCancellationRequested();
+                int size=Byte();if(keep)hash.AppendData(new[]{(byte)size});
+                if(size==0)return;
+                var data=Read(size);if(keep)hash.AppendData(data);
+            }
+        }
+        var screen=Read(7);hash.AppendData(screen);
+        if((screen[4]&128)!=0)Keep(3*(2<<(screen[4]&7)));
+        bool frame=false;
+        while(true)
+        {
+            token.ThrowIfCancellationRequested();
+            int marker=Byte();
+            if(marker==0x3B)
+            {
+                if(!frame)throw new InvalidDataException("GIF has no image frame.");
+                hash.AppendData(new[]{(byte)marker});
+                var buffer=new byte[65536];int n;
+                while((n=input.Read(buffer))>0){token.ThrowIfCancellationRequested();hash.AppendData(buffer,0,n);}
+                return hash.GetHashAndReset();
+            }
+            if(marker==0x2C)
+            {
+                frame=true;hash.AppendData(new[]{(byte)marker});
+                var descriptor=Read(9);hash.AppendData(descriptor);
+                if((descriptor[8]&128)!=0)Keep(3*(2<<(descriptor[8]&7)));
+                Keep(1);Blocks(true);continue;
+            }
+            if(marker!=0x21)throw new InvalidDataException("Invalid GIF block.");
+            int label=Byte();
+            if(label==0xFF)
+            {
+                int size=Byte();var identifier=Read(size);
+                bool xmp=size==11&&identifier.AsSpan().SequenceEqual("XMP DataXMP"u8);
+                if(!xmp){hash.AppendData(new[]{(byte)marker,(byte)label,(byte)size});hash.AppendData(identifier);}
+                Blocks(!xmp);
+            }
+            else
+            {
+                hash.AppendData(new[]{(byte)marker,(byte)label});Blocks(true);
+            }
+        }
     }
 
     // Hash every non-editable PNG chunk, in order (including IDAT, palette,
@@ -88,7 +150,7 @@ internal static class MetadataFileWriter
     }
 
     internal static ImageExifData WriteStagedJpeg(string source, IReadOnlyList<string> commands,
-        ExifToolKeywordWriter.Session session, Action<string> edit, CancellationToken token,
+        ExifToolKeywordWriter.Session session, Action<string,IReadOnlyList<string>> edit, CancellationToken token,
         bool captureHash,out OriginalFileMutationReceipts.MetadataHashProof? proof)
     {
         proof=null;
@@ -107,7 +169,7 @@ internal static class MetadataFileWriter
             Copy(source, local, token);
             download = timer.ElapsedMilliseconds;
             var beforeHash=captureHash?Hash(local):null;
-            string format=ImageContainer(local)??throw new InvalidDataException("Unsupported actual JPEG/PNG container.");
+            string format=ImageContainer(local)??throw new InvalidDataException("Unsupported actual JPEG/PNG/GIF container.");
             if(!Path.GetExtension(local).Equals(format,StringComparison.OrdinalIgnoreCase)&&
                 !(format==".jpg"&&Path.GetExtension(local).Equals(".jpeg",StringComparison.OrdinalIgnoreCase)))
             {
@@ -115,16 +177,26 @@ internal static class MetadataFileWriter
                 File.Move(local,correctPath);local=correctPath;
             }
             // Never route an orientation-only JPEG mutation to a disguised PNG.
-            if(format==".png"&&commands.Any(c=>c.StartsWith("-IFD0:Orientation",StringComparison.Ordinal)))
+            if(format!=".jpg"&&commands.Any(c=>c.StartsWith("-IFD0:Orientation",StringComparison.Ordinal)))
                 throw new NotSupportedException("JPEG orientation requires an actual JPEG file.");
             var beforePicture=format==".jpg"?Inspect(local):null;
             var beforePng=format==".png"?InspectPng(local,token):null;
+            var beforeGif=format==".gif"?InspectGif(local,token):null;
             using var readerLease = MetadataWriteScope.RentReader();
             var reader = readerLease.Value;
             var before = reader.Read(local, token);
             var beforeTags = session.ReadSnapshot(local, token);
             token.ThrowIfCancellationRequested();
-            edit(local);
+            // The signature, not the filename, decides the metadata fields.
+            // Remove legacy IPTC keywords only when present; never create
+            // nonstandard IPTC in PNG/GIF. Existing keywords migrate to XMP.
+            if((format is ".png" or ".gif") && commands.Any(c=>c.StartsWith("-XMP-dc:Subject=",StringComparison.Ordinal)))
+            {
+                var actual=commands.Where(c=>!c.StartsWith("-IPTC:",StringComparison.Ordinal)).ToList();
+                if(beforeTags.Iptc.Count>0)actual.Add("-IPTC:Keywords=");
+                commands=actual;
+            }
+            edit(local,commands);
             native = timer.ElapsedMilliseconds - download;
             var after = reader.Read(local, token);
             var afterTags = session.ReadSnapshot(local, token);
@@ -136,8 +208,13 @@ internal static class MetadataFileWriter
                    !beforePicture.MpfEntries.SequenceEqual(afterPicture.MpfEntries))
                     throw new InvalidDataException("JPEG picture data or protected APP/MPF structure changed.");
             }
-            else if(beforePng is null||!beforePng.SequenceEqual(InspectPng(local,token)))
-                throw new InvalidDataException("PNG picture data or protected chunks changed.");
+            else if(beforePng is not null)
+            {
+                if(!beforePng.SequenceEqual(InspectPng(local,token)))
+                    throw new InvalidDataException("PNG picture data or protected chunks changed.");
+            }
+            else if(beforeGif is null||!beforeGif.SequenceEqual(InspectGif(local,token)))
+                throw new InvalidDataException("GIF frames or protected blocks changed.");
             Verify(commands, before, after, beforeTags, afterTags);
             validation = timer.ElapsedMilliseconds - download - native;
             token.ThrowIfCancellationRequested();

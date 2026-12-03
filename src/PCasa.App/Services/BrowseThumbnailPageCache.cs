@@ -614,12 +614,15 @@ public sealed class BrowseThumbnailPageCache : IDisposable
 
     private void TouchLoadedPage(PageState page)
     {
-        if (page.LruNode is not null)
+        // Rendering can touch the same page dozens of times in a frame.
+        // Reuse its linked-list node; do not allocate on every thumbnail.
+        if (ReferenceEquals(page.LruNode, _lru.First) && page.LruNode is not null) return;
+        if (page.LruNode is { } node)
         {
-            _lru.Remove(page.LruNode);
+            _lru.Remove(node);
+            _lru.AddFirst(node);
         }
-
-        page.LruNode = _lru.AddFirst(page.PageNumber);
+        else page.LruNode = _lru.AddFirst(page.PageNumber);
     }
 
     private void EvictIfNeeded(int protectedPage)

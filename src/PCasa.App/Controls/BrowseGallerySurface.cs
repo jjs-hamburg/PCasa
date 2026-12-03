@@ -403,9 +403,20 @@ public sealed class BrowseGallerySurface : FrameworkElement
             _scrollDirection = -1;
         }
 
-        RequestViewportPages();
+        // Coalesce cache requests within a dispatcher turn. Scrolling and
+        // rendering need not wait for each individual viewport request.
+        if(!_viewportRequestPending)
+        {
+            _viewportRequestPending=true;
+            _=Dispatcher.BeginInvoke(new Action(()=>{
+                _viewportRequestPending=false;
+                RequestViewportPages();
+            }),System.Windows.Threading.DispatcherPriority.Background);
+        }
         InvalidateVisual();
     }
+
+    private bool _viewportRequestPending;
 
     // One scrollbar "line" is one actual photo row, not a fixed pixel
     // distance. Use the same per-folder row offsets that draw the gallery:

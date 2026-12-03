@@ -279,7 +279,9 @@ public partial class MainWindow
                 else scope=Array.Empty<BrowseThumbnailIndexEntry>();
             }
             if(recognizedImageIds is not null)
-                scope=scope.Where(image=>recognizedImageIds.Contains(image.ImageId)!=invertPeople).ToArray();
+                scope=recognizedImageIds.Count==0&&!invertPeople
+                    ?Array.Empty<BrowseThumbnailIndexEntry>()
+                    :scope.Where(image=>recognizedImageIds.Contains(image.ImageId)!=invertPeople).ToArray();
             if(dateActive&&dateFrom.HasValue)
                 scope=GalleryFolderOrdering.FilterDateRange(scope,dateField,dateFrom.Value,dateUntil,invertAttribute);
             else if(attribute is not ("None" or "People"))
@@ -318,7 +320,7 @@ public partial class MainWindow
         BrowseSurface.SetFilteredCounts(_peopleWorkspace||query.Length>0||AttributeFilterActive||DateFilterActive||_gpsAreaFilterIds is not null);
         if(preserveFaceAnchor&&!projectionChanged)
         {
-            EmptyPanel.Visibility=!_viewerOpen&&desired.Count==0&&BrowseSurface.EmptyNavigationFolderId is null
+            EmptyPanel.Visibility=!_viewerOpen&&!EmptyFaceReview&&desired.Count==0&&BrowseSurface.EmptyNavigationFolderId is null
                 ?Visibility.Visible:Visibility.Collapsed;
             // The same image IDs can be displayed in normal filtering and
             // face review. Refresh the visibility mask even in that case.
@@ -339,7 +341,7 @@ public partial class MainWindow
         // gallery mask; it never mutates the user's folder expansion state.
         UpdateGalleryFolderVisibility(preserveGalleryAnchor: false);
         BrowseSurface.SetSelection(_selectedImageIds);
-        EmptyPanel.Visibility = !_viewerOpen && desired.Count == 0 &&
+        EmptyPanel.Visibility = !_viewerOpen && !EmptyFaceReview && desired.Count == 0 &&
             BrowseSurface.EmptyNavigationFolderId is null
                 ? Visibility.Visible : Visibility.Collapsed;
         EmptyPanelHeading.Text = query.Length == 0 && !AttributeFilterActive && !DateFilterActive

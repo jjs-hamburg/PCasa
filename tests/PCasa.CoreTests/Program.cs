@@ -16,6 +16,10 @@ try
     var database = new LocalDatabase(Path.Combine(directory, "catalog.db"));
     database.Initialize();
     database.Initialize(); // migrations must be idempotent on every host
+    if(!TagCatalogOperations.SupportsOriginalTagWrite(".PNG") ||
+       !TagCatalogOperations.SupportsOriginalTagWrite(".GIF") ||
+       TagCatalogOperations.SupportsOriginalTagWrite(".bmp"))
+        throw new Exception("Original tag format capability regression.");
     await FaceFolderPolicyTests.Run(directory);
     IntelFacePipelineTests.Run();
     FaceGroupingTests.Run(directory);

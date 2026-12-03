@@ -89,8 +89,10 @@ public partial class MainWindow
 
     // Histogram is sampled from the decoded in-memory preview; do not open the
     // original (particularly important for slow/offline NAS paths).
-    private void UpdateViewerHistogram(BitmapSource? source)
+    private long _viewerHistogramRequest;
+    private async void UpdateViewerHistogram(BitmapSource? source)
     {
+        var version=++_viewerHistogramRequest;
         ViewerHistogramCanvas.Children.Clear();
         ViewerCameraDetails.Text = _viewerImageInfo is { } info
             ? (_viewerCachedCameraDetails is { Length: > 0 } details
@@ -107,6 +109,13 @@ public partial class MainWindow
                 ViewerCameraDetails.Text;
         try
         {
+            // Navigation can publish a packed preview followed by the original.
+            // Debounce obsolete histogram work; frozen decoded images are safe
+            // to sample off the dispatcher, even when large.
+            await Task.Delay(45);
+            if(version!=_viewerHistogramRequest||!_viewerOpen)return;
+            int[,] Calculate()
+            {
             var factor = Math.Min(1.0,
                 192.0 / Math.Max(source.PixelWidth, source.PixelHeight));
             BitmapSource sampled = factor < 1
@@ -115,7 +124,7 @@ public partial class MainWindow
             var argb = new FormatConvertedBitmap(sampled, PixelFormats.Bgra32,
                 null, 0);
             int width = argb.PixelWidth, height = argb.PixelHeight;
-            if (width < 1 || height < 1) return;
+            if (width < 1 || height < 1) return new int[3,256];
             var bytes = new byte[checked(width * height * 4)];
             argb.CopyPixels(bytes, width * 4, 0);
             var bins = new int[3, 256];
@@ -125,6 +134,10 @@ public partial class MainWindow
                 bins[1, bytes[i + 1]]++;
                 bins[2, bytes[i]]++;
             }
+            return bins;
+            }
+            var bins=source.IsFrozen?await Task.Run(Calculate):Calculate();
+            if(version!=_viewerHistogramRequest||!_viewerOpen)return;
             int peak = 1;
             foreach (var count in bins) peak = Math.Max(peak, count);
             var colors = new[] { Colors.IndianRed, Colors.MediumSeaGreen,

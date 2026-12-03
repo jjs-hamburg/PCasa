@@ -17,6 +17,7 @@ public sealed class OriginalWriteFailureRepository
         this.database = database;
         using var connection = database.OpenConnection();
         EnsureSchema(connection); // one migration on service creation, never per photo
+        RetryNewlySupportedTagFormats();
         ParkUnsupportedPendingTags();
     }
 
@@ -26,7 +27,15 @@ public sealed class OriginalWriteFailureRepository
     public const int MaximumAttempts = 3;
 
     public sealed record FailedFile(string Kind, string PackageKey, long ImageId,
-        string Path, int Attempts, string Error, string LastAttemptUtc);
+        string Path, int Attempts, string Error, string LastAttemptUtc)
+    {
+        // Permanent errors use MaximumAttempts as the scheduler's parked
+        // sentinel, not a count of physical write attempts.
+        public string AttemptDisplay => Attempts >= MaximumAttempts &&
+            (Error.StartsWith("NotSupportedException:",StringComparison.Ordinal) ||
+             Error.StartsWith("ExifToolStructuralException:",StringComparison.Ordinal))
+            ? "—" : Attempts.ToString(System.Globalization.CultureInfo.CurrentCulture);
+    }
 
     private static void EnsureSchema(SqliteConnection db)
     {
@@ -127,6 +136,22 @@ public sealed class OriginalWriteFailureRepository
     // Older accepted intents can refer to a currently unsupported writer.
     // Keep their desired tags and show the existing write-error entry, but
     // do not reopen the original or repeatedly schedule a hopeless retry.
+    private void RetryNewlySupportedTagFormats()
+    {
+        using var db=database.OpenConnection();using var tx=db.BeginTransaction();
+        using var cmd=db.CreateCommand();cmd.Transaction=tx;
+        cmd.CommandText="INSERT OR IGNORE INTO catalog_migrations(migration_key) VALUES('alpha102-gif-png-tag-retry')";
+        if(cmd.ExecuteNonQuery()==0){tx.Commit();return;}
+        cmd.CommandText="""
+            DELETE FROM original_write_failures
+            WHERE kind='tags' AND resolved=0
+              AND last_error LIKE 'NotSupportedException: Schreiben von Tags in % wird nicht unterstützt.%'
+              AND EXISTS(SELECT 1 FROM images i JOIN pending_tag_edits p ON p.image_id=i.id
+                  WHERE i.id=original_write_failures.image_id AND lower(i.extension) IN('.png','.gif'));
+            """;
+        cmd.ExecuteNonQuery();tx.Commit();
+    }
+
     public int ParkUnsupportedPendingTags()
     {
         using var db=database.OpenConnection();using var cmd=db.CreateCommand();
@@ -137,7 +162,7 @@ public sealed class OriginalWriteFailureRepository
                 $max,'NotSupportedException: Schreiben von Tags in '||lower(i.extension)||' wird nicht unterstützt.',
                 $now,0
             FROM pending_tag_edits p JOIN images i ON i.id=p.image_id
-            WHERE lower(i.extension) NOT IN('.jpg','.jpeg','.tif','.tiff','.arw')
+            WHERE lower(i.extension) NOT IN('.jpg','.jpeg','.tif','.tiff','.arw','.png','.gif')
             GROUP BY i.id
             ON CONFLICT(kind,image_id) DO UPDATE SET
                 attempts=excluded.attempts,last_error=excluded.last_error,

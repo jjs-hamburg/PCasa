@@ -45,6 +45,28 @@ internal static class PortableNativeImagingRegression
             if (!session.Read(jpeg).Contains("portable native test"))
                 throw new Exception("Native keyword round-trip failed.");
         }
+        // A two-frame animated GIF (including loop count and frame delays)
+        // and a transparent PNG must round-trip XMP without an IPTC block.
+        var metadataFixtures=Path.Combine(sandbox,"metadata");
+        Directory.CreateDirectory(metadataFixtures);
+        var gif=Path.Combine(metadataFixtures,"animated.gif");
+        File.WriteAllBytes(gif,Convert.FromBase64String("R0lGODlhAwADAIEAAP8AAAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwECAAAh+QQACQAAACwAAAAAAwADAAAIBwABCBw4MCAAIfkEAQ8AAQAsAAAAAAMAAwCBAAD/AAAAAAAAAAAACAcAAQgcODAgADs="));
+        var pngMetadata=Path.Combine(metadataFixtures,"transparent.png");
+        File.Copy(png,pngMetadata);
+        using(var session=new ExifToolKeywordWriter.Session())
+        foreach(var file in new[]{gif,pngMetadata})
+        {
+            var stamp=File.GetLastWriteTimeUtc(file);
+            session.Write(file,new[]{"Person","portable XMP"});
+            var snapshot=session.ReadSnapshot(file);
+            if(!snapshot.Xmp.ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(new[]{"Person","portable XMP"})||snapshot.Iptc.Count!=0)
+                throw new Exception("GIF/PNG XMP keyword write failed: "+file);
+            session.Write(file,Array.Empty<string>());
+            if(session.ReadSnapshot(file).Combined.Count!=0||File.GetLastWriteTimeUtc(file)!=stamp)
+                throw new Exception("GIF/PNG keyword removal or timestamp preservation failed: "+file);
+        }
+        if(Directory.GetFiles(metadataFixtures).Length!=2)
+            throw new Exception("GIF/PNG metadata write left a sidecar or temporary file.");
         var before = Directory.EnumerateFiles(originals)
             .ToDictionary(path => path, File.ReadAllBytes);
         var database = new LocalDatabase(Path.Combine(sandbox, "native.db"));

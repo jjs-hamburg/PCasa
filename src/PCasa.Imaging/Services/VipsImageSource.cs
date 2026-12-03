@@ -75,6 +75,16 @@ public static class VipsImageSource
         cancellationToken.ThrowIfCancellationRequested();
         NativeImageCachePolicy.EnsureConfigured();
 
+        // Canon CR2 is a TIFF-derived container. A successful TIFF header
+        // probe does not establish that the lossless RAW pixels can decode.
+        // Prefer the embedded camera JPEG for browsing; RAW development stays
+        // independent and the original is never modified.
+        if(Path.GetExtension(path).Equals(".cr2",StringComparison.OrdinalIgnoreCase))
+        {
+            try{return ExtractEmbeddedPreview(path,cancellationToken);}
+            catch(IOException){cancellationToken.ThrowIfCancellationRequested();}
+        }
+
         // Native libvips 8.18+ has a libraw loader when the native build
         // includes libraw. Probe the file once; this does not decode or alter
         // the complete sensor image. In that case the existing thumbnail and

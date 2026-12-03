@@ -430,6 +430,8 @@
         </Style>
 
         <Style TargetType="ToggleButton">
+            <Setter Property="HorizontalContentAlignment" Value="Center"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
             <Setter Property="Foreground" Value="{DynamicResource PcasaTextBrush}" />
             <Setter Property="Background" Value="{DynamicResource PcasaPanelAltBrush}" />
             <Setter Property="BorderBrush" Value="{DynamicResource PcasaDividerBrush}" />
@@ -444,8 +446,8 @@
                             <Grid>
                                 <Border x:Name="ToggleDepth" CornerRadius="3" IsHitTestVisible="False"
                                         Background="{StaticResource PcasaButtonDepthBrush}"/>
-                                <ContentPresenter HorizontalAlignment="Center"
-                                                  VerticalAlignment="Center"
+                                <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                                  VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
                                                   Margin="{TemplateBinding Padding}"
                                                   RecognizesAccessKey="True"/>
                             </Grid>

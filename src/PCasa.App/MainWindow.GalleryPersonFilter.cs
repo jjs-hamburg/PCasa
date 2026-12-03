@@ -42,7 +42,11 @@ public partial class MainWindow
                 mutation(new FacePersonOperations(_database,tagConfirmed:true),token);
                 return Task.CompletedTask;
             });
-        if(!_shutdownStarted){StartPendingTagDrain();await AdmitFaceRegroupAsync();}
+        if(!_shutdownStarted)
+        {
+            _=AdmitFaceRegroupAsync();
+            _=Dispatcher.BeginInvoke(new Action(()=>{if(!_shutdownStarted)StartPendingTagDrain();}),System.Windows.Threading.DispatcherPriority.Background);
+        }
     }
 }
 
@@ -95,6 +99,7 @@ internal sealed class PersonRegisterPanel : UserControl
     public long? ReviewPersonId=>_reviewSelection.Count==0?null:_reviewSelection.First();
     public IReadOnlyCollection<long> ReviewSelection=>_reviewSelection;
     public bool ReviewActive=>_embedded&&_reviewSelection.Count>0;
+    public bool EmptyReview=>_embedded&&_emptyReview&&_reviewSelection.Count==0;
     public const string PersonDragFormat="PCasa.PersonId";
     private bool _syncingTiles;
     private readonly LocalDatabase _database;
@@ -203,17 +208,29 @@ internal sealed class PersonRegisterPanel : UserControl
         var added=ids.ToArray();ClearTransient();_selection.UnionWith(added);SyncCount();
         await LoadPageAsync();SelectionChanged?.Invoke();
     }
-    public async Task FinishReviewAsync(IReadOnlyCollection<long> sources)
+    public async Task<bool> FinishReviewAsync(IReadOnlyCollection<long> sources)
     {
         var remaining=await Task.Run(()=>
         {
             var filter=new FacePersonFilter(_database);
             return sources.Where(id=>filter.ImageIds(new[]{id},reviewOnly:true).Count>0).ToArray();
         });
+        if(!_reviewSelection.SetEquals(sources))return false; // newer user selection wins
         ClearTransient();_reviewSelection.UnionWith(remaining);
         _emptyReview=remaining.Length==0;
         _letter="?";
-        await ReloadLettersAsync(preservePage:true);SyncCount();
+        // Publish the confirmed state before starting expensive portrait refresh.
+        _load?.Cancel();
+        if(_renderedLetter=="?")
+        {
+            var completed=sources.Except(remaining).ToHashSet();
+            _tileRows=_tileRows.Where(row=>!completed.Contains(row.PersonId)).ToArray();
+            _letters["?"]=_tileRows.Length;
+            UpdateTileExtent();RealizeTiles(force:true);
+        }
+        SyncCount();
+        _=ReloadLettersAsync(preservePage:true);
+        return true;
     }
 
     private void ExplorerSelect(long id,bool review,ModifierKeys modifiers)
@@ -307,6 +324,8 @@ internal sealed class PersonRegisterPanel : UserControl
         _previous.Click+=(_,_)=>_scroll.PageUp();
         _next.Click+=(_,_)=>_scroll.PageDown();
         _last.Click+=(_,_)=>_scroll.ScrollToEnd();
+        _scroll.VerticalContentAlignment=VerticalAlignment.Top;
+        _scroll.HorizontalContentAlignment=HorizontalAlignment.Left;
         _scroll.Content=_tileExtent;
         _scroll.ScrollChanged+=(_,_)=>{
             if(!IsVisible||_restoringVisibility)return;
@@ -550,7 +569,7 @@ internal sealed class PersonRegisterPanel : UserControl
         catch(OperationCanceledException){}
         catch(Exception ex){PCasaDiagnostics.Write("Face.FilterPage",ex);}
         finally{_restoringTiles=false;}
-        await LoadVisibleCropsAsync();
+        _=LoadVisibleCropsAsync();
     }
 
     private void CreateTile(FacePersonFilter.Tile person,bool portraits,bool review)
@@ -715,7 +734,6 @@ internal sealed class PersonRegisterPanel : UserControl
                     notFace.Click+=async (_,_)=>await CommitGroupAsync((o,t)=>o.Ignore(new[]{new FacePersonOperations.Selection(person.FaceId,person.PersonId,person.State)},t),null);
                     menu.Items.Add(notFace);
                 }
-                if(!review||person.Tag is null)
                 {
                     var ignore=new MenuItem{Header=UiLanguage.T("Person ignorieren")};
                     ignore.Click+=async (_,_)=>await IgnorePersonAsync(person.PersonId,true);

@@ -153,6 +153,7 @@ public partial class MainWindow
     }
 
     private bool FaceReviewActive=>_peopleWorkspace&&_peopleRegister?.ReviewActive==true;
+    private bool EmptyFaceReview=>_peopleWorkspace&&_peopleRegister?.EmptyReview==true;
     private long _peopleSelectionVersion;
     private Task _peopleSelectionTask=Task.CompletedTask;
     private async Task NameReviewSelectionAsync(FacePersonFilter.Tile person,bool useRegister)
@@ -205,8 +206,8 @@ public partial class MainWindow
             var selectedBefore=_selectedImageIds.ToHashSet();
             var allSources=_peopleRegister.ReviewSelection.ToArray();
             await RunPersonGroupMutationAsync((ops,token)=>ops.NameSelected(sources,images,tag,given,family,token,ignore));
-            await _peopleRegister.FinishReviewAsync(allSources);
-            await PublishPeopleSelectionAsync(preserveSelection:true,previousSelection:selectedBefore);
+            if(await _peopleRegister.FinishReviewAsync(allSources))
+                _peopleSelectionTask=PublishPeopleSelectionAsync(preserveSelection:true,previousSelection:selectedBefore);
         }
         catch(OperationCanceledException){}
         catch(Exception ex)

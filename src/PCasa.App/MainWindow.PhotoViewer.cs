@@ -25,6 +25,7 @@ public partial class MainWindow
     private long[]? _peopleSelectionBeforeViewer;
 
     private int _viewerCurrentIndex = -1;
+    private int _viewerNavigationDirection = 1;
     private PhotoSequence? _viewerSequence;
     private readonly PhotoViewerSettings _viewerSettings = PhotoViewerSettings.Load();
     private double _viewerOpeningScrollOffset;
@@ -232,7 +233,9 @@ public partial class MainWindow
         // a busy catalog or slow NAS must not leave a blank viewer.
         if (!keepCurrentAsPlaceholder)
         {
-            if (_viewerSequence.UsesGallery(_displayedBrowseIndex) &&
+            if (TryGetViewerOriginal(entry.ImageId, 1, out var adjacent) && adjacent is not null)
+                SetViewerBitmap(adjacent); // preview only: current original is still verified below
+            else if (_viewerSequence.UsesGallery(_displayedBrowseIndex) &&
                 _browsePageCache?.TryGet(
                     _viewerSequence.GalleryPositionAt(_viewerCurrentIndex),
                     out var cachedPreview) == true && cachedPreview is not null)
@@ -436,11 +439,15 @@ public partial class MainWindow
                     () => new PhotoViewerImageRepository(_database).Get(imageId), token);
             if (info is null)
                 throw new FileNotFoundException("Bild ist nicht mehr im Katalog.");
+            var loadWatch=System.Diagnostics.Stopwatch.StartNew();
             var verified = await _foregroundReadService.ReadViewerAsync(
                 info.LocalPath,
                 readToken => PhotoViewerImageLoader.LoadVerified(info, requiredSize, readToken),
                 token);
             var bitmap = verified.Bitmap;
+            if(loadWatch.ElapsedMilliseconds>=100)
+                PCasaDiagnostics.WriteMessage("Viewer.OriginalTiming",
+                    $"ReadDecodeMs={loadWatch.ElapsedMilliseconds}; ImageId={imageId}; Size={requiredSize}");
             if (info.ContentFingerprint is null ||
                 !info.ContentFingerprint.AsSpan().SequenceEqual(verified.Hash))
             {
@@ -479,6 +486,7 @@ public partial class MainWindow
                     SetViewerBitmap(bitmap);
                 SetViewerQualityMessage(null);
                 if (_cropToolsReady) UpdateEditControls();
+                _=PrefetchAdjacentViewerAsync(requiredSize,version,token);
             }
         }
         catch (OperationCanceledException)
@@ -506,6 +514,32 @@ public partial class MainWindow
                     ScheduleViewerZoomRefinement();
             }
         }
+    }
+
+    // One speculative original in the current navigation direction, only
+    // after the visible image has loaded. The current request owns cancellation.
+    // Cached pixels are only an immediate preview; edits still require a
+    // fresh verified original in LoadViewerOriginalAsync.
+    private async Task PrefetchAdjacentViewerAsync(int size,int version,CancellationToken token)
+    {
+        try
+        {
+            var sequence=_viewerSequence;
+            if(sequence is null||!IsCurrentViewerRequest(version,token)||sequence.Count<2)return;
+            var next=sequence.Move(_viewerCurrentIndex,_viewerNavigationDirection);
+            if(next==_viewerCurrentIndex)return;
+            var entry=sequence.At(next);
+            if(VideoFormats.IsVideo(entry.FileName)||TryGetViewerOriginal(entry.ImageId,size,out _))return;
+            await Task.Delay(100,token);
+            var info=await Task.Run(()=>new PhotoViewerImageRepository(_database).Get(entry.ImageId),token);
+            if(info is null||IsPathKnownOffline(info.LocalPath)||info.ContentFingerprint is null)return;
+            var verified=await _foregroundReadService.ReadViewerAsync(info.LocalPath,
+                ct=>PhotoViewerImageLoader.LoadVerified(info,size,ct),token);
+            if(IsCurrentViewerRequest(version,token)&&info.ContentFingerprint.AsSpan().SequenceEqual(verified.Hash))
+                CacheViewerOriginal(entry.ImageId,size,verified.Bitmap);
+        }
+        catch(OperationCanceledException){}
+        catch(Exception ex){PCasaDiagnostics.Write("Viewer.Prefetch",ex);}
     }
 
     private ScrollViewer ActiveViewerScroller
@@ -1024,6 +1058,7 @@ public partial class MainWindow
         var next = sequence.Move(_viewerCurrentIndex, direction);
         if (next == _viewerCurrentIndex) return;
 
+        _viewerNavigationDirection=direction;
         _viewerCurrentIndex = next;
         SelectViewerImage(sequence.At(next).ImageId);
         ShowViewerImage();

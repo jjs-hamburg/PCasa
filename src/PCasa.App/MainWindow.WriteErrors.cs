@@ -118,15 +118,15 @@ public partial class MainWindow
             SelectionUnit = DataGridSelectionUnit.FullRow
         };
         table.Columns.Add(new DataGridTextColumn
-        { Header=UiLanguage.T("Art"), Binding=new Binding("Kind"), Width=new DataGridLength(80) });
+        { Header=UiLanguage.T("Art"), Binding=new Binding("Kind"), Width=new DataGridLength(65) });
         table.Columns.Add(new DataGridTextColumn
         { Header=UiLanguage.T("Datei"), Binding=new Binding("Path"), Width=new DataGridLength(3, DataGridLengthUnitType.Star) });
         table.Columns.Add(new DataGridTextColumn
-        { Header=UiLanguage.T("Versuche"), Binding=new Binding("Attempts"), Width=new DataGridLength(85) });
+        { Header=UiLanguage.T("Versuche"), Binding=new Binding("AttemptDisplay"), Width=new DataGridLength(85) });
         table.Columns.Add(new DataGridTextColumn
         { Header=UiLanguage.T("Letzter Fehler"), Binding=new Binding("Error"), Width=new DataGridLength(2, DataGridLengthUnitType.Star) });
         table.Columns.Add(new DataGridTextColumn
-        { Header=UiLanguage.T("Zeitpunkt"), Binding=new Binding("LastAttemptUtc"), Width=new DataGridLength(185) });
+        { Header=UiLanguage.T("Zeitpunkt"), Binding=new Binding("LastAttemptUtc"), Width=new DataGridLength(155) });
 
         // Declared before DataTemplate's routed handlers capture Perform().
         Button retrySelected = null!, retryAll = null!;
@@ -166,6 +166,10 @@ public partial class MainWindow
             CellTemplate = ActionTemplate("Verwerfen", false),
             Width = new DataGridLength(110)
         });
+        // Put both actions first so long paths/error messages cannot clip them.
+        table.Columns[table.Columns.Count-2].DisplayIndex=0;
+        table.Columns[table.Columns.Count-1].DisplayIndex=1;
+        table.FrozenColumnCount=2;
         table.SetResourceReference(DataGrid.BackgroundProperty, "PcasaPanelBrush");
         table.SetResourceReference(DataGrid.ForegroundProperty, "PcasaTextBrush");
         Grid.SetRow(table, 1);
@@ -212,7 +216,7 @@ public partial class MainWindow
                     list.Add(deferred);
             table.ItemsSource = list;
             caption.Text = UiLanguage.Format("{0} Schreibfehler (GPS und Tags)", list.Count) +
-                " · " + UiLanguage.T("Ab Versuch 3: Erneut oder Verwerfen direkt in der Zeile wählen.");
+                " · " + UiLanguage.T("Zurückgestellte Fehler: Erneut oder Verwerfen direkt in der Zeile wählen.");
             UpdateButtons();
         }
         OriginalWriteFailureRepository.FailedFile[] Selected(bool all) =>

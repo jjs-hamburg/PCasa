@@ -325,7 +325,7 @@ public class TagCatalogOperations
     }
 
     public static bool SupportsOriginalTagWrite(string extension)
-        =>extension.ToLowerInvariant() is ".jpg" or ".jpeg" or ".tif" or ".tiff" or ".arw";
+        =>extension.ToLowerInvariant() is ".jpg" or ".jpeg" or ".tif" or ".tiff" or ".arw" or ".png" or ".gif";
 
     internal static int QueueTagEdits(SqliteConnection db,SqliteTransaction tx,
         IReadOnlyList<(long ImageId,IReadOnlyList<(string Tag,bool Remove)> Edits)> editsByImage,
@@ -596,7 +596,8 @@ public class TagCatalogOperations
             var xmp = sourceKeywords.Xmp.ToHashSet(StringComparer.OrdinalIgnoreCase);
             var iptc = sourceKeywords.Iptc.ToHashSet(StringComparer.OrdinalIgnoreCase);
             var fieldsDiffer = !xmp.SetEquals(target) ||
-                (ext != ".arw" && !iptc.SetEquals(target));
+                (ext is not (".arw" or ".png" or ".gif") && !iptc.SetEquals(target)) ||
+                ((ext is ".png" or ".gif") && iptc.Count>0);
             using var ownMutation = changed || fieldsDiffer
                 ? OriginalFileMutationReceipts.Begin(path) : null;
             OriginalFileMutationReceipts.MetadataHashProof? hashProof=null;

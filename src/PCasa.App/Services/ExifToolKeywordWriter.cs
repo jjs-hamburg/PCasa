@@ -238,25 +238,24 @@ public static class ExifToolKeywordWriter
             foreach (var keyword in keywords)
                 if (keyword.Contains('\r') || keyword.Contains('\n'))
                     throw new ArgumentException("Ein Tag darf keine Zeilenumbrüche enthalten.");
-            var isSonyArw = Path.GetExtension(imagePath).Equals(".arw",
-                StringComparison.OrdinalIgnoreCase);
+            var xmpOnly = Path.GetExtension(imagePath).ToLowerInvariant() is ".arw" or ".png" or ".gif";
             var commands = new List<string>();
             if (keywords.Count == 0)
             {
                 commands.Add("-XMP-dc:Subject=");
-                if (!isSonyArw) commands.Add("-IPTC:Keywords=");
+                if (!xmpOnly) commands.Add("-IPTC:Keywords=");
             }
             else
             {
                 foreach (var keyword in keywords)
                 {
-                    if (!isSonyArw && Encoding.UTF8.GetByteCount(keyword) > 64)
+                    if (!xmpOnly && Encoding.UTF8.GetByteCount(keyword) > 64)
                         throw new InvalidDataException(
                             "IPTC-Schlagwort überschreitet 64 UTF-8-Bytes: " + keyword);
                     commands.Add("-XMP-dc:Subject=" + keyword);
-                    if (!isSonyArw) commands.Add("-IPTC:Keywords=" + keyword);
+                    if (!xmpOnly) commands.Add("-IPTC:Keywords=" + keyword);
                 }
-                if (!isSonyArw) commands.Add("-IPTC:CodedCharacterSet=UTF8");
+                if (!xmpOnly) commands.Add("-IPTC:CodedCharacterSet=UTF8");
             }
             ExecuteMetadataEdit(imagePath, commands, cancellationToken,
                 knownSourceLengthBytes);
@@ -412,9 +411,9 @@ public static class ExifToolKeywordWriter
             // separate NAS round trip. Local JPEGs keep their fast native
             // path; PNGs and mismatched containers use verified staging.
             bool staged=false;
-            if(extension is ".jpg" or ".jpeg" or ".png")
+            if(extension is ".jpg" or ".jpeg" or ".png" or ".gif")
             {
-                staged=ForceStagedJpegWrites||extension==".png"||
+                staged=ForceStagedJpegWrites||(extension is ".png" or ".gif")||
                     AdaptiveMetadataWriteTimeout.SourceKey(imagePath).StartsWith("SMB:",StringComparison.Ordinal);
                 if(!staged)
                     staged=MetadataFileWriter.ImageContainer(imagePath)!=".jpg";
@@ -422,7 +421,7 @@ public static class ExifToolKeywordWriter
             if (staged)
             {
                 LastVerifiedExif = MetadataFileWriter.WriteStagedJpeg(imagePath, commands,
-                    this, local => ExecuteNativeMetadataEdit(local, commands, cancellationToken),
+                    this, (local, verifiedCommands) => ExecuteNativeMetadataEdit(local, verifiedCommands, cancellationToken),
                     cancellationToken,capture,out var proof);
                 LastMetadataHash=proof;
                 return;
