@@ -325,6 +325,7 @@ public partial class MainWindow
         Dictionary<string,ContactValue[]> values,string given,string family,Dictionary<string,string> accepted,
         HashSet<string> resolved,CancellationToken token)
     {
+        var editedPanel=_contactPanelId==person.Id?_contactPanel:null;
         await EnterContactGateAsync(true,token);
         try
         {
@@ -341,9 +342,23 @@ public partial class MainWindow
             var rebased=ContactProfile.Merge(values,baseline.Values,latest.Values,false);
             var conflicts=latest.CardConflicts.Concat(rebased.Conflicts).ToHashSet(StringComparer.Ordinal);
             var candidates=new Dictionary<string,ContactValue[]>(latest.CardCandidates,StringComparer.Ordinal);
+            // A choice made against an old conflict candidate is not an
+            // authorization to overwrite a new remote value.
+            foreach(var key in resolved.ToArray())
+            {
+                bool changed=key=="N"?baseline.CardNameCandidate!=latest.CardNameCandidate:
+                    !ContactProfile.Equal(ContactProfile.Get(baseline.CardCandidates,key),ContactProfile.Get(latest.CardCandidates,key));
+                if(changed){resolved.Remove(key);conflicts.Add(key);}
+            }
             foreach(var key in rebased.Conflicts)
             {
+                // The latest server receipt is the CardDAV side of the
+                // conflict. Preserve a competing local edit as well by
+                // rejecting an unrelated local-only collision, never
+                // mislabeling it as a value read from the server.
                 var v=ContactProfile.Get(latest.Values,key);
+                if(!ContactProfile.Equal(v,ContactProfile.Get(latest.CardCandidates,key)))
+                    throw new InvalidOperationException(UiLanguage.T("Personendaten wurden zwischenzeitlich geändert.")+" "+key);
                 if(v.Length==0)candidates.Remove(key);else candidates[key]=v;
                 resolved.Remove(key);
             }
@@ -375,10 +390,18 @@ public partial class MainWindow
                 throw new InvalidOperationException(UiLanguage.T("Personendaten wurden zwischenzeitlich geändert."));
         }
         finally{_contactSyncGate.Release();}
+        // Mark only the form whose draft was accepted. A navigation
+        // during the write must not clear a different person's draft.
+        editedPanel?.MarkSaved();
         if(_peopleRegister is not null&&CurrentPersonViewId==person.Id)
+        {
             await _peopleRegister.SelectRegisteredPersonAsync(person.Id);
-        _contactPanel?.MarkSaved();
-        await RefreshPersonViewAsync();
+            if(CurrentPersonViewId==person.Id)
+            {
+                _personViewLoad?.Cancel();
+                await RefreshPersonViewAsync();
+            }
+        }
         await SyncCardDavAfterEditAsync(person.Id);
     }
 }

@@ -27,6 +27,7 @@ public partial class MainWindow
         _gedcomGraphHost.HorizontalAlignment=HorizontalAlignment.Center;
         ThumbnailSizeSlider.Value=zoom;
         _appearance.GedcomZoom=zoom;ApplyGedcomZoom();ScheduleFooterSettingsSave();
+        _gedcomGraphHost.Margin=new Thickness(0,Math.Max(0,(vh-graph.Height*zoom/100)/2),0,0);
         PersonInformationScroll.UpdateLayout();
         PersonInformationScroll.ScrollToHorizontalOffset(0);PersonInformationScroll.ScrollToVerticalOffset(0);
     }

@@ -340,6 +340,7 @@ public partial class MainWindow
         if(_gedcomGraphHost is not null)
         {
             var zoom=Math.Clamp(_appearance.GedcomZoom,0.01,150)/100;
+            _gedcomGraphHost.Margin=new Thickness(0);
             _gedcomGraphHost.LayoutTransform=new ScaleTransform(zoom,zoom);
         }
     }
@@ -350,7 +351,10 @@ public partial class MainWindow
         {
             _gedcomReflowQueued=false;
             if(_gedcomToolbar&&_gedcomGraphHost is not null&&_rebuildGedcomGraph is not null)
+            {
+                _gedcomGraphHost.Margin=new Thickness(0);
                 _gedcomGraphHost.Content=_rebuildGedcomGraph();
+            }
         }),System.Windows.Threading.DispatcherPriority.Render);
     }
 

@@ -35,6 +35,17 @@ internal static class CardDavVCardTests
         Check(ContactProfile.ChangeContactKind("item1.TEL;TYPE=HOME,VOICE;PREF=1;VALUE=uri","CELL")==
             "item1.TEL;PREF=1;VALUE=uri;TYPE=VOICE,CELL","Type edit preserves group, preference, value type and other types");
         Check(ContactProfile.ContactKind("TEL;TYPE=WORK,CELL")=="CELL","Typed mobile classification");
+        var phone=ContactProfile.Get(baseline,"TEL").Single();
+        var typeEdit=new Dictionary<string,ContactValue[]>{{"TEL",new[]{phone with
+            {Prefix=ContactProfile.ChangeContactKind(phone.Prefix,"CELL")}}}};
+        var typeRoundtrip=CardDavVCard.Parse(address.ApplyContactFields(typeEdit));
+        Check(ContactProfile.ContactKind(typeRoundtrip.ContactFields()["TEL"].Single().Prefix)=="CELL"&&
+            ContactProfile.Scalar(typeRoundtrip.ContactFields(),"TEL")=="123","Selected phone type survives vCard reconstruction");
+        var concurrent=new Dictionary<string,ContactValue[]>(baseline);ContactProfile.SetScalar(concurrent,"NOTE","Other edit");
+        var draft=new Dictionary<string,ContactValue[]>(baseline);draft["TEL"]=typeEdit["TEL"];
+        var rebase=ContactProfile.Merge(draft,baseline,concurrent,false);
+        Check(rebase.Conflicts.Length==0&&ContactProfile.Scalar(rebase.Local,"NOTE")=="Other edit"&&
+            ContactProfile.ContactKind(rebase.Local["TEL"].Single().Prefix)=="CELL","Open draft rebases against a newer unrelated local revision");
         Check(ContactProfile.ExactGedcomDate("ABT 1901") is null&&ContactProfile.ExactGedcomDate("2 JAN 2000")=="2000-01-02","No invented exact genealogy date");
         var fn=card.Fields.Single(f=>f.Name=="FN");
         var email=card.Fields.Single(f=>f.Name=="EMAIL");

@@ -136,6 +136,17 @@ internal static class GedcomFamilyGraph
             double stride=GapFor(row)/all.Length;
             double upper=from+lane*stride+stride*.25,lower=from+lane*stride+stride*.75;
             double[] pp=bus.Parents.Select(p=>Port(p,row,index)).ToArray();
+            // Mixed parentage uses genuinely independent one-to-one
+            // routes with individual card ports, not a shared center stem.
+            if(bus.Parents.Length==1&&bus.Children.Length==1)
+            {
+                var child=bus.Children[0];
+                double x=pp[0],cx=Port(child.Child,row,index),laneY=(upper+lower)/2;
+                Line(index,new(x,from),new(x,laneY),child.Kind);
+                Line(index,new(x,laneY),new(cx,laneY),child.Kind);
+                Line(index,new(cx,laneY),new(cx,to),child.Kind);
+                continue;
+            }
             double center=(bus.Parents.Min(p=>nodes[p].X)+bus.Parents.Max(p=>nodes[p].X))/2;
             foreach(double x in pp)Line(index,new(x,from),new(x,upper));
             Line(index,new(Math.Min(pp.Min(),center),upper),new(Math.Max(pp.Max(),center),upper));

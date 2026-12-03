@@ -1669,7 +1669,7 @@ public partial class MainWindow
             _peopleSelectionTask=RestorePeopleViewerSelectionAsync(peopleSelection);
         _peopleSelectionBeforeViewer=null;
         if(!_peopleWorkspace)_=RefreshPersonViewAsync();
-        else if(_peopleRegister is not null)_=RestorePersonTabsAfterViewerAsync(_peopleSelectionTask);
+        else if(_peopleRegister is not null)_=RestorePersonTabsAfterViewerAsync(_peopleSelectionTask,_peopleSelectionVersion);
         EmptyPanel.Visibility=_displayedBrowseIndex.Count==0&&BrowseSurface.EmptyNavigationFolderId is null?Visibility.Visible:Visibility.Collapsed;
 
         // The return location and focus belong to IMAGE IDs, not to the
@@ -1722,12 +1722,12 @@ public partial class MainWindow
         }), DispatcherPriority.Loaded);
     }
 
-    private async Task RestorePersonTabsAfterViewerAsync(Task selection)
+    private async Task RestorePersonTabsAfterViewerAsync(Task selection,long version)
     {
         try
         {
             await selection;
-            if(!_viewerOpen&&_peopleWorkspace)
+            if(!_viewerOpen&&_peopleWorkspace&&version==_peopleSelectionVersion)
             {
                 _loadingPersonViewId=null;
                 await RefreshPersonViewAsync();

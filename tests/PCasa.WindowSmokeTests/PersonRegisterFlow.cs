@@ -203,6 +203,7 @@ internal static class PersonRegisterFlow
         VerifyNamePicker(main,db);
         TestGedcomRefresh(root);
         VerifyGedcomGeometry();
+        VerifyContactDropdown(main);
         Console.WriteLine("PASS: Real register alphabet, all people, known/unknown tiles and selection; original filter retained; busy person dialogs close; GEDCOM refresh retains links and last good source.");
     }
 
@@ -230,6 +231,25 @@ internal static class PersonRegisterFlow
         if(error is not null)throw error;
         if(accepted!=true||!Equals(type.GetProperty("TagName")!.GetValue(dialog),"Zora"))
             throw new Exception("OK did not accept selected person.");
+    }
+
+    private static void VerifyContactDropdown(MainWindow main)
+    {
+        var combo=new ComboBox{ItemsSource=new[]{"Home","Work","Mobile"},SelectedIndex=0,Width=145};
+        var host=new Window{Owner=main,Content=combo,Width=250,Height=130,ShowInTaskbar=false};
+        try
+        {
+            host.Show();combo.ApplyTemplate();host.UpdateLayout();
+            var toggle=(ToggleButton)combo.Template.FindName("OpenChoice",combo);
+            var popup=(Popup)combo.Template.FindName("PART_Popup",combo);
+            toggle.SetCurrentValue(ToggleButton.IsCheckedProperty,true);
+            PumpUntil(()=>combo.IsDropDownOpen&&popup.IsOpen,"Contact dropdown did not open.");
+            combo.SelectedIndex=2;
+            if(!Equals(combo.SelectedItem,"Mobile"))throw new Exception("Contact type not selected.");
+            combo.SetCurrentValue(ComboBox.IsDropDownOpenProperty,false);
+            PumpUntil(()=>!popup.IsOpen&&toggle.IsChecked==false,"Contact dropdown did not close.");
+        }
+        finally{host.Close();}
     }
 
     private static void VerifyGedcomGeometry()
@@ -303,8 +323,8 @@ internal static class PersonRegisterFlow
         var incoming=blended.Children.OfType<System.Windows.Shapes.Path>().Where(p=>
             p.Data is System.Windows.Media.LineGeometry l&&Math.Abs(l.EndPoint.Y-Y(stepCard))<.01&&
             Math.Abs(l.EndPoint.X-X(stepCard))<=stepCard.Width/2).ToArray();
-        if(incoming.Length!=2||incoming.Count(p=>p.StrokeDashArray is {Count:>0})!=1)
-            throw new Exception("Blended GEDCOM must show biological bus and separate dashed step leg.");
+        if(incoming.Length!=3||incoming.Count(p=>p.StrokeDashArray is {Count:>0})!=1)
+            throw new Exception("Blended GEDCOM must show all three independent parents, one dashed step leg.");
         var fit=typeof(MainWindow).GetMethod("GedcomFitZoom",BindingFlags.Static|BindingFlags.NonPublic)!;
         Equal((double)fit.Invoke(null,new object[]{1000d,400d,200d,200d})!,20,"fit width below old minimum");
         Equal((double)fit.Invoke(null,new object[]{400d,1000d,200d,100d})!,10,"fit height");
