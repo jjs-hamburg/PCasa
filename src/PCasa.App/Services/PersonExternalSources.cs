@@ -13,14 +13,20 @@ internal static class CardDavSourceCache
     private static CardDavSettings? _settings;
     private static Snapshot? _snapshot;
     private static DateTime _expires;
+    private static long _revision,_snapshotRevision;
+    internal static void Invalidate()=>Interlocked.Increment(ref _revision);
     internal static string Identity(CardDavClient.Contact contact,CardDavVCard card)=>
         string.IsNullOrWhiteSpace(card.Uid)?"href:"+contact.Uri.AbsoluteUri:card.Uid!;
     internal static async Task<Snapshot> ReadAsync(CardDavSettings settings,bool refresh,CancellationToken token)
     {
+        using var deadline=CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(CardDavClient.ContactReadTimeout);
+        token=deadline.Token;
         await Gate.WaitAsync(token).ConfigureAwait(false);
         try
         {
-            if(!refresh&&settings==_settings&&_snapshot is not null&&DateTime.UtcNow<_expires)return _snapshot;
+            var revision=Interlocked.Read(ref _revision);
+            if(!refresh&&settings==_settings&&_snapshot is not null&&_snapshotRevision==revision&&DateTime.UtcNow<_expires)return _snapshot;
             using var client=settings.Connect();
             var contacts=await client.ReadContactsAsync(settings.BookUri,token).ConfigureAwait(false);
             var entries=new List<Entry>();
@@ -40,8 +46,10 @@ internal static class CardDavSourceCache
             }
             var unique=entries.GroupBy(e=>e.Identity,StringComparer.Ordinal).Where(g=>g.Count()==1)
                 .Select(g=>g.Single()).OrderBy(e=>e.Label,StringComparer.CurrentCultureIgnoreCase).ToArray();
+            token.ThrowIfCancellationRequested();
+            PCasaDiagnostics.WriteMessage("CardDAV.Contacts",$"loaded={contacts.Count}; usable={unique.Length}; skipped={contacts.Count-unique.Length}");
             _snapshot=new(unique,contacts.Count,contacts.Count-unique.Length);
-            _settings=settings;_expires=DateTime.UtcNow.AddMinutes(5);
+            _settings=settings;_snapshotRevision=revision;_expires=DateTime.UtcNow.AddMinutes(5);
             return _snapshot;
         }
         finally{Gate.Release();}

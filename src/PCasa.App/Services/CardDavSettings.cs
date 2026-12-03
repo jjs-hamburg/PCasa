@@ -52,7 +52,7 @@ internal sealed record CardDavSettings(string Endpoint,string UserName,string Pr
     }
 
     public string ReadPassword()=>WindowsUserSecret.Unprotect(ProtectedPassword);
-    public CardDavClient Connect()=>new(EndpointUri,UserName,ReadPassword());
+    public CardDavClient Connect()=>new(EndpointUri,UserName,ReadPassword(),diagnostics:message=>PCasaDiagnostics.WriteMessage("CardDAV.Transport",message));
 
     public static CardDavSettings? Load(string? path=null)
     {

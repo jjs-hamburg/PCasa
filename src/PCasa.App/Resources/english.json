@@ -1178,5 +1178,9 @@
   "Organisation": "Organization",
   "Geburtstag": "Birthday",
   "Notiz": "Note",
-  "Adresse": "Address"
+  "Adresse": "Address",
+  "Titelbild auswählen": "Choose portrait",
+  "Weitere Fotos": "More photos",
+  "Vorschau nicht verfügbar": "Preview unavailable",
+  "Keine bestätigten Gesichter vorhanden.": "No confirmed faces available."
 }

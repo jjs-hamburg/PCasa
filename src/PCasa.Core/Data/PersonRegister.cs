@@ -98,6 +98,33 @@ public sealed class PersonRegister(LocalDatabase database)
         return rows.Read()?new(rows.GetInt64(0),rows.GetDouble(1),rows.GetDouble(2),rows.GetDouble(3),rows.GetDouble(4)):null;
     }
 
+    // Confirmed/corrected face crops only, one representative per image.
+    // Keyset paging avoids decoding or materializing an entire collection.
+    public IReadOnlyList<Portrait> PortraitChoices(long id,long afterImageId,int limit,CancellationToken token=default)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limit);
+        token.ThrowIfCancellationRequested();
+        using var db=database.OpenConnection();using var cmd=db.CreateCommand();
+        cmd.CommandText="""
+            WITH ranked AS (
+                SELECT f.image_id,f.x,f.y,f.width,f.height,
+                    ROW_NUMBER() OVER(PARTITION BY f.image_id ORDER BY f.detection_score DESC,f.id) AS position
+                FROM face_observations f
+                WHERE f.person_id=$id AND f.image_id>$after AND f.assignment_state IN(1,2)
+                    AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=f.image_id))
+            SELECT image_id,x,y,width,height FROM ranked WHERE position=1 ORDER BY image_id LIMIT $limit
+            """;
+        cmd.Parameters.AddWithValue("$id",id);cmd.Parameters.AddWithValue("$after",afterImageId);
+        cmd.Parameters.AddWithValue("$limit",limit);
+        var result=new List<Portrait>();using var rows=cmd.ExecuteReader();
+        while(rows.Read())
+        {
+            token.ThrowIfCancellationRequested();
+            result.Add(new(rows.GetInt64(0),rows.GetDouble(1),rows.GetDouble(2),rows.GetDouble(3),rows.GetDouble(4)));
+        }
+        return result;
+    }
+
     public bool CanSetPortrait(long id,long imageId,CancellationToken token=default)
     {
         token.ThrowIfCancellationRequested();

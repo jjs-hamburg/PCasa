@@ -95,7 +95,7 @@ internal sealed class CardDavOptionsWindow : Window
             Sync();
         };
         _ok.Click+=(_,_)=>Save();
-        Closed+=(_,_)=>{_closed=true;_request?.Cancel();_password.Clear();};
+        Closed+=(_,_)=>{_closed=true;if(_request is { } pending)_=pending.CancelAsync();_password.Clear();};
         Sync();
     }
 
@@ -122,28 +122,38 @@ internal sealed class CardDavOptionsWindow : Window
         if(_request is not null||_closed)return;
         var oldBook=(_books.SelectedItem as CardDavClient.AddressBook)?.Uri;
         _tested=false;_books.ItemsSource=null;
-        using var request=new CancellationTokenSource();
+        using var request=new CancellationTokenSource(CardDavClient.ConnectionTestTimeout);
+        var token=request.Token;
         _request=request;_result.Text=UiLanguage.T("Verbindung wird geprüft …");Sync();
         try
         {
-            using var client=new CardDavClient(CardDavSettings.ValidateUri(_url.Text),_user.Text.Trim(),_password.Password);
-            var books=await client.DiscoverAsync(request.Token);
-            if(_closed||request.IsCancellationRequested)return;
+            var endpoint=CardDavSettings.ValidateUri(_url.Text);
+            var user=_user.Text.Trim();var password=_password.Password;
+            // Do not run DNS, HTTP or XML parsing on Dispatcher.
+            var result=await Task.Run(async ()=>
+            {
+                using var client=new CardDavClient(endpoint,user,password,
+                    diagnostics:message=>PCasaDiagnostics.WriteMessage("CardDAV.Transport",message));
+                return await client.TestConnectionAsync(oldBook,token).ConfigureAwait(false);
+            },token).WaitAsync(token);
+            var books=result.Books;
+            if(_closed)return;
+            request.Token.ThrowIfCancellationRequested();
             if(books.Count==0)
             {
                 _result.Text=UiLanguage.T("Keine CardDAV-Adressbücher gefunden.");
                 return;
             }
-            var probeBook=books.FirstOrDefault(b=>b.Uri==oldBook)??books[0];
-            var contacts=await client.ReadContactsAsync(probeBook.Uri,request.Token);
-            if(_closed||request.IsCancellationRequested)return;
-            _result.Text=string.Format(UiLanguage.T("Verbindung erfolgreich: {0} Adressbücher, {1} Kontakte im geprüften Adressbuch."),books.Count,contacts.Count);
+            _result.Text=string.Format(UiLanguage.T("Verbindung erfolgreich: {0} Adressbücher, {1} Kontakte im geprüften Adressbuch."),books.Count,result.ResourceCount);
             _books.ItemsSource=books;
             _books.SelectedItem=books.FirstOrDefault(b=>b.Uri==oldBook);
             if(_books.SelectedIndex<0&&books.Count==1)_books.SelectedIndex=0;
             _tested=true;
         }
-        catch(OperationCanceledException)when(request.IsCancellationRequested){}
+        catch(OperationCanceledException)
+        {
+            if(!_closed)_result.Text=UiLanguage.T("Zeitüberschreitung.");
+        }
         catch(Exception ex)
         {
             if(!_closed)_result.Text=UiLanguage.T("CardDAV-Verbindung fehlgeschlagen.")+" "+CardDavSourceCache.ErrorText(ex);

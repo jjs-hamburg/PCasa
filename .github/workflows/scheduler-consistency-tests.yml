@@ -377,6 +377,9 @@ jobs:
             $gedcomProbe = Join-Path $gedcomRoot "pcasa-test-family.ged"
             Set-Content -LiteralPath $gedcomProbe -Value "0 HEAD","1 GEDC","2 VERS 5.5.1","0 TRLR"
             $gedcomHash = (Get-FileHash -LiteralPath $gedcomProbe -Algorithm SHA256).Hash
+            $externalGedcom = Join-Path $env:RUNNER_TEMP ("pcasa-external-family-" + $mode + ".ged")
+            Copy-Item -LiteralPath $gedcomProbe -Destination $externalGedcom -Force
+            $externalGedcomHash = (Get-FileHash -LiteralPath $externalGedcom -Algorithm SHA256).Hash
             # Simulate an installed legacy default texture. Upgrades must remove
             # retired bundled files without deleting user-supplied textures.
             New-Item -ItemType Directory -Path (Join-Path $target "Texturen") -Force | Out-Null
@@ -454,29 +457,18 @@ jobs:
             $remove = Start-Process -FilePath $uninstaller -ArgumentList @(
               "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/PCASAPURGEDATA") -Wait -PassThru
             if ($remove.ExitCode -ne 0) { throw "Opt-in purge $mode failed" }
-            # Explicit purge removes all other personal PCasa data, but
-            # genealogy source documents are never owned by the application.
-            if (-not (Test-Path -LiteralPath $gedcomProbe) -or
-                (Get-FileHash -LiteralPath $gedcomProbe -Algorithm SHA256).Hash -ne $gedcomHash) {
-              throw "Opt-in purge $mode changed or deleted user GEDCOM"
+            if (Test-Path $personalRoot) {
+              throw "Opt-in purge $mode left the PCasa personal data folder, including GEDCOM"
             }
-            $remaining = @(Get-ChildItem -LiteralPath $personalRoot -Force |
-              Where-Object { $_.Name -ne "GEDCOM" -or -not $_.PSIsContainer })
-            if ($remaining.Count -ne 0) {
-              throw "Opt-in purge $mode left other personal data: $($remaining.Name -join ', ')"
+            if (-not (Test-Path -LiteralPath $externalGedcom) -or
+                (Get-FileHash -LiteralPath $externalGedcom -Algorithm SHA256).Hash -ne $externalGedcomHash) {
+              throw "Opt-in purge $mode touched a GEDCOM file outside the PCasa profile"
             }
             if ($mode -eq "ALLUSERS" -and (Test-Path $sharedRoot)) {
               throw "Opt-in purge $mode left the shared PCasa catalog"
             }
-            Write-Host "PASS: $mode install, update, silent retain, opt-in purge excluding GEDCOM"
-            # Remove only this disposable test fixture between installation modes.
-            Remove-Item -LiteralPath $gedcomProbe -Force
-            if (@(Get-ChildItem -LiteralPath $gedcomRoot -Force).Count -eq 0) {
-              Remove-Item -LiteralPath $gedcomRoot
-            }
-            if (@(Get-ChildItem -LiteralPath $personalRoot -Force).Count -eq 0) {
-              Remove-Item -LiteralPath $personalRoot
-            }
+            Write-Host "PASS: $mode install, update, silent retain, opt-in complete purge"
+            Remove-Item -LiteralPath $externalGedcom -Force
           }
       # Actions artifacts are always ZIP files. Publish only the directly
       # downloadable EXE as a GitHub prerelease after all Windows tests pass.

@@ -115,8 +115,8 @@ internal static class FacePersonOperationsTests
         Check(ops.ImageFaces(faces[2].ImageId).Single().State==FaceAssignmentState.Automatic&&
             initialFilter.ImageIds(new[]{named}).Count==0,
             "Merging named identities does not confirm unreviewed suggestions");
-        Check(new PersonRegister(db).ReadPortrait(named) is null,
-            "Unconfirmed suggestions cannot become a title portrait");
+        Check(new PersonRegister(db).ReadPortrait(named) is null&&new PersonRegister(db).PortraitChoices(named,0,24).Count==0,
+            "Unconfirmed suggestions cannot become a title portrait or appear in the picker");
         new FacePersonOperations(db,tagConfirmed:true).Confirm(new[]{Sel(faces[0])});
         Check(initialFilter.Page("A",false,0,registryOnly:true,pendingOnly:true).Single().ImageCount==2,"Confirmed face leaves pending review");
         Check(initialFilter.ImageIds(new[]{named},pendingOnly:true).SetEquals(faces.Skip(1).Select(f=>f.ImageId)),
@@ -183,6 +183,13 @@ internal static class FacePersonOperationsTests
         var filter=new FacePersonFilter(db);
         Check(filter.Letters(false).ContainsKey("A")&&filter.Letters(true).ContainsKey("M"),
             "Given/family name directory");
+        var portraitRegister=new PersonRegister(db);
+        var portraitPage=portraitRegister.PortraitChoices(named,0,2);
+        Check(portraitPage.Count==2&&portraitRegister.PortraitChoices(named,portraitPage[^1].ImageId,24).Count==2,
+            "Title picker pages only confirmed images without duplicates");
+        var chosen=portraitRegister.PortraitChoices(named,0,24).Last().ImageId;
+        Check(portraitRegister.SetPortrait(named,chosen)&&portraitRegister.ReadPortrait(named)?.ImageId==chosen,
+            "Title picker persists the explicitly chosen portrait");
         var tile=filter.Page("M",true,0).Single();
         Check(tile.PersonId==named&&tile.ImageCount==4&&tile.DisplayName=="Meyer, Anna",
             "Representative and count for recognized images");

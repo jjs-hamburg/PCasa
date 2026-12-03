@@ -69,8 +69,39 @@ internal static class CardDavClientTests
         // Empty REPORT is not proof of an empty address book.
         handler.Steps.Enqueue(r=>Reply(HttpStatusCode.MultiStatus,"<d:multistatus xmlns:d='DAV:'/>"));
         handler.Steps.Enqueue(r=>{Check(r.Method.Method=="PROPFIND","fallback collection listing");return Reply(HttpStatusCode.MultiStatus,Multi("/books/user/main/a.vcf","<d:getcontenttype>text/vcard</d:getcontenttype>"));});
-        handler.Steps.Enqueue(r=>{Check(r.Method==HttpMethod.Get,"fallback vCard GET");return Reply(HttpStatusCode.OK,original.VCard,original.ETag);});
-        Check((await client.ReadContactsAsync(book.Uri)).Single().Uri==original.Uri,"Fallback reads contact resources");
+        handler.Steps.Enqueue(r=>{
+            Check(r.Method.Method=="REPORT"&&r.Content!.ReadAsStringAsync().GetAwaiter().GetResult().Contains("addressbook-multiget"),"fallback multiget");
+            return Reply(HttpStatusCode.MultiStatus,Multi("/books/user/main/a.vcf","<d:getetag>&quot;v1&quot;</d:getetag><c:address-data>BEGIN:VCARD\nVERSION:3.0\nFN:Anna\nEND:VCARD</c:address-data>"));
+        });
+        Check((await client.ReadContactsAsync(book.Uri)).Single().Uri==original.Uri,"Fallback reads contact resources in batches");
+        // When the server rejects REPORT, only the missing resource is fetched.
+        handler.Steps.Enqueue(r=>Reply(HttpStatusCode.MethodNotAllowed));
+        handler.Steps.Enqueue(r=>Reply(HttpStatusCode.MultiStatus,Multi("/books/user/main/a.vcf","<d:getcontenttype>text/vcard</d:getcontenttype>")));
+        handler.Steps.Enqueue(r=>Reply(HttpStatusCode.MethodNotAllowed));
+        handler.Steps.Enqueue(r=>{Check(r.Method==HttpMethod.Get,"bounded compatibility GET");return Reply(HttpStatusCode.OK,original.VCard,original.ETag);});
+        Check((await client.ReadContactsAsync(book.Uri)).Single().Uri==original.Uri,"Unsupported REPORT remains readable");
+
+        // Test a book containing several resources, but download at most one
+        // sample vCard. The connection test must never issue a full REPORT.
+        var probeHandler=new Handler();
+        using var probeClient=new CardDavClient(book.Uri,"user","secret",probeHandler);
+        probeHandler.Steps.Enqueue(r=>{
+            Check(r.Method.Method=="PROPFIND"&&r.Headers.GetValues("Depth").Single()=="0","probe discovery");
+            return Reply(HttpStatusCode.MultiStatus,Multi("/books/user/main/","<d:resourcetype><d:collection/><c:addressbook/></d:resourcetype><d:displayname>Personal</d:displayname>"));
+        });
+        probeHandler.Steps.Enqueue(r=>{
+            Check(r.Method.Method=="PROPFIND"&&r.Headers.GetValues("Depth").Single()=="1","probe lists only member metadata");
+            return Reply(HttpStatusCode.MultiStatus,Multi("/books/user/main/a.vcf","<d:getcontenttype>text/vcard</d:getcontenttype>") .Replace("</d:multistatus>",
+                "<d:response><d:href>/books/user/main/extensionless</d:href><d:propstat><d:prop><d:getetag>&quot;v2&quot;</d:getetag></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response></d:multistatus>"));
+        });
+        probeHandler.Steps.Enqueue(r=>{Check(r.Method==HttpMethod.Get,"probe reads only one sample");return Reply(HttpStatusCode.OK,original.VCard,original.ETag);});
+        var probe=await probeClient.TestConnectionAsync();
+        Check(probe.Books.Count==1&&probe.ResourceCount==2&&probeHandler.Calls==3&&probeHandler.Steps.Count==0,"Connection test never downloads all contacts");
+        using var cancelled=new CancellationTokenSource();
+        cancelled.Cancel();
+        try{await probeClient.TestConnectionAsync(token:cancelled.Token);throw new Exception("cancelled connection test completed");}
+        catch(OperationCanceledException){}
+        Check(probeHandler.Calls==3,"Cancelled probe does not send requests");
         var updated="BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Anna Meyer\r\nEND:VCARD\r\n";
         handler.Steps.Enqueue(r=>
         {

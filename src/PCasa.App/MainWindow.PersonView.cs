@@ -62,8 +62,16 @@ public partial class MainWindow
             if(PersonOverviewTab.IsChecked==true)
             {
                 var header=new DockPanel{LastChildFill=true,Margin=new Thickness(0,0,0,18)};
-                var portrait=new Image{Width=144,Height=192,Stretch=Stretch.Uniform,Margin=new Thickness(0,0,20,0)};
-                DockPanel.SetDock(portrait,Dock.Left);header.Children.Add(portrait);
+                var portrait=new Image{Stretch=Stretch.Uniform};
+                var portraitPlaceholder=new TextBlock{Text=UiLanguage.T("Titelbild auswählen"),TextWrapping=TextWrapping.Wrap,
+                    VerticalAlignment=VerticalAlignment.Center,TextAlignment=TextAlignment.Center,Margin=new Thickness(8)};
+                var portraitFrame=new Grid();portraitFrame.Children.Add(portrait);portraitFrame.Children.Add(portraitPlaceholder);
+                var portraitButton=new Button{Width=144,Height=192,Content=portraitFrame,Padding=new Thickness(2),
+                    HorizontalContentAlignment=HorizontalAlignment.Stretch,VerticalContentAlignment=VerticalAlignment.Stretch,
+                    Cursor=System.Windows.Input.Cursors.Hand,Margin=new Thickness(0,0,20,0)};
+                System.Windows.Automation.AutomationProperties.SetName(portraitButton,UiLanguage.T("Titelbild auswählen"));
+                portraitButton.Click+=async (_,_)=>await ChoosePersonTitleImageAsync(id.Value,details.Tag);
+                DockPanel.SetDock(portraitButton,Dock.Left);header.Children.Add(portraitButton);
                 var identity=new StackPanel();header.Children.Add(identity);
                 identity.Children.Add(new TextBlock{Text=details.Tag,FontSize=26,FontWeight=FontWeights.SemiBold,TextWrapping=TextWrapping.Wrap});
                 var counts=new TextBlock{Margin=new Thickness(0,8,0,0)};identity.Children.Add(counts);
@@ -91,7 +99,7 @@ public partial class MainWindow
                 if(token.IsCancellationRequested)return;
                 counts.Text=string.Format(UiLanguage.T("{0} Fotos"),photoCount);
                 portrait.Source=bitmap;
-                if(bitmap is null)portrait.Visibility=Visibility.Collapsed;
+                portraitPlaceholder.Visibility=bitmap is null?Visibility.Visible:Visibility.Collapsed;
                 await Task.WhenAll(cardWork,gedWork);
                 async Task PopulateCardAsync()
                 {
@@ -248,6 +256,14 @@ public partial class MainWindow
         }
         await RefreshPersonViewAsync();
     }
+    private async Task ChoosePersonTitleImageAsync(long personId,string name)
+    {
+        if(CurrentPersonViewId!=personId)return;
+        var picker=new PersonPortraitPickerWindow(_database,personId,name){Owner=this};
+        if(picker.ShowDialog()==true&&picker.SelectedImageId is long imageId&&CurrentPersonViewId==personId)
+            await SetPersonTitleImageAsync(personId,imageId);
+    }
+
     private async Task ShowPersonTitleActionAsync(ContextMenu menu,MenuItem item,long personId,long imageId)
     {
         try

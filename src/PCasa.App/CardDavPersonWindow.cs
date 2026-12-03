@@ -65,8 +65,7 @@ internal sealed class CardDavPersonWindow : Window
         _list.SelectionChanged+=(_,_)=>Sync();
         Loaded+=async (_,_)=>await RunAsync(()=>LoadAsync(false));
         _list.MouseDoubleClick+=async (_,_)=>{if(_linkButton.IsEnabled)await RunAsync(LinkAsync);};
-        Closing+=(_,e)=>{if(_busy)e.Cancel=true;};
-        Closed+=(_,_)=>{_closed=true;_lifetime.Cancel();_lifetime.Dispose();};
+        Closed+=async (_,_)=>{_closed=true;await _lifetime.CancelAsync();};
         Sync();
     }
 
@@ -101,25 +100,30 @@ internal sealed class CardDavPersonWindow : Window
         if(_busy||_closed)return;
         _busy=true;Sync();
         try{await run();}
-        catch(OperationCanceledException)when(_lifetime.IsCancellationRequested){}
+        catch(OperationCanceledException)when(_closed||_lifetime.IsCancellationRequested){}
         catch(CardDavClient.ConflictException)
         {
-            PcasaDialog.Show(this,UiLanguage.T("Der Kontakt wurde auf dem Server geändert. Bitte erneut laden."),
-                "CardDAV",MessageBoxButton.OK,MessageBoxImage.Warning);
+            if(!_closed)_status.Text=UiLanguage.T("Der Kontakt wurde auf dem Server geändert. Bitte erneut laden.");
         }
         catch(Exception ex)
         {
             // Never log vCard data, request URIs, or credentials.
             PCasaDiagnostics.Write("CardDAV.Person",new InvalidOperationException(ex.GetType().Name));
-            _status.Text=UiLanguage.T("CardDAV-Vorgang fehlgeschlagen.")+" "+CardDavSourceCache.ErrorText(ex);
+            if(!_closed)_status.Text=UiLanguage.T("CardDAV-Vorgang fehlgeschlagen.")+" "+CardDavSourceCache.ErrorText(ex);
         }
         finally{_busy=false;Sync();}
     }
 
     private async Task LoadAsync(bool refresh=false)
     {
+        if(_closed)return;
         _status.Text=UiLanguage.T("Kontakte werden geladen …");
-        _snapshot=await CardDavSourceCache.ReadAsync(_settings,refresh,_lifetime.Token);
+        var token=_lifetime.Token;
+        using var deadline=CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(CardDavClient.ContactReadTimeout);
+        var readToken=deadline.Token;
+        _snapshot=await Task.Run(()=>CardDavSourceCache.ReadAsync(_settings,refresh,readToken),readToken).WaitAsync(readToken);
+        if(_closed)return;
         _contacts.Clear();_contacts.AddRange(_snapshot.Entries.Select(e=>new Choice(e)));
         _status.Text=string.Format(UiLanguage.T("Kontakte geladen: {0}; nicht lesbar oder mehrdeutig: {1}."),_snapshot.Entries.Length,_snapshot.Skipped);
         if(_link is null&&_search.Text.Length==0&&!refresh)_search.Text=_person.Tag;
@@ -146,14 +150,17 @@ internal sealed class CardDavPersonWindow : Window
         if(LinkedChoice is not { } choice)return;
         using var client=_settings.Connect();
         var current=await client.GetAsync(choice.Contact.Uri,_lifetime.Token);
+        if(_closed)return;
         var card=CardDavVCard.Parse(current.VCard);
         if(CardDavSourceCache.Identity(current,card)!=_link?.ExternalId)throw new InvalidOperationException("Contact identity changed.");
         var editor=new CardDavContactEditor(card,_person){Owner=this};
         if(editor.ShowDialog()!=true)return;
         var edited=editor.Result!;
         if(edited==card.Edit(new Dictionary<int,string>()))return;
-        await client.UpdateAsync(current,edited,_lifetime.Token);
-        await LoadAsync(true);
+        // A user-authorized conditional PUT is not cancelled on dialog close.
+        try{await client.UpdateAsync(current,edited,CancellationToken.None);}
+        finally{CardDavSourceCache.Invalidate();}
+        if(!_closed)await LoadAsync(true);
     }
 
     private async Task CreateAsync()
@@ -161,13 +168,15 @@ internal sealed class CardDavPersonWindow : Window
         var editor=new CardDavContactEditor(null,_person){Owner=this};
         if(editor.ShowDialog()!=true)return;
         using var client=_settings.Connect();
-        var result=await client.CreateAsync(_settings.BookUri,editor.Result!,_lifetime.Token);
+        CardDavClient.Contact result;
+        try{result=await client.CreateAsync(_settings.BookUri,editor.Result!,CancellationToken.None);}
+        finally{CardDavSourceCache.Invalidate();}
         var card=CardDavVCard.Parse(result.VCard);
         if(string.IsNullOrWhiteSpace(card.Uid))throw new InvalidOperationException("Created contact has no UID.");
         var link=new PersonRegister.Link("carddav",_settings.SourceKey,card.Uid);
         await _writeLink(link,false);
         _link=link;
-        _search.Clear();await LoadAsync(true);
+        if(!_closed){_search.Clear();await LoadAsync(true);}
     }
 }
 

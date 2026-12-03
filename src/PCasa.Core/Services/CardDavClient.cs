@@ -1,4 +1,5 @@
 using System.Net;
+using System.Diagnostics;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Xml;
@@ -15,15 +16,18 @@ public sealed class CardDavClient : IDisposable
     private readonly HttpClient _http;
     private readonly Uri _origin;
     private readonly string _user,_password;
+    private readonly Action<string>? _diagnostics;
+    public static readonly TimeSpan ConnectionTestTimeout=TimeSpan.FromSeconds(15);
+    public static readonly TimeSpan ContactReadTimeout=TimeSpan.FromSeconds(90);
     public sealed record AddressBook(Uri Uri,string Name);
     public sealed record Contact(Uri Uri,string? ETag,string VCard);
     public sealed class ConflictException():IOException("The CardDAV contact has changed on the server.") { }
     public sealed class ProtocolException(string message):IOException(message) { }
 
-    public CardDavClient(Uri endpoint,string user,string password,HttpMessageHandler? handler=null)
+    public CardDavClient(Uri endpoint,string user,string password,HttpMessageHandler? handler=null,Action<string>? diagnostics=null)
     {
         ValidateEndpoint(endpoint);
-        _origin=endpoint;_user=user;_password=password;
+        _origin=endpoint;_user=user;_password=password;_diagnostics=diagnostics;
         _http=new HttpClient(handler??new HttpClientHandler
         {
             AllowAutoRedirect=false,
@@ -66,7 +70,18 @@ public sealed class CardDavClient : IDisposable
             if(depth is not null)request.Headers.TryAddWithoutValidation("Depth",depth);
             if(match is not null)request.Headers.TryAddWithoutValidation("If-Match",match);
             if(create)request.Headers.TryAddWithoutValidation("If-None-Match","*");
-            var response=await _http.SendAsync(request,HttpCompletionOption.ResponseContentRead,token).ConfigureAwait(false);
+            var clock=Stopwatch.StartNew();
+            HttpResponseMessage response;
+            try
+            {
+                response=await _http.SendAsync(request,HttpCompletionOption.ResponseContentRead,token).ConfigureAwait(false);
+                _diagnostics?.Invoke($"HTTP {method.Method} depth={depth??"-"} status={(int)response.StatusCode} elapsedMs={clock.ElapsedMilliseconds}");
+            }
+            catch(Exception ex)
+            {
+                _diagnostics?.Invoke($"HTTP {method.Method} depth={depth??"-"} failure={ex.GetType().Name} elapsedMs={clock.ElapsedMilliseconds}");
+                throw;
+            }
             if((int)response.StatusCode is 301 or 302 or 307 or 308 && response.Headers.Location is { } location)
             {
                 response.Dispose();
@@ -152,36 +167,122 @@ public sealed class CardDavClient : IDisposable
             .DistinctBy(b=>b.Uri).OrderBy(b=>b.Name,StringComparer.CurrentCultureIgnoreCase).ToArray();
     }
 
-    public async Task<IReadOnlyList<Contact>> ReadContactsAsync(Uri book,CancellationToken token=default)
+    private async Task<Uri[]> ListContactResourcesAsync(Uri book,CancellationToken token)
     {
-        var query=new XElement(Card+"addressbook-query",
-            new XElement(Dav+"prop",new XElement(Dav+"getetag"),new XElement(Card+"address-data")),
-            new XElement(Card+"filter"));
-        var doc=await XmlAsync(new HttpMethod("REPORT"),Checked(book),query,"1",token).ConfigureAwait(false);
+        var listing=await Find(book,"1",token,Dav+"resourcetype",Dav+"getcontenttype",Dav+"getetag").ConfigureAwait(false);
+        var resources=new HashSet<Uri>();
+        var memberBase=new UriBuilder(Checked(book)){Path=book.AbsolutePath.TrimEnd('/')+"/",Query=""}.Uri;
+        foreach(var r in Responses(listing))
+        {
+            token.ThrowIfCancellationRequested();
+            if(Href(r) is not { } href)continue;
+            var uri=Resolve(memberBase,href);
+            if(uri.AbsolutePath.TrimEnd('/')==book.AbsolutePath.TrimEnd('/')||
+                Property(r,Dav+"resourcetype")?.Element(Dav+"collection") is not null)continue;
+            var type=(string?)Property(r,Dav+"getcontenttype");
+            // Some CardDAV servers expose extensionless member resources and
+            // omit content-type; an ETag on a non-collection is sufficient.
+            if(uri.AbsolutePath.EndsWith(".vcf",StringComparison.OrdinalIgnoreCase)||
+                type?.Contains("vcard",StringComparison.OrdinalIgnoreCase)==true||
+                Property(r,Dav+"getetag") is not null||Property(r,Dav+"resourcetype") is not null)resources.Add(uri);
+        }
+        _diagnostics?.Invoke($"PROPFIND member resources={resources.Count}");
+        return resources.ToArray();
+    }
+
+    // One bounded operation: discover, list lightweight resource metadata
+    // and read at most one contact, never download the whole address book.
+    public async Task<(IReadOnlyList<AddressBook> Books,int ResourceCount)> TestConnectionAsync(Uri? preferred=null,CancellationToken token=default)
+    {
+        using var deadline=CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(ConnectionTestTimeout);
+        var ct=deadline.Token;
+        var clock=Stopwatch.StartNew();
+        var books=await DiscoverAsync(ct).ConfigureAwait(false);
+        if(books.Count==0)return (books,0);
+        var book=books.FirstOrDefault(b=>b.Uri==preferred)??books[0];
+        var resources=await ListContactResourcesAsync(book.Uri,ct).ConfigureAwait(false);
+        if(resources.Length>0)
+        {
+            var sample=await GetAsync(resources[0],ct).ConfigureAwait(false);
+            if(!sample.VCard.TrimStart().StartsWith("BEGIN:VCARD",StringComparison.OrdinalIgnoreCase))
+                throw new ProtocolException("CardDAV sample is not a vCard.");
+        }
+        _diagnostics?.Invoke($"Connection test books={books.Count} resources={resources.Length} elapsedMs={clock.ElapsedMilliseconds}");
+        return (books,resources.Length);
+    }
+
+    private List<Contact> ExtractContacts(XDocument doc,Uri book,CancellationToken token)
+    {
         var contacts=new List<Contact>();
+        var memberBase=new UriBuilder(Checked(book)){Path=book.AbsolutePath.TrimEnd('/')+"/",Query=""}.Uri;
         foreach(var r in Responses(doc))
         {
             token.ThrowIfCancellationRequested();
             var card=(string?)Property(r,Card+"address-data");
-            if(card is null||Href(r) is not { } href)continue;
-            contacts.Add(new(Resolve(book,href),(string?)Property(r,Dav+"getetag"),card));
+            if(string.IsNullOrWhiteSpace(card)||Href(r) is not { } href)continue;
+            contacts.Add(new(Resolve(memberBase,href),(string?)Property(r,Dav+"getetag"),card));
         }
-        // Some servers omit address-data for an empty REPORT filter.
+        return contacts;
+    }
+
+    private static bool UnsupportedReport(ProtocolException ex)=>
+        ex.Message is "CardDAV HTTP 400." or "CardDAV HTTP 403." or "CardDAV HTTP 405." or
+            "CardDAV HTTP 415." or "CardDAV HTTP 422." or "CardDAV HTTP 501.";
+
+    public async Task<IReadOnlyList<Contact>> ReadContactsAsync(Uri book,CancellationToken token=default)
+    {
+        using var deadline=CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(ContactReadTimeout);
+        var ct=deadline.Token;
+        var clock=Stopwatch.StartNew();
+        var query=new XElement(Card+"addressbook-query",
+            new XElement(Dav+"prop",new XElement(Dav+"getetag"),new XElement(Card+"address-data")),
+            new XElement(Card+"filter",new XElement(Card+"prop-filter",new XAttribute("name","FN"))));
+        var contacts=new Dictionary<Uri,Contact>();
+        try
+        {
+            var doc=await XmlAsync(new HttpMethod("REPORT"),Checked(book),query,"1",ct).ConfigureAwait(false);
+            foreach(var c in ExtractContacts(doc,book,ct))contacts[c.Uri]=c;
+        }
+        catch(ProtocolException ex)when(UnsupportedReport(ex))
+        { _diagnostics?.Invoke("addressbook-query unsupported; using member listing"); }
+        _diagnostics?.Invoke($"addressbook-query contacts={contacts.Count}");
+        // Use the advertised member list when the query returned no cards.
+        // Batch multiget instead of issuing one sequential GET per resource.
         if(contacts.Count==0)
         {
-            var listing=await Find(book,"1",token,Dav+"resourcetype",Dav+"getcontenttype",Dav+"getetag").ConfigureAwait(false);
-            foreach(var r in Responses(listing))
+            var resources=await ListContactResourcesAsync(book,ct).ConfigureAwait(false);
+            bool multigetSupported=true;
+            foreach(var batch in resources.Chunk(50))
             {
-                token.ThrowIfCancellationRequested();
-                if(Href(r) is not { } href)continue;
-                var uri=Resolve(book,href);
-                if(uri==book||Property(r,Dav+"resourcetype")?.Element(Dav+"collection") is not null)continue;
-                var type=(string?)Property(r,Dav+"getcontenttype");
-                if(!uri.AbsolutePath.EndsWith(".vcf",StringComparison.OrdinalIgnoreCase)&&type?.Contains("vcard",StringComparison.OrdinalIgnoreCase)!=true)continue;
-                contacts.Add(await GetAsync(uri,token).ConfigureAwait(false));
+                ct.ThrowIfCancellationRequested();
+                if(multigetSupported)
+                {
+                    var multiget=new XElement(Card+"addressbook-multiget",
+                        new XElement(Dav+"prop",new XElement(Dav+"getetag"),new XElement(Card+"address-data")),
+                        batch.Select(uri=>new XElement(Dav+"href",uri.PathAndQuery)));
+                    try
+                    {
+                        var doc=await XmlAsync(new HttpMethod("REPORT"),Checked(book),multiget,"1",ct).ConfigureAwait(false);
+                        foreach(var c in ExtractContacts(doc,book,ct))
+                            if(batch.Contains(c.Uri))contacts[c.Uri]=c;
+                    }
+                    catch(ProtocolException ex)when(UnsupportedReport(ex))
+                    {multigetSupported=false;_diagnostics?.Invoke("addressbook-multiget unsupported; using bounded GET fallback");}
+                }
+                var missing=batch.Where(uri=>!contacts.ContainsKey(uri)).ToArray();
+                _diagnostics?.Invoke($"multiget requested={batch.Length} missing={missing.Length}");
+                // Compatibility fallback, bounded concurrency and one global deadline.
+                foreach(var group in missing.Chunk(6))
+                {
+                    var fetched=await Task.WhenAll(group.Select(uri=>GetAsync(uri,ct))).ConfigureAwait(false);
+                    foreach(var c in fetched)contacts[c.Uri]=c;
+                }
             }
         }
-        return contacts.DistinctBy(c=>c.Uri).ToArray();
+        _diagnostics?.Invoke($"Contact read contacts={contacts.Count} elapsedMs={clock.ElapsedMilliseconds}");
+        return contacts.Values.ToArray();
     }
 
     public async Task<Contact> GetAsync(Uri uri,CancellationToken token=default)

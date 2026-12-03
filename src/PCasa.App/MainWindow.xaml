@@ -626,11 +626,11 @@
                             </Canvas>
                         </Viewbox>
                     </Button>
-                    <StackPanel Grid.Column="0" Orientation="Horizontal" HorizontalAlignment="Left"
+                    <StackPanel x:Name="WorkspaceModeTabs" Grid.Column="0" Orientation="Horizontal" HorizontalAlignment="Left"
                                 Margin="49,0,0,0" VerticalAlignment="Center">
-                        <RadioButton x:Name="NormalGalleryRadio" GroupName="GalleryWorkspaceMode"
-                                     Content="{loc:Tr Key='Galerie'}" IsChecked="True" Checked="WorkspaceMode_Changed" Margin="0,0,8,0"/>
-                        <RadioButton x:Name="PeopleGalleryRadio" GroupName="GalleryWorkspaceMode"
+                        <RadioButton x:Name="NormalGalleryRadio" Style="{StaticResource PcasaNavigationTabStyle}" GroupName="GalleryWorkspaceMode"
+                                     Content="{loc:Tr Key='Galerie'}" IsChecked="True" Checked="WorkspaceMode_Changed" Margin="0,0,1,0"/>
+                        <RadioButton x:Name="PeopleGalleryRadio" Style="{StaticResource PcasaNavigationTabStyle}" GroupName="GalleryWorkspaceMode"
                                      Content="{loc:Tr Key='Personen'}" Checked="WorkspaceMode_Changed"/>
                     </StackPanel>
                     <StackPanel x:Name="FolderViewModeChoices" Grid.Column="0"
@@ -958,9 +958,9 @@
                     </Grid.RowDefinitions>
                     <StackPanel Grid.Row="0" Margin="7,3,7,0">
                         <StackPanel x:Name="PeopleSidebarChoices" Orientation="Horizontal" Visibility="Collapsed" Margin="0,0,0,4">
-                            <RadioButton x:Name="PeopleFoldersRadio" GroupName="PeopleSidebarMode" Content="{loc:Tr Key='Ordner'}"
-                                         IsChecked="True" Checked="PeopleSidebar_Changed" Margin="0,0,10,0"/>
-                            <RadioButton x:Name="PeopleRegisterRadio" GroupName="PeopleSidebarMode" Content="{loc:Tr Key='Register'}" Checked="PeopleSidebar_Changed"/>
+                            <RadioButton x:Name="PeopleFoldersRadio" Style="{StaticResource PcasaNavigationTabStyle}" GroupName="PeopleSidebarMode" Content="{loc:Tr Key='Ordner'}"
+                                         IsChecked="True" Checked="PeopleSidebar_Changed" Margin="0,0,1,0"/>
+                            <RadioButton x:Name="PeopleRegisterRadio" Style="{StaticResource PcasaNavigationTabStyle}" GroupName="PeopleSidebarMode" Content="{loc:Tr Key='Register'}" Checked="PeopleSidebar_Changed"/>
                         </StackPanel>
                         <CheckBox x:Name="OnlyMatchingFoldersCheck" Content="{loc:Tr Key='Nur Ordner mit Treffern'}"
                                   Checked="MatchingFolders_Changed" Unchecked="MatchingFolders_Changed" IsChecked="True"/>
@@ -1694,9 +1694,9 @@
                     <RowDefinition Height="*"/>
                 </Grid.RowDefinitions>
                 <StackPanel x:Name="PersonViewTabs" Orientation="Horizontal" Visibility="Collapsed" Margin="4,2,4,2">
-                    <RadioButton x:Name="PersonOverviewTab" Content="{loc:Tr Key='Personenübersicht'}" GroupName="PersonViewTab" Margin="4" Checked="PersonViewTab_Changed"/>
-                    <RadioButton x:Name="PersonPhotosTab" Content="{loc:Tr Key='Fotos'}" GroupName="PersonViewTab" Margin="4" IsChecked="True" Checked="PersonViewTab_Changed"/>
-                    <RadioButton x:Name="PersonFamilyTab" Content="GEDCOM" GroupName="PersonViewTab" Margin="4" Visibility="Collapsed" Checked="PersonViewTab_Changed"/>
+                    <RadioButton x:Name="PersonOverviewTab" Style="{StaticResource PcasaNavigationTabStyle}" Content="{loc:Tr Key='Personenübersicht'}" GroupName="PersonViewTab" Margin="0,0,1,0" Checked="PersonViewTab_Changed"/>
+                    <RadioButton x:Name="PersonPhotosTab" Style="{StaticResource PcasaNavigationTabStyle}" Content="{loc:Tr Key='Fotos'}" GroupName="PersonViewTab" Margin="0,0,1,0" IsChecked="True" Checked="PersonViewTab_Changed"/>
+                    <RadioButton x:Name="PersonFamilyTab" Style="{StaticResource PcasaNavigationTabStyle}" Content="GEDCOM" GroupName="PersonViewTab" Margin="0,0,1,0" Visibility="Collapsed" Checked="PersonViewTab_Changed"/>
                 </StackPanel>
                 <Grid Grid.Row="1" SizeChanged="BrowseGalleryViewport_SizeChanged">
                     <Grid.RowDefinitions>

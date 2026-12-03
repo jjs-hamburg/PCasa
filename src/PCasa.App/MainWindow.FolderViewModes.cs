@@ -125,7 +125,18 @@ public partial class MainWindow
         var width = visible && FolderSidebarPanel.ActualWidth > 0
             ? FolderSidebarPanel.ActualWidth
             : 190;
-        SearchFolderToolbarColumn.Width = new GridLength(Math.Max(visible?270:190,width));
+        double required=visible?270:210;
+        if(WorkspaceModeTabs is not null)
+        {
+            // Reserve actual tab and mode-button widths, including their
+            // margins, rather than allowing them to overlap at narrow panes.
+            var unconstrained=new Size(double.PositiveInfinity,double.PositiveInfinity);
+            WorkspaceModeTabs.Measure(unconstrained);
+            FolderViewModeChoices.Measure(unconstrained);
+            required=Math.Max(required,WorkspaceModeTabs.DesiredSize.Width+
+                FolderViewModeChoices.DesiredSize.Width+4);
+        }
+        SearchFolderToolbarColumn.Width = new GridLength(Math.Max(required,width));
     }
 
     private void PopulateFlatFolderList(

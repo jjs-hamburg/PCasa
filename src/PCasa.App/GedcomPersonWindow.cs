@@ -68,8 +68,7 @@ internal sealed class GedcomPersonWindow : Window
         _list.SelectionChanged+=(_,_)=>{ShowDetails();Sync();};
         Loaded+=async (_,_)=>await RunAsync(()=>LoadAsync(false));
         _list.MouseDoubleClick+=async (_,_)=>{if(_linkButton.IsEnabled)await RunAsync(LinkAsync);};
-        Closed+=(_,_)=>{_closed=true;_lifetime.Cancel();};
-        Closing+=(_,e)=>{if(_busy)e.Cancel=true;};
+        Closed+=async (_,_)=>{_closed=true;await _lifetime.CancelAsync();};
         Sync();
     }
 

@@ -333,6 +333,58 @@
         <Style TargetType="RadioButton">
             <Setter Property="Foreground" Value="{DynamicResource PcasaTextBrush}" />
         </Style>
+        <!-- Keep RadioButton keyboard/group semantics, but render navigation
+             as connected tabs. Selected state has weight and a thick underline,
+             not color alone. Slideshow and unrelated radio groups are untouched. -->
+        <Style x:Key="PcasaNavigationTabStyle" TargetType="RadioButton">
+            <Setter Property="Foreground" Value="{DynamicResource PcasaMutedTextBrush}"/>
+            <Setter Property="Background" Value="{DynamicResource PcasaTopBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource PcasaDividerBrush}"/>
+            <Setter Property="Padding" Value="10,4"/>
+            <Setter Property="MinHeight" Value="30"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="HorizontalContentAlignment" Value="Center"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RadioButton">
+                        <Border x:Name="Frame" Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1,1,1,1"
+                                CornerRadius="5,5,0,0" SnapsToDevicePixels="True">
+                            <Grid>
+                                <ContentPresenter x:Name="Caption" Margin="{TemplateBinding Padding}"
+                                    HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                    VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
+                                    RecognizesAccessKey="True"/>
+                                <Border x:Name="Indicator" Height="3" VerticalAlignment="Bottom"
+                                    Background="{DynamicResource PcasaAccentBrush}" Visibility="Collapsed"/>
+                            </Grid>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Frame" Property="Background" Value="{DynamicResource PcasaHoverBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Frame" Property="Background" Value="{DynamicResource PcasaPanelAltBrush}"/>
+                                <Setter Property="Foreground" Value="{DynamicResource PcasaTextBrush}"/>
+                                <Setter Property="FontWeight" Value="SemiBold"/>
+                                <Setter TargetName="Indicator" Property="Visibility" Value="Visible"/>
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource PcasaAccentBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Frame" Property="Opacity" Value="0.5"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="PcasaNameOrderStyle" TargetType="RadioButton" BasedOn="{StaticResource PcasaNavigationTabStyle}">
+            <Setter Property="MinHeight" Value="25"/>
+            <Setter Property="Padding" Value="8,2"/>
+        </Style>
         <Style TargetType="CheckBox">
             <Setter Property="Foreground" Value="{DynamicResource PcasaTextBrush}" />
         </Style>

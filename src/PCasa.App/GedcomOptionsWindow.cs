@@ -27,7 +27,8 @@ internal sealed class GedcomOptionsWindow : Window
     private readonly Button _ok=new(){MinWidth=85,IsDefault=true};
     private readonly Button _browse=new(){MinWidth=85};
     private readonly CheckBox _enabled=new(){Margin=new Thickness(0,0,0,10)};
-    private bool _busy;
+    private bool _busy,_closed;
+    private readonly CancellationTokenSource _lifetime=new();
     public GedcomOptionsWindow(GedcomSettings? previous)
     {
         Title="GEDCOM";Width=560;SizeToContent=SizeToContent.Height;
@@ -55,12 +56,13 @@ internal sealed class GedcomOptionsWindow : Window
             if(picker.ShowDialog(this)==true)_path.Text=picker.FileName;
         };
         _ok.Click+=async (_,_)=>await SaveAsync();
-        Closing+=(_,e)=>{if(_busy)e.Cancel=true;};
+        Closed+=async (_,_)=>{_closed=true;await _lifetime.CancelAsync();};
         Sync();
     }
 
     private void Sync()
     {
+        if(_closed)return;
         bool enabled=_enabled.IsChecked==true;
         _enabled.IsEnabled=!_busy;_path.IsEnabled=_browse.IsEnabled=enabled&&!_busy;
         _ok.IsEnabled=!_busy&&(!enabled||_path.Text.Trim().Length>0);
@@ -77,15 +79,18 @@ internal sealed class GedcomOptionsWindow : Window
             {
                 var path=Path.GetFullPath(_path.Text.Trim());
                 // Validate explicitly before replacing the configured source.
-                await Task.Run(()=>GedcomDocument.ReadFile(path));
+                var token=_lifetime.Token;
+                await Task.Run(()=>GedcomDocument.ReadFile(path,token),token).WaitAsync(token);
+                if(_closed)return;
                 new GedcomSettings(path).Save();
             }
             _busy=false;DialogResult=true;
         }
+        catch(OperationCanceledException)when(_closed){}
         catch(Exception ex)
         {
             PCasaDiagnostics.Write("GEDCOM.Options",new InvalidOperationException(ex.GetType().Name));
-            PcasaDialog.Show(this,UiLanguage.T("GEDCOM-Datei konnte nicht gelesen werden."),
+            if(!_closed)PcasaDialog.Show(this,UiLanguage.T("GEDCOM-Datei konnte nicht gelesen werden."),
                 "GEDCOM",MessageBoxButton.OK,MessageBoxImage.Error);
         }
         finally{_busy=false;Sync();}

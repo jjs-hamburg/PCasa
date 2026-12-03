@@ -280,8 +280,10 @@ internal sealed class PersonRegisterPanel : UserControl
         DockPanel.SetDock(header,Dock.Top);
         root.Children.Add(header);
         var order=new StackPanel { Orientation=Orientation.Horizontal, Margin=new Thickness(0,0,0,6) };
-        var first=new RadioButton { Content=UiLanguage.T("Vorname"),GroupName="FaceNameOrder",IsChecked=!byFamily,Margin=new Thickness(0,0,12,0) };
+        var first=new RadioButton { Content=UiLanguage.T("Vorname"),GroupName="FaceNameOrder",IsChecked=!byFamily,Margin=new Thickness(0,0,1,0) };
+        first.SetResourceReference(StyleProperty,"PcasaNameOrderStyle");
         var last=new RadioButton { Content=UiLanguage.T("Nachname"),GroupName="FaceNameOrder",IsChecked=byFamily };
+        last.SetResourceReference(StyleProperty,"PcasaNameOrderStyle");
         order.Children.Add(first);order.Children.Add(last);
         if(registryOnly)
         {

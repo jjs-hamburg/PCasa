@@ -171,7 +171,31 @@ internal static class PersonRegisterFlow
         {
             close.Invoke(panel,null);host.Close();
         }
-        Console.WriteLine("PASS: Real register alphabet, known/unknown tiles and selection; original filter retained.");
+        // Simulate an in-progress operation without requiring a network or
+        // a real address book: Closing must not veto an asynchronous read.
+        var assembly=typeof(MainWindow).Assembly;
+        var details=new PersonRegister(db).Read(known)!;
+        var cardSettings=Activator.CreateInstance(assembly.GetType("PCasa.App.Services.CardDavSettings")!,
+            new object[]{"https://contacts.example/dav/","test","unused","https://contacts.example/dav/book/","Test"})!;
+        var gedSettings=Activator.CreateInstance(assembly.GetType("PCasa.App.Services.GedcomSettings")!,
+            new object[]{Path.Combine(root,"test.ged")})!;
+        Func<PersonRegister.Link,bool,Task> write=(_,_)=>Task.CompletedTask;
+        foreach(var (name,settings) in new[]{("CardDavPersonWindow",cardSettings),("GedcomPersonWindow",gedSettings)})
+        {
+            var dialogType=assembly.GetType("PCasa.App."+name)!;
+            var dialog=(Window)Activator.CreateInstance(dialogType,new[]{(object)details,settings,write})!;
+            dialog.Owner=main;
+            var busy=dialogType.GetField("_busy",flags)!;
+            busy.SetValue(dialog,true);
+            bool closed=false;dialog.Closed+=(_,_)=>closed=true;
+            dialog.Show();dialog.Close();
+            if(!closed)
+            {
+                busy.SetValue(dialog,false);dialog.Close();
+                throw new Exception(name+" blocked closing during an active operation.");
+            }
+        }
+        Console.WriteLine("PASS: Real register alphabet, known/unknown tiles and selection; original filter retained; busy person dialogs close.");
     }
 
     private static void PumpUntil(Func<bool> ready,string error)
