@@ -369,6 +369,14 @@ jobs:
                 throw "Setup $mode missing or changed texture $($texture.Name)"
               }
             }
+            # GEDCOM belongs to the personal profile in both installation modes.
+            $gedcomRoot = Join-Path $env:LOCALAPPDATA "PCasa/GEDCOM"
+            if (-not (Test-Path -LiteralPath $gedcomRoot -PathType Container)) {
+              throw "Setup $mode missing personal GEDCOM folder"
+            }
+            $gedcomProbe = Join-Path $gedcomRoot "pcasa-test-family.ged"
+            Set-Content -LiteralPath $gedcomProbe -Value "0 HEAD","1 GEDC","2 VERS 5.5.1","0 TRLR"
+            $gedcomHash = (Get-FileHash -LiteralPath $gedcomProbe -Algorithm SHA256).Hash
             # Simulate an installed legacy default texture. Upgrades must remove
             # retired bundled files without deleting user-supplied textures.
             New-Item -ItemType Directory -Path (Join-Path $target "Texturen") -Force | Out-Null
@@ -389,6 +397,10 @@ jobs:
             $upgrade = Start-Process -FilePath $installer -ArgumentList $args -Wait -PassThru
             if ($upgrade.ExitCode -ne 0) {
               throw "Setup $mode in-place upgrade failed (exit code $($upgrade.ExitCode))"
+            }
+            if (-not (Test-Path -LiteralPath $gedcomProbe) -or
+                (Get-FileHash -LiteralPath $gedcomProbe -Algorithm SHA256).Hash -ne $gedcomHash) {
+              throw "Setup $mode changed or deleted user GEDCOM during upgrade"
             }
             foreach ($legacy in @("hostfxr.dll", "coreclr.dll",
                 "PresentationFramework.dll", "System.Private.CoreLib.dll")) {
@@ -426,6 +438,10 @@ jobs:
             if (-not (Test-Path $personalProbe)) {
               throw "Silent uninstall $mode deleted personal data without explicit consent"
             }
+            if (-not (Test-Path -LiteralPath $gedcomProbe) -or
+                (Get-FileHash -LiteralPath $gedcomProbe -Algorithm SHA256).Hash -ne $gedcomHash) {
+              throw "Silent uninstall $mode changed or deleted user GEDCOM"
+            }
             # Opt-in removal is tested separately, without reusing any
             # real user data: GitHub runners are disposable isolated VMs.
             $reinstall = Start-Process -FilePath $installer -ArgumentList $args -Wait -PassThru
@@ -438,13 +454,29 @@ jobs:
             $remove = Start-Process -FilePath $uninstaller -ArgumentList @(
               "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/PCASAPURGEDATA") -Wait -PassThru
             if ($remove.ExitCode -ne 0) { throw "Opt-in purge $mode failed" }
-            if (Test-Path $personalRoot) {
-              throw "Opt-in purge $mode left the PCasa personal data folder"
+            # Explicit purge removes all other personal PCasa data, but
+            # genealogy source documents are never owned by the application.
+            if (-not (Test-Path -LiteralPath $gedcomProbe) -or
+                (Get-FileHash -LiteralPath $gedcomProbe -Algorithm SHA256).Hash -ne $gedcomHash) {
+              throw "Opt-in purge $mode changed or deleted user GEDCOM"
+            }
+            $remaining = @(Get-ChildItem -LiteralPath $personalRoot -Force |
+              Where-Object { $_.Name -ne "GEDCOM" -or -not $_.PSIsContainer })
+            if ($remaining.Count -ne 0) {
+              throw "Opt-in purge $mode left other personal data: $($remaining.Name -join ', ')"
             }
             if ($mode -eq "ALLUSERS" -and (Test-Path $sharedRoot)) {
               throw "Opt-in purge $mode left the shared PCasa catalog"
             }
-            Write-Host "PASS: $mode install, update, silent retain, opt-in complete purge"
+            Write-Host "PASS: $mode install, update, silent retain, opt-in purge excluding GEDCOM"
+            # Remove only this disposable test fixture between installation modes.
+            Remove-Item -LiteralPath $gedcomProbe -Force
+            if (@(Get-ChildItem -LiteralPath $gedcomRoot -Force).Count -eq 0) {
+              Remove-Item -LiteralPath $gedcomRoot
+            }
+            if (@(Get-ChildItem -LiteralPath $personalRoot -Force).Count -eq 0) {
+              Remove-Item -LiteralPath $personalRoot
+            }
           }
       # Actions artifacts are always ZIP files. Publish only the directly
       # downloadable EXE as a GitHub prerelease after all Windows tests pass.
