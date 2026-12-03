@@ -143,6 +143,9 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
             CREATE TABLE IF NOT EXISTS face_person_portraits (
                 person_id INTEGER PRIMARY KEY REFERENCES face_people(id) ON DELETE CASCADE,
                 image_id INTEGER NOT NULL REFERENCES images(id) ON DELETE CASCADE);
+            CREATE TABLE IF NOT EXISTS person_contact_data (
+                person_id INTEGER PRIMARY KEY REFERENCES face_people(id) ON DELETE CASCADE,
+                revision INTEGER NOT NULL, data TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS face_external_links (
                 person_id INTEGER NOT NULL REFERENCES face_people(id) ON DELETE CASCADE,
                 provider TEXT NOT NULL CHECK(provider IN ('carddav','gedcom')),

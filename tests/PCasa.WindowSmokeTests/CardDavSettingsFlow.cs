@@ -24,6 +24,12 @@ internal static class CardDavSettingsFlow
             var restored=type.GetMethod("Load")!.Invoke(null,new object[]{path})!;
             if((string?)type.GetMethod("ReadPassword")!.Invoke(restored,null)!=password)
                 throw new Exception("CardDAV DPAPI roundtrip failed.");
+            var interval=type.GetProperty("SyncMinutes")!;
+            if((int)interval.GetValue(restored)!=15)throw new Exception("Default interval missing.");
+            interval.SetValue(restored,0);
+            type.GetMethod("Save")!.Invoke(restored,new object[]{path});
+            if((int)interval.GetValue(type.GetMethod("Load")!.Invoke(null,new object[]{path}))!=0)
+                throw new Exception("Disabled interval did not persist.");
             var key=type.GetProperty("SourceKey")!;
             if(!Equals(key.GetValue(settings),key.GetValue(Create(password+"changed"))))
                 throw new Exception("CardDAV identity changed after a password change.");

@@ -22,7 +22,8 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
         long? unknownGroupId=null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tag);
-        tag=tag.Trim();
+        var canonical=PersonName.Validate(tag,givenName,familyName);
+        tag=canonical.Tag;givenName=canonical.Given;familyName=canonical.Family;
         var key=tag.ToUpperInvariant();
         using var db=database.OpenConnection();
         using var tx=db.BeginTransaction();
@@ -59,22 +60,26 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
 
     public bool SetNameParts(long personId,string? givenName,string? familyName)
     {
-        using var db=database.OpenConnection();
-        using var cmd=db.CreateCommand();
-        cmd.CommandText="UPDATE face_people SET given_name=$given,family_name=$family WHERE id=$id AND tag_key IS NOT NULL";
-        cmd.Parameters.AddWithValue("$id",personId);
-        cmd.Parameters.AddWithValue("$given",Clean(givenName));
-        cmd.Parameters.AddWithValue("$family",Clean(familyName));
-        return cmd.ExecuteNonQuery()==1;
+        var tag=PersonName.Compose(givenName,familyName);
+        if(tag.Length==0)return false;
+        RenamePerson(personId,tag,givenName,familyName);return true;
     }
 
     // Global rename and merge keep identities, external links and the
     // normal durable tag intents in one transaction. No source I/O.
     public void RenamePerson(long personId,string tag,string? given,string? family,CancellationToken token=default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(tag);tag=tag.Trim();
         token.ThrowIfCancellationRequested();
         using var db=database.OpenConnection();using var tx=db.BeginTransaction();
+        RenameInTransaction(db,tx,personId,tag,given,family,token);
+        token.ThrowIfCancellationRequested();tx.Commit();
+        database.NotifyFaceMembershipCommitted(new[]{personId});
+    }
+
+    internal static void RenameInTransaction(SqliteConnection db,SqliteTransaction tx,long personId,string tag,string? given,string? family,CancellationToken token)
+    {
+        var canonical=PersonName.Validate(tag,given,family);
+        tag=canonical.Tag;given=canonical.Given;family=canonical.Family;
         RequirePerson(db,tx,personId);
         using var old=Command(db,tx,"SELECT tag FROM face_people WHERE id=$id",("$id",personId));
         var previous=old.ExecuteScalar() as string;
@@ -86,8 +91,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
         using var update=Command(db,tx,"UPDATE face_people SET tag_key=$key,tag=$tag,given_name=$given,family_name=$family WHERE id=$id",
             ("$key",tag.ToUpperInvariant()),("$tag",tag),("$given",Clean(given)),("$family",Clean(family)),("$id",personId));
         update.ExecuteNonQuery();
-        token.ThrowIfCancellationRequested();tx.Commit();
-        database.NotifyFaceMembershipCommitted(new[]{personId});
+        token.ThrowIfCancellationRequested();
     }
 
     public void MergePeople(IReadOnlyCollection<long> sources,long target,CancellationToken token=default)
@@ -103,8 +107,21 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
             token.ThrowIfCancellationRequested();RequirePerson(db,tx,source);
             using var sourceName=Command(db,tx,"SELECT tag FROM face_people WHERE id=$id",("$id",source));
             var previous=sourceName.ExecuteScalar() as string;
+            using(var conflict=Command(db,tx,"""
+                SELECT EXISTS(SELECT 1 FROM face_external_links a JOIN face_external_links b
+                    ON a.provider=b.provider AND a.source_key=b.source_key AND a.external_id<>b.external_id
+                    WHERE a.person_id=$source AND b.person_id=$target)
+                OR EXISTS(SELECT 1 FROM person_contact_data a JOIN person_contact_data b
+                    ON a.data<>b.data WHERE a.person_id=$source AND b.person_id=$target)
+                """,("$source",source),("$target",target)))
+                if(Convert.ToInt64(conflict.ExecuteScalar())!=0)
+                    throw new InvalidOperationException("Personen haben unterschiedliche Kontaktdaten oder Verknüpfungen.");
             if(previous is not null)ReplacePersonTags(db,tx,previous,tag,token);
             using var move=Command(db,tx,"""
+                UPDATE person_contact_data SET person_id=$target WHERE person_id=$source AND
+                    NOT EXISTS(SELECT 1 FROM person_contact_data WHERE person_id=$target);
+                INSERT OR IGNORE INTO face_person_portraits(person_id,image_id)
+                    SELECT $target,image_id FROM face_person_portraits WHERE person_id=$source;
                 INSERT OR IGNORE INTO face_external_links(person_id,provider,source_key,external_id)
                     SELECT $target,provider,source_key,external_id FROM face_external_links WHERE person_id=$source;
                 INSERT OR IGNORE INTO face_rejected_assignments(face_id,person_id)
@@ -126,7 +143,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
 
     private static void ReplacePersonTags(SqliteConnection db,SqliteTransaction tx,string previous,string tag,CancellationToken token)
     {
-        using var read=Command(db,tx,"SELECT image_id,keywords FROM image_tags WHERE keywords<>''");
+        using var read=Command(db,tx,"SELECT t.image_id,t.keywords,i.extension FROM image_tags t JOIN images i ON i.id=t.image_id WHERE t.keywords<>''");
         var edits=new List<(long ImageId,IReadOnlyList<(string Tag,bool Remove)> Edits)>();
         using(var rows=read.ExecuteReader())
         while(rows.Read())
@@ -134,7 +151,11 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
             token.ThrowIfCancellationRequested();
             if(rows.GetString(1).Split(new[]{'\n','\r'},StringSplitOptions.RemoveEmptyEntries|StringSplitOptions.TrimEntries)
                 .Contains(previous,StringComparer.OrdinalIgnoreCase))
+            {
+                if(!TagCatalogOperations.SupportsOriginalTagWrite(rows.GetString(2)))
+                    throw new InvalidOperationException("Personentag kann nicht in allen Originaldateien geändert werden.");
                 edits.Add((rows.GetInt64(0),new[]{(previous,true),(tag,false)}));
+            }
         }
         TagCatalogOperations.QueueTagEdits(db,tx,edits);
     }
@@ -314,7 +335,8 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tag);
         if(images.Count==0||sources.Count==0)throw new InvalidOperationException("No photos selected.");
-        tag=tag.Trim();
+        var canonical=PersonName.Validate(tag,given,family);
+        tag=canonical.Tag;given=canonical.Given;family=canonical.Family;
         using var db=database.OpenConnection();using var tx=db.BeginTransaction();
         using var read=Command(db,tx,"""
             SELECT DISTINCT f.id,f.person_id,f.image_id FROM face_observations f JOIN face_people p ON p.id=f.person_id
@@ -334,7 +356,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
         PersonTagOperations.Set(db,tx,tag,true);
         using var identity=Command(db,tx,"SELECT id FROM face_people WHERE tag_key=$key",("$key",tag.ToUpperInvariant()));
         long target=Convert.ToInt64(identity.ExecuteScalar());
-        using(var name=Command(db,tx,"UPDATE face_people SET given_name=COALESCE(given_name,$given),family_name=COALESCE(family_name,$family) WHERE id=$id",
+        using(var name=Command(db,tx,"UPDATE face_people SET given_name=$given,family_name=$family WHERE id=$id AND given_name IS NULL AND family_name IS NULL",
             ("$given",Clean(given)),("$family",Clean(family)),("$id",target)))name.ExecuteNonQuery();
         foreach(var (face,source,_) in faces)
         {
@@ -389,10 +411,12 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
         using var tx=db.BeginTransaction();
         if(tag is not null)
         {
+            var canonical=PersonName.Validate(tag,given,family);
+            tag=canonical.Tag;given=canonical.Given;family=canonical.Family;
             PersonTagOperations.Set(db,tx,tag,true);
             using var lookup=Command(db,tx,"SELECT id FROM face_people WHERE tag_key=$key",("$key",tag.Trim().ToUpperInvariant()));
             target=Convert.ToInt64(lookup.ExecuteScalar());
-            using var names=Command(db,tx,"UPDATE face_people SET given_name=COALESCE(given_name,$given),family_name=COALESCE(family_name,$family) WHERE id=$id",
+            using var names=Command(db,tx,"UPDATE face_people SET given_name=$given,family_name=$family WHERE id=$id AND given_name IS NULL AND family_name IS NULL",
                 ("$given",Clean(given)),("$family",Clean(family)),("$id",target.Value));
             names.ExecuteNonQuery();
         }

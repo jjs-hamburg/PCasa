@@ -44,13 +44,14 @@ public partial class MainWindow
 
     private void ThumbnailSpacingThumb_DragStarted(object sender, DragStartedEventArgs e)
     {
-        if (!_browseInitialized || _spacingPreviewActive) return;
+        if (!_browseInitialized || _spacingPreviewActive||_gedcomToolbar) return;
         _spacingPreviewActive = true;
         ReflowSpacingPreservingScroll(BrowseSurface.BeginSpacingPreview);
     }
 
     private void ThumbnailSpacingThumb_DragCompleted(object sender, DragCompletedEventArgs e)
     {
+        if(_gedcomToolbar){SaveFooterSettingsNow();return;}
         if (_spacingPreviewActive)
         {
             _spacingPreviewActive = false;
@@ -62,7 +63,8 @@ public partial class MainWindow
     private void ThumbnailSpacingSlider_ValueChanged(
         object sender, RoutedPropertyChangedEventArgs<double> e)
     {
-        if (ThumbnailSpacingSlider is null || !_browseInitialized) return;
+        if (ThumbnailSpacingSlider is null || !_browseInitialized||_switchingGedcomToolbar) return;
+        if(_gedcomToolbar){_appearance.GedcomSpacing=Math.Clamp(e.NewValue,4,70);ScheduleGedcomReflow();ScheduleFooterSettingsSave();return;}
         var spacing = Math.Clamp(e.NewValue, 0, 160);
         if (Math.Abs(_appearance.ThumbnailSpacing - spacing) < 0.01) return;
         _appearance.ThumbnailSpacing = spacing;
@@ -76,7 +78,7 @@ public partial class MainWindow
             {
                 _spacingFrameScheduled = false;
                 if (!_browseInitialized || Dispatcher.HasShutdownStarted) return;
-                ApplySpacingPreservingScroll(ThumbnailSpacingSlider.Value);
+                ApplySpacingPreservingScroll(_appearance.ThumbnailSpacing);
             }), DispatcherPriority.Render);
         }
         if (!_spacingPreviewActive) ScheduleFooterSettingsSave();

@@ -40,6 +40,8 @@ public partial class MainWindow
         public bool TooltipsEnabled { get; set; } = true;
         public double ThumbnailSpacing { get; set; } = 10;
         public double ThumbnailWidth { get; set; } = 190;
+        public double GedcomZoom { get; set; } = 75;
+        public double GedcomSpacing { get; set; } = 12;
         public bool? ShowThumbnailShadows { get; set; }
         public string ThumbnailShadowStrength { get; set; } = "Dezent";
         // New profiles remember the current photo by default. Older
@@ -242,6 +244,7 @@ public partial class MainWindow
         // A running import may still publish/reflow the gallery while waiting.
         SaveGalleryPosition();
         _shutdownStarted = true;
+        StopCardDavSchedule();
         // Freeze new dispatch synchronously. The writer currently inside its
         // original-file transaction will finish and checkpoint, then yield.
         _databaseBackupCancellation?.Cancel();
@@ -663,10 +666,10 @@ public partial class MainWindow
             ApplyFolderStatusMode();
             _appliedFolderStatusMode=_appearance.FolderStatusMode;
         }
-        if (ThumbnailSizeSlider is not null)
+        if (ThumbnailSizeSlider is not null&&!_gedcomToolbar)
             ThumbnailSizeSlider.Value = Math.Clamp(_appearance.ThumbnailWidth, 72, 600);
         _appearance.ThumbnailSpacing = Math.Clamp(_appearance.ThumbnailSpacing, 0, 160);
-        if (ThumbnailSpacingSlider is not null)
+        if (ThumbnailSpacingSlider is not null&&!_gedcomToolbar)
             ThumbnailSpacingSlider.Value = _appearance.ThumbnailSpacing;
         BrowseSurface.SetThumbnailSpacing(_appearance.ThumbnailSpacing);
         }

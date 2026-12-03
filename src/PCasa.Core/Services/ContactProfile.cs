@@ -1,0 +1,57 @@
+using System.Globalization;
+using System.Text.Json;
+
+namespace PCasa.App.Services;
+
+public sealed record ContactValue(string Prefix,string[] Parts);
+public static class ContactProfile
+{
+    public static readonly string[] Groups={"ORG","TITLE","EMAIL","TEL","ADR","URL","BDAY","BIRTHPLACE","DEATHDATE","DEATHPLACE","NOTE"};
+    public static ContactValue[] Get(IReadOnlyDictionary<string,ContactValue[]> values,string key)=>values.TryGetValue(key,out var v)?v:Array.Empty<ContactValue>();
+    public static string Scalar(IReadOnlyDictionary<string,ContactValue[]> values,string key)=>Get(values,key).FirstOrDefault()?.Parts.FirstOrDefault()??"";
+    public static void SetScalar(Dictionary<string,ContactValue[]> values,string key,string text)
+    {
+        if(string.IsNullOrWhiteSpace(text))values.Remove(key);
+        else values[key]=new[]{new ContactValue(Get(values,key).FirstOrDefault()?.Prefix??key,new[]{text.Trim()})};
+    }
+    public static bool Equal(ContactValue[] a,ContactValue[] b)
+        =>a.Length==b.Length&&a.Zip(b).All(p=>p.First.Prefix==p.Second.Prefix&&p.First.Parts.SequenceEqual(p.Second.Parts,StringComparer.Ordinal));
+    public static bool Equal(IReadOnlyDictionary<string,ContactValue[]> a,IReadOnlyDictionary<string,ContactValue[]> b)
+        =>Groups.All(k=>Equal(Get(a,k),Get(b,k)));
+    public static string? ExactGedcomDate(string value)
+        =>DateTime.TryParseExact(value.Trim(),"d MMM yyyy",CultureInfo.InvariantCulture,DateTimeStyles.AllowWhiteSpaces,out var d)?d.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture):null;
+    public static string NormalizeDate(string value)
+    {
+        if(DateTime.TryParseExact(value.Trim(),new[]{"yyyy-MM-dd","yyyyMMdd","dd.MM.yyyy","d MMM yyyy"},CultureInfo.InvariantCulture,DateTimeStyles.None,out var d))
+            return d.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture);
+        return value.Trim();
+    }
+    // Per-property three-way merge. Never discard concurrent edits; only
+    // conflicting groups are held back, unrelated groups still synchronize.
+    public sealed record MergeResult(Dictionary<string,ContactValue[]> Local,Dictionary<string,ContactValue[]> Upload,string[] Conflicts);
+    public static MergeResult Merge(IReadOnlyDictionary<string,ContactValue[]> local,IReadOnlyDictionary<string,ContactValue[]> baseline,
+        IReadOnlyDictionary<string,ContactValue[]> remote,bool initial)
+    {
+        var next=new Dictionary<string,ContactValue[]>();var upload=new Dictionary<string,ContactValue[]>();var conflicts=new List<string>();
+        foreach(var key in Groups)
+        {
+            var l=Get(local,key);var b=Get(baseline,key);var r=Get(remote,key);
+            ContactValue[] chosen;
+            if(initial)
+            {
+                // Initial link never overwrites populated remote data. A
+                // local-only value fills a missing remote field.
+                chosen=r.Length>0?r:l;
+                if(r.Length==0&&l.Length>0)upload[key]=l;
+                if(l.Length>0&&r.Length>0&&!Equal(l,r)){chosen=l;conflicts.Add(key);}
+            }
+            else if(Equal(l,r))chosen=r;
+            else if(Equal(l,b))chosen=r;
+            else if(Equal(r,b)){chosen=l;upload[key]=l;}
+            else {chosen=l;conflicts.Add(key);}
+            if(chosen.Length>0)next[key]=chosen;
+        }
+        return new(next,upload,conflicts.ToArray());
+    }
+    public static string GedcomReceipt(string local,string genealogy)=>JsonSerializer.Serialize(new[]{local,genealogy});
+}

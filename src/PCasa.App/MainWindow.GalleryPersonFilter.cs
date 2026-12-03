@@ -884,7 +884,7 @@ internal sealed class FaceGroupNameWindow : Window
         var suggestions=new ListBox{MaxHeight=220,Margin=new Thickness(0,0,0,8)};
         root.Children.Add(suggestions);
         CancellationTokenSource? load=null;
-        bool applying=false,manualGiven=false,manualFamily=false,updatingNames=false;
+        bool applying=false,updatingNames=false;
         void AcceptSuggestion()
         {
             if(suggestions.SelectedItem is not string value)return;
@@ -906,15 +906,13 @@ internal sealed class FaceGroupNameWindow : Window
             suggestions.ItemsSource=result;suggestions.SelectedIndex=0;
             suggestions.Visibility=result.Count>0?Visibility.Visible:Visibility.Collapsed;
         }
-        _given.TextChanged+=(_,_)=>{if(!updatingNames)manualGiven=true;};
-        _family.TextChanged+=(_,_)=>{if(!updatingNames)manualFamily=true;};
+        void FromParts(){if(updatingNames)return;updatingNames=true;try{_tag.Text=PersonName.Compose(GivenName,FamilyName);}finally{updatingNames=false;}}
+        _given.TextChanged+=(_,_)=>FromParts();_family.TextChanged+=(_,_)=>FromParts();
         _tag.TextChanged+=async (_,_)=>
         {
-            var words=TagName.Split((char[]?)null,StringSplitOptions.RemoveEmptyEntries);
-            updatingNames=true;
-            if(!manualGiven)_given.Text=words.Length>1?string.Join(" ",words.Take(words.Length-1)):words.FirstOrDefault()??"";
-            if(!manualFamily)_family.Text=words.Length>1?words[^1]:"";
-            updatingNames=false;
+            if(updatingNames)return;
+            var parts=PersonName.PartsForTag(TagName);
+            updatingNames=true;_given.Text=parts.Given;_family.Text=parts.Family;updatingNames=false;
             load?.Cancel();load?.Dispose();load=null;
             suggestions.Visibility=Visibility.Collapsed;
             if(applying)return;

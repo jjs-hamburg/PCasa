@@ -12,7 +12,7 @@ public partial class MainWindow
         try
         {
             var dialog=new CardDavOptionsWindow(CardDavSettings.Load()){Owner=this};
-            dialog.ShowDialog();
+            if(dialog.ShowDialog()==true){CardDavSourceCache.Invalidate();ResetCardDavSchedule();_=RefreshPersonViewAsync();}
         }
         catch(Exception ex)
         {
@@ -30,6 +30,8 @@ internal sealed class CardDavOptionsWindow : Window
     private readonly TextBox _user=new();
     private readonly PasswordBox _password=new();
     private readonly ComboBox _books=new(){DisplayMemberPath="Name",MaxDropDownHeight=280};
+    private readonly ComboBox _interval=new(){DisplayMemberPath="Label",SelectedValuePath="Minutes"};
+    private sealed record Interval(int Minutes,string Label);
     private readonly Button _test=new(){MinWidth=120};
     private readonly TextBlock _result=new(){TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,8)};
     private readonly Button _ok=new(){MinWidth=85,IsDefault=true};
@@ -58,6 +60,9 @@ internal sealed class CardDavOptionsWindow : Window
         _test.HorizontalAlignment=HorizontalAlignment.Right;_test.Margin=new Thickness(0,0,0,10);
         root.Children.Add(_test);root.Children.Add(_result);
         Field("Adressbuch",_books);
+        _interval.ItemsSource=new[]{0,1,5,10,15,30,60,120}.Select(i=>new Interval(i,i==0?UiLanguage.T("Deaktiviert"):UiLanguage.Format("{0} Minuten",i))).ToArray();
+        _interval.SelectedValue=previous?.SyncMinutes??15;
+        Field("Synchronisationsintervall",_interval);
         var actions=new DockPanel{Margin=new Thickness(0,4,0,0)};
         _remove.Content=UiLanguage.T("Entfernen");
         DockPanel.SetDock(_remove,Dock.Left);actions.Children.Add(_remove);
@@ -112,7 +117,7 @@ internal sealed class CardDavOptionsWindow : Window
         _enabled.IsEnabled=!busy;
         _url.IsEnabled=_user.IsEnabled=_password.IsEnabled=active&&!busy;
         _test.IsEnabled=active&&!busy&&_url.Text.Trim().Length>0&&_user.Text.Trim().Length>0&&_password.Password.Length>0;
-        _books.IsEnabled=active&&!busy&&_tested;
+        _books.IsEnabled=active&&!busy&&_tested;_interval.IsEnabled=active&&!busy;
         _remove.IsEnabled=!busy;
         _ok.IsEnabled=!busy&&(!active||(_tested&&_books.SelectedItem is CardDavClient.AddressBook));
     }
@@ -168,7 +173,7 @@ internal sealed class CardDavOptionsWindow : Window
         {
             if(_enabled.IsChecked!=true)CardDavSettings.Remove();
             else if(_books.SelectedItem is CardDavClient.AddressBook book)
-                CardDavSettings.Create(_url.Text,_user.Text,_password.Password,book).Save();
+                (CardDavSettings.Create(_url.Text,_user.Text,_password.Password,book) with {SyncMinutes=(int)(_interval.SelectedValue??15)}).Save();
             else return;
             DialogResult=true;
         }

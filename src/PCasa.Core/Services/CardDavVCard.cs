@@ -146,6 +146,73 @@ public sealed class CardDavVCard
         }
     }
 
+    private static string ProfileKey(string name)=>name switch {"X-BIRTHPLACE"=>"BIRTHPLACE","X-DEATHDATE"=>"DEATHDATE","X-DEATHPLACE"=>"DEATHPLACE",_=>name};
+    private static bool UriValue(Line l)=>l.Name=="URL"||l.Prefix.Contains("VALUE=URI",StringComparison.OrdinalIgnoreCase)||l.Name=="TEL"&&l.Value.StartsWith("tel:",StringComparison.OrdinalIgnoreCase);
+    private static bool ProfilePlain(Line l)=>Plain(l)||((l.Name is "TEL" or "URL")&&UriValue(l)&&!l.Prefix.Contains("ENCODING=",StringComparison.OrdinalIgnoreCase)&&!l.Prefix.Contains("CHARSET=",StringComparison.OrdinalIgnoreCase));
+    public Dictionary<string,ContactValue[]> ContactFields()
+    {
+        return _lines.Where(l=>ProfilePlain(l)&&ContactProfile.Groups.Contains(ProfileKey(l.Name),StringComparer.Ordinal))
+            .GroupBy(l=>ProfileKey(l.Name),StringComparer.Ordinal)
+            .ToDictionary(g=>g.Key,g=>g.Select(l=>new ContactValue(l.Prefix,
+                l.Name is "ADR" or "ORG"?Components(l.Value).Select(Unescape).ToArray():
+                new[]{l.Name is "BDAY" or "DEATHDATE" or "X-DEATHDATE"?ContactProfile.NormalizeDate(Unescape(l.Value)):Unescape(l.Value)})).ToArray(),StringComparer.Ordinal);
+    }
+
+    // Replace only explicitly changed groups. Unrecognized or encoded
+    // fields and unrelated vCard parameters remain byte-for-byte intact.
+    public string ApplyContactFields(IReadOnlyDictionary<string,ContactValue[]> changes,string? given=null,string? family=null)
+    {
+        var result=new List<string>();
+        var written=new HashSet<string>(StringComparer.Ordinal);
+        bool hasN=false,hasFn=false;
+        if(given is not null&&family is not null&&_lines.Any(l=>(l.Name is "N" or "FN")&&!Plain(l)))throw new InvalidOperationException("Unsupported encoded contact name.");
+        void WriteGroup(string key)
+        {
+            if(!written.Add(key))return;
+            foreach(var value in changes[key])
+            {
+                var prefix=value.Prefix;
+                var name=prefix.Split(';')[0].Split('.').Last().ToUpperInvariant();
+                if(ProfileKey(name)!=key||prefix.Contains('\r')||prefix.Contains('\n')||Separator(prefix+":")!=prefix.Length)
+                    throw new ArgumentException("Invalid contact field.");
+                // vCard 3 needs the conventional X- extension names.
+                if(_version=="3.0"&&prefix==key&&(key is "BIRTHPLACE" or "DEATHDATE" or "DEATHPLACE"))prefix="X-"+prefix;
+                var scalar=value.Parts.FirstOrDefault()??"";
+                bool uri=key=="URL"||prefix.Contains("VALUE=URI",StringComparison.OrdinalIgnoreCase)||key=="TEL"&&scalar.StartsWith("tel:",StringComparison.OrdinalIgnoreCase);
+                if(uri&&(scalar.Contains('\r')||scalar.Contains('\n')))throw new ArgumentException("Invalid URI.");
+                if(key=="TEL"&&_version=="4.0"&&!uri&&!prefix.Contains("VALUE=",StringComparison.OrdinalIgnoreCase))prefix+=";VALUE=text";
+                var text=key is "ADR" or "ORG"?string.Join(";",value.Parts.Select(Escape)):uri?scalar:Escape(scalar);
+                result.Add(Fold(prefix+":"+text));
+            }
+        }
+        foreach(var line in _lines)
+        {
+            var key=ProfileKey(line.Name);
+            if(changes.ContainsKey(key)&&ProfilePlain(line)){WriteGroup(key);continue;}
+            if(given is not null&&family is not null&&line.Name=="N"&&Plain(line))
+            {
+                hasN=true;var parts=Components(line.Value);while(parts.Count<5)parts.Add("");
+                parts[0]=Escape(family);parts[1]=Escape(given);
+                result.Add(Fold(line.Prefix+":"+string.Join(";",parts)));continue;
+            }
+            if(given is not null&&family is not null&&line.Name=="FN"&&Plain(line))
+            {
+                hasFn=true;result.Add(Fold(line.Prefix+":"+Escape(string.Join(" ",new[]{given,family}.Where(x=>x.Length>0)))));continue;
+            }
+            if(line.Name=="END")
+            {
+                foreach(var field in changes.Keys)WriteGroup(field);
+                if(given is not null&&family is not null)
+                {
+                    if(!hasN)result.Add(Fold("N:"+Escape(family)+";"+Escape(given)+";;;"));
+                    if(!hasFn)result.Add(Fold("FN:"+Escape(string.Join(" ",new[]{given,family}.Where(x=>x.Length>0)))));
+                }
+            }
+            result.Add(line.Raw);
+        }
+        return string.Join("\r\n",result)+"\r\n";
+    }
+
     public string Edit(IReadOnlyDictionary<int,string> edits,string? given=null,string? family=null,
         string? newEmail=null,string? newPhone=null)
     {

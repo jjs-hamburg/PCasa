@@ -127,6 +127,7 @@ public partial class MainWindow
             var state=people?_peopleWorkspaceNavigation:_normalWorkspaceNavigation;
             if(!people&&state is not null)_personFilterIds.UnionWith(state.PersonSelection);
             RestoreWorkspaceFilters(state);
+            if(!people){_matchingFolderCounts=null;_matchingPathCounts=null;ApplyMatchingFolderProjection();}
             ApplyFolderViewVisibility();UpdateSearchFolderToolbarWidth();
             if(PeopleRegisterVisible&&_peopleRegister is not null)await _peopleRegister.RefreshAsync();
             await ApplyTagFilterAsync();
@@ -323,15 +324,14 @@ public partial class MainWindow
 
     private void MatchingFolders_Changed(object sender,RoutedEventArgs e)
     {
-        if(!_folderTreeInitialized||OnlyMatchingFoldersCheck is null)return;
+        if(!_folderTreeInitialized||!_peopleWorkspace||OnlyMatchingFoldersCheck is null)return;
         _appearance.OnlyMatchingFolders=OnlyMatchingFoldersCheck.IsChecked==true;
         ApplyMatchingFolderProjection();UpdateGalleryFolderVisibility();SaveAppearance();
     }
 
     private void RefreshMatchingFolderProjection()
     {
-        bool filtered=_peopleWorkspace||CurrentAttributeFilter!="None"||
-            !string.IsNullOrWhiteSpace(TagSearchBox?.Text)||_gpsAreaFilterIds is not null;
+        bool filtered=_peopleWorkspace;
         if(filtered)
         {
             _matchingFolderCounts=new();
@@ -357,12 +357,12 @@ public partial class MainWindow
         if(_matchingPathCounts is not null)
         {
             item.Header=count>0?$"{label} ({count:N0})":label;
-            item.Visibility=_appearance.OnlyMatchingFolders&&count==0?Visibility.Collapsed:Visibility.Visible;
+            item.Visibility=_peopleWorkspace&&_appearance.OnlyMatchingFolders&&count==0?Visibility.Collapsed:Visibility.Visible;
         }
         else
         {
             item.Visibility=Visibility.Visible;
-            if(_folderCountTotals.ContainsKey(path))item.Header=count>0?$"{label} ({count:N0})":label;
+            item.Header=count>0?$"{label} ({count:N0})":label;
         }
     }
 
@@ -377,7 +377,7 @@ public partial class MainWindow
             if(item.Tag is not FolderTreeTag{PhotoFolderId:long id} tag)continue;
             int count=_matchingFolderCounts is null?(_liveFolderCountSummaries.GetValueOrDefault(id)??catalog.GetValueOrDefault(id))?.ImageCount??0:
                 _matchingFolderCounts.GetValueOrDefault(id);
-            item.Visibility=_matchingFolderCounts is not null&&_appearance.OnlyMatchingFolders&&count==0?Visibility.Collapsed:Visibility.Visible;
+            item.Visibility=_matchingFolderCounts is not null&&_peopleWorkspace&&_appearance.OnlyMatchingFolders&&count==0?Visibility.Collapsed:Visibility.Visible;
             if(_flatFolderDisplayNames.TryGetValue(tag.FullPath,out var name))item.Header=$"{name} ({count:N0})";
         }
         UpdateFolderImageTotal();

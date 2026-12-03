@@ -14,6 +14,7 @@ internal static class PersonRegisterFlow
         if(main.FindName("GalleryAttributePeopleMenu") is not MenuItem {Visibility:Visibility.Visible}||
             main.FindName("PersonRegisterMenuItem") is not null)
             throw new Exception("Person filter must stay available; old Options register must disappear.");
+        VerifyFolderMode(main);
         var root=Path.Combine(Path.GetTempPath(),"pcasa-register-smoke-"+Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         var db=new LocalDatabase(Path.Combine(root,"catalog.db"));
@@ -42,7 +43,7 @@ internal static class PersonRegisterFlow
         var ops=new FacePersonOperations(db);
         var people=ops.People(known:false);
         if(people.Count!=2)throw new Exception("Fixture needs two independent people.");
-        var known=ops.Register("Anna","Anna","Meyer",people[0].Id);
+        var known=ops.Register("Anna","Anna",null,people[0].Id);
         var unknown=people[1].Id;
         // A person classified from existing metadata alone has no crop.
         new PersonTagOperations(db).Set("Zora",true);
@@ -246,6 +247,37 @@ internal static class PersonRegisterFlow
         {
             foreach(var key in new[]{Key(settings),Key(other)})
                 File.Delete(Path.Combine(cacheFolder,key+".snapshot"));
+        }
+    }
+
+    private static void VerifyFolderMode(MainWindow main)
+    {
+        const BindingFlags flags=BindingFlags.Instance|BindingFlags.NonPublic;
+        var type=typeof(MainWindow);var workspace=type.GetField("_peopleWorkspace",flags)!;
+        var switching=type.GetField("_switchingWorkspaceMode",flags)!;
+        var apply=type.GetMethod("ApplyFolderViewVisibility",flags)!;
+        var check=(CheckBox)main.FindName("OnlyMatchingFoldersCheck");
+        var folders=(RadioButton)main.FindName("PeopleFoldersRadio");
+        var register=(RadioButton)main.FindName("PeopleRegisterRadio");
+        var savedWorkspace=workspace.GetValue(main);var savedSwitch=switching.GetValue(main);
+        bool originalFolders=folders.IsChecked==true;
+        try
+        {
+            switching.SetValue(main,true);
+            workspace.SetValue(main,false);apply.Invoke(main,null);
+            if(check.Visibility!=Visibility.Collapsed)throw new Exception("Person-only folder toggle leaks into normal gallery.");
+            workspace.SetValue(main,true);folders.IsChecked=true;apply.Invoke(main,null);
+            if(check.Visibility!=Visibility.Visible)throw new Exception("Person folder toggle missing.");
+            register.IsChecked=true;apply.Invoke(main,null);
+            if(check.Visibility!=Visibility.Collapsed)throw new Exception("Folder toggle visible inside person register.");
+            workspace.SetValue(main,false);apply.Invoke(main,null);
+            if(check.Visibility!=Visibility.Collapsed)throw new Exception("Toggle leaks on returning to gallery.");
+        }
+        finally
+        {
+            workspace.SetValue(main,savedWorkspace);
+            if(originalFolders)folders.IsChecked=true;else register.IsChecked=true;
+            apply.Invoke(main,null);switching.SetValue(main,savedSwitch);
         }
     }
 

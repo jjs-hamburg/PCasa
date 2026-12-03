@@ -112,6 +112,7 @@ public partial class MainWindow : Window
         _folderScanner = new FolderScanner(_imageCatalog, thumbnailMedia, _folderRepository,
             facePipeline: _faceRuntimeAvailable ? facePipeline : null);
         InitializeAppearance();
+        Loaded+=(_,_)=>StartCardDavSchedule();
         foreach (var recovered in renameRecovery.Applied)
         {
             try

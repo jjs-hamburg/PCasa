@@ -27,7 +27,13 @@ public sealed class PersonRegister(LocalDatabase database)
         using var cmd=db.CreateCommand();cmd.Transaction=tx;
         // A single local scan on explicit detail access. Not a startup,
         // per-person directory, or original-file scan.
-        cmd.CommandText="SELECT image_id,keywords FROM image_tags WHERE keywords<>''";
+        var word=System.Text.RegularExpressions.Regex.Match(tag,@"^[A-Za-z0-9]+(?= |$)");
+        if(word.Success)
+        {
+            cmd.CommandText="SELECT t.image_id,t.keywords FROM image_tags_fts f JOIN image_tags t ON t.image_id=f.rowid WHERE image_tags_fts MATCH $term";
+            cmd.Parameters.AddWithValue("$term","\""+word.Value+"\"");
+        }
+        else cmd.CommandText="SELECT image_id,keywords FROM image_tags WHERE keywords<>''";
         using var rows=cmd.ExecuteReader();
         while(rows.Read())
         {
@@ -88,71 +94,80 @@ public sealed class PersonRegister(LocalDatabase database)
     }
 
     public sealed record Portrait(long ImageId,double X,double Y,double Width,double Height);
-    public Portrait? ReadPortrait(long id,CancellationToken token=default)
+    private static HashSet<long> TaggedPersonImages(SqliteConnection db,SqliteTransaction? tx,long id,CancellationToken token)
     {
-        token.ThrowIfCancellationRequested();
-        using var db=database.OpenConnection();using var cmd=db.CreateCommand();
-        cmd.CommandText="""
-            SELECT f.image_id,f.x,f.y,f.width,f.height FROM face_observations f
-            WHERE f.person_id=$id AND f.assignment_state IN(1,2)
-            AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=f.image_id)
-            ORDER BY EXISTS(SELECT 1 FROM face_person_portraits p WHERE p.person_id=$id AND p.image_id=f.image_id) DESC,
-                f.detection_score DESC,f.id LIMIT 1
-            """;
+        using var cmd=db.CreateCommand();cmd.Transaction=tx;
+        cmd.CommandText="SELECT tag FROM face_people WHERE id=$id AND tag_key IS NOT NULL AND NOT EXISTS(SELECT 1 FROM face_person_tag_opt_out o WHERE o.person_id=$id)";
         cmd.Parameters.AddWithValue("$id",id);
-        using var rows=cmd.ExecuteReader();
-        return rows.Read()?new(rows.GetInt64(0),rows.GetDouble(1),rows.GetDouble(2),rows.GetDouble(3),rows.GetDouble(4)):null;
+        return cmd.ExecuteScalar() is string tag?TaggedImageIds(db,tx,tag,token):new HashSet<long>();
     }
 
-    // Confirmed/corrected face crops only, one representative per image.
-    // Keyset paging avoids decoding or materializing an entire collection.
+    private static IReadOnlyList<Portrait> Portraits(SqliteConnection db,SqliteTransaction? tx,long id,long[] images,CancellationToken token)
+    {
+        if(images.Length==0)return Array.Empty<Portrait>();
+        using var cmd=db.CreateCommand();cmd.Transaction=tx;
+        cmd.CommandText="""
+            SELECT j.value,COALESCE(f.x,0),COALESCE(f.y,0),COALESCE(f.width,1),COALESCE(f.height,1)
+            FROM json_each($images) j
+            LEFT JOIN face_observations f ON f.id=(
+                SELECT x.id FROM face_observations x WHERE x.person_id=$id AND x.image_id=j.value
+                AND x.assignment_state IN(1,2)
+                AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=x.image_id)
+                ORDER BY x.detection_score DESC,x.id LIMIT 1)
+            ORDER BY CAST(j.value AS INTEGER)
+            """;
+        cmd.Parameters.AddWithValue("$id",id);cmd.Parameters.AddWithValue("$images",System.Text.Json.JsonSerializer.Serialize(images));
+        var result=new List<Portrait>();using var rows=cmd.ExecuteReader();
+        while(rows.Read()){token.ThrowIfCancellationRequested();result.Add(new(rows.GetInt64(0),rows.GetDouble(1),rows.GetDouble(2),rows.GetDouble(3),rows.GetDouble(4)));}
+        return result;
+    }
+
+    public Portrait? ReadPortrait(long id,CancellationToken token=default)
+    {
+        using var db=database.OpenConnection();using var tx=db.BeginTransaction(deferred:true);
+        var ids=TaggedPersonImages(db,tx,id,token);
+        if(ids.Count==0)return null;
+        using var cmd=db.CreateCommand();cmd.Transaction=tx;
+        cmd.CommandText="SELECT image_id FROM face_person_portraits WHERE person_id=$id";
+        cmd.Parameters.AddWithValue("$id",id);
+        var selected=cmd.ExecuteScalar();
+        if(selected is long image&&ids.Contains(image))return Portraits(db,tx,id,new[]{image},token).SingleOrDefault();
+        cmd.CommandText="""
+            SELECT f.image_id FROM face_observations f JOIN json_each($images) j ON f.image_id=j.value
+            WHERE f.person_id=$id AND f.assignment_state IN(1,2)
+            AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=f.image_id)
+            ORDER BY f.detection_score DESC,f.id LIMIT 1
+            """;
+        cmd.Parameters.AddWithValue("$images",System.Text.Json.JsonSerializer.Serialize(ids));
+        var preferred=cmd.ExecuteScalar() is long crop?crop:ids.Min();
+        return Portraits(db,tx,id,new[]{preferred},token).SingleOrDefault();
+    }
+
+    // All tagged images, using a confirmed crop only if one is available.
     public IReadOnlyList<Portrait> PortraitChoices(long id,long afterImageId,int limit,CancellationToken token=default)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limit);
-        token.ThrowIfCancellationRequested();
-        using var db=database.OpenConnection();using var cmd=db.CreateCommand();
-        cmd.CommandText="""
-            WITH ranked AS (
-                SELECT f.image_id,f.x,f.y,f.width,f.height,
-                    ROW_NUMBER() OVER(PARTITION BY f.image_id ORDER BY f.detection_score DESC,f.id) AS position
-                FROM face_observations f
-                WHERE f.person_id=$id AND f.image_id>$after AND f.assignment_state IN(1,2)
-                    AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=f.image_id))
-            SELECT image_id,x,y,width,height FROM ranked WHERE position=1 ORDER BY image_id LIMIT $limit
-            """;
-        cmd.Parameters.AddWithValue("$id",id);cmd.Parameters.AddWithValue("$after",afterImageId);
-        cmd.Parameters.AddWithValue("$limit",limit);
-        var result=new List<Portrait>();using var rows=cmd.ExecuteReader();
-        while(rows.Read())
-        {
-            token.ThrowIfCancellationRequested();
-            result.Add(new(rows.GetInt64(0),rows.GetDouble(1),rows.GetDouble(2),rows.GetDouble(3),rows.GetDouble(4)));
-        }
-        return result;
+        using var db=database.OpenConnection();using var tx=db.BeginTransaction(deferred:true);
+        var ids=TaggedPersonImages(db,tx,id,token).Where(x=>x>afterImageId).OrderBy(x=>x).Take(limit).ToArray();
+        return Portraits(db,tx,id,ids,token);
     }
 
     public bool CanSetPortrait(long id,long imageId,CancellationToken token=default)
     {
-        token.ThrowIfCancellationRequested();
-        using var db=database.OpenConnection();using var cmd=db.CreateCommand();
-        cmd.CommandText="SELECT EXISTS(SELECT 1 FROM face_observations f WHERE f.person_id=$id AND f.image_id=$image AND f.assignment_state IN(1,2) AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=f.image_id))";
-        cmd.Parameters.AddWithValue("$id",id);cmd.Parameters.AddWithValue("$image",imageId);
-        return Convert.ToInt64(cmd.ExecuteScalar())!=0;
+        using var db=database.OpenConnection();return TaggedPersonImages(db,null,id,token).Contains(imageId);
     }
 
     public bool SetPortrait(long id,long imageId,CancellationToken token=default)
     {
-        token.ThrowIfCancellationRequested();
-        using var db=database.OpenConnection();using var tx=db.BeginTransaction();using var cmd=db.CreateCommand();
-        cmd.Transaction=tx;
+        using var db=database.OpenConnection();using var tx=db.BeginTransaction();
+        if(!TaggedPersonImages(db,tx,id,token).Contains(imageId))return false;
+        using var cmd=db.CreateCommand();cmd.Transaction=tx;
         cmd.CommandText="""
-            INSERT INTO face_person_portraits(person_id,image_id)
-                SELECT $id,$image WHERE EXISTS(SELECT 1 FROM face_observations f WHERE f.person_id=$id AND f.image_id=$image
-                    AND f.assignment_state IN(1,2) AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=f.image_id))
-                ON CONFLICT(person_id) DO UPDATE SET image_id=excluded.image_id
+            INSERT INTO face_person_portraits(person_id,image_id) VALUES($id,$image)
+            ON CONFLICT(person_id) DO UPDATE SET image_id=excluded.image_id
             """;
         cmd.Parameters.AddWithValue("$id",id);cmd.Parameters.AddWithValue("$image",imageId);
-        bool changed=cmd.ExecuteNonQuery()>0;token.ThrowIfCancellationRequested();tx.Commit();return changed;
+        cmd.ExecuteNonQuery();token.ThrowIfCancellationRequested();tx.Commit();return true;
     }
 
     public IReadOnlyDictionary<string,long> LinkedPeople(string sourceKey,CancellationToken token=default)

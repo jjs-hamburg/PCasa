@@ -91,7 +91,7 @@ internal sealed class PersonPortraitPickerWindow : Window
                 }
                 _photos.Children.Add(button);
             }
-            _status.Text=_photos.Children.Count==0?UiLanguage.T("Keine bestätigten Gesichter vorhanden."):"";
+            _status.Text=_photos.Children.Count==0?UiLanguage.T("Keine Fotos mit Personentag vorhanden."):"";
             _more.Visibility=batch.hasMore?Visibility.Visible:Visibility.Collapsed;
         }
         catch(OperationCanceledException){}

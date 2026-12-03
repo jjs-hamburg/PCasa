@@ -52,7 +52,7 @@ internal static class FacePersonOperationsTests
         Check(initialFilter.Page("?",false,0,registryOnly:true,ignoredPeopleOnly:true).Single().PersonId==ignoredGroup.Id,"Ignored identity remains in recovery register");
         new FacePersonOperations(db).SetPersonIgnored(ignoredGroup.Id,false);
         Check(initialFilter.Page("?",false,0,registryOnly:true).Count==2,"Restore same identity");
-        var named=ops.Register(" Anna ","Anna","Meyer",group.Id);
+        var named=ops.Register(" Anna ","Anna",null,group.Id);
         Check(named==group.Id&&ops.Register("anna")==named&&ops.People(known:true).Single().Tag=="Anna","Naming and tag identity");
         var classifications=new PersonTagOperations(db);
         Check(classifications.ReadTags().Contains("anna"),"Named group is a person tag");
@@ -162,14 +162,16 @@ internal static class FacePersonOperationsTests
         Check(restoreStale,"Stale restore rejected");
         fresh.Assign(new[]{Sel(restored)},named);
         Check(fresh.ImageIds(named).Count==4,"Explicit correction overrides ignore");
-        Check(fresh.SetNameParts(named,"Anna","Meyer")&&fresh.People(known:true).Single().FamilyName=="Meyer","Structured names");
+        Check(fresh.SetNameParts(named,"Anna","Meyer")&&fresh.People(known:true).Single().FamilyName=="Meyer"&&fresh.People(known:true).Single().Tag=="Anna Meyer","Structured name change also renames tag");
+        bool mismatch=false;try{fresh.RenamePerson(named,"Anna Meyer","Other","Name");}catch(InvalidOperationException){mismatch=true;}
+        Check(mismatch&&fresh.People(known:true).Single().Tag=="Anna Meyer","Inconsistent name cannot enter catalog");
         using(var c=db.OpenConnection())
         using(var cmd=c.CreateCommand())
         {
             cmd.CommandText="SELECT keywords FROM image_tags WHERE image_id=1";
             Check((string?)cmd.ExecuteScalar()=="Existing","Original tag projection untouched");
         }
-        Check(fresh.FindRegistered(" anna ")==named&&fresh.FindRegistered("missing") is null,
+        Check(fresh.FindRegistered(" anna meyer ")==named&&fresh.FindRegistered("missing") is null,
             "Exact registered identity lookup");
         Check(fresh.SelectedFaces(new[]{1L,2L,2L},new[]{named},limit:1).Count==1,
             "Bounded gallery face selection");
@@ -183,10 +185,15 @@ internal static class FacePersonOperationsTests
         var filter=new FacePersonFilter(db);
         Check(filter.Letters(false).ContainsKey("A")&&filter.Letters(true).ContainsKey("M"),
             "Given/family name directory");
+        using(var c=db.OpenConnection())using(var cmd=c.CreateCommand())
+        {
+            cmd.CommandText="INSERT INTO image_tags VALUES(1,'Anna Meyer',1),(2,'Anna Meyer',1),(3,'Anna Meyer',1),(4,'Anna Meyer',1) ON CONFLICT(image_id) DO UPDATE SET keywords=excluded.keywords";
+            cmd.ExecuteNonQuery();
+        }
         var portraitRegister=new PersonRegister(db);
         var portraitPage=portraitRegister.PortraitChoices(named,0,2);
         Check(portraitPage.Count==2&&portraitRegister.PortraitChoices(named,portraitPage[^1].ImageId,24).Count==2,
-            "Title picker pages only confirmed images without duplicates");
+            "Title picker pages all tagged images without duplicates");
         var chosen=portraitRegister.PortraitChoices(named,0,24).Last().ImageId;
         Check(portraitRegister.SetPortrait(named,chosen)&&portraitRegister.ReadPortrait(named)?.ImageId==chosen,
             "Title picker persists the explicitly chosen portrait");
@@ -201,21 +208,21 @@ internal static class FacePersonOperationsTests
             filter.ImageIds(new[]{named,unknown.PersonId}).SetEquals(new long[]{1,2,4})&&filter.ImageIds(new[]{unknown.PersonId},reviewOnly:true).SetEquals(new[]{3L}),
             "Unknown groups remain review-only and never enter a normal filter");
         bool duplicateName=false;
-        try{fresh.Register("anna",unknownGroupId:unknown.PersonId);}
+        try{fresh.Register("anna meyer",unknownGroupId:unknown.PersonId);}
         catch(InvalidOperationException){duplicateName=true;}
         Check(duplicateName&&fresh.ImageIds(unknown.PersonId).Single()==3,
             "Naming does not silently merge an existing identity");
-        classifications.Set("Anna",false);
+        classifications.Set("Anna Meyer",false);
         Check(filter.ImageIds(new[]{named}).Count==3&&filter.Page("A",false,0).Single().PersonId==named,
             "Recognition filtering ignores person tag classification");
         var register=new PersonRegister(db);
         Check(register.Read(named) is null&&!filter.Letters(false,includeRegisteredWithoutFaces:true,registryOnly:true).ContainsKey("A"),
             "Opted-out tag excluded from register but not recognition");
-        classifications.Set("Anna",true);
+        classifications.Set("Anna Meyer",true);
         using(var c=db.OpenConnection())
         using(var cmd=c.CreateCommand())
         {
-            cmd.CommandText="UPDATE image_tags SET keywords='Anna Maria' WHERE image_id=1; INSERT INTO image_tags VALUES(2,' anna ',1);";
+            cmd.CommandText="DELETE FROM image_tags WHERE image_id IN (2,3,4); UPDATE image_tags SET keywords='Anna Meyer Maria' WHERE image_id=1; INSERT INTO image_tags VALUES(2,' anna meyer ',1);";
             cmd.ExecuteNonQuery();
         }
         var link=new PersonRegister.Link("carddav","book","https://contacts.example/a.vcf");
@@ -241,13 +248,16 @@ internal static class FacePersonOperationsTests
             cmd.ExecuteNonQuery();
         }
         var details=register.Read(named)!;
-        Check(details.TaggedImages==1&&details.RecognizedImages==3&&register.TaggedImageIds("Anna").SetEquals(new[]{2L}),
+        Check(details.TaggedImages==1&&details.RecognizedImages==3&&register.TaggedImageIds("Anna Meyer").SetEquals(new[]{2L}),
             "Exact ordinary tag statistics independent of recognition");
         Check(filter.Page("A",false,0,includeRegisteredWithoutFaces:true,registryOnly:true).Single().PersonId==named,
             "Register uses same alphabetical directory");
         catalog.SetFolderEnabled(owner,root,false);
         Check(register.Read(named)!.TaggedImages==1&&register.Read(named)!.RecognizedImages==0,
             "Register and tagged photos survive face exclusion");
+        var noFacePortrait=register.PortraitChoices(named,0,24).Single();
+        Check(noFacePortrait.ImageId==2&&noFacePortrait.Width==1&&noFacePortrait.Height==1&&register.SetPortrait(named,2),"Tagged photo remains available as full portrait with face recognition disabled");
+        Check(filter.ImageIds(new[]{named},includePersonTags:true).SetEquals(new[]{2L}),"Person-tag gallery independent of face recognition");
         Check(filter.Letters(false).Count==0&&filter.ImageIds(new[]{named}).Count==0,
             "Disabled results disappear from filter");
         Check(fresh.People().Single().Id==named&&fresh.ImageIds(named).Count==0,"Named person survives disable");

@@ -33,7 +33,7 @@ internal static class PersonCatalogUpgradeTests
         }
         var ops=new FacePersonOperations(db);
         var people=ops.People(known:false);
-        var named=ops.Register("Anna","Anna","Meyer",people.Single(p=>ops.ImageIds(p.Id).Contains(1L)).Id);
+        var named=ops.Register("Anna","Anna",null,people.Single(p=>ops.ImageIds(p.Id).Contains(1L)).Id);
         var unknown=people.Single(p=>p.Id!=named).Id;
         new PersonTagOperations(db).Set("Zora",true);
         var tagOnly=ops.People(known:true).Single(p=>p.Tag=="Zora").Id;
@@ -63,8 +63,8 @@ internal static class PersonCatalogUpgradeTests
         Check(filter.Letters(false,includeRegisteredWithoutFaces:true).ContainsKey("Z")&&
             filter.Letters(false,includeRegisteredWithoutFaces:true).ContainsKey("?"),"Upgrade keeps tag-only and unknown identities");
         Check(new PersonTagOperations(db).ReadTags().SetEquals(new[]{"Anna","Zora","Åse; Øst"}),"Preserve classifications");
-        Check(filter.ImageIds(new[]{named},includePersonTags:true).SetEquals(new long[]{1,3}),"Union exact tag and recognition without duplicate/prefix");
-        Check(filter.Page("A",false,0,includeRegisteredWithoutFaces:true).Single(p=>p.PersonId==named).ImageCount==2,"Tile counts union");
+        Check(filter.ImageIds(new[]{named},includePersonTags:true).SetEquals(new long[]{1,3}),"Exact person tags without duplicate/prefix");
+        Check(filter.Page("A",false,0,includeRegisteredWithoutFaces:true).Single(p=>p.PersonId==named).ImageCount==2,"Tile counts exact tags");
         Check(filter.ImageIds(new[]{tagOnly,unknown},includePersonTags:true).SetEquals(new long[]{3,4})&&filter.ImageIds(new[]{unknown},reviewOnly:true).SetEquals(new[]{2L}),"Normal person gallery excludes unknown proposals");
         var all=filter.Page("*",false,0,includeRegisteredWithoutFaces:true,registryOnly:true,limit:int.MaxValue);
         Check(all.Select(p=>p.PersonId).ToHashSet().SetEquals(new[]{named,tagOnly,unicode}),"All named people, without review-only groups");
@@ -74,9 +74,9 @@ internal static class PersonCatalogUpgradeTests
         Check(filter.ImageIds(new[]{named},pendingOnly:true,includePersonTags:true).SetEquals(new long[]{1}),"Pending review excludes tag-only photos");
         new FacePersonOperations(db).SetPersonIgnored(tagOnly,true);
         Check(filter.Page("Z",false,0,includeRegisteredWithoutFaces:true,registryOnly:true).Single().PersonId==tagOnly&&filter.ImageIds(new[]{tagOnly},includePersonTags:true,registryDirectory:true).SetEquals(new[]{3L,4L}),"Classified tag remains in the complete register even when face suggestions are ignored");
-        Check(!filter.Letters(false,includeRegisteredWithoutFaces:true).ContainsKey("Z")&&
-            filter.ImageIds(new[]{tagOnly},includePersonTags:true).Count==0&&
-            filter.ImageIds(new[]{tagOnly},ignoredPeopleOnly:true,includePersonTags:true).SetEquals(new long[]{3,4}),"Ignore applies to tags and faces");
+        Check(filter.Letters(false,includeRegisteredWithoutFaces:true).ContainsKey("Z")&&
+            filter.ImageIds(new[]{tagOnly},includePersonTags:true).SetEquals(new long[]{3,4})&&
+            filter.ImageIds(new[]{tagOnly},ignoredPeopleOnly:true,includePersonTags:true).SetEquals(new long[]{3,4}),"Ignoring recognition does not hide ordinary person tags");
         new FacePersonOperations(db).SetPersonIgnored(tagOnly,false);
         new PersonTagOperations(db).Set("Zora",false);
         Check(!filter.Letters(false,includeRegisteredWithoutFaces:true).ContainsKey("Z"),"Opted-out tag-only person hidden");

@@ -854,7 +854,7 @@ public partial class MainWindow
         }
 
         var profile = _browseProfileRepository.Get();
-        var tier = profile.ChooseForDisplayWidth(ThumbnailSizeSlider.Value);
+        var tier = profile.ChooseForDisplayWidth(_appearance.ThumbnailWidth);
         IReadOnlyList<BrowseThumbnailIndexEntry>? nextIndex = null;
 
         // Capture tree order on the dispatcher; SQLite materialization and
@@ -1002,7 +1002,7 @@ public partial class MainWindow
         if (!_browseRefreshRequests.IsCurrent(refresh))
             return;
 
-        BrowseSurface.SetThumbnailWidth(ThumbnailSizeSlider.Value);
+        BrowseSurface.SetThumbnailWidth(_appearance.ThumbnailWidth);
         BrowseSurface.SetSelection(_selectedImageIds);
         EmptyPanel.Visibility = !_viewerOpen && !EmptyFaceReview && _displayedBrowseIndex.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
 
@@ -2092,7 +2092,7 @@ public partial class MainWindow
 
     private void ThumbnailSizeThumb_DragStarted(object sender, System.Windows.Controls.Primitives.DragStartedEventArgs e)
     {
-        if (!_browseInitialized || _thumbnailSizePreviewActive) return;
+        if (!_browseInitialized || _thumbnailSizePreviewActive||_gedcomToolbar) return;
         _thumbnailSizePreviewActive = true;
         _thumbnailSizeCancellation?.Cancel();
         ReflowSpacingPreservingScroll(BrowseSurface.BeginSizePreview);
@@ -2100,6 +2100,7 @@ public partial class MainWindow
 
     private void ThumbnailSizeThumb_DragCompleted(object sender, System.Windows.Controls.Primitives.DragCompletedEventArgs e)
     {
+        if(_gedcomToolbar){SaveFooterSettingsNow();return;}
         if (_thumbnailSizePreviewActive)
         {
             _thumbnailSizePreviewActive = false;
@@ -2112,7 +2113,8 @@ public partial class MainWindow
     private void BrowseThumbnailSizeSlider_ValueChanged(
         object sender, RoutedPropertyChangedEventArgs<double> e)
     {
-        if (!_browseInitialized) return;
+        if (!_browseInitialized||_switchingGedcomToolbar) return;
+        if(_gedcomToolbar){_appearance.GedcomZoom=Math.Clamp(e.NewValue,25,150);ApplyGedcomZoom();ScheduleFooterSettingsSave();return;}
         _appearance.ThumbnailWidth = Math.Clamp(e.NewValue, 72, 600);
         if (!_thumbnailSizePreviewActive) ScheduleFooterSettingsSave();
 
@@ -2126,7 +2128,7 @@ public partial class MainWindow
                 _thumbnailSizeFrameScheduled = false;
                 if (!_browseInitialized || Dispatcher.HasShutdownStarted) return;
                 ReflowSpacingPreservingScroll(() =>
-                    BrowseSurface.SetThumbnailWidth(ThumbnailSizeSlider.Value));
+                    BrowseSurface.SetThumbnailWidth(_appearance.ThumbnailWidth));
             }), DispatcherPriority.Render);
         }
         if (!_thumbnailSizePreviewActive) ScheduleThumbnailTierRefresh();
@@ -2157,7 +2159,7 @@ public partial class MainWindow
 
             if (cancellation.IsCancellationRequested || _thumbnailSizePreviewActive)
                 return;
-            var nextTier = profile.ChooseForDisplayWidth(ThumbnailSizeSlider.Value);
+            var nextTier = profile.ChooseForDisplayWidth(_appearance.ThumbnailWidth);
             if (_activeBrowseTier != nextTier)
                 await RefreshBrowseGalleryAsync(forceIndexReload: true, warmViewport: false);
         }
@@ -2250,7 +2252,7 @@ public partial class MainWindow
 
     private void BrowseWindow_Closed(object? sender, EventArgs e)
     {
-        _appearance.ThumbnailWidth = ThumbnailSizeSlider.Value;
+        if(!_gedcomToolbar)_appearance.ThumbnailWidth = ThumbnailSizeSlider.Value;
         // Normal PCasa shutdown saved the actual gallery/tree position in
         // Closing, BEFORE awaiting scheduler disposal. Do not overwrite that
         // snapshot with late scan-driven layout changes during shutdown.

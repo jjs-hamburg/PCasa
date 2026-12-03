@@ -234,7 +234,13 @@ internal sealed class PersonRegisterNamesWindow : Window
         var actions=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right};
         actions.Children.Add(new Button{Content=UiLanguage.T("Abbrechen"),IsCancel=true,MinWidth=85,Margin=new Thickness(0,0,6,0)});
         var ok=new Button{Content=UiLanguage.T("OK"),IsDefault=true,MinWidth=65};
-        ok.Click+=(_,_)=>{if(TagName.Length>0)DialogResult=true;};
+        void Validate()
+        {
+            ok.IsEnabled=TagName.Length>0&&PersonName.Consistent(TagName,GivenName,FamilyName);
+        }
+        _tag.TextChanged+=(_,_)=>Validate();_given.TextChanged+=(_,_)=>Validate();_family.TextChanged+=(_,_)=>Validate();
+        if(string.IsNullOrWhiteSpace(GivenName)&&string.IsNullOrWhiteSpace(FamilyName))FromFull();
+        Validate();ok.Click+=(_,_)=>{if(ok.IsEnabled)DialogResult=true;};
         actions.Children.Add(ok);root.Children.Add(actions);
     }
 }

@@ -11,6 +11,8 @@ namespace PCasa.App.Services;
 internal sealed record CardDavSettings(string Endpoint,string UserName,string ProtectedPassword,
     string AddressBookUri,string AddressBookName)
 {
+    public int SyncMinutes {get;init;}=15;
+    public static bool ValidInterval(int minutes)=>minutes is 0 or 1 or 5 or 10 or 15 or 30 or 60 or 120;
     internal static string ConfigPath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"PCasa","carddav.json");
 
@@ -63,6 +65,7 @@ internal sealed record CardDavSettings(string Endpoint,string UserName,string Pr
         _=result.BookUri;
         if(string.IsNullOrWhiteSpace(result.UserName)||string.IsNullOrWhiteSpace(result.ProtectedPassword))
             throw new InvalidDataException("Incomplete CardDAV settings.");
+        if(!ValidInterval(result.SyncMinutes))throw new InvalidDataException("Invalid CardDAV synchronization interval.");
         return result;
     }
 
@@ -70,6 +73,7 @@ internal sealed record CardDavSettings(string Endpoint,string UserName,string Pr
     {
         path??=ConfigPath;
         _=BookUri;
+        if(!ValidInterval(SyncMinutes))throw new ArgumentOutOfRangeException(nameof(SyncMinutes));
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
         var temp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
         try
@@ -78,7 +82,7 @@ internal sealed record CardDavSettings(string Endpoint,string UserName,string Pr
             // properties or the decrypted password.
             File.WriteAllText(temp,JsonSerializer.Serialize(new
             {
-                Endpoint,UserName,ProtectedPassword,AddressBookUri,AddressBookName
+                Endpoint,UserName,ProtectedPassword,AddressBookUri,AddressBookName,SyncMinutes
             },new JsonSerializerOptions{WriteIndented=true}));
             File.Move(temp,path,overwrite:true);
         }

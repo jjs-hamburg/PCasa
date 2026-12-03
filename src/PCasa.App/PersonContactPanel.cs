@@ -1,0 +1,253 @@
+using System.Windows;
+using System.Windows.Controls;
+using PCasa.App.Data;
+using PCasa.App.Services;
+
+namespace PCasa.App;
+
+// One editable contact mask; the stable catalog person ID owns every
+// local field. The form never creates an identity from an external record.
+internal sealed class PersonContactPanel : UserControl
+{
+    private readonly PersonRegister.Details _person;
+    private readonly PersonContactStore.State _initial;
+    private readonly Dictionary<string,string> _genealogy;
+    private readonly GedcomDocument.Person? _genealogyPerson;
+    private readonly string _genealogyIdentity;
+    private readonly Func<Dictionary<string,ContactValue[]>,string,string,Dictionary<string,string>,HashSet<string>,Task> _save;
+    private readonly Action _cancel;
+    private Dictionary<string,ContactValue[]> _values;
+    private Dictionary<string,string> _accepted;
+    private readonly HashSet<string> _resolved=new(StringComparer.Ordinal);
+    private readonly StackPanel _root=new();
+    private readonly List<Action> _collect=new();
+    private readonly Button _saveButton=new(){MinWidth=90,IsEnabled=false};
+    private readonly Button _cancelButton=new(){MinWidth=90,IsEnabled=false,Margin=new Thickness(6,0,0,0)};
+    private string _given,_family;
+    private bool _building,_saving,_nameResolved;
+    public bool Dirty{get;private set;}
+    public PersonContactPanel(PersonRegister.Details person,PersonContactStore.State state,Dictionary<string,string> genealogy,
+        GedcomDocument.Person? genealogyPerson,string genealogyIdentity,
+        Func<Dictionary<string,ContactValue[]>,string,string,Dictionary<string,string>,HashSet<string>,Task> save,Action cancel)
+    {
+        _person=person;_initial=state;_genealogy=genealogy;_genealogyPerson=genealogyPerson;_genealogyIdentity=genealogyIdentity;
+        _save=save;_cancel=cancel;
+        _values=new(state.Values,StringComparer.Ordinal);_accepted=new(state.AcceptedGedcom,StringComparer.Ordinal);
+        var parts=PersonName.PartsForTag(person.Tag,person.GivenName,person.FamilyName);
+        _given=parts.Given;_family=parts.Family;
+        _nameResolved=PersonName.Consistent(person.Tag,person.GivenName,person.FamilyName)||
+            string.IsNullOrWhiteSpace(person.GivenName)&&string.IsNullOrWhiteSpace(person.FamilyName);
+        Content=_root;MaxWidth=920;HorizontalAlignment=HorizontalAlignment.Left;
+        _saveButton.Content=UiLanguage.T("Speichern");_cancelButton.Content=UiLanguage.T("Abbrechen");
+        _saveButton.Click+=async (_,_)=>await SaveAsync();
+        _cancelButton.Click+=(_,_)=>{if(!_saving)_cancel();};
+        Build();
+    }
+    public void MarkSaved(){Dirty=false;_saveButton.IsEnabled=false;_cancelButton.IsEnabled=false;}
+    private void Changed()
+    {
+        if(_building)return;
+        Dirty=true;_saveButton.IsEnabled=!_saving;_cancelButton.IsEnabled=!_saving;
+    }
+    private void Collect(){foreach(var read in _collect)read();}
+    private void Rebuild(){Collect();Build();Changed();}
+    private static string Label(string key)=>key switch
+    {
+        "N"=>"Name","ORG"=>"Firma","TITLE"=>"Position","EMAIL"=>"E-Mail","TEL"=>"Telefon","ADR"=>"Adresse",
+        "URL"=>"Website","BDAY"=>"Geburtstag","BIRTHPLACE"=>"Geburtsort","DEATHDATE"=>"Sterbedatum","DEATHPLACE"=>"Sterbeort","NOTE"=>"Notizen",_=>key
+    };
+    private TextBox Input(string value,bool multiline=false)
+    {
+        var box=new TextBox{Text=value,Margin=new Thickness(0,2,0,5),MinWidth=200,MinHeight=25};
+        if(multiline){box.AcceptsReturn=true;box.TextWrapping=TextWrapping.Wrap;box.MinHeight=55;box.VerticalScrollBarVisibility=ScrollBarVisibility.Auto;}
+        box.TextChanged+=(_,_)=>Changed();return box;
+    }
+    private static TextBlock Caption(string label)=>new(){Text=UiLanguage.T(label),FontWeight=FontWeights.SemiBold,Margin=new Thickness(0,4,0,1)};
+    private static string Display(string key,string value)=>key is "BDAY" or "DEATHDATE"?PersonDateFormatting.CardDav(value,UiLanguage.Current.Code):value;
+    private static string ReadDate(string current,string original)
+    {
+        if(current==Display("BDAY",original))return original;
+        if(current.Trim().Length==0)return "";
+        var normalized=ContactProfile.NormalizeDate(current);
+        if(!DateTime.TryParseExact(normalized,"yyyy-MM-dd",System.Globalization.CultureInfo.InvariantCulture,
+            System.Globalization.DateTimeStyles.None,out _))throw new FormatException(UiLanguage.T("Ungültiges Datum."));
+        return normalized;
+    }
+    private void Choice(string description,string left,string right,Action useLeft,Action useRight)
+    {
+        _root.Children.Add(new TextBlock{Text="⚠ "+description,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,3,0,2)});
+        var row=new WrapPanel{Margin=new Thickness(0,0,0,6)};
+        void Add(string text,Action action)
+        {
+            var b=new Button{Content=text,Margin=new Thickness(0,0,5,0),Padding=new Thickness(6,3,6,3)};
+            b.Click+=(_,_)=>{try{Collect();action();Build();Changed();}catch(Exception ex){PcasaDialog.Show(Window.GetWindow(this),ex.Message,"PCasa",MessageBoxButton.OK,MessageBoxImage.Warning);}};
+            row.Children.Add(b);
+        }
+        Add(left,useLeft);Add(right,useRight);_root.Children.Add(row);
+    }
+    private void Build()
+    {
+        _building=true;
+        try
+        {
+            _root.Children.Clear();_collect.Clear();
+            _root.Children.Add(Caption("Vorname"));var given=Input(_given);_root.Children.Add(given);
+            _root.Children.Add(Caption("Nachname"));var family=Input(_family);_root.Children.Add(family);
+            given.TextChanged+=(_,_)=>{if(!_building)_nameResolved=true;};
+            family.TextChanged+=(_,_)=>{if(!_building)_nameResolved=true;};
+            _collect.Add(()=>{_given=given.Text.Trim();_family=family.Text.Trim();});
+            if(!_nameResolved)
+            {
+                var other=PersonName.Compose(_person.GivenName,_person.FamilyName);
+                Choice(UiLanguage.T("Namensangaben stimmen nicht überein."),
+                    _person.Tag,other,
+                    ()=>{(_given,_family)=PersonName.PartsForTag(_person.Tag);_nameResolved=true;},
+                    ()=>{_given=_person.GivenName??"";_family=_person.FamilyName??"";_nameResolved=true;});
+            }
+            if(_initial.CardConflicts.Contains("N")&&!_resolved.Contains("N"))
+                Choice(UiLanguage.T("Gleichzeitige Änderungen in PCasa und CardDAV."),
+                    "PCasa: "+_person.Tag,"CardDAV: "+_initial.CardNameCandidate,
+                    ()=>_resolved.Add("N"),()=>{(_given,_family)=PersonName.PartsForTag(_initial.CardNameCandidate);_resolved.Add("N");_nameResolved=true;});
+            var dates=new[]{"BDAY","BIRTHPLACE","DEATHDATE","DEATHPLACE"};
+            foreach(var key in dates){Scalar(key);GenealogyConflict(key);CardConflict(key);}
+            Organisation();CardConflict("ORG");
+            Scalar("TITLE");CardConflict("TITLE");
+            Multi("EMAIL");CardConflict("EMAIL");Multi("TEL");CardConflict("TEL");
+            Multi("ADR");CardConflict("ADR");
+            Scalar("URL");CardConflict("URL");Scalar("NOTE",true);CardConflict("NOTE");
+            var buttons=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,10,0,8)};
+            // Detach reusable buttons before rebuilding their containing row.
+            if(_saveButton.Parent is Panel old)old.Children.Remove(_saveButton);
+            if(_cancelButton.Parent is Panel oldCancel)oldCancel.Children.Remove(_cancelButton);
+            buttons.Children.Add(_saveButton);buttons.Children.Add(_cancelButton);_root.Children.Add(buttons);
+            _saveButton.IsEnabled=Dirty&&!_saving;_cancelButton.IsEnabled=Dirty&&!_saving;
+        }
+        finally{_building=false;}
+    }
+    private void Scalar(string key,bool multiline=false)
+    {
+        var existing=ContactProfile.Get(_values,key);var original=ContactProfile.Scalar(_values,key);
+        _root.Children.Add(Caption(Label(key)));
+        var box=Input(Display(key,original),multiline);_root.Children.Add(box);
+        _collect.Add(()=>
+        {
+            string value=key is "BDAY" or "DEATHDATE"?ReadDate(box.Text,original):box.Text.Trim();
+            if(value==original)return;
+            if(value.Length==0){if(existing.Length<=1)_values.Remove(key);else _values[key]=existing.Skip(1).ToArray();}
+            else _values[key]=new[]{new ContactValue(existing.FirstOrDefault()?.Prefix??key,new[]{value})}.Concat(existing.Skip(1)).ToArray();
+        });
+        if(key is "BDAY" or "DEATHDATE")
+        {
+            var raw=key=="BDAY"?_genealogyPerson?.Birth.Date:_genealogyPerson?.Death.Date;
+            if(!string.IsNullOrWhiteSpace(raw)&&!_genealogy.ContainsKey(key))
+                _root.Children.Add(new TextBlock{Text="GEDCOM: "+PersonDateFormatting.Gedcom(raw,UiLanguage.Current.Code),TextWrapping=TextWrapping.Wrap});
+        }
+    }
+    private void Organisation()
+    {
+        var existing=ContactProfile.Get(_values,"ORG");var value=existing.FirstOrDefault();
+        var parts=value?.Parts??Array.Empty<string>();
+        string At(int i)=>i<parts.Length?parts[i]:"";
+        _root.Children.Add(Caption("Firma"));var company=Input(At(0));_root.Children.Add(company);
+        _root.Children.Add(Caption("Abteilung"));var department=Input(At(1));_root.Children.Add(department);
+        _collect.Add(()=>
+        {
+            if(company.Text==At(0)&&department.Text==At(1))return;
+            var p=parts.ToList();while(p.Count<2)p.Add("");p[0]=company.Text.Trim();p[1]=department.Text.Trim();
+            if(p.All(string.IsNullOrWhiteSpace)){if(existing.Length<=1)_values.Remove("ORG");else _values["ORG"]=existing.Skip(1).ToArray();}
+            else _values["ORG"]=new[]{new ContactValue(value?.Prefix??"ORG",p.ToArray())}.Concat(existing.Skip(1)).ToArray();
+        });
+    }
+    private static string Kind(string prefix)
+    {
+        var upper=prefix.ToUpperInvariant();
+        if(upper.Contains("CELL")||upper.Contains("MOBILE"))return "CELL";
+        if(upper.Contains("HOME"))return "HOME";
+        if(upper.Contains("WORK"))return "WORK";
+        return "";
+    }
+    private void Multi(string key)
+    {
+        var values=ContactProfile.Get(_values,key).ToList();
+        var heading=new DockPanel{Margin=new Thickness(0,4,0,0)};
+        var add=new Button{Content="+",Width=25,Height=23,HorizontalAlignment=HorizontalAlignment.Right};
+        DockPanel.SetDock(add,Dock.Right);heading.Children.Add(add);heading.Children.Add(Caption(Label(key)));_root.Children.Add(heading);
+        var rows=new StackPanel();_root.Children.Add(rows);
+        var readers=new List<Func<ContactValue?>>();
+        void Row(ContactValue item)
+        {
+            var outer=new DockPanel{Margin=new Thickness(0,0,0,4)};
+            var remove=new Button{Content="×",Width=25,Height=25,VerticalAlignment=VerticalAlignment.Top,Margin=new Thickness(6,2,0,0)};
+            DockPanel.SetDock(remove,Dock.Right);outer.Children.Add(remove);
+            var body=new StackPanel();outer.Children.Add(body);rows.Children.Add(outer);
+            var types=new[]{("HOME","Privat"),("WORK","Geschäftlich"),("CELL","Mobiltelefon"),("","Sonstige")}.Where(t=>key=="TEL"||t.Item1!="CELL").ToArray();
+            var combo=new ComboBox{ItemsSource=types.Select(t=>UiLanguage.T(t.Item2)).ToArray(),SelectedIndex=Math.Max(0,Array.FindIndex(types,t=>t.Item1==Kind(item.Prefix))),Width=145,HorizontalAlignment=HorizontalAlignment.Left,Margin=new Thickness(0,2,0,3)};
+            var oldKind=Kind(item.Prefix);combo.SelectionChanged+=(_,_)=>Changed();body.Children.Add(combo);
+            var parts=item.Parts.ToList();var fields=new List<TextBox>();
+            if(key=="ADR")
+            {
+                while(parts.Count<7)parts.Add("");
+                var names=new[]{"Postfach","Adresszusatz","Straße","Ort","Bundesland oder Region","Postleitzahl","Land"};
+                for(int i=0;i<7;i++){body.Children.Add(Caption(names[i]));var box=Input(parts[i]);body.Children.Add(box);fields.Add(box);}
+            }
+            else{var box=Input(parts.FirstOrDefault()??"");body.Children.Add(box);fields.Add(box);}
+            bool removed=false;
+            remove.Click+=(_,_)=>{removed=true;rows.Children.Remove(outer);Changed();};
+            readers.Add(()=>
+            {
+                if(removed)return null;
+                var next=fields.Select(f=>f.Text.Trim()).ToArray();
+                if(next.All(string.IsNullOrWhiteSpace))return null;
+                if(key=="ADR"&&parts.Count>7)next=next.Concat(parts.Skip(7)).ToArray();
+                var kind=types[Math.Max(0,combo.SelectedIndex)].Item1;
+                // Keep all original vCard parameters unless the user
+                // deliberately changed the classification.
+                var prefix=kind==oldKind?item.Prefix:key+(kind.Length>0?";TYPE="+kind:"");
+                return new ContactValue(prefix,next);
+            });
+        }
+        foreach(var value in values)Row(value);
+        add.Click+=(_,_)=>{Row(new ContactValue(key,key=="ADR"?Enumerable.Repeat("",7).ToArray():new[]{""}));Changed();};
+        _collect.Add(()=>
+        {
+            var next=readers.Select(r=>r()).Where(v=>v is not null).Cast<ContactValue>().ToArray();
+            if(next.Length==0)_values.Remove(key);else _values[key]=next;
+        });
+    }
+    private void GenealogyConflict(string key)
+    {
+        if(!_genealogy.TryGetValue(key,out var external))return;
+        var local=ContactProfile.Scalar(_values,key);
+        if(local.Length==0||local==external)return;
+        var receiptKey=_genealogyIdentity+":"+key;
+        if(_accepted.GetValueOrDefault(receiptKey)==ContactProfile.GedcomReceipt(local,external))return;
+        Choice(UiLanguage.T("Abweichende GEDCOM-Angabe"),
+            "PCasa / CardDAV: "+Display(key,local),"GEDCOM: "+Display(key,external),
+            ()=>_accepted[receiptKey]=ContactProfile.GedcomReceipt(ContactProfile.Scalar(_values,key),external),
+            ()=>{ContactProfile.SetScalar(_values,key,external);_accepted.Remove(receiptKey);});
+    }
+    private void CardConflict(string key)
+    {
+        if(!_initial.CardConflicts.Contains(key)||_resolved.Contains(key))return;
+        var remote=ContactProfile.Get(_initial.CardCandidates,key);
+        string Describe(ContactValue[] items)=>string.Join(" · ",items.SelectMany(i=>i.Parts).Where(v=>!string.IsNullOrWhiteSpace(v)));
+        Choice(UiLanguage.T("Gleichzeitige Änderungen in PCasa und CardDAV."),
+            "PCasa: "+Describe(ContactProfile.Get(_values,key)),"CardDAV: "+Describe(remote),
+            ()=>_resolved.Add(key),()=>{if(remote.Length==0)_values.Remove(key);else _values[key]=remote;_resolved.Add(key);});
+    }
+    private async Task SaveAsync()
+    {
+        if(_saving||!Dirty)return;
+        try
+        {
+            Collect();
+            if(!_nameResolved)throw new InvalidOperationException(UiLanguage.T("Namensangaben stimmen nicht überein."));
+            _saving=true;_root.IsEnabled=false;
+            await _save(new(_values,StringComparer.Ordinal),_given,_family,new(_accepted,StringComparer.Ordinal),new(_resolved,StringComparer.Ordinal));
+            MarkSaved();
+        }
+        catch(OperationCanceledException){}
+        catch(Exception ex){PcasaDialog.Show(Window.GetWindow(this),ex.Message,"PCasa",MessageBoxButton.OK,MessageBoxImage.Error);}
+        finally{_saving=false;_root.IsEnabled=true;_saveButton.IsEnabled=Dirty;_cancelButton.IsEnabled=Dirty;}
+    }
+}

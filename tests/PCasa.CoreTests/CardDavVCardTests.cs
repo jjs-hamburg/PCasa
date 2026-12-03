@@ -19,6 +19,20 @@ internal static class CardDavVCardTests
             address.DisplayValue(field,"en")=="Example; Street 36\n21029 Hamburg\nGermany","structured German address in either language, escaped punctuation");
         Check(address.DisplayValue(address.Fields.Single(f=>f.Name=="ORG"),"en")=="Example\nResearch","empty organisation components hidden");
         Check(address.Edit(new Dictionary<int,string>())==addressRaw,"display formatting does not rewrite vCard");
+        var baseline=address.ContactFields();
+        var local=new Dictionary<string,ContactValue[]>(baseline);ContactProfile.SetScalar(local,"BDAY","2000-01-02");
+        var remote=new Dictionary<string,ContactValue[]>(baseline);remote["TEL"]=new[]{new ContactValue("TEL;TYPE=WORK",new[]{"987"})};
+        var merge=ContactProfile.Merge(local,baseline,remote,false);
+        Check(merge.Conflicts.Length==0&&merge.Upload.ContainsKey("BDAY")&&ContactProfile.Scalar(merge.Local,"TEL")=="987","Independent field changes merge");
+        var conflicted=new Dictionary<string,ContactValue[]>(remote);ContactProfile.SetScalar(conflicted,"BDAY","2000-01-03");
+        ContactProfile.SetScalar(local,"NOTE","Local note");
+        var conflict=ContactProfile.Merge(local,baseline,conflicted,false);
+        Check(conflict.Conflicts.SequenceEqual(new[]{"BDAY"})&&conflict.Upload.ContainsKey("NOTE"),"Conflict does not block unrelated fields");
+        var structured=address.ApplyContactFields(new Dictionary<string,ContactValue[]>{{"ADR",new[]{new ContactValue("ADR;TYPE=HOME",new[]{"","","New; Street","Hamburg","","21029","Germany"})}},{"BDAY",new[]{new ContactValue("BDAY",new[]{"2000-01-02"})}}},"Anna","Changed");
+        var result=CardDavVCard.Parse(structured);
+        Check(result.NameParts==("Anna","Changed")&&result.DisplayName=="Anna Changed"&&result.ContactFields()["ADR"][0].Parts[2]=="New; Street"&&ContactProfile.Scalar(result.ContactFields(),"BDAY")=="2000-01-02","Integrated contact edit preserves structured fields");
+        Check(structured.Contains("X-UNKNOWN;X-PARAM=\"a:b\":value")&&structured.Contains("item1.X-ABLabel:Home")&&structured.Contains("N:Changed;Anna;Maria;Dr.;III"),"Unrelated vCard content and additional names preserved");
+        Check(ContactProfile.ExactGedcomDate("ABT 1901") is null&&ContactProfile.ExactGedcomDate("2 JAN 2000")=="2000-01-02","No invented exact genealogy date");
         var fn=card.Fields.Single(f=>f.Name=="FN");
         var email=card.Fields.Single(f=>f.Name=="EMAIL");
         var edited=card.Edit(new Dictionary<int,string>{{fn.Index,"Anna, Müller"},{email.Index,"new@example.org"}},

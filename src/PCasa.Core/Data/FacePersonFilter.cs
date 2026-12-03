@@ -18,22 +18,9 @@ public sealed class FacePersonFilter(LocalDatabase database)
     private static string Name(string? tag,string? given,string? family,bool byFamily)
     {
         if(tag is null)return "";
-        var first=given?.Trim()??"";
-        var last=family?.Trim()??"";
-        if(first.Length==0&&last.Length==0&&!byFamily)return tag;
-        if(first.Length==0 || last.Length==0)
-        {
-            var words=tag.Split((char[]?)null,StringSplitOptions.RemoveEmptyEntries);
-            if(words.Length>1)
-            {
-                if(first.Length==0)first=string.Join(" ",words.Take(words.Length-1));
-                if(last.Length==0)last=words[^1];
-            }
-        }
-        if(first.Length==0&&last.Length==0)return tag;
-        return byFamily
-            ? last.Length==0?first:first.Length==0?last:last+", "+first
-            : string.Join(" ",new[]{first,last}.Where(x=>x.Length>0));
+        if(!byFamily)return tag;
+        var (first,last)=PersonName.PartsForTag(tag,given,family);
+        return last.Length==0?first:first.Length==0?last:last+", "+first;
     }
 
     private static string Letter(string? tag,string? given,string? family,bool byFamily)
@@ -91,7 +78,7 @@ public sealed class FacePersonFilter(LocalDatabase database)
         using var cmd=db.CreateCommand();
         cmd.CommandText="SELECT face_filter_letter(p.tag,p.given_name,p.family_name,$sort), COUNT(*) FROM face_people p WHERE "+
             "("+VisiblePerson+" OR ($include=1 AND "+ClassifiedTag+"))"+
-            " AND ($registry=0 OR $ignored=1 OR "+RegisterPerson+") AND ($pending=0 OR ("+PendingPerson+")) AND ($ignored=EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=p.id) OR ($registry=1 AND $include=1 AND $ignored=0 AND $pending=0 AND "+ClassifiedTag+")) GROUP BY 1";
+            " AND (($registry=0 AND $include=0) OR $ignored=1 OR "+RegisterPerson+") AND ($pending=0 OR ("+PendingPerson+")) AND ($ignored=EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=p.id) OR ($include=1 AND $ignored=0 AND $pending=0 AND "+ClassifiedTag+")) GROUP BY 1";
         cmd.Parameters.AddWithValue("$registry",registryOnly?1:0);
         cmd.Parameters.AddWithValue("$pending",pendingOnly?1:0);
         cmd.Parameters.AddWithValue("$ignored",ignoredPeopleOnly?1:0);
@@ -134,10 +121,10 @@ public sealed class FacePersonFilter(LocalDatabase database)
                 WHERE (($letter='*' AND p.tag_key IS NOT NULL AND NOT EXISTS(SELECT 1 FROM face_person_tag_opt_out o WHERE o.person_id=p.id)) OR face_filter_letter(p.tag,p.given_name,p.family_name,$sort)=$letter) AND
             """+" ("+VisiblePerson+" OR ($include=1 AND "+ClassifiedTag+"))"+"""
             
-                AND ($registry=0 OR $ignored=1 OR (p.tag_key IS NULL OR NOT EXISTS(
+                AND (($registry=0 AND $include=0) OR $ignored=1 OR (p.tag_key IS NULL OR NOT EXISTS(
                     SELECT 1 FROM face_person_tag_opt_out o WHERE o.person_id=p.id)))
                 AND ($pending=0 OR (p.tag_key IS NOT NULL AND EXISTS(SELECT 1 FROM face_observations f WHERE f.person_id=p.id AND f.assignment_state=0 AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=f.image_id))))
-                AND ($ignored=EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=p.id) OR ($registry=1 AND $include=1 AND $ignored=0 AND $pending=0 AND p.tag_key IS NOT NULL AND NOT EXISTS(SELECT 1 FROM face_person_tag_opt_out o WHERE o.person_id=p.id)))
+                AND ($ignored=EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=p.id) OR ($include=1 AND $ignored=0 AND $pending=0 AND p.tag_key IS NOT NULL AND NOT EXISTS(SELECT 1 FROM face_person_tag_opt_out o WHERE o.person_id=p.id)))
                 ORDER BY display COLLATE face_filter_order,p.id
                 LIMIT $limit OFFSET $offset
             )
@@ -176,26 +163,10 @@ public sealed class FacePersonFilter(LocalDatabase database)
         rows.Close();
         if(includeRegisteredWithoutFaces&&!pendingOnly&&result.Count>0)
         {
-            var tagged=ReadTaggedMembership(db,result.Select(x=>x.PersonId).ToArray(),ignoredPeopleOnly,token,registryOnly&&!ignoredPeopleOnly);
-            foreach(var pair in tagged)
-            {
-                if(pair.Value.Count==0)continue;
-                using var overlap=db.CreateCommand();
-                overlap.CommandText="""
-                    SELECT DISTINCT f.image_id FROM face_observations f
-                    WHERE f.person_id=$id AND f.assignment_state IN(1,2) AND
-                    """+" "+VisibleFace;
-                overlap.Parameters.AddWithValue("$id",pair.Key);
-                using var matches=overlap.ExecuteReader();
-                while(matches.Read())
-                {
-                    token.ThrowIfCancellationRequested();
-                    pair.Value.Remove(matches.GetInt64(0));
-                }
-            }
+            var tagged=ReadTaggedMembership(db,result.Select(x=>x.PersonId).ToArray(),ignoredPeopleOnly,token,!ignoredPeopleOnly);
             for(int i=0;i<result.Count;i++)
-                if(tagged.TryGetValue(result[i].PersonId,out var ids))
-                    result[i]=result[i] with {ImageCount=result[i].ImageCount+ids.Count};
+                if(result[i].Tag is not null)
+                    result[i]=result[i] with {ImageCount=tagged.TryGetValue(result[i].PersonId,out var ids)?ids.Count:0};
         }
         return result;
     }
@@ -349,6 +320,8 @@ public sealed class FacePersonFilter(LocalDatabase database)
         token.ThrowIfCancellationRequested();
         if(people.Count==0)return new();
         using var db=database.OpenConnection();
+        if(includePersonTags&&!pendingOnly&&!reviewOnly&&!ignoredPeopleOnly)
+            return ReadTaggedMembership(db,people,false,token,true).Values.SelectMany(x=>x).ToHashSet();
         using var cmd=db.CreateCommand();
         cmd.CommandText="""
             SELECT DISTINCT f.image_id FROM json_each($people) p

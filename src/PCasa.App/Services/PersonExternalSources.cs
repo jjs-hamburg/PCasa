@@ -26,7 +26,7 @@ internal static class CardDavSourceCache
         try
         {
             var revision=Interlocked.Read(ref _revision);
-            if(!refresh&&settings==_settings&&_snapshot is not null&&_snapshotRevision==revision&&DateTime.UtcNow<_expires)return _snapshot;
+            if(!refresh&&settings==_settings&&_snapshot is not null&&_snapshotRevision==revision&&(settings.SyncMinutes==0||DateTime.UtcNow<_expires))return _snapshot;
             using var client=settings.Connect();
             var contacts=await client.ReadContactsAsync(settings.BookUri,token).ConfigureAwait(false);
             var entries=new List<Entry>();
@@ -49,7 +49,7 @@ internal static class CardDavSourceCache
             token.ThrowIfCancellationRequested();
             PCasaDiagnostics.WriteMessage("CardDAV.Contacts",$"loaded={contacts.Count}; usable={unique.Length}; skipped={contacts.Count-unique.Length}");
             _snapshot=new(unique,contacts.Count,contacts.Count-unique.Length);
-            _settings=settings;_snapshotRevision=revision;_expires=DateTime.UtcNow.AddMinutes(5);
+            _settings=settings;_snapshotRevision=revision;_expires=DateTime.UtcNow.AddMinutes(Math.Max(1,settings.SyncMinutes));
             return _snapshot;
         }
         finally{Gate.Release();}
