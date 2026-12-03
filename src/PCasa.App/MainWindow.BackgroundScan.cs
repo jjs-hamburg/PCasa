@@ -462,6 +462,13 @@ public partial class MainWindow
             // confirmed reconnect it may be retried immediately; a
             // deliberately paused first import stays paused in SQLite.
             var retriedFirstImport = false;
+            // A short interruption can recover between two monitor snapshots.
+            // Remember the actual deferred first import as well as root transitions.
+            foreach (var id in _initialScanAwaitingReconnect.Where(id=>availability.GetValueOrDefault(id)).ToArray())
+            {
+                _initialScanAwaitingReconnect.Remove(id);
+                if (_initialScanAttempted.Remove(id)) retriedFirstImport=true;
+            }
             foreach (var id in reconnectedFolderIds)
                 if (_initialScanAttempted.Remove(id))
                     retriedFirstImport = true;
@@ -1952,6 +1959,15 @@ public partial class MainWindow
                         _folderRepository.DeferRootReview(folder.Id,
                             failedGeneration, DateTime.UtcNow + SourceRetryInterval);
                         PCasaDiagnostics.Write("Background.RootCheck", scanError);
+                    }
+                    if (scanError is IOException && (SourceAvailabilityGate.IsTransientNetworkError(scanError) ||
+                        !await Task.Run(()=>_scheduler.SourceAvailability.CheckAfterSourceError(scanPath, _backgroundLifetime?.Token??default))))
+                    {
+                        RequeueBackgroundRequest(request, scanResume, resumeGeneration);
+                        scanResume = null;
+                        TrackFolderActivity(request.Path, "Pending", request.Recursive);
+                        RefreshFolderStatusVisuals();
+                        continue;
                     }
                     scanResume?.Dispose();
                     scanResume = null;

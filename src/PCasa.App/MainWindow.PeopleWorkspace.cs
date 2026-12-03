@@ -88,10 +88,12 @@ public partial class MainWindow
         _peopleRegister.SelectionChanged+=()=>_peopleSelectionTask=PublishPeopleSelectionAsync();
         _peopleRegister.NameReviewRequested+=NameReviewSelectionAsync;
         _peopleRegister.ConfirmReviewRequested+=ConfirmReviewSelectionAsync;
+        _peopleRegister.PersonRenameRequested+=async id=>await RenameRegisteredPersonAsync(id);
         _peopleRegister.PersonDetailsRequested+=async id=>
         {
             await OpenPersonDetailsAsync(id);
             if(_peopleRegister is not null)await _peopleRegister.RefreshAsync();
+            _=RefreshPersonViewAsync();
         };
         _peopleRegister.ReviewRequested+=async id=>
         {
@@ -149,6 +151,7 @@ public partial class MainWindow
         {
             _switchingWorkspaceMode=false;
             NormalGalleryRadio.IsChecked=!_peopleWorkspace;PeopleGalleryRadio.IsChecked=_peopleWorkspace;
+            _=RefreshPersonViewAsync();
         }
     }
 
@@ -279,6 +282,7 @@ public partial class MainWindow
             var version=++_peopleSelectionVersion;
             _appearance.PersonIndexByFamilyName=_peopleRegister.ByFamilyName;
             _personFilterIds.Clear();_personFilterIds.UnionWith(_peopleRegister.Selection);
+            _=RefreshPersonViewAsync();
             if(!preserveSelection){_selectedImageIds.Clear();_gallerySelection.Reset();ApplyGallerySelection();}
             if(_scanGalleryPublicationDeferred)
             {
@@ -311,6 +315,7 @@ public partial class MainWindow
     {
         if(!_browseInitialized||_switchingWorkspaceMode||!_peopleWorkspace)return;
         ApplyFolderViewVisibility();UpdateSearchFolderToolbarWidth();
+        _=RefreshPersonViewAsync();
         if(PeopleRegisterVisible&&_peopleRegister is not null)await _peopleRegister.RefreshAsync();
         if(PersonSelectionPanel is not null)
             PersonSelectionPanel.Visibility=Visibility.Collapsed;

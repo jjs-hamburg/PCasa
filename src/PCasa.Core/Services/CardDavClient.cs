@@ -166,6 +166,21 @@ public sealed class CardDavClient : IDisposable
             if(card is null||Href(r) is not { } href)continue;
             contacts.Add(new(Resolve(book,href),(string?)Property(r,Dav+"getetag"),card));
         }
+        // Some servers omit address-data for an empty REPORT filter.
+        if(contacts.Count==0)
+        {
+            var listing=await Find(book,"1",token,Dav+"resourcetype",Dav+"getcontenttype",Dav+"getetag").ConfigureAwait(false);
+            foreach(var r in Responses(listing))
+            {
+                token.ThrowIfCancellationRequested();
+                if(Href(r) is not { } href)continue;
+                var uri=Resolve(book,href);
+                if(uri==book||Property(r,Dav+"resourcetype")?.Element(Dav+"collection") is not null)continue;
+                var type=(string?)Property(r,Dav+"getcontenttype");
+                if(!uri.AbsolutePath.EndsWith(".vcf",StringComparison.OrdinalIgnoreCase)&&type?.Contains("vcard",StringComparison.OrdinalIgnoreCase)!=true)continue;
+                contacts.Add(await GetAsync(uri,token).ConfigureAwait(false));
+            }
+        }
         return contacts.DistinctBy(c=>c.Uri).ToArray();
     }
 

@@ -17,7 +17,7 @@ public partial class MainWindow
     {
         if(_shutdownStarted)return;
         var dialog=new GalleryPersonFilterWindow(_database,_personFilterIds,
-            _appearance.PersonIndexByFamilyName,groupWrite:RunPersonGroupMutationAsync){Owner=this};
+            _appearance.PersonIndexByFamilyName,groupWrite:RunPersonGroupMutationAsync,namedOnly:true){Owner=this};
         bool accepted=dialog.ShowDialog()==true;
         foreach(var (source,target) in dialog.MergedGroups)
             if(_personFilterIds.Remove(source))_personFilterIds.Add(target);
@@ -83,7 +83,7 @@ internal sealed class PersonRegisterPanel : UserControl
     private readonly bool _embedded;
     public bool Busy=>_groupBusy;
     public event Action? AcceptRequested,CancelRequested,IgnoredFacesRequested,SelectionChanged,RegisterChanged;
-    public event Action<long>? PersonDetailsRequested,ReviewRequested;
+    public event Action<long>? PersonDetailsRequested,ReviewRequested,PersonRenameRequested;
     public event Func<FacePersonFilter.Tile,bool,Task>? NameReviewRequested;
     public event Func<FacePersonFilter.Tile,Task>? ConfirmReviewRequested;
     private int _openTileMenus;
@@ -121,7 +121,7 @@ internal sealed class PersonRegisterPanel : UserControl
     private bool _portraitLayout;
     // The full scroll extent is cheap catalog metadata. The child grid only
     // contains the current viewport plus a small overscan, not every person.
-    private readonly Canvas _tileExtent=new(){Height=0,ClipToBounds=true};
+    private readonly Canvas _tileExtent=new(){Height=0,ClipToBounds=true,VerticalAlignment=VerticalAlignment.Top,HorizontalAlignment=HorizontalAlignment.Stretch};
     private FacePersonFilter.Tile[] _tileRows=Array.Empty<FacePersonFilter.Tile>();
     private int _realizedFirst=-1,_realizedLast=-1,_realizedColumns;
     private bool _realizingTiles;
@@ -326,7 +326,11 @@ internal sealed class PersonRegisterPanel : UserControl
         _last.Click+=(_,_)=>_scroll.ScrollToEnd();
         _scroll.VerticalContentAlignment=VerticalAlignment.Top;
         _scroll.HorizontalContentAlignment=HorizontalAlignment.Left;
-        _scroll.Content=_tileExtent;
+        var scrollContent=new Grid{VerticalAlignment=VerticalAlignment.Stretch,HorizontalAlignment=HorizontalAlignment.Stretch};
+        scrollContent.Children.Add(_tileExtent);
+        _scroll.Content=scrollContent;
+        _scroll.SizeChanged+=(_,_)=>scrollContent.MinHeight=double.IsFinite(_scroll.ViewportHeight)?Math.Max(0,_scroll.ViewportHeight):0;
+        _scroll.ScrollChanged+=(_,_)=>scrollContent.MinHeight=double.IsFinite(_scroll.ViewportHeight)?Math.Max(0,_scroll.ViewportHeight):0;
         _scroll.ScrollChanged+=(_,_)=>{
             if(!IsVisible||_restoringVisibility)return;
             _visibleTileOffset=_scroll.VerticalOffset;
@@ -375,6 +379,17 @@ internal sealed class PersonRegisterPanel : UserControl
         await ReloadLettersAsync(preservePage:true);
     }
 
+    public async Task SelectRegisteredPersonAsync(long id)
+    {
+        var sort=ByFamilyName;
+        var letter=await Task.Run(()=>new FacePersonFilter(_database).LetterForPerson(id,sort));
+        if(letter is null||_closed)return;
+        ClearTransient();_registerSelection.Add(id);_registerAnchor=id;
+        _ignoredPeopleOnly=false;PendingOnly=false;_letter=letter;
+        await ReloadLettersAsync(preservePage:true);
+        SelectionChanged?.Invoke();
+    }
+
     private void OnRegisterMembershipChanged(IReadOnlyCollection<long> people)
     {
         if(Dispatcher.HasShutdownStarted||Interlocked.Exchange(ref _registerRefreshQueued,1)!=0)return;
@@ -407,7 +422,7 @@ internal sealed class PersonRegisterPanel : UserControl
         var token=NewLoad();var sort=ByFamilyName;
         try
         {
-            var letters=await Task.Run(()=>new FacePersonFilter(_database).Letters(sort,token,includeRegisteredWithoutFaces:true,registryOnly:false,pendingOnly:PendingOnly,ignoredPeopleOnly:_ignoredPeopleOnly,reviewQueue:_embedded),token);
+            var letters=await Task.Run(()=>new FacePersonFilter(_database).Letters(sort,token,includeRegisteredWithoutFaces:true,registryOnly:_registryOnly,pendingOnly:PendingOnly,ignoredPeopleOnly:_ignoredPeopleOnly,reviewQueue:_embedded),token);
             if(token.IsCancellationRequested||_closed)return;
             var previousLetter=_letter;
             var nextLetters=letters.Where(pair=>!NamedOnly||pair.Key!="?").ToDictionary(pair=>pair.Key,pair=>pair.Value);
@@ -517,17 +532,9 @@ internal sealed class PersonRegisterPanel : UserControl
                 // Review metadata is one consistent SQLite statement, not
                 // repeated OFFSET scans over an evolving queue.
                 if(review)return filter.Page(letter,sort,0,token,includeRegisteredWithoutFaces:true,
-                    registryOnly:false,pendingOnly:PendingOnly,ignoredPeopleOnly:_ignoredPeopleOnly,
+                    registryOnly:_registryOnly,pendingOnly:PendingOnly,ignoredPeopleOnly:_ignoredPeopleOnly,
                     reviewQueue:true,limit:int.MaxValue).ToArray();
-                var result=new List<FacePersonFilter.Tile>();
-                for(int offset=0;;offset+=FacePersonFilter.PageSize)
-                {
-                    token.ThrowIfCancellationRequested();
-                    var batch=filter.Page(letter,sort,offset,token,includeRegisteredWithoutFaces:true,registryOnly:false,pendingOnly:PendingOnly,ignoredPeopleOnly:_ignoredPeopleOnly,reviewQueue:_embedded);
-                    result.AddRange(batch);
-                    if(batch.Count<FacePersonFilter.PageSize)break;
-                }
-                return result.DistinctBy(x=>x.PersonId).ToArray();
+                return filter.Page(letter,sort,0,token,includeRegisteredWithoutFaces:true,registryOnly:_registryOnly,pendingOnly:PendingOnly,ignoredPeopleOnly:_ignoredPeopleOnly,reviewQueue:_embedded,limit:int.MaxValue).ToArray();
             },token);
             if(token.IsCancellationRequested||_closed)return;
             if(same&&page.SequenceEqual(_tileRows)){SyncNav();return;}
@@ -709,7 +716,9 @@ internal sealed class PersonRegisterPanel : UserControl
                     if(person.Tag is not null)
                     {
                         var details=new MenuItem{Header=UiLanguage.T("Name bearbeiten")};
-                        details.Click+=(_,_)=>PersonDetailsRequested?.Invoke(person.PersonId);menu.Items.Add(details);
+                        details.Click+=(_,_)=>PersonRenameRequested?.Invoke(person.PersonId);menu.Items.Add(details);
+                        var info=new MenuItem{Header=UiLanguage.T("Personendetails")};
+                        info.Click+=(_,_)=>PersonDetailsRequested?.Invoke(person.PersonId);menu.Items.Add(info);
                     }
                     if(person.Tag is not null)
                     {

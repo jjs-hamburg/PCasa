@@ -19,6 +19,7 @@ internal sealed class GedcomPersonWindow : Window
     private readonly CheckBox _suggested=new(){IsChecked=true};
     private readonly TextBlock _linked=new(){TextWrapping=TextWrapping.Wrap};
     private readonly StackPanel _info=new();
+    private readonly TextBlock _results=new();
     private readonly Button _linkButton=new(),_unlink=new(),_reload=new();
     private bool _busy,_closed;
     private readonly CancellationTokenSource _lifetime=new();
@@ -35,12 +36,14 @@ internal sealed class GedcomPersonWindow : Window
         var root=new DockPanel{Margin=new Thickness(12)};Content=root;
         var top=new StackPanel{Margin=new Thickness(0,0,0,8)};
         DockPanel.SetDock(top,Dock.Top);root.Children.Add(top);
+        top.Children.Add(new TextBlock{Text=settings.FilePath,TextWrapping=TextWrapping.Wrap});
         top.Children.Add(_linked);
+        top.Children.Add(new TextBlock{Text=UiLanguage.T("Person suchen")});
         var searchRow=new DockPanel{Margin=new Thickness(0,8,0,0)};
         _suggested.Content=UiLanguage.T("Namensvorschläge");
         _suggested.Margin=new Thickness(8,0,0,0);
         DockPanel.SetDock(_suggested,Dock.Right);searchRow.Children.Add(_suggested);
-        searchRow.Children.Add(_search);top.Children.Add(searchRow);
+        searchRow.Children.Add(_search);top.Children.Add(searchRow);top.Children.Add(_results);
         var actions=new WrapPanel{HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,8,0,0)};
         DockPanel.SetDock(actions,Dock.Bottom);root.Children.Add(actions);
         void Add(Button button,string title,Func<Task> run)
@@ -49,7 +52,7 @@ internal sealed class GedcomPersonWindow : Window
             button.Padding=new Thickness(8,4,8,4);button.Click+=async (_,_)=>await RunAsync(run);
             actions.Children.Add(button);
         }
-        Add(_reload,"Aktualisieren",LoadAsync);
+        Add(_reload,"Aktualisieren",()=>LoadAsync(true));
         Add(_linkButton,"Person verknüpfen",LinkAsync);
         Add(_unlink,"Verknüpfung entfernen",UnlinkAsync);
         actions.Children.Add(new Button{Content=UiLanguage.T("Schließen"),IsCancel=true,Margin=new Thickness(3)});
@@ -63,7 +66,8 @@ internal sealed class GedcomPersonWindow : Window
         _search.TextChanged+=(_,_)=>Filter();
         _suggested.Checked+=(_,_)=>Filter();_suggested.Unchecked+=(_,_)=>Filter();
         _list.SelectionChanged+=(_,_)=>{ShowDetails();Sync();};
-        Loaded+=async (_,_)=>await RunAsync(LoadAsync);
+        Loaded+=async (_,_)=>await RunAsync(()=>LoadAsync(false));
+        _list.MouseDoubleClick+=async (_,_)=>{if(_linkButton.IsEnabled)await RunAsync(LinkAsync);};
         Closed+=(_,_)=>{_closed=true;_lifetime.Cancel();};
         Closing+=(_,e)=>{if(_busy)e.Cancel=true;};
         Sync();
@@ -74,7 +78,7 @@ internal sealed class GedcomPersonWindow : Window
     private void Sync()
     {
         if(_closed)return;
-        _linked.Text=_link is null?"–":Linked?.Display??UiLanguage.T("Verknüpfte GEDCOM-Person nicht verfügbar.");
+        _linked.Text=UiLanguage.T("Verknüpfte Person")+": "+(_link is null?UiLanguage.T("Nicht verknüpft"):Linked?.Display??UiLanguage.T("Verknüpfte GEDCOM-Person nicht verfügbar."));
         _search.IsEnabled=_suggested.IsEnabled=_list.IsEnabled=!_busy;
         _reload.IsEnabled=!_busy;
         _unlink.IsEnabled=!_busy&&_link is not null;
@@ -99,6 +103,7 @@ internal sealed class GedcomPersonWindow : Window
             c.Person.Names.Any(n=>n.Display.Contains(term,StringComparison.CurrentCultureIgnoreCase)||
                 n.Nickname.Contains(term,StringComparison.CurrentCultureIgnoreCase))).ToArray();
         _list.ItemsSource=visible;
+        _results.Text=string.Format(UiLanguage.T("Suchergebnisse: {0}"),visible.Length)+" / "+_all.Length;
         // Never preselect an unlinked suggestion.
         _list.SelectedItem=visible.FirstOrDefault(c=>c.Person.ExternalId==selected);
         ShowDetails();Sync();
@@ -119,12 +124,12 @@ internal sealed class GedcomPersonWindow : Window
         finally{_busy=false;Sync();}
     }
 
-    private async Task LoadAsync()
+    private async Task LoadAsync(bool refresh)
     {
         var token=_lifetime.Token;
+        var doc=await GedcomSourceCache.ReadAsync(_settings,refresh,token);
         var loaded=await Task.Run(()=>
         {
-            var doc=GedcomDocument.ReadFile(_settings.FilePath,token);
             var all=doc.People.Where(p=>doc.Find(p.ExternalId)==p).OrderBy(p=>p.Display,StringComparer.CurrentCultureIgnoreCase)
                 .Select(p=>new Choice(p,Label(p))).ToArray();
             var suggestions=doc.Suggest(_person.Tag,_person.GivenName,_person.FamilyName,token)

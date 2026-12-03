@@ -110,7 +110,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
                 INSERT OR IGNORE INTO face_rejected_assignments(face_id,person_id)
                     SELECT face_id,$target FROM face_rejected_assignments WHERE person_id=$source;
                 UPDATE face_observations SET person_id=$target,
-                    assignment_state=CASE WHEN assignment_state=3 THEN 3 WHEN assignment_state=1 THEN 1 ELSE 2 END
+                    assignment_state=assignment_state
                     WHERE person_id=$source;
                 DELETE FROM face_rejected_assignments WHERE person_id=$target AND face_id IN
                     (SELECT id FROM face_observations WHERE person_id=$target);

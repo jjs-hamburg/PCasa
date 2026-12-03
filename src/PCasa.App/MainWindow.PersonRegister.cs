@@ -11,6 +11,23 @@ public partial class MainWindow
 
     private async void PersonRegister_Click(object sender,RoutedEventArgs e)=>await OpenPeopleWorkspaceAsync();
 
+    private async Task RenameRegisteredPersonAsync(long id)
+    {
+        try
+        {
+            var details=await _galleryCatalogReader.ReadAsync(token=>new PersonRegister(_database).Read(id,token));
+            if(details is null||_shutdownStarted)return;
+            var names=new PersonRegisterNamesWindow(details){Owner=this};
+            if(names.ShowDialog()!=true)return;
+            var tag=names.TagName;var given=names.GivenName;var family=names.FamilyName;
+            await RunPersonGroupMutationAsync((ops,token)=>ops.RenamePerson(id,tag,given,family,token));
+            if(_peopleRegister is not null)await _peopleRegister.RefreshAsync();
+            _=RefreshPersonViewAsync();
+        }
+        catch(OperationCanceledException){}
+        catch(Exception ex){if(!_shutdownStarted)PcasaDialog.Show(this,ex.Message,"PCasa",MessageBoxButton.OK,MessageBoxImage.Error);}
+    }
+
     private async Task OpenPersonDetailsAsync(long id)
     {
         if(_shutdownStarted)return;
@@ -184,6 +201,30 @@ internal sealed class PersonRegisterNamesWindow : Window
         Field("Name",_tag,person.Tag);
         Field("Vorname",_given,person.GivenName);
         Field("Nachname",_family,person.FamilyName);
+        bool updating=false;
+        void FromFull()
+        {
+            if(updating)return;updating=true;
+            try
+            {
+                var value=_tag.Text.Trim();var comma=value.IndexOf(',');
+                if(comma>=0){_family.Text=value[..comma].Trim();_given.Text=value[(comma+1)..].Trim();return;}
+                var words=value.Split((char[]?)null,StringSplitOptions.RemoveEmptyEntries);
+                var familyWords=Math.Max(1,_family.Text.Split((char[]?)null,StringSplitOptions.RemoveEmptyEntries).Length);
+                var count=Math.Min(familyWords,Math.Max(0,words.Length-1));
+                _given.Text=string.Join(" ",words.Take(words.Length-count));
+                _family.Text=string.Join(" ",words.Skip(words.Length-count));
+            }
+            finally{updating=false;}
+        }
+        void FromParts()
+        {
+            if(updating)return;updating=true;
+            try{_tag.Text=string.Join(" ",new[]{_given.Text.Trim(),_family.Text.Trim()}.Where(x=>x.Length>0));}
+            finally{updating=false;}
+        }
+        _tag.TextChanged+=(_,_)=>FromFull();
+        _given.TextChanged+=(_,_)=>FromParts();_family.TextChanged+=(_,_)=>FromParts();
         var actions=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right};
         actions.Children.Add(new Button{Content=UiLanguage.T("Abbrechen"),IsCancel=true,MinWidth=85,Margin=new Thickness(0,0,6,0)});
         var ok=new Button{Content=UiLanguage.T("OK"),IsDefault=true,MinWidth=65};

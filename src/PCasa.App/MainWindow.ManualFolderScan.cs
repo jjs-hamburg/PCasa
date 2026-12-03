@@ -274,6 +274,13 @@ public partial class MainWindow
             RefreshFolderStatusVisuals();
             StatusText.Text = $"Manueller Scan abgebrochen: {directory}";
         }
+        catch (DurablePackageRetryException ex)
+        {
+            scanActive = false;
+            TrackFolderActivity(directory, "Pending", recursive: true);
+            RefreshFolderStatusVisuals();
+            PCasaDiagnostics.Write("Catalog.ManualFolderDeferred", ex);
+        }
         catch (Exception ex)
         {
             scanActive = false;
@@ -432,8 +439,8 @@ public partial class MainWindow
                     SourceAvailabilityGate.RootOf(directory));
             if (!Directory.Exists(directory))
             {
-                owner._scheduler.SourceAvailability.CheckAfterSourceError(
-                    directory, token);
+                if (!owner._scheduler.SourceAvailability.CheckAfterSourceError(directory, token))
+                    throw new DurablePackageRetryException("Quelle vorübergehend offline: " + SourceAvailabilityGate.RootOf(directory));
                 throw new DirectoryNotFoundException(
                     $"Der Ordner ist nicht erreichbar: {directory}");
             }
@@ -491,10 +498,11 @@ public partial class MainWindow
                     prioritizeImportFrontier: !requirePendingInitialImport);
                 owner._scheduler.SourceAvailability.ConfirmAvailable(directory);
             }
-            catch (IOException)
+            catch (IOException ex)
             {
-                owner._scheduler.SourceAvailability.CheckAfterSourceError(
-                    directory, token);
+                if (SourceAvailabilityGate.IsTransientNetworkError(ex) ||
+                    !owner._scheduler.SourceAvailability.CheckAfterSourceError(directory, token))
+                    throw new DurablePackageRetryException("Quelle vorübergehend offline: " + SourceAvailabilityGate.RootOf(directory));
                 throw;
             }
             if (Result.Failed == 0 && acknowledgeTargetedPending &&

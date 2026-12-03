@@ -63,7 +63,7 @@ internal static class FaceGroupingTests
         {
             // A second connection must already see the committed group.
             foreach(var person in people)
-                if(new FacePersonFilter(db).ImageIds(new[]{person}).Count==0)
+                if(new FacePersonOperations(db).ImageIds(person).Count==0)
                     throw new Exception("Notification preceded commit.");
             notifications.Add(people.ToArray());
         };

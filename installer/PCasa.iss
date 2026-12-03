@@ -84,6 +84,7 @@ Name: "{commonappdata}\PCasa\Undo"; Permissions: users-modify; Check: IsAllUsers
 Name: "{localappdata}\PCasa"; Check: IsCurrentUserSelected
 Name: "{localappdata}\PCasa\Texturen"; Check: IsCurrentUserSelected
 Name: "{localappdata}\PCasa\GPX"; Check: IsCurrentUserSelected
+Name: "{localappdata}\PCasa\GEDCOM"; Flags: uninsneveruninstall
 Name: "{localappdata}\PCasa\Undo"; Check: IsCurrentUserSelected
 
 [InstallDelete]
@@ -355,6 +356,33 @@ begin
   end;
 end;
 
+function RemoveProfileExceptGedcom(UserData: String): Boolean;
+var
+  Rec: TFindRec;
+  Item: String;
+begin
+  Result := True;
+  if FindFirst(AddBackslash(UserData) + '*', Rec) then
+  begin
+    try
+      repeat
+        if (Rec.Name <> '.') and (Rec.Name <> '..') and (CompareText(Rec.Name, 'GEDCOM') <> 0) then
+        begin
+          Item := AddBackslash(UserData) + Rec.Name;
+          if (Rec.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0 then
+          begin
+            if not DelTree(Item, True, True, True) then Result := False;
+          end
+          else if not DeleteFile(Item) then Result := False;
+        end;
+      until not FindNext(Rec);
+    finally
+      FindClose(Rec);
+    end;
+  end;
+  if not DirExists(AddBackslash(UserData) + 'GEDCOM') then RemoveDir(UserData);
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   UserData, SharedData, Failures: String;
@@ -362,7 +390,7 @@ begin
   if (CurUninstallStep <> usPostUninstall) or not RemoveUserData then Exit;
   Failures := '';
   UserData := ExpandConstant('{localappdata}\PCasa');
-  if DirExists(UserData) and not DelTree(UserData, True, True, True) then
+  if DirExists(UserData) and not RemoveProfileExceptGedcom(UserData) then
     Failures := UserData;
   if RemoveSharedData then
   begin

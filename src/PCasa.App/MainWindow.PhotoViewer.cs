@@ -106,6 +106,7 @@ public partial class MainWindow
         _viewerOpeningFocusedImageId = _gallerySelection.FocusedId ?? e.ImageId;
         _viewerCurrentIndex = index;
         _viewerOpen = true;
+        _=RefreshPersonViewAsync();
         EmptyPanel.Visibility=Visibility.Collapsed;
         if (!_viewerNavigatorWired)
         {
@@ -1598,6 +1599,7 @@ public partial class MainWindow
         window?.Close();
 
         PhotoViewerPanel.Visibility = Visibility.Collapsed;
+        _=RefreshPersonViewAsync();
         ViewerToolbar.Visibility = Visibility.Collapsed;
         BrowseToolbar.Visibility = Visibility.Visible;
         ViewerEditingPanel.Visibility = Visibility.Collapsed;

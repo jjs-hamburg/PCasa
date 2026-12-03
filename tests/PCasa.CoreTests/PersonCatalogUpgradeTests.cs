@@ -65,12 +65,13 @@ internal static class PersonCatalogUpgradeTests
         Check(new PersonTagOperations(db).ReadTags().SetEquals(new[]{"Anna","Zora","Åse; Øst"}),"Preserve classifications");
         Check(filter.ImageIds(new[]{named},includePersonTags:true).SetEquals(new long[]{1,3}),"Union exact tag and recognition without duplicate/prefix");
         Check(filter.Page("A",false,0,includeRegisteredWithoutFaces:true).Single(p=>p.PersonId==named).ImageCount==2,"Tile counts union");
-        Check(filter.ImageIds(new[]{tagOnly,unknown},includePersonTags:true).SetEquals(new long[]{2,3,4}),"Multiple selected people");
+        Check(filter.ImageIds(new[]{tagOnly,unknown},includePersonTags:true).SetEquals(new long[]{3,4})&&filter.ImageIds(new[]{unknown},reviewOnly:true).SetEquals(new[]{2L}),"Normal person gallery excludes unknown proposals");
         var tagTile=filter.Page("Z",false,0,includeRegisteredWithoutFaces:true).Single();
         Check(tagTile.PersonId==tagOnly&&tagTile.FaceId==0&&tagTile.ImageCount==2,"Tag-only tile and count");
         Check(filter.ImageIds(new[]{unicode},includePersonTags:true).SetEquals(new long[]{4}),"Exact Unicode punctuation tag");
         Check(filter.ImageIds(new[]{named},pendingOnly:true,includePersonTags:true).SetEquals(new long[]{1}),"Pending review excludes tag-only photos");
         new FacePersonOperations(db).SetPersonIgnored(tagOnly,true);
+        Check(filter.Page("Z",false,0,includeRegisteredWithoutFaces:true,registryOnly:true).Single().PersonId==tagOnly&&filter.ImageIds(new[]{tagOnly},includePersonTags:true,registryDirectory:true).SetEquals(new[]{3L,4L}),"Classified tag remains in the complete register even when face suggestions are ignored");
         Check(!filter.Letters(false,includeRegisteredWithoutFaces:true).ContainsKey("Z")&&
             filter.ImageIds(new[]{tagOnly},includePersonTags:true).Count==0&&
             filter.ImageIds(new[]{tagOnly},ignoredPeopleOnly:true,includePersonTags:true).SetEquals(new long[]{3,4}),"Ignore applies to tags and faces");

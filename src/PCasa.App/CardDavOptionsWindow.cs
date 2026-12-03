@@ -31,6 +31,7 @@ internal sealed class CardDavOptionsWindow : Window
     private readonly PasswordBox _password=new();
     private readonly ComboBox _books=new(){DisplayMemberPath="Name",MaxDropDownHeight=280};
     private readonly Button _test=new(){MinWidth=120};
+    private readonly TextBlock _result=new(){TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,8)};
     private readonly Button _ok=new(){MinWidth=85,IsDefault=true};
     private readonly Button _remove=new(){MinWidth=100};
     private readonly CheckBox _enabled=new(){Margin=new Thickness(0,0,0,10)};
@@ -55,7 +56,7 @@ internal sealed class CardDavOptionsWindow : Window
         Field("CardDAV-URL",_url);Field("Benutzername",_user);Field("Passwort",_password);
         _test.Content=UiLanguage.T("Verbindung testen");
         _test.HorizontalAlignment=HorizontalAlignment.Right;_test.Margin=new Thickness(0,0,0,10);
-        root.Children.Add(_test);
+        root.Children.Add(_test);root.Children.Add(_result);
         Field("Adressbuch",_books);
         var actions=new DockPanel{Margin=new Thickness(0,4,0,0)};
         _remove.Content=UiLanguage.T("Entfernen");
@@ -101,7 +102,7 @@ internal sealed class CardDavOptionsWindow : Window
     private void InvalidateTest()
     {
         if(_initializing||_closed)return;
-        _tested=false;_books.ItemsSource=null;Sync();
+        _tested=false;_books.ItemsSource=null;_result.Text="";Sync();
     }
 
     private void Sync()
@@ -122,7 +123,7 @@ internal sealed class CardDavOptionsWindow : Window
         var oldBook=(_books.SelectedItem as CardDavClient.AddressBook)?.Uri;
         _tested=false;_books.ItemsSource=null;
         using var request=new CancellationTokenSource();
-        _request=request;Sync();
+        _request=request;_result.Text=UiLanguage.T("Verbindung wird geprüft …");Sync();
         try
         {
             using var client=new CardDavClient(CardDavSettings.ValidateUri(_url.Text),_user.Text.Trim(),_password.Password);
@@ -130,20 +131,22 @@ internal sealed class CardDavOptionsWindow : Window
             if(_closed||request.IsCancellationRequested)return;
             if(books.Count==0)
             {
-                PcasaDialog.Show(this,UiLanguage.T("Keine CardDAV-Adressbücher gefunden."),
-                    "CardDAV",MessageBoxButton.OK,MessageBoxImage.Warning);
+                _result.Text=UiLanguage.T("Keine CardDAV-Adressbücher gefunden.");
                 return;
             }
+            var probeBook=books.FirstOrDefault(b=>b.Uri==oldBook)??books[0];
+            var contacts=await client.ReadContactsAsync(probeBook.Uri,request.Token);
+            if(_closed||request.IsCancellationRequested)return;
+            _result.Text=string.Format(UiLanguage.T("Verbindung erfolgreich: {0} Adressbücher, {1} Kontakte im geprüften Adressbuch."),books.Count,contacts.Count);
             _books.ItemsSource=books;
             _books.SelectedItem=books.FirstOrDefault(b=>b.Uri==oldBook);
             if(_books.SelectedIndex<0&&books.Count==1)_books.SelectedIndex=0;
             _tested=true;
         }
         catch(OperationCanceledException)when(request.IsCancellationRequested){}
-        catch(Exception)
+        catch(Exception ex)
         {
-            if(!_closed)PcasaDialog.Show(this,UiLanguage.T("CardDAV-Verbindung fehlgeschlagen."),
-                "CardDAV",MessageBoxButton.OK,MessageBoxImage.Error);
+            if(!_closed)_result.Text=UiLanguage.T("CardDAV-Verbindung fehlgeschlagen.")+" "+CardDavSourceCache.ErrorText(ex);
         }
         finally{_request=null;Sync();}
     }

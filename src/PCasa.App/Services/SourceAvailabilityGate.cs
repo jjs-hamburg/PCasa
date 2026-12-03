@@ -119,6 +119,20 @@ public sealed class SourceAvailabilityGate
         return CanAccess(path, token, force: true);
     }
 
+    // Win32 transport failures can be reported after the server has already
+    // reconnected. Preserve the interrupted work rather than parking it as a
+    // permanent file error just because the next probe succeeds.
+    public static bool IsTransientNetworkError(Exception error)
+    {
+        for(Exception? current=error;current is not null;current=current.InnerException)
+        {
+            uint hr=unchecked((uint)current.HResult);
+            if((hr & 0xFFFF0000u)!=0x80070000u)continue;
+            if((hr & 0xFFFFu) is 53 or 59 or 64 or 121 or 1222 or 1231 or 1232 or 1236 or 2250)return true;
+        }
+        return false;
+    }
+
     public void ConfirmAvailable(string path)
     {
         var root = RootOf(path);

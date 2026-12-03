@@ -731,6 +731,13 @@ internal static class Program
 
     private static void OfflineSourceGateCoalescesQueries()
     {
+        // A transport error still requires retry if the share reconnected
+        // before the next availability check; a missing file is not that error.
+        var disconnected=new IOException("Transport",unchecked((int)0x80070040u));
+        if(!SourceAvailabilityGate.IsTransientNetworkError(new IOException("Enumeration",disconnected))||
+           SourceAvailabilityGate.IsTransientNetworkError(new FileNotFoundException())||
+           SourceAvailabilityGate.IsTransientNetworkError(new IOException("Sharing",unchecked((int)0x80070020u))))
+            throw new Exception("Network interruption classification lost the nested Win32 error.");
         // This is deliberately deterministic and does not depend on whether
         // the GitHub runner has an actual mapped S: drive.
         var now = new DateTimeOffset(2026, 10, 28, 15, 0, 0, TimeSpan.Zero);

@@ -48,7 +48,10 @@ internal sealed class GedcomOptionsWindow : Window
         _enabled.Checked+=(_,_)=>Sync();_enabled.Unchecked+=(_,_)=>Sync();
         _path.TextChanged+=(_,_)=>Sync();
         _browse.Click+=(_,_)=>{
-            var picker=new OpenFileDialog{Filter="GEDCOM (*.ged;*.gedcom)|*.ged;*.gedcom|"+UiLanguage.T("Alle Dateien")+" (*.*)|*.*",CheckFileExists=true};
+            var standard=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"PCasa","GEDCOM");
+            Directory.CreateDirectory(standard);
+            var previousDirectory=Path.IsPathFullyQualified(_path.Text.Trim())?Path.GetDirectoryName(_path.Text.Trim()):null;
+            var picker=new OpenFileDialog{InitialDirectory=Directory.Exists(previousDirectory)?previousDirectory:standard,Filter="GEDCOM (*.ged;*.gedcom)|*.ged;*.gedcom|"+UiLanguage.T("Alle Dateien")+" (*.*)|*.*",CheckFileExists=true};
             if(picker.ShowDialog(this)==true)_path.Text=picker.FileName;
         };
         _ok.Click+=async (_,_)=>await SaveAsync();

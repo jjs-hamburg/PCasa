@@ -129,7 +129,7 @@ internal static class PersonRegisterFlow
             }),DispatcherPriority.ContextIdle);
             picker.ShowDialog();
             var scroll=(ScrollViewer)type.GetField("_scroll",flags)!.GetValue(panel)!;
-            if(scroll.Content is not Canvas extent||!extent.Children.Contains(tiles))
+            if(scroll.Content is not Grid scrollContent||scrollContent.Children.OfType<Canvas>().SingleOrDefault() is not Canvas extent||!extent.Children.Contains(tiles))
                 throw new Exception("Review must use a continuous scrolling tile surface.");
             // More than the previous 48-name page: every name belongs to
             // the same scroll extent, including classified tags without faces.

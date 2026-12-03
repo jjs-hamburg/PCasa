@@ -81,7 +81,62 @@ public sealed class PersonRegister(LocalDatabase database)
         cmd.ExecuteNonQuery();
     }
 
-    public Details? Read(long id,CancellationToken token=default)
+    public sealed record Portrait(long ImageId,double X,double Y,double Width,double Height);
+    public Portrait? ReadPortrait(long id,CancellationToken token=default)
+    {
+        token.ThrowIfCancellationRequested();
+        using var db=database.OpenConnection();using var cmd=db.CreateCommand();
+        cmd.CommandText="""
+            SELECT f.image_id,f.x,f.y,f.width,f.height FROM face_observations f
+            WHERE f.person_id=$id AND f.assignment_state IN(1,2)
+            AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=f.image_id)
+            ORDER BY EXISTS(SELECT 1 FROM face_person_portraits p WHERE p.person_id=$id AND p.image_id=f.image_id) DESC,
+                f.detection_score DESC,f.id LIMIT 1
+            """;
+        cmd.Parameters.AddWithValue("$id",id);
+        using var rows=cmd.ExecuteReader();
+        return rows.Read()?new(rows.GetInt64(0),rows.GetDouble(1),rows.GetDouble(2),rows.GetDouble(3),rows.GetDouble(4)):null;
+    }
+
+    public bool CanSetPortrait(long id,long imageId,CancellationToken token=default)
+    {
+        token.ThrowIfCancellationRequested();
+        using var db=database.OpenConnection();using var cmd=db.CreateCommand();
+        cmd.CommandText="SELECT EXISTS(SELECT 1 FROM face_observations f WHERE f.person_id=$id AND f.image_id=$image AND f.assignment_state IN(1,2) AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=f.image_id))";
+        cmd.Parameters.AddWithValue("$id",id);cmd.Parameters.AddWithValue("$image",imageId);
+        return Convert.ToInt64(cmd.ExecuteScalar())!=0;
+    }
+
+    public bool SetPortrait(long id,long imageId,CancellationToken token=default)
+    {
+        token.ThrowIfCancellationRequested();
+        using var db=database.OpenConnection();using var tx=db.BeginTransaction();using var cmd=db.CreateCommand();
+        cmd.Transaction=tx;
+        cmd.CommandText="""
+            INSERT INTO face_person_portraits(person_id,image_id)
+                SELECT $id,$image WHERE EXISTS(SELECT 1 FROM face_observations f WHERE f.person_id=$id AND f.image_id=$image
+                    AND f.assignment_state IN(1,2) AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=f.image_id))
+                ON CONFLICT(person_id) DO UPDATE SET image_id=excluded.image_id
+            """;
+        cmd.Parameters.AddWithValue("$id",id);cmd.Parameters.AddWithValue("$image",imageId);
+        bool changed=cmd.ExecuteNonQuery()>0;token.ThrowIfCancellationRequested();tx.Commit();return changed;
+    }
+
+    public IReadOnlyDictionary<string,long> LinkedPeople(string sourceKey,CancellationToken token=default)
+    {
+        using var db=database.OpenConnection();using var cmd=db.CreateCommand();
+        cmd.CommandText="""
+            SELECT l.external_id, l.person_id FROM face_external_links l JOIN face_people p ON p.id=l.person_id
+            WHERE l.provider='gedcom' AND l.source_key=$source AND p.tag_key IS NOT NULL
+                AND NOT EXISTS(SELECT 1 FROM face_person_tag_opt_out o WHERE o.person_id=p.id)
+            """;
+        cmd.Parameters.AddWithValue("$source",sourceKey);
+        using var rows=cmd.ExecuteReader();var result=new Dictionary<string,long>(StringComparer.Ordinal);
+        while(rows.Read()){token.ThrowIfCancellationRequested();result.TryAdd(rows.GetString(0),rows.GetInt64(1));}
+        return result;
+    }
+
+    public Details? Read(long id,CancellationToken token=default,bool includeTagCount=true)
     {
         token.ThrowIfCancellationRequested();
         using var db=database.OpenConnection();
@@ -90,7 +145,7 @@ public sealed class PersonRegister(LocalDatabase database)
         cmd.CommandText="""
             SELECT p.tag,p.given_name,p.family_name,
                 (SELECT COUNT(DISTINCT image_id) FROM face_observations f
-                    WHERE f.person_id=p.id AND f.assignment_state!=3 AND NOT EXISTS(
+                    WHERE f.person_id=p.id AND f.assignment_state IN(1,2) AND NOT EXISTS(
                         SELECT 1 FROM face_reanalysis r WHERE r.image_id=f.image_id)),
                 (SELECT COUNT(DISTINCT image_id) FROM face_observations f
                     WHERE f.person_id=p.id AND f.assignment_state IN(1,2) AND NOT EXISTS(
@@ -107,7 +162,7 @@ public sealed class PersonRegister(LocalDatabase database)
             family=rows.IsDBNull(2)?null:rows.GetString(2);
             recognized=rows.GetInt64(3);confirmed=rows.GetInt64(4);
         }
-        var tagged=TaggedImageIds(db,tx,tag,token).Count;
+        var tagged=includeTagCount?TaggedImageIds(db,tx,tag,token).Count:0;
         cmd.CommandText="SELECT provider,source_key,external_id FROM face_external_links WHERE person_id=$id ORDER BY provider,source_key,external_id";
         var links=new List<Link>();
         using(var rows=cmd.ExecuteReader())

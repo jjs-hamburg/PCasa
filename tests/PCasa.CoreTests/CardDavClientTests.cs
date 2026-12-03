@@ -66,6 +66,11 @@ internal static class CardDavClientTests
         });
         var original=(await client.ReadContactsAsync(book.Uri)).Single();
         Check(original.ETag=="\"v1\""&&original.VCard.Contains("FN:Anna"),"vCard and ETag");
+        // Empty REPORT is not proof of an empty address book.
+        handler.Steps.Enqueue(r=>Reply(HttpStatusCode.MultiStatus,"<d:multistatus xmlns:d='DAV:'/>"));
+        handler.Steps.Enqueue(r=>{Check(r.Method.Method=="PROPFIND","fallback collection listing");return Reply(HttpStatusCode.MultiStatus,Multi("/books/user/main/a.vcf","<d:getcontenttype>text/vcard</d:getcontenttype>"));});
+        handler.Steps.Enqueue(r=>{Check(r.Method==HttpMethod.Get,"fallback vCard GET");return Reply(HttpStatusCode.OK,original.VCard,original.ETag);});
+        Check((await client.ReadContactsAsync(book.Uri)).Single().Uri==original.Uri,"Fallback reads contact resources");
         var updated="BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Anna Meyer\r\nEND:VCARD\r\n";
         handler.Steps.Enqueue(r=>
         {

@@ -9,6 +9,7 @@ public partial class MainWindow
     // A durable scan request lives in monitored_folders.initial_scan_pending.
     // This set only avoids repeating failed attempts endlessly in one session.
     private readonly HashSet<long> _initialScanAttempted = new();
+    private readonly HashSet<long> _initialScanAwaitingReconnect = new();
     private bool _initialScanPumpRunning;
     // Dispatcher-owned revision of the accepted import order. A read already
     // in flight must not start a root selected before the last reorder.
@@ -296,6 +297,14 @@ public partial class MainWindow
                 StatusText.Text = $"Einlesen unterbrochen: {folder.LocalPath} · wird später fortgesetzt";
             }
             TrackFolderActivity(folder.LocalPath, "Pending", recursive: true);
+        }
+        catch (DurablePackageRetryException ex)
+        {
+            scanActive = false;
+            TrackFolderActivity(folder.LocalPath, "Pending", recursive: true);
+            _initialScanAwaitingReconnect.Add(folder.Id);
+            PCasaDiagnostics.Write("Catalog.InitialScanDeferred", ex);
+            // Reconnection monitor re-arms the persistent import, not a tight retry loop.
         }
         catch (Exception ex)
         {

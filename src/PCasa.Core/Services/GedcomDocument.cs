@@ -48,6 +48,15 @@ public sealed class GedcomDocument
 
     public Person? Find(string externalId)=>_byIdentity.GetValueOrDefault(externalId);
 
+    public sealed record FamilyView(bool ParentFamily,IReadOnlyList<Person> Parents,IReadOnlyList<Person> Children,Event Marriage);
+    public IReadOnlyList<FamilyView> ImmediateFamilies(Person person)
+    {
+        if(!_families.TryGetValue(person.Xref,out var families))return Array.Empty<FamilyView>();
+        Person[] Resolve(IEnumerable<string> ids)=>ids.Distinct().Where(_byXref.ContainsKey).Select(id=>_byXref[id]).ToArray();
+        return families.Select(f=>new FamilyView(f.Children.Contains(person.Xref,StringComparer.Ordinal),
+            Resolve(f.Parents),Resolve(f.Children),f.Marriage)).ToArray();
+    }
+
     public IReadOnlyList<Relation> Relations(Person person)
     {
         var result=new List<Relation>();

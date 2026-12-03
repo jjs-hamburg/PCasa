@@ -30,6 +30,13 @@ public partial class MainWindow
         AddContextAction(menu, "Dateipfad kopieren",
             () => _ = CopyImagePathToClipboardAsync(id));
         AddContextAction(menu, "Eigenschaften", () => ShowFileProperties(id));
+        if(CurrentPersonViewId is long personId)
+        {
+            var portrait=new MenuItem{Header=UiLanguage.T("Als Titelbild festlegen"),Visibility=Visibility.Collapsed};
+            portrait.Click+=(_,_)=>_=SetPersonTitleImageAsync(personId,id);
+            menu.Items.Add(portrait);
+            _=ShowPersonTitleActionAsync(menu,portrait,personId,id);
+        }
         if (_displayedBrowseIndex.Any(image => image.ImageId == id && image.HasImportError))
         {
             AddContextAction(menu, "Einlesefehler anzeigen",

@@ -925,6 +925,10 @@ public sealed class FolderScanner
                     if (ex is Microsoft.Data.Sqlite.SqliteException)
                         throw;
                     scanSession.RollbackPending();
+                    // A vanished network source is not an individual corrupt image.
+                    // Leave the durable directory receipt incomplete for safe replay.
+                    if (folder.IsNetwork && ex is IOException && (SourceAvailabilityGate.IsTransientNetworkError(ex) || !Directory.Exists(folder.LocalPath)))
+                        throw new IOException("Network source interrupted: " + folder.LocalPath, ex);
                     failed++;
                     if (decodeIdentity is { } identity && _thumbnailCache.IsDecodeFailure(ex))
                     {

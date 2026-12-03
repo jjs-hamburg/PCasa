@@ -81,6 +81,42 @@ internal static class FacePersonOperationsTests
         Check(faces.All(x=>x.State==FaceAssignmentState.Automatic),"Naming does not confirm all faces");
         FacePersonOperations.Selection Sel(FacePersonOperations.Face f)=>new(f.Id,f.PersonId,f.State);
         Check(initialFilter.Page("A",false,0,registryOnly:true,pendingOnly:true).Single().ImageCount==3,"Pending register shows automatic matches");
+        // A correctly tagged image of the father, with a mistaken automatic
+        // proposal of the son, must never appear in the son's normal gallery.
+        classifications.Set("Father",true);
+        var father=ops.FindRegistered("Father")!.Value;
+        using(var c=db.OpenConnection())using(var cmd=c.CreateCommand())
+        {
+            cmd.CommandText="UPDATE image_tags SET keywords='Existing\\nFather' WHERE image_id=1";
+            cmd.CommandText="UPDATE image_tags SET keywords=$tags WHERE image_id=1";
+            cmd.Parameters.AddWithValue("$tags","Existing\nFather");cmd.ExecuteNonQuery();
+        }
+        Check(initialFilter.ImageIds(new[]{named},includePersonTags:true).Count==0,
+            "Unconfirmed proposals never enter named gallery");
+        Check(initialFilter.ImageIds(new[]{father},includePersonTags:true).SetEquals(new[]{1L}),
+            "Existing father tag remains visible");
+        Check(initialFilter.ImageIds(new[]{named},reviewOnly:true).Contains(1),
+            "Wrong suggestion remains in review");
+        Check(initialFilter.Page("A",false,0,includeRegisteredWithoutFaces:true,registryOnly:true).Single().ImageCount==0,
+            "Suggestions never inflate normal person count");
+        using(var c=db.OpenConnection())using(var cmd=c.CreateCommand())
+        {
+            cmd.CommandText="DELETE FROM face_people WHERE tag_key='FATHER'; UPDATE image_tags SET keywords='Existing' WHERE image_id=1";
+            cmd.ExecuteNonQuery();
+        }
+        var mergeSource=ops.Register("Temporary name");
+        using(var c=db.OpenConnection())using(var cmd=c.CreateCommand())
+        {
+            cmd.CommandText="UPDATE face_observations SET person_id=$source WHERE id=$face";
+            cmd.Parameters.AddWithValue("$source",mergeSource);cmd.Parameters.AddWithValue("$face",faces[2].Id);
+            cmd.ExecuteNonQuery();
+        }
+        new FacePersonOperations(db,tagConfirmed:true).MergePeople(new[]{mergeSource},named);
+        Check(ops.ImageFaces(faces[2].ImageId).Single().State==FaceAssignmentState.Automatic&&
+            initialFilter.ImageIds(new[]{named}).Count==0,
+            "Merging named identities does not confirm unreviewed suggestions");
+        Check(new PersonRegister(db).ReadPortrait(named) is null,
+            "Unconfirmed suggestions cannot become a title portrait");
         new FacePersonOperations(db,tagConfirmed:true).Confirm(new[]{Sel(faces[0])});
         Check(initialFilter.Page("A",false,0,registryOnly:true,pendingOnly:true).Single().ImageCount==2,"Confirmed face leaves pending review");
         Check(initialFilter.ImageIds(new[]{named},pendingOnly:true).SetEquals(faces.Skip(1).Select(f=>f.ImageId)),
@@ -142,6 +178,8 @@ internal static class FacePersonOperationsTests
             "Face selection keyset pagination");
         Check(fresh.SelectedFaces(new[]{1L,2L},new[]{long.MaxValue}).Count==0,
             "Face correction respects person scope");
+        // Image 4 was still an automatic proposal; confirm it explicitly before checking normal membership.
+        fresh.Confirm(new[]{Sel(fresh.ImageFaces(4).Single())});
         var filter=new FacePersonFilter(db);
         Check(filter.Letters(false).ContainsKey("A")&&filter.Letters(true).ContainsKey("M"),
             "Given/family name directory");
@@ -153,8 +191,8 @@ internal static class FacePersonOperationsTests
         fresh.Reject(new[]{Sel(fresh.ImageFaces(3).Single())});
         var unknown=filter.Page("?",false,0).Single();
         Check(unknown.Tag is null&&unknown.ImageId==3&&unknown.Width>0&&
-            filter.ImageIds(new[]{named,unknown.PersonId}).SetEquals(new long[]{1,2,3,4}),
-            "Unknown groups are selectable and combine with known people");
+            filter.ImageIds(new[]{named,unknown.PersonId}).SetEquals(new long[]{1,2,4})&&filter.ImageIds(new[]{unknown.PersonId},reviewOnly:true).SetEquals(new[]{3L}),
+            "Unknown groups remain review-only and never enter a normal filter");
         bool duplicateName=false;
         try{fresh.Register("anna",unknownGroupId:unknown.PersonId);}
         catch(InvalidOperationException){duplicateName=true;}

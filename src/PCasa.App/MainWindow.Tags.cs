@@ -204,7 +204,7 @@ public partial class MainWindow
             var reviewTab=_peopleWorkspace?_peopleRegister?.RegistryTab??0:0;
             bool review=FaceReviewActive;
             recognizedImageIds = await _galleryCatalogReader.ReadAsync(
-                token => new FacePersonFilter(_database).ImageIds(people, token,pendingOnly:reviewTab==1,ignoredPeopleOnly:reviewTab==2,includePersonTags:true,reviewOnly:review),
+                token => new FacePersonFilter(_database).ImageIds(people, token,pendingOnly:reviewTab==1,ignoredPeopleOnly:reviewTab==2,includePersonTags:true,reviewOnly:review,registryDirectory:_peopleWorkspace&&!review),
                 () => version == _tagSearchVersion, cancellationToken: cancellationToken);
             if(review)
                 reviewBounds=await _galleryCatalogReader.ReadAsync(
