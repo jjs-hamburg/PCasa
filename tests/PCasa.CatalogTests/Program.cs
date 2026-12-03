@@ -6968,7 +6968,7 @@ internal static class Program
             if(info.ContentFingerprint is null||!info.ContentFingerprint.SequenceEqual(verified.Hash))
                 throw new Exception("Opening the metadata-only edited original would force recataloguing.");
         }
-        long first=ops.NameSelected(people[0].Id,new[]{id},"First test name","First","",default);
+        long first=ops.NameSelected(people[0].Id,new[]{id},"First test name","First","test name",default);
         tags.ApplyPendingImageEdits(id,tags.PendingEditsForImage(id),writer,default);
         CheckViewerHash();
         if(!filter.ImageIds(new[]{people[1].Id},reviewOnly:true).Contains(id)||
@@ -6982,7 +6982,7 @@ internal static class Program
                 entry.ByteOffset!=locations[tier].ByteOffset||entry.ByteLength!=locations[tier].ByteLength)
                 throw new Exception("First name write lost a cached thumbnail tier.");
         }
-        long second=ops.NameSelected(people[1].Id,new[]{id},"Second test name","Second","",default);
+        long second=ops.NameSelected(people[1].Id,new[]{id},"Second test name","Second","test name",default);
         tags.ApplyPendingImageEdits(id,tags.PendingEditsForImage(id),writer,default);
         CheckViewerHash();
         if(catalog.TryBegin(id) is not null||
