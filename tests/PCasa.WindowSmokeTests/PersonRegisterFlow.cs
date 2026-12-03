@@ -202,6 +202,7 @@ internal static class PersonRegisterFlow
         }
         VerifyNamePicker(main,db);
         TestGedcomRefresh(root);
+        VerifyGedcomGeometry();
         Console.WriteLine("PASS: Real register alphabet, all people, known/unknown tiles and selection; original filter retained; busy person dialogs close; GEDCOM refresh retains links and last good source.");
     }
 
@@ -229,6 +230,82 @@ internal static class PersonRegisterFlow
         if(error is not null)throw error;
         if(accepted!=true||!Equals(type.GetProperty("TagName")!.GetValue(dialog),"Zora"))
             throw new Exception("OK did not accept selected person.");
+    }
+
+    private static void VerifyGedcomGeometry()
+    {
+        var type=typeof(MainWindow).Assembly.GetType("PCasa.App.GedcomFamilyGraph")!;
+        var create=type.GetMethod("Create",BindingFlags.Public|BindingFlags.Static)!;
+        var empty=new PCasa.App.Services.GedcomDocument.Event("","");
+        PCasa.App.Services.GedcomDocument.Person P(string id)=>new(id,id,
+            new[]{new PCasa.App.Services.GedcomDocument.Name(id,id,"","")},empty,empty);
+        var focus=P("focus");var partner=P("partner");var other=P("other");var third=P("third");
+        var kids=new[]{P("a"),P("b"),P("c")};var step=P("step");
+        PCasa.App.Services.GedcomDocument.FamilyView F(PCasa.App.Services.GedcomDocument.Person p,
+            PCasa.App.Services.GedcomDocument.Person[] children,
+            PCasa.App.Services.GedcomDocument.Parentage kind=PCasa.App.Services.GedcomDocument.Parentage.Birth)
+            =>new(false,new[]{focus,p},children,empty,children.Select(x=>
+                new PCasa.App.Services.GedcomDocument.ChildRelation(x,kind)).ToArray());
+        var first=F(partner,kids);
+        var second=F(other,new[]{step},PCasa.App.Services.GedcomDocument.Parentage.Step);
+        Canvas Layout(PCasa.App.Services.GedcomDocument.FamilyView[] families,double gap)
+            =>(Canvas)create.Invoke(null,new object[]{focus,families,
+                (Func<PCasa.App.Services.GedcomDocument.Person,FrameworkElement>)(p=>new Border{Tag=p.Xref}),gap})!;
+        double X(Border b)=>Canvas.GetLeft(b)+b.Width/2;
+        double Y(Border b)=>Canvas.GetTop(b);
+        void Equal(double a,double b,string what)
+        {if(Math.Abs(a-b)>.01)throw new Exception("GEDCOM geometry: "+what);}
+        void Verify(Canvas canvas)
+        {
+            var nodes=canvas.Children.OfType<Border>().ToArray();
+            if(canvas.Children.OfType<System.Windows.Shapes.Ellipse>().Any())
+                throw new Exception("GEDCOM junction dots must not obscure bus geometry.");
+            foreach(var group in nodes.GroupBy(Y))
+            {
+                var sorted=group.OrderBy(X).ToArray();
+                for(int i=1;i<sorted.Length;i++)
+                    if(X(sorted[i])-X(sorted[i-1])<sorted[i].Width)
+                        throw new Exception("GEDCOM cards overlap.");
+            }
+            if(nodes.Any(n=>Canvas.GetLeft(n)<0||Canvas.GetLeft(n)+n.Width>canvas.Width||
+                Y(n)<0||Y(n)+n.Height>canvas.Height))
+                throw new Exception("GEDCOM card outside its canvas.");
+        }
+        var compact=Layout(new[]{first},4);Verify(compact);
+        var cards=compact.Children.OfType<Border>().ToDictionary(b=>(string)b.Tag);
+        Equal(X(cards["partner"])-X(cards["focus"]),134,"adjacent parents");
+        Equal((X(cards["partner"])+X(cards["focus"]))/2,X(cards["b"]),"children centered below parents");
+        Equal(X(cards["b"])-X(cards["a"]),X(cards["c"])-X(cards["b"]),"sibling symmetry");
+        double minGap=Y(cards["b"])-Y(cards["focus"])-cards["focus"].Height;
+        if(minGap<36)throw new Exception("GEDCOM minimum routing clearance missing.");
+        var wide=Layout(new[]{first},70);Verify(wide);
+        var wideCards=wide.Children.OfType<Border>().ToDictionary(b=>(string)b.Tag);
+        Equal(X(wideCards["partner"])-X(wideCards["focus"]),200,"horizontal spacing");
+        Equal(Y(wideCards["b"])-Y(wideCards["focus"])-wideCards["focus"].Height,70,"vertical spacing");
+        var both=Layout(new[]{first,second},12);Verify(both);
+        var bc=both.Children.OfType<Border>().ToDictionary(b=>(string)b.Tag);
+        Equal((X(bc["partner"])+X(bc["focus"]))/2,X(bc["b"]),"first family center");
+        Equal((X(bc["other"])+X(bc["focus"]))/2,X(bc["step"]),"second family center");
+        if(both.Children.OfType<System.Windows.Shapes.Path>().Count(p=>p.StrokeDashArray.Count>0)!=1)
+            throw new Exception("GEDCOM typed step-child leg lost or shared with unrelated children.");
+        var complex=Layout(new[]{first,second,F(third,new[]{P("extra")})},12);Verify(complex);
+        if(complex.Children.OfType<Border>().Count(b=>Equals(b.Tag,"focus"))!=2)
+            throw new Exception("Complex GEDCOM families must have a separate unambiguous block.");
+        var isolated=Layout(Array.Empty<PCasa.App.Services.GedcomDocument.FamilyView>(),12);Verify(isolated);
+        var lone=isolated.Children.OfType<Border>().Single();
+        Equal(Y(lone),16,"empty generations removed");
+        // Selected and ordinary cards use the exact same template and surface.
+        var style=(Style)Application.Current.FindResource("PcasaGedcomCardStyle");
+        var selected=new Button{Style=style,Tag="Active",Content="Selected",Width=130,Height=112};
+        var ordinary=new Button{Style=style,Content="Other",Width=130,Height=112};
+        foreach(var button in new[]{selected,ordinary})
+        {button.ApplyTemplate();button.Measure(new Size(130,112));button.Arrange(new Rect(0,0,130,112));}
+        var activeSurface=(Border)selected.Template.FindName("CardSurface",selected);
+        var normalSurface=(Border)ordinary.Template.FindName("CardSurface",ordinary);
+        if(activeSurface.Background is null||activeSurface.Effect is null||normalSurface.Effect is null||
+            ((Border)selected.Template.FindName("SelectionFrame",selected)).Visibility!=Visibility.Visible||
+            ((Border)ordinary.Template.FindName("SelectionFrame",ordinary)).Visibility!=Visibility.Collapsed)
+            throw new Exception("GEDCOM selection must preserve card and shadow.");
     }
 
     private static void TestGedcomRefresh(string root)

@@ -233,21 +233,22 @@ public partial class MainWindow
                         if(loadedPortraits is not null){image.Source=loadedPortraits.GetValueOrDefault(personId);image.Visibility=image.Source is null?Visibility.Collapsed:Visibility.Visible;}
                         else images.Add((personId,image));
                     }
-                    stack.Children.Add(new TextBlock{Text=p.Display,FontWeight=FontWeights.SemiBold,TextWrapping=TextWrapping.Wrap,TextAlignment=TextAlignment.Center});
-                    var dates=string.Join(" · ",new[]{p.Birth.Date.Length>0?"* "+PersonDateFormatting.Gedcom(p.Birth.Date,UiLanguage.Current.Code):"",p.Death.Date.Length>0?"† "+PersonDateFormatting.Gedcom(p.Death.Date,UiLanguage.Current.Code):""}.Where(s=>s.Length>0));
-                    stack.Children.Add(new TextBlock{Text=dates,TextWrapping=TextWrapping.Wrap,TextAlignment=TextAlignment.Center});
-                    if(linked.TryGetValue(p.ExternalId,out var target)&&target!=id)
-                    {
-                        var b=new Button{Content=stack,Margin=new Thickness(3),Padding=new Thickness(3)};
-                        b.Click+=async (_,_)=>{if(_peopleRegister is not null)await _peopleRegister.SelectRegisteredPersonAsync(target);};return b;
-                    }
-                    if(p.ExternalId!=person.ExternalId&&!linked.ContainsKey(p.ExternalId)&&doc.Find(p.ExternalId)==p)
-                    {
-                        var b=new Button{Content=stack,Margin=new Thickness(3),Padding=new Thickness(3)};
-                        b.Click+=async (_,_)=>await LinkGedcomRelativeAsync(ged,doc,p);return b;
-                    }
-                    var border=new Border{Child=stack,BorderThickness=new Thickness(p.ExternalId==person.ExternalId?2:1),Margin=new Thickness(3)};
-                    border.SetResourceReference(Border.BorderBrushProperty,"PcasaDividerBrush");return border;
+                    stack.Children.Add(new TextBlock{Text=p.Display,FontWeight=FontWeights.SemiBold,
+                        TextWrapping=TextWrapping.Wrap,TextAlignment=TextAlignment.Center,MaxHeight=46,TextTrimming=TextTrimming.CharacterEllipsis});
+                    if(p.Death.Date.Length>0)
+                        stack.Children.Add(new TextBlock{Text="† "+PersonDateFormatting.Gedcom(p.Death.Date,UiLanguage.Current.Code),
+                            TextTrimming=TextTrimming.CharacterEllipsis,TextAlignment=TextAlignment.Center,FontSize=10});
+                    // Identical surface, shadow, padding and size for every
+                    // card. The focus is an overlay, not a different control.
+                    bool selected=p.Xref==person.Xref;
+                    var b=new Button{Content=stack,Padding=new Thickness(3),Tag=selected?"Active":null};
+                    b.SetResourceReference(FrameworkElement.StyleProperty,"PcasaGedcomCardStyle");
+                    if(!selected&&linked.TryGetValue(p.ExternalId,out var target)&&target!=id)
+                        b.Click+=async (_,_)=>{if(_peopleRegister is not null)await _peopleRegister.SelectRegisteredPersonAsync(target);};
+                    else if(!selected&&!linked.ContainsKey(p.ExternalId)&&doc.Find(p.ExternalId)==p)
+                        b.Click+=async (_,_)=>await LinkGedcomRelativeAsync(ged,doc,p);
+                    else{b.IsHitTestVisible=false;b.Focusable=false;}
+                    return b;
                 }
                 _gedcomGraphHost=new ContentControl{HorizontalContentAlignment=HorizontalAlignment.Left};
                 _rebuildGedcomGraph=()=>{if(loadedPortraits is null)images.Clear();return GedcomFamilyGraph.Create(person,families,PersonCard,_appearance.GedcomSpacing);};
