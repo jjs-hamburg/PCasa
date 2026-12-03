@@ -10,6 +10,21 @@ public partial class MainWindow
     private DispatcherTimer? _cardDavTimer;
     private readonly CancellationTokenSource _cardDavLifetime=new();
     private readonly SemaphoreSlim _contactSyncGate=new(1,1);
+    // All callers and continuations of the contact coordinator run on the
+    // Dispatcher. A manual waiter inherits priority through the gate.
+    private int _foregroundContactWaiters;
+    private string? _gatedContactCommitKey;
+    private async Task EnterContactGateAsync(bool foreground,CancellationToken token)
+    {
+        if(!foreground){await _contactSyncGate.WaitAsync(token);return;}
+        _foregroundContactWaiters++;
+        try
+        {
+            if(_gatedContactCommitKey is { } key)_scheduler.ExpediteQueuedCatalogWork(key);
+            await _contactSyncGate.WaitAsync(token);
+        }
+        finally{_foregroundContactWaiters--;}
+    }
     private DateTime _nextCardDavSync=DateTime.MinValue;
     private bool _cardDavPolling;
     private PersonContactPanel? _contactPanel;
@@ -42,22 +57,38 @@ public partial class MainWindow
         finally{_cardDavPolling=false;}
     }
     private async Task<bool> CommitContactAsync(long id,PersonContactStore.State state,PersonRegister.Details original,
-        (string Given,string Family)? rename,SchedulerPriority priority,CancellationToken token)
+        (string Given,string Family)? rename,SchedulerPriority priority,CancellationToken token,bool ownsGate=false)
     {
-        bool committed=false;
-        await _scheduler.EnqueueAsync("person:contact:"+Guid.NewGuid().ToString("N"),priority,t=>
+        bool committed=false,finished=false;
+        var key="person:contact:"+Guid.NewGuid().ToString("N");
+        if(ownsGate)
         {
-            t.ThrowIfCancellationRequested();
-            committed=new PersonContactStore(_database).Write(id,state,original,rename,t);
-            return Task.CompletedTask;
-        },cancellationToken:token);
+            _gatedContactCommitKey=key;
+            if(_foregroundContactWaiters>0)priority=SchedulerPriority.ManualAction;
+        }
+        try
+        {
+            await _scheduler.EnqueueAsync(key,priority,t=>
+            {
+                t.ThrowIfCancellationRequested();
+                // A yield requested just after SQLite committed must not
+                // repeat a successful transaction against its old revision.
+                if(!finished)
+                {
+                    committed=new PersonContactStore(_database).Write(id,state,original,rename,t);
+                    finished=true;
+                }
+                return Task.CompletedTask;
+            },cancellationToken:token);
+        }
+        finally{if(ownsGate&&_gatedContactCommitKey==key)_gatedContactCommitKey=null;}
         if(committed&&rename is not null&&!_shutdownStarted)
             _=Dispatcher.BeginInvoke(new Action(()=>{if(!_shutdownStarted)StartPendingTagDrain();}),DispatcherPriority.Background);
         return committed;
     }
     private static (string Given,string Family) RemoteName(CardDavVCard card)
         =>card.NameParts??PersonName.PartsForTag(card.DisplayName);
-    private async Task SyncCardDavAsync(CardDavSettings settings,bool force,CancellationToken token,long? onlyPerson=null,bool refreshView=true,bool background=false)
+    private async Task SyncCardDavAsync(CardDavSettings settings,bool force,CancellationToken token,long? onlyPerson=null,bool refreshView=true,bool background=false,CardDavSourceCache.Snapshot? suppliedSnapshot=null,bool firstReadOnly=false)
     {
         if(_shutdownStarted)return;
         if(onlyPerson is null)
@@ -76,14 +107,14 @@ public partial class MainWindow
             }
             return;
         }
-        await _contactSyncGate.WaitAsync(token);
+        await EnterContactGateAsync(!background,token);
         bool changed=false;bool renamed=false;
         try
         {
             var store=new PersonContactStore(_database);
             var links=await Task.Run(()=>store.Linked(settings.SourceKey,token).Where(x=>onlyPerson is null||x.Id==onlyPerson).ToArray(),token);
             if(links.Length==0)return;
-            var snapshot=await CardDavSourceCache.ReadAsync(settings,force,token);
+            var snapshot=suppliedSnapshot??await CardDavSourceCache.ReadAsync(settings,force,token);
             var entries=snapshot.Entries.ToDictionary(x=>x.Identity,StringComparer.Ordinal);
             if(!force&&!background&&links.Any(link=>!entries.ContainsKey(link.ExternalId)))
             {
@@ -104,6 +135,7 @@ public partial class MainWindow
                     if(details is null||!details.Links.Contains(new PersonRegister.Link("carddav",settings.SourceKey,externalId)))continue;
                     bool initial=state.Source!=settings.SourceKey||state.ExternalId!=externalId||state.ReadVersion==0&&state.Remote.Count==0;
                     bool firstVerifiedRead=initial||state.ReadVersion==0;
+                    if(firstReadOnly&&!firstVerifiedRead)continue;
                     var remote=entry.Card.ContactFields();
                     if(remote.Count==0&&state.Remote.Count>0){PCasaDiagnostics.WriteMessage("CardDAV.Sync","Empty readable contact snapshot; retained previous fields.");continue;}
                     var merge=ContactProfile.Merge(state.Values,state.Remote,remote,initial);
@@ -204,7 +236,7 @@ public partial class MainWindow
                         state.LocalName==next.LocalName&&state.RemoteName==next.RemoteName&&state.CardNameCandidate==next.CardNameCandidate&&
                         state.CardConflicts.SequenceEqual(next.CardConflicts)&&ContactProfile.Equal(state.Values,next.Values)&&
                         ContactProfile.Equal(state.Remote,next.Remote)&&ContactProfile.Equal(state.CardCandidates,next.CardCandidates))continue;
-                    if(await CommitContactAsync(id,next,details,rename,background?SchedulerPriority.Background:SchedulerPriority.ManualAction,token))
+                    if(await CommitContactAsync(id,next,details,rename,background?SchedulerPriority.Background:SchedulerPriority.ManualAction,token,ownsGate:true))
                     {changed|=CurrentPersonViewId==id;renamed|=rename is not null;}
                     else PCasaDiagnostics.WriteMessage("CardDAV.Sync","Contact commit rejected by revision or identity fence.");
                 }
@@ -217,6 +249,20 @@ public partial class MainWindow
         if(refreshView&&!_shutdownStarted&&changed&&PersonOverviewTab.IsChecked==true&&_contactPanel?.Dirty!=true)
             await RefreshPersonViewAsync();
     }
+    // Once a valid remote snapshot is obtained, the local first import
+    // belongs to the application, not the currently displayed view. Only
+    // the network read has a deadline. The scheduler retains its own lifetime.
+    private async Task HydrateContactAsync(CardDavSettings settings,long id,CardDavSourceCache.Snapshot snapshot)
+    {
+        try
+        {
+            await SyncCardDavAsync(settings,false,_cardDavLifetime.Token,id,refreshView:false,
+                suppliedSnapshot:snapshot,firstReadOnly:true);
+        }
+        catch(OperationCanceledException)when(_cardDavLifetime.IsCancellationRequested){}
+        catch(Exception ex){PCasaDiagnostics.Write("CardDAV.FirstCommit",new InvalidOperationException(ex.GetType().Name));}
+    }
+
     private async Task SyncCardDavAfterEditAsync(long id)
     {
         if(_shutdownStarted)return;
@@ -259,7 +305,7 @@ public partial class MainWindow
         Dictionary<string,ContactValue[]> values,string given,string family,Dictionary<string,string> accepted,
         HashSet<string> resolved,CancellationToken token)
     {
-        await _contactSyncGate.WaitAsync(token);
+        await EnterContactGateAsync(true,token);
         try
         {
             var store=new PersonContactStore(_database);
@@ -279,7 +325,7 @@ public partial class MainWindow
                 CardConflicts=latest.CardConflicts.Where(k=>!resolved.Contains(k)).ToArray()};
             var parts=PersonName.PartsForTag(person.Tag,person.GivenName,person.FamilyName);
             (string Given,string Family)? rename=tag!=person.Tag||given!=person.GivenName||family!=(person.FamilyName??"")?(given,family):null;
-            if(!await CommitContactAsync(person.Id,next,person,rename,SchedulerPriority.ManualAction,token))
+            if(!await CommitContactAsync(person.Id,next,person,rename,SchedulerPriority.ManualAction,token,ownsGate:true))
                 throw new InvalidOperationException(UiLanguage.T("Personendaten wurden zwischenzeitlich geändert."));
         }
         finally{_contactSyncGate.Release();}

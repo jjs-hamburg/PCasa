@@ -96,6 +96,7 @@ internal static class Program
         Run("Newly deferred NAS P0 does not interrupt running verification", DeferredP0DoesNotPreemptP4, failures);
         Run("Manual P0 package may await nested read while older P0 is queued", NestedPackageCatalogReadDoesNotDeadlockLifo, failures);
         Run("Preempted manual scan waits for requested file mutation then resumes", ManualMutationOvertakesYieldingManualScan, failures);
+        Run("Foreground contact waiter inherits queued background commit priority", ContactCommitPriorityInheritance, failures);
         Run("Newest manual package runs first, older packages resume at their saved step", DynamicPackagesResumeLifo, failures);
         Run("Newer manual source probes hold older manual package resumption", NewerManualProbeSuspendsOlderPackage, failures);
         Run("Canceled scanner resumes enumeration instead of starting again", ScannerCheckpointRetainsEnumeration, failures);
@@ -2778,6 +2779,46 @@ internal static class Program
             if (mutation.State != SchedulerJobState.Completed ||
                 mutation.Phase != "Galerie aktualisiert")
                 throw new Exception("Manual operation status/progress was not authoritative.");
+        }
+        Check().GetAwaiter().GetResult();
+    }
+
+    private static void ContactCommitPriorityInheritance()
+    {
+        static async Task Check()
+        {
+            await using var scheduler = new PCasaScheduler();
+            var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var order = new List<string>();
+            int attempts=0, commits=0;
+            var bulk = new SchedulerTaskPackage("test:bulk-tags");
+            bulk.AddStep(async token =>
+            {
+                if(Interlocked.Increment(ref attempts)==1)
+                {
+                    started.TrySetResult();
+                    await Task.Delay(Timeout.InfiniteTimeSpan,token);
+                }
+                order.Add("bulk resumed");
+            });
+            var running=scheduler.EnqueuePackageAsync(bulk,SchedulerPriority.ManualAction);
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            const string key="person:contact:test-priority";
+            var contact=scheduler.EnqueueAsync(key,SchedulerPriority.Background,token=>
+            {
+                token.ThrowIfCancellationRequested();
+                Interlocked.Increment(ref commits);
+                order.Add("contact");
+                return Task.CompletedTask;
+            });
+            if(contact.IsCompleted||!scheduler.ExpediteQueuedCatalogWork(key))
+                throw new Exception("Foreground waiter could not promote queued contact commit.");
+            await Task.WhenAll(running,contact).WaitAsync(TimeSpan.FromSeconds(5));
+            if(!order.SequenceEqual(["contact","bulk resumed"])||commits!=1||attempts!=2)
+                throw new Exception("Contact priority inheritance did not preserve safe LIFO resume.");
+            var job=scheduler.Snapshot().Single(x=>x.Key==key);
+            if(job.Priority!=SchedulerPriority.ManualAction||job.State!=SchedulerJobState.Completed)
+                throw new Exception("Promoted contact lost its original scheduler identity.");
         }
         Check().GetAwaiter().GetResult();
     }

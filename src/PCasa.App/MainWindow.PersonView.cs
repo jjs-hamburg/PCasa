@@ -126,6 +126,7 @@ public partial class MainWindow
                 // persisted as a user edit; the normal fenced sync owns writes.
                 bool contactReady=cardLink is null||(state.Source==cardLink.SourceKey&&state.ExternalId==cardLink.ExternalId&&state.ReadVersion>0);
                 bool previewAvailable=false;
+                CardDavSourceCache.Snapshot? initialSnapshot=null;
                 TextBlock? loading=null;
                 if(card is not null&&cardLink is not null&&!contactReady)
                 {
@@ -146,12 +147,14 @@ public partial class MainWindow
                             var remote=entry.Card.ContactFields();
                             state=state with {Values=remote,CardConflicts=Array.Empty<string>(),CardCandidates=remote};
                             previewAvailable=true;
+                            initialSnapshot=snapshot;
                         }
                     }
                     catch(OperationCanceledException)when(token.IsCancellationRequested){return;}
                     catch(Exception ex){PCasaDiagnostics.Write("CardDAV.FirstRead",new InvalidOperationException(ex.GetType().Name));}
                     if(token.IsCancellationRequested)return;
                     if(!previewAvailable)loading.Text=UiLanguage.T("Verknüpfter Kontakt nicht verfügbar.");
+                    else content.Children.Remove(loading);
                 }
                 var genealogy=new Dictionary<string,string>();
                 GedcomDocument.Person? genealogyPerson=null;
@@ -182,14 +185,14 @@ public partial class MainWindow
                     ()=>{_contactPanel?.MarkSaved();_=RefreshPersonViewAsync();});
                 _contactPanel=form;_contactPanelId=id;content.Children.Add(form);
                 form.IsEnabled=contactReady;
-                if(previewAvailable&&card is not null&&cardLink is not null)
+                if(previewAvailable&&card is not null&&cardLink is not null&&initialSnapshot is not null)
                 {
                     try
                     {
-                        using var deadline=CancellationTokenSource.CreateLinkedTokenSource(token);
-                        deadline.CancelAfter(CardDavClient.ContactReadTimeout);
-                        await SyncCardDavAsync(card,false,deadline.Token,id.Value,refreshView:false);
-                        var committed=await Task.Run(()=>new PersonContactStore(_database).Read(id.Value,deadline.Token),deadline.Token);
+                        // Cancel the view's wait on navigation, not the
+                        // application-owned initial contact transaction.
+                        await HydrateContactAsync(card,id.Value,initialSnapshot).WaitAsync(token);
+                        var committed=await Task.Run(()=>new PersonContactStore(_database).Read(id.Value,token),token);
                         if(token.IsCancellationRequested)return;
                         if(committed.Source==cardLink.SourceKey&&committed.ExternalId==cardLink.ExternalId&&committed.ReadVersion>0)
                         {
@@ -200,7 +203,11 @@ public partial class MainWindow
                     }
                     catch(OperationCanceledException)when(token.IsCancellationRequested){return;}
                     catch(Exception ex){PCasaDiagnostics.Write("CardDAV.FirstCommit",new InvalidOperationException(ex.GetType().Name));}
-                    if(!token.IsCancellationRequested&&loading is not null)loading.Text=UiLanguage.T("CardDAV-Vorgang fehlgeschlagen.");
+                    if(!token.IsCancellationRequested&&loading is not null)
+                    {
+                        loading.Text=UiLanguage.T("CardDAV-Vorgang fehlgeschlagen.");
+                        if(!content.Children.Contains(loading))content.Children.Insert(1,loading);
+                    }
                 }
             }
             else if(ged is not null&&gedLink is not null)

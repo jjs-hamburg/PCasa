@@ -362,6 +362,27 @@ public sealed class PCasaScheduler : IAsyncDisposable
         }
     }
 
+    // Priority inheritance for an ephemeral catalog write on which a
+    // foreground operation is waiting. No duplicate job, no persistent
+    // Taskmanager override, and no parallel catalog writer.
+    public bool ExpediteQueuedCatalogWork(string key)
+    {
+        lock (_gate)
+        {
+            var item = _pending.FirstOrDefault(x => x.Key == key &&
+                x.Kind == SchedulerWorkKind.Catalog && !x.DurableJob &&
+                !x.Paused && !x.CancellationToken.IsCancellationRequested);
+            if (item is null) return false;
+            if (item.Priority == SchedulerPriority.ManualAction) return true;
+            item.Priority = SchedulerPriority.ManualAction;
+            item.QueueOrder = (long.MinValue / 2) - ++_nextId;
+            SetStateUnsafe(item, SchedulerJobState.Queued);
+            SignalController();
+        }
+        NotifyTaskViewChanged();
+        return true;
+    }
+
     public bool PromoteTaskNow(string key)
     {
         if (key == ContinuousReviewKey) return false;
