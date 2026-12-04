@@ -10,7 +10,9 @@ public enum BackgroundFolderChangeKind
     ScanFile,
     RemovePath,
     RescanRoot,
-    RecoverCache
+    RecoverCache,
+    // Controller identity only; the journal keeps individual file revisions.
+    ScanFilePackage
 }
 
 public sealed record BackgroundFolderChange(

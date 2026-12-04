@@ -419,6 +419,13 @@ public sealed class LocalDatabase
                     FOREIGN KEY(monitored_folder_id)
                         REFERENCES monitored_folders(id) ON DELETE CASCADE
                 );
+                CREATE INDEX IF NOT EXISTS idx_automatic_change_file_path
+                    ON automatic_change_jobs(monitored_folder_id,kind,local_path COLLATE NOCASE);
+                CREATE TABLE IF NOT EXISTS automatic_file_package_progress (
+                    monitored_folder_id INTEGER NOT NULL REFERENCES monitored_folders(id) ON DELETE CASCADE,
+                    directory TEXT NOT NULL COLLATE NOCASE,
+                    completed INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY(monitored_folder_id,directory));
                 CREATE TABLE IF NOT EXISTS scan_resume_jobs (
                     scan_key TEXT PRIMARY KEY,
                     monitored_folder_id INTEGER NOT NULL,
@@ -891,7 +898,7 @@ public sealed class LocalDatabase
     {
         using var cmd = connection.CreateCommand();
         cmd.CommandText = "PRAGMA schema_version;";
-        return "catalog-schema-ready-v16:" + Convert.ToInt64(cmd.ExecuteScalar());
+        return "catalog-schema-ready-v17:" + Convert.ToInt64(cmd.ExecuteScalar());
     }
 
     private static bool HasCurrentSchema(SqliteConnection connection)
@@ -911,10 +918,10 @@ public sealed class LocalDatabase
                 'face_person_tag_opt_out','face_ignored_people','face_generated_tags','face_manual_tags','face_analysis',
                 'face_source_failures','face_reanalysis','face_observations',
                 'face_vector_buckets','face_rejected_assignments','face_external_links',
-                'face_named_reference_progress','face_named_similarity','scan_review_frontier','metadata_hash_transition','face_named_dirty_pairs','face_person_portraits','person_contact_data');
+                'face_named_reference_progress','face_named_similarity','scan_review_frontier','metadata_hash_transition','face_named_dirty_pairs','face_person_portraits','person_contact_data','automatic_file_package_progress');
             """;
         cmd.Parameters.Clear();
-        if(Convert.ToInt32(cmd.ExecuteScalar())!=21)return false;
+        if(Convert.ToInt32(cmd.ExecuteScalar())!=22)return false;
 
         // These are the few non-schema invariants previously reseeded on
         // every launch. A restored/partially repaired catalog still gets
@@ -971,6 +978,7 @@ public sealed class LocalDatabase
             WHERE 1=1
             ON CONFLICT(kind,image_id) DO UPDATE SET attempts=MAX(attempts,3),resolved=0;
             DELETE FROM automatic_change_jobs;
+            DELETE FROM automatic_file_package_progress;
             DELETE FROM scan_resume_jobs;
             UPDATE monitored_folders SET initial_scan_paused=0,
                 initial_scan_deleted=CASE WHEN initial_scan_pending=1 THEN 1 ELSE 0 END,

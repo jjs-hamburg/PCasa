@@ -2001,6 +2001,31 @@ internal static class Program
             !folders.RetireAutomaticChange("second"))
             throw new Exception("Automatic FIFO acceptance, recovery or revision-safe acknowledgement failed.");
 
+        // Legacy individual receipts form an exact-directory package.
+        var f1=folders.AcceptAutomaticChange("file-package-1",firstChange);
+        var f2=folders.AcceptAutomaticChange("file-package-2",secondChange);
+        var nested=folders.AcceptAutomaticChange("file-package-nested",firstChange with
+            {Path=Path.Combine(directory,"nested","photo.jpg")});
+        var initialPackage=folders.ReadFilePackage(root.Id,directory);
+        if(initialPackage.Completed!=0||initialPackage.Files.Count!=2)
+            throw new Exception("File package does not use exact directory membership.");
+        var replacement=folders.AcceptAutomaticChange(f1.Key,firstChange with {ForceExifRefresh=true});
+        if(folders.CompleteFilePackageMember(root.Id,directory,f1)||
+            !folders.CompleteFilePackageMember(root.Id,directory,replacement))
+            throw new Exception("File package acknowledged a superseded revision.");
+        var resumedPackage=new FolderRepository(db).ReadFilePackage(root.Id,directory);
+        if(resumedPackage.Completed!=1||resumedPackage.Files.Single().Key!=f2.Key)
+            throw new Exception("File package lost persistent per-file progress.");
+        var extra=folders.AcceptAutomaticChange("file-package-extra",firstChange);
+        var extended=folders.ReadFilePackage(root.Id,directory);
+        if(extended.Completed!=1||extended.Files.Count!=2)
+            throw new Exception("New files do not join the waiting package.");
+        folders.FinishFilePackage(root.Id,directory,discard:true);
+        if(folders.ReadFilePackage(root.Id,directory).Files.Count!=0||
+            folders.GetPendingAutomaticChange(nested.Key) is null)
+            throw new Exception("Deleting a package removed unrelated nested work.");
+        folders.RetireAutomaticChange(nested.Key);
+
         var directoryKey = $"background:inventory:{root.Id}:{generation}:ScanDirectory:True:{directory}";
         folders.BeginOrResumeRegularScan(directoryKey, root.Id, directory,
             root.CanonicalPath, beginManualEpoch: false);

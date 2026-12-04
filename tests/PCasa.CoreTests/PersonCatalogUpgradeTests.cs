@@ -62,11 +62,11 @@ internal static class PersonCatalogUpgradeTests
         // Recreate the actual Alpha.113 -> Alpha.114 failure: the old
         // ready marker matches the SQLite cookie, but the new table does not
         // exist. Also test a restored catalog with a falsely current marker.
-        foreach(var marker in new[]{"catalog-schema-ready-v14:","catalog-schema-ready-v15:","catalog-schema-ready-v16:"})
+        foreach(var marker in new[]{"catalog-schema-ready-v14:","catalog-schema-ready-v15:","catalog-schema-ready-v16:","catalog-schema-ready-v17:"})
         {
             using(var c=db.OpenConnection())using(var cmd=c.CreateCommand())
             {
-                cmd.CommandText="DROP TABLE face_generated_tags; DROP TABLE face_manual_tags;";cmd.ExecuteNonQuery();
+                cmd.CommandText="DROP TABLE face_generated_tags; DROP TABLE face_manual_tags; DROP TABLE automatic_file_package_progress;";cmd.ExecuteNonQuery();
                 cmd.CommandText="PRAGMA schema_version";
                 var cookie=Convert.ToInt64(cmd.ExecuteScalar());
                 cmd.CommandText="INSERT OR REPLACE INTO catalog_migrations(migration_key) VALUES($key)";
@@ -75,8 +75,8 @@ internal static class PersonCatalogUpgradeTests
             db=new LocalDatabase(path);db.Initialize();db.Initialize();
             using(var c=db.OpenConnection())using(var cmd=c.CreateCommand())
             {
-                cmd.CommandText="SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('face_generated_tags','face_manual_tags')";
-                Check(Convert.ToInt32(cmd.ExecuteScalar())==2,"Upgrade restores missing face tag provenance table");
+                cmd.CommandText="SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('face_generated_tags','face_manual_tags','automatic_file_package_progress')";
+                Check(Convert.ToInt32(cmd.ExecuteScalar())==3,"Upgrade restores missing provenance and file package tables");
                 cmd.CommandText="SELECT COUNT(*) FROM face_observations";
                 Check(Convert.ToInt32(cmd.ExecuteScalar())==2,"Upgrade preserves existing detected faces");
             }

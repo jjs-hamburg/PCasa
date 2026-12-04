@@ -954,6 +954,83 @@ public sealed class FolderRepository
         return cmd.ExecuteNonQuery() != 0;
     }
 
+    // A package is the scheduler identity of all accepted file changes in
+    // one exact directory. Keep the existing per-file revision ledger as
+    // durable child receipts, not as separate jobs. Legacy receipts already
+    // have the required path and revision, so no rescan/migration rewrite.
+    public static string FilePackageKey(long rootId,string directory)
+        => $"automatic:{rootId}:{BackgroundFolderChangeKind.ScanFilePackage}:{Path.TrimEndingDirectorySeparator(CatalogPathPolicy.NormalizeSeparators(directory))}";
+
+    public sealed record FilePackage(int Completed,IReadOnlyList<AutomaticChangeJob> Files);
+
+    private static void BindFilePackage(SqliteCommand cmd,long rootId,string directory)
+    {
+        directory=Path.TrimEndingDirectorySeparator(CatalogPathPolicy.NormalizeSeparators(directory));
+        var prefix=Path.EndsInDirectorySeparator(directory)?directory:directory+Path.DirectorySeparatorChar;
+        cmd.Parameters.AddWithValue("$root",rootId);
+        cmd.Parameters.AddWithValue("$dir",directory);
+        cmd.Parameters.AddWithValue("$kind",(int)BackgroundFolderChangeKind.ScanFile);
+        cmd.Parameters.AddWithValue("$prefix",prefix);
+        cmd.Parameters.AddWithValue("$sep",Path.DirectorySeparatorChar.ToString());
+        cmd.Parameters.AddWithValue("$pattern",prefix.Replace("!","!!").Replace("%","!%").Replace("_","!_")+"%");
+    }
+    private const string ExactFilePackageScope="""
+        monitored_folder_id=$root AND kind=$kind
+        AND local_path LIKE $pattern ESCAPE '!'
+        AND substr(local_path,1,length($prefix))=$prefix COLLATE NOCASE
+        AND instr(substr(local_path,length($prefix)+1),$sep)=0
+        """;
+
+    public FilePackage ReadFilePackage(long rootId,string directory)
+    {
+        using var db=_database.OpenConnection();
+        using var tx=db.BeginTransaction(deferred:true);
+        using var cmd=db.CreateCommand();cmd.Transaction=tx;BindFilePackage(cmd,rootId,directory);
+        cmd.CommandText="SELECT COALESCE((SELECT completed FROM automatic_file_package_progress WHERE monitored_folder_id=$root AND directory=$dir),0)";
+        int completed=Convert.ToInt32(cmd.ExecuteScalar());
+        cmd.CommandText="""
+            SELECT task_key,queue_order,revision,local_path,force_exif_refresh FROM automatic_change_jobs WHERE
+            """+" "+ExactFilePackageScope+" ORDER BY queue_order";
+        var files=new List<AutomaticChangeJob>();
+        using(var rows=cmd.ExecuteReader())
+            while(rows.Read())files.Add(new(rows.GetString(0),rows.GetInt64(1),rows.GetString(2),
+                new BackgroundFolderChange(rootId,rows.GetString(3),BackgroundFolderChangeKind.ScanFile,false,rows.GetBoolean(4))));
+        tx.Commit();return new(files.Count==0?0:completed,files);
+    }
+
+    // Only the exact processed revision can advance the committed cursor.
+    // A new notification received during the scan remains in the same
+    // package. Commit acknowledgement and progress in ONE transaction.
+    public bool CompleteFilePackageMember(long rootId,string directory,AutomaticChangeJob file)
+    {
+        if(file.Change.MonitoredFolderId!=rootId||file.Change.Kind!=BackgroundFolderChangeKind.ScanFile||
+           !string.Equals(Path.GetDirectoryName(file.Change.Path),directory,StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("File outside package.");
+        using var db=_database.OpenConnection();using var tx=db.BeginTransaction();
+        using var cmd=db.CreateCommand();cmd.Transaction=tx;BindFilePackage(cmd,rootId,directory);
+        cmd.Parameters.AddWithValue("$key",file.Key);cmd.Parameters.AddWithValue("$revision",file.Revision);
+        cmd.CommandText="DELETE FROM automatic_change_jobs WHERE task_key=$key AND revision=$revision AND "+ExactFilePackageScope;
+        if(cmd.ExecuteNonQuery()!=1)return false;
+        cmd.CommandText="""
+            INSERT INTO automatic_file_package_progress(monitored_folder_id,directory,completed)
+            VALUES($root,$dir,1) ON CONFLICT(monitored_folder_id,directory) DO UPDATE SET completed=completed+1;
+            """;
+        cmd.ExecuteNonQuery();tx.Commit();return true;
+    }
+
+    public void FinishFilePackage(long rootId,string directory,bool discard=false)
+    {
+        using var db=_database.OpenConnection();using var tx=db.BeginTransaction();
+        using var cmd=db.CreateCommand();cmd.Transaction=tx;BindFilePackage(cmd,rootId,directory);
+        if(discard)
+        {
+            cmd.CommandText="DELETE FROM automatic_change_jobs WHERE "+ExactFilePackageScope;
+            cmd.ExecuteNonQuery();
+        }
+        cmd.CommandText="DELETE FROM automatic_file_package_progress WHERE monitored_folder_id=$root AND directory=$dir AND NOT EXISTS(SELECT 1 FROM automatic_change_jobs WHERE "+ExactFilePackageScope+")";
+        cmd.ExecuteNonQuery();tx.Commit();
+    }
+
     public sealed record RegularScanCheckpoint(
         long Generation, long Epoch, int Checked,
         HashSet<string> Completed, Dictionary<string, string> Cursors);
