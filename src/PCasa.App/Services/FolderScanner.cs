@@ -665,7 +665,7 @@ public sealed class FolderScanner
                         (folder.IsNetwork || existing.CreatedUtcTicks == createdUtcTicks);
                     firstFolderFile = firstFileInThisScanFolder;
                     var currentIndex = !forceContentRefresh && existing is not null &&
-                        existing.ImportError is null &&
+                        !existing.NeedsHashVerification && existing.ImportError is null &&
                         existing.FileSize == fileLength &&
                         existing.ModifiedUtcTicks == modifiedUtcTicks &&
                         (folder.IsNetwork || existing.CreatedUtcTicks is null or <= 0 ||

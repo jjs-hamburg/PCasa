@@ -8,7 +8,10 @@ public sealed record CatalogImageState(
     string LocalPath,
     bool HasCurrentExif = false,
     long? CreatedUtcTicks = null,
-    string? ImportError = null);
+    string? ImportError = null)
+{
+    public bool NeedsHashVerification {get;init;}
+}
 
 public sealed record CatalogImageData(
     long FolderId,

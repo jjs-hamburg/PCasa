@@ -371,6 +371,12 @@ internal static class PersonRegisterFlow
                 throw new Exception("GEDCOM names do not share one fine, regular font size.");
         }
         if(size<7.5||size>10.5||size*.8>=size)throw new Exception("GEDCOM font size bounds.");
+        var dates=type.GetMethod("GedcomDateText",flags)!;
+        var absent=(TextBlock)dates.Invoke(null,new object[]{"*","",font,size})!;
+        var death=(TextBlock)dates.Invoke(null,new object[]{"†","ABT 1952",font,size})!;
+        if(absent.Text!=""||absent.MinHeight<=0||absent.MinHeight!=death.MinHeight||
+            death.FontSize>=size||absent.FontSize!=death.FontSize)
+            throw new Exception("Missing birth date must reserve the same first date row.");
     }
 
     private static void VerifyGedcomGeometry()

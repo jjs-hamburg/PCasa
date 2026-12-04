@@ -963,6 +963,8 @@ public partial class MainWindow
                     ? Path.GetDirectoryName(currentPath) ?? path
                     : currentPath;
             }
+            var packageProgress=current&&key==_backgroundLiveTaskKey&&latest.TryGetValue(key,out var packageSnapshot)&&
+                packageSnapshot.Total>0?packageSnapshot:null;
             var checkedFiles = current && key == _backgroundLiveTaskKey
                 ? Math.Max(_backgroundLiveChecked,
                     runningSnapshot?.Processed ?? 0)
@@ -972,7 +974,7 @@ public partial class MainWindow
             var progress = stopping
                 ? UiLanguage.T("Abbruch angefordert")
                 : task.Kind==BackgroundFolderChangeKind.ScanFilePackage
-                    ? $"{(runningSnapshot?.Processed??task.FileCompleted):N0} / {(runningSnapshot?.Total??(task.FileCompleted+(task.FileKeys?.Count??0))):N0}"
+                    ? $"{(packageProgress?.Processed??task.FileCompleted):N0} / {(packageProgress?.Total??(task.FileCompleted+(task.FileKeys?.Count??0))):N0}"
                     : checkedFiles > 0
                         ? UiLanguage.Format("{0:N0} eingelesen", checkedFiles)
                         : "–";
@@ -1427,7 +1429,7 @@ public partial class MainWindow
             return;
         }
         _backgroundPending[key]=new PendingBackgroundScan(rootId,directory,BackgroundFolderChangeKind.ScanFilePackage,false,
-            QueueOrder:saved.Files.Min(f=>f.Order),FileCompleted:saved.Completed,
+            QueueOrder:saved.Order,FileCompleted:saved.Completed,
             FileKeys:saved.Files.Select(f=>f.Key).ToHashSet(StringComparer.OrdinalIgnoreCase));
     }
 
@@ -1451,6 +1453,7 @@ public partial class MainWindow
             // start again. New notifications can extend the same package.
             await _scheduler.EnqueueAsync(key,SchedulerPriority.Background,token=>
             {
+                unavailable=false;
                 var saved=_folderRepository.ReadFilePackage(folder.Id,request.Path);
                 int done=saved.Completed,total=done+saved.Files.Count;
                 _scheduler.ReportProgress(key,"Dateien einlesen",done,total,request.Path);

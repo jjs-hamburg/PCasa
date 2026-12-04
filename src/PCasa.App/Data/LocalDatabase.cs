@@ -425,7 +425,16 @@ public sealed class LocalDatabase
                     monitored_folder_id INTEGER NOT NULL REFERENCES monitored_folders(id) ON DELETE CASCADE,
                     directory TEXT NOT NULL COLLATE NOCASE,
                     completed INTEGER NOT NULL DEFAULT 0,
+                    queue_order INTEGER NOT NULL,
                     PRIMARY KEY(monitored_folder_id,directory));
+                CREATE TABLE IF NOT EXISTS metadata_hash_verification (
+                    image_id INTEGER PRIMARY KEY REFERENCES images(id) ON DELETE CASCADE);
+                CREATE TRIGGER IF NOT EXISTS clear_metadata_hash_verification
+                    AFTER UPDATE OF content_sha256 ON images
+                    WHEN NEW.content_sha256 IS NOT NULL AND length(NEW.content_sha256)=32
+                    BEGIN
+                        DELETE FROM metadata_hash_verification WHERE image_id=NEW.id;
+                    END;
                 CREATE TABLE IF NOT EXISTS scan_resume_jobs (
                     scan_key TEXT PRIMARY KEY,
                     monitored_folder_id INTEGER NOT NULL,
@@ -918,10 +927,10 @@ public sealed class LocalDatabase
                 'face_person_tag_opt_out','face_ignored_people','face_generated_tags','face_manual_tags','face_analysis',
                 'face_source_failures','face_reanalysis','face_observations',
                 'face_vector_buckets','face_rejected_assignments','face_external_links',
-                'face_named_reference_progress','face_named_similarity','scan_review_frontier','metadata_hash_transition','face_named_dirty_pairs','face_person_portraits','person_contact_data','automatic_file_package_progress');
+                'face_named_reference_progress','face_named_similarity','scan_review_frontier','metadata_hash_transition','face_named_dirty_pairs','face_person_portraits','person_contact_data','automatic_file_package_progress','metadata_hash_verification');
             """;
         cmd.Parameters.Clear();
-        if(Convert.ToInt32(cmd.ExecuteScalar())!=22)return false;
+        if(Convert.ToInt32(cmd.ExecuteScalar())!=23)return false;
 
         // These are the few non-schema invariants previously reseeded on
         // every launch. A restored/partially repaired catalog still gets

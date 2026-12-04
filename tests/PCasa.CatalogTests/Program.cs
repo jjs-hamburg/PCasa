@@ -2014,7 +2014,7 @@ internal static class Program
             !folders.CompleteFilePackageMember(root.Id,directory,replacement))
             throw new Exception("File package acknowledged a superseded revision.");
         var resumedPackage=new FolderRepository(db).ReadFilePackage(root.Id,directory);
-        if(resumedPackage.Completed!=1||resumedPackage.Files.Single().Key!=f2.Key)
+        if(resumedPackage.Completed!=1||resumedPackage.Order!=f1.Order||resumedPackage.Files.Single().Key!=f2.Key)
             throw new Exception("File package lost persistent per-file progress.");
         var extra=folders.AcceptAutomaticChange("file-package-extra",firstChange);
         var extended=folders.ReadFilePackage(root.Id,directory);
@@ -2025,6 +2025,15 @@ internal static class Program
             folders.GetPendingAutomaticChange(nested.Key) is null)
             throw new Exception("Deleting a package removed unrelated nested work.");
         folders.RetireAutomaticChange(nested.Key);
+        // Final-member completion resets the persisted progress for a
+        // subsequent, unrelated notification, even across a crash.
+        var last=folders.AcceptAutomaticChange("file-package-final",firstChange);
+        if(!folders.CompleteFilePackageMember(root.Id,directory,last))
+            throw new Exception("Final package member was not acknowledged.");
+        var later=folders.AcceptAutomaticChange("file-package-later",firstChange);
+        if(folders.ReadFilePackage(root.Id,directory).Completed!=0)
+            throw new Exception("Completed package progress leaked into a later request.");
+        folders.FinishFilePackage(root.Id,directory,discard:true);
 
         var directoryKey = $"background:inventory:{root.Id}:{generation}:ScanDirectory:True:{directory}";
         folders.BeginOrResumeRegularScan(directoryKey, root.Id, directory,

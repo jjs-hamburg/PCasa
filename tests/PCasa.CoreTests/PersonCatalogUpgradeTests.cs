@@ -66,7 +66,7 @@ internal static class PersonCatalogUpgradeTests
         {
             using(var c=db.OpenConnection())using(var cmd=c.CreateCommand())
             {
-                cmd.CommandText="DROP TABLE face_generated_tags; DROP TABLE face_manual_tags; DROP TABLE automatic_file_package_progress;";cmd.ExecuteNonQuery();
+                cmd.CommandText="DROP TABLE face_generated_tags; DROP TABLE face_manual_tags; DROP TABLE automatic_file_package_progress; DROP TABLE metadata_hash_verification;";cmd.ExecuteNonQuery();
                 cmd.CommandText="PRAGMA schema_version";
                 var cookie=Convert.ToInt64(cmd.ExecuteScalar());
                 cmd.CommandText="INSERT OR REPLACE INTO catalog_migrations(migration_key) VALUES($key)";
@@ -75,8 +75,8 @@ internal static class PersonCatalogUpgradeTests
             db=new LocalDatabase(path);db.Initialize();db.Initialize();
             using(var c=db.OpenConnection())using(var cmd=c.CreateCommand())
             {
-                cmd.CommandText="SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('face_generated_tags','face_manual_tags','automatic_file_package_progress')";
-                Check(Convert.ToInt32(cmd.ExecuteScalar())==3,"Upgrade restores missing provenance and file package tables");
+                cmd.CommandText="SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('face_generated_tags','face_manual_tags','automatic_file_package_progress','metadata_hash_verification')";
+                Check(Convert.ToInt32(cmd.ExecuteScalar())==4,"Upgrade restores missing provenance, verification and file package tables");
                 cmd.CommandText="SELECT COUNT(*) FROM face_observations";
                 Check(Convert.ToInt32(cmd.ExecuteScalar())==2,"Upgrade preserves existing detected faces");
             }
@@ -123,7 +123,7 @@ internal static class PersonCatalogUpgradeTests
             cmd.CommandText="PRAGMA schema_version";
             var cookie=Convert.ToInt64(cmd.ExecuteScalar());
             cmd.CommandText="INSERT OR REPLACE INTO catalog_migrations(migration_key) VALUES($key)";
-            cmd.Parameters.AddWithValue("$key","catalog-schema-ready-v16:"+cookie);cmd.ExecuteNonQuery();
+            cmd.Parameters.AddWithValue("$key","catalog-schema-ready-v17:"+cookie);cmd.ExecuteNonQuery();
         }
         db.Initialize();
         Check(filter.ImageIds(new[]{named},includePersonTags:true).SetEquals(new long[]{1,3}),"Repair falsely stamped schema");

@@ -12,7 +12,7 @@ public sealed record CatalogInventoryCheckResult(
 // no dependency on an image decoder, ExifTool or either thumbnail store.
 public sealed class CatalogInventoryCheck(LocalDatabase database)
 {
-    internal sealed record FileStamp(long Size,long Modified,long? Created,bool NeedsDecoderRetry=false);
+    internal sealed record FileStamp(long Size,long Modified,long? Created,bool NeedsDecoderRetry=false,bool NeedsHashVerification=false);
 
     // One directory's LOCAL catalog stamps. No source-file opens, thumbnail
     // probes, EXIF queries or per-image SQL lookups in the detection stage.
@@ -24,7 +24,8 @@ public sealed class CatalogInventoryCheck(LocalDatabase database)
         using var cmd = db.CreateCommand();
         cmd.CommandText = """
             SELECT i.local_path,i.file_size,i.modified_utc_ticks,i.created_utc_ticks,
-                   i.import_error IS NOT NULL AND i.import_decoder_revision<1
+                   i.import_error IS NOT NULL AND i.import_decoder_revision<1,
+                   i.import_error IS NULL AND EXISTS(SELECT 1 FROM metadata_hash_verification v WHERE v.image_id=i.id)
             FROM photo_folders f JOIN images i ON i.photo_folder_id=f.id
             WHERE f.monitored_folder_id=$id AND f.local_path=$path COLLATE NOCASE
               AND i.folder_id=$id;
@@ -39,7 +40,7 @@ public sealed class CatalogInventoryCheck(LocalDatabase database)
             bool retry=reader.GetBoolean(4)&&(Path.GetExtension(path).ToLowerInvariant()
                 is ".bmp" or ".jpg" or ".jpeg" || CatalogMediaFormats.IsRawPath(path));
             known[path] = new FileStamp(reader.GetInt64(1),
-                reader.GetInt64(2), reader.IsDBNull(3) ? null : reader.GetInt64(3),retry);
+                reader.GetInt64(2), reader.IsDBNull(3) ? null : reader.GetInt64(3),retry,reader.GetBoolean(5));
         }
         return known;
     }
@@ -49,12 +50,12 @@ public sealed class CatalogInventoryCheck(LocalDatabase database)
             entry.CreationTimeUtc.Ticks != created;
 
     internal static bool IsChanged(MonitoredFolder root, FileStamp old, FileInfo entry)
-        => old.NeedsDecoderRetry||old.Size != entry.Length || old.Modified != entry.LastWriteTimeUtc.Ticks ||
+        => old.NeedsDecoderRetry||old.NeedsHashVerification||old.Size != entry.Length || old.Modified != entry.LastWriteTimeUtc.Ticks ||
             CreationChanged(root, old, entry);
 
     private static string DescribeDifference(MonitoredFolder root,FileStamp? old,FileInfo file)
         =>old is null?$"Inventory.New; Size={file.Length}; Modified={file.LastWriteTimeUtc.Ticks}":
-            $"Inventory.Difference; DecoderRetry={old.NeedsDecoderRetry}; Size={old.Size}->{file.Length}; Modified={old.Modified}->{file.LastWriteTimeUtc.Ticks}; Created={old.Created}->{(root.IsNetwork?"not compared":file.CreationTimeUtc.Ticks.ToString())}";
+            $"Inventory.Difference; DecoderRetry={old.NeedsDecoderRetry}; HashVerification={old.NeedsHashVerification}; Size={old.Size}->{file.Length}; Modified={old.Modified}->{file.LastWriteTimeUtc.Ticks}; Created={old.Created}->{(root.IsNetwork?"not compared":file.CreationTimeUtc.Ticks.ToString())}";
     internal sealed record Difference(string Path, bool IsNew, bool ForceExifRefresh)
     {
         public string? DiagnosticReason {get;init;}

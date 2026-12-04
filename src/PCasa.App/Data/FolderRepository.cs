@@ -971,9 +971,9 @@ public sealed class FolderRepository
     // durable child receipts, not as separate jobs. Legacy receipts already
     // have the required path and revision, so no rescan/migration rewrite.
     public static string FilePackageKey(long rootId,string directory)
-        => $"automatic:{rootId}:{BackgroundFolderChangeKind.ScanFilePackage}:{Path.TrimEndingDirectorySeparator(CatalogPathPolicy.NormalizeSeparators(directory))}";
+        => $"automatic:{rootId}:{BackgroundFolderChangeKind.ScanFilePackage}:{Path.TrimEndingDirectorySeparator(CatalogPathPolicy.NormalizeSeparators(directory)).ToUpperInvariant()}";
 
-    public sealed record FilePackage(int Completed,IReadOnlyList<AutomaticChangeJob> Files);
+    public sealed record FilePackage(int Completed,long Order,IReadOnlyList<AutomaticChangeJob> Files);
 
     private static void BindFilePackage(SqliteCommand cmd,long rootId,string directory)
     {
@@ -998,8 +998,10 @@ public sealed class FolderRepository
         using var db=_database.OpenConnection();
         using var tx=db.BeginTransaction(deferred:true);
         using var cmd=db.CreateCommand();cmd.Transaction=tx;BindFilePackage(cmd,rootId,directory);
-        cmd.CommandText="SELECT COALESCE((SELECT completed FROM automatic_file_package_progress WHERE monitored_folder_id=$root AND directory=$dir),0)";
-        int completed=Convert.ToInt32(cmd.ExecuteScalar());
+        cmd.CommandText="SELECT completed,queue_order FROM automatic_file_package_progress WHERE monitored_folder_id=$root AND directory=$dir";
+        int completed=0;long order=long.MaxValue;
+        using(var progress=cmd.ExecuteReader())
+            if(progress.Read()){completed=progress.GetInt32(0);order=progress.GetInt64(1);}
         cmd.CommandText="""
             SELECT task_key,queue_order,revision,local_path,force_exif_refresh FROM automatic_change_jobs WHERE
             """+" "+ExactFilePackageScope+" ORDER BY queue_order";
@@ -1007,7 +1009,8 @@ public sealed class FolderRepository
         using(var rows=cmd.ExecuteReader())
             while(rows.Read())files.Add(new(rows.GetString(0),rows.GetInt64(1),rows.GetString(2),
                 new BackgroundFolderChange(rootId,rows.GetString(3),BackgroundFolderChangeKind.ScanFile,false,rows.GetBoolean(4))));
-        tx.Commit();return new(files.Count==0?0:completed,files);
+        tx.Commit();
+        return new(files.Count==0?0:completed,files.Count==0?long.MaxValue:Math.Min(order,files.Min(f=>f.Order)),files);
     }
 
     // Only the exact processed revision can advance the committed cursor.
@@ -1021,12 +1024,19 @@ public sealed class FolderRepository
         using var db=_database.OpenConnection();using var tx=db.BeginTransaction();
         using var cmd=db.CreateCommand();cmd.Transaction=tx;BindFilePackage(cmd,rootId,directory);
         cmd.Parameters.AddWithValue("$key",file.Key);cmd.Parameters.AddWithValue("$revision",file.Revision);
+        cmd.CommandText="SELECT MIN(queue_order) FROM automatic_change_jobs WHERE "+ExactFilePackageScope;
+        var firstOrder=cmd.ExecuteScalar();
+        if(firstOrder is null or DBNull)return false;
+        cmd.Parameters.AddWithValue("$order",Convert.ToInt64(firstOrder));
         cmd.CommandText="DELETE FROM automatic_change_jobs WHERE task_key=$key AND revision=$revision AND "+ExactFilePackageScope;
         if(cmd.ExecuteNonQuery()!=1)return false;
         cmd.CommandText="""
-            INSERT INTO automatic_file_package_progress(monitored_folder_id,directory,completed)
-            VALUES($root,$dir,1) ON CONFLICT(monitored_folder_id,directory) DO UPDATE SET completed=completed+1;
+            INSERT INTO automatic_file_package_progress(monitored_folder_id,directory,completed,queue_order)
+            VALUES($root,$dir,1,$order) ON CONFLICT(monitored_folder_id,directory) DO UPDATE SET
+                completed=completed+1,queue_order=MIN(queue_order,excluded.queue_order);
             """;
+        cmd.ExecuteNonQuery();
+        cmd.CommandText="DELETE FROM automatic_file_package_progress WHERE monitored_folder_id=$root AND directory=$dir AND NOT EXISTS(SELECT 1 FROM automatic_change_jobs WHERE "+ExactFilePackageScope+")";
         cmd.ExecuteNonQuery();tx.Commit();return true;
     }
 

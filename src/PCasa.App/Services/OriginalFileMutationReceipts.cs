@@ -63,8 +63,14 @@ public static class OriginalFileMutationReceipts
             using var state=db.CreateCommand();state.Transaction=tx;
             state.CommandText="SELECT hex(content_sha256),file_size,modified_utc_ticks FROM images WHERE id=$id";
             state.Parameters.AddWithValue("$id",imageId);
-            using var row=state.ExecuteReader();
-            string indexed=row.Read()?$"Hash={row.GetString(0)}; Size={row.GetInt64(1)}; Modified={row.GetInt64(2)}":"missing";
+            string indexed;
+            using(var row=state.ExecuteReader())
+                indexed=row.Read()?$"Hash={(row.IsDBNull(0)?"NULL":row.GetString(0))}; Size={row.GetInt64(1)}; Modified={row.GetInt64(2)}":"missing";
+            // Updating stamps after a successful metadata write otherwise
+            // hides the old hash discrepancy from every later inventory.
+            // Persist precisely this image's unresolved verification.
+            state.CommandText="INSERT OR IGNORE INTO metadata_hash_verification(image_id) SELECT id FROM images WHERE id=$id";
+            state.ExecuteNonQuery();
             PCasaDiagnostics.WriteMessage("Metadata.HashBaseline",
                 $"ImageId={imageId}; Indexed=({indexed}); VerifiedBefore={Convert.ToHexString(proof.Before)}; VerifiedAfter={Convert.ToHexString(proof.After)}; Size={after.Length}; Modified={after.LastWriteTimeUtc.Ticks}; File={after.FullName}; Refused unproven transition.");
             return false;
@@ -116,7 +122,8 @@ public static class OriginalFileMutationReceipts
                    AND r.confirmed_utc_ticks >= $since
                    AND i.file_size=r.file_size
                    AND i.modified_utc_ticks=r.modified_utc_ticks
-                   AND i.created_utc_ticks=r.created_utc_ticks;
+                   AND i.created_utc_ticks=r.created_utc_ticks
+                   AND NOT EXISTS(SELECT 1 FROM metadata_hash_verification v WHERE v.image_id=i.id);
                 """;
             cmd.Parameters.AddWithValue("$path", Path.GetFullPath(path));
             cmd.Parameters.AddWithValue("$since", DateTime.UtcNow.Subtract(DurableDeliveryWindow).Ticks);
