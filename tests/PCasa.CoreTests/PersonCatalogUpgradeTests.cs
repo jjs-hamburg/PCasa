@@ -59,6 +59,34 @@ internal static class PersonCatalogUpgradeTests
             cmd.ExecuteNonQuery();
         }
         db=new LocalDatabase(path);db.Initialize();db.Initialize();
+        // Recreate the actual Alpha.113 -> Alpha.114 failure: the old
+        // ready marker matches the SQLite cookie, but the new table does not
+        // exist. Also test a restored catalog with a falsely current marker.
+        foreach(var marker in new[]{"catalog-schema-ready-v14:","catalog-schema-ready-v15:"})
+        {
+            using(var c=db.OpenConnection())using(var cmd=c.CreateCommand())
+            {
+                cmd.CommandText="DROP TABLE face_generated_tags;";cmd.ExecuteNonQuery();
+                cmd.CommandText="PRAGMA schema_version";
+                var cookie=Convert.ToInt64(cmd.ExecuteScalar());
+                cmd.CommandText="INSERT OR REPLACE INTO catalog_migrations(migration_key) VALUES($key)";
+                cmd.Parameters.AddWithValue("$key",marker+cookie);cmd.ExecuteNonQuery();
+            }
+            db=new LocalDatabase(path);db.Initialize();db.Initialize();
+            using(var c=db.OpenConnection())using(var cmd=c.CreateCommand())
+            {
+                cmd.CommandText="SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='face_generated_tags'";
+                Check(Convert.ToInt32(cmd.ExecuteScalar())==1,"Upgrade restores missing face tag provenance table");
+                cmd.CommandText="SELECT COUNT(*) FROM face_observations";
+                Check(Convert.ToInt32(cmd.ExecuteScalar())==2,"Upgrade preserves existing detected faces");
+            }
+            // Real tag intent, not just a schema existence assertion.
+            // Use an ordinary existing keyword, so no unrelated fixture
+            // changes or durable writes are needed.
+            var tags=new TagCatalogOperations(db,_=>null);
+            tags.QueueTagEdits(new[]{5L},new[]{("Zoraya",false)});
+            Check(tags.GetKeywordsForSelection(new[]{5L})[5L].Contains("Zoraya"),"Tag transaction succeeds on upgraded catalog");
+        }
         var filter=new FacePersonFilter(db);
         Check(filter.Letters(false,includeRegisteredWithoutFaces:true).ContainsKey("Z")&&
             filter.Letters(false,includeRegisteredWithoutFaces:true).ContainsKey("?"),"Upgrade keeps tag-only and unknown identities");
@@ -72,6 +100,12 @@ internal static class PersonCatalogUpgradeTests
         Check(tagTile.PersonId==tagOnly&&tagTile.FaceId==0&&tagTile.ImageCount==2,"Tag-only tile and count");
         Check(filter.ImageIds(new[]{unicode},includePersonTags:true).SetEquals(new long[]{4}),"Exact Unicode punctuation tag");
         Check(filter.ImageIds(new[]{named},pendingOnly:true,includePersonTags:true).SetEquals(new long[]{1}),"Pending review excludes tag-only photos");
+        // A photo included via a manual tag can contain a face assigned to
+        // somebody else. Photo-level correction must still expose that face.
+        Check(filter.ImageIds(new[]{tagOnly},includePersonTags:true).Contains(3L),"Tag-only photo belongs to selected person");
+        Check(ops.SelectedFaces(new[]{2L},new[]{named}).Count==0&&
+            ops.SelectedFaces(new[]{2L},Array.Empty<long>()).Single().PersonId==unknown,
+            "Photo-level correction exposes other identities independently of the gallery person filter");
         new FacePersonOperations(db).SetPersonIgnored(tagOnly,true);
         Check(filter.Page("Z",false,0,includeRegisteredWithoutFaces:true,registryOnly:true).Single().PersonId==tagOnly&&filter.ImageIds(new[]{tagOnly},includePersonTags:true,registryDirectory:true).SetEquals(new[]{3L,4L}),"Classified tag remains in the complete register even when face suggestions are ignored");
         Check(filter.Letters(false,includeRegisteredWithoutFaces:true).ContainsKey("Z")&&
@@ -87,7 +121,7 @@ internal static class PersonCatalogUpgradeTests
             cmd.CommandText="PRAGMA schema_version";
             var cookie=Convert.ToInt64(cmd.ExecuteScalar());
             cmd.CommandText="INSERT OR REPLACE INTO catalog_migrations(migration_key) VALUES($key)";
-            cmd.Parameters.AddWithValue("$key","catalog-schema-ready-v7:"+cookie);cmd.ExecuteNonQuery();
+            cmd.Parameters.AddWithValue("$key","catalog-schema-ready-v15:"+cookie);cmd.ExecuteNonQuery();
         }
         db.Initialize();
         Check(filter.ImageIds(new[]{named},includePersonTags:true).SetEquals(new long[]{1,3}),"Repair falsely stamped schema");

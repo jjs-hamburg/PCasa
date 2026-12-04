@@ -86,7 +86,9 @@ public partial class MainWindow
         bool reviewOnly=false,bool assignOnly=false)
     {
         if(_shutdownStarted||(!allImages&&images.Length==0)||(!ignoredOnly&&people.Length==0&&allImages))return;
-        if(_peopleWorkspace&&_peopleRegister?.PendingOnly==true&&!ignoredOnly)pendingOnly=true;
+        // Person-directory review stays scoped. An explicit photo correction
+        // shows every non-ignored face, even when opened from pending review.
+        if(_peopleWorkspace&&_peopleRegister?.PendingOnly==true&&!ignoredOnly&&(allImages||reviewOnly||assignOnly))pendingOnly=true;
         try
         {
             var dialog=new GalleryFaceCorrectionWindow(_database,images,people,

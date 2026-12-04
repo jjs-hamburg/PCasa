@@ -50,14 +50,15 @@ public partial class MainWindow
         var thumbnailIds = SelectThumbnailIds(id, _selectedImageIds,
             _displayedBrowseIndex);
         var selectedSet = thumbnailIds.ToHashSet();
-        if (_personFilterIds.Count > 0 && !_appearance.GalleryAttributeFilterInverted && thumbnailIds.Length > 0)
-        {
-            var capturedPeople = _personFilterIds.ToArray();
-            AddContextAction(menu, "Gesichter korrigieren",
-                () => _ = CorrectGalleryFacesAsync(thumbnailIds, capturedPeople));
-        }
         if (thumbnailIds.Length>0)
         {
+            // A photo may belong to a person via its metadata tag but
+            // contain a detected face assigned to somebody else. Explicit
+            // photo correction must not be restricted by the gallery filter.
+            var correction=new MenuItem{Header=UiLanguage.T("Gesichter korrigieren"),Visibility=Visibility.Collapsed};
+            correction.Click+=(_,_)=>_=CorrectGalleryFacesAsync(thumbnailIds,Array.Empty<long>());
+            menu.Items.Add(correction);
+            _=ShowAssignFaceActionAsync(menu,correction,thumbnailIds,Array.Empty<long>(),false);
             var assign=new MenuItem{Header=UiLanguage.T("Person zuordnen"),Visibility=Visibility.Collapsed};
             var capturedPeople=_peopleWorkspace?_personFilterIds.ToArray():Array.Empty<long>();
             bool review=FaceReviewActive;
