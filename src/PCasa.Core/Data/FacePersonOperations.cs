@@ -494,6 +494,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
                     if(item.ExpectedPersonId is null||item.ExpectedState==FaceAssignmentState.Ignored)
                         throw new InvalidOperationException("No assigned face to confirm.");
                     next=item.ExpectedPersonId;
+                    using(var restore=Command(db,tx,"DELETE FROM face_ignored_people WHERE person_id=$id",("$id",next.Value)))restore.ExecuteNonQuery();
                     state=FaceAssignmentState.Confirmed;
                     break;
                 case Mode.Reject:

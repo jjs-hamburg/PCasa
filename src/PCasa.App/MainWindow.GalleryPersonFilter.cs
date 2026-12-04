@@ -635,7 +635,7 @@ internal sealed class PersonRegisterPanel : UserControl
             var accept=new Button{Content="✓",Width=25,Height=23,Padding=new Thickness(0),
                 HorizontalAlignment=HorizontalAlignment.Right,VerticalAlignment=VerticalAlignment.Top};
             accept.Click+=async (_,e)=>{e.Handled=true;await ConfirmProposal();};
-            if(panel.Children[0] is Grid portrait)portrait.Children.Add(accept);
+            if(panel.Children.Count>0&&panel.Children[0] is Grid portrait)portrait.Children.Add(accept);
         }
         void SyncTiles()
         {

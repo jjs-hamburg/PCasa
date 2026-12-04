@@ -281,6 +281,38 @@ internal static class FacePersonOperationsTests
         Check(reopened.SelectedFaces(new[]{4L},Array.Empty<long>(),allPhotoFaces:true).Single().State==FaceAssignmentState.Ignored,
             "Photo correction can display ignored faces");
         fresh.Assign(new[]{Sel(fresh.ImageFaces(4).Single())},named);
+        // Keep one confirmed occurrence when a second face is corrected.
+        long additional;
+        using(var c=db.OpenConnection())using(var cmd=c.CreateCommand())
+        {
+            cmd.CommandText="""
+                INSERT INTO face_observations(image_id,person_id,x,y,width,height,detection_score,embedding,assignment_state)
+                SELECT image_id,person_id,.65,.1,.25,.25,detection_score,embedding,1 FROM face_observations WHERE image_id=4 RETURNING id
+                """;
+            additional=Convert.ToInt64(cmd.ExecuteScalar());
+            cmd.CommandText="UPDATE image_tags SET keywords='Anna Meyer' WHERE image_id=4";
+            cmd.ExecuteNonQuery();
+        }
+        var originalFace=reopened.SelectedFaces(new[]{4L},Array.Empty<long>(),allPhotoFaces:true).Single(f=>f.Id!=additional);
+        corrected.Assign(new[]{Sel(originalFace)},generated);
+        var both=reopened.SelectedFaces(new[]{4L},Array.Empty<long>(),allPhotoFaces:true);
+        Check(both.Count==2&&both.Any(f=>f.Id==originalFace.Id&&f.PersonId==generated)&&
+            both.Any(f=>f.Id==additional&&f.PersonId==named)&&
+            tagService.GetKeywordsForSelection(new[]{4L})[4].SetEquals(new[]{"Anna Meyer","Generated person"}),
+            "Correction preserves the second person occurrence and both tags");
+        corrected.Assign(new[]{Sel(both.Single(f=>f.Id==additional))},generated);
+        Check(tagService.GetKeywordsForSelection(new[]{4L})[4].SetEquals(new[]{"Generated person"}),
+            "Last former assignment removes old tag");
+        using(var c=db.OpenConnection())using(var cmd=c.CreateCommand())
+        {
+            cmd.CommandText="INSERT INTO face_reanalysis(image_id,revision) VALUES(4,1)";
+            cmd.ExecuteNonQuery();
+            Check(reopened.SelectedFaces(new[]{4L},new[]{named},pendingOnly:true,reviewOnly:true,allPhotoFaces:true).Count==2,
+                "Photo correction displays stored faces even during pending reanalysis");
+            cmd.CommandText="DELETE FROM face_reanalysis WHERE image_id=4; DELETE FROM face_observations WHERE id=$id";
+            cmd.Parameters.AddWithValue("$id",additional);cmd.ExecuteNonQuery();
+        }
+        fresh.Assign(new[]{Sel(fresh.ImageFaces(4).Single())},named);
         tagService.QueueTagEdits(new[]{2L},new[]{("Generated person",true)});
         Check(!filter.ImageIds(new[]{generated},includePersonTags:true).Contains(2)&&fresh.ImageFaces(2).Single().PersonId!=generated,
             "Explicit tag removal revokes recognized membership");

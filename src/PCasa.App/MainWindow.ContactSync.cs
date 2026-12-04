@@ -247,6 +247,8 @@ public partial class MainWindow
                     }
                     var baseline=new Dictionary<string,ContactValue[]>(finalRemote,StringComparer.Ordinal);
                     var values=new Dictionary<string,ContactValue[]>(merge.Local,StringComparer.Ordinal);
+                    if(ContactProfile.Scalar(values,"DEATHDATE").Length==0&&entry.Card.DeathDate is string death)
+                        ContactProfile.SetScalar(values,"DEATHDATE",death);
                     foreach(var key in ContactProfile.Groups)
                     {
                         if(conflicts.Contains(key)||(!uploaded&&merge.Upload.ContainsKey(key)))

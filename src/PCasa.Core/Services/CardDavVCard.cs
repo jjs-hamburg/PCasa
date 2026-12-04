@@ -154,6 +154,20 @@ public sealed class CardDavVCard
     private static string ProfileKey(string name)=>name switch {"X-BIRTHPLACE"=>"BIRTHPLACE","X-DEATHDATE"=>"DEATHDATE","X-DEATHPLACE"=>"DEATHPLACE",_=>name};
     private static bool UriValue(Line l)=>l.Name=="URL"||l.Prefix.Contains("VALUE=URI",StringComparison.OrdinalIgnoreCase)||l.Name=="TEL"&&l.Value.StartsWith("tel:",StringComparison.OrdinalIgnoreCase);
     private static bool ProfilePlain(Line l)=>Plain(l)||((l.Name is "TEL" or "URL")&&UriValue(l)&&!l.Prefix.Contains("ENCODING=",StringComparison.OrdinalIgnoreCase)&&ReadableCharset(l));
+    // Import an explicitly provided full date of death as a local life
+    // date. Do not invent exact dates or write this vendor-specific field.
+    public string? DeathDate
+    {
+        get
+        {
+            var values=_lines.Where(l=>ProfileKey(l.Name)=="DEATHDATE"&&ProfilePlain(l))
+                .Select(l=>ContactProfile.NormalizeDate(Unescape(l.Value))).Distinct().ToArray();
+            return values.Length==1&&DateTime.TryParseExact(values[0],"yyyy-MM-dd",
+                System.Globalization.CultureInfo.InvariantCulture,System.Globalization.DateTimeStyles.None,out _)
+                ?values[0]:null;
+        }
+    }
+
     public Dictionary<string,ContactValue[]> ContactFields()
     {
         return _lines.Where(l=>ProfilePlain(l)&&ContactProfile.Groups.Contains(ProfileKey(l.Name),StringComparer.Ordinal))

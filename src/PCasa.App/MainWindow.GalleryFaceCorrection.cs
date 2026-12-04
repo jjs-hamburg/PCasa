@@ -54,8 +54,14 @@ public partial class MainWindow
             if(picker.ShowDialog()!=true)return;
             var selections=faces.Select(x=>new FacePersonOperations.Selection(x.Id,x.PersonId,x.State)).ToArray();
             var tag=picker.TagName;var given=picker.GivenName;var family=picker.FamilyName;var ignore=picker.IgnoreOthers;
-            await RunPersonGroupMutationAsync((ops,token)=>ops.AssignNamed(selections,tag,given,family,ignore,token));
-            await RefreshAfterGalleryFaceCorrectionAsync();
+            await _scheduler.EnqueueAsync("face:assign-photo:"+Guid.NewGuid().ToString("N"),
+                SchedulerPriority.ManualAction,token=>
+                {
+                    new FacePersonOperations(_database,tagConfirmed:true).AssignNamed(selections,tag,given,family,ignore,token);
+                    return Task.CompletedTask;
+                });
+            try{await RefreshAfterGalleryFaceCorrectionAsync();}
+            finally{StartPendingTagDrain();_=AdmitFaceRegroupAsync();}
         }
         catch(OperationCanceledException){}
         catch(Exception ex)
@@ -69,6 +75,9 @@ public partial class MainWindow
     {
         if(_shutdownStarted||Dispatcher.HasShutdownStarted)return;
         var before=_selectedImageIds.ToHashSet();
+        // Update the currently visible tags immediately after the catalog
+        // commit, even if rebuilding the person's gallery takes longer.
+        if(_sidebarMode=="Tags")await RefreshTagSidebarAsync();
         if(FaceReviewActive&&_peopleRegister is not null)
         {
             await _peopleRegister.FinishReviewAsync(_peopleRegister.ReviewSelection.ToArray());
@@ -79,7 +88,7 @@ public partial class MainWindow
             await ApplyTagFilterAsync(preserveFaceAnchor:true);
             if(_peopleRegister is not null)await _peopleRegister.RefreshAsync();
         }
-        if(_sidebarMode=="Tags")await RefreshTagSidebarAsync();
+        if(_sidebarMode=="Tags"&&!before.SetEquals(_selectedImageIds))await RefreshTagSidebarAsync();
     }
 
     private async Task CorrectGalleryFacesAsync(long[] images,long[] people,bool ignoredOnly=false,bool pendingOnly=false,bool allImages=false,

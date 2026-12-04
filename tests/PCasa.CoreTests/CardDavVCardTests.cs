@@ -50,6 +50,9 @@ internal static class CardDavVCardTests
             "Grouped email type and companion label agree");
         Check(!ContactProfile.SameClassifications(emailEdit["EMAIL"],baseline["EMAIL"]),
             "Successful transport is not proof of accepted classification");
+        var deceased=CardDavVCard.Parse("BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Test\r\nX-DEATHDATE:20200304\r\nEND:VCARD\r\n");
+        Check(deceased.DeathDate=="2020-03-04"&&!deceased.ContactFields().ContainsKey("DEATHDATE"),
+            "CardDAV date of death is readable but not a synchronized field");
         var biography=new Dictionary<string,ContactValue[]>(baseline);
         ContactProfile.SetScalar(biography,"DEATHDATE","2020-03-04");
         var sync=ContactProfile.Merge(biography,baseline,baseline,false);
