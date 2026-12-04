@@ -41,6 +41,15 @@ internal static class CardDavVCardTests
         var typeRoundtrip=CardDavVCard.Parse(address.ApplyContactFields(typeEdit));
         Check(ContactProfile.ContactKind(typeRoundtrip.ContactFields()["TEL"].Single().Prefix)=="CELL"&&
             ContactProfile.Scalar(typeRoundtrip.ContactFields(),"TEL")=="123","Selected phone type survives vCard reconstruction");
+        var emailValue=baseline["EMAIL"].Single();
+        var emailEdit=new Dictionary<string,ContactValue[]>{{"EMAIL",new[]{emailValue with
+            {Prefix=ContactProfile.ChangeContactKind(emailValue.Prefix,"WORK")}}}};
+        var changedMail=address.ApplyContactFields(emailEdit);
+        Check(changedMail.Contains("item1.X-ABLabel:Work")&&
+            ContactProfile.SameClassifications(emailEdit["EMAIL"],CardDavVCard.Parse(changedMail).ContactFields()["EMAIL"]),
+            "Grouped email type and companion label agree");
+        Check(!ContactProfile.SameClassifications(emailEdit["EMAIL"],baseline["EMAIL"]),
+            "Successful transport is not proof of accepted classification");
         var concurrent=new Dictionary<string,ContactValue[]>(baseline);ContactProfile.SetScalar(concurrent,"NOTE","Other edit");
         var draft=new Dictionary<string,ContactValue[]>(baseline);draft["TEL"]=typeEdit["TEL"];
         var rebase=ContactProfile.Merge(draft,baseline,concurrent,false);

@@ -78,5 +78,20 @@ public static class ContactProfile
         if(types.Count>0)result.Add("TYPE="+string.Join(",",types));
         return string.Join(";",result);
     }
+    // Server normalization may reorder properties or TYPE parameters.
+    // Compare the actual value/classification multiset, not prefix spelling.
+    public static bool SameClassifications(ContactValue[] requested,ContactValue[] returned)
+    {
+        if(requested.Length!=returned.Length)return false;
+        var remaining=returned.ToList();
+        foreach(var item in requested)
+        {
+            var index=remaining.FindIndex(x=>ContactKind(x.Prefix)==ContactKind(item.Prefix)&&
+                x.Parts.SequenceEqual(item.Parts,StringComparer.Ordinal));
+            if(index<0)return false;
+            remaining.RemoveAt(index);
+        }
+        return true;
+    }
     public static string GedcomReceipt(string local,string genealogy)=>JsonSerializer.Serialize(new[]{local,genealogy});
 }

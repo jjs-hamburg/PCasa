@@ -611,6 +611,7 @@ public sealed class FolderScanner
                 long sourcePreparationMs = 0, hashMs = 0, thumbnailMs = 0,
                     tierMs = 0, metadataMs = 0, commitMs = 0;
                 var imageStage = 0L;
+                string snapshotTiming="";
                 try
                 {
                     // Metadata edits and original-image decoding share one
@@ -744,7 +745,8 @@ public sealed class FolderScanner
                         imageStage = sourcePreparationMs;
                         using var sourceBytes = VideoFormats.IsVideo(localPath) ? null :
                             new FileStream(localPath, FileMode.Open, FileAccess.Read, FileShare.Read,
-                                128 * 1024, FileOptions.SequentialScan);
+                                folder.IsNetwork?1024*1024:128*1024,
+                                FileOptions.SequentialScan|(folder.IsNetwork?FileOptions.Asynchronous:FileOptions.None));
                         // Stage only network still images with a self-contained
                         // JPEG payload. Keep RAW/PSD/video decoder semantics unchanged.
                         // The source handle stays open with FileShare.Read through commit.
@@ -753,6 +755,8 @@ public sealed class FolderScanner
                              extension.Equals(".jpeg", StringComparison.OrdinalIgnoreCase))
                             ? ScanSourceSnapshot.Create(sourceBytes, localPath, fileLength, cancellationToken)
                             : null;
+                        if(staged is not null)
+                            snapshotTiming=$"; SourceBytes={fileLength}; SourceReadMs={staged.ReadMilliseconds}; HashCpuMs={staged.HashMilliseconds}; SnapshotWriteMs={staged.WriteMilliseconds}";
                         var mediaPath = staged?.Path ?? localPath;
                         byte[]? fingerprint = staged?.Fingerprint ?? (sourceBytes is null ? null :
                             System.Security.Cryptography.SHA256.HashDataAsync(sourceBytes, cancellationToken)
@@ -999,7 +1003,7 @@ public sealed class FolderScanner
                     PCasaDiagnostics.WriteMessage("Scan.ImageTiming",
                         $"File={localPath}; PreparationMs={sourcePreparationMs}; HashMs={hashMs}; " +
                         $"ThumbnailMs={thumbnailMs}; TiersMs={tierMs}; MetadataMs={metadataMs}; " +
-                        $"CommitMs={commitMs}; TotalMs={imageClock.ElapsedMilliseconds}");
+                        $"CommitMs={commitMs}; TotalMs={imageClock.ElapsedMilliseconds}{snapshotTiming}");
 
                 // Advance only after the image's processing has completed or
                 // its failure has been recorded. A scheduler yield while

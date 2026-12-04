@@ -213,6 +213,16 @@ public partial class MainWindow
                             var result=CardDavVCard.Parse(updated.VCard);
                             if(CardDavSourceCache.Identity(updated,result)!=externalId)throw new InvalidOperationException("Contact identity changed.");
                             finalRemote=result.ContactFields();
+                            // A successful HTTP status does not prove that the
+                            // server accepted the requested phone/mail type.
+                            // Keep the desired local field and actual server
+                            // candidate as a conflict rather than reverting it.
+                            foreach(var key in merge.Upload.Keys.Where(k=>k is "TEL" or "EMAIL" or "ADR"))
+                                if(!ContactProfile.SameClassifications(merge.Upload[key],ContactProfile.Get(finalRemote,key)))
+                                {
+                                    if(!conflicts.Contains(key))conflicts.Add(key);
+                                    PCasaDiagnostics.WriteMessage("CardDAV.TypeVerification","Server did not retain requested classification: "+key);
+                                }
                             var n=RemoteName(result);actualRemoteName=PersonName.Compose(n.Given,n.Family);
                             uploaded=true;CardDavSourceCache.Invalidate();
                         }

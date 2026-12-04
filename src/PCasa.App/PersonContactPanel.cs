@@ -193,7 +193,13 @@ internal sealed class PersonContactPanel : UserControl
             var body=new StackPanel();outer.Children.Add(body);rows.Children.Add(outer);
             var types=new[]{("HOME","Privat"),("WORK","Geschäftlich"),("CELL","Mobiltelefon"),("","Sonstige")}.Where(t=>key=="TEL"||t.Item1!="CELL").ToArray();
             var combo=new ComboBox{ItemsSource=types.Select(t=>UiLanguage.T(t.Item2)).ToArray(),SelectedIndex=Math.Max(0,Array.FindIndex(types,t=>t.Item1==Kind(item.Prefix))),Width=145,HorizontalAlignment=HorizontalAlignment.Left,Margin=new Thickness(0,2,0,3)};
-            var oldKind=Kind(item.Prefix);combo.SelectionChanged+=(_,_)=>Changed();body.Children.Add(combo);
+            var oldKind=Kind(item.Prefix);
+            var selectedKind=oldKind;
+            // Keep the accepted selection in the row model, not in the
+            // popup's transient selected-index state when the form collects.
+            combo.SelectionChanged+=(_,_)=>{if(combo.SelectedIndex>=0&&combo.SelectedIndex<types.Length)
+                {selectedKind=types[combo.SelectedIndex].Item1;Changed();}};
+            body.Children.Add(combo);
             var parts=item.Parts.ToList();var fields=new List<TextBox>();
             if(key=="ADR")
             {
@@ -210,7 +216,7 @@ internal sealed class PersonContactPanel : UserControl
                 var next=fields.Select(f=>f.Text.Trim()).ToArray();
                 if(next.All(string.IsNullOrWhiteSpace))return null;
                 if(key=="ADR"&&parts.Count>7)next=next.Concat(parts.Skip(7)).ToArray();
-                var kind=types[Math.Max(0,combo.SelectedIndex)].Item1;
+                var kind=selectedKind;
                 // Keep all original vCard parameters unless the user
                 // deliberately changed the classification.
                 var prefix=kind==oldKind?item.Prefix:ContactProfile.ChangeContactKind(item.Prefix,kind);

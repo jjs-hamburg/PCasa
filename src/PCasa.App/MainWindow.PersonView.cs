@@ -19,7 +19,7 @@ public partial class MainWindow
     private Func<FrameworkElement>? _rebuildGedcomGraph;
     private System.Windows.Threading.DispatcherTimer? _gedcomRefreshTimer;
     private GedcomDocument? _displayedGedcom;
-    private bool _checkingGedcom;
+    private bool _checkingGedcom,_gedcomDetached;
     private readonly GedcomNavigationFocus _gedcomNavigation=new();
     private long? CurrentPersonViewId=>_peopleWorkspace&&PeopleRegisterVisible&&!FaceReviewActive&&
         !EmptyFaceReview&&_peopleRegister?.RegistryTab==0&&_personFilterIds.Count==1
@@ -37,6 +37,13 @@ public partial class MainWindow
         if(PersonInformationPanel is null||PersonViewTabs is null||_shutdownStarted)return;
         if(_contactPanel?.Dirty==true&&_contactPanelId==CurrentPersonViewId&&_preferredPersonTab==0&&!_viewerOpen)return;
         var requestedId=CurrentPersonViewId;
+        // An unlinked relative can be the GEDCOM focus without pretending
+        // that the previous catalog person is still selected.
+        if(_gedcomDetached&&requestedId is null&&_peopleWorkspace&&PeopleRegisterVisible&&
+            !FaceReviewActive&&!EmptyFaceReview&&!_viewerOpen&&_preferredPersonTab==2&&
+            _personViewLoad is {IsCancellationRequested:false}&&_gedcomGraphHost is not null)return;
+        _gedcomDetached=false;
+        PersonOverviewTab.IsEnabled=true;PersonPhotosTab.IsEnabled=true;
         _gedcomNavigation.OwnerChanged(requestedId);
         if(!_viewerOpen&&requestedId is not null&&_loadingPersonViewId==requestedId&&_loadingPersonViewTab==_preferredPersonTab&&_personViewLoad is {IsCancellationRequested:false})return;
         _contactPanel=null;_contactPanelId=null;
@@ -225,8 +232,8 @@ public partial class MainWindow
                 if(token.IsCancellationRequested)return;
                 var images=new List<(long Id,Image Image)>();
                 // Reuse portraits as long as this document/view is open.
-                // Navigating to another card never changes catalog selection
-                // and never rereads the GEDCOM file just to move the focus.
+                // An unlinked card stays within this view. A linked card
+                // selects the corresponding registered person and GEDCOM tab.
                 var loadedPortraits=new Dictionary<long,BitmapSource?>();
                 var loadingPortraits=new HashSet<long>();
                 async Task LoadVisiblePortraitsAsync()
@@ -253,12 +260,33 @@ public partial class MainWindow
                     catch(Exception ex){PCasaDiagnostics.Write("GEDCOM.Portraits",ex);}
                     finally{loadingPortraits.ExceptWith(ids);}
                 }
-                bool ViewCurrent()=>!token.IsCancellationRequested&&CurrentPersonViewId==id&&
+                bool ViewCurrent()=>!token.IsCancellationRequested&&(CurrentPersonViewId==id||
+                    (_gedcomDetached&&CurrentPersonViewId is null))&&
                     ReferenceEquals(_displayedGedcom,doc)&&PersonFamilyTab.IsChecked==true;
-                void Navigate(GedcomDocument.Person target)
+                bool navigating=false;
+                async Task Navigate(GedcomDocument.Person target)
                 {
-                    if(!ViewCurrent()||!_gedcomNavigation.Navigate(doc,target))return;
+                    if(navigating||!ViewCurrent()||_peopleRegister is null||!_gedcomNavigation.Navigate(doc,target))return;
+                    if(doc.Find(target.ExternalId)==target&&linked.TryGetValue(target.ExternalId,out var catalogId))
+                    {
+                        navigating=true;
+                        try
+                        {
+                            _gedcomDetached=false;_preferredPersonTab=2;
+                            await _peopleRegister.SelectRegisteredPersonAsync(catalogId);
+                            await _peopleSelectionTask;
+                            if(CurrentPersonViewId==catalogId&&_gedcomGraphHost is null)await RefreshPersonViewAsync();
+                        }
+                        finally{navigating=false;}
+                        return;
+                    }
                     person=target;
+                    _gedcomDetached=true;
+                    PersonOverviewTab.IsEnabled=false;PersonPhotosTab.IsEnabled=false;
+                    navigating=true;
+                    try{await _peopleRegister.ClearSelectionAsync();}
+                    finally{navigating=false;}
+                    if(!ViewCurrent())return;
                     if(_gedcomGraphHost is not null&&_rebuildGedcomGraph is not null)
                         _gedcomGraphHost.Content=_rebuildGedcomGraph();
                     if(_appearance.GedcomFitToScreen)ScheduleGedcomFit();
@@ -342,7 +370,7 @@ public partial class MainWindow
                     bool selected=p.Xref==person.Xref;
                     var b=new Button{Content=layout,Padding=new Thickness(3),Tag=selected?"Active":null};
                     b.SetResourceReference(FrameworkElement.StyleProperty,"PcasaGedcomCardStyle");
-                    if(!selected)b.Click+=(_,_)=>Navigate(p);
+                    if(!selected)b.Click+=async (_,_)=>{try{await Navigate(p);}catch(OperationCanceledException){}catch(Exception ex){PCasaDiagnostics.Write("GEDCOM.Navigate",ex);}};
                     b.ContextMenu=CardMenu(p);
                     return b;
                 }
@@ -527,7 +555,12 @@ public partial class MainWindow
             // Do not link a stale or ambiguous ID from a replaced export.
             var latest=await GedcomSourceCache.ReadAsync(settings,false,CancellationToken.None);
             if(latest.Find(person.ExternalId) is null)throw new InvalidOperationException("GEDCOM person no longer available.");
+            var detached=_gedcomDetached;
             await WritePersonExternalLinkAsync(id,new("gedcom",settings.SourceKey,person.ExternalId),false,true);
+            if(detached&&_peopleRegister is not null)
+            {
+                _preferredPersonTab=2;await _peopleRegister.SelectRegisteredPersonAsync(id);
+            }
             await RefreshPersonViewAsync();
         }
         catch(OperationCanceledException){}

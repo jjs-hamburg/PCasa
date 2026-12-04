@@ -169,6 +169,24 @@ public sealed class CardDavVCard
     {
         var result=new List<string>();
         var written=new HashSet<string>(StringComparer.Ordinal);
+        var labelChanges=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+        static string Group(string prefix)
+        {
+            var property=prefix.Split(';')[0];var dot=property.LastIndexOf('.');
+            return dot<0?"":property[..dot];
+        }
+        foreach(var key in changes.Keys.Where(k=>k is "TEL" or "EMAIL" or "ADR"))
+        foreach(var value in changes[key])
+        {
+            var group=Group(value.Prefix);
+            if(group.Length==0)continue;
+            var previous=_lines.Where(l=>ProfileKey(l.Name)==key&&
+                string.Equals(Group(l.Prefix),group,StringComparison.OrdinalIgnoreCase)).ToArray();
+            if(previous.Length!=1)continue;
+            var before=ContactProfile.ContactKind(previous[0].Prefix);
+            var after=ContactProfile.ContactKind(value.Prefix);
+            if(before!=after)labelChanges[group]=after;
+        }
         bool hasN=false,hasFn=false;
         if(given is not null&&family is not null&&_lines.Any(l=>(l.Name is "N" or "FN")&&!Plain(l)))throw new InvalidOperationException("Unsupported encoded contact name.");
         void WriteGroup(string key)
@@ -193,6 +211,20 @@ public sealed class CardDavVCard
         foreach(var line in _lines)
         {
             var key=ProfileKey(line.Name);
+            if(line.Name=="X-ABLABEL"&&labelChanges.TryGetValue(Group(line.Prefix),out var kind))
+            {
+                var label=Unescape(line.Value);
+                bool apple=label.StartsWith("_$!<",StringComparison.Ordinal)&&label.EndsWith(">!$_",StringComparison.Ordinal);
+                var plain=apple?label[4..^4]:label;
+                // Do not silently leave a conflicting standard group label.
+                // Unknown custom labels are preserved byte-for-byte.
+                if(new[]{"Home","Work","Mobile","Cell","Other"}.Contains(plain,StringComparer.OrdinalIgnoreCase))
+                {
+                    var next=kind switch{"HOME"=>"Home","WORK"=>"Work","CELL"=>"Mobile",_=>"Other"};
+                    result.Add(Fold(line.Prefix+":"+(apple?"_$!<"+next+">!$_":next)));
+                    continue;
+                }
+            }
             if(changes.ContainsKey(key)&&ProfilePlain(line)){WriteGroup(key);continue;}
             if(given is not null&&family is not null&&line.Name=="N"&&Plain(line))
             {
