@@ -58,7 +58,7 @@ public partial class MainWindow
             var correction=new MenuItem{Header=UiLanguage.T("Gesichter korrigieren"),Visibility=Visibility.Collapsed};
             correction.Click+=(_,_)=>_=CorrectGalleryFacesAsync(thumbnailIds,Array.Empty<long>());
             menu.Items.Add(correction);
-            _=ShowAssignFaceActionAsync(menu,correction,thumbnailIds,Array.Empty<long>(),false);
+            _=ShowAssignFaceActionAsync(menu,correction,thumbnailIds,Array.Empty<long>(),false,allPhotoFaces:true);
             var assign=new MenuItem{Header=UiLanguage.T("Person zuordnen"),Visibility=Visibility.Collapsed};
             var capturedPeople=_peopleWorkspace?_personFilterIds.ToArray():Array.Empty<long>();
             bool review=FaceReviewActive;

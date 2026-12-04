@@ -45,6 +45,9 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
                 image_id INTEGER NOT NULL REFERENCES images(id) ON DELETE CASCADE,
                 tag_key TEXT NOT NULL, tag TEXT NOT NULL,
                 PRIMARY KEY(image_id,tag_key));
+            CREATE TABLE IF NOT EXISTS face_manual_tags (
+                image_id INTEGER NOT NULL REFERENCES images(id) ON DELETE CASCADE,
+                tag_key TEXT NOT NULL, PRIMARY KEY(image_id,tag_key));
             CREATE TABLE IF NOT EXISTS face_analysis (
                 image_id INTEGER PRIMARY KEY REFERENCES images(id) ON DELETE CASCADE,
                 model_key TEXT NOT NULL,

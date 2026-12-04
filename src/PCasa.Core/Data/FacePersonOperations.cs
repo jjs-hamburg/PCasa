@@ -162,6 +162,15 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
         foreach(var (image,_) in edits)
         {
             var oldKey=previous.ToUpperInvariant();var newKey=tag.ToUpperInvariant();
+            if(oldKey!=newKey)
+            {
+                using var manual=Command(db,tx,"""
+                    INSERT OR IGNORE INTO face_manual_tags(image_id,tag_key)
+                      SELECT image_id,$new FROM face_manual_tags WHERE image_id=$id AND tag_key=$old;
+                    DELETE FROM face_manual_tags WHERE image_id=$id AND tag_key=$old;
+                    """,("$id",image),("$new",newKey),("$old",oldKey));
+                manual.ExecuteNonQuery();
+            }
             if(oldKey==newKey)
             {
                 using var rename=Command(db,tx,"UPDATE face_generated_tags SET tag=$tag WHERE image_id=$id AND tag_key=$old",
@@ -270,7 +279,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
     // the images; a second person in the same picture is not preselected.
     public IReadOnlyList<Face> SelectedFaces(IReadOnlyCollection<long> imageIds,
         IReadOnlyCollection<long> people,long afterFaceId=0,int limit=48,
-        CancellationToken token=default,bool ignoredOnly=false,bool pendingOnly=false,bool allImages=false,bool reviewOnly=false)
+        CancellationToken token=default,bool ignoredOnly=false,bool pendingOnly=false,bool allImages=false,bool reviewOnly=false,bool allPhotoFaces=false)
     {
         CheckLimit(limit);
         token.ThrowIfCancellationRequested();
@@ -280,13 +289,14 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
             SELECT f.id,f.image_id,f.person_id,f.assignment_state,f.x,f.y,f.width,f.height
             FROM face_observations f
             WHERE f.id>$after AND ($allImages=1 OR f.image_id IN (SELECT value FROM json_each($images)))
-              AND ($pending=0 OR (f.assignment_state=0 AND EXISTS(SELECT 1 FROM face_people p WHERE p.id=f.person_id AND p.tag_key IS NOT NULL)))
-              AND ($review=0 OR f.assignment_state=0 OR EXISTS(SELECT 1 FROM face_people p WHERE p.id=f.person_id AND p.tag_key IS NULL))
-              AND NOT EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=f.person_id)
-              AND (($ignored=1 AND f.assignment_state=3) OR
-                   ($ignored=0 AND f.assignment_state!=3 AND ($all=1 OR f.person_id IN
-                    (SELECT value FROM json_each($people)))))
-              AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=f.image_id)
+              AND ($photo=1 OR (
+                ($pending=0 OR (f.assignment_state=0 AND EXISTS(SELECT 1 FROM face_people p WHERE p.id=f.person_id AND p.tag_key IS NOT NULL)))
+                AND ($review=0 OR f.assignment_state=0 OR EXISTS(SELECT 1 FROM face_people p WHERE p.id=f.person_id AND p.tag_key IS NULL))
+                AND NOT EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=f.person_id)
+                AND (($ignored=1 AND f.assignment_state=3) OR
+                     ($ignored=0 AND f.assignment_state!=3 AND ($all=1 OR f.person_id IN
+                      (SELECT value FROM json_each($people)))))
+                AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=f.image_id)))
             ORDER BY f.id LIMIT $limit
             """;
         cmd.Parameters.AddWithValue("$images",System.Text.Json.JsonSerializer.Serialize(imageIds.Distinct()));
@@ -295,6 +305,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
         cmd.Parameters.AddWithValue("$ignored",ignoredOnly?1:0);
         cmd.Parameters.AddWithValue("$pending",pendingOnly?1:0);
         cmd.Parameters.AddWithValue("$allImages",allImages?1:0);
+        cmd.Parameters.AddWithValue("$photo",allPhotoFaces&&!allImages?1:0);
         cmd.Parameters.AddWithValue("$review",reviewOnly?1:0);
         cmd.Parameters.AddWithValue("$after",afterFaceId);
         cmd.Parameters.AddWithValue("$limit",limit);
@@ -377,6 +388,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
         PersonTagOperations.Set(db,tx,tag,true);
         using var identity=Command(db,tx,"SELECT id FROM face_people WHERE tag_key=$key",("$key",tag.ToUpperInvariant()));
         long target=Convert.ToInt64(identity.ExecuteScalar());
+        using(var restore=Command(db,tx,"DELETE FROM face_ignored_people WHERE person_id=$id",("$id",target)))restore.ExecuteNonQuery();
         using(var name=Command(db,tx,"UPDATE face_people SET given_name=$given,family_name=$family WHERE id=$id AND given_name IS NULL AND family_name IS NULL",
             ("$given",Clean(given)),("$family",Clean(family)),("$id",target)))name.ExecuteNonQuery();
         foreach(var (face,source,_) in faces)
@@ -441,7 +453,28 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
                 ("$given",Clean(given)),("$family",Clean(family)),("$id",target.Value));
             names.ExecuteNonQuery();
         }
-        if(target is long person)RequirePerson(db,tx,person);
+        if(target is long person)
+        {
+            RequirePerson(db,tx,person);
+            // A deliberate assignment takes precedence over an old ignore flag.
+            using var restore=Command(db,tx,"DELETE FROM face_ignored_people WHERE person_id=$person",("$person",person));
+            restore.ExecuteNonQuery();
+        }
+        // Capture the OLD confirmed identities before changing any observation.
+        // Legacy provenance is unknown: explicit correction authorizes removal
+        // of the formerly assigned keyword, unless a manual intent is recorded.
+        var previousTags=new HashSet<(long Image,string Key,string Tag)>();
+        if(tagConfirmed&&mode is Mode.Assign or Mode.Reject or Mode.Ignore)
+        {
+            using var old=Command(db,tx,"""
+                SELECT DISTINCT f.image_id,p.tag_key,p.tag FROM face_observations f
+                JOIN face_people p ON p.id=f.person_id
+                WHERE f.id IN (SELECT value FROM json_each($ids))
+                  AND f.assignment_state IN(1,2) AND p.tag_key IS NOT NULL
+                """,("$ids",System.Text.Json.JsonSerializer.Serialize(selection.Select(x=>x.FaceId))));
+            using var rows=old.ExecuteReader();
+            while(rows.Read())previousTags.Add((rows.GetInt64(0),rows.GetString(1),rows.GetString(2)));
+        }
         foreach(var item in selection)
         {
             token.ThrowIfCancellationRequested();
@@ -506,7 +539,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
         if(tagConfirmed)
         {
             var ids=selection.Select(s=>s.FaceId).ToArray();
-            ReconcileGeneratedTags(db,tx,ids);
+            ReconcileGeneratedTags(db,tx,ids,previousTags);
             if(mode is Mode.Confirm or Mode.Assign)QueueConfirmedTags(db,tx,null,ids);
         }
         // Ignoring a confirmed reference can also change the margin.
@@ -609,7 +642,8 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
             .Contains(tag,StringComparer.OrdinalIgnoreCase);
     }
 
-    private static void ReconcileGeneratedTags(SqliteConnection db,SqliteTransaction tx,long[] faceIds)
+    private static void ReconcileGeneratedTags(SqliteConnection db,SqliteTransaction tx,long[] faceIds,
+        IEnumerable<(long Image,string Key,string Tag)> previousTags)
     {
         using var find=Command(db,tx,"""
             SELECT g.image_id,g.tag_key,g.tag FROM face_generated_tags g
@@ -618,10 +652,17 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
               AND NOT EXISTS(SELECT 1 FROM face_observations f JOIN face_people p ON p.id=f.person_id
                   WHERE f.image_id=g.image_id AND p.tag_key=g.tag_key AND f.assignment_state IN(1,2))
             """,("$faces",System.Text.Json.JsonSerializer.Serialize(faceIds)));
-        var obsolete=new List<(long Image,string Key,string Tag)>();
+        var obsolete=new HashSet<(long Image,string Key,string Tag)>(previousTags);
         using(var rows=find.ExecuteReader())while(rows.Read())obsolete.Add((rows.GetInt64(0),rows.GetString(1),rows.GetString(2)));
         foreach(var (image,key,tag) in obsolete)
         {
+            using var keep=Command(db,tx,"""
+                SELECT EXISTS(SELECT 1 FROM face_manual_tags WHERE image_id=$id AND tag_key=$key)
+                    OR EXISTS(SELECT 1 FROM face_observations f JOIN face_people p ON p.id=f.person_id
+                      WHERE f.image_id=$id AND p.tag_key=$key AND f.assignment_state IN(1,2))
+                    OR EXISTS(SELECT 1 FROM face_reanalysis WHERE image_id=$id)
+                """,("$id",image),("$key",key));
+            if(Convert.ToInt32(keep.ExecuteScalar())!=0)continue;
             TagCatalogOperations.QueueTagEdits(db,tx,new[]{(ImageId:image,Edits:(IReadOnlyList<(string Tag,bool Remove)>)new[]{(tag,true)})});
             using var remove=Command(db,tx,"DELETE FROM face_generated_tags WHERE image_id=$id AND tag_key=$key",("$id",image),("$key",key));
             remove.ExecuteNonQuery();

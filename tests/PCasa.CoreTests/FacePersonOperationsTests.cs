@@ -252,16 +252,35 @@ internal static class FacePersonOperationsTests
             "Exact ordinary tag statistics independent of recognition");
         Check(filter.Page("A",false,0,includeRegisteredWithoutFaces:true,registryOnly:true).Single().PersonId==named,
             "Register uses same alphabetical directory");
-        // A legacy/manual tag must remain when a face is corrected. A
-        // newly generated keyword has exclusive provenance and disappears.
+        // Legacy confirmed assignments must remove the old keyword on
+        // correction, except where an explicit manual intent exists.
         var generated=fresh.Register("Generated person");
         var corrected=new FacePersonOperations(db,tagConfirmed:true);
         corrected.Assign(new[]{Sel(fresh.ImageFaces(4).Single())},generated);
         Check(tagService.GetKeywordsForSelection(new[]{4L})[4].Contains("Generated person"),"Face adds keyword");
         corrected.Assign(new[]{Sel(fresh.ImageFaces(4).Single())},named);
         Check(!tagService.GetKeywordsForSelection(new[]{4L})[4].Contains("Generated person"),"Correction removes exclusively face-generated keyword");
+        tagService.QueueTagEdits(new[]{2L},new[]{("Anna Meyer",false)});
         corrected.Assign(new[]{Sel(fresh.ImageFaces(2).Single())},generated);
-        Check(tagService.GetKeywordsForSelection(new[]{2L})[2].Contains("Anna Meyer"),"Manual legacy keyword preserved during correction");
+        Check(tagService.GetKeywordsForSelection(new[]{2L})[2].Contains("Anna Meyer"),"Explicit manual keyword preserved during correction");
+        // The legacy case has no ownership row and no independent manual
+        // intent: reject then reassign must remove the old tag immediately.
+        using(var c=db.OpenConnection())using(var cmd=c.CreateCommand())
+        {
+            cmd.CommandText="DELETE FROM face_generated_tags WHERE image_id=4; UPDATE image_tags SET keywords='Anna Meyer' WHERE image_id=4";
+            cmd.ExecuteNonQuery();
+        }
+        corrected.Reject(new[]{Sel(fresh.ImageFaces(4).Single())});
+        Check(!tagService.GetKeywordsForSelection(new[]{4L})[4].Contains("Anna Meyer"),"Reject removes legacy confirmed keyword");
+        corrected.SetPersonIgnored(generated,true);
+        corrected.AssignNamed(new[]{Sel(fresh.ImageFaces(4).Single())},"Generated person","Generated","person",false,default);
+        var reopened=new FacePersonOperations(new LocalDatabase(Path.Combine(parent,"face-people.db")));
+        Check(reopened.SelectedFaces(new[]{4L},Array.Empty<long>(),allPhotoFaces:true).Single().PersonId==generated&&
+            tagService.GetKeywordsForSelection(new[]{4L})[4].Contains("Generated person"),"Explicit assignment to formerly ignored person publishes both face and tag");
+        corrected.Ignore(new[]{Sel(fresh.ImageFaces(4).Single())});
+        Check(reopened.SelectedFaces(new[]{4L},Array.Empty<long>(),allPhotoFaces:true).Single().State==FaceAssignmentState.Ignored,
+            "Photo correction can display ignored faces");
+        fresh.Assign(new[]{Sel(fresh.ImageFaces(4).Single())},named);
         tagService.QueueTagEdits(new[]{2L},new[]{("Generated person",true)});
         Check(!filter.ImageIds(new[]{generated},includePersonTags:true).Contains(2)&&fresh.ImageFaces(2).Single().PersonId!=generated,
             "Explicit tag removal revokes recognized membership");

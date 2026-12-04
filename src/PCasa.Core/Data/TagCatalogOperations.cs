@@ -369,6 +369,10 @@ public class TagCatalogOperations
                 provenance.Parameters.AddWithValue("$id",id);
                 provenance.Parameters.AddWithValue("$key",tag.ToUpperInvariant());
                 provenance.ExecuteNonQuery();
+                provenance.CommandText=remove
+                    ?"DELETE FROM face_manual_tags WHERE image_id=$id AND tag_key=$key"
+                    :"INSERT OR IGNORE INTO face_manual_tags(image_id,tag_key) VALUES($id,$key)";
+                provenance.ExecuteNonQuery();
                 if(remove)FacePersonOperations.RemoveTagAssignments(db,tx,id,tag,manualFaces);
             }
             var changed = remove
