@@ -11,7 +11,7 @@ public partial class MainWindow
     private void GedcomOptions_Click(object sender,RoutedEventArgs e)
     {
         if(_shutdownStarted)return;
-        try{if(new GedcomOptionsWindow(GedcomSettings.Load()){Owner=this}.ShowDialog()==true)_=RefreshPersonViewAsync();}
+        try{if(new GedcomOptionsWindow(GedcomSettings.LoadConfigured()){Owner=this}.ShowDialog()==true){_contactPanel=null;_personViewLoad?.Cancel();_=RefreshPersonViewAsync();}}
         catch(Exception ex)
         {
             PCasaDiagnostics.Write("GEDCOM.Options",new InvalidOperationException(ex.GetType().Name));
@@ -39,7 +39,7 @@ internal sealed class GedcomOptionsWindow : Window
         SetResourceReference(BackgroundProperty,"PcasaPanelBrush");
         SetResourceReference(ForegroundProperty,"PcasaTextBrush");
         var root=new StackPanel{Margin=new Thickness(14)};Content=root;
-        _enabled.Content=UiLanguage.T("GEDCOM aktiviert");_enabled.IsChecked=previous is not null;
+        _enabled.Content=UiLanguage.T("GEDCOM aktiviert");_enabled.IsChecked=previous?.Enabled==true;
         root.Children.Add(_enabled);
         root.Children.Add(new TextBlock{Text=UiLanguage.T("GEDCOM-Verzeichnis"),Margin=new Thickness(0,0,0,4)});
         var row=new DockPanel{Margin=new Thickness(0,0,0,12)};
@@ -62,7 +62,7 @@ internal sealed class GedcomOptionsWindow : Window
         };
         Loaded+=async (_,_)=>
         {
-            if(_previous is null)return;
+            if(_previous?.Enabled!=true)return;
             try
             {
                 await GedcomSourceCache.ReadAsync(_previous,false,_lifetime.Token);
@@ -91,7 +91,10 @@ internal sealed class GedcomOptionsWindow : Window
         _busy=true;Sync();
         try
         {
-            if(_enabled.IsChecked!=true)GedcomSettings.Remove();
+            if(_enabled.IsChecked!=true)
+            {
+                if(_previous is not null)(_previous with {Enabled=false}).Save();
+            }
             else
             {
                 var path=Path.GetFullPath(_path.Text.Trim());
@@ -103,7 +106,11 @@ internal sealed class GedcomOptionsWindow : Window
                     var anchor=same?_previous!.FilePath:GedcomSourceCache.InitialFile(path,token);
                     return GedcomSettings.ForFolder(path,anchor,_previous);
                 },token).WaitAsync(token);
-                await GedcomSourceCache.ReadAsync(settings,true,token).WaitAsync(token);
+                settings=settings with {Enabled=true};
+                // An unchanged source can be switched on again even when
+                // the source folder is temporarily offline.
+                if(_previous is null||settings.SourceKey!=_previous.SourceKey)
+                    await GedcomSourceCache.ReadAsync(settings,true,token).WaitAsync(token);
                 if(_closed)return;
                 settings.Save();
             }

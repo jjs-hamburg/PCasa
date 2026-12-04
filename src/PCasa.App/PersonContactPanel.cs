@@ -14,6 +14,7 @@ internal sealed class PersonContactPanel : UserControl
     private readonly Dictionary<string,string> _genealogy;
     private readonly GedcomDocument.Person? _genealogyPerson;
     private readonly string _genealogyIdentity;
+    private readonly bool _showContact;
     private readonly Func<Dictionary<string,ContactValue[]>,string,string,Dictionary<string,string>,HashSet<string>,Task> _save;
     private readonly Action _cancel;
     private Dictionary<string,ContactValue[]> _values;
@@ -29,10 +30,10 @@ internal sealed class PersonContactPanel : UserControl
     public bool Dirty{get;private set;}
     public PersonContactPanel(PersonRegister.Details person,PersonContactStore.State state,Dictionary<string,string> genealogy,
         GedcomDocument.Person? genealogyPerson,string genealogyIdentity,
-        Func<Dictionary<string,ContactValue[]>,string,string,Dictionary<string,string>,HashSet<string>,Task> save,Action cancel)
+        Func<Dictionary<string,ContactValue[]>,string,string,Dictionary<string,string>,HashSet<string>,Task> save,Action cancel,bool showContact=true)
     {
         _person=person;_initial=state;_genealogy=genealogy;_genealogyPerson=genealogyPerson;_genealogyIdentity=genealogyIdentity;
-        _save=save;_cancel=cancel;
+        _save=save;_cancel=cancel;_showContact=showContact;
         _values=new(state.Values,StringComparer.Ordinal);_accepted=new(state.AcceptedGedcom,StringComparer.Ordinal);
         var parts=PersonName.PartsForTag(person.Tag,person.GivenName,person.FamilyName);
         _given=parts.Given;_family=parts.Family;
@@ -120,17 +121,27 @@ internal sealed class PersonContactPanel : UserControl
                     ()=>{(_given,_family)=PersonName.PartsForTag(_person.Tag);_nameResolved=true;},
                     ()=>{_given=_person.GivenName??"";_family=_person.FamilyName??"";_nameResolved=true;});
             }
-            if(_initial.CardConflicts.Contains("N")&&!_resolved.Contains("N"))
+            if(_showContact&&_initial.CardConflicts.Contains("N")&&!_resolved.Contains("N"))
                 Choice(UiLanguage.T("Gleichzeitige Änderungen in PCasa und CardDAV."),
                     "PCasa: "+_person.Tag,"CardDAV: "+_initial.CardNameCandidate,
                     ()=>_resolved.Add("N"),()=>{(_given,_family)=PersonName.PartsForTag(_initial.CardNameCandidate);_resolved.Add("N");_nameResolved=true;});
-            Scalar("BDAY");GenealogyConflict("BDAY");CardConflict("BDAY");
-            Organisation();CardConflict("ORG");
-            Scalar("TITLE");CardConflict("TITLE");
-            Multi("EMAIL");CardConflict("EMAIL");Multi("TEL");CardConflict("TEL");
-            _section=right;
-            Multi("ADR");CardConflict("ADR");
-            Scalar("URL");CardConflict("URL");Scalar("NOTE",true);CardConflict("NOTE");
+            Scalar("BDAY");GenealogyConflict("BDAY");
+            Scalar("DEATHDATE");GenealogyConflict("DEATHDATE");
+            if(_showContact)
+            {
+                CardConflict("BDAY");
+                Organisation();CardConflict("ORG");
+                Scalar("TITLE");CardConflict("TITLE");
+                Multi("EMAIL");CardConflict("EMAIL");Multi("TEL");CardConflict("TEL");
+                _section=right;
+                Multi("ADR");CardConflict("ADR");
+                Scalar("URL");CardConflict("URL");Scalar("NOTE",true);CardConflict("NOTE");
+            }
+            else
+            {
+                right.Visibility=Visibility.Collapsed;
+                columns.ColumnDefinitions[1].Width=new GridLength(0);
+            }
             var buttons=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,10,0,8)};
             // Detach reusable buttons before rebuilding their containing row.
             if(_saveButton.Parent is Panel old)old.Children.Remove(_saveButton);
@@ -154,7 +165,7 @@ internal sealed class PersonContactPanel : UserControl
         if(key is "BDAY" or "DEATHDATE")
         {
             var raw=key=="BDAY"?_genealogyPerson?.Birth.Date:_genealogyPerson?.Death.Date;
-            if(_genealogyPerson?.IsDeceased!=true&&!string.IsNullOrWhiteSpace(raw)&&!_genealogy.ContainsKey(key))
+            if(!string.IsNullOrWhiteSpace(raw)&&!_genealogy.ContainsKey(key))
                 _section.Children.Add(new TextBlock{Text="GEDCOM: "+PersonDateFormatting.Gedcom(raw,UiLanguage.Current.Code),TextWrapping=TextWrapping.Wrap});
         }
     }
@@ -240,7 +251,7 @@ internal sealed class PersonContactPanel : UserControl
         var receiptKey=_genealogyIdentity+":"+key;
         if(_accepted.GetValueOrDefault(receiptKey)==ContactProfile.GedcomReceipt(local,external))return;
         Choice(UiLanguage.T("Abweichende GEDCOM-Angabe"),
-            "PCasa / CardDAV: "+Display(key,local),"GEDCOM: "+Display(key,external),
+            (_showContact?"PCasa / CardDAV: ":"PCasa: ")+Display(key,local),"GEDCOM: "+Display(key,external),
             ()=>_accepted[receiptKey]=ContactProfile.GedcomReceipt(ContactProfile.Scalar(_values,key),external),
             ()=>{ContactProfile.SetScalar(_values,key,external);_accepted.Remove(receiptKey);});
     }

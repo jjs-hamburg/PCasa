@@ -33,6 +33,18 @@ internal static class CardDavSettingsFlow
             var key=type.GetProperty("SourceKey")!;
             if(!Equals(key.GetValue(settings),key.GetValue(Create(password+"changed"))))
                 throw new Exception("CardDAV identity changed after a password change.");
+            var enabled=type.GetProperty("Enabled")!;
+            enabled.SetValue(restored,false);
+            type.GetMethod("Save")!.Invoke(restored,new object[]{path});
+            if(type.GetMethod("Load")!.Invoke(null,new object[]{path}) is not null)
+                throw new Exception("Disabled CardDAV is still active.");
+            var disabled=type.GetMethod("LoadConfigured")!.Invoke(null,new object[]{path})!;
+            if((bool)enabled.GetValue(disabled)!||!Equals(key.GetValue(disabled),key.GetValue(settings))||
+                (string?)type.GetMethod("ReadPassword")!.Invoke(disabled,null)!=password)
+                throw new Exception("Disabling CardDAV discarded credentials or source identity.");
+            enabled.SetValue(disabled,true);type.GetMethod("Save")!.Invoke(disabled,new object[]{path});
+            if(!Equals(key.GetValue(type.GetMethod("Load")!.Invoke(null,new object[]{path})),key.GetValue(settings)))
+                throw new Exception("Re-enabled CardDAV lost source identity.");
             type.GetMethod("Remove")!.Invoke(null,new object[]{path});
             if(File.Exists(path))throw new Exception("CardDAV credentials were not removed.");
             Console.WriteLine("PASS: User-bound DPAPI CardDAV credentials, atomic settings and stable source identity.");

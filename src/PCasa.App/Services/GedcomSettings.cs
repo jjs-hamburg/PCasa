@@ -14,6 +14,7 @@ internal sealed record GedcomSettings(string FilePath)
 
     // FilePath is the original anchor, not the current export. Retain the
     // legacy key verbatim so existing catalog links need no destructive rewrite.
+    public bool Enabled {get;init;}=true;
     public string? DirectoryPath {get;init;}
     public string? TreeId {get;init;}
     public string FolderPath=>DirectoryPath??Path.GetDirectoryName(Path.GetFullPath(FilePath))!;
@@ -29,8 +30,14 @@ internal sealed record GedcomSettings(string FilePath)
 
     public static GedcomSettings? Load()
     {
-        if(!File.Exists(ConfigPath))return null;
-        var settings=JsonSerializer.Deserialize<GedcomSettings>(File.ReadAllText(ConfigPath))
+        var settings=LoadConfigured();
+        return settings?.Enabled==true?settings:null;
+    }
+    public static GedcomSettings? LoadConfigured(string? path=null)
+    {
+        path??=ConfigPath;
+        if(!File.Exists(path))return null;
+        var settings=JsonSerializer.Deserialize<GedcomSettings>(File.ReadAllText(path))
             ??throw new InvalidDataException("Invalid GEDCOM settings.");
         if(!Path.IsPathFullyQualified(settings.FilePath)||!Path.IsPathFullyQualified(settings.FolderPath)||
             (settings.TreeId is not null&&(!settings.TreeId.All(Uri.IsHexDigit)||settings.TreeId.Length is not (32 or 64))))
@@ -38,15 +45,16 @@ internal sealed record GedcomSettings(string FilePath)
         return settings;
     }
 
-    public void Save()
+    public void Save()=>SaveTo(ConfigPath);
+    public void SaveTo(string path)
     {
         if(!Path.IsPathFullyQualified(FilePath))throw new ArgumentException("GEDCOM path must be absolute.");
-        Directory.CreateDirectory(Path.GetDirectoryName(ConfigPath)!);
-        var temporary=ConfigPath+"."+Guid.NewGuid().ToString("N")+".tmp";
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
+        var temporary=path+"."+Guid.NewGuid().ToString("N")+".tmp";
         try
         {
-            File.WriteAllText(temporary,JsonSerializer.Serialize(new{FilePath,DirectoryPath=FolderPath,TreeId=SourceKey}));
-            File.Move(temporary,ConfigPath,true);
+            File.WriteAllText(temporary,JsonSerializer.Serialize(new{FilePath,DirectoryPath=FolderPath,TreeId=SourceKey,Enabled}));
+            File.Move(temporary,path,true);
         }
         finally{if(File.Exists(temporary))File.Delete(temporary);}
     }

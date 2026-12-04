@@ -11,6 +11,7 @@ namespace PCasa.App.Services;
 internal sealed record CardDavSettings(string Endpoint,string UserName,string ProtectedPassword,
     string AddressBookUri,string AddressBookName)
 {
+    public bool Enabled {get;init;}=true;
     public int SyncMinutes {get;init;}=15;
     public static bool ValidInterval(int minutes)=>minutes is 0 or 1 or 5 or 10 or 15 or 30 or 60 or 120;
     internal static string ConfigPath => Path.Combine(
@@ -56,7 +57,15 @@ internal sealed record CardDavSettings(string Endpoint,string UserName,string Pr
     public string ReadPassword()=>WindowsUserSecret.Unprotect(ProtectedPassword);
     public CardDavClient Connect()=>new(EndpointUri,UserName,ReadPassword(),diagnostics:message=>PCasaDiagnostics.WriteMessage("CardDAV.Transport",message));
 
+    // Runtime consumers only see an enabled source; options may still
+    // restore encrypted credentials and its stable source key.
     public static CardDavSettings? Load(string? path=null)
+    {
+        var settings=LoadConfigured(path);
+        return settings?.Enabled==true?settings:null;
+    }
+
+    public static CardDavSettings? LoadConfigured(string? path=null)
     {
         path??=ConfigPath;
         if(!File.Exists(path))return null;
@@ -82,7 +91,7 @@ internal sealed record CardDavSettings(string Endpoint,string UserName,string Pr
             // properties or the decrypted password.
             File.WriteAllText(temp,JsonSerializer.Serialize(new
             {
-                Endpoint,UserName,ProtectedPassword,AddressBookUri,AddressBookName,SyncMinutes
+                Endpoint,UserName,ProtectedPassword,AddressBookUri,AddressBookName,SyncMinutes,Enabled
             },new JsonSerializerOptions{WriteIndented=true}));
             File.Move(temp,path,overwrite:true);
         }

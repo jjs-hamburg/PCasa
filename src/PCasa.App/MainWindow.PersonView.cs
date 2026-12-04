@@ -112,7 +112,8 @@ public partial class MainWindow
                     var button=new Button{Content=label+(linked?" ✓":""),Margin=new Thickness(4,0,0,0),Padding=new Thickness(10,4,10,4)};
                     button.Click+=async (_,_)=>await OpenPersonSourceAsync(id.Value,carddav);actions.Children.Add(button);
                 }
-                SourceButton("CardDAV",cardLink is not null,true);SourceButton("GEDCOM",gedLink is not null,false);
+                if(card is not null)SourceButton("CardDAV",cardLink is not null,true);
+                if(ged is not null)SourceButton("GEDCOM",gedLink is not null,false);
                 var identity=new StackPanel();header.Children.Add(identity);
                 identity.Children.Add(new TextBlock{Text=details.Tag,FontSize=26,FontWeight=FontWeights.SemiBold,TextWrapping=TextWrapping.Wrap});
                 var life=new TextBlock{TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,4,0,0),Visibility=Visibility.Collapsed};identity.Children.Add(life);
@@ -155,7 +156,10 @@ public partial class MainWindow
                         if(entry is not null)
                         {
                             var remote=entry.Card.ContactFields();
-                            state=state with {Values=remote,CardConflicts=Array.Empty<string>(),CardCandidates=remote};
+                            var preview=new Dictionary<string,ContactValue[]>(remote,StringComparer.Ordinal);
+                            foreach(var key in ContactProfile.LocalOnlyGroups)
+                                if(state.Values.TryGetValue(key,out var localValue))preview[key]=localValue;
+                            state=state with {Values=preview,CardConflicts=Array.Empty<string>(),CardCandidates=remote};
                             previewAvailable=true;
                             initialSnapshot=snapshot;
                         }
@@ -180,7 +184,7 @@ public partial class MainWindow
                         {
                             string LifeEvent(GedcomDocument.Event e)=>string.Join(" ",new[]{PersonDateFormatting.Gedcom(e.Date,UiLanguage.Current.Code),e.Place.Length>0?"("+e.Place+")":""}.Where(x=>x.Length>0));
                             life.Text=string.Join(" – ",new[]{LifeEvent(deceased.Birth).Length>0?"* "+LifeEvent(deceased.Birth):"","† "+LifeEvent(deceased.Death)}.Where(x=>x.Length>0)).Trim();life.Visibility=Visibility.Visible;
-                            genealogy.Clear();
+                            // Keep exact dates for the local life-date fields.
                         }
                         if(contactReady)state=await FillGenealogyFieldsAsync(details,state,genealogy,cardLink,token);
                     }
@@ -192,7 +196,7 @@ public partial class MainWindow
                 var form=new PersonContactPanel(details,baseline,genealogy,genealogyPerson,
                     gedLink is null?"":gedLink.SourceKey+":"+gedLink.ExternalId,
                     (values,given,family,accepted,resolved)=>SavePersonContactAsync(details,baseline,values,given,family,accepted,resolved,token),
-                    ()=>{_contactPanel?.MarkSaved();_=RefreshPersonViewAsync();});
+                    ()=>{_contactPanel?.MarkSaved();_=RefreshPersonViewAsync();},showContact:cardLink is not null);
                 _contactPanel=form;_contactPanelId=id;content.Children.Add(form);
                 form.IsEnabled=contactReady;
                 if(previewAvailable&&card is not null&&cardLink is not null&&initialSnapshot is not null)
@@ -504,13 +508,16 @@ public partial class MainWindow
         if(carddav)
         {
             var settings=CardDavSettings.Load();
-            if(settings is null){new CardDavOptionsWindow(null){Owner=this}.ShowDialog();settings=CardDavSettings.Load();}
-            if(settings is not null)new CardDavPersonWindow(details,settings,WriteLink){Owner=this}.ShowDialog();
+            if(settings is not null)
+            {
+                var state=await Task.Run(()=>new PersonContactStore(_database).Read(id));
+                new CardDavPersonWindow(details,settings,WriteLink){Owner=this,
+                    BirthDate=ContactProfile.Scalar(state.Values,"BDAY")}.ShowDialog();
+            }
         }
         else
         {
             var settings=GedcomSettings.Load();
-            if(settings is null){new GedcomOptionsWindow(null){Owner=this}.ShowDialog();settings=GedcomSettings.Load();}
             if(settings is not null)new GedcomPersonWindow(details,settings,WriteLink){Owner=this}.ShowDialog();
         }
         if(carddav&&_loadingPersonViewId!=id)await SyncCardDavAfterEditAsync(id);

@@ -11,8 +11,8 @@ public partial class MainWindow
         if(_shutdownStarted)return;
         try
         {
-            var dialog=new CardDavOptionsWindow(CardDavSettings.Load()){Owner=this};
-            if(dialog.ShowDialog()==true){CardDavSourceCache.Invalidate();ResetCardDavSchedule();_=RefreshPersonViewAsync();}
+            var dialog=new CardDavOptionsWindow(CardDavSettings.LoadConfigured()){Owner=this};
+            if(dialog.ShowDialog()==true){CardDavSourceCache.Invalidate();ResetCardDavSchedule();_contactPanel=null;_personViewLoad?.Cancel();_=RefreshPersonViewAsync();}
         }
         catch(Exception ex)
         {
@@ -38,17 +38,19 @@ internal sealed class CardDavOptionsWindow : Window
     private readonly Button _remove=new(){MinWidth=100};
     private readonly CheckBox _enabled=new(){Margin=new Thickness(0,0,0,10)};
     private CancellationTokenSource? _request;
-    private bool _tested,_closed,_initializing=true;
+    private bool _tested,_closed,_initializing=true,_removeRequested;
+    private readonly CardDavSettings? _previous;
 
     public CardDavOptionsWindow(CardDavSettings? previous)
     {
+        _previous=previous;
         Title="CardDAV";Width=530;SizeToContent=SizeToContent.Height;
         ResizeMode=ResizeMode.NoResize;WindowStartupLocation=WindowStartupLocation.CenterOwner;
         ShowInTaskbar=false;
         SetResourceReference(BackgroundProperty,"PcasaPanelBrush");
         SetResourceReference(ForegroundProperty,"PcasaTextBrush");
         var root=new StackPanel{Margin=new Thickness(14)};Content=root;
-        _enabled.Content=UiLanguage.T("CardDAV aktiviert");_enabled.IsChecked=previous is not null;
+        _enabled.Content=UiLanguage.T("CardDAV aktiviert");_enabled.IsChecked=previous?.Enabled==true;
         root.Children.Add(_enabled);
         void Field(string label,Control input)
         {
@@ -91,10 +93,11 @@ internal sealed class CardDavOptionsWindow : Window
         _user.TextChanged+=(_,_)=>InvalidateTest();
         _password.PasswordChanged+=(_,_)=>InvalidateTest();
         _books.SelectionChanged+=(_,_)=>Sync();
-        _enabled.Checked+=(_,_)=>Sync();
+        _enabled.Checked+=(_,_)=>{_removeRequested=false;Sync();};
         _enabled.Unchecked+=(_,_)=>Sync();
         _test.Click+=async (_,_)=>await TestAsync();
         _remove.Click+=(_,_)=>{
+            _removeRequested=true;
             _enabled.IsChecked=false;
             _url.Clear();_user.Clear();_password.Clear();
             Sync();
@@ -171,7 +174,11 @@ internal sealed class CardDavOptionsWindow : Window
         if(!_ok.IsEnabled||_closed)return;
         try
         {
-            if(_enabled.IsChecked!=true)CardDavSettings.Remove();
+            if(_enabled.IsChecked!=true)
+            {
+                if(_removeRequested)CardDavSettings.Remove();
+                else if(_previous is not null)(_previous with {Enabled=false}).Save();
+            }
             else if(_books.SelectedItem is CardDavClient.AddressBook book)
                 (CardDavSettings.Create(_url.Text,_user.Text,_password.Password,book) with {SyncMinutes=(int)(_interval.SelectedValue??15)}).Save();
             else return;

@@ -64,7 +64,9 @@ public partial class MainWindow
                 GedcomSettings? gedcom=null;
                 try{gedcom=GedcomSettings.Load();}
                 catch(Exception ex){PCasaDiagnostics.Write("GEDCOM.Settings",new InvalidOperationException(ex.GetType().Name));}
-                var window=new PersonRegisterDetailsWindow(details,cardDav is not null,gedcom is not null){Owner=this};
+                var visibleLinks=details.Links.Where(l=>l.Provider=="carddav"?cardDav?.SourceKey==l.SourceKey:
+                    l.Provider=="gedcom"&&gedcom?.SourceKey==l.SourceKey).ToArray();
+                var window=new PersonRegisterDetailsWindow(details with {Links=visibleLinks},cardDav is not null,gedcom is not null){Owner=this};
                 if(window.ShowDialog()!=true)return;
                 if(window.ShowImages)
                 {
@@ -73,7 +75,9 @@ public partial class MainWindow
                 }
                 if(window.OpenCardDav&&cardDav is not null)
                 {
-                    var contactWindow=new CardDavPersonWindow(details,cardDav,(link,remove)=>WritePersonExternalLinkAsync(id,link,remove)){Owner=this};
+                    var state=await Task.Run(()=>new PersonContactStore(_database).Read(id));
+                    var contactWindow=new CardDavPersonWindow(details,cardDav,(link,remove)=>WritePersonExternalLinkAsync(id,link,remove))
+                    {Owner=this,BirthDate=ContactProfile.Scalar(state.Values,"BDAY")};
                     contactWindow.ShowDialog();
                     await SyncCardDavAfterEditAsync(id);
                     await RefreshPersonViewAsync();
@@ -152,10 +156,13 @@ internal sealed class PersonRegisterDetailsWindow : Window
         Row("Bilder mit Personentag",person.TaggedImages.ToString("N0"));
         Row("Bilder mit erkanntem Gesicht",person.RecognizedImages.ToString("N0"));
         Row("Bilder mit bestätigter Zuordnung",person.ConfirmedImages.ToString("N0"));
-        root.Children.Add(new Separator{Margin=new Thickness(0,8,0,8)});
-        Row("Verknüpfungen",person.Links.Count.ToString("N0"));
-        foreach(var provider in person.Links.GroupBy(l=>l.Provider))
-            Row(provider.Key=="carddav"?"CardDAV":"GEDCOM",provider.Count().ToString("N0"));
+        if(cardDavAvailable||gedcomAvailable)
+        {
+            root.Children.Add(new Separator{Margin=new Thickness(0,8,0,8)});
+            Row("Verknüpfungen",person.Links.Count.ToString("N0"));
+            foreach(var provider in person.Links.GroupBy(l=>l.Provider))
+                Row(provider.Key=="carddav"?"CardDAV":"GEDCOM",provider.Count().ToString("N0"));
+        }
         var actions=new WrapPanel{HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,14,0,0)};
         var edit=new Button{Content=UiLanguage.T("Name bearbeiten"),Margin=new Thickness(3),Padding=new Thickness(8,4,8,4)};
         edit.Click+=(_,_)=>DialogResult=true;

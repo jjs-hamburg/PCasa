@@ -50,6 +50,13 @@ internal static class CardDavVCardTests
             "Grouped email type and companion label agree");
         Check(!ContactProfile.SameClassifications(emailEdit["EMAIL"],baseline["EMAIL"]),
             "Successful transport is not proof of accepted classification");
+        var biography=new Dictionary<string,ContactValue[]>(baseline);
+        ContactProfile.SetScalar(biography,"DEATHDATE","2020-03-04");
+        var sync=ContactProfile.Merge(biography,baseline,baseline,false);
+        Check(ContactProfile.Scalar(sync.Local,"DEATHDATE")=="2020-03-04"&&!sync.Upload.ContainsKey("DEATHDATE"),
+            "Local death date survives CardDAV sync without upload");
+        var rebaseBiography=ContactProfile.Merge(biography,baseline,baseline,false,localRebase:true);
+        Check(ContactProfile.Scalar(rebaseBiography.Local,"DEATHDATE")=="2020-03-04","Local death date survives form rebase");
         var concurrent=new Dictionary<string,ContactValue[]>(baseline);ContactProfile.SetScalar(concurrent,"NOTE","Other edit");
         var draft=new Dictionary<string,ContactValue[]>(baseline);draft["TEL"]=typeEdit["TEL"];
         var rebase=ContactProfile.Merge(draft,baseline,concurrent,false);

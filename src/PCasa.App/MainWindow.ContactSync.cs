@@ -90,7 +90,7 @@ public partial class MainWindow
         =>card.NameParts??PersonName.PartsForTag(card.DisplayName);
     private async Task SyncCardDavAsync(CardDavSettings settings,bool force,CancellationToken token,long? onlyPerson=null,bool refreshView=true,bool background=false,CardDavSourceCache.Snapshot? suppliedSnapshot=null,bool firstReadOnly=false)
     {
-        if(_shutdownStarted)return;
+        if(_shutdownStarted||CardDavSettings.Load()?.SourceKey!=settings.SourceKey)return;
         if(onlyPerson is null)
         {
             // A whole-address-book poll must not monopolize the contact
@@ -134,7 +134,17 @@ public partial class MainWindow
                     var details=pair.Details;var state=pair.State;
                     if(_contactPanelId==id&&_contactPanel?.Dirty==true)continue;
                     if(details is null||!details.Links.Contains(new PersonRegister.Link("carddav",settings.SourceKey,externalId)))continue;
-                    bool initial=state.Source!=settings.SourceKey||state.ExternalId!=externalId||state.ReadVersion==0&&state.Remote.Count==0;
+                    bool changedSource=state.Source!=settings.SourceKey||state.ExternalId!=externalId;
+                    bool initial=changedSource||state.ReadVersion==0&&state.Remote.Count==0;
+                    if(changedSource)
+                    {
+                        // An old linked contact's address/phone data must
+                        // never be uploaded into a different contact.
+                        var personal=state.Values.Where(x=>x.Key=="BDAY"||ContactProfile.LocalOnlyGroups.Contains(x.Key))
+                            .ToDictionary(x=>x.Key,x=>x.Value,StringComparer.Ordinal);
+                        state=state with {Values=personal,Remote=new(),CardConflicts=Array.Empty<string>(),
+                            CardCandidates=new(),LocalName="",RemoteName="",CardNameCandidate=""};
+                    }
                     bool firstVerifiedRead=initial||state.ReadVersion==0;
                     if(firstReadOnly&&!firstVerifiedRead)continue;
                     var remote=entry.Card.ContactFields();
@@ -191,6 +201,7 @@ public partial class MainWindow
                         uploadName=false;rename=null;
                     }
                     if(_contactPanelId==id&&_contactPanel?.Dirty==true)continue;
+                    if(CardDavSettings.Load()?.SourceKey!=settings.SourceKey)break;
                     if(!firstVerifiedRead&&(merge.Upload.Count>0||uploadName))
                     {
                         // The ETag obtained with this exact contact protects
@@ -310,6 +321,7 @@ public partial class MainWindow
         var result=new Dictionary<string,string>();
         if(person is null)return result;
         if(ContactProfile.ExactGedcomDate(person.Birth.Date) is string birth)result["BDAY"]=birth;
+        if(ContactProfile.ExactGedcomDate(person.Death.Date) is string death)result["DEATHDATE"]=death;
 
         return result;
     }
@@ -349,7 +361,7 @@ public partial class MainWindow
             // Rebase the user's draft against the current local snapshot.
             // Unchanged fields follow the current data; overlapping edits
             // remain visible as conflicts, not as a rejected whole form.
-            var rebased=ContactProfile.Merge(values,baseline.Values,latest.Values,false);
+            var rebased=ContactProfile.Merge(values,baseline.Values,latest.Values,false,localRebase:true);
             var conflicts=latest.CardConflicts.Concat(rebased.Conflicts).ToHashSet(StringComparer.Ordinal);
             var candidates=new Dictionary<string,ContactValue[]>(latest.CardCandidates,StringComparer.Ordinal);
             // A choice made against an old conflict candidate is not an
@@ -367,7 +379,7 @@ public partial class MainWindow
                 // rejecting an unrelated local-only collision, never
                 // mislabeling it as a value read from the server.
                 var v=ContactProfile.Get(latest.Values,key);
-                if(!ContactProfile.Equal(v,ContactProfile.Get(latest.CardCandidates,key)))
+                if(ContactProfile.LocalOnlyGroups.Contains(key)||!ContactProfile.Equal(v,ContactProfile.Get(latest.CardCandidates,key)))
                     throw new InvalidOperationException(UiLanguage.T("Personendaten wurden zwischenzeitlich geändert.")+" "+key);
                 if(v.Length==0)candidates.Remove(key);else candidates[key]=v;
                 resolved.Remove(key);
