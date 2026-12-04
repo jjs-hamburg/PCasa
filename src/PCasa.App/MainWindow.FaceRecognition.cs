@@ -357,11 +357,7 @@ public partial class MainWindow
         if(!_faceRuntimeAvailable)return;
         try
         {
-            var eligible=await _galleryCatalogReader.ReadAsync(token=>
-            {
-                var requested=DateTime.UtcNow.ToString("O");
-                return images.Any(id=>{token.ThrowIfCancellationRequested();return _faceCatalog.TryBegin(id,requested) is not null;});
-            });
+            var eligible=await _galleryCatalogReader.ReadAsync(token=>_faceCatalog.HasEligibleSelection(images,token));
             if(eligible&&!_shutdownStarted&&menu.Items.Contains(item))item.Visibility=Visibility.Visible;
         }
         catch(OperationCanceledException){}

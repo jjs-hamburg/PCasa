@@ -486,6 +486,28 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
 
     // Also usable by the import path after its existing image commit,
     // while the scanner still owns the source snapshot.
+    public bool HasEligibleSelection(IReadOnlyCollection<long> ids,CancellationToken token=default)
+    {
+        if(ids.Count==0)return false;
+        using var db=database.OpenConnection();using var tx=db.BeginTransaction(deferred:true);
+        var policy=ReadPolicy(db,tx);
+        if(!policy.HasEnabledRules)return false;
+        using var cmd=db.CreateCommand();cmd.Transaction=tx;
+        cmd.CommandText="""
+            SELECT local_path FROM images WHERE id IN (SELECT value FROM json_each($ids))
+              AND import_error IS NULL AND lower(extension) IN ('.jpg','.jpeg','.png','.tif','.tiff','.bmp','.webp','.arw','.psd')
+            """;
+        cmd.Parameters.AddWithValue("$ids",System.Text.Json.JsonSerializer.Serialize(ids));
+        using var rows=cmd.ExecuteReader();
+        while(rows.Read())
+        {
+            token.ThrowIfCancellationRequested();
+            var directory=Path.GetDirectoryName(rows.GetString(0));
+            if(directory is not null&&policy.IsEnabled(directory))return true;
+        }
+        return false;
+    }
+
     public AnalysisTicket? TryBegin(long imageId,string? manualRequestedUtc=null)
     {
         using var db=database.OpenConnection();

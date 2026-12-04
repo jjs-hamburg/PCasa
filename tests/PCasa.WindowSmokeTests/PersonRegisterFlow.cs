@@ -204,6 +204,7 @@ internal static class PersonRegisterFlow
         TestGedcomRefresh(root);
         VerifyGedcomGeometry();
         VerifyGedcomTypography();
+        VerifyNameConflictChoice(details);
         VerifyGedcomNavigationAndFit(main);
         VerifyContactDropdown(main);
         Console.WriteLine("PASS: Real register alphabet, all people, known/unknown tiles and selection; original filter retained; busy person dialogs close; GEDCOM refresh retains links and last good source.");
@@ -320,6 +321,38 @@ internal static class PersonRegisterFlow
             type.GetMethod("SyncGedcomToolbar",instance)!.Invoke(main,new object[]{false});
             property.SetValue(appearance,old);
         }
+    }
+
+    private static void VerifyNameConflictChoice(PersonRegister.Details details)
+    {
+        var type=typeof(MainWindow).Assembly.GetType("PCasa.App.PersonContactPanel")!;
+        var person=details with {Tag="Anna Meyer",GivenName="Anna",FamilyName="Meyer"};
+        var state=new PersonContactStore.State{CardConflicts=new[]{"N"},CardNameCandidate="Anna Müller"};
+        string? savedName=null;HashSet<string>? savedChoices=null;
+        Func<Dictionary<string,PCasa.App.Services.ContactValue[]>,string,string,Dictionary<string,string>,HashSet<string>,Task> save=
+            (_,given,family,_,choices)=>
+            {
+                savedName=PersonName.Compose(given,family);savedChoices=choices;
+                return Task.CompletedTask;
+            };
+        var form=(UserControl)Activator.CreateInstance(type,new object?[]{person,state,new Dictionary<string,string>(),null,"",save,(Action)(()=>{}),true})!;
+        IEnumerable<T> Find<T>(DependencyObject root) where T:DependencyObject
+        {
+            if(root is T match)yield return match;
+            foreach(var child in LogicalTreeHelper.GetChildren(root).OfType<DependencyObject>())
+                foreach(var result in Find<T>(child))yield return result;
+        }
+        ToggleButton Both()=>Find<ToggleButton>(form).Single(b=>b.Content is string text&&
+            (text=="Beide Namen beibehalten"||text=="Keep both names"));
+        Both().RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        if(Both().IsChecked!=true||!Find<Button>(form).Any(b=>b.IsEnabled&&
+            b.Content is string text&&(text=="Speichern"||text=="Save")))
+            throw new Exception("Keep-both decision must remain visibly selected until save.");
+        Find<Button>(form).Single(b=>b.Content is string text&&(text=="Speichern"||text=="Save"))
+            .RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        PumpUntil(()=>savedChoices is not null,"Name conflict choice was not submitted.");
+        if(savedName!="Anna Meyer"||!savedChoices!.SetEquals(new[]{"N","N:both"}))
+            throw new Exception("Keep-both form changed the local name or lost the explicit receipt.");
     }
 
     private static void VerifyGedcomTypography()

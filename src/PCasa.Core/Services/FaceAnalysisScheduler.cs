@@ -96,7 +96,7 @@ public sealed class FaceAnalysisScheduler
             if(!policy.HasEnabledRules||imageIds.Count==0)return Task.CompletedTask;
             var requested=DateTime.UtcNow.ToString("O");
             var ids=imageIds.Distinct().Order().ToArray();
-            if(!ids.Any(id=>_catalog.TryBegin(id,requested) is not null))return Task.CompletedTask;
+            if(!_catalog.HasEligibleSelection(ids,token))return Task.CompletedTask;
             var recipe=new Recipe(null,false,policy.Revision,true,ids,requested);
             var key="face:analysis:"+Guid.NewGuid().ToString("N");
             var completion=_scheduler.EnqueueDurableRecipeAsync(key,RecipeType,JsonSerializer.Serialize(recipe),
@@ -160,7 +160,7 @@ public sealed class FaceAnalysisScheduler
         if(string.IsNullOrEmpty(recipe.RequestedUtc))throw new InvalidDataException("Missing manual analysis receipt.");
         var ids=recipe.Images!;
         int processed=0,completed=0,detectedFaces=0,failed=0,skipped=0;
-        _scheduler.ReportProgress(key,"Gesichtserkennung",0,ids.Length);
+        _scheduler.ReportProgress(key,"Gesichtserkennung",0,ids.Length,null);
         foreach(var id in ids)
         {
             CheckYield(token);
