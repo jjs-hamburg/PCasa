@@ -8183,6 +8183,25 @@ internal static class Program
         worker.Apply(before.Id, requested, true, CancellationToken.None);
         if (!bytes.SequenceEqual(SHA256.HashData(File.ReadAllBytes(path))))
             throw new Exception("Resumed date step rewrote an already committed original.");
+        // Simulate exactly the formerly unhandled hash-baseline mismatch
+        // after a verified metadata-only write with matching file stamps.
+        using(var verify=db.OpenConnection())using(var tx=verify.BeginTransaction())
+        {
+            if(OriginalFileMutationReceipts.RecordVerifiedHash(verify,tx,before.Id,new FileInfo(path),
+                new OriginalFileMutationReceipts.MetadataHashProof(path,new byte[32],bytes)))
+                throw new Exception("Unproven metadata hash transition was accepted.");
+            OriginalFileMutationReceipts.RecordConfirmed(verify,tx,before.Id,new FileInfo(path));
+            tx.Commit();
+        }
+        if(OriginalFileMutationReceipts.IsConfirmedNotification(db,path))
+            throw new Exception("Own-write receipt suppressed required content verification.");
+        var changes=new CatalogInventoryCheck(db).Check(root,Array.Empty<string>(),Array.Empty<string>(),CancellationToken.None);
+        if(!changes.Changes.Any(c=>c.Path==path&&c.DiagnosticReason?.Contains("HashVerification=True")==true))
+            throw new Exception("Matching file stamps hid pending hash verification.");
+        scanner.ScanFile(root,path);
+        var clean=new CatalogInventoryCheck(db).Check(root,Array.Empty<string>(),Array.Empty<string>(),CancellationToken.None);
+        if(clean.Changes.Any(c=>c.Path==path)||!PixelHash(path).SequenceEqual(pixels))
+            throw new Exception("Verified hash repair was not retired or changed pixels.");
         var oldBytes = SHA256.HashData(File.ReadAllBytes(existing));
         worker.Apply(old.Id, "2024:05:26 11:22:33", true, CancellationToken.None);
         if (!oldBytes.SequenceEqual(SHA256.HashData(File.ReadAllBytes(existing))) ||

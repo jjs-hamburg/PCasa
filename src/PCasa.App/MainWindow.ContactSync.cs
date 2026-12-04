@@ -347,8 +347,11 @@ public partial class MainWindow
         if(ContactProfile.Equal(next,state.Values))return state;
         if(await CommitContactAsync(person.Id,state with {Values=next},person,null,SchedulerPriority.ManualAction,token))
         {
-            // A linked contact must also get the explicit missing value.
-            if(cardLink is not null)_=SyncCardDavAfterEditAsync(person.Id);
+            // Only a newly filled exact birthday can be sent to CardDAV.
+            // Local genealogy expressions/death dates need no network sync.
+            var birth=ContactProfile.Scalar(next,"BDAY");
+            if(cardLink is not null&&ContactProfile.IsFullCalendarDate(birth)&&
+                birth!=ContactProfile.Scalar(state.Values,"BDAY"))_=SyncCardDavAfterEditAsync(person.Id);
             return await Task.Run(()=>new PersonContactStore(_database).Read(person.Id,token),token);
         }
         return await Task.Run(()=>new PersonContactStore(_database).Read(person.Id,token),token);

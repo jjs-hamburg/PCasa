@@ -1102,14 +1102,16 @@ public partial class MainWindow
         var parts=key.Split(':',4);
         if(parts.Length==4&&parts[2]==nameof(BackgroundFolderChangeKind.ScanFilePackage)&&long.TryParse(parts[1],out var packageRoot))
         {
-            var directory=parts[3];
-            bool inFlight=_backgroundInFlight?.Skip(_backgroundInFlightIndex)
-                .Any(item=>string.Equals(AutomaticTaskKey(item),key,StringComparison.OrdinalIgnoreCase))==true;
-            bool waiting=_backgroundPending.Remove(key);
-            if(!inFlight&&!waiting)return false;
+            // The canonical scheduler key may be uppercase; retain the
+            // actual directory spelling for SQLite and Unicode paths.
+            var flight=_backgroundInFlight?.Skip(_backgroundInFlightIndex)
+                .FirstOrDefault(item=>string.Equals(AutomaticTaskKey(item),key,StringComparison.OrdinalIgnoreCase));
+            _backgroundPending.Remove(key,out var waiting);
+            var package=flight??waiting;
+            if(package is null)return false;
             _automaticDeletionVersion++;
-            if(inFlight)_backgroundSuppressed.Add(key);
-            _folderRepository.FinishFilePackage(packageRoot,directory,discard:true);
+            if(flight is not null)_backgroundSuppressed.Add(key);
+            _folderRepository.FinishFilePackage(packageRoot,package.Path,discard:true);
             _scheduler.AcknowledgeRecoveredExternalTask(key);
             _scheduler.SetExternalTaskPaused(key,false);
             _scheduler.CompleteTaskPromotion(key);

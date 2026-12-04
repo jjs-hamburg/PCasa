@@ -30,7 +30,7 @@ public static class ContactProfile
         =>DateTime.TryParseExact(value,"yyyy-MM-dd",CultureInfo.InvariantCulture,DateTimeStyles.None,out _);
     public static string NormalizeDate(string value)
     {
-        if(DateTime.TryParseExact(value.Trim(),new[]{"yyyy-MM-dd","yyyyMMdd","dd.MM.yyyy","d MMM yyyy"},CultureInfo.InvariantCulture,DateTimeStyles.None,out var d))
+        if(DateTime.TryParseExact(value.Trim(),new[]{"yyyy-MM-dd","yyyyMMdd","d.M.yyyy","dd.MM.yyyy","d MMM yyyy"},CultureInfo.InvariantCulture,DateTimeStyles.None,out var d))
             return d.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture);
         return value.Trim();
     }
