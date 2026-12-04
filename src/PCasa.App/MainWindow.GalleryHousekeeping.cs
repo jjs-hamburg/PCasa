@@ -265,7 +265,7 @@ public partial class MainWindow
                 ? new HashSet<long>()
                 : GetGalleryHiddenFolderIds();
 
-        if(_matchingFolderCounts is not null&&_appearance.OnlyMatchingFolders)
+        if(_peopleWorkspace&&_matchingFolderCounts is not null)
             hidden=hidden.Concat(_photoFolders.Where(folder=>!_matchingFolderCounts.ContainsKey(folder.Id))
                 .Select(folder=>folder.Id)).ToHashSet();
 
