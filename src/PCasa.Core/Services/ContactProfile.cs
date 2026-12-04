@@ -99,5 +99,16 @@ public static class ContactProfile
         }
         return true;
     }
+    // Keep distinct names as an explicit per-contact receipt. If either
+    // side changes, do not silently propagate the change to the other.
+    public static bool SeparateNamesNeedReview(string local,string remote,string acceptedLocal,string acceptedRemote)
+        =>local!=remote&&(local!=acceptedLocal||remote!=acceptedRemote);
+
+    public sealed record NameReceipt(string LocalName,string RemoteName,bool KeepDistinctNames);
+    public static NameReceipt ResolveName(string desiredLocal,string serverName,bool keepBoth)
+        // Choosing the local name must leave a pending local change even
+        // when the local name had not changed since the previous sync.
+        =>new(keepBoth?desiredLocal:serverName,serverName,keepBoth&&desiredLocal!=serverName);
+
     public static string GedcomReceipt(string local,string genealogy)=>JsonSerializer.Serialize(new[]{local,genealogy});
 }

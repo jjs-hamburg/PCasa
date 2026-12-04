@@ -203,6 +203,7 @@ internal static class PersonRegisterFlow
         VerifyNamePicker(main,db);
         TestGedcomRefresh(root);
         VerifyGedcomGeometry();
+        VerifyGedcomTypography();
         VerifyGedcomNavigationAndFit(main);
         VerifyContactDropdown(main);
         Console.WriteLine("PASS: Real register alphabet, all people, known/unknown tiles and selection; original filter retained; busy person dialogs close; GEDCOM refresh retains links and last good source.");
@@ -319,6 +320,24 @@ internal static class PersonRegisterFlow
             type.GetMethod("SyncGedcomToolbar",instance)!.Invoke(main,new object[]{false});
             property.SetValue(appearance,old);
         }
+    }
+
+    private static void VerifyGedcomTypography()
+    {
+        const BindingFlags flags=BindingFlags.NonPublic|BindingFlags.Static;
+        var type=typeof(MainWindow);
+        var font=new System.Windows.Media.FontFamily("Segoe UI");
+        var fit=type.GetMethod("GedcomNameFontSize",flags)!;
+        var text=type.GetMethod("GedcomNameText",flags)!;
+        var names=new[]{"Anna Example","A very long first name and several additional family names Example"};
+        double size=(double)fit.Invoke(null,new object[]{names,font})!;
+        foreach(var name in names)
+        {
+            var block=(TextBlock)text.Invoke(null,new object[]{name,font,size})!;
+            if(block.FontSize!=size||block.FontWeight!=FontWeights.Normal)
+                throw new Exception("GEDCOM names do not share one fine, regular font size.");
+        }
+        if(size<7.5||size>10.5||size*.8>=size)throw new Exception("GEDCOM font size bounds.");
     }
 
     private static void VerifyGedcomGeometry()

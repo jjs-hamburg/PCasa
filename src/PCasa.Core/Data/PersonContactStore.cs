@@ -16,6 +16,7 @@ public sealed class PersonContactStore(LocalDatabase database)
         public Dictionary<string,ContactValue[]> Remote {get;init;}=new(StringComparer.Ordinal);
         public string LocalName {get;init;}="";
         public string RemoteName {get;init;}="";
+        public bool KeepDistinctNames {get;init;}
         public Dictionary<string,string> AcceptedGedcom {get;init;}=new(StringComparer.Ordinal);
         public string[] CardConflicts {get;init;}=Array.Empty<string>();
         public Dictionary<string,ContactValue[]> CardCandidates {get;init;}=new(StringComparer.Ordinal);

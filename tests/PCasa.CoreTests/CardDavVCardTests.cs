@@ -53,6 +53,24 @@ internal static class CardDavVCardTests
         var deceased=CardDavVCard.Parse("BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Test\r\nX-DEATHDATE:20200304\r\nEND:VCARD\r\n");
         Check(deceased.DeathDate=="2020-03-04"&&!deceased.ContactFields().ContainsKey("DEATHDATE"),
             "CardDAV date of death is readable but not a synchronized field");
+        var both=ContactProfile.ResolveName("Anna Meyer","Anna Müller",true);
+        var persisted=new PCasa.App.Data.PersonContactStore.State{LocalName=both.LocalName,
+            RemoteName=both.RemoteName,KeepDistinctNames=both.KeepDistinctNames};
+        var restored=System.Text.Json.JsonSerializer.Deserialize<PCasa.App.Data.PersonContactStore.State>(
+            System.Text.Json.JsonSerializer.Serialize(persisted))!;
+        Check(restored.KeepDistinctNames&&!ContactProfile.SeparateNamesNeedReview("Anna Meyer","Anna Müller",restored.LocalName,restored.RemoteName),
+            "Accepted distinct names persist without recurring conflict");
+        Check(ContactProfile.SeparateNamesNeedReview("Anna New","Anna Müller",restored.LocalName,restored.RemoteName)&&
+            ContactProfile.SeparateNamesNeedReview("Anna Meyer","Anna New",restored.LocalName,restored.RemoteName),
+            "Changing either accepted name requires a new decision");
+        Check(!ContactProfile.SeparateNamesNeedReview("Anna Meyer","Anna Meyer",restored.LocalName,restored.RemoteName),
+            "Equal names no longer conflict");
+        var localChoice=ContactProfile.ResolveName("Anna Meyer","Anna Müller",false);
+        Check(!localChoice.KeepDistinctNames&&localChoice.LocalName=="Anna Müller"&&localChoice.RemoteName=="Anna Müller",
+            "Local-name choice leaves an upload pending even if the local name had not changed");
+        var remoteChoice=ContactProfile.ResolveName("Anna Müller","Anna Müller",false);
+        Check(!remoteChoice.KeepDistinctNames&&remoteChoice.LocalName==remoteChoice.RemoteName,
+            "Remote-name choice acknowledges the renamed local identity");
         var biography=new Dictionary<string,ContactValue[]>(baseline);
         ContactProfile.SetScalar(biography,"DEATHDATE","2020-03-04");
         var sync=ContactProfile.Merge(biography,baseline,baseline,false);

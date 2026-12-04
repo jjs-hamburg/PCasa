@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using PCasa.App.Data;
 using PCasa.App.Services;
 
@@ -20,6 +21,8 @@ internal sealed class PersonContactPanel : UserControl
     private Dictionary<string,ContactValue[]> _values;
     private Dictionary<string,string> _accepted;
     private readonly HashSet<string> _resolved=new(StringComparer.Ordinal);
+    private string? _nameChoice;
+    private readonly List<ToggleButton> _nameChoices=new();
     private readonly StackPanel _root=new();
     private Panel _section=null!;
     private readonly List<Action> _collect=new();
@@ -95,12 +98,51 @@ internal sealed class PersonContactPanel : UserControl
         }
         Add(left,useLeft);Add(right,useRight);_section.Children.Add(row);
     }
+    private void ClearNameChoice()
+    {
+        if(_nameChoice is null)return;
+        _nameChoice=null;_resolved.Remove("N");_resolved.Remove("N:both");
+        foreach(var b in _nameChoices)b.IsChecked=false;
+    }
+
+    private void NameConflictChoice()
+    {
+        _section.Children.Add(new TextBlock{Text="⚠ "+UiLanguage.T("Die Namen in PCasa und CardDAV unterscheiden sich. Welcher Name soll übernommen werden?"),
+            TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,3,0,2)});
+        var row=new WrapPanel{Margin=new Thickness(0,0,0,6)};
+        void Add(string choice,string label)
+        {
+            var b=new ToggleButton{Content=label,IsChecked=_nameChoice==choice,Margin=new Thickness(0,0,5,3),
+                Padding=new Thickness(6,3,6,3)};
+            b.Click+=(_,_) =>
+            {
+                try
+                {
+                    Collect();
+                    _nameChoice=choice;
+                    _resolved.Add("N");_resolved.Remove("N:both");
+                    if(choice=="both")_resolved.Add("N:both");
+                    (_given,_family)=choice=="remote"?PersonName.PartsForTag(_initial.CardNameCandidate):
+                        PersonName.PartsForTag(_person.Tag,_person.GivenName,_person.FamilyName);
+                    _nameResolved=true;
+                    Build();Changed();
+                }
+                catch(Exception ex){PcasaDialog.Show(Window.GetWindow(this),ex.Message,"PCasa",MessageBoxButton.OK,MessageBoxImage.Warning);}
+            };
+            _nameChoices.Add(b);row.Children.Add(b);
+        }
+        Add("local","PCasa: "+_person.Tag);
+        Add("remote","CardDAV: "+_initial.CardNameCandidate);
+        Add("both",UiLanguage.T("Beide Namen beibehalten"));
+        _section.Children.Add(row);
+    }
+
     private void Build()
     {
         _building=true;
         try
         {
-            _root.Children.Clear();_collect.Clear();
+            _root.Children.Clear();_collect.Clear();_nameChoices.Clear();
             var columns=new Grid();
             columns.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});
             columns.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});
@@ -110,8 +152,8 @@ internal sealed class PersonContactPanel : UserControl
             _section=left;
             var given=Input(_given);FieldRow("Vorname",given);
             var family=Input(_family);FieldRow("Nachname",family);
-            given.TextChanged+=(_,_)=>{if(!_building)_nameResolved=true;};
-            family.TextChanged+=(_,_)=>{if(!_building)_nameResolved=true;};
+            given.TextChanged+=(_,_)=>{if(!_building){_nameResolved=true;ClearNameChoice();}};
+            family.TextChanged+=(_,_)=>{if(!_building){_nameResolved=true;ClearNameChoice();}};
             _collect.Add(()=>{_given=given.Text.Trim();_family=family.Text.Trim();});
             if(!_nameResolved)
             {
@@ -121,10 +163,8 @@ internal sealed class PersonContactPanel : UserControl
                     ()=>{(_given,_family)=PersonName.PartsForTag(_person.Tag);_nameResolved=true;},
                     ()=>{_given=_person.GivenName??"";_family=_person.FamilyName??"";_nameResolved=true;});
             }
-            if(_showContact&&_initial.CardConflicts.Contains("N")&&!_resolved.Contains("N"))
-                Choice(UiLanguage.T("Gleichzeitige Änderungen in PCasa und CardDAV."),
-                    "PCasa: "+_person.Tag,"CardDAV: "+_initial.CardNameCandidate,
-                    ()=>_resolved.Add("N"),()=>{(_given,_family)=PersonName.PartsForTag(_initial.CardNameCandidate);_resolved.Add("N");_nameResolved=true;});
+            if(_showContact&&_initial.CardConflicts.Contains("N"))
+                NameConflictChoice();
             Scalar("BDAY");GenealogyConflict("BDAY");
             Scalar("DEATHDATE");GenealogyConflict("DEATHDATE");
             if(_showContact)

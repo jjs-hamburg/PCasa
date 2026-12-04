@@ -339,6 +339,8 @@ public partial class MainWindow
                     else Add("PCasa-Person zuordnen",()=>LinkGedcomRelativeAsync(ged,doc,p));
                     return menu;
                 }
+                double nameSize=10.5;
+                var graphFont=FontFamily;
                 FrameworkElement PersonCard(GedcomDocument.Person p)
                 {
                     var layout=new Grid{Margin=new Thickness(2)};
@@ -347,23 +349,26 @@ public partial class MainWindow
                     layout.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});
                     if(linked.TryGetValue(p.ExternalId,out var personId))
                     {
-                        var image=new Image{Height=58,Stretch=Stretch.Uniform};layout.Children.Add(image);
+                        var image=new Image{Height=50,Stretch=Stretch.Uniform};layout.Children.Add(image);
                         if(loadedPortraits.TryGetValue(personId,out var bitmap))
                         {image.Source=bitmap;image.Visibility=bitmap is null?Visibility.Collapsed:Visibility.Visible;}
                         else images.Add((personId,image));
                     }
-                    // Scale down only unusually long names, rather than
-                    // clipping them or allowing a death date to overflow.
-                    var name=new Viewbox{Stretch=Stretch.Uniform,StretchDirection=StretchDirection.DownOnly,
-                        Child=new TextBlock{Width=116,Text=p.Display,FontWeight=FontWeights.SemiBold,
-                            TextWrapping=TextWrapping.Wrap,TextAlignment=TextAlignment.Center}};
+                    // Every card in this graph uses the same name size,
+                    // and a second uniform smaller size for both dates.
+                    var name=GedcomNameText(p.Display,graphFont,nameSize);
+                    name.MaxHeight=28;name.VerticalAlignment=VerticalAlignment.Center;
                     Grid.SetRow(name,1);layout.Children.Add(name);
-                    if(p.Death.Date.Length>0)
+                    var dates=new StackPanel();
+                    void Date(string symbol,string raw)
                     {
-                        var death=new TextBlock{Text="† "+PersonDateFormatting.Gedcom(p.Death.Date,UiLanguage.Current.Code),
-                            TextTrimming=TextTrimming.CharacterEllipsis,TextAlignment=TextAlignment.Center,FontSize=10};
-                        Grid.SetRow(death,2);layout.Children.Add(death);
+                        if(string.IsNullOrWhiteSpace(raw))return;
+                        dates.Children.Add(new TextBlock{Text=symbol+" "+PersonDateFormatting.Gedcom(raw,UiLanguage.Current.Code),
+                            FontFamily=graphFont,FontSize=nameSize*.8,FontWeight=FontWeights.Normal,
+                            TextTrimming=TextTrimming.CharacterEllipsis,TextAlignment=TextAlignment.Center});
                     }
+                    Date("*",p.Birth.Date);Date("†",p.Death.Date);
+                    Grid.SetRow(dates,2);layout.Children.Add(dates);
                     // Identical surface, shadow, padding and size for every
                     // card. The focus is an overlay, not a different control.
                     bool selected=p.Xref==person.Xref;
@@ -378,6 +383,8 @@ public partial class MainWindow
                 {
                     images.Clear();
                     var families=doc.GraphFamilies(person);
+                    nameSize=GedcomNameFontSize(families.SelectMany(f=>f.Parents.Concat(f.Children))
+                        .Append(person).DistinctBy(p=>p.Xref).Select(p=>p.Display),graphFont);
                     status.Text=families.Count==0?UiLanguage.T("Keine direkten Verwandten gefunden."):"";
                     var graph=GedcomFamilyGraph.Create(person,families,PersonCard,_appearance.GedcomSpacing);
                     _=LoadVisiblePortraitsAsync();
@@ -469,6 +476,30 @@ public partial class MainWindow
                 ScheduleGedcomFit();
             }
         }),System.Windows.Threading.DispatcherPriority.Render);
+    }
+
+    private static TextBlock GedcomNameText(string name,FontFamily font,double size)
+        =>new(){Width=116,Text=name,FontFamily=font,FontSize=size,FontWeight=FontWeights.Normal,
+            TextWrapping=TextWrapping.Wrap,TextTrimming=TextTrimming.CharacterEllipsis,TextAlignment=TextAlignment.Center};
+
+    private static double GedcomNameFontSize(IEnumerable<string> names,FontFamily font)
+    {
+        var all=names.ToArray();
+        // Font measurement uses the very same text properties and width
+        // as the actual card. Fit long names by shrinking the graph's
+        // common type size, never individual cards.
+        for(double size=10.5;size>=7.5;size-=.5)
+        {
+            bool fits=true;
+            foreach(var value in all)
+            {
+                var block=GedcomNameText(value,font,size);
+                block.Measure(new Size(116,double.PositiveInfinity));
+                if(block.DesiredSize.Height>28){fits=false;break;}
+            }
+            if(fits)return size;
+        }
+        return 7.5;
     }
 
     private static void PersonSection(StackPanel panel,string title)

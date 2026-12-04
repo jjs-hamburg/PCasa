@@ -143,7 +143,7 @@ public partial class MainWindow
                         var personal=state.Values.Where(x=>x.Key=="BDAY"||ContactProfile.LocalOnlyGroups.Contains(x.Key))
                             .ToDictionary(x=>x.Key,x=>x.Value,StringComparer.Ordinal);
                         state=state with {Values=personal,Remote=new(),CardConflicts=Array.Empty<string>(),
-                            CardCandidates=new(),LocalName="",RemoteName="",CardNameCandidate=""};
+                            CardCandidates=new(),LocalName="",RemoteName="",CardNameCandidate="",KeepDistinctNames=false};
                     }
                     bool firstVerifiedRead=initial||state.ReadVersion==0;
                     if(firstReadOnly&&!firstVerifiedRead)continue;
@@ -156,12 +156,19 @@ public partial class MainWindow
                     string localName=details.Tag;
                     string localBase=initial?localName:state.LocalName;
                     string remoteBase=initial?remoteName:state.RemoteName;
+                    bool keepDistinct=!initial&&state.KeepDistinctNames;
                     (string Given,string Family)? rename=null;bool uploadName=false;
                     if(initial&&remoteName.Length>0&&localName!=remoteName)
                     {
                         conflicts.Add("N");remoteBase="";localBase="";
                     }
-                    if(!initial&&remoteName.Length>0)
+                    if(keepDistinct)
+                    {
+                        if(ContactProfile.SeparateNamesNeedReview(localName,remoteName,localBase,remoteBase))
+                            conflicts.Add("N");
+                        else if(localName==remoteName)keepDistinct=false;
+                    }
+                    else if(!initial&&remoteName.Length>0)
                     {
                         bool localChanged=localName!=localBase,remoteChanged=remoteName!=remoteBase;
                         if(localChanged&&remoteChanged&&localName!=remoteName)conflicts.Add("N");
@@ -235,6 +242,7 @@ public partial class MainWindow
                                     PCasaDiagnostics.WriteMessage("CardDAV.TypeVerification","Server did not retain requested classification: "+key);
                                 }
                             var n=RemoteName(result);actualRemoteName=PersonName.Compose(n.Given,n.Family);
+                            if(uploadName&&actualRemoteName!=localName&&!conflicts.Contains("N"))conflicts.Add("N");
                             uploaded=true;CardDavSourceCache.Invalidate();
                         }
                         catch(OperationCanceledException){throw;}
@@ -272,10 +280,11 @@ public partial class MainWindow
                         if(!uploadName||uploaded)remoteBase=actualRemoteName;
                     }
                     var next=state with {Source=settings.SourceKey,ExternalId=externalId,ReadVersion=1,Values=values,Remote=baseline,
-                        LocalName=localBase,RemoteName=remoteBase,CardConflicts=conflicts.ToArray(),
+                        LocalName=localBase,RemoteName=remoteBase,KeepDistinctNames=keepDistinct,CardConflicts=conflicts.ToArray(),
                         CardCandidates=finalRemote,CardNameCandidate=actualRemoteName};
                     if(rename is null&&state.Source==next.Source&&state.ExternalId==next.ExternalId&&state.ReadVersion==next.ReadVersion&&
                         state.LocalName==next.LocalName&&state.RemoteName==next.RemoteName&&state.CardNameCandidate==next.CardNameCandidate&&
+                        state.KeepDistinctNames==next.KeepDistinctNames&&
                         state.CardConflicts.SequenceEqual(next.CardConflicts)&&ContactProfile.Equal(state.Values,next.Values)&&
                         ContactProfile.Equal(state.Remote,next.Remote)&&ContactProfile.Equal(state.CardCandidates,next.CardCandidates))continue;
                     if(!uploaded&&_contactPanelId==id&&_contactPanel?.Dirty==true)continue;
@@ -366,6 +375,11 @@ public partial class MainWindow
             var rebased=ContactProfile.Merge(values,baseline.Values,latest.Values,false,localRebase:true);
             var conflicts=latest.CardConflicts.Concat(rebased.Conflicts).ToHashSet(StringComparer.Ordinal);
             var candidates=new Dictionary<string,ContactValue[]>(latest.CardCandidates,StringComparer.Ordinal);
+            // Both names are part of the explicit decision. Reject a stale
+            // choice rather than acknowledging a different pair of names.
+            bool keepBoth=resolved.Remove("N:both");
+            if(resolved.Contains("N")&&(current.Tag!=person.Tag||baseline.CardNameCandidate!=latest.CardNameCandidate))
+                throw new InvalidOperationException(UiLanguage.T("Personendaten wurden zwischenzeitlich geändert."));
             // A choice made against an old conflict candidate is not an
             // authorization to overwrite a new remote value.
             foreach(var key in resolved.ToArray())
@@ -405,9 +419,11 @@ public partial class MainWindow
                 if(baseline.AcceptedGedcom.GetValueOrDefault(key)==accepted.GetValueOrDefault(key))continue;
                 if(accepted.TryGetValue(key,out var value))receipts[key]=value;else receipts.Remove(key);
             }
+            var nameReceipt=resolved.Contains("N")
+                ?ContactProfile.ResolveName(tag,latest.CardNameCandidate,keepBoth)
+                :new ContactProfile.NameReceipt(latest.LocalName,latest.RemoteName,latest.KeepDistinctNames);
             var next=latest with {Values=rebased.Local,AcceptedGedcom=receipts,Remote=remote,CardCandidates=candidates,
-                RemoteName=resolved.Contains("N")?latest.CardNameCandidate:latest.RemoteName,
-                LocalName=resolved.Contains("N")&&tag==latest.CardNameCandidate?tag:latest.LocalName,
+                RemoteName=nameReceipt.RemoteName,LocalName=nameReceipt.LocalName,KeepDistinctNames=nameReceipt.KeepDistinctNames,
                 CardConflicts=conflicts.Where(k=>!resolved.Contains(k)).ToArray()};
             (string Given,string Family)? rename=tag!=current.Tag||given!=current.GivenName||family!=(current.FamilyName??"")?(given,family):null;
             if(!await CommitContactAsync(person.Id,next,current,rename,SchedulerPriority.ManualAction,token,ownsGate:true))
