@@ -623,13 +623,17 @@ internal static class FolderAddFlow
             // The notification must be accepted immediately, but it cannot
             // execute as a second catalog job while first import owns the
             // worker. The gallery remains independent during this wait.
+            var incomingOwner = roots.GetAll().Single(root => SamePath(root.LocalPath, initialRoot));
+            var incomingPackageKey = FolderRepository.FilePackageKey(incomingOwner.Id, initialRoot);
             Until(window, () =>
+                roots.ReadFilePackage(incomingOwner.Id, initialRoot).Files.Any(file =>
+                    SamePath(file.Change.Path, incomingPhoto)) &&
                 ((IReadOnlyList<PCasa.App.AutomaticScanTask>)typeof(PCasa.App.MainWindow)
                     .GetMethod("SnapshotAutomaticScans", BindingFlags.Instance |
                         BindingFlags.NonPublic)!.Invoke(window, null)!)
-                    .Any(task => task.Key.Contains("incoming-during-import.jpg",
-                        StringComparison.OrdinalIgnoreCase)),
-                "Live file-system notification was not accepted during first import.");
+                    .Count(task => string.Equals(task.Key, incomingPackageKey,
+                        StringComparison.OrdinalIgnoreCase) && SamePath(task.Directory, initialRoot)) == 1,
+                "Live file-system notification was not persisted and published as one directory package during first import.");
             if (new ImageCatalogRepository(db).CountAll() != 2)
                 throw new Exception("A second catalog job executed during blocked first import.");
             Console.WriteLine(
@@ -1065,7 +1069,10 @@ internal static class FolderAddFlow
             // directory inventory receipt exists. Starting that job after
             // restart is recovery, not unsolicited watcher work.
             var acceptedBeforeRestart = roots.GetPendingAutomaticChanges()
-                .Select(job => job.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                .Select(job => job.Change.Kind == BackgroundFolderChangeKind.ScanFile
+                    ? FolderRepository.FilePackageKey(job.Change.MonitoredFolderId,
+                        Path.GetDirectoryName(job.Change.Path)!)
+                    : job.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var previousInventories = roots.GetPendingAutomaticInventories();
             var inventoriesBeforeRestart = previousInventories
                 .Select(inventory => inventory.ScanKey)
@@ -1074,9 +1081,12 @@ internal static class FolderAddFlow
             {
                 // Legacy receipts may predate the accepted-change ledger.
                 var parts = inventory.ScanKey.Split(':', 7);
-                if (parts.Length == 7 && (parts[4] is "ScanFile" or "ScanDirectory"))
+                if (parts.Length == 7 && parts[4] == "ScanDirectory")
                     acceptedBeforeRestart.Add(
                         $"automatic:{inventory.MonitoredFolderId}:{parts[4]}:{inventory.ScanRoot}");
+                else if (parts.Length == 7 && parts[4] == "ScanFile")
+                    acceptedBeforeRestart.Add(FolderRepository.FilePackageKey(
+                        inventory.MonitoredFolderId, Path.GetDirectoryName(inventory.ScanRoot)!));
             }
             new BackgroundScanSettings { Enabled = true }.Save();
             window = new PCasa.App.MainWindow { Width = 1100, Height = 700 };
