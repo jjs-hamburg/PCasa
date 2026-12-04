@@ -60,7 +60,13 @@ public static class OriginalFileMutationReceipts
         guard.Parameters.AddWithValue("$ticks",after.LastWriteTimeUtc.Ticks);
         if(guard.ExecuteNonQuery()!=1)
         {
-            PCasaDiagnostics.WriteMessage("Metadata.HashBaseline",$"ImageId={imageId}; baseline differs; leave for content verification.");
+            using var state=db.CreateCommand();state.Transaction=tx;
+            state.CommandText="SELECT hex(content_sha256),file_size,modified_utc_ticks FROM images WHERE id=$id";
+            state.Parameters.AddWithValue("$id",imageId);
+            using var row=state.ExecuteReader();
+            string indexed=row.Read()?$"Hash={row.GetString(0)}; Size={row.GetInt64(1)}; Modified={row.GetInt64(2)}":"missing";
+            PCasaDiagnostics.WriteMessage("Metadata.HashBaseline",
+                $"ImageId={imageId}; Indexed=({indexed}); VerifiedBefore={Convert.ToHexString(proof.Before)}; VerifiedAfter={Convert.ToHexString(proof.After)}; Size={after.Length}; Modified={after.LastWriteTimeUtc.Ticks}; File={after.FullName}; Refused unproven transition.");
             return false;
         }
         guard.CommandText="""

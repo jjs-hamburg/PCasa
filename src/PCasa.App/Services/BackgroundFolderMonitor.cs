@@ -20,7 +20,10 @@ public sealed record BackgroundFolderChange(
     string Path,
     BackgroundFolderChangeKind Kind,
     bool Recursive,
-    bool ForceExifRefresh = false);
+    bool ForceExifRefresh = false)
+{
+    public string? DiagnosticReason {get;init;}
+}
 
 public sealed class BackgroundFolderMonitor : IDisposable
 {
@@ -192,14 +195,18 @@ public sealed class BackgroundFolderMonitor : IDisposable
         }
         // An acknowledged original mutation is already part of its parent
         // GPS/tag package, not a new independent scan request.
-        if (IsOwnMutation(path)) return;
+        if (IsOwnMutation(path))
+        {
+            PCasaDiagnostics.WriteMessage("Automatic.FileNotice",$"Origin=Watcher; Decision=OwnMutation; File={path}");
+            return;
+        }
 
         Raise(new BackgroundFolderChange(
             state.Folder.Id,
             path,
             BackgroundFolderChangeKind.ScanFile,
             Recursive: false,
-            ForceExifRefresh: !created));
+            ForceExifRefresh: !created){DiagnosticReason=created?"Watcher.Created":"Watcher.Changed"});
     }
 
     // ExifTool and native writers delete temporary, unsupported files too.
@@ -290,7 +297,7 @@ public sealed class BackgroundFolderMonitor : IDisposable
                 state.Folder.Id,
                 e.FullPath,
                 BackgroundFolderChangeKind.ScanFile,
-                Recursive: false));
+                Recursive: false){DiagnosticReason="Watcher.Renamed"});
         }
     }
 

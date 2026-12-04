@@ -76,15 +76,17 @@ internal sealed class PersonContactPanel : UserControl
         row.Children.Add(caption);Grid.SetColumn(box,1);row.Children.Add(box);(parent??_section).Children.Add(row);
     }
     private static TextBlock Caption(string label)=>new(){Text=UiLanguage.T(label),FontWeight=FontWeights.SemiBold,Margin=new Thickness(0,4,0,1)};
-    private static string Display(string key,string value)=>key is "BDAY" or "DEATHDATE"?PersonDateFormatting.CardDav(value,UiLanguage.Current.Code):value;
+    private static string Display(string key,string value)=>key is "BDAY" or "DEATHDATE"
+        ?(ContactProfile.IsFullCalendarDate(value)?PersonDateFormatting.CardDav(value,UiLanguage.Current.Code):PersonDateFormatting.Gedcom(value,UiLanguage.Current.Code))
+        :value;
     private static string ReadDate(string current,string original)
     {
         if(current==Display("BDAY",original))return original;
         if(current.Trim().Length==0)return "";
-        var normalized=ContactProfile.NormalizeDate(current);
-        if(!DateTime.TryParseExact(normalized,"yyyy-MM-dd",System.Globalization.CultureInfo.InvariantCulture,
-            System.Globalization.DateTimeStyles.None,out _))throw new FormatException(UiLanguage.T("Ungültiges Datum."));
-        return normalized;
+        // A date may be a year, month/year, interval, approximate date
+        // or a textual genealogical expression. Keep it as entered when
+        // it cannot be normalized to an exact calendar day.
+        return ContactProfile.NormalizeDate(current);
     }
     private void Choice(string description,string left,string right,Action useLeft,Action useRight)
     {

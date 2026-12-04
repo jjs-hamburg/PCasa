@@ -346,7 +346,6 @@ public partial class MainWindow
                     var layout=new Grid{Margin=new Thickness(2)};
                     layout.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});
                     layout.RowDefinitions.Add(new RowDefinition{Height=new GridLength(1,GridUnitType.Star)});
-                    layout.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});
                     if(linked.TryGetValue(p.ExternalId,out var personId))
                     {
                         var image=new Image{Height=50,Stretch=Stretch.Uniform};layout.Children.Add(image);
@@ -358,17 +357,13 @@ public partial class MainWindow
                     // and a second uniform smaller size for both dates.
                     var name=GedcomNameText(p.Display,graphFont,nameSize);
                     name.MaxHeight=28;name.VerticalAlignment=VerticalAlignment.Center;
-                    Grid.SetRow(name,1);layout.Children.Add(name);
-                    var dates=new StackPanel();
-                    void Date(string symbol,string raw)
-                    {
-                        if(string.IsNullOrWhiteSpace(raw))return;
-                        dates.Children.Add(new TextBlock{Text=symbol+" "+PersonDateFormatting.Gedcom(raw,UiLanguage.Current.Code),
-                            FontFamily=graphFont,FontSize=nameSize*.8,FontWeight=FontWeights.Normal,
-                            TextTrimming=TextTrimming.CharacterEllipsis,TextAlignment=TextAlignment.Center});
-                    }
-                    Date("*",p.Birth.Date);Date("†",p.Death.Date);
-                    Grid.SetRow(dates,2);layout.Children.Add(dates);
+                    // Name and both reserved date lines form a single
+                    // stack. The birth row is never replaced by death.
+                    var caption=new StackPanel{VerticalAlignment=VerticalAlignment.Center};
+                    caption.Children.Add(name);
+                    caption.Children.Add(GedcomDateText("*",p.Birth.Date,graphFont,nameSize));
+                    caption.Children.Add(GedcomDateText("†",p.Death.Date,graphFont,nameSize));
+                    Grid.SetRow(caption,1);layout.Children.Add(caption);
                     // Identical surface, shadow, padding and size for every
                     // card. The focus is an overlay, not a different control.
                     bool selected=p.Xref==person.Xref;
@@ -477,6 +472,11 @@ public partial class MainWindow
             }
         }),System.Windows.Threading.DispatcherPriority.Render);
     }
+
+    private static TextBlock GedcomDateText(string symbol,string raw,FontFamily font,double nameSize)
+        =>new(){Text=string.IsNullOrWhiteSpace(raw)?"":symbol+" "+PersonDateFormatting.Gedcom(raw,UiLanguage.Current.Code),
+            FontFamily=font,FontSize=nameSize*.8,FontWeight=FontWeights.Normal,
+            MinHeight=nameSize*.8*1.25,TextTrimming=TextTrimming.CharacterEllipsis,TextAlignment=TextAlignment.Center};
 
     private static TextBlock GedcomNameText(string name,FontFamily font,double size)
         =>new(){Width=116,Text=name,FontFamily=font,FontSize=size,FontWeight=FontWeights.Normal,

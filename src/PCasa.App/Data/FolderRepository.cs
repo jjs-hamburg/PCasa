@@ -877,6 +877,14 @@ public sealed class FolderRepository
     {
         using var cmd = db.CreateCommand();
         cmd.Transaction = tx;
+        bool alreadyPending=false;
+        if(change.Kind==BackgroundFolderChangeKind.ScanFile)
+        {
+            cmd.CommandText="SELECT EXISTS(SELECT 1 FROM automatic_change_jobs WHERE task_key=$key)";
+            cmd.Parameters.AddWithValue("$key",key);
+            alreadyPending=Convert.ToInt32(cmd.ExecuteScalar())!=0;
+            cmd.Parameters.Clear();
+        }
         cmd.CommandText = """
             INSERT INTO automatic_change_jobs
                 (task_key,monitored_folder_id,local_path,kind,recursive,
@@ -898,8 +906,12 @@ public sealed class FolderRepository
         cmd.Parameters.AddWithValue("$revision", Guid.NewGuid().ToString("N"));
         using var row = cmd.ExecuteReader();
         if (!row.Read()) throw new InvalidOperationException("Automatic request was not stored.");
-        return new AutomaticChangeJob(key, row.GetInt64(0), row.GetString(1),
-            change with { Recursive = row.GetBoolean(2), ForceExifRefresh = row.GetBoolean(3) });
+        var accepted=new AutomaticChangeJob(key,row.GetInt64(0),row.GetString(1),
+            change with { Recursive=row.GetBoolean(2),ForceExifRefresh=row.GetBoolean(3) });
+        if(change.Kind==BackgroundFolderChangeKind.ScanFile)
+            PCasaDiagnostics.WriteMessage("Automatic.FileAccepted",
+                $"Origin={change.DiagnosticReason??"unspecified"}; Coalesced={alreadyPending}; ForceExif={accepted.Change.ForceExifRefresh}; File={change.Path}");
+        return accepted;
     }
 
     public IReadOnlyList<AutomaticChangeJob> GetPendingAutomaticChanges()

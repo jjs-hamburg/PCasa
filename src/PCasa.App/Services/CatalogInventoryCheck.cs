@@ -52,7 +52,13 @@ public sealed class CatalogInventoryCheck(LocalDatabase database)
         => old.NeedsDecoderRetry||old.Size != entry.Length || old.Modified != entry.LastWriteTimeUtc.Ticks ||
             CreationChanged(root, old, entry);
 
-    internal sealed record Difference(string Path, bool IsNew, bool ForceExifRefresh);
+    private static string DescribeDifference(MonitoredFolder root,FileStamp? old,FileInfo file)
+        =>old is null?$"Inventory.New; Size={file.Length}; Modified={file.LastWriteTimeUtc.Ticks}":
+            $"Inventory.Difference; DecoderRetry={old.NeedsDecoderRetry}; Size={old.Size}->{file.Length}; Modified={old.Modified}->{file.LastWriteTimeUtc.Ticks}; Created={old.Created}->{(root.IsNetwork?"not compared":file.CreationTimeUtc.Ticks.ToString())}";
+    internal sealed record Difference(string Path, bool IsNew, bool ForceExifRefresh)
+    {
+        public string? DiagnosticReason {get;init;}
+    }
 
     // The only output of this iterator is a genuine difference. A known
     // unchanged entry never enters the source processor, never emits a
@@ -157,14 +163,14 @@ public sealed class CatalogInventoryCheck(LocalDatabase database)
                         activeDirectory = directory;
                     }
                     if (!known!.Remove(path, out var old))
-                        difference = new Difference(path, true, false);
+                        difference = new Difference(path, true, false){DiagnosticReason=DescribeDifference(root,null,file)};
                     else
                     {
                         var stampStart = Stopwatch.GetTimestamp();
                         try
                         {
                             if (IsChanged(root, old, file))
-                                difference = new Difference(path,false,old.NeedsDecoderRetry||CreationChanged(root,old,file));
+                                difference = new Difference(path,false,old.NeedsDecoderRetry||CreationChanged(root,old,file)){DiagnosticReason=DescribeDifference(root,old,file)};
                         }
                         finally { stamps += Stopwatch.GetTimestamp() - stampStart; }
                     }
@@ -301,7 +307,7 @@ public sealed class CatalogInventoryCheck(LocalDatabase database)
                         state.Checked++;
                         if(!state.Remaining.Remove(file.FullName,out var old)||IsChanged(root,old,file))
                             state.Changes.Add(new BackgroundFolderChange(root.Id,file.FullName,BackgroundFolderChangeKind.ScanFile,false,
-                                ForceExifRefresh:old is not null&&(old.NeedsDecoderRetry||CreationChanged(root,old,file))));
+                                ForceExifRefresh:old is not null&&(old.NeedsDecoderRetry||CreationChanged(root,old,file))){DiagnosticReason=DescribeDifference(root,old,file)});
                         if(state.Checked%128==0)progress?.Invoke(count+state.Checked,directory);
                     }
                 }
@@ -395,7 +401,7 @@ public sealed class CatalogInventoryCheck(LocalDatabase database)
             Count(Path.GetDirectoryName(difference.Path) ?? scanRoot);
             var change = new BackgroundFolderChange(root.Id, difference.Path,
                 BackgroundFolderChangeKind.ScanFile, false,
-                ForceExifRefresh: difference.ForceExifRefresh);
+                ForceExifRefresh: difference.ForceExifRefresh){DiagnosticReason=difference.DiagnosticReason};
             if (!difference.IsNew) changes.Add(change);
             else if (importNewImmediately is not null) importNewImmediately(change);
             else added.Add(change);

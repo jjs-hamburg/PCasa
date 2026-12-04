@@ -171,7 +171,7 @@ internal sealed class CardDavPersonWindow : Window
         using var client=_settings.Connect();
         CardDavClient.Contact result;
         var payload=editor.Result!;
-        if(!string.IsNullOrWhiteSpace(BirthDate))
+        if(ContactProfile.IsFullCalendarDate(BirthDate))
         {
             var fields=new Dictionary<string,ContactValue[]>();
             ContactProfile.SetScalar(fields,"BDAY",BirthDate);

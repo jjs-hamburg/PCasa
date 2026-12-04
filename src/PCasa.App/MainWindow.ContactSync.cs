@@ -331,8 +331,8 @@ public partial class MainWindow
     {
         var result=new Dictionary<string,string>();
         if(person is null)return result;
-        if(ContactProfile.ExactGedcomDate(person.Birth.Date) is string birth)result["BDAY"]=birth;
-        if(ContactProfile.ExactGedcomDate(person.Death.Date) is string death)result["DEATHDATE"]=death;
+        if(!string.IsNullOrWhiteSpace(person.Birth.Date))result["BDAY"]=ContactProfile.GenealogyDate(person.Birth.Date);
+        if(!string.IsNullOrWhiteSpace(person.Death.Date))result["DEATHDATE"]=ContactProfile.GenealogyDate(person.Death.Date);
 
         return result;
     }

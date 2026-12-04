@@ -84,6 +84,22 @@ internal static class CardDavVCardTests
         Check(rebase.Conflicts.Length==0&&ContactProfile.Scalar(rebase.Local,"NOTE")=="Other edit"&&
             ContactProfile.ContactKind(rebase.Local["TEL"].Single().Prefix)=="CELL","Open draft rebases against a newer unrelated local revision");
         Check(ContactProfile.ExactGedcomDate("ABT 1901") is null&&ContactProfile.ExactGedcomDate("2 JAN 2000")=="2000-01-02","No invented exact genealogy date");
+        foreach(var rawDate in new[]{"1952","MAR 1952","ABT 1952","BEF 1952","AFT 1952","BET 1950 AND 1952"})
+        {
+            Check(ContactProfile.GenealogyDate(rawDate)==rawDate&&!ContactProfile.IsFullCalendarDate(rawDate),"Genealogy precision is retained");
+            var partial=new Dictionary<string,ContactValue[]>();ContactProfile.SetScalar(partial,"BDAY",rawDate);
+            ContactProfile.SetScalar(partial,"DEATHDATE",rawDate);
+            var missing=new Dictionary<string,ContactValue[]>();
+            var partialMerge=ContactProfile.Merge(partial,missing,missing,true);
+            Check(ContactProfile.Scalar(partialMerge.Local,"BDAY")==rawDate&&ContactProfile.Scalar(partialMerge.Local,"DEATHDATE")==rawDate&&
+                !partialMerge.Upload.ContainsKey("BDAY"),"Partial genealogy dates survive synchronization without invalid CardDAV upload");
+            var exact=new Dictionary<string,ContactValue[]>();ContactProfile.SetScalar(exact,"BDAY","1952-03-04");
+            var distinct=ContactProfile.Merge(partial,exact,exact,false);
+            Check(ContactProfile.Scalar(distinct.Local,"BDAY")==rawDate&&!distinct.Upload.ContainsKey("BDAY")&&distinct.Conflicts.Length==0,
+                "Accepted partial local date cannot overwrite exact remote birthday");
+            var firstLink=ContactProfile.Merge(partial,missing,exact,true);
+            Check(firstLink.Conflicts.Contains("BDAY")&&!firstLink.Upload.ContainsKey("BDAY"),"Different remote birthday requires explicit decision");
+        }
         var fn=card.Fields.Single(f=>f.Name=="FN");
         var email=card.Fields.Single(f=>f.Name=="EMAIL");
         var edited=card.Edit(new Dictionary<int,string>{{fn.Index,"Anna, Müller"},{email.Index,"new@example.org"}},

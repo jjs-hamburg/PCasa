@@ -791,7 +791,7 @@ public partial class MainWindow
                         throw new OperationCanceledException();
                     QueueBackgroundChange(new BackgroundFolderChange(
                         rootId, path, BackgroundFolderChangeKind.ScanFile,
-                        Recursive: false, ForceExifRefresh: true));
+                        Recursive: false, ForceExifRefresh: true){DiagnosticReason="GPS.SourceIdentityMismatch"});
                     mismatches++;
                 }
             }
@@ -1476,7 +1476,9 @@ public partial class MainWindow
                             changed|=_catalogRemovalService!.RemovePath(folder.Id,path,cancellationToken:token,
                                 sourceCanonicalPath:folder.CanonicalPath,expectedGeneration:generation,deferCleanup:true)>0;
                         }
-                        else if(!OriginalFileMutationReceipts.IsConfirmedNotification(_database,path))
+                        else if(OriginalFileMutationReceipts.IsConfirmedNotification(_database,path))
+                            PCasaDiagnostics.WriteMessage("Automatic.FileNotice",$"Decision=VerifiedOwnMutation; File={path}");
+                        else
                         {
                             try
                             {

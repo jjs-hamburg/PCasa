@@ -23,6 +23,11 @@ public static class ContactProfile
         =>Groups.Concat(LocalOnlyGroups).All(k=>Equal(Get(a,k),Get(b,k)));
     public static string? ExactGedcomDate(string value)
         =>DateTime.TryParseExact(value.Trim(),"d MMM yyyy",CultureInfo.InvariantCulture,DateTimeStyles.AllowWhiteSpaces,out var d)?d.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture):null;
+    // Keep the source precision, including GEDCOM qualifiers, calendar
+    // dates and ranges. An unknown day/month is not a full calendar date.
+    public static string GenealogyDate(string value)=>ExactGedcomDate(value)??value.Trim();
+    public static bool IsFullCalendarDate(string value)
+        =>DateTime.TryParseExact(value,"yyyy-MM-dd",CultureInfo.InvariantCulture,DateTimeStyles.None,out _);
     public static string NormalizeDate(string value)
     {
         if(DateTime.TryParseExact(value.Trim(),new[]{"yyyy-MM-dd","yyyyMMdd","dd.MM.yyyy","d MMM yyyy"},CultureInfo.InvariantCulture,DateTimeStyles.None,out var d))
@@ -40,6 +45,16 @@ public static class ContactProfile
         {
             var l=Get(local,key);var b=Get(baseline,key);var r=Get(remote,key);
             ContactValue[] chosen;
+            // A local genealogy expression is not an ordinary vCard BDAY.
+            // Retain it independently and never replace/delete a remote
+            // birthday with an approximate date or invented day. An
+            // independently changed remote value remains a conflict.
+            if(!localRebase&&key=="BDAY"&&l.Length>0&&!IsFullCalendarDate(Scalar(local,key)))
+            {
+                next[key]=l;
+                if(r.Length>0&&!Equal(l,r)&&(initial||!Equal(r,b)))conflicts.Add(key);
+                continue;
+            }
             if(initial)
             {
                 // Initial link never overwrites populated remote data. A
