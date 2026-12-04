@@ -318,15 +318,23 @@ public partial class MainWindow
         ApplyFolderViewVisibility();UpdateSearchFolderToolbarWidth();
         _=RefreshPersonViewAsync();
         if(PeopleRegisterVisible&&_peopleRegister is not null)await _peopleRegister.RefreshAsync();
+        else await ApplyTagFilterAsync(preserveFaceAnchor:true);
         if(PersonSelectionPanel is not null)
             PersonSelectionPanel.Visibility=Visibility.Collapsed;
     }
 
-    private void MatchingFolders_Changed(object sender,RoutedEventArgs e)
+    private void RenderPeopleFolderSelection(IReadOnlyList<FacePersonFilter.Tile> people)
     {
-        if(!_folderTreeInitialized||!_peopleWorkspace||OnlyMatchingFoldersCheck is null)return;
-        _appearance.OnlyMatchingFolders=OnlyMatchingFoldersCheck.IsChecked==true;
-        ApplyMatchingFolderProjection();UpdateGalleryFolderVisibility();SaveAppearance();
+        if(PeopleFolderSelectionRows is null)return;
+        PeopleFolderSelectionRows.Children.Clear();
+        foreach(var person in people)
+        {
+            var tile=PersonRegisterPanel.CreateNameTile(person,true);
+            // A read-only mirror of the register selection, using precisely
+            // the same selected visual without introducing a second selection.
+            tile.IsHitTestVisible=false;tile.Focusable=false;
+            PeopleFolderSelectionRows.Children.Add(tile);
+        }
     }
 
     private void RefreshMatchingFolderProjection()
@@ -357,7 +365,7 @@ public partial class MainWindow
         if(_matchingPathCounts is not null)
         {
             item.Header=count>0?$"{label} ({count:N0})":label;
-            item.Visibility=_peopleWorkspace&&_appearance.OnlyMatchingFolders&&count==0?Visibility.Collapsed:Visibility.Visible;
+            item.Visibility=_peopleWorkspace&&count==0?Visibility.Collapsed:Visibility.Visible;
         }
         else
         {
@@ -377,7 +385,7 @@ public partial class MainWindow
             if(item.Tag is not FolderTreeTag{PhotoFolderId:long id} tag)continue;
             int count=_matchingFolderCounts is null?(_liveFolderCountSummaries.GetValueOrDefault(id)??catalog.GetValueOrDefault(id))?.ImageCount??0:
                 _matchingFolderCounts.GetValueOrDefault(id);
-            item.Visibility=_matchingFolderCounts is not null&&_peopleWorkspace&&_appearance.OnlyMatchingFolders&&count==0?Visibility.Collapsed:Visibility.Visible;
+            item.Visibility=_matchingFolderCounts is not null&&_peopleWorkspace&&count==0?Visibility.Collapsed:Visibility.Visible;
             if(_flatFolderDisplayNames.TryGetValue(tag.FullPath,out var name))item.Header=$"{name} ({count:N0})";
         }
         UpdateFolderImageTotal();

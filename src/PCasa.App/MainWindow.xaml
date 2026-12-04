@@ -962,8 +962,7 @@
                                          IsChecked="True" Checked="PeopleSidebar_Changed" Margin="0,0,1,0"/>
                             <RadioButton x:Name="PeopleRegisterRadio" Style="{StaticResource PcasaNavigationTabStyle}" GroupName="PeopleSidebarMode" Content="{loc:Tr Key='Register'}" Checked="PeopleSidebar_Changed"/>
                         </StackPanel>
-                        <CheckBox x:Name="OnlyMatchingFoldersCheck" Content="{loc:Tr Key='Nur Ordner mit Treffern'}"
-                                  Checked="MatchingFolders_Changed" Unchecked="MatchingFolders_Changed" IsChecked="True" Visibility="Collapsed"/>
+                        <StackPanel x:Name="PeopleFolderSelectionRows" Visibility="Collapsed" Margin="0,0,0,3"/>
                     </StackPanel>
                     <Grid x:Name="FolderSidebarHeader" Grid.Row="1" Height="34">
                         <Grid.ColumnDefinitions>

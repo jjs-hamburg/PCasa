@@ -197,6 +197,7 @@ public partial class MainWindow
         }
         HashSet<long>? recognizedImageIds = null;
         IReadOnlyDictionary<long,string> personNames=new Dictionary<long,string>();
+        IReadOnlyList<FacePersonFilter.Tile> folderPeople=Array.Empty<FacePersonFilter.Tile>();
         IReadOnlyDictionary<long,FacePersonFilter.Bounds[]> reviewBounds=new Dictionary<long,FacePersonFilter.Bounds[]>();
         if (_peopleWorkspace || _personFilterIds.Count > 0)
         {
@@ -214,6 +215,13 @@ public partial class MainWindow
             personNames=await _galleryCatalogReader.ReadAsync(
                 token=>new FacePersonFilter(_database).Names(listPeople,token),
                 ()=>version==_tagSearchVersion,cancellationToken:cancellationToken);
+            if(_peopleWorkspace&&!PeopleRegisterVisible)
+            {
+                bool byFamily=_peopleRegister?.ByFamilyName==true;
+                folderPeople=await _galleryCatalogReader.ReadAsync(
+                    token=>new FacePersonFilter(_database).SelectedTiles(people,byFamily,reviewTab,review,token),
+                    ()=>version==_tagSearchVersion,cancellationToken:cancellationToken);
+            }
         }
         cancellationToken.ThrowIfCancellationRequested();
         if (version != _tagSearchVersion ||
@@ -316,6 +324,7 @@ public partial class MainWindow
         var desired=computed.desired;
         bool projectionChanged=computed.changed;
         RenderPersonSelection(personNames);
+        RenderPeopleFolderSelection(folderPeople);
         BrowseSurface.SetFaceReviewBounds(reviewBounds);
         BrowseSurface.SetFilteredCounts(_peopleWorkspace||query.Length>0||AttributeFilterActive||DateFilterActive||_gpsAreaFilterIds is not null);
         if(preserveFaceAnchor&&!projectionChanged)

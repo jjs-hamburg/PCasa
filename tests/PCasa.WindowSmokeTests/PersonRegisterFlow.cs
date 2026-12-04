@@ -450,6 +450,18 @@ internal static class PersonRegisterFlow
         var settings=settingsType.GetMethod("ForFolder")!.Invoke(null,new[]{(object)folder,old,legacy})!;
         string Key(object cfg)=>(string)settingsType.GetProperty("SourceKey")!.GetValue(cfg)!;
         if(Key(settings)!=Key(legacy))throw new Exception("GEDCOM directory migration changed existing links.");
+        var configPath=Path.Combine(folder,"test-config.json");
+        var enabled=settingsType.GetProperty("Enabled")!;
+        enabled.SetValue(settings,false);
+        settingsType.GetMethod("SaveTo")!.Invoke(settings,new object[]{configPath});
+        var disabled=settingsType.GetMethod("LoadConfigured")!.Invoke(null,new object[]{configPath})!;
+        if((bool)enabled.GetValue(disabled)!||Key(disabled)!=Key(settings))
+            throw new Exception("GEDCOM disable discarded its source identity.");
+        enabled.SetValue(disabled,true);
+        settingsType.GetMethod("SaveTo")!.Invoke(disabled,new object[]{configPath});
+        if(Key(settingsType.GetMethod("LoadConfigured")!.Invoke(null,new object[]{configPath})!)!=Key(settings))
+            throw new Exception("GEDCOM enable changed source identity.");
+        enabled.SetValue(settings,true);
         var other=Activator.CreateInstance(settingsType,new object[]{foreign})!;
         const BindingFlags staticFlags=BindingFlags.Static|BindingFlags.NonPublic;
         var method=cacheType.GetMethod("ReadAsync",staticFlags)!;
@@ -481,7 +493,8 @@ internal static class PersonRegisterFlow
         var type=typeof(MainWindow);var workspace=type.GetField("_peopleWorkspace",flags)!;
         var switching=type.GetField("_switchingWorkspaceMode",flags)!;
         var apply=type.GetMethod("ApplyFolderViewVisibility",flags)!;
-        var check=(CheckBox)main.FindName("OnlyMatchingFoldersCheck");
+        var check=(StackPanel)main.FindName("PeopleFolderSelectionRows");
+        if(main.FindName("OnlyMatchingFoldersCheck") is not null)throw new Exception("Redundant folder filter checkbox still present.");
         var folders=(RadioButton)main.FindName("PeopleFoldersRadio");
         var register=(RadioButton)main.FindName("PeopleRegisterRadio");
         var savedWorkspace=workspace.GetValue(main);var savedSwitch=switching.GetValue(main);
@@ -492,9 +505,15 @@ internal static class PersonRegisterFlow
             workspace.SetValue(main,false);apply.Invoke(main,null);
             if(check.Visibility!=Visibility.Collapsed)throw new Exception("Person-only folder toggle leaks into normal gallery.");
             workspace.SetValue(main,true);folders.IsChecked=true;apply.Invoke(main,null);
-            if(check.Visibility!=Visibility.Visible)throw new Exception("Person folder toggle missing.");
+            if(check.Visibility!=Visibility.Visible)throw new Exception("Selected-person mirror missing.");
+            var render=type.GetMethod("RenderPeopleFolderSelection",flags)!;
+            var rows=new[]{new FacePersonFilter.Tile(12,"Anna","Anna",0,0,0,0,0,76),
+                new FacePersonFilter.Tile(13,"Berta","Berta",0,0,0,0,0,9)};
+            render.Invoke(main,new object[]{rows});
+            if(check.Children.Count!=2||check.Children.OfType<ToggleButton>().Any(x=>x.IsChecked!=true||x.IsHitTestVisible))
+                throw new Exception("Selected person tiles are not mirrored with checked appearance.");
             register.IsChecked=true;apply.Invoke(main,null);
-            if(check.Visibility!=Visibility.Collapsed)throw new Exception("Folder toggle visible inside person register.");
+            if(check.Visibility!=Visibility.Collapsed)throw new Exception("Selected-person mirror visible inside register.");
             workspace.SetValue(main,false);apply.Invoke(main,null);
             if(check.Visibility!=Visibility.Collapsed)throw new Exception("Toggle leaks on returning to gallery.");
         }

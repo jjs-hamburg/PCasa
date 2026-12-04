@@ -62,11 +62,11 @@ internal static class PersonCatalogUpgradeTests
         // Recreate the actual Alpha.113 -> Alpha.114 failure: the old
         // ready marker matches the SQLite cookie, but the new table does not
         // exist. Also test a restored catalog with a falsely current marker.
-        foreach(var marker in new[]{"catalog-schema-ready-v14:","catalog-schema-ready-v15:"})
+        foreach(var marker in new[]{"catalog-schema-ready-v14:","catalog-schema-ready-v15:","catalog-schema-ready-v16:"})
         {
             using(var c=db.OpenConnection())using(var cmd=c.CreateCommand())
             {
-                cmd.CommandText="DROP TABLE face_generated_tags;";cmd.ExecuteNonQuery();
+                cmd.CommandText="DROP TABLE face_generated_tags; DROP TABLE face_manual_tags;";cmd.ExecuteNonQuery();
                 cmd.CommandText="PRAGMA schema_version";
                 var cookie=Convert.ToInt64(cmd.ExecuteScalar());
                 cmd.CommandText="INSERT OR REPLACE INTO catalog_migrations(migration_key) VALUES($key)";
@@ -75,8 +75,8 @@ internal static class PersonCatalogUpgradeTests
             db=new LocalDatabase(path);db.Initialize();db.Initialize();
             using(var c=db.OpenConnection())using(var cmd=c.CreateCommand())
             {
-                cmd.CommandText="SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='face_generated_tags'";
-                Check(Convert.ToInt32(cmd.ExecuteScalar())==1,"Upgrade restores missing face tag provenance table");
+                cmd.CommandText="SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('face_generated_tags','face_manual_tags')";
+                Check(Convert.ToInt32(cmd.ExecuteScalar())==2,"Upgrade restores missing face tag provenance table");
                 cmd.CommandText="SELECT COUNT(*) FROM face_observations";
                 Check(Convert.ToInt32(cmd.ExecuteScalar())==2,"Upgrade preserves existing detected faces");
             }
@@ -96,6 +96,8 @@ internal static class PersonCatalogUpgradeTests
         Check(filter.ImageIds(new[]{tagOnly,unknown},includePersonTags:true).SetEquals(new long[]{3,4})&&filter.ImageIds(new[]{unknown},reviewOnly:true).SetEquals(new[]{2L}),"Normal person gallery excludes unknown proposals");
         var all=filter.Page("*",false,0,includeRegisteredWithoutFaces:true,registryOnly:true,limit:int.MaxValue);
         Check(all.Select(p=>p.PersonId).ToHashSet().SetEquals(new[]{named,tagOnly,unicode}),"All named people, without review-only groups");
+        var mirrored=filter.SelectedTiles(new[]{named,tagOnly},false,0,false);
+        Check(mirrored.Count==2&&mirrored.All(t=>t.ImageCount==2),"Folder selection mirror has exact per-person counts");
         var tagTile=filter.Page("Z",false,0,includeRegisteredWithoutFaces:true).Single();
         Check(tagTile.PersonId==tagOnly&&tagTile.FaceId==0&&tagTile.ImageCount==2,"Tag-only tile and count");
         Check(filter.ImageIds(new[]{unicode},includePersonTags:true).SetEquals(new long[]{4}),"Exact Unicode punctuation tag");
@@ -121,7 +123,7 @@ internal static class PersonCatalogUpgradeTests
             cmd.CommandText="PRAGMA schema_version";
             var cookie=Convert.ToInt64(cmd.ExecuteScalar());
             cmd.CommandText="INSERT OR REPLACE INTO catalog_migrations(migration_key) VALUES($key)";
-            cmd.Parameters.AddWithValue("$key","catalog-schema-ready-v15:"+cookie);cmd.ExecuteNonQuery();
+            cmd.Parameters.AddWithValue("$key","catalog-schema-ready-v16:"+cookie);cmd.ExecuteNonQuery();
         }
         db.Initialize();
         Check(filter.ImageIds(new[]{named},includePersonTags:true).SetEquals(new long[]{1,3}),"Repair falsely stamped schema");

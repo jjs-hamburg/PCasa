@@ -583,6 +583,18 @@ internal sealed class PersonRegisterPanel : UserControl
         _=LoadVisibleCropsAsync();
     }
 
+    internal static ToggleButton CreateNameTile(FacePersonFilter.Tile person,bool selected)
+    {
+        var panel=new DockPanel{LastChildFill=true};
+        var count=new TextBlock{Text=person.ImageCount.ToString("N0"),TextAlignment=TextAlignment.Right,
+            Margin=new Thickness(8,0,2,0),VerticalAlignment=VerticalAlignment.Center};
+        DockPanel.SetDock(count,Dock.Right);panel.Children.Add(count);
+        panel.Children.Add(new TextBlock{Text=person.DisplayName,TextTrimming=TextTrimming.CharacterEllipsis,VerticalAlignment=VerticalAlignment.Center});
+        return new ToggleButton{Content=panel,Tag=person.PersonId,IsChecked=selected,Height=22,
+            Margin=new Thickness(0,0,0,1),Padding=new Thickness(3,0,3,0),
+            HorizontalContentAlignment=HorizontalAlignment.Stretch,VerticalContentAlignment=VerticalAlignment.Center};
+    }
+
     private void CreateTile(FacePersonFilter.Tile person,bool portraits,bool review)
     {
         var panel=new DockPanel{LastChildFill=true};
@@ -602,15 +614,9 @@ internal sealed class PersonRegisterPanel : UserControl
             Grid.SetRow(countLabel,1);portrait.Children.Add(countLabel);
             panel.Children.Add(portrait);
         }
-        else
-        {
-            var count=new TextBlock{Text=person.ImageCount.ToString("N0"),TextAlignment=TextAlignment.Right,Margin=new Thickness(8,0,2,0),VerticalAlignment=VerticalAlignment.Center};
-            DockPanel.SetDock(count,Dock.Right);panel.Children.Add(count);
-            panel.Children.Add(new TextBlock{Text=person.DisplayName,TextTrimming=TextTrimming.CharacterEllipsis,VerticalAlignment=VerticalAlignment.Center});
-        }
         bool Selected(long id)=>review?_reviewSelection.Contains(id):
             _embedded?_registerSelection.Contains(id):_selection.Contains(id);
-        var tile=new ToggleButton{Content=panel,Tag=person.PersonId,
+        var tile=!portraits?CreateNameTile(person,Selected(person.PersonId)):new ToggleButton{Content=panel,Tag=person.PersonId,
             IsChecked=Selected(person.PersonId),
             Width=portraits?120:double.NaN,Height=portraits?136:22,Margin=portraits?new Thickness(2):new Thickness(0,0,0,1),
             Padding=portraits?new Thickness(0):new Thickness(3,0,3,0),

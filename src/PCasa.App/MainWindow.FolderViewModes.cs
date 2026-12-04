@@ -62,7 +62,7 @@ public partial class MainWindow
         FlatFoldersTree.Visibility = !register&&_appearance.FlatFolderView ? Visibility.Visible : Visibility.Collapsed;
         if(PeopleRegisterHost is not null)PeopleRegisterHost.Visibility=register?Visibility.Visible:Visibility.Collapsed;
         if(FolderSidebarHeader is not null)FolderSidebarHeader.Visibility=register?Visibility.Collapsed:Visibility.Visible;
-        if(OnlyMatchingFoldersCheck is not null)OnlyMatchingFoldersCheck.Visibility=_peopleWorkspace&&!register?Visibility.Visible:Visibility.Collapsed;
+        if(PeopleFolderSelectionRows is not null)PeopleFolderSelectionRows.Visibility=_peopleWorkspace&&!register?Visibility.Visible:Visibility.Collapsed;
     }
 
     private void UpdateFlatCollapsedPathsFromTree()

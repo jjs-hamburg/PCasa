@@ -247,6 +247,31 @@ public sealed class FacePersonFilter(LocalDatabase database)
         return ids;
     }
 
+    // The folder sidebar mirrors the selected identities, including ones
+    // whose row is not materialized in the virtualized register.
+    public IReadOnlyList<Tile> SelectedTiles(IReadOnlyCollection<long> people,bool byFamily,int tab,bool review,CancellationToken token=default)
+    {
+        if(people.Count==0)return Array.Empty<Tile>();
+        var identities=new List<(long Id,string? Tag,string Name)>();
+        using(var db=database.OpenConnection())using(var cmd=db.CreateCommand())
+        {
+            cmd.CommandText="SELECT p.id,p.tag,p.given_name,p.family_name FROM face_people p JOIN json_each($ids) j ON p.id=j.value";
+            cmd.Parameters.AddWithValue("$ids",JsonSerializer.Serialize(people.Distinct()));
+            using var rows=cmd.ExecuteReader();
+            while(rows.Read())
+            {
+                token.ThrowIfCancellationRequested();
+                string? At(int i)=>rows.IsDBNull(i)?null:rows.GetString(i);
+                var tag=At(1);
+                identities.Add((rows.GetInt64(0),tag,tag is null?"?":Name(tag,At(2),At(3),byFamily)));
+            }
+        }
+        return identities.OrderBy(x=>x.Name,StringComparer.CurrentCultureIgnoreCase)
+            .Select(x=>new Tile(x.Id,x.Tag,x.Name,0,0,0,0,0,
+                ImageIds(new[]{x.Id},token,pendingOnly:tab==1,ignoredPeopleOnly:tab==2,
+                    includePersonTags:true,reviewOnly:review,registryDirectory:!review).Count)).ToArray();
+    }
+
     public IReadOnlyDictionary<long,string> Names(IReadOnlyCollection<long> people,CancellationToken token=default)
     {
         using var db=database.OpenConnection();using var cmd=db.CreateCommand();

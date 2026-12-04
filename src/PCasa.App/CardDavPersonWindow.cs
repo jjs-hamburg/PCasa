@@ -18,6 +18,7 @@ internal sealed class CardDavPersonWindow : Window
     private readonly CardDavSettings _settings;
     private readonly Func<PersonRegister.Link,bool,Task> _writeLink;
     private PersonRegister.Link? _link;
+    public string BirthDate {get;init;}="";
     private readonly List<Choice> _contacts=new();
     private readonly TextBox _search=new();
     private readonly ListBox _list=new(){DisplayMemberPath="Label",MinHeight=190};
@@ -169,7 +170,14 @@ internal sealed class CardDavPersonWindow : Window
         if(editor.ShowDialog()!=true)return;
         using var client=_settings.Connect();
         CardDavClient.Contact result;
-        try{result=await client.CreateAsync(_settings.BookUri,editor.Result!,CancellationToken.None);}
+        var payload=editor.Result!;
+        if(!string.IsNullOrWhiteSpace(BirthDate))
+        {
+            var fields=new Dictionary<string,ContactValue[]>();
+            ContactProfile.SetScalar(fields,"BDAY",BirthDate);
+            payload=CardDavVCard.Parse(payload).ApplyContactFields(fields);
+        }
+        try{result=await client.CreateAsync(_settings.BookUri,payload,CancellationToken.None);}
         finally{CardDavSourceCache.Invalidate();}
         var card=CardDavVCard.Parse(result.VCard);
         if(string.IsNullOrWhiteSpace(card.Uid))throw new InvalidOperationException("Created contact has no UID.");
