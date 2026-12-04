@@ -330,6 +330,44 @@ public partial class MainWindow
         if(completion.IsCompletedSuccessfully&&!_shutdownStarted)await AdmitFaceRegroupAsync();
     }
 
+    private async Task RecognizeSelectedFacesAsync(long[] images)
+    {
+        if(_shutdownStarted||!_faceRuntimeAvailable)return;
+        try
+        {
+            await Task.Run(()=>_faceJobs.EnqueueSelectedAsync(images,accepted:(key,completion)=>
+                _=Dispatcher.BeginInvoke(new Action(()=>ObserveFacePresentation(key,completion,null)))));
+            if(_shutdownStarted)return;
+            await RefreshFaceBadgesAsync();
+            await ApplyTagFilterAsync(preserveFaceAnchor:true);
+            if(_peopleRegister is not null)await _peopleRegister.RefreshAsync();
+            if(_sidebarMode=="Tags")await RefreshTagSidebarAsync();
+            _=AdmitFaceRegroupAsync();
+        }
+        catch(OperationCanceledException){}
+        catch(Exception ex)
+        {
+            PCasaDiagnostics.Write("Face.ManualReanalysis",ex);
+            if(!_shutdownStarted)PcasaDialog.Show(this,ex.Message,"PCasa",MessageBoxButton.OK,MessageBoxImage.Error);
+        }
+    }
+
+    private async Task ShowReanalyzeFaceActionAsync(ContextMenu menu,MenuItem item,long[] images)
+    {
+        if(!_faceRuntimeAvailable)return;
+        try
+        {
+            var eligible=await _galleryCatalogReader.ReadAsync(token=>
+            {
+                var requested=DateTime.UtcNow.ToString("O");
+                return images.Any(id=>{token.ThrowIfCancellationRequested();return _faceCatalog.TryBegin(id,requested) is not null;});
+            });
+            if(eligible&&!_shutdownStarted&&menu.Items.Contains(item))item.Visibility=Visibility.Visible;
+        }
+        catch(OperationCanceledException){}
+        catch(Exception ex){PCasaDiagnostics.Write("Face.ManualReanalysisMenu",ex);}
+    }
+
     private void ObserveFacePresentation(string key,Task completion,string? directory)
     {
         if(_shutdownStarted||Dispatcher.HasShutdownStarted||completion.IsCompleted)return;

@@ -38,7 +38,7 @@ public sealed class FaceAnalysisScheduler
     private readonly object _admission = new();
 
     public sealed record Recipe(string? Directory, bool Recursive,
-        long PolicyRevision, bool Manual);
+        long PolicyRevision, bool Manual,long[]? Images=null,string? RequestedUtc=null);
 
     public FaceAnalysisScheduler(PCasaScheduler scheduler,
         FaceCatalogRepository catalog, IFaceInference inference)
@@ -84,6 +84,28 @@ public sealed class FaceAnalysisScheduler
         }
     }
 
+    // Capture only the explicitly selected image IDs. No folder scan,
+    // destructive reset, or extra scheduler. Old results stay visible until
+    // the replacement transaction succeeds.
+    public Task EnqueueSelectedAsync(IReadOnlyCollection<long> imageIds,CancellationToken token=default,Action<string,Task>? accepted=null)
+    {
+        token.ThrowIfCancellationRequested();
+        lock(_admission)
+        {
+            var policy=_catalog.ReadPolicy();
+            if(!policy.HasEnabledRules||imageIds.Count==0)return Task.CompletedTask;
+            var requested=DateTime.UtcNow.ToString("O");
+            var ids=imageIds.Distinct().Order().ToArray();
+            if(!ids.Any(id=>_catalog.TryBegin(id,requested) is not null))return Task.CompletedTask;
+            var recipe=new Recipe(null,false,policy.Revision,true,ids,requested);
+            var key="face:analysis:"+Guid.NewGuid().ToString("N");
+            var completion=_scheduler.EnqueueDurableRecipeAsync(key,RecipeType,JsonSerializer.Serialize(recipe),
+                SchedulerPriority.ManualAction,SchedulerWorkKind.CatalogScan,token);
+            accepted?.Invoke(key,completion);
+            return completion;
+        }
+    }
+
     private SchedulerTaskPackage BuildPackage(string key,string payload)
     {
         var recipe = JsonSerializer.Deserialize<Recipe>(payload)
@@ -99,6 +121,11 @@ public sealed class FaceAnalysisScheduler
 
     private void Execute(string key,Recipe recipe,CancellationToken token)
     {
+        if(recipe.Images is not null)
+        {
+            ExecuteSelected(key,recipe,token);
+            return;
+        }
         long cursor=0;
         int processed=0;
         int failed=0,completed=0,detectedFaces=0,skipped=0;
@@ -117,39 +144,7 @@ public sealed class FaceAnalysisScheduler
             {
                 CheckYield(token);
                 if (ticket.PolicyRevision != recipe.PolicyRevision) return;
-                // Do not hold a SQLite write transaction during inference.
-                using (SourceFileLocks.Enter(ticket.LocalPath,token))
-                {
-                    if (_catalog.TryBegin(ticket.ImageId)==ticket)
-                    {
-                        try
-                        {
-                            int detected=0;
-                            if(!_inference.AnalyzeAndPublish(ticket,result =>
-                            {
-                                CheckYield(token);
-                                var committed=_catalog.TryComplete(ticket,result.ModelKey,
-                                    result.PixelFingerprint,result.Observations,token);
-                                if(committed)detected=result.Observations.Count;
-                                return committed;
-                            },token))
-                            {
-                                CheckYield(token);
-                                if(_catalog.RecordSourceFailure(ticket,"Source changed before analysis."))
-                                    failed++;
-                                else skipped++;
-                            }
-                            else { completed++;detectedFaces+=detected; }
-                        }
-                        catch(FaceSourceException ex)
-                        {
-                            CheckYield(token);
-                            if(_catalog.RecordSourceFailure(ticket,ex.Message))failed++;
-                            PCasaDiagnostics.Write("Face.Source",ex);
-                        }
-                    }
-                    else skipped++;
-                }
+                ProcessTicket(ticket,token,ref completed,ref detectedFaces,ref failed,ref skipped);
                 cursor=ticket.ImageId;
                 processed++;
                 _scheduler.ReportProgress(key,"Gesichtserkennung",processed,
@@ -158,6 +153,63 @@ public sealed class FaceAnalysisScheduler
             if(!recipe.Manual)break;
         }
         PCasaDiagnostics.WriteMessage("Face.AnalysisResult",$"{key}: attempted={processed}, committed={completed}, detectedFaces={detectedFaces}, sourceFailures={failed}, skipped={skipped}.");
+    }
+
+    private void ExecuteSelected(string key,Recipe recipe,CancellationToken token)
+    {
+        if(string.IsNullOrEmpty(recipe.RequestedUtc))throw new InvalidDataException("Missing manual analysis receipt.");
+        var ids=recipe.Images!;
+        int processed=0,completed=0,detectedFaces=0,failed=0,skipped=0;
+        _scheduler.ReportProgress(key,"Gesichtserkennung",0,ids.Length);
+        foreach(var id in ids)
+        {
+            CheckYield(token);
+            if(_catalog.ReadPolicy().Revision!=recipe.PolicyRevision)return;
+            var ticket=_catalog.TryBegin(id,recipe.RequestedUtc);
+            if(ticket is not null&&ticket.PolicyRevision==recipe.PolicyRevision)
+                ProcessTicket(ticket,token,ref completed,ref detectedFaces,ref failed,ref skipped);
+            else skipped++;
+            _scheduler.ReportProgress(key,"Gesichtserkennung",++processed,ids.Length,ticket?.LocalPath);
+        }
+        PCasaDiagnostics.WriteMessage("Face.AnalysisResult",$"{key}: attempted={processed}, committed={completed}, detectedFaces={detectedFaces}, sourceFailures={failed}, skipped={skipped}.");
+    }
+
+    private void ProcessTicket(FaceCatalogRepository.AnalysisTicket ticket,CancellationToken token,
+        ref int completed,ref int detectedFaces,ref int failed,ref int skipped)
+    {
+        // Do not hold a SQLite write transaction during inference.
+        using (SourceFileLocks.Enter(ticket.LocalPath,token))
+        {
+            if (_catalog.TryBegin(ticket.ImageId,ticket.ManualRequestedUtc)==ticket)
+            {
+                try
+                {
+                    int detected=0;
+                    if(!_inference.AnalyzeAndPublish(ticket,result =>
+                    {
+                        CheckYield(token);
+                        var committed=_catalog.TryComplete(ticket,result.ModelKey,
+                            result.PixelFingerprint,result.Observations,token);
+                        if(committed)detected=result.Observations.Count;
+                        return committed;
+                    },token))
+                    {
+                        CheckYield(token);
+                        if(_catalog.RecordSourceFailure(ticket,"Source changed before analysis."))
+                            failed++;
+                        else skipped++;
+                    }
+                    else { completed++;detectedFaces+=detected; }
+                }
+                catch(FaceSourceException ex)
+                {
+                    CheckYield(token);
+                    if(_catalog.RecordSourceFailure(ticket,ex.Message))failed++;
+                    PCasaDiagnostics.Write("Face.Source",ex);
+                }
+            }
+            else skipped++;
+        }
     }
 
     private void CheckYield(CancellationToken token)

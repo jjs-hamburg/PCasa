@@ -59,6 +59,10 @@ public partial class MainWindow
             correction.Click+=(_,_)=>_=CorrectGalleryFacesAsync(thumbnailIds,Array.Empty<long>());
             menu.Items.Add(correction);
             _=ShowAssignFaceActionAsync(menu,correction,thumbnailIds,Array.Empty<long>(),false,allPhotoFaces:true);
+            var reanalyze=new MenuItem{Header=UiLanguage.T("Gesichter neu erkennen"),Visibility=Visibility.Collapsed};
+            reanalyze.Click+=(_,_)=>_=RecognizeSelectedFacesAsync(thumbnailIds);
+            menu.Items.Add(reanalyze);
+            _=ShowReanalyzeFaceActionAsync(menu,reanalyze,thumbnailIds);
             var assign=new MenuItem{Header=UiLanguage.T("Person zuordnen"),Visibility=Visibility.Collapsed};
             var capturedPeople=_peopleWorkspace?_personFilterIds.ToArray():Array.Empty<long>();
             bool review=FaceReviewActive;

@@ -378,6 +378,9 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
         // leave the old full-file SHA in the catalog. It is not pixel identity.
         public bool HasMetadataWriteReceipt { get; init; }
         public long ReanalysisRevision { get; init; }
+        // A selected manual job is fenced by its admission time. A receipt
+        // committed after admission is sufficient to resume without repeats.
+        public string? ManualRequestedUtc {get;init;}
     }
     public sealed record Observation(double X,double Y,double Width,double Height,
         double DetectionScore, IReadOnlyList<float> Embedding);
@@ -447,7 +450,7 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
     {
         using var db=database.OpenConnection();
         using var tx=db.BeginTransaction();
-        if(ticket!=ReadCurrentTicket(db,tx,ticket.ImageId,ReadPolicy(db,tx)))return false;
+        if(ticket!=ReadCurrentTicket(db,tx,ticket.ImageId,ReadPolicy(db,tx),ticket.ManualRequestedUtc))return false;
         using var cmd=db.CreateCommand();cmd.Transaction=tx;
         cmd.CommandText="""
             INSERT INTO face_source_failures VALUES($id,$size,$ticks,$indexed,$revision,$message)
@@ -483,19 +486,19 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
 
     // Also usable by the import path after its existing image commit,
     // while the scanner still owns the source snapshot.
-    public AnalysisTicket? TryBegin(long imageId)
+    public AnalysisTicket? TryBegin(long imageId,string? manualRequestedUtc=null)
     {
         using var db=database.OpenConnection();
         using var tx=db.BeginTransaction(deferred:true);
         var policy=ReadPolicy(db,tx);
         if (!policy.HasEnabledRules) return null;
-        var ticket=ReadCurrentTicket(db,tx,imageId,policy);
+        var ticket=ReadCurrentTicket(db,tx,imageId,policy,manualRequestedUtc);
         tx.Commit();
         return ticket;
     }
 
     private static AnalysisTicket? ReadCurrentTicket(SqliteConnection db,
-        SqliteTransaction tx,long imageId,FolderPolicy policy)
+        SqliteTransaction tx,long imageId,FolderPolicy policy,string? manualRequestedUtc)
     {
         using var cmd=db.CreateCommand();
         cmd.Transaction=tx;
@@ -509,13 +512,16 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
                    COALESCE((SELECT revision FROM face_reanalysis r WHERE r.image_id=i.id),0)
             FROM images i WHERE i.id=$id AND i.import_error IS NULL
               AND lower(i.extension) IN ('.jpg','.jpeg','.png','.tif','.tiff','.bmp','.webp','.arw','.psd')
-              AND (NOT EXISTS(SELECT 1 FROM face_analysis a WHERE a.image_id=i.id)
-                   OR EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=i.id));
+              AND (($request IS NULL AND (NOT EXISTS(SELECT 1 FROM face_analysis a WHERE a.image_id=i.id)
+                   OR EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=i.id)))
+                OR ($request IS NOT NULL AND NOT EXISTS(SELECT 1 FROM face_analysis a
+                    WHERE a.image_id=i.id AND a.completed_utc >= $request)));
             """;
         cmd.Parameters.AddWithValue("$id",imageId);
+        cmd.Parameters.AddWithValue("$request",(object?)manualRequestedUtc??DBNull.Value);
         using var row=cmd.ExecuteReader();
         if(!row.Read()) return null;
-        var ticket=ReadTicket(row,policy.Revision);
+        var ticket=ReadTicket(row,policy.Revision) with {ManualRequestedUtc=manualRequestedUtc};
         var directory=Path.GetDirectoryName(ticket.LocalPath);
         return directory is not null && policy.IsEnabled(directory) ? ticket : null;
     }
@@ -542,7 +548,7 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
         using var db=database.OpenConnection();
         using var tx=db.BeginTransaction();
         var policy=ReadPolicy(db,tx);
-        if(ticket!=ReadCurrentTicket(db,tx,ticket.ImageId,policy)) return false;
+        if(ticket!=ReadCurrentTicket(db,tx,ticket.ImageId,policy,ticket.ManualRequestedUtc)) return false;
         using var cmd=db.CreateCommand();
         cmd.Transaction=tx;
         using(var clear=db.CreateCommand())
@@ -562,7 +568,15 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
             while(rows.Read())affectedPeople.Add(rows.GetInt64(0));
         }
         var preserved = new Dictionary<int,long>();
-        if(ticket.ReanalysisRevision!=0)
+        bool manual=ticket.ManualRequestedUtc is not null;
+        bool existing;
+        using(var check=db.CreateCommand())
+        {
+            check.Transaction=tx;check.CommandText="SELECT EXISTS(SELECT 1 FROM face_analysis WHERE image_id=$id)";
+            check.Parameters.AddWithValue("$id",ticket.ImageId);
+            existing=Convert.ToInt32(check.ExecuteScalar())!=0;
+        }
+        if(existing&&(ticket.ReanalysisRevision!=0||manual))
         {
             ReadPeople(); // previously assigned people may lose this image
             using var old=db.CreateCommand();
@@ -577,7 +591,7 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
                 previousModel=row.GetString(0);
                 previousPixels=(byte[])row.GetValue(1);
             }
-            if(previousModel==modelKey&&previousPixels.SequenceEqual(pixelFingerprint))
+            if(!manual&&previousModel==modelKey&&previousPixels.SequenceEqual(pixelFingerprint))
             {
                 // Metadata-only or byte-level rewrite with identical pixels:
                 // retain every existing face ID, correction and rejection.
@@ -590,7 +604,7 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
                 return true;
             }
             preserved=FaceReconciliation.Prepare(db,tx,ticket.ImageId,
-                previousModel==modelKey,observations,token);
+                previousModel==modelKey,observations,token,samePixels:manual&&previousPixels.SequenceEqual(pixelFingerprint));
         }
         cmd.CommandText="""
             INSERT INTO face_analysis VALUES($id,$model,$pixels,$now)

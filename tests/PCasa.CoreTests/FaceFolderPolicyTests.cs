@@ -110,6 +110,27 @@ internal static class FaceFolderPolicyTests
             Check(inference.Calls==1 && faces.TryBegin(5) is null,"P0 durable backfill");
             await jobs.EnqueueAsync(disabled,false,true).WaitAsync(TimeSpan.FromSeconds(10));
             Check(inference.Calls==1,"Replay skips zero-face receipt");
+            // An already analyzed photo must run the detector again even
+            // when the pixel digest is identical. A zero-face receipt does
+            // not prevent a later explicit request.
+            inference.Result=new[]{sample};
+            await jobs.EnqueueSelectedAsync(new[]{2L,2L}).WaitAsync(TimeSpan.FromSeconds(10));
+            Check(inference.Calls==2&&new FacePersonOperations(db).ImageFaces(2).Count==1,
+                "Forced analysis replaces the old zero-face result on identical pixels");
+            var ops=new FacePersonOperations(db);
+            var person=ops.Register("Manual name");
+            var f=ops.ImageFaces(2).Single();
+            ops.Assign(new[]{new FacePersonOperations.Selection(f.Id,f.PersonId,f.State)},person);
+            inference.Result=new[]{sample,sample with {X=.65,Width=.25}};
+            await jobs.EnqueueSelectedAsync(new[]{2L}).WaitAsync(TimeSpan.FromSeconds(10));
+            var rerun=ops.ImageFaces(2);
+            Check(inference.Calls==3&&rerun.Count==2&&rerun.Any(x=>x.Id==f.Id&&x.PersonId==person&&x.State==FaceAssignmentState.Corrected),
+                "Forced analysis retains a matched manual face and adds a newly detected one");
+            var request=DateTime.UtcNow.ToString("O");
+            var manual=faces.TryBegin(2,request)!;
+            Check(faces.TryComplete(manual,"test",pixelHash,inference.Result),"Manual receipt commits");
+            Check(faces.TryBegin(2,request) is null&&!faces.TryComplete(manual,"test",pixelHash,inference.Result),
+                "Durable retry cannot repeat a completed selected-image request");
             Check(new DurablePackageJournal(db).Pending().Count==0,"No residual scheduler jobs");
         }
         faces.SetFolderEnabled(id,disabled,false);
@@ -118,7 +139,8 @@ internal static class FaceFolderPolicyTests
             scheduler.EnableDurablePackages(db);
             var jobs=new FaceAnalysisScheduler(scheduler,faces,inference);
             await jobs.EnqueueAsync(disabled,false,true);
-            Check(inference.Calls==1,"Disabled scope never admitted");
+            await jobs.EnqueueSelectedAsync(new[]{2L});
+            Check(inference.Calls==3,"Disabled scope never admitted");
         }
 
         // Staging is a pure projection: closing the manager without OK
@@ -151,13 +173,13 @@ internal static class FaceFolderPolicyTests
     private sealed class FakeInference : IFaceInference
     {
         public int Calls { get; private set; }
+        public IReadOnlyList<FaceCatalogRepository.Observation> Result {get;set;}=Array.Empty<FaceCatalogRepository.Observation>();
         public FaceInferenceResult Analyze(FaceCatalogRepository.AnalysisTicket source,
             CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
             Calls++;
-            return new FaceInferenceResult("test",new byte[32],
-                Array.Empty<FaceCatalogRepository.Observation>());
+            return new FaceInferenceResult("test",new byte[32],Result);
         }
     }
 
