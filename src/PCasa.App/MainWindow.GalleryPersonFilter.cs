@@ -741,12 +741,13 @@ internal sealed class PersonRegisterPanel : UserControl
                     merge.Click+=async (_,_)=>await MergeGroupAsync(person.PersonId);
                     menu.Items.Add(name);menu.Items.Add(merge);
                 }
-                if(person.FaceId!=0&&person.ImageId!=0)
+                if(review&&_letter=="?"&&person.FaceId!=0&&person.ImageId!=0)
                 {
                     var notFace=new MenuItem{Header=UiLanguage.T("Kein Gesicht")};
                     notFace.Click+=async (_,_)=>await CommitGroupAsync((o,t)=>o.Ignore(new[]{new FacePersonOperations.Selection(person.FaceId,person.PersonId,person.State)},t),null);
                     menu.Items.Add(notFace);
                 }
+                if(review&&_letter=="?")
                 {
                     var ignore=new MenuItem{Header=UiLanguage.T("Person ignorieren")};
                     ignore.Click+=async (_,_)=>await IgnorePersonAsync(person.PersonId,true);

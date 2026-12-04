@@ -157,6 +157,27 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
                 edits.Add((rows.GetInt64(0),new[]{(previous,true),(tag,false)}));
             }
         }
+        // A global rename also transfers exclusive provenance only if
+        // the destination was not an independent existing keyword.
+        foreach(var (image,_) in edits)
+        {
+            var oldKey=previous.ToUpperInvariant();var newKey=tag.ToUpperInvariant();
+            if(oldKey==newKey)
+            {
+                using var rename=Command(db,tx,"UPDATE face_generated_tags SET tag=$tag WHERE image_id=$id AND tag_key=$old",
+                    ("$tag",tag),("$id",image),("$old",oldKey));rename.ExecuteNonQuery();
+            }
+            else
+            {
+                if(!KeywordPresent(db,tx,image,tag))
+                {
+                    using var copy=Command(db,tx,"INSERT OR IGNORE INTO face_generated_tags(image_id,tag_key,tag) SELECT image_id,$new,$tag FROM face_generated_tags WHERE image_id=$id AND tag_key=$old",
+                        ("$new",newKey),("$tag",tag),("$id",image),("$old",oldKey));copy.ExecuteNonQuery();
+                }
+                using var remove=Command(db,tx,"DELETE FROM face_generated_tags WHERE image_id=$id AND tag_key=$old",
+                    ("$id",image),("$old",oldKey));remove.ExecuteNonQuery();
+            }
+        }
         TagCatalogOperations.QueueTagEdits(db,tx,edits);
     }
 
@@ -482,8 +503,12 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
                 DeleteEmptyUnknown(db,tx,previous);
         }
         if(ignoreOthers)IgnoreOtherUnknownFaces(db,tx,selection.Select(s=>s.FaceId).ToArray());
-        if(tagConfirmed&&(mode is Mode.Confirm or Mode.Assign))
-            QueueConfirmedTags(db,tx,null,selection.Select(s=>s.FaceId).ToArray());
+        if(tagConfirmed)
+        {
+            var ids=selection.Select(s=>s.FaceId).ToArray();
+            ReconcileGeneratedTags(db,tx,ids);
+            if(mode is Mode.Confirm or Mode.Assign)QueueConfirmedTags(db,tx,null,ids);
+        }
         // Ignoring a confirmed reference can also change the margin.
         FaceRegrouping.InvalidateSuggestions(db,tx);
         token.ThrowIfCancellationRequested();
@@ -546,7 +571,8 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
     }
 
     // The face decision and existing durable metadata intent commit together.
-    // Never remove any existing keyword, including manually set person tags.
+    // Record ownership only for a newly inserted keyword. A pre-existing
+    // keyword is independent of the face assignment and is never claimed.
     private static void QueueConfirmedTags(SqliteConnection db,SqliteTransaction tx,long? personId,long[]? faceIds)
     {
         using var cmd=Command(db,tx,"""
@@ -563,7 +589,70 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
             if(!edits.TryGetValue(image,out var list))edits[image]=list=new();
             list.Add((rows.GetString(1),false));
         }
-        TagCatalogOperations.QueueTagEdits(db,tx,edits.Select(x=>(ImageId:x.Key,Edits:(IReadOnlyList<(string Tag,bool Remove)>)x.Value)).ToArray());
+        foreach(var (image,list) in edits)
+        foreach(var (tag,_) in list)
+        {
+            var present=KeywordPresent(db,tx,image,tag);
+            if(TagCatalogOperations.QueueTagEdits(db,tx,new[]{(ImageId:image,Edits:(IReadOnlyList<(string Tag,bool Remove)>)new[]{(tag,false)})})>0&&!present)
+            {
+                using var owner=Command(db,tx,"INSERT OR IGNORE INTO face_generated_tags(image_id,tag_key,tag) VALUES($id,$key,$tag)",
+                    ("$id",image),("$key",tag.ToUpperInvariant()),("$tag",tag));
+                owner.ExecuteNonQuery();
+            }
+        }
+    }
+
+    private static bool KeywordPresent(SqliteConnection db,SqliteTransaction tx,long image,string tag)
+    {
+        using var cmd=Command(db,tx,"SELECT keywords FROM image_tags WHERE image_id=$id",("$id",image));
+        return (cmd.ExecuteScalar() as string??"").Split(new[]{'\n','\r'},StringSplitOptions.RemoveEmptyEntries|StringSplitOptions.TrimEntries)
+            .Contains(tag,StringComparer.OrdinalIgnoreCase);
+    }
+
+    private static void ReconcileGeneratedTags(SqliteConnection db,SqliteTransaction tx,long[] faceIds)
+    {
+        using var find=Command(db,tx,"""
+            SELECT g.image_id,g.tag_key,g.tag FROM face_generated_tags g
+            WHERE g.image_id IN (SELECT image_id FROM face_observations WHERE id IN (SELECT value FROM json_each($faces)))
+              AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=g.image_id)
+              AND NOT EXISTS(SELECT 1 FROM face_observations f JOIN face_people p ON p.id=f.person_id
+                  WHERE f.image_id=g.image_id AND p.tag_key=g.tag_key AND f.assignment_state IN(1,2))
+            """,("$faces",System.Text.Json.JsonSerializer.Serialize(faceIds)));
+        var obsolete=new List<(long Image,string Key,string Tag)>();
+        using(var rows=find.ExecuteReader())while(rows.Read())obsolete.Add((rows.GetInt64(0),rows.GetString(1),rows.GetString(2)));
+        foreach(var (image,key,tag) in obsolete)
+        {
+            TagCatalogOperations.QueueTagEdits(db,tx,new[]{(ImageId:image,Edits:(IReadOnlyList<(string Tag,bool Remove)>)new[]{(tag,true)})});
+            using var remove=Command(db,tx,"DELETE FROM face_generated_tags WHERE image_id=$id AND tag_key=$key",("$id",image),("$key",key));
+            remove.ExecuteNonQuery();
+        }
+    }
+
+    // Explicit deletion in the tag editor revokes the corresponding face
+    // assignments in the SAME transaction as the local tag projection.
+    // Other people in the photo are untouched and rejected references are
+    // retained so regrouping cannot immediately restore the same assignment.
+    internal static void RemoveTagAssignments(SqliteConnection db,SqliteTransaction tx,long image,string tag,HashSet<long> affected)
+    {
+        using var find=Command(db,tx,"""
+            SELECT f.id,f.person_id FROM face_observations f JOIN face_people p ON p.id=f.person_id
+            WHERE f.image_id=$id AND p.tag_key=$key AND f.assignment_state!=3
+            """,("$id",image),("$key",tag.ToUpperInvariant()));
+        var rows=new List<(long Face,long Person)>();
+        using(var reader=find.ExecuteReader())while(reader.Read())rows.Add((reader.GetInt64(0),reader.GetInt64(1)));
+        foreach(var (face,person) in rows)
+        {
+            using var create=Command(db,tx,"INSERT INTO face_people(tag_key,tag) VALUES(NULL,NULL) RETURNING id");
+            var unknown=Convert.ToInt64(create.ExecuteScalar());
+            using var reject=Command(db,tx,"INSERT OR IGNORE INTO face_rejected_assignments VALUES($face,$person)",
+                ("$face",face),("$person",person));
+            reject.ExecuteNonQuery();
+            using var update=Command(db,tx,"UPDATE face_observations SET person_id=$person,assignment_state=2 WHERE id=$face",
+                ("$person",unknown),("$face",face));
+            update.ExecuteNonQuery();
+            EnsureIndexed(db,tx,face);
+            affected.Add(person);affected.Add(unknown);
+        }
     }
 
     private static void EnsureIndexed(SqliteConnection db,SqliteTransaction tx,long faceId)

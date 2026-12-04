@@ -319,8 +319,11 @@ public class TagCatalogOperations
     {
         using var db = _database.OpenConnection();
         using var tx = db.BeginTransaction();
-        var count = QueueTagEdits(db,tx,editsByImage,ownerKey,personTags);
+        var affected=new HashSet<long>();
+        var count = QueueTagEdits(db,tx,editsByImage,ownerKey,personTags,manualFaces:affected);
+        if(affected.Count>0)FaceRegrouping.InvalidateSuggestions(db,tx);
         tx.Commit();
+        if(affected.Count>0)_database.NotifyFaceMembershipCommitted(affected.ToArray());
         return count;
     }
 
@@ -329,7 +332,7 @@ public class TagCatalogOperations
 
     internal static int QueueTagEdits(SqliteConnection db,SqliteTransaction tx,
         IReadOnlyList<(long ImageId,IReadOnlyList<(string Tag,bool Remove)> Edits)> editsByImage,
-        string? ownerKey=null,IReadOnlyCollection<string>? personTags=null)
+        string? ownerKey=null,IReadOnlyCollection<string>? personTags=null,HashSet<long>? manualFaces=null)
     {
         var count = 0;
         foreach (var (id, edits) in editsByImage)
@@ -357,6 +360,17 @@ public class TagCatalogOperations
             var tags = words.Split(new[] { '\n', '\r' },
                 StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
                 .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            if(manualFaces is not null)
+            {
+                // Both an explicit manual add and a remove supersede exclusive
+                // face provenance. Only a remove revokes observations.
+                using var provenance=db.CreateCommand();provenance.Transaction=tx;
+                provenance.CommandText="DELETE FROM face_generated_tags WHERE image_id=$id AND tag_key=$key";
+                provenance.Parameters.AddWithValue("$id",id);
+                provenance.Parameters.AddWithValue("$key",tag.ToUpperInvariant());
+                provenance.ExecuteNonQuery();
+                if(remove)FacePersonOperations.RemoveTagAssignments(db,tx,id,tag,manualFaces);
+            }
             var changed = remove
                 ? tags.RemoveAll(t => t.Equals(tag, StringComparison.OrdinalIgnoreCase)) > 0
                 : !tags.Contains(tag, StringComparer.OrdinalIgnoreCase);
@@ -821,6 +835,21 @@ public class TagCatalogOperations
     // contiguous substring of a distinct stored tag. Token-prefix FTS
     // cannot supply complete candidates for arbitrary infixes, accents
     // or punctuation. Read only the local keyword projection, never files.
+    public HashSet<string> GetFaceAssignedTagsForSelection(IReadOnlyCollection<long> ids,CancellationToken token=default)
+    {
+        using var db=_database.OpenConnection();using var cmd=db.CreateCommand();
+        cmd.CommandText="""
+            SELECT DISTINCT p.tag FROM face_observations f JOIN face_people p ON p.id=f.person_id
+            WHERE f.image_id IN (SELECT value FROM json_each($ids)) AND f.assignment_state IN(1,2)
+              AND p.tag IS NOT NULL AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=f.image_id)
+            """;
+        cmd.Parameters.AddWithValue("$ids",System.Text.Json.JsonSerializer.Serialize(ids));
+        var result=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        using var rows=cmd.ExecuteReader();
+        while(rows.Read()){token.ThrowIfCancellationRequested();result.Add(rows.GetString(0));}
+        return result;
+    }
+
     public HashSet<long> SearchImageIds(string text)
         => SearchImageIdsCancelable(text, CancellationToken.None);
 

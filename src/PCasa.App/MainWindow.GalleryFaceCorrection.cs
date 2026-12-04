@@ -79,6 +79,7 @@ public partial class MainWindow
             await ApplyTagFilterAsync(preserveFaceAnchor:true);
             if(_peopleRegister is not null)await _peopleRegister.RefreshAsync();
         }
+        if(_sidebarMode=="Tags")await RefreshTagSidebarAsync();
     }
 
     private async Task CorrectGalleryFacesAsync(long[] images,long[] people,bool ignoredOnly=false,bool pendingOnly=false,bool allImages=false,
@@ -131,13 +132,13 @@ public partial class MainWindow
 internal sealed class GalleryFaceCorrectionWindow : Window
 {
     internal enum Decision { Confirm,Reject,Ignore,Assign,Restore }
-    private const int PageSize=48;
+    private const int PageSize=16;
     private readonly LocalDatabase _database;
     private readonly long[] _images,_people;
     private readonly bool _byFamily;
     private readonly bool _ignoredOnly,_pendingOnly,_allImages,_reviewOnly;
     private readonly Dictionary<long,FacePersonOperations.Selection> _selection=new();
-    private readonly UniformGrid _tiles=new(){Columns=6,Rows=8};
+    private readonly UniformGrid _tiles=new(){Columns=4,Rows=4};
     private readonly Button _previous=new(){Content="‹",Width=36,IsEnabled=false};
     private readonly Button _next=new(){Content="›",Width=36,IsEnabled=false};
     private readonly TextBlock _count=new(){VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(8,0,0,0)};
@@ -157,7 +158,7 @@ internal sealed class GalleryFaceCorrectionWindow : Window
     {
         _database=database;_images=images;_people=people;_byFamily=byFamily;_ignoredOnly=ignoredOnly;_pendingOnly=pendingOnly;_allImages=allImages;_reviewOnly=reviewOnly;
         Title=ignoredOnly?UiLanguage.T("Ignorierte Gesichter wiederherstellen"):UiLanguage.T("Gesichter korrigieren");
-        Width=760;Height=740;MinWidth=650;MinHeight=450;
+        Width=860;Height=820;MinWidth=650;MinHeight=550;
         WindowStartupLocation=WindowStartupLocation.CenterOwner;ShowInTaskbar=false;
         SetResourceReference(BackgroundProperty,"PcasaPanelBrush");
         SetResourceReference(ForegroundProperty,"PcasaTextBrush");
@@ -222,6 +223,55 @@ internal sealed class GalleryFaceCorrectionWindow : Window
         DialogResult=true;
     }
 
+    private void ShowOriginal(FacePersonOperations.Face face)
+    {
+        var window=new Window{Owner=this,Title=Title,Width=1000,Height=760,
+            WindowStartupLocation=WindowStartupLocation.CenterOwner,ShowInTaskbar=false};
+        window.SetResourceReference(BackgroundProperty,"PcasaPanelBrush");
+        var root=new Grid{Margin=new Thickness(8)};
+        var photo=new Image{Stretch=Stretch.Uniform};
+        var overlay=new Canvas{IsHitTestVisible=false};
+        var marker=new System.Windows.Shapes.Rectangle{Stroke=Brushes.OrangeRed,StrokeThickness=3};
+        overlay.Children.Add(marker);root.Children.Add(photo);root.Children.Add(overlay);
+        window.Content=root;
+        using var cancel=new CancellationTokenSource();
+        void Position()
+        {
+            if(photo.Source is not BitmapSource bitmap||root.ActualWidth<=0||root.ActualHeight<=0)return;
+            var scale=Math.Min(root.ActualWidth/bitmap.PixelWidth,root.ActualHeight/bitmap.PixelHeight);
+            var w=bitmap.PixelWidth*scale;var h=bitmap.PixelHeight*scale;
+            Canvas.SetLeft(marker,(root.ActualWidth-w)/2+face.X*w);
+            Canvas.SetTop(marker,(root.ActualHeight-h)/2+face.Y*h);
+            marker.Width=face.Width*w;marker.Height=face.Height*h;
+        }
+        root.SizeChanged+=(_,_)=>Position();
+        window.Closed+=(_,_)=>cancel.Cancel();
+        window.Loaded+=async (_,_)=>
+        {
+            try
+            {
+                var token=cancel.Token;
+                var loaded=await Task.Run(()=>
+                {
+                    var info=new PhotoViewerImageRepository(_database).Get(face.ImageId)
+                        ??throw new InvalidOperationException("Image not in catalog.");
+                    var result=PhotoViewerImageLoader.LoadVerified(info,4096,token);
+                    if(info.ContentFingerprint is not null&&!info.ContentFingerprint.AsSpan().SequenceEqual(result.Hash))
+                        throw new InvalidOperationException("Image content changed.");
+                    return result.Bitmap;
+                },token);
+                if(!token.IsCancellationRequested){photo.Source=loaded;Position();}
+            }
+            catch(OperationCanceledException){}
+            catch(Exception ex)
+            {
+                PCasaDiagnostics.Write("Face.CorrectionOriginal",ex);
+                if(window.IsVisible)PcasaDialog.Show(window,UiLanguage.T("Bild konnte nicht geladen werden."),"PCasa",MessageBoxButton.OK,MessageBoxImage.Warning);
+            }
+        };
+        window.ShowDialog();
+    }
+
     private void Sync()
     {
         _count.Text=_selection.Count.ToString("N0");
@@ -240,7 +290,9 @@ internal sealed class GalleryFaceCorrectionWindow : Window
             {
                 var faces=new FacePersonOperations(_database).SelectedFaces(_images,_people,after,PageSize+1,token,ignoredOnly:_ignoredOnly,pendingOnly:_pendingOnly,allImages:_allImages,reviewOnly:_reviewOnly);
                 using var previews=new FacePreviewReader(_database);
-                var result=new List<(FacePersonOperations.Face Face,BitmapSource? Preview)>();
+                var names=new FacePersonFilter(_database).Names(faces.Where(f=>f.PersonId.HasValue)
+                    .Select(f=>f.PersonId!.Value).Distinct().ToArray(),token);
+                var result=new List<(FacePersonOperations.Face Face,BitmapSource? Preview,string Name)>();
                 foreach(var face in faces.Take(PageSize))
                 {
                     token.ThrowIfCancellationRequested();
@@ -248,7 +300,7 @@ internal sealed class GalleryFaceCorrectionWindow : Window
                     try{preview=previews.Load(face.ImageId,face.X,face.Y,face.Width,face.Height,token);}
                     catch(OperationCanceledException){throw;}
                     catch(Exception ex){PCasaDiagnostics.Write("Face.CorrectionCrop",ex);}
-                    result.Add((face,preview));
+                    result.Add((face,preview,face.PersonId is long person?names.GetValueOrDefault(person,"?"):"?"));
                 }
                 return (Rows:result,More:faces.Count>PageSize);
             },token);
@@ -257,13 +309,27 @@ internal sealed class GalleryFaceCorrectionWindow : Window
                 _pageStarts.RemoveRange(pageNumber+1,_pageStarts.Count-pageNumber-1);
             if(page.More&&page.Rows.Count>0)_pageStarts.Add(page.Rows[^1].Face.Id);
             _previous.IsEnabled=_page>0;_next.IsEnabled=page.More;
-            foreach(var (face,preview) in page.Rows)
+            foreach(var (face,preview,name) in page.Rows)
             {
-                var content=new StackPanel();
-                if(preview is not null)content.Children.Add(new Image{Source=preview,Height=46,Stretch=Stretch.Uniform});
-                else content.Children.Add(new TextBlock{Text="👤",FontSize=22,Height=46,TextAlignment=TextAlignment.Center});
-                content.Children.Add(new TextBlock{Text=face.State==FaceAssignmentState.Ignored?"–":face.State==FaceAssignmentState.Automatic?"?":"✓",TextAlignment=TextAlignment.Center});
-                var tile=new ToggleButton{Content=content,IsEnabled=preview is not null,Margin=new Thickness(2),IsChecked=_selection.ContainsKey(face.Id)};
+                var content=new Grid();
+                content.RowDefinitions.Add(new RowDefinition{Height=new GridLength(1,GridUnitType.Star)});
+                content.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});
+                if(preview is not null)content.Children.Add(new Image{Source=preview,Stretch=Stretch.Uniform});
+                else content.Children.Add(new TextBlock{Text="👤",FontSize=28,TextAlignment=TextAlignment.Center,VerticalAlignment=VerticalAlignment.Center});
+                var label=new TextBlock{Text=(face.State==FaceAssignmentState.Ignored?"– ":face.State==FaceAssignmentState.Automatic?"? ":"✓ ")+name,
+                    TextAlignment=TextAlignment.Center,TextTrimming=TextTrimming.CharacterEllipsis};
+                Grid.SetRow(label,1);content.Children.Add(label);
+                var tile=new ToggleButton{Content=content,Margin=new Thickness(3),Padding=new Thickness(3),
+                    HorizontalContentAlignment=HorizontalAlignment.Stretch,VerticalContentAlignment=VerticalAlignment.Stretch,IsChecked=_selection.ContainsKey(face.Id)};
+                bool? beforeClick=tile.IsChecked;
+                tile.PreviewMouseLeftButtonDown+=(_,e)=>
+                {
+                    if(e.ClickCount==1){beforeClick=tile.IsChecked;return;}
+                    if(e.ClickCount!=2)return;
+                    e.Handled=true;
+                    tile.IsChecked=beforeClick;
+                    ShowOriginal(face);
+                };
                 tile.Checked+=(_,_)=>{_selection[face.Id]=new(face.Id,face.PersonId,face.State);Sync();};
                 tile.Unchecked+=(_,_)=>{_selection.Remove(face.Id);Sync();};
                 _tiles.Children.Add(tile);

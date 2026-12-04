@@ -1670,7 +1670,7 @@ public partial class MainWindow
         _peopleSelectionBeforeViewer=null;
         if(!_peopleWorkspace)_=RefreshPersonViewAsync();
         else if(_peopleRegister is not null)_=RestorePersonTabsAfterViewerAsync(_peopleSelectionTask,_peopleSelectionVersion);
-        EmptyPanel.Visibility=_displayedBrowseIndex.Count==0&&BrowseSurface.EmptyNavigationFolderId is null?Visibility.Visible:Visibility.Collapsed;
+        EmptyPanel.Visibility=!_peopleWorkspace&&_displayedBrowseIndex.Count==0&&BrowseSurface.EmptyNavigationFolderId is null?Visibility.Visible:Visibility.Collapsed;
 
         // The return location and focus belong to IMAGE IDs, not to the
         // ordinal/pixel position they had before new scan results arrived.
@@ -1748,7 +1748,7 @@ public partial class MainWindow
             var valid=_displayedBrowseIndex.Select(x=>x.ImageId).ToHashSet();
             _selectedImageIds.Clear();_selectedImageIds.UnionWith(selection.Where(valid.Contains));
             ApplyGallerySelection();
-            EmptyPanel.Visibility=_displayedBrowseIndex.Count==0&&BrowseSurface.EmptyNavigationFolderId is null
+            EmptyPanel.Visibility=!_peopleWorkspace&&_displayedBrowseIndex.Count==0&&BrowseSurface.EmptyNavigationFolderId is null
                 ?Visibility.Visible:Visibility.Collapsed;
         }
         catch(OperationCanceledException){}

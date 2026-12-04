@@ -129,7 +129,7 @@ internal static class FacePersonOperationsTests
             cmd.CommandText="SELECT COUNT(*) FROM pending_tag_edits WHERE image_id=1 AND tag='Anna' AND desired_present=1";
             Check(Convert.ToInt32(cmd.ExecuteScalar())==1,"Confirmed face queues durable tag");
             // Isolate remaining legacy operations assertions.
-            cmd.CommandText="DELETE FROM pending_tag_edits; UPDATE image_tags SET keywords='Existing' WHERE image_id=1";
+            cmd.CommandText="DELETE FROM pending_tag_edits; DELETE FROM face_generated_tags; UPDATE image_tags SET keywords='Existing' WHERE image_id=1";
             cmd.ExecuteNonQuery();
         }
         ops.Reject(new[]{Sel(faces[1])});
@@ -252,6 +252,25 @@ internal static class FacePersonOperationsTests
             "Exact ordinary tag statistics independent of recognition");
         Check(filter.Page("A",false,0,includeRegisteredWithoutFaces:true,registryOnly:true).Single().PersonId==named,
             "Register uses same alphabetical directory");
+        // A legacy/manual tag must remain when a face is corrected. A
+        // newly generated keyword has exclusive provenance and disappears.
+        var generated=fresh.Register("Generated person");
+        var corrected=new FacePersonOperations(db,tagConfirmed:true);
+        corrected.Assign(new[]{Sel(fresh.ImageFaces(4).Single())},generated);
+        Check(tagService.GetKeywordsForSelection(new[]{4L})[4].Contains("Generated person"),"Face adds keyword");
+        corrected.Assign(new[]{Sel(fresh.ImageFaces(4).Single())},named);
+        Check(!tagService.GetKeywordsForSelection(new[]{4L})[4].Contains("Generated person"),"Correction removes exclusively face-generated keyword");
+        corrected.Assign(new[]{Sel(fresh.ImageFaces(2).Single())},generated);
+        Check(tagService.GetKeywordsForSelection(new[]{2L})[2].Contains("Anna Meyer"),"Manual legacy keyword preserved during correction");
+        tagService.QueueTagEdits(new[]{2L},new[]{("Generated person",true)});
+        Check(!filter.ImageIds(new[]{generated},includePersonTags:true).Contains(2)&&fresh.ImageFaces(2).Single().PersonId!=generated,
+            "Explicit tag removal revokes recognized membership");
+        fresh.Assign(new[]{Sel(fresh.ImageFaces(2).Single())},named);
+        using(var c=db.OpenConnection())using(var cmd=c.CreateCommand())
+        {
+            cmd.CommandText="DELETE FROM face_people WHERE tag_key='GENERATED PERSON'; DELETE FROM face_generated_tags; DELETE FROM pending_tag_edits; DELETE FROM image_tags WHERE image_id=4;";
+            cmd.ExecuteNonQuery();
+        }
         catalog.SetFolderEnabled(owner,root,false);
         Check(register.Read(named)!.TaggedImages==1&&register.Read(named)!.RecognizedImages==0,
             "Register and tagged photos survive face exclusion");

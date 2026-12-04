@@ -38,6 +38,13 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
             -- future matching observations remain attached to that identity.
             CREATE TABLE IF NOT EXISTS face_ignored_people (
                 person_id INTEGER PRIMARY KEY REFERENCES face_people(id) ON DELETE CASCADE);
+            -- Only keywords whose initial insertion was performed by face
+            -- confirmation are exclusively face-owned. Legacy tags have no
+            -- reliable provenance and must never be retroactively claimed.
+            CREATE TABLE IF NOT EXISTS face_generated_tags (
+                image_id INTEGER NOT NULL REFERENCES images(id) ON DELETE CASCADE,
+                tag_key TEXT NOT NULL, tag TEXT NOT NULL,
+                PRIMARY KEY(image_id,tag_key));
             CREATE TABLE IF NOT EXISTS face_analysis (
                 image_id INTEGER PRIMARY KEY REFERENCES images(id) ON DELETE CASCADE,
                 model_key TEXT NOT NULL,

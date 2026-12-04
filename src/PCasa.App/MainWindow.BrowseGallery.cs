@@ -521,7 +521,7 @@ public partial class MainWindow
             _ = RefreshPendingTagDotsAsync();
         _lastCatalogImageCount = imageCount;
         UpdateFolderImageTotal();
-        EmptyPanel.Visibility = !_viewerOpen && imageCount == 0 ? Visibility.Visible : Visibility.Collapsed;
+        EmptyPanel.Visibility = !_viewerOpen && !_peopleWorkspace && imageCount == 0 ? Visibility.Visible : Visibility.Collapsed;
         // Publish the committed catalog BEFORE scheduling cache repair.
         // A P3/P4 missing-thumbnail rebuild can be held by a running NAS
         // scan indefinitely. Neither the folder tree nor the initial image
@@ -846,7 +846,7 @@ public partial class MainWindow
             UpdateGalleryInformation();
             UpdateComparisonButtons();
             _ = UpdateSidebarContentAsync();
-            EmptyPanel.Visibility = _viewerOpen ? Visibility.Collapsed : Visibility.Visible;
+            EmptyPanel.Visibility = _viewerOpen || _peopleWorkspace ? Visibility.Collapsed : Visibility.Visible;
             StatusText.Text = UiLanguage.T("0 Bilder");
             RestorePendingGalleryAnchor();
             PublishStartupGalleryOnce();
@@ -1004,7 +1004,7 @@ public partial class MainWindow
 
         BrowseSurface.SetThumbnailWidth(_appearance.ThumbnailWidth);
         BrowseSurface.SetSelection(_selectedImageIds);
-        EmptyPanel.Visibility = !_viewerOpen && !EmptyFaceReview && _displayedBrowseIndex.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        EmptyPanel.Visibility = !_viewerOpen && !_peopleWorkspace && !EmptyFaceReview && _displayedBrowseIndex.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
 
         await Dispatcher.InvokeAsync(
             () =>
@@ -1805,7 +1805,7 @@ public partial class MainWindow
             previous != photoFolderId)
         {
             BrowseSurface.SetEmptyNavigationFolder(null);
-            EmptyPanel.Visibility = !_viewerOpen && !EmptyFaceReview && _displayedBrowseIndex.Count == 0
+            EmptyPanel.Visibility = !_viewerOpen && !_peopleWorkspace && !EmptyFaceReview && _displayedBrowseIndex.Count == 0
                 ? Visibility.Visible : Visibility.Collapsed;
         }
 

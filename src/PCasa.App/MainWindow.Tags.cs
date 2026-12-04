@@ -320,7 +320,7 @@ public partial class MainWindow
         BrowseSurface.SetFilteredCounts(_peopleWorkspace||query.Length>0||AttributeFilterActive||DateFilterActive||_gpsAreaFilterIds is not null);
         if(preserveFaceAnchor&&!projectionChanged)
         {
-            EmptyPanel.Visibility=!_viewerOpen&&!EmptyFaceReview&&desired.Count==0&&BrowseSurface.EmptyNavigationFolderId is null
+            EmptyPanel.Visibility=!_viewerOpen&&!_peopleWorkspace&&!EmptyFaceReview&&desired.Count==0&&BrowseSurface.EmptyNavigationFolderId is null
                 ?Visibility.Visible:Visibility.Collapsed;
             // The same image IDs can be displayed in normal filtering and
             // face review. Refresh the visibility mask even in that case.
@@ -341,7 +341,7 @@ public partial class MainWindow
         // gallery mask; it never mutates the user's folder expansion state.
         UpdateGalleryFolderVisibility(preserveGalleryAnchor: false);
         BrowseSurface.SetSelection(_selectedImageIds);
-        EmptyPanel.Visibility = !_viewerOpen && !EmptyFaceReview && desired.Count == 0 &&
+        EmptyPanel.Visibility = !_viewerOpen && !_peopleWorkspace && !EmptyFaceReview && desired.Count == 0 &&
             BrowseSurface.EmptyNavigationFolderId is null
                 ? Visibility.Visible : Visibility.Collapsed;
         EmptyPanelHeading.Text = query.Length == 0 && !AttributeFilterActive && !DateFilterActive
@@ -434,13 +434,15 @@ public partial class MainWindow
                 token.ThrowIfCancellationRequested();
                 var repository = new ImageTagRepository(_database);
                 var original=repository.GetKeywordsForSelection(selected,token);
-                return (Original: original, PersonTags: new PersonTagOperations(_database).ReadTags());
+                return (Original: original, PersonTags: new PersonTagOperations(_database).ReadTags(),
+                    FaceTags: repository.GetFaceAssignedTagsForSelection(selected,token));
             }, () => revision == _tagSidebarRefreshVersion,
                 cancellationToken:readCancellation.Token);
             if (revision != _tagSidebarRefreshVersion || _sidebarMode != "Tags") return;
             _tagSidebarCountImageIds = selected.OrderBy(id => id).ToArray();
             _tagSidebarOriginalTags = counts.Original;
             _personTagKeys = counts.PersonTags;
+            _faceAssignedTagKeys = counts.FaceTags;
             if(IsPersonTag(TagEntryBox.Text.Trim()))TagPersonCheckBox.IsChecked=true;
             RenderTagRows();
         }
@@ -511,7 +513,7 @@ public partial class MainWindow
                 Tag = "person-tag",
                 Content = new TextBlock
                 {
-                    Text = IsPersonTag(pair.Key) ? "👤" : "🏷",
+                    Text = _faceAssignedTagKeys.Contains(pair.Key) ? "☻" : IsPersonTag(pair.Key) ? "👤" : "🏷",
                     FontFamily = new System.Windows.Media.FontFamily("Segoe UI Symbol"),
                     FontSize = 14
                 },
@@ -908,6 +910,7 @@ public partial class MainWindow
 
     private readonly TagEditDraft _tagDraft = new();
     private IReadOnlySet<string> _personTagKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    private IReadOnlySet<string> _faceAssignedTagKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _draftPersonTags = new(StringComparer.OrdinalIgnoreCase);
     private bool _personTagMutation;
 
@@ -1137,8 +1140,10 @@ public partial class MainWindow
         StatusText.Text = UiLanguage.Format("Tag-Paket: {0} Änderungen lokal gesichert · Dateien folgen", changes);
         await RefreshTagSidebarAsync();
         if (_browseInitialized && _browsePageCache is not null &&
-            !string.IsNullOrWhiteSpace(TagSearchBox.Text))
+            (_peopleWorkspace || _personFilterIds.Count>0 || !string.IsNullOrWhiteSpace(TagSearchBox.Text)))
             await ApplyTagFilterAsync();
+        if(_peopleWorkspace&&_peopleRegister is not null)await _peopleRegister.RefreshAsync();
+        _=AdmitFaceRegroupAsync();
         _ = RefreshPendingTagDotsAsync();
     }
 
