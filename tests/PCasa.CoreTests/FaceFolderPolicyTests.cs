@@ -168,18 +168,35 @@ internal static class FaceFolderPolicyTests
         using(var c=db.OpenConnection())
             Check(Count(c,"face_analysis")==0&&Count(c,"images")==4,
                 "Accepted face rule removes only analysis, never images");
+        // The earlier inheritance test explicitly enabled Album/Keep.
+        // Its last image was deleted, but its rule deliberately survives.
+        // First verify the disabled-directory exception with that rule
+        // still present, then test a catalog with no enabled rules at all.
         var revisionBeforeManualAnalysis=faces.ReadPolicy().Revision;
+        Check(faces.ReadPolicy().IsEnabled(exception)&&!faces.ReadPolicy().IsEnabled(disabled),
+            "Empty child retains its explicit rule");
         await using(var scheduler=new PCasaScheduler())
         {
             scheduler.EnableDurablePackages(db);
             var jobs=new FaceAnalysisScheduler(scheduler,faces,inference);
             await jobs.EnqueueSelectedAsync(new[]{2L},allowDisabledFolder:true).WaitAsync(TimeSpan.FromSeconds(10));
-            Check(inference.Calls==4&&faces.ReadPolicy().Revision==revisionBeforeManualAnalysis&&!faces.ReadPolicy().HasEnabledRules,
-                "Explicit selected-image exception does not enable its directory");
+            Check(inference.Calls==4,"Explicit disabled-folder selection runs inference");
+            Check(faces.ReadPolicy().Revision==revisionBeforeManualAnalysis&&!faces.ReadPolicy().IsEnabled(disabled)&&faces.ReadPolicy().IsEnabled(exception),
+                "Explicit selected-image exception does not change any folder rule");
             Check(new FacePersonOperations(db).ImageFaces(2).Count==2,"Manual disabled-folder result is visible");
             Check(faces.Pending(0,64).Count==0,"Manual exception never enables automatic admission");
             faces.SetFolderEnabled(id,disabled,false);
             Check(new FacePersonOperations(db).ImageFaces(2).Count==2,"Manual result survives disabled-folder cleanup");
+            faces.SetFolderEnabled(id,exception,false);
+            var allDisabled=faces.ReadPolicy();
+            Check(!allDisabled.HasEnabledRules,"All explicit enabled rules are now disabled");
+            await jobs.EnqueueSelectedAsync(new[]{5L},allowDisabledFolder:true).WaitAsync(TimeSpan.FromSeconds(10));
+            Check(inference.Calls==5,"Explicit selection works even with no enabled folder rules");
+            Check(faces.ReadPolicy().Revision==allDisabled.Revision&&!faces.ReadPolicy().HasEnabledRules,
+                "Manual analysis never changes the folder policy");
+            Check(new FacePersonOperations(db).ImageFaces(5).Count==2&&faces.Pending(0,64).Count==0,
+                "Manual results are published without automatic admission");
+            Check(new FacePersonOperations(db).ImageFaces(2).Count==2,"Previous manual result survived all-folder disable");
         }
     }
 
