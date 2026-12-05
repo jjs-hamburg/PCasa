@@ -289,7 +289,6 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
             SELECT f.id,f.image_id,f.person_id,f.assignment_state,f.x,f.y,f.width,f.height
             FROM face_observations f
             WHERE f.id>$after AND ($allImages=1 OR f.image_id IN (SELECT value FROM json_each($images)))
-              AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=f.image_id)
               AND ($photo=1 OR (
                 ($pending=0 OR (f.assignment_state=0 AND EXISTS(SELECT 1 FROM face_people p WHERE p.id=f.person_id AND p.tag_key IS NOT NULL)))
                 AND ($review=0 OR f.assignment_state=0 OR EXISTS(SELECT 1 FROM face_people p WHERE p.id=f.person_id AND p.tag_key IS NULL))
