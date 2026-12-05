@@ -611,8 +611,12 @@ public partial class MainWindow
     private async Task ChoosePersonTitleImageAsync(long personId,string name)
     {
         if(CurrentPersonViewId!=personId)return;
-        var picker=new PersonPortraitPickerWindow(_database,personId,name){Owner=this};
-        if(picker.ShowDialog()==true&&picker.SelectedImageId is long imageId&&CurrentPersonViewId==personId)
+        var picker=new PersonPortraitPickerWindow(_database,personId,name,CommitFaceCorrectionAsync){Owner=this};
+        BeginFaceCorrection();
+        bool accepted=false;
+        try{accepted=picker.ShowDialog()==true;}
+        finally{await EndFaceCorrectionAsync(picker.Changed);}
+        if(accepted&&picker.SelectedImageId is long imageId&&CurrentPersonViewId==personId)
             await SetPersonTitleImageAsync(personId,imageId);
     }
 

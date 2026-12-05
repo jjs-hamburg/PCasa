@@ -99,6 +99,12 @@ public partial class MainWindow
         }
 
         _peopleSelectionBeforeViewer=_peopleWorkspace?_selectedImageIds.ToArray():null;
+        if(_peopleWorkspace)
+        {
+            _peopleRegister?.SuspendForViewer();
+            _peopleViewerMembershipRevision=Interlocked.Read(ref _faceMembershipRevision);
+            _peopleViewerLeftWidth=FolderSidebarColumn.ActualWidth>=170?FolderSidebarColumn.ActualWidth:null;
+        }
         _viewerFaceReviewBounds=FaceReviewActive||_manualFaceReviewImages is not null?BrowseSurface.CaptureReviewBounds():null;
         _gpsSelectionBeforeViewer =
             _sidebarMode == "GPS" && _appearance.ShowGpsFilmstrip
@@ -1635,7 +1641,10 @@ public partial class MainWindow
         ThumbnailSizeToolbar.Visibility = Visibility.Visible;
         ThumbnailSpacingToolbar.Visibility = Visibility.Visible;
         // Restore the gallery's own persisted folder-pane preference.
+        if(_peopleViewerLeftWidth is double savedWidth)_appearance.FolderSidebarWidth=savedWidth;
+        _peopleViewerLeftWidth=null;
         UpdateWorkspaceLayoutPreservingGallery();
+        if(_peopleWorkspace)_peopleRegister?.RestoreFromViewer();
         UpdateComparisonButtons();
         SetViewerBitmap(null);
         SetViewerQualityMessage(null);
@@ -1724,12 +1733,14 @@ public partial class MainWindow
         }), DispatcherPriority.Loaded);
     }
 
+    private double? _peopleViewerLeftWidth;
+    private long _peopleViewerMembershipRevision;
     private async Task RestorePersonTabsAfterViewerAsync(Task selection,long version)
     {
         try
         {
             await selection;
-            if(!_viewerOpen&&_peopleWorkspace&&version==_peopleSelectionVersion)
+            if(!_viewerOpen&&_peopleWorkspace&&version==_peopleSelectionVersion&&!FaceReviewActive)
             {
                 _loadingPersonViewId=null;
                 await RefreshPersonViewAsync();
@@ -1744,8 +1755,12 @@ public partial class MainWindow
         {
             if(!_peopleWorkspace||_peopleRegister is null)return;
             var version=++_peopleSelectionVersion;
-            _personFilterIds.Clear();_personFilterIds.UnionWith(_peopleRegister.Selection);
-            await ApplyTagFilterAsync(preserveFaceAnchor:true);
+            var current=_peopleRegister.Selection.ToArray();
+            if(!_personFilterIds.SetEquals(current)||_peopleViewerMembershipRevision!=Interlocked.Read(ref _faceMembershipRevision))
+            {
+                _personFilterIds.Clear();_personFilterIds.UnionWith(current);
+                await ApplyTagFilterAsync(preserveFaceAnchor:true);
+            }
             if(_viewerOpen||!_peopleWorkspace||version!=_peopleSelectionVersion)return;
             var valid=_displayedBrowseIndex.Select(x=>x.ImageId).ToHashSet();
             _selectedImageIds.Clear();_selectedImageIds.UnionWith(selection.Where(valid.Contains));

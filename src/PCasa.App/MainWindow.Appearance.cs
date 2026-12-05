@@ -28,6 +28,8 @@ public partial class MainWindow
         public bool GallerySortDescending { get; set; }
         public string GalleryAttributeFilter { get; set; } = "None";
         public bool GalleryAttributeFilterInverted { get; set; }
+        public string FaceReviewSort { get; set; } = "Count";
+        public bool FaceReviewDescending { get; set; } = true;
         public bool PersonIndexByFamilyName { get; set; }
         // New profiles show confirmed checks by default. An existing saved
         // explicit Problems/None selection is always respected.

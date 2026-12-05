@@ -104,11 +104,11 @@ public sealed class FacePersonFilter(LocalDatabase database)
     }
 
     public IReadOnlyList<Tile> Page(string letter,bool byFamily,int offset,CancellationToken token=default,
-        bool includeRegisteredWithoutFaces=false,bool registryOnly=false,bool pendingOnly=false,bool ignoredPeopleOnly=false,bool reviewQueue=false,int limit=PageSize)
+        bool includeRegisteredWithoutFaces=false,bool registryOnly=false,bool pendingOnly=false,bool ignoredPeopleOnly=false,bool reviewQueue=false,int limit=PageSize,string reviewSort="Default",bool descending=true)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limit);
         if(reviewQueue&&letter=="?"&&!ignoredPeopleOnly)
-            return ReviewPage(offset,token,limit);
+            return ReviewPage(offset,token,limit,reviewSort,descending);
         ArgumentOutOfRangeException.ThrowIfNegative(offset);
         token.ThrowIfCancellationRequested();
         using var db=database.OpenConnection();
@@ -174,31 +174,40 @@ public sealed class FacePersonFilter(LocalDatabase database)
     // The question-mark work queue contains both unnamed identities and
     // pending suggestions for named identities. Known name rows remain
     // available for ordinary filtering, but review never includes tag-only photos.
-    private IReadOnlyList<Tile> ReviewPage(int offset,CancellationToken token,int limit)
+    private IReadOnlyList<Tile> ReviewPage(int offset,CancellationToken token,int limit,string sort,bool descending)
     {
         using var db=database.OpenConnection();using var cmd=db.CreateCommand();
         cmd.CommandText="""
-            WITH page AS (
-                SELECT p.id,p.tag,p.tag_key FROM face_people p
+            WITH grouped AS (
+                SELECT p.id,p.tag,p.tag_key,COUNT(*) AS face_count,MAX(f.id) AS latest_face
+                FROM face_people p JOIN face_observations f ON f.person_id=p.id
                 WHERE NOT EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=p.id)
-                AND EXISTS(SELECT 1 FROM face_observations f WHERE f.person_id=p.id
                     AND (p.tag_key IS NULL OR f.assignment_state=0) AND
             """+" "+VisibleFace+"""
-                )
-                ORDER BY (p.tag_key IS NULL),p.id LIMIT $limit OFFSET $offset
+                GROUP BY p.id,p.tag,p.tag_key
+            ), page AS (
+                SELECT * FROM grouped p
+                ORDER BY $order LIMIT $limit OFFSET $offset
             )
             SELECT p.id,p.tag,COALESCE(p.tag,''),f.image_id,f.x,f.y,f.width,f.height,
-                (SELECT COUNT(DISTINCT g.image_id) FROM face_observations g WHERE g.person_id=p.id
-                    AND g.assignment_state!=3 AND (p.tag_key IS NULL OR g.assignment_state=0)
-                    AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=g.image_id)),
-                f.id,f.assignment_state
+                p.face_count,f.id,f.assignment_state
             FROM page p JOIN face_observations f ON f.id=(
                 SELECT f.id FROM face_observations f WHERE f.person_id=p.id
                     AND (p.tag_key IS NULL OR f.assignment_state=0) AND
             """+" "+VisibleFace+"""
                 ORDER BY f.detection_score DESC,f.id LIMIT 1)
-            ORDER BY (p.tag_key IS NULL),p.id
+            ORDER BY $order
             """;
+        // AUTOINCREMENT observation IDs represent insertion order, not
+        // image capture time or a later metadata-only update.
+        string direction=descending?" DESC":" ASC";
+        string order=sort switch
+        {
+            "Count"=>"p.face_count"+direction+",p.id",
+            "Recent"=>"p.latest_face"+direction+",p.id",
+            _=>"(p.tag_key IS NULL),p.id"
+        };
+        cmd.CommandText=cmd.CommandText.Replace("$order",order,StringComparison.Ordinal);
         cmd.Parameters.AddWithValue("$limit",limit);cmd.Parameters.AddWithValue("$offset",offset);
         var result=new List<Tile>();using var rows=cmd.ExecuteReader();
         while(rows.Read())
@@ -236,6 +245,16 @@ public sealed class FacePersonFilter(LocalDatabase database)
             list.Add(new(rows.GetDouble(1),rows.GetDouble(2),rows.GetDouble(3),rows.GetDouble(4),rows.GetInt64(5)!=0));
         }
         return result.ToDictionary(p=>p.Key,p=>p.Value.ToArray());
+    }
+
+    public HashSet<long> ImagesWithFaces(CancellationToken token=default)
+    {
+        using var db=database.OpenConnection();using var cmd=db.CreateCommand();
+        cmd.CommandText="SELECT DISTINCT f.image_id FROM face_observations f WHERE "+VisibleFace+
+            " AND NOT EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=f.person_id)";
+        using var rows=cmd.ExecuteReader();var ids=new HashSet<long>();
+        while(rows.Read()){token.ThrowIfCancellationRequested();ids.Add(rows.GetInt64(0));}
+        return ids;
     }
 
     public HashSet<long> AnalyzedImages(CancellationToken token=default)

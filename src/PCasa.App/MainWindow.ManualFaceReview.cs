@@ -17,7 +17,23 @@ public partial class MainWindow
     private long[]? _manualReviewOriginalSelection;
     private (long ImageId,double RelativeY)? _manualReviewOriginalAnchor;
     private bool _manualReviewPublishing,_manualFaceMutating;
-    public sealed record ManualFaceReviewRow(FacePersonOperations.Face Face,string Name);
+    public sealed record ManualFaceReviewRow(FacePersonOperations.Face Face,string Name)
+    {
+        public bool CanConfirm=>Face.PersonId.HasValue&&Face.State==FaceAssignmentState.Automatic&&Name!="?";
+        public string Label=>(Face.State is FaceAssignmentState.Confirmed or FaceAssignmentState.Corrected?"✓ ":"")+Name;
+    }
+    private IReadOnlyDictionary<long,FacePersonFilter.Bounds[]> ManualReviewBounds()
+    {
+        var ids=ManualFaceReviewList.SelectedItems.Cast<ManualFaceReviewRow>().Select(r=>r.Face.Id).ToHashSet();
+        return _manualFaceRows.Where(r=>ids.Count==0||ids.Contains(r.Face.Id)).GroupBy(r=>r.Face.ImageId).ToDictionary(g=>g.Key,
+            g=>g.Select(r=>new FacePersonFilter.Bounds(r.Face.X,r.Face.Y,r.Face.Width,r.Face.Height)).ToArray());
+    }
+    private void PublishManualReviewBounds()
+    {
+        var bounds=ManualReviewBounds();
+        BrowseSurface.SetFaceReviewBounds(bounds);
+        if(_viewerOpen){_viewerFaceReviewBounds=bounds;ApplyViewerImageLayout();}
+    }
 
     private async Task BeginManualFaceReviewAsync(HashSet<long> images)
     {
@@ -74,9 +90,7 @@ public partial class MainWindow
             ManualFaceReviewCount.Text=UiLanguage.Format("{0:N0} Bilder · {1:N0} Gesichter",scope.Count,rows.Length);
             if(_viewerOpen)
             {
-                _viewerFaceReviewBounds=rows.GroupBy(r=>r.Face.ImageId).ToDictionary(g=>g.Key,
-                    g=>g.Select(r=>new FacePersonFilter.Bounds(r.Face.X,r.Face.Y,r.Face.Width,r.Face.Height)).ToArray());
-                ApplyViewerImageLayout();
+                PublishManualReviewBounds();
             }
             else await ApplyTagFilterAsync(preserveFaceAnchor:true,cancellationToken:token);
         }
@@ -139,7 +153,9 @@ public partial class MainWindow
 
     private void ManualFaceSelection_Changed(object sender,SelectionChangedEventArgs e)
     {
-        if(_manualReviewPublishing||_manualFaceReviewImages is null||_viewerOpen)return;
+        if(_manualReviewPublishing||_manualFaceReviewImages is null)return;
+        PublishManualReviewBounds();
+        if(_viewerOpen)return;
         var rows=ManualFaceReviewList.SelectedItems.Cast<ManualFaceReviewRow>().ToArray();
         if(rows.Length==0)return;
         _selectedImageIds.Clear();_selectedImageIds.UnionWith(rows.Select(r=>r.Face.ImageId));ApplyGallerySelection();
@@ -150,14 +166,30 @@ public partial class MainWindow
 
     private void ManualFaceReview_DoubleClick(object sender,MouseButtonEventArgs e)
     {
+        for(var element=e.OriginalSource as DependencyObject;element is not null;)
+        {
+            if(element is Button)return;
+            element=element is System.Windows.Media.Visual?System.Windows.Media.VisualTreeHelper.GetParent(element):LogicalTreeHelper.GetParent(element);
+        }
         if(ManualFaceReviewList.SelectedItem is ManualFaceReviewRow row)
             BrowseSurface_ImageOpened(BrowseSurface,new BrowseImageClickedEventArgs(row.Face.ImageId,ModifierKeys.None));
     }
 
+    private async void ManualFaceConfirm_Click(object sender,RoutedEventArgs e)
+    {
+        if(sender is FrameworkElement{DataContext:ManualFaceReviewRow row}&&row.CanConfirm)
+            await ApplyManualFaceDecisionAsync(new[]{row},false,true);
+    }
     private async void ManualFaceAssign_Click(object sender,RoutedEventArgs e)
-        =>await ApplyManualFaceDecisionAsync(ManualFaceReviewList.SelectedItems.Cast<ManualFaceReviewRow>().ToArray(),false);
+    {
+        if(sender is FrameworkElement{DataContext:ManualFaceReviewRow row})
+            await ApplyManualFaceDecisionAsync(new[]{row},false);
+    }
     private async void ManualFaceIgnore_Click(object sender,RoutedEventArgs e)
-        =>await ApplyManualFaceDecisionAsync(ManualFaceReviewList.SelectedItems.Cast<ManualFaceReviewRow>().ToArray(),true);
+    {
+        if(sender is FrameworkElement{DataContext:ManualFaceReviewRow row})
+            await ApplyManualFaceDecisionAsync(new[]{row},true);
+    }
 
     private bool TrySelectManualFaceInViewer(MouseButtonEventArgs e)
     {
@@ -171,11 +203,12 @@ public partial class MainWindow
             y>=r.Face.Y&&y<=r.Face.Y+r.Face.Height).OrderBy(r=>r.Face.Width*r.Face.Height).FirstOrDefault();
         if(row is null)return false;
         e.Handled=true;CancelViewerPendingClose();
+        ManualFaceReviewList.SelectedItems.Clear();ManualFaceReviewList.SelectedItems.Add(row);
         _=ApplyManualFaceDecisionAsync(new[]{row},false);
         return true;
     }
 
-    private async Task ApplyManualFaceDecisionAsync(ManualFaceReviewRow[] rows,bool ignore)
+    private async Task ApplyManualFaceDecisionAsync(ManualFaceReviewRow[] rows,bool ignore,bool confirm=false)
     {
         if(_manualFaceMutating||rows.Length==0||_manualFaceReviewImages is null||_shutdownStarted)return;
         _manualFaceMutating=true;
@@ -184,7 +217,7 @@ public partial class MainWindow
             var selected=rows.Select(r=>new FacePersonOperations.Selection(r.Face.Id,r.Face.PersonId,r.Face.State)).ToArray();
             string? name=null,given=null,family=null;
             bool others=false;
-            if(!ignore)
+            if(!ignore&&!confirm)
             {
                 var proposal=rows.Select(r=>r.Name).Distinct().ToArray();
                 var picker=new FaceGroupNameWindow(_database,proposal.Length==1&&proposal[0]!="?"?proposal[0]:null,
@@ -195,6 +228,7 @@ public partial class MainWindow
             await RunPersonGroupMutationAsync((ops,t)=>
             {
                 if(ignore)ops.Ignore(selected,t);
+                else if(confirm)ops.Confirm(selected,t);
                 else ops.AssignNamed(selected,name!,given,family,others,t);
             });
             await RefreshManualFaceReviewAsync();

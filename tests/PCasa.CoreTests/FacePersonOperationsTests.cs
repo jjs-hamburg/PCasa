@@ -46,8 +46,18 @@ internal static class FacePersonOperationsTests
         var other=groups.Single(x=>x.ImageCount==1);
         var initialFilter=new FacePersonFilter(db);
         Check(initialFilter.Letters(false,registryOnly:true)["?"]==2&&initialFilter.Page("?",false,0,registryOnly:true).Count==2,"Unknown people visible in register");
+        Check(initialFilter.ImagesWithFaces().SetEquals(new[]{1L,2L,3L,4L}),"Recognized-face filter includes unknown observations");
+        Check(initialFilter.Page("?",false,0,reviewQueue:true,reviewSort:"Count",descending:true).Select(t=>t.PersonId)
+            .SequenceEqual(new[]{group.Id,other.Id}),"Sort review by group size descending");
+        Check(initialFilter.Page("?",false,0,reviewQueue:true,reviewSort:"Count",descending:false).Select(t=>t.PersonId)
+            .SequenceEqual(new[]{other.Id,group.Id}),"Sort review by group size ascending");
+        Check(initialFilter.Page("?",false,0,reviewQueue:true,reviewSort:"Recent",descending:true).Select(t=>t.PersonId)
+            .SequenceEqual(new[]{group.Id,other.Id}),"Sort by most recent added observation, not group creation");
+        Check(initialFilter.Page("?",false,0,reviewQueue:true,reviewSort:"Recent",descending:false).Select(t=>t.PersonId)
+            .SequenceEqual(new[]{other.Id,group.Id}),"Reverse recent observation order");
         var ignoredGroup=groups.Single(x=>x.ImageCount==1);
         ops.SetPersonIgnored(ignoredGroup.Id,true);
+        Check(initialFilter.ImagesWithFaces().SetEquals(new[]{1L,2L,4L}),"Face filter excludes ignored identities");
         Check(initialFilter.Page("?",false,0,registryOnly:true).Count==1&&initialFilter.ImageIds(new[]{ignoredGroup.Id}).Count==0,"Ignored person hidden from register and filter");
         Check(initialFilter.Page("?",false,0,registryOnly:true,ignoredPeopleOnly:true).Single().PersonId==ignoredGroup.Id,"Ignored identity remains in recovery register");
         new FacePersonOperations(db).SetPersonIgnored(ignoredGroup.Id,false);
@@ -143,6 +153,8 @@ internal static class FacePersonOperationsTests
         ops.Reject(new[]{Sel(faces[1])});
         var rejected=ops.ImageFaces(faces[1].ImageId).Single();
         Check(rejected.PersonId!=named&&rejected.State==FaceAssignmentState.Corrected,"Rejected face separate");
+        Check(ops.SelectedFaces(new[]{rejected.ImageId},new[]{named},allPhotoFaces:true).Single()==rejected,
+            "Frozen photo correction retains rejected observation independently of old person filter");
         var fresh=new FacePersonOperations(db);
         Check(fresh.ImageIds(named).SequenceEqual(new long[]{1,4}),"Recognition filter independent of tags");
         bool stale=false;
@@ -156,6 +168,7 @@ internal static class FacePersonOperationsTests
         fresh.Ignore(new[]{Sel(ignored)});
         ignored=fresh.ImageFaces(3).Single();
         Check(ignored.PersonId is null&&ignored.State==FaceAssignmentState.Ignored&&fresh.ImageIds(named).Count==3,"Ignore persists");
+        Check(!initialFilter.ImagesWithFaces().Contains(3),"Face filter excludes ignored observations");
         Check(fresh.SelectedFaces(new[]{1L,3L},Array.Empty<long>(),ignoredOnly:true).Single()==ignored,
             "Ignored face recovery query is exact");
         fresh.RestoreIgnored(new[]{Sel(ignored)});

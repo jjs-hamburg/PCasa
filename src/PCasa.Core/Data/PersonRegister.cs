@@ -93,7 +93,10 @@ public sealed class PersonRegister(LocalDatabase database)
         cmd.ExecuteNonQuery();
     }
 
-    public sealed record Portrait(long ImageId,double X,double Y,double Width,double Height);
+    public sealed record Portrait(long ImageId,double X,double Y,double Width,double Height)
+    {
+        public long? FaceId{get;init;}
+    }
     private static HashSet<long> TaggedPersonImages(SqliteConnection db,SqliteTransaction? tx,long id,CancellationToken token)
     {
         using var cmd=db.CreateCommand();cmd.Transaction=tx;
@@ -107,7 +110,7 @@ public sealed class PersonRegister(LocalDatabase database)
         if(images.Length==0)return Array.Empty<Portrait>();
         using var cmd=db.CreateCommand();cmd.Transaction=tx;
         cmd.CommandText="""
-            SELECT j.value,COALESCE(f.x,0),COALESCE(f.y,0),COALESCE(f.width,1),COALESCE(f.height,1)
+            SELECT j.value,COALESCE(f.x,0),COALESCE(f.y,0),COALESCE(f.width,1),COALESCE(f.height,1),f.id
             FROM json_each($images) j
             LEFT JOIN face_observations f ON f.id=(
                 SELECT x.id FROM face_observations x WHERE x.person_id=$id AND x.image_id=j.value
@@ -118,7 +121,7 @@ public sealed class PersonRegister(LocalDatabase database)
             """;
         cmd.Parameters.AddWithValue("$id",id);cmd.Parameters.AddWithValue("$images",System.Text.Json.JsonSerializer.Serialize(images));
         var result=new List<Portrait>();using var rows=cmd.ExecuteReader();
-        while(rows.Read()){token.ThrowIfCancellationRequested();result.Add(new(rows.GetInt64(0),rows.GetDouble(1),rows.GetDouble(2),rows.GetDouble(3),rows.GetDouble(4)));}
+        while(rows.Read()){token.ThrowIfCancellationRequested();result.Add(new(rows.GetInt64(0),rows.GetDouble(1),rows.GetDouble(2),rows.GetDouble(3),rows.GetDouble(4)){FaceId=rows.IsDBNull(5)?null:rows.GetInt64(5)});}
         return result;
     }
 

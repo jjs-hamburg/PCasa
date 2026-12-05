@@ -14,7 +14,7 @@ public partial class MainWindow
     private string CurrentAttributeFilter =>
         !_peopleWorkspace&&_personFilterIds.Count>0 ? "People" :
         DateFilterActive ? "Date" :
-        _appearance.GalleryAttributeFilter is "Gps" or "Tags" or "Raw" or "Video" or "ImportError"
+        _appearance.GalleryAttributeFilter is "Gps" or "Tags" or "Raw" or "Video" or "ImportError" or "Faces"
             ? _appearance.GalleryAttributeFilter : "None";
 
     private bool AttributeFilterActive => _peopleWorkspace || CurrentAttributeFilter != "None";
@@ -45,6 +45,7 @@ public partial class MainWindow
             "People" => "Personen",
             "Gps" => inverse ? "Ohne GPS" : "Mit GPS",
             "Tags" => inverse ? "Ohne Tags" : "Mit Tags",
+            "Faces" => inverse ? "Ohne Gesichter" : "Mit Gesichtern",
             "Raw" => inverse ? "Ohne RAW" : "Nur RAW",
             "Video" => inverse ? "Nur Fotos" : "Nur Videos",
             "ImportError" => inverse ? "Ohne Einlesefehler" : "Einlesefehler",
@@ -54,6 +55,7 @@ public partial class MainWindow
         GalleryAttributePeopleMenu.IsChecked = filter == "People";
         GalleryAttributeGpsMenu.IsChecked = filter == "Gps";
         GalleryAttributeTagsMenu.IsChecked = filter == "Tags";
+        GalleryAttributeFacesMenu.IsChecked = filter == "Faces";
         GalleryAttributeRawMenu.IsChecked = filter == "Raw";
         GalleryAttributeImportErrorMenu.IsChecked = filter == "ImportError";
         GalleryAttributeVideoMenu.IsChecked = filter == "Video" && !inverse;
@@ -153,7 +155,7 @@ public partial class MainWindow
 
     private async Task ChangeGalleryAttributeFilterAsync(string next, bool inverted, bool force = false)
     {
-        if (next is not ("None" or "Gps" or "Tags" or "Raw" or "Video" or "ImportError" or "Date" or "People")) return;
+        if (next is not ("None" or "Gps" or "Tags" or "Faces" or "Raw" or "Video" or "ImportError" or "Date" or "People")) return;
         if (!force && CurrentAttributeFilter == next &&
             _appearance.GalleryAttributeFilterInverted == inverted) return;
 

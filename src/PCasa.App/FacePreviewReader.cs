@@ -14,18 +14,12 @@ namespace PCasa.App;
 // A missing/offline original can still use the existing gallery thumbnail.
 internal sealed class FacePreviewReader : IDisposable
 {
-    private readonly BrowseCacheRepository _cache;
     private readonly PhotoViewerImageRepository _sources;
-    private static string CropDirectory=>Path.Combine(PcasaDataPaths.SharedDataRoot,"FacePreviews-v1");
-    private readonly PackedThumbnailReader _reader;
-    private readonly int[] _tiers;
-
+    private static string CropDirectory=>Path.Combine(PcasaDataPaths.SharedDataRoot,"FacePreviews-v2");
+ 
     public FacePreviewReader(LocalDatabase database)
     {
-        _cache=new BrowseCacheRepository(database);
         _sources=new PhotoViewerImageRepository(database);
-        _reader=new PackedThumbnailReader(_cache);
-        _tiers=new BrowseThumbnailProfileRepository(database).Get().Tiers.OrderByDescending(x=>x).ToArray();
     }
 
     public BitmapSource? Load(long imageId,double x,double y,double width,double height,CancellationToken token)
@@ -33,27 +27,38 @@ internal sealed class FacePreviewReader : IDisposable
         try
         {
             var info=_sources.Get(imageId);
-            if(info?.ContentFingerprint is {Length:32} fingerprint)
+            if(info is not null)
             {
-                var key=FormattableString.Invariant($"{imageId}:{Convert.ToHexString(fingerprint)}:{x:R}:{y:R}:{width:R}:{height:R}");
+                // Older catalogs may not yet have an original content hash.
+                // Such previews are decoded from source but not persisted.
+                var fingerprint=info.ContentFingerprint;
+                bool cacheable=fingerprint is {Length:32};
+                var key=FormattableString.Invariant($"{imageId}:{(cacheable?Convert.ToHexString(fingerprint!):"uncached")}:{x:R}:{y:R}:{width:R}:{height:R}");
                 var path=Path.Combine(CropDirectory,Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key)))+".jpg");
-                if(File.Exists(path))
+                if(cacheable&&File.Exists(path))
                 {
                     using var input=File.OpenRead(path);
                     var cached=BitmapDecoder.Create(input,BitmapCreateOptions.PreservePixelFormat,BitmapCacheOption.OnLoad).Frames[0];
                     cached.Freeze();return cached;
                 }
-                // Decode sufficient source pixels for a useful face preview.
-                // Bound memory independently of the size of the original.
-                int edge=Math.Clamp((int)Math.Ceiling(384/Math.Max(.0001,Math.Min(width,height))),1600,8192);
-                var loaded=PhotoViewerImageLoader.LoadVerified(info,edge,token);
-                if(fingerprint.AsSpan().SequenceEqual(loaded.Hash))
+                // Crop first from the original's complete pixel raster.
+                // No detector-sized or gallery-sized input is used here.
+                var loaded=PhotoViewerImageLoader.LoadVerified(info,32768,token);
+                if(!cacheable||fingerprint!.AsSpan().SequenceEqual(loaded.Hash))
                 {
                     var crop=CropBitmap(loaded.Bitmap,x,y,width,height);
-                    double scale=Math.Min(1,384d/Math.Max(crop.PixelWidth,crop.PixelHeight));
+                    double scale=Math.Min(1,512d/Math.Max(crop.PixelWidth,crop.PixelHeight));
                     BitmapSource preview=scale<1?new TransformedBitmap(crop,new ScaleTransform(scale,scale)):crop;
                     preview.Freeze();
                     token.ThrowIfCancellationRequested();
+                    if(!cacheable)
+                    {
+                        var pixels=new FormatConvertedBitmap(preview,PixelFormats.Bgra32,null,0);
+                        int stride=pixels.PixelWidth*4;
+                        var buffer=new byte[stride*pixels.PixelHeight];pixels.CopyPixels(buffer,stride,0);
+                        var detached=BitmapSource.Create(pixels.PixelWidth,pixels.PixelHeight,96,96,PixelFormats.Bgra32,null,buffer,stride);
+                        detached.Freeze();return detached;
+                    }
                     Directory.CreateDirectory(CropDirectory);
                     var temp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
                     try
@@ -70,19 +75,13 @@ internal sealed class FacePreviewReader : IDisposable
                     var frame=BitmapDecoder.Create(saved,BitmapCreateOptions.PreservePixelFormat,BitmapCacheOption.OnLoad).Frames[0];
                     frame.Freeze();return frame;
                 }
+                PCasaDiagnostics.WriteMessage("Face.OriginalPreview",$"Original hash differs for image {imageId}; no unverified crop published.");
             }
         }
         catch(OperationCanceledException){throw;}
         catch(Exception ex){PCasaDiagnostics.Write("Face.OriginalPreview",ex);}
-        foreach(var tier in _tiers)
-        {
-            token.ThrowIfCancellationRequested();
-            var entry=_cache.GetIndexEntry(tier,imageId);
-            if(entry is null)continue;
-            var bitmap=_reader.Load(entry,token);
-            if(bitmap is null)continue;
-            return CropBitmap(bitmap,x,y,width,height);
-        }
+        // Never upscale a gallery thumbnail into a seemingly valid face
+        // preview. Offline images retain any previously verified cached crop.
         return null;
     }
 
@@ -95,5 +94,5 @@ internal sealed class FacePreviewReader : IDisposable
         var cropped=new CroppedBitmap(bitmap,new Int32Rect(left,top,w,h));
         cropped.Freeze();return cropped;
     }
-    public void Dispose()=>_reader.Dispose();
+    public void Dispose(){}
 }

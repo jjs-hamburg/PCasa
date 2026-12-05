@@ -85,6 +85,10 @@ public partial class MainWindow
         if(_peopleRegister is not null)return;
         _peopleRegister=new PersonRegisterPanel(_database,Array.Empty<long>(),_appearance.PersonIndexByFamilyName,
             this,groupWrite:RunPersonGroupMutationAsync,registryOnly:true,embedded:true);
+        _peopleRegister.SetReviewSort(_appearance.FaceReviewSort,_appearance.FaceReviewDescending);
+        _peopleRegister.ReviewSortChanged+=(sort,descending)=>{
+            _appearance.FaceReviewSort=sort;_appearance.FaceReviewDescending=descending;SaveAppearance();
+        };
         _peopleRegister.SelectionChanged+=()=>_peopleSelectionTask=PublishPeopleSelectionAsync();
         _peopleRegister.NameReviewRequested+=NameReviewSelectionAsync;
         _peopleRegister.ConfirmReviewRequested+=ConfirmReviewSelectionAsync;
@@ -160,20 +164,22 @@ public partial class MainWindow
     private bool FaceReviewActive=>_peopleWorkspace&&_peopleRegister?.ReviewActive==true;
     private bool EmptyFaceReview=>_peopleWorkspace&&_peopleRegister?.EmptyReview==true;
     private long _peopleSelectionVersion;
+    private long _publishedPeopleSelectionVersion;
     private CancellationTokenSource? _peopleSelectionCancellation;
     private Task _peopleSelectionTask=Task.CompletedTask;
     private async Task NameReviewSelectionAsync(FacePersonFilter.Tile person,bool useRegister)
     {
-        await _peopleSelectionTask;
-        if(_peopleRegister is null||!_peopleRegister.ReviewSelection.Contains(person.PersonId)||_shutdownStarted)return;
-        var sources=_peopleRegister.ReviewSelection.ToArray();
-        // The review gallery temporarily exposes every matching folder.
-        // Commit precisely the selection, independent of tree expansion.
-        var images=_displayedBrowseIndex.Where(x=>_selectedImageIds.Contains(x.ImageId))
-            .Select(x=>x.ImageId).ToArray();
-        if(images.Length==0)return;
         try
         {
+            if(_peopleRegister is null||!_peopleRegister.ReviewSelection.Contains(person.PersonId)||_shutdownStarted)return;
+            var sources=_peopleRegister.ReviewSelection.ToArray();
+            if(!await AwaitReviewProjectionAsync(sources))return;
+            var images=_displayedBrowseIndex.Where(x=>_selectedImageIds.Contains(x.ImageId)).Select(x=>x.ImageId).ToArray();
+            if(images.Length==0)
+            {
+                PcasaDialog.Show(this,UiLanguage.T("Keine Bilder ausgewählt."),"PCasa",MessageBoxButton.OK,MessageBoxImage.Information);
+                return;
+            }
             var dialog=new FaceGroupNameWindow(_database,sources.Length==1?person.Tag:null,allowIgnoreOthers:true){Owner=this};
             if(dialog.ShowDialog()!=true)return;
             await AssignReviewSelectionAsync(dialog.TagName,dialog.GivenName,dialog.FamilyName,dialog.IgnoreOthers,
@@ -187,11 +193,33 @@ public partial class MainWindow
         }
     }
 
+    // Only retry a selection that never reached the gallery. Deliberately
+    // deselected images must never be selected again by the naming command.
+    private async Task<bool> AwaitReviewProjectionAsync(long[] sources)
+    {
+        while(true)
+        {
+            var pending=_peopleSelectionTask;await pending;
+            if(ReferenceEquals(pending,_peopleSelectionTask))break;
+        }
+        if(_peopleRegister is null||!_peopleRegister.ReviewSelection.ToHashSet().SetEquals(sources))return false;
+        if(_publishedPeopleSelectionVersion!=_peopleSelectionVersion)
+        {
+            _peopleSelectionTask=PublishPeopleSelectionAsync();
+            await _peopleSelectionTask;
+        }
+        if(_publishedPeopleSelectionVersion==_peopleSelectionVersion&&
+            _peopleRegister.ReviewSelection.ToHashSet().SetEquals(sources))return true;
+        if(!_shutdownStarted)PcasaDialog.Show(this,UiLanguage.T("Die Gesichtsauswahl wurde geändert. Bitte erneut versuchen."),
+            "PCasa",MessageBoxButton.OK,MessageBoxImage.Information);
+        return false;
+    }
+
     private bool _assigningReview;
     private async Task ConfirmReviewSelectionAsync(FacePersonFilter.Tile person)
     {
-        if(person.Tag is null)return;
-        await _peopleSelectionTask;
+        if(person.Tag is null||_peopleRegister is null)return;
+        if(!await AwaitReviewProjectionAsync(_peopleRegister.ReviewSelection.ToArray()))return;
         // A checkmark confirms this proposed identity only, even when
         // multiple groups are selected. No dialog and no other identities.
         await AssignReviewSelectionAsync(person.Tag,sourceOverride:new[]{person.PersonId});
@@ -213,7 +241,10 @@ public partial class MainWindow
             var allSources=_peopleRegister.ReviewSelection.ToArray();
             await RunPersonGroupMutationAsync((ops,token)=>ops.NameSelected(sources,images,tag,given,family,token,ignore));
             if(await _peopleRegister.FinishReviewAsync(allSources))
+            {
                 _peopleSelectionTask=PublishPeopleSelectionAsync(preserveSelection:true,previousSelection:selectedBefore);
+                await _peopleSelectionTask;
+            }
         }
         catch(OperationCanceledException){}
         catch(Exception ex)
@@ -279,7 +310,7 @@ public partial class MainWindow
 
     private async Task PublishPeopleSelectionAsync(bool preserveSelection=false,HashSet<long>? previousSelection=null)
     {
-        if(!_peopleWorkspace||_switchingWorkspaceMode||_peopleRegister is null||_shutdownStarted||_viewerOpen)return;
+        if(!_peopleWorkspace||_switchingWorkspaceMode||_peopleRegister is null||_shutdownStarted||_viewerOpen||_faceCorrectionDepth>0)return;
         try
         {
             var version=++_peopleSelectionVersion;
@@ -294,8 +325,16 @@ public partial class MainWindow
                 _scanGalleryPublicationDeferred=false;
                 await RefreshBrowseGalleryAsync(forceIndexReload:true,warmViewport:false);
             }
-            else await ApplyTagFilterAsync(preserveFaceAnchor:true,cancellationToken:selectionToken);
-            if(selectionToken.IsCancellationRequested||version!=_peopleSelectionVersion||!_peopleWorkspace)return;
+            // A background catalog publication can invalidate the filter
+            // computation without an exception. Retry only this same request.
+            bool projected=false;
+            for(int attempt=0;attempt<3&&version==_peopleSelectionVersion&&!selectionToken.IsCancellationRequested;attempt++)
+            {
+                try{projected=await ApplyTagFilterAsync(preserveFaceAnchor:true,cancellationToken:selectionToken);}
+                catch(OperationCanceledException)when(!selectionToken.IsCancellationRequested){projected=false;}
+                if(projected)break;
+            }
+            if(!projected||selectionToken.IsCancellationRequested||version!=_peopleSelectionVersion||!_peopleWorkspace)return;
             // A new review selection can replace the cache index without a
             // scroll change. Explicitly schedule its actual visible pages.
             BrowseScrollViewer.UpdateLayout();
@@ -310,6 +349,7 @@ public partial class MainWindow
                 ApplyGallerySelection();
                 if(!preserveSelection)BrowseScrollViewer.ScrollToTop();
             }
+            _publishedPeopleSelectionVersion=version;
             if(_sidebarMode=="Tags")await RefreshTagSidebarAsync();
         }
         catch(OperationCanceledException){}

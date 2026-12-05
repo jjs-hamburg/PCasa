@@ -87,13 +87,16 @@ public partial class MainWindow
     // Worker notifications only intersect an immutable UI selection.
     // At most one delayed dispatcher refresh is pending or running.
     private long[] _observedFaceFilterPeople=Array.Empty<long>();
+    private int _observedFacesAttribute;
+    private long _faceMembershipRevision;
     private int _faceFilterRefreshDirty;
     private int _faceFilterRefreshScheduled;
 
     private void OnFaceMembershipCommitted(IReadOnlyCollection<long> people)
     {
+        Interlocked.Increment(ref _faceMembershipRevision);
         var selected=Volatile.Read(ref _observedFaceFilterPeople);
-        if(Volatile.Read(ref _manualFaceReviewImages) is null&&
+        if(Volatile.Read(ref _observedFacesAttribute)==0&&Volatile.Read(ref _manualFaceReviewImages) is null&&
             (selected.Length==0||!people.Any(p=>Array.IndexOf(selected,p)>=0)))return;
         Interlocked.Exchange(ref _faceFilterRefreshDirty,1);
         ScheduleFaceFilterRefresh();
@@ -109,7 +112,7 @@ public partial class MainWindow
                 await Task.Delay(1000);
                 Interlocked.Exchange(ref _faceFilterRefreshDirty,0);
                 if(_shutdownStarted||Dispatcher.HasShutdownStarted||!_browseInitialized||
-                    (_personFilterIds.Count==0&&_manualFaceReviewImages is null)||_browsePageCache is null)return;
+                    (_personFilterIds.Count==0&&_manualFaceReviewImages is null&&CurrentAttributeFilter!="Faces")||_browsePageCache is null||_faceCorrectionDepth>0)return;
                 if(_manualFaceReviewImages is not null)await RefreshManualFaceReviewAsync();
                 else await ApplyTagFilterAsync(preserveFaceAnchor:true);
             }
@@ -219,7 +222,7 @@ public partial class MainWindow
                 if(enable)_=AdmitFaceIdleAsync(target.Path);
                 await RefreshFaceBadgesAsync();
                 if(_peopleRegister is not null)await _peopleRegister.RefreshAsync();
-                if(_personFilterIds.Count>0)await ApplyTagFilterAsync(preserveFaceAnchor:true);
+                if(_personFilterIds.Count>0||CurrentAttributeFilter=="Faces")await ApplyTagFilterAsync(preserveFaceAnchor:true);
             }
         }
         catch(OperationCanceledException){}

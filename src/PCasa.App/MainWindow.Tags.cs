@@ -171,16 +171,21 @@ public partial class MainWindow
         }
     }
 
-    private async Task ApplyTagFilterAsync(
+    private async Task<bool> ApplyTagFilterAsync(
         bool scrollToTop = false,
         CancellationToken cancellationToken = default,
         bool preserveFaceAnchor = false)
     {
-        if (_browsePageCache is null) return;
+        if (_browsePageCache is null||_faceCorrectionDepth>0) return false;
         var version = ++_tagSearchVersion;
         Volatile.Write(ref _observedFaceFilterPeople,_personFilterIds.ToArray());
         var query = TagSearchBox.Text.Trim();
         var manualReview=_manualFaceReviewImages;
+        var facesActive=CurrentAttributeFilter=="Faces";
+        Volatile.Write(ref _observedFacesAttribute,facesActive?1:0);
+        HashSet<long>? imagesWithFaces=manualReview is null&&facesActive
+            ?await _galleryCatalogReader.ReadAsync(t=>new FacePersonFilter(_database).ImagesWithFaces(t),
+                ()=>version==_tagSearchVersion,cancellationToken):null;
         HashSet<long>? imageIds = null;
         if (manualReview is null&&query.Length > 0 && !_searchFileNames)
         {
@@ -202,8 +207,7 @@ public partial class MainWindow
         IReadOnlyDictionary<long,FacePersonFilter.Bounds[]> reviewBounds=new Dictionary<long,FacePersonFilter.Bounds[]>();
         if (manualReview is not null)
         {
-            reviewBounds=_manualFaceRows.GroupBy(row=>row.Face.ImageId).ToDictionary(g=>g.Key,
-                g=>g.Select(row=>new FacePersonFilter.Bounds(row.Face.X,row.Face.Y,row.Face.Width,row.Face.Height)).ToArray());
+            reviewBounds=ManualReviewBounds();
         }
         else if (_peopleWorkspace || _personFilterIds.Count > 0)
         {
@@ -233,7 +237,7 @@ public partial class MainWindow
         cancellationToken.ThrowIfCancellationRequested();
         if (version != _tagSearchVersion ||
             !string.Equals(query, TagSearchBox.Text.Trim(), StringComparison.Ordinal))
-            return;
+            return false;
 
         if (_searchWithinTree && (_searchRootPath is null ||
             (_lastAppliedTagQuery.Length == 0 && query.Length > 0)))
@@ -301,7 +305,9 @@ public partial class MainWindow
                     :scope.Where(image=>recognizedImageIds.Contains(image.ImageId)!=invertPeople).ToArray();
             if(dateActive&&dateFrom.HasValue)
                 scope=GalleryFolderOrdering.FilterDateRange(scope,dateField,dateFrom.Value,dateUntil,invertAttribute);
-            else if(attribute is not ("None" or "People"))
+            else if(attribute=="Faces"&&imagesWithFaces is not null)
+                scope=scope.Where(image=>imagesWithFaces.Contains(image.ImageId)!=invertAttribute).ToArray();
+            else if(attribute is not ("None" or "People" or "Faces"))
                 scope=scope.Where(image=>AttributeFilterMatches(image,attribute,invertAttribute)).ToArray();
             if(gpsArea is not null)scope=scope.Where(image=>gpsArea.Contains(image.ImageId)).ToArray();
             if(hiddenGalleryFolders is {Count:>0})
@@ -329,8 +335,8 @@ public partial class MainWindow
                 }
             return (desired,changed,sameGeometry);
         },cancellationToken);
-        if(version!=_tagSearchVersion||!ReferenceEquals(indexSnapshot,_browseIndex)||
-            !ReferenceEquals(oldProjection,_displayedBrowseIndex))return;
+        if(_faceCorrectionDepth>0||version!=_tagSearchVersion||!ReferenceEquals(indexSnapshot,_browseIndex)||
+            !ReferenceEquals(oldProjection,_displayedBrowseIndex))return false;
         var desired=computed.desired;
         bool projectionChanged=computed.changed;
         RenderPersonSelection(personNames);
@@ -344,7 +350,7 @@ public partial class MainWindow
             // The same image IDs can be displayed in normal filtering and
             // face review. Refresh the visibility mask even in that case.
             UpdateGalleryFolderVisibility();
-            return;
+            return true;
         }
         var faceAnchor=preserveFaceAnchor?CaptureGalleryAnchor():null;
         if (projectionChanged)
@@ -399,6 +405,7 @@ public partial class MainWindow
             BrowseScrollViewer.ScrollToVerticalOffset(Math.Clamp(top,0,BrowseScrollViewer.ScrollableHeight));
         BrowseSurface.SetViewport(BrowseScrollViewer.VerticalOffset,
             Math.Max(1, BrowseScrollViewer.ViewportHeight));
+        return true;
     }
 
     private static bool IsPathWithinTagSearchRoot(string candidate, string root)

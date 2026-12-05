@@ -178,6 +178,46 @@ internal sealed class PersonRegisterPanel : UserControl
     private bool _renderedByFamily;
     private bool _renderedIgnored;
     private bool _renderedPending;
+    private string _reviewSort="Count";
+    private bool _reviewDescending=true;
+    private string _renderedReviewSort="";
+    private bool _renderedReviewDescending;
+    private readonly StackPanel _reviewSortBar=new(){Orientation=Orientation.Horizontal,Visibility=Visibility.Collapsed};
+    private readonly ComboBox _reviewSortChoice=new(){FontSize=11,MinWidth=105};
+    private readonly Button _reviewDirection=new(){FontSize=11,Width=28};
+    public event Action<string,bool>? ReviewSortChanged;
+    public void SetReviewSort(string sort,bool descending)
+    {
+        _reviewSort=sort=="Recent"?"Recent":"Count";_reviewDescending=descending;
+        _reviewSortChoice.SelectedIndex=_reviewSort=="Recent"?1:0;
+        _reviewDirection.Content=descending?"↓":"↑";
+    }
+    private void SyncReviewSortBar()=>_reviewSortBar.Visibility=_embedded&&_letter=="?"&&!_ignoredPeopleOnly?Visibility.Visible:Visibility.Collapsed;
+    internal (long? Person,double Relative,double Offset) CaptureReviewViewport()
+    {
+        var offset=_scroll.VerticalOffset;
+        int index=Math.Max(0,(int)(offset/TileHeight)*Math.Max(1,TileColumns));
+        return (index<_tileRows.Length?_tileRows[index].PersonId:null,offset%TileHeight,offset);
+    }
+    private (long? Person,double Relative,double Offset)? _viewerViewport;
+    internal void SuspendForViewer(){_viewerViewport=CaptureReviewViewport();_restoringVisibility=true;_cropLoad?.Cancel();}
+    internal void RestoreFromViewer()
+    {
+        if(_viewerViewport is not { } view)return;
+        _viewerViewport=null;
+        _restoringVisibility=true;
+        _=Dispatcher.BeginInvoke(new Action(()=>
+        {
+            if(_closed||!IsVisible){_restoringVisibility=false;return;}
+            _scroll.UpdateLayout();UpdateTileExtent();
+            int index=Array.FindIndex(_tileRows,r=>r.PersonId==view.Person);
+            double offset=index>=0?index/TileColumns*TileHeight+view.Relative:view.Offset;
+            _visibleTileOffset=Math.Clamp(offset,0,Math.Max(0,_tileExtent.Height-_scroll.ViewportHeight));
+            _scroll.ScrollToVerticalOffset(_visibleTileOffset);
+            RealizeTiles(_visibleTileOffset,force:true);
+            _restoringVisibility=false;SyncNav();_=LoadVisibleCropsAsync();
+        }),System.Windows.Threading.DispatcherPriority.Loaded);
+    }
     private readonly Dictionary<string,int> _letters = new(StringComparer.Ordinal);
     private CancellationTokenSource? _load;
     private string? _letter;
@@ -302,6 +342,23 @@ internal sealed class PersonRegisterPanel : UserControl
         }
         header.Children.Add(order);
         header.Children.Add(_alphabet);
+        if(embedded)
+        {
+            _reviewSortChoice.Items.Add(UiLanguage.T("Gruppengröße"));
+            _reviewSortChoice.Items.Add(UiLanguage.T("Zuletzt hinzugefügt"));
+            SetReviewSort(_reviewSort,_reviewDescending);
+            _reviewSortBar.Children.Add(_reviewSortChoice);_reviewSortBar.Children.Add(_reviewDirection);
+            header.Children.Add(_reviewSortBar);
+            _reviewSortChoice.SelectionChanged+=async (_,_)=>{
+                var next=_reviewSortChoice.SelectedIndex==1?"Recent":"Count";
+                if(next==_reviewSort)return;_reviewSort=next;ReviewSortChanged?.Invoke(_reviewSort,_reviewDescending);
+                await LoadPageAsync();
+            };
+            _reviewDirection.Click+=async (_,_)=>{
+                _reviewDescending=!_reviewDescending;_reviewDirection.Content=_reviewDescending?"↓":"↑";
+                ReviewSortChanged?.Invoke(_reviewSort,_reviewDescending);await LoadPageAsync();
+            };
+        }
         first.Checked+=async (_,_)=>{ByFamilyName=false;await ReloadLettersAsync();};
         last.Checked+=async (_,_)=>{ByFamilyName=true;await ReloadLettersAsync();};
 
@@ -355,7 +412,7 @@ internal sealed class PersonRegisterPanel : UserControl
                         _hiddenNeedsRefresh=false;await ReloadLettersAsync(preservePage:true);
                     }
                 }
-                finally{_restoringVisibility=false;SyncNav();}
+                finally{_restoringVisibility=false;SyncNav();_=LoadVisibleCropsAsync();}
             }),System.Windows.Threading.DispatcherPriority.Loaded);
         };
         root.Children.Add(_scroll);
@@ -449,6 +506,7 @@ internal sealed class PersonRegisterPanel : UserControl
 
     private void DrawAlphabet()
     {
+        SyncReviewSortBar();
         _alphabet.Children.Clear();
         var alphabet="ABCDEFGHIJKLMNOPQRSTUVWXYZ?"+(_letters.ContainsKey("#")?"#":"");
         foreach(var letter in new[]{"*"}.Concat(alphabet.Select(c=>c.ToString())))
@@ -504,8 +562,11 @@ internal sealed class PersonRegisterPanel : UserControl
             if(token.IsCancellationRequested||_closed)return;
             foreach(var (person,bitmap) in results)
             {
-                if(_cropCache.Count>=128)_cropCache.Remove(_cropCache.Keys.First());
-                _cropCache[person]=bitmap;
+                if(bitmap is not null)
+                {
+                    if(_cropCache.Count>=128)_cropCache.Remove(_cropCache.Keys.First());
+                    _cropCache[person]=bitmap;
+                }
                 if(bitmap is not null&&_portraits.TryGetValue(person.PersonId,out var item)&&item.Person==person)
                 {item.Image.Source=bitmap;item.Placeholder.Visibility=Visibility.Collapsed;}
             }
@@ -519,6 +580,8 @@ internal sealed class PersonRegisterPanel : UserControl
         if(_closed)return;
         if(_openTileMenus>0){_refreshAfterMenu=true;return;}
         var token=NewLoad();var letter=_letter;var sort=ByFamilyName;
+        var reviewSort=_reviewSort;var reviewDescending=_reviewDescending;
+        SyncReviewSortBar();
         bool same=letter==_renderedLetter&&sort==_renderedByFamily&&_ignoredPeopleOnly==_renderedIgnored&&PendingOnly==_renderedPending;
         if(!same)
         {
@@ -537,11 +600,11 @@ internal sealed class PersonRegisterPanel : UserControl
                 // repeated OFFSET scans over an evolving queue.
                 if(review)return filter.Page(letter,sort,0,token,includeRegisteredWithoutFaces:true,
                     registryOnly:_registryOnly,pendingOnly:PendingOnly,ignoredPeopleOnly:_ignoredPeopleOnly,
-                    reviewQueue:true,limit:int.MaxValue).ToArray();
+                    reviewQueue:true,limit:int.MaxValue,reviewSort:reviewSort,descending:reviewDescending).ToArray();
                 return filter.Page(letter,sort,0,token,includeRegisteredWithoutFaces:true,registryOnly:_registryOnly,pendingOnly:PendingOnly,ignoredPeopleOnly:_ignoredPeopleOnly,reviewQueue:_embedded,limit:int.MaxValue).ToArray();
             },token);
             if(token.IsCancellationRequested||_closed)return;
-            if(same&&page.SequenceEqual(_tileRows)){SyncNav();return;}
+            if(same&&page.SequenceEqual(_tileRows)&&_renderedReviewSort==reviewSort&&_renderedReviewDescending==reviewDescending){SyncNav();return;}
             double offsetBefore=same?(_restoringVisibility||!IsVisible?_visibleTileOffset:_scroll.VerticalOffset):0;
             int oldColumns=Math.Max(1,_realizedColumns);
             int oldIndex=Math.Clamp((int)(offsetBefore/TileHeight)*oldColumns,0,_tileRows.Length);
@@ -550,6 +613,7 @@ internal sealed class PersonRegisterPanel : UserControl
             _restoringTiles=true;
             _cropLoad?.Cancel();
             _portraitLayout=portraits;_tileRows=page;
+            _renderedReviewSort=reviewSort;_renderedReviewDescending=reviewDescending;
             _renderedLetter=letter;_renderedByFamily=sort;_renderedIgnored=_ignoredPeopleOnly;_renderedPending=PendingOnly;
             if(letter is not null)_letters[letter]=page.Length;
             UpdateTileExtent();

@@ -21,8 +21,15 @@ internal sealed class PersonPortraitPickerWindow : Window
     private int _next;
     private bool _busy,_filling,_closed;
     public long? SelectedImageId{get;private set;}
-    public PersonPortraitPickerWindow(LocalDatabase database,long personId,string name)
+    public bool Changed{get;private set;}
+    private bool _mutating;
+    private readonly Dictionary<long,(Button Button,TextBlock Label)> _faceTiles=new();
+    private readonly HashSet<long> _unavailableTitles=new();
+    private readonly Func<Action<FacePersonOperations,CancellationToken>,Task>? _commit;
+    public PersonPortraitPickerWindow(LocalDatabase database,long personId,string name,
+        Func<Action<FacePersonOperations,CancellationToken>,Task>? commit=null)
     {
+        _commit=commit;
         _database=database;_personId=personId;
         Title=UiLanguage.T("Titelbild auswählen")+" – "+name;
         Width=690;Height=590;MinWidth=400;MinHeight=300;
@@ -38,6 +45,7 @@ internal sealed class PersonPortraitPickerWindow : Window
         _scroll.Content=_photos;root.Children.Add(_scroll);
         _scroll.ScrollChanged+=async (_,_)=>await FillViewportAsync();
         Loaded+=async (_,_)=>await FillViewportAsync();
+        Closing+=(_,e)=>{if(_mutating)e.Cancel=true;};
         Closed+=async (_,_)=>{_closed=true;await _lifetime.CancelAsync();};
     }
 
@@ -51,6 +59,49 @@ internal sealed class PersonPortraitPickerWindow : Window
         var buffer=new byte[stride*pixels.PixelHeight];pixels.CopyPixels(buffer,stride,0);
         var result=BitmapSource.Create(pixels.PixelWidth,pixels.PixelHeight,96,96,PixelFormats.Bgra32,null,buffer,stride);
         result.Freeze();return result;
+    }
+
+    private async Task CorrectAsync(PersonRegister.Portrait portrait,GalleryFaceCorrectionWindow.Decision action)
+    {
+        if(_mutating||_commit is null||portrait.FaceId is not long id||_closed)return;
+        _mutating=true;IsEnabled=false;
+        try
+        {
+            var face=await Task.Run(()=>new FacePersonOperations(_database).ImageFaces(portrait.ImageId)
+                .SingleOrDefault(f=>f.Id==id),_lifetime.Token);
+            if(face is null)throw new InvalidOperationException("Face selection is stale.");
+            var selection=new[]{new FacePersonOperations.Selection(face.Id,face.PersonId,face.State)};
+            string? name=null,given=null,family=null;bool others=false;
+            if(action==GalleryFaceCorrectionWindow.Decision.Assign)
+            {
+                var picker=new FaceGroupNameWindow(_database,allowIgnoreOthers:true){Owner=this};
+                if(picker.ShowDialog()!=true)return;
+                name=picker.TagName;given=picker.GivenName;family=picker.FamilyName;others=picker.IgnoreOthers;
+            }
+            await _commit((ops,t)=>{
+                if(action==GalleryFaceCorrectionWindow.Decision.Reject)ops.Reject(selection,t);
+                else if(action==GalleryFaceCorrectionWindow.Decision.Ignore)ops.Ignore(selection,t);
+                else ops.AssignNamed(selection,name!,given,family,others,t);
+            });
+            Changed=true;
+            // Keep the original candidate in the open picker, even when
+            // it ceases to be a portrait of the selected person. Its context
+            // menu still addresses the same observation for a new assignment.
+            var updated=await Task.Run(()=>new FacePersonOperations(_database).ImageFaces(portrait.ImageId)
+                .SingleOrDefault(f=>f.Id==id),_lifetime.Token);
+            var label=updated?.State==FaceAssignmentState.Ignored?UiLanguage.T("Ignoriert"):
+                updated?.PersonId is long person?await Task.Run(()=>new FacePersonFilter(_database).Names(new[]{person}).GetValueOrDefault(person,"?")):"?";
+            if(updated?.PersonId==_personId&&updated.State is FaceAssignmentState.Confirmed or FaceAssignmentState.Corrected)
+                _unavailableTitles.Remove(portrait.ImageId);
+            else _unavailableTitles.Add(portrait.ImageId);
+            if(_faceTiles.TryGetValue(id,out var tile))
+            {
+                tile.Label.Text=label;tile.Label.Visibility=Visibility.Visible;
+            }
+        }
+        catch(OperationCanceledException){}
+        catch(Exception ex){PCasaDiagnostics.Write("Person.PortraitCorrection",ex);if(!_closed)PcasaDialog.Show(this,ex.Message,"PCasa",MessageBoxButton.OK,MessageBoxImage.Error);}
+        finally{_mutating=false;IsEnabled=true;}
     }
 
     private async Task FillViewportAsync()
@@ -86,29 +137,45 @@ internal sealed class PersonPortraitPickerWindow : Window
             var batch=await Task.Run(()=>
             {
                 using var reader=new FacePreviewReader(_database);
-                var photos=new List<(long Id,BitmapSource? Bitmap)>();
+                var photos=new List<(PersonRegister.Portrait Portrait,BitmapSource? Bitmap)>();
                 foreach(var p in choices)
                 {
                     token.ThrowIfCancellationRequested();
-                    photos.Add((p.ImageId,Compact(reader.Load(p.ImageId,p.X,p.Y,p.Width,p.Height,token))));
+                    photos.Add((p,Compact(reader.Load(p.ImageId,p.X,p.Y,p.Width,p.Height,token))));
                 }
                 return photos;
             },token);
             if(_closed)return;
-            foreach(var (id,bitmap) in batch)
+            foreach(var (portrait,bitmap) in batch)
             {
                 var button=new Button{Width=108,Height=140,Margin=new Thickness(3),Padding=new Thickness(2),
                     HorizontalContentAlignment=HorizontalAlignment.Stretch,VerticalContentAlignment=VerticalAlignment.Stretch};
                 if(bitmap is null)
                 {
                     button.Content=new TextBlock{Text=UiLanguage.T("Vorschau nicht verfügbar"),TextWrapping=TextWrapping.Wrap,TextAlignment=TextAlignment.Center};
-                    button.IsEnabled=false;
+                    button.Focusable=false;
                 }
                 else
                 {
-                    button.Content=new Image{Source=bitmap,Stretch=Stretch.Uniform};
-                    button.Click+=(_,_)=>{SelectedImageId=id;DialogResult=true;};
+                    var panel=new DockPanel();
+                    var label=new TextBlock{FontSize=11,TextWrapping=TextWrapping.Wrap,TextAlignment=TextAlignment.Center,Visibility=Visibility.Collapsed};
+                    DockPanel.SetDock(label,Dock.Bottom);panel.Children.Add(label);
+                    panel.Children.Add(new Image{Source=bitmap,Stretch=Stretch.Uniform});button.Content=panel;
+                    if(portrait.FaceId is long faceId)_faceTiles[faceId]=(button,label);
+                    button.Click+=(_,_)=>{if(!_mutating&&!_unavailableTitles.Contains(portrait.ImageId)){SelectedImageId=portrait.ImageId;DialogResult=true;}};
                 }
+                var menu=new ContextMenu();
+                void Add(string label,Action action){var item=new MenuItem{Header=UiLanguage.T(label)};item.Click+=(_,_)=>action();menu.Items.Add(item);}
+                if(portrait.FaceId.HasValue&&_commit is not null)
+                {
+                    Add("Personenzuordnung entfernen",()=>_=CorrectAsync(portrait,GalleryFaceCorrectionWindow.Decision.Reject));
+                    Add("Personenzuordnung korrigieren",()=>_=CorrectAsync(portrait,GalleryFaceCorrectionWindow.Decision.Assign));
+                    Add("Gesicht ignorieren",()=>_=CorrectAsync(portrait,GalleryFaceCorrectionWindow.Decision.Ignore));
+                }
+                Add("Foto öffnen",()=>FaceReviewPhotoWindow.Show(this,_database,portrait.ImageId,
+                    portrait.FaceId is long markerId?new FacePersonOperations.Face(markerId,portrait.ImageId,_personId,FaceAssignmentState.Confirmed,
+                        portrait.X,portrait.Y,portrait.Width,portrait.Height):null));
+                button.ContextMenu=menu;
                 _photos.Children.Add(button);
             }
             _status.Text=_photos.Children.Count==0?UiLanguage.T("Keine Fotos mit Personentag vorhanden."):"";
