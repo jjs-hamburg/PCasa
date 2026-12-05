@@ -168,13 +168,13 @@ internal static class FaceFolderPolicyTests
         using(var c=db.OpenConnection())
             Check(Count(c,"face_analysis")==0&&Count(c,"images")==4,
                 "Accepted face rule removes only analysis, never images");
-        var before=faces.ReadPolicy().Revision;
+        var revisionBeforeManualAnalysis=faces.ReadPolicy().Revision;
         await using(var scheduler=new PCasaScheduler())
         {
             scheduler.EnableDurablePackages(db);
             var jobs=new FaceAnalysisScheduler(scheduler,faces,inference);
             await jobs.EnqueueSelectedAsync(new[]{2L},allowDisabledFolder:true).WaitAsync(TimeSpan.FromSeconds(10));
-            Check(inference.Calls==4&&faces.ReadPolicy().Revision==before&&!faces.ReadPolicy().HasEnabledRules,
+            Check(inference.Calls==4&&faces.ReadPolicy().Revision==revisionBeforeManualAnalysis&&!faces.ReadPolicy().HasEnabledRules,
                 "Explicit selected-image exception does not enable its directory");
             Check(new FacePersonOperations(db).ImageFaces(2).Count==2,"Manual disabled-folder result is visible");
             Check(faces.Pending(0,64).Count==0,"Manual exception never enables automatic admission");
