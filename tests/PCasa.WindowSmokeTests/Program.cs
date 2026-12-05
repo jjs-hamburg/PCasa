@@ -360,7 +360,7 @@ internal static class Program
                 .Select(item => item.Header?.ToString()).ToArray();
             if (!optionLabels.SequenceEqual(new[]
                 {
-                    "Ordnermanager", "CardDAV", "GEDCOM", "Sprache", "Externe Programme",
+                    "Ordnermanager", "CardDAV", "GEDCOM", "Sprache", "Externe Programme", "Teilen",
                     "GPX Import", "Slideshow", "Taskmanager...",
                     "Datenbankverwaltung...", "Schreibfehler (GPS/Tags)"
                 }))
