@@ -51,7 +51,7 @@ public partial class MainWindow
             _displayedBrowseIndex);
         var selectedSet = thumbnailIds.ToHashSet();
         if(thumbnailIds.Length>0)
-            AddContextAction(menu,"Teilen …",()=>_=ShareGalleryPhotosAsync(thumbnailIds));
+            AddPhotoShareMenu(menu,thumbnailIds);
         if (thumbnailIds.Length>0)
         {
             // A photo may belong to a person via its metadata tag but
@@ -448,18 +448,40 @@ public partial class MainWindow
         menu.Items.Add(item);
     }
 
-    private async Task ShareGalleryPhotosAsync(long[] ids)
+    private void PhotoShareOptions_Click(object sender,RoutedEventArgs e)
+    {
+        new PhotoShareWindow(PhotoShareSettings.Load()){Owner=this}.ShowDialog();
+    }
+
+    private void AddPhotoShareMenu(ContextMenu menu,long[] ids)
+    {
+        var settings=PhotoShareSettings.Load();
+        var share=new MenuItem{Header=UiLanguage.T("Teilen")};
+        foreach(var program in settings.Programs.Where(p=>p.Enabled&&File.Exists(p.ExecutablePath)))
+        {
+            var target=new ExecutablePhotoShareTarget(program);
+            var app=new MenuItem{Header=program.Name};
+            app.Click+=(_,_)=>_=ShareGalleryPhotosAsync(ids,settings.ExportOptions(),target);
+            share.Items.Add(app);
+        }
+        if(settings.Clipboard)
+        {
+            var clipboard=new MenuItem{Header=UiLanguage.T("Zwischenablage")};
+            clipboard.Click+=(_,_)=>_=ShareGalleryPhotosAsync(ids,settings.ExportOptions(),new WindowsClipboardPhotoShareTarget());
+            share.Items.Add(clipboard);
+        }
+        share.IsEnabled=share.Items.Count>0;
+        menu.Items.Add(share);
+    }
+
+    private async Task ShareGalleryPhotosAsync(long[] ids,PhotoShareOptions options,IPhotoShareTarget target)
     {
         try
         {
             var paths=await SelectedGalleryPathsAsync(ids);
             if(paths.Length!=ids.Length||Dispatcher.HasShutdownStarted)return;
-            var dialog=new PhotoShareWindow(paths.Length){Owner=this};
-            if(dialog.ShowDialog()!=true)return;
-            var options=dialog.Options;
             var prepared=await Task.Run(()=>PhotoSharePreparation.Prepare(paths,options,_cardDavLifetime.Token));
             if(Dispatcher.HasShutdownStarted)return;
-            IPhotoShareTarget target=new WindowsPhotoShareTarget(dialog.ClipboardOnly);
             target.Share(prepared.Directory,prepared.Files);
         }
         catch(OperationCanceledException){}

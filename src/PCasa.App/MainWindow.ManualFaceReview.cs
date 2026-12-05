@@ -1,0 +1,207 @@
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using PCasa.App.Data;
+using PCasa.App.Services;
+using PCasa.App.Controls;
+
+namespace PCasa.App;
+
+public partial class MainWindow
+{
+    private HashSet<long>? _manualFaceReviewImages;
+    private ManualFaceReviewRow[] _manualFaceRows=Array.Empty<ManualFaceReviewRow>();
+    private CancellationTokenSource? _manualReviewLoad;
+    private CancellationTokenSource? _manualPreviewLoad;
+    private readonly SemaphoreSlim _manualPreviewGate=new(1,1);
+    private long[]? _manualReviewOriginalSelection;
+    private (long ImageId,double RelativeY)? _manualReviewOriginalAnchor;
+    private bool _manualReviewPublishing,_manualFaceMutating;
+    public sealed record ManualFaceReviewRow(FacePersonOperations.Face Face,string Name);
+
+    private async Task BeginManualFaceReviewAsync(HashSet<long> images)
+    {
+        if(_manualFaceReviewImages is null)
+        {
+            _manualReviewOriginalSelection=_selectedImageIds.ToArray();
+            _manualReviewOriginalAnchor=CaptureGalleryAnchor();
+        }
+        Volatile.Write(ref _manualFaceReviewImages,images);
+        _manualFaceRows=Array.Empty<ManualFaceReviewRow>();
+        ManualFaceReviewList.ItemsSource=_manualFaceRows;
+        ManualFaceReviewPanel.Visibility=Visibility.Visible;
+        ManualFaceReviewCount.Text=UiLanguage.Format("{0:N0} Bilder",images.Count);
+        await RefreshManualFaceReviewAsync();
+    }
+
+    private async Task RefreshManualFaceReviewAsync()
+    {
+        var scope=_manualFaceReviewImages;
+        if(scope is null||_shutdownStarted)return;
+        _manualReviewLoad?.Cancel();_manualReviewLoad?.Dispose();
+        var token=(_manualReviewLoad=new CancellationTokenSource()).Token;
+        try
+        {
+            var rows=await _galleryCatalogReader.ReadAsync(t=>
+            {
+                var operations=new FacePersonOperations(_database);
+                var faces=new List<FacePersonOperations.Face>();
+                long after=0;
+                while(true)
+                {
+                    var batch=operations.SelectedFaces(scope,Array.Empty<long>(),after,128,t);
+                    faces.AddRange(batch);
+                    if(batch.Count<128)break;
+                    after=batch[^1].Id;
+                }
+                var names=new FacePersonFilter(_database).Names(faces.Where(f=>f.PersonId.HasValue)
+                    .Select(f=>f.PersonId!.Value).Distinct().ToArray(),t);
+                return faces.Select(f=>new ManualFaceReviewRow(f,f.PersonId is long person?names.GetValueOrDefault(person,"?"):"?")).ToArray();
+            },cancellationToken:token);
+            if(token.IsCancellationRequested||!ReferenceEquals(scope,_manualFaceReviewImages))return;
+            if(!_manualFaceRows.SequenceEqual(rows))
+            {
+                var selected=ManualFaceReviewList.SelectedItems.Cast<ManualFaceReviewRow>().Select(r=>r.Face.Id).ToHashSet();
+                _manualReviewPublishing=true;
+                try
+                {
+                    _manualPreviewLoad?.Cancel();_manualPreviewLoad?.Dispose();_manualPreviewLoad=new CancellationTokenSource();
+                    _manualFaceRows=rows;ManualFaceReviewList.ItemsSource=rows;
+                    foreach(var row in rows.Where(r=>selected.Contains(r.Face.Id)))ManualFaceReviewList.SelectedItems.Add(row);
+                }
+                finally{_manualReviewPublishing=false;}
+            }
+            ManualFaceReviewCount.Text=UiLanguage.Format("{0:N0} Bilder · {1:N0} Gesichter",scope.Count,rows.Length);
+            if(_viewerOpen)
+            {
+                _viewerFaceReviewBounds=rows.GroupBy(r=>r.Face.ImageId).ToDictionary(g=>g.Key,
+                    g=>g.Select(r=>new FacePersonFilter.Bounds(r.Face.X,r.Face.Y,r.Face.Width,r.Face.Height)).ToArray());
+                ApplyViewerImageLayout();
+            }
+            else await ApplyTagFilterAsync(preserveFaceAnchor:true,cancellationToken:token);
+        }
+        catch(OperationCanceledException){}
+        catch(Exception ex){PCasaDiagnostics.Write("Face.ManualReview",ex);}
+    }
+
+    private async void CloseManualFaceReview_Click(object sender,RoutedEventArgs e)=>await CloseManualFaceReviewAsync();
+    private async Task CloseManualFaceReviewAsync()
+    {
+        if(_manualFaceReviewImages is null)return;
+        Volatile.Write(ref _manualFaceReviewImages,null);
+        _manualReviewLoad?.Cancel();_manualPreviewLoad?.Cancel();
+        _manualFaceRows=Array.Empty<ManualFaceReviewRow>();
+        ManualFaceReviewList.ItemsSource=null;ManualFaceReviewPanel.Visibility=Visibility.Collapsed;
+        await ApplyTagFilterAsync(preserveFaceAnchor:true);
+        if(_manualReviewOriginalSelection is { } ids)
+        {
+            var visible=_displayedBrowseIndex.Select(i=>i.ImageId).ToHashSet();
+            _selectedImageIds.Clear();_selectedImageIds.UnionWith(ids.Where(visible.Contains));
+            ApplyGallerySelection();
+        }
+        if(_manualReviewOriginalAnchor is { } anchor)
+        {
+            BrowseScrollViewer.UpdateLayout();
+            if(BrowseSurface.GetImageAnchorOffset(anchor.ImageId,anchor.RelativeY) is double top)
+                BrowseScrollViewer.ScrollToVerticalOffset(Math.Clamp(top,0,BrowseScrollViewer.ScrollableHeight));
+        }
+        _manualReviewOriginalSelection=null;_manualReviewOriginalAnchor=null;
+    }
+
+    private async void ManualFacePreview_Loaded(object sender,RoutedEventArgs e)
+    {if(sender is Image image)await LoadManualFacePreviewAsync(image);}
+    private async void ManualFacePreview_DataContextChanged(object sender,DependencyPropertyChangedEventArgs e)
+    {if(sender is Image image&&image.IsLoaded)await LoadManualFacePreviewAsync(image);}
+    private async Task LoadManualFacePreviewAsync(Image image)
+    {
+        image.Source=null;
+        if(image.DataContext is not ManualFaceReviewRow row||_manualPreviewLoad is null)return;
+        var token=_manualPreviewLoad.Token;
+        try
+        {
+            await _manualPreviewGate.WaitAsync(token);
+            try
+            {
+                if(!ReferenceEquals(image.DataContext,row)||!image.IsLoaded)return;
+                var face=row.Face;
+                var bitmap=await Task.Run(()=>
+                {
+                    using var reader=new FacePreviewReader(_database);
+                    return reader.Load(face.ImageId,face.X,face.Y,face.Width,face.Height,token);
+                },token);
+                if(!token.IsCancellationRequested&&ReferenceEquals(image.DataContext,row))image.Source=bitmap;
+            }
+            finally{_manualPreviewGate.Release();}
+        }
+        catch(OperationCanceledException){}
+        catch(Exception ex){PCasaDiagnostics.Write("Face.ManualPreview",ex);}
+    }
+
+    private void ManualFaceSelection_Changed(object sender,SelectionChangedEventArgs e)
+    {
+        if(_manualReviewPublishing||_manualFaceReviewImages is null||_viewerOpen)return;
+        var rows=ManualFaceReviewList.SelectedItems.Cast<ManualFaceReviewRow>().ToArray();
+        if(rows.Length==0)return;
+        _selectedImageIds.Clear();_selectedImageIds.UnionWith(rows.Select(r=>r.Face.ImageId));ApplyGallerySelection();
+        var id=rows[^1].Face.ImageId;
+        if(BrowseSurface.GetImageAnchorOffset(id,0) is double top)
+            BrowseScrollViewer.ScrollToVerticalOffset(Math.Clamp(top,0,BrowseScrollViewer.ScrollableHeight));
+    }
+
+    private void ManualFaceReview_DoubleClick(object sender,MouseButtonEventArgs e)
+    {
+        if(ManualFaceReviewList.SelectedItem is ManualFaceReviewRow row)
+            BrowseSurface_ImageOpened(BrowseSurface,new BrowseImageClickedEventArgs(row.Face.ImageId,ModifierKeys.None));
+    }
+
+    private async void ManualFaceAssign_Click(object sender,RoutedEventArgs e)
+        =>await ApplyManualFaceDecisionAsync(ManualFaceReviewList.SelectedItems.Cast<ManualFaceReviewRow>().ToArray(),false);
+    private async void ManualFaceIgnore_Click(object sender,RoutedEventArgs e)
+        =>await ApplyManualFaceDecisionAsync(ManualFaceReviewList.SelectedItems.Cast<ManualFaceReviewRow>().ToArray(),true);
+
+    private bool TrySelectManualFaceInViewer(MouseButtonEventArgs e)
+    {
+        if(_viewerSequence is null||_viewerCurrentIndex<0||_viewerCurrentIndex>=_viewerSequence.Count)return false;
+        var image=ActiveViewerImage;
+        if(image.ActualWidth<=0||image.ActualHeight<=0)return false;
+        var p=e.GetPosition(image);
+        double x=p.X/image.ActualWidth,y=p.Y/image.ActualHeight;
+        var id=_viewerSequence.At(_viewerCurrentIndex).ImageId;
+        var row=_manualFaceRows.Where(r=>r.Face.ImageId==id&&x>=r.Face.X&&x<=r.Face.X+r.Face.Width&&
+            y>=r.Face.Y&&y<=r.Face.Y+r.Face.Height).OrderBy(r=>r.Face.Width*r.Face.Height).FirstOrDefault();
+        if(row is null)return false;
+        e.Handled=true;CancelViewerPendingClose();
+        _=ApplyManualFaceDecisionAsync(new[]{row},false);
+        return true;
+    }
+
+    private async Task ApplyManualFaceDecisionAsync(ManualFaceReviewRow[] rows,bool ignore)
+    {
+        if(_manualFaceMutating||rows.Length==0||_manualFaceReviewImages is null||_shutdownStarted)return;
+        _manualFaceMutating=true;
+        try
+        {
+            var selected=rows.Select(r=>new FacePersonOperations.Selection(r.Face.Id,r.Face.PersonId,r.Face.State)).ToArray();
+            string? name=null,given=null,family=null;
+            bool others=false;
+            if(!ignore)
+            {
+                var proposal=rows.Select(r=>r.Name).Distinct().ToArray();
+                var picker=new FaceGroupNameWindow(_database,proposal.Length==1&&proposal[0]!="?"?proposal[0]:null,
+                    allowIgnoreOthers:true){Owner=_viewerFullscreenWindow??this};
+                if(picker.ShowDialog()!=true)return;
+                name=picker.TagName;given=picker.GivenName;family=picker.FamilyName;others=picker.IgnoreOthers;
+            }
+            await RunPersonGroupMutationAsync((ops,t)=>
+            {
+                if(ignore)ops.Ignore(selected,t);
+                else ops.AssignNamed(selected,name!,given,family,others,t);
+            });
+            await RefreshManualFaceReviewAsync();
+            if(_sidebarMode=="Tags"&&!_viewerOpen)await RefreshTagSidebarAsync();
+        }
+        catch(OperationCanceledException){}
+        catch(Exception ex){PCasaDiagnostics.Write("Face.ManualDecision",ex);if(!_shutdownStarted)PcasaDialog.Show(this,ex.Message,"PCasa",MessageBoxButton.OK,MessageBoxImage.Error);}
+        finally{_manualFaceMutating=false;}
+    }
+}

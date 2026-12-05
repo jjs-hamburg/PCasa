@@ -2,7 +2,11 @@ namespace PCasa.App.Services;
 
 // Platform-neutral export. Only temporary files owned by this service are
 // removed. Originals are never modified. The host chooses how to share.
-public sealed record PhotoShareOptions(int MaxEdge,bool AsJpeg,bool StripMetadata);
+public sealed record PhotoShareOptions(int MaxEdge,bool AsJpeg,bool StripMetadata)
+{
+    public bool RemoveGps{get;init;}
+    public bool RemoveTags{get;init;}
+}
 public interface IPhotoShareTarget
 {
     void Share(string directory,IReadOnlyList<string> files);
@@ -15,7 +19,7 @@ public static class PhotoSharePreparation
         if(sources.Count==0)throw new ArgumentException("No photos selected.");
         if(options.MaxEdge<0)throw new ArgumentOutOfRangeException(nameof(options));
         if(!options.AsJpeg&&(options.MaxEdge>0||options.StripMetadata))
-            throw new ArgumentException("Resizing or removing metadata requires JPEG export.");
+            throw new ArgumentException("Resizing or stripping all metadata requires JPEG export.");
         var root=Path.Combine(Path.GetTempPath(),"PCasa-Share");
         Directory.CreateDirectory(root);
         // Share recipients can open attachments asynchronously. Keep exports
@@ -57,6 +61,8 @@ public static class PhotoSharePreparation
                     while((read=input.Read(buffer,0,buffer.Length))>0)
                     {token.ThrowIfCancellationRequested();output.Write(buffer,0,read);}
                 }
+                if(!options.StripMetadata&&(options.RemoveGps||options.RemoveTags))
+                    PhotoShareMetadata.Remove(dest,options.RemoveGps,options.RemoveTags,token);
                 results.Add(dest);
             }
             token.ThrowIfCancellationRequested();

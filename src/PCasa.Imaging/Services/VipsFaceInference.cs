@@ -45,7 +45,7 @@ public sealed class VipsFaceInference(IntelFacePipeline pipeline,
         using var resident=SourceStep(()=>VipsFacePixels.Load(rendered,mediaPath,token));
         var rgb=SourceStep(()=>resident.WriteToMemory<byte>());
         var result=pipeline.Analyze(rgb,
-            resident.Width,resident.Height,token);
+            resident.Width,resident.Height,token,detailed:source.ManualRequestedUtc is not null);
         token.ThrowIfCancellationRequested();
         return SourceStep(()=>Matches(source,original))&&publish(result);
     }

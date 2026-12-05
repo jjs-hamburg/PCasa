@@ -93,7 +93,8 @@ public partial class MainWindow
     private void OnFaceMembershipCommitted(IReadOnlyCollection<long> people)
     {
         var selected=Volatile.Read(ref _observedFaceFilterPeople);
-        if(selected.Length==0||!people.Any(p=>Array.IndexOf(selected,p)>=0))return;
+        if(Volatile.Read(ref _manualFaceReviewImages) is null&&
+            (selected.Length==0||!people.Any(p=>Array.IndexOf(selected,p)>=0)))return;
         Interlocked.Exchange(ref _faceFilterRefreshDirty,1);
         ScheduleFaceFilterRefresh();
     }
@@ -108,8 +109,9 @@ public partial class MainWindow
                 await Task.Delay(1000);
                 Interlocked.Exchange(ref _faceFilterRefreshDirty,0);
                 if(_shutdownStarted||Dispatcher.HasShutdownStarted||!_browseInitialized||
-                    _personFilterIds.Count==0||_browsePageCache is null)return;
-                await ApplyTagFilterAsync(preserveFaceAnchor:true);
+                    (_personFilterIds.Count==0&&_manualFaceReviewImages is null)||_browsePageCache is null)return;
+                if(_manualFaceReviewImages is not null)await RefreshManualFaceReviewAsync();
+                else await ApplyTagFilterAsync(preserveFaceAnchor:true);
             }
             catch(OperationCanceledException){}
             catch(Exception ex){PCasaDiagnostics.Write("Face.FilterRefresh",ex);}
@@ -333,13 +335,20 @@ public partial class MainWindow
     private async Task RecognizeSelectedFacesAsync(long[] images)
     {
         if(_shutdownStarted||!_faceRuntimeAvailable)return;
+        HashSet<long>? session=null;
         try
         {
+            if(!_peopleWorkspace&&!_viewerOpen)
+            {
+                session=images.ToHashSet();
+                await BeginManualFaceReviewAsync(session);
+            }
             await Task.Run(()=>_faceJobs.EnqueueSelectedAsync(images,accepted:(key,completion)=>
                 _=Dispatcher.BeginInvoke(new Action(()=>ObserveFacePresentation(key,completion,null))),allowDisabledFolder:true));
             if(_shutdownStarted)return;
             await RefreshFaceBadgesAsync();
-            await ApplyTagFilterAsync(preserveFaceAnchor:true);
+            if(session is not null&&ReferenceEquals(session,_manualFaceReviewImages))await RefreshManualFaceReviewAsync();
+            else await ApplyTagFilterAsync(preserveFaceAnchor:true);
             if(_peopleRegister is not null)await _peopleRegister.RefreshAsync();
             if(_sidebarMode=="Tags")await RefreshTagSidebarAsync();
             _=AdmitFaceRegroupAsync();

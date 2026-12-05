@@ -636,7 +636,10 @@ public partial class MainWindow
             if(source is null||CurrentPersonViewId!=personId)return;
             var prepared=await Task.Run(()=>PhotoExport.ReadJpeg(source.LocalPath,2400,true,token),token);
             if(CurrentPersonViewId!=personId||PersonPhotoPreview.Load(prepared) is not BitmapSource bitmap)return;
-            var crop=new PersonPhotoCropWindow(bitmap){Owner=this};
+            var initialFace=await Task.Run(()=>new FacePersonOperations(_database).ImageFaces(imageId)
+                .Where(f=>f.PersonId==personId&&f.State!=FaceAssignmentState.Ignored)
+                .OrderByDescending(f=>f.Width*f.Height).FirstOrDefault(),token);
+            var crop=new PersonPhotoCropWindow(bitmap,initialFace){Owner=this};
             if(crop.ShowDialog()!=true||CurrentPersonViewId!=personId)return;
             var photo=await Task.Run(()=>ContactPhoto.Create(PhotoExport.CropContactPhoto(prepared,crop.Crop,token)),token);
             await EnterContactGateAsync(true,token);

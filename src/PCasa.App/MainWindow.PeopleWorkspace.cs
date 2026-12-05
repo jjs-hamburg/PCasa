@@ -112,6 +112,7 @@ public partial class MainWindow
         _switchingWorkspaceMode=true;
         try
         {
+            if(_manualFaceReviewImages is not null)await CloseManualFaceReviewAsync();
             if(_peopleWorkspace)_peopleWorkspaceNavigation=CaptureWorkspaceNavigation();
             else _normalWorkspaceNavigation=CaptureWorkspaceNavigation();
             _peopleWorkspace=people;

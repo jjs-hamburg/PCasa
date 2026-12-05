@@ -329,15 +329,26 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
     }
 
     public void SetPersonIgnored(long personId,bool ignored,CancellationToken token=default)
+        =>SetPeopleIgnored(new[]{personId},ignored,token);
+
+    public void SetPeopleIgnored(IReadOnlyCollection<long> people,bool ignored,CancellationToken token=default)
     {
         token.ThrowIfCancellationRequested();
+        var ids=people.Distinct().ToArray();
+        if(ids.Length==0)return;
         using var db=database.OpenConnection();
         using var tx=db.BeginTransaction();
-        RequirePerson(db,tx,personId);
-        using var cmd=Command(db,tx,ignored?"INSERT OR IGNORE INTO face_ignored_people(person_id) VALUES($id)":"DELETE FROM face_ignored_people WHERE person_id=$id",("$id",personId));
-        cmd.ExecuteNonQuery();FaceRegrouping.InvalidateSuggestions(db,tx);
+        using var cmd=Command(db,tx,ignored?"INSERT OR IGNORE INTO face_ignored_people(person_id) VALUES($id)":"DELETE FROM face_ignored_people WHERE person_id=$id",("$id",0L));
+        foreach(var id in ids)
+        {
+            token.ThrowIfCancellationRequested();
+            RequirePerson(db,tx,id);
+            cmd.Parameters["$id"].Value=id;
+            cmd.ExecuteNonQuery();
+        }
+        FaceRegrouping.InvalidateSuggestions(db,tx);
         token.ThrowIfCancellationRequested();tx.Commit();
-        database.NotifyFaceMembershipCommitted(new[]{personId});
+        database.NotifyFaceMembershipCommitted(ids);
     }
 
     public int Confirm(IReadOnlyCollection<Selection> selection,CancellationToken token=default)
@@ -425,7 +436,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
             UPDATE face_observations SET person_id=NULL,assignment_state=3
             WHERE image_id IN (SELECT image_id FROM face_observations WHERE id IN (SELECT value FROM json_each($ids)))
               AND id NOT IN (SELECT value FROM json_each($ids))
-              AND assignment_state!=3 AND person_id IN (SELECT id FROM face_people WHERE tag_key IS NULL);
+              AND assignment_state=0;
             DELETE FROM face_people WHERE tag_key IS NULL
               AND NOT EXISTS(SELECT 1 FROM face_observations WHERE person_id=face_people.id);
             """,("$ids",System.Text.Json.JsonSerializer.Serialize(ids)));

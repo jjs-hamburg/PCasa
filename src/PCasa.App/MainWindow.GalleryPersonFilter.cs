@@ -782,9 +782,14 @@ internal sealed class PersonRegisterPanel : UserControl
     private async Task IgnorePersonAsync(long personId,bool ignore)
     {
         if(_groupBusy||_groupWrite is null)return;
-        await CommitGroupAsync((o,t)=>o.SetPersonIgnored(personId,ignore,t),null);
-        _reviewSelection.Remove(personId);_registerSelection.Remove(personId);
-        _selection.Remove(personId);SyncCount();SelectionChanged?.Invoke();
+        // A right click on a selected tile keeps the whole captured selection.
+        var ids=ignore&&_reviewSelection.Contains(personId)?_reviewSelection.ToArray():
+            !ignore&&_registerSelection.Contains(personId)?_registerSelection.ToArray():new[]{personId};
+        await CommitGroupAsync((o,t)=>o.SetPeopleIgnored(ids,ignore,t),null,afterCommit:()=>
+        {
+            foreach(var id in ids){_reviewSelection.Remove(id);_registerSelection.Remove(id);_selection.Remove(id);}
+            SyncCount();
+        });
     }
 
     private async Task NameGroupAsync(long source)
@@ -830,7 +835,7 @@ internal sealed class PersonRegisterPanel : UserControl
 
     private async Task CommitGroupAsync(
         Action<FacePersonOperations,CancellationToken> mutation,
-        (long Source,long Target)? merge)
+        (long Source,long Target)? merge,Action? afterCommit=null)
     {
         if(_groupWrite is null||_groupBusy||_closed)return;
         _groupBusy=true;
@@ -840,6 +845,7 @@ internal sealed class PersonRegisterPanel : UserControl
         {
             await _groupWrite(mutation);
             GroupsChanged=true;
+            afterCommit?.Invoke();
             if(merge is { } pair)
             {
                 _mergedGroups.Add(pair);
@@ -953,7 +959,7 @@ internal sealed class FaceGroupNameWindow : Window
         Field("Nachname",_family);
         if(allowIgnoreOthers)
         {
-            _ignoreOthers.Content=new TextBlock{Text=UiLanguage.T("Alle übrigen unbekannten Gesichter auf den ausgewählten Fotos ignorieren"),TextWrapping=TextWrapping.Wrap,MaxWidth=450};
+            _ignoreOthers.Content=new TextBlock{Text=UiLanguage.T("Alle weiteren noch nicht bestätigten Gesichter auf den ausgewählten Fotos ignorieren"),TextWrapping=TextWrapping.Wrap,MaxWidth=450};
             root.Children.Add(_ignoreOthers);
         }
         var actions=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right};

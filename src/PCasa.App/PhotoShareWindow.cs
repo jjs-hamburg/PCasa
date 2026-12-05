@@ -1,77 +1,115 @@
 using System.Collections.Specialized;
-using System.IO;
-using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
+using Microsoft.Win32;
 using PCasa.App.Services;
 
 namespace PCasa.App;
 
 internal sealed class PhotoShareWindow : Window
 {
-    private readonly ComboBox _size=new(){ItemsSource=new[]{"Original","3840 px","1920 px","1280 px"},SelectedIndex=0,MinWidth=160};
-    private readonly CheckBox _jpeg=new(){IsChecked=true};
-    private readonly CheckBox _privacy=new(){IsChecked=true};
-    public PhotoShareOptions Options=>new(new[]{0,3840,1920,1280}[_size.SelectedIndex],_jpeg.IsChecked==true,_privacy.IsChecked==true);
-    public bool ClipboardOnly{get;private set;}
-    public PhotoShareWindow(int count)
+    private readonly ComboBox _size=new(){ItemsSource=new[]{ "Original","3840 px","1920 px","1280 px" },MinWidth=130};
+    private readonly CheckBox _jpeg=new(){Margin=new Thickness(0,6,0,0)};
+    private readonly CheckBox _gps=new(){Margin=new Thickness(0,4,0,0)};
+    private readonly CheckBox _tags=new(){Margin=new Thickness(0,4,0,0)};
+    private readonly CheckBox _clipboard=new(){Margin=new Thickness(0,8,0,0)};
+    private readonly ListBox _list=new(){DisplayMemberPath=nameof(PhotoShareProgram.Name)};
+    private readonly TextBox _name=new(),_exe=new(),_args=new(){AcceptsReturn=true,MinHeight=85,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};
+    private readonly CheckBox _enabled=new(){Margin=new Thickness(0,6,0,0)};
+    private readonly List<PhotoShareProgram> _programs;
+    private int _index=-1;
+    private bool _changing;
+    public PhotoShareWindow(PhotoShareSettings settings)
     {
-        Title=UiLanguage.T("Bilder teilen");Width=470;SizeToContent=SizeToContent.Height;ResizeMode=ResizeMode.NoResize;
+        Title=UiLanguage.T("Teilen");Width=800;Height=560;MinWidth=660;MinHeight=480;
         WindowStartupLocation=WindowStartupLocation.CenterOwner;ShowInTaskbar=false;
         SetResourceReference(BackgroundProperty,"PcasaPanelBrush");SetResourceReference(ForegroundProperty,"PcasaTextBrush");
-        var root=new StackPanel{Margin=new Thickness(16)};Content=root;
-        root.Children.Add(new TextBlock{Text=count.ToString()+" "+UiLanguage.T("Bilder")});
-        root.Children.Add(new TextBlock{Text=UiLanguage.T("Längste Bildseite"),Margin=new Thickness(0,12,0,3)});
-        root.Children.Add(_size);
-        _jpeg.Content=UiLanguage.T("Als JPEG teilen");_jpeg.Margin=new Thickness(0,12,0,0);root.Children.Add(_jpeg);
-        _privacy.Content=UiLanguage.T("Metadaten entfernen (inkl. GPS und Tags)");_privacy.Margin=new Thickness(0,8,0,0);root.Children.Add(_privacy);
-        _jpeg.Unchecked+=(_,_)=>{_size.SelectedIndex=0;_privacy.IsChecked=false;_size.IsEnabled=false;_privacy.IsEnabled=false;};
-        _jpeg.Checked+=(_,_)=>{_size.IsEnabled=true;_privacy.IsEnabled=true;};
-        root.Children.Add(new TextBlock{Text=UiLanguage.T("Im Explorer können die vorbereiteten Dateien über das Windows-Teilen-Menü versendet werden. Alternativ in die Zielanwendung einfügen."),TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,12,0,12)});
-        var footer=new WrapPanel{HorizontalAlignment=HorizontalAlignment.Right};
-        void Button(string text,Action action,bool cancel=false)
+        _programs=settings.Programs.ToList();
+        _size.SelectedIndex=Array.IndexOf(new[]{0,3840,1920,1280},settings.MaxEdge);
+        if(_size.SelectedIndex<0)_size.SelectedIndex=0;
+        _jpeg.IsChecked=settings.AsJpeg;_gps.IsChecked=settings.RemoveGps;_tags.IsChecked=settings.RemoveTags;_clipboard.IsChecked=settings.Clipboard;
+        _jpeg.Content=UiLanguage.T("Als JPEG teilen");_gps.Content=UiLanguage.T("GPS-Daten entfernen");
+        _tags.Content=UiLanguage.T("Personen und Tags entfernen");_clipboard.Content=UiLanguage.T("Zwischenablage");
+        _enabled.Content=UiLanguage.T("Im Menü anzeigen");
+        var root=new DockPanel{Margin=new Thickness(12)};Content=root;
+        var footer=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right};
+        Button(footer,"Abbrechen",()=>DialogResult=false);Button(footer,"Übernehmen",Save);
+        DockPanel.SetDock(footer,Dock.Bottom);root.Children.Add(footer);
+        var common=new StackPanel{Margin=new Thickness(0,0,0,12)};
+        var sizeRow=new StackPanel{Orientation=Orientation.Horizontal};
+        sizeRow.Children.Add(new TextBlock{Text=UiLanguage.T("Längste Bildseite"),VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(0,0,10,0)});
+        sizeRow.Children.Add(_size);common.Children.Add(sizeRow);
+        common.Children.Add(_jpeg);common.Children.Add(_gps);common.Children.Add(_tags);common.Children.Add(_clipboard);
+        _jpeg.Unchecked+=(_,_)=>{_size.SelectedIndex=0;_size.IsEnabled=false;};
+        _jpeg.Checked+=(_,_)=>_size.IsEnabled=true;
+        _size.IsEnabled=_jpeg.IsChecked==true;
+        DockPanel.SetDock(common,Dock.Top);root.Children.Add(common);
+        var columns=new Grid();columns.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(250)});
+        columns.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});
+        root.Children.Add(columns);
+        var left=new DockPanel{Margin=new Thickness(0,0,12,0)};
+        var commands=new StackPanel{Orientation=Orientation.Horizontal};
+        Button(commands,"+",()=>{Commit();_programs.Add(new("", "", "",true));Refresh(_programs.Count-1);_name.Focus();});
+        Button(commands,"−",()=>{if(_index<0)return;int n=_index;_index=-1;_programs.RemoveAt(n);Refresh(n);});
+        Button(commands,"↑",()=>Move(-1));Button(commands,"↓",()=>Move(1));
+        DockPanel.SetDock(commands,Dock.Bottom);left.Children.Add(commands);left.Children.Add(_list);
+        columns.Children.Add(left);
+        var right=new StackPanel();Grid.SetColumn(right,1);columns.Children.Add(right);
+        Field(right,"Name im Menü",_name);
+        var browse=new DockPanel();
+        var select=new Button{Content=UiLanguage.T("Durchsuchen …"),Margin=new Thickness(5,0,0,0)};
+        select.Click+=(_,_)=>{if(_index<0)return;var dialog=new OpenFileDialog{CheckFileExists=true,Filter="Programme (*.exe)|*.exe|Alle Dateien (*.*)|*.*"};if(dialog.ShowDialog(this)==true)_exe.Text=dialog.FileName;};
+        DockPanel.SetDock(select,Dock.Right);browse.Children.Add(select);browse.Children.Add(_exe);
+        Field(right,"Programmdatei (*.exe)",browse);Field(right,"Parameter (einer pro Zeile, {files} für Dateiliste)",_args);right.Children.Add(_enabled);
+        _list.SelectionChanged+=(_,_)=>{if(_changing)return;int selected=_list.SelectedIndex;Commit();LoadFields(selected);};
+        Refresh(0);
+    }
+    private static void Button(Panel parent,string label,Action action)
+    {
+        var button=new Button{Content=UiLanguage.T(label),MinWidth=35,Padding=new Thickness(8,3,8,3),Margin=new Thickness(3)};
+        button.Click+=(_,_)=>action();parent.Children.Add(button);
+    }
+    private static void Field(Panel parent,string caption,UIElement editor)
+    {parent.Children.Add(new TextBlock{Text=UiLanguage.T(caption),Margin=new Thickness(0,6,0,3)});parent.Children.Add(editor);}
+    private void Commit()
+    {
+        if(_changing||_index<0||_index>=_programs.Count)return;
+        _programs[_index]=new(_name.Text.Trim(),_exe.Text.Trim().Trim('"'),_args.Text,_enabled.IsChecked==true);
+    }
+    private void LoadFields(int n)
+    {
+        _index=n;var entry=n>=0?_programs[n]:new PhotoShareProgram("","");
+        _name.Text=entry.Name;_exe.Text=entry.ExecutablePath;_args.Text=entry.Arguments;_enabled.IsChecked=entry.Enabled;
+        _name.IsEnabled=_exe.IsEnabled=_args.IsEnabled=_enabled.IsEnabled=n>=0;
+    }
+    private void Refresh(int n)
+    {
+        _changing=true;_list.ItemsSource=null;_list.ItemsSource=_programs;
+        _list.SelectedIndex=_programs.Count==0?-1:Math.Clamp(n,0,_programs.Count-1);
+        _changing=false;LoadFields(_list.SelectedIndex);
+    }
+    private void Move(int delta)
+    {
+        Commit();int n=_index+delta;if(_index<0||n<0||n>=_programs.Count)return;
+        (_programs[n],_programs[_index])=(_programs[_index],_programs[n]);Refresh(n);
+    }
+    private void Save()
+    {
+        try
         {
-            var b=new Button{Content=UiLanguage.T(text),Margin=new Thickness(3),Padding=new Thickness(9,4,9,4),IsCancel=cancel};
-            b.Click+=(_,_)=>action();footer.Children.Add(b);
+            Commit();
+            new PhotoShareSettings{MaxEdge=new[]{0,3840,1920,1280}[_size.SelectedIndex],AsJpeg=_jpeg.IsChecked==true,
+                RemoveGps=_gps.IsChecked==true,RemoveTags=_tags.IsChecked==true,Clipboard=_clipboard.IsChecked==true,Programs=_programs.ToList()}.Save();
+            DialogResult=true;
         }
-        Button("Abbrechen",()=>DialogResult=false,true);
-        Button("Zwischenablage",()=>{ClipboardOnly=true;DialogResult=true;});
-        Button("Im Explorer teilen",()=>DialogResult=true);
-        root.Children.Add(footer);
+        catch(Exception ex){PcasaDialog.Show(this,ex.Message,"PCasa",MessageBoxButton.OK,MessageBoxImage.Warning);}
     }
 }
 
-// The shell adapter uses the documented Explorer selection API, not an
-// undocumented or application-specific share verb. No SDK package required.
-internal sealed class WindowsPhotoShareTarget(bool clipboardOnly):IPhotoShareTarget
+internal sealed class WindowsClipboardPhotoShareTarget:IPhotoShareTarget
 {
-    [DllImport("shell32.dll",CharSet=CharSet.Unicode)]
-    private static extern int SHParseDisplayName(string name,IntPtr bind,out IntPtr pidl,uint sfgaoIn,out uint sfgaoOut);
-    [DllImport("shell32.dll")]
-    private static extern IntPtr ILFindLastID(IntPtr pidl);
-    [DllImport("shell32.dll")]
-    private static extern int SHOpenFolderAndSelectItems(IntPtr folder,uint count,[MarshalAs(UnmanagedType.LPArray,SizeParamIndex=1)] IntPtr[] items,uint flags);
     public void Share(string directory,IReadOnlyList<string> files)
     {
-        var list=new StringCollection();list.AddRange(files.ToArray());
-        Clipboard.SetFileDropList(list);
-        if(clipboardOnly)return;
-        var full=new List<IntPtr>();
-        IntPtr folder=IntPtr.Zero;
-        try
-        {
-            Marshal.ThrowExceptionForHR(SHParseDisplayName(directory,IntPtr.Zero,out folder,0,out _));
-            foreach(var path in files)
-            {
-                Marshal.ThrowExceptionForHR(SHParseDisplayName(path,IntPtr.Zero,out var pidl,0,out _));
-                full.Add(pidl);
-            }
-            Marshal.ThrowExceptionForHR(SHOpenFolderAndSelectItems(folder,(uint)full.Count,full.Select(ILFindLastID).ToArray(),0));
-        }
-        finally
-        {
-            foreach(var item in full)Marshal.FreeCoTaskMem(item);
-            if(folder!=IntPtr.Zero)Marshal.FreeCoTaskMem(folder);
-        }
+        var list=new StringCollection();list.AddRange(files.ToArray());Clipboard.SetFileDropList(list);
     }
 }

@@ -6,7 +6,7 @@ namespace PCasa.App.Services;
 // and backfill. No additional image cache, and no source modification.
 internal static class VipsFacePixels
 {
-    internal const int MaxEdge=1600;
+    internal const int MaxEdge=3200;
     internal static Image Load(string renderedPath,string originalPath,CancellationToken token)
     {
         using var decoded=VipsImageSource.LoadDisplayThumbnail(renderedPath,

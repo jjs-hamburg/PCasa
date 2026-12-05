@@ -180,8 +180,9 @@ public partial class MainWindow
         var version = ++_tagSearchVersion;
         Volatile.Write(ref _observedFaceFilterPeople,_personFilterIds.ToArray());
         var query = TagSearchBox.Text.Trim();
+        var manualReview=_manualFaceReviewImages;
         HashSet<long>? imageIds = null;
-        if (query.Length > 0 && !_searchFileNames)
+        if (manualReview is null&&query.Length > 0 && !_searchFileNames)
         {
             var exactPersonTag = string.Equals(query,_registryExactTagQuery,StringComparison.Ordinal)
                 ? _registryExactTagQuery : null;
@@ -199,7 +200,12 @@ public partial class MainWindow
         IReadOnlyDictionary<long,string> personNames=new Dictionary<long,string>();
         IReadOnlyList<FacePersonFilter.Tile> folderPeople=Array.Empty<FacePersonFilter.Tile>();
         IReadOnlyDictionary<long,FacePersonFilter.Bounds[]> reviewBounds=new Dictionary<long,FacePersonFilter.Bounds[]>();
-        if (_peopleWorkspace || _personFilterIds.Count > 0)
+        if (manualReview is not null)
+        {
+            reviewBounds=_manualFaceRows.GroupBy(row=>row.Face.ImageId).ToDictionary(g=>g.Key,
+                g=>g.Select(row=>new FacePersonFilter.Bounds(row.Face.X,row.Face.Y,row.Face.Width,row.Face.Height)).ToArray());
+        }
+        else if (_peopleWorkspace || _personFilterIds.Count > 0)
         {
             var people = _personFilterIds.ToArray();
             var reviewTab=_peopleWorkspace?_peopleRegister?.RegistryTab??0:0;
@@ -273,6 +279,8 @@ public partial class MainWindow
         {
             cancellationToken.ThrowIfCancellationRequested();
             IReadOnlyList<BrowseThumbnailIndexEntry> scope=indexSnapshot;
+            if(manualReview is null)
+            {
             if(query.Length>0&&withinTree)
             {
                 if(rootPath is not null)
@@ -298,10 +306,11 @@ public partial class MainWindow
             if(gpsArea is not null)scope=scope.Where(image=>gpsArea.Contains(image.ImageId)).ToArray();
             if(hiddenGalleryFolders is {Count:>0})
                 scope=scope.Where(image=>!hiddenGalleryFolders.Contains(image.PhotoFolderId)).ToArray();
-            IReadOnlyList<BrowseThumbnailIndexEntry> desired=query.Length==0?scope:
+            }
+            IReadOnlyList<BrowseThumbnailIndexEntry> desired=manualReview is not null?indexSnapshot.Where(image=>manualReview.Contains(image.ImageId)).ToArray():query.Length==0?scope:
                 searchNames?scope.Where(image=>image.FileName.Contains(query,StringComparison.OrdinalIgnoreCase)).ToArray():
                 scope.Where(image=>imageIds!.Contains(image.ImageId)).ToArray();
-            if(query.Length>0&&invertSearch)
+            if(manualReview is null&&query.Length>0&&invertSearch)
             {
                 var matching=desired.Select(image=>image.ImageId).ToHashSet();
                 desired=scope.Where(image=>!matching.Contains(image.ImageId)).ToArray();
@@ -327,7 +336,7 @@ public partial class MainWindow
         RenderPersonSelection(personNames);
         RenderPeopleFolderSelection(folderPeople);
         BrowseSurface.SetFaceReviewBounds(reviewBounds);
-        BrowseSurface.SetFilteredCounts(_peopleWorkspace||query.Length>0||AttributeFilterActive||DateFilterActive||_gpsAreaFilterIds is not null);
+        BrowseSurface.SetFilteredCounts(manualReview is not null||_peopleWorkspace||query.Length>0||AttributeFilterActive||DateFilterActive||_gpsAreaFilterIds is not null);
         if(preserveFaceAnchor&&!projectionChanged)
         {
             EmptyPanel.Visibility=!_viewerOpen&&!_peopleWorkspace&&!EmptyFaceReview&&desired.Count==0&&BrowseSurface.EmptyNavigationFolderId is null
@@ -365,7 +374,7 @@ public partial class MainWindow
             ? UiLanguage.T("Ordner im Menü einlesen, um die Galerie zu füllen.")
             : _searchFileNames ? UiLanguage.T("Gesucht wird in den katalogisierten Dateinamen.")
                 : UiLanguage.T("Gesucht wird im lokalen Tag-Index. Bei der ersten Nutzung werden Tags noch im Hintergrund erfasst.");
-        var searchStatus = query.Length > 0
+        var searchStatus = manualReview is not null?UiLanguage.Format("{0:N0} Bilder",desired.Count):query.Length > 0
             ? UiLanguage.Format("{0:N0} Bilder {1} {2}: {3}", desired.Count, _invertFilterResults ? UiLanguage.T("ohne") : UiLanguage.T("mit"), _searchFileNames ? UiLanguage.T("Dateiname") : UiLanguage.T("Tags"), query)
             : _peopleWorkspace || AttributeFilterActive || DateFilterActive ? UiLanguage.Format("{0:N0} Bilder", desired.Count)
             : UiLanguage.Format("{0:N0} Bilder", _lastCatalogImageCount);

@@ -43,45 +43,98 @@ public sealed class IntelFacePipeline(IIntelFaceTensors tensors)
     // RGB24, tightly packed, EXIF orientation already applied by the caller.
     // This also accepts the existing decoder's pixels; no file I/O here.
     public FaceInferenceResult Analyze(byte[] rgb,int width,int height,
-        CancellationToken token=default)
+        CancellationToken token=default,bool detailed=false)
     {
         if(width<=0||height<=0||rgb.Length!=checked(width*height*3))
             throw new ArgumentException("Invalid RGB24 dimensions.");
         token.ThrowIfCancellationRequested();
         var fingerprint=PixelFingerprint(rgb,width,height);
-        var detections=tensors.Detect(Sample(rgb,width,height,300,
-            (u,v)=>(u,v),token));
-        if(detections.Length!=1400) throw new InvalidDataException("Unexpected detector output shape.");
+        // The network has a fixed 300x300 input. Sample square source
+        // regions rather than warping portrait/landscape images. Padding
+        // the overview preserves geometry; overlapping tiles give small
+        // faces more detector pixels without changing the model or threshold.
+        var candidates=new List<Detection>();
+        double side=Math.Max(width,height);
+        DetectRegion(rgb,width,height,(width-side)/2,(height-side)/2,side,candidates,token);
+        int overview=candidates.Count;
+        if(Math.Min(width,height)>300&&(detailed||overview==0||
+            candidates.Any(c=>Math.Min(c.W*width,c.H*height)*300/side<60)))
+        {
+            double tile=Math.Max(300,Math.Min(width,height)*.58);
+            var xs=TileStarts(width,tile);var ys=TileStarts(height,tile);
+            // Bound worst-case panoramas. Manual requests use the same
+            // cooperative cancellation and no new native model sessions.
+            foreach(var top in ys)foreach(var left in xs)
+            {
+                token.ThrowIfCancellationRequested();
+                DetectRegion(rgb,width,height,left,top,tile,candidates,token);
+            }
+        }
+        var unique=new List<Detection>();
+        foreach(var c in candidates.OrderByDescending(c=>c.Score).ThenByDescending(c=>c.W*c.H))
+            if(!unique.Any(u=>Overlap(u,c)))unique.Add(c);
         var result=new List<FaceCatalogRepository.Observation>();
-        for(int n=0;n<detections.Length;n+=7)
+        int rejectedAlignment=0,rejectedEmbedding=0;
+        foreach(var c in unique)
         {
             token.ThrowIfCancellationRequested();
-            if(detections[n]<0) break;
-            if(detections[n]!=0||detections[n+1]!=1||
-                !float.IsFinite(detections[n+2])||detections[n+2]<0.6f||detections[n+2]>1)
-                continue;
-            if(!float.IsFinite(detections[n+3])||!float.IsFinite(detections[n+4])||
-                !float.IsFinite(detections[n+5])||!float.IsFinite(detections[n+6])) continue;
-            double x=Math.Clamp(detections[n+3],0,1), y=Math.Clamp(detections[n+4],0,1);
-            double w=Math.Clamp(detections[n+5],0,1)-x,h=Math.Clamp(detections[n+6],0,1)-y;
-            if(w*width<2||h*height<2) continue;
+            double x=c.X,y=c.Y,w=c.W,h=c.H;
             // Keep the stored coordinates tied to the detected face. Landmark
             // regression runs on its tight crop, then map the aligned output
             // back into that crop for the 128x128 embedding model.
             var landmarks=tensors.Landmarks(Sample(rgb,width,height,48,
                 (u,v)=>(x+u*w,y+v*h),token));
             if(landmarks.Length!=10) throw new InvalidDataException("Unexpected landmark output shape.");
-            if(!TryAlignment(landmarks,out var a,out var b,out var tx,out var ty)) continue;
+            if(!TryAlignment(landmarks,out var a,out var b,out var tx,out var ty)){rejectedAlignment++;continue;}
             var embedding=tensors.Embed(Sample(rgb,width,height,128,(u,v)=>
                 (x+w*(a*u-b*v+tx),y+h*(b*u+a*v+ty)),token));
             if(embedding.Length!=256) throw new InvalidDataException("Unexpected embedding output shape.");
             double norm=Math.Sqrt(embedding.Sum(v=>(double)v*v));
-            if(!double.IsFinite(norm)||norm<1e-12) continue;
+            if(!double.IsFinite(norm)||norm<1e-12){rejectedEmbedding++;continue;}
             for(int j=0;j<embedding.Length;j++) embedding[j]=(float)(embedding[j]/norm);
-            result.Add(new(x,y,w,h,detections[n+2],embedding));
+            result.Add(new(x,y,w,h,c.Score,embedding));
         }
         token.ThrowIfCancellationRequested();
+        if(detailed)PCasaDiagnostics.WriteMessage("Face.Detector", $"input={width}x{height}; overview={overview}; candidates={candidates.Count}; distinct={unique.Count}; alignmentRejected={rejectedAlignment}; embeddingRejected={rejectedEmbedding}; accepted={result.Count}");
         return new FaceInferenceResult(ModelKey,fingerprint,result);
+    }
+
+    private sealed record Detection(double X,double Y,double W,double H,float Score);
+    private void DetectRegion(byte[] rgb,int width,int height,double left,double top,double side,
+        List<Detection> result,CancellationToken token)
+    {
+        var detections=tensors.Detect(Sample(rgb,width,height,300,
+            (u,v)=>((left+u*side)/width,(top+v*side)/height),token));
+        if(detections.Length!=1400)throw new InvalidDataException("Unexpected detector output shape.");
+        for(int n=0;n<detections.Length;n+=7)
+        {
+            token.ThrowIfCancellationRequested();
+            if(detections[n]<0)break;
+            if(detections[n]!=0||detections[n+1]!=1||!float.IsFinite(detections[n+2])||
+                detections[n+2]<.6f||detections[n+2]>1)continue;
+            if(!float.IsFinite(detections[n+3])||!float.IsFinite(detections[n+4])||
+                !float.IsFinite(detections[n+5])||!float.IsFinite(detections[n+6]))continue;
+            double x=Math.Clamp((left+Math.Clamp(detections[n+3],0,1)*side)/width,0,1);
+            double y=Math.Clamp((top+Math.Clamp(detections[n+4],0,1)*side)/height,0,1);
+            double w=Math.Clamp((left+Math.Clamp(detections[n+5],0,1)*side)/width,0,1)-x;
+            double h=Math.Clamp((top+Math.Clamp(detections[n+6],0,1)*side)/height,0,1)-y;
+            if(w*width<2||h*height<2)continue;
+            result.Add(new(x,y,w,h,detections[n+2]));
+        }
+    }
+
+    private static double[] TileStarts(int dimension,double tile)
+    {
+        if(dimension<=tile)return new[]{(dimension-tile)/2};
+        int count=Math.Clamp((int)Math.Ceiling((dimension-tile)/(tile*.7))+1,2,6);
+        return Enumerable.Range(0,count).Select(i=>i*(dimension-tile)/(count-1)).ToArray();
+    }
+    private static bool Overlap(Detection a,Detection b)
+    {
+        double intersection=Math.Max(0,Math.Min(a.X+a.W,b.X+b.W)-Math.Max(a.X,b.X))*
+            Math.Max(0,Math.Min(a.Y+a.H,b.Y+b.H)-Math.Max(a.Y,b.Y));
+        return intersection>0&&(intersection/(a.W*a.H+b.W*b.H-intersection)>=.4||
+            intersection/Math.Min(a.W*a.H,b.W*b.H)>=.8);
     }
 
     // Least-squares similarity transform from the canonical reference

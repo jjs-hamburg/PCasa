@@ -27,6 +27,44 @@ internal static class IntelFacePipelineTests
         if(factoryCalls!=1)throw new Exception("Face runtime recreated per photo.");
         using var unused=new LazyFaceTensors(()=>throw new Exception("Unused runtime must not load."));
         unused.Dispose();
+        // 800x600 overview must be padded, never squashed. The two
+        // overlapping square crops detect exactly the same physical face.
+        var tiled=new TileStub();
+        var wide=Enumerable.Repeat((byte)127,800*600*3).ToArray();
+        var recovered=new IntelFacePipeline(tiled).Analyze(wide,800,600);
+        if(tiled.DetectorCalls<=1||recovered.Observations.Count!=1||
+            Math.Abs(recovered.Observations[0].X-255.0/800)>.0001||
+            Math.Abs(recovered.Observations[0].Y-100.0/600)>.0001||
+            Math.Abs(recovered.Observations[0].Width-60.0/800)>.0001||
+            Math.Abs(recovered.Observations[0].Height-70.0/600)>.0001)
+            throw new Exception("Overlapping square detection must recover and deduplicate the same original face.");
+    }
+
+    private sealed class TileStub:IIntelFaceTensors
+    {
+        public int DetectorCalls;
+        public float[] Detect(float[] input)
+        {
+            int call=++DetectorCalls;
+            var output=new float[1400];output[0]=-1;
+            if(call==1)
+            {
+                if(input[0]!=0||Math.Abs(input[150*300+150]-127)>0.001)
+                    throw new Exception("Rectangular detector input must preserve proportions.");
+                return output;
+            }
+            // Tile side = .58 * 600 = 348; the next horizontal tile
+            // begins at (800-348)/2 = 226. Both contain the same face.
+            if(call is not (2 or 3))return output;
+            double left=call==2?0:226;
+            output[0]=0;output[1]=1;output[2]=.9f;
+            output[3]=(float)((255-left)/348);output[4]=100f/348;
+            output[5]=(float)((315-left)/348);output[6]=170f/348;
+            output[7]=-1;
+            return output;
+        }
+        public float[] Landmarks(float[] input)=>new Stub().Landmarks(input);
+        public float[] Embed(float[] input){var output=new float[256];output[0]=1;return output;}
     }
 
     // Dedicated CI entry point: missing runtime or models is a test failure,

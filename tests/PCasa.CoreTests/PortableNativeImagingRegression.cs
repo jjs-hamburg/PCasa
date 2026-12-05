@@ -67,6 +67,32 @@ internal static class PortableNativeImagingRegression
         }
         if(Directory.GetFiles(metadataFixtures).Length!=2)
             throw new Exception("GIF/PNG metadata write left a sidecar or temporary file.");
+        // Real selective sharing uses the same bundled metadata executable.
+        // Validate that removing one category preserves the other and
+        // does not modify the source bytes.
+        var shareSource=Path.Combine(metadataFixtures,"share.jpg");
+        File.Copy(jpeg,shareSource);
+        using(var session=new ExifToolKeywordWriter.Session())
+            session.WriteGps(shareSource,12.5,-23.25);
+        var shareSourceBytes=File.ReadAllBytes(shareSource);
+        foreach(bool removeGps in new[]{true,false})
+        {
+            var prepared=PhotoSharePreparation.Prepare(new[]{shareSource},
+                new PhotoShareOptions(0,false,false){RemoveGps=removeGps,RemoveTags=!removeGps});
+            try
+            {
+                using var reader=new ImageExifReader();
+                using var session=new ExifToolKeywordWriter.Session();
+                var exif=reader.Read(prepared.Files.Single());
+                var keywords=session.Read(prepared.Files.Single());
+                if(removeGps&&(exif.GpsLatitude.HasValue||exif.GpsLongitude.HasValue||!keywords.Contains("portable native test"))||
+                    !removeGps&&(exif.GpsLatitude is null||Math.Abs(exif.GpsLatitude.Value-12.5)>.00001||keywords.Count!=0))
+                    throw new Exception("Selective share metadata removal changed the wrong category.");
+                if(!File.ReadAllBytes(shareSource).SequenceEqual(shareSourceBytes))
+                    throw new Exception("Sharing changed the source image.");
+            }
+            finally{Directory.Delete(prepared.Directory,true);}
+        }
         var before = Directory.EnumerateFiles(originals)
             .ToDictionary(path => path, File.ReadAllBytes);
         var database = new LocalDatabase(Path.Combine(sandbox, "native.db"));

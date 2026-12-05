@@ -1244,5 +1244,12 @@
   "Ort": "City",
   "Bundesland oder Region": "State or region",
   "Postleitzahl": "Postal code",
-  "Land": "Country"
+  "Land": "Country",
+  "Teilen": "Share",
+  "GPS-Daten entfernen": "Remove GPS data",
+  "Personen und Tags entfernen": "Remove people and tags",
+  "Im Menü anzeigen": "Show in menu",
+  "Parameter (einer pro Zeile, {files} für Dateiliste)": "Arguments (one per line, {files} for file list)",
+  "{0:N0} Bilder · {1:N0} Gesichter": "{0:N0} photos · {1:N0} faces",
+  "Alle weiteren noch nicht bestätigten Gesichter auf den ausgewählten Fotos ignorieren": "Ignore all other unconfirmed faces in the selected photos"
 }

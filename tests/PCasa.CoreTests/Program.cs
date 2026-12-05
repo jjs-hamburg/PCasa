@@ -22,6 +22,7 @@ try
         throw new Exception("Original tag format capability regression.");
     await FaceFolderPolicyTests.Run(directory);
     IntelFacePipelineTests.Run();
+    PhotoShareSettingsTests.Run(directory);
     FaceGroupingTests.Run(directory);
     FacePersonOperationsTests.Run(directory);
     PersonCatalogUpgradeTests.Run(directory);

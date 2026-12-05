@@ -52,6 +52,14 @@ internal static class FacePersonOperationsTests
         Check(initialFilter.Page("?",false,0,registryOnly:true,ignoredPeopleOnly:true).Single().PersonId==ignoredGroup.Id,"Ignored identity remains in recovery register");
         new FacePersonOperations(db).SetPersonIgnored(ignoredGroup.Id,false);
         Check(initialFilter.Page("?",false,0,registryOnly:true).Count==2,"Restore same identity");
+        ops.SetPeopleIgnored(new[]{group.Id,other.Id,group.Id},true);
+        Check(initialFilter.Page("?",false,0,registryOnly:true).Count==0&&
+            initialFilter.ImageIds(new[]{group.Id,other.Id}).Count==0,
+            "Multi-selection ignore hides every selected identity and all its images");
+        Check(initialFilter.Page("?",false,0,registryOnly:true,ignoredPeopleOnly:true).Count==2,
+            "All ignored identities remain individually recoverable");
+        ops.SetPeopleIgnored(new[]{group.Id,other.Id},false);
+        Check(initialFilter.Page("?",false,0,registryOnly:true).Count==2,"Multi-selection restore");
         var named=ops.Register(" Anna ","Anna",null,group.Id);
         Check(named==group.Id&&ops.Register("anna")==named&&ops.People(known:true).Single().Tag=="Anna","Naming and tag identity");
         var classifications=new PersonTagOperations(db);

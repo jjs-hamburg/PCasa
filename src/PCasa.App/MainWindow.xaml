@@ -573,6 +573,7 @@
                         <MenuItem x:Name="ExternalEditorsOptionsMenuItem"
                                   Header="{loc:Tr Key='Externe Programme'}"
                                   Click="ExternalEditorsOptions_Click"/>
+                        <MenuItem Header="{loc:Tr Key='Teilen'}" Click="PhotoShareOptions_Click"/>
                         <MenuItem Header="{loc:Tr Key='GPX Import'}" Click="GpxOptions_Click"/>
                         <MenuItem x:Name="SlideshowOptionsMenuItem"
                                   Header="{loc:Tr Key='Slideshow'}"
@@ -1838,6 +1839,10 @@
                          vertical chrome is replaced; virtualization and
                          gallery update/anchor rules stay exactly as before. -->
                     <Grid Grid.Row="1">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="*" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="22" />
@@ -1865,6 +1870,32 @@
                         <controls:PicasaGalleryScrollBar x:Name="PicasaGalleryScrollBar"
                                                         Grid.Column="1"
                                                         Loaded="PicasaGalleryScrollBar_Loaded" />
+                        <Border x:Name="ManualFaceReviewPanel" Grid.Row="1" Grid.ColumnSpan="2" Visibility="Collapsed"
+                                Background="{DynamicResource PcasaPanelBrush}" BorderBrush="{DynamicResource PcasaDividerBrush}" BorderThickness="0,1,0,0" Padding="6">
+                            <DockPanel>
+                                <DockPanel DockPanel.Dock="Top" Margin="0,0,0,4">
+                                    <Button DockPanel.Dock="Right" Content="×" Width="28" Height="26" Click="CloseManualFaceReview_Click"/>
+                                    <Button DockPanel.Dock="Right" Content="{loc:Tr Key='Gesicht ignorieren'}" Margin="4,0" Click="ManualFaceIgnore_Click"/>
+                                    <Button DockPanel.Dock="Right" Content="{loc:Tr Key='Person zuordnen'}" Margin="4,0" Click="ManualFaceAssign_Click"/>
+                                    <TextBlock x:Name="ManualFaceReviewCount" VerticalAlignment="Center"/>
+                                </DockPanel>
+                                <ListBox x:Name="ManualFaceReviewList" Height="116" SelectionMode="Extended"
+                                         ScrollViewer.HorizontalScrollBarVisibility="Auto" ScrollViewer.VerticalScrollBarVisibility="Disabled"
+                                         ScrollViewer.CanContentScroll="True" VirtualizingPanel.IsVirtualizing="True"
+                                         VirtualizingPanel.VirtualizationMode="Recycling"
+                                         SelectionChanged="ManualFaceSelection_Changed" MouseDoubleClick="ManualFaceReview_DoubleClick">
+                                    <ListBox.ItemsPanel><ItemsPanelTemplate><VirtualizingStackPanel Orientation="Horizontal"/></ItemsPanelTemplate></ListBox.ItemsPanel>
+                                    <ListBox.ItemTemplate>
+                                        <DataTemplate>
+                                            <StackPanel Width="88">
+                                                <Image Width="80" Height="80" Stretch="Uniform" Loaded="ManualFacePreview_Loaded" DataContextChanged="ManualFacePreview_DataContextChanged"/>
+                                                <TextBlock Text="{Binding Name}" TextAlignment="Center" TextTrimming="CharacterEllipsis" FontSize="11"/>
+                                            </StackPanel>
+                                        </DataTemplate>
+                                    </ListBox.ItemTemplate>
+                                </ListBox>
+                            </DockPanel>
+                        </Border>
                     </Grid>
 
                     <Grid x:Name="PhotoViewerPanel" Grid.Row="1"

@@ -99,7 +99,7 @@ public partial class MainWindow
         }
 
         _peopleSelectionBeforeViewer=_peopleWorkspace?_selectedImageIds.ToArray():null;
-        _viewerFaceReviewBounds=FaceReviewActive?BrowseSurface.CaptureReviewBounds():null;
+        _viewerFaceReviewBounds=FaceReviewActive||_manualFaceReviewImages is not null?BrowseSurface.CaptureReviewBounds():null;
         _gpsSelectionBeforeViewer =
             _sidebarMode == "GPS" && _appearance.ShowGpsFilmstrip
                 ? _selectedImageIds.ToArray() : null;
@@ -1330,6 +1330,7 @@ public partial class MainWindow
             TryBeginEditComparisonPan(e);
             return;
         }
+        if (_manualFaceReviewImages is not null&&e.ClickCount==1&&TrySelectManualFaceInViewer(e))return;
         if (TryBeginEditOriginalHold(e)) return;
 
         CancelViewerPendingClose();
@@ -1601,6 +1602,7 @@ public partial class MainWindow
         var navigationVersion = _explicitGalleryNavigationVersion;
         _viewerOpen = false;
         _viewerFaceReviewBounds=null;
+        if(_manualFaceReviewImages is not null)_=RefreshManualFaceReviewAsync();
         foreach(var old in PhotoViewerCanvas.Children.OfType<Canvas>().Where(c=>Equals(c.Tag,ViewerFaceOverlayTag)).ToArray())PhotoViewerCanvas.Children.Remove(old);
         _viewerCurrentIndex = -1;
         _viewerSequence = null;
