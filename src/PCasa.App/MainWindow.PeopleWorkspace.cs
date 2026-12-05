@@ -85,6 +85,7 @@ public partial class MainWindow
         if(_peopleRegister is not null)return;
         _peopleRegister=new PersonRegisterPanel(_database,Array.Empty<long>(),_appearance.PersonIndexByFamilyName,
             this,groupWrite:RunPersonGroupMutationAsync,registryOnly:true,embedded:true);
+        _peopleRegister.RequestFacePreviews=RequestVisibleFacePreviews;
         _peopleRegister.SetReviewSort(_appearance.FaceReviewSort,_appearance.FaceReviewDescending);
         _peopleRegister.ReviewSortChanged+=(sort,descending)=>{
             _appearance.FaceReviewSort=sort;_appearance.FaceReviewDescending=descending;SaveAppearance();
@@ -163,6 +164,34 @@ public partial class MainWindow
 
     private bool FaceReviewActive=>_peopleWorkspace&&_peopleRegister?.ReviewActive==true;
     private bool EmptyFaceReview=>_peopleWorkspace&&_peopleRegister?.EmptyReview==true;
+    private bool ReviewGalleryReadOnly=>FaceReviewActive||EmptyFaceReview||
+        (_peopleWorkspace&&PeopleRegisterVisible&&_peopleRegister?.ActiveLetter=="?"&&_peopleRegister.RegistryTab!=2);
+    private bool _removingReviewFaces;
+    private async Task RemoveReviewPhotosAsync(long[] images,long[]? capturedPeople=null)
+    {
+        if(_removingReviewFaces||_assigningReview||!FaceReviewActive||images.Length==0||_peopleRegister is null)return;
+        var sources=capturedPeople??_peopleRegister.ReviewSelection.ToArray();
+        _removingReviewFaces=true;
+        try
+        {
+            if(!_viewerOpen&&!await AwaitReviewProjectionAsync(sources))return;
+            if(!_peopleRegister.ReviewSelection.ToHashSet().SetEquals(sources))return;
+            var selected=images.Distinct().ToArray();
+            if(_viewerOpen){ClosePhotoViewer();await _peopleSelectionTask;}
+            if(!_peopleRegister.ReviewSelection.ToHashSet().SetEquals(sources))return;
+            await CommitFaceCorrectionAsync((ops,t)=>ops.RemoveReviewMembership(sources,selected,t));
+            if(await _peopleRegister.FinishReviewAsync(sources))
+            {
+                _peopleSelectionTask=PublishPeopleSelectionAsync(preserveSelection:true,previousSelection:_selectedImageIds.Except(selected).ToHashSet());
+                await _peopleSelectionTask;
+            }
+            if(_sidebarMode=="Tags")await RefreshTagSidebarAsync();
+            StartPendingTagDrain();_=AdmitFaceRegroupAsync();
+        }
+        catch(OperationCanceledException){}
+        catch(Exception ex){PCasaDiagnostics.Write("Face.RemoveReviewMembership",ex);if(!_shutdownStarted)PcasaDialog.Show(this,ex.Message,"PCasa",MessageBoxButton.OK,MessageBoxImage.Error);}
+        finally{_removingReviewFaces=false;}
+    }
     private long _peopleSelectionVersion;
     private long _publishedPeopleSelectionVersion;
     private CancellationTokenSource? _peopleSelectionCancellation;
@@ -174,7 +203,7 @@ public partial class MainWindow
             if(_peopleRegister is null||!_peopleRegister.ReviewSelection.Contains(person.PersonId)||_shutdownStarted)return;
             var sources=_peopleRegister.ReviewSelection.ToArray();
             if(!await AwaitReviewProjectionAsync(sources))return;
-            var images=_displayedBrowseIndex.Where(x=>_selectedImageIds.Contains(x.ImageId)).Select(x=>x.ImageId).ToArray();
+            var images=await Task.Run(()=>new FacePersonFilter(_database).ReviewBounds(sources).Keys.ToArray());
             if(images.Length==0)
             {
                 PcasaDialog.Show(this,UiLanguage.T("Keine Bilder ausgewählt."),"PCasa",MessageBoxButton.OK,MessageBoxImage.Information);
@@ -228,14 +257,14 @@ public partial class MainWindow
     private async Task AssignReviewSelectionAsync(string tag,string? given=null,string? family=null,bool ignore=false,
         long[]? sourceOverride=null,long[]? imageOverride=null)
     {
-        if(_assigningReview)return;
+        if(_assigningReview||_removingReviewFaces)return;
         _assigningReview=true;
         try
         {
             await _peopleSelectionTask;
             if(_shutdownStarted||_viewerOpen||_peopleRegister is null||!FaceReviewActive)return;
             var sources=sourceOverride??_peopleRegister.ReviewSelection.ToArray();
-            var images=imageOverride??_displayedBrowseIndex.Where(x=>_selectedImageIds.Contains(x.ImageId)).Select(x=>x.ImageId).ToArray();
+            var images=imageOverride??await Task.Run(()=>new FacePersonFilter(_database).ReviewBounds(sources).Keys.ToArray());
             if(sources.Length==0||images.Length==0)return;
             var selectedBefore=_selectedImageIds.ToHashSet();
             var allSources=_peopleRegister.ReviewSelection.ToArray();

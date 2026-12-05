@@ -357,6 +357,22 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
         => Change(selection,Mode.Assign,personId,token);
     // Each rejected observation becomes an independent unknown identity:
     // rejecting several faces does not assert that they depict one person.
+    // Resolve only the review observations belonging to the captured
+    // groups and photos. Reject creates an independent unknown and records
+    // a negative membership, instead of deleting a photo or ignoring it.
+    public int RemoveReviewMembership(IReadOnlyCollection<long> people,IReadOnlyCollection<long> images,CancellationToken token=default)
+    {
+        if(people.Count==0||images.Count==0)return 0;
+        var selected=new List<Selection>();long after=0;
+        while(true)
+        {
+            var page=SelectedFaces(images,people,after,128,token,reviewOnly:true);
+            selected.AddRange(page.Select(f=>new Selection(f.Id,f.PersonId,f.State)));
+            if(page.Count<128)break;after=page[^1].Id;
+        }
+        return Reject(selected,token);
+    }
+
     public int Reject(IReadOnlyCollection<Selection> selection,CancellationToken token=default)
         => Change(selection,Mode.Reject,null,token);
     public int Ignore(IReadOnlyCollection<Selection> selection,CancellationToken token=default)

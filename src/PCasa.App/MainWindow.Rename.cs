@@ -93,6 +93,7 @@ public partial class MainWindow
 
     private async Task RenameImageAsync(long imageId)
     {
+        if(ReviewGalleryReadOnly)return;
         string source;
         try
         {

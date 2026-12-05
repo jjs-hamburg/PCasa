@@ -150,9 +150,12 @@ internal static class FacePersonOperationsTests
             cmd.CommandText="DELETE FROM pending_tag_edits; DELETE FROM face_generated_tags; UPDATE image_tags SET keywords='Existing' WHERE image_id=1";
             cmd.ExecuteNonQuery();
         }
-        ops.Reject(new[]{Sel(faces[1])});
+        Check(ops.RemoveReviewMembership(new[]{named},new[]{faces[1].ImageId})==1,
+            "Removing a review photo detaches only the requested review membership");
         var rejected=ops.ImageFaces(faces[1].ImageId).Single();
         Check(rejected.PersonId!=named&&rejected.State==FaceAssignmentState.Corrected,"Rejected face separate");
+        Check(initialFilter.ImagesWithFaces().Contains(rejected.ImageId),"Removed review photo remains cataloged and face remains visible");
+        Check(!initialFilter.ReviewBounds(new[]{named}).ContainsKey(rejected.ImageId),"Removed face is no longer in the old review group");
         Check(ops.SelectedFaces(new[]{rejected.ImageId},new[]{named},allPhotoFaces:true).Single()==rejected,
             "Frozen photo correction retains rejected observation independently of old person filter");
         var fresh=new FacePersonOperations(db);

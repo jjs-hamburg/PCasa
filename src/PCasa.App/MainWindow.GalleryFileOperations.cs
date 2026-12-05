@@ -146,12 +146,13 @@ public partial class MainWindow
 
     private async Task CopyGalleryFilesToClipboardAsync(bool cut)
     {
+        if(ReviewGalleryReadOnly)return;
         var selected = _selectedImageIds.ToArray();
         if (selected.Length == 0) return;
         try
         {
             var paths = await SelectedGalleryPathsAsync(selected);
-            if (paths.Length == 0 || Dispatcher.HasShutdownStarted) return;
+            if (paths.Length == 0 || Dispatcher.HasShutdownStarted || ReviewGalleryReadOnly) return;
             var data = new DataObject(DataFormats.FileDrop, paths);
             data.SetData("Preferred DropEffect",
                 new MemoryStream(BitConverter.GetBytes(cut ? 2 : 1)));
@@ -170,6 +171,7 @@ public partial class MainWindow
 
     private async Task PasteGalleryFilesAsync()
     {
+        if(ReviewGalleryReadOnly)return;
         if (!Clipboard.ContainsFileDropList()) return;
         if (SelectedGalleryDirectory() is not string target)
         {
@@ -687,7 +689,7 @@ public partial class MainWindow
     // options or change their established behavior.
     private Task TransferGalleryFilesAsync(IEnumerable<string> input,
         string targetDirectory, bool move)
-        => TransferGalleryFilesCoreAsync(input, targetDirectory, move,
+        => ReviewGalleryReadOnly?Task.CompletedTask:TransferGalleryFilesCoreAsync(input, targetDirectory, move,
             neverReplace: false, throwOnFailure: false);
 
     // Dedicated external-edit import options, still using the ONE durable
@@ -866,6 +868,10 @@ public partial class MainWindow
         // Viewer Delete always operates on the displayed photo, not on
         // a potentially stale multi-selection in the hidden gallery.
         var ids = imageIds ?? _selectedImageIds.ToArray();
+        if(ReviewGalleryReadOnly)
+        {
+            await RemoveReviewPhotosAsync(ids);return;
+        }
         if (ids.Length == 0) return;
         var viewerDeleting = imageIds is not null && _viewerOpen &&
             _viewerSequence is { } viewerSeq && _viewerCurrentIndex >= 0 &&

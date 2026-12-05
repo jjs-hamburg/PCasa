@@ -536,6 +536,28 @@ internal sealed class PersonRegisterPanel : UserControl
 
     // Only decode portraits within the viewport and one adjacent row.
     // Releasing off-screen bitmap references bounds image memory.
+    internal Action<long[]>? RequestFacePreviews;
+    internal async void FacePreviewReady(long imageId)
+    {
+        if(_closed||!IsVisible||!_portraitLayout)return;
+        var work=_portraits.Values.Where(p=>p.Person.ImageId==imageId&&p.Image.Source is null).Select(p=>p.Person).ToArray();
+        if(work.Length==0)return;
+        try
+        {
+            using var reader=new FacePreviewReader(_database);
+            foreach(var person in work)
+            {
+                var bitmap=await Task.Run(()=>reader.LoadCached(person.ImageId,person.X,person.Y,person.Width,person.Height,default));
+                if(bitmap is null||_closed)continue;
+                if(_cropCache.Count>=128)_cropCache.Remove(_cropCache.Keys.First());
+                _cropCache[person]=bitmap;
+                if(_portraits.TryGetValue(person.PersonId,out var item)&&item.Person==person)
+                {item.Image.Source=bitmap;item.Placeholder.Visibility=Visibility.Collapsed;}
+            }
+        }
+        catch(Exception ex){PCasaDiagnostics.Write("Face.PreviewReady",ex);}
+    }
+
     private async Task LoadVisibleCropsAsync()
     {
         if(_closed||_restoringTiles||!_portraitLayout||_portraits.Count==0||!IsVisible)return;
@@ -546,30 +568,22 @@ internal sealed class PersonRegisterPanel : UserControl
         if(work.Length==0)return;
         try
         {
-            await Task.Delay(45,token);
-            var results=await Task.Run(()=>{
-                using var reader=new FacePreviewReader(_database);
-                var crops=new List<(FacePersonFilter.Tile Person,BitmapSource? Bitmap)>();
-                foreach(var person in work)
-                {
-                    token.ThrowIfCancellationRequested();
-                    try{crops.Add((person,reader.Load(person.ImageId,person.X,person.Y,person.Width,person.Height,token)));}
-                    catch(OperationCanceledException){throw;}
-                    catch(Exception ex){PCasaDiagnostics.Write("Face.FilterCrop",ex);}
-                }
-                return crops;
-            },token);
-            if(token.IsCancellationRequested||_closed)return;
-            foreach(var (person,bitmap) in results)
+            var missing=new List<long>();
+            using var reader=new FacePreviewReader(_database);
+            foreach(var person in work)
             {
-                if(bitmap is not null)
-                {
-                    if(_cropCache.Count>=128)_cropCache.Remove(_cropCache.Keys.First());
-                    _cropCache[person]=bitmap;
-                }
-                if(bitmap is not null&&_portraits.TryGetValue(person.PersonId,out var item)&&item.Person==person)
+                token.ThrowIfCancellationRequested();
+                var bitmap=await Task.Run(()=>RequestFacePreviews is null
+                    ?reader.Load(person.ImageId,person.X,person.Y,person.Width,person.Height,token)
+                    :reader.LoadCached(person.ImageId,person.X,person.Y,person.Width,person.Height,token),token);
+                if(token.IsCancellationRequested||_closed)return;
+                if(bitmap is null){missing.Add(person.ImageId);continue;}
+                if(_cropCache.Count>=128)_cropCache.Remove(_cropCache.Keys.First());
+                _cropCache[person]=bitmap;
+                if(_portraits.TryGetValue(person.PersonId,out var item)&&item.Person==person)
                 {item.Image.Source=bitmap;item.Placeholder.Visibility=Visibility.Collapsed;}
             }
+            if(missing.Count>0)RequestFacePreviews?.Invoke(missing.Distinct().ToArray());
         }
         catch(OperationCanceledException){}
         catch(Exception ex){PCasaDiagnostics.Write("Face.FilterCrop",ex);}

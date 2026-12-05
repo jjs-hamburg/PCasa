@@ -1262,5 +1262,7 @@
   "Personenzuordnung korrigieren": "Correct person assignment",
   "Foto öffnen": "Open photo",
   "Die Gesichtsauswahl wurde geändert. Bitte erneut versuchen.": "The face selection changed. Please try again.",
-  "Keine Bilder ausgewählt.": "No images selected."
+  "Keine Bilder ausgewählt.": "No images selected.",
+  "Aus Personengruppe entfernen": "Remove from person group",
+  "Gesichtsvorschauen": "Face previews"
 }

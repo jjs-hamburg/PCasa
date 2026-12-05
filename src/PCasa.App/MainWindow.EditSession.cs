@@ -553,6 +553,7 @@ public partial class MainWindow
 
     private async void SaveEdits(bool asCopy = false)
     {
+        if(ReviewGalleryReadOnly&&asCopy)return;
         if (_externalBatchReview is not null)
         {
             await CompleteExternalBatchReviewAsync(asCopy

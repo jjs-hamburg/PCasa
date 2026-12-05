@@ -89,7 +89,7 @@ public partial class MainWindow
     private void BrowseSurface_ImagesDragRequested(object? sender,
         BrowseImageClickedEventArgs e)
     {
-        if (_viewerOpen || !_selectedImageIds.Contains(e.ImageId)) return;
+        if (_viewerOpen || ReviewGalleryReadOnly || !_selectedImageIds.Contains(e.ImageId)) return;
         var selected = _selectedImageIds.ToArray();
         // P0 file writes retain their own priority; scans and low-priority
         // source probes yield until this native Explorer gesture finishes.
@@ -244,6 +244,7 @@ public partial class MainWindow
 
     private string? GalleryDropTarget(DragEventArgs e)
     {
+        if(ReviewGalleryReadOnly)return null;
         var folderId = BrowseSurface.GetDropFolderId(
             e.GetPosition(BrowseSurface));
         var folder = folderId is long id
@@ -315,6 +316,7 @@ public partial class MainWindow
 
     private TreeViewItem? TreeDropItem(DragEventArgs e)
     {
+        if(ReviewGalleryReadOnly)return null;
         // Use the innermost tree item directly under the pointer.
         var hit = FoldersTree.InputHitTest(e.GetPosition(FoldersTree))
             as DependencyObject;

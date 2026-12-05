@@ -279,6 +279,7 @@ public partial class MainWindow
 
     private async Task StartExternalEditorAsync(long id, ExternalEditorProgram? editor)
     {
+        if(ReviewGalleryReadOnly)return;
         if (_externalEditLaunchPending) return;
         _externalEditLaunchPending = true;
         try

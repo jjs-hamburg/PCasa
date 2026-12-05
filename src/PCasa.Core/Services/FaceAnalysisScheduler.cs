@@ -35,17 +35,18 @@ public sealed class FaceAnalysisScheduler
     private readonly PCasaScheduler _scheduler;
     private readonly FaceCatalogRepository _catalog;
     private readonly IFaceInference _inference;
+    private readonly Action<long,CancellationToken>? _previews;
     private readonly object _admission = new();
 
     public sealed record Recipe(string? Directory, bool Recursive,
         long PolicyRevision, bool Manual,long[]? Images=null,string? RequestedUtc=null,bool AllowDisabledFolder=false);
 
     public FaceAnalysisScheduler(PCasaScheduler scheduler,
-        FaceCatalogRepository catalog, IFaceInference inference)
+        FaceCatalogRepository catalog, IFaceInference inference,Action<long,CancellationToken>? previews=null)
     {
         _scheduler = scheduler;
         _catalog = catalog;
-        _inference = inference;
+        _inference = inference;_previews=previews;
         scheduler.RegisterDurablePackageType(RecipeType, BuildPackage);
     }
 
@@ -199,7 +200,11 @@ public sealed class FaceAnalysisScheduler
                             failed++;
                         else skipped++;
                     }
-                    else { completed++;detectedFaces+=detected; }
+                    else
+                    {
+                        completed++;detectedFaces+=detected;
+                        if(detected>0)_previews?.Invoke(ticket.ImageId,token);
+                    }
                 }
                 catch(FaceSourceException ex)
                 {

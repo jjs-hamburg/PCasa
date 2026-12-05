@@ -116,6 +116,7 @@ public sealed class FolderScanner
     private readonly FolderRepository _folderRepository;
     private readonly BrowseThumbnailProfileRepository _browseProfile;
     private readonly IntelFacePipeline? _facePipeline;
+    private readonly Action<long,CancellationToken>? _facePreviews;
 
     public FolderScanner(
         ImageCatalogRepository catalog,
@@ -123,11 +124,11 @@ public sealed class FolderScanner
         FolderRepository? folderRepository = null,
         BrowseThumbnailProfileRepository? profileRepository = null,
         Func<IImportExifReader>? exifReaderFactory = null,
-        IntelFacePipeline? facePipeline = null)
+        IntelFacePipeline? facePipeline = null,Action<long,CancellationToken>? facePreviews=null)
     {
         _browseProfile = profileRepository ?? new BrowseThumbnailProfileRepository(new LocalDatabase());
         _catalog = catalog;
-        _facePipeline = facePipeline;
+        _facePipeline = facePipeline;_facePreviews=facePreviews;
         _thumbnailCache = thumbnailCache;
         _exifReaderFactory = exifReaderFactory ?? (() => new ImageExifReader());
         _folderRepository = folderRepository ?? new FolderRepository(new LocalDatabase());
@@ -881,8 +882,11 @@ public sealed class FolderScanner
                                     ticket.ModifiedUtcTicks == modifiedUtcTicks &&
                                     ticket.SourceSha256 == (fingerprint is null ? null : Convert.ToHexString(fingerprint)) &&
                                     string.Equals(ticket.LocalPath,localPath,StringComparison.OrdinalIgnoreCase))
-                                    faceCatalog.TryComplete(ticket,faceResult.ModelKey,
-                                        faceResult.PixelFingerprint,faceResult.Observations,cancellationToken);
+                                {
+                                    if(faceCatalog.TryComplete(ticket,faceResult.ModelKey,
+                                        faceResult.PixelFingerprint,faceResult.Observations,cancellationToken)&&faceResult.Observations.Count>0)
+                                        _facePreviews?.Invoke(imageId,cancellationToken);
+                                }
                             }
                             catch (OperationCanceledException) { throw; }
                             catch (Exception ex) { PCasaDiagnostics.Write("Scan.FacePublication",ex); }
