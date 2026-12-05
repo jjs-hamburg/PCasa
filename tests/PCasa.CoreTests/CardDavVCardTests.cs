@@ -100,6 +100,22 @@ internal static class CardDavVCardTests
             var firstLink=ContactProfile.Merge(partial,missing,exact,true);
             Check(firstLink.Conflicts.Contains("BDAY")&&!firstLink.Upload.ContainsKey("BDAY"),"Different remote birthday requires explicit decision");
         }
+        // A vCard 3 binary photo and vCard 4 data URI are the same
+        // contact value. Only a requested PHOTO edit changes the raw line.
+        var photo=ContactPhoto.Create(new byte[]{255,216,255,217});
+        var changes=new Dictionary<string,ContactValue[]>{{"PHOTO",new[]{photo}}};
+        var photo3=CardDavVCard.Parse(card.ApplyContactFields(changes));
+        var empty4=CardDavVCard.Parse("BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Test\r\nEND:VCARD\r\n");
+        var photo4=CardDavVCard.Parse(empty4.ApplyContactFields(changes));
+        Check(ContactProfile.Equal(photo3.ContactFields()["PHOTO"],photo4.ContactFields()["PHOTO"]),
+            "Same photo roundtrips across vCard versions");
+        Check(ContactPhoto.Read(photo3.ContactFields())!.SequenceEqual(new byte[]{255,216,255,217}),"Photo bytes retained");
+        Check(!CardDavVCard.Parse(photo3.ApplyContactFields(new Dictionary<string,ContactValue[]>{{"PHOTO",Array.Empty<ContactValue>()}})).ContactFields().ContainsKey("PHOTO"),"Explicit photo removal");
+        var photoMerge=ContactProfile.Merge(new Dictionary<string,ContactValue[]>(),new Dictionary<string,ContactValue[]>(),photo4.ContactFields(),false);
+        Check(ContactPhoto.Read(photoMerge.Local) is not null,"Remote photo enters local profile");
+        Check(ContactPhotoCrop.Fit(1200,800,1,.5,.5)==new ContactPhotoCrop(300,0,600,800),"Centered portrait crop");
+        var zoomed=ContactPhotoCrop.Fit(1200,800,2,1,1);
+        Check(zoomed.X+zoomed.Width==1200&&zoomed.Y+zoomed.Height==800,"Crop travel remains in source");
         var fn=card.Fields.Single(f=>f.Name=="FN");
         var email=card.Fields.Single(f=>f.Name=="EMAIL");
         var edited=card.Edit(new Dictionary<int,string>{{fn.Index,"Anna, Müller"},{email.Index,"new@example.org"}},

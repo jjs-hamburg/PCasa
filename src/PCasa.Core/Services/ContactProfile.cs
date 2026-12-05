@@ -6,7 +6,7 @@ namespace PCasa.App.Services;
 public sealed record ContactValue(string Prefix,string[] Parts);
 public static class ContactProfile
 {
-    public static readonly string[] Groups={"ORG","TITLE","EMAIL","TEL","ADR","URL","BDAY","NOTE"};
+    public static readonly string[] Groups={"ORG","TITLE","EMAIL","TEL","ADR","URL","BDAY","NOTE","PHOTO"};
     // Local biographical fields are not vCard groups and must never leak
     // into the server upload or be lost during synchronization.
     public static readonly string[] LocalOnlyGroups={"DEATHDATE"};

@@ -170,11 +170,14 @@ public sealed class CardDavVCard
 
     public Dictionary<string,ContactValue[]> ContactFields()
     {
-        return _lines.Where(l=>ProfilePlain(l)&&ContactProfile.Groups.Contains(ProfileKey(l.Name),StringComparer.Ordinal))
+        var result=_lines.Where(l=>l.Name!="PHOTO"&&ProfilePlain(l)&&ContactProfile.Groups.Contains(ProfileKey(l.Name),StringComparer.Ordinal))
             .GroupBy(l=>ProfileKey(l.Name),StringComparer.Ordinal)
             .ToDictionary(g=>g.Key,g=>g.Select(l=>new ContactValue(l.Prefix,
                 l.Name is "ADR" or "ORG"?Components(l.Value).Select(Unescape).ToArray():
                 new[]{l.Name is "BDAY" or "DEATHDATE" or "X-DEATHDATE"?ContactProfile.NormalizeDate(Unescape(l.Value)):Unescape(l.Value)})).ToArray(),StringComparer.Ordinal);
+        var photos=_lines.Where(l=>l.Name=="PHOTO").Select(l=>ContactPhoto.FromVCard(l.Prefix,l.Value)).ToArray();
+        if(photos.Length>0)result["PHOTO"]=photos;
+        return result;
     }
 
     // Replace only explicitly changed groups. Unrecognized or encoded
@@ -206,6 +209,11 @@ public sealed class CardDavVCard
         void WriteGroup(string key)
         {
             if(!written.Add(key))return;
+            if(key=="PHOTO")
+            {
+                foreach(var photo in changes[key])result.Add(Fold(ContactPhoto.WriteVCard(photo,_version)));
+                return;
+            }
             foreach(var value in changes[key])
             {
                 var prefix=value.Prefix;
@@ -239,7 +247,7 @@ public sealed class CardDavVCard
                     continue;
                 }
             }
-            if(changes.ContainsKey(key)&&ProfilePlain(line)){WriteGroup(key);continue;}
+            if(changes.ContainsKey(key)&&(key=="PHOTO"||ProfilePlain(line))){WriteGroup(key);continue;}
             if(given is not null&&family is not null&&line.Name=="N"&&Plain(line))
             {
                 hasN=true;var parts=Components(line.Value);while(parts.Count<5)parts.Add("");

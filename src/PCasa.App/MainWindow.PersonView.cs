@@ -124,7 +124,7 @@ public partial class MainWindow
                     var register=new PersonRegister(_database);
                     var photoCount=new FacePersonFilter(_database).ImageIds(new[]{id.Value},token,includePersonTags:true,registryDirectory:true).Count;
                     var state=new PersonContactStore(_database).Read(id.Value,token);
-                    return (photoCount,bitmap:LoadPersonPortrait(register,id.Value,token),state);
+                    return (photoCount,bitmap:LoadPersonPortrait(register,id.Value,token,state),state);
                 },token);
                 var (photoCount,bitmap,state)=await local;
                 if(token.IsCancellationRequested)return;
@@ -161,6 +161,8 @@ public partial class MainWindow
                             if(ContactProfile.Scalar(preview,"DEATHDATE").Length==0&&entry.Card.DeathDate is string death)
                                 ContactProfile.SetScalar(preview,"DEATHDATE",death);
                             state=state with {Values=preview,CardConflicts=Array.Empty<string>(),CardCandidates=remote};
+                            var serverPhoto=PersonPhotoPreview.Load(ContactPhoto.Read(preview));
+                            if(serverPhoto is not null){portrait.Source=serverPhoto;portraitPlaceholder.Visibility=Visibility.Collapsed;}
                             previewAvailable=true;
                             initialSnapshot=snapshot;
                         }
@@ -518,8 +520,10 @@ public partial class MainWindow
         b.Click+=async (_,_)=>{try{await action();}catch(OperationCanceledException){}catch(Exception ex){PCasaDiagnostics.Write("Person.Action",ex);}};
         panel.Children.Add(b);
     }
-    private BitmapSource? LoadPersonPortrait(PersonRegister register,long id,CancellationToken token)
+    private BitmapSource? LoadPersonPortrait(PersonRegister register,long id,CancellationToken token,PersonContactStore.State? contact=null)
     {
+        contact??=new PersonContactStore(_database).Read(id,token);
+        if(PersonPhotoPreview.Load(ContactPhoto.Read(contact.Values)) is BitmapSource photo)return photo;
         var p=register.ReadPortrait(id,token);
         if(p is null)return null;
         using var reader=new FacePreviewReader(_database);
@@ -625,9 +629,37 @@ public partial class MainWindow
     {
         try
         {
-            await RunPersonGroupMutationAsync((_,token)=>new PersonRegister(_database).SetPortrait(personId,imageId,token));
+            if(_contactPanelId==personId&&_contactPanel?.Dirty==true)
+                throw new InvalidOperationException(UiLanguage.T("Bitte zuerst die Personendaten speichern oder abbrechen."));
+            var token=_cardDavLifetime.Token;
+            var source=await Task.Run(()=>new ImageViewerRepository(_database).Get(imageId),token);
+            if(source is null||CurrentPersonViewId!=personId)return;
+            var prepared=await Task.Run(()=>PhotoExport.ReadJpeg(source.LocalPath,2400,true,token),token);
+            if(CurrentPersonViewId!=personId||PersonPhotoPreview.Load(prepared) is not BitmapSource bitmap)return;
+            var crop=new PersonPhotoCropWindow(bitmap){Owner=this};
+            if(crop.ShowDialog()!=true||CurrentPersonViewId!=personId)return;
+            var photo=await Task.Run(()=>ContactPhoto.Create(PhotoExport.CropContactPhoto(prepared,crop.Crop,token)),token);
+            await EnterContactGateAsync(true,token);
+            try
+            {
+                var store=new PersonContactStore(_database);
+                var pair=await Task.Run(()=>(Details:new PersonRegister(_database).Read(personId,token,includeTagCount:false),State:store.Read(personId,token)),token);
+                if(pair.Details is null||CurrentPersonViewId!=personId||_contactPanelId==personId&&_contactPanel?.Dirty==true)return;
+                var values=new Dictionary<string,ContactValue[]>(pair.State.Values,StringComparer.Ordinal){["PHOTO"]=new[]{photo}};
+                // A new crop is a local edit, not an implicit authorization
+                // to overwrite a previously unresolved remote photo.
+                if(!await CommitContactAsync(personId,pair.State with {Values=values},pair.Details,null,SchedulerPriority.ManualAction,token,ownsGate:true))
+                    throw new InvalidOperationException(UiLanguage.T("Personendaten wurden zwischenzeitlich geändert."));
+            }
+            finally{_contactSyncGate.Release();}
             if(CurrentPersonViewId==personId){_personViewLoad?.Cancel();await RefreshPersonViewAsync();}
+            await SyncCardDavAfterEditAsync(personId);
         }
-        catch(Exception ex){PCasaDiagnostics.Write("Person.TitleImage",ex);}
+        catch(OperationCanceledException){}
+        catch(Exception ex)
+        {
+            PCasaDiagnostics.Write("Person.TitleImage",ex);
+            if(!_shutdownStarted)PcasaDialog.Show(this,ex.Message,"PCasa",MessageBoxButton.OK,MessageBoxImage.Warning);
+        }
     }
 }

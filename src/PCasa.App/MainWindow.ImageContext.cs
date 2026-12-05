@@ -50,6 +50,8 @@ public partial class MainWindow
         var thumbnailIds = SelectThumbnailIds(id, _selectedImageIds,
             _displayedBrowseIndex);
         var selectedSet = thumbnailIds.ToHashSet();
+        if(thumbnailIds.Length>0)
+            AddContextAction(menu,"Teilen …",()=>_=ShareGalleryPhotosAsync(thumbnailIds));
         if (thumbnailIds.Length>0)
         {
             // A photo may belong to a person via its metadata tag but
@@ -444,6 +446,24 @@ public partial class MainWindow
         var item = new MenuItem { Header = UiLanguage.T(title) };
         item.Click += (_, _) => action();
         menu.Items.Add(item);
+    }
+
+    private async Task ShareGalleryPhotosAsync(long[] ids)
+    {
+        try
+        {
+            var paths=await SelectedGalleryPathsAsync(ids);
+            if(paths.Length!=ids.Length||Dispatcher.HasShutdownStarted)return;
+            var dialog=new PhotoShareWindow(paths.Length){Owner=this};
+            if(dialog.ShowDialog()!=true)return;
+            var options=dialog.Options;
+            var prepared=await Task.Run(()=>PhotoSharePreparation.Prepare(paths,options,_cardDavLifetime.Token));
+            if(Dispatcher.HasShutdownStarted)return;
+            IPhotoShareTarget target=new WindowsPhotoShareTarget(dialog.ClipboardOnly);
+            target.Share(prepared.Directory,prepared.Files);
+        }
+        catch(OperationCanceledException){}
+        catch(Exception ex){ShowFileActionError(ex);}
     }
 
     private async void ShowFileInExplorer(long id)

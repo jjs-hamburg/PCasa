@@ -53,6 +53,8 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
                 model_key TEXT NOT NULL,
                 pixel_fingerprint BLOB NOT NULL,
                 completed_utc TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS face_manual_analysis (
+                image_id INTEGER PRIMARY KEY REFERENCES face_analysis(image_id) ON DELETE CASCADE);
             CREATE TABLE IF NOT EXISTS face_source_failures (
                 image_id INTEGER PRIMARY KEY REFERENCES images(id) ON DELETE CASCADE,
                 file_size INTEGER NOT NULL,
@@ -332,7 +334,8 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
         cmd.CommandText = """
             DELETE FROM face_analysis WHERE image_id IN (
                 SELECT a.image_id FROM face_analysis a JOIN images i ON i.id=a.image_id
-                WHERE face_directory_enabled(i.local_path)=0);
+                WHERE face_directory_enabled(i.local_path)=0
+                  AND NOT EXISTS(SELECT 1 FROM face_manual_analysis m WHERE m.image_id=a.image_id));
             """;
         int removed=cmd.ExecuteNonQuery();
         cmd.CommandText="""
@@ -363,7 +366,7 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
         if (Convert.ToInt64(cmd.ExecuteScalar()) == 0) return;
         var directory = Path.GetDirectoryName(destination);
         if (directory is not null && ReadPolicy(db,tx).IsEnabled(directory)) return;
-        cmd.CommandText = "DELETE FROM face_analysis WHERE image_id=$id; DELETE FROM face_source_failures WHERE image_id=$id;";
+        cmd.CommandText = "DELETE FROM face_analysis WHERE image_id=$id AND NOT EXISTS(SELECT 1 FROM face_manual_analysis WHERE image_id=$id); DELETE FROM face_source_failures WHERE image_id=$id;";
         cmd.ExecuteNonQuery();
     }
 
@@ -381,6 +384,7 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
         // A selected manual job is fenced by its admission time. A receipt
         // committed after admission is sufficient to resume without repeats.
         public string? ManualRequestedUtc {get;init;}
+        public bool AllowDisabledFolder {get;init;}
     }
     public sealed record Observation(double X,double Y,double Width,double Height,
         double DetectionScore, IReadOnlyList<float> Embedding);
@@ -450,7 +454,7 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
     {
         using var db=database.OpenConnection();
         using var tx=db.BeginTransaction();
-        if(ticket!=ReadCurrentTicket(db,tx,ticket.ImageId,ReadPolicy(db,tx),ticket.ManualRequestedUtc))return false;
+        if(ticket!=ReadCurrentTicket(db,tx,ticket.ImageId,ReadPolicy(db,tx),ticket.ManualRequestedUtc,ticket.AllowDisabledFolder))return false;
         using var cmd=db.CreateCommand();cmd.Transaction=tx;
         cmd.CommandText="""
             INSERT INTO face_source_failures VALUES($id,$size,$ticks,$indexed,$revision,$message)
@@ -486,12 +490,12 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
 
     // Also usable by the import path after its existing image commit,
     // while the scanner still owns the source snapshot.
-    public bool HasEligibleSelection(IReadOnlyCollection<long> ids,CancellationToken token=default)
+    public bool HasEligibleSelection(IReadOnlyCollection<long> ids,CancellationToken token=default,bool allowDisabledFolder=false)
     {
         if(ids.Count==0)return false;
         using var db=database.OpenConnection();using var tx=db.BeginTransaction(deferred:true);
         var policy=ReadPolicy(db,tx);
-        if(!policy.HasEnabledRules)return false;
+        if(!allowDisabledFolder&&!policy.HasEnabledRules)return false;
         using var cmd=db.CreateCommand();cmd.Transaction=tx;
         cmd.CommandText="""
             SELECT local_path FROM images WHERE id IN (SELECT value FROM json_each($ids))
@@ -503,24 +507,24 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
         {
             token.ThrowIfCancellationRequested();
             var directory=Path.GetDirectoryName(rows.GetString(0));
-            if(directory is not null&&policy.IsEnabled(directory))return true;
+            if(directory is not null&&(allowDisabledFolder||policy.IsEnabled(directory)))return true;
         }
         return false;
     }
 
-    public AnalysisTicket? TryBegin(long imageId,string? manualRequestedUtc=null)
+    public AnalysisTicket? TryBegin(long imageId,string? manualRequestedUtc=null,bool allowDisabledFolder=false)
     {
         using var db=database.OpenConnection();
         using var tx=db.BeginTransaction(deferred:true);
         var policy=ReadPolicy(db,tx);
-        if (!policy.HasEnabledRules) return null;
-        var ticket=ReadCurrentTicket(db,tx,imageId,policy,manualRequestedUtc);
+        if (!policy.HasEnabledRules&&!(allowDisabledFolder&&manualRequestedUtc is not null)) return null;
+        var ticket=ReadCurrentTicket(db,tx,imageId,policy,manualRequestedUtc,allowDisabledFolder);
         tx.Commit();
         return ticket;
     }
 
     private static AnalysisTicket? ReadCurrentTicket(SqliteConnection db,
-        SqliteTransaction tx,long imageId,FolderPolicy policy,string? manualRequestedUtc)
+        SqliteTransaction tx,long imageId,FolderPolicy policy,string? manualRequestedUtc,bool allowDisabledFolder=false)
     {
         using var cmd=db.CreateCommand();
         cmd.Transaction=tx;
@@ -543,9 +547,9 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
         cmd.Parameters.AddWithValue("$request",(object?)manualRequestedUtc??DBNull.Value);
         using var row=cmd.ExecuteReader();
         if(!row.Read()) return null;
-        var ticket=ReadTicket(row,policy.Revision) with {ManualRequestedUtc=manualRequestedUtc};
+        var ticket=ReadTicket(row,policy.Revision) with {ManualRequestedUtc=manualRequestedUtc,AllowDisabledFolder=allowDisabledFolder&&manualRequestedUtc is not null};
         var directory=Path.GetDirectoryName(ticket.LocalPath);
-        return directory is not null && policy.IsEnabled(directory) ? ticket : null;
+        return directory is not null && (policy.IsEnabled(directory)||ticket.AllowDisabledFolder) ? ticket : null;
     }
 
     // Initial publication or explicitly marked reanalysis. Duplicate or
@@ -570,7 +574,7 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
         using var db=database.OpenConnection();
         using var tx=db.BeginTransaction();
         var policy=ReadPolicy(db,tx);
-        if(ticket!=ReadCurrentTicket(db,tx,ticket.ImageId,policy,ticket.ManualRequestedUtc)) return false;
+        if(ticket!=ReadCurrentTicket(db,tx,ticket.ImageId,policy,ticket.ManualRequestedUtc,ticket.AllowDisabledFolder)) return false;
         using var cmd=db.CreateCommand();
         cmd.Transaction=tx;
         using(var clear=db.CreateCommand())
@@ -638,6 +642,13 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
         cmd.Parameters.AddWithValue("$pixels",pixelFingerprint);
         cmd.Parameters.AddWithValue("$now",DateTime.UtcNow.ToString("O"));
         cmd.ExecuteNonQuery();
+        // Only a manually requested exception to a disabled folder is
+        // exempt from folder-policy cleanup. The rule itself never changes.
+        if(ticket.AllowDisabledFolder&&!policy.IsEnabled(Path.GetDirectoryName(ticket.LocalPath)!))
+        {
+            cmd.Parameters.Clear();cmd.CommandText="INSERT OR IGNORE INTO face_manual_analysis(image_id) VALUES($id)";
+            cmd.Parameters.AddWithValue("$id",ticket.ImageId);cmd.ExecuteNonQuery();
+        }
         for(int index=0;index<observations.Count;index++)
         {
             var face=observations[index];

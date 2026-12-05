@@ -159,6 +159,7 @@ public partial class MainWindow
     private bool FaceReviewActive=>_peopleWorkspace&&_peopleRegister?.ReviewActive==true;
     private bool EmptyFaceReview=>_peopleWorkspace&&_peopleRegister?.EmptyReview==true;
     private long _peopleSelectionVersion;
+    private CancellationTokenSource? _peopleSelectionCancellation;
     private Task _peopleSelectionTask=Task.CompletedTask;
     private async Task NameReviewSelectionAsync(FacePersonFilter.Tile person,bool useRegister)
     {
@@ -281,6 +282,8 @@ public partial class MainWindow
         try
         {
             var version=++_peopleSelectionVersion;
+            _peopleSelectionCancellation?.Cancel();_peopleSelectionCancellation?.Dispose();
+            var selectionToken=(_peopleSelectionCancellation=new CancellationTokenSource()).Token;
             _appearance.PersonIndexByFamilyName=_peopleRegister.ByFamilyName;
             _personFilterIds.Clear();_personFilterIds.UnionWith(_peopleRegister.Selection);
             _=RefreshPersonViewAsync();
@@ -290,8 +293,8 @@ public partial class MainWindow
                 _scanGalleryPublicationDeferred=false;
                 await RefreshBrowseGalleryAsync(forceIndexReload:true,warmViewport:false);
             }
-            else await ApplyTagFilterAsync(preserveFaceAnchor:true);
-            if(version!=_peopleSelectionVersion||!_peopleWorkspace)return;
+            else await ApplyTagFilterAsync(preserveFaceAnchor:true,cancellationToken:selectionToken);
+            if(selectionToken.IsCancellationRequested||version!=_peopleSelectionVersion||!_peopleWorkspace)return;
             // A new review selection can replace the cache index without a
             // scroll change. Explicitly schedule its actual visible pages.
             BrowseScrollViewer.UpdateLayout();

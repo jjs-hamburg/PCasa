@@ -336,7 +336,7 @@ public partial class MainWindow
         try
         {
             await Task.Run(()=>_faceJobs.EnqueueSelectedAsync(images,accepted:(key,completion)=>
-                _=Dispatcher.BeginInvoke(new Action(()=>ObserveFacePresentation(key,completion,null)))));
+                _=Dispatcher.BeginInvoke(new Action(()=>ObserveFacePresentation(key,completion,null))),allowDisabledFolder:true));
             if(_shutdownStarted)return;
             await RefreshFaceBadgesAsync();
             await ApplyTagFilterAsync(preserveFaceAnchor:true);
@@ -357,7 +357,7 @@ public partial class MainWindow
         if(!_faceRuntimeAvailable)return;
         try
         {
-            var eligible=await _galleryCatalogReader.ReadAsync(token=>_faceCatalog.HasEligibleSelection(images,token));
+            var eligible=await _galleryCatalogReader.ReadAsync(token=>_faceCatalog.HasEligibleSelection(images,token,allowDisabledFolder:true));
             if(eligible&&!_shutdownStarted&&menu.Items.Contains(item))item.Visibility=Visibility.Visible;
         }
         catch(OperationCanceledException){}

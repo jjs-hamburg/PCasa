@@ -38,7 +38,7 @@ public sealed class FaceAnalysisScheduler
     private readonly object _admission = new();
 
     public sealed record Recipe(string? Directory, bool Recursive,
-        long PolicyRevision, bool Manual,long[]? Images=null,string? RequestedUtc=null);
+        long PolicyRevision, bool Manual,long[]? Images=null,string? RequestedUtc=null,bool AllowDisabledFolder=false);
 
     public FaceAnalysisScheduler(PCasaScheduler scheduler,
         FaceCatalogRepository catalog, IFaceInference inference)
@@ -87,17 +87,17 @@ public sealed class FaceAnalysisScheduler
     // Capture only the explicitly selected image IDs. No folder scan,
     // destructive reset, or extra scheduler. Old results stay visible until
     // the replacement transaction succeeds.
-    public Task EnqueueSelectedAsync(IReadOnlyCollection<long> imageIds,CancellationToken token=default,Action<string,Task>? accepted=null)
+    public Task EnqueueSelectedAsync(IReadOnlyCollection<long> imageIds,CancellationToken token=default,Action<string,Task>? accepted=null,bool allowDisabledFolder=false)
     {
         token.ThrowIfCancellationRequested();
         lock(_admission)
         {
             var policy=_catalog.ReadPolicy();
-            if(!policy.HasEnabledRules||imageIds.Count==0)return Task.CompletedTask;
+            if((!allowDisabledFolder&&!policy.HasEnabledRules)||imageIds.Count==0)return Task.CompletedTask;
             var requested=DateTime.UtcNow.ToString("O");
             var ids=imageIds.Distinct().Order().ToArray();
-            if(!_catalog.HasEligibleSelection(ids,token))return Task.CompletedTask;
-            var recipe=new Recipe(null,false,policy.Revision,true,ids,requested);
+            if(!_catalog.HasEligibleSelection(ids,token,allowDisabledFolder))return Task.CompletedTask;
+            var recipe=new Recipe(null,false,policy.Revision,true,ids,requested,allowDisabledFolder);
             var key="face:analysis:"+Guid.NewGuid().ToString("N");
             var completion=_scheduler.EnqueueDurableRecipeAsync(key,RecipeType,JsonSerializer.Serialize(recipe),
                 SchedulerPriority.ManualAction,SchedulerWorkKind.CatalogScan,token);
@@ -165,7 +165,7 @@ public sealed class FaceAnalysisScheduler
         {
             CheckYield(token);
             if(_catalog.ReadPolicy().Revision!=recipe.PolicyRevision)return;
-            var ticket=_catalog.TryBegin(id,recipe.RequestedUtc);
+            var ticket=_catalog.TryBegin(id,recipe.RequestedUtc,recipe.AllowDisabledFolder);
             if(ticket is not null&&ticket.PolicyRevision==recipe.PolicyRevision)
                 ProcessTicket(ticket,token,ref completed,ref detectedFaces,ref failed,ref skipped);
             else skipped++;
@@ -180,7 +180,7 @@ public sealed class FaceAnalysisScheduler
         // Do not hold a SQLite write transaction during inference.
         using (SourceFileLocks.Enter(ticket.LocalPath,token))
         {
-            if (_catalog.TryBegin(ticket.ImageId,ticket.ManualRequestedUtc)==ticket)
+            if (_catalog.TryBegin(ticket.ImageId,ticket.ManualRequestedUtc,ticket.AllowDisabledFolder)==ticket)
             {
                 try
                 {

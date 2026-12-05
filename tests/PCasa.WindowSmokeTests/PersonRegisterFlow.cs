@@ -345,9 +345,9 @@ internal static class PersonRegisterFlow
         ToggleButton Both()=>Find<ToggleButton>(form).Single(b=>b.Content is string text&&
             (text=="Beide Namen beibehalten"||text=="Keep both names"));
         Both().RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
-        if(Both().IsChecked!=true||!Find<Button>(form).Any(b=>b.IsEnabled&&
+        if(((StackPanel)LogicalTreeHelper.GetParent(LogicalTreeHelper.GetParent(Both()))).Visibility!=Visibility.Collapsed||!Find<Button>(form).Any(b=>b.IsEnabled&&
             b.Content is string text&&(text=="Speichern"||text=="Save")))
-            throw new Exception("Keep-both decision must remain visibly selected until save.");
+            throw new Exception("Keep-both conflict must disappear immediately while save remains enabled.");
         Find<Button>(form).Single(b=>b.Content is string text&&(text=="Speichern"||text=="Save"))
             .RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
         PumpUntil(()=>savedChoices is not null,"Name conflict choice was not submitted.");

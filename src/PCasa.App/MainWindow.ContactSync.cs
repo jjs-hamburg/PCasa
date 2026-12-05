@@ -140,7 +140,7 @@ public partial class MainWindow
                     {
                         // An old linked contact's address/phone data must
                         // never be uploaded into a different contact.
-                        var personal=state.Values.Where(x=>x.Key=="BDAY"||ContactProfile.LocalOnlyGroups.Contains(x.Key))
+                        var personal=state.Values.Where(x=>x.Key=="BDAY"||x.Key=="PHOTO"&&ContactPhoto.Read(x.Value.FirstOrDefault()) is not null||ContactProfile.LocalOnlyGroups.Contains(x.Key))
                             .ToDictionary(x=>x.Key,x=>x.Value,StringComparer.Ordinal);
                         state=state with {Values=personal,Remote=new(),CardConflicts=Array.Empty<string>(),
                             CardCandidates=new(),LocalName="",RemoteName="",CardNameCandidate="",KeepDistinctNames=false};
@@ -148,7 +148,7 @@ public partial class MainWindow
                     bool firstVerifiedRead=initial||state.ReadVersion==0;
                     if(firstReadOnly&&!firstVerifiedRead)continue;
                     var remote=entry.Card.ContactFields();
-                    if(remote.Count==0&&state.Remote.Count>0){PCasaDiagnostics.WriteMessage("CardDAV.Sync","Empty readable contact snapshot; retained previous fields.");continue;}
+                    if(remote.Count==0&&state.Remote.Keys.Any(k=>k!="PHOTO")){PCasaDiagnostics.WriteMessage("CardDAV.Sync","Empty readable contact snapshot; retained previous fields.");continue;}
                     var merge=ContactProfile.Merge(state.Values,state.Remote,remote,initial);
                     var conflicts=merge.Conflicts.ToList();
                     var remoteParts=RemoteName(entry.Card);var remoteName=PersonName.Compose(remoteParts.Given,remoteParts.Family);
@@ -241,6 +241,12 @@ public partial class MainWindow
                                     if(!conflicts.Contains(key))conflicts.Add(key);
                                     PCasaDiagnostics.WriteMessage("CardDAV.TypeVerification","Server did not retain requested classification: "+key);
                                 }
+                            if(merge.Upload.TryGetValue("PHOTO",out var desiredPhoto)&&
+                                !ContactProfile.Equal(desiredPhoto,ContactProfile.Get(finalRemote,"PHOTO")))
+                            {
+                                if(!conflicts.Contains("PHOTO"))conflicts.Add("PHOTO");
+                                PCasaDiagnostics.WriteMessage("CardDAV.PhotoVerification","Server did not retain the requested contact photo.");
+                            }
                             var n=RemoteName(result);actualRemoteName=PersonName.Compose(n.Given,n.Family);
                             if(uploadName&&actualRemoteName!=localName&&!conflicts.Contains("N"))conflicts.Add("N");
                             uploaded=true;CardDavSourceCache.Invalidate();

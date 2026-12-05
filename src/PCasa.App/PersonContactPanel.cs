@@ -23,6 +23,8 @@ internal sealed class PersonContactPanel : UserControl
     private readonly HashSet<string> _resolved=new(StringComparer.Ordinal);
     private string? _nameChoice;
     private readonly List<ToggleButton> _nameChoices=new();
+    private StackPanel? _nameConflictPanel;
+    private readonly Dictionary<string,string> _selectedKinds=new(StringComparer.Ordinal);
     private readonly StackPanel _root=new();
     private Panel _section=null!;
     private readonly List<Action> _collect=new();
@@ -105,11 +107,14 @@ internal sealed class PersonContactPanel : UserControl
         if(_nameChoice is null)return;
         _nameChoice=null;_resolved.Remove("N");_resolved.Remove("N:both");
         foreach(var b in _nameChoices)b.IsChecked=false;
+        if(_nameConflictPanel is not null)_nameConflictPanel.Visibility=Visibility.Visible;
     }
 
     private void NameConflictChoice()
     {
-        _section.Children.Add(new TextBlock{Text="⚠ "+UiLanguage.T("Die Namen in PCasa und CardDAV unterscheiden sich. Welcher Name soll übernommen werden?"),
+        var conflictPanel=new StackPanel{Visibility=_resolved.Contains("N")?Visibility.Collapsed:Visibility.Visible};
+        _nameConflictPanel=conflictPanel;
+        conflictPanel.Children.Add(new TextBlock{Text="⚠ "+UiLanguage.T("Die Namen in PCasa und CardDAV unterscheiden sich. Welcher Name soll übernommen werden?"),
             TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,3,0,2)});
         var row=new WrapPanel{Margin=new Thickness(0,0,0,6)};
         void Add(string choice,string label)
@@ -136,7 +141,7 @@ internal sealed class PersonContactPanel : UserControl
         Add("local","PCasa: "+_person.Tag);
         Add("remote","CardDAV: "+_initial.CardNameCandidate);
         Add("both",UiLanguage.T("Beide Namen beibehalten"));
-        _section.Children.Add(row);
+        conflictPanel.Children.Add(row);_section.Children.Add(conflictPanel);
     }
 
     private void Build()
@@ -144,7 +149,7 @@ internal sealed class PersonContactPanel : UserControl
         _building=true;
         try
         {
-            _root.Children.Clear();_collect.Clear();_nameChoices.Clear();
+            _root.Children.Clear();_collect.Clear();_nameChoices.Clear();_nameConflictPanel=null;
             var columns=new Grid();
             columns.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});
             columns.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});
@@ -177,7 +182,7 @@ internal sealed class PersonContactPanel : UserControl
                 Multi("EMAIL");CardConflict("EMAIL");Multi("TEL");CardConflict("TEL");
                 _section=right;
                 Multi("ADR");CardConflict("ADR");
-                Scalar("URL");CardConflict("URL");Scalar("NOTE",true);CardConflict("NOTE");
+                Scalar("URL");CardConflict("URL");Scalar("NOTE",true);CardConflict("NOTE");CardConflict("PHOTO");
             }
             else
             {
@@ -232,27 +237,31 @@ internal sealed class PersonContactPanel : UserControl
     }
     private void Multi(string key)
     {
+        // The combo selects a category, not the type of the current value.
+        // Keep the entire vCard group in the draft; switching views never
+        // rewrites the prefixes, deletes hidden rows or marks the form dirty.
         var values=ContactProfile.Get(_values,key).ToList();
+        var types=new[]{("HOME","Privat"),("WORK","Geschäftlich"),("CELL","Mobiltelefon"),("","Sonstige")}.Where(t=>key=="TEL"||t.Item1!="CELL").ToArray();
+        string Category(string prefix)
+        {
+            var kind=Kind(prefix);
+            return types.Any(t=>t.Item1==kind)?kind:"";
+        }
+        var active=_selectedKinds.GetValueOrDefault(key,values.Count==0?"HOME":Category(values[0].Prefix));
+        if(!types.Any(t=>t.Item1==active))active=types[0].Item1;
         var heading=new DockPanel{Margin=new Thickness(0,4,0,0)};
         var add=new Button{Content="+",Width=25,Height=23,HorizontalAlignment=HorizontalAlignment.Right};
         DockPanel.SetDock(add,Dock.Right);heading.Children.Add(add);heading.Children.Add(Caption(Label(key)));_section.Children.Add(heading);
+        var combo=new ComboBox{ItemsSource=types.Select(t=>UiLanguage.T(t.Item2)).ToArray(),SelectedIndex=Array.FindIndex(types,t=>t.Item1==active),Width=145,HorizontalAlignment=HorizontalAlignment.Left,Margin=new Thickness(0,2,0,3)};
+        _section.Children.Add(combo);
         var rows=new StackPanel();_section.Children.Add(rows);
-        var readers=new List<Func<ContactValue?>>();
-        void Row(ContactValue item)
+        var readers=new List<(int Index,Func<ContactValue?> Read)>();
+        void Row(ContactValue item,int index)
         {
             var outer=new DockPanel{Margin=new Thickness(0,0,0,4)};
             var remove=new Button{Content="×",Width=25,Height=25,VerticalAlignment=VerticalAlignment.Top,Margin=new Thickness(6,2,0,0)};
             DockPanel.SetDock(remove,Dock.Right);outer.Children.Add(remove);
             var body=new StackPanel();outer.Children.Add(body);rows.Children.Add(outer);
-            var types=new[]{("HOME","Privat"),("WORK","Geschäftlich"),("CELL","Mobiltelefon"),("","Sonstige")}.Where(t=>key=="TEL"||t.Item1!="CELL").ToArray();
-            var combo=new ComboBox{ItemsSource=types.Select(t=>UiLanguage.T(t.Item2)).ToArray(),SelectedIndex=Math.Max(0,Array.FindIndex(types,t=>t.Item1==Kind(item.Prefix))),Width=145,HorizontalAlignment=HorizontalAlignment.Left,Margin=new Thickness(0,2,0,3)};
-            var oldKind=Kind(item.Prefix);
-            var selectedKind=oldKind;
-            // Keep the accepted selection in the row model, not in the
-            // popup's transient selected-index state when the form collects.
-            combo.SelectionChanged+=(_,_)=>{if(combo.SelectedIndex>=0&&combo.SelectedIndex<types.Length)
-                {selectedKind=types[combo.SelectedIndex].Item1;Changed();}};
-            body.Children.Add(combo);
             var parts=item.Parts.ToList();var fields=new List<TextBox>();
             if(key=="ADR")
             {
@@ -263,26 +272,51 @@ internal sealed class PersonContactPanel : UserControl
             else{var box=Input(parts.FirstOrDefault()??"");body.Children.Add(box);fields.Add(box);}
             bool removed=false;
             remove.Click+=(_,_)=>{removed=true;rows.Children.Remove(outer);Changed();};
-            readers.Add(()=>
+            readers.Add((index,()=>
             {
                 if(removed)return null;
                 var next=fields.Select(f=>f.Text.Trim()).ToArray();
                 if(next.All(string.IsNullOrWhiteSpace))return null;
                 if(key=="ADR"&&parts.Count>7)next=next.Concat(parts.Skip(7)).ToArray();
-                var kind=selectedKind;
-                // Keep all original vCard parameters unless the user
-                // deliberately changed the classification.
-                var prefix=kind==oldKind?item.Prefix:ContactProfile.ChangeContactKind(item.Prefix,kind);
-                return new ContactValue(prefix,next);
-            });
+                // Preserve exact original spelling and parameters for an
+                // unedited row, including custom labels and group identifiers.
+                if(fields.Select(f=>f.Text).SequenceEqual(parts.Take(fields.Count)))return item;
+                return new ContactValue(item.Prefix,next);
+            }));
         }
-        foreach(var value in values)Row(value);
-        if(values.Count==0)Row(new ContactValue(key,key=="ADR"?Enumerable.Repeat("",7).ToArray():new[]{""}));
-        add.Click+=(_,_)=>{Row(new ContactValue(key,key=="ADR"?Enumerable.Repeat("",7).ToArray():new[]{""}));Changed();};
+        ContactValue Empty()=>new(ContactProfile.ChangeContactKind(key,active),key=="ADR"?Enumerable.Repeat("",7).ToArray():new[]{""});
+        void CollectRows()
+        {
+            // Replace visible entries at their original positions. Hidden
+            // categories and the relative order of unchanged entries survive.
+            var changes=readers.Where(r=>r.Index>=0).ToDictionary(r=>r.Index,r=>r.Read());
+            var next=values.Select((v,i)=>changes.TryGetValue(i,out var changed)?changed:v)
+                .Concat(readers.Where(r=>r.Index<0).Select(r=>r.Read()))
+                .Where(v=>v is not null).Cast<ContactValue>().ToList();
+            values=next;
+        }
+        void ShowRows()
+        {
+            rows.Children.Clear();readers.Clear();
+            for(int i=0;i<values.Count;i++)
+                if(Category(values[i].Prefix)==active)Row(values[i],i);
+            if(readers.Count==0)Row(Empty(),-1);
+        }
+        ShowRows();
+        combo.SelectionChanged+=(_,_) =>
+        {
+            if(combo.SelectedIndex<0||combo.SelectedIndex>=types.Length)return;
+            var next=types[combo.SelectedIndex].Item1;
+            if(next==active)return;
+            CollectRows();active=next;_selectedKinds[key]=active;ShowRows();
+        };
+        add.Click+=(_,_)=>{Row(Empty(),-1);Changed();};
         _collect.Add(()=>
         {
-            var next=readers.Select(r=>r()).Where(v=>v is not null).Cast<ContactValue>().ToArray();
-            if(next.Length==0)_values.Remove(key);else _values[key]=next;
+            CollectRows();
+            if(values.Count==0)_values.Remove(key);else _values[key]=values.ToArray();
+            // A rebuild follows Collect; otherwise keep row indexes current.
+            ShowRows();
         });
     }
     private void GenealogyConflict(string key)
@@ -301,6 +335,24 @@ internal sealed class PersonContactPanel : UserControl
     {
         if(!_initial.CardConflicts.Contains(key)||_resolved.Contains(key))return;
         var remote=ContactProfile.Get(_initial.CardCandidates,key);
+        if(key=="PHOTO")
+        {
+            var photos=new WrapPanel();
+            void Preview(string label,ContactValue[] items)
+            {
+                var column=new StackPanel{Margin=new Thickness(0,0,8,0)};
+                column.Children.Add(new TextBlock{Text=label});
+                var bitmap=PersonPhotoPreview.Load(items.Select(ContactPhoto.Read).FirstOrDefault(b=>b is not null));
+                if(bitmap is not null)column.Children.Add(new Image{Source=bitmap,Width=72,Height=96,Stretch=System.Windows.Media.Stretch.Uniform});
+                else column.Children.Add(new TextBlock{Text=UiLanguage.T(items.Length==0?"Kein Foto":"Vorschau nicht verfügbar")});
+                photos.Children.Add(column);
+            }
+            Preview("PCasa",ContactProfile.Get(_values,key));Preview("CardDAV",remote);
+            _section.Children.Add(photos);
+            Choice(UiLanguage.T("Gleichzeitige Änderungen in PCasa und CardDAV."),
+                "PCasa","CardDAV",()=>_resolved.Add(key),()=>{if(remote.Length==0)_values.Remove(key);else _values[key]=remote;_resolved.Add(key);});
+            return;
+        }
         string Describe(ContactValue[] items)=>string.Join(" · ",items.SelectMany(i=>i.Parts).Where(v=>!string.IsNullOrWhiteSpace(v)));
         Choice(UiLanguage.T("Gleichzeitige Änderungen in PCasa und CardDAV."),
             "PCasa: "+Describe(ContactProfile.Get(_values,key)),"CardDAV: "+Describe(remote),

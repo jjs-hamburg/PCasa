@@ -204,24 +204,25 @@ public partial class MainWindow
             var people = _personFilterIds.ToArray();
             var reviewTab=_peopleWorkspace?_peopleRegister?.RegistryTab??0:0;
             bool review=FaceReviewActive;
-            recognizedImageIds = await _galleryCatalogReader.ReadAsync(
-                token => new FacePersonFilter(_database).ImageIds(people, token,pendingOnly:reviewTab==1,ignoredPeopleOnly:reviewTab==2,includePersonTags:true,reviewOnly:review,registryDirectory:_peopleWorkspace&&!review),
-                () => version == _tagSearchVersion, cancellationToken: cancellationToken);
-            if(review)
-                reviewBounds=await _galleryCatalogReader.ReadAsync(
-                    token=>new FacePersonFilter(_database).ReviewBounds(people,token),
-                    ()=>version==_tagSearchVersion,cancellationToken:cancellationToken);
+            // The review bounds already identify exactly the qualifying
+            // photos for the ordinary unknown/pending review tabs. Avoid a
+            // second catalog query and the invisible name/tile projections.
             var listPeople=_peopleWorkspace&&_peopleRegister is not null?_peopleRegister.NamedSelection.ToArray():people;
-            personNames=await _galleryCatalogReader.ReadAsync(
-                token=>new FacePersonFilter(_database).Names(listPeople,token),
-                ()=>version==_tagSearchVersion,cancellationToken:cancellationToken);
-            if(_peopleWorkspace&&!PeopleRegisterVisible)
+            bool needNames=!_peopleWorkspace;
+            bool registryDirectory=_peopleWorkspace&&!review;
+            bool needFolderPeople=_peopleWorkspace&&!PeopleRegisterVisible;
+            bool byFamily=_peopleRegister?.ByFamilyName==true;
+            var result=await _galleryCatalogReader.ReadAsync(token=>
             {
-                bool byFamily=_peopleRegister?.ByFamilyName==true;
-                folderPeople=await _galleryCatalogReader.ReadAsync(
-                    token=>new FacePersonFilter(_database).SelectedTiles(people,byFamily,reviewTab,review,token),
-                    ()=>version==_tagSearchVersion,cancellationToken:cancellationToken);
-            }
+                var filter=new FacePersonFilter(_database);
+                var bounds=review?filter.ReviewBounds(people,token):new Dictionary<long,FacePersonFilter.Bounds[]>();
+                var ids=review&&reviewTab!=2?bounds.Keys.ToHashSet():
+                    filter.ImageIds(people,token,pendingOnly:reviewTab==1,ignoredPeopleOnly:reviewTab==2,includePersonTags:true,reviewOnly:review,registryDirectory:registryDirectory);
+                var names=needNames?filter.Names(listPeople,token):new Dictionary<long,string>();
+                var tiles=needFolderPeople?filter.SelectedTiles(people,byFamily,reviewTab,review,token):Array.Empty<FacePersonFilter.Tile>();
+                return (ids,bounds,names,tiles);
+            },()=>version==_tagSearchVersion,cancellationToken:cancellationToken);
+            recognizedImageIds=result.ids;reviewBounds=result.bounds;personNames=result.names;folderPeople=result.tiles;
         }
         cancellationToken.ThrowIfCancellationRequested();
         if (version != _tagSearchVersion ||
