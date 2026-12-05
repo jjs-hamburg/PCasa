@@ -124,13 +124,29 @@ public partial class MainWindow
                     var register=new PersonRegister(_database);
                     var photoCount=new FacePersonFilter(_database).ImageIds(new[]{id.Value},token,includePersonTags:true,registryDirectory:true).Count;
                     var state=new PersonContactStore(_database).Read(id.Value,token);
-                    return (photoCount,bitmap:LoadPersonPortrait(register,id.Value,token,state),state);
+                    return (photoCount,bitmap:LoadPersonPortrait(register,id.Value,token,state,localOnly:true),state);
                 },token);
                 var (photoCount,bitmap,state)=await local;
                 if(token.IsCancellationRequested)return;
                 counts.Text=string.Format(UiLanguage.T("{0} Fotos"),photoCount);
                 portrait.Source=bitmap;
                 portraitPlaceholder.Visibility=bitmap is null?Visibility.Visible:Visibility.Collapsed;
+                if(bitmap is null)
+                {
+                    var portraitState=state;
+                    async Task FillPortraitAsync()
+                    {
+                        try
+                        {
+                            var filled=await FacePreviewReader.LoadMissingAsync(()=>LoadPersonPortrait(new PersonRegister(_database),id.Value,token,portraitState),token);
+                            if(!token.IsCancellationRequested&&filled is not null&&portrait.Source is null)
+                            {portrait.Source=filled;portraitPlaceholder.Visibility=Visibility.Collapsed;}
+                        }
+                        catch(OperationCanceledException){}
+                        catch(Exception ex){PCasaDiagnostics.Write("Person.OverviewPortrait",ex);}
+                    }
+                    _=FillPortraitAsync();
+                }
                 // Display the actual remote snapshot without waiting for the
                 // scheduler to commit it. The preview is never editable or
                 // persisted as a user edit; the normal fenced sync owns writes.
@@ -243,19 +259,25 @@ public partial class MainWindow
                     if(ids.Length==0)return;
                     try
                     {
+                        void Publish(long pid,BitmapSource? bitmap)
+                        {
+                            if(token.IsCancellationRequested)return;
+                            loadedPortraits[pid]=bitmap;
+                            foreach(var item in images.Where(item=>item.Id==pid))
+                            {item.Image.Source=bitmap;item.Image.Visibility=bitmap is null?Visibility.Collapsed:Visibility.Visible;}
+                        }
                         var portraits=await Task.Run(()=>
                         {
                             var register=new PersonRegister(_database);
-                            return ids.ToDictionary(pid=>pid,pid=>LoadPersonPortrait(register,pid,token));
+                            return ids.ToDictionary(pid=>pid,pid=>LoadPersonPortrait(register,pid,token,localOnly:true));
                         },token);
                         if(token.IsCancellationRequested)return;
-                        foreach(var (pid,bitmap) in portraits)loadedPortraits[pid]=bitmap;
-                        // Update only the cards from the current render.
-                        foreach(var (pid,image) in images)
+                        foreach(var (pid,bitmap) in portraits)if(bitmap is not null)Publish(pid,bitmap);
+                        await Task.WhenAll(portraits.Where(pair=>pair.Value is null).Select(async pair=>
                         {
-                            if(!loadedPortraits.TryGetValue(pid,out var bitmap))continue;
-                            image.Source=bitmap;image.Visibility=bitmap is null?Visibility.Collapsed:Visibility.Visible;
-                        }
+                            var filled=await FacePreviewReader.LoadMissingAsync(()=>LoadPersonPortrait(new PersonRegister(_database),pair.Key,token),token);
+                            Publish(pair.Key,filled);
+                        }));
                     }
                     catch(OperationCanceledException){}
                     catch(Exception ex){PCasaDiagnostics.Write("GEDCOM.Portraits",ex);}
@@ -520,14 +542,14 @@ public partial class MainWindow
         b.Click+=async (_,_)=>{try{await action();}catch(OperationCanceledException){}catch(Exception ex){PCasaDiagnostics.Write("Person.Action",ex);}};
         panel.Children.Add(b);
     }
-    private BitmapSource? LoadPersonPortrait(PersonRegister register,long id,CancellationToken token,PersonContactStore.State? contact=null)
+    private BitmapSource? LoadPersonPortrait(PersonRegister register,long id,CancellationToken token,PersonContactStore.State? contact=null,bool localOnly=false)
     {
         contact??=new PersonContactStore(_database).Read(id,token);
         if(PersonPhotoPreview.Load(ContactPhoto.Read(contact.Values)) is BitmapSource photo)return photo;
         var p=register.ReadPortrait(id,token);
         if(p is null)return null;
         using var reader=new FacePreviewReader(_database);
-        return reader.Load(p.ImageId,p.X,p.Y,p.Width,p.Height,token);
+        return localOnly?reader.LoadLocalPortrait(p,token):reader.LoadPortrait(p,token);
     }
 
     private async Task OpenPersonSourceAsync(long id,bool carddav)

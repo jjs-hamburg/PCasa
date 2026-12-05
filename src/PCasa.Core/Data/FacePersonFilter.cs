@@ -224,6 +224,22 @@ public sealed class FacePersonFilter(LocalDatabase database)
         return result;
     }
 
+    public IReadOnlyDictionary<long,long> ReviewCounts(IReadOnlyCollection<long> people,CancellationToken token=default)
+    {
+        using var db=database.OpenConnection();using var cmd=db.CreateCommand();
+        cmd.CommandText="""
+            SELECT f.person_id,COUNT(*) FROM json_each($people) j
+            JOIN face_people p ON p.id=j.value JOIN face_observations f ON f.person_id=p.id
+            WHERE (p.tag_key IS NULL OR f.assignment_state=0)
+              AND NOT EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=p.id)
+              AND
+            """+" "+VisibleFace+" GROUP BY f.person_id";
+        cmd.Parameters.AddWithValue("$people",JsonSerializer.Serialize(people.Distinct()));
+        using var rows=cmd.ExecuteReader();var result=new Dictionary<long,long>();
+        while(rows.Read()){token.ThrowIfCancellationRequested();result[rows.GetInt64(0)]=rows.GetInt64(1);}
+        return result;
+    }
+
     public sealed record Bounds(double X,double Y,double Width,double Height,bool ShowInGallery=true);
 
     public IReadOnlyDictionary<long,Bounds[]> ReviewBounds(IReadOnlyCollection<long> people,CancellationToken token=default)

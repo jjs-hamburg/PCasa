@@ -129,6 +129,10 @@ internal static class PortableNativeImagingRegression
             var entries = index.GetIndex(tier);
             if (entries.Count != 3)
                 throw new Exception($"Expected three real thumbnails in tier {tier}.");
+            var dialogEntries=index.GetPresentationEntries(tier,new[]{jpegId});
+            if(dialogEntries.Count!=1||dialogEntries[0].ImageId!=jpegId||dialogEntries[0].ByteLength<=0||
+                dialogEntries[0].PackFile!=entries.Single(entry=>entry.ImageId==jpegId).PackFile)
+                throw new Exception("Person dialog must read only the requested existing gallery preview.");
             foreach (var entry in entries)
             {
                 var bytes = packed.Load(entry) ?? throw new Exception("Missing packed bytes.");

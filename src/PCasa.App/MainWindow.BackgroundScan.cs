@@ -333,9 +333,8 @@ public partial class MainWindow
         var wasOffline = _backgroundOfflineRootPaths.ToArray();
         var initialAvailabilitySnapshot = _backgroundFirstMonitorSnapshot;
         var deletionVersion = _automaticDeletionVersion;
-        var considerFaceWork = _faceRuntimeAvailable && !_faceAdmissionRunning;
-        var lastFaceRoot = _lastFaceRootId;
-        var preferFaces = _preferFaceIdle;
+        // Named matching of already analyzed faces remains automatic.
+        var considerFaceWork = _faceRuntimeAvailable;
 
         try
         {
@@ -379,7 +378,7 @@ public partial class MainWindow
             QueueReconnectHousekeeping(folders, reconnectedFolderIds);
 
             var (pendingInitialIds, interruptedInventories, durableChanges,
-                dueRootReviews, faceCandidate) = await _scheduler.RunAsync(
+                dueRootReviews) = await _scheduler.RunAsync(
                 $"background:monitor-snapshot:{Guid.NewGuid():N}",
                 SchedulerPriority.Background,
                 token =>
@@ -399,24 +398,7 @@ public partial class MainWindow
                     // Never schedule a new review from a WPF timer alone.
                     var due = _folderRepository.GetDueRootReviewIds(DateTime.UtcNow);
                     var changes = _folderRepository.GetPendingAutomaticChanges();
-                    MonitoredFolder? faceCandidate = null;
-                    if (considerFaceWork && !_scheduler.HasActiveDurablePackageType(FaceAnalysisScheduler.RecipeType))
-                    {
-                        var policy = _faceCatalog.ReadPolicy();
-                        if (policy.HasEnabledRules)
-                            foreach (var candidate in folders
-                                .Where(root => availability.TryGetValue(root.Id, out var available) && available &&
-                                    policy.HasEnabledAtOrBelow(root.LocalPath))
-                                .OrderBy(root => root.Id <= lastFaceRoot).ThenBy(root => root.Id))
-                            {
-                                token.ThrowIfCancellationRequested();
-                                if (_faceCatalog.Pending(0, 1, candidate.LocalPath, true, includeFailed: false).Count == 0)
-                                    continue;
-                                faceCandidate = candidate;
-                                break;
-                            }
-                    }
-                    return (pending, inventories, changes, due, faceCandidate);
+                    return (pending, inventories, changes, due);
                 }, cancellationToken: _backgroundLifetime?.Token ?? default,
                 workKind: SchedulerWorkKind.CatalogRead);
 
@@ -519,7 +501,7 @@ public partial class MainWindow
                 _backgroundIdleStatus =
                     "Automatische Überwachung deaktiviert – keine Leerlaufprüfung";
                 _backgroundKnownFolderIds.Clear();
-                if(faceCandidate is not null&&!_faceAdmissionRunning){_lastFaceRootId=faceCandidate.Id;_=AdmitFaceIdleAsync(faceCandidate.LocalPath);}
+                if(considerFaceWork)_=AdmitFaceRegroupAsync();
                 return;
             }
 
@@ -575,9 +557,7 @@ public partial class MainWindow
             // exclusively from the persisted catalog sequence.
             var reviewPaused = _scheduler.IsExternalTaskPaused(
                 PCasaScheduler.ContinuousReviewKey);
-            var takeFaceSlot = idleSlotFree && faceCandidate is not null && !_faceAdmissionRunning &&
-                (preferFaces||reviewPaused||!dueRootReviews.Any(id=>availability.GetValueOrDefault(id)));
-            var idleCandidate = !takeFaceSlot && !reviewPaused && idleSlotFree
+            var idleCandidate = !reviewPaused && idleSlotFree
                 ? dueRootReviews.FirstOrDefault(id =>
                     availability.TryGetValue(id, out var reachable) && reachable)
                 : 0L;
@@ -669,25 +649,17 @@ public partial class MainWindow
                     if (idleReviewDue)
                     {
                         idleCandidate = 0;
-                        _preferFaceIdle = true;
+
                     }
                 }
             }
             // Resume a pending named-reference pass after a recovered
             // durable batch, including a catalog with no unanalysed files.
-            if(considerFaceWork&&!HasRunnableBackgroundRequests())_=AdmitFaceRegroupAsync();
-            // Queue an eligible face slice while other work is active. When
-            // both idle jobs can start, preserve the inventory alternation.
-            if (faceCandidate is not null && !_faceAdmissionRunning && (!idleSlotFree||takeFaceSlot))
-            {
-                _lastFaceRootId = faceCandidate.Id;
-                _preferFaceIdle = false;
-                _ = AdmitFaceIdleAsync(faceCandidate.LocalPath);
-            }
+            if(considerFaceWork)_=AdmitFaceRegroupAsync();
             _backgroundFirstMonitorSnapshot = false;
             _scheduler.NotifyTaskViewChanged();
             if (idleCandidate == 0L && dueRootReviews.Count > 0 &&
-                reachableDue > 0 && idleSlotFree && !takeFaceSlot &&
+                reachableDue > 0 && idleSlotFree &&
                 _backgroundPending.Count == 0)
                 PCasaDiagnostics.WriteMessage("Scan.IdleQueue",
                     "Eligible idle root did not enter the scan queue. " +

@@ -96,6 +96,7 @@ public partial class MainWindow : Window
         _imageCatalog = new ImageCatalogRepository(_database);
         var thumbnailMedia = new ThumbnailCache();
         _faceCatalog = new FaceCatalogRepository(_database);
+        _faceCatalog.SwitchToSelectedAnalysis();
         _database.FaceMembershipCommitted += OnFaceMembershipCommitted;
         Closed += (_,_) => _database.FaceMembershipCommitted -= OnFaceMembershipCommitted;
         var modelDirectory = Path.Combine(AppContext.BaseDirectory, "face-models");
@@ -107,7 +108,8 @@ public partial class MainWindow : Window
         // Keep recovery registered even if the payload is absent.
         _faceJobs = new FaceAnalysisScheduler(_scheduler, _faceCatalog,
             new PCasaFaceRuntimeInference(_faceRuntimeAvailable,
-                new VipsFaceInference(facePipeline, thumbnailMedia)),PrepareFacePreviews);
+                new VipsFaceInference(facePipeline, thumbnailMedia)),PrepareFacePreviews,selectedOnly:true);
+        _faceJobs.RetireDirectoryRecipes(_database);
         _scheduler.RegisterDurablePackageType("face-regroup-v1",BuildFaceRegroupPackage);
         _folderScanner = new FolderScanner(_imageCatalog, thumbnailMedia, _folderRepository,
             facePipeline: _faceRuntimeAvailable ? facePipeline : null,facePreviews:PrepareFacePreviews);

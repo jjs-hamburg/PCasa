@@ -443,7 +443,7 @@ public partial class MainWindow
     {
         if (sender is not ContextMenu menu) return;
         var tag = ContextFolder();
-        _ = PrepareFaceFolderMenuAsync(menu, tag);
+
         var add = menu.Items.OfType<MenuItem>().FirstOrDefault(item =>
             item.Name == "ContextAddToPcasaMenuItem");
         var remove = menu.Items.OfType<MenuItem>().FirstOrDefault(item =>

@@ -13,50 +13,7 @@ public partial class MainWindow
     private readonly LazyFaceTensors _faceTensors;
     private readonly FaceAnalysisScheduler _faceJobs;
     private readonly bool _faceRuntimeAvailable;
-    private bool _faceAdmissionRunning;
     private bool _faceBadgeReadRunning,_faceBadgeReadDirty;
-    private FaceCatalogRepository.FolderPolicy? _displayFacePolicy;
-    private IReadOnlyDictionary<string,int> _displayFaceStates=new Dictionary<string,int>();
-    private void ConfigureFaceFolderTag(FolderTreeTag tag)
-    {
-        var path=Path.TrimEndingDirectorySeparator(CatalogPathPolicy.NormalizeSeparators(tag.FullPath));
-        tag.FacePolicyState=_faceRuntimeAvailable?_displayFaceStates.GetValueOrDefault(path,-1):-1;
-        tag.FacePolicyCommand=new FolderTreeTag.FaceCommand(()=>ToggleFaceFolderTag(tag));
-    }
-
-    private void UpdateFaceFolderStates(FaceCatalogRepository.FolderPolicy policy)
-    {
-        _displayFacePolicy=policy;
-        var folders=_photoFolders.ToDictionary(f=>f.Id);
-        foreach(var (id,latest) in _liveFolderCountSummaries)
-        {
-            if(latest is null)folders.Remove(id);else folders[id]=latest;
-        }
-        _displayFaceStates=policy.DirectoryStates(folders.Values.Where(f=>f.ImageCount>0).Select(f=>f.LocalPath));
-        void Update(ItemsControl parent)
-        {
-            foreach(var item in parent.Items.OfType<TreeViewItem>())
-            {
-                if(item.Tag is FolderTreeTag tag)
-                    tag.FacePolicyState=_faceRuntimeAvailable?_displayFaceStates.GetValueOrDefault(
-                        Path.TrimEndingDirectorySeparator(CatalogPathPolicy.NormalizeSeparators(tag.FullPath)),-1):-1;
-                Update(item);
-            }
-        }
-        if(FoldersTree is not null)Update(FoldersTree);
-        if(FlatFoldersTree is not null)Update(FlatFoldersTree);
-    }
-
-    private void ToggleFaceFolderTag(FolderTreeTag tag)
-    {
-        if(_displayFacePolicy is null||tag.FacePolicyState<0||_facePolicyChangePending||_shutdownStarted)return;
-        var owner=DisplayedMonitoredRoot(tag.FullPath);
-        if(owner is null)return;
-        // Reuse the existing P0 policy operation and confirmation.
-        var item=new MenuItem{Tag=new FaceFolderTarget(owner.Id,tag.FullPath),
-            IsCheckable=true,IsChecked=!_displayFacePolicy.IsEnabled(tag.FullPath)};
-        FolderContext_FaceEnabled_Click(item,new RoutedEventArgs());
-    }
     private async Task RefreshFaceBadgesAsync()
     {
         _faceBadgeReadDirty=true;
@@ -67,22 +24,15 @@ public partial class MainWindow
             do
             {
                 _faceBadgeReadDirty=false;
-                var state=await _galleryCatalogReader.ReadAsync(token=>(
-                    Ids:new FacePersonFilter(_database).AnalyzedImages(token),
-                    Policy:_faceCatalog.ReadPolicy()));
-                if(!_shutdownStarted)
-                {
-                    BrowseSurface.SetFaceAnalysisIds(state.Ids);
-                    UpdateFaceFolderStates(state.Policy);
-                }
+                var ids=await _galleryCatalogReader.ReadAsync(token=>new FacePersonFilter(_database).AnalyzedImages(token));
+                if(!_shutdownStarted)BrowseSurface.SetFaceAnalysisIds(ids);
             }while(_faceBadgeReadDirty&&!_shutdownStarted);
         }
         catch(OperationCanceledException){}
         catch(Exception ex){PCasaDiagnostics.Write("Face.AnalysisBadges",ex);}
         finally{_faceBadgeReadRunning=false;}
     }
-    private bool _preferFaceIdle = true;
-    private long _lastFaceRootId;
+ 
 
     // Worker notifications only intersect an immutable UI selection.
     // At most one delayed dispatcher refresh is pending or running.
@@ -112,7 +62,7 @@ public partial class MainWindow
                 await Task.Delay(1000);
                 Interlocked.Exchange(ref _faceFilterRefreshDirty,0);
                 if(_shutdownStarted||Dispatcher.HasShutdownStarted||!_browseInitialized||
-                    (_personFilterIds.Count==0&&_manualFaceReviewImages is null&&CurrentAttributeFilter!="Faces")||_browsePageCache is null||_faceCorrectionDepth>0||_removingReviewFaces)return;
+                    (_personFilterIds.Count==0&&_manualFaceReviewImages is null&&CurrentAttributeFilter!="Faces")||_browsePageCache is null||_faceCorrectionDepth>0||_removingReviewFaces||(_viewerOpen&&FaceReviewActive))return;
                 if(_manualFaceReviewImages is not null)await RefreshManualFaceReviewAsync();
                 else await ApplyTagFilterAsync(preserveFaceAnchor:true);
             }
@@ -125,142 +75,6 @@ public partial class MainWindow
                     ScheduleFaceFilterRefresh();
             }
         }),System.Windows.Threading.DispatcherPriority.Background);
-    }
-
-    private async Task AdmitFaceIdleAsync(string directory)
-    {
-        if (_faceAdmissionRunning || !_faceRuntimeAvailable || _shutdownStarted)
-            return;
-        _faceAdmissionRunning = true;
-        try
-        {
-            // Admission does SQLite work off Dispatcher; the actual analysis
-            // is exclusively a recipe of the existing scheduler.
-            var token = _backgroundLifetime?.Token ?? default;
-            await Task.Run(() => _faceJobs.EnqueueAsync(directory,true,false,token,
-                accepted:(key,completion)=>_=Dispatcher.BeginInvoke(new Action(()=>
-                    _=FinishFacePresentationAsync(key,completion)))),token);
-        }
-        catch (OperationCanceledException) { }
-        catch (Exception ex) { PCasaDiagnostics.Write("Face.IdleAdmission", ex); }
-        finally
-        {
-            _faceAdmissionRunning = false;
-            if (!_shutdownStarted && !_backgroundMonitorClosing && !Dispatcher.HasShutdownStarted)
-                RefreshBackgroundMonitor();
-        }
-    }
-
-    // A context menu is a short-lived projection of the durable policy.
-    // Capture the clicked directory; never apply to a later selection.
-    private sealed record FaceFolderTarget(long OwnerId,string Path);
-    private int _faceMenuRevision;
-    private bool _facePolicyChangePending;
-
-    private async Task PrepareFaceFolderMenuAsync(ContextMenu menu, FolderTreeTag? folder)
-    {
-        int revision=++_faceMenuRevision;
-        var toggle=menu.Items.OfType<MenuItem>().FirstOrDefault(i=>i.Name=="ContextFaceEnabledMenuItem");
-        var run=menu.Items.OfType<MenuItem>().FirstOrDefault(i=>i.Name=="ContextFaceRunMenuItem");
-        if(toggle is null||run is null)return;
-        toggle.Visibility=run.Visibility=Visibility.Collapsed;
-        toggle.Tag=run.Tag=null;
-        if(!_faceRuntimeAvailable||_facePolicyChangePending||folder is null||_shutdownStarted)return;
-        var root=DisplayedMonitoredRoot(folder.FullPath);
-        if(root is null||FolderExclusionRules.IsExcluded(folder.FullPath,
-            DisplayedExcludedPaths(root.Id),DisplayedIncludedPaths(root.Id)))return;
-        var target=new FaceFolderTarget(root.Id,folder.FullPath);
-        try
-        {
-            var policy=await Task.Run(()=>_faceCatalog.ReadPolicy());
-            if(!menu.IsOpen||revision!=_faceMenuRevision||_shutdownStarted||
-                _facePolicyChangePending||ContextFolder()?.FullPath!=target.Path)return;
-            toggle.Tag=run.Tag=target;
-            toggle.IsChecked=policy.IsEnabled(target.Path);
-            toggle.Visibility=Visibility.Collapsed;
-            run.Visibility=toggle.IsChecked?Visibility.Visible:Visibility.Collapsed;
-            run.IsEnabled=!IsPathKnownOffline(target.Path);
-        }
-        catch(Exception ex){PCasaDiagnostics.Write("Face.FolderMenu",ex);}
-    }
-
-    private bool ValidateFaceFolderTarget(FaceFolderTarget target)
-    {
-        var owner=FolderExclusionRules.FindOwner(target.Path,_folderRepository.GetAll());
-        return owner?.Id==target.OwnerId&&
-            !FolderExclusionRules.IsExcluded(target.Path,
-                _folderRepository.GetExcludedPaths(target.OwnerId),
-                _folderRepository.GetIncludedPaths(target.OwnerId));
-    }
-
-    private async void FolderContext_FaceEnabled_Click(object sender,RoutedEventArgs e)
-    {
-        if(sender is not MenuItem {Tag:FaceFolderTarget target} item||
-            !_faceRuntimeAvailable||_facePolicyChangePending||_shutdownStarted)return;
-        bool enable=item.IsChecked;
-        if(!enable&&PcasaDialog.Show(this,UiLanguage.T("Gesichtserkennung für diesen Ordner deaktivieren? Gespeicherte Gesichtsdaten werden entfernt. Bereits geschriebene Namenstags bleiben erhalten."),
-            "PCasa",MessageBoxButton.YesNo,MessageBoxImage.Warning)!=MessageBoxResult.Yes)
-        {
-            item.IsChecked=true;return;
-        }
-        _facePolicyChangePending=true;
-        ++_faceMenuRevision;
-        try
-        {
-            // The one scheduler preempts background inference before the
-            // policy write. Repository revision also fences stale results.
-            await _scheduler.EnqueueAsync("face:policy:"+Guid.NewGuid().ToString("N"),
-                SchedulerPriority.ManualAction, token=>
-                {
-                    token.ThrowIfCancellationRequested();
-                    if(ValidateFaceFolderTarget(target))
-                        _faceCatalog.SetFolderEnabled(target.OwnerId,target.Path,enable);
-                    return Task.CompletedTask;
-                });
-            if(!_shutdownStarted)
-            {
-                if(enable)_=AdmitFaceIdleAsync(target.Path);
-                await RefreshFaceBadgesAsync();
-                if(_peopleRegister is not null)await _peopleRegister.RefreshAsync();
-                if(_personFilterIds.Count>0||CurrentAttributeFilter=="Faces")await ApplyTagFilterAsync(preserveFaceAnchor:true);
-            }
-        }
-        catch(OperationCanceledException){}
-        catch(Exception ex)
-        {
-            PCasaDiagnostics.Write("Face.FolderPolicy",ex);
-            if(!_shutdownStarted)PcasaDialog.Show(this,ex.Message,"PCasa",
-                MessageBoxButton.OK,MessageBoxImage.Error);
-        }
-        finally
-        {
-            _facePolicyChangePending=false;
-            if(!_shutdownStarted)RefreshBackgroundMonitor();
-        }
-    }
-
-    private async void FolderContext_FaceRun_Click(object sender,RoutedEventArgs e)
-    {
-        if(sender is not MenuItem {Tag:FaceFolderTarget target}||
-            !_faceRuntimeAvailable||_facePolicyChangePending||_shutdownStarted)return;
-        try
-        {
-            // Do not await a nested durable job from inside a scheduler job.
-            // Admission revalidates the scope/policy in the repository.
-            await Task.Run(async ()=>
-            {
-                if(ValidateFaceFolderTarget(target)&&_faceCatalog.ReadPolicy().IsEnabled(target.Path))
-                    await _faceJobs.EnqueueAsync(target.Path,true,true,accepted:(key,completion)=>
-                        _=Dispatcher.BeginInvoke(new Action(()=>ObserveFacePresentation(key,completion,target.Path))));
-            });
-        }
-        catch(OperationCanceledException){}
-        catch(Exception ex)
-        {
-            PCasaDiagnostics.Write("Face.ManualAdmission",ex);
-            if(!_shutdownStarted)PcasaDialog.Show(this,ex.Message,"PCasa",
-                MessageBoxButton.OK,MessageBoxImage.Error);
-        }
     }
 
     private SchedulerTaskPackage BuildFaceRegroupPackage(string key,string payload)
@@ -293,7 +107,7 @@ public partial class MainWindow
     private int _faceRegroupAdmissionRunning;
     private async Task AdmitFaceRegroupAsync()
     {
-        if(_shutdownStarted||Interlocked.Exchange(ref _faceRegroupAdmissionRunning,1)!=0)return;
+        if(_shutdownStarted||_removingReviewFaces||(_viewerOpen&&FaceReviewActive)||Interlocked.Exchange(ref _faceRegroupAdmissionRunning,1)!=0)return;
         try
         {
             var token=_backgroundLifetime?.Token??default;
@@ -304,7 +118,7 @@ public partial class MainWindow
                     _scheduler.HasActiveDurablePackageType("face-regroup-v1"))return;
                 var key="face:regroup:"+Guid.NewGuid().ToString("N");
                 var completion=_scheduler.EnqueueDurableRecipeAsync(key,"face-regroup-v1","{}",
-                    SchedulerPriority.Idle,SchedulerWorkKind.CatalogScan,token);
+                    SchedulerPriority.UserAction,SchedulerWorkKind.CatalogScan,token);
                 _=Dispatcher.BeginInvoke(new Action(()=>ObserveFaceRegroup(key,completion)));
             },token);
         }
@@ -316,7 +130,7 @@ public partial class MainWindow
     private void ObserveFaceRegroup(string key,Task completion)
     {
         if(_shutdownStarted||Dispatcher.HasShutdownStarted)return;
-        // Automatic grouping is P4/idle work, never the active foreground
+        // Automatic grouping is derived catalog work, never the active foreground
         // progress window. Its actual task remains visible in Task Manager.
         _=FinishFaceRegroupAsync(key,completion);
     }

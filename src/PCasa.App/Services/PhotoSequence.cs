@@ -35,6 +35,9 @@ public sealed class PhotoSequence
         return -1;
     }
 
+    public PhotoSequence Without(IReadOnlySet<long> removed)
+        =>new(_gallery,_galleryPositions.Where(position=>!removed.Contains(_gallery[position].ImageId)).ToArray());
+
     public int Move(int position, int direction)
     {
         if (Count == 0) return -1;

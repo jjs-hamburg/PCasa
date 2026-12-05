@@ -73,6 +73,10 @@ internal static class FaceVectorGrouping
     internal static long? ChooseOrCreate(SqliteConnection db,SqliteTransaction tx,
         string model,long imageId,IReadOnlyList<float> vector,CancellationToken token,long? existingFaceId=null,bool namedOnly=false)
     {
+        // A confirmed name is evaluated against other confirmed names,
+        // never against a competing unnamed cluster of the same person.
+        if(!namedOnly&&ChooseOrCreate(db,tx,model,imageId,vector,token,existingFaceId,namedOnly:true) is long known)
+            return known;
         var buckets=namedOnly?null:Buckets(vector);
         if(vector.Count!=Dimensions||(!namedOnly&&buckets is null))return null;
         using var cmd=db.CreateCommand();
@@ -91,7 +95,7 @@ internal static class FaceVectorGrouping
             AND NOT EXISTS(SELECT 1 FROM face_rejected_assignments rejected
                 WHERE rejected.face_id=$existing AND rejected.person_id=f.person_id)
             """;
-        if(namedOnly)referencePredicate+=" AND p.tag_key IS NOT NULL AND f.assignment_state IN (1,2)";
+        referencePredicate+=namedOnly?" AND p.tag_key IS NOT NULL AND f.assignment_state IN (1,2)":" AND p.tag_key IS NULL";
         var values=new List<string>();
         if(!exact)for(int i=0;i<Bands;i++)
         {
@@ -161,10 +165,6 @@ internal static class FaceVectorGrouping
         }
         Diagnose(!exact&&count>CandidateLimit?"candidate-limit":ranked.Length==0?"no-candidate":ranked[0].Value<MinimumCosine?"low-similarity":"ambiguous-or-duplicate");
         if(namedOnly)return null;
-        // A very large unknown reference set must not bury named,
-        // manually confirmed references behind the approximate candidate cap.
-        if(!exact&&count>CandidateLimit&&ChooseOrCreate(db,tx,model,imageId,vector,token,existingFaceId,namedOnly:true) is long known)
-            return known;
         token.ThrowIfCancellationRequested();
         cmd.Parameters.Clear();
         cmd.CommandText="INSERT INTO face_people(tag_key,tag) VALUES(NULL,NULL) RETURNING id";

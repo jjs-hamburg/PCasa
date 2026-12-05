@@ -28,9 +28,7 @@
                                 <Rectangle x:Name="PartialMark" Width="10" Height="10"
                                            Fill="#929292" Visibility="Collapsed"/>
                             </Grid>
-                            <ContentPresenter Content="{Binding RelativeSource={RelativeSource TemplatedParent}, Path=(local:FolderManagerWindow.FaceGlyph)}"
-                                              Margin="6,0,0,0" VerticalAlignment="Center"/>
-                            <ContentPresenter ContentSource="Content"
+                            <ContentPresenter ContentSource="Content" Margin="6,0,0,0"
                                               VerticalAlignment="Center"
                                               RecognizesAccessKey="False"/>
                         </StackPanel>

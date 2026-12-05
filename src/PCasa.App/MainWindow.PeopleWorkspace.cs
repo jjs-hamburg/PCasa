@@ -178,20 +178,57 @@ public partial class MainWindow
             if(!_viewerOpen&&!await AwaitReviewProjectionAsync(sources))return;
             if(!_peopleRegister.ReviewSelection.ToHashSet().SetEquals(sources))return;
             var selected=images.Distinct().ToArray();
-            if(_viewerOpen){ClosePhotoViewer();await _peopleSelectionTask;}
-            if(!_peopleRegister.ReviewSelection.ToHashSet().SetEquals(sources))return;
+            var clock=System.Diagnostics.Stopwatch.StartNew();
             await CommitFaceCorrectionAsync((ops,t)=>ops.RemoveReviewMembership(sources,selected,t));
+            long commitMs=clock.ElapsedMilliseconds;
             if(await _peopleRegister.FinishReviewAsync(sources))
             {
-                _peopleSelectionTask=PublishPeopleSelectionAsync(preserveSelection:true,previousSelection:_selectedImageIds.Except(selected).ToHashSet(),fixedReviewOffset:reviewOffset);
-                await _peopleSelectionTask;
+                if(_viewerOpen&&_viewerSequence is { } sequence)
+                {
+                    var removed=selected.ToHashSet();
+                    int oldPosition=_viewerCurrentIndex;
+                    long? current=oldPosition>=0&&oldPosition<sequence.Count?sequence.At(oldPosition).ImageId:null;
+                    var next=sequence.Without(removed);
+                    if(_viewerFaceReviewBounds is not null)
+                        _viewerFaceReviewBounds=_viewerFaceReviewBounds.Where(pair=>!removed.Contains(pair.Key)).ToDictionary(pair=>pair.Key,pair=>pair.Value);
+                    _peopleSelectionBeforeViewer=_peopleSelectionBeforeViewer?.Where(id=>!removed.Contains(id)).ToArray();
+                    _viewerOpeningGalleryAnchor=null; // numeric review return offset, not a removed photo
+                    _viewerOpeningFocusedImageId=null;
+                    if(next.Count==0||!FaceReviewActive)
+                    {
+                        ClosePhotoViewer();
+                    }
+                    else
+                    {
+                        int position=current is long id?next.IndexOfImage(id):-1;
+                        _viewerSequence=next;
+                        _viewerCurrentIndex=position>=0?position:Math.Clamp(oldPosition,0,next.Count-1);
+                        if(position<0)
+                        {
+                            SelectViewerImage(next.At(_viewerCurrentIndex).ImageId);
+                            ShowViewerImage();
+                        }
+                        else UpdateViewerSequenceTitle();
+                    }
+                }
+                else
+                {
+                    _peopleSelectionTask=PublishPeopleSelectionAsync(preserveSelection:true,previousSelection:_selectedImageIds.Except(selected).ToHashSet(),fixedReviewOffset:reviewOffset);
+                    await _peopleSelectionTask;
+                }
             }
-            if(_sidebarMode=="Tags")await RefreshTagSidebarAsync();
-            StartPendingTagDrain();_=AdmitFaceRegroupAsync();
+            PCasaDiagnostics.WriteMessage("Face.ReviewRemoveTiming",$"Photos={selected.Length}; schedulerCommitMs={commitMs}; publicationMs={clock.ElapsedMilliseconds-commitMs}.");
+            // Review removal does not write or remove a confirmed person tag.
+            // Avoid an unrelated tag-sidebar scan or original metadata write.
+            // Admission occurs after the removal fence is released below.
         }
         catch(OperationCanceledException){}
         catch(Exception ex){PCasaDiagnostics.Write("Face.RemoveReviewMembership",ex);if(!_shutdownStarted)PcasaDialog.Show(this,ex.Message,"PCasa",MessageBoxButton.OK,MessageBoxImage.Error);}
-        finally{_removingReviewFaces=false;}
+        finally
+        {
+            _removingReviewFaces=false;
+            if(!_viewerOpen)_=AdmitFaceRegroupAsync();
+        }
     }
     private long _peopleSelectionVersion;
     private long _publishedPeopleSelectionVersion;
@@ -350,7 +387,7 @@ public partial class MainWindow
             _personFilterIds.Clear();_personFilterIds.UnionWith(_peopleRegister.Selection);
             _=RefreshPersonViewAsync();
             if(!preserveSelection){_selectedImageIds.Clear();_gallerySelection.Reset();ApplyGallerySelection();}
-            if(_scanGalleryPublicationDeferred)
+            if(_scanGalleryPublicationDeferred&&fixedReviewOffset is null)
             {
                 _scanGalleryPublicationDeferred=false;
                 await RefreshBrowseGalleryAsync(forceIndexReload:true,warmViewport:false);

@@ -37,16 +37,17 @@ public sealed class FaceAnalysisScheduler
     private readonly IFaceInference _inference;
     private readonly Action<long,CancellationToken>? _previews;
     private readonly object _admission = new();
+    private readonly bool _selectedOnly;
 
     public sealed record Recipe(string? Directory, bool Recursive,
         long PolicyRevision, bool Manual,long[]? Images=null,string? RequestedUtc=null,bool AllowDisabledFolder=false);
 
     public FaceAnalysisScheduler(PCasaScheduler scheduler,
-        FaceCatalogRepository catalog, IFaceInference inference,Action<long,CancellationToken>? previews=null)
+        FaceCatalogRepository catalog, IFaceInference inference,Action<long,CancellationToken>? previews=null,bool selectedOnly=false)
     {
         _scheduler = scheduler;
         _catalog = catalog;
-        _inference = inference;_previews=previews;
+        _inference = inference;_previews=previews;_selectedOnly=selectedOnly;
         scheduler.RegisterDurablePackageType(RecipeType, BuildPackage);
     }
 
@@ -56,6 +57,7 @@ public sealed class FaceAnalysisScheduler
     public Task EnqueueAsync(string? directory, bool recursive, bool manual,
         CancellationToken token = default,Action<string,Task>? accepted=null)
     {
+        if(_selectedOnly)return Task.CompletedTask;
         if (manual && directory is null)
             throw new ArgumentException("Manual face analysis requires a directory.",nameof(directory));
         token.ThrowIfCancellationRequested();
@@ -93,6 +95,7 @@ public sealed class FaceAnalysisScheduler
         token.ThrowIfCancellationRequested();
         lock(_admission)
         {
+            allowDisabledFolder|=_selectedOnly;
             var policy=_catalog.ReadPolicy();
             if((!allowDisabledFolder&&!policy.HasEnabledRules)||imageIds.Count==0)return Task.CompletedTask;
             var requested=DateTime.UtcNow.ToString("O");
@@ -105,6 +108,37 @@ public sealed class FaceAnalysisScheduler
             accepted?.Invoke(key,completion);
             return completion;
         }
+    }
+
+    public void RetireDirectoryRecipes(LocalDatabase database)
+    {
+        if(!_selectedOnly)return;
+        var journal=new DurablePackageJournal(database);
+        foreach(var row in journal.Pending().Where(row=>row.Type==RecipeType))
+        {
+            try
+            {
+                var recipe=JsonSerializer.Deserialize<Recipe>(row.Payload);
+                if(recipe is not null&&recipe.Images is null)journal.Cancel(row.Key);
+            }
+            catch(JsonException ex)
+            {
+                // Leave corrupt recipes visible to normal recovery diagnostics.
+                PCasaDiagnostics.Write("Face.LegacyRecipe",ex);
+            }
+        }
+        // Keep the existing identity and comparison cursor, but give old
+        // default idle regroup recipes their new logical rank. Explicit
+        // Taskmanager priority overrides remain owned by the order store.
+        using var db=database.OpenConnection();using var cmd=db.CreateCommand();
+        cmd.CommandText="""
+            UPDATE scheduler_packages SET priority=2
+            WHERE package_type='face-regroup-v1' AND priority=4
+                AND state IN('queued','running','deferred','paused')
+                AND NOT EXISTS(SELECT 1 FROM scheduler_task_order o
+                    WHERE o.task_key=scheduler_packages.package_key AND o.priority_override IS NOT NULL)
+            """;
+        cmd.ExecuteNonQuery();
     }
 
     private SchedulerTaskPackage BuildPackage(string key,string payload)
@@ -124,9 +158,12 @@ public sealed class FaceAnalysisScheduler
     {
         if(recipe.Images is not null)
         {
-            ExecuteSelected(key,recipe,token);
+            ExecuteSelected(key,_selectedOnly?recipe with {AllowDisabledFolder=true}:recipe,token);
             return;
         }
+        // Defense in depth for any legacy directory recipe restored after
+        // upgrade; a directory is no longer a request to analyze photos.
+        if(_selectedOnly)return;
         long cursor=0;
         int processed=0;
         int failed=0,completed=0,detectedFaces=0,skipped=0;
@@ -165,9 +202,9 @@ public sealed class FaceAnalysisScheduler
         foreach(var id in ids)
         {
             CheckYield(token);
-            if(_catalog.ReadPolicy().Revision!=recipe.PolicyRevision)return;
+            if(!_selectedOnly&&_catalog.ReadPolicy().Revision!=recipe.PolicyRevision)return;
             var ticket=_catalog.TryBegin(id,recipe.RequestedUtc,recipe.AllowDisabledFolder);
-            if(ticket is not null&&ticket.PolicyRevision==recipe.PolicyRevision)
+            if(ticket is not null&&(_selectedOnly||ticket.PolicyRevision==recipe.PolicyRevision))
                 ProcessTicket(ticket,token,ref completed,ref detectedFaces,ref failed,ref skipped);
             else skipped++;
             _scheduler.ReportProgress(key,"Gesichtserkennung",++processed,ids.Length,ticket?.LocalPath);

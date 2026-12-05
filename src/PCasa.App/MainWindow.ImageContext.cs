@@ -70,7 +70,7 @@ public partial class MainWindow
             correction.Click+=(_,_)=>_=CorrectGalleryFacesAsync(thumbnailIds,Array.Empty<long>());
             menu.Items.Add(correction);
             _=ShowAssignFaceActionAsync(menu,correction,thumbnailIds,Array.Empty<long>(),false,allPhotoFaces:true);
-            var reanalyze=new MenuItem{Header=UiLanguage.T("Gesichter neu erkennen"),Visibility=Visibility.Collapsed};
+            var reanalyze=new MenuItem{Header=UiLanguage.T("Gesichter erkennen"),Visibility=Visibility.Collapsed};
             reanalyze.Click+=(_,_)=>_=RecognizeSelectedFacesAsync(thumbnailIds);
             menu.Items.Add(reanalyze);
             _=ShowReanalyzeFaceActionAsync(menu,reanalyze,thumbnailIds);

@@ -94,10 +94,10 @@ internal static class FaceGroupingTests
             throw new Exception("Confirmed reference or same-image guard failed.");
         Complete(6,"other-model",Obs(a));
         if(Person(6)==Person(1))throw new Exception("Model versions mixed.");
-        // Two equal candidates (one confirmed, one separate unknown) are ambiguous.
+        // An unknown cluster must not defeat an equally good confirmed name.
         Complete(7,model,Obs(a));
-        if(Person(7)==Person(1)||Person(7)==Person(3))
-            throw new Exception("Ambiguous face must remain separate.");
+        if(Person(7)!=Person(1))
+            throw new Exception("Confirmed name must take precedence over an unnamed cluster.");
         if(Count("SELECT COUNT(*) FROM face_vector_buckets")!=7*12)
             throw new Exception("Persistent vector index missing.");
         float[] Angle(double degree)
@@ -171,8 +171,8 @@ internal static class FaceGroupingTests
         if(regrouping.SuggestBatch()!=0||regrouping.SuggestionsNeeded())
             throw new Exception("Unchanged reference repeated a stored comparison.");
         ops.Confirm(new[]{new FacePersonOperations.Selection(proposed.Id,proposed.PersonId,proposed.State)});
-        if(regrouping.SuggestBatch()!=1||regrouping.SuggestionsNeeded())
-            throw new Exception("New reference did not compare only its missing pair.");
+        if(regrouping.SuggestBatch()!=2||regrouping.SuggestionsNeeded())
+            throw new Exception("New reference did not compare its missing pairs including the rejected unknown.");
         if(ops.ImageFaces(4).Single().PersonId==known)
             throw new Exception("Opposite unmatched face became a suggestion.");
         // A preserved ID may get new pixels; only the affected pairs
@@ -190,5 +190,25 @@ internal static class FaceGroupingTests
         if(!regrouping.SuggestionsNeeded()||regrouping.SuggestBatch()!=2||
             regrouping.SuggestionsNeeded()||ops.ImageFaces(4).Single().PersonId!=known)
             throw new Exception("Changed candidate vector did not invalidate just its two stored reference pairs.");
+        // Rejecting Anna must not permanently exclude every other name.
+        using(var c=db.OpenConnection())using(var cmd=c.CreateCommand())
+        {
+            cmd.CommandText="""
+                INSERT INTO images(id,folder_id,local_path,canonical_path,file_name,extension,
+                    file_size,modified_utc_ticks,width,height,thumbnail_path,indexed_utc)
+                VALUES(5,$owner,$path,$path,'5.jpg','.jpg',1,1,100,100,'','now')
+                """;
+            cmd.Parameters.AddWithValue("$owner",owner);cmd.Parameters.AddWithValue("$path",Path.Combine(root,"5.jpg"));cmd.ExecuteNonQuery();
+        }
+        if(!catalog.TryComplete(catalog.TryBegin(5)!,"test",new byte[32],
+            new[]{new FaceCatalogRepository.Observation(.1,.1,.3,.3,.9,vector)}))
+            throw new Exception("Second named reference fixture.");
+        long other=ops.Register("Berta");
+        var reference=ops.ImageFaces(5).Single();
+        ops.Assign(new[]{new FacePersonOperations.Selection(reference.Id,reference.PersonId,reference.State)},other);
+        while(regrouping.SuggestionsNeeded())regrouping.SuggestBatch();
+        var corrected=ops.ImageFaces(3).Single();
+        if(corrected.PersonId!=other||corrected.State!=FaceAssignmentState.Automatic)
+            throw new Exception("Rejection must exclude only the rejected name, and a new suggestion must remain unconfirmed.");
     }
 }

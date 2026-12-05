@@ -363,14 +363,40 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
     public int RemoveReviewMembership(IReadOnlyCollection<long> people,IReadOnlyCollection<long> images,CancellationToken token=default)
     {
         if(people.Count==0||images.Count==0)return 0;
-        var selected=new List<Selection>();long after=0;
-        while(true)
+        token.ThrowIfCancellationRequested();
+        using var db=database.OpenConnection();using var tx=db.BeginTransaction();
+        // These review observations never own a confirmed named tag.
+        // Preserve the embedding/index and every unrelated face and tag.
+        using var read=Command(db,tx,"""
+            SELECT DISTINCT f.id,f.person_id FROM face_observations f
+            JOIN face_people p ON p.id=f.person_id
+            JOIN json_each($people) j ON j.value=p.id
+            JOIN json_each($images) i ON i.value=f.image_id
+            WHERE f.assignment_state!=3 AND (p.tag_key IS NULL OR f.assignment_state=0)
+                AND NOT EXISTS(SELECT 1 FROM face_reanalysis z WHERE z.image_id=f.image_id)
+                AND NOT EXISTS(SELECT 1 FROM face_ignored_people z WHERE z.person_id=p.id)
+            """,("$people",System.Text.Json.JsonSerializer.Serialize(people)),
+            ("$images",System.Text.Json.JsonSerializer.Serialize(images)));
+        var rows=new List<(long Face,long Person)>();
+        using(var reader=read.ExecuteReader())
+            while(reader.Read()){token.ThrowIfCancellationRequested();rows.Add((reader.GetInt64(0),reader.GetInt64(1)));}
+        var changed=new HashSet<long>();
+        using var create=Command(db,tx,"INSERT INTO face_people(tag_key,tag) VALUES(NULL,NULL) RETURNING id");
+        using var reject=Command(db,tx,"INSERT OR IGNORE INTO face_rejected_assignments VALUES($face,$person)",("$face",0L),("$person",0L));
+        using var update=Command(db,tx,"UPDATE face_observations SET person_id=$person,assignment_state=2 WHERE id=$face",("$face",0L),("$person",0L));
+        foreach(var (face,person) in rows)
         {
-            var page=SelectedFaces(images,people,after,128,token,reviewOnly:true);
-            selected.AddRange(page.Select(f=>new Selection(f.Id,f.PersonId,f.State)));
-            if(page.Count<128)break;after=page[^1].Id;
+            token.ThrowIfCancellationRequested();
+            long unknown=Convert.ToInt64(create.ExecuteScalar());
+            reject.Parameters["$face"].Value=face;reject.Parameters["$person"].Value=person;reject.ExecuteNonQuery();
+            update.Parameters["$face"].Value=face;update.Parameters["$person"].Value=unknown;update.ExecuteNonQuery();
+            changed.Add(person);changed.Add(unknown);
         }
-        return Reject(selected,token);
+        foreach(var person in people.Distinct())DeleteEmptyUnknown(db,tx,person);
+        if(rows.Count>0)FaceRegrouping.InvalidateSuggestions(db,tx);
+        token.ThrowIfCancellationRequested();tx.Commit();
+        if(changed.Count>0)database.NotifyFaceMembershipCommitted(changed.ToArray());
+        return rows.Count;
     }
 
     public int Reject(IReadOnlyCollection<Selection> selection,CancellationToken token=default)

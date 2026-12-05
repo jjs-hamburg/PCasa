@@ -222,11 +222,15 @@ public sealed class BrowseCacheRepository
     public BrowseThumbnailIndexEntry? GetIndexEntry(int tier, long imageId)
         => ReadIndex(tier, imageId, includeMissing: false).FirstOrDefault();
 
+    public IReadOnlyList<BrowseThumbnailIndexEntry> GetPresentationEntries(int tier,IReadOnlyCollection<long> ids,CancellationToken token=default)
+        =>ids.Count==0?Array.Empty<BrowseThumbnailIndexEntry>():
+            ReadIndex(tier,null,includeMissing:true,cancellationToken:token,imageIds:ids);
+
     private IReadOnlyList<BrowseThumbnailIndexEntry> ReadIndex(
         int tier, long? imageId, bool includeMissing,
         long? photoFolderId = null, bool orderByPath = true,
         CancellationToken cancellationToken = default, Func<bool>? isCurrent = null,
-        bool deferLocations = false)
+        bool deferLocations = false,IReadOnlyCollection<long>? imageIds=null)
     {
         var locationSnapshot = deferLocations ? Interlocked.Increment(ref _locationSnapshot) : 0;
         void CheckCurrent()
@@ -287,6 +291,7 @@ public sealed class BrowseCacheRepository
                 AND t.source_modified_utc_ticks = i.modified_utc_ticks
             WHERE i.photo_folder_id IS NOT NULL
             """ + (imageId is long ? " AND i.id = $imageId " : " ")
+                + (imageIds is not null?" AND i.id IN (SELECT value FROM json_each($imageIds)) ":"")
                 + (photoFolderId is long
                     ? " AND i.photo_folder_id = $photoFolderId " : " ")
                 + (orderByPath ? """
@@ -303,6 +308,7 @@ public sealed class BrowseCacheRepository
                 .Replace("THEN i.thumbnail_path ELSE NULL END", "THEN NULL ELSE NULL END",
                     StringComparison.Ordinal);
         command.Parameters.AddWithValue("$tier", tier);
+        if(imageIds is not null)command.Parameters.AddWithValue("$imageIds",System.Text.Json.JsonSerializer.Serialize(imageIds.Distinct()));
         if (imageId is long requestedId)
             command.Parameters.AddWithValue("$imageId", requestedId);
         if (photoFolderId is long requestedFolderId)

@@ -255,11 +255,8 @@ internal sealed class PersonRegisterPanel : UserControl
     }
     public async Task<bool> FinishReviewAsync(IReadOnlyCollection<long> sources)
     {
-        var remaining=await Task.Run(()=>
-        {
-            var filter=new FacePersonFilter(_database);
-            return sources.Where(id=>filter.ImageIds(new[]{id},reviewOnly:true).Count>0).ToArray();
-        });
+        var counts=await Task.Run(()=>new FacePersonFilter(_database).ReviewCounts(sources));
+        var remaining=sources.Where(counts.ContainsKey).ToArray();
         if(!_reviewSelection.SetEquals(sources))return false; // newer user selection wins
         var selectedAnchor=_registerAnchor;
         ClearTransient();_reviewSelection.UnionWith(remaining);
@@ -271,15 +268,14 @@ internal sealed class PersonRegisterPanel : UserControl
         if(_renderedLetter=="?")
         {
             var completed=sources.Except(remaining).ToHashSet();
-            if(completed.Count>0)
-            {
-                _tileRows=_tileRows.Where(row=>!completed.Contains(row.PersonId)).ToArray();
-                _letters["?"]=_tileRows.Length;
-                UpdateTileExtent();RealizeTiles(force:true);
-            }
+            _tileRows=_tileRows.Where(row=>!completed.Contains(row.PersonId))
+                .Select(row=>counts.TryGetValue(row.PersonId,out var count)?row with {ImageCount=count}:row).ToArray();
+            _letters["?"]=_tileRows.Length;
+            UpdateTileExtent();
+            if(IsVisible)RealizeTiles(force:true);else _hiddenNeedsRefresh=true;
         }
         SyncCount();
-        _=ReloadLettersAsync(preservePage:true);
+        if(IsVisible)_=ReloadLettersAsync(preservePage:true);else _hiddenNeedsRefresh=true;
         return true;
     }
 

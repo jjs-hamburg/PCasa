@@ -41,66 +41,8 @@ public partial class FolderManagerWindow : Window
         new(StringComparer.OrdinalIgnoreCase);
     private bool _busy;
     private long _nextTemporaryRootId = -1;
-    private readonly FaceCatalogRepository.FolderPolicy? _facePolicy;
-    private readonly Dictionary<string,bool> _faceChanges = new(StringComparer.OrdinalIgnoreCase);
-    private IReadOnlyDictionary<string,int> _faceDirectoryStates = new Dictionary<string,int>();
-
-    private void RebuildFaceDirectoryStates()
-    {
-        if(_facePolicy is null)return;
-        _faceDirectoryStates=_facePolicy.WithOverrides(_faceChanges).DirectoryStates(
-            _catalogPhotoFolders.Where(f=>f.ImageCount>0).Select(f=>f.LocalPath));
-    }
-
-    // Keep the original text content (including count), checkbox
-    // semantics and accessibility separate from its optional policy glyph.
-    public static readonly DependencyProperty FaceGlyphProperty =
-        DependencyProperty.RegisterAttached("FaceGlyph",typeof(FrameworkElement),
-            typeof(FolderManagerWindow),new PropertyMetadata(null));
-    public static FrameworkElement? GetFaceGlyph(DependencyObject target)
-        => (FrameworkElement?)target.GetValue(FaceGlyphProperty);
-    public static void SetFaceGlyph(DependencyObject target,FrameworkElement? value)
-        => target.SetValue(FaceGlyphProperty,value);
-
     private static string FolderLabel(ManagedNode node,string name)
         => node.CatalogImageCount>0?$"{name} ({node.CatalogImageCount:N0})":name;
-
-    private FrameworkElement CreateFaceFolderGlyph(ManagedNode node)
-    {
-        int state=_faceDirectoryStates.GetValueOrDefault(Path.TrimEndingDirectorySeparator(CatalogPathPolicy.NormalizeSeparators(node.LocalPath)),-1);
-        var glyph=new Grid{Width=22,Height=19,Margin=new Thickness(0,0,4,0),
-            VerticalAlignment=VerticalAlignment.Center,Tag="face-policy-glyph",
-            Background=Brushes.Transparent};
-        if(state>=0&&_facePolicy is not null)
-        {
-            var symbol=new TextBlock{Text="👤",FontFamily=new FontFamily("Segoe UI Symbol"),FontSize=14,
-                Opacity=state==1?1:.45,HorizontalAlignment=HorizontalAlignment.Center,
-                VerticalAlignment=VerticalAlignment.Center};
-            symbol.SetResourceReference(TextBlock.ForegroundProperty,"PcasaTextBrush");
-            glyph.Children.Add(symbol);
-            if(state==0)
-            {
-                var slash=new System.Windows.Shapes.Line{X1=5,Y1=3,X2=17,Y2=16,StrokeThickness=1.5};
-                slash.SetResourceReference(System.Windows.Shapes.Shape.StrokeProperty,"PcasaTextBrush");
-                glyph.Children.Add(slash);
-            }
-            if(FaceFolderIncluded(node.LocalPath))glyph.Cursor=Cursors.Hand;
-        }
-        return glyph;
-    }
-
-    private bool TryToggleFaceGlyph(CheckBox box,MouseButtonEventArgs e)
-    {
-        if(box.Tag is not TreeViewItem {Tag:ManagedNode node}||
-            GetFaceGlyph(box) is not Grid glyph||glyph.Children.Count==0||!glyph.IsVisible)return false;
-        var point=e.GetPosition(glyph);
-        if(point.X<0||point.X>glyph.ActualWidth||point.Y<0||point.Y>glyph.ActualHeight)return false;
-        if(_facePolicy is null||!FaceFolderIncluded(node.LocalPath))return true;
-        var path=Path.TrimEndingDirectorySeparator(CatalogPathPolicy.NormalizeSeparators(node.LocalPath));
-        _faceChanges[path]=!_facePolicy.WithOverrides(_faceChanges).IsEnabled(path);
-        UpdateLoadedCheckboxes();
-        return true;
-    }
 
     // No catalog or watcher change occurs while this dialog is open.
     // DialogResult true exposes the selection, false drops it entirely.
@@ -112,7 +54,7 @@ public partial class FolderManagerWindow : Window
             root.ServerSyncEnabled,
             _inclusions.TryGetValue(root.Id, out var included)
                 ? included.ToArray() : Array.Empty<string>())).ToArray(),
-        true) { FaceRules = _faceChanges.ToDictionary(x=>x.Key,x=>x.Value,StringComparer.OrdinalIgnoreCase) };
+        true);
 
     public FolderManagerWindow(
         IReadOnlyList<(MonitoredFolder Folder, IReadOnlyList<string> ExcludedPaths)> configuration,
@@ -121,10 +63,9 @@ public partial class FolderManagerWindow : Window
         IReadOnlyDictionary<long, IReadOnlyList<string>>? includedByRoot = null,
         FaceCatalogRepository.FolderPolicy? facePolicy = null)
     {
-        _facePolicy = facePolicy;
         InitializeComponent();
         _catalogPhotoFolders = catalogPhotoFolders ?? Array.Empty<PhotoFolderSummary>();
-        RebuildFaceDirectoryStates();
+
         _foregroundReadService = foregroundReadService;
         _monitoredRoots = configuration.Select(item => item.Folder).ToArray();
         foreach (var (folder, excludedPaths) in configuration)
@@ -379,7 +320,7 @@ public partial class FolderManagerWindow : Window
             IsThreeState = true,
             IsEnabled = CanToggle(node)
         };
-        SetFaceGlyph(checkbox,CreateFaceFolderGlyph(node));
+
         checkbox.SetResourceReference(Control.ForegroundProperty, "PcasaTextBrush");
         checkbox.Style = (Style)FindResource("ManagerFolderCheckBoxStyle");
 
@@ -461,7 +402,7 @@ public partial class FolderManagerWindow : Window
     {
         if (sender is not CheckBox { IsEnabled: true } box) return;
         e.Handled = true;
-        if(TryToggleFaceGlyph(box,e))return;
+
         box.Focus();
         ToggleInclusionCheckbox(box);
     }
@@ -639,14 +580,6 @@ public partial class FolderManagerWindow : Window
         UpdateSelectedDetails();
     }
 
-    private bool FaceFolderIncluded(string path)
-    {
-        var owner=FolderExclusionRules.FindOwner(path,_monitoredRoots);
-        return owner is not null && !FolderExclusionRules.IsExcluded(path,
-            _exclusions.GetValueOrDefault(owner.Id) ?? Array.Empty<string>(),
-            _inclusions.GetValueOrDefault(owner.Id) ?? Array.Empty<string>());
-    }
-
     private void UpdateSelectedDetails()
     {
         SelectedFolderText.Text = _selected?.LocalPath ?? UiLanguage.T("Bitte links einen Ordner auswählen.");
@@ -675,7 +608,7 @@ public partial class FolderManagerWindow : Window
 
     private void UpdateLoadedCheckboxes()
     {
-        RebuildFaceDirectoryStates();
+
         _updatingChecks = true;
         try
         {
@@ -703,7 +636,7 @@ public partial class FolderManagerWindow : Window
                 Path.TrimEndingDirectorySeparator(node.LocalPath));
             if (string.IsNullOrEmpty(name)) name = node.LocalPath;
             checkBox.Content = FolderLabel(node,name);
-            SetFaceGlyph(checkBox,CreateFaceFolderGlyph(node));
+
             checkBox.SetResourceReference(Control.ForegroundProperty, "PcasaTextBrush");
         }
 

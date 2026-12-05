@@ -122,6 +122,22 @@ internal sealed class PersonPortraitPickerWindow : Window
         finally{_filling=false;}
     }
 
+    private async Task FillMissingAsync(PersonRegister.Portrait portrait,Image image,TextBlock unavailable,CancellationToken token)
+    {
+        try
+        {
+            var bitmap=await FacePreviewReader.LoadMissingAsync(()=>
+            {
+                using var reader=new FacePreviewReader(_database);
+                return Compact(reader.LoadPortrait(portrait,token));
+            },token);
+            if(!_closed&&!token.IsCancellationRequested&&bitmap is not null)
+            {image.Source=bitmap;unavailable.Visibility=Visibility.Collapsed;}
+        }
+        catch(OperationCanceledException){}
+        catch(Exception ex){PCasaDiagnostics.Write("Person.PortraitPreview",ex);}
+    }
+
     private async Task LoadMoreAsync()
     {
         if(_busy||_closed||!_hasMore)return;
@@ -137,11 +153,16 @@ internal sealed class PersonPortraitPickerWindow : Window
             var batch=await Task.Run(()=>
             {
                 using var reader=new FacePreviewReader(_database);
+                var faces=reader.ReadSources(choices.Where(p=>p.FaceId.HasValue).Select(p=>p.ImageId),token);
+                var whole=reader.ReadLocalPhotoPreviews(choices.Where(p=>!p.FaceId.HasValue).Select(p=>p.ImageId).ToArray(),token);
                 var photos=new List<(PersonRegister.Portrait Portrait,BitmapSource? Bitmap)>();
                 foreach(var p in choices)
                 {
                     token.ThrowIfCancellationRequested();
-                    photos.Add((p,Compact(reader.Load(p.ImageId,p.X,p.Y,p.Width,p.Height,token))));
+                    var bitmap=p.FaceId.HasValue
+                        ?faces.TryGetValue(p.ImageId,out var source)?reader.LoadCached(source,p.X,p.Y,p.Width,p.Height,token):null
+                        :whole.GetValueOrDefault(p.ImageId);
+                    photos.Add((p,Compact(bitmap)));
                 }
                 return photos;
             },token);
@@ -150,20 +171,20 @@ internal sealed class PersonPortraitPickerWindow : Window
             {
                 var button=new Button{Width=108,Height=140,Margin=new Thickness(3),Padding=new Thickness(2),
                     HorizontalContentAlignment=HorizontalAlignment.Stretch,VerticalContentAlignment=VerticalAlignment.Stretch};
-                if(bitmap is null)
-                {
-                    button.Content=new TextBlock{Text=UiLanguage.T("Vorschau nicht verfügbar"),TextWrapping=TextWrapping.Wrap,TextAlignment=TextAlignment.Center};
-                    button.Focusable=false;
-                }
-                else
-                {
-                    var panel=new DockPanel();
-                    var label=new TextBlock{FontSize=11,TextWrapping=TextWrapping.Wrap,TextAlignment=TextAlignment.Center,Visibility=Visibility.Collapsed};
-                    DockPanel.SetDock(label,Dock.Bottom);panel.Children.Add(label);
-                    panel.Children.Add(new Image{Source=bitmap,Stretch=Stretch.Uniform});button.Content=panel;
-                    if(portrait.FaceId is long faceId)_faceTiles[faceId]=(button,label);
-                    button.Click+=(_,_)=>{if(!_mutating&&!_unavailableTitles.Contains(portrait.ImageId)){SelectedImageId=portrait.ImageId;DialogResult=true;}};
-                }
+                var panel=new DockPanel();
+                var label=new TextBlock{FontSize=11,TextWrapping=TextWrapping.Wrap,TextAlignment=TextAlignment.Center,Visibility=Visibility.Collapsed};
+                DockPanel.SetDock(label,Dock.Bottom);panel.Children.Add(label);
+                var preview=new Grid();
+                var image=new Image{Source=bitmap,Stretch=Stretch.Uniform};
+                var unavailable=new TextBlock{Text=UiLanguage.T("Vorschau nicht verfügbar"),TextWrapping=TextWrapping.Wrap,
+                    TextAlignment=TextAlignment.Center,VerticalAlignment=VerticalAlignment.Center,Visibility=bitmap is null?Visibility.Visible:Visibility.Collapsed};
+                preview.Children.Add(image);preview.Children.Add(unavailable);panel.Children.Add(preview);
+                button.Content=panel;
+                if(portrait.FaceId is long faceId)_faceTiles[faceId]=(button,label);
+                // Keep selection gated on a visible preview (or opening
+                // the original via the context menu), not a blank button.
+                button.Click+=(_,_)=>{if(image.Source is not null&&!_mutating&&!_unavailableTitles.Contains(portrait.ImageId)){SelectedImageId=portrait.ImageId;DialogResult=true;}};
+                if(bitmap is null)_=FillMissingAsync(portrait,image,unavailable,token);
                 var menu=new ContextMenu();
                 void Add(string label,Action action){var item=new MenuItem{Header=UiLanguage.T(label)};item.Click+=(_,_)=>action();menu.Items.Add(item);}
                 if(portrait.FaceId.HasValue&&_commit is not null)

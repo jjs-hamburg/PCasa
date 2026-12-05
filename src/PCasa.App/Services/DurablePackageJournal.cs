@@ -149,6 +149,7 @@ public sealed class DurablePackageJournal
                SET priority=0,
                    queue_order=CASE WHEN queue_order<0 THEN queue_order ELSE -sequence END
              WHERE priority IN (1,2)
+               AND package_type<>'face-regroup-v1'
                AND state IN ('queued','running','deferred','paused');
             """;
         cmd.ExecuteNonQuery();

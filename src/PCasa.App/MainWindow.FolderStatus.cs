@@ -14,7 +14,7 @@ public partial class MainWindow
     {
         var tag = new FolderTreeTag(path, photoFolderId);
         ApplyFolderStatus(tag);
-        ConfigureFaceFolderTag(tag);
+
         var normalized = path.Replace('/', '\\').TrimEnd('\\');
         tag.HasPendingTagWrites = _pendingTagDirect.Contains(normalized);
         tag.HasPendingChildTagWrites = !tag.HasPendingTagWrites && _pendingTagAncestors.Contains(normalized);

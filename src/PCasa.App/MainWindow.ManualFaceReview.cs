@@ -13,7 +13,7 @@ public partial class MainWindow
     private ManualFaceReviewRow[] _manualFaceRows=Array.Empty<ManualFaceReviewRow>();
     private CancellationTokenSource? _manualReviewLoad;
     private CancellationTokenSource? _manualPreviewLoad;
-    private readonly SemaphoreSlim _manualPreviewGate=new(1,1);
+    private readonly SemaphoreSlim _manualPreviewGate=new(4,4);
     private long[]? _manualReviewOriginalSelection;
     private (long ImageId,double RelativeY)? _manualReviewOriginalAnchor;
     private bool _manualReviewPublishing,_manualFaceMutating;
@@ -141,8 +141,14 @@ public partial class MainWindow
                 var bitmap=await Task.Run(()=>
                 {
                     using var reader=new FacePreviewReader(_database);
-                    return reader.Load(face.ImageId,face.X,face.Y,face.Width,face.Height,token);
+                    return reader.LoadCached(face.ImageId,face.X,face.Y,face.Width,face.Height,token);
                 },token);
+                if(bitmap is null&&ReferenceEquals(image.DataContext,row)&&image.IsLoaded)
+                    bitmap=await FacePreviewReader.LoadMissingAsync(()=>
+                    {
+                        using var reader=new FacePreviewReader(_database);
+                        return reader.Load(face.ImageId,face.X,face.Y,face.Width,face.Height,token);
+                    },token);
                 if(!token.IsCancellationRequested&&ReferenceEquals(image.DataContext,row))image.Source=bitmap;
             }
             finally{_manualPreviewGate.Release();}

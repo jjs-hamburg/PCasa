@@ -1051,13 +1051,6 @@
                                           Click="BrowseScanCurrentFolder_Click" />
                                 <MenuItem Header="{loc:Tr Key='Ordnerinformationen'}"
                                           Click="FolderContext_Info_Click" />
-                                <MenuItem x:Name="ContextFaceEnabledMenuItem"
-                                          Header="{loc:Tr Key='Gesichtserkennung'}"
-                                          IsCheckable="True" Visibility="Collapsed"
-                                          Click="FolderContext_FaceEnabled_Click"/>
-                                <MenuItem x:Name="ContextFaceRunMenuItem"
-                                          Header="{loc:Tr Key='Gesichtserkennung jetzt ausführen'}"
-                                          Visibility="Collapsed" Click="FolderContext_FaceRun_Click"/>
                                 <MenuItem x:Name="ContextRenameFolderMenuItem"
                                           Header="{loc:Tr Key='Umbenennen'}"
                                           IsEnabled="False"

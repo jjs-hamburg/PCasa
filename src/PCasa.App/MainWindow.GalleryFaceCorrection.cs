@@ -303,6 +303,22 @@ internal sealed class GalleryFaceCorrectionWindow : Window
         foreach(var button in _commands)button.IsEnabled=_selection.Count>0;
     }
 
+    private async Task FillMissingCorrectionCropAsync(FacePersonOperations.Face face,Image image,TextBlock placeholder,CancellationToken token)
+    {
+        try
+        {
+            var bitmap=await FacePreviewReader.LoadMissingAsync(()=>
+            {
+                using var reader=new FacePreviewReader(_database);
+                return reader.Load(face.ImageId,face.X,face.Y,face.Width,face.Height,token);
+            },token);
+            if(!_closed&&!token.IsCancellationRequested&&bitmap is not null)
+            {image.Source=bitmap;placeholder.Visibility=Visibility.Collapsed;}
+        }
+        catch(OperationCanceledException){}
+        catch(Exception ex){PCasaDiagnostics.Write("Face.CorrectionCrop",ex);}
+    }
+
     private async Task LoadAsync()
     {
         if(_closed)return;
@@ -319,11 +335,13 @@ internal sealed class GalleryFaceCorrectionWindow : Window
                 var names=new FacePersonFilter(_database).Names(faces.Where(f=>f.PersonId.HasValue)
                     .Select(f=>f.PersonId!.Value).Distinct().ToArray(),token);
                 var result=new List<(FacePersonOperations.Face Face,BitmapSource? Preview,string Name)>();
+                var sources=previews.ReadSources(faces.Take(PageSize).Select(f=>f.ImageId),token);
                 foreach(var face in faces.Take(PageSize))
                 {
                     token.ThrowIfCancellationRequested();
                     BitmapSource? preview=null;
-                    try{preview=previews.Load(face.ImageId,face.X,face.Y,face.Width,face.Height,token);}
+                    try{if(sources.TryGetValue(face.ImageId,out var source))
+                        preview=previews.LoadCached(source,face.X,face.Y,face.Width,face.Height,token);}
                     catch(OperationCanceledException){throw;}
                     catch(Exception ex){PCasaDiagnostics.Write("Face.CorrectionCrop",ex);}
                     result.Add((face,preview,face.PersonId is long person?names.GetValueOrDefault(person,"?"):"?"));
@@ -340,8 +358,11 @@ internal sealed class GalleryFaceCorrectionWindow : Window
                 var content=new Grid();
                 content.RowDefinitions.Add(new RowDefinition{Height=new GridLength(1,GridUnitType.Star)});
                 content.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});
-                if(preview is not null)content.Children.Add(new Image{Source=preview,Stretch=Stretch.Uniform});
-                else content.Children.Add(new TextBlock{Text="👤",FontSize=28,TextAlignment=TextAlignment.Center,VerticalAlignment=VerticalAlignment.Center});
+                var image=new Image{Source=preview,Stretch=Stretch.Uniform};
+                var placeholder=new TextBlock{Text="👤",FontSize=28,TextAlignment=TextAlignment.Center,VerticalAlignment=VerticalAlignment.Center,
+                    Visibility=preview is null?Visibility.Visible:Visibility.Collapsed};
+                content.Children.Add(image);content.Children.Add(placeholder);
+                if(preview is null)_=FillMissingCorrectionCropAsync(face,image,placeholder,token);
                 var label=new TextBlock{Text=(face.State==FaceAssignmentState.Ignored?"– ":face.State==FaceAssignmentState.Automatic?"? ":"✓ ")+name,
                     TextAlignment=TextAlignment.Center,TextTrimming=TextTrimming.CharacterEllipsis};
                 Grid.SetRow(label,1);content.Children.Add(label);

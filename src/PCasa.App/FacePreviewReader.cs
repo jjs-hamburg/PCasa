@@ -15,6 +15,7 @@ namespace PCasa.App;
 internal sealed class FacePreviewReader : IDisposable
 {
     private readonly LocalDatabase _database;
+    private static readonly SemaphoreSlim MissingPreviewGate=new(2,2);
     private static string CropDirectory=>Path.Combine(PcasaDataPaths.SharedDataRoot,"FacePreviews-v3");
     private static string LegacyDirectory=>Path.Combine(PcasaDataPaths.SharedDataRoot,"FacePreviews-v2");
     internal sealed record Source(PhotoViewerImageInfo Info,byte[]? Pixels,bool Stale);
@@ -207,7 +208,58 @@ internal sealed class FacePreviewReader : IDisposable
         return true;
     }
 
-    // Explicit modal tools can request a particular face or full photo.
+    public Dictionary<long,BitmapSource> ReadLocalPhotoPreviews(IReadOnlyCollection<long> ids,CancellationToken token)
+    {
+        var result=new Dictionary<long,BitmapSource>();
+        if(ids.Count==0)return result;
+        var repo=new BrowseCacheRepository(_database);
+        var profile=new BrowseThumbnailProfileRepository(_database).Get();
+        var pending=ids.ToHashSet();
+        using var packed=new PackedThumbnailReader(repo);
+        foreach(var tier in new[]{profile.ChooseForDisplayWidth(192)}.Concat(profile.Tiers.OrderByDescending(x=>x)).Distinct())
+        {
+            foreach(var entry in repo.GetPresentationEntries(tier,pending.ToArray(),token))
+            {
+                token.ThrowIfCancellationRequested();
+                try
+                {
+                    if(packed.Load(entry,token) is BitmapSource bitmap)
+                    {result[entry.ImageId]=bitmap;pending.Remove(entry.ImageId);}
+                }
+                catch(OperationCanceledException){throw;}
+                catch(Exception ex){PCasaDiagnostics.Write("Person.PhotoPreview",ex);}
+            }
+            if(pending.Count==0)break;
+        }
+        return result;
+    }
+
+    public BitmapSource? LoadLocalPortrait(PersonRegister.Portrait portrait,CancellationToken token)
+        =>portrait.FaceId.HasValue?LoadCached(portrait.ImageId,portrait.X,portrait.Y,portrait.Width,portrait.Height,token)
+            :ReadLocalPhotoPreviews(new[]{portrait.ImageId},token).GetValueOrDefault(portrait.ImageId);
+
+    public BitmapSource? LoadPortrait(PersonRegister.Portrait portrait,CancellationToken token)
+    {
+        if(portrait.FaceId.HasValue)return Load(portrait.ImageId,portrait.X,portrait.Y,portrait.Width,portrait.Height,token);
+        var local=LoadLocalPortrait(portrait,token);
+        if(local is not null)return local;
+        try
+        {
+            var info=new PhotoViewerImageRepository(_database).Get(portrait.ImageId);
+            return info is null?null:PhotoViewerImageLoader.Load(info,384,token);
+        }
+        catch(OperationCanceledException){throw;}
+        catch(Exception ex){PCasaDiagnostics.Write("Person.PhotoPreviewOriginal",ex);return null;}
+    }
+
+    internal static async Task<BitmapSource?> LoadMissingAsync(Func<BitmapSource?> read,CancellationToken token)
+    {
+        await MissingPreviewGate.WaitAsync(token);
+        try{return await Task.Run(read,token);}
+        finally{MissingPreviewGate.Release();}
+    }
+
+    // Explicit modal tools may request ignored or stale observations.
     public BitmapSource? Load(long imageId,double x,double y,double width,double height,CancellationToken token)
     {
         try
@@ -215,16 +267,18 @@ internal sealed class FacePreviewReader : IDisposable
             if(!ReadSources(new[]{imageId},token).TryGetValue(imageId,out var source))return null;
             var cached=LoadCached(source,x,y,width,height,token);
             if(cached is not null)return cached;
-            PrepareImage(imageId,token);
-            cached=LoadCached(imageId,x,y,width,height,token);
-            if(cached is not null)return cached;
-            // Tag-only portraits may have no face-analysis receipt.
-            // Retain the verified full-photo path for those explicit requests.
+            var regular=!source.Stale&&source.Pixels is {Length:32}&&
+                new FacePersonOperations(_database).ImageFaces(imageId).Any(f=>f.State!=FaceAssignmentState.Ignored&&f.X==x&&f.Y==y&&f.Width==width&&f.Height==height);
+            if(regular)
+            {
+                if(!PrepareImage(imageId,token))return null;
+                return LoadCached(imageId,x,y,width,height,token);
+            }
             using var lease=SourceFileLocks.Enter(source.Info.LocalPath,token);
             var bitmap=ReadVerifiedOriginal(source,token);
             if(bitmap is null)return null;
             var preview=MakeCrop(bitmap,x,y,width,height);
-            var path=CachePath(source,x,y,width,height)??LegacyPath(source,x,y,width,height);
+            var path=source.Stale?null:CachePath(source,x,y,width,height)??LegacyPath(source,x,y,width,height);
             if(path is not null)SaveCache(path,preview,token);
             return preview;
         }

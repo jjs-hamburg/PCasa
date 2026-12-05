@@ -141,6 +141,20 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
                 DELETE FROM catalog_migrations
                     WHERE migration_key LIKE 'face-named-suggestions-alpha98-v3%';
             END;
+            -- A rejection or restore can turn an older confirmed/ignored
+            -- observation into a new candidate below an existing frontier.
+            CREATE TRIGGER IF NOT EXISTS face_candidate_became_unknown
+            AFTER UPDATE OF assignment_state,person_id ON face_observations
+            WHEN NEW.assignment_state IN(0,2) AND EXISTS(
+                SELECT 1 FROM face_people p WHERE p.id=NEW.person_id AND p.tag_key IS NULL)
+                AND NOT (OLD.assignment_state=0 OR (OLD.assignment_state=2 AND EXISTS(
+                    SELECT 1 FROM face_people p WHERE p.id=OLD.person_id AND p.tag_key IS NULL)))
+            BEGIN
+                INSERT OR IGNORE INTO face_named_dirty_pairs(face_id,reference_face_id)
+                    SELECT NEW.id,reference_face_id FROM face_named_reference_progress
+                    WHERE last_face_id>=NEW.id AND reference_face_id!=NEW.id;
+                DELETE FROM catalog_migrations WHERE migration_key LIKE 'face-named-suggestions-alpha98-v3%';
+            END;
             -- v2 scores cannot prove their embeddings were unchanged.
             -- One conservative migration, not a recurrent full replay.
             DELETE FROM face_named_similarity WHERE NOT EXISTS(
@@ -277,6 +291,44 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
         return new FolderPolicy(revision,rules);
     }
 
+    // Upgrade without calling SetFolderEnabled/PurgeDisabled: those were
+    // deliberately destructive under the old folder-policy contract.
+    public const string SelectedOnlyMarker="face-selected-only-alpha125";
+    public void SwitchToSelectedAnalysis()
+    {
+        using var db=database.OpenConnection();using var tx=db.BeginTransaction();
+        using var cmd=db.CreateCommand();cmd.Transaction=tx;
+        cmd.CommandText="SELECT EXISTS(SELECT 1 FROM catalog_migrations WHERE migration_key=$key)";
+        cmd.Parameters.AddWithValue("$key",SelectedOnlyMarker);
+        if(Convert.ToInt64(cmd.ExecuteScalar())==0)
+        {
+            cmd.CommandText="""
+                INSERT OR IGNORE INTO face_manual_analysis(image_id) SELECT image_id FROM face_analysis;
+                DELETE FROM face_folder_rules;
+                UPDATE face_policy_state SET revision=revision+1 WHERE id=1;
+                -- Resume comparisons from the earliest formerly excluded
+                -- unknown. Do not materialize a potentially enormous
+                -- reference-by-candidate cross product during startup.
+                UPDATE face_named_reference_progress SET last_face_id=MIN(last_face_id,
+                    COALESCE((SELECT MIN(f.id)-1 FROM face_observations f
+                        JOIN face_people p ON p.id=f.person_id
+                        WHERE p.tag_key IS NULL AND f.assignment_state=2),last_face_id));
+                DELETE FROM catalog_migrations WHERE migration_key LIKE 'face-named-suggestions-alpha98-v3%';
+                INSERT INTO catalog_migrations(migration_key) VALUES($key);
+                """;
+            cmd.ExecuteNonQuery();
+        }
+        tx.Commit();
+    }
+
+    private static bool SelectedOnly(SqliteConnection db,SqliteTransaction tx)
+    {
+        using var cmd=db.CreateCommand();cmd.Transaction=tx;
+        cmd.CommandText="SELECT EXISTS(SELECT 1 FROM catalog_migrations WHERE migration_key=$key)";
+        cmd.Parameters.AddWithValue("$key",SelectedOnlyMarker);
+        return Convert.ToInt64(cmd.ExecuteScalar())!=0;
+    }
+
     // The deepest explicit rule wins. Changing a parent never overwrites
     // explicit child exceptions. Publication and cleanup share a transaction.
     public int SetFolderEnabled(long monitoredFolderId, string directory, bool enabled)
@@ -286,6 +338,7 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
         using var tx = db.BeginTransaction();
         using var cmd = db.CreateCommand();
         cmd.Transaction = tx;
+        if(SelectedOnly(db,tx))throw new InvalidOperationException("Face analysis is selected-photo only.");
         cmd.CommandText = "SELECT id,local_path FROM monitored_folders";
         var owner = -1L;
         var depth = -1;
@@ -322,6 +375,7 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
     // opening a second writer connection. No original files are accessed.
     internal static int PurgeDisabled(SqliteConnection db, SqliteTransaction tx)
     {
+        if(SelectedOnly(db,tx))return 0;
         var policy = ReadPolicy(db,tx);
         using var cmd = db.CreateCommand();
         cmd.Transaction = tx;
@@ -359,6 +413,7 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
     internal static void ImageLocationChanged(SqliteConnection db, SqliteTransaction tx,
         long imageId, string destination)
     {
+        if(SelectedOnly(db,tx))return;
         using var cmd = db.CreateCommand();
         cmd.Transaction = tx;
         cmd.CommandText = "SELECT EXISTS(SELECT 1 FROM face_analysis WHERE image_id=$id UNION ALL SELECT 1 FROM face_source_failures WHERE image_id=$id)";

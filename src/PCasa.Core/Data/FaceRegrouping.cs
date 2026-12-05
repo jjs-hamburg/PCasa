@@ -80,7 +80,9 @@ public sealed class FaceRegrouping(LocalDatabase database)
             JOIN face_analysis fa ON fa.image_id=f.image_id
             JOIN face_analysis ra ON ra.image_id=r.image_id
             WHERE r.assignment_state IN(1,2) AND p.tag_key IS NOT NULL
-              AND f.assignment_state=0 AND f.image_id!=r.image_id AND fa.model_key=ra.model_key
+              AND (f.assignment_state=0 OR (f.assignment_state=2 AND EXISTS(
+                    SELECT 1 FROM face_people candidate WHERE candidate.id=f.person_id AND candidate.tag_key IS NULL)))
+              AND f.image_id!=r.image_id AND fa.model_key=ra.model_key
               AND NOT EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=p.id)
               AND NOT EXISTS(SELECT 1 FROM face_reanalysis z WHERE z.image_id=r.image_id)
             ORDER BY d.reference_face_id,d.face_id LIMIT $limit
@@ -134,7 +136,7 @@ public sealed class FaceRegrouping(LocalDatabase database)
                 SELECT f.id,f.embedding FROM face_observations f
                 JOIN face_people p ON p.id=f.person_id JOIN face_analysis a ON a.image_id=f.image_id
                 WHERE f.id>$cursor AND f.id<=$upper AND f.image_id!=$image
-                    AND f.assignment_state=0 AND a.model_key=$model
+                    AND (f.assignment_state=0 OR (f.assignment_state=2 AND p.tag_key IS NULL)) AND a.model_key=$model
                 ORDER BY f.id LIMIT $limit
                 """,("$cursor",cursor),("$upper",upper),("$image",image),("$model",model),("$limit",limit)))
             using(var rows=read.ExecuteReader())
@@ -173,7 +175,7 @@ public sealed class FaceRegrouping(LocalDatabase database)
             var candidates=new List<(long Id,long Image,long Person)>();
             using(var read=Command("""
                 SELECT f.id,f.image_id,f.person_id FROM face_observations f JOIN face_people p ON p.id=f.person_id
-                WHERE f.id>$cursor AND f.id<=$upper AND f.assignment_state=0 AND p.tag_key IS NULL
+                WHERE f.id>$cursor AND f.id<=$upper AND f.assignment_state IN(0,2) AND p.tag_key IS NULL
                     AND NOT EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=p.id)
                     AND NOT EXISTS(SELECT 1 FROM face_reanalysis z WHERE z.image_id=f.image_id)
                     AND EXISTS(SELECT 1 FROM face_named_similarity s WHERE s.face_id=f.id AND s.score>=$minimum)
@@ -201,7 +203,7 @@ public sealed class FaceRegrouping(LocalDatabase database)
                     while(rows.Read())ranked.Add((rows.GetInt64(0),rows.GetDouble(1)));
                 if(ranked.Count==0||ranked[0].Score<FaceVectorGrouping.MinimumCosine||
                     (ranked.Count>1&&ranked[0].Score-ranked[1].Score<FaceVectorGrouping.MinimumMargin))continue;
-                using var update=Command("UPDATE face_observations SET person_id=$person WHERE id=$id AND assignment_state=0",
+                using var update=Command("UPDATE face_observations SET person_id=$person,assignment_state=0 WHERE id=$id AND assignment_state IN(0,2)",
                     ("$person",ranked[0].Person),("$id",candidate.Id));
                 update.ExecuteNonQuery();changed.Add(candidate.Person);changed.Add(ranked[0].Person);matched++;
             }

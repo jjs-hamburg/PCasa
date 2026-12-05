@@ -89,7 +89,66 @@ internal static class FaceSchedulerAdmissionTests
             cmd.CommandText="SELECT COUNT(*) FROM face_source_failures";
             Check(Convert.ToInt32(cmd.ExecuteScalar())==0,"Disable purges failures even without an analysis receipt");
         }
+        await SelectedOnlyUpgrade(parent);
     }
+
+    private static async Task SelectedOnlyUpgrade(string parent)
+    {
+        var db=new LocalDatabase(Path.Combine(parent,"face-selected-upgrade.db"));db.Initialize();
+        var root=Path.Combine(parent,"face-selected-upgrade");Directory.CreateDirectory(root);
+        var folders=new FolderRepository(db);folders.Add(root);
+        var owner=folders.GetAll().Single().Id;
+        var catalog=new FaceCatalogRepository(db);catalog.SetFolderEnabled(owner,root,true);
+        using(var c=db.OpenConnection())
+        for(int i=1;i<=3;i++)
+        {
+            using var cmd=c.CreateCommand();
+            cmd.CommandText="""
+                INSERT INTO images(id,folder_id,local_path,canonical_path,file_name,extension,
+                    file_size,modified_utc_ticks,width,height,thumbnail_path,indexed_utc)
+                VALUES($id,$owner,$path,$path,$name,'.jpg',1,1,100,100,'','now')
+                """;
+            cmd.Parameters.AddWithValue("$id",i);cmd.Parameters.AddWithValue("$owner",owner);
+            cmd.Parameters.AddWithValue("$path",Path.Combine(root,i+".jpg"));cmd.Parameters.AddWithValue("$name",i+".jpg");cmd.ExecuteNonQuery();
+        }
+        var vector=Enumerable.Repeat(1f/16,256).ToArray();
+        Check(catalog.TryComplete(catalog.TryBegin(1)!,"test",new byte[32],
+            new[]{new FaceCatalogRepository.Observation(.1,.1,.3,.3,.9,vector)}),"Legacy result");
+        var ops=new FacePersonOperations(db);
+        var face=ops.ImageFaces(1).Single();long known=ops.Register("Anna");
+        ops.Assign(new[]{new FacePersonOperations.Selection(face.Id,face.PersonId,face.State)},known);
+        var confirmed=ops.ImageFaces(1).Single();
+        var oldRevision=catalog.ReadPolicy().Revision;
+        var journal=new DurablePackageJournal(db);
+        var folderRecipe=new FaceAnalysisScheduler.Recipe(root,true,oldRevision,false);
+        var selectedRecipe=new FaceAnalysisScheduler.Recipe(null,false,oldRevision,true,new[]{2L},DateTime.UtcNow.ToString("O"),true);
+        journal.Put("old-directory",FaceAnalysisScheduler.RecipeType,System.Text.Json.JsonSerializer.Serialize(folderRecipe),SchedulerPriority.Idle,SchedulerWorkKind.CatalogScan);
+        journal.Put("old-selection",FaceAnalysisScheduler.RecipeType,System.Text.Json.JsonSerializer.Serialize(selectedRecipe),SchedulerPriority.ManualAction,SchedulerWorkKind.CatalogScan);
+        await using var scheduler=new PCasaScheduler();
+        scheduler.EnableDurablePackages(db);
+        catalog.SwitchToSelectedAnalysis();catalog.SwitchToSelectedAnalysis();
+        Check(!catalog.ReadPolicy().HasEnabledRules&&catalog.Pending(0,64).Count==0,"Upgrade retires folder admission");
+        Check(ops.ImageFaces(1).Single()==confirmed,"Upgrade preserves confirmed face identity and state");
+        Check(catalog.TryBegin(1) is null,"Automatic analysis disabled");
+        var inference=new Fake{Fail=false};
+        var jobs=new FaceAnalysisScheduler(scheduler,catalog,inference,selectedOnly:true);
+        jobs.RetireDirectoryRecipes(db);
+        Check(journal.Pending().All(p=>p.Key!="old-directory")&&journal.Pending().Any(p=>p.Key=="old-selection"),"Only old directory recipe retired");
+        Task? recovered=null;
+        Check(scheduler.RecoverDurablePackages((key,task)=>{if(key=="old-selection")recovered=task;}).Count==0,"Selected recipe reconstructs across policy migration");
+        Check(recovered is not null,"Selected recipe recovered");
+        await recovered!.WaitAsync(TimeSpan.FromSeconds(15));
+        Check(inference.Calls==1,"Only explicitly requested image analyzed after upgrade");
+        await jobs.EnqueueAsync(root,true,false);
+        await jobs.EnqueueAsync(root,true,true);
+        Check(inference.Calls==1,"No automatic or manual directory admission");
+        await jobs.EnqueueSelectedAsync(new[]{3L}).WaitAsync(TimeSpan.FromSeconds(15));
+        Check(inference.Calls==2&&ops.ImageFaces(1).Single()==confirmed,"Explicit selected photo works without policy and preserves prior result");
+        using var connection=db.OpenConnection();using var query=connection.CreateCommand();
+        query.CommandText="SELECT COUNT(*) FROM face_analysis";
+        Check(Convert.ToInt32(query.ExecuteScalar())==3,"Zero-face receipts retained for both explicit requests");
+    }
+
     private sealed class Fake:IFaceInference
     {
         public int Calls;
