@@ -125,7 +125,12 @@ internal sealed class PersonRegisterPanel : UserControl
     private FacePersonFilter.Tile[] _tileRows=Array.Empty<FacePersonFilter.Tile>();
     private int _realizedFirst=-1,_realizedLast=-1,_realizedColumns;
     private bool _realizingTiles;
-    private readonly Dictionary<FacePersonFilter.Tile,BitmapSource?> _cropCache=new();
+    private readonly record struct PreviewKey(long ImageId,long FaceId,double X,double Y,double W,double H,string? Revision)
+    {
+        public static PreviewKey Of(FacePersonFilter.Tile t)=>new(t.ImageId,t.FaceId,t.X,t.Y,t.Width,t.Height,t.PreviewRevision);
+    }
+    private readonly Dictionary<PreviewKey,BitmapSource> _cropCache=new();
+    private readonly System.Windows.Threading.DispatcherTimer _previewRetry=new(){Interval=TimeSpan.FromSeconds(8)};
     private double TileHeight=>_portraitLayout?140:23;
     private double TileViewportWidth=>Math.Max(1,
         double.IsFinite(_scroll.ViewportWidth)&&_scroll.ViewportWidth>0
@@ -256,7 +261,9 @@ internal sealed class PersonRegisterPanel : UserControl
             return sources.Where(id=>filter.ImageIds(new[]{id},reviewOnly:true).Count>0).ToArray();
         });
         if(!_reviewSelection.SetEquals(sources))return false; // newer user selection wins
+        var selectedAnchor=_registerAnchor;
         ClearTransient();_reviewSelection.UnionWith(remaining);
+        if(selectedAnchor is long anchor&&_reviewSelection.Contains(anchor))_registerAnchor=anchor;
         _emptyReview=remaining.Length==0;
         _letter="?";
         // Publish the confirmed state before starting expensive portrait refresh.
@@ -264,9 +271,12 @@ internal sealed class PersonRegisterPanel : UserControl
         if(_renderedLetter=="?")
         {
             var completed=sources.Except(remaining).ToHashSet();
-            _tileRows=_tileRows.Where(row=>!completed.Contains(row.PersonId)).ToArray();
-            _letters["?"]=_tileRows.Length;
-            UpdateTileExtent();RealizeTiles(force:true);
+            if(completed.Count>0)
+            {
+                _tileRows=_tileRows.Where(row=>!completed.Contains(row.PersonId)).ToArray();
+                _letters["?"]=_tileRows.Length;
+                UpdateTileExtent();RealizeTiles(force:true);
+            }
         }
         SyncCount();
         _=ReloadLettersAsync(preservePage:true);
@@ -423,10 +433,18 @@ internal sealed class PersonRegisterPanel : UserControl
         // RefreshAsync explicitly when it reveals the register.
         Loaded+=async (_,_)=>{if(!_embedded)await ReloadLettersAsync(preservePage:true);};
         _database.FaceMembershipCommitted+=OnRegisterMembershipChanged;
+        if(embedded)
+        {
+            _previewRetry.Tick+=(_,_)=>{
+                if(IsVisible&&_portraitLayout&&_portraits.Values.Any(p=>p.Person.ImageId!=0&&p.Image.Source is null))
+                    _=LoadVisibleCropsAsync();
+            };
+            _previewRetry.Start();
+        }
     }
     public void ClosePanel()
     {
-        _closed=true;_database.FaceMembershipCommitted-=OnRegisterMembershipChanged;
+        _closed=true;_previewRetry.Stop();_database.FaceMembershipCommitted-=OnRegisterMembershipChanged;
         _load?.Cancel();_load?.Dispose();_load=null;
         _cropLoad?.Cancel();_cropLoad?.Dispose();_cropLoad=null;
     }
@@ -537,6 +555,19 @@ internal sealed class PersonRegisterPanel : UserControl
     // Only decode portraits within the viewport and one adjacent row.
     // Releasing off-screen bitmap references bounds image memory.
     internal Action<long[]>? RequestFacePreviews;
+    private static bool RevisionMatches(FacePersonFilter.Tile person,FacePreviewReader.Source source)
+        =>person.PreviewRevision is null||source.Pixels is { } pixels&&
+            string.Equals(person.PreviewRevision,Convert.ToHexString(pixels),StringComparison.OrdinalIgnoreCase);
+
+    private void PublishCrop(FacePersonFilter.Tile person,BitmapSource bitmap)
+    {
+        if(_closed)return;
+        if(_cropCache.Count>=256)_cropCache.Remove(_cropCache.Keys.First());
+        var key=PreviewKey.Of(person);_cropCache[key]=bitmap;
+        if(_portraits.TryGetValue(person.PersonId,out var item)&&PreviewKey.Of(item.Person)==key)
+        {item.Image.Source=bitmap;item.Placeholder.Visibility=Visibility.Collapsed;}
+    }
+
     internal async void FacePreviewReady(long imageId)
     {
         if(_closed||!IsVisible||!_portraitLayout)return;
@@ -545,15 +576,14 @@ internal sealed class PersonRegisterPanel : UserControl
         try
         {
             using var reader=new FacePreviewReader(_database);
-            foreach(var person in work)
+            var results=await Task.Run(()=>
             {
-                var bitmap=await Task.Run(()=>reader.LoadCached(person.ImageId,person.X,person.Y,person.Width,person.Height,default));
-                if(bitmap is null||_closed)continue;
-                if(_cropCache.Count>=128)_cropCache.Remove(_cropCache.Keys.First());
-                _cropCache[person]=bitmap;
-                if(_portraits.TryGetValue(person.PersonId,out var item)&&item.Person==person)
-                {item.Image.Source=bitmap;item.Placeholder.Visibility=Visibility.Collapsed;}
-            }
+                var sources=reader.ReadSources(new[]{imageId},default);
+                return work.Select(person=>(person,bitmap:sources.TryGetValue(imageId,out var source)
+                    &&RevisionMatches(person,source)
+                    ?reader.LoadCached(source,person.X,person.Y,person.Width,person.Height,default):null)).ToArray();
+            });
+            foreach(var (person,bitmap) in results)if(bitmap is not null)PublishCrop(person,bitmap);
         }
         catch(Exception ex){PCasaDiagnostics.Write("Face.PreviewReady",ex);}
     }
@@ -561,32 +591,53 @@ internal sealed class PersonRegisterPanel : UserControl
     private async Task LoadVisibleCropsAsync()
     {
         if(_closed||_restoringTiles||!_portraitLayout||_portraits.Count==0||!IsVisible)return;
-        _cropLoad?.Cancel();_cropLoad?.Dispose();_cropLoad=new CancellationTokenSource();
-        var token=_cropLoad.Token;
-        var work=_portraits.Values.Where(item=>item.Person.ImageId!=0&&!_cropCache.ContainsKey(item.Person))
+        // A refresh of a counter or a retry tick must not repeatedly cancel
+        // exactly the same active viewport. RealizeTiles cancels only when
+        // the realized slice genuinely changes.
+        if(_cropLoad is {IsCancellationRequested:false})return;
+        _cropLoad?.Dispose();
+        var owner=_cropLoad=new CancellationTokenSource();var token=owner.Token;
+        var work=_portraits.Values.Where(item=>item.Person.ImageId!=0&&item.Image.Source is null)
             .Select(item=>item.Person).ToArray();
-        if(work.Length==0)return;
+        var clock=System.Diagnostics.Stopwatch.StartNew();
         try
         {
-            var missing=new List<long>();
+            if(work.Length==0)return;
             using var reader=new FacePreviewReader(_database);
-            foreach(var person in work)
+            var sources=await Task.Run(()=>reader.ReadSources(work.Select(p=>p.ImageId),token),token);
+            long catalogMs=clock.ElapsedMilliseconds;
+            int hits=0,misses=0;
+            var request=RequestFacePreviews;
+            // Decode small local JPEGs on bounded worker capacity. Publish
+            // each completed crop without waiting for the rest of the batch.
+            await Parallel.ForEachAsync(work,new ParallelOptions{MaxDegreeOfParallelism=4,CancellationToken=token},async (person,t)=>
             {
-                token.ThrowIfCancellationRequested();
-                var bitmap=await Task.Run(()=>RequestFacePreviews is null
-                    ?reader.Load(person.ImageId,person.X,person.Y,person.Width,person.Height,token)
-                    :reader.LoadCached(person.ImageId,person.X,person.Y,person.Width,person.Height,token),token);
-                if(token.IsCancellationRequested||_closed)return;
-                if(bitmap is null){missing.Add(person.ImageId);continue;}
-                if(_cropCache.Count>=128)_cropCache.Remove(_cropCache.Keys.First());
-                _cropCache[person]=bitmap;
-                if(_portraits.TryGetValue(person.PersonId,out var item)&&item.Person==person)
-                {item.Image.Source=bitmap;item.Placeholder.Visibility=Visibility.Collapsed;}
-            }
-            if(missing.Count>0)RequestFacePreviews?.Invoke(missing.Distinct().ToArray());
+                if(!sources.TryGetValue(person.ImageId,out var source)||!RevisionMatches(person,source))return;
+                var bitmap=request is null
+                    ?reader.Load(person.ImageId,person.X,person.Y,person.Width,person.Height,t)
+                    :reader.LoadCached(source,person.X,person.Y,person.Width,person.Height,t);
+                if(bitmap is null)
+                {
+                    Interlocked.Increment(ref misses);
+                    // Admit a missing request immediately, not at the end of
+                    // an easily canceled scroll/refresh batch.
+                    if(request is not null)await Dispatcher.InvokeAsync(()=>{if(!_closed&&!t.IsCancellationRequested)request(new[]{person.ImageId});});
+                }
+                else
+                {
+                    Interlocked.Increment(ref hits);
+                    await Dispatcher.InvokeAsync(()=>PublishCrop(person,bitmap));
+                }
+            });
+            PCasaDiagnostics.WriteMessage("Face.RegisterTiming",$"Tiles={work.Length}; cacheHits={hits}; cacheMisses={misses}; catalogMs={catalogMs}; cacheAndPublishMs={clock.ElapsedMilliseconds-catalogMs}.");
         }
         catch(OperationCanceledException){}
         catch(Exception ex){PCasaDiagnostics.Write("Face.FilterCrop",ex);}
+        finally
+        {
+            if(ReferenceEquals(_cropLoad,owner))_cropLoad=null;
+            owner.Dispose();
+        }
     }
 
     private async Task LoadPageAsync()
@@ -625,7 +676,6 @@ internal sealed class PersonRegisterPanel : UserControl
             var oldRows=_tileRows;
             double relative=offsetBefore%TileHeight;
             _restoringTiles=true;
-            _cropLoad?.Cancel();
             _portraitLayout=portraits;_tileRows=page;
             _renderedReviewSort=reviewSort;_renderedReviewDescending=reviewDescending;
             _renderedLetter=letter;_renderedByFamily=sort;_renderedIgnored=_ignoredPeopleOnly;_renderedPending=PendingOnly;
@@ -642,6 +692,19 @@ internal sealed class PersonRegisterPanel : UserControl
                     if(positions.TryGetValue(oldRows[i].PersonId,out anchor))break;else anchor=-1;
             }
             double target=anchor>=0?anchor/TileColumns*TileHeight+relative:offsetBefore;
+            if(same&&review&&_reviewSelection.Count>0)
+            {
+                // A shrinking group may change its sort rank. Preserve the
+                // selected visible tile at its former screen position.
+                var selected=_registerAnchor??_reviewSelection.First();
+                int prior=Array.FindIndex(oldRows,row=>row.PersonId==selected);
+                if(prior>=0&&positions.TryGetValue(selected,out int next))
+                {
+                    double screenY=prior/oldColumns*TileHeight-offsetBefore;
+                    if(screenY>=-TileHeight&&screenY<_scroll.ViewportHeight)
+                        target=next/TileColumns*TileHeight-screenY;
+                }
+            }
             target=Math.Clamp(target,0,Math.Max(0,_tileExtent.Height-_scroll.ViewportHeight));
             _visibleTileOffset=target;
             _scroll.ScrollToVerticalOffset(target);
@@ -684,7 +747,7 @@ internal sealed class PersonRegisterPanel : UserControl
             var image=new Image{Stretch=Stretch.Uniform,HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center};
             var placeholder=new TextBlock{Text="?",FontSize=30,VerticalAlignment=VerticalAlignment.Center,TextAlignment=TextAlignment.Center};
             portrait.Children.Add(image);portrait.Children.Add(placeholder);
-            if(_cropCache.TryGetValue(person,out var cached)&&cached is not null)
+            if(_cropCache.TryGetValue(PreviewKey.Of(person),out var cached))
             {image.Source=cached;placeholder.Visibility=Visibility.Collapsed;}
             _portraits[person.PersonId]=(person,image,placeholder);
             var countLabel=new TextBlock{Text=(person.Tag is null?"":person.Tag+" · ")+person.ImageCount.ToString("N0"),TextTrimming=TextTrimming.CharacterEllipsis,

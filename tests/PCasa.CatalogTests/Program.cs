@@ -3272,7 +3272,9 @@ internal static class Program
                 var viewerRead = scheduler.EnqueueAsync("test:visible-original",
                     SchedulerPriority.Idle, _ => Task.CompletedTask,
                     workKind: SchedulerWorkKind.ViewerRead);
-                await Task.WhenAll(thumbnail, catalogRead, viewerRead)
+                var facePreview=scheduler.EnqueueAsync("test:visible-face-preview",SchedulerPriority.Interactive,
+                    _=>Task.CompletedTask,workKind:SchedulerWorkKind.FacePreviewRead);
+                await Task.WhenAll(thumbnail, catalogRead, viewerRead, facePreview)
                     .WaitAsync(TimeSpan.FromSeconds(5));
                 await Task.Delay(300);
                 if (attempts != 1 || scheduler.Snapshot().Any(x =>
@@ -3310,6 +3312,26 @@ internal static class Program
                     workKind: SchedulerWorkKind.ViewerRead).WaitAsync(TimeSpan.FromSeconds(5));
                 if (!loaded || catalog.IsCompleted)
                     throw new Exception("Viewer read waited behind unrelated catalog work.");
+                var faceLoaded=false;
+                await scheduler.EnqueueAsync("face-preview-original",SchedulerPriority.Interactive,
+                    _=>{faceLoaded=true;return Task.CompletedTask;},workKind:SchedulerWorkKind.FacePreviewRead)
+                    .WaitAsync(TimeSpan.FromSeconds(5));
+                if(!faceLoaded||catalog.IsCompleted)
+                    throw new Exception("Face preview waited behind unrelated catalog work.");
+                var firstProbe=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var releaseProbe=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var probe=scheduler.EnqueueAsync("interactive-probe-before-face",SchedulerPriority.Interactive,
+                    async token=>{firstProbe.TrySetResult();await releaseProbe.Task.WaitAsync(token);},
+                    workKind:SchedulerWorkKind.SourceProbe);
+                try
+                {
+                    await firstProbe.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                    var pendingFace=scheduler.EnqueueAsync("face-after-interactive-probe",SchedulerPriority.Interactive,
+                        _=>Task.CompletedTask,workKind:SchedulerWorkKind.FacePreviewRead);
+                    releaseProbe.TrySetResult();
+                    await Task.WhenAll(probe,pendingFace).WaitAsync(TimeSpan.FromSeconds(5));
+                }
+                finally{releaseProbe.TrySetResult();}
             }
             finally
             {

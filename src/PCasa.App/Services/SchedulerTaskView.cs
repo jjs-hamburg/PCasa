@@ -547,6 +547,8 @@ public sealed class SchedulerTaskView
             "tag-recovery-v1" or "tag-recovery-v2" => UiLanguage.T("Tags wiederherstellen"),
             "manual-folder-scan-v1" => UiLanguage.T("Ordner aktualisieren"),
             FaceAnalysisScheduler.RecipeType => UiLanguage.T("Gesichtserkennung"),
+            "face-preview-v2" or "face-preview-v3" => UiLanguage.T("Gesichtsvorschauen"),
+            "face-regroup-v1" => UiLanguage.T("Gesichter gruppieren"),
             "import-error-retry-v1" => UiLanguage.T("Erneut einlesen"),
             "manual-scan-all-v1" => UiLanguage.T("Alle Ordner einlesen"),
             "gallery-transfer-v1" or "transfer-reconcile-v1" => UiLanguage.T("Dateien übertragen"),

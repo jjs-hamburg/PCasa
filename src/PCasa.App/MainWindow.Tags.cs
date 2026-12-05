@@ -174,7 +174,7 @@ public partial class MainWindow
     private async Task<bool> ApplyTagFilterAsync(
         bool scrollToTop = false,
         CancellationToken cancellationToken = default,
-        bool preserveFaceAnchor = false)
+        bool preserveFaceAnchor = false,double? fixedReviewOffset=null)
     {
         if (_browsePageCache is null||_faceCorrectionDepth>0) return false;
         var version = ++_tagSearchVersion;
@@ -400,6 +400,11 @@ public partial class MainWindow
         }
         else if (scrollToTop && nowFiltered)
             BrowseScrollViewer.ScrollToTop();
+        else if(fixedReviewOffset is double fixedOffset)
+        {
+            _pendingGalleryAnchor=null;_restoringGalleryLayoutAnchor=false;
+            BrowseScrollViewer.ScrollToVerticalOffset(Math.Clamp(fixedOffset,0,BrowseScrollViewer.ScrollableHeight));
+        }
         else if(faceAnchor is { } anchor &&
             BrowseSurface.GetImageAnchorOffset(anchor.ImageId,anchor.RelativeY) is double top)
             BrowseScrollViewer.ScrollToVerticalOffset(Math.Clamp(top,0,BrowseScrollViewer.ScrollableHeight));

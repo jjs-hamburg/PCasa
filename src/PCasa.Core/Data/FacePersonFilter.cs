@@ -12,7 +12,7 @@ public sealed class FacePersonFilter(LocalDatabase database)
 {
     public sealed record Tile(long PersonId,string? Tag,string DisplayName,
         long ImageId,double X,double Y,double Width,double Height,long ImageCount,
-        long FaceId=0,FaceAssignmentState State=FaceAssignmentState.Automatic);
+        long FaceId=0,FaceAssignmentState State=FaceAssignmentState.Automatic,string? PreviewRevision=null);
     public const int PageSize=48;
 
     private static string Name(string? tag,string? given,string? family,bool byFamily)
@@ -133,7 +133,8 @@ public sealed class FacePersonFilter(LocalDatabase database)
                    (SELECT COUNT(DISTINCT g.image_id) FROM face_observations g
                     WHERE g.person_id=p.id AND g.assignment_state!=3 AND (($pending=1 AND g.assignment_state=0) OR ($pending=0 AND (p.tag IS NULL OR g.assignment_state IN(1,2)))) AND NOT EXISTS(
                         SELECT 1 FROM face_reanalysis r WHERE r.image_id=g.image_id)),
-                COALESCE(f.id,0),COALESCE(f.assignment_state,0)
+                COALESCE(f.id,0),COALESCE(f.assignment_state,0),
+                (SELECT hex(a.pixel_fingerprint) FROM face_analysis a WHERE a.image_id=f.image_id)
             FROM page p LEFT JOIN face_observations f ON f.id=(
                 SELECT f.id FROM face_observations f WHERE f.person_id=p.id AND (($pending=1 AND f.assignment_state=0) OR ($pending=0 AND (p.tag IS NULL OR f.assignment_state IN(1,2)))) AND
             """+" "+VisibleFace+"""
@@ -156,7 +157,8 @@ public sealed class FacePersonFilter(LocalDatabase database)
             token.ThrowIfCancellationRequested();
             result.Add(new(rows.GetInt64(0),rows.IsDBNull(1)?null:rows.GetString(1),
                 rows.GetString(2),rows.GetInt64(3),rows.GetDouble(4),rows.GetDouble(5),
-                rows.GetDouble(6),rows.GetDouble(7),rows.GetInt64(8),rows.GetInt64(9),(FaceAssignmentState)rows.GetInt32(10)));
+                rows.GetDouble(6),rows.GetDouble(7),rows.GetInt64(8),rows.GetInt64(9),(FaceAssignmentState)rows.GetInt32(10),
+                rows.IsDBNull(11)?null:rows.GetString(11)));
         }
         // Counts in the normal and ignored-person directory refer to the
         // union of exact tags and face memberships, not a sum of duplicates.
@@ -190,7 +192,8 @@ public sealed class FacePersonFilter(LocalDatabase database)
                 ORDER BY $order LIMIT $limit OFFSET $offset
             )
             SELECT p.id,p.tag,COALESCE(p.tag,''),f.image_id,f.x,f.y,f.width,f.height,
-                p.face_count,f.id,f.assignment_state
+                p.face_count,f.id,f.assignment_state,
+                (SELECT hex(a.pixel_fingerprint) FROM face_analysis a WHERE a.image_id=f.image_id)
             FROM page p JOIN face_observations f ON f.id=(
                 SELECT f.id FROM face_observations f WHERE f.person_id=p.id
                     AND (p.tag_key IS NULL OR f.assignment_state=0) AND
@@ -215,7 +218,8 @@ public sealed class FacePersonFilter(LocalDatabase database)
             token.ThrowIfCancellationRequested();
             result.Add(new(rows.GetInt64(0),rows.IsDBNull(1)?null:rows.GetString(1),
                 rows.GetString(2),rows.GetInt64(3),rows.GetDouble(4),rows.GetDouble(5),
-                rows.GetDouble(6),rows.GetDouble(7),rows.GetInt64(8),rows.GetInt64(9),(FaceAssignmentState)rows.GetInt32(10)));
+                rows.GetDouble(6),rows.GetDouble(7),rows.GetInt64(8),rows.GetInt64(9),(FaceAssignmentState)rows.GetInt32(10),
+                rows.IsDBNull(11)?null:rows.GetString(11)));
         }
         return result;
     }

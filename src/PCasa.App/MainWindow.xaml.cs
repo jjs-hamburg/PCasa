@@ -112,6 +112,7 @@ public partial class MainWindow : Window
         _folderScanner = new FolderScanner(_imageCatalog, thumbnailMedia, _folderRepository,
             facePipeline: _faceRuntimeAvailable ? facePipeline : null,facePreviews:PrepareFacePreviews);
         _scheduler.RegisterDurablePackageType(FacePreviewRecipe,BuildFacePreviewPackage);
+        _scheduler.RegisterDurablePackageType(LegacyFacePreviewRecipe,BuildLegacyFacePreviewPackage);
         Loaded+=async (_,_)=>await AdmitFacePreviewBackfillAsync();
         InitializeAppearance();
         Loaded+=(_,_)=>StartCardDavSchedule();

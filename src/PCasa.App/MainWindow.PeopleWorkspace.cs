@@ -174,6 +174,7 @@ public partial class MainWindow
         _removingReviewFaces=true;
         try
         {
+            var reviewOffset=_viewerOpen?_viewerOpeningScrollOffset:BrowseScrollViewer.VerticalOffset;
             if(!_viewerOpen&&!await AwaitReviewProjectionAsync(sources))return;
             if(!_peopleRegister.ReviewSelection.ToHashSet().SetEquals(sources))return;
             var selected=images.Distinct().ToArray();
@@ -182,7 +183,7 @@ public partial class MainWindow
             await CommitFaceCorrectionAsync((ops,t)=>ops.RemoveReviewMembership(sources,selected,t));
             if(await _peopleRegister.FinishReviewAsync(sources))
             {
-                _peopleSelectionTask=PublishPeopleSelectionAsync(preserveSelection:true,previousSelection:_selectedImageIds.Except(selected).ToHashSet());
+                _peopleSelectionTask=PublishPeopleSelectionAsync(preserveSelection:true,previousSelection:_selectedImageIds.Except(selected).ToHashSet(),fixedReviewOffset:reviewOffset);
                 await _peopleSelectionTask;
             }
             if(_sidebarMode=="Tags")await RefreshTagSidebarAsync();
@@ -337,7 +338,7 @@ public partial class MainWindow
         }
     }
 
-    private async Task PublishPeopleSelectionAsync(bool preserveSelection=false,HashSet<long>? previousSelection=null)
+    private async Task PublishPeopleSelectionAsync(bool preserveSelection=false,HashSet<long>? previousSelection=null,double? fixedReviewOffset=null)
     {
         if(!_peopleWorkspace||_switchingWorkspaceMode||_peopleRegister is null||_shutdownStarted||_viewerOpen||_faceCorrectionDepth>0)return;
         try
@@ -359,7 +360,7 @@ public partial class MainWindow
             bool projected=false;
             for(int attempt=0;attempt<3&&version==_peopleSelectionVersion&&!selectionToken.IsCancellationRequested;attempt++)
             {
-                try{projected=await ApplyTagFilterAsync(preserveFaceAnchor:true,cancellationToken:selectionToken);}
+                try{projected=await ApplyTagFilterAsync(preserveFaceAnchor:true,cancellationToken:selectionToken,fixedReviewOffset:fixedReviewOffset);}
                 catch(OperationCanceledException)when(!selectionToken.IsCancellationRequested){projected=false;}
                 if(projected)break;
             }
@@ -376,7 +377,14 @@ public partial class MainWindow
                 _selectedImageIds.UnionWith(preserveSelection&&previousSelection is not null
                     ?available.Where(previousSelection.Contains):available);
                 ApplyGallerySelection();
-                if(!preserveSelection)BrowseScrollViewer.ScrollToTop();
+                if(fixedReviewOffset is double offset)
+                {
+                    _pendingGalleryAnchor=null;_restoringGalleryLayoutAnchor=false;
+                    BrowseScrollViewer.UpdateLayout();
+                    BrowseScrollViewer.ScrollToVerticalOffset(Math.Clamp(offset,0,BrowseScrollViewer.ScrollableHeight));
+                    BrowseSurface.SetViewport(BrowseScrollViewer.VerticalOffset,Math.Max(1,BrowseScrollViewer.ViewportHeight));
+                }
+                else if(!preserveSelection)BrowseScrollViewer.ScrollToTop();
             }
             _publishedPeopleSelectionVersion=version;
             if(_sidebarMode=="Tags")await RefreshTagSidebarAsync();

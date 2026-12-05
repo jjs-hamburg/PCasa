@@ -146,6 +146,11 @@ internal static class PortableNativeImagingRegression
         // Re-enable clears all receipts, then run actual libvips backfill
         // on the same files with the production scheduler and adapter.
         var originalFingerprint=ReadPixelFingerprint(database,jpegId);
+        if(!VipsFaceInference.MatchesPixelFingerprint(jpeg,jpeg,originalFingerprint,CancellationToken.None))
+            throw new Exception("A stored face pixel fingerprint must validate the original independently of a missing file hash.");
+        var otherFingerprint=originalFingerprint.ToArray();otherFingerprint[0]^=1;
+        if(VipsFaceInference.MatchesPixelFingerprint(jpeg,jpeg,otherFingerprint,CancellationToken.None))
+            throw new Exception("A different analyzed image must not validate a stale face crop.");
         faceCatalog.SetFolderEnabled(root.Id,originals,false);
         faceCatalog.SetFolderEnabled(root.Id,originals,true);
         var backfill=new VipsFaceInference(new IntelFacePipeline(fakeFace),media);

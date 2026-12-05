@@ -1754,14 +1754,16 @@ public partial class MainWindow
         try
         {
             if(!_peopleWorkspace||_peopleRegister is null)return;
+            bool projected=_publishedPeopleSelectionVersion==_peopleSelectionVersion;
             var version=++_peopleSelectionVersion;
             var current=_peopleRegister.Selection.ToArray();
-            if(!_personFilterIds.SetEquals(current)||_peopleViewerMembershipRevision!=Interlocked.Read(ref _faceMembershipRevision))
+            if(!projected||!_personFilterIds.SetEquals(current)||_peopleViewerMembershipRevision!=Interlocked.Read(ref _faceMembershipRevision))
             {
                 _personFilterIds.Clear();_personFilterIds.UnionWith(current);
-                await ApplyTagFilterAsync(preserveFaceAnchor:true);
+                projected=await ApplyTagFilterAsync(preserveFaceAnchor:true);
             }
             if(_viewerOpen||!_peopleWorkspace||version!=_peopleSelectionVersion)return;
+            if(projected)_publishedPeopleSelectionVersion=version;
             var valid=_displayedBrowseIndex.Select(x=>x.ImageId).ToHashSet();
             _selectedImageIds.Clear();_selectedImageIds.UnionWith(selection.Where(valid.Contains));
             ApplyGallerySelection();

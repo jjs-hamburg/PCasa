@@ -9,7 +9,7 @@ namespace PCasa.App.Services;
 // until independent read admission is extracted from this service.
 public enum SchedulerPriority { ManualAction = 0, Interactive = 1, UserAction = 2, Background = 3, Idle = 4 }
 public enum SchedulerJobState { Queued, Running, YieldRequested, Completed, Canceled, Failed }
-public enum SchedulerWorkKind { Catalog, CatalogScan, CatalogRead, ViewerRead, ThumbnailRead, SourceProbe, InitialImport, DatabaseBackup, BrowseRead }
+public enum SchedulerWorkKind { Catalog, CatalogScan, CatalogRead, ViewerRead, ThumbnailRead, SourceProbe, InitialImport, DatabaseBackup, BrowseRead, FacePreviewRead }
 
 public sealed record SchedulerJobSnapshot(
     long Id, string Key, SchedulerPriority Priority, SchedulerJobState State,
@@ -902,7 +902,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
         if (_disposed || _gracefulShutdownRequested || _shutdown.IsCancellationRequested)
             return;
         foreach (var executor in new[] { ExecutorGalleryRead, ExecutorThumbnail,
-                     ExecutorViewer, ExecutorCatalogRead })
+                     ExecutorViewer, ExecutorCatalogRead, ExecutorInteractiveSourceProbe })
         {
             while (_runningWork.Count(work => work.ExecutionClass == executor) <
                    ReadCapacity[executor])
@@ -1206,6 +1206,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
             SchedulerWorkKind.ViewerRead => ExecutorViewer,
             SchedulerWorkKind.BrowseRead => ExecutorGalleryRead,
             SchedulerWorkKind.CatalogRead => ExecutorCatalogRead,
+            SchedulerWorkKind.FacePreviewRead => ExecutorInteractiveSourceProbe,
             SchedulerWorkKind.ThumbnailRead => ExecutorThumbnail,
             SchedulerWorkKind.SourceProbe => priority switch
             {
@@ -1774,7 +1775,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
 
     private static bool IsIndependentRead(SchedulerWorkKind kind) =>
         kind is SchedulerWorkKind.BrowseRead or SchedulerWorkKind.ThumbnailRead or
-            SchedulerWorkKind.ViewerRead or SchedulerWorkKind.CatalogRead;
+            SchedulerWorkKind.ViewerRead or SchedulerWorkKind.CatalogRead or SchedulerWorkKind.FacePreviewRead;
 
     private static bool IsIndependentReadItem(WorkItem item) =>
         IsIndependentRead(item.Kind);
@@ -1803,7 +1804,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
     {
         var candidates = _pending
             .Where(x => ExecutorFor(x.Priority, x.Kind) == executor &&
-                !x.Paused && (HasRunningParent(x) || !IsBlockedByInteraction(x)));
+                !IsIndependentReadItem(x) && !x.Paused && (HasRunningParent(x) || !IsBlockedByInteraction(x)));
         if (executor == ExecutorCatalog)
         {
             // An active owner can finish its own dependent catalog steps,
@@ -1952,6 +1953,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
             {
                 lock (_gate)
                 {
+                    var executorWasInteractiveProbe=item.ExecutionClass==ExecutorInteractiveSourceProbe;
                     _runningWork.Remove(item);
                     item.YieldSource = null;
                     item.ExecutionClass = -1;
@@ -1976,9 +1978,9 @@ public sealed class PCasaScheduler : IAsyncDisposable
                             item.Completion.TrySetCanceled();
                         }
                     }
-                    if (IsIndependentReadItem(item))
+                    if (IsIndependentReadItem(item)||executorWasInteractiveProbe)
                         DispatchIndependentReadsUnsafe();
-                    else
+                    if (!IsIndependentReadItem(item)||executorWasInteractiveProbe)
                         WakePendingWorkersUnsafe();
                 }
                 if (interrupted) PublishState(item);

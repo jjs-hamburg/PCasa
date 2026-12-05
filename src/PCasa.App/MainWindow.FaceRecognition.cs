@@ -112,7 +112,7 @@ public partial class MainWindow
                 await Task.Delay(1000);
                 Interlocked.Exchange(ref _faceFilterRefreshDirty,0);
                 if(_shutdownStarted||Dispatcher.HasShutdownStarted||!_browseInitialized||
-                    (_personFilterIds.Count==0&&_manualFaceReviewImages is null&&CurrentAttributeFilter!="Faces")||_browsePageCache is null||_faceCorrectionDepth>0)return;
+                    (_personFilterIds.Count==0&&_manualFaceReviewImages is null&&CurrentAttributeFilter!="Faces")||_browsePageCache is null||_faceCorrectionDepth>0||_removingReviewFaces)return;
                 if(_manualFaceReviewImages is not null)await RefreshManualFaceReviewAsync();
                 else await ApplyTagFilterAsync(preserveFaceAnchor:true);
             }

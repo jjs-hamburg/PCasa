@@ -50,6 +50,23 @@ public sealed class VipsFaceInference(IntelFacePipeline pipeline,
         return SourceStep(()=>Matches(source,original))&&publish(result);
     }
 
+    // Validate the same upright RGB representation as face analysis.
+    // 1600 was the historical edge before Alpha.121; do not make those
+    // stored observations unusable just because the current detector is 3200.
+    public static bool MatchesPixelFingerprint(string renderedPath,string originalPath,byte[] expected,CancellationToken token)
+    {
+        if(expected.Length!=32)return false;
+        foreach(var edge in new[]{VipsFacePixels.MaxEdge,1600})
+        {
+            token.ThrowIfCancellationRequested();
+            using var resident=VipsFacePixels.Load(renderedPath,originalPath,token,edge);
+            var fingerprint=IntelFacePipeline.PixelFingerprint(resident.WriteToMemory<byte>(),resident.Width,resident.Height);
+            if(expected.AsSpan().SequenceEqual(fingerprint))return true;
+            if(Math.Max(resident.Width,resident.Height)<1600)break;
+        }
+        return false;
+    }
+
     private static T SourceStep<T>(Func<T> operation)
     {
         try{return operation();}

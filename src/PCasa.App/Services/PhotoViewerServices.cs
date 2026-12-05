@@ -74,6 +74,11 @@ public static class PhotoViewerImageLoader
         return (LoadLocked(info, requiredSize, token), fingerprint);
     }
 
+    // The caller owns an immutable, private local snapshot and retains
+    // the original source lease. Do not acquire another striped source lock.
+    internal static BitmapSource LoadSnapshot(PhotoViewerImageInfo info,string snapshot,int requiredSize,CancellationToken token)
+        => LoadLocked(info with {LocalPath=snapshot},requiredSize,token);
+
     private static BitmapSource LoadLocked(
         PhotoViewerImageInfo info,
         int requiredSize,

@@ -7,10 +7,10 @@ namespace PCasa.App.Services;
 internal static class VipsFacePixels
 {
     internal const int MaxEdge=3200;
-    internal static Image Load(string renderedPath,string originalPath,CancellationToken token)
+    internal static Image Load(string renderedPath,string originalPath,CancellationToken token,int maxEdge=MaxEdge)
     {
         using var decoded=VipsImageSource.LoadDisplayThumbnail(renderedPath,
-            originalPath,MaxEdge,MaxEdge,token);
+            originalPath,maxEdge,maxEdge,token);
         using var color=decoded.Colourspace(Enums.Interpretation.Srgb);
         using var flat=color.HasAlpha()
             ? color.Flatten(background:new[]{255.0,255.0,255.0}) : color.Copy();
@@ -21,7 +21,7 @@ internal static class VipsFacePixels
         try
         {
             token.ThrowIfCancellationRequested();
-            if(resident.Bands!=3||Math.Max(resident.Width,resident.Height)>MaxEdge)
+            if(resident.Bands!=3||Math.Max(resident.Width,resident.Height)>maxEdge)
                 throw new InvalidDataException("Invalid upright face RGB dimensions.");
             return resident;
         }

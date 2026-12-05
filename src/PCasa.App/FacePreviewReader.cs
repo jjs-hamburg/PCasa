@@ -14,22 +14,49 @@ namespace PCasa.App;
 // No gallery-thumbnail fallback; offline originals use verified cached crops.
 internal sealed class FacePreviewReader : IDisposable
 {
-    private readonly PhotoViewerImageRepository _sources;
     private readonly LocalDatabase _database;
-    private static string CropDirectory=>Path.Combine(PcasaDataPaths.SharedDataRoot,"FacePreviews-v2");
- 
-    public FacePreviewReader(LocalDatabase database)
+    private static string CropDirectory=>Path.Combine(PcasaDataPaths.SharedDataRoot,"FacePreviews-v3");
+    private static string LegacyDirectory=>Path.Combine(PcasaDataPaths.SharedDataRoot,"FacePreviews-v2");
+    internal sealed record Source(PhotoViewerImageInfo Info,byte[]? Pixels,bool Stale);
+    public FacePreviewReader(LocalDatabase database)=>_database=database;
+
+    // A single SQLite read for the entire viewport. The face analysis pixel
+    // fingerprint remains stable after a metadata-only write. The original
+    // file hash is only a validation shortcut and a legacy cache locator.
+    internal Dictionary<long,Source> ReadSources(IEnumerable<long> ids,CancellationToken token)
     {
-        _database=database;
-        _sources=new PhotoViewerImageRepository(database);
+        using var db=_database.OpenConnection();using var cmd=db.CreateCommand();
+        cmd.CommandText="""
+            SELECT i.id,i.local_path,i.file_name,i.width,i.height,i.content_sha256,
+                a.pixel_fingerprint,EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=i.id)
+            FROM json_each($ids) j JOIN images i ON i.id=j.value
+            LEFT JOIN face_analysis a ON a.image_id=i.id
+            """;
+        cmd.Parameters.AddWithValue("$ids",System.Text.Json.JsonSerializer.Serialize(ids.Distinct()));
+        using var rows=cmd.ExecuteReader();var result=new Dictionary<long,Source>();
+        while(rows.Read())
+        {
+            token.ThrowIfCancellationRequested();
+            var info=new PhotoViewerImageInfo(rows.GetInt64(0),rows.GetString(1),rows.GetString(2),rows.GetInt32(3),rows.GetInt32(4),
+                rows.IsDBNull(5)?null:(byte[])rows.GetValue(5));
+            result[info.Id]=new(info,rows.IsDBNull(6)?null:(byte[])rows.GetValue(6),rows.GetInt64(7)!=0);
+        }
+        return result;
     }
 
-    private static string? CachePath(PhotoViewerImageInfo info,double x,double y,double width,double height)
+    private static string KeyPath(string directory,long imageId,byte[] fingerprint,double x,double y,double width,double height)
     {
-        if(info.ContentFingerprint is not {Length:32} fingerprint)return null;
-        var key=FormattableString.Invariant($"{info.Id}:{Convert.ToHexString(fingerprint)}:{x:R}:{y:R}:{width:R}:{height:R}");
-        return Path.Combine(CropDirectory,Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key)))+".jpg");
+        var key=FormattableString.Invariant($"{imageId}:{Convert.ToHexString(fingerprint)}:{x:R}:{y:R}:{width:R}:{height:R}");
+        return Path.Combine(directory,Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key)))+".jpg");
     }
+
+    private static string? CachePath(Source source,double x,double y,double w,double h)
+        => !source.Stale&&source.Pixels is {Length:32} fingerprint
+            ?KeyPath(CropDirectory,source.Info.Id,fingerprint,x,y,w,h):null;
+
+    private static string? LegacyPath(Source source,double x,double y,double w,double h)
+        => source.Info.ContentFingerprint is {Length:32} hash
+            ?KeyPath(LegacyDirectory,source.Info.Id,hash,x,y,w,h):null;
 
     private static BitmapSource? ReadCache(string? path)
     {
@@ -43,12 +70,41 @@ internal sealed class FacePreviewReader : IDisposable
         catch(Exception ex){PCasaDiagnostics.Write("Face.ReadPreview",ex);return null;}
     }
 
-    // Register reads only the local database and local small JPEG files.
-    public BitmapSource? LoadCached(long imageId,double x,double y,double width,double height,CancellationToken token)
+    internal BitmapSource? LoadCached(Source source,double x,double y,double w,double h,CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        var info=_sources.Get(imageId);
-        return info is null?null:ReadCache(CachePath(info,x,y,width,height));
+        if(source.Stale)return null;
+        return ReadCache(CachePath(source,x,y,w,h))??ReadCache(LegacyPath(source,x,y,w,h));
+    }
+
+    public BitmapSource? LoadCached(long imageId,double x,double y,double w,double h,CancellationToken token)
+        =>ReadSources(new[]{imageId},token).TryGetValue(imageId,out var source)?LoadCached(source,x,y,w,h,token):null;
+
+    // Read only cache filenames during migration admission, not JPEGs or originals.
+    public long[] MissingImages(CancellationToken token)
+    {
+        using var db=_database.OpenConnection();using var cmd=db.CreateCommand();
+        cmd.CommandText="""
+            SELECT f.image_id,i.content_sha256,a.pixel_fingerprint,f.x,f.y,f.width,f.height
+            FROM face_observations f JOIN images i ON i.id=f.image_id
+            JOIN face_analysis a ON a.image_id=f.image_id
+            WHERE f.assignment_state!=3 AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=f.image_id)
+            ORDER BY f.image_id
+            """;
+        var cached=Directory.Exists(CropDirectory)
+            ?Directory.EnumerateFiles(CropDirectory,"*.jpg").Select(path=>Path.GetFileName(path)!).ToHashSet(StringComparer.OrdinalIgnoreCase)
+            :new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        using var rows=cmd.ExecuteReader();var missing=new HashSet<long>();
+        while(rows.Read())
+        {
+            token.ThrowIfCancellationRequested();long id=rows.GetInt64(0);
+            if(missing.Contains(id))continue;
+            var pixels=(byte[])rows.GetValue(2);var x=rows.GetDouble(3);var y=rows.GetDouble(4);var w=rows.GetDouble(5);var h=rows.GetDouble(6);
+            // Existing v2 files also need a one-time local migration; no
+            // original read is necessary when their verified hash matches.
+            if(!cached.Contains(Path.GetFileName(KeyPath(CropDirectory,id,pixels,x,y,w,h))))missing.Add(id);
+        }
+        return missing.ToArray();
     }
 
     private static BitmapSource MakeCrop(BitmapSource bitmap,double x,double y,double width,double height)
@@ -66,7 +122,7 @@ internal sealed class FacePreviewReader : IDisposable
     private static void SaveCache(string path,BitmapSource preview,CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        Directory.CreateDirectory(CropDirectory);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         var temp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
         try
         {
@@ -78,48 +134,97 @@ internal sealed class FacePreviewReader : IDisposable
         finally{if(File.Exists(temp))File.Delete(temp);}
     }
 
-    // One source read and one full-resolution decode for ALL missing
-    // observations on this image. Cached crops are durable receipts.
+    private static BitmapSource? ReadVerifiedOriginal(Source source,CancellationToken token)
+    {
+        var info=source.Info;
+        // Hold one read-only original handle. The usual still-image path
+        // hashes and stages once; all subsequent verification/decoding is local.
+        using var original=new FileStream(info.LocalPath,FileMode.Open,FileAccess.Read,FileShare.Read,128*1024,FileOptions.SequentialScan);
+        bool direct=RawImageSource.IsRawPath(info.LocalPath)||Path.GetExtension(info.LocalPath).Equals(".psd",StringComparison.OrdinalIgnoreCase);
+        using var snapshot=direct?null:ScanSourceSnapshot.Create(original,info.LocalPath,original.Length,token);
+        var hash=snapshot?.Fingerprint??SHA256.HashDataAsync(original,token).GetAwaiter().GetResult();
+        var path=snapshot?.Path??info.LocalPath;
+        bool verified=info.ContentFingerprint is {Length:32} known&&known.AsSpan().SequenceEqual(hash);
+        if(!verified&&!source.Stale&&source.Pixels is {Length:32} expected)
+        {
+            var rendered=RawImageSource.Resolve(path,token);
+            verified=VipsFaceInference.MatchesPixelFingerprint(rendered,path,expected,token);
+        }
+        if(!verified)
+        {
+            PCasaDiagnostics.WriteMessage("Face.PreviewIdentity",$"ImageId={info.Id}; no matching file or analyzed pixel fingerprint.");
+            return null;
+        }
+        return snapshot is null?PhotoViewerImageLoader.Load(info,32768,token)
+            :PhotoViewerImageLoader.LoadSnapshot(info,snapshot.Path,32768,token);
+    }
+
+    // One source lease and one high-resolution decode for ALL missing
+    // faces on an image; a v2 cache hit needs no original access.
     public bool PrepareImage(long imageId,CancellationToken token)
     {
+        var clock=System.Diagnostics.Stopwatch.StartNew();
         token.ThrowIfCancellationRequested();
-        var info=_sources.Get(imageId);
-        if(info?.ContentFingerprint is not {Length:32} fingerprint)return false;
-        var missing=new FacePersonOperations(_database).ImageFaces(imageId)
-            .Where(f=>f.State!=FaceAssignmentState.Ignored)
-            .Select(f=>(Face:f,Path:CachePath(info,f.X,f.Y,f.Width,f.Height)!))
-            .Where(f=>ReadCache(f.Path) is null).ToArray();
-        if(missing.Length==0)return false;
-        using var lease=SourceFileLocks.Enter(info.LocalPath,token);
-        var loaded=PhotoViewerImageLoader.LoadVerified(info,32768,token);
-        if(!fingerprint.AsSpan().SequenceEqual(loaded.Hash))return false;
+        if(!ReadSources(new[]{imageId},token).TryGetValue(imageId,out var source)||source.Stale||source.Pixels is not {Length:32})return false;
+        var currentFaces=new FacePersonOperations(_database).ImageFaces(imageId).Where(f=>f.State!=FaceAssignmentState.Ignored).ToArray();
+        if(currentFaces.Length==0)return false;
+        if(currentFaces.All(f=>ReadCache(CachePath(source,f.X,f.Y,f.Width,f.Height)) is not null))return true;
+        using var lease=SourceFileLocks.Enter(source.Info.LocalPath,token);
+        // Re-read after acquiring the lease so a completed analysis or
+        // metadata write cannot leave the preview keyed to an old revision.
+        if(!ReadSources(new[]{imageId},token).TryGetValue(imageId,out source)||source.Stale||source.Pixels is not {Length:32})return false;
+        var faces=new FacePersonOperations(_database).ImageFaces(imageId).Where(f=>f.State!=FaceAssignmentState.Ignored).ToArray();
+        var missing=new List<(FacePersonOperations.Face Face,string Path)>();
+        int migrated=0;
+        foreach(var face in faces)
+        {
+            token.ThrowIfCancellationRequested();
+            var path=CachePath(source,face.X,face.Y,face.Width,face.Height)!;
+            if(ReadCache(path) is not null)continue;
+            var legacy=LegacyPath(source,face.X,face.Y,face.Width,face.Height);
+            if(ReadCache(legacy) is not null)
+            {
+                // Copy the verified JPEG without a second lossy encode.
+                Directory.CreateDirectory(CropDirectory);
+                var temp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
+                try{File.Copy(legacy!,temp);File.Move(temp,path,true);}
+                finally{if(File.Exists(temp))File.Delete(temp);}
+                migrated++;continue;
+            }
+            missing.Add((face,path));
+        }
+        if(missing.Count==0)return faces.Length>0;
+        long localMs=clock.ElapsedMilliseconds;
+        var bitmap=ReadVerifiedOriginal(source,token);
+        if(bitmap is null)return false;
+        long originalMs=clock.ElapsedMilliseconds-localMs;
         foreach(var (f,path) in missing)
         {
             token.ThrowIfCancellationRequested();
-            SaveCache(path,MakeCrop(loaded.Bitmap,f.X,f.Y,f.Width,f.Height),token);
+            SaveCache(path,MakeCrop(bitmap,f.X,f.Y,f.Width,f.Height),token);
         }
+        PCasaDiagnostics.WriteMessage("Face.PreviewTiming",$"ImageId={imageId}; migrated={migrated}; generated={missing.Count}; catalogCacheMs={localMs}; originalDecodeMs={originalMs}; cropEncodeMs={clock.ElapsedMilliseconds-localMs-originalMs}.");
         return true;
     }
 
-    // Explicit modal photo tools may also need a crop immediately.
+    // Explicit modal tools can request a particular face or full photo.
     public BitmapSource? Load(long imageId,double x,double y,double width,double height,CancellationToken token)
     {
         try
         {
-            var info=_sources.Get(imageId);
-            if(info is null)return null;
-            var path=CachePath(info,x,y,width,height);
-            var cached=ReadCache(path);
+            if(!ReadSources(new[]{imageId},token).TryGetValue(imageId,out var source))return null;
+            var cached=LoadCached(source,x,y,width,height,token);
             if(cached is not null)return cached;
             PrepareImage(imageId,token);
-            cached=ReadCache(path);
+            cached=LoadCached(imageId,x,y,width,height,token);
             if(cached is not null)return cached;
-            // Tag-only portrait choices need a full photo, not a face.
-            // A missing catalog hash cannot serve as a persistent receipt.
-            if(path is not null&&!(x==0&&y==0&&width==1&&height==1))return null;
-            var loaded=PhotoViewerImageLoader.LoadVerified(info,32768,token);
-            if(info.ContentFingerprint is {Length:32} fingerprint&&!fingerprint.AsSpan().SequenceEqual(loaded.Hash))return null;
-            var preview=MakeCrop(loaded.Bitmap,x,y,width,height);
+            // Tag-only portraits may have no face-analysis receipt.
+            // Retain the verified full-photo path for those explicit requests.
+            using var lease=SourceFileLocks.Enter(source.Info.LocalPath,token);
+            var bitmap=ReadVerifiedOriginal(source,token);
+            if(bitmap is null)return null;
+            var preview=MakeCrop(bitmap,x,y,width,height);
+            var path=CachePath(source,x,y,width,height)??LegacyPath(source,x,y,width,height);
             if(path is not null)SaveCache(path,preview,token);
             return preview;
         }
