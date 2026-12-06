@@ -181,6 +181,7 @@ public partial class MainWindow
         Volatile.Write(ref _observedFaceFilterPeople,_personFilterIds.ToArray());
         var query = TagSearchBox.Text.Trim();
         var manualReview=_manualFaceReviewImages;
+        var manualRemaining=manualReview is null?null:_manualFaceRows.Select(r=>r.Face.ImageId).ToHashSet();
         var facesActive=CurrentAttributeFilter=="Faces";
         Volatile.Write(ref _observedFacesAttribute,facesActive?1:0);
         HashSet<long>? imagesWithFaces=manualReview is null&&facesActive
@@ -313,7 +314,7 @@ public partial class MainWindow
             if(hiddenGalleryFolders is {Count:>0})
                 scope=scope.Where(image=>!hiddenGalleryFolders.Contains(image.PhotoFolderId)).ToArray();
             }
-            IReadOnlyList<BrowseThumbnailIndexEntry> desired=manualReview is not null?indexSnapshot.Where(image=>manualReview.Contains(image.ImageId)).ToArray():query.Length==0?scope:
+            IReadOnlyList<BrowseThumbnailIndexEntry> desired=manualReview is not null?indexSnapshot.Where(image=>manualRemaining!.Contains(image.ImageId)).ToArray():query.Length==0?scope:
                 searchNames?scope.Where(image=>image.FileName.Contains(query,StringComparison.OrdinalIgnoreCase)).ToArray():
                 scope.Where(image=>imageIds!.Contains(image.ImageId)).ToArray();
             if(manualReview is null&&query.Length>0&&invertSearch)
@@ -345,7 +346,7 @@ public partial class MainWindow
         BrowseSurface.SetFilteredCounts(manualReview is not null||_peopleWorkspace||query.Length>0||AttributeFilterActive||DateFilterActive||_gpsAreaFilterIds is not null);
         if(preserveFaceAnchor&&!projectionChanged)
         {
-            EmptyPanel.Visibility=!_viewerOpen&&!_peopleWorkspace&&!EmptyFaceReview&&desired.Count==0&&BrowseSurface.EmptyNavigationFolderId is null
+            EmptyPanel.Visibility=manualReview is null&&!_viewerOpen&&!_peopleWorkspace&&!EmptyFaceReview&&desired.Count==0&&BrowseSurface.EmptyNavigationFolderId is null
                 ?Visibility.Visible:Visibility.Collapsed;
             // The same image IDs can be displayed in normal filtering and
             // face review. Refresh the visibility mask even in that case.
@@ -366,7 +367,7 @@ public partial class MainWindow
         // gallery mask; it never mutates the user's folder expansion state.
         UpdateGalleryFolderVisibility(preserveGalleryAnchor: false);
         BrowseSurface.SetSelection(_selectedImageIds);
-        EmptyPanel.Visibility = !_viewerOpen && !_peopleWorkspace && !EmptyFaceReview && desired.Count == 0 &&
+        EmptyPanel.Visibility = manualReview is null && !_viewerOpen && !_peopleWorkspace && !EmptyFaceReview && desired.Count == 0 &&
             BrowseSurface.EmptyNavigationFolderId is null
                 ? Visibility.Visible : Visibility.Collapsed;
         EmptyPanelHeading.Text = query.Length == 0 && !AttributeFilterActive && !DateFilterActive

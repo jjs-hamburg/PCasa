@@ -155,13 +155,16 @@ public partial class MainWindow
         HashSet<long>? session=null;
         try
         {
+            // Admit P0 before awaiting any gallery/query/preview presentation.
+            // Existing scheduler owns preemption and the durable recipe identity.
+            var analysis=Task.Run(()=>_faceJobs.EnqueueSelectedAsync(images,accepted:(key,completion)=>
+                _=Dispatcher.BeginInvoke(new Action(()=>ObserveFacePresentation(key,completion,null))),allowDisabledFolder:true));
             if(!_peopleWorkspace&&!_viewerOpen)
             {
                 session=images.ToHashSet();
                 await BeginManualFaceReviewAsync(session);
             }
-            await Task.Run(()=>_faceJobs.EnqueueSelectedAsync(images,accepted:(key,completion)=>
-                _=Dispatcher.BeginInvoke(new Action(()=>ObserveFacePresentation(key,completion,null))),allowDisabledFolder:true));
+            await analysis;
             if(_shutdownStarted)return;
             await RefreshFaceBadgesAsync();
             if(session is not null&&ReferenceEquals(session,_manualFaceReviewImages))await RefreshManualFaceReviewAsync();

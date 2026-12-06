@@ -16,6 +16,7 @@ internal sealed class PhotoShareWindow : Window
     private readonly ListBox _list=new(){DisplayMemberPath=nameof(PhotoShareProgram.Name)};
     private readonly TextBox _name=new(),_exe=new(),_args=new(){AcceptsReturn=true,MinHeight=85,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};
     private readonly CheckBox _enabled=new(){Margin=new Thickness(0,6,0,0)};
+    private readonly Button _select=new(){Margin=new Thickness(5,0,0,0)};
     private readonly List<PhotoShareProgram> _programs;
     private int _index=-1;
     private bool _changing;
@@ -57,9 +58,9 @@ internal sealed class PhotoShareWindow : Window
         var right=new StackPanel();Grid.SetColumn(right,1);columns.Children.Add(right);
         Field(right,"Name im Menü",_name);
         var browse=new DockPanel();
-        var select=new Button{Content=UiLanguage.T("Durchsuchen …"),Margin=new Thickness(5,0,0,0)};
-        select.Click+=(_,_)=>{if(_index<0)return;var dialog=new OpenFileDialog{CheckFileExists=true,Filter="Programme (*.exe)|*.exe|Alle Dateien (*.*)|*.*"};if(dialog.ShowDialog(this)==true)_exe.Text=dialog.FileName;};
-        DockPanel.SetDock(select,Dock.Right);browse.Children.Add(select);browse.Children.Add(_exe);
+        _select.Content=UiLanguage.T("Durchsuchen …");
+        _select.Click+=(_,_)=>{if(_index<0)return;var dialog=new OpenFileDialog{CheckFileExists=true,Filter="Programme (*.exe)|*.exe|Alle Dateien (*.*)|*.*"};if(dialog.ShowDialog(this)==true)_exe.Text=dialog.FileName;};
+        DockPanel.SetDock(_select,Dock.Right);browse.Children.Add(_select);browse.Children.Add(_exe);
         Field(right,"Programmdatei (*.exe)",browse);Field(right,"Parameter (einer pro Zeile, {files} für Dateiliste)",_args);right.Children.Add(_enabled);
         _list.SelectionChanged+=(_,_)=>{if(_changing)return;int selected=_list.SelectedIndex;Commit();LoadFields(selected);};
         Refresh(0);
@@ -80,10 +81,12 @@ internal sealed class PhotoShareWindow : Window
     {
         _index=n;var entry=n>=0?_programs[n]:new PhotoShareProgram("","");
         _name.Text=entry.Name;_exe.Text=entry.ExecutablePath;_args.Text=entry.Arguments;_enabled.IsChecked=entry.Enabled;
-        _name.IsEnabled=_exe.IsEnabled=_args.IsEnabled=_enabled.IsEnabled=n>=0;
+        _name.IsEnabled=_exe.IsEnabled=_args.IsEnabled=_enabled.IsEnabled=_select.IsEnabled=n>=0;
     }
     private void Refresh(int n)
     {
+        // A first integration is editable immediately; an untouched draft is never persisted.
+        if(_programs.Count==0)_programs.Add(new("","","",true));
         _changing=true;_list.ItemsSource=null;_list.ItemsSource=_programs;
         _list.SelectedIndex=_programs.Count==0?-1:Math.Clamp(n,0,_programs.Count-1);
         _changing=false;LoadFields(_list.SelectedIndex);
@@ -99,7 +102,9 @@ internal sealed class PhotoShareWindow : Window
         {
             Commit();
             new PhotoShareSettings{MaxEdge=new[]{0,3840,1920,1280}[_size.SelectedIndex],AsJpeg=_jpeg.IsChecked==true,
-                RemoveGps=_gps.IsChecked==true,RemoveTags=_tags.IsChecked==true,Clipboard=_clipboard.IsChecked==true,Programs=_programs.ToList()}.Save();
+                RemoveGps=_gps.IsChecked==true,RemoveTags=_tags.IsChecked==true,Clipboard=_clipboard.IsChecked==true,Programs=_programs.Where(p=>
+                    !string.IsNullOrWhiteSpace(p.Name)||!string.IsNullOrWhiteSpace(p.ExecutablePath)||
+                    !string.IsNullOrWhiteSpace(p.Arguments)).ToList()}.Save();
             DialogResult=true;
         }
         catch(Exception ex){PcasaDialog.Show(this,ex.Message,"PCasa",MessageBoxButton.OK,MessageBoxImage.Warning);}

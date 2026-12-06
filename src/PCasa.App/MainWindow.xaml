@@ -1870,13 +1870,34 @@
                             <DockPanel>
                                 <DockPanel DockPanel.Dock="Top" Margin="0,0,0,4">
                                     <Button DockPanel.Dock="Right" Content="{loc:Tr Key='Schließen'}" MinWidth="76" Height="26" Click="CloseManualFaceReview_Click"/>
+                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="8,0">
+                                        <Button x:Name="ManualFaceConfirmSelected" Content="{loc:Tr Key='Übernehmen'}" IsEnabled="False" Click="ManualFaceConfirmSelected_Click" Margin="2,0"/>
+                                        <Button x:Name="ManualFaceAssignSelected" Content="{loc:Tr Key='Zuordnen'}" IsEnabled="False" Click="ManualFaceAssignSelected_Click" Margin="2,0"/>
+                                        <Button x:Name="ManualFaceIgnoreSelected" Content="{loc:Tr Key='Ignorieren'}" IsEnabled="False" Click="ManualFaceIgnoreSelected_Click" Margin="2,0"/>
+                                    </StackPanel>
+                                    <CheckBox x:Name="ManualFaceGroupToggle" DockPanel.Dock="Right" Content="{loc:Tr Key='Gruppieren'}" VerticalAlignment="Center" Margin="8,0" Checked="ManualFaceGroupToggle_Changed" Unchecked="ManualFaceGroupToggle_Changed"/>
                                     <TextBlock x:Name="ManualFaceReviewCount" VerticalAlignment="Center"/>
                                 </DockPanel>
                                 <ListBox x:Name="ManualFaceReviewList" Height="300" SelectionMode="Extended"
                                          ScrollViewer.HorizontalScrollBarVisibility="Auto" ScrollViewer.VerticalScrollBarVisibility="Disabled"
                                          ScrollViewer.CanContentScroll="True" VirtualizingPanel.IsVirtualizing="True"
                                          VirtualizingPanel.VirtualizationMode="Recycling"
+                                         VirtualizingPanel.IsVirtualizingWhenGrouping="True"
                                          SelectionChanged="ManualFaceSelection_Changed" MouseDoubleClick="ManualFaceReview_DoubleClick">
+                                    <ListBox.GroupStyle>
+                                        <GroupStyle>
+                                            <GroupStyle.Panel><ItemsPanelTemplate><VirtualizingStackPanel Orientation="Horizontal"/></ItemsPanelTemplate></GroupStyle.Panel>
+                                            <GroupStyle.HeaderTemplate>
+                                                <DataTemplate>
+                                                    <StackPanel Orientation="Horizontal" Margin="4,0,8,2">
+                                                        <TextBlock Text="{Binding Name.Label}" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                                                        <TextBlock Text="{Binding ItemCount, StringFormat=({0})}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                                        <Button Content="{loc:Tr Key='Gruppe auswählen'}" Click="SelectManualFaceGroup_Click" Padding="4,1"/>
+                                                    </StackPanel>
+                                                </DataTemplate>
+                                            </GroupStyle.HeaderTemplate>
+                                        </GroupStyle>
+                                    </ListBox.GroupStyle>
                                     <ListBox.ItemsPanel><ItemsPanelTemplate><VirtualizingStackPanel Orientation="Horizontal"/></ItemsPanelTemplate></ListBox.ItemsPanel>
                                     <ListBox.ItemTemplate>
                                         <DataTemplate>

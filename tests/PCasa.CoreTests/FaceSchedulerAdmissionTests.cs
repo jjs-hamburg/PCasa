@@ -142,7 +142,24 @@ internal static class FaceSchedulerAdmissionTests
         await jobs.EnqueueAsync(root,true,false);
         await jobs.EnqueueAsync(root,true,true);
         Check(inference.Calls==1,"No automatic or manual directory admission");
-        await jobs.EnqueueSelectedAsync(new[]{3L}).WaitAsync(TimeSpan.FromSeconds(15));
+        var backgroundStarted=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseBackground=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var background=scheduler.EnqueueAsync("test:selected-background",SchedulerPriority.Idle,async token=>
+        {
+            backgroundStarted.TrySetResult();
+            await releaseBackground.Task.WaitAsync(token);
+        },workKind:SchedulerWorkKind.CatalogScan);
+        await backgroundStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        try
+        {
+            string? selectedKey=null;
+            await jobs.EnqueueSelectedAsync(new[]{3L},accepted:(key,_)=>selectedKey=key).WaitAsync(TimeSpan.FromSeconds(15));
+            Check(selectedKey is not null&&scheduler.Snapshot().Any(x=>x.Key==selectedKey&&x.Priority==SchedulerPriority.ManualAction),
+                "Explicit selection retains P0 scheduler identity");
+            Check(!background.IsCompleted,"Selected P0 job overtakes running inventory");
+        }
+        finally{releaseBackground.TrySetResult();}
+        await background.WaitAsync(TimeSpan.FromSeconds(15));
         Check(inference.Calls==2&&ops.ImageFaces(1).Single()==confirmed,"Explicit selected photo works without policy and preserves prior result");
         using var connection=db.OpenConnection();using var query=connection.CreateCommand();
         query.CommandText="SELECT COUNT(*) FROM face_analysis";

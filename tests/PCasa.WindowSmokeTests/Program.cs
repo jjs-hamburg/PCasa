@@ -74,6 +74,20 @@ internal static class Program
 
             var app = new PCasa.App.App();
             app.InitializeComponent();
+            // The empty settings dialog must allow immediate first-program entry and browsing.
+            {
+                var shareType=typeof(MainWindow).Assembly.GetType("PCasa.App.PhotoShareWindow")!;
+                var share=(Window)Activator.CreateInstance(shareType,new PhotoShareSettings())!;
+                try
+                {
+                    var fields=System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic;
+                    if(shareType.GetField("_name",fields)!.GetValue(share) is not TextBox{IsEnabled:true}||
+                       shareType.GetField("_exe",fields)!.GetValue(share) is not TextBox{IsEnabled:true}||
+                       shareType.GetField("_select",fields)!.GetValue(share) is not Button{IsEnabled:true})
+                        throw new Exception("Empty share dialog prevents immediate entry or browsing.");
+                }
+                finally{share.Close();}
+            }
             window = new PCasa.App.MainWindow();
             window.Show();
             // A catalog folder can exist for ordering/navigation without

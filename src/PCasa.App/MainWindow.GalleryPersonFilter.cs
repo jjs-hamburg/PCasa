@@ -33,7 +33,10 @@ public partial class MainWindow
         if(dialog.GroupsChanged&&_sidebarMode=="Tags")await RefreshTagSidebarAsync();
     }
 
-    private async Task RunPersonGroupMutationAsync(Action<FacePersonOperations,CancellationToken> mutation)
+    private Task RunPersonGroupMutationAsync(Action<FacePersonOperations,CancellationToken> mutation)
+        =>RunPersonGroupMutationAsync(mutation,false);
+
+    private async Task RunPersonGroupMutationAsync(Action<FacePersonOperations,CancellationToken> mutation,bool deferFollowUp)
     {
         await _scheduler.EnqueueAsync("face:group:"+Guid.NewGuid().ToString("N"),
             SchedulerPriority.ManualAction,token=>
@@ -42,6 +45,11 @@ public partial class MainWindow
                 mutation(new FacePersonOperations(_database,tagConfirmed:true),token);
                 return Task.CompletedTask;
             });
+        if(!deferFollowUp)SchedulePersonGroupFollowUp();
+    }
+
+    private void SchedulePersonGroupFollowUp()
+    {
         if(!_shutdownStarted)
         {
             _=AdmitFaceRegroupAsync();

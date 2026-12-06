@@ -142,6 +142,10 @@ internal static class FacePersonOperationsTests
         Check(ops.SelectedFaces(new[]{1L,2L,4L},new[]{named},reviewOnly:true).Count==2&&
             ops.SelectedFaces(new[]{1L},new[]{named},reviewOnly:true).Count==0,
             "Direct photo assignment from review cannot target a confirmed face");
+        var manualScope=ops.SelectedFaces(new[]{1L,2L,3L,4L},Array.Empty<long>(),reviewOnly:true);
+        Check(manualScope.Count==3&&manualScope.All(f=>f.State==FaceAssignmentState.Automatic)&&
+            manualScope.Any(f=>f.PersonId==other.Id)&&manualScope.Count(f=>f.PersonId==named)==2,
+            "Manual selected-photo review contains only unresolved named and unknown faces");
         using(var c=db.OpenConnection())using(var cmd=c.CreateCommand())
         {
             cmd.CommandText="SELECT COUNT(*) FROM pending_tag_edits WHERE image_id=1 AND tag='Anna' AND desired_present=1";
