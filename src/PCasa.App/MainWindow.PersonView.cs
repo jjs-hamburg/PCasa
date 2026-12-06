@@ -441,11 +441,17 @@ public partial class MainWindow
         {
             base.OnRender(dc);
             if(_source is null||ActualWidth<=16||ActualHeight<=16)return;
+            const double frame=5;
             double reserve=shadowStrength=="Aus"?0:15;
-            var scale=Math.Min((ActualWidth-reserve)/_source.PixelWidth,(ActualHeight-reserve)/_source.PixelHeight);
+            var width=ActualWidth-reserve-2*frame;
+            var height=ActualHeight-reserve-2*frame;
+            if(width<=0||height<=0)return;
+            var scale=Math.Min(width/_source.PixelWidth,height/_source.PixelHeight);
             var w=_source.PixelWidth*scale;var h=_source.PixelHeight*scale;
             var rect=new Rect((ActualWidth-reserve-w)/2,(ActualHeight-reserve-h)/2,w,h);
-            PCasa.App.Controls.BrowseGallerySurface.DrawThumbnailShadow(dc,rect,shadowStrength);
+            var outer=new Rect(rect.X-frame,rect.Y-frame,rect.Width+2*frame,rect.Height+2*frame);
+            PCasa.App.Controls.BrowseGallerySurface.DrawThumbnailShadow(dc,outer,shadowStrength);
+            dc.DrawRectangle(Brushes.White,null,outer);
             dc.DrawImage(_source,rect);
         }
     }

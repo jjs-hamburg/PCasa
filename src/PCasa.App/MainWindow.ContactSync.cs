@@ -305,7 +305,12 @@ public partial class MainWindow
         finally{_contactSyncGate.Release();}
         if(!_shutdownStarted&&renamed&&_peopleRegister is not null)await _peopleRegister.RefreshAsync();
         if(refreshView&&!_shutdownStarted&&changed&&PersonOverviewTab.IsChecked==true&&_contactPanel?.Dirty!=true)
+        {
+            // Invalidate the previous view revision, including its portrait,
+            // rather than returning through the unchanged-ID/tab guard.
+            _personViewLoad?.Cancel();
             await RefreshPersonViewAsync();
+        }
     }
     // Once a valid remote snapshot is obtained, the local first import
     // belongs to the application, not the currently displayed view. Only
@@ -316,6 +321,11 @@ public partial class MainWindow
         {
             await SyncCardDavAsync(settings,false,_cardDavLifetime.Token,id,refreshView:false,
                 suppliedSnapshot:snapshot,firstReadOnly:true);
+            // After a verified local baseline, send pending local-only
+            // values (including an existing PCasa title photo) immediately.
+            // Never overwrite a nonempty conflicting remote PHOTO.
+            await SyncCardDavAsync(settings,false,_cardDavLifetime.Token,id,refreshView:false,
+                suppliedSnapshot:snapshot);
         }
         catch(OperationCanceledException)when(_cardDavLifetime.IsCancellationRequested){}
         catch(Exception ex){PCasaDiagnostics.Write("CardDAV.FirstCommit",new InvalidOperationException(ex.GetType().Name));}

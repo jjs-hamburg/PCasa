@@ -102,6 +102,20 @@ public sealed class SchedulerTaskOrderStore
                    previous_priority=CASE WHEN previous_priority IN (1,2)
                        THEN 0 ELSE previous_priority END
              WHERE priority_override IN (1,2) OR previous_priority IN (1,2);
+            -- Legacy Start Now ranks at Int64.MinValue permanently blocked
+            -- subsequently accepted P0 work, including after restart. Keep
+            -- the request and its saved previous placement, but put those
+            -- old requests behind the new acceptance-sequence P0 range.
+            -- Preserve relative order of multiple migrated promotions.
+            WITH legacy AS MATERIALIZED (
+                SELECT task_key, ROW_NUMBER() OVER(ORDER BY dispatch_order,task_key) AS n
+                FROM scheduler_task_order
+                WHERE promoted_now=1 AND dispatch_order < -8000000000000000000
+            )
+            UPDATE scheduler_task_order
+               SET dispatch_order=-1000000000000+
+                   (SELECT n FROM legacy WHERE legacy.task_key=scheduler_task_order.task_key)
+             WHERE task_key IN (SELECT task_key FROM legacy);
             """;
         cmd.ExecuteNonQuery();
     }
@@ -164,8 +178,9 @@ public sealed class SchedulerTaskOrderStore
     // as their user-defined order. The physical scanner cursor stays with
     // its existing owner; a pause is NOT a canceled or new scan request.
     // Explicit "Jetzt ausführen" is a one-time scheduler promotion,
-    // not a cloned task. A distinct durable rank outranks ordinary P0
-    // LIFO jobs; earlier promoted jobs shift behind the latest request.
+    // not a cloned task. Promotion is a new P0 acceptance in the same
+    // durable LIFO sequence, not a permanent super-priority. New manual
+    // decisions can therefore interrupt a promoted multi-hour scan.
     public long PromoteNow(string key)
     {
         using var db = _database.OpenConnection();
@@ -197,17 +212,7 @@ public sealed class SchedulerTaskOrderStore
                     : row.IsDBNull(1) ? null : row.GetInt32(1);
             }
         }
-        using (var shift = db.CreateCommand())
-        {
-            shift.Transaction = tx;
-            shift.CommandText = """
-                UPDATE scheduler_task_order
-                   SET dispatch_order=dispatch_order+1
-                 WHERE promoted_now=1
-                   AND dispatch_order < -8000000000000000000;
-                """;
-            shift.ExecuteNonQuery();
-        }
+        var order=-LocalDatabase.NextSchedulerAcceptanceSequence(db,tx);
         using (var cmd = db.CreateCommand())
         {
             cmd.Transaction = tx;
@@ -222,7 +227,7 @@ public sealed class SchedulerTaskOrderStore
                     updated_utc=$now;
                 """;
             cmd.Parameters.AddWithValue("$key", key);
-            cmd.Parameters.AddWithValue("$rank", long.MinValue + 1);
+            cmd.Parameters.AddWithValue("$rank", order);
             cmd.Parameters.AddWithValue("$priorOrder",
                 (object?)previousOrder ?? DBNull.Value);
             cmd.Parameters.AddWithValue("$priorPriority",
@@ -231,7 +236,7 @@ public sealed class SchedulerTaskOrderStore
             cmd.ExecuteNonQuery();
         }
         tx.Commit();
-        return long.MinValue + 1;
+        return order;
     }
 
     public bool ClearPromotion(string key)

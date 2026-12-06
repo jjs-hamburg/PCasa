@@ -90,6 +90,7 @@ internal static class FaceSchedulerAdmissionTests
             Check(Convert.ToInt32(cmd.ExecuteScalar())==0,"Disable purges failures even without an analysis receipt");
         }
         await SelectedOnlyUpgrade(parent);
+        await PromotedScanDoesNotBlockLaterP0(parent);
     }
 
     private static async Task SelectedOnlyUpgrade(string parent)
@@ -190,6 +191,67 @@ internal static class FaceSchedulerAdmissionTests
         using var connection=db.OpenConnection();using var query=connection.CreateCommand();
         query.CommandText="SELECT COUNT(*) FROM face_analysis";
         Check(Convert.ToInt32(query.ExecuteScalar())==3,"Zero-face receipts retained for both explicit requests");
+    }
+
+    private static async Task PromotedScanDoesNotBlockLaterP0(string parent)
+    {
+        var db=new LocalDatabase(Path.Combine(parent,"face-promotion.db"));db.Initialize();
+        var journal=new DurablePackageJournal(db);
+        var orderStore=new SchedulerTaskOrderStore(db);
+        journal.Put("scan:legacy-promoted","test-scan","{}",SchedulerPriority.ManualAction,SchedulerWorkKind.CatalogScan);
+        orderStore.PromoteNow("scan:legacy-promoted");
+        // Recreate the exact legacy special rank persisted by Alpha.128.
+        using(var c=db.OpenConnection())using(var cmd=c.CreateCommand())
+        {
+            cmd.CommandText="UPDATE scheduler_task_order SET dispatch_order=-9223372036854775807 WHERE task_key='scan:legacy-promoted'";
+            cmd.ExecuteNonQuery();
+        }
+        var pending=journal.Put("face:restored","test-face","{}",SchedulerPriority.ManualAction,SchedulerWorkKind.CatalogScan);
+        await using var scheduler=new PCasaScheduler();
+        scheduler.EnableDurablePackages(db);
+        Check(orderStore.ReadAll()["scan:legacy-promoted"].Order>pending.QueueOrder,
+            "Legacy promoted scan migrated behind accepted P0 without losing its identity");
+        var first=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var scanStarted=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var order=new System.Collections.Concurrent.ConcurrentQueue<string>();
+        scheduler.RegisterDurablePackageType("test-scan",(key,payload)=>
+        {
+            var package=new SchedulerTaskPackage(key);
+            package.AddStep(async token=>
+            {
+                order.Enqueue("scan");
+                scanStarted.TrySetResult();
+                await release.Task.WaitAsync(token);
+            });
+            return package;
+        });
+        scheduler.RegisterDurablePackageType("test-face",(key,payload)=>
+        {
+            var package=new SchedulerTaskPackage(key);
+            package.AddStep(token=>{order.Enqueue(key);first.TrySetResult();return Task.CompletedTask;});
+            return package;
+        });
+        var completions=new List<Task>();
+        try
+        {
+            Check(scheduler.RecoverDurablePackages((_,task)=>completions.Add(task)).Count==0,
+                "Restore both original identities");
+            await first.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            await scanStarted.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            Check(order.TryPeek(out var head)&&head=="face:restored","Restored face runs before legacy promoted scan");
+            Check(scheduler.PromoteTaskNow("scan:legacy-promoted"),"Explicit Start Now retains same scan identity");
+            await scheduler.EnqueueDurableRecipeAsync("face:new","test-face","{}",SchedulerPriority.ManualAction,
+                SchedulerWorkKind.CatalogScan).WaitAsync(TimeSpan.FromSeconds(15));
+            Check(order.Contains("face:new")&&!release.Task.IsCompleted,"New face analysis interrupts promoted P0 scan");
+            int commits=0;
+            await FaceDecisionCommitter.CommitAsync(scheduler,db,(_,_)=>Interlocked.Increment(ref commits))
+                .WaitAsync(TimeSpan.FromSeconds(15));
+            Check(commits==1,"New manual decision interrupts promoted P0 scan once");
+        }
+        finally{release.TrySetResult();}
+        await Task.WhenAll(completions).WaitAsync(TimeSpan.FromSeconds(15));
+        Check(!orderStore.ReadAll().ContainsKey("scan:legacy-promoted"),"Completed promotion restored previous order");
     }
 
     private sealed class Fake:IFaceInference
