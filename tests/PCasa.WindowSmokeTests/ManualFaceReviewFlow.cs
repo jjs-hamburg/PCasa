@@ -47,7 +47,7 @@ internal static class ManualFaceReviewFlow
             Pump(main);
             if(list.SelectionMode!=SelectionMode.Extended||actions.Children.OfType<Button>().Count()!=5)
                 throw new Exception("One extended selection and one shared action bar required.");
-            if(main.FindName("FolderSidebarPanel") is FrameworkElement folder&&folder.IsVisible)
+            if(main.FindName("FolderSidebarPanel") is FrameworkElement sidebar&&sidebar.IsVisible)
                 throw new Exception("Face workspace must hide folder sidebar.");
             fileSelection.Clear();fileSelection.Add(42);
             list.SelectedItems.Add(rows[0]);list.SelectedItems.Add(rows[1]);
