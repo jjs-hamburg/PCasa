@@ -43,9 +43,14 @@ public sealed class FaceReviewWrapPanel : VirtualizingPanel, IScrollInfo
         if(changed)ScrollOwner?.InvalidateScrollInfo();
         int first=Math.Min(count,Math.Max(0,((int)Math.Floor(_offset/_cellHeight)-1)*_columns));
         int end=Math.Min(count,((int)Math.Ceiling((_offset+height)/_cellHeight)+1)*_columns);
+        // WPF connects the generator lazily on the FIRST access to
+        // InternalChildren. Capture the collection before the generator;
+        // otherwise the initial layout retains a null generator reference.
+        var children=InternalChildren;
         var gen=ItemContainerGenerator;
+        if(gen is null)return new Size(width,height);
         // Remove in reverse generator order to keep indices stable.
-        for(int i=InternalChildren.Count-1;i>=0;i--)
+        for(int i=children.Count-1;i>=0;i--)
         {
             var pos=new GeneratorPosition(i,0);
             int index=gen.IndexFromGeneratorPosition(pos);
@@ -75,12 +80,14 @@ public sealed class FaceReviewWrapPanel : VirtualizingPanel, IScrollInfo
     }
     protected override Size ArrangeOverride(Size finalSize)
     {
+        var children=InternalChildren;
         var gen=ItemContainerGenerator;
-        for(int i=0;i<InternalChildren.Count;i++)
+        if(gen is null)return finalSize;
+        for(int i=0;i<children.Count;i++)
         {
             int index=gen.IndexFromGeneratorPosition(new GeneratorPosition(i,0));
             if(index<0)continue;
-            InternalChildren[i].Arrange(new Rect((index%_columns)*_cellWidth,
+            children[i].Arrange(new Rect((index%_columns)*_cellWidth,
                 (index/_columns)*_cellHeight-_offset,_cellWidth,_cellHeight));
         }
         return finalSize;
