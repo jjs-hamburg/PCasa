@@ -74,10 +74,13 @@ internal static class Program
 
             var app = new PCasa.App.App();
             app.InitializeComponent();
+            window = new PCasa.App.MainWindow();
+            window.Show();
             // The empty settings dialog must allow immediate first-program entry and browsing.
             {
                 var shareType=typeof(MainWindow).Assembly.GetType("PCasa.App.PhotoShareWindow")!;
                 var share=(Window)Activator.CreateInstance(shareType,new PhotoShareSettings())!;
+                share.Owner=window;
                 try
                 {
                     var fields=System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic;
@@ -88,8 +91,7 @@ internal static class Program
                 }
                 finally{share.Close();}
             }
-            window = new PCasa.App.MainWindow();
-            window.Show();
+
             // A catalog folder can exist for ordering/navigation without
             // creating a local database thumbnail read for a hidden row.
             {
