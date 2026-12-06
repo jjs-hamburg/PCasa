@@ -393,6 +393,33 @@ public sealed class DurablePackageJournal
         return cmd.ExecuteNonQuery() == 1;
     }
 
+    // Alpha.132: older live transfer admissions carried no face-workspace
+    // provenance. Preserve all pending recipes and receipts but require
+    // explicit resume of these pre-upgrade transfers. Do not touch files.
+    private const string LegacyTransferSafetyHold="gallery-transfer-alpha132-safety-hold";
+    public int HoldLegacyGalleryTransfersOnce()
+    {
+        using var db=_database.OpenConnection();
+        using var tx=db.BeginTransaction();
+        using var cmd=db.CreateCommand();
+        cmd.Transaction=tx;
+        cmd.CommandText="INSERT OR IGNORE INTO catalog_migrations(migration_key) VALUES($marker);";
+        cmd.Parameters.AddWithValue("$marker",LegacyTransferSafetyHold);
+        if(cmd.ExecuteNonQuery()==0){tx.Commit();return 0;}
+        cmd.CommandText="""
+            UPDATE scheduler_packages
+               SET state='paused',error=$marker,retry_after_utc=NULL,updated_utc=$now
+             WHERE package_type='gallery-transfer-v1'
+               AND state IN ('queued','running','deferred','paused');
+            """;
+        cmd.Parameters.AddWithValue("$now",DateTime.UtcNow.ToString("O"));
+        int count=cmd.ExecuteNonQuery();
+        tx.Commit();
+        if(count>0)PCasaDiagnostics.WriteMessage("FileOperation.LegacySafetyHold",
+            $"Held {count} pre-upgrade transfers for explicit Task Manager review; receipts preserved.");
+        return count;
+    }
+
     // Alpha.63: an ordinary manual hold lasts for this application session.
     // Recovery preserves the original key, queue position, recipe and cursor.
     public void ReleaseStartupPauses()
@@ -402,8 +429,10 @@ public sealed class DurablePackageJournal
         cmd.CommandText = """
             UPDATE scheduler_packages
                SET state='queued',error=NULL,retry_after_utc=NULL,updated_utc=$now
-             WHERE state='paused';
+             WHERE state='paused'
+               AND NOT (package_type='gallery-transfer-v1' AND COALESCE(error,'')=$safetyHold);
             """;
+        cmd.Parameters.AddWithValue("$safetyHold",LegacyTransferSafetyHold);
         cmd.Parameters.AddWithValue("$now", DateTime.UtcNow.ToString("O"));
         cmd.ExecuteNonQuery();
     }

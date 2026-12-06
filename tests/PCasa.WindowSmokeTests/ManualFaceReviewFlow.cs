@@ -71,6 +71,14 @@ internal static class ManualFaceReviewFlow
                 Directory.GetFiles(folder).Length!=1||!File.ReadAllBytes(source).SequenceEqual(new byte[]{1,2,3,4}))
                 throw new Exception("Face selection created a file operation or changed the source.");
             toggle.IsChecked=true;Pump(main);
+            // The virtual panel must visibly separate existing groups, not
+            // merely reorder a flat list of identical-looking tiles.
+            var slots=(int[])typeof(FaceReviewWrapPanel)
+                .GetMethod("BuildGroupedSlots",BindingFlags.Static|BindingFlags.NonPublic)!
+                .Invoke(null,new object[]{new long?[]{123,123,null,124,124,null},4})!;
+            if(!slots.SequenceEqual(new[]{0,1,4,8,9,12})||
+                list.Items.Cast<MainWindow.ManualFaceReviewRow>().Any(row=>!row.Grouped))
+                throw new Exception("Grouped face layout does not separate identities.");
             if(!list.Items.Cast<object>().SequenceEqual(new object[]{rows[0],rows[2],rows[1]})||
                 list.SelectedItems.Count!=2||!list.SelectedItems.Contains(rows[0])||!list.SelectedItems.Contains(rows[1]))
                 throw new Exception("Grouping must preserve the cross-group selection.");
@@ -79,6 +87,12 @@ internal static class ManualFaceReviewFlow
                 throw new Exception("Shared action does not target selected faces.");
             list.SelectAll();
             if(list.SelectedItems.Count!=3)throw new Exception("Select all must include all faces.");
+            if(!fileSelection.SetEquals(new[]{42L}))
+                throw new Exception("Group selection changed the file-operation selection.");
+            toggle.IsChecked=false;Pump(main);
+            if(list.Items.Cast<MainWindow.ManualFaceReviewRow>().Any(row=>row.Grouped)||
+                list.SelectedItems.Count!=3)
+                throw new Exception("Ungrouping must restore the flat layout and preserve selection.");
             list.UnselectAll();
             if(assign.IsEnabled)throw new Exception("No selection must disable actions.");
         }

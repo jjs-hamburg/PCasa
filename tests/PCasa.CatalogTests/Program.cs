@@ -74,6 +74,8 @@ internal static class Program
         Run("Durable scheduler journal preserves original priority and LIFO order", DurableSchedulerPrioritySurvivesRestart, failures);
         Run("Durable package resumes saved step after process restart", DurableSchedulerCursorSurvivesRestart, failures);
         Run("Durable gallery transfer receipt survives restart and rejects changed identity", DurableGalleryTransferReceiptSurvivesRestart, failures);
+        Run("Legacy gallery transfers remain held across restart until explicitly resumed",
+            LegacyGalleryTransferSafetyHold, failures);
         Run("Old startup transfer probes are retired without erasing unresolved file intentions",
             LegacyTransferProbesDoNotReplayOnStartup, failures);
         Run("Deferred P0 retry frees scans and restarts at its original priority", DurableTransferRetryPreservesPriority, failures);
@@ -1289,6 +1291,45 @@ internal static class Program
         if (new DurableGalleryTransferJournal(database)
             .MovedImageIds(key).SetEquals(new[] { 17L }) == false)
             throw new Exception("Committed move identity was lost.");
+    }
+
+    private static void LegacyGalleryTransferSafetyHold()
+    {
+        using var sandbox=new Sandbox();
+        var (database,_,_)=sandbox.Prepare();
+        var journal=new DurablePackageJournal(database);
+        const string key="gallery:file-transfer:legacy";
+        const string payload="{\"Sources\":[\"source.jpg\"],\"Destination\":\"target\",\"Move\":false}";
+        journal.Put(key,"gallery-transfer-v1",payload,SchedulerPriority.ManualAction,SchedulerWorkKind.Catalog);
+        journal.SetState(key,"running",3);
+        journal.Put("tags:unrelated","tag-edit-v2","{}",SchedulerPriority.ManualAction,SchedulerWorkKind.Catalog);
+        journal.Put("gallery:file-transfer:finished","gallery-transfer-v1",payload,SchedulerPriority.ManualAction,SchedulerWorkKind.Catalog);
+        journal.SetState("gallery:file-transfer:finished","completed",4);
+        var receipts=new DurableGalleryTransferJournal(database);
+        var receipt=new GalleryTransferReceipt(@"C:\photos\source.jpg",@"C:\photos\source-Kopie.jpg",
+            false,false,42,null,null,null,"planned");
+        receipts.Prepare(key,0,receipt);
+        if(journal.HoldLegacyGalleryTransfersOnce()!=1)
+            throw new Exception("Safety migration did not hold exactly the unfinished transfer.");
+        journal.ReleaseStartupPauses();
+        var held=journal.Pending().Single(p=>p.Key==key);
+        if(held.State!="paused"||held.CompletedSteps!=3||held.Payload!=payload||
+           receipts.Get(key,0)?.Destination!=receipt.Destination||
+           journal.Pending().Single(p=>p.Key=="tags:unrelated").State!="queued")
+            throw new Exception("Legacy hold lost a cursor/receipt or blocked unrelated work.");
+        var reopened=new DurablePackageJournal(new LocalDatabase(database.DatabasePath));
+        if(reopened.HoldLegacyGalleryTransfersOnce()!=0)
+            throw new Exception("Safety migration ran more than once.");
+        reopened.ReleaseStartupPauses();
+        if(reopened.Pending().Single(p=>p.Key==key).State!="paused")
+            throw new Exception("Startup released an unverified legacy transfer.");
+        var resumed=reopened.ResumePaused(key);
+        if(resumed is null||resumed.State!="queued"||resumed.CompletedSteps!=3)
+            throw new Exception("Explicit resume did not retain the checkpoint.");
+        reopened.Put("gallery:file-transfer:new","gallery-transfer-v1",payload,SchedulerPriority.ManualAction,SchedulerWorkKind.Catalog);
+        if(reopened.HoldLegacyGalleryTransfersOnce()!=0||
+           reopened.Pending().Single(p=>p.Key=="gallery:file-transfer:new").State!="queued")
+            throw new Exception("New transfers were unexpectedly held by the migration.");
     }
 
     private static void LegacyTransferProbesDoNotReplayOnStartup()

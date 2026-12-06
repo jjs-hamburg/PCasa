@@ -17,6 +17,45 @@ public sealed class FaceReviewWrapPanel : VirtualizingPanel, IScrollInfo
     private double _extent,_viewport,_width,_offset;
     private double _cellWidth=144,_cellHeight=166;
     private int _columns=1;
+    private int[]? _groupSlots;
+    private int _layoutCount=-1,_layoutColumns;
+    private bool _layoutGrouped;
+
+    // Preserve the single flat ListBox selection and its virtualization.
+    // Known identity runs start on a fresh row and finish before the next
+    // group. Single observations may share rows: do not waste a row per
+    // ungrouped face. Slots are strictly ascending and cached across scrolls.
+    private static int[] BuildGroupedSlots(long?[] identities,int columns)
+    {
+        var slots=new int[identities.Length];
+        int slot=0;
+        for(int i=0;i<identities.Length;)
+        {
+            int end=i+1;
+            if(identities[i].HasValue)
+                while(end<identities.Length&&identities[end]==identities[i])end++;
+            bool multiple=end-i>1;
+            if(multiple&&slot%columns!=0)slot+=columns-slot%columns;
+            for(;i<end;i++)slots[i]=slot++;
+            if(multiple&&slot%columns!=0)slot+=columns-slot%columns;
+        }
+        return slots;
+    }
+    private void EnsureGroupSlots(ItemsControl owner,int count)
+    {
+        bool grouped=count>0&&owner.Items[0] is MainWindow.ManualFaceReviewRow{Grouped:true};
+        if(_layoutCount==count&&_layoutColumns==_columns&&_layoutGrouped==grouped)return;
+        _layoutCount=count;_layoutColumns=_columns;_layoutGrouped=grouped;
+        _groupSlots=grouped?BuildGroupedSlots(owner.Items.Cast<object>().Select(item=>
+            item is MainWindow.ManualFaceReviewRow row?row.Face.PersonId:null).ToArray(),_columns):null;
+    }
+    private int Slot(int index)=>_groupSlots is not null&&index>=0&&index<_groupSlots.Length?_groupSlots[index]:index;
+    private int FirstIndexAtSlot(int slot,int count)
+    {
+        if(_groupSlots is null)return Math.Clamp(slot,0,count);
+        int found=Array.BinarySearch(_groupSlots,slot);
+        return found>=0?found:~found;
+    }
     public bool CanVerticallyScroll {get;set;}=true;
     public bool CanHorizontallyScroll {get;set;}
     public double ExtentWidth=>_width;
@@ -36,13 +75,14 @@ public sealed class FaceReviewWrapPanel : VirtualizingPanel, IScrollInfo
         var cell=Math.Clamp(double.IsFinite(TileSize)?TileSize:132,64,300);
         _cellWidth=Math.Min(width,cell+12);_cellHeight=cell+34;
         _columns=Math.Max(1,(int)Math.Floor(width/_cellWidth));
-        double extent=Math.Ceiling(count/(double)_columns)*_cellHeight;
+        EnsureGroupSlots(owner,count);
+        double extent=count==0?0:((Slot(count-1)/_columns)+1)*_cellHeight;
         double offset=Math.Clamp(_offset,0,Math.Max(0,extent-height));
         bool changed=_width!=width||_viewport!=height||_extent!=extent||_offset!=offset;
         _width=width;_viewport=height;_extent=extent;_offset=offset;
         if(changed)ScrollOwner?.InvalidateScrollInfo();
-        int first=Math.Min(count,Math.Max(0,((int)Math.Floor(_offset/_cellHeight)-1)*_columns));
-        int end=Math.Min(count,((int)Math.Ceiling((_offset+height)/_cellHeight)+1)*_columns);
+        int first=FirstIndexAtSlot(Math.Max(0,((int)Math.Floor(_offset/_cellHeight)-1)*_columns),count);
+        int end=FirstIndexAtSlot(((int)Math.Ceiling((_offset+height)/_cellHeight)+1)*_columns,count);
         // WPF connects the generator lazily on the FIRST access to
         // InternalChildren. Capture the collection before the generator;
         // otherwise the initial layout retains a null generator reference.
@@ -87,14 +127,16 @@ public sealed class FaceReviewWrapPanel : VirtualizingPanel, IScrollInfo
         {
             int index=gen.IndexFromGeneratorPosition(new GeneratorPosition(i,0));
             if(index<0)continue;
-            children[i].Arrange(new Rect((index%_columns)*_cellWidth,
-                (index/_columns)*_cellHeight-_offset,_cellWidth,_cellHeight));
+            int slot=Slot(index);
+            children[i].Arrange(new Rect((slot%_columns)*_cellWidth,
+                (slot/_columns)*_cellHeight-_offset,_cellWidth,_cellHeight));
         }
         return finalSize;
     }
     protected override void OnItemsChanged(object sender,ItemsChangedEventArgs args)
     {
         base.OnItemsChanged(sender,args);
+        _layoutCount=-1;_groupSlots=null;
         if(args.Action==System.Collections.Specialized.NotifyCollectionChangedAction.Reset)
         {
             if(InternalChildren.Count>0)RemoveInternalChildRange(0,InternalChildren.Count);
@@ -112,7 +154,7 @@ public sealed class FaceReviewWrapPanel : VirtualizingPanel, IScrollInfo
     }
     protected override void BringIndexIntoView(int index)
     {
-        double top=(index/_columns)*_cellHeight;
+        double top=(Slot(index)/_columns)*_cellHeight;
         if(top<_offset)SetVerticalOffset(top);
         else if(top+_cellHeight>_offset+_viewport)SetVerticalOffset(top+_cellHeight-_viewport);
     }
@@ -124,7 +166,8 @@ public sealed class FaceReviewWrapPanel : VirtualizingPanel, IScrollInfo
         int index=container is null?-1:owner.ItemContainerGenerator.IndexFromContainer(container);
         if(index<0)return rectangle;
         BringIndexIntoView(index);
-        return new Rect((index%_columns)*_cellWidth,(index/_columns)*_cellHeight-_offset,_cellWidth,_cellHeight);
+        int slot=Slot(index);
+        return new Rect((slot%_columns)*_cellWidth,(slot/_columns)*_cellHeight-_offset,_cellWidth,_cellHeight);
     }
     public void SetVerticalOffset(double offset)
     {

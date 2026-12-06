@@ -51,6 +51,8 @@ public partial class MainWindow
         public bool CanConfirm=>!Ignored&&Face.PersonId.HasValue&&(Correction||Face.State==FaceAssignmentState.Automatic)&&Name!="?";
         public bool CanReject=>Correction&&!Ignored&&Face.PersonId.HasValue&&Name!="?";
         public string Label=>Name;
+        // Presentation only; face identity and action selection are unchanged.
+        public bool Grouped {get;set;}
     }
 
     private void PublishManualFaceRows(ManualFaceReviewRow[] rows,bool resetSelection=false)
@@ -71,6 +73,7 @@ public partial class MainWindow
             var displayed=ManualFaceGroupToggle.IsChecked==true
                 ?rows.GroupBy(r=>(r.Face.PersonId,Singleton:r.Face.PersonId.HasValue?0:r.Face.Id))
                     .SelectMany(g=>g).ToArray():rows;
+            foreach(var row in displayed)row.Grouped=ManualFaceGroupToggle.IsChecked==true;
             ManualFaceReviewList.ItemsSource=displayed;
             if(displayed.Length>0&&displayed.All(r=>previous.Contains(r.Face.Id)))ManualFaceReviewList.SelectAll();
             else foreach(var row in displayed.Where(r=>previous.Contains(r.Face.Id)))ManualFaceReviewList.SelectedItems.Add(row);

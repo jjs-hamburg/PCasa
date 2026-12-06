@@ -64,6 +64,8 @@ public partial class MainWindow : Window
         // before scheduler recovery can start any original-file write.
         _originalWriteFailures = new OriginalWriteFailureRepository(_database);
         _durableGalleryTransfers = new DurableGalleryTransferJournal(_database);
+        // Fence legacy transfers before scheduler startup can replay them.
+        new DurablePackageJournal(_database).HoldLegacyGalleryTransfersOnce();
         _scheduler.EnableDurablePackages(_database);
         _durableGalleryTransfers.PruneCompleted();
         _scheduler.RegisterDurablePackageType("tag-recovery-v1", BuildTagRecoveryPackage);
