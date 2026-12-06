@@ -572,6 +572,47 @@ internal static class TagFlow
                 throw new Exception("Leaving tag search did not restore photo position.");
             Console.WriteLine("PASS: Clearing live search restores original parent selection and photo anchor.");
 
+            // Exact selected folder B has no 'roma' hits. Search must not
+            // jump to the first gallery folder A; preserve its empty section
+            // and then restore B when the query is cleared.
+            albumBItem.IsSelected=true;
+            Until(window,()=>ReferenceEquals(tree.SelectedItem,albumBItem)&&
+                surface.GetFolderIdAtOffset(scroller.VerticalOffset+4)==b.Id,
+                "Could not navigate to B before selected-folder search test.");
+            search.Text="roma";
+            Until(window,()=>status.Text.Contains("Bilder mit Tags: roma",StringComparison.OrdinalIgnoreCase)&&
+                surface.EmptyNavigationFolderId==b.Id,
+                "Search with no hits in selected folder failed to retain B.");
+            if(!ReferenceEquals(tree.SelectedItem,albumBItem))
+                throw new Exception("Search replaced the selected folder with an unrelated folder.");
+            search.Clear();
+            Until(window,()=>!status.Text.Contains("Bilder mit Tags:",StringComparison.OrdinalIgnoreCase)&&
+                ReferenceEquals(tree.SelectedItem,albumBItem)&&
+                surface.GetFolderIdAtOffset(scroller.VerticalOffset+4)==b.Id,
+                "Clearing search jumped from selected B to a different folder.");
+            var changePropertyFilter=typeof(PCasa.App.MainWindow).GetMethod(
+                "ChangeGalleryAttributeFilterAsync",System.Reflection.BindingFlags.Instance|
+                System.Reflection.BindingFlags.NonPublic)!;
+            var videoFilter=(Task)changePropertyFilter.Invoke(window,new object[]{"Video",false,true})!;
+            Until(window,()=>videoFilter.IsCompleted,"Video filter did not finish.");
+            videoFilter.GetAwaiter().GetResult();
+            if(surface.EmptyNavigationFolderId!=b.Id||!ReferenceEquals(tree.SelectedItem,albumBItem))
+                throw new Exception("Property filter did not preserve the selected empty B section.");
+            var clearPropertyFilter=(Task)changePropertyFilter.Invoke(window,new object[]{"None",false,true})!;
+            Until(window,()=>clearPropertyFilter.IsCompleted&&
+                surface.GetFolderIdAtOffset(scroller.VerticalOffset+4)==b.Id,
+                "Clearing property filter jumped to a nonselected folder.");
+            clearPropertyFilter.GetAwaiter().GetResult();
+            if(!ReferenceEquals(tree.SelectedItem,albumBItem))
+                throw new Exception("Clearing a property filter changed the tree selection.");
+            monitoredRootItem.IsSelected=true;
+            Until(window,()=>ReferenceEquals(tree.SelectedItem,monitoredRootItem),
+                "Could not return to parent selection after selected-folder regression.");
+            scroller.ScrollToVerticalOffset(restoredOffset);
+            Until(window,()=>Math.Abs(scroller.VerticalOffset-restoredOffset)<=3,
+                "Could not restore pre-regression gallery position.");
+            Console.WriteLine("PASS: Search and property filters keep the selected non-first album even with zero matches.");
+
             // Regression: Appearance is presentation only. Toggling caption
             // visibility changes row geometry, but must NOT move the current
             // image anchor, focused image, selection or appearanceSelected folder.

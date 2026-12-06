@@ -198,7 +198,9 @@ public partial class MainWindow
         // Capture BEFORE replacing the projection. Never use ScrollToTop()
         // for a property-filter change; the previous image's identity owns
         // the focal point even if the user has not selected it.
-        var before = CaptureGalleryAnchor();
+        var filterNavigation=CaptureFilterNavigation();
+        var navigationVersion=_explicitGalleryNavigationVersion;
+        var before = filterNavigation.ImageAnchor;
         var originalFolder = BrowseSurface.GetFolderIdAtOffset(
             BrowseScrollViewer.VerticalOffset + 4);
         var originalOffset = BrowseScrollViewer.VerticalOffset;
@@ -210,6 +212,7 @@ public partial class MainWindow
         SyncGalleryAttributeFilterUi();
         SaveAppearance();
         if (!_browseInitialized || _browsePageCache is null) return;
+        _filterNavigationPublications++;
         try
         {
             if (_scanGalleryPublicationDeferred)
@@ -228,7 +231,15 @@ public partial class MainWindow
             }
 
             if (Dispatcher.HasShutdownStarted ||
-                change != _attributeFilterChangeVersion) return;
+                change != _attributeFilterChangeVersion ||
+                navigationVersion!=_explicitGalleryNavigationVersion) return;
+
+            if(!_peopleWorkspace&&_manualFaceReviewImages is null&&
+                filterNavigation.SelectedTreePath is not null)
+            {
+                RestoreSelectedFilterFolder(filterNavigation);
+                return;
+            }
 
             var targetImage = NearestPropertyFilterImage(
                 _browseIndex, _displayedBrowseIndex,
@@ -254,6 +265,7 @@ public partial class MainWindow
             PCasaDiagnostics.Write("Gallery.AttributeFilter", ex);
             StatusText.Text = UiLanguage.T("Eigenschaftsfilter fehlgeschlagen");
         }
+        finally{_filterNavigationPublications--;}
     }
 
     // Navigation uses ONLY the visible folder sections from the SAME

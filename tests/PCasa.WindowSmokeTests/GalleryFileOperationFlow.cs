@@ -503,12 +503,23 @@ internal static class GalleryFileOperationFlow
                 ?? throw new Exception("Missing right-click versus right-drag threshold.");
             bool IsDrag(Point from, Point to) =>
                 (bool)threshold.Invoke(null, [from, to])!;
-            var dx = SystemParameters.MinimumHorizontalDragDistance;
-            var dy = SystemParameters.MinimumVerticalDragDistance;
-            if (IsDrag(new Point(0, 0), new Point(dx / 2, dy / 2)) ||
+            var dx = Math.Max(20,SystemParameters.MinimumHorizontalDragDistance);
+            var dy = Math.Max(20,SystemParameters.MinimumVerticalDragDistance);
+            if (IsDrag(new Point(0, 0),new Point(4,4)) ||
+                IsDrag(new Point(0, 0), new Point(dx / 2, dy / 2)) ||
                 !IsDrag(new Point(0, 0), new Point(dx, 0)) ||
                 !IsDrag(new Point(0, 0), new Point(0, dy)))
                 throw new Exception("Right-button gesture cannot distinguish menu click from drag.");
+            var eligibleDropFiles=typeof(PCasa.App.MainWindow).GetMethod(
+                "FilesOutsideDropDestination",BindingFlags.NonPublic|BindingFlags.Static)!;
+            var sourceFolder=Path.GetDirectoryName(original)!;
+            var otherFile=Path.Combine(sourceFolder,"other","test.jpg");
+            string[] Eligible(string[] files,string target)=>
+                (string[])eligibleDropFiles.Invoke(null,new object[]{files,target})!;
+            if(Eligible(new[]{original},sourceFolder+Path.DirectorySeparatorChar).Length!=0||
+               !Eligible(new[]{original,otherFile},sourceFolder).SequenceEqual(new[]{otherFile})||
+               !Eligible(new[]{original},Path.GetDirectoryName(otherFile)!).SequenceEqual(new[]{original}))
+                throw new Exception("Same-folder drag may duplicate or mixed-folder drag lost valid inputs.");
             var choice = typeof(PCasa.App.MainWindow).GetMethod(
                 "RightDragNeedsChoice", BindingFlags.NonPublic | BindingFlags.Static)
                 ?? throw new Exception("Right-drop choice decision is missing.");

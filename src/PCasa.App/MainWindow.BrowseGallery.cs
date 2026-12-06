@@ -2041,7 +2041,7 @@ public partial class MainWindow
         // the user's folder-tree focus. They change gallery geometry,
         // not the selected source folder.
         if (e.VerticalChange == 0 || _pendingGalleryAnchor is not null ||
-            _restoringGalleryLayoutAnchor)
+            _restoringGalleryLayoutAnchor || PublishingFilterNavigation)
         {
             return;
         }

@@ -1,4 +1,5 @@
 using System.Windows.Threading;
+using System.Windows.Controls;
 using PCasa.App.Services;
 
 namespace PCasa.App;
@@ -9,6 +10,51 @@ public partial class MainWindow
     private (long ImageId, double RelativeY)? _pendingGalleryAnchor;
     private GallerySearchNavigationSession _tagSearchNavigation = new();
     private bool _restoringGalleryLayoutAnchor;
+    // Overlapping dispatcher awaits may finish out of order. Use a scope
+    // counter rather than restoring an obsolete previous boolean.
+    private int _filterNavigationPublications;
+    private bool PublishingFilterNavigation => _filterNavigationPublications>0;
+    private TreeView SelectedGalleryNavigationTree => _appearance.FlatFolderView?FlatFoldersTree:FoldersTree;
+
+    private GallerySearchNavigationSession.Snapshot CaptureFilterNavigation()
+        => new(CaptureGalleryAnchor(),_activePhotoFolderId,
+            (SelectedGalleryNavigationTree.SelectedItem as TreeViewItem)?.Tag is FolderTreeTag selected
+                ?selected.FullPath:null);
+
+    // Selected tree identity is authoritative, not the current viewport,
+    // which WPF may temporarily clamp to zero on a projection replacement.
+    // Parent nodes can own any descendant, exact photo folders only their
+    // own section. Never expand a tree branch just to restore an anchor.
+    private bool RestoreSelectedFilterFolder(GallerySearchNavigationSession.Snapshot snapshot)
+    {
+        if(snapshot.SelectedTreePath is not string path||
+           (SelectedGalleryNavigationTree.SelectedItem as TreeViewItem)?.Tag is not FolderTreeTag tag||
+           !string.Equals(tag.FullPath,path,StringComparison.OrdinalIgnoreCase))return false;
+        long? anchorFolder=snapshot.ImageAnchor is { } anchor
+            ?_displayedBrowseIndex.FirstOrDefault(image=>image.ImageId==anchor.ImageId)?.PhotoFolderId:null;
+        bool Belongs(long id)=>tag.PhotoFolderId is long exact?exact==id:
+            _photoFolders.Any(folder=>folder.Id==id&&FolderExclusionRules.IsAtOrBelow(folder.LocalPath,path));
+        if(snapshot.ImageAnchor is { } previous&&anchorFolder is long owner&&Belongs(owner)&&
+           BrowseSurface.GetImageAnchorOffset(previous.ImageId,previous.RelativeY) is double offset)
+        {
+            _pendingGalleryAnchor=null;_galleryLayoutRestoreRevision++;_restoringGalleryLayoutAnchor=false;
+            ScrollToExplicitGalleryFolder(owner,offset);
+            return true;
+        }
+        var target=ResolveTreePhotoFolder(tag);
+        if(target is not long id)return false;
+        if(BrowseSurface.GetFolderOffset(id) is double top)
+        {
+            _pendingGalleryAnchor=null;_galleryLayoutRestoreRevision++;_restoringGalleryLayoutAnchor=false;
+            ScrollToExplicitGalleryFolder(id,top);
+            return true;
+        }
+        // A selected exact folder with no hits still has a legitimate
+        // empty section. A parent with no hits does not invent a child.
+        if(!tag.PhotoFolderId.HasValue)return false;
+        _pendingGalleryAnchor=null;_galleryLayoutRestoreRevision++;_restoringGalleryLayoutAnchor=false;
+        return TryNavigateToFilteredEmptyFolder(id);
+    }
     private int _galleryLayoutRestoreRevision;
 
     // A user's explicit folder click supersedes any delayed relocation
@@ -287,8 +333,15 @@ public partial class MainWindow
                 ? id : null;
 
         var selectedTreeItem = original.SelectedTreePath is string path
-            ? FindFolderTreeItemByPath(FoldersTree, path) : null;
-        if (selectedTreeItem is null && _activePhotoFolderId is long photoFolderId)
+            ? _appearance.FlatFolderView
+                ? FlatFoldersTree.Items.OfType<TreeViewItem>().FirstOrDefault(item=>
+                    item.Tag is FolderTreeTag tag&&string.Equals(tag.FullPath,path,StringComparison.OrdinalIgnoreCase))
+                : FindVisibleFolderTreeItemByPath(FoldersTree,path)
+            : null;
+        // A missing/hidden node must not select an arbitrary first folder
+        // or materialize an otherwise collapsed branch.
+        if (selectedTreeItem is null && original.SelectedTreePath is null &&
+            _activePhotoFolderId is long photoFolderId && !_appearance.FlatFolderView)
             selectedTreeItem = GetCatalogTreeFolder(photoFolderId);
         if (selectedTreeItem is not null)
         {
@@ -297,8 +350,15 @@ public partial class MainWindow
             finally { _syncingFolderSelection = false; }
         }
 
-        // This is an explicit return to the ORIGINAL layout position. It wins
-        // over any pending anchor captured inside filtered search results.
+        // First restore the selected folder and its own image anchor.
+        // A stale viewport anchor in an unrelated section must never win.
+        _pendingGalleryAnchor=null;
+        if(RestoreSelectedFilterFolder(original))return;
+        if(selectedTreeItem?.Tag is FolderTreeTag visibleAncestor&&original.SelectedTreePath is not null&&
+           RestoreSelectedFilterFolder(original with {SelectedTreePath=visibleAncestor.FullPath}))return;
+        if(original.SelectedTreePath is not null)return;
+        // With no explicit folder selection, the original visible image
+        // still provides the independent gallery navigation fallback.
         _pendingGalleryAnchor = original.ImageAnchor;
         _restoringGalleryLayoutAnchor = true;
         if (_pendingGalleryAnchor is not null)

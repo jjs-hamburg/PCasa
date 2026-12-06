@@ -204,11 +204,35 @@ public partial class MainWindow
         => acceptedInternalDrop && data.GetDataPresent(
             InternalGalleryRightDragFormat, autoConvert: false);
 
+    // Both gallery and tree use the same purely lexical drop policy.
+    // The source parent itself is not a transfer destination. For a mixed
+    // selection transfer only files actually belonging to another folder.
+    // Explicit Duplicate/Paste are independent commands, not drag gestures.
+    private static string[] FilesOutsideDropDestination(string[] paths,string target)
+    {
+        string normalized;
+        try{normalized=Path.TrimEndingDirectorySeparator(Path.GetFullPath(target));}
+        catch(ArgumentException){return [];}
+        catch(NotSupportedException){return [];}
+        return paths.Where(path=>
+        {
+            try
+            {
+                var parent=Path.GetDirectoryName(Path.GetFullPath(path));
+                return parent is not null&&!string.Equals(
+                    Path.TrimEndingDirectorySeparator(parent),normalized,StringComparison.OrdinalIgnoreCase);
+            }
+            catch(ArgumentException){return false;}
+            catch(NotSupportedException){return false;}
+        }).ToArray();
+    }
+
     private static bool TryResolveDropEffect(
         DragEventArgs e, string[] paths, string target,
         out DragDropEffects effect)
     {
         effect = DragDropEffects.None;
+        paths=FilesOutsideDropDestination(paths,target);
         if (paths.Length == 0) return false;
         var states = e.KeyStates;
         var control = (states & DragDropKeyStates.ControlKey) != 0;
@@ -299,6 +323,8 @@ public partial class MainWindow
             StatusText.Text = UiLanguage.T("Ablage abgewiesen: kein gültiger überwachter Zielordner");
             return;
         }
+        files=FilesOutsideDropDestination(files,target);
+        if(files.Length==0){e.Effects=DragDropEffects.None;e.Handled=true;return;}
         e.Effects = effect;
         e.Handled = true;
         RecordAcceptedInternalGalleryDrop(e);
@@ -375,6 +401,8 @@ public partial class MainWindow
             StatusText.Text = UiLanguage.T("Ablage abgewiesen: kein gültiger überwachter Zielordner");
             return;
         }
+        files=FilesOutsideDropDestination(files,target);
+        if(files.Length==0){e.Effects=DragDropEffects.None;e.Handled=true;return;}
         e.Effects = effect;
         e.Handled = true;
         RecordAcceptedInternalGalleryDrop(e);
@@ -397,6 +425,8 @@ public partial class MainWindow
         FrameworkElement targetElement, string[] files, string destination)
     {
         if(RejectFaceFileOperation("RightDropChoice",destination))return;
+        files=FilesOutsideDropDestination(files,destination);
+        if(files.Length==0)return;
         var menu = new ContextMenu
         {
             PlacementTarget = targetElement,

@@ -156,7 +156,9 @@ public partial class MainWindow
                 await RefreshBrowseGalleryAsync(forceIndexReload: true,
                     warmViewport: false);
                 cancellation.Token.ThrowIfCancellationRequested();
-                BrowseScrollViewer.ScrollToTop();
+                // Refresh already applies the shared search projection.
+                // Never overwrite its restored folder position with row zero.
+                await ApplyTagFilterAsync(true,cancellation.Token);
             }
             else
             {
@@ -254,12 +256,12 @@ public partial class MainWindow
         var nowFiltered = query.Length > 0 || _gpsAreaFilterIds is not null;
         var enteringSearch = !wasFiltered && nowFiltered;
         var leavingSearch = wasFiltered && !nowFiltered;
+        bool explicitFilterNavigation=manualReview is null&&!_peopleWorkspace&&!_switchingWorkspaceMode&&
+            (scrollToTop||enteringSearch||leavingSearch||!string.Equals(query,_lastAppliedTagQuery,StringComparison.Ordinal));
+        var filterNavigation=explicitFilterNavigation?CaptureFilterNavigation():default;
+        var navigationVersion=_explicitGalleryNavigationVersion;
         if (enteringSearch&&!_switchingWorkspaceMode)
-            _tagSearchNavigation.Begin(new GallerySearchNavigationSession.Snapshot(
-                CaptureGalleryAnchor(),
-                _activePhotoFolderId,
-                (FoldersTree.SelectedItem as TreeViewItem)?.Tag is FolderTreeTag selected
-                    ? selected.FullPath : null));
+            _tagSearchNavigation.Begin(CaptureFilterNavigation());
 
         // Capture every WPF-dependent option before entering the worker.
         // Filtering, inversion and equality comparison are pure projection
@@ -360,6 +362,9 @@ public partial class MainWindow
             return true;
         }
         var faceAnchor=preserveFaceAnchor?CaptureGalleryAnchor():null;
+        if(explicitFilterNavigation)_filterNavigationPublications++;
+        try
+        {
         if (projectionChanged)
         {
             _displayedBrowseIndex = desired;
@@ -372,7 +377,8 @@ public partial class MainWindow
         // Galerieansicht mode limits the scope above, using the same
         // gallery mask; it never mutates the user's folder expansion state.
         UpdateGalleryFolderVisibility(preserveGalleryAnchor: false);
-        BrowseSurface.SetSelection(_selectedImageIds);
+        BrowseSurface.SetSelection(manualReview is not null
+            ? SelectedManualFaceRows().Select(r=>r.Face.ImageId).ToHashSet():_selectedImageIds);
         EmptyPanel.Visibility = manualReview is null && !_viewerOpen && !_peopleWorkspace && !EmptyFaceReview && desired.Count == 0 &&
             BrowseSurface.EmptyNavigationFolderId is null
                 ? Visibility.Visible : Visibility.Collapsed;
@@ -405,7 +411,11 @@ public partial class MainWindow
             if (_tagSearchNavigation.End() is { } original)
                 RestoreTagSearchNavigation(original);
         }
-        else if (scrollToTop && nowFiltered)
+        else if (explicitFilterNavigation&&navigationVersion==_explicitGalleryNavigationVersion&&
+            RestoreSelectedFilterFolder(filterNavigation))
+        { /* selection owns the destination */ }
+        else if (scrollToTop && nowFiltered&&filterNavigation.SelectedTreePath is null&&
+            navigationVersion==_explicitGalleryNavigationVersion)
             BrowseScrollViewer.ScrollToTop();
         else if(fixedReviewOffset is double fixedOffset)
         {
@@ -418,6 +428,8 @@ public partial class MainWindow
         BrowseSurface.SetViewport(BrowseScrollViewer.VerticalOffset,
             Math.Max(1, BrowseScrollViewer.ViewportHeight));
         return true;
+        }
+        finally{if(explicitFilterNavigation)_filterNavigationPublications--;}
     }
 
     private static bool IsPathWithinTagSearchRoot(string candidate, string root)

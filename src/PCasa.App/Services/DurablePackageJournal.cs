@@ -396,7 +396,8 @@ public sealed class DurablePackageJournal
     // Alpha.132: older live transfer admissions carried no face-workspace
     // provenance. Preserve all pending recipes and receipts but require
     // explicit resume of these pre-upgrade transfers. Do not touch files.
-    private const string LegacyTransferSafetyHold="gallery-transfer-alpha132-safety-hold";
+    private const string PreviousTransferSafetyHold="gallery-transfer-alpha132-safety-hold";
+    private const string LegacyTransferSafetyHold="gallery-transfer-alpha133-safety-hold";
     public int HoldLegacyGalleryTransfersOnce()
     {
         using var db=_database.OpenConnection();
@@ -430,9 +431,10 @@ public sealed class DurablePackageJournal
             UPDATE scheduler_packages
                SET state='queued',error=NULL,retry_after_utc=NULL,updated_utc=$now
              WHERE state='paused'
-               AND NOT (package_type='gallery-transfer-v1' AND COALESCE(error,'')=$safetyHold);
+               AND NOT (package_type='gallery-transfer-v1' AND COALESCE(error,'') IN ($safetyHold,$previousHold));
             """;
         cmd.Parameters.AddWithValue("$safetyHold",LegacyTransferSafetyHold);
+        cmd.Parameters.AddWithValue("$previousHold",PreviousTransferSafetyHold);
         cmd.Parameters.AddWithValue("$now", DateTime.UtcNow.ToString("O"));
         cmd.ExecuteNonQuery();
     }

@@ -27,6 +27,9 @@ namespace
     // Accessed only from PCasa's owning WPF dispatcher thread.
     DataTransferManager manager{nullptr};
     event_token subscription{};
+    event_token targetSubscription{};
+    bool targetSubscribed=false;
+    using TargetChosenCallback=void (WINAPI*)(wchar_t const*);
     bool apartmentInitialized=false;
 
     void Revoke() noexcept
@@ -34,6 +37,11 @@ namespace
         if(manager)
         {
             try { manager.DataRequested(subscription); } catch(...) {}
+            if(targetSubscribed)
+            {
+                try { manager.TargetApplicationChosen(targetSubscription); } catch(...) {}
+                targetSubscribed=false;
+            }
             manager=nullptr;
         }
     }
@@ -69,7 +77,8 @@ namespace
 }
 
 extern "C" __declspec(dllexport) HRESULT WINAPI PcasaShowShare(HWND hwnd,
-    wchar_t const* const* paths,int count,wchar_t const* title,wchar_t const* failure) noexcept
+    wchar_t const* const* paths,int count,wchar_t const* title,wchar_t const* failure,
+    TargetChosenCallback onTargetChosen) noexcept
 {
     try
     {
@@ -99,6 +108,22 @@ extern "C" __declspec(dllexport) HRESULT WINAPI PcasaShowShare(HWND hwnd,
         });
         manager=next;
         subscription=token;
+        // The public share contract reports the chosen app name only.
+        // Do not infer executable paths or claim a direct activation API.
+        if(onTargetChosen)
+        {
+            targetSubscription=manager.TargetApplicationChosen(
+                [onTargetChosen](DataTransferManager const&,TargetApplicationChosenEventArgs const& args)
+                {
+                    try
+                    {
+                        auto name=args.ApplicationName();
+                        if(!name.empty())onTargetChosen(name.c_str());
+                    }
+                    catch(...) {}
+                });
+            targetSubscribed=true;
+        }
         check_hresult(interop->ShowShareUIForWindow(hwnd));
         return S_OK;
     }

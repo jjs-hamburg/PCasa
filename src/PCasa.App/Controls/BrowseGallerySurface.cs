@@ -852,9 +852,13 @@ public sealed class BrowseGallerySurface : FrameworkElement
         base.OnMouseLeftButtonUp(e);
     }
 
+    // A native Windows minimum (often just four DIP) is too small for a
+    // gallery multi-select. Require an intentional 20-DIP displacement,
+    // respecting larger system accessibility thresholds.
+    private const double MinimumGalleryDragDistance=20;
     private static bool PassedDragThreshold(Point start, Point current)
-        => Math.Abs(current.X - start.X) >= SystemParameters.MinimumHorizontalDragDistance ||
-           Math.Abs(current.Y - start.Y) >= SystemParameters.MinimumVerticalDragDistance;
+        => Math.Abs(current.X - start.X) >= Math.Max(MinimumGalleryDragDistance,SystemParameters.MinimumHorizontalDragDistance) ||
+           Math.Abs(current.Y - start.Y) >= Math.Max(MinimumGalleryDragDistance,SystemParameters.MinimumVerticalDragDistance);
 
     protected override void OnMouseMove(MouseEventArgs e)
     {

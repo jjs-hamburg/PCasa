@@ -714,6 +714,21 @@ public partial class MainWindow
         // All live gallery transfers, including stale menu callbacks and
         // direct callers, pass this check before creating a durable job.
         if(RejectFaceFileOperation(move ? "Move" : "Copy",$"Trigger={trigger}; Destination={targetDirectory}"))return;
+        // Final fence for any delayed drop callback. Explicit Duplicate
+        // still deliberately permits the source folder.
+        if(trigger.StartsWith("GalleryDrop;",StringComparison.Ordinal)||
+           trigger.StartsWith("FolderDrop;",StringComparison.Ordinal)||
+           trigger.StartsWith("RightDropMenu",StringComparison.Ordinal))
+        {
+            var eligible=FilesOutsideDropDestination(input.ToArray(),targetDirectory);
+            if(eligible.Length==0)
+            {
+                PCasaDiagnostics.WriteMessage("FileOperation.Blocked",
+                    $"Trigger={trigger}; Reason=SameSourceFolder; Destination={targetDirectory}");
+                return;
+            }
+            input=eligible;
+        }
         var origin=new System.Diagnostics.StackTrace(1,false).ToString();
         string[] requested;
         string target;

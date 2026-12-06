@@ -88,10 +88,33 @@ internal sealed class WindowsPhotoShareTarget:IPhotoShareTarget
 {
     private readonly Window _owner;
     private bool _initialized;
+    [UnmanagedFunctionPointer(CallingConvention.Winapi,CharSet=CharSet.Unicode)]
+    private delegate void TargetChosen([MarshalAs(UnmanagedType.LPWStr)]string name);
+    private readonly TargetChosen _targetChosen;
+
     public WindowsPhotoShareTarget(Window owner)
     {
         _owner=owner;
+        _targetChosen=RememberTarget;
         owner.Closed+=(_,_)=>{if(_initialized){Clear();_initialized=false;}};
+    }
+
+    private void RememberTarget(string name)
+    {
+        // A callback must never throw across the native ABI.
+        // No application is launched by this name.
+        try
+        {
+            void Save()
+            {
+                try{PhotoShareRecentTargets.Record(name);}
+                catch(Exception ex){PCasaDiagnostics.Write("Share.RecentTarget",ex);}
+            }
+            if(_owner.Dispatcher.CheckAccess())Save();
+            else if(!_owner.Dispatcher.HasShutdownStarted)
+                _=_owner.Dispatcher.BeginInvoke(new Action(Save));
+        }
+        catch(Exception ex){PCasaDiagnostics.Write("Share.TargetCallback",ex);}
     }
 
     public void Share(string directory,IReadOnlyList<string> files)
@@ -100,7 +123,7 @@ internal sealed class WindowsPhotoShareTarget:IPhotoShareTarget
         if(files.Count==0)return;
         var hwnd=new WindowInteropHelper(_owner).EnsureHandle();
         Marshal.ThrowExceptionForHR(Show(hwnd,files.ToArray(),files.Count,
-            UiLanguage.T("Bilder teilen"),UiLanguage.T("Bilder konnten nicht geteilt werden.")));
+            UiLanguage.T("Bilder teilen"),UiLanguage.T("Bilder konnten nicht geteilt werden."),_targetChosen));
         _initialized=true;
     }
 
@@ -108,7 +131,7 @@ internal sealed class WindowsPhotoShareTarget:IPhotoShareTarget
     [DllImport("PCasa.WindowsShare.dll",EntryPoint="PcasaShowShare",ExactSpelling=true,CharSet=CharSet.Unicode)]
     private static extern int Show(IntPtr hwnd,
         [MarshalAs(UnmanagedType.LPArray,ArraySubType=UnmanagedType.LPWStr,SizeParamIndex=2)]string[] paths,
-        int count,string title,string failure);
+        int count,string title,string failure,TargetChosen onTargetChosen);
     [DefaultDllImportSearchPaths(DllImportSearchPath.AssemblyDirectory|DllImportSearchPath.System32)]
     [DllImport("PCasa.WindowsShare.dll",EntryPoint="PcasaClearShare",ExactSpelling=true)]
     private static extern void Clear();
