@@ -165,9 +165,12 @@ public partial class MainWindow
                 _syncingFolderSelection = true;
                 try
                 {
-                    FolderTreeNavigation.ExpandAncestors(tree, selected);
-                    selected.IsSelected = true;
-                    FolderTreeNavigation.RevealHeader(tree, selected, scroll);
+                    var visible=FolderTreeNavigation.VisibleAncestor(tree,selected);
+                    if(visible is not null)
+                    {
+                        visible.IsSelected=true;
+                        FolderTreeNavigation.RevealHeader(tree,visible,scroll);
+                    }
                 }
                 finally { _syncingFolderSelection = false; }
             }
@@ -1802,29 +1805,20 @@ public partial class MainWindow
                 ? Visibility.Visible : Visibility.Collapsed;
         }
 
-        // If "hide collapsed folders" omitted this indexed folder from the
-        // virtual layout, first reveal its existing ancestors. Previously we
-        // awaited one or even TWO complete catalog/index refreshes before
-        // trying this zero-I/O solution. During an active scan that appeared
-        // to make clicks on other folders stop working entirely.
-        var offset = BrowseSurface.GetFolderOffset(photoFolderId);
-        if (offset is null && _appearance.HideCollapsedFolders &&
-            !_appearance.FlatFolderView &&
-            string.IsNullOrWhiteSpace(TagSearchBox.Text))
+        // Clicking an already collapsed ancestor must not reopen it in
+        // order to reach an arbitrary descendant. Navigate to a visible
+        // section within the selected branch, if one exists.
+        var offset=BrowseSurface.GetFolderOffset(photoFolderId);
+        if(offset is null&&BrowseSurface.HiddenFolderIds.Contains(photoFolderId)&&
+            !_appearance.FlatFolderView&&item.Tag is FolderTreeTag selectedBranch)
         {
-            _bulkFolderExpansion = true;
-            try
-            {
-                // A selected drive/parent is not necessarily the photo
-                // directory. Expand the ACTUAL target's ancestors, not just
-                // S:\\'s ancestors (there are none), before testing for a
-                // visible gallery section.
-                var visualTarget = GetCatalogTreeFolder(photoFolderId) ?? item;
-                FolderTreeNavigation.ExpandAncestors(FoldersTree, visualTarget);
-            }
-            finally { _bulkFolderExpansion = false; }
-            UpdateGalleryFolderVisibility(preserveGalleryAnchor: false);
-            offset = BrowseSurface.GetFolderOffset(photoFolderId);
+            var visibleIds=BrowseSurface.GetVisibleFolderIds();
+            var within=_photoFolders.Where(folder=>FolderExclusionRules.IsAtOrBelow(folder.LocalPath,selectedBranch.FullPath))
+                .Select(folder=>folder.Id).ToHashSet();
+            var visibleId=visibleIds.FirstOrDefault(within.Contains);
+            if(visibleId==0)return;
+            photoFolderId=visibleId;_activePhotoFolderId=visibleId;
+            offset=BrowseSurface.GetFolderOffset(visibleId);
         }
 
         if (offset is double cached)

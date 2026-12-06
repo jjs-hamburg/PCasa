@@ -525,6 +525,8 @@ public partial class MainWindow : Window
             selectedItem = FirstPhotoFolderTreeItem(FoldersTree)
                 ?? FoldersTree.Items.OfType<TreeViewItem>().FirstOrDefault();
         if (selectedItem is not null)
+            selectedItem=FolderTreeNavigation.VisibleAncestor(FoldersTree,selectedItem);
+        if (selectedItem is not null)
         {
             _syncingFolderSelection = true;
             try { selectedItem.IsSelected = true; }
@@ -1095,12 +1097,13 @@ public partial class MainWindow : Window
             return;
         }
 
-        if(treeItem.IsSelected)return;
+        var visible=FolderTreeNavigation.VisibleAncestor(FoldersTree,treeItem);
+        if(visible is null||visible.IsSelected)return;
         _syncingFolderSelection = true;
         try
         {
-            treeItem.IsSelected = true;
-            treeItem.BringIntoView();
+            visible.IsSelected = true;
+            visible.BringIntoView();
         }
         finally
         {

@@ -689,7 +689,7 @@ public partial class MainWindow
                 var values=new Dictionary<string,ContactValue[]>(pair.State.Values,StringComparer.Ordinal){["PHOTO"]=new[]{photo}};
                 // A new crop is a local edit, not an implicit authorization
                 // to overwrite a previously unresolved remote photo.
-                if(!await CommitContactAsync(personId,pair.State with {Values=values},pair.Details,null,SchedulerPriority.ManualAction,token,ownsGate:true))
+                if(!await CommitContactAsync(personId,pair.State with {Values=values,LegacyPhotoChecked=true},pair.Details,null,SchedulerPriority.ManualAction,token,ownsGate:true))
                     throw new InvalidOperationException(UiLanguage.T("Personendaten wurden zwischenzeitlich geändert."));
             }
             finally{_contactSyncGate.Release();}

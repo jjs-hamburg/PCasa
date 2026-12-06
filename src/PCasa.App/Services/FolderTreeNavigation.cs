@@ -49,6 +49,25 @@ public static class FolderTreeNavigation
         }
     }
 
+    // Resolve a target to the deepest currently visible ancestor without
+    // opening any branch. Passive gallery navigation must not change user
+    // expansion preferences (WPF BringIntoView can otherwise expand parents).
+    public static TreeViewItem? VisibleAncestor(ItemsControl root,TreeViewItem target)
+    {
+        TreeViewItem? result=null;
+        Visit(root,null);
+        return result;
+        bool Visit(ItemsControl container,TreeViewItem? collapsed)
+        {
+            foreach(var child in container.Items.OfType<TreeViewItem>())
+            {
+                if(ReferenceEquals(child,target)){result=collapsed??child;return true;}
+                if(Visit(child,collapsed??(!child.IsExpanded?child:null)))return true;
+            }
+            return false;
+        }
+    }
+
     // The custom tree template contains the entire expanded subtree in the
     // TreeViewItem's bounds. BringIntoView on that item is not a reliable
     // request to reveal its selected header. Use the measured header and

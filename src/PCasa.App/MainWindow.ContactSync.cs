@@ -1,5 +1,8 @@
 using System.Windows;
 using System.Windows.Threading;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.IO;
 using PCasa.App.Data;
 using PCasa.App.Services;
 
@@ -91,6 +94,26 @@ public partial class MainWindow
             _=Dispatcher.BeginInvoke(new Action(()=>{if(!_shutdownStarted)StartPendingTagDrain();}),DispatcherPriority.Background);
         return committed;
     }
+    private sealed record LegacyTitlePhoto(bool Checked,ContactValue? Photo);
+
+    private LegacyTitlePhoto ReadLegacyTitlePhoto(long id,CancellationToken token)
+    {
+        var portrait=new PersonRegister(_database).ReadPortrait(id,token);
+        if(portrait is null)return new(true,null);
+        using var reader=new FacePreviewReader(_database);
+        // Do not open an original on the NAS while holding the contact
+        // coordinator gate. The existing local gallery/crop is the source
+        // for the previously displayed title image.
+        var bitmap=reader.LoadLocalPortrait(portrait,token);
+        if(bitmap is null)return new(false,null);
+        double scale=Math.Min(1,512d/Math.Max(bitmap.PixelWidth,bitmap.PixelHeight));
+        BitmapSource reduced=scale<1?new TransformedBitmap(bitmap,new ScaleTransform(scale,scale)):bitmap;
+        var encoder=new JpegBitmapEncoder{QualityLevel=90};
+        encoder.Frames.Add(BitmapFrame.Create(reduced));
+        using var stream=new MemoryStream();encoder.Save(stream);
+        return new(true,ContactPhoto.Create(stream.ToArray()));
+    }
+
     private static (string Given,string Family) RemoteName(CardDavVCard card)
         =>card.NameParts??PersonName.PartsForTag(card.DisplayName);
     private async Task SyncCardDavAsync(CardDavSettings settings,bool force,CancellationToken token,long? onlyPerson=null,bool refreshView=true,bool background=false,bool firstReadOnly=false)
@@ -115,7 +138,7 @@ public partial class MainWindow
             return;
         }
         await EnterContactGateAsync(!background,token);
-        bool changed=false;bool renamed=false;
+        bool changed=false;bool renamed=false;bool followUpLegacyPhoto=false;
         try
         {
             var store=new PersonContactStore(_database);
@@ -158,7 +181,33 @@ public partial class MainWindow
                     if(firstReadOnly&&!firstVerifiedRead)continue;
                     var remote=entry.Card.ContactFields();
                     if(remote.Count==0&&state.Remote.Keys.Any(k=>k!="PHOTO")){PCasaDiagnostics.WriteMessage("CardDAV.Sync","Empty readable contact snapshot; retained previous fields.");continue;}
-                    var merge=ContactProfile.Merge(state.Values,state.Remote,remote,initial);
+                    bool legacyChecked=state.LegacyPhotoChecked;
+                    bool importedLegacy=false;
+                    var localValues=state.Values;
+                    if(!legacyChecked)
+                    {
+                        // An existing local PHOTO, a remote PHOTO (including
+                        // opaque URI values), a known prior photo, or a photo
+                        // conflict is authoritative. Never replace those
+                        // with an automatically chosen old gallery portrait.
+                        if(ContactProfile.Get(state.Values,"PHOTO").Length>0||
+                            ContactProfile.Get(state.Remote,"PHOTO").Length>0||
+                            ContactProfile.Get(remote,"PHOTO").Length>0||
+                            state.CardConflicts.Contains("PHOTO"))
+                            legacyChecked=true;
+                        else
+                        {
+                            var legacy=await Task.Run(()=>ReadLegacyTitlePhoto(id,token),token);
+                            legacyChecked=legacy.Checked;
+                            if(legacy.Photo is not null)
+                            {
+                                localValues=new Dictionary<string,ContactValue[]>(state.Values,StringComparer.Ordinal)
+                                    {["PHOTO"]=new[]{legacy.Photo}};
+                                importedLegacy=true;
+                            }
+                        }
+                    }
+                    var merge=ContactProfile.Merge(localValues,state.Remote,remote,initial);
                     var conflicts=merge.Conflicts.ToList();
                     var remoteParts=RemoteName(entry.Card);var remoteName=PersonName.Compose(remoteParts.Given,remoteParts.Family);
                     var localParts=PersonName.PartsForTag(details.Tag,details.GivenName,details.FamilyName);
@@ -294,12 +343,12 @@ public partial class MainWindow
                         else if(!uploadName||uploaded)localBase=localName;
                         if(!uploadName||uploaded)remoteBase=actualRemoteName;
                     }
-                    var next=state with {Source=settings.SourceKey,ExternalId=externalId,ReadVersion=1,Values=values,Remote=baseline,
+                    var next=state with {Source=settings.SourceKey,ExternalId=externalId,ReadVersion=1,LegacyPhotoChecked=legacyChecked,Values=values,Remote=baseline,
                         LocalName=localBase,RemoteName=remoteBase,KeepDistinctNames=keepDistinct,CardConflicts=conflicts.ToArray(),
                         CardCandidates=finalRemote,CardNameCandidate=actualRemoteName};
                     if(rename is null&&state.Source==next.Source&&state.ExternalId==next.ExternalId&&state.ReadVersion==next.ReadVersion&&
                         state.LocalName==next.LocalName&&state.RemoteName==next.RemoteName&&state.CardNameCandidate==next.CardNameCandidate&&
-                        state.KeepDistinctNames==next.KeepDistinctNames&&
+                        state.KeepDistinctNames==next.KeepDistinctNames&&state.LegacyPhotoChecked==next.LegacyPhotoChecked&&
                         state.CardConflicts.SequenceEqual(next.CardConflicts)&&ContactProfile.Equal(state.Values,next.Values)&&
                         ContactProfile.Equal(state.Remote,next.Remote)&&ContactProfile.Equal(state.CardCandidates,next.CardCandidates))continue;
                     if(!uploaded&&_contactPanelId==id&&_contactPanel?.Dirty==true)continue;
@@ -309,6 +358,7 @@ public partial class MainWindow
                     if(await CommitContactAsync(id,next,details,rename,SchedulerPriority.ManualAction,token,ownsGate:true))
                     {
                         changed|=CurrentPersonViewId==id;renamed|=rename is not null;
+                        followUpLegacyPhoto|=importedLegacy&&firstVerifiedRead;
                         PCasaDiagnostics.WriteMessage("CardDAV.Sync",$"Contact committed; upload={uploaded}; conflicts={conflicts.Count}.");
                     }
                     else PCasaDiagnostics.WriteMessage("CardDAV.Sync","Contact commit rejected by revision or identity fence.");
@@ -318,6 +368,10 @@ public partial class MainWindow
             }
         }
         finally{_contactSyncGate.Release();}
+        // Complete the read-only first import with the usual fenced merge.
+        // The persisted marker prevents re-importing a deleted server photo.
+        if(followUpLegacyPhoto&&!_shutdownStarted&&onlyPerson is long legacyId)
+            await SyncCardDavAsync(settings,false,token,legacyId,refreshView:false,background:background);
         if(!_shutdownStarted&&renamed&&_peopleRegister is not null)await _peopleRegister.RefreshAsync();
         if(refreshView&&!_shutdownStarted&&changed&&PersonOverviewTab.IsChecked==true&&_contactPanel?.Dirty!=true)
         {

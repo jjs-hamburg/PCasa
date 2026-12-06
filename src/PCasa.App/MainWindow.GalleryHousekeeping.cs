@@ -138,6 +138,7 @@ public partial class MainWindow
             ExplorerFolders_Expanded(e);
             return;
         }
+        if(_syncingFolderSelection)return;
         SaveFolderTreeState();
         // Tree buttons may modify the hidden tree while flat stays visible.
         if (_appearance.FlatFolderView)
