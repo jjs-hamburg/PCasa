@@ -437,7 +437,7 @@ public partial class MainWindow
                 {
                     // Re-read after the commit before closing: new analysis
                     // results may have arrived while this decision was queued.
-                    if(committed)await RefreshManualFaceReviewAsync();
+                    await RefreshManualFaceReviewAsync();
                     if(committed&&ReferenceEquals(scope,_manualFaceReviewImages)&&_manualFaceRows.Length==0&&
                         !ReferenceEquals(scope,_manualAnalysisScope))
                     {

@@ -9,6 +9,7 @@ namespace PCasa.App;
 
 internal sealed class PersonPortraitPickerWindow : Window
 {
+    private enum Decision {Reject,Assign,Ignore}
     private const int BatchSize=24;
     private readonly LocalDatabase _database;
     private readonly long _personId;
@@ -45,7 +46,6 @@ internal sealed class PersonPortraitPickerWindow : Window
         _scroll.Content=_photos;root.Children.Add(_scroll);
         _scroll.ScrollChanged+=async (_,_)=>await FillViewportAsync();
         Loaded+=async (_,_)=>await FillViewportAsync();
-        Closing+=(_,e)=>{if(_mutating)e.Cancel=true;};
         Closed+=async (_,_)=>{_closed=true;await _lifetime.CancelAsync();};
     }
 
@@ -61,10 +61,10 @@ internal sealed class PersonPortraitPickerWindow : Window
         result.Freeze();return result;
     }
 
-    private async Task CorrectAsync(PersonRegister.Portrait portrait,GalleryFaceCorrectionWindow.Decision action)
+    private async Task CorrectAsync(PersonRegister.Portrait portrait,Decision action)
     {
         if(_mutating||_commit is null||portrait.FaceId is not long id||_closed)return;
-        _mutating=true;IsEnabled=false;
+        _mutating=true;_photos.IsEnabled=false;
         try
         {
             var face=await Task.Run(()=>new FacePersonOperations(_database).ImageFaces(portrait.ImageId)
@@ -72,18 +72,19 @@ internal sealed class PersonPortraitPickerWindow : Window
             if(face is null)throw new InvalidOperationException("Face selection is stale.");
             var selection=new[]{new FacePersonOperations.Selection(face.Id,face.PersonId,face.State)};
             string? name=null,given=null,family=null;bool others=false;
-            if(action==GalleryFaceCorrectionWindow.Decision.Assign)
+            if(action==Decision.Assign)
             {
                 var picker=new FaceGroupNameWindow(_database,allowIgnoreOthers:true){Owner=this};
                 if(picker.ShowDialog()!=true)return;
                 name=picker.TagName;given=picker.GivenName;family=picker.FamilyName;others=picker.IgnoreOthers;
             }
             await _commit((ops,t)=>{
-                if(action==GalleryFaceCorrectionWindow.Decision.Reject)ops.Reject(selection,t);
-                else if(action==GalleryFaceCorrectionWindow.Decision.Ignore)ops.Ignore(selection,t);
+                if(action==Decision.Reject)ops.Reject(selection,t);
+                else if(action==Decision.Ignore)ops.Ignore(selection,t);
                 else ops.AssignNamed(selection,name!,given,family,others,t);
             });
             Changed=true;
+            if(_closed)return;
             // Keep the original candidate in the open picker, even when
             // it ceases to be a portrait of the selected person. Its context
             // menu still addresses the same observation for a new assignment.
@@ -101,7 +102,7 @@ internal sealed class PersonPortraitPickerWindow : Window
         }
         catch(OperationCanceledException){}
         catch(Exception ex){PCasaDiagnostics.Write("Person.PortraitCorrection",ex);if(!_closed)PcasaDialog.Show(this,ex.Message,"PCasa",MessageBoxButton.OK,MessageBoxImage.Error);}
-        finally{_mutating=false;IsEnabled=true;}
+        finally{_mutating=false;if(!_closed)_photos.IsEnabled=true;}
     }
 
     private async Task FillViewportAsync()
@@ -189,9 +190,9 @@ internal sealed class PersonPortraitPickerWindow : Window
                 void Add(string label,Action action){var item=new MenuItem{Header=UiLanguage.T(label)};item.Click+=(_,_)=>action();menu.Items.Add(item);}
                 if(portrait.FaceId.HasValue&&_commit is not null)
                 {
-                    Add("Personenzuordnung entfernen",()=>_=CorrectAsync(portrait,GalleryFaceCorrectionWindow.Decision.Reject));
-                    Add("Personenzuordnung korrigieren",()=>_=CorrectAsync(portrait,GalleryFaceCorrectionWindow.Decision.Assign));
-                    Add("Gesicht ignorieren",()=>_=CorrectAsync(portrait,GalleryFaceCorrectionWindow.Decision.Ignore));
+                    Add("Personenzuordnung entfernen",()=>_=CorrectAsync(portrait,Decision.Reject));
+                    Add("Personenzuordnung korrigieren",()=>_=CorrectAsync(portrait,Decision.Assign));
+                    Add("Gesicht ignorieren",()=>_=CorrectAsync(portrait,Decision.Ignore));
                 }
                 Add("Foto öffnen",()=>FaceReviewPhotoWindow.Show(this,_database,portrait.ImageId,
                     portrait.FaceId is long markerId?new FacePersonOperations.Face(markerId,portrait.ImageId,_personId,FaceAssignmentState.Confirmed,

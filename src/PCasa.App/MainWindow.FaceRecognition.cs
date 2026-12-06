@@ -173,7 +173,12 @@ public partial class MainWindow
             if(ReferenceEquals(session,_manualAnalysisScope))_manualAnalysisScope=null;
             if(_shutdownStarted)return;
             await RefreshFaceBadgesAsync();
-            if(session is not null&&ReferenceEquals(session,_manualFaceReviewImages))await RefreshManualFaceReviewAsync();
+            if(session is not null&&ReferenceEquals(session,_manualFaceReviewImages))
+            {
+                await RefreshManualFaceReviewAsync();
+                if(!_manualFaceMutating&&_manualReviewDone.Count>0&&_manualFaceRows.Length==0)
+                    await CloseManualFaceReviewAsync();
+            }
             else await ApplyTagFilterAsync(preserveFaceAnchor:true);
             if(_peopleRegister is not null)await _peopleRegister.RefreshAsync();
             if(_sidebarMode=="Tags")await RefreshTagSidebarAsync();

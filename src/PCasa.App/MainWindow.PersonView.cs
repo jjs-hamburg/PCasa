@@ -633,7 +633,17 @@ public partial class MainWindow
     private async Task ChoosePersonTitleImageAsync(long personId,string name)
     {
         if(CurrentPersonViewId!=personId)return;
-        var picker=new PersonPortraitPickerWindow(_database,personId,name,CommitFaceCorrectionAsync){Owner=this};
+        // Closing the title picker does not cancel an already accepted
+        // face decision. If it settles afterwards, publish it independently.
+        var picker=new PersonPortraitPickerWindow(_database,personId,name,async mutation=>
+        {
+            await CommitFaceCorrectionAsync(mutation);
+            if(_faceCorrectionDepth==0&&!_shutdownStarted)
+            {
+                try{await RefreshAfterGalleryFaceCorrectionAsync();}
+                finally{SchedulePersonGroupFollowUp();}
+            }
+        }){Owner=this};
         BeginFaceCorrection();
         bool accepted=false;
         try{accepted=picker.ShowDialog()==true;}
