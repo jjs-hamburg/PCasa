@@ -32,6 +32,14 @@ internal static class ManualFaceReviewFlow
             toggle.IsChecked=true;
             publish.Invoke(main,new object[]{rows,true});
             Pump(main);
+            // Verify both mode transitions on the same live rows, BEFORE
+            // the modal picker can trigger an asynchronous catalog refresh.
+            toggle.IsChecked=false;Pump(main);
+            if(rows.Any(r=>r.Grouped)||!Descendants<Button>(list).Any(b=>b.IsVisible&&ReferenceEquals(b.Tag,rows[0])&&Equals(b.Content,PCasa.App.Services.UiLanguage.T("Zuordnen"))))
+                throw new Exception("Ungrouped view must show individual actions after switching modes.");
+            if(Descendants<Button>(list).Any(b=>b.IsVisible&&b.Tag is MainWindow.ManualFaceReviewGroup))
+                throw new Exception("Ungrouped view still displays group actions.");
+            toggle.IsChecked=true;Pump(main);
             var group=rows[0].GroupKey!;
             if(!ReferenceEquals(group,rows[1].GroupKey)||ReferenceEquals(group,rows[2].GroupKey)||group.SelectedRows.Length!=2)
                 throw new Exception("Grouped manual faces must start selected within their own identity.");
@@ -60,15 +68,14 @@ internal static class ManualFaceReviewFlow
             timer.Start();
             try{assign.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));}finally{timer.Stop();}
             if(!opened)throw new Exception("Actual grouped assign button failed to open the name picker.");
-            // The async cancellation refresh may discard the synthetic rows.
-            // Recreate the presentation for the independent single-face check.
-            toggle.IsChecked=false;publish.Invoke(main,new object[]{rows,true});Pump(main);
-            if(!Descendants<Button>(list).Any(b=>b.IsVisible&&ReferenceEquals(b.Tag,rows[0])&&Equals(b.Content,PCasa.App.Services.UiLanguage.T("Zuordnen"))))
-                throw new Exception("Ungrouped view must show individual actions.");
+            // The picker cancellation reads the real catalog. Our artificial
+            // rows deliberately do not exist there, so they must not be used
+            // to assert presentation state after that asynchronous read.
         }
         finally
         {
             scope.SetValue(main,old);
+            (type.GetField("_manualReviewLoad",flags)!.GetValue(main) as CancellationTokenSource)?.Cancel();
             publish.Invoke(main,new object[]{Array.Empty<MainWindow.ManualFaceReviewRow>(),true});
             panel.Visibility=previousVisibility;toggle.IsChecked=previousToggle;
         }

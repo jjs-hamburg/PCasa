@@ -49,7 +49,18 @@ public partial class MainWindow
         public bool CanConfirm=>!Ignored&&Face.PersonId.HasValue&&Face.State==FaceAssignmentState.Automatic&&Name!="?";
         public string Label=>Name;
         public string IgnoreActionLabel=>UiLanguage.T(Ignored?"Wiederherstellen":"Ignorieren");
-        public ManualFaceReviewGroup? GroupKey {get;internal set;}
+        private ManualFaceReviewGroup? _groupKey;
+        public ManualFaceReviewGroup? GroupKey
+        {
+            get=>_groupKey;
+            internal set
+            {
+                if(ReferenceEquals(_groupKey,value))return;
+                _groupKey=value;
+                PropertyChanged?.Invoke(this,new(nameof(GroupKey)));
+                PropertyChanged?.Invoke(this,new(nameof(Grouped)));
+            }
+        }
         public bool Grouped=>GroupKey is not null;
         internal Action? SelectionChanged {get;set;}
         private bool _selected;
