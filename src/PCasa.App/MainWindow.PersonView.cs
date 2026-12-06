@@ -640,24 +640,16 @@ public partial class MainWindow
     private async Task ChoosePersonTitleImageAsync(long personId,string name)
     {
         if(CurrentPersonViewId!=personId)return;
-        // Closing the title picker does not cancel an already accepted
-        // face decision. If it settles afterwards, publish it independently.
-        Func<Action<FacePersonOperations,CancellationToken>,Task>? commit=null;
-        if(FaceRecognitionEnabled)commit=async mutation=>
+        if(_contactPanelId==personId&&_contactPanel?.Dirty==true)
         {
-            await CommitFaceCorrectionAsync(mutation);
-            if(_faceCorrectionDepth==0&&!_shutdownStarted)
-            {
-                try{await RefreshAfterGalleryFaceCorrectionAsync();}
-                finally{SchedulePersonGroupFollowUp();}
-            }
-        };
-        var picker=new PersonPortraitPickerWindow(_database,personId,name,commit){Owner=this};
-        BeginFaceCorrection();
-        bool accepted=false;
-        try{accepted=picker.ShowDialog()==true;}
-        finally{await EndFaceCorrectionAsync(picker.Changed);}
-        if(accepted&&picker.SelectedImageId is long imageId&&CurrentPersonViewId==personId)
+            PcasaDialog.Show(this,UiLanguage.T("Bitte zuerst die Personendaten speichern oder abbrechen."),"PCasa",MessageBoxButton.OK,MessageBoxImage.Warning);
+            return;
+        }
+        if(_browseCacheRepository is null)return;
+        var picker=new PersonPortraitPickerWindow(_database,_browseCacheRepository,
+            _browseIndex,_photoFolders,name,_appearance.ThumbnailWidth,_appearance.Theme=="Light",
+            _appearance.ShowThumbnailShadows==true?_appearance.ThumbnailShadowStrength:"Aus"){Owner=this};
+        if(picker.ShowDialog()==true&&picker.SelectedImageId is long imageId&&CurrentPersonViewId==personId)
             await SetPersonTitleImageAsync(personId,imageId);
     }
 
@@ -678,7 +670,8 @@ public partial class MainWindow
                 throw new InvalidOperationException(UiLanguage.T("Bitte zuerst die Personendaten speichern oder abbrechen."));
             var token=_cardDavLifetime.Token;
             var source=await Task.Run(()=>new ImageViewerRepository(_database).Get(imageId),token);
-            if(source is null||CurrentPersonViewId!=personId)return;
+            if(source is null||CurrentPersonViewId!=personId||
+                !await Task.Run(()=>new PersonRegister(_database).CanSetPortrait(personId,imageId,token),token))return;
             var prepared=await Task.Run(()=>PhotoExport.ReadJpeg(source.LocalPath,2400,true,token),token);
             if(CurrentPersonViewId!=personId||PersonPhotoPreview.Load(prepared) is not BitmapSource bitmap)return;
             var initialFace=!FaceRecognitionEnabled?null:await Task.Run(()=>new FacePersonOperations(_database).ImageFaces(imageId)

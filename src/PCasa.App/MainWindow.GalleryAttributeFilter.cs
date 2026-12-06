@@ -218,8 +218,14 @@ public partial class MainWindow
                 await RefreshBrowseGalleryAsync(forceIndexReload: true,
                     warmViewport: false);
             }
-            else
-                await ApplyTagFilterAsync(scrollToTop: false);
+            // A concurrent index publication can invalidate a completed
+            // projection without throwing. Retry this same explicit request.
+            for(int attempt=0;attempt<4&&change==_attributeFilterChangeVersion;attempt++)
+            {
+                if(await ApplyTagFilterAsync(scrollToTop:false))break;
+                if(_shutdownStarted)break;
+                await Dispatcher.InvokeAsync(()=>{},System.Windows.Threading.DispatcherPriority.Background);
+            }
 
             if (Dispatcher.HasShutdownStarted ||
                 change != _attributeFilterChangeVersion) return;

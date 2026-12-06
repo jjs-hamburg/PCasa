@@ -20,27 +20,36 @@ public sealed class PersonRegister(LocalDatabase database)
     private static HashSet<long> TaggedImageIds(SqliteConnection db,SqliteTransaction? tx,
         string tag,CancellationToken token)
     {
-        token.ThrowIfCancellationRequested();
         tag=tag.Trim();
-        var result=new HashSet<long>();
-        if(tag.Length==0)return result;
+        if(tag.Length==0)return new();
+        return ReadExactTagMembership(db,tx,new[]{tag},token)[tag];
+    }
+
+    // One implementation of exact keyword membership, shared by ordinary
+    // person searches, register counts and title-image selection. The FTS
+    // accelerator is only a candidate prefilter, never the match criterion.
+    internal static Dictionary<string,HashSet<long>> ReadExactTagMembership(SqliteConnection db,SqliteTransaction? tx,
+        IEnumerable<string> tags,CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var result=tags.Select(t=>t.Trim()).Where(t=>t.Length>0).Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(t=>t,_=>new HashSet<long>(),StringComparer.OrdinalIgnoreCase);
+        if(result.Count==0)return result;
         using var cmd=db.CreateCommand();cmd.Transaction=tx;
-        // A single local scan on explicit detail access. Not a startup,
-        // per-person directory, or original-file scan.
-        var word=System.Text.RegularExpressions.Regex.Match(tag,@"^[A-Za-z0-9]+(?= |$)");
-        if(word.Success)
+        var terms=result.Keys.Select(tag=>System.Text.RegularExpressions.Regex.Match(tag,@"^[A-Za-z0-9]+(?= |$)")).ToArray();
+        if(terms.Length<=256&&terms.All(m=>m.Success))
         {
-            cmd.CommandText="SELECT t.image_id,t.keywords FROM image_tags_fts f JOIN image_tags t ON t.image_id=f.rowid WHERE image_tags_fts MATCH $term";
-            cmd.Parameters.AddWithValue("$term","\""+word.Value+"\"");
+            cmd.CommandText="SELECT t.image_id,t.keywords FROM image_tags_fts f JOIN image_tags t ON t.image_id=f.rowid WHERE image_tags_fts MATCH $terms";
+            cmd.Parameters.AddWithValue("$terms",string.Join(" OR ",terms.Select(m=>"\""+m.Value+"\"").Distinct(StringComparer.OrdinalIgnoreCase)));
         }
         else cmd.CommandText="SELECT image_id,keywords FROM image_tags WHERE keywords<>''";
         using var rows=cmd.ExecuteReader();
         while(rows.Read())
         {
             token.ThrowIfCancellationRequested();
-            if(rows.GetString(1).Split(new[]{'\n','\r'},StringSplitOptions.TrimEntries|StringSplitOptions.RemoveEmptyEntries)
-                .Contains(tag,StringComparer.OrdinalIgnoreCase))
-                result.Add(rows.GetInt64(0));
+            long id=rows.GetInt64(0);
+            foreach(var tag in rows.GetString(1).Split(new[]{'\n','\r'},StringSplitOptions.TrimEntries|StringSplitOptions.RemoveEmptyEntries))
+                if(result.TryGetValue(tag,out var ids))ids.Add(id);
         }
         return result;
     }

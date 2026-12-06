@@ -364,34 +364,14 @@ public sealed class FacePersonFilter(LocalDatabase database)
                 byTag[rows.GetString(1).Trim()]=rows.GetInt64(0);
             }
         }
-        var result=byTag.Values.Distinct().ToDictionary(id=>id,_=>new HashSet<long>());
-        if(result.Count==0)return result;
-        using var cmd=db.CreateCommand();
-        // An ASCII first word bounded by spaces/end has a stable unicode61
-        // token. Other names (including punctuation-only tags) fall back
-        // to the exact local metadata scan; never silently miss a person.
-        var terms=byTag.Keys.Select(tag=>System.Text.RegularExpressions.Regex.Match(tag,@"^[A-Za-z0-9]+(?= |$)")).ToArray();
-        if(terms.Length<=256&&terms.All(match=>match.Success))
-        {
-            cmd.CommandText="""
-                SELECT t.image_id,t.keywords FROM image_tags_fts f
-                JOIN image_tags t ON t.image_id=f.rowid
-                WHERE image_tags_fts MATCH $terms;
-                """;
-            cmd.Parameters.AddWithValue("$terms",string.Join(" OR ",
-                terms.Select(m=>"\""+m.Value+"\"").Distinct(StringComparer.OrdinalIgnoreCase)));
-        }
-        else cmd.CommandText="SELECT image_id,keywords FROM image_tags WHERE keywords<>'';";
-        using var reader=cmd.ExecuteReader();
-        while(reader.Read())
-        {
-            token.ThrowIfCancellationRequested();
-            long id=reader.GetInt64(0);
-            foreach(var tag in reader.GetString(1).Split(new[]{'\n','\r'},
-                StringSplitOptions.RemoveEmptyEntries|StringSplitOptions.TrimEntries))
-                if(byTag.TryGetValue(tag,out var person))result[person].Add(id);
-        }
-        return result;
+        return PersonRegister.ReadExactTagMembership(db,null,byTag.Keys,token)
+            .ToDictionary(pair=>byTag[pair.Key],pair=>pair.Value);
+    }
+
+    public HashSet<long> TaggedImages(IReadOnlyCollection<long> people,CancellationToken token=default)
+    {
+        using var db=database.OpenConnection();
+        return ReadTaggedMembership(db,people,false,token,true).Values.SelectMany(x=>x).ToHashSet();
     }
 
     // One bound JSON parameter avoids SQLite's host parameter limit for

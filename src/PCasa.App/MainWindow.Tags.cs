@@ -229,7 +229,8 @@ public partial class MainWindow
                 var filter=new FacePersonFilter(_database);
                 var bounds=review?filter.ReviewBounds(people,token):new Dictionary<long,FacePersonFilter.Bounds[]>();
                 var ids=review&&reviewTab!=2?bounds.Keys.ToHashSet():
-                    filter.ImageIds(people,token,pendingOnly:reviewTab==1,ignoredPeopleOnly:reviewTab==2,includePersonTags:true,reviewOnly:review,registryDirectory:registryDirectory);
+                    review||reviewTab!=0?filter.ImageIds(people,token,pendingOnly:reviewTab==1,ignoredPeopleOnly:reviewTab==2,includePersonTags:false,reviewOnly:review,registryDirectory:registryDirectory):
+                    filter.TaggedImages(people,token);
                 var names=needNames?filter.Names(listPeople,token):new Dictionary<long,string>();
                 var tiles=needFolderPeople?filter.SelectedTiles(people,byFamily,reviewTab,review,token):Array.Empty<FacePersonFilter.Tile>();
                 return (ids,bounds,names,tiles);

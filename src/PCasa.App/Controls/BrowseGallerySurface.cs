@@ -201,6 +201,13 @@ public sealed class BrowseGallerySurface : FrameworkElement
         InvalidateVisual();
     }
 
+    private string? _singleSectionName;
+    public void SetSingleSection(string? name)
+    {
+        if(_singleSectionName==name)return;
+        _singleSectionName=name;InvalidateLayout();
+    }
+
     private bool _filteredCounts;
     public void SetFilteredCounts(bool filtered)
     {
@@ -1448,13 +1455,13 @@ public sealed class BrowseGallerySurface : FrameworkElement
             if (indexPosition >= _index.Count) break;
             var folderId = _index[indexPosition].PhotoFolderId;
             var start = indexPosition;
-            while (indexPosition < _index.Count && _index[indexPosition].PhotoFolderId == folderId)
+            while (indexPosition < _index.Count && (_singleSectionName is not null || _index[indexPosition].PhotoFolderId == folderId))
             {
                 indexPosition++;
             }
 
             var imageCount = indexPosition - start;
-            if (_hiddenFolderIds.Contains(folderId)) continue;
+            if (_singleSectionName is null&&_hiddenFolderIds.Contains(folderId)) continue;
             if (!folderById.TryGetValue(folderId, out var folder))
             {
                 folder = new PhotoFolderSummary(
@@ -1466,6 +1473,8 @@ public sealed class BrowseGallerySurface : FrameworkElement
                     imageCount);
             }
 
+            if(_singleSectionName is not null)
+                folder=new PhotoFolderSummary(folderId,0,string.Empty,string.Empty,_singleSectionName,imageCount);
             var rows = Math.Max(1, (imageCount + columnCount - 1) / columnCount);
             // A fixed-height box leaves large blank bands below wide photos.
             // Rows use the tallest *rendered* image; for uniform landscapes,
