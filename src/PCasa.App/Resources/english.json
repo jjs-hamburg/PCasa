@@ -19,6 +19,7 @@
   " · Fehler: {0:N0}": " · errors: {0:N0}",
   "!  Fehler bei der Aktualisierung": "!  Update failed",
   "?  Prüfstatus noch unbekannt": "?  Verification status unknown",
+  "{0} ({1:N0})": "{0} ({1:N0})",
   "{0:F6}°, {1:F6}°": "{0:F6}°, {1:F6}°",
   "{0:N0} / {1:N0} Dateien": "{0:N0} / {1:N0} files",
   "{0:N0} Bilddatei(en) in den Windows-Papierkorb verschieben?": "Move {0:N0} image file(s) to the Windows Recycle Bin?",
