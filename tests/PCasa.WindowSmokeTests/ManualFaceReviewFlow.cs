@@ -5,6 +5,7 @@ using PCasa.App.Services;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
+using System.Windows.Media;
 using PCasa.App;
 using PCasa.App.Data;
 
@@ -88,6 +89,7 @@ internal static class ManualFaceReviewFlow
                 Directory.GetFiles(folder).Length!=1||!File.ReadAllBytes(source).SequenceEqual(new byte[]{1,2,3,4}))
                 throw new Exception("Face selection created a file operation or changed the source.");
             toggle.IsChecked=true;Pump(main);
+            AssertFacePalette(main,list);
             // The virtual panel must visibly separate existing groups, not
             // merely reorder a flat list of identical-looking tiles.
             var slots=(int[])typeof(FaceReviewWrapPanel)
@@ -124,6 +126,37 @@ internal static class ManualFaceReviewFlow
                 throw new Exception("Ungrouping must restore the flat layout and preserve selection.");
             list.UnselectAll();
             if(assign.IsEnabled)throw new Exception("No selection must disable actions.");
+            // Simulate an empty intermediate review after a user decision.
+            // Neither temporary emptiness nor a failed/cancelled request can
+            // authorize closing; a final catalog read is independently required.
+            var completedField=type.GetField("_manualReviewAnalysisCompletion",flags)!;
+            var minimumField=type.GetField("_manualReviewMinimumCompletedUtc",flags)!;
+            var done=(HashSet<long>)type.GetField("_manualReviewDone",flags)!.GetValue(main)!;
+            var oldDone=done.ToArray();
+            var oldCompleted=completedField.GetValue(main);
+            var oldMinimum=minimumField.GetValue(main);
+            try
+            {
+                publish.Invoke(main,new object[]{Array.Empty<MainWindow.ManualFaceReviewRow>(),true});
+                done.Add(rows[0].Face.Id);
+                minimumField.SetValue(main,DateTime.UtcNow.ToString("O"));
+                var completion=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                completedField.SetValue(main,completion.Task);
+                var canClose=type.GetMethod("CanAutoCloseManualFaceReview",flags)!;
+                bool CanClose(bool fresh)=>(bool)canClose.Invoke(main,new[]{scope.GetValue(main),(object)fresh})!;
+                if(CanClose(true))throw new Exception("Empty review closed during an active analysis.");
+                completion.SetResult();
+                if(CanClose(false)||!CanClose(true))
+                    throw new Exception("Closing must require a successful final read of the completed request.");
+                completedField.SetValue(main,Task.FromCanceled(new CancellationToken(true)));
+                if(CanClose(true))throw new Exception("Cancelled analysis must not auto-close.");
+            }
+            finally
+            {
+                completedField.SetValue(main,oldCompleted);
+                minimumField.SetValue(main,oldMinimum);
+                done.Clear();done.UnionWith(oldDone);
+            }
         }
         finally
         {
@@ -137,6 +170,43 @@ internal static class ManualFaceReviewFlow
         }
         Console.WriteLine("PASS: Unified face workspace, shared cross-group selection and sidebar layout.");
     }
+    private static void AssertFacePalette(Window main,ListBox list)
+    {
+        IEnumerable<T> Descendants<T>(DependencyObject root) where T:DependencyObject
+        {
+            for(int i=0;i<VisualTreeHelper.GetChildrenCount(root);i++)
+            {
+                var child=VisualTreeHelper.GetChild(root,i);
+                if(child is T found)yield return found;
+                foreach(var nested in Descendants<T>(child))yield return nested;
+            }
+        }
+        var resources=Application.Current.Resources;
+        var keys=new[]{"PcasaPanelBrush","PcasaTextBrush","PcasaPanelAltBrush","PcasaToolbarFrameBrush"};
+        var old=keys.Select(k=>resources[k]).ToArray();
+        try
+        {
+            foreach(bool light in new[]{false,true})
+            {
+                var colors=light?new[]{Colors.WhiteSmoke,Colors.Black,Colors.Gainsboro,Colors.Gray}
+                    :new[]{Color.FromRgb(37,38,40),Colors.WhiteSmoke,Color.FromRgb(43,44,47),Colors.LightGray};
+                for(int i=0;i<keys.Length;i++)resources[keys[i]]=new SolidColorBrush(colors[i]);
+                Pump(main);
+                var wrap=Descendants<FaceReviewWrapPanel>(list).Single();
+                var scroll=Descendants<ScrollViewer>(list).First();
+                bool Same(Brush brush,int i)=>brush is SolidColorBrush solid&&solid.Color==colors[i];
+                if(!Same(list.Background,0)||!Same(scroll.Background,0)||!Same(wrap.Background,0)||
+                    !Same(wrap.GroupTextBrush,1)||!Same(wrap.GroupHeaderBrush,2)||!Same(wrap.GroupDividerBrush,3))
+                    throw new Exception("Face viewport and group drawing must follow live PCasa palette replacements.");
+            }
+        }
+        finally
+        {
+            for(int i=0;i<keys.Length;i++)resources[keys[i]]=old[i];
+            Pump(main);
+        }
+    }
+
     private static void Pump(Window window)
     {
         window.UpdateLayout();

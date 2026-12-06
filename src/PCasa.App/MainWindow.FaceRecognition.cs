@@ -240,7 +240,7 @@ public partial class MainWindow
                 session=images.ToHashSet();
                 _manualAnalysisScope=session;
                 _manualAnalysisKey=analysisKey;
-                await OpenManualFaceWorkspaceAsync(session,minimumCompletedUtc:requestedUtc);
+                await OpenManualFaceWorkspaceAsync(session,minimumCompletedUtc:requestedUtc,analysisCompletion:analysis);
             }
             await analysis;
             if(session is not null&&ReferenceEquals(session,_manualAnalysisScope))
@@ -254,8 +254,8 @@ public partial class MainWindow
             await RefreshFaceBadgesAsync();
             if(session is not null&&ReferenceEquals(session,_manualFaceReviewImages))
             {
-                await RefreshManualFaceReviewAsync();
-                if(!_manualFaceMutating&&_manualReviewDone.Count>0&&_manualFaceRows.Length==0)
+                var finalRead=await RefreshManualFaceReviewAsync();
+                if(CanAutoCloseManualFaceReview(session,finalRead))
                     await CloseManualFaceReviewAsync();
             }
             else await ApplyTagFilterAsync(preserveFaceAnchor:true);

@@ -229,13 +229,31 @@ public partial class MainWindow : Window
 
     private void FolderTreeToggle_Click(object sender, RoutedEventArgs e)
     {
-        var expanding = _folderTreeSettings.Compressed;
-        _folderTreeSettings.Compressed = !expanding;
-        _folderTreeSettings.Save();
-        // Expand must also expose the intermediate ancestors omitted by Compress.
-        _expandingCompressedTree = expanding;
-        RefreshFolderTree();
-        SaveFolderTreeState();
+        // Only a presentation flag on the existing trees. The native
+        // controls keep their identities, children, expansion and scroll.
+        _folderTreeSettings.Compressed = !_folderTreeSettings.Compressed;
+        ApplyFolderPathDisplay();
+        // Persist the small local preference after the next render, without
+        // serializing or modifying the existing expansion snapshot.
+        if(!_folderPathSaveQueued)
+        {
+            _folderPathSaveQueued=true;
+            _=Dispatcher.BeginInvoke(new Action(()=>
+            {
+                _folderPathSaveQueued=false;
+                _folderTreeSettings.Save();
+            }),System.Windows.Threading.DispatcherPriority.Background);
+        }
+    }
+
+    private bool _folderPathSaveQueued;
+    private void ApplyFolderPathDisplay()
+    {
+        bool full=!_folderTreeSettings.Compressed;
+        FolderPathDisplay.SetShowFullPaths(FoldersTree,full);
+        FolderPathDisplay.SetShowFullPaths(FlatFoldersTree,full);
+        FolderTreeToggleButton.Tag=full?"Active":null;
+        FolderTreeToggleButton.ToolTip=full?"Pfadstufen bis zur überwachten Wurzel zusammenfassen":"Vollständige Pfade zeigen";
     }
 
     // The tree's read-only drop eligibility projection. SQLite remains the
@@ -265,7 +283,6 @@ public partial class MainWindow : Window
     private readonly HashSet<string> _createdEmptyFolderPaths =
         new(StringComparer.OrdinalIgnoreCase);
     private bool _rebuildingFolderTree;
-    private bool _expandingCompressedTree;
 
     private sealed record FolderTreeModel(
         MonitoredFolder[] MonitoredFolders,
@@ -418,26 +435,10 @@ public partial class MainWindow : Window
             ? defaultExpandedPaths
             : expandedPaths;
 
-        // Compress omits intermediate path nodes from the visual tree.
-        // On returning to Expand, those ancestors did not exist in the
-        // previous expansion snapshot. Explicitly reopen all monitored
-        // root ancestors so exactly the same photo directories are visible.
-        if (!_folderTreeSettings.Compressed &&
-            (!_appearance.FolderExpansionsSaved || _expandingCompressedTree))
-        {
-            pathsToExpand = new HashSet<string>(
-                pathsToExpand.Concat(defaultExpandedPaths),
-                StringComparer.OrdinalIgnoreCase);
-        }
-
+        // Both path-label modes use the same compact logical topology.
+        // No path-display flag may be interpreted as expansion intent.
         _deferredExpansionPaths = new HashSet<string>(pathsToExpand, StringComparer.OrdinalIgnoreCase);
-        FolderTreeToggleButton.Tag = _folderTreeSettings.Compressed ? null : "Active";
-        FolderTreeToggleButton.ToolTip = _folderTreeSettings.Compressed
-            ? "Expand: vollständige Pfade anzeigen"
-            : "Compress: Pfade verkürzt anzeigen";
-        FolderTreeToggleButton.ToolTip = _folderTreeSettings.Compressed
-            ? "Vollständige Pfade zeigen"
-            : "Pfadstufen bis zur überwachten Wurzel zusammenfassen";
+        ApplyFolderPathDisplay();
 
         if (startupTreeClock is not null)
             LogStartupStage($"folder-tree-model: {startupTreeClock.ElapsedMilliseconds} ms");
@@ -445,12 +446,6 @@ public partial class MainWindow : Window
                      node => node.DisplayName,
                      StringComparer.CurrentCultureIgnoreCase))
         {
-            if (!_folderTreeSettings.Compressed)
-            {
-                FoldersTree.Items.Add(CreateFolderTreeItem(root, pathsToExpand));
-                continue;
-            }
-
             // Each monitored root under this drive/share is visible, together
             // with ALL its children and siblings. Only unnecessary ancestors
             // (such as Users/user in C:\Users\user\Pictures) disappear.
@@ -557,7 +552,6 @@ public partial class MainWindow : Window
         finally
         {
             _rebuildingFolderTree = false;
-            _expandingCompressedTree = false;
         }
     }
 

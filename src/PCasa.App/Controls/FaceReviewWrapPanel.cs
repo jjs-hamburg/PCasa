@@ -18,6 +18,21 @@ public sealed class FaceReviewWrapPanel : VirtualizingPanel, IScrollInfo
         nameof(TileSize),typeof(double),typeof(FaceReviewWrapPanel),
         new FrameworkPropertyMetadata(132d,FrameworkPropertyMetadataOptions.AffectsMeasure));
     public double TileSize {get=>(double)GetValue(TileSizeProperty);set=>SetValue(TileSizeProperty,value);}
+    // DynamicResource replacements must invalidate the drawing, not only
+    // update WPF controls. DrawingContext retains the previous brush until
+    // an AffectsRender property changes.
+    public static readonly DependencyProperty GroupTextBrushProperty=DependencyProperty.Register(
+        nameof(GroupTextBrush),typeof(Brush),typeof(FaceReviewWrapPanel),
+        new FrameworkPropertyMetadata(SystemColors.ControlTextBrush,FrameworkPropertyMetadataOptions.AffectsRender));
+    public Brush GroupTextBrush {get=>(Brush)GetValue(GroupTextBrushProperty);set=>SetValue(GroupTextBrushProperty,value);}
+    public static readonly DependencyProperty GroupDividerBrushProperty=DependencyProperty.Register(
+        nameof(GroupDividerBrush),typeof(Brush),typeof(FaceReviewWrapPanel),
+        new FrameworkPropertyMetadata(SystemColors.ControlDarkBrush,FrameworkPropertyMetadataOptions.AffectsRender));
+    public Brush GroupDividerBrush {get=>(Brush)GetValue(GroupDividerBrushProperty);set=>SetValue(GroupDividerBrushProperty,value);}
+    public static readonly DependencyProperty GroupHeaderBrushProperty=DependencyProperty.Register(
+        nameof(GroupHeaderBrush),typeof(Brush),typeof(FaceReviewWrapPanel),
+        new FrameworkPropertyMetadata(SystemColors.ControlBrush,FrameworkPropertyMetadataOptions.AffectsRender));
+    public Brush GroupHeaderBrush {get=>(Brush)GetValue(GroupHeaderBrushProperty);set=>SetValue(GroupHeaderBrushProperty,value);}
     private double _extent,_viewport,_width,_offset;
     private double _cellWidth=144,_cellHeight=166;
     private int _columns=1;
@@ -104,8 +119,8 @@ public sealed class FaceReviewWrapPanel : VirtualizingPanel, IScrollInfo
         if(_groups.Length==0||_selectionOwner is not { } list||_width<12)return;
         // Header and outline occupy only the visible viewport; no extra
         // ListBox items or off-screen WPF containers are created.
-        var textBrush=TryFindResource("PcasaTextBrush") as Brush??SystemColors.ControlTextBrush;
-        var divider=TryFindResource("PcasaDividerBrush") as Brush??SystemColors.ControlDarkBrush;
+        var textBrush=GroupTextBrush;
+        var divider=GroupDividerBrush;
         var outline=new Pen(divider,1);
         dc.PushClip(new RectangleGeometry(new Rect(0,0,_width,_viewport)));
         foreach(var g in _groups)
@@ -115,7 +130,7 @@ public sealed class FaceReviewWrapPanel : VirtualizingPanel, IScrollInfo
             if(top>_viewport)break;
             dc.DrawRoundedRectangle(Brushes.Transparent,outline,new Rect(1,top,_width-2,bottom-top),4,4);
             if(top+HeaderHeight<0)continue;
-            dc.DrawRectangle(Brushes.Transparent,null,new Rect(2,top,_width-4,HeaderHeight));
+            dc.DrawRoundedRectangle(GroupHeaderBrush,null,new Rect(2,top+1,_width-4,HeaderHeight-1),3,3);
             var label=UiLanguage.Format("{0} ({1:N0})",g.Name,g.End-g.Start);
             var ft=new FormattedText(label,CultureInfo.CurrentUICulture,FlowDirection.LeftToRight,
                 new Typeface("Segoe UI"),12,textBrush,VisualTreeHelper.GetDpi(this).PixelsPerDip)

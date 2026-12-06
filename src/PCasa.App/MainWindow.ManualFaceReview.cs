@@ -17,6 +17,7 @@ public partial class MainWindow
     private HashSet<long>? _manualFaceReviewImages;
     private string? _manualReviewFaceFilter;
     private string? _manualReviewMinimumCompletedUtc;
+    private Task? _manualReviewAnalysisCompletion;
     private bool _manualReviewCorrection,_manualReviewReturnToPeople;
     private HashSet<long>? _manualReviewAllowed;
     private readonly HashSet<long> _manualReviewDone=new();
@@ -211,7 +212,7 @@ public partial class MainWindow
         return OpenManualFaceWorkspaceAsync(images,filter);
     }
 
-    private async Task OpenManualFaceWorkspaceAsync(HashSet<long> images,string? filter=null,bool correction=false,HashSet<long>? allowed=null,string? minimumCompletedUtc=null)
+    private async Task OpenManualFaceWorkspaceAsync(HashSet<long> images,string? filter=null,bool correction=false,HashSet<long>? allowed=null,string? minimumCompletedUtc=null,Task? analysisCompletion=null)
     {
         if(!FaceRecognitionEnabled||_shutdownStarted||_manualFaceMutating||images.Count==0||
             _openingManualFaceReview||_closingManualFaceReview)return;
@@ -224,15 +225,16 @@ public partial class MainWindow
                 await SwitchWorkspaceAsync(false);
                 _manualReviewReturnToPeople=true;
             }
-            await BeginManualFaceReviewAsync(images,filter,correction,allowed,minimumCompletedUtc);
+            await BeginManualFaceReviewAsync(images,filter,correction,allowed,minimumCompletedUtc,analysisCompletion);
         }
         finally{_openingManualFaceReview=false;}
     }
 
-    private async Task BeginManualFaceReviewAsync(HashSet<long> images,string? filter=null,bool correction=false,HashSet<long>? allowed=null,string? minimumCompletedUtc=null)
+    private async Task BeginManualFaceReviewAsync(HashSet<long> images,string? filter=null,bool correction=false,HashSet<long>? allowed=null,string? minimumCompletedUtc=null,Task? analysisCompletion=null)
     {
         _manualReviewFaceFilter=filter;
         _manualReviewMinimumCompletedUtc=minimumCompletedUtc;
+        _manualReviewAnalysisCompletion=analysisCompletion;
         _manualReviewCorrection=correction;
         _manualReviewAllowed=allowed;
         _manualReviewDone.Clear();
@@ -254,12 +256,17 @@ public partial class MainWindow
         await RefreshManualFaceReviewAsync();
     }
 
-    private async Task RefreshManualFaceReviewAsync()
+    // True means a fresh, uncancelled read after successful completion of
+    // this exact analysis request, including receipts for zero-face images.
+    // A transiently empty list while analysis is running is never final.
+    private async Task<bool> RefreshManualFaceReviewAsync()
     {
         var scope=_manualFaceReviewImages;
         var faceFilter=_manualReviewFaceFilter;
         var minimumCompletedUtc=_manualReviewMinimumCompletedUtc;
-        if(scope is null||_shutdownStarted||_manualFaceMutating)return;
+        var analysis=_manualReviewAnalysisCompletion;
+        bool finalRead=minimumCompletedUtc is null||analysis is {IsCompletedSuccessfully:true};
+        if(scope is null||_shutdownStarted||_manualFaceMutating)return false;
         var correction=_manualReviewCorrection;
         var allowed=_manualReviewAllowed;
         var done=_manualReviewDone.ToHashSet();
@@ -267,8 +274,10 @@ public partial class MainWindow
         var token=(_manualReviewLoad=new CancellationTokenSource()).Token;
         try
         {
-            var rows=await _galleryCatalogReader.ReadAsync(t=>
+            var result=await _galleryCatalogReader.ReadAsync(t=>
             {
+                bool allAnalyzed=finalRead&&(minimumCompletedUtc is null||
+                    new FaceCatalogRepository(_database).AllSelectedAnalysisCompleted(scope,minimumCompletedUtc,t));
                 var operations=new FacePersonOperations(_database);
                 var faces=new List<FacePersonOperations.Face>();
                 long after=0;
@@ -281,9 +290,11 @@ public partial class MainWindow
                 }
                 var names=new FacePersonFilter(_database).Names(faces.Where(f=>f.PersonId.HasValue)
                     .Select(f=>f.PersonId!.Value).Distinct().ToArray(),t);
-                return faces.Select(f=>new ManualFaceReviewRow(f,f.PersonId is long person?names.GetValueOrDefault(person,"?"):"?",faceFilter=="FacesIgnored",correction)).ToArray();
+                return (Rows:faces.Select(f=>new ManualFaceReviewRow(f,f.PersonId is long person?names.GetValueOrDefault(person,"?"):"?",faceFilter=="FacesIgnored",correction)).ToArray(),
+                    AllAnalyzed:allAnalyzed);
             },cancellationToken:token);
-            if(token.IsCancellationRequested||_manualFaceMutating||!ReferenceEquals(scope,_manualFaceReviewImages))return;
+            if(token.IsCancellationRequested||_manualFaceMutating||!ReferenceEquals(scope,_manualFaceReviewImages))return false;
+            var rows=result.Rows;
             if(!_manualFaceRows.Select(r=>(r.Face,r.Name,r.Ignored,r.Correction)).SequenceEqual(rows.Select(r=>(r.Face,r.Name,r.Ignored,r.Correction))))PublishManualFaceRows(rows);
             else ManualFaceReviewCount.Text=UiLanguage.Format("{0:N0} Bilder · {1:N0} Gesichter",rows.Select(r=>r.Face.ImageId).Distinct().Count(),rows.Length);
             if(_viewerOpen)
@@ -291,10 +302,18 @@ public partial class MainWindow
                 PublishManualReviewBounds();
             }
             else await PublishManualReviewGalleryAsync(scope,token);
+            return result.AllAnalyzed&&!token.IsCancellationRequested&&!_manualFaceMutating&&
+                ReferenceEquals(scope,_manualFaceReviewImages)&&ReferenceEquals(analysis,_manualReviewAnalysisCompletion);
         }
         catch(OperationCanceledException){}
         catch(Exception ex){PCasaDiagnostics.Write("Face.ManualReview",ex);}
+        return false;
     }
+
+    private bool CanAutoCloseManualFaceReview(HashSet<long> scope,bool freshFinalRead)
+        =>freshFinalRead&&!_shutdownStarted&&!_manualFaceMutating&&
+          ReferenceEquals(scope,_manualFaceReviewImages)&&_manualReviewDone.Count>0&&_manualFaceRows.Length==0&&
+          (_manualReviewMinimumCompletedUtc is null||_manualReviewAnalysisCompletion is {IsCompletedSuccessfully:true});
 
     // The existing projection can legitimately lose a race to another
     // gallery publication. Retry the current scope, never an old snapshot.
@@ -326,6 +345,7 @@ public partial class MainWindow
         Volatile.Write(ref _manualFaceReviewImages,null);
         _manualReviewFaceFilter=null;
         _manualReviewMinimumCompletedUtc=null;
+        _manualReviewAnalysisCompletion=null;
         _manualReviewCorrection=false;_manualReviewAllowed=null;_manualReviewDone.Clear();
         var returnToPeople=_manualReviewReturnToPeople;_manualReviewReturnToPeople=false;
         _manualReviewLoad?.Cancel();_manualPreviewLoad?.Cancel();
@@ -617,9 +637,8 @@ public partial class MainWindow
                 {
                     // Re-read after the commit before closing: new analysis
                     // results may have arrived while this decision was queued.
-                    await RefreshManualFaceReviewAsync();
-                    if(committed&&ReferenceEquals(scope,_manualFaceReviewImages)&&_manualFaceRows.Length==0&&
-                        !ReferenceEquals(scope,_manualAnalysisScope))
+                    var finalRead=await RefreshManualFaceReviewAsync();
+                    if(committed&&CanAutoCloseManualFaceReview(scope,finalRead))
                     {
                         if(_viewerOpen)ClosePhotoViewer();
                         await CloseManualFaceReviewAsync();

@@ -84,6 +84,54 @@ internal sealed class WindowsClipboardPhotoShareTarget:IPhotoShareTarget
     }
 }
 
+// Classic Outlook exposes a documented COM object model for composing
+// mail with attachments. No Office interop assembly is redistributed.
+// No guessing from a share-sheet name, no Send(), and no auto fallback
+// to the Windows dialog if a direct route fails.
+internal sealed class OutlookClassicPhotoShareTarget:IPhotoShareTarget
+{
+    private const string ProgId="Outlook.Application";
+    internal static bool IsRegistered()
+    {
+        try{return Type.GetTypeFromProgID(ProgId,throwOnError:false) is not null;}
+        catch(Exception ex) when(ex is COMException or UnauthorizedAccessException or System.Security.SecurityException)
+        {return false;}
+    }
+
+    public void Share(string directory,IReadOnlyList<string> files)
+    {
+        if(files.Count==0)return;
+        var type=Type.GetTypeFromProgID(ProgId,throwOnError:true)!;
+        object? app=null,mail=null,attachments=null;
+        try
+        {
+            app=Activator.CreateInstance(type)??throw new InvalidOperationException("Classic Outlook activation failed.");
+            mail=((dynamic)app).CreateItem(0); // olMailItem
+            attachments=((dynamic)mail).Attachments;
+            foreach(var path in files)
+            {
+                object? attachment=null;
+                try{attachment=((dynamic)attachments).Add(path,1,Type.Missing,Type.Missing);} // olByValue
+                finally{Release(attachment);}
+            }
+            ((dynamic)mail).Display(false); // user chooses recipients and Send
+            try{PhotoShareRecentTargets.Record("Outlook (classic)");}
+            catch(Exception ex){PCasaDiagnostics.Write("Share.RecentTarget",ex);}
+        }
+        finally
+        {
+            Release(attachments);
+            Release(mail);
+            Release(app);
+        }
+    }
+
+    private static void Release(object? value)
+    {
+        if(value is not null&&Marshal.IsComObject(value))Marshal.ReleaseComObject(value);
+    }
+}
+
 internal sealed class WindowsPhotoShareTarget:IPhotoShareTarget
 {
     private readonly Window _owner;

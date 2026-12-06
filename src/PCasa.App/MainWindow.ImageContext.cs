@@ -493,8 +493,21 @@ public partial class MainWindow
         if(!settings.Enabled)return;
         var share=new MenuItem{Header=UiLanguage.T("Teilen")};
         share.IsEnabled=!_photoSharePreparing;
-        share.Click+=(_,_)=>_=ShareGalleryPhotosAsync(ids,
+        // Only independently verified, supported file-attachment routes
+        // may appear as direct targets. Windows' reported display name is
+        // not an executable identity or an activation contract.
+        if(OutlookClassicPhotoShareTarget.IsRegistered())
+        {
+            var outlook=new MenuItem{Header=UiLanguage.T("Outlook (klassisch)")};
+            outlook.Click+=(_,_)=>_=ShareGalleryPhotosAsync(ids,
+                PhotoShareSettings.Load().ExportOptions(),new OutlookClassicPhotoShareTarget());
+            share.Items.Add(outlook);
+            share.Items.Add(new Separator());
+        }
+        var other=new MenuItem{Header=UiLanguage.T("Weitere Apps …")};
+        other.Click+=(_,_)=>_=ShareGalleryPhotosAsync(ids,
             PhotoShareSettings.Load().ExportOptions(),_windowsPhotoShareTarget??=new WindowsPhotoShareTarget(this));
+        share.Items.Add(other);
         menu.Items.Add(share);
         if(settings.Clipboard)
         {

@@ -146,6 +146,8 @@ internal static class FaceReanalysisTests
         var oldGeneration=Text("SELECT generation FROM face_explicit_reset_generation WHERE image_id=1");
         var request=DateTime.UtcNow.ToString("O");
         var ticket=Ticket(1,request);
+        Check(!catalog.AllSelectedAnalysisCompleted(new[]{1L,2L},request),
+            "Old analysis receipts do not satisfy the new selection");
         Check(ops.SelectedFaces(new[]{1L},Array.Empty<long>(),allPhotoFaces:true,minimumCompletedUtc:request).Count==0,
             "No old face is visible in the new request");
         try
@@ -160,6 +162,9 @@ internal static class FaceReanalysisTests
             "Canceled inference leaves the old result, tags and crop generation intact");
         Check(catalog.TryComplete(ticket,"test",pixels,detected,resetScopeJson:"[1,2]"),"Fresh reset of identical pixels");
         var fresh=ops.ImageFaces(1).ToArray();
+        Check(catalog.AllSelectedAnalysisCompleted(new[]{1L},request)&&
+            !catalog.AllSelectedAnalysisCompleted(new[]{1L,2L},request),
+            "Partial completion is not final for the full selection");
         Check(fresh.Length==4&&fresh.All(f=>f.State==FaceAssignmentState.Automatic)&&
             !fresh.Any(f=>old.Any(o=>o.Id==f.Id)),"All confirmed, corrected and ignored face records replaced");
         Check(fresh.Single(f=>f.X==.05).PersonId!=generated&&fresh.Single(f=>f.X==.25).PersonId==manual,
@@ -217,8 +222,12 @@ internal static class FaceReanalysisTests
             Scalar("SELECT COUNT(*) FROM face_generated_tags WHERE image_id=1 AND tag_key='GENERATED PERSON'")==0,
             "Reconciliation retains only current exclusive ownership");
 
-        Check(catalog.TryComplete(Ticket(1,DateTime.UtcNow.ToString("O")),"test",pixels,Array.Empty<FaceCatalogRepository.Observation>()),
+        var zeroRequest=DateTime.UtcNow.ToString("O");
+        Check(catalog.TryComplete(Ticket(1,zeroRequest),"test",pixels,Array.Empty<FaceCatalogRepository.Observation>()),
             "Successful zero-face result also replaces previous recognition");
+        Check(catalog.AllSelectedAnalysisCompleted(new[]{1L},zeroRequest)&&
+            !catalog.AllSelectedAnalysisCompleted(new[]{1L,999L},zeroRequest),
+            "Zero-face receipts are valid; missing source receipts are not");
         Check(ops.ImageFaces(1).Count==0&&tags.GetKeywordsForSelection(new[]{1L})[1].SetEquals(after)&&
             tags.PendingEditsForImage(1).SequenceEqual(intents)&&
             Scalar("SELECT COUNT(*) FROM face_analysis WHERE image_id=1")==1,

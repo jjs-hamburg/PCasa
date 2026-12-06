@@ -651,6 +651,25 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
 
     // Initial publication or explicitly marked reanalysis. Duplicate or
     // stale tickets cannot modify existing observations.
+    // A successful scheduler task may contain a failed or skipped source.
+    // The per-image analysis receipt, not its progress counter, proves that
+    // every selected photo has actually been analyzed for this request.
+    public bool AllSelectedAnalysisCompleted(IReadOnlyCollection<long> ids,string requestedUtc,
+        CancellationToken token=default)
+    {
+        token.ThrowIfCancellationRequested();
+        using var db=database.OpenConnection();using var cmd=db.CreateCommand();
+        cmd.CommandText="""
+            SELECT NOT EXISTS(SELECT 1 FROM json_each($ids) selected
+                WHERE NOT EXISTS(SELECT 1 FROM face_analysis a
+                    WHERE a.image_id=selected.value AND a.completed_utc >= $request
+                    AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=a.image_id)));
+            """;
+        cmd.Parameters.AddWithValue("$ids",System.Text.Json.JsonSerializer.Serialize(ids));
+        cmd.Parameters.AddWithValue("$request",requestedUtc);
+        return Convert.ToInt64(cmd.ExecuteScalar())!=0;
+    }
+
     public bool TryComplete(AnalysisTicket ticket,string modelKey,
         byte[] pixelFingerprint,IReadOnlyList<Observation> observations,
         CancellationToken token=default,string? resetScopeJson=null)

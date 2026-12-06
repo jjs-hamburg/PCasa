@@ -1902,12 +1902,36 @@
                                 <controls:FaceReviewListBox x:Name="ManualFaceReviewList" SelectionMode="Extended" Tag="{Binding Value, ElementName=ManualFaceSizeSlider}"
                                          SelectionChanged="ManualFaceReviewList_SelectionChanged"
                                          ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Auto"
-                                         ScrollViewer.CanContentScroll="True" VirtualizingPanel.IsVirtualizing="True">
+                                         ScrollViewer.CanContentScroll="True" VirtualizingPanel.IsVirtualizing="True"
+                                         Background="{DynamicResource PcasaPanelBrush}" Foreground="{DynamicResource PcasaTextBrush}"
+                                         BorderBrush="{DynamicResource PcasaDividerBrush}" BorderThickness="1" ClipToBounds="True">
+                                    <!-- The derived ListBox must not fall through to a system
+                                         theme template that paints an opaque white viewport. -->
+                                    <ListBox.Template>
+                                        <ControlTemplate TargetType="{x:Type controls:FaceReviewListBox}">
+                                            <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                                                    BorderThickness="{TemplateBinding BorderThickness}" ClipToBounds="True">
+                                                <ScrollViewer x:Name="PART_ScrollViewer" Focusable="False"
+                                                              Background="{TemplateBinding Background}"
+                                                              Foreground="{TemplateBinding Foreground}"
+                                                              CanContentScroll="True" HorizontalScrollBarVisibility="Disabled"
+                                                              VerticalScrollBarVisibility="Auto">
+                                                    <ItemsPresenter SnapsToDevicePixels="True"/>
+                                                </ScrollViewer>
+                                            </Border>
+                                        </ControlTemplate>
+                                    </ListBox.Template>
                                     <ListBox.ItemsPanel>
-                                        <ItemsPanelTemplate><controls:FaceReviewWrapPanel TileSize="{Binding Tag, RelativeSource={RelativeSource AncestorType={x:Type ListBox}}, FallbackValue=132}"/></ItemsPanelTemplate>
+                                        <ItemsPanelTemplate><controls:FaceReviewWrapPanel TileSize="{Binding Tag, RelativeSource={RelativeSource AncestorType={x:Type ListBox}}, FallbackValue=132}"
+                                                              Background="{DynamicResource PcasaPanelBrush}" ClipToBounds="True"
+                                                              GroupTextBrush="{DynamicResource PcasaTextBrush}"
+                                                              GroupDividerBrush="{DynamicResource PcasaToolbarFrameBrush}"
+                                                              GroupHeaderBrush="{DynamicResource PcasaPanelAltBrush}"/></ItemsPanelTemplate>
                                     </ListBox.ItemsPanel>
                                     <ListBox.ItemContainerStyle>
                                         <Style TargetType="ListBoxItem">
+                                            <Setter Property="Foreground" Value="{DynamicResource PcasaTextBrush}"/>
+                                            <Setter Property="Background" Value="Transparent"/>
                                             <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
                                             <Setter Property="VerticalContentAlignment" Value="Stretch"/>
                                             <Setter Property="Template">
@@ -1935,7 +1959,8 @@
                                     <ListBox.ItemTemplate>
                                         <DataTemplate>
                                             <DockPanel Tag="{Binding}" PreviewMouseLeftButtonDown="ManualFaceTile_PreviewMouseLeftButtonDown">
-                                                <TextBlock DockPanel.Dock="Bottom" Text="{Binding Label}" TextAlignment="Center" TextTrimming="CharacterEllipsis" FontSize="11" Margin="0,3,0,0">
+                                                <TextBlock DockPanel.Dock="Bottom" Text="{Binding Label}" TextAlignment="Center" TextTrimming="CharacterEllipsis" FontSize="11" Margin="0,3,0,0"
+                                                           Foreground="{DynamicResource PcasaTextBrush}">
                                                     <TextBlock.Style>
                                                         <Style TargetType="TextBlock">
                                                             <Style.Triggers>
