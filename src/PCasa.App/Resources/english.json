@@ -1266,17 +1266,14 @@
   "Aus Personengruppe entfernen": "Remove from person group",
   "Gesichtsvorschauen": "Face previews",
   "Gesichter gruppieren": "Group faces",
-  "Gesichter erkennen": "Recognize faces"
-,
-  "Gruppieren": "Group"
-,
-  "Gruppe auswählen": "Select group"
-,
-  "Nicht zugeordnete Gesichter": "Unassigned faces"
-,
-  "Zu bestätigende Gesichter": "Faces to confirm"
-,
-  "Ignorierte Gesichter": "Ignored faces"
-,
-  "Gesichter zuordnen": "Assign faces"
+  "Gesichter erkennen": "Recognize faces",
+  "Gruppieren": "Group",
+  "Gruppe auswählen": "Select group",
+  "Nicht zugeordnete Gesichter": "Unassigned faces",
+  "Zu bestätigende Gesichter": "Faces to confirm",
+  "Ignorierte Gesichter": "Ignored faces",
+  "Gesichter zuordnen": "Assign faces",
+  "JPEG-Qualität": "JPEG quality",
+  "In Zwischenablage kopieren": "Copy to clipboard",
+  "Bilder konnten nicht geteilt werden.": "Could not share photos."
 }

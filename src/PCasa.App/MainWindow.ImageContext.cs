@@ -484,39 +484,40 @@ public partial class MainWindow
         new PhotoShareWindow(PhotoShareSettings.Load()){Owner=this}.ShowDialog();
     }
 
+    private WindowsPhotoShareTarget? _windowsPhotoShareTarget;
+    private bool _photoSharePreparing;
+
     private void AddPhotoShareMenu(ContextMenu menu,long[] ids)
     {
-        var settings=PhotoShareSettings.Load();
         var share=new MenuItem{Header=UiLanguage.T("Teilen")};
-        foreach(var program in settings.Programs.Where(p=>p.Enabled&&File.Exists(p.ExecutablePath)))
-        {
-            var target=new ExecutablePhotoShareTarget(program);
-            var app=new MenuItem{Header=program.Name};
-            app.Click+=(_,_)=>_=ShareGalleryPhotosAsync(ids,settings.ExportOptions(),target);
-            share.Items.Add(app);
-        }
-        if(settings.Clipboard)
-        {
-            var clipboard=new MenuItem{Header=UiLanguage.T("Zwischenablage")};
-            clipboard.Click+=(_,_)=>_=ShareGalleryPhotosAsync(ids,settings.ExportOptions(),new WindowsClipboardPhotoShareTarget());
-            share.Items.Add(clipboard);
-        }
-        share.IsEnabled=share.Items.Count>0;
+        share.IsEnabled=!_photoSharePreparing;
+        share.Click+=(_,_)=>_=ShareGalleryPhotosAsync(ids,
+            PhotoShareSettings.Load().ExportOptions(),_windowsPhotoShareTarget??=new WindowsPhotoShareTarget(this));
         menu.Items.Add(share);
+        if(PhotoShareSettings.Load().Clipboard)
+        {
+            var clipboard=new MenuItem{Header=UiLanguage.T("In Zwischenablage kopieren"),IsEnabled=!_photoSharePreparing};
+            clipboard.Click+=(_,_)=>_=ShareGalleryPhotosAsync(ids,PhotoShareSettings.Load().ExportOptions(),
+                new WindowsClipboardPhotoShareTarget());
+            menu.Items.Add(clipboard);
+        }
     }
 
     private async Task ShareGalleryPhotosAsync(long[] ids,PhotoShareOptions options,IPhotoShareTarget target)
     {
+        if(_photoSharePreparing||_shutdownStarted)return;
+        _photoSharePreparing=true;
         try
         {
             var paths=await SelectedGalleryPathsAsync(ids);
-            if(paths.Length!=ids.Length||Dispatcher.HasShutdownStarted)return;
+            if(paths.Length!=ids.Length||Dispatcher.HasShutdownStarted||_shutdownStarted)return;
             var prepared=await Task.Run(()=>PhotoSharePreparation.Prepare(paths,options,_cardDavLifetime.Token));
-            if(Dispatcher.HasShutdownStarted)return;
+            if(Dispatcher.HasShutdownStarted||_shutdownStarted)return;
             target.Share(prepared.Directory,prepared.Files);
         }
         catch(OperationCanceledException){}
         catch(Exception ex){ShowFileActionError(ex);}
+        finally{_photoSharePreparing=false;}
     }
 
     private async void ShowFileInExplorer(long id)

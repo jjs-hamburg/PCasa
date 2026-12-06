@@ -174,6 +174,7 @@ $requiredFiles = @(
     'Licenses/Packages/chromiumembeddedframework.runtime.win-x64-152.0.10/LICENSE.txt',
     'libcef.dll',
     'libvips-42.dll',
+    'PCasa.WindowsShare.dll',
     'exiftool/exiftool.exe',
     'exiftool/exiftool_files/LICENSE',
     'exiftool/exiftool_files/Licenses_Strawberry_Perl.zip'

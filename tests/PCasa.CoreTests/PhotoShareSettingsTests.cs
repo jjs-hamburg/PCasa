@@ -5,20 +5,21 @@ internal static class PhotoShareSettingsTests
     public static void Run(string root)
     {
         string config=Path.Combine(root,"test-share.json");
-        var executable=Path.Combine(root,"test sharing app.exe");
-        File.WriteAllText(executable,"not launched");
-        var program=new PhotoShareProgram("Test",executable,"--attach\n{files}\n--compose");
-        var settings=new PhotoShareSettings{MaxEdge=1280,AsJpeg=true,RemoveGps=true,RemoveTags=false,Clipboard=false,Programs=new(){program}};
-        settings.Save(config);
+        // Upgrade keeps global settings but ignores obsolete executable
+        // paths and parameter strings, including unavailable applications.
+        File.WriteAllText(config,"""
+            {"MaxEdge":1280,"AsJpeg":true,"RemoveGps":true,"RemoveTags":false,"Clipboard":false,
+             "Programs":[{"Name":"Old target","ExecutablePath":"missing.exe","Arguments":"--attach"}]}
+            """);
+        var settings=PhotoShareSettings.Load(config);
+        if(settings.MaxEdge!=1280||!settings.AsJpeg||!settings.RemoveGps||settings.RemoveTags||settings.Clipboard||settings.JpegQuality!=90)
+            throw new Exception("Legacy global share settings must survive upgrade.");
+        settings.JpegQuality=81;settings.Save(config);
         var loaded=PhotoShareSettings.Load(config);
         if(loaded.MaxEdge!=1280||!loaded.AsJpeg||!loaded.RemoveGps||loaded.RemoveTags||loaded.Clipboard||
-            loaded.Programs.Single()!=program)
-            throw new Exception("Global share preferences must roundtrip.");
-        var files=new[]{Path.Combine(root,"file one.jpg"),Path.Combine(root,"file & two.jpg")};
-        var args=program.CreateStartInfo(files);
-        if(args.UseShellExecute||args.FileName!=executable||
-            !args.ArgumentList.SequenceEqual(new[]{"--attach",files[0],files[1],"--compose"}))
-            throw new Exception("Share paths must be separate verbatim arguments.");
+            loaded.JpegQuality!=81||loaded.ExportOptions().JpegQuality!=81||
+            File.ReadAllText(config).Contains("Programs",StringComparison.Ordinal))
+            throw new Exception("Share export settings must roundtrip without executable targets.");
         var first=Path.Combine(root,"original.jpg");File.WriteAllBytes(first,new byte[]{1,2,3,4});
         var result=PhotoSharePreparation.Prepare(new[]{first},new PhotoShareOptions(0,false,false));
         try

@@ -76,7 +76,8 @@ internal static class Program
             app.InitializeComponent();
             window = new PCasa.App.MainWindow();
             window.Show();
-            // The empty settings dialog must allow immediate first-program entry and browsing.
+            // Only global export settings remain. The native Windows
+            // share adapter must be built and shipped with the app.
             {
                 var shareType=typeof(MainWindow).Assembly.GetType("PCasa.App.PhotoShareWindow")!;
                 var share=(Window)Activator.CreateInstance(shareType,new PhotoShareSettings())!;
@@ -84,12 +85,23 @@ internal static class Program
                 try
                 {
                     var fields=System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic;
-                    if(shareType.GetField("_name",fields)!.GetValue(share) is not TextBox{IsEnabled:true}||
-                       shareType.GetField("_exe",fields)!.GetValue(share) is not TextBox{IsEnabled:true}||
-                       shareType.GetField("_select",fields)!.GetValue(share) is not Button{IsEnabled:true})
-                        throw new Exception("Empty share dialog prevents immediate entry or browsing.");
+                    if(shareType.GetField("_name",fields) is not null||
+                       shareType.GetField("_exe",fields) is not null||
+                       shareType.GetField("_args",fields) is not null||
+                       shareType.GetField("_size",fields)!.GetValue(share) is not ComboBox{IsEnabled:true}||
+                       shareType.GetField("_quality",fields)!.GetValue(share) is not Slider{IsEnabled:true}||
+                       shareType.GetField("_gps",fields)!.GetValue(share) is not CheckBox{IsEnabled:true})
+                        throw new Exception("Share dialog must contain only independent global image preferences.");
                 }
                 finally{share.Close();}
+                var native=System.Runtime.InteropServices.NativeLibrary.Load(
+                    Path.Combine(AppContext.BaseDirectory,"PCasa.WindowsShare.dll"));
+                try
+                {
+                    _=System.Runtime.InteropServices.NativeLibrary.GetExport(native,"PcasaShowShare");
+                    _=System.Runtime.InteropServices.NativeLibrary.GetExport(native,"PcasaClearShare");
+                }
+                finally{System.Runtime.InteropServices.NativeLibrary.Free(native);}
             }
 
             // A catalog folder can exist for ordering/navigation without

@@ -83,5 +83,23 @@
              CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
+  <!-- Windows SDK API adapter built from PCasa source. No redistributable
+       Windows SDK projection package or external application registration. -->
+  <PropertyGroup Condition="'$(OS)' == 'Windows_NT'">
+    <PcasaShareNativeDir>$(MSBuildProjectDirectory)\obj\windows-share\$(Configuration)</PcasaShareNativeDir>
+    <PcasaShareNativeDll>$(PcasaShareNativeDir)\PCasa.WindowsShare.dll</PcasaShareNativeDll>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(OS)' == 'Windows_NT'">
+    <Content Include="$(PcasaShareNativeDll)" Link="PCasa.WindowsShare.dll"
+             TargetPath="PCasa.WindowsShare.dll" CopyToOutputDirectory="PreserveNewest"
+             CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <Target Name="BuildPcasaWindowsShare" BeforeTargets="PrepareForBuild"
+          Condition="'$(OS)' == 'Windows_NT' and '$(DesignTimeBuild)' != 'true'"
+          Inputs="$(MSBuildProjectDirectory)\Native\WindowsShare.cpp;$(MSBuildProjectDirectory)\..\..\tools\Build-PCasaWindowsShare.ps1"
+          Outputs="$(PcasaShareNativeDll)">
+    <Exec Command="powershell.exe -NoProfile -ExecutionPolicy Bypass -File &quot;$(MSBuildProjectDirectory)\..\..\tools\Build-PCasaWindowsShare.ps1&quot; -Source &quot;$(MSBuildProjectDirectory)\Native\WindowsShare.cpp&quot; -Output &quot;$(PcasaShareNativeDll)&quot;" />
+  </Target>
+
   <Import Project="../../PCasa.Version.props" />
 </Project>

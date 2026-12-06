@@ -4,6 +4,7 @@ namespace PCasa.App.Services;
 // removed. Originals are never modified. The host chooses how to share.
 public sealed record PhotoShareOptions(int MaxEdge,bool AsJpeg,bool StripMetadata)
 {
+    public int JpegQuality{get;init;}=90;
     public bool RemoveGps{get;init;}
     public bool RemoveTags{get;init;}
 }
@@ -17,7 +18,7 @@ public static class PhotoSharePreparation
         PhotoShareOptions options,CancellationToken token=default)
     {
         if(sources.Count==0)throw new ArgumentException("No photos selected.");
-        if(options.MaxEdge<0)throw new ArgumentOutOfRangeException(nameof(options));
+        if(options.MaxEdge<0||options.JpegQuality is <1 or >100)throw new ArgumentOutOfRangeException(nameof(options));
         if(!options.AsJpeg&&(options.MaxEdge>0||options.StripMetadata))
             throw new ArgumentException("Resizing or stripping all metadata requires JPEG export.");
         var root=Path.Combine(Path.GetTempPath(),"PCasa-Share");
@@ -50,7 +51,7 @@ public static class PhotoSharePreparation
                 for(int n=2;!names.Add(name);n++)name=stem+" ("+n+")"+extension;
                 var dest=Path.Combine(dir,name);
                 if(options.AsJpeg)
-                    File.WriteAllBytes(dest,PhotoExport.ReadJpeg(source,options.MaxEdge,options.StripMetadata,token));
+                    File.WriteAllBytes(dest,PhotoExport.ReadJpeg(source,options.MaxEdge,options.StripMetadata,token,options.JpegQuality));
                 else
                 {
                     using var lease=SourceFileLocks.Enter(source,token);
