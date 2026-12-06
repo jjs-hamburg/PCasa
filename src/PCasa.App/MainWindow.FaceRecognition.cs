@@ -163,12 +163,14 @@ public partial class MainWindow
             // Existing scheduler owns preemption and the durable recipe identity.
             var analysis=Task.Run(()=>_faceJobs.EnqueueSelectedAsync(images,accepted:(key,completion)=>
                 _=Dispatcher.BeginInvoke(new Action(()=>ObserveFacePresentation(key,completion,null))),allowDisabledFolder:true));
-            if(!_peopleWorkspace&&!_viewerOpen)
+            if(!_viewerOpen&&!_manualFaceMutating)
             {
                 session=images.ToHashSet();
-                await BeginManualFaceReviewAsync(session);
+                _manualAnalysisScope=session;
+                await OpenManualFaceWorkspaceAsync(session);
             }
             await analysis;
+            if(ReferenceEquals(session,_manualAnalysisScope))_manualAnalysisScope=null;
             if(_shutdownStarted)return;
             await RefreshFaceBadgesAsync();
             if(session is not null&&ReferenceEquals(session,_manualFaceReviewImages))await RefreshManualFaceReviewAsync();
@@ -183,6 +185,7 @@ public partial class MainWindow
             PCasaDiagnostics.Write("Face.ManualReanalysis",ex);
             if(!_shutdownStarted)PcasaDialog.Show(this,ex.Message,"PCasa",MessageBoxButton.OK,MessageBoxImage.Error);
         }
+        finally{if(ReferenceEquals(session,_manualAnalysisScope))_manualAnalysisScope=null;}
     }
 
     private async Task ShowReanalyzeFaceActionAsync(ContextMenu menu,MenuItem item,long[] images)

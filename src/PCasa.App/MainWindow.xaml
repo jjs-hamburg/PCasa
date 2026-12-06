@@ -1877,7 +1877,7 @@
                                     <CheckBox x:Name="ManualFaceGroupToggle" DockPanel.Dock="Right" Content="{loc:Tr Key='Gruppieren'}" VerticalAlignment="Center" Margin="8,0" Checked="ManualFaceGroupToggle_Changed" Unchecked="ManualFaceGroupToggle_Changed"/>
                                     <TextBlock x:Name="ManualFaceReviewCount" VerticalAlignment="Center"/>
                                 </DockPanel>
-                                <ListBox x:Name="ManualFaceReviewList" Height="300"
+                                <ListBox x:Name="ManualFaceReviewList" Height="330"
                                          ScrollViewer.HorizontalScrollBarVisibility="Auto" ScrollViewer.VerticalScrollBarVisibility="Disabled"
                                          ScrollViewer.CanContentScroll="True" VirtualizingPanel.IsVirtualizing="True"
                                          VirtualizingPanel.VirtualizationMode="Recycling"
@@ -1907,6 +1907,7 @@
                                                                         <StackPanel DockPanel.Dock="Bottom" Margin="3,4" HorizontalAlignment="Left">
                                                                             <Button Content="{loc:Tr Key='Übernehmen'}" Tag="{Binding Name}" IsEnabled="{Binding Name.CanConfirm}" Click="ManualFaceConfirm_Click" Margin="0,1" MinWidth="134" Padding="3"/>
                                                                             <Button Content="{loc:Tr Key='Zuordnen'}" Tag="{Binding Name}" IsEnabled="{Binding Name.CanAct}" Click="ManualFaceAssign_Click" Margin="0,1" Padding="3"/>
+                                                                            <Button Content="{loc:Tr Key='Zuordnung entfernen'}" Tag="{Binding Name}" Visibility="{Binding Name.RejectVisibility}" IsEnabled="{Binding Name.CanReject}" Click="ManualFaceReject_Click" Margin="0,1" Padding="3"/>
                                                                             <Button Content="{Binding Name.IgnoreActionLabel}" Tag="{Binding Name}" IsEnabled="{Binding Name.CanAct}" Click="ManualFaceIgnore_Click" Margin="0,1" Padding="3"/>
                                                                         </StackPanel>
                                                                         <ItemsPresenter/>
@@ -1949,6 +1950,7 @@
                                                     <TextBlock Text="{Binding Label}" TextAlignment="Center" TextWrapping="Wrap" FontSize="11" FontWeight="Light" MinHeight="30"/>
                                                     <Button Content="{loc:Tr Key='Übernehmen'}" Tag="{Binding}" IsEnabled="{Binding CanConfirm}" Click="ManualFaceConfirm_Click" FontSize="11" FontWeight="Light" Padding="2" Margin="0,1"/>
                                                     <Button Content="{loc:Tr Key='Zuordnen'}" Tag="{Binding}" Click="ManualFaceAssign_Click" FontSize="11" FontWeight="Light" Padding="2" Margin="0,1"/>
+                                                    <Button Content="{loc:Tr Key='Zuordnung entfernen'}" Tag="{Binding}" Visibility="{Binding RejectVisibility}" IsEnabled="{Binding CanReject}" Click="ManualFaceReject_Click" FontSize="11" FontWeight="Light" Padding="2" Margin="0,1"/>
                                                     <Button Content="{Binding IgnoreActionLabel}" Tag="{Binding}" Click="ManualFaceIgnore_Click" FontSize="11" FontWeight="Light" Padding="2" Margin="0,1"/>
                                                 </StackPanel>
                                             </StackPanel>

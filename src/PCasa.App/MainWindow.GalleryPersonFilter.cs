@@ -38,13 +38,7 @@ public partial class MainWindow
 
     private async Task RunPersonGroupMutationAsync(Action<FacePersonOperations,CancellationToken> mutation,bool deferFollowUp)
     {
-        await _scheduler.EnqueueAsync("face:group:"+Guid.NewGuid().ToString("N"),
-            SchedulerPriority.ManualAction,token=>
-            {
-                token.ThrowIfCancellationRequested();
-                mutation(new FacePersonOperations(_database,tagConfirmed:true),token);
-                return Task.CompletedTask;
-            });
+        await FaceDecisionCommitter.CommitAsync(_scheduler,_database,mutation);
         if(!deferFollowUp)SchedulePersonGroupFollowUp();
     }
 

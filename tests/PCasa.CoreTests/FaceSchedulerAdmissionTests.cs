@@ -161,6 +161,32 @@ internal static class FaceSchedulerAdmissionTests
         finally{releaseBackground.TrySetResult();}
         await background.WaitAsync(TimeSpan.FromSeconds(15));
         Check(inference.Calls==2&&ops.ImageFaces(1).Single()==confirmed,"Explicit selected photo works without policy and preserves prior result");
+        // Exercise the same atomic decision path used by every face dialog,
+        // under a real competing catalog owner. The mutation must commit
+        // exactly once and finish without waiting for a background job.
+        var blockerStarted=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var blockerRelease=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var blocker=scheduler.EnqueueAsync("test:decision-background",SchedulerPriority.Idle,async token=>
+        {
+            blockerStarted.TrySetResult();
+            await blockerRelease.Task.WaitAsync(token);
+        },workKind:SchedulerWorkKind.CatalogScan);
+        await blockerStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        int writes=0;
+        try
+        {
+            await FaceDecisionCommitter.CommitAsync(scheduler,db,(writer,token)=>
+            {
+                Interlocked.Increment(ref writes);
+                writer.Confirm(new[]{new FacePersonOperations.Selection(confirmed.Id,confirmed.PersonId,confirmed.State)},token);
+            }).WaitAsync(TimeSpan.FromSeconds(15));
+            Check(writes==1&&ops.ImageFaces(1).Single().State==FaceAssignmentState.Confirmed&&!blocker.IsCompleted,
+                "Real atomic face decision commits once ahead of background work");
+            Check(new FacePersonFilter(db).ImagesWithFaces(filter:"FacesPending").Count==0,
+                "Committed confirmation disappears from pending face filter");
+        }
+        finally{blockerRelease.TrySetResult();}
+        await blocker.WaitAsync(TimeSpan.FromSeconds(15));
         using var connection=db.OpenConnection();using var query=connection.CreateCommand();
         query.CommandText="SELECT COUNT(*) FROM face_analysis";
         Check(Convert.ToInt32(query.ExecuteScalar())==3,"Zero-face receipts retained for both explicit requests");
