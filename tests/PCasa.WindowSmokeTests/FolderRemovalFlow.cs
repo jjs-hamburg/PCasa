@@ -70,8 +70,18 @@ internal static class FolderRemovalFlow
             Until(window, () => surface.GetFolderOffset(aId) is not null &&
                 surface.GetFolderOffset(bId) is not null, "Initial image groups missing.");
 
-            var aItem = Walk(tree).Single(i => string.Equals(PathOf(i), aPath,
-                StringComparison.OrdinalIgnoreCase));
+            // Gallery readiness does not imply that the independently lazy
+            // folder tree has materialized Album A. Model the user's explicit
+            // expansion of its ancestors before invoking the real menu.
+            TreeViewItem? visibleAlbum = null;
+            Until(window, () =>
+            {
+                visibleAlbum = RevealFolder(tree, aPath);
+                return visibleAlbum is not null &&
+                    Walk(tree).Any(i => string.Equals(PathOf(i), bPath,
+                        StringComparison.OrdinalIgnoreCase));
+            }, "Album A and its sibling could not be revealed by explicit tree expansion.");
+            var aItem = visibleAlbum!;
             aItem.IsSelected = true;
             Until(window, () => ReferenceEquals(tree.SelectedItem, aItem),
                 "Album A was not selected.");
@@ -117,6 +127,9 @@ internal static class FolderRemovalFlow
                         System.Reflection.BindingFlags.Instance)
                     ?? throw new Exception("Shared folder tree renderer is missing.");
                 rebuild.Invoke(window, [true]);
+                if (!Walk(tree).Any(i => string.Equals(PathOf(i), bPath,
+                    StringComparison.OrdinalIgnoreCase)))
+                    throw new Exception("Tree rebuild hid the unrelated sibling; removal assertion would be inconclusive.");
                 if (surface.GetFolderOffset(aId) is not null ||
                     Walk(tree).Any(i => string.Equals(PathOf(i), aPath,
                         StringComparison.OrdinalIgnoreCase)))
@@ -135,6 +148,8 @@ internal static class FolderRemovalFlow
                 status.Text.Contains("Bildeinträge aus PCasa entfernt", StringComparison.OrdinalIgnoreCase) &&
                 surface.GetFolderOffset(aId) is null &&
                 surface.GetFolderOffset(bId) is not null &&
+                Walk(tree).Any(i => string.Equals(PathOf(i), bPath,
+                    StringComparison.OrdinalIgnoreCase)) &&
                 !Walk(tree).Any(i => string.Equals(PathOf(i), aPath,
                     StringComparison.OrdinalIgnoreCase)),
                 "Context menu removal did not converge database, tree and gallery.");
@@ -215,6 +230,24 @@ internal static class FolderRemovalFlow
         }
         if (!accepted)
             throw new Exception("The actual WPF context menu confirmation did not open.");
+    }
+
+    private static TreeViewItem? RevealFolder(ItemsControl parent, string path)
+    {
+        foreach (var item in parent.Items.OfType<TreeViewItem>().ToArray())
+        {
+            if (PathOf(item) is not string folderPath) continue;
+            if (string.Equals(folderPath, path, StringComparison.OrdinalIgnoreCase))
+                return item;
+            var prefix = folderPath.TrimEnd(Path.DirectorySeparatorChar,
+                Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            if (!path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) continue;
+            // The real Expanded event materializes deferred child rows.
+            // Never expand unrelated branches or bypass the tree's handler.
+            item.IsExpanded = true;
+            if (RevealFolder(item, path) is { } descendant) return descendant;
+        }
+        return null;
     }
 
     private static IEnumerable<TreeViewItem> Walk(ItemsControl parent)
