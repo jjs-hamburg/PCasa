@@ -97,6 +97,9 @@ public partial class MainWindow : Window
         var thumbnailMedia = new ThumbnailCache();
         _faceCatalog = new FaceCatalogRepository(_database);
         _faceCatalog.SwitchToSelectedAnalysis();
+        int discardedFaces=_faceCatalog.ClearUnassignedOnce();
+        if(discardedFaces>0)
+            PCasaDiagnostics.WriteMessage("Face.UpgradeCleanup",$"Removed {discardedFaces} unassigned observations; retained photos, analysis receipts and confirmed/ignored faces.");
         _database.FaceMembershipCommitted += OnFaceMembershipCommitted;
         Closed += (_,_) => _database.FaceMembershipCommitted -= OnFaceMembershipCommitted;
         var modelDirectory = Path.Combine(AppContext.BaseDirectory, "face-models");

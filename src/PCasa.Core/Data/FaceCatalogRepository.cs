@@ -321,6 +321,43 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
         tx.Commit();
     }
 
+    public const string ClearUnassignedMarker="face-clear-unassigned-alpha131";
+
+    // One explicit upgrade cleanup, not a recurrent policy. Preserve the
+    // analysis receipts, all real person assignments and every ignored face
+    // (including legacy ignored groups). Do not touch photos, tags or links.
+    public int ClearUnassignedOnce()
+    {
+        using var db=database.OpenConnection();using var tx=db.BeginTransaction();
+        using var cmd=db.CreateCommand();cmd.Transaction=tx;
+        cmd.CommandText="SELECT EXISTS(SELECT 1 FROM catalog_migrations WHERE migration_key=$key)";
+        cmd.Parameters.AddWithValue("$key",ClearUnassignedMarker);
+        if(Convert.ToInt64(cmd.ExecuteScalar())!=0)return 0;
+        cmd.CommandText="""
+            DELETE FROM face_observations
+            WHERE assignment_state!=3
+              AND NOT EXISTS(SELECT 1 FROM face_ignored_people i
+                WHERE i.person_id=face_observations.person_id)
+              AND (assignment_state=0 OR NOT EXISTS(
+                SELECT 1 FROM face_people p
+                WHERE p.id=face_observations.person_id AND p.tag_key IS NOT NULL));
+            """;
+        int removed=cmd.ExecuteNonQuery();
+        cmd.CommandText="""
+            DELETE FROM face_people WHERE tag_key IS NULL
+              AND NOT EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=face_people.id)
+              AND NOT EXISTS(SELECT 1 FROM face_observations f WHERE f.person_id=face_people.id)
+              AND NOT EXISTS(SELECT 1 FROM face_external_links l WHERE l.person_id=face_people.id)
+              AND NOT EXISTS(SELECT 1 FROM person_contact_data c WHERE c.person_id=face_people.id)
+              AND NOT EXISTS(SELECT 1 FROM face_person_portraits p WHERE p.person_id=face_people.id);
+            INSERT INTO catalog_migrations(migration_key) VALUES($key);
+            """;
+        cmd.ExecuteNonQuery();
+        FaceRegrouping.InvalidateSuggestions(db,tx);
+        tx.Commit();
+        return removed;
+    }
+
     private static bool SelectedOnly(SqliteConnection db,SqliteTransaction tx)
     {
         using var cmd=db.CreateCommand();cmd.Transaction=tx;

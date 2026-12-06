@@ -6,6 +6,7 @@ internal static class FaceFolderPolicyTests
 {
     public static async Task Run(string parent)
     {
+        CheckOneTimeCleanup(parent);
         var db = new LocalDatabase(Path.Combine(parent,"face-policy.db"));
         db.Initialize();
         db.Initialize();
@@ -198,6 +199,38 @@ internal static class FaceFolderPolicyTests
                 "Manual results are published without automatic admission");
             Check(new FacePersonOperations(db).ImageFaces(2).Count==2,"Previous manual result survived all-folder disable");
         }
+    }
+
+    private static void CheckOneTimeCleanup(string parent)
+    {
+        var db=new LocalDatabase(Path.Combine(parent,"face-cleanup.db"));db.Initialize();
+        var root=Path.Combine(parent,"face-cleanup-photos");Directory.CreateDirectory(root);
+        var folders=new FolderRepository(db);folders.Add(root);var owner=folders.GetAll().Single().Id;
+        var catalog=new FaceCatalogRepository(db);
+        using(var c=db.OpenConnection())
+        {
+            Exec(c,"INSERT INTO face_people(id,tag_key,tag) VALUES(1,'ANNA','Anna'),(2,NULL,NULL),(3,NULL,NULL)");
+            Exec(c,"INSERT INTO face_ignored_people VALUES(3)");
+            Exec(c,"INSERT INTO face_external_links VALUES(1,'gedcom','tree','P1')");
+            for(int i=1;i<=6;i++)AddImage(c,owner,i,Path.Combine(root,i+".jpg"),i<=2?1:i<=4?2:3);
+            // Named confirmed, named pending, unknown automatic, unknown
+            // corrected, legacy ignored group, individually ignored.
+            Exec(c,"UPDATE face_observations SET assignment_state=1 WHERE id=1; UPDATE face_observations SET assignment_state=2 WHERE id=4; UPDATE face_observations SET assignment_state=3,person_id=NULL WHERE id=6");
+            Exec(c,"INSERT INTO image_tags(image_id,keywords,source_modified_utc_ticks) VALUES(1,'Anna',1)");
+            Exec(c,"INSERT INTO face_vector_buckets VALUES(3,'test',0,1)");
+        }
+        catalog.SwitchToSelectedAnalysis();
+        Check(catalog.ClearUnassignedOnce()==3,"Remove unknown and pending only");
+        using(var c=db.OpenConnection())
+        {
+            Check(Count(c,"face_observations")==3&&Count(c,"face_people")==2,"Keep confirmed and both ignored forms");
+            Check(Count(c,"face_analysis")==6&&Count(c,"images")==6&&Count(c,"image_tags")==1&&Count(c,"face_external_links")==1,"Keep receipts, photos, tags and links");
+            Check(Count(c,"face_vector_buckets")==0,"Removed observations cascade to vectors");
+            Exec(c,"INSERT INTO face_people(id,tag_key,tag) VALUES(4,NULL,NULL)");
+            AddImage(c,owner,7,Path.Combine(root,"7.jpg"),4);
+        }
+        Check(new FaceCatalogRepository(db).ClearUnassignedOnce()==0,"Cleanup must not repeat after restart");
+        using(var c=db.OpenConnection())Check(Count(c,"face_observations")==4,"New unknown survives restart");
     }
 
     private sealed class FakeInference : IFaceInference
