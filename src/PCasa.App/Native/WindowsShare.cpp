@@ -12,8 +12,8 @@
 #include <vector>
 
 using namespace winrt;
-using namespace Windows::ApplicationModel::DataTransfer;
-using namespace Windows::Storage;
+using namespace winrt::Windows::ApplicationModel::DataTransfer;
+using namespace winrt::Windows::Storage;
 
 namespace
 {
@@ -89,7 +89,7 @@ extern "C" __declspec(dllexport) HRESULT WINAPI PcasaShowShare(HWND hwnd,
             payload->paths.emplace_back(paths[i]);
         }
         auto interop=get_activation_factory<DataTransferManager,IDataTransferManagerInterop>();
-        const GUID iid={0xa5caee9b,0x8708,0x49d1,{0x8d,0x36,0x67,0xd2,0x5a,0x8d,0xa0,0x0c}};
+        const GUID iid=winrt::guid_of<winrt::Windows::ApplicationModel::DataTransfer::IDataTransferManager>();
         DataTransferManager next{nullptr};
         check_hresult(interop->GetForWindow(hwnd,iid,put_abi(next)));
         Revoke();
