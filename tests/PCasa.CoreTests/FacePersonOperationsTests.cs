@@ -352,6 +352,14 @@ internal static class FacePersonOperationsTests
         Check(!filter.ImageIds(new[]{generated},includePersonTags:true).Contains(2)&&fresh.ImageFaces(2).Single().PersonId!=generated,
             "Explicit tag removal revokes recognized membership");
         fresh.Assign(new[]{Sel(fresh.ImageFaces(2).Single())},named);
+        var deletion=new FacePersonOperations(db,tagConfirmed:true);
+        var falsePositive=deletion.ImageFaces(2).Single();
+        deletion.Ignore(new[]{Sel(falsePositive)});
+        var ignoredForDeletion=deletion.ImageFaces(2).Single();
+        deletion.DeleteObservations(new[]{Sel(ignoredForDeletion)});
+        Check(deletion.ImageFaces(2).Count==0&&new FacePersonFilter(db).AnalyzedImages().Contains(2),
+            "Delete ignored observation preserves analyzed photo receipt");
+
         using(var c=db.OpenConnection())using(var cmd=c.CreateCommand())
         {
             cmd.CommandText="DELETE FROM face_people WHERE tag_key='GENERATED PERSON'; DELETE FROM face_generated_tags; DELETE FROM pending_tag_edits; DELETE FROM image_tags WHERE image_id=4;";

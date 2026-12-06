@@ -28,6 +28,8 @@ public partial class MainWindow
         public bool GallerySortDescending { get; set; }
         public string GalleryAttributeFilter { get; set; } = "None";
         public bool GalleryAttributeFilterInverted { get; set; }
+        public double FaceWorkspaceFraction { get; set; } = .48;
+        public double FaceTileSize { get; set; } = 132;
         public string FaceReviewSort { get; set; } = "Count";
         public bool FaceReviewDescending { get; set; } = true;
         public bool PersonIndexByFamilyName { get; set; }
@@ -890,14 +892,15 @@ public partial class MainWindow
         _sidebarInfoRequests.Invalidate();
         _sidebarMode = null;
         _gpsFullscreen = false;
-        _appearance.ActiveSidebarMode = null;
+        if(!_manualReviewLayoutActive)_appearance.ActiveSidebarMode = null;
         UpdateWorkspaceLayoutPreservingGallery();
-        SaveAppearance();
+        if(!_manualReviewLayoutActive)SaveAppearance();
     }
 
     private async void SidebarMode_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not Button { Tag: string mode }) return;
+        if(_manualReviewLayoutActive&&mode!="Tags")return;
         QueueGalleryAnchorRestore();
         if (_sidebarMode == mode)
         {
@@ -908,9 +911,9 @@ public partial class MainWindow
         _sidebarInfoRequests.Invalidate();
         _sidebarMode = mode;
         _gpsFullscreen = false;
-        _appearance.ActiveSidebarMode = mode;
+        if(!_manualReviewLayoutActive)_appearance.ActiveSidebarMode = mode;
         UpdateWorkspaceLayoutPreservingGallery();
-        SaveAppearance();
+        if(!_manualReviewLayoutActive)SaveAppearance();
         if (mode == "GPS") ActivateGpsMap();
         await UpdateSidebarContentAsync();
     }

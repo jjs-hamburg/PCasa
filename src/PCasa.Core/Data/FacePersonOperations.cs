@@ -493,7 +493,12 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
         cmd.ExecuteNonQuery();
     }
 
-    private enum Mode { Confirm,Assign,Reject,Ignore,Restore }
+    // Remove only the selected observations; the analysis receipt and
+    // original photo remain. Foreign-key cascades retire vector evidence.
+    public int DeleteObservations(IReadOnlyCollection<Selection> selection,CancellationToken token=default)
+        =>Change(selection,Mode.Delete,null,token);
+
+    private enum Mode { Confirm,Assign,Reject,Ignore,Restore,Delete }
     private int Change(IReadOnlyCollection<Selection> selection,Mode mode,long? target,
         CancellationToken token,string? tag=null,string? given=null,string? family=null,bool ignoreOthers=false)
     {
@@ -525,7 +530,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
         // Legacy provenance is unknown: explicit correction authorizes removal
         // of the formerly assigned keyword, unless a manual intent is recorded.
         var previousTags=new HashSet<(long Image,string Key,string Tag)>();
-        if(tagConfirmed&&mode is Mode.Assign or Mode.Reject or Mode.Ignore)
+        if(tagConfirmed&&mode is Mode.Assign or Mode.Reject or Mode.Ignore or Mode.Delete)
         {
             using var old=Command(db,tx,"""
                 SELECT DISTINCT f.image_id,p.tag_key,p.tag FROM face_observations f
@@ -546,6 +551,13 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
                 if(!row.Read()||(row.IsDBNull(0)?(long?)null:row.GetInt64(0))!=item.ExpectedPersonId||
                     row.GetInt64(1)!=(long)item.ExpectedState)
                     throw new InvalidOperationException("Face selection is stale.");
+            }
+            if(mode==Mode.Delete)
+            {
+                using var delete=Command(db,tx,"DELETE FROM face_observations WHERE id=$id",("$id",item.FaceId));
+                delete.ExecuteNonQuery();
+                if(item.ExpectedPersonId is long personId)DeleteEmptyUnknown(db,tx,personId);
+                continue;
             }
             long? next=target;
             var state=FaceAssignmentState.Corrected;

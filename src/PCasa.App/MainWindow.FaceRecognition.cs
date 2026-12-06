@@ -157,20 +157,35 @@ public partial class MainWindow
     {
         if(_shutdownStarted||!_faceRuntimeAvailable)return;
         HashSet<long>? session=null;
+        string? analysisKey=null;
         try
         {
             // Admit P0 before awaiting any gallery/query/preview presentation.
             // Existing scheduler owns preemption and the durable recipe identity.
             var analysis=Task.Run(()=>_faceJobs.EnqueueSelectedAsync(images,accepted:(key,completion)=>
-                _=Dispatcher.BeginInvoke(new Action(()=>ObserveFacePresentation(key,completion,null))),allowDisabledFolder:true));
+            {
+                analysisKey=key;
+                _=Dispatcher.BeginInvoke(new Action(()=>
+                {
+                    if(ReferenceEquals(session,_manualAnalysisScope))_manualAnalysisKey=key;
+                    ObserveFacePresentation(key,completion,null);
+                }));
+            },allowDisabledFolder:true));
             if(!_viewerOpen&&!_manualFaceMutating)
             {
                 session=images.ToHashSet();
                 _manualAnalysisScope=session;
+                _manualAnalysisKey=analysisKey;
                 await OpenManualFaceWorkspaceAsync(session);
             }
             await analysis;
-            if(ReferenceEquals(session,_manualAnalysisScope))_manualAnalysisScope=null;
+            if(session is not null&&ReferenceEquals(session,_manualAnalysisScope))
+            {
+                _manualAnalysisKey=analysisKey;
+                ManualProgressTick(null,EventArgs.Empty);
+                _manualProgressTimer?.Stop();
+                _manualAnalysisScope=null;
+            }
             if(_shutdownStarted)return;
             await RefreshFaceBadgesAsync();
             if(session is not null&&ReferenceEquals(session,_manualFaceReviewImages))

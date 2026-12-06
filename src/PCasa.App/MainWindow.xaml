@@ -1839,8 +1839,9 @@
                          gallery update/anchor rules stay exactly as before. -->
                     <Grid Grid.Row="1">
                         <Grid.RowDefinitions>
-                            <RowDefinition Height="*" />
+                            <RowDefinition x:Name="ManualFaceGalleryRow" Height="*" />
                             <RowDefinition Height="Auto" />
+                            <RowDefinition x:Name="ManualFaceListRow" Height="0" />
                         </Grid.RowDefinitions>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
@@ -1869,91 +1870,73 @@
                         <controls:PicasaGalleryScrollBar x:Name="PicasaGalleryScrollBar"
                                                         Grid.Column="1"
                                                         Loaded="PicasaGalleryScrollBar_Loaded" />
-                        <Border x:Name="ManualFaceReviewPanel" Grid.Row="1" Grid.ColumnSpan="2" Visibility="Collapsed"
+                        <GridSplitter x:Name="ManualFaceSplitter" Grid.Row="1" Grid.ColumnSpan="2" Height="6"
+                                      HorizontalAlignment="Stretch" VerticalAlignment="Center" ResizeDirection="Rows"
+                                      ResizeBehavior="PreviousAndNext" Background="{DynamicResource PcasaDividerBrush}"
+                                      Visibility="Collapsed" DragCompleted="ManualFaceSplitter_DragCompleted"/>
+                        <Border x:Name="ManualFaceReviewPanel" Grid.Row="2" Grid.ColumnSpan="2" Visibility="Collapsed"
                                 Background="{DynamicResource PcasaPanelBrush}" BorderBrush="{DynamicResource PcasaDividerBrush}" BorderThickness="0,1,0,0" Padding="6">
                             <DockPanel>
                                 <DockPanel DockPanel.Dock="Top" Margin="0,0,0,4">
                                     <Button x:Name="ManualFaceCloseButton" DockPanel.Dock="Right" Content="{loc:Tr Key='Schließen'}" MinWidth="76" Height="26" Click="CloseManualFaceReview_Click"/>
+                                    <Slider x:Name="ManualFaceSizeSlider" DockPanel.Dock="Right" Style="{StaticResource PcasaNeutralSliderStyle}"
+                                            Width="120" Minimum="64" Maximum="300" Value="132" Margin="8,0"
+                                            ValueChanged="ManualFaceSizeSlider_ValueChanged"/>
                                     <CheckBox x:Name="ManualFaceGroupToggle" DockPanel.Dock="Right" Content="{loc:Tr Key='Gruppieren'}" VerticalAlignment="Center" Margin="8,0" Checked="ManualFaceGroupToggle_Changed" Unchecked="ManualFaceGroupToggle_Changed"/>
-                                    <TextBlock x:Name="ManualFaceReviewCount" VerticalAlignment="Center"/>
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <TextBlock x:Name="ManualFaceReviewCount" VerticalAlignment="Center"/>
+                                        <TextBlock x:Name="ManualFaceProgressText" Margin="12,0,0,0" VerticalAlignment="Center"/>
+                                    </StackPanel>
                                 </DockPanel>
-                                <ListBox x:Name="ManualFaceReviewList" Height="330"
-                                         ScrollViewer.HorizontalScrollBarVisibility="Auto" ScrollViewer.VerticalScrollBarVisibility="Disabled"
-                                         ScrollViewer.CanContentScroll="True" VirtualizingPanel.IsVirtualizing="True"
-                                         VirtualizingPanel.VirtualizationMode="Recycling"
-                                         VirtualizingPanel.IsVirtualizingWhenGrouping="True">
+                                <DockPanel DockPanel.Dock="Bottom" Margin="0,4,0,0">
+                                    <WrapPanel x:Name="ManualFaceActions" DockPanel.Dock="Right">
+                                        <Button x:Name="ManualFaceConfirmButton" Content="{loc:Tr Key='Übernehmen'}" Click="ManualFaceConfirm_Click" Margin="3,0" Padding="8,3"/>
+                                        <Button x:Name="ManualFaceAssignButton" Content="{loc:Tr Key='Zuordnen'}" Click="ManualFaceAssign_Click" Margin="3,0" Padding="8,3"/>
+                                        <Button x:Name="ManualFaceRejectButton" Content="{loc:Tr Key='Zuordnung entfernen'}" Click="ManualFaceReject_Click" Margin="3,0" Padding="8,3"/>
+                                        <Button x:Name="ManualFaceIgnoreButton" Content="{loc:Tr Key='Ignorieren'}" Click="ManualFaceIgnore_Click" Margin="3,0" Padding="8,3"/>
+                                        <Button x:Name="ManualFaceDeleteButton" Content="{loc:Tr Key='Kein Gesicht'}" Click="ManualFaceDelete_Click" Margin="3,0" Padding="8,3"/>
+                                    </WrapPanel>
+                                    <TextBlock x:Name="ManualFaceSelectionCount" VerticalAlignment="Center"/>
+                                </DockPanel>
+                                <ListBox x:Name="ManualFaceReviewList" SelectionMode="Extended" Tag="{Binding Value, ElementName=ManualFaceSizeSlider}"
+                                         SelectionChanged="ManualFaceReviewList_SelectionChanged"
+                                         ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Auto"
+                                         ScrollViewer.CanContentScroll="True" VirtualizingPanel.IsVirtualizing="True">
+                                    <ListBox.ItemsPanel>
+                                        <ItemsPanelTemplate><controls:FaceReviewWrapPanel TileSize="{Binding Tag, RelativeSource={RelativeSource AncestorType={x:Type ListBox}}, FallbackValue=132}"/></ItemsPanelTemplate>
+                                    </ListBox.ItemsPanel>
                                     <ListBox.ItemContainerStyle>
                                         <Style TargetType="ListBoxItem">
-                                            <Setter Property="Focusable" Value="False"/>
+                                            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                                            <Setter Property="VerticalContentAlignment" Value="Stretch"/>
                                             <Setter Property="Template">
-                                                <Setter.Value><ControlTemplate TargetType="ListBoxItem"><ContentPresenter/></ControlTemplate></Setter.Value>
+                                                <Setter.Value>
+                                                    <ControlTemplate TargetType="ListBoxItem">
+                                                        <Border x:Name="FaceSelectionBorder" BorderBrush="Transparent" BorderThickness="2" Padding="2" Margin="2">
+                                                            <Grid>
+                                                                <ContentPresenter/>
+                                                                <Border x:Name="FaceSelectedMark" HorizontalAlignment="Right" VerticalAlignment="Top" Background="{DynamicResource PcasaPanelBrush}" Padding="4,1" Visibility="Collapsed">
+                                                                    <TextBlock Text="✓" Foreground="{DynamicResource PcasaTextBrush}"/>
+                                                                </Border>
+                                                            </Grid>
+                                                        </Border>
+                                                        <ControlTemplate.Triggers>
+                                                            <Trigger Property="IsSelected" Value="True">
+                                                                <Setter TargetName="FaceSelectionBorder" Property="BorderBrush" Value="{DynamicResource PcasaAccentBrush}"/>
+                                                                <Setter TargetName="FaceSelectedMark" Property="Visibility" Value="Visible"/>
+                                                            </Trigger>
+                                                        </ControlTemplate.Triggers>
+                                                    </ControlTemplate>
+                                                </Setter.Value>
                                             </Setter>
                                         </Style>
                                     </ListBox.ItemContainerStyle>
-                                    <ListBox.GroupStyle>
-                                        <GroupStyle>
-                                            <GroupStyle.Panel><ItemsPanelTemplate><VirtualizingStackPanel Orientation="Horizontal"/></ItemsPanelTemplate></GroupStyle.Panel>
-                                            <GroupStyle.ContainerStyle>
-                                                <Style TargetType="GroupItem">
-                                                    <Setter Property="Template">
-                                                        <Setter.Value>
-                                                            <ControlTemplate TargetType="GroupItem">
-                                                                <Border BorderBrush="{DynamicResource PcasaDividerBrush}" BorderThickness="0,0,1,0" Padding="6,0" Margin="0,0,4,0">
-                                                                    <DockPanel>
-                                                                        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="4,0,4,4">
-                                                                            <TextBlock Text="{Binding Name.Label}" Margin="0,0,5,0"/>
-                                                                            <TextBlock Text="{Binding ItemCount, StringFormat=({0})}"/>
-                                                                        </StackPanel>
-                                                                        <StackPanel DockPanel.Dock="Bottom" Margin="3,4" HorizontalAlignment="Left">
-                                                                            <Button Content="{loc:Tr Key='Übernehmen'}" Tag="{Binding Name}" IsEnabled="{Binding Name.CanConfirm}" Click="ManualFaceConfirm_Click" Margin="0,1" MinWidth="134" Padding="3"/>
-                                                                            <Button Content="{loc:Tr Key='Zuordnen'}" Tag="{Binding Name}" IsEnabled="{Binding Name.CanAct}" Click="ManualFaceAssign_Click" Margin="0,1" Padding="3"/>
-                                                                            <Button Content="{loc:Tr Key='Zuordnung entfernen'}" Tag="{Binding Name}" Visibility="{Binding Name.RejectVisibility}" IsEnabled="{Binding Name.CanReject}" Click="ManualFaceReject_Click" Margin="0,1" Padding="3"/>
-                                                                            <Button Content="{Binding Name.IgnoreActionLabel}" Tag="{Binding Name}" IsEnabled="{Binding Name.CanAct}" Click="ManualFaceIgnore_Click" Margin="0,1" Padding="3"/>
-                                                                        </StackPanel>
-                                                                        <ItemsPresenter/>
-                                                                    </DockPanel>
-                                                                </Border>
-                                                            </ControlTemplate>
-                                                        </Setter.Value>
-                                                    </Setter>
-                                                </Style>
-                                            </GroupStyle.ContainerStyle>
-                                        </GroupStyle>
-                                    </ListBox.GroupStyle>
-                                    <ListBox.ItemsPanel><ItemsPanelTemplate><VirtualizingStackPanel Orientation="Horizontal"/></ItemsPanelTemplate></ListBox.ItemsPanel>
                                     <ListBox.ItemTemplate>
                                         <DataTemplate>
-                                            <StackPanel Width="140" Margin="3">
-                                                <ToggleButton Tag="{Binding}" IsChecked="{Binding IsSelected,Mode=TwoWay}" PreviewMouseDoubleClick="ManualFaceReview_DoubleClick" Padding="0" BorderThickness="0">
-                                                    <ToggleButton.Template>
-                                                        <ControlTemplate TargetType="ToggleButton">
-                                                            <Border x:Name="FaceSelectionBorder" BorderBrush="Transparent" BorderThickness="2" Padding="2">
-                                                                <Grid>
-                                                                    <ContentPresenter HorizontalAlignment="Center"/>
-                                                                    <Border x:Name="FaceSelectedMark" HorizontalAlignment="Right" VerticalAlignment="Top" Background="{DynamicResource PcasaPanelBrush}" Padding="4,1" Visibility="Collapsed">
-                                                                        <TextBlock Text="✓" Foreground="{DynamicResource PcasaTextBrush}"/>
-                                                                    </Border>
-                                                                </Grid>
-                                                            </Border>
-                                                            <ControlTemplate.Triggers>
-                                                                <Trigger Property="IsChecked" Value="True">
-                                                                    <Setter TargetName="FaceSelectionBorder" Property="BorderBrush" Value="{DynamicResource PcasaAccentBrush}"/>
-                                                                    <Setter TargetName="FaceSelectedMark" Property="Visibility" Value="Visible"/>
-                                                                </Trigger>
-                                                            </ControlTemplate.Triggers>
-                                                        </ControlTemplate>
-                                                    </ToggleButton.Template>
-                                                    <Image Width="132" Height="140" Stretch="Uniform" Loaded="ManualFacePreview_Loaded" DataContextChanged="ManualFacePreview_DataContextChanged"/>
-                                                </ToggleButton>
-                                                <StackPanel>
-                                                    <StackPanel.Style><Style TargetType="StackPanel"><Style.Triggers><DataTrigger Binding="{Binding Grouped}" Value="True"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger></Style.Triggers></Style></StackPanel.Style>
-                                                    <TextBlock Text="{Binding Label}" TextAlignment="Center" TextWrapping="Wrap" FontSize="11" FontWeight="Light" MinHeight="30"/>
-                                                    <Button Content="{loc:Tr Key='Übernehmen'}" Tag="{Binding}" IsEnabled="{Binding CanConfirm}" Click="ManualFaceConfirm_Click" FontSize="11" FontWeight="Light" Padding="2" Margin="0,1"/>
-                                                    <Button Content="{loc:Tr Key='Zuordnen'}" Tag="{Binding}" Click="ManualFaceAssign_Click" FontSize="11" FontWeight="Light" Padding="2" Margin="0,1"/>
-                                                    <Button Content="{loc:Tr Key='Zuordnung entfernen'}" Tag="{Binding}" Visibility="{Binding RejectVisibility}" IsEnabled="{Binding CanReject}" Click="ManualFaceReject_Click" FontSize="11" FontWeight="Light" Padding="2" Margin="0,1"/>
-                                                    <Button Content="{Binding IgnoreActionLabel}" Tag="{Binding}" Click="ManualFaceIgnore_Click" FontSize="11" FontWeight="Light" Padding="2" Margin="0,1"/>
-                                                </StackPanel>
-                                            </StackPanel>
+                                            <DockPanel Tag="{Binding}" PreviewMouseLeftButtonDown="ManualFaceTile_PreviewMouseLeftButtonDown">
+                                                <TextBlock DockPanel.Dock="Bottom" Text="{Binding Label}" TextAlignment="Center" TextTrimming="CharacterEllipsis" FontSize="11" Margin="0,3,0,0"/>
+                                                <Image Stretch="Uniform" Loaded="ManualFacePreview_Loaded" DataContextChanged="ManualFacePreview_DataContextChanged"/>
+                                            </DockPanel>
                                         </DataTemplate>
                                     </ListBox.ItemTemplate>
                                 </ListBox>

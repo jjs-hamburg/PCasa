@@ -1,8 +1,6 @@
 using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Controls.Primitives;
-using System.Windows.Media;
 using System.Windows.Threading;
 using PCasa.App;
 using PCasa.App.Data;
@@ -18,85 +16,52 @@ internal static class ManualFaceReviewFlow
         var panel=(Border)main.FindName("ManualFaceReviewPanel")!;
         var list=(ListBox)main.FindName("ManualFaceReviewList")!;
         var toggle=(CheckBox)main.FindName("ManualFaceGroupToggle")!;
-        var old=scope.GetValue(main);
+        var actions=(Panel)main.FindName("ManualFaceActions")!;
+        var assign=(Button)main.FindName("ManualFaceAssignButton")!;
         var rows=new[]{
             new MainWindow.ManualFaceReviewRow(new FacePersonOperations.Face(long.MaxValue-1,long.MaxValue-1,123,FaceAssignmentState.Automatic,.1,.1,.5,.5),"Anna"),
-            new MainWindow.ManualFaceReviewRow(new FacePersonOperations.Face(long.MaxValue-2,long.MaxValue-2,123,FaceAssignmentState.Automatic,.1,.1,.5,.5),"Anna"),
-            new MainWindow.ManualFaceReviewRow(new FacePersonOperations.Face(long.MaxValue-3,long.MaxValue-3,124,FaceAssignmentState.Automatic,.1,.1,.5,.5),"Bob")};
-        var previousVisibility=panel.Visibility;
+            new MainWindow.ManualFaceReviewRow(new FacePersonOperations.Face(long.MaxValue-2,long.MaxValue-2,124,FaceAssignmentState.Automatic,.1,.1,.5,.5),"Bob"),
+            new MainWindow.ManualFaceReviewRow(new FacePersonOperations.Face(long.MaxValue-3,long.MaxValue-3,123,FaceAssignmentState.Automatic,.1,.1,.5,.5),"Anna")};
+        var old=scope.GetValue(main);
         var previousToggle=toggle.IsChecked;
         try
         {
             scope.SetValue(main,new HashSet<long>(rows.Select(r=>r.Face.ImageId)));
-            panel.Visibility=Visibility.Visible;
-            toggle.IsChecked=true;
+            type.GetMethod("EnterManualFaceLayout",flags)!.Invoke(main,null);
+            toggle.IsChecked=false;
             publish.Invoke(main,new object[]{rows,true});
             Pump(main);
-            // Verify both mode transitions on the same live rows, BEFORE
-            // the modal picker can trigger an asynchronous catalog refresh.
-            toggle.IsChecked=false;Pump(main);
-            if(rows.Any(r=>r.Grouped)||!Descendants<Button>(list).Any(b=>b.IsVisible&&ReferenceEquals(b.Tag,rows[0])&&Equals(b.Content,PCasa.App.Services.UiLanguage.T("Zuordnen"))))
-                throw new Exception("Ungrouped view must show individual actions after switching modes.");
-            if(Descendants<Button>(list).Any(b=>b.IsVisible&&b.Tag is MainWindow.ManualFaceReviewGroup))
-                throw new Exception("Ungrouped view still displays group actions.");
+            if(list.SelectionMode!=SelectionMode.Extended||actions.Children.OfType<Button>().Count()!=5)
+                throw new Exception("One extended selection and one shared action bar required.");
+            if(main.FindName("FolderSidebarPanel") is FrameworkElement folder&&folder.IsVisible)
+                throw new Exception("Face workspace must hide folder sidebar.");
+            list.SelectedItems.Add(rows[0]);list.SelectedItems.Add(rows[1]);
             toggle.IsChecked=true;Pump(main);
-            var group=rows[0].GroupKey!;
-            if(!ReferenceEquals(group,rows[1].GroupKey)||ReferenceEquals(group,rows[2].GroupKey)||group.SelectedRows.Length!=2)
-                throw new Exception("Grouped manual faces must start selected within their own identity.");
-            var actions=Descendants<Button>(list).Where(b=>b.IsVisible&&ReferenceEquals(b.Tag,group)).ToArray();
-            if(actions.Length!=3||actions.Any(b=>!b.IsEnabled))
-                throw new Exception("Manual review must render exactly three enabled actions for each selected named group.");
-            if(Descendants<Button>(list).Any(b=>b.IsVisible&&b.Tag is MainWindow.ManualFaceReviewRow))
-                throw new Exception("Grouped review still displays duplicate individual actions.");
-            var face=Descendants<ToggleButton>(list).First(b=>ReferenceEquals(b.Tag,rows[0]));
-            face.IsChecked=false;Pump(main);
-            if(group.SelectedRows.Length!=1||rows[0].IsSelected||!rows[1].IsSelected)
-                throw new Exception("Face toggle failed to deselect only its own face.");
-            var decision=type.GetMethod("DecisionRows",flags)!;
-            var assign=actions.Single(b=>Equals(b.Content,PCasa.App.Services.UiLanguage.T("Zuordnen")));
-            var selected=(MainWindow.ManualFaceReviewRow[])decision.Invoke(main,new object[]{assign})!;
-            if(selected.Length!=1||!ReferenceEquals(selected[0],rows[1]))
-                throw new Exception("Group button does not target exactly its selected faces.");
-            // Execute the actual routed Click; a timer closes the actual
-            // modal picker so the smoke runner can assert that it opened.
-            bool opened=false;
-            var timer=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(20)};
-            timer.Tick+=(_,_)=>{
-                var dialog=Application.Current.Windows.OfType<Window>().FirstOrDefault(w=>w.IsVisible&&w.GetType().Name=="FaceGroupNameWindow");
-                if(dialog is not null){opened=true;timer.Stop();dialog.Close();}
-            };
-            timer.Start();
-            try{assign.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));}finally{timer.Stop();}
-            if(!opened)throw new Exception("Actual grouped assign button failed to open the name picker.");
-            // The picker cancellation reads the real catalog. Our artificial
-            // rows deliberately do not exist there, so they must not be used
-            // to assert presentation state after that asynchronous read.
+            if(!list.Items.Cast<object>().SequenceEqual(new object[]{rows[0],rows[2],rows[1]})||
+                list.SelectedItems.Count!=2||!list.SelectedItems.Contains(rows[0])||!list.SelectedItems.Contains(rows[1]))
+                throw new Exception("Grouping must preserve the cross-group selection.");
+            var selected=(MainWindow.ManualFaceReviewRow[])type.GetMethod("DecisionRows",flags)!.Invoke(main,new object[]{assign})!;
+            if(selected.Length!=2||!selected.Contains(rows[0])||!selected.Contains(rows[1])||!assign.IsEnabled)
+                throw new Exception("Shared action does not target selected faces.");
+            list.SelectAll();
+            if(list.SelectedItems.Count!=3)throw new Exception("Select all must include all faces.");
+            list.UnselectAll();
+            if(assign.IsEnabled)throw new Exception("No selection must disable actions.");
         }
         finally
         {
             scope.SetValue(main,old);
-            (type.GetField("_manualReviewLoad",flags)!.GetValue(main) as CancellationTokenSource)?.Cancel();
             publish.Invoke(main,new object[]{Array.Empty<MainWindow.ManualFaceReviewRow>(),true});
-            panel.Visibility=previousVisibility;toggle.IsChecked=previousToggle;
+            type.GetMethod("LeaveManualFaceLayout",flags)!.Invoke(main,null);
+            toggle.IsChecked=previousToggle;
         }
-        Console.WriteLine("PASS: Real manual face groups, explicit selection and actual assignment dialog click.");
+        Console.WriteLine("PASS: Unified face workspace, shared cross-group selection and sidebar layout.");
     }
-
     private static void Pump(Window window)
     {
         window.UpdateLayout();
         var frame=new DispatcherFrame();
         window.Dispatcher.BeginInvoke(DispatcherPriority.ContextIdle,new Action(()=>frame.Continue=false));
-        Dispatcher.PushFrame(frame);
-        window.UpdateLayout();
-    }
-    private static IEnumerable<T> Descendants<T>(DependencyObject root) where T:DependencyObject
-    {
-        for(int i=0;i<VisualTreeHelper.GetChildrenCount(root);i++)
-        {
-            var child=VisualTreeHelper.GetChild(root,i);
-            if(child is T t)yield return t;
-            foreach(var item in Descendants<T>(child))yield return item;
-        }
+        Dispatcher.PushFrame(frame);window.UpdateLayout();
     }
 }

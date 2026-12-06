@@ -117,7 +117,9 @@ public partial class MainWindow
         var paneVisible = _viewerOpen
             ? _appearance.ViewerEditingSidebarVisible
             : _appearance.FolderSidebarVisible;
-        var showFolder = paneVisible && !expanded;
+        var showFolder = paneVisible && !expanded&&!_manualReviewLayoutActive;
+        GpsSidebarButton.Visibility=InfoSidebarButton.Visibility=FolderSidebarToggleButton.Visibility=
+            _manualReviewLayoutActive?Visibility.Collapsed:Visibility.Visible;
         SetFooterState(FolderSidebarToggleButton, showFolder);
         SetFooterState(TagSidebarButton, _sidebarMode == "Tags");
         SetFooterState(GpsSidebarButton, gps);
@@ -208,7 +210,7 @@ public partial class MainWindow
                 : "M 24,14 L 16,14 M 20,10 L 16,14 L 20,18");
         GpsFullscreenButton.ToolTip = UiLanguage.T(fullscreen
             ? "GPS-Vollbild verlassen" : "GPS-Vollbild");
-        FolderSidebarToggleButton.IsEnabled = !expanded && !fullscreen;
+        FolderSidebarToggleButton.IsEnabled = !expanded && !fullscreen&&!_manualReviewLayoutActive;
         FolderSidebarToggleButton.ToolTip = UiLanguage.T(_viewerOpen
             ? "Bearbeitungsleiste ein-/ausblenden"
             : "Ordnerleiste ein-/ausblenden");
@@ -278,7 +280,7 @@ public partial class MainWindow
 
     private void FolderSidebarToggle_Click(object sender, RoutedEventArgs e)
     {
-        if (_sidebarMode == "GPS" && (_gpsExpanded || _gpsFullscreen)) return;
+        if (_manualReviewLayoutActive||_sidebarMode == "GPS" && (_gpsExpanded || _gpsFullscreen)) return;
         if (_viewerOpen)
             _appearance.ViewerEditingSidebarVisible = !_appearance.ViewerEditingSidebarVisible;
         else

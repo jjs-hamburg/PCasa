@@ -111,20 +111,30 @@ public partial class MainWindow
             await OpenGalleryDateFilterAsync();
             return;
         }
+        if(_manualFaceMutating)return;
+        if(_manualFaceReviewImages is not null)await CloseManualFaceReviewAsync();
+        bool review=choice is "FacesUnknown" or "FacesPending" or "FacesIgnored";
         await ChangeGalleryAttributeFilterAsync(
             choice == "VideoPhotos" ? "Video" : choice,
-            choice == "VideoPhotos");
+            choice == "VideoPhotos",force:review);
+        if(review&&!_peopleWorkspace&&CurrentAttributeFilter==choice&&!_appearance.GalleryAttributeFilterInverted)
+            await ResumeManualFaceReviewAsync(_displayedBrowseIndex.Select(i=>i.ImageId).ToHashSet());
     }
 
     private async void GalleryAttributeFilterInvert_Click(object sender, RoutedEventArgs e)
     {
-        if (CurrentAttributeFilter=="None") return;
+        if (CurrentAttributeFilter=="None"||_manualFaceMutating) return;
+        if(_manualFaceReviewImages is not null)await CloseManualFaceReviewAsync();
         await ChangeGalleryAttributeFilterAsync(
             CurrentAttributeFilter, !_appearance.GalleryAttributeFilterInverted);
     }
 
     private async void GalleryAttributeFilterClear_Click(object sender, RoutedEventArgs e)
-        => await ChangeGalleryAttributeFilterAsync("None", false);
+    {
+        if(_manualFaceMutating)return;
+        if(_manualFaceReviewImages is not null)await CloseManualFaceReviewAsync();
+        await ChangeGalleryAttributeFilterAsync("None", false);
+    }
 
     // Keeps the photo already in sight if it survives the property filter.
     // Otherwise choose the closest still-visible image in the ORIGINAL
