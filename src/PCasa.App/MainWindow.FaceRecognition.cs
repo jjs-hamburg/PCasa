@@ -32,6 +32,8 @@ public partial class MainWindow
         }
         _appearance.FaceRecognitionEnabled=FaceRecognitionOptionsMenuItem.IsChecked;
         SaveAppearance();
+        FaceRecognitionOptionsMenuItem.IsEnabled=false;
+        SyncGalleryAttributeFilterUi();
         try
         {
             if(!FaceRecognitionEnabled)
@@ -60,6 +62,7 @@ public partial class MainWindow
         }
         catch(OperationCanceledException){}
         catch(Exception ex){PCasaDiagnostics.Write("Face.Options",ex);}
+        finally{FaceRecognitionOptionsMenuItem.IsEnabled=true;}
     }
     private bool _faceBadgeReadRunning,_faceBadgeReadDirty;
     private async Task RefreshFaceBadgesAsync()
@@ -215,7 +218,7 @@ public partial class MainWindow
         {
             // Admit P0 before awaiting any gallery/query/preview presentation.
             // Existing scheduler owns preemption and the durable recipe identity.
-            var analysis=Task.Run(()=>_faceJobs.EnqueueSelectedAsync(images,accepted:(key,completion)=>
+            var analysis=Task.Run(()=>!FaceRecognitionEnabled?Task.CompletedTask:_faceJobs.EnqueueSelectedAsync(images,accepted:(key,completion)=>
             {
                 analysisKey=key;
                 _=Dispatcher.BeginInvoke(new Action(()=>

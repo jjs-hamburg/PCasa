@@ -360,7 +360,7 @@ internal sealed class PersonRegisterPanel : UserControl
             recovery.Items.Add(ignored);
             if(!embedded)recovery.Items.Add(ignoredFaces);
             ContextMenu=recovery;
-            ContextMenuOpening+=(_,e)=>{if(!FaceFunctionsEnabled)e.Handled=true;};
+            recovery.Opened+=(_,_)=>{if(!FaceFunctionsEnabled)recovery.IsOpen=false;};
         }
         header.Children.Add(order);
         header.Children.Add(_alphabet);

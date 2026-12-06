@@ -218,7 +218,7 @@ public partial class MainWindow
                     {
                         // Cancel the view's wait on navigation, not the
                         // application-owned initial contact transaction.
-                        await HydrateContactAsync(card,id.Value,initialSnapshot).WaitAsync(token);
+                        await HydrateContactAsync(card,id.Value).WaitAsync(token);
                         var committed=await Task.Run(()=>new PersonContactStore(_database).Read(id.Value,token),token);
                         if(token.IsCancellationRequested)return;
                         if(committed.Source==cardLink.SourceKey&&committed.ExternalId==cardLink.ExternalId&&committed.ReadVersion>0)
@@ -642,7 +642,8 @@ public partial class MainWindow
         if(CurrentPersonViewId!=personId)return;
         // Closing the title picker does not cancel an already accepted
         // face decision. If it settles afterwards, publish it independently.
-        var picker=new PersonPortraitPickerWindow(_database,personId,name,async mutation=>
+        Func<Action<FacePersonOperations,CancellationToken>,Task>? commit=null;
+        if(FaceRecognitionEnabled)commit=async mutation=>
         {
             await CommitFaceCorrectionAsync(mutation);
             if(_faceCorrectionDepth==0&&!_shutdownStarted)
@@ -650,7 +651,8 @@ public partial class MainWindow
                 try{await RefreshAfterGalleryFaceCorrectionAsync();}
                 finally{SchedulePersonGroupFollowUp();}
             }
-        }){Owner=this};
+        };
+        var picker=new PersonPortraitPickerWindow(_database,personId,name,commit){Owner=this};
         BeginFaceCorrection();
         bool accepted=false;
         try{accepted=picker.ShowDialog()==true;}
@@ -679,7 +681,7 @@ public partial class MainWindow
             if(source is null||CurrentPersonViewId!=personId)return;
             var prepared=await Task.Run(()=>PhotoExport.ReadJpeg(source.LocalPath,2400,true,token),token);
             if(CurrentPersonViewId!=personId||PersonPhotoPreview.Load(prepared) is not BitmapSource bitmap)return;
-            var initialFace=await Task.Run(()=>new FacePersonOperations(_database).ImageFaces(imageId)
+            var initialFace=!FaceRecognitionEnabled?null:await Task.Run(()=>new FacePersonOperations(_database).ImageFaces(imageId)
                 .Where(f=>f.PersonId==personId&&f.State!=FaceAssignmentState.Ignored)
                 .OrderByDescending(f=>f.Width*f.Height).FirstOrDefault(),token);
             var crop=new PersonPhotoCropWindow(bitmap,initialFace){Owner=this};

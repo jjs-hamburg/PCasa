@@ -93,7 +93,7 @@ public partial class MainWindow
     }
     private static (string Given,string Family) RemoteName(CardDavVCard card)
         =>card.NameParts??PersonName.PartsForTag(card.DisplayName);
-    private async Task SyncCardDavAsync(CardDavSettings settings,bool force,CancellationToken token,long? onlyPerson=null,bool refreshView=true,bool background=false,CardDavSourceCache.Snapshot? suppliedSnapshot=null,bool firstReadOnly=false)
+    private async Task SyncCardDavAsync(CardDavSettings settings,bool force,CancellationToken token,long? onlyPerson=null,bool refreshView=true,bool background=false,bool firstReadOnly=false)
     {
         if(_shutdownStarted||CardDavSettings.Load()?.SourceKey!=settings.SourceKey)return;
         if(onlyPerson is null)
@@ -104,13 +104,13 @@ public partial class MainWindow
             // between contacts so a manual request can enter.
             var linked=await Task.Run(()=>new PersonContactStore(_database).Linked(settings.SourceKey,token),token);
             if(linked.Count==0)return;
-            var pollSnapshot=await CardDavSourceCache.ReadAsync(settings,force,token);
+            await CardDavSourceCache.ReadAsync(settings,force,token);
             PCasaDiagnostics.WriteMessage("CardDAV.Sync",$"Polling {linked.Count} linked contacts.");
             foreach(var (personId,_) in linked.OrderByDescending(x=>x.Id==CurrentPersonViewId))
             {
                 token.ThrowIfCancellationRequested();
                 if(_shutdownStarted||CardDavSettings.Load()?.SourceKey!=settings.SourceKey)break;
-                await SyncCardDavAsync(settings,false,token,personId,refreshView,background:true,suppliedSnapshot:pollSnapshot);
+                await SyncCardDavAsync(settings,false,token,personId,refreshView,background:true);
             }
             return;
         }
@@ -121,7 +121,9 @@ public partial class MainWindow
             var store=new PersonContactStore(_database);
             var links=await Task.Run(()=>store.Linked(settings.SourceKey,token).Where(x=>onlyPerson is null||x.Id==onlyPerson).ToArray(),token);
             if(links.Length==0)return;
-            var snapshot=suppliedSnapshot??await CardDavSourceCache.ReadAsync(settings,force,token);
+            // Revalidate the shared cache under the contact gate. A manual
+            // PUT may have invalidated the poll's snapshot between contacts.
+            var snapshot=await CardDavSourceCache.ReadAsync(settings,force,token);
             var entries=snapshot.Entries.ToDictionary(x=>x.Identity,StringComparer.Ordinal);
             if(!force&&!background&&links.Any(link=>!entries.ContainsKey(link.ExternalId)))
             {
@@ -328,17 +330,15 @@ public partial class MainWindow
     // Once a valid remote snapshot is obtained, the local first import
     // belongs to the application, not the currently displayed view. Only
     // the network read has a deadline. The scheduler retains its own lifetime.
-    private async Task HydrateContactAsync(CardDavSettings settings,long id,CardDavSourceCache.Snapshot snapshot)
+    private async Task HydrateContactAsync(CardDavSettings settings,long id)
     {
         try
         {
-            await SyncCardDavAsync(settings,false,_cardDavLifetime.Token,id,refreshView:false,
-                suppliedSnapshot:snapshot,firstReadOnly:true);
+            await SyncCardDavAsync(settings,false,_cardDavLifetime.Token,id,refreshView:false,firstReadOnly:true);
             // After a verified local baseline, send pending local-only
             // values (including an existing PCasa title photo) immediately.
             // Never overwrite a nonempty conflicting remote PHOTO.
-            await SyncCardDavAsync(settings,false,_cardDavLifetime.Token,id,refreshView:false,
-                suppliedSnapshot:snapshot);
+            await SyncCardDavAsync(settings,false,_cardDavLifetime.Token,id,refreshView:false);
         }
         catch(OperationCanceledException)when(_cardDavLifetime.IsCancellationRequested){}
         catch(Exception ex){PCasaDiagnostics.Write("CardDAV.FirstCommit",new InvalidOperationException(ex.GetType().Name));}
