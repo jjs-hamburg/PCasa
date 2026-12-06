@@ -69,60 +69,19 @@ internal static class PersonRegisterFlow
             var load=(Task)type.GetMethod("RefreshAsync")!.Invoke(panel,null)!;
             PumpUntil(()=>load.IsCompleted,"Register refresh did not complete.");
             load.GetAwaiter().GetResult();
-            if(!Letter("A").IsEnabled||!Letter("?").IsEnabled)
-                throw new Exception("Visible register does not enable known and unknown letters.");
+            if(!Letter("A").IsEnabled||alphabet.Children.OfType<Button>().Any(b=>Equals(b.Content,"?")))
+                throw new Exception("Named register must not expose the old unknown-face queue.");
+            foreach(var name in new[]{"GalleryAttributeFacesUnknownMenu","GalleryAttributeFacesPendingMenu","GalleryAttributeFacesIgnoredMenu","GalleryAttributeResumeFacesMenu"})
+                if(main.FindName(name) is not MenuItem)throw new Exception("Missing gallery face recovery action: "+name);
             var allButton=Letter(PCasa.App.Services.UiLanguage.T("Alle"));
             if(!allButton.IsEnabled)throw new Exception("All-person directory missing.");
             allButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             PumpUntil(()=>tiles.Children.OfType<ToggleButton>().Select(x=>x.Tag).ToHashSet().SetEquals(new object[]{known,tagOnly}),"All named people not rendered or review groups leaked.");
-            Letter("?").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            PumpUntil(()=>tiles.Children.OfType<ToggleButton>().Count()==2,"Combined unknown/pending review did not render.");
-            var tile=tiles.Children.OfType<ToggleButton>().Single(x=>Equals(x.Tag,unknown));
-            tile.IsChecked=true;
             IReadOnlyCollection<long> Selected()=>(IReadOnlyCollection<long>)type.GetProperty("Selection")!.GetValue(panel)!;
-            if(!Selected().SequenceEqual(new[]{unknown}))throw new Exception("Unknown person tile was not selectable.");
-            // A review identity bypasses the gallery's collapse mask without
-            // mutating the normal workspace or the saved tree settings.
-            var mainType=typeof(MainWindow);
-            var workspaceField=mainType.GetField("_peopleWorkspace",flags)!;
-            var registerField=mainType.GetField("_peopleRegister",flags)!;
-            var originalWorkspace=workspaceField.GetValue(main);
-            var originalRegister=registerField.GetValue(main);
-            var appearanceField=mainType.GetField("_appearance",flags)!;
-            var appearance=appearanceField.GetValue(main)!;
-            var hideProperty=appearance.GetType().GetProperty("HideCollapsedFolders")!;
-            var originalHide=hideProperty.GetValue(appearance);
-            try
-            {
-                hideProperty.SetValue(appearance,true);
-                workspaceField.SetValue(main,true);
-                registerField.SetValue(main,panel);
-                var hidden=(IReadOnlySet<long>)mainType.GetMethod("GetGalleryHiddenFolderIds",flags)!.Invoke(main,null)!;
-                if(hidden.Count!=0||!Equals(hideProperty.GetValue(appearance),true))
-                    throw new Exception("Face review must bypass collapsed folders without changing the saved option.");
-            }
-            finally
-            {
-                registerField.SetValue(main,originalRegister);
-                workspaceField.SetValue(main,originalWorkspace);
-                hideProperty.SetValue(appearance,originalHide);
-            }
-            if(tiles.Children.OfType<ToggleButton>().Select(x=>x.Height).Distinct().Count()!=1)
-                throw new Exception("Review tiles must have a fixed common height.");
             var count=(TextBlock)type.GetField("_count",flags)!.GetValue(panel)!;
-            if(count.Text!=2.ToString("N0"))throw new Exception("Review footer must show total tiles, not selected tiles.");
-            // The suggested identity owns a direct checkmark action,
-            // independent of the context menu and without a name dialog.
-            var suggested=tiles.Children.OfType<ToggleButton>().Single(x=>Equals(x.Tag,known));
-            var portrait=(Grid)((DockPanel)suggested.Content).Children[0];
-            var acceptProposal=portrait.Children.OfType<Button>().Single(x=>Equals(x.Content,"✓"));
-            long accepted=0;
-            Func<FacePersonFilter.Tile,Task> acceptedHandler=person=>{accepted=person.PersonId;return Task.CompletedTask;};
-            var confirmEvent=type.GetEvent("ConfirmReviewRequested")!;
-            confirmEvent.AddEventHandler(panel,acceptedHandler);
-            acceptProposal.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            PumpUntil(()=>accepted==known,"One-click confirmation did not invoke the proposed identity.");
-            confirmEvent.RemoveEventHandler(panel,acceptedHandler);
+            if(new FacePersonFilter(db).ImagesWithFaces(filter:"FacesUnknown").Count!=1||
+                new FacePersonFilter(db).ImagesWithFaces(filter:"FacesPending").Count!=1)
+                throw new Exception("Removed register queue must remain discoverable in gallery filters.");
             var pickerType=typeof(MainWindow).Assembly.GetType("PCasa.App.FaceGroupNameWindow")!;
             var picker=(Window)Activator.CreateInstance(pickerType,new object?[]{db,"Anna",true})!;
             picker.Owner=host;
@@ -207,7 +166,7 @@ internal static class PersonRegisterFlow
         VerifyNameConflictChoice(details);
         VerifyGedcomNavigationAndFit(main);
         VerifyContactDropdown(main);
-        Console.WriteLine("PASS: Real register alphabet, all people, known/unknown tiles and selection; original filter retained; busy person dialogs close; GEDCOM refresh retains links and last good source.");
+        Console.WriteLine("PASS: Real register alphabet, all people, named-only tiles, gallery face recovery and selection; original filter retained; busy person dialogs close; GEDCOM refresh retains links and last good source.");
     }
 
     private static void VerifyNamePicker(MainWindow main,LocalDatabase db)

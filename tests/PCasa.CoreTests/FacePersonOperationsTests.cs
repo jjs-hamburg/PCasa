@@ -146,6 +146,13 @@ internal static class FacePersonOperationsTests
         Check(manualScope.Count==3&&manualScope.All(f=>f.State==FaceAssignmentState.Automatic)&&
             manualScope.Any(f=>f.PersonId==other.Id)&&manualScope.Count(f=>f.PersonId==named)==2,
             "Manual selected-photo review contains only unresolved named and unknown faces");
+        Check(initialFilter.ImagesWithFaces(filter:"FacesUnknown").SetEquals(new[]{3L})&&
+            initialFilter.ImagesWithFaces(filter:"FacesPending").SetEquals(faces.Skip(1).Select(f=>f.ImageId)),
+            "Gallery discovers unknown and pending separately");
+        foreach(var mode in new[]{"FacesUnknown","FacesPending","FacesIgnored"})
+            Check(ops.SelectedFaces(new[]{1L,2L,3L,4L},Array.Empty<long>(),galleryFaceFilter:mode)
+                .Select(f=>f.ImageId).ToHashSet().SetEquals(initialFilter.ImagesWithFaces(filter:mode)),
+                "Gallery filter and resumed manual review share the same face predicate: "+mode);
         using(var c=db.OpenConnection())using(var cmd=c.CreateCommand())
         {
             cmd.CommandText="SELECT COUNT(*) FROM pending_tag_edits WHERE image_id=1 AND tag='Anna' AND desired_present=1";

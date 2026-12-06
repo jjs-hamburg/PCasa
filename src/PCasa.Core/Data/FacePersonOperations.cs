@@ -279,13 +279,13 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
     // the images; a second person in the same picture is not preselected.
     public IReadOnlyList<Face> SelectedFaces(IReadOnlyCollection<long> imageIds,
         IReadOnlyCollection<long> people,long afterFaceId=0,int limit=48,
-        CancellationToken token=default,bool ignoredOnly=false,bool pendingOnly=false,bool allImages=false,bool reviewOnly=false,bool allPhotoFaces=false)
+        CancellationToken token=default,bool ignoredOnly=false,bool pendingOnly=false,bool allImages=false,bool reviewOnly=false,bool allPhotoFaces=false,string? galleryFaceFilter=null)
     {
         CheckLimit(limit);
         token.ThrowIfCancellationRequested();
         using var db=database.OpenConnection();
         using var cmd=db.CreateCommand();
-        cmd.CommandText="""
+        cmd.CommandText=galleryFaceFilter is null?"""
             SELECT f.id,f.image_id,f.person_id,f.assignment_state,f.x,f.y,f.width,f.height
             FROM face_observations f
             WHERE f.id>$after AND ($allImages=1 OR f.image_id IN (SELECT value FROM json_each($images)))
@@ -298,15 +298,23 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
                       (SELECT value FROM json_each($people)))))
                 AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=f.image_id)))
             ORDER BY f.id LIMIT $limit
-            """;
+            """:"""
+            SELECT f.id,f.image_id,f.person_id,f.assignment_state,f.x,f.y,f.width,f.height
+            FROM face_observations f
+            WHERE f.id>$after AND ($allImages=1 OR f.image_id IN (SELECT value FROM json_each($images)))
+            AND
+            """+" "+FacePersonFilter.GalleryFacePredicate(galleryFaceFilter)+" ORDER BY f.id LIMIT $limit";
         cmd.Parameters.AddWithValue("$images",System.Text.Json.JsonSerializer.Serialize(imageIds.Distinct()));
+        if(galleryFaceFilter is null)
+        {
         cmd.Parameters.AddWithValue("$people",System.Text.Json.JsonSerializer.Serialize(people));
         cmd.Parameters.AddWithValue("$all",people.Count==0?1:0);
         cmd.Parameters.AddWithValue("$ignored",ignoredOnly?1:0);
         cmd.Parameters.AddWithValue("$pending",pendingOnly?1:0);
-        cmd.Parameters.AddWithValue("$allImages",allImages?1:0);
         cmd.Parameters.AddWithValue("$photo",allPhotoFaces&&!allImages?1:0);
         cmd.Parameters.AddWithValue("$review",reviewOnly?1:0);
+        }
+        cmd.Parameters.AddWithValue("$allImages",allImages?1:0);
         cmd.Parameters.AddWithValue("$after",afterFaceId);
         cmd.Parameters.AddWithValue("$limit",limit);
         var result=new List<Face>();

@@ -182,10 +182,11 @@ public partial class MainWindow
         var query = TagSearchBox.Text.Trim();
         var manualReview=_manualFaceReviewImages;
         var manualRemaining=manualReview is null?null:_manualFaceRows.Select(r=>r.Face.ImageId).ToHashSet();
-        var facesActive=CurrentAttributeFilter=="Faces";
+        var faceAttribute=CurrentAttributeFilter;
+        var facesActive=!_peopleWorkspace&&IsFaceAttribute(faceAttribute);
         Volatile.Write(ref _observedFacesAttribute,facesActive?1:0);
         HashSet<long>? imagesWithFaces=manualReview is null&&facesActive
-            ?await _galleryCatalogReader.ReadAsync(t=>new FacePersonFilter(_database).ImagesWithFaces(t),
+            ?await _galleryCatalogReader.ReadAsync(t=>new FacePersonFilter(_database).ImagesWithFaces(t,faceAttribute),
                 ()=>version==_tagSearchVersion,cancellationToken):null;
         HashSet<long>? imageIds = null;
         if (manualReview is null&&query.Length > 0 && !_searchFileNames)
@@ -306,9 +307,9 @@ public partial class MainWindow
                     :scope.Where(image=>recognizedImageIds.Contains(image.ImageId)!=invertPeople).ToArray();
             if(dateActive&&dateFrom.HasValue)
                 scope=GalleryFolderOrdering.FilterDateRange(scope,dateField,dateFrom.Value,dateUntil,invertAttribute);
-            else if(attribute=="Faces"&&imagesWithFaces is not null)
+            else if(IsFaceAttribute(attribute)&&imagesWithFaces is not null)
                 scope=scope.Where(image=>imagesWithFaces.Contains(image.ImageId)!=invertAttribute).ToArray();
-            else if(attribute is not ("None" or "People" or "Faces"))
+            else if(attribute is not ("None" or "People")&&!IsFaceAttribute(attribute))
                 scope=scope.Where(image=>AttributeFilterMatches(image,attribute,invertAttribute)).ToArray();
             if(gpsArea is not null)scope=scope.Where(image=>gpsArea.Contains(image.ImageId)).ToArray();
             if(hiddenGalleryFolders is {Count:>0})

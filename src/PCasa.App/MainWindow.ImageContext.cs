@@ -74,12 +74,20 @@ public partial class MainWindow
             reanalyze.Click+=(_,_)=>_=RecognizeSelectedFacesAsync(thumbnailIds);
             menu.Items.Add(reanalyze);
             _=ShowReanalyzeFaceActionAsync(menu,reanalyze,thumbnailIds);
-            var assign=new MenuItem{Header=UiLanguage.T("Person zuordnen"),Visibility=Visibility.Collapsed};
+            var assign=new MenuItem{Header=UiLanguage.T(_peopleWorkspace?"Person zuordnen":"Gesichter zuordnen"),Visibility=Visibility.Collapsed};
             var capturedPeople=_peopleWorkspace?_personFilterIds.ToArray():Array.Empty<long>();
             bool review=FaceReviewActive;
-            assign.Click+=(_,_)=>_=AssignGalleryPhotoFacesAsync(thumbnailIds,capturedPeople,review);
+            if(_peopleWorkspace)
+            {
+                assign.Click+=(_,_)=>_=AssignGalleryPhotoFacesAsync(thumbnailIds,capturedPeople,review);
+                _=ShowAssignFaceActionAsync(menu,assign,thumbnailIds,capturedPeople,review);
+            }
+            else
+            {
+                assign.Click+=(_,_)=>_=ResumeManualFaceReviewAsync(thumbnailIds.ToHashSet());
+                _=ShowResumeFaceActionAsync(menu,assign,thumbnailIds);
+            }
             menu.Items.Add(assign);
-            _=ShowAssignFaceActionAsync(menu,assign,thumbnailIds,capturedPeople,review);
             var ignored=new MenuItem{Header=UiLanguage.T("Ignorierte Gesichter wiederherstellen"),
                 Visibility=Visibility.Collapsed};
             ignored.Click+=(_,_)=>_ = CorrectGalleryFacesAsync(thumbnailIds,Array.Empty<long>(),ignoredOnly:true);
@@ -178,6 +186,20 @@ public partial class MainWindow
         AddContextAction(menu, "Duplizieren", () => DuplicateImage(id));
         AddContextAction(menu, "Löschen", () => _ = DeleteSelectedImagesAsync());
         menu.IsOpen = true;
+    }
+
+    private async Task ShowResumeFaceActionAsync(ContextMenu parent,MenuItem item,long[] images)
+    {
+        try
+        {
+            var filter=!_appearance.GalleryAttributeFilterInverted&&CurrentAttributeFilter is "FacesUnknown" or "FacesPending" or "FacesIgnored"
+                ?CurrentAttributeFilter:null;
+            var exists=await _galleryCatalogReader.ReadAsync(token=>new FacePersonOperations(_database)
+                .SelectedFaces(images,Array.Empty<long>(),limit:1,token:token,reviewOnly:true,galleryFaceFilter:filter).Count>0);
+            if(exists&&!_shutdownStarted&&parent.Items.Contains(item))item.Visibility=Visibility.Visible;
+        }
+        catch(OperationCanceledException){}
+        catch(Exception ex){PCasaDiagnostics.Write("Face.ResumeContext",ex);}
     }
 
     private async Task ShowIgnoredFaceActionAsync(ContextMenu parent,MenuItem item,long[] images)

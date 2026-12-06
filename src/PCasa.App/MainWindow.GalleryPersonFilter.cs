@@ -314,12 +314,13 @@ internal sealed class PersonRegisterPanel : UserControl
         bool registryOnly=false,int initialRegistryTab=0,string? initialLetter=null,bool embedded=false)
     {
         _owner=owner;_embedded=embedded;
+        NamedOnly=embedded;
         _tiles.Columns=1;_tiles.Rows=1;_tiles.VerticalAlignment=VerticalAlignment.Top;
         _tileExtent.Children.Add(_tiles);
         if(embedded)_alphabet.Columns=7;
         _database=database;
         _registryOnly=registryOnly;
-        _letter=initialLetter;
+        _letter=NamedOnly&&initialLetter=="?"?null:initialLetter;
         PendingOnly=registryOnly&&initialRegistryTab==1;
         _ignoredPeopleOnly=registryOnly&&initialRegistryTab==2;
         _singleSelection=singleSelection;
@@ -351,7 +352,8 @@ internal sealed class PersonRegisterPanel : UserControl
             };
             var ignoredFaces=new MenuItem{Header=UiLanguage.T("Ignorierte Gesichter wiederherstellen")};
             ignoredFaces.Click+=(_,_)=>IgnoredFacesRequested?.Invoke();
-            recovery.Items.Add(ignored);recovery.Items.Add(ignoredFaces);
+            recovery.Items.Add(ignored);
+            if(!embedded)recovery.Items.Add(ignoredFaces);
             ContextMenu=recovery;
         }
         header.Children.Add(order);
@@ -504,7 +506,7 @@ internal sealed class PersonRegisterPanel : UserControl
         var token=NewLoad();var sort=ByFamilyName;
         try
         {
-            var letters=await Task.Run(()=>new FacePersonFilter(_database).Letters(sort,token,includeRegisteredWithoutFaces:true,registryOnly:_registryOnly,pendingOnly:PendingOnly,ignoredPeopleOnly:_ignoredPeopleOnly,reviewQueue:_embedded),token);
+            var letters=await Task.Run(()=>new FacePersonFilter(_database).Letters(sort,token,includeRegisteredWithoutFaces:true,registryOnly:_registryOnly,pendingOnly:PendingOnly,ignoredPeopleOnly:_ignoredPeopleOnly,reviewQueue:_embedded&&!NamedOnly),token);
             if(token.IsCancellationRequested||_closed)return;
             var previousLetter=_letter;
             var nextLetters=letters.Where(pair=>!NamedOnly||pair.Key!="?").ToDictionary(pair=>pair.Key,pair=>pair.Value);
@@ -513,7 +515,7 @@ internal sealed class PersonRegisterPanel : UserControl
             bool alphabetChanged=!_letters.Keys.ToHashSet().SetEquals(nextLetters.Keys);
             _letters.Clear();
             foreach(var pair in nextLetters)_letters.Add(pair.Key,pair.Value);
-            if(_letter is null||(!preservePage&&!_letters.ContainsKey(_letter)))
+            if(_letter is null||(NamedOnly&&_letter=="?")||(!preservePage&&!_letters.ContainsKey(_letter)))
             {
                 _letter="ABCDEFGHIJKLMNOPQRSTUVWXYZ?#".Select(c=>c.ToString()).FirstOrDefault(_letters.ContainsKey);
                 
@@ -530,7 +532,7 @@ internal sealed class PersonRegisterPanel : UserControl
     {
         SyncReviewSortBar();
         _alphabet.Children.Clear();
-        var alphabet="ABCDEFGHIJKLMNOPQRSTUVWXYZ?"+(_letters.ContainsKey("#")?"#":"");
+        var alphabet="ABCDEFGHIJKLMNOPQRSTUVWXYZ"+(NamedOnly?"":"?")+(_letters.ContainsKey("#")?"#":"");
         foreach(var letter in new[]{"*"}.Concat(alphabet.Select(c=>c.ToString())))
         {
             var button=new Button
@@ -670,7 +672,7 @@ internal sealed class PersonRegisterPanel : UserControl
                 if(review)return filter.Page(letter,sort,0,token,includeRegisteredWithoutFaces:true,
                     registryOnly:_registryOnly,pendingOnly:PendingOnly,ignoredPeopleOnly:_ignoredPeopleOnly,
                     reviewQueue:true,limit:int.MaxValue,reviewSort:reviewSort,descending:reviewDescending).ToArray();
-                return filter.Page(letter,sort,0,token,includeRegisteredWithoutFaces:true,registryOnly:_registryOnly,pendingOnly:PendingOnly,ignoredPeopleOnly:_ignoredPeopleOnly,reviewQueue:_embedded,limit:int.MaxValue).ToArray();
+                return filter.Page(letter,sort,0,token,includeRegisteredWithoutFaces:true,registryOnly:_registryOnly,pendingOnly:PendingOnly,ignoredPeopleOnly:_ignoredPeopleOnly,reviewQueue:_embedded&&!NamedOnly,limit:int.MaxValue).ToArray();
             },token);
             if(token.IsCancellationRequested||_closed)return;
             if(same&&page.SequenceEqual(_tileRows)&&_renderedReviewSort==reviewSort&&_renderedReviewDescending==reviewDescending){SyncNav();return;}

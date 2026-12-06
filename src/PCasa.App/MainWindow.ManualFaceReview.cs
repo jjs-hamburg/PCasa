@@ -11,6 +11,7 @@ namespace PCasa.App;
 public partial class MainWindow
 {
     private HashSet<long>? _manualFaceReviewImages;
+    private string? _manualReviewFaceFilter;
     private ManualFaceReviewRow[] _manualFaceRows=Array.Empty<ManualFaceReviewRow>();
     private CancellationTokenSource? _manualReviewLoad;
     private CancellationTokenSource? _manualPreviewLoad;
@@ -19,10 +20,11 @@ public partial class MainWindow
     private (long ImageId,double RelativeY)? _manualReviewOriginalAnchor;
     private bool _manualReviewPublishing,_manualFaceMutating;
     public sealed record ManualFaceReviewGroup(long? PersonId,long SingletonId,string Label);
-    public sealed record ManualFaceReviewRow(FacePersonOperations.Face Face,string Name)
+    public sealed record ManualFaceReviewRow(FacePersonOperations.Face Face,string Name,bool Ignored=false)
     {
-        public bool CanConfirm=>Face.PersonId.HasValue&&Face.State==FaceAssignmentState.Automatic&&Name!="?";
+        public bool CanConfirm=>!Ignored&&Face.PersonId.HasValue&&Face.State==FaceAssignmentState.Automatic&&Name!="?";
         public string Label=>Name;
+        public string IgnoreActionLabel=>UiLanguage.T(Ignored?"Wiederherstellen":"Ignorieren");
         // Never merge distinct unknown clusters just because both are labelled '?'.
         public ManualFaceReviewGroup GroupKey=>new(Face.PersonId,Face.PersonId.HasValue?0:Face.Id,Name);
     }
@@ -69,6 +71,8 @@ public partial class MainWindow
         var rows=SelectedManualFaceRows();
         ManualFaceConfirmSelected.IsEnabled=!_manualFaceMutating&&rows.Length>0&&rows.All(r=>r.CanConfirm);
         ManualFaceAssignSelected.IsEnabled=ManualFaceIgnoreSelected.IsEnabled=!_manualFaceMutating&&rows.Length>0;
+        ManualFaceIgnoreSelected.SetBinding(ContentControl.ContentProperty,UiLanguage.BindingFor(
+            _manualReviewFaceFilter=="FacesIgnored"?"Wiederherstellen":"Ignorieren"));
     }
     private async void ManualFaceConfirmSelected_Click(object sender,RoutedEventArgs e)
     {
@@ -92,8 +96,17 @@ public partial class MainWindow
         if(_viewerOpen){_viewerFaceReviewBounds=bounds;ApplyViewerImageLayout();}
     }
 
-    private async Task BeginManualFaceReviewAsync(HashSet<long> images)
+    private Task ResumeManualFaceReviewAsync(HashSet<long> images)
     {
+        if(images.Count==0||_shutdownStarted)return Task.CompletedTask;
+        string? filter=!_appearance.GalleryAttributeFilterInverted&&CurrentAttributeFilter is "FacesUnknown" or "FacesPending" or "FacesIgnored"
+            ?CurrentAttributeFilter:null;
+        return BeginManualFaceReviewAsync(images,filter);
+    }
+
+    private async Task BeginManualFaceReviewAsync(HashSet<long> images,string? filter=null)
+    {
+        _manualReviewFaceFilter=filter;
         if(_manualFaceReviewImages is null)
         {
             _manualReviewOriginalSelection=_selectedImageIds.ToArray();
@@ -109,6 +122,7 @@ public partial class MainWindow
     private async Task RefreshManualFaceReviewAsync()
     {
         var scope=_manualFaceReviewImages;
+        var faceFilter=_manualReviewFaceFilter;
         if(scope is null||_shutdownStarted)return;
         _manualReviewLoad?.Cancel();_manualReviewLoad?.Dispose();
         var token=(_manualReviewLoad=new CancellationTokenSource()).Token;
@@ -121,14 +135,14 @@ public partial class MainWindow
                 long after=0;
                 while(true)
                 {
-                    var batch=operations.SelectedFaces(scope,Array.Empty<long>(),after,128,t,reviewOnly:true);
+                    var batch=operations.SelectedFaces(scope,Array.Empty<long>(),after,128,t,reviewOnly:true,galleryFaceFilter:faceFilter);
                     faces.AddRange(batch);
                     if(batch.Count<128)break;
                     after=batch[^1].Id;
                 }
                 var names=new FacePersonFilter(_database).Names(faces.Where(f=>f.PersonId.HasValue)
                     .Select(f=>f.PersonId!.Value).Distinct().ToArray(),t);
-                return faces.Select(f=>new ManualFaceReviewRow(f,f.PersonId is long person?names.GetValueOrDefault(person,"?"):"?")).ToArray();
+                return faces.Select(f=>new ManualFaceReviewRow(f,f.PersonId is long person?names.GetValueOrDefault(person,"?"):"?",faceFilter=="FacesIgnored")).ToArray();
             },cancellationToken:token);
             if(token.IsCancellationRequested||!ReferenceEquals(scope,_manualFaceReviewImages))return;
             if(!_manualFaceRows.SequenceEqual(rows))PublishManualFaceRows(rows);
@@ -148,6 +162,7 @@ public partial class MainWindow
     {
         if(_manualFaceReviewImages is null)return;
         Volatile.Write(ref _manualFaceReviewImages,null);
+        _manualReviewFaceFilter=null;
         _manualReviewLoad?.Cancel();_manualPreviewLoad?.Cancel();
         _manualFaceRows=Array.Empty<ManualFaceReviewRow>();
         ManualFaceReviewList.ItemsSource=null;ManualFaceReviewPanel.Visibility=Visibility.Collapsed;
@@ -286,7 +301,16 @@ public partial class MainWindow
             }
             await RunPersonGroupMutationAsync((ops,t)=>
             {
-                if(ignore)ops.Ignore(selected,t);
+                if(ignore&&rows.All(r=>r.Ignored))
+                {
+                    // Individual ignore and legacy ignored identities are
+                    // restored only for the explicitly selected observations.
+                    var individual=selected.Where(x=>x.ExpectedState==FaceAssignmentState.Ignored).ToArray();
+                    var legacy=selected.Where(x=>x.ExpectedState!=FaceAssignmentState.Ignored).ToArray();
+                    if(individual.Length>0)ops.RestoreIgnored(individual,t);
+                    if(legacy.Length>0)ops.Reject(legacy,t);
+                }
+                else if(ignore)ops.Ignore(selected,t);
                 else if(confirm)ops.Confirm(selected,t);
                 else ops.AssignNamed(selected,name!,given,family,others,t);
             },true);

@@ -1271,4 +1271,12 @@
   "Gruppieren": "Group"
 ,
   "Gruppe auswählen": "Select group"
+,
+  "Nicht zugeordnete Gesichter": "Unassigned faces"
+,
+  "Zu bestätigende Gesichter": "Faces to confirm"
+,
+  "Ignorierte Gesichter": "Ignored faces"
+,
+  "Gesichter zuordnen": "Assign faces"
 }

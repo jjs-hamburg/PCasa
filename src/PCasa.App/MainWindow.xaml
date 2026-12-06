@@ -726,6 +726,10 @@
                                               IsCheckable="True" Click="GalleryAttributeFilterOption_Click"/>
                                     <MenuItem x:Name="GalleryAttributeFacesMenu" Header="{loc:Tr Key='Mit Gesichtern'}" Tag="Faces"
                                               IsCheckable="True" Click="GalleryAttributeFilterOption_Click"/>
+                                    <MenuItem x:Name="GalleryAttributeFacesUnknownMenu" Header="{loc:Tr Key='Nicht zugeordnete Gesichter'}" Tag="FacesUnknown" IsCheckable="True" Click="GalleryAttributeFilterOption_Click"/>
+                                    <MenuItem x:Name="GalleryAttributeFacesPendingMenu" Header="{loc:Tr Key='Zu bestätigende Gesichter'}" Tag="FacesPending" IsCheckable="True" Click="GalleryAttributeFilterOption_Click"/>
+                                    <MenuItem x:Name="GalleryAttributeFacesIgnoredMenu" Header="{loc:Tr Key='Ignorierte Gesichter'}" Tag="FacesIgnored" IsCheckable="True" Click="GalleryAttributeFilterOption_Click"/>
+                                    <MenuItem x:Name="GalleryAttributeResumeFacesMenu" Header="{loc:Tr Key='Gesichter zuordnen'}" Tag="ResumeFaces" Click="GalleryAttributeFilterOption_Click"/>
                                     <MenuItem x:Name="GalleryAttributeRawMenu" Header="{loc:Tr Key='Nur RAW'}" Tag="Raw"
                                               IsCheckable="True" Click="GalleryAttributeFilterOption_Click"/>
                                     <MenuItem x:Name="GalleryAttributeDateMenu" Header="{loc:Tr Key='Datum'}" Tag="Date"
@@ -1906,7 +1910,7 @@
                                                 <TextBlock Text="{Binding Label}" TextAlignment="Center" TextWrapping="Wrap" FontSize="11" FontWeight="Light" MinHeight="30"/>
                                                 <Button Content="{loc:Tr Key='Übernehmen'}" IsEnabled="{Binding CanConfirm}" Click="ManualFaceConfirm_Click" FontSize="11" FontWeight="Light" Padding="2" Margin="0,1"/>
                                                 <Button Content="{loc:Tr Key='Zuordnen'}" Click="ManualFaceAssign_Click" FontSize="11" FontWeight="Light" Padding="2" Margin="0,1"/>
-                                                <Button Content="{loc:Tr Key='Ignorieren'}" Click="ManualFaceIgnore_Click" FontSize="11" FontWeight="Light" Padding="2" Margin="0,1"/>
+                                                <Button Content="{Binding IgnoreActionLabel}" Click="ManualFaceIgnore_Click" FontSize="11" FontWeight="Light" Padding="2" Margin="0,1"/>
                                             </StackPanel>
                                         </DataTemplate>
                                     </ListBox.ItemTemplate>

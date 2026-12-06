@@ -267,11 +267,28 @@ public sealed class FacePersonFilter(LocalDatabase database)
         return result.ToDictionary(p=>p.Key,p=>p.Value.ToArray());
     }
 
-    public HashSet<long> ImagesWithFaces(CancellationToken token=default)
+    // One predicate for gallery discovery and the selected-photo review.
+    // Unknown groups are not registered people. A rejected face can have
+    // state Corrected but still belong to an unnamed group.
+    internal static string GalleryFacePredicate(string filter)
+    {
+        const string notIgnored="NOT EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=f.person_id)";
+        const string named="EXISTS(SELECT 1 FROM face_people p WHERE p.id=f.person_id AND p.tag_key IS NOT NULL)";
+        const string current="NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=f.image_id)";
+        return filter switch
+        {
+            "FacesUnknown"=>VisibleFace+" AND "+notIgnored+" AND NOT "+named,
+            "FacesPending"=>VisibleFace+" AND "+notIgnored+" AND f.assignment_state=0 AND "+named,
+            "FacesIgnored"=>current+" AND (f.assignment_state=3 OR NOT "+notIgnored+")",
+            "Faces"=>VisibleFace+" AND "+notIgnored,
+            _=>throw new ArgumentOutOfRangeException(nameof(filter))
+        };
+    }
+
+    public HashSet<long> ImagesWithFaces(CancellationToken token=default,string filter="Faces")
     {
         using var db=database.OpenConnection();using var cmd=db.CreateCommand();
-        cmd.CommandText="SELECT DISTINCT f.image_id FROM face_observations f WHERE "+VisibleFace+
-            " AND NOT EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=f.person_id)";
+        cmd.CommandText="SELECT DISTINCT f.image_id FROM face_observations f WHERE "+GalleryFacePredicate(filter);
         using var rows=cmd.ExecuteReader();var ids=new HashSet<long>();
         while(rows.Read()){token.ThrowIfCancellationRequested();ids.Add(rows.GetInt64(0));}
         return ids;

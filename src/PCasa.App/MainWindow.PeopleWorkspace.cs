@@ -445,7 +445,7 @@ public partial class MainWindow
     {
         if(PeopleFolderSelectionRows is null)return;
         PeopleFolderSelectionRows.Children.Clear();
-        foreach(var person in people)
+        foreach(var person in people.Where(p=>p.Tag is not null))
         {
             var tile=PersonRegisterPanel.CreateNameTile(person,true);
             // A read-only mirror of the register selection, using precisely
@@ -457,7 +457,7 @@ public partial class MainWindow
 
     private void RefreshMatchingFolderProjection()
     {
-        bool filtered=_peopleWorkspace;
+        bool filtered=_peopleWorkspace||IsFaceAttribute(CurrentAttributeFilter)||_manualFaceReviewImages is not null;
         if(filtered)
         {
             _matchingFolderCounts=new();
