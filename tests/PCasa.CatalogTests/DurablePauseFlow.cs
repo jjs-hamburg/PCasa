@@ -731,13 +731,27 @@ internal static class DurablePauseFlow
                     new[] { new SchedulerTaskOrderItem(ordinaryKey, SchedulerPriority.Background),
                         new SchedulerTaskOrderItem(PCasaScheduler.ContinuousReviewKey, SchedulerPriority.Idle) }))
                 throw new Exception("Permanent review accepted promotion or move");
+            // Start Now is a fresh acceptance in the shared durable P0
+            // sequence, not a special rank above all future manual requests.
+            var journal = new DurablePackageJournal(database);
+            var older = journal.Put("promotion-test:older", "test-rank", "{}",
+                SchedulerPriority.ManualAction, SchedulerWorkKind.CatalogScan);
             if (!scheduler.PromoteTaskNow(key))
                 throw new Exception("Promote Now rejected the original key");
             var placement = scheduler.EffectiveTaskPlacement(key,
                 SchedulerPriority.Idle, 15);
+            var newer = journal.Put("promotion-test:newer", "test-rank", "{}",
+                SchedulerPriority.ManualAction, SchedulerWorkKind.CatalogScan);
             if (placement.Priority != SchedulerPriority.ManualAction ||
-                placement.QueueOrder != long.MinValue + 1)
-                throw new Exception("Promote Now did not change scheduler rank");
+                !(newer.QueueOrder < placement.QueueOrder &&
+                    placement.QueueOrder < older.QueueOrder))
+                throw new Exception("Promote Now must follow shared P0 LIFO admission");
+            var persisted = new SchedulerTaskOrderStore(database).ReadAll()[key];
+            if (persisted.Order != placement.QueueOrder ||
+                persisted.PriorityOverride != SchedulerPriority.ManualAction)
+                throw new Exception("Promote Now did not persist its accepted P0 rank");
+            journal.Cancel(older.Key);
+            journal.Cancel(newer.Key);
             scheduler.CompleteTaskPromotion(key);
             placement = scheduler.EffectiveTaskPlacement(key,
                 SchedulerPriority.Idle, 15);
