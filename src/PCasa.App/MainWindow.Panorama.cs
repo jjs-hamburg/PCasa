@@ -30,7 +30,7 @@ public partial class MainWindow
 
     private async Task StartPanoramaSelectionAsync(long[] imageIds)
     {
-        if (imageIds.Length < 2) return;
+        if (RejectFaceFileOperation("Panorama") || imageIds.Length < 2) return;
         var programs = _externalEditors.ForPanorama();
         if (programs.Count == 0) return;
         var dialog = new PanoramaProgramWindow(programs) { Owner = this };
@@ -43,7 +43,7 @@ public partial class MainWindow
     // multiple-image editing. These are independent program capabilities.
     private Task StartMultipleEditorAsync(long[] imageIds, ExternalEditorProgram program)
     {
-        if (imageIds.Length < 2 || !program.MultiEdit)
+        if (RejectFaceFileOperation("MultipleExternalEditor") || imageIds.Length < 2 || !program.MultiEdit)
             return Task.CompletedTask;
         return StartPanoramaAsync(imageIds, program, isPanorama: false);
     }

@@ -89,7 +89,8 @@ public partial class MainWindow
     private void BrowseSurface_ImagesDragRequested(object? sender,
         BrowseImageClickedEventArgs e)
     {
-        if (_viewerOpen || ReviewGalleryReadOnly || !_selectedImageIds.Contains(e.ImageId)) return;
+        if (_viewerOpen || RejectFaceFileOperation("NativeDrag",e.ImageId.ToString()) ||
+            !_selectedImageIds.Contains(e.ImageId)) return;
         var selected = _selectedImageIds.ToArray();
         // P0 file writes retain their own priority; scans and low-priority
         // source probes yield until this native Explorer gesture finishes.
@@ -101,7 +102,8 @@ public partial class MainWindow
             // current mouse button is still held after an awaited DB read.
             var files = PreparedDragFilesOrQueueLookup(selected);
             if (files is null || files.Length == 0 || _viewerOpen ||
-                Dispatcher.HasShutdownStarted || !_selectedImageIds.SetEquals(selected))
+                Dispatcher.HasShutdownStarted || FaceFileOperationsBlocked ||
+                !_selectedImageIds.SetEquals(selected))
                 return;
             var data = new DataObject(DataFormats.FileDrop, files);
             data.SetData(InternalGalleryDragFormat, true);
@@ -244,7 +246,7 @@ public partial class MainWindow
 
     private string? GalleryDropTarget(DragEventArgs e)
     {
-        if(ReviewGalleryReadOnly)return null;
+        if(FaceFileOperationsBlocked)return null;
         var folderId = BrowseSurface.GetDropFolderId(
             e.GetPosition(BrowseSurface));
         var folder = folderId is long id
@@ -282,6 +284,8 @@ public partial class MainWindow
 
     private void GalleryFiles_Drop(object sender, DragEventArgs e)
     {
+        if(RejectFaceFileOperation("GalleryDrop"))
+        {e.Effects=DragDropEffects.None;e.Handled=true;return;}
         var files = DropFiles(e);
         if (GalleryDropTarget(e) is not string target ||
             !TryResolveDropEffect(e, files, target, out var effect))
@@ -316,7 +320,7 @@ public partial class MainWindow
 
     private TreeViewItem? TreeDropItem(DragEventArgs e)
     {
-        if(ReviewGalleryReadOnly)return null;
+        if(FaceFileOperationsBlocked)return null;
         // Use the innermost tree item directly under the pointer.
         var hit = FoldersTree.InputHitTest(e.GetPosition(FoldersTree))
             as DependencyObject;
@@ -351,6 +355,8 @@ public partial class MainWindow
 
     private void FolderTreeFiles_Drop(object sender, DragEventArgs e)
     {
+        if(RejectFaceFileOperation("FolderDrop"))
+        {e.Effects=DragDropEffects.None;e.Handled=true;HighlightDropFolder(null);return;}
         // Capture the drop hit-test while the highlighted TreeViewItem is
         // still laid out. Clearing its border may change the hit-test target.
         var target = TreeDropTarget(e);
@@ -384,6 +390,7 @@ public partial class MainWindow
     private void ShowGalleryTreeDropChoice(
         FrameworkElement targetElement, string[] files, string destination)
     {
+        if(RejectFaceFileOperation("RightDropChoice",destination))return;
         var menu = new ContextMenu
         {
             PlacementTarget = targetElement,

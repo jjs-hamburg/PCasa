@@ -26,11 +26,11 @@ public partial class MainWindow
 
         var id = e.ImageId;
         var menu = new ContextMenu { PlacementTarget = BrowseSurface, Placement = PlacementMode.MousePoint };
-        if(ReviewGalleryReadOnly)
+        if(FaceFileOperationsBlocked)
         {
             var images=SelectThumbnailIds(id,_selectedImageIds,_displayedBrowseIndex);
             var people=_peopleRegister?.ReviewSelection.ToArray()??Array.Empty<long>();
-            if(images.Length>0&&people.Length>0)
+            if(FaceReviewActive&&images.Length>0&&people.Length>0)
                 AddContextAction(menu,"Aus Personengruppe entfernen",()=>_=RemoveReviewPhotosAsync(images,people));
             AddContextAction(menu,"Foto öffnen",()=>BrowseSurface_ImageOpened(BrowseSurface,new BrowseImageClickedEventArgs(id,ModifierKeys.None)));
             menu.IsOpen=true;return;
@@ -585,7 +585,7 @@ public partial class MainWindow
 
     private async void DuplicateImage(long id)
     {
-        if(ReviewGalleryReadOnly)return;
+        if(RejectFaceFileOperation("Duplicate",id.ToString()))return;
         // Use the ONE gallery transfer implementation for duplicates as well.
         // It already owns name collision handling, file locks, catalog import,
         // progress presentation and gallery refresh.

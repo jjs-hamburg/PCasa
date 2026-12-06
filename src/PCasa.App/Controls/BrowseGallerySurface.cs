@@ -144,6 +144,14 @@ public sealed class BrowseGallerySurface : FrameworkElement
     public event EventHandler<BrowseImageClickedEventArgs>? ImageOpened;
     public event EventHandler<BrowseImageClickedEventArgs>? ImageContextRequested;
     public event EventHandler<BrowseImageClickedEventArgs>? ImagesDragRequested;
+
+    public Func<bool>? FileDragAllowed { get; set; }
+    public void ResetFileGesture()
+    {
+        _dragStartingPoint=null;_dragStartingImageId=null;
+        _rightDragStartingPoint=null;_rightDragStartingImageId=null;
+        _pendingSimpleClickImageId=null;
+    }
     public event Action<object?, (long ImageId, double RelativeY)>? LayoutReflowed;
 
     public double ThumbnailWidth => _thumbnailWidth;
@@ -800,14 +808,15 @@ public sealed class BrowseGallerySurface : FrameworkElement
         }
 
         Focus();
-        _dragStartingPoint = e.GetPosition(this);
-        _dragStartingImageId = _index[imageIndex.Value].ImageId;
+        _dragStartingPoint = FileDragAllowed?.Invoke()!=false ? e.GetPosition(null) : null;
+        _dragStartingImageId = _dragStartingPoint.HasValue ? _index[imageIndex.Value].ImageId : null;
         var args = new BrowseImageClickedEventArgs(
             _index[imageIndex.Value].ImageId,
             Keyboard.Modifiers);
         if (e.ClickCount >= 2 &&
             (Keyboard.Modifiers & (ModifierKeys.Control | ModifierKeys.Shift)) == 0)
         {
+            ResetFileGesture();
             ImageOpened?.Invoke(this, args);
         }
         else if (GallerySelection.PreserveGroupUntilDragDecision(
@@ -866,17 +875,24 @@ public sealed class BrowseGallerySurface : FrameworkElement
                   _index[badgeIndex].HasRestore &&
                   IsRestoreGlyphHit(now, badgeIndex)
             ? UiLanguage.T("Wiederherstellbar") : null;
+        // Scrolling can move content beneath a stationary pointer.
+        // Measure the gesture in window coordinates, not content coordinates.
+        var gesturePosition=e.GetPosition(null);
+        if(e.LeftButton!=MouseButtonState.Pressed)
+        {_dragStartingPoint=null;_dragStartingImageId=null;_pendingSimpleClickImageId=null;}
+        if(e.RightButton!=MouseButtonState.Pressed)
+        {_rightDragStartingPoint=null;_rightDragStartingImageId=null;}
         if (e.RightButton == MouseButtonState.Pressed &&
             _rightDragStartingPoint is Point rightOrigin &&
             _rightDragStartingImageId is long rightImage &&
-            PassedDragThreshold(rightOrigin, now))
+            PassedDragThreshold(rightOrigin, gesturePosition))
         {
             // A right-drag is a native drag just like a left-drag. The
             // thumbnail context menu must NOT open on button-down, or WPF
             // will consume the drag before it can cross the gallery.
             _rightDragStartingPoint = null;
             _rightDragStartingImageId = null;
-            ImagesDragRequested?.Invoke(this,
+            if(FileDragAllowed?.Invoke()!=false)ImagesDragRequested?.Invoke(this,
                 new BrowseImageClickedEventArgs(rightImage, Keyboard.Modifiers,
                     MouseButton.Right));
             return;
@@ -884,12 +900,12 @@ public sealed class BrowseGallerySurface : FrameworkElement
         if (e.LeftButton != MouseButtonState.Pressed ||
             _dragStartingPoint is not Point origin ||
             _dragStartingImageId is not long imageId ||
-            !PassedDragThreshold(origin, now))
+            !PassedDragThreshold(origin, gesturePosition))
             return;
         _dragStartingPoint = null;
         _dragStartingImageId = null;
         _pendingSimpleClickImageId = null;
-        ImagesDragRequested?.Invoke(this,
+        if(FileDragAllowed?.Invoke()!=false)ImagesDragRequested?.Invoke(this,
             new BrowseImageClickedEventArgs(imageId, Keyboard.Modifiers,
                 MouseButton.Left));
     }
@@ -897,6 +913,7 @@ public sealed class BrowseGallerySurface : FrameworkElement
     protected override void OnMouseLeave(MouseEventArgs e)
     {
         base.OnMouseLeave(e);
+        ResetFileGesture();
         ToolTip = null;
         if (_hoveredImageIndex is not null)
         {
@@ -922,7 +939,7 @@ public sealed class BrowseGallerySurface : FrameworkElement
         if (!_selectedImageIds.Contains(id))
             ImageClicked?.Invoke(this,
                 new BrowseImageClickedEventArgs(id, ModifierKeys.None));
-        _rightDragStartingPoint = e.GetPosition(this);
+        _rightDragStartingPoint = e.GetPosition(null);
         _rightDragStartingImageId = id;
         e.Handled = true;
     }
@@ -937,7 +954,7 @@ public sealed class BrowseGallerySurface : FrameworkElement
         if (imageId is not long id || initial is not Point origin)
             return; // A completed drag must never open a thumbnail menu.
 
-        if (!PassedDragThreshold(origin, e.GetPosition(this)))
+        if (!PassedDragThreshold(origin, e.GetPosition(null)))
             ImageContextRequested?.Invoke(this,
                 new BrowseImageClickedEventArgs(id, Keyboard.Modifiers));
         e.Handled = true;

@@ -146,13 +146,14 @@ public partial class MainWindow
 
     private async Task CopyGalleryFilesToClipboardAsync(bool cut)
     {
-        if(ReviewGalleryReadOnly)return;
+        if(RejectFaceFileOperation(cut ? "ClipboardCut" : "ClipboardCopy"))return;
         var selected = _selectedImageIds.ToArray();
         if (selected.Length == 0) return;
         try
         {
             var paths = await SelectedGalleryPathsAsync(selected);
-            if (paths.Length == 0 || Dispatcher.HasShutdownStarted || ReviewGalleryReadOnly) return;
+            if (paths.Length == 0 || Dispatcher.HasShutdownStarted ||
+                RejectFaceFileOperation(cut ? "ClipboardCutAfterLookup" : "ClipboardCopyAfterLookup")) return;
             var data = new DataObject(DataFormats.FileDrop, paths);
             data.SetData("Preferred DropEffect",
                 new MemoryStream(BitConverter.GetBytes(cut ? 2 : 1)));
@@ -171,7 +172,7 @@ public partial class MainWindow
 
     private async Task PasteGalleryFilesAsync()
     {
-        if(ReviewGalleryReadOnly)return;
+        if(RejectFaceFileOperation("ClipboardPaste"))return;
         if (!Clipboard.ContainsFileDropList()) return;
         if (SelectedGalleryDirectory() is not string target)
         {
@@ -689,7 +690,7 @@ public partial class MainWindow
     // options or change their established behavior.
     private Task TransferGalleryFilesAsync(IEnumerable<string> input,
         string targetDirectory, bool move)
-        => ReviewGalleryReadOnly?Task.CompletedTask:TransferGalleryFilesCoreAsync(input, targetDirectory, move,
+        => TransferGalleryFilesCoreAsync(input, targetDirectory, move,
             neverReplace: false, throwOnFailure: false);
 
     // Dedicated external-edit import options, still using the ONE durable
@@ -698,6 +699,10 @@ public partial class MainWindow
         string targetDirectory, bool move, bool neverReplace,
         bool throwOnFailure)
     {
+        // All live gallery transfers, including stale menu callbacks and
+        // direct callers, pass this check before creating a durable job.
+        if(RejectFaceFileOperation(move ? "Move" : "Copy",targetDirectory))return;
+        var origin=new System.Diagnostics.StackTrace(1,false).ToString();
         string[] requested;
         string target;
         try
@@ -720,6 +725,9 @@ public partial class MainWindow
         }
 
         var key = "gallery:file-transfer:" + Guid.NewGuid().ToString("N");
+        PCasaDiagnostics.WriteMessage("FileOperation.Admitted",
+            $"Key={key}; Action={(move?"Move":"Copy")}; Destination={target}; Count={requested.Length}; " +
+            $"{FaceFileOperationContext()}; Sources(first 16)={string.Join(" | ",requested.Take(16))}; Caller={origin}");
         var payload = System.Text.Json.JsonSerializer.Serialize(
             new DurableGalleryTransferRecipe(requested, target, move, neverReplace,
                 NativeShell: !neverReplace));
@@ -872,6 +880,7 @@ public partial class MainWindow
         {
             await RemoveReviewPhotosAsync(ids);return;
         }
+        if (RejectFaceFileOperation("Delete")) return;
         if (ids.Length == 0) return;
         var viewerDeleting = imageIds is not null && _viewerOpen &&
             _viewerSequence is { } viewerSeq && _viewerCurrentIndex >= 0 &&
@@ -917,6 +926,7 @@ public partial class MainWindow
                 MessageBoxButton.YesNo, MessageBoxImage.Warning,
                 MessageBoxResult.No) != MessageBoxResult.Yes) return;
 
+        if(RejectFaceFileOperation("DeleteAfterConfirmation"))return;
         var key = $"gallery:delete:{Guid.NewGuid():N}";
         _outstandingGalleryMutations++;
         var succeeded = new List<long>();

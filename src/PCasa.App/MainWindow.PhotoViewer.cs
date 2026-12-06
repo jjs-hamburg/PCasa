@@ -90,7 +90,7 @@ public partial class MainWindow
         // Capture the SAME gallery projection as on screen, including search,
         // sorting and collapsed-folder visibility. No second tree traversal.
         _viewerSequence = PhotoSequence.Create(_displayedBrowseIndex,
-            BrowseSurface.HiddenFolderIds, e.ImageId, FaceReviewActive?PhotoSequenceScope.Gallery:_viewerSettings.SequenceScope);
+            BrowseSurface.HiddenFolderIds, e.ImageId, FaceReviewActive||_manualFaceReviewImages is not null?PhotoSequenceScope.Gallery:_viewerSettings.SequenceScope);
         var index = _viewerSequence.IndexOfImage(e.ImageId);
         if (index < 0)
         {
@@ -127,7 +127,7 @@ public partial class MainWindow
         _viewerFitToScreen = true;
         _viewerZoomPercent = 100;
         FolderTreePanel.Visibility = Visibility.Collapsed;
-        ViewerEditingPanel.Visibility = Visibility.Visible;
+        ViewerEditingPanel.Visibility = FaceFileOperationsBlocked ? Visibility.Collapsed : Visibility.Visible;
         InitializeCropTools();
         ThumbnailSizeToolbar.Visibility = Visibility.Collapsed;
         ThumbnailSpacingToolbar.Visibility = Visibility.Collapsed;
@@ -150,7 +150,7 @@ public partial class MainWindow
         _viewerSettings.SequenceScope = requested;
         _viewerSettings.Save();
 
-        if (!_viewerOpen || _viewerSequence is null||FaceReviewActive) return;
+        if (!_viewerOpen || _viewerSequence is null||FaceReviewActive||_manualFaceReviewImages is not null) return;
         var currentImageId = _viewerSequence.At(_viewerCurrentIndex).ImageId;
         var next = PhotoSequence.Create(_displayedBrowseIndex,
             BrowseSurface.HiddenFolderIds, currentImageId, requested);
@@ -1520,6 +1520,7 @@ public partial class MainWindow
                 _=RemoveReviewPhotosAsync(new[]{sequence.At(_viewerCurrentIndex).ImageId});
                 return;
             }
+            if(RejectFaceFileOperation("ViewerDelete"))return;
             if (_externalEditReview is not null || _externalBatchReview is not null ||
                 _cropSavePending || _photoEditSession?.HasChanges == true ||
                 _cropActive || _straightenActive || _brightnessActive ||

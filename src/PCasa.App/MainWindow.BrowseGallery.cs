@@ -2214,7 +2214,9 @@ public partial class MainWindow
 
     private void ApplyGallerySelection()
     {
-        BrowseSurface.SetSelection(_selectedImageIds);
+        BrowseSurface.SetSelection(_manualFaceReviewImages is not null
+            ? SelectedManualFaceRows().Select(r=>r.Face.ImageId).ToHashSet()
+            : _selectedImageIds);
         UpdateComparisonButtons();
         UpdateGalleryInformation();
         ScheduleSelectionSidebar();

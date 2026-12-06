@@ -116,6 +116,7 @@ public partial class MainWindow
     {
         if(_switchingWorkspaceMode||_peopleWorkspace==people||_shutdownStarted)return;
         _switchingWorkspaceMode=true;
+        BrowseSurface.ResetFileGesture();
         try
         {
             if(_manualFaceReviewImages is not null)await CloseManualFaceReviewAsync();
@@ -167,6 +168,28 @@ public partial class MainWindow
     private bool EmptyFaceReview=>FaceRecognitionEnabled&&_peopleWorkspace&&_peopleRegister?.EmptyReview==true;
     private bool ReviewGalleryReadOnly=>FaceReviewActive||EmptyFaceReview||
         (_peopleWorkspace&&PeopleRegisterVisible&&_peopleRegister?.ActiveLetter=="?"&&_peopleRegister.RegistryTab!=2);
+    // A visual face review is NOT the ordinary file gallery. Keep the
+    // policy independent of the selected face/person, including transitions.
+    private bool FaceFileOperationsBlocked => ReviewGalleryReadOnly ||
+        _manualFaceReviewImages is not null || _manualReviewLayoutActive ||
+        _openingManualFaceReview || _closingManualFaceReview ||
+        _faceCorrectionDepth > 0 || _switchingWorkspaceMode;
+
+    private string FaceFileOperationContext() =>
+        $"People={_peopleWorkspace}; Review={FaceReviewActive}; Manual={_manualFaceReviewImages is not null}; " +
+        $"Layout={_manualReviewLayoutActive}; Opening={_openingManualFaceReview}; Closing={_closingManualFaceReview}; " +
+        $"Correction={_faceCorrectionDepth}; Switching={_switchingWorkspaceMode}; Viewer={_viewerOpen}; " +
+        $"SelectedFiles={_selectedImageIds.Count}; Modifiers={System.Windows.Input.Keyboard.Modifiers}";
+
+    private bool RejectFaceFileOperation(string action, string? detail = null)
+    {
+        if (!FaceFileOperationsBlocked) return false;
+        PCasaDiagnostics.WriteMessage("FileOperation.Blocked",
+            $"Action={action}; {FaceFileOperationContext()}; Detail={detail ?? "(none)"}; " +
+            $"Caller={new System.Diagnostics.StackTrace(1, false)}");
+        return true;
+    }
+
     private bool _removingReviewFaces;
     private async Task RemoveReviewPhotosAsync(long[] images,long[]? capturedPeople=null)
     {

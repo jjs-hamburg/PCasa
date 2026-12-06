@@ -93,7 +93,7 @@ public partial class MainWindow
 
     private async Task RenameImageAsync(long imageId)
     {
-        if(ReviewGalleryReadOnly)return;
+        if(RejectFaceFileOperation("RenameImage",imageId.ToString()))return;
         string source;
         try
         {
@@ -109,6 +109,7 @@ public partial class MainWindow
         var target = Path.Combine(Path.GetDirectoryName(source)!, name + ext);
         if (string.Equals(source, target, StringComparison.OrdinalIgnoreCase))
             return; // No overwrite or ambiguous case-only rename.
+        if(RejectFaceFileOperation("RenameImageAfterDialog",source))return;
         var key = "image:rename:" + Guid.NewGuid().ToString("N");
         BeginVisibleManualOperation(key, UiLanguage.T("Bild umbenennen"), 1);
         try
@@ -182,6 +183,7 @@ public partial class MainWindow
 
     private async Task RenameFolderAsync(string source)
     {
+        if(RejectFaceFileOperation("RenameFolder",source))return;
         if (Path.GetPathRoot(source)?.TrimEnd('\\') ==
             source.TrimEnd('\\')) return;
         var initialName = Path.GetFileName(Path.TrimEndingDirectorySeparator(source));
@@ -192,6 +194,7 @@ public partial class MainWindow
         if (string.Equals(source, destination, StringComparison.OrdinalIgnoreCase))
             return;
 
+        if(RejectFaceFileOperation("RenameFolderAfterDialog",source))return;
         // Stop stale producer callbacks; the source-generation fence below
         // independently protects committed SQLite state.
         _backgroundCurrentScanCancellation?.Cancel();

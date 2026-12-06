@@ -27,7 +27,7 @@ public partial class MainWindow
     private void UpdateGalleryRotationButtons()
     {
         if (GalleryRotationButtons is null) return;
-        GalleryRotationButtons.Visibility = !_viewerOpen &&
+        GalleryRotationButtons.Visibility = !_viewerOpen && !FaceFileOperationsBlocked &&
             _selectedImageIds.Any(CanRotateGalleryImage)
             ? Visibility.Visible : Visibility.Collapsed;
     }
@@ -40,7 +40,8 @@ public partial class MainWindow
 
     private void RotateGallerySelection(int turns)
     {
-        if (_viewerOpen || _shutdownStarted || _databaseMaintenancePending) return;
+        if (_viewerOpen || _shutdownStarted || _databaseMaintenancePending ||
+            RejectFaceFileOperation("RotateGallery")) return;
         foreach (var id in _selectedImageIds.Where(CanRotateGalleryImage))
         {
             var angle = (_galleryRotationDraft.GetValueOrDefault(id) + turns + 4) % 4;

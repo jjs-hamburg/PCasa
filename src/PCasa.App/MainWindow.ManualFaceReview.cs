@@ -34,6 +34,7 @@ public partial class MainWindow
     private long[]? _manualReviewOriginalSelection;
     private (long ImageId,double RelativeY)? _manualReviewOriginalAnchor;
     private bool _manualReviewPublishing,_manualFaceMutating;
+    private bool _openingManualFaceReview,_closingManualFaceReview;
     private string? _manualReviewPreviousSidebar;
     private bool _manualReviewPreviousGpsFullscreen;
     private bool _manualReviewLayoutActive;
@@ -77,7 +78,7 @@ public partial class MainWindow
         finally{_manualReviewPublishing=false;}
         ManualFaceReviewCount.Text=UiLanguage.Format("{0:N0} Bilder · {1:N0} Gesichter",rows.Select(r=>r.Face.ImageId).Distinct().Count(),rows.Length);
         UpdateManualFaceActionState();
-        PublishManualReviewBounds();
+        UpdateManualFaceSelection();
     }
     private void ManualFaceGroupToggle_Changed(object sender,RoutedEventArgs e)
     {
@@ -208,13 +209,20 @@ public partial class MainWindow
 
     private async Task OpenManualFaceWorkspaceAsync(HashSet<long> images,string? filter=null,bool correction=false,HashSet<long>? allowed=null)
     {
-        if(!FaceRecognitionEnabled||_shutdownStarted||_manualFaceMutating||images.Count==0)return;
-        if(_peopleWorkspace)
+        if(!FaceRecognitionEnabled||_shutdownStarted||_manualFaceMutating||images.Count==0||
+            _openingManualFaceReview||_closingManualFaceReview)return;
+        _openingManualFaceReview=true;
+        BrowseSurface.ResetFileGesture();
+        try
         {
-            await SwitchWorkspaceAsync(false);
-            _manualReviewReturnToPeople=true;
+            if(_peopleWorkspace)
+            {
+                await SwitchWorkspaceAsync(false);
+                _manualReviewReturnToPeople=true;
+            }
+            await BeginManualFaceReviewAsync(images,filter,correction,allowed);
         }
-        await BeginManualFaceReviewAsync(images,filter,correction,allowed);
+        finally{_openingManualFaceReview=false;}
     }
 
     private async Task BeginManualFaceReviewAsync(HashSet<long> images,string? filter=null,bool correction=false,HashSet<long>? allowed=null)
@@ -231,6 +239,9 @@ public partial class MainWindow
         _manualPreviewLoad?.Cancel();_manualPreviewLoad?.Dispose();_manualPreviewLoad=new CancellationTokenSource();
         _manualPreviewPending.Clear();_manualPreviewVisible.Clear();_manualPreviewMissing.Clear();_manualPreviewMemory.Clear();
         Volatile.Write(ref _manualFaceReviewImages,images);
+        BrowseSurface.ResetFileGesture();
+        _selectedImageIds.Clear();
+        _gallerySelection.Reset();
         PublishManualFaceRows(Array.Empty<ManualFaceReviewRow>(),resetSelection:true);
         EnterManualFaceLayout();
         BeginManualProgress(images);
@@ -299,7 +310,11 @@ public partial class MainWindow
     private async void CloseManualFaceReview_Click(object sender,RoutedEventArgs e)=>await CloseManualFaceReviewAsync();
     private async Task CloseManualFaceReviewAsync()
     {
-        if(_manualFaceReviewImages is null)return;
+        if(_manualFaceReviewImages is null||_closingManualFaceReview)return;
+        _closingManualFaceReview=true;
+        BrowseSurface.ResetFileGesture();
+        try
+        {
         // Closing the presentation must never depend on scheduler progress.
         // An explicitly accepted transaction remains visible in Task Manager.
         Volatile.Write(ref _manualFaceReviewImages,null);
@@ -325,6 +340,12 @@ public partial class MainWindow
         }
         _manualReviewOriginalSelection=null;_manualReviewOriginalAnchor=null;
         if(returnToPeople&&!_switchingWorkspaceMode&&!_shutdownStarted)await SwitchWorkspaceAsync(true);
+        }
+        finally
+        {
+            BrowseSurface.ResetFileGesture();
+            _closingManualFaceReview=false;
+        }
     }
 
     private void ManualFacePreview_Loaded(object sender,RoutedEventArgs e)
@@ -467,8 +488,10 @@ public partial class MainWindow
     {
         PublishManualReviewBounds();
         if(_viewerOpen)return;
-        var rows=SelectedManualFaceRows();
-        _selectedImageIds.Clear();_selectedImageIds.UnionWith(rows.Select(r=>r.Face.ImageId));ApplyGallerySelection();
+        // Face selection highlights photos, but never populates the global
+        // file-operation selection. The face IDs remain the sole action scope.
+        if(_manualFaceReviewImages is not null)
+            BrowseSurface.SetSelection(SelectedManualFaceRows().Select(r=>r.Face.ImageId).ToHashSet());
     }
 
     private void ManualFaceTile_PreviewMouseLeftButtonDown(object sender,MouseButtonEventArgs e)

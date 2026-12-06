@@ -49,6 +49,7 @@ public partial class MainWindow : Window
     {
         ExifToolProcessRegistry.BeginSession();
         InitializeComponent();
+        BrowseSurface.FileDragAllowed = () => !FaceFileOperationsBlocked;
         Closing += MainWindow_Closing;
 
         _database = new LocalDatabase();

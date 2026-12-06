@@ -1,4 +1,7 @@
 using System.Reflection;
+using System.IO;
+using PCasa.App.Controls;
+using PCasa.App.Services;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
@@ -24,6 +27,17 @@ internal static class ManualFaceReviewFlow
             new MainWindow.ManualFaceReviewRow(new FacePersonOperations.Face(long.MaxValue-3,long.MaxValue-3,123,FaceAssignmentState.Automatic,.1,.1,.5,.5),"Anna")};
         var old=scope.GetValue(main);
         var previousToggle=toggle.IsChecked;
+        var fileSelection=(HashSet<long>)type.GetField("_selectedImageIds",flags)!.GetValue(main)!;
+        var originalFiles=fileSelection.ToArray();
+        var blocked=type.GetProperty("FaceFileOperationsBlocked",flags)!;
+        var surface=(BrowseGallerySurface)main.FindName("BrowseSurface")!;
+        var scheduler=(PCasaScheduler)type.GetField("_scheduler",flags)!.GetValue(main)!;
+        var transfer=type.GetMethod("TransferGalleryFilesAsync",flags)!;
+        var core=type.GetMethod("TransferGalleryFilesCoreAsync",flags)!;
+        var folder=Path.Combine(Path.GetTempPath(),"PCasa-FaceTransfer-"+Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        var source=Path.Combine(folder,"test.jpg");
+        File.WriteAllBytes(source,new byte[]{1,2,3,4});
         try
         {
             scope.SetValue(main,new HashSet<long>(rows.Select(r=>r.Face.ImageId)));
@@ -35,7 +49,27 @@ internal static class ManualFaceReviewFlow
                 throw new Exception("One extended selection and one shared action bar required.");
             if(main.FindName("FolderSidebarPanel") is FrameworkElement folder&&folder.IsVisible)
                 throw new Exception("Face workspace must hide folder sidebar.");
+            fileSelection.Clear();fileSelection.Add(42);
             list.SelectedItems.Add(rows[0]);list.SelectedItems.Add(rows[1]);
+            if(!fileSelection.SetEquals(new[]{42L}))
+                throw new Exception("Selecting faces populated the global file selection.");
+            if(blocked.GetValue(main) is not true||surface.FileDragAllowed?.Invoke()!=false)
+                throw new Exception("Manual face workspace did not block native file gestures.");
+            var before=scheduler.Snapshot().Where(j=>j.Key.StartsWith("gallery:file-transfer:")||
+                j.Key.StartsWith("gallery:delete:")).Select(j=>j.Key).ToHashSet();
+            // The same live entry point used by real Drop, Paste and Duplicate
+            // must reject even direct invocations. Also check the core overload.
+            foreach(var move in new[]{false,true})
+            {
+                var t=(Task)transfer.Invoke(main,new object[]{new[]{source},folder,move})!;
+                var c=(Task)core.Invoke(main,new object[]{new[]{source},folder,move,false,false})!;
+                if(!t.IsCompletedSuccessfully||!c.IsCompletedSuccessfully)
+                    throw new Exception("Face transfer reached asynchronous admission.");
+            }
+            if(!before.SetEquals(scheduler.Snapshot().Where(j=>j.Key.StartsWith("gallery:file-transfer:")||
+                    j.Key.StartsWith("gallery:delete:")).Select(j=>j.Key))||
+                Directory.GetFiles(folder).Length!=1||!File.ReadAllBytes(source).SequenceEqual(new byte[]{1,2,3,4}))
+                throw new Exception("Face selection created a file operation or changed the source.");
             toggle.IsChecked=true;Pump(main);
             if(!list.Items.Cast<object>().SequenceEqual(new object[]{rows[0],rows[2],rows[1]})||
                 list.SelectedItems.Count!=2||!list.SelectedItems.Contains(rows[0])||!list.SelectedItems.Contains(rows[1]))
@@ -54,6 +88,9 @@ internal static class ManualFaceReviewFlow
             publish.Invoke(main,new object[]{Array.Empty<MainWindow.ManualFaceReviewRow>(),true});
             type.GetMethod("LeaveManualFaceLayout",flags)!.Invoke(main,null);
             toggle.IsChecked=previousToggle;
+            fileSelection.Clear();fileSelection.UnionWith(originalFiles);
+            type.GetMethod("ApplyGallerySelection",flags)!.Invoke(main,null);
+            Directory.Delete(folder,true);
         }
         Console.WriteLine("PASS: Unified face workspace, shared cross-group selection and sidebar layout.");
     }

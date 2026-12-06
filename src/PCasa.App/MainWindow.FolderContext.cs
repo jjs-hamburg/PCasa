@@ -32,6 +32,7 @@ public partial class MainWindow
 
     private async void FolderContext_CreateDirectory_Click(object sender, RoutedEventArgs e)
     {
+        if(RejectFaceFileOperation("CreateFolder"))return;
         var selected = FoldersTree.SelectedItem as TreeViewItem;
         if (selected?.Tag is not FolderTreeTag tag) return;
         if (!ValidDragTarget(tag.FullPath))
@@ -70,6 +71,7 @@ public partial class MainWindow
         }
 
         var destination = Path.Combine(tag.FullPath, name);
+        if(RejectFaceFileOperation("CreateFolderAfterDialog",destination))return;
         var key = $"folder:create:{Guid.NewGuid():N}";
         // Publish the user's request immediately, before SMB/SQLite work.
         // The scheduler remains the sole authority for physical creation.
@@ -173,6 +175,7 @@ public partial class MainWindow
     private async void FolderContext_DeletePhysicalDirectory_Click(
         object sender, RoutedEventArgs e)
     {
+        if(RejectFaceFileOperation("DeleteFolder"))return;
         var tag = ContextFolder();
         if (tag is null) return;
         var path = FolderExclusionRules.Normalize(tag.FullPath);
@@ -211,6 +214,7 @@ public partial class MainWindow
         var root = string.Equals(path,
             FolderExclusionRules.Normalize(owner.LocalPath),
             StringComparison.OrdinalIgnoreCase);
+        if(RejectFaceFileOperation("DeleteFolderAfterConfirmation",path))return;
         var key = $"folder:filesystem-delete:{Guid.NewGuid():N}";
         try
         {

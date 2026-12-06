@@ -54,6 +54,7 @@ public partial class MainWindow
 
     private void UndoRestoreImage(long imageId)
     {
+        if(RejectFaceFileOperation("UndoRestore",imageId.ToString()))return;
         if (imageId <= 0)
         {
             PcasaDialog.Show(this, UiLanguage.T("Bitte genau ein Bild auswählen."),
@@ -82,6 +83,7 @@ public partial class MainWindow
         var dialog = new UndoCompareWindow(this,path,versions);
         if (dialog.ShowDialog() != true ||
             dialog.SelectedVersion is not { } selected) return;
+        if(RejectFaceFileOperation("UndoRestoreAfterDialog",path))return;
         var request = new UndoRestoreRecipe(path,selected.Id,imageId,monitoredId);
         var key = "undo:restore:" + Guid.NewGuid().ToString("N");
         BeginVisibleManualOperation(key,UiLanguage.T("Bild wiederherstellen"),1);

@@ -553,7 +553,7 @@ public partial class MainWindow
 
     private async void SaveEdits(bool asCopy = false)
     {
-        if(ReviewGalleryReadOnly&&asCopy)return;
+        if(RejectFaceFileOperation(asCopy ? "SaveCopy" : "SaveEdits"))return;
         if (_externalBatchReview is not null)
         {
             await CompleteExternalBatchReviewAsync(asCopy
@@ -608,6 +608,10 @@ public partial class MainWindow
                     return;
                 }
                 request = request with { CopyPath = plan[0].Target, ExistingCopyHash = plan[0].ExistingHash };
+            }
+            if(RejectFaceFileOperation("SaveEditsAfterLookup",request.Path))
+            {
+                _cropSavePending=false;EndVisibleManualOperation(key);UpdateEditControls();return;
             }
             var task = _scheduler.EnqueueDurableRecipeAsync(key, "image-edit-v2",
                 JsonSerializer.Serialize(request), SchedulerPriority.ManualAction);
