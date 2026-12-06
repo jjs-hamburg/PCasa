@@ -160,6 +160,7 @@ internal static class Program
                 throw new Exception("First gallery frame was not presented.");
             Alpha58WindowSmoke.Run(window);
             PersonRegisterFlow.Run(window);
+            ManualFaceReviewFlow.Run(window);
             if (PicasaGalleryScrollBar.TryScrollTarget(0, 1000, -96, out _) ||
                 PicasaGalleryScrollBar.TryScrollTarget(1000, 1000, 96, out _) ||
                 PicasaGalleryScrollBar.TryScrollTarget(0, 0, 96, out _) ||

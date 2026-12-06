@@ -281,7 +281,10 @@ public partial class MainWindow
         var invertSearch=_invertFilterResults;
         var hiddenGalleryFolders=query.Length>0&&GalleryViewFilterToggle.IsChecked==true
             ?GetGalleryHiddenFolderIds():null;
-        var computed=await Task.Run(()=>
+        // Manual review is a small explicit membership projection. Publish it
+        // on the dispatcher in the same turn as a committed face decision,
+        // rather than racing an asynchronous full-gallery filter snapshot.
+        (IReadOnlyList<BrowseThumbnailIndexEntry> desired,bool changed,bool sameGeometry) ComputeProjection()
         {
             cancellationToken.ThrowIfCancellationRequested();
             IReadOnlyList<BrowseThumbnailIndexEntry> scope=indexSnapshot;
@@ -336,7 +339,8 @@ public partial class MainWindow
                     {sameGeometry=false;break;}
                 }
             return (desired,changed,sameGeometry);
-        },cancellationToken);
+        }
+        var computed=manualReview is not null?ComputeProjection():await Task.Run(ComputeProjection,cancellationToken);
         if(_faceCorrectionDepth>0||version!=_tagSearchVersion||!ReferenceEquals(indexSnapshot,_browseIndex)||
             !ReferenceEquals(oldProjection,_displayedBrowseIndex))return false;
         var desired=computed.desired;

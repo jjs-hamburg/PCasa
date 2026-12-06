@@ -63,7 +63,11 @@ public partial class MainWindow
                 Interlocked.Exchange(ref _faceFilterRefreshDirty,0);
                 if(_shutdownStarted||Dispatcher.HasShutdownStarted||!_browseInitialized||
                     (_personFilterIds.Count==0&&_manualFaceReviewImages is null&&!IsFaceAttribute(CurrentAttributeFilter))||_browsePageCache is null||_faceCorrectionDepth>0||_removingReviewFaces||(_viewerOpen&&FaceReviewActive))return;
-                if(_manualFaceReviewImages is not null)await RefreshManualFaceReviewAsync();
+                if(_manualFaceReviewImages is not null)
+                {
+                    if(!_manualFaceMutating)await RefreshManualFaceReviewAsync();
+                    // The active decision owns refresh after commit/cancel.
+                }
                 else await ApplyTagFilterAsync(preserveFaceAnchor:true);
             }
             catch(OperationCanceledException){}
