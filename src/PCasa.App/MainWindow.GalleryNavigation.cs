@@ -1,5 +1,6 @@
 using System.Windows.Threading;
 using System.Windows.Controls;
+using PCasa.App.Models;
 using PCasa.App.Services;
 
 namespace PCasa.App;
