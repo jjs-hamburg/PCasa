@@ -171,6 +171,8 @@ public partial class MainWindow
     // A visual face review is NOT the ordinary file gallery. Keep the
     // policy independent of the selected face/person, including transitions.
     private bool FaceFileOperationsBlocked => ReviewGalleryReadOnly ||
+        (_peopleWorkspace&&PeopleRegisterVisible&&_peopleRegister?.ActiveLetter=="?") ||
+        (_viewerOpen&&_viewerFaceReviewBounds is not null) ||
         _manualFaceReviewImages is not null || _manualReviewLayoutActive ||
         _openingManualFaceReview || _closingManualFaceReview ||
         _faceCorrectionDepth > 0 || _switchingWorkspaceMode;
@@ -179,7 +181,8 @@ public partial class MainWindow
         $"People={_peopleWorkspace}; Review={FaceReviewActive}; Manual={_manualFaceReviewImages is not null}; " +
         $"Layout={_manualReviewLayoutActive}; Opening={_openingManualFaceReview}; Closing={_closingManualFaceReview}; " +
         $"Correction={_faceCorrectionDepth}; Switching={_switchingWorkspaceMode}; Viewer={_viewerOpen}; " +
-        $"SelectedFiles={_selectedImageIds.Count}; Modifiers={System.Windows.Input.Keyboard.Modifiers}";
+        $"SelectedFiles={_selectedImageIds.Count}; Modifiers={System.Windows.Input.Keyboard.Modifiers}; " +
+        $"MouseLeft={System.Windows.Input.Mouse.LeftButton}; MouseRight={System.Windows.Input.Mouse.RightButton}";
 
     private bool RejectFaceFileOperation(string action, string? detail = null)
     {

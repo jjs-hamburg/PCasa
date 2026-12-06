@@ -105,6 +105,8 @@ public partial class MainWindow
                 Dispatcher.HasShutdownStarted || FaceFileOperationsBlocked ||
                 !_selectedImageIds.SetEquals(selected))
                 return;
+            PCasaDiagnostics.WriteMessage("FileOperation.DragStart",
+                $"Button={e.DragButton}; Image={e.ImageId}; Files={files.Length}; {FaceFileOperationContext()}");
             var data = new DataObject(DataFormats.FileDrop, files);
             data.SetData(InternalGalleryDragFormat, true);
             if (e.DragButton == MouseButton.Right)
@@ -129,6 +131,8 @@ public partial class MainWindow
                 _internalGalleryDropAccepted = false;
                 HighlightDropFolder(null);
             }
+            PCasaDiagnostics.WriteMessage("FileOperation.DragEnd",
+                $"Effect={effect}; AcceptedInternal={acceptedInternalDrop}; PendingChoice={choice.HasValue}; {FaceFileOperationContext()}");
             // OLE must have released mouse capture before the menu opens.
             if (choice is { } requested && !Dispatcher.HasShutdownStarted)
                 _ = Dispatcher.BeginInvoke(new Action(() =>
@@ -305,8 +309,9 @@ public partial class MainWindow
             _pendingRightDropChoice = (BrowseSurface, files, target);
         }
         else
-            _ = TransferGalleryFilesAsync(files, target,
-                effect.HasFlag(DragDropEffects.Move));
+            _ = TransferGalleryFilesFromAsync(files, target,
+                effect.HasFlag(DragDropEffects.Move),
+                $"GalleryDrop; Internal={e.Data.GetDataPresent(InternalGalleryDragFormat,false)}; KeyStates={e.KeyStates}");
     }
 
     private string? TreeDropTargetFromElement(DependencyObject? element)
@@ -383,8 +388,9 @@ public partial class MainWindow
                 ((FrameworkElement?)dropItem ?? FoldersTree, files, target);
         }
         else
-            _ = TransferGalleryFilesAsync(files, target,
-                effect.HasFlag(DragDropEffects.Move));
+            _ = TransferGalleryFilesFromAsync(files, target,
+                effect.HasFlag(DragDropEffects.Move),
+                $"FolderDrop; Internal={e.Data.GetDataPresent(InternalGalleryDragFormat,false)}; KeyStates={e.KeyStates}");
     }
 
     private void ShowGalleryTreeDropChoice(
@@ -402,10 +408,10 @@ public partial class MainWindow
         var copy = new MenuItem { Header = UiLanguage.T("Kopieren") };
         var move = new MenuItem { Header = UiLanguage.T("Verschieben") };
         var cancel = new MenuItem { Header = UiLanguage.T("Abbrechen") };
-        copy.Click += (_, _) => _ = TransferGalleryFilesAsync(
-            files, destination, move: false);
-        move.Click += (_, _) => _ = TransferGalleryFilesAsync(
-            files, destination, move: true);
+        copy.Click += (_, _) => _ = TransferGalleryFilesFromAsync(
+            files, destination, false,"RightDropMenuCopy");
+        move.Click += (_, _) => _ = TransferGalleryFilesFromAsync(
+            files, destination, true,"RightDropMenuMove");
         cancel.Click += (_, _) => menu.IsOpen = false;
         menu.Items.Add(copy);
         menu.Items.Add(move);

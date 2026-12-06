@@ -596,7 +596,7 @@ public partial class MainWindow
             var source = paths[0];
             var directory = Path.GetDirectoryName(source)
                 ?? throw new IOException("Der Quellordner ist nicht bekannt.");
-            await TransferGalleryFilesAsync([source], directory, move: false);
+            await TransferGalleryFilesFromAsync([source], directory, false,"DuplicateImageMenu");
         }
         catch (Exception ex) { ShowFileActionError(ex); }
     }

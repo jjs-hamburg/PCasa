@@ -187,7 +187,7 @@ public partial class MainWindow
             stream.Position = 0;
             move = (new BinaryReader(stream).ReadInt32() & 2) != 0;
         }
-        await TransferGalleryFilesAsync(paths, target, move);
+        await TransferGalleryFilesFromAsync(paths, target, move, "ClipboardPaste");
     }
 
     private string? SelectedGalleryDirectory()
@@ -695,13 +695,25 @@ public partial class MainWindow
 
     // Dedicated external-edit import options, still using the ONE durable
     // gallery transfer path and its existing scheduler identity.
-    private async Task TransferGalleryFilesCoreAsync(IEnumerable<string> input,
+    private Task TransferGalleryFilesFromAsync(IEnumerable<string> input,
+        string targetDirectory, bool move, string origin)
+        => TransferGalleryFilesCoreWithOriginAsync(input,targetDirectory,move,false,false,origin);
+
+    // Keep the existing five-argument entry point for explicit import
+    // callers and tests. The shared core always checks the live policy.
+    private Task TransferGalleryFilesCoreAsync(IEnumerable<string> input,
         string targetDirectory, bool move, bool neverReplace,
         bool throwOnFailure)
+        => TransferGalleryFilesCoreWithOriginAsync(input,targetDirectory,move,neverReplace,
+            throwOnFailure,"DirectGalleryTransfer");
+
+    private async Task TransferGalleryFilesCoreWithOriginAsync(IEnumerable<string> input,
+        string targetDirectory, bool move, bool neverReplace,
+        bool throwOnFailure,string trigger)
     {
         // All live gallery transfers, including stale menu callbacks and
         // direct callers, pass this check before creating a durable job.
-        if(RejectFaceFileOperation(move ? "Move" : "Copy",targetDirectory))return;
+        if(RejectFaceFileOperation(move ? "Move" : "Copy",$"Trigger={trigger}; Destination={targetDirectory}"))return;
         var origin=new System.Diagnostics.StackTrace(1,false).ToString();
         string[] requested;
         string target;
@@ -726,7 +738,7 @@ public partial class MainWindow
 
         var key = "gallery:file-transfer:" + Guid.NewGuid().ToString("N");
         PCasaDiagnostics.WriteMessage("FileOperation.Admitted",
-            $"Key={key}; Action={(move?"Move":"Copy")}; Destination={target}; Count={requested.Length}; " +
+            $"Key={key}; Trigger={trigger}; Action={(move?"Move":"Copy")}; Destination={target}; Count={requested.Length}; " +
             $"{FaceFileOperationContext()}; Sources(first 16)={string.Join(" | ",requested.Take(16))}; Caller={origin}");
         var payload = System.Text.Json.JsonSerializer.Serialize(
             new DurableGalleryTransferRecipe(requested, target, move, neverReplace,

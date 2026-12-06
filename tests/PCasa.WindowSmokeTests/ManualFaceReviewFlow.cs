@@ -66,6 +66,23 @@ internal static class ManualFaceReviewFlow
                 if(!t.IsCompletedSuccessfully||!c.IsCompletedSuccessfully)
                     throw new Exception("Face transfer reached asynchronous admission.");
             }
+            // Exercise the real gesture/clipboard entry points in addition
+            // to both transfer overloads; none may admit even a pending job.
+            type.GetMethod("BrowseSurface_ImagesDragRequested",flags)!.Invoke(main,
+                new object[]{surface,new BrowseImageClickedEventArgs(42,System.Windows.Input.ModifierKeys.Control)});
+            foreach(var method in new[]{"CopyGalleryFilesToClipboardAsync","PasteGalleryFilesAsync","DeleteSelectedImagesAsync","RenameImageAsync"})
+            {
+                object?[] parameters=method switch
+                {
+                    "CopyGalleryFilesToClipboardAsync"=>new object?[]{false},
+                    "DeleteSelectedImagesAsync"=>new object?[]{new[]{42L}},
+                    "RenameImageAsync"=>new object?[]{42L},
+                    _=>Array.Empty<object?>()
+                };
+                if(type.GetMethod(method,flags)!.Invoke(main,parameters) is not Task {IsCompletedSuccessfully:true})
+                    throw new Exception("Protected entry point did not immediately reject "+method);
+            }
+            type.GetMethod("DuplicateImage",flags)!.Invoke(main,new object[]{42L});
             if(!before.SetEquals(scheduler.Snapshot().Where(j=>j.Key.StartsWith("gallery:file-transfer:")||
                     j.Key.StartsWith("gallery:delete:")).Select(j=>j.Key))||
                 Directory.GetFiles(folder).Length!=1||!File.ReadAllBytes(source).SequenceEqual(new byte[]{1,2,3,4}))
