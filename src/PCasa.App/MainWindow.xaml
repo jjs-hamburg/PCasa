@@ -1936,7 +1936,7 @@
                                         <DataTemplate>
                                             <DockPanel Tag="{Binding}" PreviewMouseLeftButtonDown="ManualFaceTile_PreviewMouseLeftButtonDown">
                                                 <TextBlock DockPanel.Dock="Bottom" Text="{Binding Label}" TextAlignment="Center" TextTrimming="CharacterEllipsis" FontSize="11" Margin="0,3,0,0"/>
-                                                <Image Stretch="Uniform" Loaded="ManualFacePreview_Loaded" DataContextChanged="ManualFacePreview_DataContextChanged"/>
+                                                <Image Stretch="Uniform" Loaded="ManualFacePreview_Loaded" DataContextChanged="ManualFacePreview_DataContextChanged" Unloaded="ManualFacePreview_Unloaded"/>
                                             </DockPanel>
                                         </DataTemplate>
                                     </ListBox.ItemTemplate>

@@ -2,6 +2,9 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Data;
+using System.Windows.Media.Imaging;
+using System.Windows.Media;
+using System.Windows.Threading;
 using System.ComponentModel;
 using PCasa.App.Data;
 using PCasa.App.Services;
@@ -20,7 +23,14 @@ public partial class MainWindow
     private ManualFaceReviewRow[] _manualFaceRows=Array.Empty<ManualFaceReviewRow>();
     private CancellationTokenSource? _manualReviewLoad;
     private CancellationTokenSource? _manualPreviewLoad;
-    private readonly SemaphoreSlim _manualPreviewGate=new(4,4);
+    // The local viewport and the original-file fallback have independent
+    // lifetimes and lanes. Never queue local JPEGs behind NAS reads.
+    private readonly Dictionary<Image,ManualFaceReviewRow> _manualPreviewPending=new();
+    private readonly Dictionary<long,(FacePersonOperations.Face Face,BitmapSource Bitmap,string Stamp)> _manualPreviewMemory=new();
+    private readonly HashSet<(long Id,string Stamp)> _manualPreviewMissing=new();
+    private bool _manualPreviewPumpRunning;
+    private readonly Dictionary<Image,(ManualFaceReviewRow Row,string Stamp)> _manualPreviewVisible=new();
+    private const int ManualPreviewMemoryLimit=192;
     private long[]? _manualReviewOriginalSelection;
     private (long ImageId,double RelativeY)? _manualReviewOriginalAnchor;
     private bool _manualReviewPublishing,_manualFaceMutating;
@@ -48,7 +58,11 @@ public partial class MainWindow
         _manualReviewPublishing=true;
         try
         {
-            _manualPreviewLoad?.Cancel();_manualPreviewLoad?.Dispose();_manualPreviewLoad=new CancellationTokenSource();
+            // Reuse stable row identities and their in-memory previews
+            // when only another observation has changed.
+            var old=_manualFaceRows.ToDictionary(r=>r.Face.Id);
+            rows=rows.Select(r=>old.TryGetValue(r.Face.Id,out var prior)&&
+                prior.Face==r.Face&&prior.Name==r.Name&&prior.Ignored==r.Ignored&&prior.Correction==r.Correction?prior:r).ToArray();
             _manualFaceRows=rows;
             // Grouping is a presentation order, not a second selection model.
             // Contiguous same-identity tiles share their visible name; range
@@ -214,6 +228,8 @@ public partial class MainWindow
             _manualReviewOriginalSelection=_selectedImageIds.ToArray();
             _manualReviewOriginalAnchor=CaptureGalleryAnchor();
         }
+        _manualPreviewLoad?.Cancel();_manualPreviewLoad?.Dispose();_manualPreviewLoad=new CancellationTokenSource();
+        _manualPreviewPending.Clear();_manualPreviewVisible.Clear();_manualPreviewMissing.Clear();_manualPreviewMemory.Clear();
         Volatile.Write(ref _manualFaceReviewImages,images);
         PublishManualFaceRows(Array.Empty<ManualFaceReviewRow>(),resetSelection:true);
         EnterManualFaceLayout();
@@ -291,6 +307,7 @@ public partial class MainWindow
         _manualReviewCorrection=false;_manualReviewAllowed=null;_manualReviewDone.Clear();
         var returnToPeople=_manualReviewReturnToPeople;_manualReviewReturnToPeople=false;
         _manualReviewLoad?.Cancel();_manualPreviewLoad?.Cancel();
+        _manualPreviewPending.Clear();_manualPreviewVisible.Clear();_manualPreviewMissing.Clear();_manualPreviewMemory.Clear();
         _manualFaceRows=Array.Empty<ManualFaceReviewRow>();
         ManualFaceReviewList.ItemsSource=null;LeaveManualFaceLayout();
         await ApplyTagFilterAsync(preserveFaceAnchor:true);
@@ -310,39 +327,140 @@ public partial class MainWindow
         if(returnToPeople&&!_switchingWorkspaceMode&&!_shutdownStarted)await SwitchWorkspaceAsync(true);
     }
 
-    private async void ManualFacePreview_Loaded(object sender,RoutedEventArgs e)
-    {if(sender is Image image)await LoadManualFacePreviewAsync(image);}
-    private async void ManualFacePreview_DataContextChanged(object sender,DependencyPropertyChangedEventArgs e)
-    {if(sender is Image image&&image.IsLoaded)await LoadManualFacePreviewAsync(image);}
-    private async Task LoadManualFacePreviewAsync(Image image)
+    private void ManualFacePreview_Loaded(object sender,RoutedEventArgs e)
+    {if(sender is Image image)QueueManualFacePreview(image);}
+    private void ManualFacePreview_DataContextChanged(object sender,DependencyPropertyChangedEventArgs e)
+    {if(sender is Image image&&image.IsLoaded)QueueManualFacePreview(image);}
+    private void ManualFacePreview_Unloaded(object sender,RoutedEventArgs e)
     {
+        if(sender is not Image image)return;
+        _manualPreviewPending.Remove(image);_manualPreviewVisible.Remove(image);
         image.Source=null;
+    }
+    private void QueueManualFacePreview(Image image)
+    {
         if(image.DataContext is not ManualFaceReviewRow row||_manualPreviewLoad is null)return;
-        var token=_manualPreviewLoad.Token;
+        if(_manualPreviewVisible.TryGetValue(image,out var prior)&&ReferenceEquals(prior.Row,row)&&image.Source is not null)return;
+        image.Source=null;
+        _manualPreviewVisible.Remove(image);
+        _manualPreviewPending[image]=row;
+        if(_manualPreviewPumpRunning)return;
+        _manualPreviewPumpRunning=true;
+        _=Dispatcher.BeginInvoke(new Action(async()=>await PumpManualFacePreviewsAsync()),DispatcherPriority.Background);
+    }
+    private static BitmapSource CompactManualPreview(BitmapSource bitmap)
+    {
+        double scale=Math.Min(1,320d/Math.Max(bitmap.PixelWidth,bitmap.PixelHeight));
+        BitmapSource result=scale<1?new TransformedBitmap(bitmap,new ScaleTransform(scale,scale)):bitmap;
+        result.Freeze();return result;
+    }
+    private bool IsCurrentManualPreview(Image image,ManualFaceReviewRow row,CancellationToken token)
+        =>!token.IsCancellationRequested&&image.IsLoaded&&ReferenceEquals(image.DataContext,row)&&_manualFaceReviewImages is not null;
+    private void RememberManualPreview(ManualFaceReviewRow row,string stamp,BitmapSource bitmap)
+    {
+        _manualPreviewMemory.Remove(row.Face.Id);
+        _manualPreviewMemory[row.Face.Id]=(row.Face,bitmap,stamp);
+        while(_manualPreviewMemory.Count>ManualPreviewMemoryLimit)_manualPreviewMemory.Remove(_manualPreviewMemory.Keys.First());
+    }
+    private async Task PumpManualFacePreviewsAsync()
+    {
         try
         {
-            await _manualPreviewGate.WaitAsync(token);
-            try
+            while(_manualPreviewPending.Count>0&&_manualPreviewLoad is {IsCancellationRequested:false})
             {
-                if(!ReferenceEquals(image.DataContext,row)||!image.IsLoaded)return;
-                var face=row.Face;
-                var bitmap=await Task.Run(()=>
+                var token=_manualPreviewLoad.Token;
+                var requests=_manualPreviewPending.ToArray();_manualPreviewPending.Clear();
+                requests=requests.Where(x=>IsCurrentManualPreview(x.Key,x.Value,token)).ToArray();
+                if(requests.Length==0)continue;
+                var rows=requests.Select(x=>x.Value).Distinct().ToArray();
+                var memory=new Dictionary<long,(FacePersonOperations.Face Face,BitmapSource Bitmap,string Stamp)>(_manualPreviewMemory);
+                var clock=System.Diagnostics.Stopwatch.StartNew();
+                var local=await Task.Run(()=>
                 {
                     using var reader=new FacePreviewReader(_database);
-                    return reader.LoadCached(face.ImageId,face.X,face.Y,face.Width,face.Height,token);
-                },token);
-                if(bitmap is null&&ReferenceEquals(image.DataContext,row)&&image.IsLoaded)
-                    bitmap=await FacePreviewReader.LoadMissingAsync(()=>
+                    var sources=reader.ReadSources(rows.Select(r=>r.Face.ImageId),token);
+                    var result=new List<(ManualFaceReviewRow Row,string Stamp,BitmapSource? Bitmap)>();
+                    foreach(var row in rows)
                     {
-                        using var reader=new FacePreviewReader(_database);
-                        return reader.Load(face.ImageId,face.X,face.Y,face.Width,face.Height,token);
-                    },token);
-                if(!token.IsCancellationRequested&&ReferenceEquals(image.DataContext,row))image.Source=bitmap;
+                        token.ThrowIfCancellationRequested();
+                        var f=row.Face;
+                        if(!sources.TryGetValue(f.ImageId,out var source))continue;
+                        // The immutable pixel fingerprint is the cache
+                        // identity; never reuse an old crop after reanalysis.
+                        string stamp=source.Stale||source.Pixels is null?"":Convert.ToHexString(source.Pixels);
+                        BitmapSource? bitmap=null;
+                        if(stamp.Length>0&&memory.TryGetValue(f.Id,out var cached)&&cached.Face==f&&cached.Stamp==stamp)
+                            bitmap=cached.Bitmap;
+                        else
+                        {
+                            var crop=reader.LoadCached(source,f.X,f.Y,f.Width,f.Height,token);
+                            if(crop is not null)bitmap=CompactManualPreview(crop);
+                        }
+                        result.Add((row,stamp,bitmap));
+                    }
+                    return result;
+                },token);
+                if(token.IsCancellationRequested)continue;
+                int hits=0;
+                foreach(var (row,stamp,bitmap) in local)
+                {
+                    foreach(var (image,requested) in requests.Where(x=>ReferenceEquals(x.Value,row)))
+                    {
+                        if(!IsCurrentManualPreview(image,requested,token))continue;
+                        _manualPreviewVisible[image]=(row,stamp);
+                        if(bitmap is not null)image.Source=bitmap;
+                    }
+                    if(bitmap is not null)
+                    {
+                        hits++;if(stamp.Length>0)RememberManualPreview(row,stamp,bitmap);
+                    }
+                }
+                PCasaDiagnostics.WriteMessage("Face.ManualPreviewTiming",$"Visible={rows.Length}; localHits={hits}; localMs={clock.ElapsedMilliseconds}.");
+                // Only after ALL local hits are on screen: independently
+                // schedule missing originals. Reuse the reader's existing
+                // globally bounded fallback gate and per-source file lease.
+                foreach(var group in local.Where(x=>x.Bitmap is null).GroupBy(x=>x.Row.Face.ImageId))
+                    _=FillMissingManualPreviewsAsync(group.Select(x=>(x.Row,x.Stamp)).ToArray(),token);
             }
-            finally{_manualPreviewGate.Release();}
         }
         catch(OperationCanceledException){}
         catch(Exception ex){PCasaDiagnostics.Write("Face.ManualPreview",ex);}
+        finally
+        {
+            _manualPreviewPumpRunning=false;
+            if(_manualPreviewPending.Count>0&&_manualPreviewLoad is {IsCancellationRequested:false})
+            {
+                _manualPreviewPumpRunning=true;
+                _=Dispatcher.BeginInvoke(new Action(async()=>await PumpManualFacePreviewsAsync()),DispatcherPriority.Background);
+            }
+        }
+    }
+    private async Task FillMissingManualPreviewsAsync((ManualFaceReviewRow Row,string Stamp)[] rows,CancellationToken token)
+    {
+        foreach(var (row,stamp) in rows)
+        {
+            var key=(row.Face.Id,stamp);
+            if(token.IsCancellationRequested||!_manualPreviewVisible.Any(x=>ReferenceEquals(x.Value.Row,row)&&IsCurrentManualPreview(x.Key,row,token))||
+                !_manualPreviewMissing.Add(key))continue;
+            try
+            {
+                var f=row.Face;
+                var bitmap=await FacePreviewReader.LoadMissingAsync(()=>
+                {
+                    using var reader=new FacePreviewReader(_database);
+                    var crop=reader.Load(f.ImageId,f.X,f.Y,f.Width,f.Height,token);
+                    return crop is null?null:CompactManualPreview(crop);
+                },token);
+                if(bitmap is null||token.IsCancellationRequested)continue;
+                if(stamp.Length>0)RememberManualPreview(row,stamp,bitmap);
+                foreach(var (image,visible) in _manualPreviewVisible.ToArray())
+                    if(ReferenceEquals(visible.Row,row)&&visible.Stamp==stamp&&IsCurrentManualPreview(image,row,token))
+                        image.Source=bitmap;
+            }
+            catch(OperationCanceledException){}
+            catch(Exception ex){PCasaDiagnostics.Write("Face.ManualPreviewMissing",ex);}
+            finally{if(!token.IsCancellationRequested)_manualPreviewMissing.Remove(key);}
+        }
     }
 
     private void UpdateManualFaceSelection()
