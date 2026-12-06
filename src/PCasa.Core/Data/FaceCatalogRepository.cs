@@ -53,6 +53,11 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
                 model_key TEXT NOT NULL,
                 pixel_fingerprint BLOB NOT NULL,
                 completed_utc TEXT NOT NULL);
+            -- Explicit restart identity for derived previews. Old caches
+            -- remain available for images that were not reanalysed.
+            CREATE TABLE IF NOT EXISTS face_explicit_reset_generation (
+                image_id INTEGER PRIMARY KEY REFERENCES face_analysis(image_id) ON DELETE CASCADE,
+                generation TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS face_manual_analysis (
                 image_id INTEGER PRIMARY KEY REFERENCES face_analysis(image_id) ON DELETE CASCADE);
             CREATE TABLE IF NOT EXISTS face_source_failures (
@@ -648,7 +653,7 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
     // stale tickets cannot modify existing observations.
     public bool TryComplete(AnalysisTicket ticket,string modelKey,
         byte[] pixelFingerprint,IReadOnlyList<Observation> observations,
-        CancellationToken token=default)
+        CancellationToken token=default,string? resetScopeJson=null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(modelKey);
         if(pixelFingerprint.Length!=32) throw new ArgumentException("Expected SHA-256 pixel fingerprint.",nameof(pixelFingerprint));
@@ -694,7 +699,21 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
             check.Parameters.AddWithValue("$id",ticket.ImageId);
             existing=Convert.ToInt32(check.ExecuteScalar())!=0;
         }
-        if(existing&&(ticket.ReanalysisRevision!=0||manual))
+        int removedFaces=0,removedTags=0;
+        if(manual)
+        {
+            // Explicit recognition is a fresh start, not reconciliation.
+            // Inference and source validation already succeeded. All old
+            // observations, rejection/similarity receipts, vector buckets
+            // and exclusive tag edits are replaced in this SAME transaction.
+            ReadPeople();
+            using var reset=db.CreateCommand();reset.Transaction=tx;
+            reset.CommandText="DELETE FROM face_observations WHERE image_id=$id";
+            reset.Parameters.AddWithValue("$id",ticket.ImageId);
+            removedFaces=reset.ExecuteNonQuery();
+            removedTags=FacePersonOperations.RemoveExclusivelyGeneratedTagsForReset(db,tx,ticket.ImageId,token);
+        }
+        else if(existing&&ticket.ReanalysisRevision!=0)
         {
             ReadPeople(); // previously assigned people may lose this image
             using var old=db.CreateCommand();
@@ -709,7 +728,7 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
                 previousModel=row.GetString(0);
                 previousPixels=(byte[])row.GetValue(1);
             }
-            if(!manual&&previousModel==modelKey&&previousPixels.SequenceEqual(pixelFingerprint))
+            if(previousModel==modelKey&&previousPixels.SequenceEqual(pixelFingerprint))
             {
                 // Metadata-only or byte-level rewrite with identical pixels:
                 // retain every existing face ID, correction and rejection.
@@ -722,7 +741,7 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
                 return true;
             }
             preserved=FaceReconciliation.Prepare(db,tx,ticket.ImageId,
-                previousModel==modelKey,observations,token,samePixels:manual&&previousPixels.SequenceEqual(pixelFingerprint));
+                previousModel==modelKey,observations,token);
         }
         cmd.CommandText="""
             INSERT INTO face_analysis VALUES($id,$model,$pixels,$now)
@@ -734,6 +753,17 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
         cmd.Parameters.AddWithValue("$pixels",pixelFingerprint);
         cmd.Parameters.AddWithValue("$now",DateTime.UtcNow.ToString("O"));
         cmd.ExecuteNonQuery();
+        if(manual)
+        {
+            using var generation=db.CreateCommand();generation.Transaction=tx;
+            generation.CommandText="""
+                INSERT INTO face_explicit_reset_generation(image_id,generation) VALUES($id,$generation)
+                ON CONFLICT(image_id) DO UPDATE SET generation=excluded.generation;
+                """;
+            generation.Parameters.AddWithValue("$id",ticket.ImageId);
+            generation.Parameters.AddWithValue("$generation",Guid.NewGuid().ToString("N"));
+            generation.ExecuteNonQuery();
+        }
         // Only a manually requested exception to a disabled folder is
         // exempt from folder-policy cleanup. The rule itself never changes.
         if(ticket.AllowDisabledFolder&&!policy.IsEnabled(Path.GetDirectoryName(ticket.LocalPath)!))
@@ -756,7 +786,8 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
                 continue;
             }
             var personId=FaceVectorGrouping.ChooseOrCreate(db,tx,modelKey,ticket.ImageId,
-                face.Embedding,token);
+                face.Embedding,token,resetScopeJson:manual?resetScopeJson:null,
+                resetRequestedUtc:ticket.ManualRequestedUtc);
             cmd.CommandText="""
                 INSERT INTO face_observations(image_id,person_id,x,y,width,height,detection_score,embedding)
                 VALUES($id,$person,$x,$y,$w,$h,$score,$embedding) RETURNING id;
@@ -783,6 +814,8 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
         FaceRegrouping.InvalidateSuggestions(db,tx);
         token.ThrowIfCancellationRequested();
         tx.Commit();
+        if(manual)PCasaDiagnostics.WriteMessage("Face.ExplicitReset",
+            $"ImageId={ticket.ImageId}; removedFaces={removedFaces}; newFaces={observations.Count}; removedGeneratedTags={removedTags}; request={ticket.ManualRequestedUtc}");
         database.NotifyFaceMembershipCommitted(affectedPeople.ToArray());
         return true;
     }

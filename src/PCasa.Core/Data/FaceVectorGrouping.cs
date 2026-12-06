@@ -71,11 +71,12 @@ internal static class FaceVectorGrouping
     }
 
     internal static long? ChooseOrCreate(SqliteConnection db,SqliteTransaction tx,
-        string model,long imageId,IReadOnlyList<float> vector,CancellationToken token,long? existingFaceId=null,bool namedOnly=false)
+        string model,long imageId,IReadOnlyList<float> vector,CancellationToken token,long? existingFaceId=null,bool namedOnly=false,
+        string? resetScopeJson=null,string? resetRequestedUtc=null)
     {
         // A confirmed name is evaluated against other confirmed names,
         // never against a competing unnamed cluster of the same person.
-        if(!namedOnly&&ChooseOrCreate(db,tx,model,imageId,vector,token,existingFaceId,namedOnly:true) is long known)
+        if(!namedOnly&&ChooseOrCreate(db,tx,model,imageId,vector,token,existingFaceId,namedOnly:true,resetScopeJson:resetScopeJson,resetRequestedUtc:resetRequestedUtc) is long known)
             return known;
         var buckets=namedOnly?null:Buckets(vector);
         if(vector.Count!=Dimensions||(!namedOnly&&buckets is null))return null;
@@ -95,6 +96,14 @@ internal static class FaceVectorGrouping
             AND NOT EXISTS(SELECT 1 FROM face_rejected_assignments rejected
                 WHERE rejected.face_id=$existing AND rejected.person_id=f.person_id)
             """;
+        // Other images already reset by this request are fresh references.
+        // Old observations of the rest of the selected batch are not.
+        if(resetScopeJson is not null&&resetRequestedUtc is not null)
+            referencePredicate+="""
+                 AND NOT EXISTS(SELECT 1 FROM face_analysis pending
+                    JOIN json_each($resetScope) selected ON selected.value=pending.image_id
+                    WHERE pending.image_id=f.image_id AND pending.completed_utc<$resetRequested)
+                """;
         referencePredicate+=namedOnly?" AND p.tag_key IS NOT NULL AND f.assignment_state IN (1,2)":" AND p.tag_key IS NULL";
         var values=new List<string>();
         if(!exact)for(int i=0;i<Bands;i++)
@@ -129,6 +138,11 @@ internal static class FaceVectorGrouping
         cmd.Parameters.AddWithValue("$image",imageId);
         cmd.Parameters.AddWithValue("$existing",(object?)existingFaceId??DBNull.Value);
         if(!exact)cmd.Parameters.AddWithValue("$limit",CandidateLimit+1);
+        if(resetScopeJson is not null&&resetRequestedUtc is not null)
+        {
+            cmd.Parameters.AddWithValue("$resetScope",resetScopeJson);
+            cmd.Parameters.AddWithValue("$resetRequested",resetRequestedUtc);
+        }
         var scores=new Dictionary<long,double>();
         int count=0;
         using(var row=cmd.ExecuteReader())

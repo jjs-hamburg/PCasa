@@ -214,6 +214,9 @@ public partial class MainWindow
         if(_shutdownStarted||!FaceRecognitionEnabled||!_faceRuntimeAvailable||_manualFaceMutating)return;
         HashSet<long>? session=null;
         string? analysisKey=null;
+        // The review and the durable recipe share the same admission
+        // timestamp. An old observation may not enter the new review.
+        var requestedUtc=DateTime.UtcNow.ToString("O");
         try
         {
             // Admit P0 before awaiting any gallery/query/preview presentation.
@@ -226,13 +229,13 @@ public partial class MainWindow
                     if(ReferenceEquals(session,_manualAnalysisScope))_manualAnalysisKey=key;
                     ObserveFacePresentation(key,completion,null);
                 }));
-            },allowDisabledFolder:true));
+            },allowDisabledFolder:true,requestedUtc:requestedUtc));
             if(!_viewerOpen&&!_manualFaceMutating)
             {
                 session=images.ToHashSet();
                 _manualAnalysisScope=session;
                 _manualAnalysisKey=analysisKey;
-                await OpenManualFaceWorkspaceAsync(session);
+                await OpenManualFaceWorkspaceAsync(session,minimumCompletedUtc:requestedUtc);
             }
             await analysis;
             if(session is not null&&ReferenceEquals(session,_manualAnalysisScope))
@@ -263,6 +266,9 @@ public partial class MainWindow
         }
         finally
         {
+            // Even a partly completed/cancelled batch can have committed
+            // removals. The existing durable tag writer owns original I/O.
+            if(!_shutdownStarted)StartPendingTagDrain();
             if(session is not null&&ReferenceEquals(session,_manualAnalysisScope))
             {
                 ManualProgressTick(null,EventArgs.Empty);

@@ -907,7 +907,7 @@ public sealed class LocalDatabase
     {
         using var cmd = connection.CreateCommand();
         cmd.CommandText = "PRAGMA schema_version;";
-        return "catalog-schema-ready-v18:" + Convert.ToInt64(cmd.ExecuteScalar());
+        return "catalog-schema-ready-v19:" + Convert.ToInt64(cmd.ExecuteScalar());
     }
 
     private static bool HasCurrentSchema(SqliteConnection connection)
@@ -927,10 +927,10 @@ public sealed class LocalDatabase
                 'face_person_tag_opt_out','face_ignored_people','face_generated_tags','face_manual_tags','face_analysis',
                 'face_source_failures','face_reanalysis','face_observations',
                 'face_vector_buckets','face_rejected_assignments','face_external_links',
-                'face_named_reference_progress','face_named_similarity','scan_review_frontier','metadata_hash_transition','face_named_dirty_pairs','face_person_portraits','person_contact_data','automatic_file_package_progress','metadata_hash_verification','face_manual_analysis');
+                'face_named_reference_progress','face_named_similarity','scan_review_frontier','metadata_hash_transition','face_named_dirty_pairs','face_person_portraits','person_contact_data','automatic_file_package_progress','metadata_hash_verification','face_manual_analysis','face_explicit_reset_generation');
             """;
         cmd.Parameters.Clear();
-        if(Convert.ToInt32(cmd.ExecuteScalar())!=24)return false;
+        if(Convert.ToInt32(cmd.ExecuteScalar())!=25)return false;
 
         // These are the few non-schema invariants previously reseeded on
         // every launch. A restored/partially repaired catalog still gets

@@ -16,6 +16,7 @@ public partial class MainWindow
 {
     private HashSet<long>? _manualFaceReviewImages;
     private string? _manualReviewFaceFilter;
+    private string? _manualReviewMinimumCompletedUtc;
     private bool _manualReviewCorrection,_manualReviewReturnToPeople;
     private HashSet<long>? _manualReviewAllowed;
     private readonly HashSet<long> _manualReviewDone=new();
@@ -210,7 +211,7 @@ public partial class MainWindow
         return OpenManualFaceWorkspaceAsync(images,filter);
     }
 
-    private async Task OpenManualFaceWorkspaceAsync(HashSet<long> images,string? filter=null,bool correction=false,HashSet<long>? allowed=null)
+    private async Task OpenManualFaceWorkspaceAsync(HashSet<long> images,string? filter=null,bool correction=false,HashSet<long>? allowed=null,string? minimumCompletedUtc=null)
     {
         if(!FaceRecognitionEnabled||_shutdownStarted||_manualFaceMutating||images.Count==0||
             _openingManualFaceReview||_closingManualFaceReview)return;
@@ -223,14 +224,15 @@ public partial class MainWindow
                 await SwitchWorkspaceAsync(false);
                 _manualReviewReturnToPeople=true;
             }
-            await BeginManualFaceReviewAsync(images,filter,correction,allowed);
+            await BeginManualFaceReviewAsync(images,filter,correction,allowed,minimumCompletedUtc);
         }
         finally{_openingManualFaceReview=false;}
     }
 
-    private async Task BeginManualFaceReviewAsync(HashSet<long> images,string? filter=null,bool correction=false,HashSet<long>? allowed=null)
+    private async Task BeginManualFaceReviewAsync(HashSet<long> images,string? filter=null,bool correction=false,HashSet<long>? allowed=null,string? minimumCompletedUtc=null)
     {
         _manualReviewFaceFilter=filter;
+        _manualReviewMinimumCompletedUtc=minimumCompletedUtc;
         _manualReviewCorrection=correction;
         _manualReviewAllowed=allowed;
         _manualReviewDone.Clear();
@@ -256,6 +258,7 @@ public partial class MainWindow
     {
         var scope=_manualFaceReviewImages;
         var faceFilter=_manualReviewFaceFilter;
+        var minimumCompletedUtc=_manualReviewMinimumCompletedUtc;
         if(scope is null||_shutdownStarted||_manualFaceMutating)return;
         var correction=_manualReviewCorrection;
         var allowed=_manualReviewAllowed;
@@ -271,7 +274,7 @@ public partial class MainWindow
                 long after=0;
                 while(true)
                 {
-                    var batch=operations.SelectedFaces(scope,Array.Empty<long>(),after,128,t,reviewOnly:true,galleryFaceFilter:faceFilter);
+                    var batch=operations.SelectedFaces(scope,Array.Empty<long>(),after,128,t,reviewOnly:true,galleryFaceFilter:faceFilter,minimumCompletedUtc:minimumCompletedUtc);
                     faces.AddRange(batch.Where(f=>!done.Contains(f.Id)&&(allowed is null||allowed.Contains(f.Id))));
                     if(batch.Count<128)break;
                     after=batch[^1].Id;
@@ -322,6 +325,7 @@ public partial class MainWindow
         // An explicitly accepted transaction remains visible in Task Manager.
         Volatile.Write(ref _manualFaceReviewImages,null);
         _manualReviewFaceFilter=null;
+        _manualReviewMinimumCompletedUtc=null;
         _manualReviewCorrection=false;_manualReviewAllowed=null;_manualReviewDone.Clear();
         var returnToPeople=_manualReviewReturnToPeople;_manualReviewReturnToPeople=false;
         _manualReviewLoad?.Cancel();_manualPreviewLoad?.Cancel();
@@ -411,7 +415,7 @@ public partial class MainWindow
                         if(!sources.TryGetValue(f.ImageId,out var source))continue;
                         // The immutable pixel fingerprint is the cache
                         // identity; never reuse an old crop after reanalysis.
-                        string stamp=source.Stale||source.Pixels is null?"":Convert.ToHexString(source.Pixels);
+                        string stamp=source.Stale||source.Pixels is null?"":Convert.ToHexString(source.Pixels)+":"+source.ResetGeneration;
                         BitmapSource? bitmap=null;
                         if(stamp.Length>0&&memory.TryGetValue(f.Id,out var cached)&&cached.Face==f&&cached.Stamp==stamp)
                             bitmap=cached.Bitmap;

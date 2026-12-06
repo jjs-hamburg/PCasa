@@ -18,7 +18,7 @@ internal sealed class FacePreviewReader : IDisposable
     private static readonly SemaphoreSlim MissingPreviewGate=new(2,2);
     private static string CropDirectory=>Path.Combine(PcasaDataPaths.SharedDataRoot,"FacePreviews-v3");
     private static string LegacyDirectory=>Path.Combine(PcasaDataPaths.SharedDataRoot,"FacePreviews-v2");
-    internal sealed record Source(PhotoViewerImageInfo Info,byte[]? Pixels,bool Stale);
+    internal sealed record Source(PhotoViewerImageInfo Info,byte[]? Pixels,bool Stale,string? ResetGeneration=null);
     public FacePreviewReader(LocalDatabase database)=>_database=database;
 
     // A single SQLite read for the entire viewport. The face analysis pixel
@@ -29,9 +29,10 @@ internal sealed class FacePreviewReader : IDisposable
         using var db=_database.OpenConnection();using var cmd=db.CreateCommand();
         cmd.CommandText="""
             SELECT i.id,i.local_path,i.file_name,i.width,i.height,i.content_sha256,
-                a.pixel_fingerprint,EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=i.id)
+                a.pixel_fingerprint,EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=i.id),g.generation
             FROM json_each($ids) j JOIN images i ON i.id=j.value
             LEFT JOIN face_analysis a ON a.image_id=i.id
+            LEFT JOIN face_explicit_reset_generation g ON g.image_id=i.id
             """;
         cmd.Parameters.AddWithValue("$ids",System.Text.Json.JsonSerializer.Serialize(ids.Distinct()));
         using var rows=cmd.ExecuteReader();var result=new Dictionary<long,Source>();
@@ -40,23 +41,24 @@ internal sealed class FacePreviewReader : IDisposable
             token.ThrowIfCancellationRequested();
             var info=new PhotoViewerImageInfo(rows.GetInt64(0),rows.GetString(1),rows.GetString(2),rows.GetInt32(3),rows.GetInt32(4),
                 rows.IsDBNull(5)?null:(byte[])rows.GetValue(5));
-            result[info.Id]=new(info,rows.IsDBNull(6)?null:(byte[])rows.GetValue(6),rows.GetInt64(7)!=0);
+            result[info.Id]=new(info,rows.IsDBNull(6)?null:(byte[])rows.GetValue(6),rows.GetInt64(7)!=0,rows.IsDBNull(8)?null:rows.GetString(8));
         }
         return result;
     }
 
-    private static string KeyPath(string directory,long imageId,byte[] fingerprint,double x,double y,double width,double height)
+    private static string KeyPath(string directory,long imageId,byte[] fingerprint,double x,double y,double width,double height,string? resetGeneration=null)
     {
         var key=FormattableString.Invariant($"{imageId}:{Convert.ToHexString(fingerprint)}:{x:R}:{y:R}:{width:R}:{height:R}");
+        if(resetGeneration is not null)key+=":"+resetGeneration;
         return Path.Combine(directory,Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key)))+".jpg");
     }
 
     private static string? CachePath(Source source,double x,double y,double w,double h)
         => !source.Stale&&source.Pixels is {Length:32} fingerprint
-            ?KeyPath(CropDirectory,source.Info.Id,fingerprint,x,y,w,h):null;
+            ?KeyPath(CropDirectory,source.Info.Id,fingerprint,x,y,w,h,source.ResetGeneration):null;
 
     private static string? LegacyPath(Source source,double x,double y,double w,double h)
-        => source.Info.ContentFingerprint is {Length:32} hash
+        => source.ResetGeneration is null&&source.Info.ContentFingerprint is {Length:32} hash
             ?KeyPath(LegacyDirectory,source.Info.Id,hash,x,y,w,h):null;
 
     private static BitmapSource? ReadCache(string? path)
@@ -86,9 +88,10 @@ internal sealed class FacePreviewReader : IDisposable
     {
         using var db=_database.OpenConnection();using var cmd=db.CreateCommand();
         cmd.CommandText="""
-            SELECT f.image_id,i.content_sha256,a.pixel_fingerprint,f.x,f.y,f.width,f.height
+            SELECT f.image_id,i.content_sha256,a.pixel_fingerprint,f.x,f.y,f.width,f.height,g.generation
             FROM face_observations f JOIN images i ON i.id=f.image_id
             JOIN face_analysis a ON a.image_id=f.image_id
+            LEFT JOIN face_explicit_reset_generation g ON g.image_id=f.image_id
             WHERE f.assignment_state!=3 AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=f.image_id)
             ORDER BY f.image_id
             """;
@@ -103,7 +106,7 @@ internal sealed class FacePreviewReader : IDisposable
             var pixels=(byte[])rows.GetValue(2);var x=rows.GetDouble(3);var y=rows.GetDouble(4);var w=rows.GetDouble(5);var h=rows.GetDouble(6);
             // Existing v2 files also need a one-time local migration; no
             // original read is necessary when their verified hash matches.
-            if(!cached.Contains(Path.GetFileName(KeyPath(CropDirectory,id,pixels,x,y,w,h))))missing.Add(id);
+            if(!cached.Contains(Path.GetFileName(KeyPath(CropDirectory,id,pixels,x,y,w,h,rows.IsDBNull(7)?null:rows.GetString(7)))))missing.Add(id);
         }
         return missing.ToArray();
     }

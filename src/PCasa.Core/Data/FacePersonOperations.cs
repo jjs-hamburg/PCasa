@@ -279,7 +279,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
     // the images; a second person in the same picture is not preselected.
     public IReadOnlyList<Face> SelectedFaces(IReadOnlyCollection<long> imageIds,
         IReadOnlyCollection<long> people,long afterFaceId=0,int limit=48,
-        CancellationToken token=default,bool ignoredOnly=false,bool pendingOnly=false,bool allImages=false,bool reviewOnly=false,bool allPhotoFaces=false,string? galleryFaceFilter=null)
+        CancellationToken token=default,bool ignoredOnly=false,bool pendingOnly=false,bool allImages=false,bool reviewOnly=false,bool allPhotoFaces=false,string? galleryFaceFilter=null,string? minimumCompletedUtc=null)
     {
         CheckLimit(limit);
         token.ThrowIfCancellationRequested();
@@ -289,6 +289,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
             SELECT f.id,f.image_id,f.person_id,f.assignment_state,f.x,f.y,f.width,f.height
             FROM face_observations f
             WHERE f.id>$after AND ($allImages=1 OR f.image_id IN (SELECT value FROM json_each($images)))
+              AND ($minimum IS NULL OR EXISTS(SELECT 1 FROM face_analysis a WHERE a.image_id=f.image_id AND a.completed_utc >= $minimum))
               AND ($photo=1 OR (
                 ($pending=0 OR (f.assignment_state=0 AND EXISTS(SELECT 1 FROM face_people p WHERE p.id=f.person_id AND p.tag_key IS NOT NULL)))
                 AND ($review=0 OR f.assignment_state=0 OR EXISTS(SELECT 1 FROM face_people p WHERE p.id=f.person_id AND p.tag_key IS NULL))
@@ -302,6 +303,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
             SELECT f.id,f.image_id,f.person_id,f.assignment_state,f.x,f.y,f.width,f.height
             FROM face_observations f
             WHERE f.id>$after AND ($allImages=1 OR f.image_id IN (SELECT value FROM json_each($images)))
+            AND ($minimum IS NULL OR EXISTS(SELECT 1 FROM face_analysis a WHERE a.image_id=f.image_id AND a.completed_utc >= $minimum))
             AND
             """+" "+FacePersonFilter.GalleryFacePredicate(galleryFaceFilter)+" ORDER BY f.id LIMIT $limit";
         cmd.Parameters.AddWithValue("$images",System.Text.Json.JsonSerializer.Serialize(imageIds.Distinct()));
@@ -315,6 +317,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
         cmd.Parameters.AddWithValue("$review",reviewOnly?1:0);
         }
         cmd.Parameters.AddWithValue("$allImages",allImages?1:0);
+        cmd.Parameters.AddWithValue("$minimum",(object?)minimumCompletedUtc??DBNull.Value);
         cmd.Parameters.AddWithValue("$after",afterFaceId);
         cmd.Parameters.AddWithValue("$limit",limit);
         var result=new List<Face>();
@@ -714,6 +717,29 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
         using var cmd=Command(db,tx,"SELECT keywords FROM image_tags WHERE image_id=$id",("$id",image));
         return (cmd.ExecuteScalar() as string??"").Split(new[]{'\n','\r'},StringSplitOptions.RemoveEmptyEntries|StringSplitOptions.TrimEntries)
             .Contains(tag,StringComparer.OrdinalIgnoreCase);
+    }
+
+    // Reset has deliberately narrower authority than an explicit correction
+    // of a particular wrong name: only exclusive face-origin records may
+    // authorize removal. Never infer ownership from a confirmed face.
+    internal static int RemoveExclusivelyGeneratedTagsForReset(SqliteConnection db,
+        SqliteTransaction tx,long image,CancellationToken token)
+    {
+        using var find=Command(db,tx,"""
+            SELECT g.tag FROM face_generated_tags g WHERE g.image_id=$id
+              AND NOT EXISTS(SELECT 1 FROM face_manual_tags m
+                  WHERE m.image_id=g.image_id AND m.tag_key=g.tag_key);
+            """,("$id",image));
+        var edits=new List<(string Tag,bool Remove)>();
+        using(var rows=find.ExecuteReader())while(rows.Read())
+        {token.ThrowIfCancellationRequested();edits.Add((rows.GetString(0),true));}
+        var count=TagCatalogOperations.QueueTagEdits(db,tx,
+            new[]{(ImageId:image,Edits:(IReadOnlyList<(string Tag,bool Remove)>)edits)});
+        // Retire all ownership records for this image; manual intentions
+        // and unknown-provenance keywords remain untouched.
+        using var clear=Command(db,tx,"DELETE FROM face_generated_tags WHERE image_id=$id",("$id",image));
+        clear.ExecuteNonQuery();
+        return count;
     }
 
     private static void ReconcileGeneratedTags(SqliteConnection db,SqliteTransaction tx,long[] faceIds,

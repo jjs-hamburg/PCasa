@@ -125,8 +125,9 @@ internal static class FaceFolderPolicyTests
             inference.Result=new[]{sample,sample with {X=.65,Width=.25}};
             await jobs.EnqueueSelectedAsync(new[]{2L}).WaitAsync(TimeSpan.FromSeconds(10));
             var rerun=ops.ImageFaces(2);
-            Check(inference.Calls==3&&rerun.Count==2&&rerun.Any(x=>x.Id==f.Id&&x.PersonId==person&&x.State==FaceAssignmentState.Corrected),
-                "Forced analysis retains a matched manual face and adds a newly detected one");
+            Check(inference.Calls==3&&rerun.Count==2&&rerun.All(x=>x.Id!=f.Id&&x.State==FaceAssignmentState.Automatic)&&
+                ops.FindRegistered("Manual name")==person,
+                "Forced analysis resets even matched manual faces but retains the registered person");
             var request=DateTime.UtcNow.ToString("O");
             var manual=faces.TryBegin(2,request)!;
             Check(faces.TryComplete(manual,"test",pixelHash,inference.Result),"Manual receipt commits");

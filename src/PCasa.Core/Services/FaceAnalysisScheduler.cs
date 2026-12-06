@@ -90,7 +90,7 @@ public sealed class FaceAnalysisScheduler
     // Capture only the explicitly selected image IDs. No folder scan,
     // destructive reset, or extra scheduler. Old results stay visible until
     // the replacement transaction succeeds.
-    public Task EnqueueSelectedAsync(IReadOnlyCollection<long> imageIds,CancellationToken token=default,Action<string,Task>? accepted=null,bool allowDisabledFolder=false)
+    public Task EnqueueSelectedAsync(IReadOnlyCollection<long> imageIds,CancellationToken token=default,Action<string,Task>? accepted=null,bool allowDisabledFolder=false,string? requestedUtc=null)
     {
         token.ThrowIfCancellationRequested();
         lock(_admission)
@@ -98,7 +98,7 @@ public sealed class FaceAnalysisScheduler
             allowDisabledFolder|=_selectedOnly;
             var policy=_catalog.ReadPolicy();
             if((!allowDisabledFolder&&!policy.HasEnabledRules)||imageIds.Count==0)return Task.CompletedTask;
-            var requested=DateTime.UtcNow.ToString("O");
+            var requested=requestedUtc??DateTime.UtcNow.ToString("O");
             var ids=imageIds.Distinct().Order().ToArray();
             if(!_catalog.HasEligibleSelection(ids,token,allowDisabledFolder))return Task.CompletedTask;
             var recipe=new Recipe(null,false,policy.Revision,true,ids,requested,allowDisabledFolder);
@@ -197,6 +197,7 @@ public sealed class FaceAnalysisScheduler
     {
         if(string.IsNullOrEmpty(recipe.RequestedUtc))throw new InvalidDataException("Missing manual analysis receipt.");
         var ids=recipe.Images!;
+        var resetScopeJson=JsonSerializer.Serialize(ids);
         int processed=0,completed=0,detectedFaces=0,failed=0,skipped=0;
         _scheduler.ReportProgress(key,"Gesichtserkennung",0,ids.Length,null);
         foreach(var id in ids)
@@ -205,7 +206,7 @@ public sealed class FaceAnalysisScheduler
             if(!_selectedOnly&&_catalog.ReadPolicy().Revision!=recipe.PolicyRevision)return;
             var ticket=_catalog.TryBegin(id,recipe.RequestedUtc,recipe.AllowDisabledFolder);
             if(ticket is not null&&(_selectedOnly||ticket.PolicyRevision==recipe.PolicyRevision))
-                ProcessTicket(ticket,token,ref completed,ref detectedFaces,ref failed,ref skipped);
+                ProcessTicket(ticket,token,ref completed,ref detectedFaces,ref failed,ref skipped,resetScopeJson);
             else skipped++;
             _scheduler.ReportProgress(key,"Gesichtserkennung",++processed,ids.Length,ticket?.LocalPath);
         }
@@ -213,7 +214,7 @@ public sealed class FaceAnalysisScheduler
     }
 
     private void ProcessTicket(FaceCatalogRepository.AnalysisTicket ticket,CancellationToken token,
-        ref int completed,ref int detectedFaces,ref int failed,ref int skipped)
+        ref int completed,ref int detectedFaces,ref int failed,ref int skipped,string? resetScopeJson=null)
     {
         // Do not hold a SQLite write transaction during inference.
         using (SourceFileLocks.Enter(ticket.LocalPath,token))
@@ -227,7 +228,7 @@ public sealed class FaceAnalysisScheduler
                     {
                         CheckYield(token);
                         var committed=_catalog.TryComplete(ticket,result.ModelKey,
-                            result.PixelFingerprint,result.Observations,token);
+                            result.PixelFingerprint,result.Observations,token,resetScopeJson);
                         if(committed)detected=result.Observations.Count;
                         return committed;
                     },token))

@@ -66,6 +66,126 @@ internal static class FaceReanalysisTests
         Exec("UPDATE images SET content_sha256=X'06' WHERE id=1");
         catalog.SetFolderEnabled(folders.GetAll().Single().Id,root,false);
         Check(Scalar("SELECT COUNT(*) FROM face_reanalysis")==0&&Scalar("SELECT COUNT(*) FROM face_vector_buckets")==0,"Disable cascades dirty state");
+        ExplicitReset(parent);
+    }
+
+    private static void ExplicitReset(string parent)
+    {
+        var db=new LocalDatabase(Path.Combine(parent,"face-explicit-reset.db"));
+        db.Initialize();
+        var root=Path.Combine(parent,"face-explicit-reset");Directory.CreateDirectory(root);
+        var folders=new FolderRepository(db);folders.Add(root);
+        var owner=folders.GetAll().Single().Id;
+        var catalog=new FaceCatalogRepository(db);
+        var ops=new FacePersonOperations(db,tagConfirmed:true);
+        var tags=new TagCatalogOperations(db,_=>null);
+        for(int i=1;i<=3;i++)
+        {
+            using var c=db.OpenConnection();using var cmd=c.CreateCommand();
+            cmd.CommandText="""
+                INSERT INTO images(id,folder_id,local_path,canonical_path,file_name,extension,
+                    file_size,modified_utc_ticks,width,height,thumbnail_path,indexed_utc)
+                VALUES($id,$owner,$path,$path,$name,'.jpg',1,1,100,100,'','now');
+                INSERT INTO image_tags(image_id,keywords,source_modified_utc_ticks) VALUES($id,$words,1);
+                """;
+            cmd.Parameters.AddWithValue("$id",i);cmd.Parameters.AddWithValue("$owner",owner);
+            cmd.Parameters.AddWithValue("$path",Path.Combine(root,i+".jpg"));
+            cmd.Parameters.AddWithValue("$name",i+".jpg");cmd.Parameters.AddWithValue("$words",i==1?"Legacy person\nScenery":"");
+            cmd.ExecuteNonQuery();
+        }
+        void Exec(string sql)
+        {
+            using var c=db.OpenConnection();using var cmd=c.CreateCommand();cmd.CommandText=sql;cmd.ExecuteNonQuery();
+        }
+        long Scalar(string sql)
+        {
+            using var c=db.OpenConnection();using var cmd=c.CreateCommand();cmd.CommandText=sql;return Convert.ToInt64(cmd.ExecuteScalar());
+        }
+        string Text(string sql)
+        {
+            using var c=db.OpenConnection();using var cmd=c.CreateCommand();cmd.CommandText=sql;return (string?)cmd.ExecuteScalar()??"";
+        }
+        FaceCatalogRepository.AnalysisTicket Ticket(long id,string request)=>catalog.TryBegin(id,request,allowDisabledFolder:true)!;
+        FacePersonOperations.Selection Sel(FacePersonOperations.Face f)=>new(f.Id,f.PersonId,f.State);
+        var a=Enumerable.Repeat(1f/16,256).ToArray();
+        var b=a.Select(x=>-x).ToArray();
+        var d=Enumerable.Range(0,256).Select(i=>i%2==0?1f/16:-1f/16).ToArray();
+        var e=d.Select(x=>-x).ToArray();
+        FaceCatalogRepository.Observation Obs(float[] v,double x)=>new(x,.1,.15,.15,.99,v);
+        var pixels=new byte[32];
+        var detected=new[]{Obs(a,.05),Obs(b,.25),Obs(d,.45),Obs(e,.65)};
+        Check(catalog.TryComplete(Ticket(1,DateTime.UtcNow.ToString("O")),"test",pixels,detected),"Initial explicit analysis");
+        var old=ops.ImageFaces(1).ToArray();
+        var generated=ops.Register("Generated person");
+        var manual=ops.Register("Manual person");
+        var legacy=ops.Register("Legacy person");
+        ops.Assign(new[]{Sel(old[0])},generated);
+        ops.Assign(new[]{Sel(old[1])},manual);
+        // Explicit manual confirmation of an already present keyword
+        // supersedes the earlier exclusive face origin even without a write.
+        tags.QueueTagEdit(new[]{1L},"Manual person",false);
+        ops.Assign(new[]{Sel(old[2])},legacy);
+        ops.Ignore(new[]{Sel(old[3])});
+        Check(Scalar("SELECT COUNT(*) FROM face_generated_tags WHERE image_id=1 AND tag_key='GENERATED PERSON'")==1&&
+            Scalar("SELECT COUNT(*) FROM face_generated_tags WHERE image_id=1 AND tag_key IN ('LEGACY PERSON','MANUAL PERSON')")==0,
+            "Only a newly inserted exclusive face keyword is owned");
+        // A genuine old reference on another selected image must not
+        // determine the fresh identity of image 1.
+        Check(catalog.TryComplete(Ticket(2,DateTime.UtcNow.ToString("O")),"test",pixels,new[]{Obs(a,.05)}),"Second selected reference");
+        ops.Assign(new[]{Sel(ops.ImageFaces(2).Single())},generated);
+        var reference=ops.ImageFaces(2).Single();
+        Check(catalog.TryComplete(Ticket(3,DateTime.UtcNow.ToString("O")),"test",pixels,new[]{Obs(b,.25)}),"Unselected reference");
+        ops.Assign(new[]{Sel(ops.ImageFaces(3).Single())},manual);
+        var unrelated=ops.ImageFaces(3).Single();
+        Exec($"INSERT INTO face_rejected_assignments(face_id,person_id) VALUES({old[0].Id},{manual})");
+        Exec($"INSERT INTO face_external_links(person_id,provider,source_key,external_id) VALUES({generated},'gedcom','tree','I1')");
+        var oldGeneration=Text("SELECT generation FROM face_explicit_reset_generation WHERE image_id=1");
+        var request=DateTime.UtcNow.ToString("O");
+        var ticket=Ticket(1,request);
+        Check(ops.SelectedFaces(new[]{1L},Array.Empty<long>(),allPhotoFaces:true,minimumCompletedUtc:request).Count==0,
+            "No old face is visible in the new request");
+        try
+        {
+            catalog.TryComplete(ticket,"test",pixels,detected,new CancellationToken(true));
+            throw new Exception("Cancellation expected");
+        }
+        catch(OperationCanceledException){}
+        Check(ops.ImageFaces(1).Select(f=>f.Id).SequenceEqual(old.Select(f=>f.Id))&&
+            tags.GetKeywordsForSelection(new[]{1L})[1].Contains("Generated person")&&
+            Text("SELECT generation FROM face_explicit_reset_generation WHERE image_id=1")==oldGeneration,
+            "Canceled inference leaves the old result, tags and crop generation intact");
+        Check(catalog.TryComplete(ticket,"test",pixels,detected,resetScopeJson:"[1,2]"),"Fresh reset of identical pixels");
+        var fresh=ops.ImageFaces(1).ToArray();
+        Check(fresh.Length==4&&fresh.All(f=>f.State==FaceAssignmentState.Automatic)&&
+            !fresh.Any(f=>old.Any(o=>o.Id==f.Id)),"All confirmed, corrected and ignored face records replaced");
+        Check(fresh.Single(f=>f.X==.05).PersonId!=generated&&fresh.Single(f=>f.X==.25).PersonId==manual,
+            "Old selected references excluded; unselected confirmed references still usable");
+        Check(ops.SelectedFaces(new[]{1L},Array.Empty<long>(),reviewOnly:true,minimumCompletedUtc:request).Count==4,
+            "Every fresh face is reviewable");
+        Check(Scalar($"SELECT COUNT(*) FROM face_rejected_assignments WHERE face_id={old[0].Id}")==0&&
+            Scalar($"SELECT COUNT(*) FROM face_vector_buckets WHERE face_id IN ({string.Join(",",old.Select(f=>f.Id))})")==0,
+            "Old rejection and vector receipts cascade");
+        var words=tags.GetKeywordsForSelection(new[]{1L})[1];
+        Check(words.SetEquals(new[]{"Legacy person","Manual person","Scenery"})&&
+            tags.PendingEditsForImage(1).Any(x=>x.Tag=="Generated person"&&!x.Present)&&
+            !tags.PendingEditsForImage(1).Any(x=>!x.Present&&x.Tag!="Generated person"),
+            "Only exclusive face-origin keyword gets a durable removal");
+        Check(Scalar("SELECT COUNT(*) FROM face_generated_tags WHERE image_id=1")==0&&
+            Scalar("SELECT COUNT(*) FROM face_manual_tags WHERE image_id=1 AND tag_key='MANUAL PERSON'")==1,
+            "Old face provenance retired; manual provenance preserved");
+        Check(ops.ImageFaces(2).Single()==reference&&ops.ImageFaces(3).Single()==unrelated&&
+            ops.FindRegistered("Generated person")==generated&&
+            Scalar($"SELECT COUNT(*) FROM face_external_links WHERE person_id={generated}")==1,
+            "Other images, registered person and external link unchanged");
+        var generation=Text("SELECT generation FROM face_explicit_reset_generation WHERE image_id=1");
+        Check(generation.Length>0&&generation!=oldGeneration,"Explicit reset gets a fresh crop generation");
+        Check(catalog.TryBegin(1,request,true) is null&&!catalog.TryComplete(ticket,"test",pixels,detected),
+            "Interrupted job replay cannot reset a committed image again");
+        Check(catalog.TryComplete(Ticket(1,DateTime.UtcNow.ToString("O")),"test",pixels,Array.Empty<FaceCatalogRepository.Observation>()),
+            "Successful zero-face result also replaces previous recognition");
+        Check(ops.ImageFaces(1).Count==0&&tags.GetKeywordsForSelection(new[]{1L})[1].SetEquals(words)&&
+            Scalar("SELECT COUNT(*) FROM face_analysis WHERE image_id=1")==1,
+            "Zero-face receipt retained without deleting independent tags");
     }
     private static void Check(bool condition,string reason)
     {
