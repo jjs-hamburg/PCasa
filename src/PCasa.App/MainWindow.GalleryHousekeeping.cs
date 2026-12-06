@@ -196,7 +196,7 @@ public partial class MainWindow
     {
         if (_browsePageCache is null ||
             GalleryViewFilterToggle.IsChecked != true ||
-            string.IsNullOrWhiteSpace(TagSearchBox.Text))
+            (string.IsNullOrWhiteSpace(TagSearchBox.Text)&&CurrentAttributeFilter!="People"))
             return;
         _ = ReapplyGalleryViewSearchAsync();
     }
@@ -261,7 +261,7 @@ public partial class MainWindow
     private void UpdateGalleryFolderVisibility(bool preserveGalleryAnchor = true)
     {
         IReadOnlySet<long> hidden =
-            (!string.IsNullOrWhiteSpace(TagSearchBox?.Text) && CurrentAttributeFilter!="People") ||
+            !string.IsNullOrWhiteSpace(TagSearchBox?.Text) || CurrentAttributeFilter=="People" ||
                 (CurrentAttributeFilter == "ImportError" && !_appearance.GalleryAttributeFilterInverted)
                 ? new HashSet<long>()
                 : GetGalleryHiddenFolderIds();

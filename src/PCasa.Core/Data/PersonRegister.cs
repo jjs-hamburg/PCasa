@@ -134,6 +134,16 @@ public sealed class PersonRegister(LocalDatabase database)
         return result;
     }
 
+    public Portrait? ReadSelectedPortrait(long id,CancellationToken token=default)
+    {
+        using var db=database.OpenConnection();using var tx=db.BeginTransaction(deferred:true);
+        using var cmd=db.CreateCommand();cmd.Transaction=tx;
+        cmd.CommandText="SELECT image_id FROM face_person_portraits WHERE person_id=$id";
+        cmd.Parameters.AddWithValue("$id",id);
+        if(cmd.ExecuteScalar() is not long image||!TaggedPersonImages(db,tx,id,token).Contains(image))return null;
+        return Portraits(db,tx,id,new[]{image},token).SingleOrDefault();
+    }
+
     public Portrait? ReadPortrait(long id,CancellationToken token=default)
     {
         using var db=database.OpenConnection();using var tx=db.BeginTransaction(deferred:true);

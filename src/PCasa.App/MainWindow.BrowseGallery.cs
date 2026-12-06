@@ -150,14 +150,14 @@ public partial class MainWindow
             var tree = _appearance.FlatFolderView ? FlatFoldersTree : FoldersTree;
             var selected = tree.SelectedItem as TreeViewItem;
             if (!_appearance.FlatFolderView && _appearance.SelectedTreePath is { Length: > 0 } savedPath)
-                selected = FindFolderTreeItemByPath(tree, savedPath) ?? selected;
+                selected = FindVisibleFolderTreeItemByPath(tree, savedPath) ?? selected;
             if (selected is null && _activePhotoFolderId is long activeId)
             {
                 if (_appearance.FlatFolderView)
                     selected = tree.Items.OfType<TreeViewItem>().FirstOrDefault(item =>
                         item.Tag is FolderTreeTag { PhotoFolderId: long id } && id == activeId);
-                else
-                    selected = GetCatalogTreeFolder(activeId);
+                else if(_photoFolders.FirstOrDefault(folder=>folder.Id==activeId) is { } activeFolder)
+                    selected=FindVisibleFolderTreeItemByPath(tree,activeFolder.LocalPath);
             }
             tree.UpdateLayout();
             if (selected is not null && FindTreeScrollViewer(tree) is { } scroll)

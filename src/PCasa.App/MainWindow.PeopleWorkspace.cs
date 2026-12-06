@@ -458,7 +458,7 @@ public partial class MainWindow
 
     private void RefreshMatchingFolderProjection()
     {
-        bool filtered=_peopleWorkspace||IsFaceAttribute(CurrentAttributeFilter)||_manualFaceReviewImages is not null;
+        bool filtered=_peopleWorkspace||CurrentAttributeFilter=="People"||IsFaceAttribute(CurrentAttributeFilter)||_manualFaceReviewImages is not null;
         if(filtered)
         {
             _matchingFolderCounts=new();

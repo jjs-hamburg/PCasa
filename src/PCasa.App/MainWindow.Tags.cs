@@ -280,7 +280,7 @@ public partial class MainWindow
         var gpsArea=_gpsAreaFilterIds;
         var searchNames=_searchFileNames;
         var invertSearch=_invertFilterResults;
-        var hiddenGalleryFolders=query.Length>0&&GalleryViewFilterToggle.IsChecked==true
+        var hiddenGalleryFolders=(query.Length>0||attribute=="People")&&GalleryViewFilterToggle.IsChecked==true
             ?GetGalleryHiddenFolderIds():null;
         // Manual review is a small explicit membership projection. Publish it
         // on the dispatcher in the same turn as a committed face decision,

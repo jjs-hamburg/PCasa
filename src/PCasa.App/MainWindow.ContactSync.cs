@@ -94,18 +94,19 @@ public partial class MainWindow
             _=Dispatcher.BeginInvoke(new Action(()=>{if(!_shutdownStarted)StartPendingTagDrain();}),DispatcherPriority.Background);
         return committed;
     }
-    private sealed record LegacyTitlePhoto(bool Checked,ContactValue? Photo);
+    private sealed record LegacyTitlePhoto(bool Checked,ContactValue? Photo,long? MissingFaceImage=null);
 
-    private LegacyTitlePhoto ReadLegacyTitlePhoto(long id,CancellationToken token)
+    private LegacyTitlePhoto ReadLegacyTitlePhoto(long id,bool explicitOnly,CancellationToken token)
     {
-        var portrait=new PersonRegister(_database).ReadPortrait(id,token);
+        var register=new PersonRegister(_database);
+        var portrait=explicitOnly?register.ReadSelectedPortrait(id,token):register.ReadPortrait(id,token);
         if(portrait is null)return new(true,null);
         using var reader=new FacePreviewReader(_database);
         // Do not open an original on the NAS while holding the contact
         // coordinator gate. The existing local gallery/crop is the source
         // for the previously displayed title image.
         var bitmap=reader.LoadLocalPortrait(portrait,token);
-        if(bitmap is null)return new(false,null);
+        if(bitmap is null)return new(false,null,portrait.FaceId.HasValue?portrait.ImageId:null);
         double scale=Math.Min(1,512d/Math.Max(bitmap.PixelWidth,bitmap.PixelHeight));
         BitmapSource reduced=scale<1?new TransformedBitmap(bitmap,new ScaleTransform(scale,scale)):bitmap;
         var encoder=new JpegBitmapEncoder{QualityLevel=90};
@@ -186,19 +187,20 @@ public partial class MainWindow
                     var localValues=state.Values;
                     if(!legacyChecked)
                     {
-                        // An existing local PHOTO, a remote PHOTO (including
-                        // opaque URI values), a known prior photo, or a photo
-                        // conflict is authoritative. Never replace those
-                        // with an automatically chosen old gallery portrait.
+                        // A prior PHOTO receipt or local edit is authoritative.
+                        // With a populated remote PHOTO, consider only a
+                        // deliberately selected legacy portrait; ordinary
+                        // auto-portraits must not produce spurious conflicts.
                         if(ContactProfile.Get(state.Values,"PHOTO").Length>0||
                             ContactProfile.Get(state.Remote,"PHOTO").Length>0||
-                            ContactProfile.Get(remote,"PHOTO").Length>0||
                             state.CardConflicts.Contains("PHOTO"))
                             legacyChecked=true;
                         else
                         {
-                            var legacy=await Task.Run(()=>ReadLegacyTitlePhoto(id,token),token);
+                            bool remoteHasPhoto=ContactProfile.Get(remote,"PHOTO").Length>0;
+                            var legacy=await Task.Run(()=>ReadLegacyTitlePhoto(id,remoteHasPhoto,token),token);
                             legacyChecked=legacy.Checked;
+                            if(legacy.MissingFaceImage is long missing)RequestVisibleFacePreviews(new[]{missing});
                             if(legacy.Photo is not null)
                             {
                                 localValues=new Dictionary<string,ContactValue[]>(state.Values,StringComparer.Ordinal)

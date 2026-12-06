@@ -2785,6 +2785,9 @@ internal static class Program
             nasRoot.Items.Add(nasParent);
             nasParent.Items.Add(nasChild);
             nasTree.Items.Add(nasRoot);
+            if(!ReferenceEquals(FolderTreeNavigation.VisibleAncestor(nasTree,nasChild),nasRoot)||
+                nasRoot.IsExpanded||nasParent.IsExpanded)
+                throw new Exception("Passive gallery navigation must preserve collapsed ancestors.");
             if (!FolderTreeNavigation.ExpandAncestors(nasTree, nasChild) ||
                 !nasRoot.IsExpanded || !nasParent.IsExpanded ||
                 FolderTreeNavigation.ExpandAncestors(nasTree, nasChild))

@@ -371,6 +371,9 @@ internal static class FacePersonOperationsTests
         var noFacePortrait=register.PortraitChoices(named,0,24).Single();
         Check(noFacePortrait.ImageId==2&&noFacePortrait.Width==1&&noFacePortrait.Height==1&&register.SetPortrait(named,2),"Tagged photo remains available as full portrait with face recognition disabled");
         Check(filter.ImageIds(new[]{named},includePersonTags:true).SetEquals(new[]{2L}),"Person-tag gallery independent of face recognition");
+        Check(filter.TaggedImages(new[]{named}).SetEquals(register.TaggedImageIds(register.Read(named)!.Tag)),
+            "Person filter and title picker use identical exact tag membership");
+        Check(register.ReadSelectedPortrait(named)?.ImageId==2,"Legacy explicit title remains discoverable");
         Check(filter.Letters(false).Count==0&&filter.ImageIds(new[]{named}).Count==0,
             "Disabled results disappear from filter");
         Check(fresh.People().Single().Id==named&&fresh.ImageIds(named).Count==0,"Named person survives disable");

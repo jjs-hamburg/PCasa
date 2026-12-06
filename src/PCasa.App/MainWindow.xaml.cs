@@ -518,9 +518,10 @@ public partial class MainWindow : Window
         ApplyFolderViewVisibility();
 
         var selectedItem = selectedPath is string path
-            ? FindFolderTreeItemByPath(FoldersTree, path) : null;
-        if (selectedItem is null && _activePhotoFolderId is long activeId)
-            selectedItem = GetCatalogTreeFolder(activeId);
+            ? FindVisibleFolderTreeItemByPath(FoldersTree, path) : null;
+        if (selectedItem is null && _activePhotoFolderId is long activeId&&
+            _photoFolders.FirstOrDefault(folder=>folder.Id==activeId) is { } activeFolder)
+            selectedItem=FindVisibleFolderTreeItemByPath(FoldersTree,activeFolder.LocalPath);
         if (selectedItem is null)
             selectedItem = FirstPhotoFolderTreeItem(FoldersTree)
                 ?? FoldersTree.Items.OfType<TreeViewItem>().FirstOrDefault();
@@ -1038,6 +1039,20 @@ public partial class MainWindow : Window
         }
     }
 
+    // Resolve only the materialized visible path. A closed branch is a
+    // valid highlight; passive navigation must not instantiate its subtree.
+    private TreeViewItem? FindVisibleFolderTreeItemByPath(ItemsControl parent,string path)
+    {
+        foreach(var item in parent.Items.OfType<TreeViewItem>())
+        {
+            if(item.Tag is not FolderTreeTag tag)continue;
+            if(string.Equals(tag.FullPath,path,StringComparison.OrdinalIgnoreCase))return item;
+            if(!FolderExclusionRules.IsAtOrBelow(path,tag.FullPath))continue;
+            return item.IsExpanded?FindVisibleFolderTreeItemByPath(item,path)??item:item;
+        }
+        return null;
+    }
+
     private TreeViewItem? FindFolderTreeItemByPath(ItemsControl parent, string path)
     {
         if (parent is TreeViewItem branch && _deferredFolderChildren.TryGetValue(branch, out var deferred) &&
@@ -1092,13 +1107,13 @@ public partial class MainWindow : Window
         // No duplicate "Galerie / Sortierung" header occupies image space.
 
         if (_appearance.FlatFolderView || !updateTreeSelection ||
-            GetCatalogTreeFolder(photoFolderId) is not { } treeItem)
+            FindVisibleFolderTreeItemByPath(FoldersTree,folder.LocalPath) is not { } treeItem)
         {
             return;
         }
 
-        var visible=FolderTreeNavigation.VisibleAncestor(FoldersTree,treeItem);
-        if(visible is null||visible.IsSelected)return;
+        if(treeItem.IsSelected)return;
+        var visible=treeItem;
         _syncingFolderSelection = true;
         try
         {

@@ -66,7 +66,7 @@ internal sealed class PersonPortraitPickerWindow : Window
             catch(OperationCanceledException){}
             catch(Exception ex){PCasaDiagnostics.Write("Person.PortraitGallery",ex);}
         };
-        Closed+=(_,_)=>{_closed=true;_lifetime.Cancel();_cache.Dispose();_lifetime.Dispose();};
+        Closed+=(_,_)=>{_closed=true;_lifetime.Cancel();_surface.DeferViewportPageRequests(true);_cache.Dispose();_lifetime.Dispose();};
     }
     private void UpdateViewport()
     {
