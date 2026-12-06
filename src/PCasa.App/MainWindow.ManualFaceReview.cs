@@ -185,7 +185,7 @@ public partial class MainWindow
 
     private Task ResumeManualFaceReviewAsync(HashSet<long> images)
     {
-        if(images.Count==0||_shutdownStarted)return Task.CompletedTask;
+        if(!FaceRecognitionEnabled||images.Count==0||_shutdownStarted)return Task.CompletedTask;
         string? filter=!_appearance.GalleryAttributeFilterInverted&&CurrentAttributeFilter is "FacesUnknown" or "FacesPending" or "FacesIgnored"
             ?CurrentAttributeFilter:null;
         return OpenManualFaceWorkspaceAsync(images,filter);
@@ -193,7 +193,7 @@ public partial class MainWindow
 
     private async Task OpenManualFaceWorkspaceAsync(HashSet<long> images,string? filter=null,bool correction=false,HashSet<long>? allowed=null)
     {
-        if(_shutdownStarted||_manualFaceMutating||images.Count==0)return;
+        if(!FaceRecognitionEnabled||_shutdownStarted||_manualFaceMutating||images.Count==0)return;
         if(_peopleWorkspace)
         {
             await SwitchWorkspaceAsync(false);
@@ -402,7 +402,7 @@ public partial class MainWindow
 
     private async Task ApplyManualFaceDecisionAsync(ManualFaceReviewRow[] rows,bool ignore,bool confirm=false,bool reject=false,bool delete=false)
     {
-        if(_manualFaceMutating||rows.Length==0||_manualFaceReviewImages is null||_shutdownStarted)return;
+        if(!FaceRecognitionEnabled||_manualFaceMutating||rows.Length==0||_manualFaceReviewImages is null||_shutdownStarted)return;
         var scope=_manualFaceReviewImages;
         _manualFaceMutating=true;
         _manualReviewLoad?.Cancel();

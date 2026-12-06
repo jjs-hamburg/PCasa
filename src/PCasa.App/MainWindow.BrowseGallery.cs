@@ -180,6 +180,7 @@ public partial class MainWindow
         int revived=0;
         try{revived=_originalWriteFailures.RetryLegacyJpegSignatureFailures();}
         catch(Exception ex){PCasaDiagnostics.Write("Tags.SignatureUpgrade",ex);}
+        RetireDisabledFaceRecipesAtStartup();
         var unresolvedPackages = _scheduler.RecoverDurablePackages(
             ObserveRecoveredDurablePackage);
         // A recipe or journal cursor that cannot be reconstructed is NOT a

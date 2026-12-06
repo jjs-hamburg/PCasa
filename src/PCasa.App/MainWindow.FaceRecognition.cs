@@ -13,9 +13,62 @@ public partial class MainWindow
     private readonly LazyFaceTensors _faceTensors;
     private readonly FaceAnalysisScheduler _faceJobs;
     private readonly bool _faceRuntimeAvailable;
+    private bool FaceRecognitionEnabled=>_appearance.FaceRecognitionEnabled;
+    private static bool IsOptionalFaceRecipe(string type)=>type is "face-analysis-v1" or "face-regroup-v1" or FacePreviewRecipe or LegacyFacePreviewRecipe;
+
+    private void RetireDisabledFaceRecipesAtStartup()
+    {
+        if(FaceRecognitionEnabled)return;
+        var journal=new DurablePackageJournal(_database);
+        foreach(var job in journal.Pending().Where(job=>IsOptionalFaceRecipe(job.Type)))journal.Cancel(job.Key);
+    }
+    private async void FaceRecognitionOptions_Click(object sender,RoutedEventArgs e)
+    {
+        if(_shutdownStarted)return;
+        if(_manualFaceMutating)
+        {
+            FaceRecognitionOptionsMenuItem.IsChecked=FaceRecognitionEnabled;
+            return;
+        }
+        _appearance.FaceRecognitionEnabled=FaceRecognitionOptionsMenuItem.IsChecked;
+        SaveAppearance();
+        try
+        {
+            if(!FaceRecognitionEnabled)
+            {
+                if(_manualFaceReviewImages is not null)await CloseManualFaceReviewAsync();
+                if(IsFaceAttribute(_appearance.GalleryAttributeFilter))
+                {
+                    _appearance.GalleryAttributeFilter="None";_appearance.GalleryAttributeFilterInverted=false;SaveAppearance();
+                    await ApplyTagFilterAsync();
+                }
+                _visiblePreviewPending.Clear();
+                var journal=new DurablePackageJournal(_database);
+                foreach(var job in journal.Pending().Where(job=>IsOptionalFaceRecipe(job.Type)))
+                    await _scheduler.DeleteDurableTaskAsync(job.Key);
+            }
+            else
+            {
+                _facePreviewBackfillStarted=false;
+                _=AdmitFacePreviewBackfillAsync();
+                _=AdmitFaceRegroupAsync();
+            }
+            SyncGalleryAttributeFilterUi();
+            if(_peopleRegister is not null)await _peopleRegister.SetFaceFunctionsEnabledAsync(FaceRecognitionEnabled);
+            await RefreshFaceBadgesAsync();
+            await ApplyTagFilterAsync(preserveFaceAnchor:true);
+        }
+        catch(OperationCanceledException){}
+        catch(Exception ex){PCasaDiagnostics.Write("Face.Options",ex);}
+    }
     private bool _faceBadgeReadRunning,_faceBadgeReadDirty;
     private async Task RefreshFaceBadgesAsync()
     {
+        if(!FaceRecognitionEnabled)
+        {
+            BrowseSurface.SetFaceAnalysisIds(new HashSet<long>());
+            return;
+        }
         _faceBadgeReadDirty=true;
         if(_faceBadgeReadRunning||_shutdownStarted)return;
         _faceBadgeReadRunning=true;
@@ -25,7 +78,7 @@ public partial class MainWindow
             {
                 _faceBadgeReadDirty=false;
                 var ids=await _galleryCatalogReader.ReadAsync(token=>new FacePersonFilter(_database).AnalyzedImages(token));
-                if(!_shutdownStarted)BrowseSurface.SetFaceAnalysisIds(ids);
+                if(!_shutdownStarted)BrowseSurface.SetFaceAnalysisIds(FaceRecognitionEnabled?ids:new HashSet<long>());
             }while(_faceBadgeReadDirty&&!_shutdownStarted);
         }
         catch(OperationCanceledException){}
@@ -111,14 +164,14 @@ public partial class MainWindow
     private int _faceRegroupAdmissionRunning;
     private async Task AdmitFaceRegroupAsync()
     {
-        if(_shutdownStarted||_removingReviewFaces||(_viewerOpen&&FaceReviewActive)||Interlocked.Exchange(ref _faceRegroupAdmissionRunning,1)!=0)return;
+        if(!FaceRecognitionEnabled||_shutdownStarted||_removingReviewFaces||(_viewerOpen&&FaceReviewActive)||Interlocked.Exchange(ref _faceRegroupAdmissionRunning,1)!=0)return;
         try
         {
             var token=_backgroundLifetime?.Token??default;
             await Task.Run(()=>
             {
                 var regrouping=new FaceRegrouping(_database);
-                if((!regrouping.Needed()&&!regrouping.SuggestionsNeeded())||
+                if(!FaceRecognitionEnabled||(!regrouping.Needed()&&!regrouping.SuggestionsNeeded())||
                     _scheduler.HasActiveDurablePackageType("face-regroup-v1"))return;
                 var key="face:regroup:"+Guid.NewGuid().ToString("N");
                 var completion=_scheduler.EnqueueDurableRecipeAsync(key,"face-regroup-v1","{}",
@@ -155,7 +208,7 @@ public partial class MainWindow
 
     private async Task RecognizeSelectedFacesAsync(long[] images)
     {
-        if(_shutdownStarted||!_faceRuntimeAvailable)return;
+        if(_shutdownStarted||!FaceRecognitionEnabled||!_faceRuntimeAvailable||_manualFaceMutating)return;
         HashSet<long>? session=null;
         string? analysisKey=null;
         try
@@ -205,16 +258,23 @@ public partial class MainWindow
             PCasaDiagnostics.Write("Face.ManualReanalysis",ex);
             if(!_shutdownStarted)PcasaDialog.Show(this,ex.Message,"PCasa",MessageBoxButton.OK,MessageBoxImage.Error);
         }
-        finally{if(ReferenceEquals(session,_manualAnalysisScope))_manualAnalysisScope=null;}
+        finally
+        {
+            if(session is not null&&ReferenceEquals(session,_manualAnalysisScope))
+            {
+                ManualProgressTick(null,EventArgs.Empty);
+                _manualProgressTimer?.Stop();_manualAnalysisScope=null;
+            }
+        }
     }
 
     private async Task ShowReanalyzeFaceActionAsync(ContextMenu menu,MenuItem item,long[] images)
     {
-        if(!_faceRuntimeAvailable)return;
+        if(!FaceRecognitionEnabled||!_faceRuntimeAvailable)return;
         try
         {
             var eligible=await _galleryCatalogReader.ReadAsync(token=>_faceCatalog.HasEligibleSelection(images,token,allowDisabledFolder:true));
-            if(eligible&&!_shutdownStarted&&menu.Items.Contains(item))item.Visibility=Visibility.Visible;
+            if(eligible&&FaceRecognitionEnabled&&!_shutdownStarted&&menu.Items.Contains(item))item.Visibility=Visibility.Visible;
         }
         catch(OperationCanceledException){}
         catch(Exception ex){PCasaDiagnostics.Write("Face.ManualReanalysisMenu",ex);}

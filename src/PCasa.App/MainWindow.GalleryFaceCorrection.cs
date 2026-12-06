@@ -70,7 +70,7 @@ public partial class MainWindow
     private async Task CorrectGalleryFacesAsync(long[] images,long[] people,bool ignoredOnly=false,bool pendingOnly=false,bool allImages=false,
         bool reviewOnly=false,bool assignOnly=false)
     {
-        if(_shutdownStarted||(!allImages&&images.Length==0)||(!ignoredOnly&&people.Length==0&&allImages))return;
+        if(!FaceRecognitionEnabled||_shutdownStarted||(!allImages&&images.Length==0)||(!ignoredOnly&&people.Length==0&&allImages))return;
         // Person-directory review stays scoped. An explicit photo correction
         // shows every non-ignored face, even when opened from pending review.
         if(_peopleWorkspace&&_peopleRegister?.PendingOnly==true&&!ignoredOnly&&(allImages||reviewOnly||assignOnly))pendingOnly=true;

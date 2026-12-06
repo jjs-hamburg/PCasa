@@ -560,18 +560,19 @@
                     <MenuItem Header="{loc:Tr Key='Optionen'}" Margin="0,0,12,0" HorizontalAlignment="Left">
                         <MenuItem Header="{loc:Tr Key='Ordnermanager'}"
                                   Click="BrowseFolderManager_Click"/>
-                        <MenuItem x:Name="CardDavOptionsMenuItem" Header="CardDAV"
-                                  Click="CardDavOptions_Click"/>
-                        <MenuItem x:Name="GedcomOptionsMenuItem" Header="GEDCOM"
-                                  Click="GedcomOptions_Click"/>
+                        <Separator/>
                         <MenuItem Header="{loc:Tr Key='Sprache'}">
                             <MenuItem x:Name="LanguageGermanMenu" Header="{loc:Tr Key='Deutsch'}" Tag="de"
                                       IsCheckable="True" Click="AppearanceLanguage_Click"/>
                             <MenuItem x:Name="LanguageEnglishMenu" Header="{loc:Tr Key='Englisch'}" Tag="en"
                                       IsCheckable="True" Click="AppearanceLanguage_Click"/>
                         </MenuItem>
+                        <MenuItem x:Name="CardDavOptionsMenuItem" Header="CardDAV" Click="CardDavOptions_Click"/>
+                        <MenuItem x:Name="GedcomOptionsMenuItem" Header="GEDCOM" Click="GedcomOptions_Click"/>
+                        <MenuItem x:Name="FaceRecognitionOptionsMenuItem" Header="{loc:Tr Key='Gesichtserkennung'}"
+                                  IsCheckable="True" IsChecked="True" Click="FaceRecognitionOptions_Click"/>
                         <MenuItem x:Name="ExternalEditorsOptionsMenuItem"
-                                  Header="{loc:Tr Key='Externe Programme'}"
+                                  Header="{loc:Tr Key='Externe Bildbearbeitung'}"
                                   Click="ExternalEditorsOptions_Click"/>
                         <MenuItem Header="{loc:Tr Key='Teilen'}" Click="PhotoShareOptions_Click"/>
                         <MenuItem Header="{loc:Tr Key='GPX Import'}" Click="GpxOptions_Click"/>

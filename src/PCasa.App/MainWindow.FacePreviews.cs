@@ -66,7 +66,7 @@ public partial class MainWindow
 
     private async Task AdmitFacePreviewBackfillAsync()
     {
-        if(_facePreviewBackfillStarted||_shutdownStarted)return;
+        if(!FaceRecognitionEnabled||_facePreviewBackfillStarted||_shutdownStarted)return;
         _facePreviewBackfillStarted=true;
         try
         {
@@ -85,7 +85,7 @@ public partial class MainWindow
                 }
                 return missing.Order().ToArray();
             });
-            if(ids.Length==0||_shutdownStarted)return;
+            if(ids.Length==0||_shutdownStarted||!FaceRecognitionEnabled)return;
             await _scheduler.EnqueueDurableRecipeAsync("face:preview-backfill:"+Guid.NewGuid().ToString("N"),
                 FacePreviewRecipe,JsonSerializer.Serialize(ids),SchedulerPriority.Idle,SchedulerWorkKind.CatalogScan);
         }
@@ -95,7 +95,7 @@ public partial class MainWindow
 
     private void RequestVisibleFacePreviews(long[] images)
     {
-        if(_shutdownStarted)return;
+        if(_shutdownStarted||!FaceRecognitionEnabled)return;
         var now=DateTimeOffset.UtcNow;
         foreach(var id in images)
             if(!_visiblePreviewActive.Contains(id)&&(!_visiblePreviewRetry.TryGetValue(id,out var next)||next<=now))
@@ -108,7 +108,7 @@ public partial class MainWindow
         _visiblePreviewRunning=true;
         try
         {
-            while(!_shutdownStarted&&_visiblePreviewPending.Count>0)
+            while(FaceRecognitionEnabled&&!_shutdownStarted&&_visiblePreviewPending.Count>0)
             {
                 // Prioritize the most recently requested viewport. Only
                 // one small derived-preview package owns the read lane.
@@ -146,7 +146,7 @@ public partial class MainWindow
         finally
         {
             _visiblePreviewRunning=false;
-            if(!_shutdownStarted&&_visiblePreviewPending.Count>0)_=RunVisibleFacePreviewsAsync();
+            if(FaceRecognitionEnabled&&!_shutdownStarted&&_visiblePreviewPending.Count>0)_=RunVisibleFacePreviewsAsync();
         }
     }
 }

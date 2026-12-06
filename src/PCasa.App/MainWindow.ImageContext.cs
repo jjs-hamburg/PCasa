@@ -61,7 +61,7 @@ public partial class MainWindow
         var selectedSet = thumbnailIds.ToHashSet();
         if(thumbnailIds.Length>0)
             AddPhotoShareMenu(menu,thumbnailIds);
-        if (thumbnailIds.Length>0)
+        if (FaceRecognitionEnabled&&thumbnailIds.Length>0)
         {
             // A photo may belong to a person via its metadata tag but
             // contain a detected face assigned to somebody else. Explicit

@@ -98,6 +98,17 @@ internal sealed class PersonRegisterPanel : UserControl
     private long? _registerAnchor;
     private bool _emptyReview;
     public bool NamedOnly {get;set;}
+    public bool FaceFunctionsEnabled {get;set;}=true;
+    public async Task SetFaceFunctionsEnabledAsync(bool enabled)
+    {
+        FaceFunctionsEnabled=enabled;
+        if(!enabled&&(_ignoredPeopleOnly||PendingOnly||_letter=="?"))
+        {
+            _ignoredPeopleOnly=false;PendingOnly=false;_letter=null;
+            ClearTransient();SelectionChanged?.Invoke();
+        }
+        await RefreshAsync();
+    }
     public long? ReviewPersonId=>_reviewSelection.Count==0?null:_reviewSelection.First();
     public IReadOnlyCollection<long> ReviewSelection=>_reviewSelection;
     public bool ReviewActive=>_embedded&&_reviewSelection.Count>0;
@@ -349,6 +360,7 @@ internal sealed class PersonRegisterPanel : UserControl
             recovery.Items.Add(ignored);
             if(!embedded)recovery.Items.Add(ignoredFaces);
             ContextMenu=recovery;
+            ContextMenuOpening+=(_,e)=>{if(!FaceFunctionsEnabled)e.Handled=true;};
         }
         header.Children.Add(order);
         header.Children.Add(_alphabet);
@@ -878,7 +890,9 @@ internal sealed class PersonRegisterPanel : UserControl
                         menu.Items.Add(merge);
                     }
                     var reviewMenu=new MenuItem{Header=UiLanguage.T(PendingOnly?"Zuordnung bestätigen":"Gesichter korrigieren")};
-                    reviewMenu.Click+=(_,_)=>ReviewRequested?.Invoke(person.PersonId);menu.Items.Add(reviewMenu);
+                    reviewMenu.Click+=(_,_)=>{if(FaceFunctionsEnabled)ReviewRequested?.Invoke(person.PersonId);};
+                    menu.Opened+=(_,_)=>reviewMenu.Visibility=FaceFunctionsEnabled?Visibility.Visible:Visibility.Collapsed;
+                    menu.Items.Add(reviewMenu);
                 }
                 if(!review&&person.Tag is null && person.ImageId!=0)
                 {
@@ -891,7 +905,7 @@ internal sealed class PersonRegisterPanel : UserControl
                 if(review&&_letter=="?"&&person.FaceId!=0&&person.ImageId!=0)
                 {
                     var notFace=new MenuItem{Header=UiLanguage.T("Kein Gesicht")};
-                    notFace.Click+=async (_,_)=>await CommitGroupAsync((o,t)=>o.Ignore(new[]{new FacePersonOperations.Selection(person.FaceId,person.PersonId,person.State)},t),null);
+                    notFace.Click+=async (_,_)=>await CommitGroupAsync((o,t)=>o.DeleteObservations(new[]{new FacePersonOperations.Selection(person.FaceId,person.PersonId,person.State)},t),null);
                     menu.Items.Add(notFace);
                 }
                 if(review&&_letter=="?")

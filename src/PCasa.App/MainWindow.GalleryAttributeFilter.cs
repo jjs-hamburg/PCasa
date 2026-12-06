@@ -16,7 +16,7 @@ public partial class MainWindow
         !_peopleWorkspace&&_personFilterIds.Count>0 ? "People" :
         DateFilterActive ? "Date" :
         _appearance.GalleryAttributeFilter is "Gps" or "Tags" or "Raw" or "Video" or "ImportError" or "Faces" or "FacesUnknown" or "FacesPending" or "FacesIgnored"
-            ? _appearance.GalleryAttributeFilter : "None";
+            ? (!FaceRecognitionEnabled&&IsFaceAttribute(_appearance.GalleryAttributeFilter)?"None":_appearance.GalleryAttributeFilter) : "None";
 
     private bool AttributeFilterActive => _peopleWorkspace || CurrentAttributeFilter != "None";
 
@@ -63,7 +63,10 @@ public partial class MainWindow
         GalleryAttributeFacesUnknownMenu.IsChecked = filter == "FacesUnknown";
         GalleryAttributeFacesPendingMenu.IsChecked = filter == "FacesPending";
         GalleryAttributeFacesIgnoredMenu.IsChecked = filter == "FacesIgnored";
-        GalleryAttributeResumeFacesMenu.IsEnabled=!_peopleWorkspace&&IsFaceAttribute(filter)&&!inverse;
+        GalleryAttributeResumeFacesMenu.IsEnabled=FaceRecognitionEnabled&&!_peopleWorkspace&&IsFaceAttribute(filter)&&!inverse;
+        foreach(var item in new[]{GalleryAttributeFacesMenu,GalleryAttributeFacesUnknownMenu,
+            GalleryAttributeFacesPendingMenu,GalleryAttributeFacesIgnoredMenu,GalleryAttributeResumeFacesMenu})
+            item.Visibility=FaceRecognitionEnabled?Visibility.Visible:Visibility.Collapsed;
         GalleryAttributeRawMenu.IsChecked = filter == "Raw";
         GalleryAttributeImportErrorMenu.IsChecked = filter == "ImportError";
         GalleryAttributeVideoMenu.IsChecked = filter == "Video" && !inverse;
@@ -90,6 +93,7 @@ public partial class MainWindow
     private async void GalleryAttributeFilterOption_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not MenuItem { Tag: string choice }) return;
+        if(!FaceRecognitionEnabled&&(IsFaceAttribute(choice)||choice=="ResumeFaces"))return;
         if(choice=="ResumeFaces")
         {
             if(!_peopleWorkspace&&IsFaceAttribute(CurrentAttributeFilter)&&!_appearance.GalleryAttributeFilterInverted)
@@ -102,12 +106,16 @@ public partial class MainWindow
         }
         if (choice == "People")
         {
+            if(_manualFaceMutating)return;
+            if(_manualFaceReviewImages is not null)await CloseManualFaceReviewAsync();
             await OpenGalleryPersonFilterAsync();
             SyncGalleryAttributeFilterUi();
             return;
         }
         if (choice == "Date")
         {
+            if(_manualFaceMutating)return;
+            if(_manualFaceReviewImages is not null)await CloseManualFaceReviewAsync();
             await OpenGalleryDateFilterAsync();
             return;
         }

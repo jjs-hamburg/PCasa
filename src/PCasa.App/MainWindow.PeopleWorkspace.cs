@@ -85,6 +85,7 @@ public partial class MainWindow
         if(_peopleRegister is not null)return;
         _peopleRegister=new PersonRegisterPanel(_database,Array.Empty<long>(),_appearance.PersonIndexByFamilyName,
             this,groupWrite:RunPersonGroupMutationAsync,registryOnly:true,embedded:true);
+        _peopleRegister.FaceFunctionsEnabled=FaceRecognitionEnabled;
         _peopleRegister.RequestFacePreviews=RequestVisibleFacePreviews;
         _peopleRegister.SetReviewSort(_appearance.FaceReviewSort,_appearance.FaceReviewDescending);
         _peopleRegister.ReviewSortChanged+=(sort,descending)=>{
@@ -162,8 +163,8 @@ public partial class MainWindow
         }
     }
 
-    private bool FaceReviewActive=>_peopleWorkspace&&_peopleRegister?.ReviewActive==true;
-    private bool EmptyFaceReview=>_peopleWorkspace&&_peopleRegister?.EmptyReview==true;
+    private bool FaceReviewActive=>FaceRecognitionEnabled&&_peopleWorkspace&&_peopleRegister?.ReviewActive==true;
+    private bool EmptyFaceReview=>FaceRecognitionEnabled&&_peopleWorkspace&&_peopleRegister?.EmptyReview==true;
     private bool ReviewGalleryReadOnly=>FaceReviewActive||EmptyFaceReview||
         (_peopleWorkspace&&PeopleRegisterVisible&&_peopleRegister?.ActiveLetter=="?"&&_peopleRegister.RegistryTab!=2);
     private bool _removingReviewFaces;
