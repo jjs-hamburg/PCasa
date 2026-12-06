@@ -699,19 +699,20 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
             check.Parameters.AddWithValue("$id",ticket.ImageId);
             existing=Convert.ToInt32(check.ExecuteScalar())!=0;
         }
-        int removedFaces=0,removedTags=0;
+        int removedFaces=0;
         if(manual)
         {
             // Explicit recognition is a fresh start, not reconciliation.
             // Inference and source validation already succeeded. All old
-            // observations, rejection/similarity receipts, vector buckets
-            // and exclusive tag edits are replaced in this SAME transaction.
+            // observations, rejection/similarity receipts and vector buckets
+            // are replaced in this SAME transaction. Tag projection, durable
+            // tag intents and provenance are NOT changed by recognition.
             ReadPeople();
             using var reset=db.CreateCommand();reset.Transaction=tx;
             reset.CommandText="DELETE FROM face_observations WHERE image_id=$id";
             reset.Parameters.AddWithValue("$id",ticket.ImageId);
             removedFaces=reset.ExecuteNonQuery();
-            removedTags=FacePersonOperations.RemoveExclusivelyGeneratedTagsForReset(db,tx,ticket.ImageId,token);
+            // Keep exclusive/manual provenance for the later explicit decision.
         }
         else if(existing&&ticket.ReanalysisRevision!=0)
         {
@@ -815,7 +816,7 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
         token.ThrowIfCancellationRequested();
         tx.Commit();
         if(manual)PCasaDiagnostics.WriteMessage("Face.ExplicitReset",
-            $"ImageId={ticket.ImageId}; removedFaces={removedFaces}; newFaces={observations.Count}; removedGeneratedTags={removedTags}; request={ticket.ManualRequestedUtc}");
+            $"ImageId={ticket.ImageId}; removedFaces={removedFaces}; newFaces={observations.Count}; tagChanges=0; request={ticket.ManualRequestedUtc}");
         database.NotifyFaceMembershipCommitted(affectedPeople.ToArray());
         return true;
     }

@@ -102,6 +102,18 @@ internal static class ManualFaceReviewFlow
             var selected=(MainWindow.ManualFaceReviewRow[])type.GetMethod("DecisionRows",flags)!.Invoke(main,new object[]{assign})!;
             if(selected.Length!=2||!selected.Contains(rows[0])||!selected.Contains(rows[1])||!assign.IsEnabled)
                 throw new Exception("Shared action does not target selected faces.");
+            var groupedList=(FaceReviewListBox)list;
+            groupedList.SelectFaceGroup(0,2,false,false);
+            if(list.SelectedItems.Count!=2||!list.SelectedItems.Contains(rows[0])||!list.SelectedItems.Contains(rows[2]))
+                throw new Exception("Group header did not select the whole identity.");
+            groupedList.SelectFaceGroup(2,1,true,false);
+            if(list.SelectedItems.Count!=3)throw new Exception("Ctrl group selection did not extend selection.");
+            list.SelectedItems.Remove(rows[2]);
+            if(list.SelectedItems.Count!=2||list.SelectedItems.Contains(rows[2]))
+                throw new Exception("Individual deselection within a group failed.");
+            groupedList.SelectFaceGroup(2,1,true,false);
+            if(list.SelectedItems.Count!=1||!list.SelectedItems.Contains(rows[0]))
+                throw new Exception("Ctrl group selection did not toggle whole group.");
             list.SelectAll();
             if(list.SelectedItems.Count!=3)throw new Exception("Select all must include all faces.");
             if(!fileSelection.SetEquals(new[]{42L}))

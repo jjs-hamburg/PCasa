@@ -1899,7 +1899,7 @@
                                     </WrapPanel>
                                     <TextBlock x:Name="ManualFaceSelectionCount" VerticalAlignment="Center"/>
                                 </DockPanel>
-                                <ListBox x:Name="ManualFaceReviewList" SelectionMode="Extended" Tag="{Binding Value, ElementName=ManualFaceSizeSlider}"
+                                <controls:FaceReviewListBox x:Name="ManualFaceReviewList" SelectionMode="Extended" Tag="{Binding Value, ElementName=ManualFaceSizeSlider}"
                                          SelectionChanged="ManualFaceReviewList_SelectionChanged"
                                          ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Auto"
                                          ScrollViewer.CanContentScroll="True" VirtualizingPanel.IsVirtualizing="True">
@@ -1935,12 +1935,22 @@
                                     <ListBox.ItemTemplate>
                                         <DataTemplate>
                                             <DockPanel Tag="{Binding}" PreviewMouseLeftButtonDown="ManualFaceTile_PreviewMouseLeftButtonDown">
-                                                <TextBlock DockPanel.Dock="Bottom" Text="{Binding Label}" TextAlignment="Center" TextTrimming="CharacterEllipsis" FontSize="11" Margin="0,3,0,0"/>
+                                                <TextBlock DockPanel.Dock="Bottom" Text="{Binding Label}" TextAlignment="Center" TextTrimming="CharacterEllipsis" FontSize="11" Margin="0,3,0,0">
+                                                    <TextBlock.Style>
+                                                        <Style TargetType="TextBlock">
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding Grouped}" Value="True">
+                                                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </TextBlock.Style>
+                                                </TextBlock>
                                                 <Image Stretch="Uniform" Loaded="ManualFacePreview_Loaded" DataContextChanged="ManualFacePreview_DataContextChanged" Unloaded="ManualFacePreview_Unloaded"/>
                                             </DockPanel>
                                         </DataTemplate>
                                     </ListBox.ItemTemplate>
-                                </ListBox>
+                                </controls:FaceReviewListBox>
                             </DockPanel>
                         </Border>
                     </Grid>

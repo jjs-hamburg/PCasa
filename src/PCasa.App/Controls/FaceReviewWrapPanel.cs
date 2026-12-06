@@ -2,10 +2,14 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Media;
+using System.Windows.Input;
+using System.Globalization;
+using PCasa.App.Services;
 
 namespace PCasa.App.Controls;
 
-// Flat, fixed-cell, pixel-scrolled virtual gallery. The native ListBox owns
+// Fixed-cell, pixel-scrolled virtual gallery with optional group headers.
+ // The native ListBox owns
 // selection (including unrealized cells). Only viewport rows and one margin
 // are realized, regardless of the number of observations in the selection.
 public sealed class FaceReviewWrapPanel : VirtualizingPanel, IScrollInfo
@@ -18,13 +22,30 @@ public sealed class FaceReviewWrapPanel : VirtualizingPanel, IScrollInfo
     private double _cellWidth=144,_cellHeight=166;
     private int _columns=1;
     private int[]? _groupSlots;
+    private int[]? _groupIndex;
+    private sealed record GroupSpan(int Start,int End,string Name);
+    private GroupSpan[] _groups=[];
+    private const double HeaderHeight=28,GroupGap=6;
+    private FaceReviewListBox? _selectionOwner;
+
+    public FaceReviewWrapPanel()
+    {
+        Unloaded+=(_,_)=>ObserveSelection(null);
+    }
+    private void ObserveSelection(FaceReviewListBox? owner)
+    {
+        if(ReferenceEquals(owner,_selectionOwner))return;
+        if(_selectionOwner is not null)_selectionOwner.SelectionChanged-=OwnerSelectionChanged;
+        _selectionOwner=owner;
+        if(owner is not null)owner.SelectionChanged+=OwnerSelectionChanged;
+    }
+    private void OwnerSelectionChanged(object sender,SelectionChangedEventArgs e)=>InvalidateVisual();
     private int _layoutCount=-1,_layoutColumns;
     private bool _layoutGrouped;
 
     // Preserve the single flat ListBox selection and its virtualization.
-    // Known identity runs start on a fresh row and finish before the next
-    // group. Single observations may share rows: do not waste a row per
-    // ungrouped face. Slots are strictly ascending and cached across scrolls.
+    // Each distinct group starts on a fresh row, including singleton
+    // unknown identities. Null person IDs are never combined.
     private static int[] BuildGroupedSlots(long?[] identities,int columns)
     {
         var slots=new int[identities.Length];
@@ -34,10 +55,9 @@ public sealed class FaceReviewWrapPanel : VirtualizingPanel, IScrollInfo
             int end=i+1;
             if(identities[i].HasValue)
                 while(end<identities.Length&&identities[end]==identities[i])end++;
-            bool multiple=end-i>1;
-            if(multiple&&slot%columns!=0)slot+=columns-slot%columns;
+            if(slot%columns!=0)slot+=columns-slot%columns;
             for(;i<end;i++)slots[i]=slot++;
-            if(multiple&&slot%columns!=0)slot+=columns-slot%columns;
+            if(slot%columns!=0)slot+=columns-slot%columns;
         }
         return slots;
     }
@@ -46,15 +66,93 @@ public sealed class FaceReviewWrapPanel : VirtualizingPanel, IScrollInfo
         bool grouped=count>0&&owner.Items[0] is MainWindow.ManualFaceReviewRow{Grouped:true};
         if(_layoutCount==count&&_layoutColumns==_columns&&_layoutGrouped==grouped)return;
         _layoutCount=count;_layoutColumns=_columns;_layoutGrouped=grouped;
-        _groupSlots=grouped?BuildGroupedSlots(owner.Items.Cast<object>().Select(item=>
-            item is MainWindow.ManualFaceReviewRow row?row.Face.PersonId:null).ToArray(),_columns):null;
+        if(!grouped){_groupSlots=null;_groupIndex=null;_groups=[];return;}
+        var rows=owner.Items.Cast<MainWindow.ManualFaceReviewRow>().ToArray();
+        _groupSlots=BuildGroupedSlots(rows.Select(row=>row.Face.PersonId).ToArray(),_columns);
+        _groupIndex=new int[count];
+        var groups=new List<GroupSpan>();
+        for(int start=0;start<count;)
+        {
+            int end=start+1;
+            var id=rows[start].Face.PersonId;
+            if(id.HasValue)while(end<count&&rows[end].Face.PersonId==id)end++;
+            for(int i=start;i<end;i++)_groupIndex[i]=groups.Count;
+            groups.Add(new GroupSpan(start,end,rows[start].Name));
+            start=end;
+        }
+        _groups=groups.ToArray();
     }
     private int Slot(int index)=>_groupSlots is not null&&index>=0&&index<_groupSlots.Length?_groupSlots[index]:index;
-    private int FirstIndexAtSlot(int slot,int count)
+    private double ItemTop(int index)=>Slot(index)/_columns*_cellHeight+
+        (_groupIndex is not null?(_groupIndex[index]+1)*HeaderHeight+_groupIndex[index]*GroupGap:0);
+    private double GroupTop(GroupSpan g)=>ItemTop(g.Start)-HeaderHeight;
+    private double GroupBottom(GroupSpan g)=>ItemTop(g.End-1)+_cellHeight;
+    private int FirstIndexAtHeight(double height,int count)
     {
-        if(_groupSlots is null)return Math.Clamp(slot,0,count);
-        int found=Array.BinarySearch(_groupSlots,slot);
-        return found>=0?found:~found;
+        int lo=0,hi=count;
+        while(lo<hi)
+        {
+            int mid=lo+(hi-lo)/2;
+            if(ItemTop(mid)<height)lo=mid+1;else hi=mid;
+        }
+        return lo;
+    }
+
+    protected override void OnRender(DrawingContext dc)
+    {
+        base.OnRender(dc);
+        if(_groups.Length==0||_selectionOwner is not { } list||_width<12)return;
+        // Header and outline occupy only the visible viewport; no extra
+        // ListBox items or off-screen WPF containers are created.
+        var textBrush=TryFindResource("PcasaTextBrush") as Brush??SystemColors.ControlTextBrush;
+        var divider=TryFindResource("PcasaDividerBrush") as Brush??SystemColors.ControlDarkBrush;
+        var outline=new Pen(divider,1);
+        dc.PushClip(new RectangleGeometry(new Rect(0,0,_width,_viewport)));
+        foreach(var g in _groups)
+        {
+            double top=GroupTop(g)-_offset,bottom=GroupBottom(g)-_offset;
+            if(bottom<0)continue;
+            if(top>_viewport)break;
+            dc.DrawRoundedRectangle(Brushes.Transparent,outline,new Rect(1,top,_width-2,bottom-top),4,4);
+            if(top+HeaderHeight<0)continue;
+            dc.DrawRectangle(Brushes.Transparent,null,new Rect(2,top,_width-4,HeaderHeight));
+            var label=UiLanguage.Format("{0} ({1:N0})",g.Name,g.End-g.Start);
+            var ft=new FormattedText(label,CultureInfo.CurrentUICulture,FlowDirection.LeftToRight,
+                new Typeface("Segoe UI"),12,textBrush,VisualTreeHelper.GetDpi(this).PixelsPerDip)
+                {MaxTextWidth=Math.Max(1,_width-42),MaxLineCount=1,Trimming=TextTrimming.CharacterEllipsis};
+            dc.DrawText(ft,new Point(9,top+(HeaderHeight-ft.Height)/2));
+            int selected=0;
+            for(int i=g.Start;i<g.End;i++)if(list.SelectedItems.Contains(list.Items[i]))selected++;
+            var check=new Rect(_width-23,top+(HeaderHeight-14)/2,14,14);
+            dc.DrawRectangle(null,new Pen(textBrush,1),check);
+            if(selected>0)
+            {
+                var mark=new FormattedText(selected==g.End-g.Start?"✓":"–",CultureInfo.CurrentUICulture,
+                    FlowDirection.LeftToRight,new Typeface("Segoe UI"),12,textBrush,VisualTreeHelper.GetDpi(this).PixelsPerDip);
+                dc.DrawText(mark,new Point(check.X+(check.Width-mark.Width)/2,check.Y+(check.Height-mark.Height)/2));
+            }
+        }
+        dc.Pop();
+    }
+
+    protected override void OnPreviewMouseLeftButtonDown(MouseButtonEventArgs e)
+    {
+        if(_selectionOwner is { } list&&_groups.Length>0)
+        {
+            double y=e.GetPosition(this).Y+_offset;
+            foreach(var g in _groups)
+            {
+                double top=GroupTop(g);
+                if(y<top)break;
+                if(y>=top+HeaderHeight)continue;
+                list.SelectFaceGroup(g.Start,g.End-g.Start,
+                    (Keyboard.Modifiers&ModifierKeys.Control)!=0,
+                    (Keyboard.Modifiers&ModifierKeys.Shift)!=0);
+                e.Handled=true;
+                return;
+            }
+        }
+        base.OnPreviewMouseLeftButtonDown(e);
     }
     public bool CanVerticallyScroll {get;set;}=true;
     public bool CanHorizontallyScroll {get;set;}
@@ -75,14 +173,16 @@ public sealed class FaceReviewWrapPanel : VirtualizingPanel, IScrollInfo
         var cell=Math.Clamp(double.IsFinite(TileSize)?TileSize:132,64,300);
         _cellWidth=Math.Min(width,cell+12);_cellHeight=cell+34;
         _columns=Math.Max(1,(int)Math.Floor(width/_cellWidth));
+        ObserveSelection(owner as FaceReviewListBox);
         EnsureGroupSlots(owner,count);
-        double extent=count==0?0:((Slot(count-1)/_columns)+1)*_cellHeight;
+        double extent=count==0?0:ItemTop(count-1)+_cellHeight+(_groups.Length>0?GroupGap:0);
         double offset=Math.Clamp(_offset,0,Math.Max(0,extent-height));
         bool changed=_width!=width||_viewport!=height||_extent!=extent||_offset!=offset;
         _width=width;_viewport=height;_extent=extent;_offset=offset;
         if(changed)ScrollOwner?.InvalidateScrollInfo();
-        int first=FirstIndexAtSlot(Math.Max(0,((int)Math.Floor(_offset/_cellHeight)-1)*_columns),count);
-        int end=FirstIndexAtSlot(((int)Math.Ceiling((_offset+height)/_cellHeight)+1)*_columns,count);
+        int first=FirstIndexAtHeight(Math.Max(0,_offset-_cellHeight),count);
+        int end=FirstIndexAtHeight(_offset+height+_cellHeight,count);
+        InvalidateVisual();
         // WPF connects the generator lazily on the FIRST access to
         // InternalChildren. Capture the collection before the generator;
         // otherwise the initial layout retains a null generator reference.
@@ -129,14 +229,14 @@ public sealed class FaceReviewWrapPanel : VirtualizingPanel, IScrollInfo
             if(index<0)continue;
             int slot=Slot(index);
             children[i].Arrange(new Rect((slot%_columns)*_cellWidth,
-                (slot/_columns)*_cellHeight-_offset,_cellWidth,_cellHeight));
+                ItemTop(index)-_offset,_cellWidth,_cellHeight));
         }
         return finalSize;
     }
     protected override void OnItemsChanged(object sender,ItemsChangedEventArgs args)
     {
         base.OnItemsChanged(sender,args);
-        _layoutCount=-1;_groupSlots=null;
+        _layoutCount=-1;_groupSlots=null;_groupIndex=null;_groups=[];
         if(args.Action==System.Collections.Specialized.NotifyCollectionChangedAction.Reset)
         {
             if(InternalChildren.Count>0)RemoveInternalChildRange(0,InternalChildren.Count);
@@ -154,7 +254,8 @@ public sealed class FaceReviewWrapPanel : VirtualizingPanel, IScrollInfo
     }
     protected override void BringIndexIntoView(int index)
     {
-        double top=(Slot(index)/_columns)*_cellHeight;
+        if(index<0||index>=_layoutCount)return;
+        double top=ItemTop(index);
         if(top<_offset)SetVerticalOffset(top);
         else if(top+_cellHeight>_offset+_viewport)SetVerticalOffset(top+_cellHeight-_viewport);
     }
@@ -167,7 +268,7 @@ public sealed class FaceReviewWrapPanel : VirtualizingPanel, IScrollInfo
         if(index<0)return rectangle;
         BringIndexIntoView(index);
         int slot=Slot(index);
-        return new Rect((slot%_columns)*_cellWidth,(slot/_columns)*_cellHeight-_offset,_cellWidth,_cellHeight);
+        return new Rect((slot%_columns)*_cellWidth,ItemTop(index)-_offset,_cellWidth,_cellHeight);
     }
     public void SetVerticalOffset(double offset)
     {
@@ -189,4 +290,21 @@ public sealed class FaceReviewWrapPanel : VirtualizingPanel, IScrollInfo
     public void MouseWheelRight(){}
     public void PageLeft(){}
     public void PageRight(){}
+}
+
+// The group header changes the same native Extended selection atomically.
+// No separate selection store: STRG-click on any individual tile still
+// uses the normal WPF behavior, and actions read SelectedItems as before.
+public sealed class FaceReviewListBox : ListBox
+{
+    public void SelectFaceGroup(int start,int count,bool control,bool shift)
+    {
+        if(start<0||count<=0||start+count>Items.Count||!IsEnabled)return;
+        var group=Enumerable.Range(start,count).Select(i=>Items[i]).ToArray();
+        var selection=control||shift?SelectedItems.Cast<object>().ToHashSet():new HashSet<object>();
+        bool remove=control&&group.All(selection.Contains);
+        foreach(var item in group)
+            if(remove)selection.Remove(item);else selection.Add(item);
+        SetSelectedItems(selection);
+    }
 }

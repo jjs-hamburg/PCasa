@@ -891,7 +891,9 @@ public partial class MainWindow
 
     private void StartPendingTagDrain()
     {
-        if (_shutdownStarted || Dispatcher.HasShutdownStarted ||
+        // Do not admit automatic P0 follow-up in front of its parent
+        // analysis. Explicit tag edits still keep their own P0 path.
+        if (_shutdownStarted || Dispatcher.HasShutdownStarted || FaceAnalysisInProgress ||
             _scheduler.Snapshot().Any(job => job.Key.StartsWith("direct:tags:", StringComparison.Ordinal) &&
                 job.State is SchedulerJobState.Queued or SchedulerJobState.Running or SchedulerJobState.YieldRequested)) return;
         var parked = _originalWriteFailures.Unresolved()

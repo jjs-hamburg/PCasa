@@ -165,9 +165,13 @@ public partial class MainWindow
     }
 
     private int _faceRegroupAdmissionRunning;
+    private int _faceAnalysisAdmissions;
+    private bool FaceAnalysisInProgress=>Volatile.Read(ref _faceAnalysisAdmissions)>0||
+        _scheduler.Snapshot().Any(j=>j.Key.StartsWith("face:analysis:",StringComparison.Ordinal)&&!j.Paused&&
+            j.State is SchedulerJobState.Queued or SchedulerJobState.Running or SchedulerJobState.YieldRequested);
     private async Task AdmitFaceRegroupAsync()
     {
-        if(!FaceRecognitionEnabled||_shutdownStarted||_removingReviewFaces||(_viewerOpen&&FaceReviewActive)||Interlocked.Exchange(ref _faceRegroupAdmissionRunning,1)!=0)return;
+        if(!FaceRecognitionEnabled||_shutdownStarted||FaceAnalysisInProgress||_removingReviewFaces||(_viewerOpen&&FaceReviewActive)||Interlocked.Exchange(ref _faceRegroupAdmissionRunning,1)!=0)return;
         try
         {
             var token=_backgroundLifetime?.Token??default;
@@ -217,6 +221,7 @@ public partial class MainWindow
         // The review and the durable recipe share the same admission
         // timestamp. An old observation may not enter the new review.
         var requestedUtc=DateTime.UtcNow.ToString("O");
+        Interlocked.Increment(ref _faceAnalysisAdmissions);
         try
         {
             // Admit P0 before awaiting any gallery/query/preview presentation.
@@ -266,9 +271,9 @@ public partial class MainWindow
         }
         finally
         {
-            // Even a partly completed/cancelled batch can have committed
-            // removals. The existing durable tag writer owns original I/O.
-            if(!_shutdownStarted)StartPendingTagDrain();
+            Interlocked.Decrement(ref _faceAnalysisAdmissions);
+            // Follow-up is admitted after the analysis, even on cancellation.
+            if(!_shutdownStarted)SchedulePersonGroupFollowUp();
             if(session is not null&&ReferenceEquals(session,_manualAnalysisScope))
             {
                 ManualProgressTick(null,EventArgs.Empty);
@@ -307,7 +312,11 @@ public partial class MainWindow
             if(!Dispatcher.HasShutdownStarted)
             {
                 EndVisibleManualOperation(key);
-                if(!_shutdownStarted)await RefreshFaceBadgesAsync();
+                if(!_shutdownStarted)
+                {
+                    await RefreshFaceBadgesAsync();
+                    SchedulePersonGroupFollowUp();
+                }
             }
         }
     }

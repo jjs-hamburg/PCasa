@@ -139,6 +139,10 @@ internal static class FaceReanalysisTests
         var unrelated=ops.ImageFaces(3).Single();
         Exec($"INSERT INTO face_rejected_assignments(face_id,person_id) VALUES({old[0].Id},{manual})");
         Exec($"INSERT INTO face_external_links(person_id,provider,source_key,external_id) VALUES({generated},'gedcom','tree','I1')");
+        // Fixture: original writes for the existing keywords are already
+        // complete. Any new pending row must result from the next decision,
+        // never from recognition or an identical reconfirmation.
+        Exec("DELETE FROM pending_tag_edits WHERE image_id=1");
         var oldGeneration=Text("SELECT generation FROM face_explicit_reset_generation WHERE image_id=1");
         var request=DateTime.UtcNow.ToString("O");
         var ticket=Ticket(1,request);
@@ -166,13 +170,12 @@ internal static class FaceReanalysisTests
             Scalar($"SELECT COUNT(*) FROM face_vector_buckets WHERE face_id IN ({string.Join(",",old.Select(f=>f.Id))})")==0,
             "Old rejection and vector receipts cascade");
         var words=tags.GetKeywordsForSelection(new[]{1L})[1];
-        Check(words.SetEquals(new[]{"Legacy person","Manual person","Scenery"})&&
-            tags.PendingEditsForImage(1).Any(x=>x.Tag=="Generated person"&&!x.Present)&&
-            !tags.PendingEditsForImage(1).Any(x=>!x.Present&&x.Tag!="Generated person"),
-            "Only exclusive face-origin keyword gets a durable removal");
-        Check(Scalar("SELECT COUNT(*) FROM face_generated_tags WHERE image_id=1")==0&&
+        Check(words.SetEquals(new[]{"Legacy person","Manual person","Generated person","Scenery"})&&
+            tags.PendingEditsForImage(1).Count==0,
+            "Recognition alone must not change any keyword or create a write intent");
+        Check(Scalar("SELECT COUNT(*) FROM face_generated_tags WHERE image_id=1")==1&&
             Scalar("SELECT COUNT(*) FROM face_manual_tags WHERE image_id=1 AND tag_key='MANUAL PERSON'")==1,
-            "Old face provenance retired; manual provenance preserved");
+            "Both exclusive face and manual provenance survive the reset");
         Check(ops.ImageFaces(2).Single()==reference&&ops.ImageFaces(3).Single()==unrelated&&
             ops.FindRegistered("Generated person")==generated&&
             Scalar($"SELECT COUNT(*) FROM face_external_links WHERE person_id={generated}")==1,
@@ -181,11 +184,45 @@ internal static class FaceReanalysisTests
         Check(generation.Length>0&&generation!=oldGeneration,"Explicit reset gets a fresh crop generation");
         Check(catalog.TryBegin(1,request,true) is null&&!catalog.TryComplete(ticket,"test",pixels,detected),
             "Interrupted job replay cannot reset a committed image again");
+        // Confirm the same exclusive name and finish all four faces.
+        // Neither the intermediate nor the final decision may remove and
+        // recreate the existing keyword.
+        ops.Assign(new[]{Sel(fresh[0])},generated);
+        ops.Assign(new[]{Sel(fresh[1])},manual);
+        ops.Assign(new[]{Sel(fresh[2])},legacy);
+        ops.Ignore(new[]{Sel(fresh[3])});
+        Check(tags.GetKeywordsForSelection(new[]{1L})[1].SetEquals(words)&&
+            tags.PendingEditsForImage(1).Count==0&&
+            Scalar("SELECT COUNT(*) FROM face_generated_tags WHERE image_id=1")==1,
+            "Identical reassignment must produce zero source writes and retain exclusive provenance");
+
+        Check(catalog.TryComplete(Ticket(1,DateTime.UtcNow.ToString("O")),"test",pixels,detected),
+            "Second reset");
+        var changed=ops.ImageFaces(1).ToArray();
+        var replacement=ops.Register("Replacement person");
+        ops.Assign(new[]{Sel(changed[0])},replacement);
+        Check(tags.GetKeywordsForSelection(new[]{1L})[1].Contains("Generated person")&&
+            !tags.PendingEditsForImage(1).Any(x=>!x.Present),
+            "A partial decision cannot remove an old tag while other faces are unresolved");
+        ops.Assign(new[]{Sel(changed[1])},manual);
+        ops.Assign(new[]{Sel(changed[2])},legacy);
+        ops.DeleteObservations(new[]{Sel(changed[3])});
+        var after=tags.GetKeywordsForSelection(new[]{1L})[1];
+        var intents=tags.PendingEditsForImage(1);
+        Check(after.SetEquals(new[]{"Legacy person","Manual person","Replacement person","Scenery"})&&
+            intents.Count==2&&intents.Any(x=>x.Tag=="Generated person"&&!x.Present)&&
+            intents.Any(x=>x.Tag=="Replacement person"&&x.Present),
+            "Final decision queues only the actual old/new keyword difference");
+        Check(Scalar("SELECT COUNT(*) FROM face_generated_tags WHERE image_id=1 AND tag_key='REPLACEMENT PERSON'")==1&&
+            Scalar("SELECT COUNT(*) FROM face_generated_tags WHERE image_id=1 AND tag_key='GENERATED PERSON'")==0,
+            "Reconciliation retains only current exclusive ownership");
+
         Check(catalog.TryComplete(Ticket(1,DateTime.UtcNow.ToString("O")),"test",pixels,Array.Empty<FaceCatalogRepository.Observation>()),
             "Successful zero-face result also replaces previous recognition");
-        Check(ops.ImageFaces(1).Count==0&&tags.GetKeywordsForSelection(new[]{1L})[1].SetEquals(words)&&
+        Check(ops.ImageFaces(1).Count==0&&tags.GetKeywordsForSelection(new[]{1L})[1].SetEquals(after)&&
+            tags.PendingEditsForImage(1).SequenceEqual(intents)&&
             Scalar("SELECT COUNT(*) FROM face_analysis WHERE image_id=1")==1,
-            "Zero-face receipt retained without deleting independent tags");
+            "Zero-face recognition leaves all keywords and pending intents unchanged");
     }
     private static void Check(bool condition,string reason)
     {

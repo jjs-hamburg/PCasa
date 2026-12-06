@@ -533,6 +533,15 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
         // Legacy provenance is unknown: explicit correction authorizes removal
         // of the formerly assigned keyword, unless a manual intent is recorded.
         var previousTags=new HashSet<(long Image,string Key,string Tag)>();
+        // Capture the image scope before a delete can erase the final face.
+        var decisionImages=new HashSet<long>();
+        if(tagConfirmed)
+        {
+            using var images=Command(db,tx,"SELECT DISTINCT image_id FROM face_observations WHERE id IN (SELECT value FROM json_each($ids))",
+                ("$ids",System.Text.Json.JsonSerializer.Serialize(selection.Select(s=>s.FaceId))));
+            using var rows=images.ExecuteReader();
+            while(rows.Read())decisionImages.Add(rows.GetInt64(0));
+        }
         if(tagConfirmed&&mode is Mode.Assign or Mode.Reject or Mode.Ignore or Mode.Delete)
         {
             using var old=Command(db,tx,"""
@@ -616,8 +625,12 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
         if(tagConfirmed)
         {
             var ids=selection.Select(s=>s.FaceId).ToArray();
+            // Existing non-reset correction behavior is retained. Reset
+            // images require a conservative, whole-photo difference.
             ReconcileGeneratedTags(db,tx,ids,previousTags);
             if(mode is Mode.Confirm or Mode.Assign)QueueConfirmedTags(db,tx,null,ids);
+            if(mode is Mode.Confirm or Mode.Assign or Mode.Ignore or Mode.Delete)
+                ReconcileReviewedResetImages(db,tx,decisionImages);
         }
         // Ignoring a confirmed reference can also change the margin.
         FaceRegrouping.InvalidateSuggestions(db,tx);
@@ -710,6 +723,8 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
                 owner.ExecuteNonQuery();
             }
         }
+        // Also covers explicit group assignments/merges using this path.
+        ReconcileReviewedResetImages(db,tx,edits.Keys);
     }
 
     private static bool KeywordPresent(SqliteConnection db,SqliteTransaction tx,long image,string tag)
@@ -719,27 +734,39 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
             .Contains(tag,StringComparer.OrdinalIgnoreCase);
     }
 
-    // Reset has deliberately narrower authority than an explicit correction
-    // of a particular wrong name: only exclusive face-origin records may
-    // authorize removal. Never infer ownership from a confirmed face.
-    internal static int RemoveExclusivelyGeneratedTagsForReset(SqliteConnection db,
-        SqliteTransaction tx,long image,CancellationToken token)
+    // Only an explicit review decision may reconcile old face-owned tags.
+    // Wait for ALL faces on the image to be resolved, not merely the
+    // selected face. In particular a rejected/unnamed face is unresolved.
+    // Zero-face inference alone never authorizes keyword removal.
+    private static void ReconcileReviewedResetImages(SqliteConnection db,
+        SqliteTransaction tx,IEnumerable<long> images)
     {
-        using var find=Command(db,tx,"""
-            SELECT g.tag FROM face_generated_tags g WHERE g.image_id=$id
-              AND NOT EXISTS(SELECT 1 FROM face_manual_tags m
-                  WHERE m.image_id=g.image_id AND m.tag_key=g.tag_key);
-            """,("$id",image));
-        var edits=new List<(string Tag,bool Remove)>();
-        using(var rows=find.ExecuteReader())while(rows.Read())
-        {token.ThrowIfCancellationRequested();edits.Add((rows.GetString(0),true));}
-        var count=TagCatalogOperations.QueueTagEdits(db,tx,
-            new[]{(ImageId:image,Edits:(IReadOnlyList<(string Tag,bool Remove)>)edits)});
-        // Retire all ownership records for this image; manual intentions
-        // and unknown-provenance keywords remain untouched.
-        using var clear=Command(db,tx,"DELETE FROM face_generated_tags WHERE image_id=$id",("$id",image));
-        clear.ExecuteNonQuery();
-        return count;
+        foreach(var image in images.Distinct())
+        {
+            using var find=Command(db,tx,"""
+                SELECT g.tag_key,g.tag FROM face_generated_tags g WHERE g.image_id=$id
+                  AND EXISTS(SELECT 1 FROM face_explicit_reset_generation e WHERE e.image_id=g.image_id)
+                  AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=g.image_id)
+                  AND NOT EXISTS(SELECT 1 FROM face_manual_tags m
+                      WHERE m.image_id=g.image_id AND m.tag_key=g.tag_key)
+                  AND NOT EXISTS(SELECT 1 FROM face_observations f
+                    LEFT JOIN face_people p ON p.id=f.person_id
+                    WHERE f.image_id=g.image_id AND f.assignment_state!=3
+                      AND (f.assignment_state=0 OR p.tag_key IS NULL))
+                  AND NOT EXISTS(SELECT 1 FROM face_observations f JOIN face_people p ON p.id=f.person_id
+                      WHERE f.image_id=g.image_id AND p.tag_key=g.tag_key AND f.assignment_state IN(1,2))
+                """,("$id",image));
+            var obsolete=new List<(string Key,string Tag)>();
+            using(var rows=find.ExecuteReader())while(rows.Read())obsolete.Add((rows.GetString(0),rows.GetString(1)));
+            if(obsolete.Count==0)continue;
+            TagCatalogOperations.QueueTagEdits(db,tx,new[]{(ImageId:image,
+                Edits:(IReadOnlyList<(string Tag,bool Remove)>)obsolete.Select(x=>(x.Tag,true)).ToArray())});
+            foreach(var (key,_) in obsolete)
+            {
+                using var remove=Command(db,tx,"DELETE FROM face_generated_tags WHERE image_id=$id AND tag_key=$key",
+                    ("$id",image),("$key",key));remove.ExecuteNonQuery();
+            }
+        }
     }
 
     private static void ReconcileGeneratedTags(SqliteConnection db,SqliteTransaction tx,long[] faceIds,
@@ -749,6 +776,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
             SELECT g.image_id,g.tag_key,g.tag FROM face_generated_tags g
             WHERE g.image_id IN (SELECT image_id FROM face_observations WHERE id IN (SELECT value FROM json_each($faces)))
               AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=g.image_id)
+              AND NOT EXISTS(SELECT 1 FROM face_explicit_reset_generation e WHERE e.image_id=g.image_id)
               AND NOT EXISTS(SELECT 1 FROM face_observations f JOIN face_people p ON p.id=f.person_id
                   WHERE f.image_id=g.image_id AND p.tag_key=g.tag_key AND f.assignment_state IN(1,2))
             """,("$faces",System.Text.Json.JsonSerializer.Serialize(faceIds)));
@@ -761,6 +789,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
                     OR EXISTS(SELECT 1 FROM face_observations f JOIN face_people p ON p.id=f.person_id
                       WHERE f.image_id=$id AND p.tag_key=$key AND f.assignment_state IN(1,2))
                     OR EXISTS(SELECT 1 FROM face_reanalysis WHERE image_id=$id)
+                    OR EXISTS(SELECT 1 FROM face_explicit_reset_generation WHERE image_id=$id)
                 """,("$id",image),("$key",key));
             if(Convert.ToInt32(keep.ExecuteScalar())!=0)continue;
             TagCatalogOperations.QueueTagEdits(db,tx,new[]{(ImageId:image,Edits:(IReadOnlyList<(string Tag,bool Remove)>)new[]{(tag,true)})});
