@@ -1574,13 +1574,17 @@ internal static class Program
                 ?? throw new Exception("Separate red circled clear button is missing.");
             var attributeSelector = window.FindName("GalleryAttributeFilterSelectorButton") as Button
                 ?? throw new Exception("Property filter selection is missing.");
-            if (attributeSelector.ContextMenu?.Items.Count != 11 ||
-                 !new[] { "None", "VideoPhotos", "Video", "Gps", "Tags", "Faces", "Raw", "ImportError", "Date", "People" }
-                     .All(tag => attributeSelector.ContextMenu.Items.OfType<MenuItem>()
-                         .Any(item => item.Tag is string actual && actual == tag)) ||
+            var expectedFilterTags = new[] { "None", "VideoPhotos", "Video", "Gps", "Tags", "Faces",
+                "FacesUnknown", "FacesPending", "FacesIgnored", "ResumeFaces", "Raw", "ImportError", "Date", "People" };
+            var filterItems = attributeSelector.ContextMenu?.Items.OfType<MenuItem>().ToArray() ?? Array.Empty<MenuItem>();
+            if (attributeSelector.ContextMenu?.Items.Count != expectedFilterTags.Length + 1 ||
+                filterItems.Length != expectedFilterTags.Length ||
+                !filterItems.Select(item => item.Tag as string).ToHashSet().SetEquals(expectedFilterTags) ||
+                filterItems.Where(item => !Equals(item.Tag, "ResumeFaces")).Any(item => !item.IsCheckable) ||
+                filterItems.Single(item => Equals(item.Tag, "ResumeFaces")) is not { IsEnabled: false, IsCheckable: false } ||
                 attributeInvert.IsEnabled || attributeClear.IsEnabled ||
                 attributeLabel.Text != "Filter")
-                throw new Exception("Property filter initial state and ten media/property choices (including faces, date, import errors and people) are incorrect.");
+                throw new Exception("Property filter initial state, face-status filters and resume action are incorrect.");
             var navigationBar = window.FindName("GalleryNavigationBar") as Border
                 ?? throw new Exception("Navigation bar must be outside the scrollable gallery.");
             var navigationNames = new[] { "FolderStart", "FolderEnd",
