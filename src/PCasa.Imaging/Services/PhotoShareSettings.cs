@@ -7,6 +7,7 @@ namespace PCasa.App.Services;
 // disappear on the next settings save.
 public sealed class PhotoShareSettings
 {
+    public bool Enabled{get;set;}=true;
     public int MaxEdge{get;set;}=0;
     public bool AsJpeg{get;set;}=true;
     public int JpegQuality{get;set;}=90;

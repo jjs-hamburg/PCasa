@@ -10,6 +10,7 @@ namespace PCasa.App;
 
 internal sealed class PhotoShareWindow : Window
 {
+    private readonly CheckBox _enabled=new(){Margin=new Thickness(0,0,0,8)};
     private readonly ComboBox _size=new(){ItemsSource=new[]{"Original","3840 px","1920 px","1280 px"},MinWidth=130};
     private readonly Slider _quality=new(){Minimum=1,Maximum=100,TickFrequency=1,IsSnapToTickEnabled=true,MinWidth=140};
     private readonly CheckBox _jpeg=new(){Margin=new Thickness(0,6,0,0)};
@@ -24,6 +25,7 @@ internal sealed class PhotoShareWindow : Window
         _size.SelectedIndex=Array.IndexOf(new[]{0,3840,1920,1280},settings.MaxEdge);
         if(_size.SelectedIndex<0)_size.SelectedIndex=0;
         _quality.Value=Math.Clamp(settings.JpegQuality,1,100);
+        _enabled.IsChecked=settings.Enabled;_enabled.Content=UiLanguage.T("Teilen aktivieren");
         _jpeg.IsChecked=settings.AsJpeg;_gps.IsChecked=settings.RemoveGps;_tags.IsChecked=settings.RemoveTags;_clipboard.IsChecked=settings.Clipboard;
         _jpeg.Content=UiLanguage.T("Als JPEG teilen");_gps.Content=UiLanguage.T("GPS-Daten entfernen");
         _tags.Content=UiLanguage.T("Personen und Tags entfernen");_clipboard.Content=UiLanguage.T("Zwischenablage");
@@ -32,7 +34,7 @@ internal sealed class PhotoShareWindow : Window
         Button(footer,"Abbrechen",()=>DialogResult=false);Button(footer,"Übernehmen",Save);
         DockPanel.SetDock(footer,Dock.Bottom);root.Children.Add(footer);
         var form=new StackPanel();root.Children.Add(form);
-        form.Children.Add(_jpeg);
+        form.Children.Add(_enabled);form.Children.Add(_jpeg);
         var sizeRow=new DockPanel{Margin=new Thickness(0,8,0,0)};
         DockPanel.SetDock(_size,Dock.Right);sizeRow.Children.Add(_size);
         sizeRow.Children.Add(new TextBlock{Text=UiLanguage.T("Längste Bildseite"),VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(0,0,12,0)});
@@ -48,9 +50,12 @@ internal sealed class PhotoShareWindow : Window
         void SyncJpeg()
         {
             if(_jpeg.IsChecked!=true)_size.SelectedIndex=0;
-            _size.IsEnabled=_quality.IsEnabled=_jpeg.IsChecked==true;
+            bool enabled=_enabled.IsChecked==true;
+            _jpeg.IsEnabled=_gps.IsEnabled=_tags.IsEnabled=_clipboard.IsEnabled=enabled;
+            _size.IsEnabled=_quality.IsEnabled=enabled&&_jpeg.IsChecked==true;
         }
-        _jpeg.Unchecked+=(_,_)=>SyncJpeg();_jpeg.Checked+=(_,_)=>SyncJpeg();SyncJpeg();
+        _jpeg.Unchecked+=(_,_)=>SyncJpeg();_jpeg.Checked+=(_,_)=>SyncJpeg();
+        _enabled.Checked+=(_,_)=>SyncJpeg();_enabled.Unchecked+=(_,_)=>SyncJpeg();SyncJpeg();
     }
     private static void Button(Panel parent,string label,Action action)
     {
@@ -61,7 +66,7 @@ internal sealed class PhotoShareWindow : Window
     {
         try
         {
-            new PhotoShareSettings{MaxEdge=new[]{0,3840,1920,1280}[_size.SelectedIndex],
+            new PhotoShareSettings{Enabled=_enabled.IsChecked==true,MaxEdge=new[]{0,3840,1920,1280}[_size.SelectedIndex],
                 AsJpeg=_jpeg.IsChecked==true,JpegQuality=(int)_quality.Value,
                 RemoveGps=_gps.IsChecked==true,RemoveTags=_tags.IsChecked==true,
                 Clipboard=_clipboard.IsChecked==true}.Save();

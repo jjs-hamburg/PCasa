@@ -389,7 +389,7 @@ internal static class Program
                 .Select(item => item.Header?.ToString()).ToArray();
             if (!optionLabels.SequenceEqual(new[]
                 {
-                    "Ordnermanager", "CardDAV", "GEDCOM", "Sprache", "Externe Programme", "Teilen",
+                    "Ordnermanager", "Sprache", "CardDAV", "GEDCOM", "Gesichtserkennung", "Externe Bildbearbeitung", "Teilen",
                     "GPX Import", "Slideshow", "Taskmanager...",
                     "Datenbankverwaltung...", "Schreibfehler (GPS/Tags)"
                 }))
@@ -629,7 +629,7 @@ internal static class Program
             var slideshowMenuPosition = slideshowMenuItems.IndexOf(slideshowOptions);
             var taskMenuPosition = slideshowMenuItems.IndexOf(
                 window.FindName("TaskManagerMenuItem"));
-            var separatorPosition = slideshowMenuItems.FindIndex(x => x is Separator);
+            var separatorPosition = slideshowMenuItems.FindLastIndex(x => x is Separator);
             if (slideshowMenuPosition < 0 || separatorPosition <= slideshowMenuPosition ||
                 taskMenuPosition <= separatorPosition)
                 throw new Exception("Slideshow and Task Manager options have wrong menu grouping.");

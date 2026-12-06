@@ -1275,5 +1275,9 @@
   "Gesichter zuordnen": "Assign faces",
   "JPEG-Qualität": "JPEG quality",
   "In Zwischenablage kopieren": "Copy to clipboard",
-  "Bilder konnten nicht geteilt werden.": "Could not share photos."
+  "Bilder konnten nicht geteilt werden.": "Could not share photos.",
+  "Externe Bildbearbeitung": "External photo editing",
+  "Teilen aktivieren": "Enable sharing",
+  "Bild {0:N0}/{1:N0}": "Image {0:N0}/{1:N0}",
+  "{0:N0} Gesichter ausgewählt": "{0:N0} faces selected"
 }

@@ -110,10 +110,11 @@ public sealed class SchedulerTaskOrderStore
             WITH legacy AS MATERIALIZED (
                 SELECT task_key, ROW_NUMBER() OVER(ORDER BY dispatch_order,task_key) AS n
                 FROM scheduler_task_order
-                WHERE promoted_now=1 AND dispatch_order < -8000000000000000000
+                WHERE promoted_now=1 AND (dispatch_order < -8000000000000000000
+                    OR dispatch_order BETWEEN -1000000000000 AND -999999000000)
             )
             UPDATE scheduler_task_order
-               SET dispatch_order=-1000000000000+
+               SET dispatch_order=
                    (SELECT n FROM legacy WHERE legacy.task_key=scheduler_task_order.task_key)
              WHERE task_key IN (SELECT task_key FROM legacy);
             """;

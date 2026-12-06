@@ -570,7 +570,8 @@ public partial class MainWindow
             {
                 var state=await Task.Run(()=>new PersonContactStore(_database).Read(id));
                 new CardDavPersonWindow(details,settings,WriteLink){Owner=this,
-                    BirthDate=ContactProfile.Scalar(state.Values,"BDAY")}.ShowDialog();
+                    BirthDate=ContactProfile.Scalar(state.Values,"BDAY"),
+                    SynchronizeAfterChange=()=>SyncCardDavAfterEditAsync(id)}.ShowDialog();
             }
         }
         else
@@ -578,7 +579,7 @@ public partial class MainWindow
             var settings=GedcomSettings.Load();
             if(settings is not null)new GedcomPersonWindow(details,settings,WriteLink){Owner=this}.ShowDialog();
         }
-        if(carddav&&_loadingPersonViewId!=id)await SyncCardDavAfterEditAsync(id);
+        if(carddav)await SyncCardDavAfterEditAsync(id);
         await RefreshPersonViewAsync();
     }
     private void StartGedcomRefreshTimer()
@@ -697,8 +698,8 @@ public partial class MainWindow
                     throw new InvalidOperationException(UiLanguage.T("Personendaten wurden zwischenzeitlich geändert."));
             }
             finally{_contactSyncGate.Release();}
+            await SyncCardDavAfterEditAsync(personId,refreshView:false);
             if(CurrentPersonViewId==personId){_personViewLoad?.Cancel();await RefreshPersonViewAsync();}
-            await SyncCardDavAfterEditAsync(personId);
         }
         catch(OperationCanceledException){}
         catch(Exception ex)

@@ -22,6 +22,7 @@ public partial class MainWindow
             var tag=names.TagName;var given=names.GivenName;var family=names.FamilyName;
             bool selected=CurrentPersonViewId==id;
             await RunPersonGroupMutationAsync((ops,token)=>ops.RenamePerson(id,tag,given,family,token));
+            await SyncCardDavAfterEditAsync(id,refreshView:false);
             if(_peopleRegister is not null)
             {
                 if(selected&&CurrentPersonViewId==id)await _peopleRegister.SelectRegisteredPersonAsync(id);
@@ -77,7 +78,8 @@ public partial class MainWindow
                 {
                     var state=await Task.Run(()=>new PersonContactStore(_database).Read(id));
                     var contactWindow=new CardDavPersonWindow(details,cardDav,(link,remove)=>WritePersonExternalLinkAsync(id,link,remove))
-                    {Owner=this,BirthDate=ContactProfile.Scalar(state.Values,"BDAY")};
+                    {Owner=this,BirthDate=ContactProfile.Scalar(state.Values,"BDAY"),
+                        SynchronizeAfterChange=()=>SyncCardDavAfterEditAsync(id)};
                     contactWindow.ShowDialog();
                     await SyncCardDavAfterEditAsync(id);
                     await RefreshPersonViewAsync();
@@ -98,6 +100,7 @@ public partial class MainWindow
                     token.ThrowIfCancellationRequested();
                     ops.RenamePerson(id,tag,given,family,token);
                 });
+                await SyncCardDavAfterEditAsync(id);
             }
         }
         catch(OperationCanceledException){}

@@ -50,7 +50,8 @@ public partial class MainWindow
             var settings=CardDavSettings.Load();
             if(settings is null||settings.SyncMinutes==0){_nextCardDavSync=DateTime.UtcNow.AddSeconds(10);return;}
             _nextCardDavSync=DateTime.UtcNow.AddMinutes(settings.SyncMinutes);
-            await SyncCardDavAsync(settings,false,_cardDavLifetime.Token);
+            // An interval is a server poll, not a read of the UI cache.
+            await SyncCardDavAsync(settings,true,_cardDavLifetime.Token);
         }
         catch(OperationCanceledException){}
         catch(Exception ex){PCasaDiagnostics.Write("CardDAV.Sync",new InvalidOperationException(ex.GetType().Name));}
@@ -68,8 +69,9 @@ public partial class MainWindow
         }
         try
         {
-            await _scheduler.EnqueueAsync(key,priority,t=>
+            Task Write(CancellationToken t)
             {
+                token.ThrowIfCancellationRequested();
                 t.ThrowIfCancellationRequested();
                 // A yield requested just after SQLite committed must not
                 // repeat a successful transaction against its old revision.
@@ -79,7 +81,10 @@ public partial class MainWindow
                     finished=true;
                 }
                 return Task.CompletedTask;
-            },cancellationToken:token);
+            }
+            if(priority==SchedulerPriority.ManualAction)
+                await _scheduler.EnqueueSessionWriteAsync(key,Write,title:"CardDAV",total:1);
+            else await _scheduler.EnqueueAsync(key,priority,Write,cancellationToken:token);
         }
         finally{if(ownsGate&&_gatedContactCommitKey==key)_gatedContactCommitKey=null;}
         if(committed&&rename is not null&&!_shutdownStarted)
@@ -98,12 +103,14 @@ public partial class MainWindow
             // Keep each merge/upload/commit serialized, but yield the gate
             // between contacts so a manual request can enter.
             var linked=await Task.Run(()=>new PersonContactStore(_database).Linked(settings.SourceKey,token),token);
+            if(linked.Count==0)return;
+            var pollSnapshot=await CardDavSourceCache.ReadAsync(settings,force,token);
+            PCasaDiagnostics.WriteMessage("CardDAV.Sync",$"Polling {linked.Count} linked contacts.");
             foreach(var (personId,_) in linked.OrderByDescending(x=>x.Id==CurrentPersonViewId))
             {
                 token.ThrowIfCancellationRequested();
                 if(_shutdownStarted||CardDavSettings.Load()?.SourceKey!=settings.SourceKey)break;
-                await SyncCardDavAsync(settings,force,token,personId,refreshView,background:true);
-                force=false;
+                await SyncCardDavAsync(settings,false,token,personId,refreshView,background:true,suppliedSnapshot:pollSnapshot);
             }
             return;
         }
@@ -294,8 +301,14 @@ public partial class MainWindow
                         state.CardConflicts.SequenceEqual(next.CardConflicts)&&ContactProfile.Equal(state.Values,next.Values)&&
                         ContactProfile.Equal(state.Remote,next.Remote)&&ContactProfile.Equal(state.CardCandidates,next.CardCandidates))continue;
                     if(!uploaded&&_contactPanelId==id&&_contactPanel?.Dirty==true)continue;
-                    if(await CommitContactAsync(id,next,details,rename,background?SchedulerPriority.Background:SchedulerPriority.ManualAction,token,ownsGate:true))
-                    {changed|=CurrentPersonViewId==id;renamed|=rename is not null;}
+                    // Only a changed contact reaches this short transaction.
+                    // Give its catalog commit interactive admission without
+                    // holding a background write behind a multi-hour import.
+                    if(await CommitContactAsync(id,next,details,rename,SchedulerPriority.ManualAction,token,ownsGate:true))
+                    {
+                        changed|=CurrentPersonViewId==id;renamed|=rename is not null;
+                        PCasaDiagnostics.WriteMessage("CardDAV.Sync",$"Contact committed; upload={uploaded}; conflicts={conflicts.Count}.");
+                    }
                     else PCasaDiagnostics.WriteMessage("CardDAV.Sync","Contact commit rejected by revision or identity fence.");
                 }
                 catch(OperationCanceledException){throw;}
@@ -331,13 +344,21 @@ public partial class MainWindow
         catch(Exception ex){PCasaDiagnostics.Write("CardDAV.FirstCommit",new InvalidOperationException(ex.GetType().Name));}
     }
 
-    private async Task SyncCardDavAfterEditAsync(long id)
+    private async Task SyncCardDavAfterEditAsync(long id,bool refreshView=true)
     {
         if(_shutdownStarted)return;
         try
         {
             var settings=CardDavSettings.Load();
-            if(settings is not null)await SyncCardDavAsync(settings,true,_cardDavLifetime.Token,id);
+            if(settings is null)return;
+            var token=_cardDavLifetime.Token;
+            var before=await Task.Run(()=>new PersonContactStore(_database).Read(id,token),token);
+            await SyncCardDavAsync(settings,true,token,id,refreshView:refreshView);
+            var after=await Task.Run(()=>new PersonContactStore(_database).Read(id,token),token);
+            // The first verified read must stay read-only. Complete the
+            // pending local merge immediately, even when polling is off.
+            if(after.ReadVersion>0&&(before.ReadVersion==0||before.Source!=after.Source||before.ExternalId!=after.ExternalId))
+                await SyncCardDavAsync(settings,false,token,id,refreshView:refreshView);
         }
         catch(OperationCanceledException){}
         catch(Exception ex){PCasaDiagnostics.Write("CardDAV.Sync",new InvalidOperationException(ex.GetType().Name));}
@@ -452,6 +473,7 @@ public partial class MainWindow
         // Mark only the form whose draft was accepted. A navigation
         // during the write must not clear a different person's draft.
         editedPanel?.MarkSaved();
+        await SyncCardDavAfterEditAsync(person.Id,refreshView:false);
         if(_peopleRegister is not null&&CurrentPersonViewId==person.Id)
         {
             await _peopleRegister.SelectRegisteredPersonAsync(person.Id);
@@ -461,6 +483,5 @@ public partial class MainWindow
                 await RefreshPersonViewAsync();
             }
         }
-        await SyncCardDavAfterEditAsync(person.Id);
     }
 }

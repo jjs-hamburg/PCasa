@@ -353,11 +353,11 @@ internal static class FacePersonOperationsTests
             "Explicit tag removal revokes recognized membership");
         fresh.Assign(new[]{Sel(fresh.ImageFaces(2).Single())},named);
         var deletion=new FacePersonOperations(db,tagConfirmed:true);
-        var falsePositive=deletion.ImageFaces(2).Single();
+        var falsePositive=deletion.ImageFaces(4).Single();
         deletion.Ignore(new[]{Sel(falsePositive)});
-        var ignoredForDeletion=deletion.ImageFaces(2).Single();
+        var ignoredForDeletion=deletion.ImageFaces(4).Single();
         deletion.DeleteObservations(new[]{Sel(ignoredForDeletion)});
-        Check(deletion.ImageFaces(2).Count==0&&new FacePersonFilter(db).AnalyzedImages().Contains(2),
+        Check(deletion.ImageFaces(4).Count==0&&new FacePersonFilter(db).AnalyzedImages().Contains(4),
             "Delete ignored observation preserves analyzed photo receipt");
 
         using(var c=db.OpenConnection())using(var cmd=c.CreateCommand())

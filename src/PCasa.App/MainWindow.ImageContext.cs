@@ -489,12 +489,14 @@ public partial class MainWindow
 
     private void AddPhotoShareMenu(ContextMenu menu,long[] ids)
     {
+        var settings=PhotoShareSettings.Load();
+        if(!settings.Enabled)return;
         var share=new MenuItem{Header=UiLanguage.T("Teilen")};
         share.IsEnabled=!_photoSharePreparing;
         share.Click+=(_,_)=>_=ShareGalleryPhotosAsync(ids,
             PhotoShareSettings.Load().ExportOptions(),_windowsPhotoShareTarget??=new WindowsPhotoShareTarget(this));
         menu.Items.Add(share);
-        if(PhotoShareSettings.Load().Clipboard)
+        if(settings.Clipboard)
         {
             var clipboard=new MenuItem{Header=UiLanguage.T("In Zwischenablage kopieren"),IsEnabled=!_photoSharePreparing};
             clipboard.Click+=(_,_)=>_=ShareGalleryPhotosAsync(ids,PhotoShareSettings.Load().ExportOptions(),
@@ -505,7 +507,7 @@ public partial class MainWindow
 
     private async Task ShareGalleryPhotosAsync(long[] ids,PhotoShareOptions options,IPhotoShareTarget target)
     {
-        if(_photoSharePreparing||_shutdownStarted)return;
+        if(_photoSharePreparing||_shutdownStarted||!PhotoShareSettings.Load().Enabled)return;
         _photoSharePreparing=true;
         try
         {

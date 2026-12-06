@@ -17,6 +17,7 @@ internal sealed class CardDavPersonWindow : Window
     private readonly PersonRegister.Details _person;
     private readonly CardDavSettings _settings;
     private readonly Func<PersonRegister.Link,bool,Task> _writeLink;
+    public Func<Task>? SynchronizeAfterChange {get;init;}
     private PersonRegister.Link? _link;
     public string BirthDate {get;init;}="";
     private readonly List<Choice> _contacts=new();
@@ -137,6 +138,7 @@ internal sealed class CardDavPersonWindow : Window
         var link=new PersonRegister.Link("carddav",_settings.SourceKey,choice.Identity);
         await _writeLink(link,false);
         _link=link;Sync();
+        if(SynchronizeAfterChange is not null)await SynchronizeAfterChange();
     }
 
     private async Task UnlinkAsync()
@@ -161,6 +163,7 @@ internal sealed class CardDavPersonWindow : Window
         // A user-authorized conditional PUT is not cancelled on dialog close.
         try{await client.UpdateAsync(current,edited,CancellationToken.None);}
         finally{CardDavSourceCache.Invalidate();}
+        if(SynchronizeAfterChange is not null)await SynchronizeAfterChange();
         if(!_closed)await LoadAsync(true);
     }
 
@@ -184,6 +187,7 @@ internal sealed class CardDavPersonWindow : Window
         var link=new PersonRegister.Link("carddav",_settings.SourceKey,card.Uid);
         await _writeLink(link,false);
         _link=link;
+        if(SynchronizeAfterChange is not null)await SynchronizeAfterChange();
         if(!_closed){_search.Clear();await LoadAsync(true);}
     }
 }
