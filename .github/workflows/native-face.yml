@@ -84,6 +84,17 @@ jobs:
       - name: Execute real Intel models through the C ABI
         shell: pwsh
         run: |
+          if ($IsWindows) {
+            Get-CimInstance Win32_Processor | Select-Object Name, Manufacturer, NumberOfLogicalProcessors | Format-List
+            # windows-2025 hosted VMs can advertise AMX with no usable tile
+            # palette (actions/runner-images#14483, oneDNN#5689).
+            # Cap only the hosted test process, not PCasa or its installer.
+            # All three real models and output/module checks still run.
+            $env:ONEDNN_MAX_CPU_ISA = 'AVX512_CORE'
+            $env:DNNL_MAX_CPU_ISA = 'AVX512_CORE'
+            $env:ONEDNN_VERBOSE = '1'
+            Write-Host "Windows native CI: oneDNN ISA ceiling AVX512_CORE (no AMX)."
+          }
           dotnet build tests/PCasa.CoreTests/PCasa.CoreTests.csproj --configuration Release
           if ($LASTEXITCODE -ne 0) { throw 'Native face test build failed' }
           dotnet tests/PCasa.CoreTests/bin/Release/net10.0/PCasa.CoreTests.dll --native-face
