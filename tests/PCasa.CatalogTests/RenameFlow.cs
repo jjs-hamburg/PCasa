@@ -221,8 +221,62 @@ internal static class RenameFlow
             if(!collision||!File.Exists(destination))
                 throw new Exception("Folder copy overwrote a pre-existing directory.");
             VerifySameImage(database,id,destination,thumbnail,pack);
+
+            // Exercise the cross-volume protocol using two actual catalog
+            // owners. The disk test uses two directories on the CI volume;
+            // it deliberately executes the copy/quarantine branch anyway.
+            var otherRootPath=Path.Combine(sandbox,"SecondSource");
+            Directory.CreateDirectory(otherRootPath);
+            roots.Add(otherRootPath);
+            var otherRoot=roots.GetAll().Single(r=>r.LocalPath==otherRootPath);
+            var crossTarget=Path.Combine(otherRootPath,"Transferred");
+            var crossKey="folder:move:"+Guid.NewGuid().ToString("N");
+            _=new SchedulerTaskOrderStore(database);
+            var priorOwner=roots.GetAll().Single(r=>r.LocalPath==rootRenamed);
+            var accepted=roots.AcceptAutomaticChange($"automatic:{priorOwner.Id}:ScanFile:{destination}",
+                new BackgroundFolderChange(priorOwner.Id,destination,BackgroundFolderChangeKind.ScanFile,Recursive:false));
+            var held=FolderTreeCopyService.QuarantinePath(moveTarget,crossKey);
+            rename.PrepareDirectoryRename(crossKey,moveTarget,crossTarget,moveTarget,crossTarget);
+            bool published=false;
+            FolderTreeCopyService.Materialize(moveTarget,crossTarget,crossKey,false,()=>published=true,default);
+            if(!published||!CatalogRenameService.HasUncommittedMove(database,moveTarget)||
+                !CatalogRenameService.HasUncommittedMove(database,crossTarget))
+                throw new Exception("Transfer receipt did not protect both catalog scopes.");
+            FolderTreeCopyService.VerifyTrees(moveTarget,crossTarget,default);
+            Directory.Move(moveTarget,held);
+            FolderTreeCopyService.VerifyTrees(held,crossTarget,default);
+            var interruptedMove=rename.RecoverPendingRenames();
+            if(interruptedMove.Applied.Count!=0||interruptedMove.Unresolved.All(r=>r.Id!=crossKey))
+                throw new Exception("Legacy startup recovery consumed the cross-volume move receipt.");
+            rename.RebaseDirectory(moveTarget,crossTarget,moveTarget,crossTarget,crossKey,otherRoot.Id);
+            destination=Path.Combine(crossTarget,"new.jpg");
+            VerifySameImage(database,id,destination,thumbnail,pack);
+            var rebased=roots.GetPendingAutomaticChanges().Single(row=>row.Change.Path==destination);
+            if(rebased.Order!=accepted.Order||rebased.Change.MonitoredFolderId!=otherRoot.Id||
+               rebased.Revision==accepted.Revision||rebased.Key!=$"automatic:{otherRoot.Id}:ScanFile:{destination}")
+                throw new Exception("Accepted watcher work did not follow its moved image.");
+            using(var db=database.OpenConnection())using(var check=db.CreateCommand())
+            {
+                check.CommandText="SELECT COUNT(*) FROM images i JOIN photo_folders f ON f.id=i.photo_folder_id WHERE i.id=$id AND i.folder_id=$owner AND f.monitored_folder_id=$owner";
+                check.Parameters.AddWithValue("$id",id);check.Parameters.AddWithValue("$owner",otherRoot.Id);
+                if(Convert.ToInt32(check.ExecuteScalar())!=1)throw new Exception("Cross-owner move lost catalog ownership.");
+            }
+            // Never remove a nonidentical source. Even after an interruption
+            // midway through cleanup, verified remaining entries can resume.
+            File.WriteAllText(Path.Combine(crossTarget,"notes.txt"),"different");
+            bool mismatch=false;
+            try{FolderTreeCopyService.RemoveVerifiedSource(held,crossTarget,default);}
+            catch(IOException){mismatch=true;}
+            if(!mismatch||!File.Exists(Path.Combine(held,"notes.txt")))
+                throw new Exception("Cleanup removed an unverified original.");
+            File.WriteAllText(Path.Combine(crossTarget,"notes.txt"),"retain all files");
+            FolderTreeCopyService.RemoveVerifiedSource(held,crossTarget,default);
+            rename.CompleteDirectoryRename(crossKey);
+            if(Directory.Exists(held)||Directory.Exists(moveTarget)||!Directory.Exists(crossTarget))
+                throw new Exception("Cross-owner cleanup did not complete.");
+            VerifySameImage(database,id,destination,thumbnail,pack);
             Console.WriteLine(
-                "PASS: Image/subtree/root rename and cross-parent move preserve identity; folder copy verifies bytes, keeps source and recovers publication.");
+                "PASS: Folder moves preserve identity across owners; staged copy, interrupted transfer, and verified cleanup retain data.");
         }
         finally
         {

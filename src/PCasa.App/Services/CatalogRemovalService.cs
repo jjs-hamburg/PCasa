@@ -34,6 +34,8 @@ public sealed class CatalogRemovalService
         bool deferCleanup = false)
     {
         var normalized = CatalogPathPolicy.NormalizeSeparators(Path.GetFullPath(localPath));
+        if(CatalogRenameService.HasUncommittedMove(_database,normalized))
+            throw new DurablePackageRetryException("Pending folder transfer protects catalog identities.");
         var prefix = Path.TrimEndingDirectorySeparator(normalized) + Path.DirectorySeparatorChar;
         return Remove(monitoredFolderId, normalized, prefix, removeRoot: false, progress,
             cancellationToken: cancellationToken, deferCleanup: deferCleanup,
@@ -114,6 +116,16 @@ public sealed class CatalogRemovalService
         {
             using var connection = _database.OpenConnection();
             using var transaction = connection.BeginTransaction();
+            // Do not cascade away the catalog identity of an unfinished
+            // physical folder move, including a quarantined source.
+            using (var guard=connection.CreateCommand())
+            {
+                guard.Transaction=transaction;
+                guard.CommandText="SELECT local_path FROM monitored_folders WHERE id=$id";
+                guard.Parameters.AddWithValue("$id",monitoredFolderId);
+                if(guard.ExecuteScalar() is string path&&CatalogRenameService.HasUncommittedMove(_database,path))
+                    throw new InvalidOperationException("A pending folder transfer protects this monitored root.");
+            }
             // Advance the persistent source generation in the same transaction
             // that detaches the monitored root and cascades its catalog rows.
             using (var source = connection.CreateCommand())
@@ -296,6 +308,8 @@ public sealed class CatalogRemovalService
         string? sourceCanonicalPath = null, long? expectedGeneration = null,
         long? expectedScanEpoch = null, bool pathsAreMissing = false)
     {
+        if(!removeRoot&&CatalogRenameService.HasUncommittedMove(_database,path))
+            throw new DurablePackageRetryException("Pending folder transfer protects catalog identities.");
         // A complete scan may have observed hundreds of thousands of paths.
         // Filling this connection-local TEMP table is preparation, not a
         // shared pack/index mutation. Do it outside CacheLock, leaving the

@@ -117,6 +117,14 @@ public static class FolderTreeCopyService
                 // Hold a read share for the entire copy and byte verification.
                 using var input=new FileStream(entry,FileMode.Open,FileAccess.Read,FileShare.Read);
                 File.Copy(entry,destination,overwrite:false);
+                // Preserve both stamps used by the catalog revision, rather
+                // than letting a cross-volume copy look like a changed photo.
+                var copiedAttributes=File.GetAttributes(destination);
+                if((copiedAttributes&FileAttributes.ReadOnly)!=0)
+                    File.SetAttributes(destination,copiedAttributes&~FileAttributes.ReadOnly);
+                File.SetCreationTimeUtc(destination,File.GetCreationTimeUtc(entry));
+                File.SetLastWriteTimeUtc(destination,File.GetLastWriteTimeUtc(entry));
+                File.SetAttributes(destination,copiedAttributes);
                 using var output=new FileStream(destination,FileMode.Open,FileAccess.Read,FileShare.Read);
                 if(input.Length!=output.Length||
                    !SHA256.HashDataAsync(input,token).AsTask().GetAwaiter().GetResult().SequenceEqual(
@@ -124,6 +132,74 @@ public static class FolderTreeCopyService
                     throw new IOException("Folder copy verification failed: "+entry);
             }
         }
+    }
+
+    // Deterministic sibling on the source volume. Reserved names never
+    // enter gallery inventory or Explorer's temporary projection.
+    public static string QuarantinePath(string source,string key)
+    {
+        var id=key.Split(':').Last();
+        if(!Guid.TryParseExact(id,"N",out _))throw new InvalidDataException("Invalid move identity.");
+        return Path.Combine(Path.GetDirectoryName(source)!,Prefix+id+Suffix);
+    }
+
+    public static void VerifyTrees(string source,string target,CancellationToken token)
+    {
+        RejectLinkedAncestors(source);RejectLinkedAncestors(target);
+        var left=Directory.EnumerateFileSystemEntries(source).ToDictionary(p=>Path.GetFileName(p)!,StringComparer.OrdinalIgnoreCase);
+        var right=Directory.EnumerateFileSystemEntries(target).ToDictionary(p=>Path.GetFileName(p)!,StringComparer.OrdinalIgnoreCase);
+        if(!left.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(right.Keys))
+            throw new IOException("Folder contents changed during transfer: "+source);
+        foreach(var (name,path) in left)
+        {
+            token.ThrowIfCancellationRequested();
+            var other=right[name];
+            var a=File.GetAttributes(path);var b=File.GetAttributes(other);
+            if(((a|b)&FileAttributes.ReparsePoint)!=0||(a&FileAttributes.Directory)!=(b&FileAttributes.Directory))
+                throw new IOException("Folder transfer contains changed or linked entry: "+path);
+            if((a&FileAttributes.Directory)!=0)VerifyTrees(path,other,token);
+            else VerifyFile(path,other,token,delete:false);
+        }
+    }
+
+    private static void VerifyFile(string source,string target,CancellationToken token,bool delete)
+    {
+        token.ThrowIfCancellationRequested();
+        using var input=new FileStream(source,FileMode.Open,FileAccess.Read,delete?FileShare.Read|FileShare.Delete:FileShare.Read);
+        using var output=new FileStream(target,FileMode.Open,FileAccess.Read,FileShare.Read);
+        if(input.Length!=output.Length||
+           !SHA256.HashDataAsync(input,token).AsTask().GetAwaiter().GetResult().SequenceEqual(
+                SHA256.HashDataAsync(output,token).AsTask().GetAwaiter().GetResult()))
+            throw new IOException("Source and destination differ: "+source);
+        if(delete)
+        {
+            token.ThrowIfCancellationRequested();
+            if((File.GetAttributes(source)&FileAttributes.ReadOnly)!=0)
+                File.SetAttributes(source,File.GetAttributes(source)&~FileAttributes.ReadOnly);
+            File.Delete(source);
+        }
+    }
+
+    // Only delete a quarantined source entry if the corresponding target
+    // is still present and byte-identical. Partial cleanup can be replayed:
+    // the remaining source is a subset, never a license to delete the target.
+    public static void RemoveVerifiedSource(string source,string target,CancellationToken token)
+    {
+        RejectLinkedAncestors(source);RejectLinkedAncestors(target);
+        foreach(var path in Directory.EnumerateFileSystemEntries(source))
+        {
+            token.ThrowIfCancellationRequested();
+            var other=Path.Combine(target,Path.GetFileName(path));
+            var a=File.GetAttributes(path);var b=File.GetAttributes(other);
+            if(((a|b)&FileAttributes.ReparsePoint)!=0||(a&FileAttributes.Directory)!=(b&FileAttributes.Directory))
+                throw new IOException("Unverified cleanup entry: "+path);
+            if((a&FileAttributes.Directory)!=0)RemoveVerifiedSource(path,other,token);
+            else VerifyFile(path,other,token,delete:true);
+        }
+        token.ThrowIfCancellationRequested();
+        if((File.GetAttributes(source)&FileAttributes.ReadOnly)!=0)
+            File.SetAttributes(source,File.GetAttributes(source)&~FileAttributes.ReadOnly);
+        Directory.Delete(source,false);
     }
 
     private static void DeleteOwnedStage(string root)

@@ -1145,7 +1145,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
             journal.SetState(record.Key,
                 endingSession
                     ? "queued"
-                    : journal.Pending().Any(p => p.Key == record.Key && p.State == "paused")
+                    : record.Type=="folder-move-v1"||journal.Pending().Any(p => p.Key == record.Key && p.State == "paused")
                         ? "paused" : "canceled",
                 package.CompletedSteps);
             throw;
@@ -1549,7 +1549,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
         var journal = _durableJournal ?? throw new InvalidOperationException("Kein Paketjournal.");
         var record = journal.Pending().FirstOrDefault(item => item.Key == key);
         if (record is null) return false;
-        if (record.Type == "tag-edit-v2")
+         if (record.Type == "tag-edit-v2")
         {
             // Stop all catalog owners at a safe boundary before removing
             // these revisions. Another tag job can coalesce pending edits
@@ -1588,6 +1588,10 @@ public sealed class PCasaScheduler : IAsyncDisposable
                 throw new InvalidOperationException(
                     "Ein laufender Tag-Schreibauftrag kann erst nach sicherem " +
                     "Abgleich der vorgemerkten Änderungen entfernt werden.");
+            if(record.Type=="folder-move-v1"&&
+               (record.CompletedSteps>0||_runningWork.Any(item=>item.Key==key)||
+                (_sessionAcceptanceDatabase is { } db&&new CatalogRenameService(db).PendingRenames().Any(row=>row.Id==key))))
+                throw new InvalidOperationException("Folder transfer must finish or remain paused for recovery.");
             var waiting = _pending.FirstOrDefault(item => item.Key == key);
             if (waiting is not null)
             {

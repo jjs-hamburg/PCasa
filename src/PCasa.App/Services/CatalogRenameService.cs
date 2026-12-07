@@ -62,6 +62,7 @@ public sealed class CatalogRenameService(LocalDatabase database)
         string target, string canonicalSource, string canonicalTarget)
     {
         InvalidateScans(source);
+        if(operationId.StartsWith("folder:move:",StringComparison.Ordinal))InvalidateScans(target);
         using var db = database.OpenConnection();
         using var command = db.CreateCommand();
         command.CommandText = """
@@ -88,6 +89,21 @@ public sealed class CatalogRenameService(LocalDatabase database)
         cmd.Parameters.AddWithValue("$p",path);
         if(target is not null)cmd.Parameters.AddWithValue("$t",target);
         return Convert.ToInt32(cmd.ExecuteScalar())!=0;
+    }
+
+    // The durable move recipe, not the legacy rename startup heuristic,
+    // owns both endpoints until its catalog transaction is committed.
+    public static bool HasUncommittedMove(LocalDatabase database,string path)
+    {
+        using var db=database.OpenConnection();using var cmd=db.CreateCommand();
+        cmd.CommandText="SELECT source_path,target_path FROM folder_rename_intents WHERE catalog_applied=0 AND operation_id LIKE 'folder:move:%'";
+        using var rows=cmd.ExecuteReader();
+        while(rows.Read())
+        {
+            string source=rows.GetString(0),target=rows.GetString(1);
+            if(Under(path,source)||Under(source,path)||Under(path,target)||Under(target,path))return true;
+        }
+        return false;
     }
 
     public IReadOnlyList<PendingRename> PendingRenames()
@@ -120,6 +136,12 @@ public sealed class CatalogRenameService(LocalDatabase database)
         var unresolved = new List<PendingRename>();
         foreach (var receipt in PendingRenames())
         {
+            if(receipt.Id.StartsWith("folder:move:",StringComparison.Ordinal))
+            {
+                // Both paths may exist during a verified cross-volume move.
+                // Only its durable recipe can authorize completion/cleanup.
+                unresolved.Add(receipt);continue;
+            }
             try
             {
                 var sourceExists = Directory.Exists(receipt.Source);
@@ -183,7 +205,7 @@ public sealed class CatalogRenameService(LocalDatabase database)
 
     public void RebaseDirectory(string sourcePath, string targetPath,
         string canonicalSource, string canonicalTarget,
-        string? operationId = null)
+        string? operationId = null,long? targetRootId=null)
     {
         using var db = database.OpenConnection();
         using var tx = db.BeginTransaction();
@@ -243,6 +265,90 @@ public sealed class CatalogRenameService(LocalDatabase database)
             folderName.Parameters.AddWithValue("$name",
                 Path.GetFileName(Path.TrimEndingDirectorySeparator(targetPath)));
             folderName.ExecuteNonQuery();
+        }
+        if(targetRootId is long newOwner)
+        {
+            // Path rewrites above retain all primary keys. Transfer ownership
+            // of the moved rows in the same commit, not by rescanning them.
+            foreach(var (table,ownerColumn,pathColumn) in new (string,string,string)[]
+            {
+                ("images","folder_id","local_path"),
+                ("photo_folders","monitored_folder_id","local_path"),
+                ("created_photo_directories","monitored_folder_id","local_path"),
+                ("excluded_folders","monitored_folder_id","local_path"),
+                ("included_folders","monitored_folder_id","local_path"),
+                ("face_folder_rules","monitored_folder_id","local_path"),
+                ("initial_scan_directories","monitored_folder_id","local_path"),
+                ("initial_scan_file_cursors","monitored_folder_id","local_directory"),
+                ("scan_directory_first_pass","monitored_folder_id","local_directory"),
+                ("scan_directory_verified","monitored_folder_id","local_directory"),
+                ("scan_resume_jobs","monitored_folder_id","scan_root")
+            })
+            {
+                using var owner=db.CreateCommand();owner.Transaction=tx;
+                owner.CommandText=$"""
+                    UPDATE {table} SET {ownerColumn}=$owner
+                    WHERE {pathColumn}=$path COLLATE NOCASE OR substr({pathColumn},1,length($prefix))=$prefix COLLATE NOCASE;
+                    """;
+                owner.Parameters.AddWithValue("$owner",newOwner);
+                owner.Parameters.AddWithValue("$path",targetPath);
+                owner.Parameters.AddWithValue("$prefix",targetPath+Path.DirectorySeparatorChar);
+                owner.ExecuteNonQuery();
+            }
+            // Inventory receipts are tied to the old root generation and
+            // cannot prove completeness at the new location. Keep image
+            // identities, but let future ordinary inventory verify paths.
+            using var stale=db.CreateCommand();stale.Transaction=tx;
+            stale.CommandText="""
+                DELETE FROM scan_resume_jobs WHERE scan_root=$old COLLATE NOCASE OR substr(scan_root,1,length($oldPrefix))=$oldPrefix COLLATE NOCASE OR scan_root=$new COLLATE NOCASE OR substr(scan_root,1,length($newPrefix))=$newPrefix COLLATE NOCASE;
+                DELETE FROM scan_import_frontier WHERE monitored_folder_id=$owner OR monitored_folder_id IN(SELECT id FROM monitored_folders WHERE substr($old,1,length(local_path)+1)=(local_path||$sep) COLLATE NOCASE);
+                DELETE FROM scan_review_frontier WHERE directory=$old COLLATE NOCASE OR substr(directory,1,length($oldPrefix))=$oldPrefix COLLATE NOCASE;
+                """;
+            stale.Parameters.AddWithValue("$owner",newOwner);
+            stale.Parameters.AddWithValue("$old",sourcePath);stale.Parameters.AddWithValue("$new",targetPath);
+            stale.Parameters.AddWithValue("$oldPrefix",sourcePath+Path.DirectorySeparatorChar);
+            stale.Parameters.AddWithValue("$newPrefix",targetPath+Path.DirectorySeparatorChar);
+            stale.Parameters.AddWithValue("$sep",Path.DirectorySeparatorChar.ToString());
+            stale.ExecuteNonQuery();
+
+            // Accepted watcher revisions keep their order and meaning; a
+            // stale in-flight callback cannot acknowledge the new key.
+            var changes=new List<(string Key,long Root,string Path,int Kind)>();
+            using(var read=db.CreateCommand())
+            {
+                read.Transaction=tx;
+                read.CommandText="SELECT task_key,monitored_folder_id,local_path,kind FROM automatic_change_jobs WHERE local_path=$old COLLATE NOCASE OR substr(local_path,1,length($prefix))=$prefix COLLATE NOCASE";
+                read.Parameters.AddWithValue("$old",sourcePath);
+                read.Parameters.AddWithValue("$prefix",sourcePath+Path.DirectorySeparatorChar);
+                using var rows=read.ExecuteReader();
+                while(rows.Read())changes.Add((rows.GetString(0),rows.GetInt64(1),rows.GetString(2),rows.GetInt32(3)));
+            }
+            foreach(var change in changes)
+            {
+                string path=targetPath+change.Path[sourcePath.Length..];
+                string key=$"automatic:{newOwner}:{(BackgroundFolderChangeKind)change.Kind}:{path}";
+                using var update=db.CreateCommand();update.Transaction=tx;
+                update.CommandText="""
+                    UPDATE automatic_change_jobs SET monitored_folder_id=$owner,local_path=$path,task_key=$key,revision=$revision
+                    WHERE task_key=$old;
+                    UPDATE OR IGNORE scheduler_task_order SET task_key=$key WHERE task_key=$old;
+                    """;
+                update.Parameters.AddWithValue("$owner",newOwner);update.Parameters.AddWithValue("$path",path);
+                update.Parameters.AddWithValue("$key",key);update.Parameters.AddWithValue("$old",change.Key);
+                update.Parameters.AddWithValue("$revision",Guid.NewGuid().ToString("N"));
+                update.ExecuteNonQuery();
+            }
+            using(var progress=db.CreateCommand())
+            {
+                progress.Transaction=tx;
+                progress.CommandText="""
+                    UPDATE automatic_file_package_progress SET monitored_folder_id=$owner,directory=$new||substr(directory,length($old)+1)
+                    WHERE directory=$old COLLATE NOCASE OR substr(directory,1,length($prefix))=$prefix COLLATE NOCASE;
+                    """;
+                progress.Parameters.AddWithValue("$owner",newOwner);progress.Parameters.AddWithValue("$new",targetPath);
+                progress.Parameters.AddWithValue("$old",sourcePath);progress.Parameters.AddWithValue("$prefix",sourcePath+Path.DirectorySeparatorChar);
+                progress.ExecuteNonQuery();
+            }
         }
         FaceCatalogRepository.FolderPathsChanged(db,tx);
         // Mark the SQLite part complete IN THE SAME transaction as every

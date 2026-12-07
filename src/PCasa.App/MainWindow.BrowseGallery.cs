@@ -257,6 +257,11 @@ public partial class MainWindow
             BeginVisibleManualOperation(key, UiLanguage.T("Externe Bearbeitung"), 100);
             _ = ObserveRecoveredExternalWriteAsync(completion, key);
         }
+        else if(key.StartsWith("folder:move:",StringComparison.Ordinal))
+        {
+            BeginVisibleManualOperation(key,UiLanguage.T("Ordner verschieben"),2);
+            _=ObserveRecoveredFolderMutationAsync(completion,key);
+        }
         else if (key.StartsWith("folder:copy:",StringComparison.Ordinal))
         {
             BeginVisibleManualOperation(key,UiLanguage.T("Ordner kopieren"),1);

@@ -206,6 +206,9 @@ public sealed class FolderScanner
     {
         var scanRoot = CatalogPathPolicy.NormalizeSeparators(Path.GetFullPath(localDirectory));
         EnsureInsideMonitoredFolder(folder, scanRoot);
+        if(FolderTreeCopyService.IsStagingPath(scanRoot)||
+           CatalogRenameService.HasUncommittedMove(_catalog.Database,scanRoot))
+            throw new DurablePackageRetryException("Pending folder transfer protects this inventory.");
 
         if (!Directory.Exists(scanRoot))
         {
@@ -1487,7 +1490,7 @@ public sealed class FolderScanner
                 {
                     throw new IOException($"Verzeichnis konnte nicht vollständig gelesen werden: {directory}", ex);
                 }
-                yield return entry;
+                if(!FolderTreeCopyService.IsStagingPath(entry.FullName))yield return entry;
             }
         }
     }

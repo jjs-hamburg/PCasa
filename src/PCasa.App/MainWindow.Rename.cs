@@ -208,13 +208,16 @@ public partial class MainWindow
         _backgroundDebounceTimer?.Stop();
         if(!transfer&&_explorerModeActive)HideExplorerFolders();
         // Keep Explorer active for the explicitly requested tree transfer.
-        var key = "folder:rename:" + Guid.NewGuid().ToString("N");
+        var key = (transfer?"folder:move:":"folder:rename:") + Guid.NewGuid().ToString("N");
         BeginVisibleManualOperation(key, UiLanguage.T(title), 2);
         try
         {
-            await _scheduler.EnqueueDurableRecipeAsync(key, "folder-rename-v1",
-                JsonSerializer.Serialize(new FolderRenameRecipe(source, destination,Transfer:transfer)),
-                SchedulerPriority.ManualAction);
+            if(transfer)
+                await _scheduler.EnqueueDurableRecipeAsync(key,"folder-move-v1",
+                    JsonSerializer.Serialize(new FolderMoveRecipe(source,destination)),SchedulerPriority.ManualAction);
+            else
+                await _scheduler.EnqueueDurableRecipeAsync(key,"folder-rename-v1",
+                    JsonSerializer.Serialize(new FolderRenameRecipe(source,destination)),SchedulerPriority.ManualAction);
             if (_shutdownStarted || Dispatcher.HasShutdownStarted) return true;
             // The current WPF nodes still carry OLD paths. The new tree must
             // use the just-rebased persisted expansion set rather than taking
