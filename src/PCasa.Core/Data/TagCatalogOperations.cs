@@ -49,21 +49,39 @@ public class TagCatalogOperations
     // original photo, EXIF, thumbnail or NAS path is opened. FTS narrows
     // candidate rows before we split stored full tag phrases in managed code.
     public IReadOnlyList<string> SuggestExistingTags(string prefix,
-        int maximum = 8, CancellationToken cancellationToken = default)
+        int maximum = 8, CancellationToken cancellationToken = default, bool registeredPeopleOnly = false)
     {
         prefix = prefix.Trim();
-        if (prefix.Length == 0) return Array.Empty<string>();
-        maximum = Math.Clamp(maximum, 1, 16);
+        if (prefix.Length == 0 && !registeredPeopleOnly) return Array.Empty<string>();
+        maximum = Math.Clamp(maximum, 1, registeredPeopleOnly ? 500 : 16);
+        HashSet<string>? registered = null;
         var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         void Add(string? tag, int weight = 1)
         {
             if (string.IsNullOrWhiteSpace(tag)) return;
             tag = tag.Trim();
-            if (tag.Contains(prefix, StringComparison.OrdinalIgnoreCase))
+            if (tag.Contains(prefix, StringComparison.OrdinalIgnoreCase) &&
+                (registered is null || registered.Contains(tag)))
                 counts[tag] = counts.GetValueOrDefault(tag) + weight;
         }
 
         using var db = _database.OpenConnection();
+        if (registeredPeopleOnly)
+        {
+            registered = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            using var people = db.CreateCommand();
+            people.CommandText = "SELECT tag FROM face_people WHERE tag_key IS NOT NULL";
+            using var rows = people.ExecuteReader();
+            while (rows.Read())
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var name = rows.GetString(0);
+                if (name.Contains(prefix, StringComparison.OrdinalIgnoreCase)) registered.Add(name);
+            }
+            foreach (var name in registered) counts[name] = 0;
+            if (prefix.Length == 0)
+                return registered.OrderBy(name => name, StringComparer.CurrentCultureIgnoreCase).Take(maximum).ToArray();
+        }
         // Recent and queued words are already real tag vocabulary.
         using (var recents = db.CreateCommand())
         {

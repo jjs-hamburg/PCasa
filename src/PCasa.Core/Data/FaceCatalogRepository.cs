@@ -326,6 +326,24 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
         tx.Commit();
     }
 
+    // Reset derived recognition only. Previously generated keywords become ordinary tags.
+    public void ClearRecognitionData()
+    {
+        using var db=database.OpenConnection();using var tx=db.BeginTransaction();
+        using var cmd=db.CreateCommand();cmd.Transaction=tx;
+        cmd.CommandText="""
+            UPDATE face_policy_state SET revision=revision+1 WHERE id=1;
+            INSERT OR IGNORE INTO face_manual_tags(image_id,tag_key) SELECT image_id,tag_key FROM face_generated_tags;
+            DELETE FROM face_generated_tags;
+            DELETE FROM face_analysis;
+            DELETE FROM face_source_failures;
+            DELETE FROM face_ignored_people;
+            DELETE FROM face_people WHERE tag_key IS NULL;
+            DELETE FROM catalog_migrations WHERE migration_key LIKE 'face-named-suggestions-alpha98-v3%';
+            """;
+        cmd.ExecuteNonQuery();tx.Commit();
+    }
+
     public const string ClearUnassignedMarker="face-clear-unassigned-alpha131";
 
     // One explicit upgrade cleanup, not a recurrent policy. Preserve the

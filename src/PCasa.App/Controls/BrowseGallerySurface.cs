@@ -59,8 +59,14 @@ public sealed class BrowseGallerySurface : FrameworkElement
     private IReadOnlyDictionary<long, int> _previewRotations = new Dictionary<long, int>();
     private IReadOnlySet<long> _analyzedFaceImages=new HashSet<long>();
     private IReadOnlyDictionary<long,FacePersonFilter.Bounds[]> _faceReviewBounds=new Dictionary<long,FacePersonFilter.Bounds[]>();
-    private static readonly Pen FaceOutlineDark=new(Brushes.Black,2.4);
-    private static readonly Pen FaceOutlineLight=new(Brushes.White,1);
+    private static readonly Pen FaceOutlineDark=new(Brushes.Black,1.5);
+    private static readonly Pen FaceOutlineLight=new(Brushes.White,.7);
+    private bool _showFaceReviewBounds=true;
+    internal void SetFaceReviewBoundsVisible(bool visible)
+    {
+        if(_showFaceReviewBounds==visible)return;
+        _showFaceReviewBounds=visible;InvalidateVisual();
+    }
 
     internal void SetFaceAnalysisIds(IReadOnlySet<long> ids)
     {
@@ -76,7 +82,7 @@ public sealed class BrowseGallerySurface : FrameworkElement
 
     private void DrawFaceReviewBounds(DrawingContext dc,long imageId,Rect imageRect)
     {
-        if(!_faceReviewBounds.TryGetValue(imageId,out var faces))return;
+        if(!_showFaceReviewBounds||!_faceReviewBounds.TryGetValue(imageId,out var faces))return;
         int turns=((_previewRotations.GetValueOrDefault(imageId)%4)+4)%4;
         foreach(var face in faces)
         {
@@ -89,8 +95,9 @@ public sealed class BrowseGallerySurface : FrameworkElement
                 3=>(y,1-x-w,h,w),
                 _=>(x,y,w,h)
             };
-            var rect=new Rect(imageRect.X+x*imageRect.Width,imageRect.Y+y*imageRect.Height,
-                w*imageRect.Width,h*imageRect.Height);
+            // Presentation only: preserve the actual face rectangle for hit testing.
+            var rect=new Rect(imageRect.X+(x-.15*w)*imageRect.Width,imageRect.Y+(y-.15*h)*imageRect.Height,
+                1.3*w*imageRect.Width,1.3*h*imageRect.Height);
             rect.Intersect(imageRect);
             if(rect.IsEmpty)continue;
             dc.DrawRectangle(null,FaceOutlineDark,rect);

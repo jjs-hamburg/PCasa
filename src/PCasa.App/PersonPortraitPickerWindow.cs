@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using PCasa.App.Controls;
 using PCasa.App.Data;
 using PCasa.App.Models;
@@ -19,6 +20,8 @@ internal sealed class PersonPortraitPickerWindow : Window
     private readonly TextBlock _status=new(){Margin=new Thickness(4),VerticalAlignment=VerticalAlignment.Center};
     private bool _closed;
     public long? SelectedImageId{get;private set;}
+    public BitmapSource? SelectedPreview{get;private set;}
+    private BrowseThumbnailIndexEntry[] _index=Array.Empty<BrowseThumbnailIndexEntry>();
     public PersonPortraitPickerWindow(LocalDatabase database,BrowseCacheRepository locations,
         IReadOnlyList<BrowseThumbnailIndexEntry> gallery,IReadOnlyList<PhotoFolderSummary> folders,
         string name,double width,bool light,string shadow)
@@ -44,7 +47,12 @@ internal sealed class PersonPortraitPickerWindow : Window
         _scroll.ScrollChanged+=(_,_)=>UpdateViewport();
         slider.ValueChanged+=(_,_)=>{_surface.SetThumbnailWidth(slider.Value);_scroll.UpdateLayout();UpdateViewport();};
         _surface.ImageClicked+=(_,e)=>_surface.SetSelection(new HashSet<long>{e.ImageId});
-        _surface.ImageOpened+=(_,e)=>{SelectedImageId=e.ImageId;DialogResult=true;};
+        _surface.ImageOpened+=(_,e)=>{
+            SelectedImageId=e.ImageId;
+            int position=Array.FindIndex(_index,x=>x.ImageId==e.ImageId);
+            if(position>=0&&_cache.TryGet(position,out var bitmap))SelectedPreview=bitmap;
+            DialogResult=true;
+        };
         _surface.EmptyAreaClicked+=(_,_)=>_surface.SetSelection(new HashSet<long>());
         Loaded+=async (_,_)=>{
             if(TryFindResource("PcasaPanelBrush") is Brush background)_surface.SetGalleryBackground(background);
@@ -59,7 +67,7 @@ internal sealed class PersonPortraitPickerWindow : Window
                         .ThenBy(x=>x.FileName,StringComparer.OrdinalIgnoreCase).ThenBy(x=>x.ImageId).ToArray();
                 },token);
                 if(_closed||token.IsCancellationRequested)return;
-                _cache.SetIndex(index);_surface.SetData(index,folders,_cache);
+                _index=index;_cache.SetIndex(index);_surface.SetData(index,folders,_cache);
                 _status.Text=UiLanguage.Format("{0:N0} Bilder",index.Length);
                 _scroll.UpdateLayout();UpdateViewport();
             }

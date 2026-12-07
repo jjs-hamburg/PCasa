@@ -333,10 +333,33 @@ public sealed class FaceReviewWrapPanel : VirtualizingPanel, IScrollInfo
 // uses the normal WPF behavior, and actions read SelectedItems as before.
 public sealed class FaceReviewListBox : ListBox
 {
+    private object? _gestureAnchor;
+    public void SelectFaceItem(object item,System.Windows.Input.ModifierKeys modifiers)
+    {
+        int index=Items.IndexOf(item);
+        if(index<0||!IsEnabled)return;
+        bool control=(modifiers&System.Windows.Input.ModifierKeys.Control)!=0;
+        bool shift=(modifiers&System.Windows.Input.ModifierKeys.Shift)!=0;
+        int anchor=_gestureAnchor is null?-1:Items.IndexOf(_gestureAnchor);
+        if(anchor<0&&SelectedItem is not null)anchor=Items.IndexOf(SelectedItem);
+        var selection=control?SelectedItems.Cast<object>().ToHashSet():new HashSet<object>();
+        if(shift&&anchor>=0)
+        {
+            for(int i=Math.Min(index,anchor);i<=Math.Max(index,anchor);i++)selection.Add(Items[i]);
+        }
+        else
+        {
+            if(control&&selection.Contains(item))selection.Remove(item);else selection.Add(item);
+            _gestureAnchor=item;
+        }
+        Focus();SetSelectedItems(selection);
+    }
+
     public void SelectFaceGroup(int start,int count,bool control,bool shift)
     {
         if(start<0||count<=0||start+count>Items.Count||!IsEnabled)return;
         var group=Enumerable.Range(start,count).Select(i=>Items[i]).ToArray();
+        if(!shift)_gestureAnchor=group[0];
         var selection=control||shift?SelectedItems.Cast<object>().ToHashSet():new HashSet<object>();
         bool remove=control&&group.All(selection.Contains);
         foreach(var item in group)

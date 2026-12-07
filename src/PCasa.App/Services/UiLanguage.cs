@@ -81,26 +81,31 @@ public sealed class UiLanguage : INotifyPropertyChanged
 public sealed class TrExtension : MarkupExtension
 {
     public string Key { get; set; } = string.Empty;
+    public string? GermanText { get; set; }
     public TrExtension() { }
     public TrExtension(string key) => Key = key;
 
-    internal static Binding CreateBinding(string key) =>
+    internal static Binding CreateBinding(string key,string? germanText=null) =>
         new(nameof(UiLanguage.Revision))
         {
             Source = UiLanguage.Current,
             Converter = Translator.Instance,
-            ConverterParameter = key,
+            ConverterParameter = (key,germanText),
             Mode = BindingMode.OneWay
         };
 
     public override object ProvideValue(IServiceProvider serviceProvider)
-        => CreateBinding(Key).ProvideValue(serviceProvider);
+        => CreateBinding(Key,GermanText).ProvideValue(serviceProvider);
 
     private sealed class Translator : IValueConverter
     {
         public static Translator Instance { get; } = new();
         public object Convert(object value, Type targetType, object parameter,
-            CultureInfo culture) => UiLanguage.T((string)parameter);
+            CultureInfo culture)
+        {
+            var (key,germanText)=((string,string?))parameter;
+            return UiLanguage.Current.Code=="de"&&germanText is not null?germanText:UiLanguage.T(key);
+        }
         public object ConvertBack(object value, Type targetType, object parameter,
             CultureInfo culture) => Binding.DoNothing;
     }

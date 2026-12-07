@@ -176,7 +176,19 @@ public sealed class PersonRegister(LocalDatabase database)
 
     public bool CanSetPortrait(long id,long imageId,CancellationToken token=default)
     {
-        using var db=database.OpenConnection();return TaggedPersonImages(db,null,id,token).Contains(imageId);
+        token.ThrowIfCancellationRequested();
+        using var db=database.OpenConnection();using var cmd=db.CreateCommand();
+        cmd.CommandText="""
+            SELECT p.tag,t.keywords FROM face_people p JOIN image_tags t ON t.image_id=$image
+            WHERE p.id=$person AND p.tag_key IS NOT NULL AND
+                NOT EXISTS(SELECT 1 FROM face_person_tag_opt_out o WHERE o.person_id=p.id)
+            """;
+        cmd.Parameters.AddWithValue("$image",imageId);cmd.Parameters.AddWithValue("$person",id);
+        using var rows=cmd.ExecuteReader();
+        if(!rows.Read())return false;
+        string tag=rows.GetString(0);
+        return rows.GetString(1).Split(new[]{'\n','\r'},StringSplitOptions.TrimEntries|StringSplitOptions.RemoveEmptyEntries)
+            .Any(value=>string.Equals(value,tag,StringComparison.OrdinalIgnoreCase));
     }
 
     public bool SetPortrait(long id,long imageId,CancellationToken token=default)

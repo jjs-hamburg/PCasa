@@ -157,6 +157,15 @@ public partial class MainWindow
         ManualFaceIgnoreButton.Content=UiLanguage.T(ignored?"Wiederherstellen":"Ignorieren");
         ManualFaceDeleteButton.Content=UiLanguage.T("Kein Gesicht");
     }
+    private void ManualFaceBoundsToggle_Changed(object sender,RoutedEventArgs e)
+    {
+        if(ManualFaceBoundsToggle is null||BrowseSurface is null)return;
+        var show=ManualFaceBoundsToggle.IsChecked==true;
+        BrowseSurface.SetFaceReviewBoundsVisible(show);
+        if(!_manualReviewLayoutActive||_appearance.ShowFaceReviewBounds==show)return;
+        _appearance.ShowFaceReviewBounds=show;SaveAppearance();
+    }
+
     private void EnterManualFaceLayout()
     {
         if(!_manualReviewLayoutActive)
@@ -168,6 +177,7 @@ public partial class MainWindow
         }
         GalleryNavigationCommands.Visibility=Visibility.Collapsed;
         ManualFaceSizeSlider.Value=Math.Clamp(_appearance.FaceTileSize,64,300);
+        ManualFaceBoundsToggle.IsChecked=_appearance.ShowFaceReviewBounds;
         double fraction=WorkspaceFraction(_appearance.FaceWorkspaceFraction,.48,.2,.8);
         ManualFaceGalleryRow.Height=new GridLength(1-fraction,GridUnitType.Star);
         ManualFaceListRow.Height=new GridLength(fraction,GridUnitType.Star);
@@ -473,7 +483,8 @@ public partial class MainWindow
             while(_manualPreviewPending.Count>0&&_manualPreviewLoad is {IsCancellationRequested:false})
             {
                 var token=_manualPreviewLoad.Token;
-                var requests=_manualPreviewPending.ToArray();_manualPreviewPending.Clear();
+                var requests=_manualPreviewPending.Take(16).ToArray();
+                foreach(var request in requests)_manualPreviewPending.Remove(request.Key);
                 requests=requests.Where(x=>IsCurrentManualPreview(x.Key,x.Value,token)).ToArray();
                 if(requests.Length==0)continue;
                 var rows=requests.Select(x=>x.Value).Distinct().ToArray();
@@ -493,7 +504,7 @@ public partial class MainWindow
                         // identity; never reuse an old crop after reanalysis.
                         string stamp=source.Stale||source.Pixels is null?"":Convert.ToHexString(source.Pixels)+":"+source.ResetGeneration;
                         BitmapSource? bitmap=null;
-                        if(stamp.Length>0&&memory.TryGetValue(f.Id,out var cached)&&cached.Face==f&&cached.Stamp==stamp)
+                        if(stamp.Length>0&&memory.TryGetValue(f.Id,out var cached)&&cached.Face.ImageId==f.ImageId&&cached.Face.X==f.X&&cached.Face.Y==f.Y&&cached.Face.Width==f.Width&&cached.Face.Height==f.Height&&cached.Stamp==stamp)
                             bitmap=cached.Bitmap;
                         else
                         {
@@ -506,9 +517,10 @@ public partial class MainWindow
                 },token);
                 if(token.IsCancellationRequested)continue;
                 int hits=0;
+                var byRow=requests.ToLookup(x=>x.Value);
                 foreach(var (row,stamp,bitmap) in local)
                 {
-                    foreach(var (image,requested) in requests.Where(x=>ReferenceEquals(x.Value,row)))
+                    foreach(var (image,requested) in byRow[row])
                     {
                         if(!IsCurrentManualPreview(image,requested,token))continue;
                         _manualPreviewVisible[image]=(row,stamp);
@@ -579,11 +591,16 @@ public partial class MainWindow
 
     private void ManualFaceTile_PreviewMouseLeftButtonDown(object sender,MouseButtonEventArgs e)
     {
-        if(e.ClickCount==2&&sender is FrameworkElement{Tag:ManualFaceReviewRow row})
+        if(sender is not FrameworkElement{Tag:ManualFaceReviewRow row} tile)return;
+        if(e.ClickCount==2)
         {
             e.Handled=true;
             BrowseSurface_ImageOpened(BrowseSurface,new BrowseImageClickedEventArgs(row.Face.ImageId,ModifierKeys.None));
+            return;
         }
+        var face=row.Face;
+        FaceReviewPhotoWindow.BeginHold(tile,e,this,_database,face.ImageId,face.X,face.Y,face.Width,face.Height,
+            modifiers=>{if(_manualFaceReviewImages is not null)ManualFaceReviewList.SelectFaceItem(row,modifiers);});
     }
 
     private async void ManualFaceConfirm_Click(object sender,RoutedEventArgs e)

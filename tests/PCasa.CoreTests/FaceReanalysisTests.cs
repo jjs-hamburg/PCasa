@@ -232,6 +232,35 @@ internal static class FaceReanalysisTests
             tags.PendingEditsForImage(1).SequenceEqual(intents)&&
             Scalar("SELECT COUNT(*) FROM face_analysis WHERE image_id=1")==1,
             "Zero-face recognition leaves all keywords and pending intents unchanged");
+
+        // Global deletion is intentionally different from per-photo reanalysis:
+        // preserve every accepted keyword, pending metadata edit, named identity and external link.
+        var register=new PersonRegister(db);
+        Check(register.SetPortrait(replacement,1),"Select a title image before global deletion");
+        register.SetLink(replacement,new PersonRegister.Link("gedcom","test-source","test-person"));
+        var beforeClear=tags.GetKeywordsForSelection(new[]{1L,2L,3L});
+        var pendingBefore=tags.PendingEditsForImage(1).ToArray();
+        var ticketBeforeClear=Ticket(2,DateTime.UtcNow.AddSeconds(1).ToString("O"));
+        catalog.ClearRecognitionData();
+        Check(Scalar("SELECT COUNT(*) FROM face_observations")==0&&
+            Scalar("SELECT COUNT(*) FROM face_analysis")==0&&Scalar("SELECT COUNT(*) FROM face_vector_buckets")==0&&
+            Scalar("SELECT COUNT(*) FROM face_generated_tags")==0&&Scalar("SELECT COUNT(*) FROM face_ignored_people")==0&&
+            Scalar("SELECT COUNT(*) FROM face_people WHERE tag_key IS NULL")==0,"Global deletion removes all derived recognition");
+        Check(!catalog.TryComplete(ticketBeforeClear,"test",pixels,detected),"Global deletion fences a pre-reset analysis ticket");
+        var afterClear=tags.GetKeywordsForSelection(new[]{1L,2L,3L});
+        Check(beforeClear.All(kv=>afterClear[kv.Key].SetEquals(kv.Value))&&
+            tags.PendingEditsForImage(1).SequenceEqual(pendingBefore),"Global deletion preserves keywords and accepted metadata writes");
+        Check(register.ReadSelectedPortrait(replacement)?.ImageId==1&&
+            register.LinkedPeople("test-source").GetValueOrDefault("test-person")==replacement,
+            "Global deletion preserves registered person title image and GEDCOM link");
+        var jens=ops.Register("Jens-Jürgen");var juergen=ops.Register("Jürgen");
+        Exec("UPDATE image_tags SET keywords='Jens-Jürgen'||char(10)||'Jürgen' WHERE image_id=3");
+        var normal=tags.SuggestExistingTags("Jürgen");
+        var names=tags.SuggestExistingTags("Jürgen",registeredPeopleOnly:true);
+        Check(normal.Count>=2&&names.Count>=2&&normal[0]=="Jürgen"&&names[0]=="Jürgen"&&
+            names.Contains("Jens-Jürgen"),"Person and tag suggestions share prefix-first ranking");
+        Check(register.CanSetPortrait(jens,3)&&register.CanSetPortrait(juergen,3)&&
+            !register.CanSetPortrait(juergen,1),"Direct title-image membership is exact and image-scoped");
     }
     private static void Check(bool condition,string reason)
     {

@@ -557,7 +557,7 @@
                     <MenuItem x:Name="AppearanceSettingsMenuItem" Header="{loc:Tr Key='Darstellung'}"
                               Margin="0,0,12,0" HorizontalAlignment="Left"
                               Click="AppearanceSettings_Click"/>
-                    <MenuItem Header="{loc:Tr Key='Optionen'}" Margin="0,0,12,0" HorizontalAlignment="Left">
+                    <MenuItem Header="{loc:Tr Key='Optionen'}" Margin="0,0,12,0" HorizontalAlignment="Left" SubmenuOpened="OptionalFeaturesMenu_Opened">
                         <MenuItem Header="{loc:Tr Key='Ordnermanager'}"
                                   Click="BrowseFolderManager_Click"/>
                         <Separator/>
@@ -570,7 +570,7 @@
                         <MenuItem x:Name="CardDavOptionsMenuItem" Header="CardDAV" Click="CardDavOptions_Click"/>
                         <MenuItem x:Name="GedcomOptionsMenuItem" Header="GEDCOM" Click="GedcomOptions_Click"/>
                         <MenuItem x:Name="FaceRecognitionOptionsMenuItem" Header="{loc:Tr Key='Gesichtserkennung'}"
-                                  IsCheckable="True" IsChecked="True" Click="FaceRecognitionOptions_Click"/>
+                                  Click="FaceRecognitionOptions_Click"/>
                         <MenuItem x:Name="ExternalEditorsOptionsMenuItem"
                                   Header="{loc:Tr Key='Externe Bildbearbeitung'}"
                                   Click="ExternalEditorsOptions_Click"/>
@@ -1883,6 +1883,7 @@
                                     <Slider x:Name="ManualFaceSizeSlider" DockPanel.Dock="Right" Style="{StaticResource PcasaNeutralSliderStyle}"
                                             Width="120" Minimum="64" Maximum="300" Value="132" Margin="8,0"
                                             ValueChanged="ManualFaceSizeSlider_ValueChanged"/>
+                                    <CheckBox x:Name="ManualFaceBoundsToggle" DockPanel.Dock="Right" Content="{loc:Tr Key='Gesichtsrahmen'}" VerticalAlignment="Center" Margin="8,0" IsChecked="True" Checked="ManualFaceBoundsToggle_Changed" Unchecked="ManualFaceBoundsToggle_Changed"/>
                                     <CheckBox x:Name="ManualFaceGroupToggle" DockPanel.Dock="Right" Content="{loc:Tr Key='Gruppieren'}" VerticalAlignment="Center" Margin="8,0" Checked="ManualFaceGroupToggle_Changed" Unchecked="ManualFaceGroupToggle_Changed"/>
                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                         <TextBlock x:Name="ManualFaceReviewCount" VerticalAlignment="Center"/>
@@ -1891,14 +1892,14 @@
                                 </DockPanel>
                                 <DockPanel DockPanel.Dock="Bottom" Margin="0,4,0,0">
                                     <Button x:Name="ManualFaceIgnoreAllButton" DockPanel.Dock="Left" Content="{loc:Tr Key='Alle Gesichter ignorieren'}" Visibility="Collapsed" Click="ManualFaceIgnoreAll_Click" Margin="0,0,8,0" Padding="8,3"/>
-                                     <WrapPanel x:Name="ManualFaceActions" DockPanel.Dock="Right">
-                                        <Button x:Name="ManualFaceConfirmButton" Content="{loc:Tr Key='Übernehmen'}" Click="ManualFaceConfirm_Click" Margin="3,0" Padding="8,3"/>
+                                     <WrapPanel x:Name="ManualFaceActions" DockPanel.Dock="Left">
+                                        <Button x:Name="ManualFaceConfirmButton" Content="{loc:Tr Key='Bestätigen', GermanText='Übernehmen'}" Click="ManualFaceConfirm_Click" Margin="3,0" Padding="8,3"/>
                                         <Button x:Name="ManualFaceAssignButton" Content="{loc:Tr Key='Zuordnen'}" Click="ManualFaceAssign_Click" Margin="3,0" Padding="8,3"/>
                                         <Button x:Name="ManualFaceRejectButton" Content="{loc:Tr Key='Zuordnung entfernen'}" Click="ManualFaceReject_Click" Margin="3,0" Padding="8,3"/>
                                         <Button x:Name="ManualFaceIgnoreButton" Content="{loc:Tr Key='Ignorieren'}" Click="ManualFaceIgnore_Click" Margin="3,0" Padding="8,3"/>
                                         <Button x:Name="ManualFaceDeleteButton" Content="{loc:Tr Key='Kein Gesicht'}" Click="ManualFaceDelete_Click" Margin="3,0" Padding="8,3"/>
                                     </WrapPanel>
-                                    <TextBlock x:Name="ManualFaceSelectionCount" VerticalAlignment="Center"/>
+                                    <TextBlock x:Name="ManualFaceSelectionCount" VerticalAlignment="Center" HorizontalAlignment="Right"/>
                                 </DockPanel>
                                 <controls:FaceReviewListBox x:Name="ManualFaceReviewList" SelectionMode="Extended" Tag="{Binding Value, ElementName=ManualFaceSizeSlider}"
                                          SelectionChanged="ManualFaceReviewList_SelectionChanged"

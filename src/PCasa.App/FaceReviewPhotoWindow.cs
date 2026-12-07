@@ -12,6 +12,97 @@ namespace PCasa.App;
 // Zoom and pan are independent of the gallery's currently active filter.
 internal static class FaceReviewPhotoWindow
 {
+    // A held tile is a transient preview, not gallery navigation. The
+    // originating control retains capture and a short click is committed only on release.
+    internal static void BeginHold(FrameworkElement element,MouseButtonEventArgs e,Window owner,
+        LocalDatabase database,long imageId,double x,double y,double w,double h,Action<ModifierKeys> shortClick)
+    {
+        if(e.LeftButton!=MouseButtonState.Pressed)return;
+        e.Handled=true;
+        var modifiers=Keyboard.Modifiers;
+        var start=e.GetPosition(element);
+        if(!element.CaptureMouse())return;
+        var timer=new System.Windows.Threading.DispatcherTimer{Interval=TimeSpan.FromMilliseconds(350)};
+        var cancellation=new CancellationTokenSource();
+        var token=cancellation.Token;
+        Window? preview=null;
+        bool held=false,finished=false;
+        void Finish(bool click)
+        {
+            if(finished)return;
+            finished=true;timer.Stop();cancellation.Cancel();
+            element.PreviewMouseLeftButtonUp-=Up;element.PreviewMouseMove-=Move;
+            element.LostMouseCapture-=Lost;element.Unloaded-=Unloaded;owner.Closed-=OwnerClosed;
+            if(element.IsMouseCaptured)element.ReleaseMouseCapture();
+            var window=preview;preview=null;window?.Close();
+            cancellation.Dispose();
+            if(click&&!held&&element.IsLoaded)shortClick(modifiers);
+        }
+        void Up(object sender,MouseButtonEventArgs args)
+        {
+            args.Handled=true;
+            var p=args.GetPosition(element);
+            Finish(p.X>=0&&p.Y>=0&&p.X<=element.ActualWidth&&p.Y<=element.ActualHeight);
+        }
+        void Move(object sender,MouseEventArgs args)
+        {
+            if(held)return;
+            var p=args.GetPosition(element);
+            if(Math.Abs(p.X-start.X)>SystemParameters.MinimumHorizontalDragDistance||
+               Math.Abs(p.Y-start.Y)>SystemParameters.MinimumVerticalDragDistance)Finish(false);
+        }
+        void Lost(object sender,MouseEventArgs args){if(!held)Finish(false);}
+        void Unloaded(object sender,RoutedEventArgs args)=>Finish(false);
+        void OwnerClosed(object? sender,EventArgs args)=>Finish(false);
+        async void Tick(object? sender,EventArgs args)
+        {
+            if(Mouse.LeftButton!=MouseButtonState.Pressed){Finish(false);return;}
+            if(held)return;
+            held=true;timer.Interval=TimeSpan.FromMilliseconds(25);
+            var image=new Image{Stretch=Stretch.Uniform};
+            var overlay=new Canvas{IsHitTestVisible=false};
+            var border=new System.Windows.Shapes.Rectangle{Stroke=Brushes.White,StrokeThickness=1.5};
+            overlay.Children.Add(border);
+            var root=new Grid{Background=Brushes.Black};root.Children.Add(image);root.Children.Add(overlay);
+            var window=new Window{Owner=owner,WindowStyle=WindowStyle.None,ResizeMode=ResizeMode.NoResize,
+                WindowState=WindowState.Maximized,ShowInTaskbar=false,ShowActivated=false,Topmost=true,
+                Background=Brushes.Black,Content=root};
+            preview=window;
+            void Layout()
+            {
+                if(image.Source is not BitmapSource bitmap||root.ActualWidth<=0||root.ActualHeight<=0)return;
+                double scale=Math.Min(root.ActualWidth/bitmap.PixelWidth,root.ActualHeight/bitmap.PixelHeight);
+                double iw=bitmap.PixelWidth*scale,ih=bitmap.PixelHeight*scale;
+                Canvas.SetLeft(border,(root.ActualWidth-iw)/2+x*iw);
+                Canvas.SetTop(border,(root.ActualHeight-ih)/2+y*ih);
+                border.Width=w*iw;border.Height=h*ih;
+            }
+            root.SizeChanged+=(_,_)=>Layout();
+            window.PreviewMouseLeftButtonUp+=(_,args)=>{args.Handled=true;Finish(false);};
+            window.Closed+=(_,_)=>{if(ReferenceEquals(preview,window)){preview=null;Finish(false);}};
+            try
+            {
+                window.Show();
+                var local=await Task.Run(()=>{
+                    using var reader=new FacePreviewReader(database);
+                    return reader.ReadLocalPhotoPreviews(new[]{imageId},token).GetValueOrDefault(imageId);
+                },token);
+                if(token.IsCancellationRequested)return;
+                if(local is not null){image.Source=local;Layout();}
+                var full=await Task.Run(()=>{
+                    var info=new PhotoViewerImageRepository(database).Get(imageId);
+                    return info is null?null:PhotoViewerImageLoader.Load(info,2400,token);
+                },token);
+                if(!token.IsCancellationRequested&&full is not null){image.Source=full;Layout();}
+            }
+            catch(OperationCanceledException){}
+            catch(Exception ex){PCasaDiagnostics.Write("Face.HoldPreview",ex);}
+        }
+        element.PreviewMouseLeftButtonUp+=Up;element.PreviewMouseMove+=Move;
+        element.LostMouseCapture+=Lost;element.Unloaded+=Unloaded;owner.Closed+=OwnerClosed;
+        timer.Tick+=Tick;timer.Start();
+    }
+
     internal static void Show(Window owner,LocalDatabase database,long imageId,FacePersonOperations.Face? face)
     {
         var window=new Window{Owner=owner,Title=UiLanguage.T("Foto öffnen"),Width=1050,Height=780,

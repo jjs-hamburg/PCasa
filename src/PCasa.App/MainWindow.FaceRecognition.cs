@@ -22,22 +22,50 @@ public partial class MainWindow
         var journal=new DurablePackageJournal(_database);
         foreach(var job in journal.Pending().Where(job=>IsOptionalFaceRecipe(job.Type)))journal.Cancel(job.Key);
     }
+    private void OptionalFeaturesMenu_Opened(object sender,RoutedEventArgs e)
+    {
+        if(ReferenceEquals(sender,e.Source))UpdateOptionalFeatureMenuState();
+    }
+    private void UpdateOptionalFeatureMenuState()
+    {
+        FaceRecognitionOptionsMenuItem.IsChecked=FaceRecognitionEnabled;
+        ExternalEditorsOptionsMenuItem.IsChecked=_externalEditors.Programs.Count>0;
+        try{CardDavOptionsMenuItem.IsChecked=CardDavSettings.Load()?.Enabled==true;}
+        catch(Exception ex){CardDavOptionsMenuItem.IsChecked=false;PCasaDiagnostics.Write("CardDAV.Options",ex);}
+        try{GedcomOptionsMenuItem.IsChecked=GedcomSettings.Load()?.Enabled==true;}
+        catch(Exception ex){GedcomOptionsMenuItem.IsChecked=false;PCasaDiagnostics.Write("GEDCOM.Options",ex);}
+    }
     private async void FaceRecognitionOptions_Click(object sender,RoutedEventArgs e)
     {
-        if(_shutdownStarted)return;
-        if(_manualFaceMutating)
-        {
-            FaceRecognitionOptionsMenuItem.IsChecked=FaceRecognitionEnabled;
-            return;
-        }
-        _appearance.FaceRecognitionEnabled=FaceRecognitionOptionsMenuItem.IsChecked;
-        SaveAppearance();
+        if(_shutdownStarted||_manualFaceMutating||_assigningReview||_removingReviewFaces||_faceCorrectionDepth>0)return;
+        var dialog=new Window{Owner=this,Title=UiLanguage.T("Gesichtserkennung"),SizeToContent=SizeToContent.WidthAndHeight,
+            WindowStartupLocation=WindowStartupLocation.CenterOwner,ResizeMode=ResizeMode.NoResize,ShowInTaskbar=false};
+        dialog.SetResourceReference(Window.BackgroundProperty,"PcasaPanelBrush");
+        var panel=new StackPanel{Margin=new Thickness(20),MinWidth=360};
+        var enabled=new CheckBox{Content=UiLanguage.T("Gesichtserkennung aktivieren"),IsChecked=FaceRecognitionEnabled,Margin=new Thickness(0,0,0,20)};
+        panel.Children.Add(enabled);
+        bool clear=false;
+        var delete=new Button{Content=UiLanguage.T("Sämtliche Gesichtserkennungsdaten löschen …"),HorizontalAlignment=HorizontalAlignment.Left};
+        delete.Click+=(_,_)=>{
+            if(PcasaDialog.Show(dialog,UiLanguage.T("Alle erkannten Gesichter, Zuordnungen, Gruppierungen, Vektoren, ignorierten Gesichter und Gesichtsvorschauen werden unwiderruflich gelöscht. Personentags, Personenregister, Titelbilder, CardDAV- und GEDCOM-Verknüpfungen sowie Originaldateien bleiben erhalten. Fortfahren?"),UiLanguage.T("Gesichtserkennung"),MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No)==MessageBoxResult.Yes)
+            {clear=true;dialog.DialogResult=true;}
+        };
+        panel.Children.Add(delete);
+        var buttons=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,20,0,0)};
+        var ok=new Button{Content=UiLanguage.T("Übernehmen"),MinWidth=90,IsDefault=true,Margin=new Thickness(0,0,8,0)};
+        ok.Click+=(_,_)=>dialog.DialogResult=true;
+        buttons.Children.Add(ok);buttons.Children.Add(new Button{Content=UiLanguage.T("Abbrechen"),MinWidth=90,IsCancel=true});
+        panel.Children.Add(buttons);dialog.Content=panel;
+        if(dialog.ShowDialog()!=true)return;
+        bool requested=enabled.IsChecked==true;
+        if(!clear&&requested==FaceRecognitionEnabled)return;
         FaceRecognitionOptionsMenuItem.IsEnabled=false;
-        SyncGalleryAttributeFilterUi();
         try
         {
-            if(!FaceRecognitionEnabled)
+            if(clear||!requested)
             {
+                _appearance.FaceRecognitionEnabled=false;SaveAppearance();
+                SyncGalleryAttributeFilterUi();
                 if(_manualFaceReviewImages is not null)await CloseManualFaceReviewAsync();
                 if(IsFaceAttribute(_appearance.GalleryAttributeFilter))
                 {
@@ -45,11 +73,33 @@ public partial class MainWindow
                     await ApplyTagFilterAsync();
                 }
                 _visiblePreviewPending.Clear();
+                foreach(var job in _scheduler.Snapshot().Where(j=>j.Key.StartsWith("face:preview-visible:",StringComparison.Ordinal)))
+                    await _scheduler.CancelActiveTaskAsync(job.Key);
+                _visiblePreviewRetry.Clear();
+                if(_peopleRegister is not null)await _peopleRegister.SetFaceFunctionsEnabledAsync(false);
                 var journal=new DurablePackageJournal(_database);
+                do
+                {
+                    foreach(var job in journal.Pending().Where(job=>IsOptionalFaceRecipe(job.Type)))
+                        await _scheduler.DeleteDurableTaskAsync(job.Key);
+                    if(Volatile.Read(ref _faceAnalysisAdmissions)==0&&Volatile.Read(ref _faceRegroupAdmissionRunning)==0)break;
+                    await Task.Delay(25);
+                }while(!_shutdownStarted);
                 foreach(var job in journal.Pending().Where(job=>IsOptionalFaceRecipe(job.Type)))
                     await _scheduler.DeleteDurableTaskAsync(job.Key);
+                if(_shutdownStarted)return;
+                if(clear)
+                {
+                    _personViewLoad?.Cancel();
+                    using(var pause=await _scheduler.AcquireMaintenancePauseAsync())
+                    {
+                        await Task.Run(()=>{_faceCatalog.ClearRecognitionData();FacePreviewReader.ClearAllCaches();});
+                    }
+                    await RefreshPersonViewAsync();
+                }
             }
-            else
+            _appearance.FaceRecognitionEnabled=requested;SaveAppearance();
+            if(requested)
             {
                 _facePreviewBackfillStarted=false;
                 _=AdmitFacePreviewBackfillAsync();
@@ -61,8 +111,8 @@ public partial class MainWindow
             await ApplyTagFilterAsync(preserveFaceAnchor:true);
         }
         catch(OperationCanceledException){}
-        catch(Exception ex){PCasaDiagnostics.Write("Face.Options",ex);}
-        finally{FaceRecognitionOptionsMenuItem.IsEnabled=true;}
+        catch(Exception ex){PCasaDiagnostics.Write("Face.Options",ex);PcasaDialog.Show(this,ex.Message,"PCasa",MessageBoxButton.OK,MessageBoxImage.Warning);}
+        finally{FaceRecognitionOptionsMenuItem.IsEnabled=true;UpdateOptionalFeatureMenuState();}
     }
     private bool _faceBadgeReadRunning,_faceBadgeReadDirty;
     private async Task RefreshFaceBadgesAsync()

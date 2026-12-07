@@ -95,7 +95,7 @@ public partial class MainWindow
                 var portraitPlaceholder=new TextBlock{Text=UiLanguage.T("Titelbild auswählen"),TextWrapping=TextWrapping.Wrap,
                     VerticalAlignment=VerticalAlignment.Center,TextAlignment=TextAlignment.Center,Margin=new Thickness(8)};
                 var portraitFrame=new Grid();portraitFrame.Children.Add(portrait);portraitFrame.Children.Add(portraitPlaceholder);
-                var portraitButton=new Button{Width=144,Height=192,Content=portraitFrame,Padding=new Thickness(2),Background=Brushes.Transparent,BorderThickness=new Thickness(0),
+                var portraitButton=new Button{Width=180,Height=240,Content=portraitFrame,Padding=new Thickness(2),Background=Brushes.Transparent,BorderThickness=new Thickness(0),
                     HorizontalContentAlignment=HorizontalAlignment.Stretch,VerticalContentAlignment=VerticalAlignment.Stretch,
                     Cursor=System.Windows.Input.Cursors.Hand,Margin=new Thickness(0,0,20,0)};
                 var template=new ControlTemplate(typeof(Button));
@@ -650,7 +650,7 @@ public partial class MainWindow
             _browseIndex,_photoFolders,name,_appearance.ThumbnailWidth,_appearance.Theme=="Light",
             _appearance.ShowThumbnailShadows==true?_appearance.ThumbnailShadowStrength:"Aus"){Owner=this};
         if(picker.ShowDialog()==true&&picker.SelectedImageId is long imageId&&CurrentPersonViewId==personId)
-            await SetPersonTitleImageAsync(personId,imageId);
+            await SetPersonTitleImageCoreAsync(personId,imageId,picker.SelectedPreview);
     }
 
     private async Task ShowPersonTitleActionAsync(ContextMenu menu,MenuItem item,long personId,long imageId)
@@ -662,34 +662,93 @@ public partial class MainWindow
         }
         catch(Exception ex){PCasaDiagnostics.Write("Person.TitleImage",ex);}
     }
-    private async Task SetPersonTitleImageAsync(long personId,long imageId)
+    private Task SetPersonTitleImageAsync(long personId,long imageId)
+        =>SetPersonTitleImageCoreAsync(personId,imageId,null);
+
+    private async Task SetPersonTitleImageCoreAsync(long personId,long imageId,BitmapSource? preview)
     {
         try
         {
             if(_contactPanelId==personId&&_contactPanel?.Dirty==true)
                 throw new InvalidOperationException(UiLanguage.T("Bitte zuerst die Personendaten speichern oder abbrechen."));
-            var token=_cardDavLifetime.Token;
-            var source=await Task.Run(()=>new ImageViewerRepository(_database).Get(imageId),token);
-            if(source is null||CurrentPersonViewId!=personId||
-                !await Task.Run(()=>new PersonRegister(_database).CanSetPortrait(personId,imageId,token),token))return;
-            var prepared=await Task.Run(()=>PhotoExport.ReadJpeg(source.LocalPath,2400,true,token),token);
-            if(CurrentPersonViewId!=personId||PersonPhotoPreview.Load(prepared) is not BitmapSource bitmap)return;
-            var initialFace=!FaceRecognitionEnabled?null:await Task.Run(()=>new FacePersonOperations(_database).ImageFaces(imageId)
-                .Where(f=>f.PersonId==personId&&f.State!=FaceAssignmentState.Ignored)
-                .OrderByDescending(f=>f.Width*f.Height).FirstOrDefault(),token);
-            var crop=new PersonPhotoCropWindow(bitmap,initialFace){Owner=this};
-            if(crop.ShowDialog()!=true||CurrentPersonViewId!=personId)return;
-            var photo=await Task.Run(()=>ContactPhoto.Create(PhotoExport.CropContactPhoto(prepared,crop.Crop,token)),token);
-            await EnterContactGateAsync(true,token);
+            using var lifetime=CancellationTokenSource.CreateLinkedTokenSource(_cardDavLifetime.Token);
+            var token=lifetime.Token;
+            var clock=System.Diagnostics.Stopwatch.StartNew();
+            bool faceEnabled=FaceRecognitionEnabled;
+            var detailsTask=Task.Run(()=>
+            {
+                if(!new PersonRegister(_database).CanSetPortrait(personId,imageId,token))
+                    return (Info:(PhotoViewerImageInfo?)null,Face:(FacePersonOperations.Face?)null);
+                var info=new PhotoViewerImageRepository(_database).Get(imageId);
+                var face=faceEnabled?new FacePersonOperations(_database).ImageFaces(imageId)
+                    .Where(f=>f.PersonId==personId&&f.State!=FaceAssignmentState.Ignored)
+                    .OrderByDescending(f=>f.Width*f.Height).FirstOrDefault():null;
+                return (Info:info,Face:face);
+            },token);
+            var fullTask=Task.Run(async ()=>
+            {
+                var details=await detailsTask.ConfigureAwait(false);
+                return details.Info is null?null:PhotoViewerImageLoader.Load(details.Info,2400,token);
+            },token);
+            ContactValue photo;
+            try
+            {
+                // Capture the already decoded picker bitmap before its cache
+                // closes. Context-menu callers use the same local packed cache.
+                preview??=await Task.Run(()=>
+                {
+                    using var reader=new FacePreviewReader(_database);
+                    return reader.ReadLocalPhotoPreviews(new[]{imageId},token).GetValueOrDefault(imageId);
+                },token);
+                preview??=await fullTask;
+                if(preview is null||CurrentPersonViewId!=personId)return;
+                var crop=new PersonPhotoCropWindow(preview){Owner=this};
+                crop.Loaded+=async (_,_) =>
+                {
+                    try
+                    {
+                        var details=await detailsTask;
+                        if(token.IsCancellationRequested||!crop.IsVisible)return;
+                        if(details.Info is null){crop.DialogResult=false;return;}
+                        crop.ApplyInitialFace(details.Face);
+                        var full=await fullTask;
+                        if(!token.IsCancellationRequested&&crop.IsVisible&&full is not null)
+                        {
+                            crop.ReplaceSource(full);
+                            PCasaDiagnostics.WriteMessage("Person.PortraitTiming",$"ImageId={imageId}; detailedPreviewMs={clock.ElapsedMilliseconds}.");
+                        }
+                    }
+                    catch(OperationCanceledException){}
+                    catch(Exception ex){PCasaDiagnostics.Write("Person.PortraitPreview",ex);}
+                };
+                PCasaDiagnostics.WriteMessage("Person.PortraitTiming",$"ImageId={imageId}; dialogReadyMs={clock.ElapsedMilliseconds}.");
+                if(crop.ShowDialog()!=true||CurrentPersonViewId!=personId)return;
+                var highResolution=await fullTask;
+                if(highResolution is null||CurrentPersonViewId!=personId)return;
+                var finalCrop=crop.CropFor(highResolution);
+                photo=await Task.Run(()=>
+                {
+                    if(!new PersonRegister(_database).CanSetPortrait(personId,imageId,token))
+                        throw new InvalidOperationException(UiLanguage.T("Keine Bilder ausgewählt."));
+                    return ContactPhoto.Create(PersonPhotoPreview.EncodeCrop(highResolution,finalCrop,token));
+                },token);
+            }
+            finally
+            {
+                lifetime.Cancel();
+                _=fullTask.ContinueWith(t=>{_ = t.Exception;},TaskContinuationOptions.OnlyOnFaulted);
+            }
+            var commitToken=_cardDavLifetime.Token;
+            await EnterContactGateAsync(true,commitToken);
             try
             {
                 var store=new PersonContactStore(_database);
-                var pair=await Task.Run(()=>(Details:new PersonRegister(_database).Read(personId,token,includeTagCount:false),State:store.Read(personId,token)),token);
+                var pair=await Task.Run(()=>(Details:new PersonRegister(_database).Read(personId,commitToken,includeTagCount:false),State:store.Read(personId,commitToken)),commitToken);
                 if(pair.Details is null||CurrentPersonViewId!=personId||_contactPanelId==personId&&_contactPanel?.Dirty==true)return;
                 var values=new Dictionary<string,ContactValue[]>(pair.State.Values,StringComparer.Ordinal){["PHOTO"]=new[]{photo}};
                 // A new crop is a local edit, not an implicit authorization
                 // to overwrite a previously unresolved remote photo.
-                if(!await CommitContactAsync(personId,pair.State with {Values=values,LegacyPhotoChecked=true},pair.Details,null,SchedulerPriority.ManualAction,token,ownsGate:true))
+                if(!await CommitContactAsync(personId,pair.State with {Values=values,LegacyPhotoChecked=true},pair.Details,null,SchedulerPriority.ManualAction,commitToken,ownsGate:true))
                     throw new InvalidOperationException(UiLanguage.T("Personendaten wurden zwischenzeitlich geändert."));
             }
             finally{_contactSyncGate.Release();}

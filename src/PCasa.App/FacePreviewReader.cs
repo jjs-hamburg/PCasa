@@ -16,6 +16,16 @@ internal sealed class FacePreviewReader : IDisposable
 {
     private readonly LocalDatabase _database;
     private static readonly SemaphoreSlim MissingPreviewGate=new(2,2);
+    private static readonly object CachePublicationGate=new();
+    private static long CacheGeneration;
+    internal static void ClearAllCaches()
+    {
+        lock(CachePublicationGate)
+        {
+            Interlocked.Increment(ref CacheGeneration);
+            foreach(var path in new[]{CropDirectory,LegacyDirectory})if(Directory.Exists(path))Directory.Delete(path,true);
+        }
+    }
     private static string CropDirectory=>Path.Combine(PcasaDataPaths.SharedDataRoot,"FacePreviews-v3");
     private static string LegacyDirectory=>Path.Combine(PcasaDataPaths.SharedDataRoot,"FacePreviews-v2");
     internal sealed record Source(PhotoViewerImageInfo Info,byte[]? Pixels,bool Stale,string? ResetGeneration=null);
@@ -66,7 +76,7 @@ internal sealed class FacePreviewReader : IDisposable
         if(path is null||!File.Exists(path))return null;
         try
         {
-            using var input=File.OpenRead(path);
+            using var input=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read|FileShare.Delete);
             var cached=BitmapDecoder.Create(input,BitmapCreateOptions.PreservePixelFormat,BitmapCacheOption.OnLoad).Frames[0];
             cached.Freeze();return cached;
         }
@@ -76,7 +86,7 @@ internal sealed class FacePreviewReader : IDisposable
     internal BitmapSource? LoadCached(Source source,double x,double y,double w,double h,CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        if(source.Stale)return null;
+        if(source.Stale||source.Pixels is null)return null;
         return ReadCache(CachePath(source,x,y,w,h))??ReadCache(LegacyPath(source,x,y,w,h));
     }
 
@@ -123,9 +133,12 @@ internal sealed class FacePreviewReader : IDisposable
         detached.Freeze();return detached;
     }
 
-    private static void SaveCache(string path,BitmapSource preview,CancellationToken token)
+    private static void SaveCache(string path,BitmapSource preview,CancellationToken token,long generation)
     {
+        lock(CachePublicationGate)
+        {
         token.ThrowIfCancellationRequested();
+        if(generation!=CacheGeneration)return;
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         var temp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
         try
@@ -136,6 +149,7 @@ internal sealed class FacePreviewReader : IDisposable
             File.Move(temp,path,true);
         }
         finally{if(File.Exists(temp))File.Delete(temp);}
+        }
     }
 
     private static BitmapSource? ReadVerifiedOriginal(Source source,CancellationToken token)
@@ -165,19 +179,20 @@ internal sealed class FacePreviewReader : IDisposable
 
     // One source lease and one high-resolution decode for ALL missing
     // faces on an image; a v2 cache hit needs no original access.
-    public bool PrepareImage(long imageId,CancellationToken token)
+    public bool PrepareImage(long imageId,CancellationToken token,bool includeIgnored=false)
     {
+        var generation=Interlocked.Read(ref CacheGeneration);
         var clock=System.Diagnostics.Stopwatch.StartNew();
         token.ThrowIfCancellationRequested();
         if(!ReadSources(new[]{imageId},token).TryGetValue(imageId,out var source)||source.Stale||source.Pixels is not {Length:32})return false;
-        var currentFaces=new FacePersonOperations(_database).ImageFaces(imageId).Where(f=>f.State!=FaceAssignmentState.Ignored).ToArray();
+        var currentFaces=new FacePersonOperations(_database).ImageFaces(imageId).Where(f=>includeIgnored||f.State!=FaceAssignmentState.Ignored).ToArray();
         if(currentFaces.Length==0)return false;
         if(currentFaces.All(f=>ReadCache(CachePath(source,f.X,f.Y,f.Width,f.Height)) is not null))return true;
         using var lease=SourceFileLocks.Enter(source.Info.LocalPath,token);
         // Re-read after acquiring the lease so a completed analysis or
         // metadata write cannot leave the preview keyed to an old revision.
         if(!ReadSources(new[]{imageId},token).TryGetValue(imageId,out source)||source.Stale||source.Pixels is not {Length:32})return false;
-        var faces=new FacePersonOperations(_database).ImageFaces(imageId).Where(f=>f.State!=FaceAssignmentState.Ignored).ToArray();
+        var faces=new FacePersonOperations(_database).ImageFaces(imageId).Where(f=>includeIgnored||f.State!=FaceAssignmentState.Ignored).ToArray();
         var missing=new List<(FacePersonOperations.Face Face,string Path)>();
         int migrated=0;
         foreach(var face in faces)
@@ -189,11 +204,16 @@ internal sealed class FacePreviewReader : IDisposable
             if(ReadCache(legacy) is not null)
             {
                 // Copy the verified JPEG without a second lossy encode.
+                lock(CachePublicationGate)
+                {
+                if(generation!=CacheGeneration)return false;
                 Directory.CreateDirectory(CropDirectory);
                 var temp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
                 try{File.Copy(legacy!,temp);File.Move(temp,path,true);}
                 finally{if(File.Exists(temp))File.Delete(temp);}
-                migrated++;continue;
+                migrated++;
+                }
+                continue;
             }
             missing.Add((face,path));
         }
@@ -205,7 +225,7 @@ internal sealed class FacePreviewReader : IDisposable
         foreach(var (f,path) in missing)
         {
             token.ThrowIfCancellationRequested();
-            SaveCache(path,MakeCrop(bitmap,f.X,f.Y,f.Width,f.Height),token);
+            SaveCache(path,MakeCrop(bitmap,f.X,f.Y,f.Width,f.Height),token,generation);
         }
         PCasaDiagnostics.WriteMessage("Face.PreviewTiming",$"ImageId={imageId}; migrated={migrated}; generated={missing.Count}; catalogCacheMs={localMs}; originalDecodeMs={originalMs}; cropEncodeMs={clock.ElapsedMilliseconds-localMs-originalMs}.");
         return true;
@@ -265,16 +285,17 @@ internal sealed class FacePreviewReader : IDisposable
     // Explicit modal tools may request ignored or stale observations.
     public BitmapSource? Load(long imageId,double x,double y,double width,double height,CancellationToken token)
     {
+        var generation=Interlocked.Read(ref CacheGeneration);
         try
         {
-            if(!ReadSources(new[]{imageId},token).TryGetValue(imageId,out var source))return null;
+            if(!ReadSources(new[]{imageId},token).TryGetValue(imageId,out var source)||source.Pixels is null)return null;
             var cached=LoadCached(source,x,y,width,height,token);
             if(cached is not null)return cached;
-            var regular=!source.Stale&&source.Pixels is {Length:32}&&
-                new FacePersonOperations(_database).ImageFaces(imageId).Any(f=>f.State!=FaceAssignmentState.Ignored&&f.X==x&&f.Y==y&&f.Width==width&&f.Height==height);
-            if(regular)
+            var matching=!source.Stale&&source.Pixels is {Length:32}
+                ?new FacePersonOperations(_database).ImageFaces(imageId).FirstOrDefault(f=>f.X==x&&f.Y==y&&f.Width==width&&f.Height==height):null;
+            if(matching is not null)
             {
-                if(!PrepareImage(imageId,token))return null;
+                if(!PrepareImage(imageId,token,includeIgnored:matching.State==FaceAssignmentState.Ignored))return null;
                 return LoadCached(imageId,x,y,width,height,token);
             }
             using var lease=SourceFileLocks.Enter(source.Info.LocalPath,token);
@@ -282,7 +303,7 @@ internal sealed class FacePreviewReader : IDisposable
             if(bitmap is null)return null;
             var preview=MakeCrop(bitmap,x,y,width,height);
             var path=source.Stale?null:CachePath(source,x,y,width,height)??LegacyPath(source,x,y,width,height);
-            if(path is not null)SaveCache(path,preview,token);
+            if(path is not null)SaveCache(path,preview,token,generation);
             return preview;
         }
         catch(OperationCanceledException){throw;}

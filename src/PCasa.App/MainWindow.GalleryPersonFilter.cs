@@ -102,6 +102,7 @@ internal sealed class PersonRegisterPanel : UserControl
     public async Task SetFaceFunctionsEnabledAsync(bool enabled)
     {
         FaceFunctionsEnabled=enabled;
+        if(!enabled){_cropLoad?.Cancel();_cropCache.Clear();}
         if(!enabled&&(_ignoredPeopleOnly||PendingOnly||_letter=="?"))
         {
             _ignoredPeopleOnly=false;PendingOnly=false;_letter=null;
@@ -573,7 +574,7 @@ internal sealed class PersonRegisterPanel : UserControl
 
     private void PublishCrop(FacePersonFilter.Tile person,BitmapSource bitmap)
     {
-        if(_closed)return;
+        if(_closed||!FaceFunctionsEnabled)return;
         if(_cropCache.Count>=256)_cropCache.Remove(_cropCache.Keys.First());
         var key=PreviewKey.Of(person);_cropCache[key]=bitmap;
         if(_portraits.TryGetValue(person.PersonId,out var item)&&PreviewKey.Of(item.Person)==key)
@@ -638,7 +639,7 @@ internal sealed class PersonRegisterPanel : UserControl
                 else
                 {
                     Interlocked.Increment(ref hits);
-                    await Dispatcher.InvokeAsync(()=>PublishCrop(person,bitmap));
+                    await Dispatcher.InvokeAsync(()=>{if(!token.IsCancellationRequested)PublishCrop(person,bitmap);});
                 }
             });
             PCasaDiagnostics.WriteMessage("Face.RegisterTiming",$"Tiles={work.Length}; cacheHits={hits}; cacheMisses={misses}; catalogMs={catalogMs}; cacheAndPublishMs={clock.ElapsedMilliseconds-catalogMs}.");
@@ -801,6 +802,19 @@ internal sealed class PersonRegisterPanel : UserControl
             }
             finally{_syncingTiles=false;}
             SyncCount();SelectionChanged?.Invoke();
+        }
+        if(portraits&&person.ImageId!=0&&person.FaceId!=0&&_portraits.TryGetValue(person.PersonId,out var portraitEntry))
+        {
+            portraitEntry.Image.PreviewMouseLeftButtonDown+=(_,e)=>{
+                if(Window.GetWindow(this) is not Window owner)return;
+                FaceReviewPhotoWindow.BeginHold(portraitEntry.Image,e,owner,_database,person.ImageId,
+                    person.X,person.Y,person.Width,person.Height,modifiers=>{
+                        if(_embedded)ExplorerSelect(person.PersonId,review,modifiers);
+                        else if(Selected(person.PersonId))_selection.Remove(person.PersonId);
+                        else{if(_singleSelection)_selection.Clear();_selection.Add(person.PersonId);}
+                        SyncTiles();
+                    });
+            };
         }
         tile.Checked+=(_,_)=>{
             if(_syncingTiles)return;
@@ -1075,14 +1089,8 @@ internal sealed class FaceGroupNameWindow : Window
         suggestions.MouseDoubleClick+=(_,_)=>{if(suggestions.SelectedItem is string){AcceptSuggestion();DialogResult=true;}};
         async Task LoadNamesAsync(string query,CancellationToken token)
         {
-            var result=await Task.Run(()=>{
-                using var db=database.OpenConnection();using var cmd=db.CreateCommand();
-                cmd.CommandText="SELECT tag FROM face_people WHERE tag_key IS NOT NULL AND instr(tag_key,$query)>0 ORDER BY tag COLLATE NOCASE LIMIT 500";
-                cmd.Parameters.AddWithValue("$query",query.ToUpperInvariant());
-                var names=new List<string>();using var rows=cmd.ExecuteReader();
-                while(rows.Read()){token.ThrowIfCancellationRequested();names.Add(rows.GetString(0));}
-                return names;
-            },token);
+            var result=await Task.Run(()=>new TagCatalogOperations(database)
+                .SuggestExistingTags(query,500,token,registeredPeopleOnly:true),token);
             if(token.IsCancellationRequested||query!=TagName)return;
             settingSuggestions=true;try{suggestions.ItemsSource=result;suggestions.SelectedIndex=0;}finally{settingSuggestions=false;}selectedByUser=false;UpdateOk();
             suggestions.Visibility=result.Count>0?Visibility.Visible:Visibility.Collapsed;

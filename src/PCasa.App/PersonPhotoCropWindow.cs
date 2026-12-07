@@ -12,6 +12,29 @@ namespace PCasa.App;
 
 internal static class PersonPhotoPreview
 {
+    // Encode only the final crop, flattening alpha onto white as before.
+    public static byte[] EncodeCrop(BitmapSource source,ContactPhotoCrop crop,CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        BitmapSource selected=new CroppedBitmap(source,new Int32Rect(crop.X,crop.Y,crop.Width,crop.Height));
+        double scale=Math.Min(1,512d/Math.Max(selected.PixelWidth,selected.PixelHeight));
+        if(scale<1)selected=new TransformedBitmap(selected,new ScaleTransform(scale,scale));
+        var pixels=new FormatConvertedBitmap(selected,PixelFormats.Pbgra32,null,0);
+        int width=pixels.PixelWidth,height=pixels.PixelHeight;
+        var rgba=new byte[checked(width*height*4)];pixels.CopyPixels(rgba,width*4,0);
+        var rgb=new byte[checked(width*height*3)];
+        for(int i=0,j=0;i<rgba.Length;i+=4,j+=3)
+        {
+            int white=255-rgba[i+3];
+            rgb[j]=(byte)Math.Min(255,rgba[i]+white);
+            rgb[j+1]=(byte)Math.Min(255,rgba[i+1]+white);
+            rgb[j+2]=(byte)Math.Min(255,rgba[i+2]+white);
+        }
+        var opaque=BitmapSource.Create(width,height,96,96,PixelFormats.Bgr24,null,rgb,width*3);
+        var encoder=new JpegBitmapEncoder{QualityLevel=90};encoder.Frames.Add(BitmapFrame.Create(opaque));
+        using var output=new MemoryStream();encoder.Save(output);
+        token.ThrowIfCancellationRequested();return output.ToArray();
+    }
     public static BitmapSource? Load(byte[]? bytes)
     {
         if(bytes is null)return null;
@@ -29,7 +52,9 @@ internal static class PersonPhotoPreview
 
 internal sealed class PersonPhotoCropWindow : Window
 {
-    private readonly BitmapSource _source;
+    private BitmapSource _source;
+    private BitmapSource? _pendingSource;
+    private bool _edited;
     private readonly Canvas _surface=new(){ClipToBounds=true,Background=Brushes.Transparent};
     private readonly Image _photo=new(){Stretch=Stretch.Fill,IsHitTestVisible=false};
     private readonly Image _preview=new(){Stretch=Stretch.Uniform};
@@ -64,24 +89,57 @@ internal sealed class PersonPhotoCropWindow : Window
         _photo.Source=source;
         var fit=ContactPhotoCrop.Fit(source.PixelWidth,source.PixelHeight,1,.5,.5);
         _crop=new Rect(fit.X,fit.Y,fit.Width,fit.Height);
-        if(initialFace is not null)
-        {
-            double w=Math.Max(initialFace.Width*source.PixelWidth*1.7,initialFace.Height*source.PixelHeight*1.7*.75);
-            SetCrop((initialFace.X+initialFace.Width/2)*source.PixelWidth,(initialFace.Y+initialFace.Height/2)*source.PixelHeight,w);
-        }
+        ApplyInitialFace(initialFace);
         _surface.SizeChanged+=(_,_)=>Refresh();
         _surface.MouseLeftButtonDown+=BeginDrag;
         _surface.MouseMove+=MoveDrag;
-        _surface.MouseLeftButtonUp+=(_,_)=>{_drag=false;_surface.ReleaseMouseCapture();};
-        _surface.LostMouseCapture+=(_,_)=>_drag=false;
-        _surface.MouseWheel+=(_,e)=>{SetCrop(_crop.X+_crop.Width/2,_crop.Y+_crop.Height/2,_crop.Width*Math.Pow(1.12,-e.Delta/120.0));Refresh();e.Handled=true;};
+        _surface.MouseLeftButtonUp+=(_,_)=>{_drag=false;_surface.ReleaseMouseCapture();ApplyPendingSource();};
+        _surface.LostMouseCapture+=(_,_)=>{_drag=false;ApplyPendingSource();};
+        _surface.MouseWheel+=(_,e)=>{_edited=true;SetCrop(_crop.X+_crop.Width/2,_crop.Y+_crop.Height/2,_crop.Width*Math.Pow(1.12,-e.Delta/120.0));Refresh();e.Handled=true;};
         Refresh();
     }
+    public void ApplyInitialFace(FacePersonOperations.Face? face)
+    {
+        if(face is null||_edited)return;
+        double w=Math.Max(face.Width*_source.PixelWidth*1.7,face.Height*_source.PixelHeight*1.7*.75);
+        SetCrop((face.X+face.Width/2)*_source.PixelWidth,(face.Y+face.Height/2)*_source.PixelHeight,w);
+        Refresh();
+    }
+
+    private Rect ProjectCrop(BitmapSource next)
+    {
+        double cx=(_crop.X+_crop.Width/2)/_source.PixelWidth*next.PixelWidth;
+        double cy=(_crop.Y+_crop.Height/2)/_source.PixelHeight*next.PixelHeight;
+        double max=Math.Min(next.PixelWidth,next.PixelHeight*.75);
+        double w=Math.Clamp(_crop.Width/_source.PixelWidth*next.PixelWidth,Math.Min(1,max),max);
+        double h=w/.75;
+        return new Rect(Math.Clamp(cx-w/2,0,Math.Max(0,next.PixelWidth-w)),Math.Clamp(cy-h/2,0,Math.Max(0,next.PixelHeight-h)),w,h);
+    }
+    public void ReplaceSource(BitmapSource next)
+    {
+        if(ReferenceEquals(next,_source))return;
+        if(_drag){_pendingSource=next;return;}
+        _crop=ProjectCrop(next);_source=next;_photo.Source=next;Refresh();
+    }
+    private void ApplyPendingSource()
+    {
+        if(_pendingSource is not { } next)return;
+        _pendingSource=null;ReplaceSource(next);
+    }
+    public ContactPhotoCrop CropFor(BitmapSource next)
+    {
+        var rect=ReferenceEquals(_source,next)?_crop:ProjectCrop(next);
+        int x=Math.Clamp((int)Math.Round(rect.X),0,next.PixelWidth-1);
+        int y=Math.Clamp((int)Math.Round(rect.Y),0,next.PixelHeight-1);
+        return new ContactPhotoCrop(x,y,Math.Clamp((int)Math.Round(rect.Width),1,next.PixelWidth-x),
+            Math.Clamp((int)Math.Round(rect.Height),1,next.PixelHeight-y));
+    }
+    private double MinimumCropWidth=>Math.Max(1,24d*Math.Max(_source.PixelWidth,_source.PixelHeight)/2400);
     private double Scale=>_imageRect.Width/_source.PixelWidth;
     private void SetCrop(double cx,double cy,double width)
     {
         double max=Math.Min(_source.PixelWidth,_source.PixelHeight*.75);
-        width=Math.Clamp(width,Math.Min(24,max),max);double height=width/0.75;
+        width=Math.Clamp(width,Math.Min(MinimumCropWidth,max),max);double height=width/0.75;
         _crop=new Rect(Math.Clamp(cx-width/2,0,Math.Max(0,_source.PixelWidth-width)),
             Math.Clamp(cy-height/2,0,Math.Max(0,_source.PixelHeight-height)),width,height);
     }
@@ -90,6 +148,7 @@ internal sealed class PersonPhotoCropWindow : Window
     private void BeginDrag(object sender,MouseButtonEventArgs e)
     {
         if(Scale<=0)return;
+        _edited=true;
         _start=e.GetPosition(_surface);_startCrop=_crop;
         var corners=Corners(DisplayCrop());_corner=Array.FindIndex(corners,p=>(p-_start).Length<=13);
         if(_corner<0&&!DisplayCrop().Contains(_start))
@@ -120,7 +179,7 @@ internal sealed class PersonPhotoCropWindow : Window
             double x=(p.X-_imageRect.X)/Scale,y=(p.Y-_imageRect.Y)/Scale;
             int sx=_corner%2==0?-1:1,sy=_corner<2?-1:1;
             double maxW=Math.Min(sx<0?anchor.X:_source.PixelWidth-anchor.X,(sy<0?anchor.Y:_source.PixelHeight-anchor.Y)*.75);
-            double w=Math.Clamp(Math.Max((x-anchor.X)*sx,(y-anchor.Y)*sy*.75),Math.Min(24,maxW),maxW);
+            double w=Math.Clamp(Math.Max((x-anchor.X)*sx,(y-anchor.Y)*sy*.75),Math.Min(MinimumCropWidth,maxW),maxW);
             SetCrop(anchor.X+sx*w/2,anchor.Y+sy*w/.75/2,w);
         }
         Refresh();e.Handled=true;

@@ -29,6 +29,7 @@ public partial class MainWindow
         public string GalleryAttributeFilter { get; set; } = "None";
         public bool GalleryAttributeFilterInverted { get; set; }
         public bool FaceRecognitionEnabled { get; set; } = true;
+        public bool ShowFaceReviewBounds { get; set; } = true;
         public double FaceWorkspaceFraction { get; set; } = .48;
         public double FaceTileSize { get; set; } = 132;
         public string FaceReviewSort { get; set; } = "Count";
@@ -171,7 +172,9 @@ public partial class MainWindow
         ApplyAppearance();
         ApplyTooltipSetting();
         SyncGallerySortMenu();
-        FaceRecognitionOptionsMenuItem.IsChecked=_appearance.FaceRecognitionEnabled;
+        UpdateOptionalFeatureMenuState();
+        BrowseSurface.SetFaceReviewBoundsVisible(_appearance.ShowFaceReviewBounds);
+        ManualFaceBoundsToggle.IsChecked=_appearance.ShowFaceReviewBounds;
         SyncGalleryAttributeFilterUi();
         UiLanguage.Current.PropertyChanged += AppearanceUiLanguageChanged;
         RestoreWindowPlacement();
