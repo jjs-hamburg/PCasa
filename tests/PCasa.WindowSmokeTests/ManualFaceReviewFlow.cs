@@ -66,7 +66,24 @@ internal static class ManualFaceReviewFlow
                 .GetMethod("CaptureReviewBounds",flags)!.Invoke(surface,null)!;
             if(!selectedFrames.SetEquals(new[]{rows[0].Face.Id,rows[1].Face.Id})||
                 allFrames.Values.SelectMany(f=>f).Count()!=3)
-                throw new Exception("Crop selection must highlight its frames without removing the remaining clickable frames.");
+                throw new Exception("Crop selection must preserve the authoritative face bounds.");
+            var visible=typeof(BrowseGallerySurface).GetMethod("VisibleReviewFaces",flags)!;
+            var highlights=(IReadOnlySet<long>)type.GetMethod("ManualReviewPhotoHighlights",flags)!.Invoke(main,null)!;
+            if(!highlights.SetEquals(new[]{rows[0].Face.ImageId,rows[1].Face.ImageId})||
+                ((IEnumerable<FacePersonFilter.Bounds>)visible.Invoke(surface,new object[]{rows[2].Face.ImageId})!).Any())
+                throw new Exception("Crop selection must highlight only source photos and hide unselected frames.");
+            var inlineHost=(Grid)main.FindName("MainLayout")!;
+            var inline=new Grid();
+            var previewType=type.Assembly.GetType("PCasa.App.FaceReviewPhotoWindow")!;
+            previewType.GetMethod("AttachInlinePreview",BindingFlags.Static|BindingFlags.NonPublic)!
+                .Invoke(null,new object[]{inlineHost,inline});
+            try
+            {
+                if(inline.IsHitTestVisible||Grid.GetRowSpan(inline)!=inlineHost.RowDefinitions.Count||
+                    Panel.GetZIndex(inline)!=int.MaxValue||!inlineHost.Children.Contains(inline))
+                    throw new Exception("Held preview must cover the existing window without owning mouse input.");
+            }
+            finally{inlineHost.Children.Remove(inline);}
             if(!fileSelection.SetEquals(new[]{42L}))
                 throw new Exception("Selecting faces populated the global file selection.");
             if(blocked.GetValue(main) is not true||surface.FileDragAllowed?.Invoke()!=false)
@@ -157,6 +174,21 @@ internal static class ManualFaceReviewFlow
             var c2=new MainWindow.ManualFaceReviewRow(new FacePersonOperations.Face(105,rows[2].Face.ImageId,203,FaceAssignmentState.Automatic,.1,.1,.5,.5),"?");
             var fullRows=rows.Concat(new[]{confirmed,u1,u2,c1,c2}).ToArray();
             publish.Invoke(main,new object[]{fullRows,true});
+            var boundsToggle=(CheckBox)main.FindName("ManualFaceBoundsToggle")!;
+            var previousBounds=boundsToggle.IsChecked;
+            try
+            {
+                boundsToggle.IsChecked=true;
+                list.SelectedItems.Add(rows[0]);
+                var shown=((IEnumerable<FacePersonFilter.Bounds>)visible.Invoke(surface,new object[]{rows[0].Face.ImageId})!).ToArray();
+                if(shown.Length!=1||shown[0].FaceId!=rows[0].Face.Id)
+                    throw new Exception("Unselected faces in a selected photo must not have visible outlines.");
+                list.UnselectAll();
+                shown=((IEnumerable<FacePersonFilter.Bounds>)visible.Invoke(surface,new object[]{rows[0].Face.ImageId})!).ToArray();
+                if(shown.Length!=3)
+                    throw new Exception("Clearing the crop selection must restore all face outlines.");
+            }
+            finally{boundsToggle.IsChecked=previousBounds;}
             toggle.IsChecked=true;
             if(u1.DisplayGroupId is not null||u2.DisplayGroupId is not null||c1.DisplayGroupId!=203||c2.DisplayGroupId!=203)
                 throw new Exception("Singleton unknown faces need one shared display group, distinct from real clusters.");

@@ -261,7 +261,8 @@ public partial class MainWindow
     private IReadOnlyDictionary<long,FacePersonFilter.Bounds[]> ManualReviewBounds()=>_manualAllBounds;
     private void PublishManualReviewBounds()
     {
-        // Keep all visible frames clickable even after a face is selected.
+        // Retain the authoritative bounds, but the surface draws and hit-tests only
+        // selected faces while a crop selection exists.
         var selected=SelectedManualFaceRows();
         BrowseSurface.SetFaceReviewBounds(ManualReviewBounds());
         BrowseSurface.SetSelectedReviewFaces(selected.Select(r=>r.Face.Id).ToHashSet());
@@ -616,14 +617,20 @@ public partial class MainWindow
         }
     }
 
+    // A lower crop selection highlights its source photos without turning
+    // that selection into the upper photo filter or the global file selection.
+    private IReadOnlySet<long> ManualReviewPhotoHighlights()
+    {
+        var selected=SelectedManualFaceRows();
+        return selected.Length==0?_manualPhotoSelection:selected.Select(r=>r.Face.ImageId).ToHashSet();
+    }
+
     private void UpdateManualFaceSelection()
     {
         PublishManualReviewBounds();
         if(_viewerOpen)return;
-        // Lower face selection is not upper photo selection. Neither
-        // populates the global file-operation selection.
         if(_manualFaceReviewImages is not null)
-            BrowseSurface.SetSelection(_manualPhotoSelection);
+            BrowseSurface.SetSelection(ManualReviewPhotoHighlights());
     }
 
     private void ManualFaceTile_PreviewMouseLeftButtonDown(object sender,MouseButtonEventArgs e)
@@ -653,7 +660,8 @@ public partial class MainWindow
                 // SelectionChanged reveals new selections. Re-clicking a
                 // selected tile may not add an item, so reveal it explicitly.
                 if(alreadySelected&&ManualFaceReviewList.SelectedItems.Contains(row))RevealManualFacePhoto(row);
-            },()=>ReferenceEquals(scope,_manualFaceReviewImages)&&ReferenceEquals(tile.DataContext,row)&&!_manualFaceMutating);
+            },()=>ReferenceEquals(scope,_manualFaceReviewImages)&&ReferenceEquals(tile.DataContext,row)&&!_manualFaceMutating,
+            captureHost:ManualFaceReviewList,inlineHost:MainLayout);
     }
 
     private async void ManualFaceConfirm_Click(object sender,RoutedEventArgs e)

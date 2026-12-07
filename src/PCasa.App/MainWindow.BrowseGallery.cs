@@ -1012,7 +1012,7 @@ public partial class MainWindow
             return;
 
         BrowseSurface.SetThumbnailWidth(_appearance.ThumbnailWidth);
-        BrowseSurface.SetSelection(_manualFaceReviewImages is not null?_manualPhotoSelection:_selectedImageIds);
+        BrowseSurface.SetSelection(_manualFaceReviewImages is not null?ManualReviewPhotoHighlights():_selectedImageIds);
         EmptyPanel.Visibility = !_viewerOpen && !_peopleWorkspace && !EmptyFaceReview && _displayedBrowseIndex.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
 
         await Dispatcher.InvokeAsync(
@@ -2227,7 +2227,7 @@ public partial class MainWindow
     private void ApplyGallerySelection()
     {
         BrowseSurface.SetSelection(_manualFaceReviewImages is not null
-            ? _manualPhotoSelection
+            ? ManualReviewPhotoHighlights()
             : _selectedImageIds);
         UpdateComparisonButtons();
         UpdateGalleryInformation();

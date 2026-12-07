@@ -16,27 +16,32 @@ internal static class FaceReviewPhotoWindow
     // originating control retains capture and a short click is committed only on release.
     internal static void BeginHold(FrameworkElement element,MouseButtonEventArgs e,Window owner,
         LocalDatabase database,long imageId,double x,double y,double w,double h,Action<ModifierKeys> shortClick,
-        Func<bool>? stillCurrent=null)
+        Func<bool>? stillCurrent=null,FrameworkElement? captureHost=null,Grid? inlineHost=null)
     {
         if(e.LeftButton!=MouseButtonState.Pressed)return;
         var modifiers=Keyboard.Modifiers;
-        var start=e.GetPosition(element);
-        if(!element.CaptureMouse())return;
+        var capture=captureHost??element;
+        var start=e.GetPosition(capture);
+        if(!capture.CaptureMouse())return;
         e.Handled=true;
-        var timer=new System.Windows.Threading.DispatcherTimer{Interval=TimeSpan.FromMilliseconds(350)};
+        var timer=new System.Windows.Threading.DispatcherTimer(System.Windows.Threading.DispatcherPriority.Input)
+            {Interval=TimeSpan.FromMilliseconds(350)};
         var cancellation=new CancellationTokenSource();
         var token=cancellation.Token;
         Window? preview=null;
+        Grid? inlinePreview=null;
         bool held=false,finished=false;
         void Finish(bool click)
         {
             if(finished)return;
             finished=true;timer.Stop();cancellation.Cancel();
-            element.RemoveHandler(UIElement.PreviewMouseLeftButtonUpEvent,new MouseButtonEventHandler(Up));
-            element.RemoveHandler(UIElement.PreviewMouseMoveEvent,new MouseEventHandler(Move));
-            element.LostMouseCapture-=Lost;element.Unloaded-=Unloaded;owner.Closed-=OwnerClosed;
+            capture.RemoveHandler(UIElement.PreviewMouseLeftButtonUpEvent,new MouseButtonEventHandler(Up));
+            capture.RemoveHandler(UIElement.PreviewMouseMoveEvent,new MouseEventHandler(Move));
+            capture.LostMouseCapture-=Lost;element.Unloaded-=Unloaded;owner.Closed-=OwnerClosed;
+            owner.Deactivated-=OwnerDeactivated;
             element.DataContextChanged-=Recycled;
-            if(element.IsMouseCaptured)element.ReleaseMouseCapture();
+            if(capture.IsMouseCaptured)capture.ReleaseMouseCapture();
+            if(inlinePreview is not null){inlineHost?.Children.Remove(inlinePreview);inlinePreview=null;}
             var window=preview;preview=null;window?.Close();
             cancellation.Dispose();
             if(click&&!held&&element.IsLoaded&&(stillCurrent?.Invoke()??true))shortClick(modifiers);
@@ -50,7 +55,7 @@ internal static class FaceReviewPhotoWindow
         void Move(object sender,MouseEventArgs args)
         {
             if(held)return;
-            var p=args.GetPosition(element);
+            var p=args.GetPosition(capture);
             if(Math.Abs(p.X-start.X)>SystemParameters.MinimumHorizontalDragDistance||
                Math.Abs(p.Y-start.Y)>SystemParameters.MinimumVerticalDragDistance)Finish(false);
         }
@@ -58,8 +63,10 @@ internal static class FaceReviewPhotoWindow
         {
             // The input manager can transfer capture when the non-activated
             // preview window appears. While held, the timer owns release.
-            if(!held)Finish(false);
+            if(!held||inlineHost is not null)Finish(false);
         }
+        void OwnerDeactivated(object? sender,EventArgs args)
+        {if(inlineHost is not null)Finish(false);}
         void Recycled(object sender,DependencyPropertyChangedEventArgs args)
         {if(stillCurrent is not null&&!stillCurrent())Finish(false);}
         void Unloaded(object sender,RoutedEventArgs args)=>Finish(false);
@@ -75,10 +82,14 @@ internal static class FaceReviewPhotoWindow
             var border=new System.Windows.Shapes.Rectangle{Stroke=Brushes.White,StrokeThickness=1.5};
             overlay.Children.Add(border);
             var root=new Grid{Background=Brushes.Black};root.Children.Add(image);root.Children.Add(overlay);
-            var window=new Window{Owner=owner,WindowStyle=WindowStyle.None,ResizeMode=ResizeMode.NoResize,
-                WindowState=WindowState.Maximized,ShowInTaskbar=false,ShowActivated=false,Topmost=true,
-                Background=Brushes.Black,Content=root};
-            preview=window;
+            Window? window=null;
+            if(inlineHost is null)
+            {
+                window=new Window{Owner=owner,WindowStyle=WindowStyle.None,ResizeMode=ResizeMode.NoResize,
+                    WindowState=WindowState.Maximized,ShowInTaskbar=false,ShowActivated=false,Topmost=true,
+                    Background=Brushes.Black,Content=root};
+                preview=window;
+            }
             void Layout()
             {
                 if(image.Source is not BitmapSource bitmap||root.ActualWidth<=0||root.ActualHeight<=0)return;
@@ -89,11 +100,19 @@ internal static class FaceReviewPhotoWindow
                 border.Width=w*iw;border.Height=h*ih;
             }
             root.SizeChanged+=(_,_)=>Layout();
-            window.PreviewMouseLeftButtonUp+=(_,args)=>{args.Handled=true;Finish(false);};
-            window.Closed+=(_,_)=>{if(ReferenceEquals(preview,window)){preview=null;Finish(false);}};
             try
             {
-                window.Show();
+                if(inlineHost is not null)
+                {
+                    inlinePreview=root;
+                    AttachInlinePreview(inlineHost,root);
+                }
+                else if(window is not null)
+                {
+                    window.PreviewMouseLeftButtonUp+=(_,args)=>{args.Handled=true;Finish(false);};
+                    window.Closed+=(_,_)=>{if(ReferenceEquals(preview,window)){preview=null;Finish(false);}};
+                    window.Show();
+                }
                 var local=await Task.Run(()=>{
                     using var reader=new FacePreviewReader(database);
                     return reader.ReadLocalPhotoPreviews(new[]{imageId},token).GetValueOrDefault(imageId);
@@ -107,13 +126,25 @@ internal static class FaceReviewPhotoWindow
                 if(!token.IsCancellationRequested&&full is not null){image.Source=full;Layout();}
             }
             catch(OperationCanceledException){}
-            catch(Exception ex){PCasaDiagnostics.Write("Face.HoldPreview",ex);}
+            catch(Exception ex){PCasaDiagnostics.Write("Face.HoldPreview",ex);Finish(false);}
         }
-        element.AddHandler(UIElement.PreviewMouseLeftButtonUpEvent,new MouseButtonEventHandler(Up),true);
-        element.AddHandler(UIElement.PreviewMouseMoveEvent,new MouseEventHandler(Move),true);
-        element.LostMouseCapture+=Lost;element.Unloaded+=Unloaded;owner.Closed+=OwnerClosed;
+        capture.AddHandler(UIElement.PreviewMouseLeftButtonUpEvent,new MouseButtonEventHandler(Up),true);
+        capture.AddHandler(UIElement.PreviewMouseMoveEvent,new MouseEventHandler(Move),true);
+        capture.LostMouseCapture+=Lost;element.Unloaded+=Unloaded;owner.Closed+=OwnerClosed;
+        owner.Deactivated+=OwnerDeactivated;
         element.DataContextChanged+=Recycled;
         timer.Tick+=Tick;timer.Start();
+    }
+
+    // Same visual tree and capture owner: no activated window, no modal
+    // loop and no mouse-transparent top-level HWND stealing the gesture.
+    internal static void AttachInlinePreview(Grid host,Grid preview)
+    {
+        preview.IsHitTestVisible=false;
+        Grid.SetRowSpan(preview,Math.Max(1,host.RowDefinitions.Count));
+        Grid.SetColumnSpan(preview,Math.Max(1,host.ColumnDefinitions.Count));
+        Panel.SetZIndex(preview,int.MaxValue);
+        host.Children.Add(preview);
     }
 
     internal static void Show(Window owner,LocalDatabase database,long imageId,FacePersonOperations.Face? face)

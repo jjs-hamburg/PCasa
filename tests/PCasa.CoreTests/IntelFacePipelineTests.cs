@@ -38,6 +38,80 @@ internal static class IntelFacePipelineTests
             Math.Abs(recovered.Observations[0].Width-60.0/800)>.0001||
             Math.Abs(recovered.Observations[0].Height-70.0/600)>.0001)
             throw new Exception("Overlapping square detection must recover and deduplicate the same original face.");
+        var fine=new TileStub();
+        new IntelFacePipeline(fine).Analyze(wide,800,600,detailed:true);
+        if(fine.DetectorCalls<=tiled.DetectorCalls)
+            throw new Exception("Manual small-face analysis must add a finer detection pass.");
+
+        var overlap=new OverlapStub();
+        var adjacent=new IntelFacePipeline(overlap).Analyze(new byte[300*300*3],300,300);
+        if(adjacent.Observations.Count!=2||overlap.LandmarkCalls!=3||
+            Math.Abs(adjacent.Observations[0].X-.1)>.0001||
+            Math.Abs(adjacent.Observations[1].X-.23)>.0001)
+            throw new Exception("Landmark positions must merge a shifted duplicate without merging a neighboring face with an overlapping box.");
+
+        var weak=new WeakTileStub();
+        var corroborated=new IntelFacePipeline(weak).Analyze(wide,800,600,detailed:true);
+        if(corroborated.Observations.Count!=1||Math.Abs(corroborated.Observations[0].X-200.0/800)>.0001)
+            throw new Exception("A weak fine-scale detection must be corroborated by another tile; an isolated weak candidate must not be published.");
+    }
+
+    private static void PutDetection(float[] output,int index,float score,double x,double y,double w,double h)
+    {
+        int n=index*7;
+        output[n]=0;output[n+1]=1;output[n+2]=score;
+        output[n+3]=(float)x;output[n+4]=(float)y;
+        output[n+5]=(float)(x+w);output[n+6]=(float)(y+h);
+        output[n+7]=-1;
+    }
+
+    private sealed class OverlapStub:IIntelFaceTensors
+    {
+        public int LandmarkCalls;
+        public float[] Detect(float[] input)
+        {
+            var output=new float[1400];
+            PutDetection(output,0,.95f,.1,.1,.4,.4);
+            // Larger crop of the first face, below the near-identical IoU
+            // shortcut, with the same absolute facial landmarks.
+            PutDetection(output,1,.9f,.05,.05,.5,.5);
+            // A genuinely different neighboring face. IoU is above .4;
+            // the old geometric rule would have merged the two faces.
+            PutDetection(output,2,.85f,.23,.1,.4,.4);
+            return output;
+        }
+        public float[] Landmarks(float[] input)
+        {
+            var points=new Stub().Landmarks(input);
+            if(++LandmarkCalls==2)
+                for(int i=0;i<points.Length;i++)points[i]=.1f+.8f*points[i];
+            return points;
+        }
+        public float[] Embed(float[] input)
+        {var output=new float[256];output[0]=1;return output;}
+    }
+
+    private sealed class WeakTileStub:IIntelFaceTensors
+    {
+        int calls;
+        public float[] Detect(float[] input)
+        {
+            // 800x600: overview + nine coarse tiles, then 300px tiles
+            // at x=0, 500/3, 1000/3, 500 on the first row.
+            int call=++calls;
+            var output=new float[1400];output[0]=-1;
+            if(call is 11 or 12)
+            {
+                double left=call==11?0:500.0/3;
+                PutDetection(output,0,.55f,(200-left)/300,100.0/300,50.0/300,60.0/300);
+            }
+            if(call==13)
+                PutDetection(output,0,.55f,(400-1000.0/3)/300,100.0/300,50.0/300,60.0/300);
+            return output;
+        }
+        public float[] Landmarks(float[] input)=>new Stub().Landmarks(input);
+        public float[] Embed(float[] input)
+        {var output=new float[256];output[0]=1;return output;}
     }
 
     private sealed class TileStub:IIntelFaceTensors

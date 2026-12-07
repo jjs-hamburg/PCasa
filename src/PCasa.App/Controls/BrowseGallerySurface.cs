@@ -105,15 +105,19 @@ public sealed class BrowseGallerySurface : FrameworkElement
         return rect;
     }
 
+    internal IEnumerable<FacePersonFilter.Bounds> VisibleReviewFaces(long imageId)
+    {
+        if(!_showFaceReviewBounds||!_faceReviewBounds.TryGetValue(imageId,out var faces))
+            return Array.Empty<FacePersonFilter.Bounds>();
+        return faces.Where(f=>f.ShowInGallery&&
+            (_selectedReviewFaces.Count==0||_selectedReviewFaces.Contains(f.FaceId)));
+    }
+
     private void DrawFaceReviewBounds(DrawingContext dc,long imageId,Rect imageRect)
     {
-        if(!_showFaceReviewBounds||!_faceReviewBounds.TryGetValue(imageId,out var faces))return;
         int turns=_previewRotations.GetValueOrDefault(imageId);
-        // Unselected frames remain visible and clickable. Selected frames
-        // are drawn last with a thicker, high-contrast outline, not color alone.
-        foreach(var face in faces.OrderBy(f=>_selectedReviewFaces.Contains(f.FaceId)))
+        foreach(var face in VisibleReviewFaces(imageId))
         {
-            if(!face.ShowInGallery)continue;
             var rect=FaceReviewRectangle(face,imageRect,turns);
             if(rect.IsEmpty)continue;
             bool selected=_selectedReviewFaces.Contains(face.FaceId);
@@ -126,7 +130,8 @@ public sealed class BrowseGallerySurface : FrameworkElement
     {
         if(!_showFaceReviewBounds||FaceReviewClick is null)return false;
         long imageId=_index[imageIndex].ImageId;
-        if(!_faceReviewBounds.TryGetValue(imageId,out var faces)||!faces.Any(f=>f.FaceId!=0))return false;
+        var faces=VisibleReviewFaces(imageId).Where(f=>f.FaceId!=0).ToArray();
+        if(faces.Length==0)return false;
         var section=FindSectionAt(point.Y);
         if(section is null)return false;
         int relative=imageIndex-section.StartImageIndex;

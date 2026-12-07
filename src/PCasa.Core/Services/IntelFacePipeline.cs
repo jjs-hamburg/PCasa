@@ -54,38 +54,74 @@ public sealed class IntelFacePipeline(IIntelFaceTensors tensors)
         // the overview preserves geometry; overlapping tiles give small
         // faces more detector pixels without changing the model or threshold.
         var candidates=new List<Detection>();
+        int regions=0;
         double side=Math.Max(width,height);
-        DetectRegion(rgb,width,height,(width-side)/2,(height-side)/2,side,candidates,token);
+        DetectRegion(rgb,width,height,(width-side)/2,(height-side)/2,side,candidates,token,regions++,false);
         int overview=candidates.Count;
-        if(Math.Min(width,height)>300&&(detailed||overview==0||
-            candidates.Any(c=>Math.Min(c.W*width,c.H*height)*300/side<60)))
+        int shortEdge=Math.Min(width,height);
+        bool small=overview==0||candidates.Any(c=>Math.Min(c.W*width,c.H*height)*300/side<60);
+        if(shortEdge>300&&(detailed||small))
         {
-            double tile=Math.Max(300,Math.Min(width,height)*.58);
-            var xs=TileStarts(width,tile);var ys=TileStarts(height,tile);
-            // Bound worst-case panoramas. Manual requests use the same
-            // cooperative cancellation and no new native model sessions.
-            foreach(var top in ys)foreach(var left in xs)
+            void ScanTiles(double tile,bool allowWeak)
             {
-                token.ThrowIfCancellationRequested();
-                DetectRegion(rgb,width,height,left,top,tile,candidates,token);
+                foreach(var top in TileStarts(height,tile))foreach(var left in TileStarts(width,tile))
+                {
+                    token.ThrowIfCancellationRequested();
+                    DetectRegion(rgb,width,height,left,top,tile,candidates,token,regions++,allowWeak);
+                }
             }
+            double tile=Math.Max(300,shortEdge*.58);
+            ScanTiles(tile,false);
+            // Explicit recognition of groups or small faces receives a finer
+            // pass. Large isolated portraits and background jobs avoid it.
+            double fine=Math.Max(300,shortEdge*.32);
+            if(detailed&&fine<tile&&(small||overview>=4||
+                candidates.Any(c=>Math.Min(c.W*width,c.H*height)*300/tile<40)))
+                ScanTiles(fine,true);
         }
-        var unique=new List<Detection>();
-        foreach(var c in candidates.OrderByDescending(c=>c.Score).ThenByDescending(c=>c.W*c.H))
-            if(!unique.Any(u=>Overlap(u,c)))unique.Add(c);
-        var result=new List<FaceCatalogRepository.Observation>();
-        int rejectedAlignment=0,rejectedEmbedding=0;
-        foreach(var c in unique)
+        int strong=candidates.Count(c=>c.Score>=.6f);
+        var eligible=candidates.Where(c=>c.Score>=.6f||candidates.Any(other=>
+            other.Region!=c.Region&&Overlap(other,c))).ToArray();
+        // Compare geometry AND absolute landmark positions, not identity
+        // vectors: the same person can occur twice in one photograph.
+        var unique=new List<(Detection Face,float[] Points,double A,double B,double Tx,double Ty)>();
+        var weakPending=new List<(Detection Face,float[] Points,double A,double B,double Tx,double Ty)>();
+        int rejectedAlignment=0,rejectedEmbedding=0,duplicates=0;
+        foreach(var c in eligible.OrderBy(c=>c.Score<.6f).ThenBy(c=>c.Clipped).ThenByDescending(c=>c.Score).ThenByDescending(c=>c.W*c.H))
         {
             token.ThrowIfCancellationRequested();
             double x=c.X,y=c.Y,w=c.W,h=c.H;
-            // Keep the stored coordinates tied to the detected face. Landmark
-            // regression runs on its tight crop, then map the aligned output
-            // back into that crop for the 128x128 embedding model.
+            // Nearly identical boxes are the same detector location.
+            // Avoid redundant landmark calls in this unambiguous case.
+            if(unique.Any(u=>IntersectionOverUnion(u.Face,c)>=.85)){duplicates++;continue;}
             var landmarks=tensors.Landmarks(Sample(rgb,width,height,48,
                 (u,v)=>(x+u*w,y+v*h),token));
             if(landmarks.Length!=10) throw new InvalidDataException("Unexpected landmark output shape.");
             if(!TryAlignment(landmarks,out var a,out var b,out var tx,out var ty)){rejectedAlignment++;continue;}
+            if(unique.Any(u=>SameFace(u.Face,u.Points,c,landmarks))){duplicates++;continue;}
+            var observation=(Face:c,Points:landmarks,A:a,B:b,Tx:tx,Ty:ty);
+            if(c.Score<.6f)
+            {
+                // An overlapping detection alone is insufficient corroboration.
+                // Two independent tiles must agree on the physical face.
+                int match=weakPending.FindIndex(u=>u.Face.Region!=c.Region&&SameFace(u.Face,u.Points,c,landmarks));
+                if(match<0){weakPending.Add(observation);continue;}
+                var preferred=weakPending[match];
+                weakPending.RemoveAt(match);
+                unique.Add(preferred);
+                duplicates++;
+                duplicates+=weakPending.RemoveAll(u=>SameFace(u.Face,u.Points,preferred.Face,preferred.Points));
+                continue;
+            }
+            unique.Add(observation);
+        }
+        var result=new List<FaceCatalogRepository.Observation>();
+        foreach(var item in unique)
+        {
+            token.ThrowIfCancellationRequested();
+            var c=item.Face;
+            double x=c.X,y=c.Y,w=c.W,h=c.H;
+            double a=item.A,b=item.B,tx=item.Tx,ty=item.Ty;
             var embedding=tensors.Embed(Sample(rgb,width,height,128,(u,v)=>
                 (x+w*(a*u-b*v+tx),y+h*(b*u+a*v+ty)),token));
             if(embedding.Length!=256) throw new InvalidDataException("Unexpected embedding output shape.");
@@ -95,13 +131,13 @@ public sealed class IntelFacePipeline(IIntelFaceTensors tensors)
             result.Add(new(x,y,w,h,c.Score,embedding));
         }
         token.ThrowIfCancellationRequested();
-        if(detailed)PCasaDiagnostics.WriteMessage("Face.Detector", $"input={width}x{height}; overview={overview}; candidates={candidates.Count}; distinct={unique.Count}; alignmentRejected={rejectedAlignment}; embeddingRejected={rejectedEmbedding}; accepted={result.Count}");
+        if(detailed)PCasaDiagnostics.WriteMessage("Face.Detector", $"input={width}x{height}; overview={overview}; candidates={candidates.Count}; distinct={unique.Count}; alignmentRejected={rejectedAlignment}; embeddingRejected={rejectedEmbedding}; accepted={result.Count}; regions={regions}; strong={strong}; weak={candidates.Count-strong}; weakRejected={candidates.Count-eligible.Length+weakPending.Count}; duplicates={duplicates}");
         return new FaceInferenceResult(ModelKey,fingerprint,result);
     }
 
-    private sealed record Detection(double X,double Y,double W,double H,float Score);
+    private sealed record Detection(double X,double Y,double W,double H,float Score,int Region,bool Clipped);
     private void DetectRegion(byte[] rgb,int width,int height,double left,double top,double side,
-        List<Detection> result,CancellationToken token)
+        List<Detection> result,CancellationToken token,int region,bool allowWeak)
     {
         var detections=tensors.Detect(Sample(rgb,width,height,300,
             (u,v)=>((left+u*side)/width,(top+v*side)/height),token));
@@ -111,7 +147,7 @@ public sealed class IntelFacePipeline(IIntelFaceTensors tensors)
             token.ThrowIfCancellationRequested();
             if(detections[n]<0)break;
             if(detections[n]!=0||detections[n+1]!=1||!float.IsFinite(detections[n+2])||
-                detections[n+2]<.6f||detections[n+2]>1)continue;
+                detections[n+2]<(allowWeak ? .5f : .6f)||detections[n+2]>1)continue;
             if(!float.IsFinite(detections[n+3])||!float.IsFinite(detections[n+4])||
                 !float.IsFinite(detections[n+5])||!float.IsFinite(detections[n+6]))continue;
             double x=Math.Clamp((left+Math.Clamp(detections[n+3],0,1)*side)/width,0,1);
@@ -119,7 +155,13 @@ public sealed class IntelFacePipeline(IIntelFaceTensors tensors)
             double w=Math.Clamp((left+Math.Clamp(detections[n+5],0,1)*side)/width,0,1)-x;
             double h=Math.Clamp((top+Math.Clamp(detections[n+6],0,1)*side)/height,0,1)-y;
             if(w*width<2||h*height<2)continue;
-            result.Add(new(x,y,w,h,detections[n+2]));
+            // Penalize crops at an internal tile boundary, not the
+            // actual edge of the photograph. Prefer a complete observation.
+            bool clipped=(left>0&&detections[n+3]<=.015f)||
+                (top>0&&detections[n+4]<=.015f)||
+                (left+side<width&&detections[n+5]>=.985f)||
+                (top+side<height&&detections[n+6]>=.985f);
+            result.Add(new(x,y,w,h,detections[n+2],region,clipped));
         }
     }
 
@@ -129,12 +171,31 @@ public sealed class IntelFacePipeline(IIntelFaceTensors tensors)
         int count=Math.Clamp((int)Math.Ceiling((dimension-tile)/(tile*.7))+1,2,6);
         return Enumerable.Range(0,count).Select(i=>i*(dimension-tile)/(count-1)).ToArray();
     }
-    private static bool Overlap(Detection a,Detection b)
-    {
-        double intersection=Math.Max(0,Math.Min(a.X+a.W,b.X+b.W)-Math.Max(a.X,b.X))*
+    private static double Intersection(Detection a,Detection b)
+        =>Math.Max(0,Math.Min(a.X+a.W,b.X+b.W)-Math.Max(a.X,b.X))*
             Math.Max(0,Math.Min(a.Y+a.H,b.Y+b.H)-Math.Max(a.Y,b.Y));
-        return intersection>0&&(intersection/(a.W*a.H+b.W*b.H-intersection)>=.4||
-            intersection/Math.Min(a.W*a.H,b.W*b.H)>=.8);
+    private static double IntersectionOverUnion(Detection a,Detection b)
+    {
+        double intersection=Intersection(a,b);
+        return intersection/(a.W*a.H+b.W*b.H-intersection);
+    }
+    private static bool Overlap(Detection a,Detection b)
+        =>IntersectionOverUnion(a,b)>=.4||Intersection(a,b)/Math.Min(a.W*a.H,b.W*b.H)>=.8;
+
+    private static bool SameFace(Detection a,float[] ap,Detection b,float[] bp)
+    {
+        if(Intersection(a,b)<=0)return false;
+        // Compare all five points in the original image, relative to the
+        // smaller face rectangle on each axis. Neighboring faces must not
+        // be merged simply because their detection boxes overlap.
+        double dx=Math.Min(a.W,b.W),dy=Math.Min(a.H,b.H),sum=0;
+        for(int i=0;i<5;i++)
+        {
+            double x=(a.X+a.W*ap[2*i]-b.X-b.W*bp[2*i])/dx;
+            double y=(a.Y+a.H*ap[2*i+1]-b.Y-b.H*bp[2*i+1])/dy;
+            sum+=x*x+y*y;
+        }
+        return sum/5<=.18*.18;
     }
 
     // Least-squares similarity transform from the canonical reference
