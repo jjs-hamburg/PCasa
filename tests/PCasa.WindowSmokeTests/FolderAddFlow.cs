@@ -1345,16 +1345,40 @@ internal static class FolderAddFlow
             Until(window, () => fillMiddle.IsCompleted,
                 "Middle-folder synthetic scan did not complete.");
             fillMiddle.GetAwaiter().GetResult();
-            Until(window, () => new ImageCatalogRepository(db).GetImageId(
-                    moreMiddle[^1]) is long && IsVisiblyRendered(firstLive),
-                "Middle-folder start did not remain visible during scan.");
+            // A committed database row is not a published WPF gallery row.
+            // Wait for ALL twelve live publications (without forcing a
+            // refresh), so the geometry used for navigation is not stale.
+            var middleIds = moreMiddle.Select(path =>
+                new ImageCatalogRepository(db).GetImageId(path)
+                ?? throw new Exception("Middle-folder scanner did not commit " + path))
+                .ToHashSet();
+            Until(window, () =>
+                liveIndexField.GetValue(window) is
+                    IReadOnlyList<PCasa.App.Models.BrowseThumbnailIndexEntry> liveIndex &&
+                middleIds.IsSubsetOf(liveIndex.Select(entry => entry.ImageId)) &&
+                IsVisiblyRendered(firstLive),
+                "Middle-folder live publications did not complete while its start remained visible.");
+            window.Dispatcher.Invoke(() => { }, DispatcherPriority.ContextIdle);
+            window.UpdateLayout();
+            var middleStartOffset = liveSurface.GetFolderOffset(later.Id)!.Value;
             var middleEndOffset = liveSurface.GetFolderTrailingOffset(
                 later.Id, liveScroller.ViewportHeight)!.Value;
+            if (middleEndOffset <= middleStartOffset + 2 ||
+                middleEndOffset > liveScroller.ScrollableHeight + 2)
+                throw new Exception($"Invalid middle-folder test geometry: start={middleStartOffset:F2}, " +
+                    $"end={middleEndOffset:F2}, max={liveScroller.ScrollableHeight:F2}, " +
+                    $"viewport={liveScroller.ViewportHeight:F2}");
+            // Simulate explicit navigation, not an automatic layout scroll
+            // that can legitimately be superseded by a previous scan anchor.
+            typeof(PCasa.App.MainWindow).GetMethod("MarkExplicitGalleryNavigation",
+                BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(window, new object?[] { null });
             liveScroller.ScrollToVerticalOffset(middleEndOffset);
             Until(window, () => liveSurface.GetLiveFolderEdge(
-                    liveScroller.VerticalOffset, liveScroller.ViewportHeight)
-                    is { FolderId: var folderId, AtEnd: true } &&
-                    folderId == later.Id,
+                    liveScroller.VerticalOffset, liveScroller.ViewportHeight, later.Id)
+                    is { AtEnd: true } &&
+                    Math.Abs(liveScroller.VerticalOffset -
+                        liveSurface.GetFolderTrailingOffset(later.Id, liveScroller.ViewportHeight)!.Value) <= 3,
                 "Could not navigate to the middle folder's trailing edge.");
 
             var secondLive = Path.Combine(laterFolder, "zzz-live-end.jpg");
