@@ -1588,12 +1588,16 @@ internal static class Program
                 ?? throw new Exception("Separate red circled clear button is missing.");
             var attributeSelector = window.FindName("GalleryAttributeFilterSelectorButton") as Button
                 ?? throw new Exception("Property filter selection is missing.");
-            var expectedFilterTags = new[] { "None", "VideoPhotos", "Video", "Gps", "Tags", "Faces",
-                "FacesUnknown", "FacesPending", "FacesIgnored", "ResumeFaces", "Raw", "ImportError", "Date", "People" };
+            // Alpha.139: verify all four sections, including the exact
+            // separator positions and order, not merely the set of commands.
+            var expectedFilterLayout = new[] { "None", "VideoPhotos", "Video", "|",
+                "Gps", "Tags", "Raw", "Date", "People", "|",
+                "Faces", "FacesUnknown", "FacesPending", "FacesIgnored", "ResumeFaces", "|", "ImportError" };
+            var actualFilterLayout = attributeSelector.ContextMenu?.Items.Cast<object>()
+                .Select(item => item is Separator ? "|" : item is MenuItem menu ? menu.Tag as string : null)
+                .ToArray() ?? Array.Empty<string?>();
             var filterItems = attributeSelector.ContextMenu?.Items.OfType<MenuItem>().ToArray() ?? Array.Empty<MenuItem>();
-            if (attributeSelector.ContextMenu?.Items.Count != expectedFilterTags.Length + 1 ||
-                filterItems.Length != expectedFilterTags.Length ||
-                !filterItems.Select(item => item.Tag as string).ToHashSet().SetEquals(expectedFilterTags) ||
+            if (!actualFilterLayout.SequenceEqual(expectedFilterLayout) ||
                 filterItems.Where(item => !Equals(item.Tag, "ResumeFaces")).Any(item => !item.IsCheckable) ||
                 filterItems.Single(item => Equals(item.Tag, "ResumeFaces")) is not { IsEnabled: false, IsCheckable: false } ||
                 attributeInvert.IsEnabled || attributeClear.IsEnabled ||
