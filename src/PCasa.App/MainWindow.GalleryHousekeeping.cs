@@ -129,14 +129,11 @@ public partial class MainWindow
     {
         if (_bulkFolderExpansion || _rebuildingFolderTree || !_folderTreeInitialized)
             return;
-        if (_allFolderProjectionRootPath is not null &&
-            e.OriginalSource is TreeViewItem { Tag: FolderTreeTag tag } &&
-            IsWithinExplorerScope(tag.FullPath))
+        if(_explorerModeActive&&e.OriginalSource is TreeViewItem{Tag:FolderTreeTag tag})
         {
-            // Only expansions inside the selected Explorer subtree load
-            // directory entries; unrelated branches keep normal behavior.
             ExplorerFolders_Expanded(e);
-            return;
+            // Temporary branches must not change catalog gallery visibility.
+            if(_explorerInsertedPaths.Contains(tag.FullPath))return;
         }
         if(_syncingFolderSelection)return;
         SaveFolderTreeState();
@@ -170,6 +167,7 @@ public partial class MainWindow
                     SetFolderExpansion(root, expanded);
         }
         finally { _bulkFolderExpansion = false; }
+        if(expanded&&_explorerModeActive)ProbeOpenedExplorerFolders();
         SaveFolderTreeState();
         if (_appearance.FlatFolderView)
         {
@@ -215,7 +213,7 @@ public partial class MainWindow
     {
         // In the person workspace identities, not tree expansion, define
         // visibility. Normal gallery filters retain the appearance option.
-        if (_peopleWorkspace || !_appearance.HideCollapsedFolders)
+        if (_peopleWorkspace || _manualFaceReviewImages is not null || !_appearance.HideCollapsedFolders)
             return new HashSet<long>();
         // A flat list has no expandable ancestors. Preserve the ORIGINAL
         // tree's collapsed state independently of the current projection.
@@ -304,16 +302,16 @@ public partial class MainWindow
         }, DispatcherPriority.ContextIdle);
     }
 
-    private static void GatherCollapsedPaths(TreeViewItem item, List<string> paths)
+    private void GatherCollapsedPaths(TreeViewItem item,List<string> paths)
     {
-        if (item.Items.Count == 0) return;
-        if (!item.IsExpanded && item.Tag is FolderTreeTag tag)
-        {
-            paths.Add(tag.FullPath);
-            return;
-        }
-
-        foreach (var child in item.Items.OfType<TreeViewItem>())
-            GatherCollapsedPaths(child, paths);
+        if(item.Tag is not FolderTreeTag tag||_explorerInsertedPaths.Contains(tag.FullPath))return;
+        // An Explorer-only sentinel or a physical branch is not a catalog
+        // child and must not hide a compact catalog shortcut elsewhere.
+        bool hasCatalogChildren=_deferredFolderChildren.ContainsKey(item)||
+            item.Items.OfType<TreeViewItem>().Any(child=>child.Tag is FolderTreeTag c&&
+                !_explorerInsertedPaths.Contains(c.FullPath));
+        if(!hasCatalogChildren)return;
+        if(!item.IsExpanded){paths.Add(tag.FullPath);return;}
+        foreach(var child in item.Items.OfType<TreeViewItem>())GatherCollapsedPaths(child,paths);
     }
 }

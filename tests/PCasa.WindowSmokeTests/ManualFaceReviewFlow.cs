@@ -92,10 +92,13 @@ internal static class ManualFaceReviewFlow
             AssertFacePalette(main,list);
             // The virtual panel must visibly separate existing groups, not
             // merely reorder a flat list of identical-looking tiles.
-            var slots=(int[])typeof(FaceReviewWrapPanel)
-                .GetMethod("BuildGroupedSlots",BindingFlags.Static|BindingFlags.NonPublic)!
-                .Invoke(null,new object[]{new long?[]{123,123,null,124,124,null},4})!;
-            if(!slots.SequenceEqual(new[]{0,1,4,8,9,12})||
+            var layout=(Array)typeof(FaceReviewWrapPanel)
+                .GetMethod("BuildGroupedLayout",BindingFlags.Static|BindingFlags.NonPublic)!
+                .Invoke(null,new object[]{new long?[]{123,123,124,124,null,null,null,125,125,125,125,125},4})!;
+            int G(int i,string property)=>(int)layout.GetValue(i)!.GetType().GetProperty(property)!.GetValue(layout.GetValue(i))!;
+            if(layout.Length!=4||G(0,"Column")!=0||G(0,"Columns")!=2||
+                G(1,"Column")!=2||G(1,"Shelf")!=G(0,"Shelf")||
+                G(2,"Row")!=1||G(3,"Columns")!=4||G(3,"Rows")!=2||G(3,"Row")!=2||
                 list.Items.Cast<MainWindow.ManualFaceReviewRow>().Any(row=>!row.Grouped))
                 throw new Exception("Grouped face layout does not separate identities.");
             if(!list.Items.Cast<object>().SequenceEqual(new object[]{rows[0],rows[2],rows[1]})||
@@ -126,6 +129,52 @@ internal static class ManualFaceReviewFlow
                 throw new Exception("Ungrouping must restore the flat layout and preserve selection.");
             list.UnselectAll();
             if(assign.IsEnabled)throw new Exception("No selection must disable actions.");
+            var photoSelection=(HashSet<long>)type.GetField("_manualPhotoSelection",flags)!.GetValue(main)!;
+            var projection=type.GetMethod("PublishManualFaceProjection",flags)!;
+            var ignoreAll=(Button)main.FindName("ManualFaceIgnoreAllButton")!;
+            var nav=(FrameworkElement)main.FindName("GalleryNavigationCommands")!;
+            if(nav.Visibility!=Visibility.Collapsed||ignoreAll.Visibility!=Visibility.Collapsed)
+                throw new Exception("Manual review must hide navigation and unscoped bulk action.");
+            var confirmed=new MainWindow.ManualFaceReviewRow(new FacePersonOperations.Face(101,rows[0].Face.ImageId,125,FaceAssignmentState.Confirmed,.1,.1,.5,.5),"Confirmed");
+            var u1=new MainWindow.ManualFaceReviewRow(new FacePersonOperations.Face(102,rows[0].Face.ImageId,201,FaceAssignmentState.Automatic,.1,.1,.5,.5),"?");
+            var u2=new MainWindow.ManualFaceReviewRow(new FacePersonOperations.Face(103,rows[1].Face.ImageId,202,FaceAssignmentState.Automatic,.1,.1,.5,.5),"?");
+            var c1=new MainWindow.ManualFaceReviewRow(new FacePersonOperations.Face(104,rows[1].Face.ImageId,203,FaceAssignmentState.Automatic,.1,.1,.5,.5),"?");
+            var c2=new MainWindow.ManualFaceReviewRow(new FacePersonOperations.Face(105,rows[2].Face.ImageId,203,FaceAssignmentState.Automatic,.1,.1,.5,.5),"?");
+            var fullRows=rows.Concat(new[]{confirmed,u1,u2,c1,c2}).ToArray();
+            publish.Invoke(main,new object[]{fullRows,true});
+            toggle.IsChecked=true;
+            if(u1.DisplayGroupId is not null||u2.DisplayGroupId is not null||c1.DisplayGroupId!=203||c2.DisplayGroupId!=203)
+                throw new Exception("Singleton unknown faces need one shared display group, distinct from real clusters.");
+            photoSelection.Add(rows[0].Face.ImageId);
+            projection.Invoke(main,new object[]{false});
+            if(!list.Items.Cast<MainWindow.ManualFaceReviewRow>().ToHashSet().SetEquals(new[]{rows[0],confirmed,u1})||
+                ignoreAll.Visibility!=Visibility.Visible||!ignoreAll.IsEnabled||
+                !fileSelection.SetEquals(new[]{42L}))
+                throw new Exception("Photo selection must project only its faces without selecting files.");
+            var candidates=(MainWindow.ManualFaceReviewRow[])type.GetMethod("ManualIgnoreAllCandidates",flags)!.Invoke(main,null)!;
+            if(!candidates.ToHashSet().SetEquals(new[]{rows[0],u1}))
+                throw new Exception("Bulk ignore included confirmed or unrelated faces.");
+            if(((MainWindow.ManualFaceReviewRow[])type.GetField("_manualFaceRows",flags)!.GetValue(main)!).Length!=fullRows.Length)
+                throw new Exception("Photo filter modified authoritative review scope.");
+            publish.Invoke(main,new object[]{fullRows,true});
+            if(!photoSelection.Contains(rows[0].Face.ImageId)||list.Items.Count!=3)
+                throw new Exception("Incremental refresh lost photo selection.");
+            photoSelection.Clear();
+            projection.Invoke(main,new object[]{false});
+            if(list.Items.Count!=fullRows.Length||ignoreAll.Visibility!=Visibility.Collapsed)
+                throw new Exception("Clearing the photo selection must restore all faces.");
+            var filterField=type.GetField("_manualReviewFaceFilter",flags)!;
+            var previousFilter=filterField.GetValue(main);
+            try
+            {
+                filterField.SetValue(main,"FacesIgnored");
+                var ignored=new MainWindow.ManualFaceReviewRow(new FacePersonOperations.Face(106,rows[0].Face.ImageId,null,FaceAssignmentState.Ignored,.1,.1,.5,.5),"?",true);
+                publish.Invoke(main,new object[]{new[]{ignored},true});
+                list.SelectedItems.Add(ignored);
+                if(!assign.IsEnabled||assign.Visibility!=Visibility.Visible||ignoreAll.Visibility!=Visibility.Collapsed)
+                    throw new Exception("Ignored faces must remain assignable individually.");
+            }
+            finally{filterField.SetValue(main,previousFilter);}
             // Simulate an empty intermediate review after a user decision.
             // Neither temporary emptiness nor a failed/cancelled request can
             // authorize closing; a final catalog read is independently required.
@@ -163,6 +212,8 @@ internal static class ManualFaceReviewFlow
             scope.SetValue(main,old);
             publish.Invoke(main,new object[]{Array.Empty<MainWindow.ManualFaceReviewRow>(),true});
             type.GetMethod("LeaveManualFaceLayout",flags)!.Invoke(main,null);
+            if(((FrameworkElement)main.FindName("GalleryNavigationCommands")!).Visibility!=Visibility.Visible)
+                throw new Exception("Normal gallery navigation was not restored.");
             toggle.IsChecked=previousToggle;
             fileSelection.Clear();fileSelection.UnionWith(originalFiles);
             type.GetMethod("ApplyGallerySelection",flags)!.Invoke(main,null);

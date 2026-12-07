@@ -23,7 +23,8 @@ public partial class MainWindow
         var token = cancellation.Token;
         var index = _displayedBrowseIndex;
         var hidden = BrowseSurface.HiddenFolderIds;
-        var selected = _selectedImageIds.ToHashSet();
+        int? reviewTotal=_manualFaceReviewImages?.Count;
+        var selected = (reviewTotal.HasValue?_manualPhotoSelection:_selectedImageIds).ToHashSet();
         try
         {
             var totals=_galleryTotals;
@@ -56,8 +57,11 @@ public partial class MainWindow
             if (revision != _galleryInformationRevision || Dispatcher.HasShutdownStarted) return;
             _galleryTotals=computed.snapshot;
             var result=computed;
-            SelectionText.Text = UiLanguage.Format("{0:N0} Bilder | {1:N0} ausgewählt | {2}",
-                result.visible, result.chosen, GalleryInformationSize(result.bytes));
+            SelectionText.Text = reviewTotal is int total
+                ?UiLanguage.Format("{0:N0} von {1:N0} Bildern | {2:N0} ausgewählt | {3}",
+                    result.visible,total,result.chosen,GalleryInformationSize(result.bytes))
+                :UiLanguage.Format("{0:N0} Bilder | {1:N0} ausgewählt | {2}",
+                    result.visible, result.chosen, GalleryInformationSize(result.bytes));
         }
         catch (OperationCanceledException) { }
         catch (Exception ex) { PCasaDiagnostics.Write("Gallery.Information", ex); }

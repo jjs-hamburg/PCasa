@@ -1007,7 +1007,7 @@ public partial class MainWindow
             return;
 
         BrowseSurface.SetThumbnailWidth(_appearance.ThumbnailWidth);
-        BrowseSurface.SetSelection(_selectedImageIds);
+        BrowseSurface.SetSelection(_manualFaceReviewImages is not null?_manualPhotoSelection:_selectedImageIds);
         EmptyPanel.Visibility = !_viewerOpen && !_peopleWorkspace && !EmptyFaceReview && _displayedBrowseIndex.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
 
         await Dispatcher.InvokeAsync(
@@ -1705,7 +1705,7 @@ public partial class MainWindow
         // the selected path of the independent tree (or its saved focus).
         if (!_appearance.FlatFolderView)
         {
-            _appearance.SelectedTreePath = tag.FullPath;
+            _appearance.SelectedTreePath = ExplorerPermanentSelectionPath()??_appearance.SelectedTreePath;
             SaveAppearance();
         }
 
@@ -2183,7 +2183,17 @@ public partial class MainWindow
 
     private void BrowseSurface_EmptyAreaClicked(object? sender, EventArgs e)
     {
-        if (_viewerOpen || _selectedImageIds.Count == 0) return;
+        if(_viewerOpen)return;
+        if(_manualFaceReviewImages is not null)
+        {
+            if(!_manualFaceMutating&&_manualPhotoSelection.Count>0)
+            {
+                _manualPhotoSelection.Clear();_manualPhotoSelectionModel.Reset();
+                PublishManualFaceProjection();
+            }
+            return;
+        }
+        if (_selectedImageIds.Count == 0) return;
         _selectedImageIds.Clear();
         _gallerySelection.Reset();
         ApplyGallerySelection();
@@ -2193,6 +2203,22 @@ public partial class MainWindow
         object? sender,
         BrowseImageClickedEventArgs e)
     {
+        if(_manualFaceReviewImages is not null)
+        {
+            if(!_manualFaceMutating&&_manualRowsByPhoto.ContainsKey(e.ImageId))
+            {
+                // No folder selection, sidebar refresh or catalog search.
+                if(_dragPublishedImages.TryGetValue(e.ImageId,out var entry))
+                    _manualPhotoSelectionModel.ClickKnown(entry,e.Modifiers,_displayedBrowseIndex,
+                        _manualPhotoSelection,BrowseSurface.HiddenFolderIds);
+                else
+                    _manualPhotoSelectionModel.Click(e.ImageId,e.Modifiers,_displayedBrowseIndex,
+                        _manualPhotoSelection,BrowseSurface.HiddenFolderIds);
+                PublishManualFaceProjection();
+            }
+            Keyboard.Focus(BrowseSurface);
+            return;
+        }
         // A genuine thumbnail click is independent of GPS map focus; it
         // supersedes any earlier tree-folder anchor.
         MarkExplicitGalleryNavigation();
@@ -2215,7 +2241,7 @@ public partial class MainWindow
     private void ApplyGallerySelection()
     {
         BrowseSurface.SetSelection(_manualFaceReviewImages is not null
-            ? SelectedManualFaceRows().Select(r=>r.Face.ImageId).ToHashSet()
+            ? _manualPhotoSelection
             : _selectedImageIds);
         UpdateComparisonButtons();
         UpdateGalleryInformation();

@@ -791,11 +791,7 @@ public partial class MainWindow
         {
             // Explorer Ansicht can temporarily insert uncatalogued folders.
             // Never save one of those transient nodes as the startup focus.
-            _appearance.SelectedTreePath =
-                _allFolderProjectionRootPath is not null &&
-                _explorerInsertedPaths.Contains(tag.FullPath) &&
-                _explorerOriginalSelectionPath is { } originalSelection
-                    ? originalSelection : tag.FullPath;
+            _appearance.SelectedTreePath=ExplorerPermanentSelectionPath()??_appearance.SelectedTreePath;
         }
         // Do not overwrite a valid saved anchor with the initial zero
         // position if PCasa is closed before the catalog becomes visible.

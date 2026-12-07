@@ -32,6 +32,35 @@ public partial class MainWindow
         // while the thumbnail canvas actually owns the keyboard focus.
         if (!galleryHasFocus && !(ctrl && e.Key == Key.A && treeHasFocus))
             return;
+        if(_manualFaceReviewImages is not null)
+        {
+            if(!galleryHasFocus)return;
+            if(_manualFaceMutating){e.Handled=true;return;}
+            if(ctrl&&e.Key==Key.A)
+            {
+                _manualPhotoSelectionModel.SelectAll(_displayedBrowseIndex.Where(i=>
+                    !BrowseSurface.HiddenFolderIds.Contains(i.PhotoFolderId)).ToArray(),_manualPhotoSelection);
+                PublishManualFaceProjection();
+            }
+            else if(e.Key==Key.Escape)
+            {
+                _manualPhotoSelection.Clear();_manualPhotoSelectionModel.Reset();
+                PublishManualFaceProjection();
+            }
+            else if(e.Key==Key.Enter&&_manualPhotoSelectionModel.FocusedId is long open)
+                BrowseSurface_ImageOpened(BrowseSurface,new Controls.BrowseImageClickedEventArgs(open,ModifierKeys.None));
+            else if(!ctrl&&e.Key is Key.Left or Key.Right or Key.Up or Key.Down)
+            {
+                var delta=e.Key switch{Key.Left=>-1,Key.Right=>1,Key.Up=>-BrowseSurface.VisibleColumnCount,_=>BrowseSurface.VisibleColumnCount};
+                if(_manualPhotoSelectionModel.MoveFocus(delta,shift,_displayedBrowseIndex,_manualPhotoSelection,
+                    BrowseSurface.HiddenFolderIds) is long id)
+                {
+                    PublishManualFaceProjection();ScrollGalleryImageIntoView(id);
+                }
+            }
+            else if(!(ctrl&&e.Key is Key.C or Key.X or Key.V or Key.I)&&e.Key!=Key.Delete&&e.Key!=Key.F5)return;
+            e.Handled=true;return;
+        }
         if (ctrl && e.Key == Key.I)
         {
             GalleryInvertSelectionToggle.IsChecked =

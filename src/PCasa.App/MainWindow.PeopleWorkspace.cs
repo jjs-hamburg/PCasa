@@ -106,6 +106,7 @@ public partial class MainWindow
             await CorrectGalleryFacesAsync(Array.Empty<long>(),new[]{id},
                 pendingOnly:_peopleRegister.PendingOnly,allImages:true);
         };
+        _peopleRegister.ConfirmedReviewRequested+=async id=>await ReviewConfirmedPersonFacesAsync(id);
         _peopleRegister.IgnoredFacesRequested+=async ()=>await CorrectGalleryFacesAsync(
             Array.Empty<long>(),Array.Empty<long>(),ignoredOnly:true,allImages:true);
         PeopleRegisterHost.Content=_peopleRegister;

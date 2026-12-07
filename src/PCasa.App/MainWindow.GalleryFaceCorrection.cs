@@ -67,6 +67,38 @@ public partial class MainWindow
         if(_sidebarMode=="Tags"&&!before.SetEquals(_selectedImageIds))await RefreshTagSidebarAsync();
     }
 
+    private async Task ReviewConfirmedPersonFacesAsync(long personId)
+    {
+        if(!FaceRecognitionEnabled||_shutdownStarted||_manualFaceMutating)return;
+        try
+        {
+            var scope=await _galleryCatalogReader.ReadAsync(token=>
+            {
+                var ops=new FacePersonOperations(_database);
+                var images=new HashSet<long>();long after=0;
+                while(true)
+                {
+                    var batch=ops.SelectedFaces(Array.Empty<long>(),new[]{personId},after,128,
+                        token,allImages:true);
+                    foreach(var face in batch)
+                        if(face.State is FaceAssignmentState.Confirmed or FaceAssignmentState.Corrected)
+                            images.Add(face.ImageId);
+                    if(batch.Count<128)break;after=batch[^1].Id;
+                }
+                return images;
+            });
+            if(scope.Count>0)
+                await OpenManualFaceWorkspaceAsync(scope,"Faces",correction:true,confirmedPersonId:personId);
+            else StatusText.Text=UiLanguage.T("Keine Bilder mit diesen Eigenschaften gefunden");
+        }
+        catch(OperationCanceledException){}
+        catch(Exception ex)
+        {
+            PCasaDiagnostics.Write("Face.ConfirmedReview",ex);
+            if(!_shutdownStarted)PcasaDialog.Show(this,ex.Message,"PCasa",MessageBoxButton.OK,MessageBoxImage.Error);
+        }
+    }
+
     private async Task CorrectGalleryFacesAsync(long[] images,long[] people,bool ignoredOnly=false,bool pendingOnly=false,bool allImages=false,
         bool reviewOnly=false,bool assignOnly=false)
     {
@@ -88,7 +120,8 @@ public partial class MainWindow
                     while(true)
                     {
                         var batch=ops.SelectedFaces(Array.Empty<long>(),people,after,128,
-                            ignoredOnly:ignoredOnly,pendingOnly:pendingOnly,allImages:true,reviewOnly:reviewOnly);
+                            ignoredOnly:ignoredOnly,pendingOnly:pendingOnly,allImages:true,reviewOnly:reviewOnly,
+                            galleryFaceFilter:ignoredOnly?"FacesIgnored":null);
                         foreach(var face in batch)ids.Add(face.ImageId);
                         if(batch.Count<128)break;after=batch[^1].Id;
                     }

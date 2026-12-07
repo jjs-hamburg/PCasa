@@ -23,6 +23,11 @@ public partial class MainWindow
     private readonly HashSet<long> _manualReviewDone=new();
     private HashSet<long>? _manualAnalysisScope;
     private ManualFaceReviewRow[] _manualFaceRows=Array.Empty<ManualFaceReviewRow>();
+    private readonly HashSet<long> _manualPhotoSelection=new();
+    private readonly GallerySelection _manualPhotoSelectionModel=new();
+    private Dictionary<long,ManualFaceReviewRow[]> _manualRowsByPhoto=new();
+    private IReadOnlyDictionary<long,FacePersonFilter.Bounds[]> _manualAllBounds=new Dictionary<long,FacePersonFilter.Bounds[]>();
+    private long? _manualConfirmedPersonId;
     private CancellationTokenSource? _manualReviewLoad;
     private CancellationTokenSource? _manualPreviewLoad;
     // The local viewport and the original-file fallback have independent
@@ -55,27 +60,44 @@ public partial class MainWindow
         public string Label=>Name;
         // Presentation only; face identity and action selection are unchanged.
         public bool Grouped {get;set;}
+        public long? DisplayGroupId {get;set;}
     }
 
     private void PublishManualFaceRows(ManualFaceReviewRow[] rows,bool resetSelection=false)
     {
+        // Authoritative scope: auto-close and the upper gallery use ALL rows.
+        var old=_manualFaceRows.ToDictionary(r=>r.Face.Id);
+        _manualFaceRows=rows.Select(r=>old.TryGetValue(r.Face.Id,out var prior)&&
+            prior.Face==r.Face&&prior.Name==r.Name&&prior.Ignored==r.Ignored&&prior.Correction==r.Correction?prior:r).ToArray();
+        _manualRowsByPhoto=_manualFaceRows.GroupBy(r=>r.Face.ImageId).ToDictionary(g=>g.Key,g=>g.ToArray());
+        _manualAllBounds=BoundsForRows(_manualFaceRows);
+        // Keep still-displayed photos selected across incremental results.
+        _manualPhotoSelection.IntersectWith(_manualRowsByPhoto.Keys);
+        if(_manualPhotoSelection.Count==0)_manualPhotoSelectionModel.Reset();
+        PublishManualFaceProjection(resetSelection);
+    }
+
+    private void PublishManualFaceProjection(bool resetSelection=false)
+    {
         var previous=resetSelection?new HashSet<long>():SelectedManualFaceRows().Select(r=>r.Face.Id).ToHashSet();
+        var rows=_manualPhotoSelection.Count==0?_manualFaceRows:
+            _manualPhotoSelection.SelectMany(id=>_manualRowsByPhoto.GetValueOrDefault(id)??Array.Empty<ManualFaceReviewRow>())
+                .OrderBy(r=>r.Face.Id).ToArray();
+        bool grouped=ManualFaceGroupToggle.IsChecked==true;
         _manualReviewPublishing=true;
         try
         {
-            // Reuse stable row identities and their in-memory previews
-            // when only another observation has changed.
-            var old=_manualFaceRows.ToDictionary(r=>r.Face.Id);
-            rows=rows.Select(r=>old.TryGetValue(r.Face.Id,out var prior)&&
-                prior.Face==r.Face&&prior.Name==r.Name&&prior.Ignored==r.Ignored&&prior.Correction==r.Correction?prior:r).ToArray();
-            _manualFaceRows=rows;
-            // Grouping is a presentation order, not a second selection model.
-            // Contiguous same-identity tiles share their visible name; range
-            // selection can cross any group boundary.
-            var displayed=ManualFaceGroupToggle.IsChecked==true
-                ?rows.GroupBy(r=>(r.Face.PersonId,Singleton:r.Face.PersonId.HasValue?0:r.Face.Id))
-                    .SelectMany(g=>g).ToArray():rows;
-            foreach(var row in displayed)row.Grouped=ManualFaceGroupToggle.IsChecked==true;
+            // Single unknowns share a presentation-only null key, not
+            // an identity. Repeated unknowns and named people stay separate.
+            var repeatedUnknown=grouped?rows.Where(r=>r.Name=="?"&&r.Face.PersonId.HasValue)
+                .GroupBy(r=>r.Face.PersonId!.Value).Where(g=>g.Count()>1).Select(g=>g.Key).ToHashSet():new HashSet<long>();
+            foreach(var row in rows)
+            {
+                row.Grouped=grouped;
+                row.DisplayGroupId=row.Name!="?"||row.Face.PersonId is long id&&repeatedUnknown.Contains(id)
+                    ?row.Face.PersonId:null;
+            }
+            var displayed=grouped?rows.GroupBy(r=>r.DisplayGroupId).SelectMany(g=>g).ToArray():rows;
             ManualFaceReviewList.ItemsSource=displayed;
             if(displayed.Length>0&&displayed.All(r=>previous.Contains(r.Face.Id)))ManualFaceReviewList.SelectAll();
             else foreach(var row in displayed.Where(r=>previous.Contains(r.Face.Id)))ManualFaceReviewList.SelectedItems.Add(row);
@@ -84,12 +106,23 @@ public partial class MainWindow
         ManualFaceReviewCount.Text=UiLanguage.Format("{0:N0} Bilder · {1:N0} Gesichter",rows.Select(r=>r.Face.ImageId).Distinct().Count(),rows.Length);
         UpdateManualFaceActionState();
         UpdateManualFaceSelection();
+        UpdateGalleryInformation();
     }
+
     private void ManualFaceGroupToggle_Changed(object sender,RoutedEventArgs e)
     {
         if(_manualFaceReviewImages is not null&&!_manualFaceMutating)
-            PublishManualFaceRows(_manualFaceRows);
+            PublishManualFaceProjection();
     }
+
+    private IEnumerable<ManualFaceReviewRow> ManualUnconfirmedPhotoFaces()
+        =>_manualPhotoSelection.SelectMany(id=>_manualRowsByPhoto.GetValueOrDefault(id)??Array.Empty<ManualFaceReviewRow>())
+            .Where(r=>!r.Ignored&&(r.Face.State==FaceAssignmentState.Automatic||
+                r.Name=="?"&&r.Face.State!=FaceAssignmentState.Ignored));
+    private ManualFaceReviewRow[] ManualIgnoreAllCandidates()=>ManualUnconfirmedPhotoFaces().ToArray();
+
+    private async void ManualFaceIgnoreAll_Click(object sender,RoutedEventArgs e)
+        =>await ApplyManualFaceDecisionAsync(ManualIgnoreAllCandidates(),true);
     private ManualFaceReviewRow[] SelectedManualFaceRows()=>ManualFaceReviewList?.SelectedItems.OfType<ManualFaceReviewRow>().ToArray()??Array.Empty<ManualFaceReviewRow>();
     private ManualFaceReviewRow[] DecisionRows(object sender)=>SelectedManualFaceRows();
     private void ManualFaceReviewList_SelectionChanged(object sender,SelectionChangedEventArgs e)
@@ -110,14 +143,19 @@ public partial class MainWindow
         bool available=!_manualFaceMutating&&rows.Length>0;
         bool ignored=_manualReviewFaceFilter=="FacesIgnored";
         ManualFaceSelectionCount.Text=UiLanguage.Format("{0:N0} Gesichter ausgewählt",rows.Length);
-        ManualFaceConfirmButton.Visibility=ManualFaceAssignButton.Visibility=ignored?Visibility.Collapsed:Visibility.Visible;
+        ManualFaceConfirmButton.Visibility=ignored?Visibility.Collapsed:Visibility.Visible;
+        ManualFaceAssignButton.Visibility=Visibility.Visible;
+        ManualFaceIgnoreAllButton.Visibility=!ignored&&_manualConfirmedPersonId is null&&_manualPhotoSelection.Count>0
+            ?Visibility.Visible:Visibility.Collapsed;
+        ManualFaceIgnoreAllButton.IsEnabled=ManualFaceIgnoreAllButton.Visibility==Visibility.Visible&&
+            !_manualFaceMutating&&ManualUnconfirmedPhotoFaces().Any();
         ManualFaceRejectButton.Visibility=_manualReviewCorrection&&!ignored?Visibility.Visible:Visibility.Collapsed;
         ManualFaceConfirmButton.IsEnabled=available&&rows.All(r=>r.CanConfirm);
-        ManualFaceAssignButton.IsEnabled=available&&!ignored;
+        ManualFaceAssignButton.IsEnabled=available;
         ManualFaceRejectButton.IsEnabled=available&&rows.All(r=>r.CanReject);
         ManualFaceIgnoreButton.IsEnabled=ManualFaceDeleteButton.IsEnabled=available;
         ManualFaceIgnoreButton.Content=UiLanguage.T(ignored?"Wiederherstellen":"Ignorieren");
-        ManualFaceDeleteButton.Content=UiLanguage.T(ignored?"Löschen":"Kein Gesicht");
+        ManualFaceDeleteButton.Content=UiLanguage.T("Kein Gesicht");
     }
     private void EnterManualFaceLayout()
     {
@@ -128,6 +166,7 @@ public partial class MainWindow
             _manualReviewLayoutActive=true;
             _sidebarMode=null;_gpsFullscreen=false;
         }
+        GalleryNavigationCommands.Visibility=Visibility.Collapsed;
         ManualFaceSizeSlider.Value=Math.Clamp(_appearance.FaceTileSize,64,300);
         double fraction=WorkspaceFraction(_appearance.FaceWorkspaceFraction,.48,.2,.8);
         ManualFaceGalleryRow.Height=new GridLength(1-fraction,GridUnitType.Star);
@@ -140,6 +179,7 @@ public partial class MainWindow
     private void LeaveManualFaceLayout()
     {
         _manualProgressTimer?.Stop();
+        GalleryNavigationCommands.Visibility=Visibility.Visible;
         ManualFaceSplitter.Visibility=ManualFaceReviewPanel.Visibility=Visibility.Collapsed;
         ManualFaceGalleryRow.MinHeight=ManualFaceListRow.MinHeight=0;
         ManualFaceGalleryRow.Height=new GridLength(1,GridUnitType.Star);
@@ -191,11 +231,14 @@ public partial class MainWindow
         }
         ManualFaceProgressText.Text=UiLanguage.Format("Bild {0:N0}/{1:N0}",_manualAnalysisProcessed,scope.Count);
     }
+    private static IReadOnlyDictionary<long,FacePersonFilter.Bounds[]> BoundsForRows(IEnumerable<ManualFaceReviewRow> rows)
+        =>rows.GroupBy(r=>r.Face.ImageId).ToDictionary(g=>g.Key,
+            g=>g.Select(r=>new FacePersonFilter.Bounds(r.Face.X,r.Face.Y,r.Face.Width,r.Face.Height)).ToArray());
+
     private IReadOnlyDictionary<long,FacePersonFilter.Bounds[]> ManualReviewBounds()
     {
-        var ids=SelectedManualFaceRows().Select(r=>r.Face.Id).ToHashSet();
-        return _manualFaceRows.Where(r=>ids.Count==0||ids.Contains(r.Face.Id)).GroupBy(r=>r.Face.ImageId).ToDictionary(g=>g.Key,
-            g=>g.Select(r=>new FacePersonFilter.Bounds(r.Face.X,r.Face.Y,r.Face.Width,r.Face.Height)).ToArray());
+        var selected=SelectedManualFaceRows();
+        return selected.Length==0?_manualAllBounds:BoundsForRows(selected);
     }
     private void PublishManualReviewBounds()
     {
@@ -212,7 +255,7 @@ public partial class MainWindow
         return OpenManualFaceWorkspaceAsync(images,filter);
     }
 
-    private async Task OpenManualFaceWorkspaceAsync(HashSet<long> images,string? filter=null,bool correction=false,HashSet<long>? allowed=null,string? minimumCompletedUtc=null,Task? analysisCompletion=null)
+    private async Task OpenManualFaceWorkspaceAsync(HashSet<long> images,string? filter=null,bool correction=false,HashSet<long>? allowed=null,string? minimumCompletedUtc=null,Task? analysisCompletion=null,long? confirmedPersonId=null)
     {
         if(!FaceRecognitionEnabled||_shutdownStarted||_manualFaceMutating||images.Count==0||
             _openingManualFaceReview||_closingManualFaceReview)return;
@@ -225,14 +268,16 @@ public partial class MainWindow
                 await SwitchWorkspaceAsync(false);
                 _manualReviewReturnToPeople=true;
             }
-            await BeginManualFaceReviewAsync(images,filter,correction,allowed,minimumCompletedUtc,analysisCompletion);
+            await BeginManualFaceReviewAsync(images,filter,correction,allowed,minimumCompletedUtc,analysisCompletion,confirmedPersonId);
         }
         finally{_openingManualFaceReview=false;}
     }
 
-    private async Task BeginManualFaceReviewAsync(HashSet<long> images,string? filter=null,bool correction=false,HashSet<long>? allowed=null,string? minimumCompletedUtc=null,Task? analysisCompletion=null)
+    private async Task BeginManualFaceReviewAsync(HashSet<long> images,string? filter=null,bool correction=false,HashSet<long>? allowed=null,string? minimumCompletedUtc=null,Task? analysisCompletion=null,long? confirmedPersonId=null)
     {
         _manualReviewFaceFilter=filter;
+        _manualConfirmedPersonId=confirmedPersonId;
+        _manualPhotoSelection.Clear();_manualPhotoSelectionModel.Reset();
         _manualReviewMinimumCompletedUtc=minimumCompletedUtc;
         _manualReviewAnalysisCompletion=analysisCompletion;
         _manualReviewCorrection=correction;
@@ -268,6 +313,7 @@ public partial class MainWindow
         bool finalRead=minimumCompletedUtc is null||analysis is {IsCompletedSuccessfully:true};
         if(scope is null||_shutdownStarted||_manualFaceMutating)return false;
         var correction=_manualReviewCorrection;
+        var confirmedPersonId=_manualConfirmedPersonId;
         var allowed=_manualReviewAllowed;
         var done=_manualReviewDone.ToHashSet();
         _manualReviewLoad?.Cancel();_manualReviewLoad?.Dispose();
@@ -283,8 +329,14 @@ public partial class MainWindow
                 long after=0;
                 while(true)
                 {
-                    var batch=operations.SelectedFaces(scope,Array.Empty<long>(),after,128,t,reviewOnly:true,galleryFaceFilter:faceFilter,minimumCompletedUtc:minimumCompletedUtc);
-                    faces.AddRange(batch.Where(f=>!done.Contains(f.Id)&&(allowed is null||allowed.Contains(f.Id))));
+                    var batch=operations.SelectedFaces(scope,
+                        confirmedPersonId is long person?new[]{person}:Array.Empty<long>(),
+                        after,128,t,reviewOnly:confirmedPersonId is null,
+                        galleryFaceFilter:confirmedPersonId is null?faceFilter:null,
+                        minimumCompletedUtc:minimumCompletedUtc);
+                    faces.AddRange(batch.Where(f=>!done.Contains(f.Id)&&(allowed is null||allowed.Contains(f.Id))&&
+                        (confirmedPersonId is null||f.PersonId==confirmedPersonId&&
+                         f.State is FaceAssignmentState.Confirmed or FaceAssignmentState.Corrected)));
                     if(batch.Count<128)break;
                     after=batch[^1].Id;
                 }
@@ -296,12 +348,13 @@ public partial class MainWindow
             if(token.IsCancellationRequested||_manualFaceMutating||!ReferenceEquals(scope,_manualFaceReviewImages))return false;
             var rows=result.Rows;
             if(!_manualFaceRows.Select(r=>(r.Face,r.Name,r.Ignored,r.Correction)).SequenceEqual(rows.Select(r=>(r.Face,r.Name,r.Ignored,r.Correction))))PublishManualFaceRows(rows);
-            else ManualFaceReviewCount.Text=UiLanguage.Format("{0:N0} Bilder · {1:N0} Gesichter",rows.Select(r=>r.Face.ImageId).Distinct().Count(),rows.Length);
+
             if(_viewerOpen)
             {
                 PublishManualReviewBounds();
             }
             else await PublishManualReviewGalleryAsync(scope,token);
+            UpdateGalleryInformation();
             return result.AllAnalyzed&&!token.IsCancellationRequested&&!_manualFaceMutating&&
                 ReferenceEquals(scope,_manualFaceReviewImages)&&ReferenceEquals(analysis,_manualReviewAnalysisCompletion);
         }
@@ -344,6 +397,8 @@ public partial class MainWindow
         // An explicitly accepted transaction remains visible in Task Manager.
         Volatile.Write(ref _manualFaceReviewImages,null);
         _manualReviewFaceFilter=null;
+        _manualConfirmedPersonId=null;
+        _manualPhotoSelection.Clear();_manualPhotoSelectionModel.Reset();
         _manualReviewMinimumCompletedUtc=null;
         _manualReviewAnalysisCompletion=null;
         _manualReviewCorrection=false;_manualReviewAllowed=null;_manualReviewDone.Clear();
@@ -351,6 +406,7 @@ public partial class MainWindow
         _manualReviewLoad?.Cancel();_manualPreviewLoad?.Cancel();
         _manualPreviewPending.Clear();_manualPreviewVisible.Clear();_manualPreviewMissing.Clear();_manualPreviewMemory.Clear();
         _manualFaceRows=Array.Empty<ManualFaceReviewRow>();
+        _manualRowsByPhoto.Clear();_manualAllBounds=new Dictionary<long,FacePersonFilter.Bounds[]>();
         ManualFaceReviewList.ItemsSource=null;LeaveManualFaceLayout();
         await ApplyTagFilterAsync(preserveFaceAnchor:true);
         if(_manualReviewOriginalSelection is { } ids)
@@ -515,10 +571,10 @@ public partial class MainWindow
     {
         PublishManualReviewBounds();
         if(_viewerOpen)return;
-        // Face selection highlights photos, but never populates the global
-        // file-operation selection. The face IDs remain the sole action scope.
+        // Lower face selection is not upper photo selection. Neither
+        // populates the global file-operation selection.
         if(_manualFaceReviewImages is not null)
-            BrowseSurface.SetSelection(SelectedManualFaceRows().Select(r=>r.Face.ImageId).ToHashSet());
+            BrowseSurface.SetSelection(_manualPhotoSelection);
     }
 
     private void ManualFaceTile_PreviewMouseLeftButtonDown(object sender,MouseButtonEventArgs e)
@@ -557,12 +613,17 @@ public partial class MainWindow
             y>=r.Face.Y&&y<=r.Face.Y+r.Face.Height).OrderBy(r=>r.Face.Width*r.Face.Height).FirstOrDefault();
         if(row is null)return false;
         e.Handled=true;CancelViewerPendingClose();
+        if(_manualPhotoSelection.Count>0&&!_manualPhotoSelection.Contains(id))
+        {
+            _manualPhotoSelection.Clear();_manualPhotoSelection.Add(id);_manualPhotoSelectionModel.Reset();
+            PublishManualFaceProjection();
+        }
         _manualReviewPublishing=true;
         try{ManualFaceReviewList.SelectedItems.Clear();ManualFaceReviewList.SelectedItems.Add(row);}
         finally{_manualReviewPublishing=false;}
         PublishManualReviewBounds();
         UpdateManualFaceActionState();
-        if(!row.Ignored)_=ApplyManualFaceDecisionAsync(new[]{row},false);
+        _=ApplyManualFaceDecisionAsync(new[]{row},false);
         return true;
     }
 
@@ -584,14 +645,13 @@ public partial class MainWindow
             // The close button remains usable even while a P0 waits.
             var selected=rows.Select(r=>new FacePersonOperations.Selection(r.Face.Id,r.Face.PersonId,r.Face.State)).ToArray();
             string? name=null,given=null,family=null;
-            bool others=false;
             if(!ignore&&!confirm&&!reject&&!delete)
             {
                 var proposal=rows.Select(r=>r.Name).Distinct().ToArray();
                 var picker=new FaceGroupNameWindow(_database,proposal.Length==1&&proposal[0]!="?"?proposal[0]:null,
-                    allowIgnoreOthers:rows.Length==1){Owner=_viewerFullscreenWindow??this};
+                    allowIgnoreOthers:false){Owner=_viewerFullscreenWindow??this};
                 if(picker.ShowDialog()!=true)return;
-                name=picker.TagName;given=picker.GivenName;family=picker.FamilyName;others=picker.IgnoreOthers;
+                name=picker.TagName;given=picker.GivenName;family=picker.FamilyName;
             }
             await RunPersonGroupMutationAsync((ops,t)=>
             {
@@ -608,7 +668,7 @@ public partial class MainWindow
                 else if(ignore)ops.Ignore(selected,t);
                 else if(confirm)ops.Confirm(selected,t);
                 else if(reject)ops.Reject(selected,t);
-                else ops.AssignNamed(selected,name!,given,family,others,t);
+                else ops.AssignNamed(selected,name!,given,family,false,t);
             },true);
             committed=true;
             if(ReferenceEquals(scope,_manualFaceReviewImages))
@@ -616,10 +676,7 @@ public partial class MainWindow
                 // Invalidate any snapshot started before the decision committed.
                 _manualReviewLoad?.Cancel();
                 var decided=rows.Select(r=>r.Face.Id).ToHashSet();
-                var affected=rows.Select(r=>r.Face.ImageId).ToHashSet();
-                var removed=_manualFaceRows.Where(r=>decided.Contains(r.Face.Id)||
-                    (others&&affected.Contains(r.Face.ImageId)&&r.Face.State==FaceAssignmentState.Automatic)).Select(r=>r.Face.Id);
-                _manualReviewDone.UnionWith(removed);
+                _manualReviewDone.UnionWith(decided);
                 PublishManualFaceRows(_manualFaceRows.Where(r=>!_manualReviewDone.Contains(r.Face.Id)).ToArray());
                 if(!_viewerOpen)await PublishManualReviewGalleryAsync(scope);
             }

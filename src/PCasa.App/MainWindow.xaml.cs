@@ -407,12 +407,12 @@ public partial class MainWindow : Window
         // An explicit tree selection can be a parent with no photo-folder ID.
         // Reconstruct that selection by path instead of forcing the active
         // scroll folder whenever a scan rebuilds the tree.
-        var selectedPath = (FoldersTree.SelectedItem as TreeViewItem)?.Tag
-            is FolderTreeTag selectedTag ? selectedTag.FullPath : _appearance.SelectedTreePath;
+        var selectedPath=ExplorerPermanentSelectionPath()??_appearance.SelectedTreePath;
         var useDefaultExpansion = !_folderTreeInitialized || FoldersTree.Items.Count == 0;
         if (useDefaultExpansion && _appearance.FolderExpansionsSaved)
             expandedPaths = new HashSet<string>(_appearance.ExpandedTreePaths ?? [], StringComparer.OrdinalIgnoreCase);
 
+        _explorerInsertedPaths.Clear(); // Old temporary paths cannot classify rebuilt catalog nodes.
         FoldersTree.Items.Clear();
         _folderTreeItems.Clear();
         _deferredFolderChildren.Clear();
@@ -739,19 +739,8 @@ public partial class MainWindow : Window
         var renderedPaths = CaptureRenderedFolderPaths();
         expanded.UnionWith((_appearance.ExpandedTreePaths ?? [])
             .Where(path => !renderedPaths.Contains(path)));
-        if (_allFolderProjectionRootPath is not null)
-        {
-            // Explorer Ansicht adds temporary, non-catalogued nodes and
-            // temporarily expands its selected root. Neither is a user's
-            // permanent catalog tree preference. Unrelated real branches
-            // still retain their latest open/closed states.
-            expanded.ExceptWith(_explorerInsertedPaths);
-            if (_explorerOriginalSelectionPath is { } originalPath)
-            {
-                if (_explorerOriginalExpanded) expanded.Add(originalPath);
-                else expanded.Remove(originalPath);
-            }
-        }
+        // Explorer-only rows are not persistent catalog expansion state.
+        expanded.ExceptWith(_explorerInsertedPaths);
 
         _appearance.FolderExpansionsSaved = true;
         _appearance.ExpandedTreePaths = expanded
@@ -958,8 +947,7 @@ public partial class MainWindow : Window
             SetFolderTreeAvailability(row,
                 item.Tag is FolderTreeTag parent && IsPathKnownOffline(parent.FullPath));
             RegisterMaterializedFolderCounts(row);
-            if (_allFolderProjectionRootPath is not null &&
-                row.Tag is FolderTreeTag tag && IsWithinExplorerScope(tag.FullPath))
+            if (_explorerModeActive)
                 AddExplorerExpanders(row);
         }
     }
@@ -998,8 +986,11 @@ public partial class MainWindow : Window
         {
             foreach (var child in parent.Items.OfType<TreeViewItem>())
             {
-                if (child.Tag is FolderTreeTag tag)
+                if(child.Tag is FolderTreeTag tag)
+                {
+                    if(_explorerInsertedPaths.Contains(tag.FullPath))continue;
                     result.Add(tag.FullPath);
+                }
                 if (_deferredFolderChildren.TryGetValue(child, out var deferred))
                     foreach (var node in EnumerateLogicalNodes(deferred)) result.Add(node.FullPath);
                 Visit(child);
@@ -1022,9 +1013,10 @@ public partial class MainWindow : Window
         TreeViewItem item,
         ISet<string> result)
     {
-        if (item.IsExpanded && item.Tag is FolderTreeTag tag)
+        if(item.Tag is FolderTreeTag tag)
         {
-            result.Add(tag.FullPath);
+            if(_explorerInsertedPaths.Contains(tag.FullPath))return;
+            if(item.IsExpanded)result.Add(tag.FullPath);
         }
 
         if (_deferredFolderChildren.TryGetValue(item, out var deferred))

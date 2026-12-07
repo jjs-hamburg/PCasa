@@ -819,7 +819,7 @@ public sealed class BrowseGallerySurface : FrameworkElement
             ResetFileGesture();
             ImageOpened?.Invoke(this, args);
         }
-        else if (GallerySelection.PreserveGroupUntilDragDecision(
+        else if (FileDragAllowed?.Invoke()!=false&&GallerySelection.PreserveGroupUntilDragDecision(
                      args.ImageId, Keyboard.Modifiers, _selectedImageIds))
         {
             // Clicking a selected photo (also CTRL+click) must not change

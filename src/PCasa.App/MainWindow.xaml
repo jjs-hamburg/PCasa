@@ -1748,7 +1748,7 @@
                             <Border.Background><SolidColorBrush Color="#527B98" Opacity="0.35"/></Border.Background>
                             <TextBlock x:Name="SelectionText" FontSize="11" FontWeight="Normal" Margin="6,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource PcasaTextBrush}"/>
                         </Border>
-                        <StackPanel Grid.Column="2" Orientation="Horizontal" HorizontalAlignment="Right"
+                        <StackPanel x:Name="GalleryNavigationCommands" Grid.Column="2" Orientation="Horizontal" HorizontalAlignment="Right"
                                     VerticalAlignment="Center" Margin="0,1,9,1">
                             <!-- These NEW symbols precede the SIX unchanged approved icons. -->
                             <primitives:ToggleButton x:Name="GalleryRememberPositionToggle"
@@ -1890,7 +1890,8 @@
                                     </StackPanel>
                                 </DockPanel>
                                 <DockPanel DockPanel.Dock="Bottom" Margin="0,4,0,0">
-                                    <WrapPanel x:Name="ManualFaceActions" DockPanel.Dock="Right">
+                                    <Button x:Name="ManualFaceIgnoreAllButton" DockPanel.Dock="Left" Content="{loc:Tr Key='Alle Gesichter ignorieren'}" Visibility="Collapsed" Click="ManualFaceIgnoreAll_Click" Margin="0,0,8,0" Padding="8,3"/>
+                                     <WrapPanel x:Name="ManualFaceActions" DockPanel.Dock="Right">
                                         <Button x:Name="ManualFaceConfirmButton" Content="{loc:Tr Key='Übernehmen'}" Click="ManualFaceConfirm_Click" Margin="3,0" Padding="8,3"/>
                                         <Button x:Name="ManualFaceAssignButton" Content="{loc:Tr Key='Zuordnen'}" Click="ManualFaceAssign_Click" Margin="3,0" Padding="8,3"/>
                                         <Button x:Name="ManualFaceRejectButton" Content="{loc:Tr Key='Zuordnung entfernen'}" Click="ManualFaceReject_Click" Margin="3,0" Padding="8,3"/>

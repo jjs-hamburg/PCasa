@@ -378,7 +378,8 @@ public partial class MainWindow
         // gallery mask; it never mutates the user's folder expansion state.
         UpdateGalleryFolderVisibility(preserveGalleryAnchor: false);
         BrowseSurface.SetSelection(manualReview is not null
-            ? SelectedManualFaceRows().Select(r=>r.Face.ImageId).ToHashSet():_selectedImageIds);
+            ? _manualPhotoSelection:_selectedImageIds);
+        UpdateGalleryInformation();
         EmptyPanel.Visibility = manualReview is null && !_viewerOpen && !_peopleWorkspace && !EmptyFaceReview && desired.Count == 0 &&
             BrowseSurface.EmptyNavigationFolderId is null
                 ? Visibility.Visible : Visibility.Collapsed;

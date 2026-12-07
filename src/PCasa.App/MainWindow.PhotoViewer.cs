@@ -172,6 +172,7 @@ public partial class MainWindow
 
     private void SelectViewerImage(long imageId)
     {
+        if(_manualFaceReviewImages is not null)return;
         _gallerySelection.SetFocus(imageId);
         _selectedImageIds.Clear();
         _selectedImageIds.Add(imageId);

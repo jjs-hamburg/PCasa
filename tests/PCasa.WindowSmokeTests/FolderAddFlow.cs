@@ -707,12 +707,14 @@ internal static class FolderAddFlow
                 SamePath(PathOf(item), initialRoot));
             var unrelatedRoot = Walk(tree).Single(item =>
                 SamePath(PathOf(item), afterRestart));
+            FolderTreeNavigation.ExpandAncestors(selectedRoot);
+            FolderTreeNavigation.ExpandAncestors(unrelatedRoot);
             unrelatedRoot.IsExpanded = true;
             var unrelatedRootBefore = unrelatedRoot;
             var unrelatedChildrenBefore = unrelatedRoot.Items
                 .OfType<TreeViewItem>().ToArray();
             selectedRoot.IsSelected = true;
-            // A collapsed selected folder must also enumerate physical children.
+            // A collapsed selected folder must remain closed until explicitly expanded.
             selectedRoot.IsExpanded = false;
             var treeBefore = selectedRoot;
             var expandedBefore = treeBefore.IsExpanded;
@@ -740,6 +742,11 @@ internal static class FolderAddFlow
                 Until(window, () => foregroundP0Started.Task.IsCompleted,
                     "Test could not start a blocked durable-priority catalog task.");
                 browserButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, browserButton));
+                Until(window, () => Walk(tree).Any(item => SamePath(PathOf(item), otherBranchOnly)),
+                    "Global Explorer did not reveal the already open sibling branch.");
+                if(treeBefore.IsExpanded || Walk(tree).Any(item => SamePath(PathOf(item), neverScanned)))
+                    throw new Exception("Explorer toggle eagerly expanded or read the closed selection.");
+                selectedRoot.IsExpanded=true;
                 Until(window, () =>
                         Walk(tree).Any(item => SamePath(PathOf(item), neverScanned)) &&
                         Walk(tree).Any(item => SamePath(PathOf(item), hiddenExplorer)) &&
@@ -757,16 +764,14 @@ internal static class FolderAddFlow
             Console.WriteLine(
                 "PASS: Actual WPF Explorer shows physical unindexed folders while P0 is blocked.");
 
-            // The sibling root is expanded too, but Explorer mode must not
-            // touch it: only the CURRENT selection and its descendants qualify.
-            if (Walk(tree).Any(item => SamePath(PathOf(item), otherBranchOnly)) ||
+            // Global mode includes already expanded siblings, without replacing them.
+            if (!Walk(tree).Any(item => SamePath(PathOf(item), otherBranchOnly)) ||
                 !ReferenceEquals(unrelatedRootBefore,
                     Walk(tree).Single(item => SamePath(PathOf(item), afterRestart))) ||
                 !unrelatedRoot.IsExpanded ||
-                !unrelatedChildrenBefore.SequenceEqual(
-                    unrelatedRoot.Items.OfType<TreeViewItem>()))
+                !unrelatedChildrenBefore.All(child=>unrelatedRoot.Items.Contains(child)))
                 throw new Exception(
-                    "Explorer Ansicht scanned or changed an unrelated expanded branch.");
+                    "Explorer Ansicht did not preserve the expanded sibling branch.");
 
             // Insert before, between and after EXISTING folders in the same
             // alphabetical ordering as the normal catalog tree, without
@@ -988,7 +993,7 @@ internal static class FolderAddFlow
             if (browserButton.Tag is not null ||
                 !ReferenceEquals(treeBefore,
                     Walk(tree).Single(item => SamePath(PathOf(item), initialRoot))) ||
-                treeBefore.IsExpanded ||
+                !treeBefore.IsExpanded ||
                 !Walk(tree).Any(item => SamePath(PathOf(item), inactiveExplorer)) ||
                 Walk(tree).Any(item => SamePath(PathOf(item), neverScanned)) ||
                 Walk(tree).Any(item => SamePath(PathOf(item), hiddenExplorer)) ||

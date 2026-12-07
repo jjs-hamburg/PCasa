@@ -1282,5 +1282,8 @@
   "Externe Bildbearbeitung": "External photo editing",
   "Teilen aktivieren": "Enable sharing",
   "Bild {0:N0}/{1:N0}": "Image {0:N0}/{1:N0}",
-  "{0:N0} Gesichter ausgewählt": "{0:N0} faces selected"
+  "{0:N0} Gesichter ausgewählt": "{0:N0} faces selected",
+  "Alle Gesichter ignorieren": "Ignore all faces",
+  "Gesichtszuordnungen überprüfen": "Review face assignments",
+  "{0:N0} von {1:N0} Bildern | {2:N0} ausgewählt | {3}": "{0:N0} of {1:N0} images | {2:N0} selected | {3}"
 }

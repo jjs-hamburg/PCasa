@@ -14,13 +14,12 @@ public partial class MainWindow
     // Explorer Ansicht is a temporary projection WITHIN the existing
     // FoldersTree. It never replaces the tree, its visual nodes, or the
     // catalog/gallery folder-order owner.
-    private string? _allFolderProjectionRootPath;
+    private bool _explorerModeActive;
     private CancellationTokenSource? _explorerSession;
     private int _explorerGeneration;
-    private TreeViewItem? _explorerOriginalSelection;
-    private string? _explorerOriginalSelectionPath;
-    private double? _explorerOriginalScroll;
-    private bool _explorerOriginalExpanded;
+    // Compact catalog shortcuts may skip physical path ancestors. Never
+    // duplicate an already represented catalog directory under a new branch.
+    private HashSet<string> _explorerCatalogPaths=new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _explorerInsertedPaths =
         new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _explorerLoadedPaths =
@@ -30,100 +29,64 @@ public partial class MainWindow
 
     private void UpdateAllFoldersButtonState()
     {
-        if (ShowAllFilesystemFoldersButton is null) return;
-        ShowAllFilesystemFoldersButton.Tag =
-            _allFolderProjectionRootPath is null ? null : "ActiveGold";
-        ShowAllFilesystemFoldersButton.ToolTip =
-            _allFolderProjectionRootPath is null
-                ? "Explorer Ansicht: Unterordner des ausgewählten Ordners anzeigen"
-                : "Explorer Ansicht: zusätzliche Unterordner wieder ausblenden";
+        if(ShowAllFilesystemFoldersButton is null)return;
+        ShowAllFilesystemFoldersButton.Tag=_explorerModeActive?"ActiveGold":null;
+        ShowAllFilesystemFoldersButton.ToolTip=UiLanguage.T("Explorer Ansicht");
     }
 
-    private void ShowAllFilesystemFolders_Click(object sender, RoutedEventArgs e)
+    private void ShowAllFilesystemFolders_Click(object sender,RoutedEventArgs e)
     {
-        if (_allFolderProjectionRootPath is not null)
-        {
-            HideExplorerFolders();
-            return;
-        }
-
-        if (FoldersTree.SelectedItem is not TreeViewItem { Tag: FolderTreeTag selected })
-        {
-            StatusText.Text = "Zuerst einen Ordner auswählen.";
-            return;
-        }
-
-        _allFolderProjectionRootPath =
-            FolderExclusionRules.Normalize(selected.FullPath);
-        _explorerOriginalSelection = (TreeViewItem)FoldersTree.SelectedItem;
-        _explorerOriginalSelectionPath = selected.FullPath;
-        _explorerOriginalScroll = FindTreeScrollViewer(FoldersTree)?.VerticalOffset;
-        _explorerOriginalExpanded = _explorerOriginalSelection.IsExpanded;
-        _explorerSession = new CancellationTokenSource();
+        if(_explorerModeActive){HideExplorerFolders();return;}
+        _explorerModeActive=true;
+        _explorerCatalogPaths=CaptureRenderedFolderPaths();
+        _explorerSession=new CancellationTokenSource();
         ++_explorerGeneration;
         UpdateAllFoldersButtonState();
-
-        // No Items.Clear(), no other TreeView, no selecting a new root.
-        // Existing opened nodes and their WPF object identities survive.
-        AddExplorerExpanders(_explorerOriginalSelection);
-        // The selected folder can be collapsed; it must still display its
-        // previously uncatalogued physical children when Explorer is enabled.
-        _bulkFolderExpansion = true;
-        try { _explorerOriginalSelection.IsExpanded = true; }
-        finally { _bulkFolderExpansion = false; }
-        StatusText.Text = "Explorer: Unterordner werden geladen …";
-        _ = LoadExplorerChildrenAsync(_explorerOriginalSelection);
+        // Keep the entire existing tree, including collapsed nodes.
+        // Sentinels are UI only; only already open branches are read.
+        AddExplorerExpanders(FoldersTree);
         ProbeOpenedExplorerFolders();
-        RestoreExplorerScroll();
     }
+
+    private TreeViewItem? ExplorerPermanentSelection()
+    {
+        var item=FoldersTree.SelectedItem as TreeViewItem;
+        while(item?.Tag is FolderTreeTag tag&&_explorerInsertedPaths.Contains(tag.FullPath))
+            item=ItemsControl.ItemsControlFromItemContainer(item) as TreeViewItem;
+        return item;
+    }
+
+    private string? ExplorerPermanentSelectionPath()
+        =>ExplorerPermanentSelection()?.Tag is FolderTreeTag tag?tag.FullPath:null;
 
     private void HideExplorerFolders()
     {
         ++_explorerGeneration; // fence late NAS/drive completions
-        _explorerSession?.Cancel();
-        _explorerSession?.Dispose();
-        _explorerSession = null;
-
-        _bulkFolderExpansion = true;
+        _explorerSession?.Cancel();_explorerSession?.Dispose();_explorerSession=null;
+        var scroll=FindTreeScrollViewer(FoldersTree)?.VerticalOffset;
+        _bulkFolderExpansion=true;
+        var syncing=_syncingFolderSelection;_syncingFolderSelection=true;
         try
         {
-            // If a temporary-only entry is selected, restore the original
-            // selection before removing it. Otherwise do not change focus.
-            if (FoldersTree.SelectedItem is TreeViewItem { Tag: FolderTreeTag current } &&
-                _explorerInsertedPaths.Contains(current.FullPath))
+            // If a temporary node is selected, keep focus on its nearest
+            // permanent ancestor without changing the current gallery.
+            if(FoldersTree.SelectedItem is TreeViewItem{Tag:FolderTreeTag current}&&
+                _explorerInsertedPaths.Contains(current.FullPath)&&ExplorerPermanentSelection() is { } permanent)
             {
-                var original = _explorerOriginalSelection;
-                if (original is null || original.Tag is not FolderTreeTag)
-                    original = _explorerOriginalSelectionPath is string path
-                        ? FindFolderTreeItemByPath(FoldersTree, path) : null;
-                if (original is not null) original.IsSelected = true;
+                permanent.IsSelected=true;
+                _appearance.SelectedTreePath=(permanent.Tag as FolderTreeTag)?.FullPath;
             }
-
-            // Only our original subtree was augmented; all other
-            // branches stay exactly as the user left them.
-            if (_explorerOriginalSelectionPath is string scopePath &&
-                FindFolderTreeItemByPath(FoldersTree, scopePath) is { } scopeRoot)
-            {
-                RemoveTemporaryExplorerNodes(scopeRoot);
-                scopeRoot.IsExpanded = _explorerOriginalExpanded;
-            }
-            _explorerInsertedPaths.Clear();
-            _explorerLoadedPaths.Clear();
-            _explorerPending.Clear();
-            _allFolderProjectionRootPath = null;
+            RemoveTemporaryExplorerNodes(FoldersTree);
+            _explorerInsertedPaths.Clear();_explorerCatalogPaths.Clear();
+            _explorerLoadedPaths.Clear();_explorerPending.Clear();
+            _explorerModeActive=false;
             UpdateAllFoldersButtonState();
         }
-        finally { _bulkFolderExpansion = false; }
-
-        // The original WPF scroll and expanded positions are unchanged.
-        // Persist only the genuine catalog tree, never temporary nodes.
+        finally{_syncingFolderSelection=syncing;_bulkFolderExpansion=false;}
+        // No catalog expansion is forced or restored: genuine changes
+        // made by the user while Explorer is active remain valid.
         SaveFolderTreeState();
-        UpdateGalleryFolderVisibility();
-        RestoreExplorerScroll();
-        _explorerOriginalSelection = null;
-        _explorerOriginalSelectionPath = null;
-        _explorerOriginalScroll = null;
-        _explorerOriginalExpanded = false;
+        RestoreExplorerScroll(scroll);
     }
 
     // Tree rows are 22 px high. Windows' default wheel handling can move
@@ -162,9 +125,9 @@ public partial class MainWindow
         return null;
     }
 
-    private void RestoreExplorerScroll()
+    private void RestoreExplorerScroll(double? savedOffset)
     {
-        if (_explorerOriginalScroll is not double offset) return;
+        if (savedOffset is not double offset) return;
         _ = Dispatcher.BeginInvoke(new Action(() =>
         {
             if (!Dispatcher.HasShutdownStarted)
@@ -179,6 +142,9 @@ public partial class MainWindow
             if (item.Tag is FolderTreeTag tag &&
                 _explorerInsertedPaths.Contains(tag.FullPath))
             {
+                RemoveTemporaryExplorerNodes(item);
+                if(tag.PhotoFolderId is long id&&_folderTreeItems.GetValueOrDefault(id)==item)
+                    _folderTreeItems.Remove(id);
                 parent.Items.Remove(item);
                 continue;
             }
@@ -193,10 +159,6 @@ public partial class MainWindow
         }
     }
 
-    private bool IsWithinExplorerScope(string path)
-        => _allFolderProjectionRootPath is string root &&
-           FolderExclusionRules.IsAtOrBelow(path, root);
-
     // WPF TreeViewItem shows its expander only when Items.Count > 0.
     // This UI-only sentinel enables lazy Explorer enumeration for folders
     // with no indexed children. It is NEVER a directory and must not
@@ -209,9 +171,8 @@ public partial class MainWindow
 
     private void AddExplorerExpanders(ItemsControl parent)
     {
-        // Include the selected start node itself. Previously only children
-        // received placeholders, leaving an empty selected folder unable to
-        // expand and never querying its immediate children.
+        // Only materialized nodes receive UI sentinels. Deferred catalog
+        // branches stay deferred; no directory I/O occurs here.
         if (parent is TreeViewItem { Tag: FolderTreeTag } parentItem &&
             parentItem.Items.Count == 0)
             parentItem.Items.Add(CreateExplorerExpanderSentinel());
@@ -222,45 +183,41 @@ public partial class MainWindow
         }
     }
 
-    private void ProbeOpenedExplorerFolders()
-    {
-        if (_allFolderProjectionRootPath is null) return;
-        if (FindFolderTreeItemByPath(FoldersTree,
-                _allFolderProjectionRootPath) is not { } scopeRoot)
-            return;
-        // Opened() walks children, so explicitly enumerate the selected
-        // start node as well; everything ABOVE or BESIDE it stays untouched.
-        if (scopeRoot.IsExpanded)
-            _ = LoadExplorerChildrenAsync(scopeRoot);
-        foreach (var node in Opened(scopeRoot))
-            _ = LoadExplorerChildrenAsync(node);
+    private void ProbeOpenedExplorerFolders()=>ProbeOpenedExplorerBranch(FoldersTree);
 
-        static IEnumerable<TreeViewItem> Opened(ItemsControl parent)
+    private void ProbeOpenedExplorerBranch(ItemsControl parent)
+    {
+        if(!_explorerModeActive)return;
+        // An expanded descendant of a collapsed parent is not visible.
+        // Snapshot currently visible opened nodes before asynchronous loads
+        // can insert physical children; never traverse the filesystem here.
+        foreach(var node in Opened(parent).ToArray())
+            _=LoadExplorerChildrenAsync(node);
+
+        static IEnumerable<TreeViewItem> Opened(ItemsControl owner)
         {
-            foreach (var node in parent.Items.OfType<TreeViewItem>())
+            foreach(var node in owner.Items.OfType<TreeViewItem>())
             {
-                if (node.Tag is not FolderTreeTag) continue;
-                if (!node.IsExpanded) continue;
+                if(node.Tag is not FolderTreeTag||!node.IsExpanded)continue;
                 yield return node;
-                foreach (var descendant in Opened(node))
-                    yield return descendant;
+                foreach(var descendant in Opened(node))yield return descendant;
             }
         }
     }
 
     private void ExplorerFolders_Expanded(RoutedEventArgs e)
     {
-        if (e.OriginalSource is not TreeViewItem { Tag: FolderTreeTag tag } item ||
-            !IsWithinExplorerScope(tag.FullPath))
-            return;
-        _ = LoadExplorerChildrenAsync(item);
+        if(!_explorerModeActive||e.OriginalSource is not TreeViewItem{Tag:FolderTreeTag,IsExpanded:true} item)return;
+        _=LoadExplorerChildrenAsync(item);
+        // Expanding a parent may reveal descendants that were already open.
+        // Probe only those visible opened descendants, not collapsed siblings.
+        ProbeOpenedExplorerBranch(item);
     }
 
     private async Task LoadExplorerChildrenAsync(TreeViewItem item)
     {
-        if (_explorerSession is null ||
-            item.Tag is not FolderTreeTag folder ||
-            !IsWithinExplorerScope(folder.FullPath)) return;
+        if (!_explorerModeActive||_explorerSession is null||
+            item.Tag is not FolderTreeTag folder||!item.IsExpanded) return;
         MaterializeFolderChildren(item);
         var path = folder.FullPath;
         if (_explorerLoadedPaths.Contains(path) || !_explorerPending.Add(path))
@@ -284,11 +241,9 @@ public partial class MainWindow
                 .Where(node => node.Tag is FolderTreeTag)
                 .Select(node => ((FolderTreeTag)node.Tag).FullPath)
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var inserted = 0;
             foreach (var child in children)
             {
-                if (!existing.Add(child)) continue;
-                inserted++;
+                if (!existing.Add(child)||_explorerCatalogPaths.Contains(child)||_explorerInsertedPaths.Contains(child)) continue;
                 var indexed = _photoFolders.FirstOrDefault(f =>
                     string.Equals(FolderExclusionRules.Normalize(f.LocalPath),
                         child, StringComparison.OrdinalIgnoreCase));
@@ -298,7 +253,8 @@ public partial class MainWindow
                 {
                     Header = indexed is { ImageCount: > 0 }
                         ? $"{name} ({indexed.ImageCount:N0})" : name,
-                    Tag = CreateFolderTreeTag(child, indexed?.Id)
+                    Tag = CreateFolderTreeTag(child, indexed?.Id),
+                    FontStyle=FontStyles.Italic
                 };
                 ToolTipService.SetIsEnabled(newNode, false);
                 newNode.Items.Add(CreateExplorerExpanderSentinel());
@@ -326,10 +282,8 @@ public partial class MainWindow
                 .Where(node => node.Tag is null).ToArray())
                 item.Items.Remove(placeholder);
             _explorerLoadedPaths.Add(path);
-            if (string.Equals(path, _allFolderProjectionRootPath,
-                    StringComparison.OrdinalIgnoreCase))
-                StatusText.Text = $"Explorer: {children.Length:N0} Unterordner gefunden, " +
-                    $"{inserted:N0} zusätzlich eingeblendet.";
+            // A global mode may have several independent visible reads.
+            // Do not replace the status bar with the last completed folder.
         }
         catch (OperationCanceledException) { }
         catch (Exception ex) when (ex is IOException or
@@ -352,7 +306,7 @@ public partial class MainWindow
     // Update tags and image counts in place; never clear the TreeView.
     private void RefreshExplorerIndexedFolders()
     {
-        if (_allFolderProjectionRootPath is null) return;
+        if (!_explorerModeActive) return;
         var byPath = _photoFolders.GroupBy(
             f => FolderExclusionRules.Normalize(f.LocalPath),
             StringComparer.OrdinalIgnoreCase)
@@ -370,6 +324,10 @@ public partial class MainWindow
                     if (existing.PhotoFolderId != indexed.Id)
                         item.Tag = CreateFolderTreeTag(existing.FullPath, indexed.Id);
                     _folderTreeItems[indexed.Id] = item;
+                    if(indexed.ImageCount>0&&_explorerInsertedPaths.Contains(existing.FullPath)&&
+                        DisplayedMonitoredRoot(existing.FullPath) is { } owner&&
+                        !FolderExclusionRules.IsExcluded(existing.FullPath,DisplayedExcludedPaths(owner.Id),DisplayedIncludedPaths(owner.Id)))
+                        PromoteExplorerMonitoredPath(existing.FullPath);
                     var name = Path.GetFileName(Path.TrimEndingDirectorySeparator(
                         existing.FullPath));
                     if (string.IsNullOrWhiteSpace(name)) name = existing.FullPath;
@@ -389,7 +347,11 @@ public partial class MainWindow
         while (selected is not null)
         {
             if (selected.Tag is FolderTreeTag tag)
-                _explorerInsertedPaths.Remove(tag.FullPath);
+            {
+                if(_explorerInsertedPaths.Remove(tag.FullPath))
+                    selected.ClearValue(Control.FontStyleProperty);
+                _explorerCatalogPaths.Add(tag.FullPath);
+            }
             selected = ItemsControl.ItemsControlFromItemContainer(selected)
                 as TreeViewItem;
         }
@@ -400,7 +362,7 @@ public partial class MainWindow
     // create a second logical tree or perform recursive filesystem scans.
     private void ExplorerCatalogTreeRebuilt()
     {
-        if (_allFolderProjectionRootPath is null) return;
+        if (!_explorerModeActive) return;
         ++_explorerGeneration;
         _explorerSession?.Cancel();
         _explorerSession?.Dispose();
@@ -408,16 +370,8 @@ public partial class MainWindow
         _explorerPending.Clear();
         _explorerLoadedPaths.Clear();
         _explorerInsertedPaths.Clear();
-        if (FindFolderTreeItemByPath(FoldersTree,
-                _allFolderProjectionRootPath) is { } scopeRoot)
-        {
-            AddExplorerExpanders(scopeRoot);
-            _bulkFolderExpansion = true;
-            try { scopeRoot.IsExpanded = true; }
-            finally { _bulkFolderExpansion = false; }
-            _ = LoadExplorerChildrenAsync(scopeRoot);
-            _ = Dispatcher.BeginInvoke(new Action(ProbeOpenedExplorerFolders),
-                DispatcherPriority.Background);
-        }
+        _explorerCatalogPaths=CaptureRenderedFolderPaths();
+        AddExplorerExpanders(FoldersTree);
+        _=Dispatcher.BeginInvoke(new Action(ProbeOpenedExplorerFolders),DispatcherPriority.Background);
     }
 }

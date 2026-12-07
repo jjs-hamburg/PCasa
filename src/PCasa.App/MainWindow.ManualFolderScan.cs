@@ -119,7 +119,7 @@ public partial class MainWindow
                 StringComparison.OrdinalIgnoreCase) ? accepted : null;
         // A scan is never a registration operation. Explorer may display
         // unregistered paths, but only the explicit Add command activates them.
-        if (_allFolderProjectionRootPath is not null &&
+        if (_explorerModeActive &&
             (DisplayedMonitoredRoot(directory) is not { } registered ||
              FolderExclusionRules.IsExcluded(directory, DisplayedExcludedPaths(registered.Id),
                   DisplayedIncludedPaths(registered.Id))))
@@ -182,7 +182,7 @@ public partial class MainWindow
             bool acknowledgeTargetedPending =
                 explicitAdd?.AcknowledgeTargetedPending == true;
             long? expectedRootId = explicitAdd?.RootId;
-            if (_allFolderProjectionRootPath is not null)
+            if (explicitAdd is not null||_explorerModeActive&&_explorerInsertedPaths.Contains(tag.FullPath))
             {
                 var persisted = await _scheduler.RunAsync(
                     "folder-manager:explorer-validate:" + Guid.NewGuid().ToString("N"),
@@ -248,7 +248,7 @@ public partial class MainWindow
                 warmViewport: true, fromScanner: true);
             // Explorer must not rebuild its one existing TreeView, even after
             // a newly registered folder commits images to the catalog.
-            if (_allFolderProjectionRootPath is null)
+            if (!_explorerModeActive)
                 RefreshFolderTree();
             else
             {

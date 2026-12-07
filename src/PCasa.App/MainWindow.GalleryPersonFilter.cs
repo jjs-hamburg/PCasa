@@ -85,7 +85,7 @@ internal sealed class PersonRegisterPanel : UserControl
     private readonly bool _embedded;
     public bool Busy=>_groupBusy;
     public event Action? AcceptRequested,CancelRequested,IgnoredFacesRequested,SelectionChanged,RegisterChanged;
-    public event Action<long>? PersonDetailsRequested,ReviewRequested,PersonRenameRequested;
+    public event Action<long>? PersonDetailsRequested,ReviewRequested,PersonRenameRequested,ConfirmedReviewRequested;
     public event Func<FacePersonFilter.Tile,bool,Task>? NameReviewRequested;
     public event Func<FacePersonFilter.Tile,Task>? ConfirmReviewRequested;
     private int _openTileMenus;
@@ -889,8 +889,14 @@ internal sealed class PersonRegisterPanel : UserControl
                         merge.Click+=async (_,_)=>await MergeNamedAsync(person.PersonId);
                         menu.Items.Add(merge);
                     }
-                    var reviewMenu=new MenuItem{Header=UiLanguage.T(PendingOnly?"Zuordnung bestätigen":"Gesichter korrigieren")};
-                    reviewMenu.Click+=(_,_)=>{if(FaceFunctionsEnabled)ReviewRequested?.Invoke(person.PersonId);};
+                    bool confirmedReview=person.Tag is not null&&!PendingOnly;
+                    var reviewMenu=new MenuItem{Header=confirmedReview?UiLanguage.T("Gesichtszuordnungen überprüfen"):
+                        UiLanguage.T(PendingOnly?"Zuordnung bestätigen":"Gesichter korrigieren")};
+                    reviewMenu.Click+=(_,_)=>{
+                        if(!FaceFunctionsEnabled)return;
+                        if(confirmedReview)ConfirmedReviewRequested?.Invoke(person.PersonId);
+                        else ReviewRequested?.Invoke(person.PersonId);
+                    };
                     menu.Opened+=(_,_)=>reviewMenu.Visibility=FaceFunctionsEnabled?Visibility.Visible:Visibility.Collapsed;
                     menu.Items.Add(reviewMenu);
                 }

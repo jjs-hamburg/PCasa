@@ -36,9 +36,10 @@ public sealed class FaceReviewWrapPanel : VirtualizingPanel, IScrollInfo
     private double _extent,_viewport,_width,_offset;
     private double _cellWidth=144,_cellHeight=166;
     private int _columns=1;
-    private int[]? _groupSlots;
     private int[]? _groupIndex;
-    private sealed record GroupSpan(int Start,int End,string Name);
+    // One shelf may hold several small groups; a multi-row group occupies
+    // the whole shelf width. Item tops remain monotonic in ListBox order.
+    private sealed record GroupSpan(int Start,int End,int Column,int Columns,int Row,int Shelf,int Rows,string Name="");
     private GroupSpan[] _groups=[];
     private const double HeaderHeight=28,GroupGap=6;
     private FaceReviewListBox? _selectionOwner;
@@ -58,50 +59,65 @@ public sealed class FaceReviewWrapPanel : VirtualizingPanel, IScrollInfo
     private int _layoutCount=-1,_layoutColumns;
     private bool _layoutGrouped;
 
-    // Preserve the single flat ListBox selection and its virtualization.
-    // Each distinct group starts on a fresh row, including singleton
-    // unknown identities. Null person IDs are never combined.
-    private static int[] BuildGroupedSlots(long?[] identities,int columns)
+    // Group geometry is separate from the single native selection and the
+    // item generator. Only viewport containers are realized.
+    private static GroupSpan[] BuildGroupedLayout(long?[] identities,int columns)
     {
-        var slots=new int[identities.Length];
-        int slot=0;
-        for(int i=0;i<identities.Length;)
+        var groups=new List<GroupSpan>();
+        int col=0,row=0,shelf=0;
+        for(int start=0;start<identities.Length;)
         {
-            int end=i+1;
-            if(identities[i].HasValue)
-                while(end<identities.Length&&identities[end]==identities[i])end++;
-            if(slot%columns!=0)slot+=columns-slot%columns;
-            for(;i<end;i++)slots[i]=slot++;
-            if(slot%columns!=0)slot+=columns-slot%columns;
+            int end=start+1;
+            // Null now denotes the shared singleton-unknown display group.
+            while(end<identities.Length&&identities[end]==identities[start])end++;
+            int size=end-start,width=Math.Min(columns,size),height=(size+width-1)/width;
+            if(col+width>columns){row++;shelf++;col=0;}
+            groups.Add(new GroupSpan(start,end,col,width,row,shelf,height));
+            col+=width;
+            if(col==columns){row+=height;shelf++;col=0;}
+            start=end;
         }
-        return slots;
+        return groups.ToArray();
     }
     private void EnsureGroupSlots(ItemsControl owner,int count)
     {
         bool grouped=count>0&&owner.Items[0] is MainWindow.ManualFaceReviewRow{Grouped:true};
         if(_layoutCount==count&&_layoutColumns==_columns&&_layoutGrouped==grouped)return;
         _layoutCount=count;_layoutColumns=_columns;_layoutGrouped=grouped;
-        if(!grouped){_groupSlots=null;_groupIndex=null;_groups=[];return;}
+        if(!grouped){_groupIndex=null;_groups=[];return;}
         var rows=owner.Items.Cast<MainWindow.ManualFaceReviewRow>().ToArray();
-        _groupSlots=BuildGroupedSlots(rows.Select(row=>row.Face.PersonId).ToArray(),_columns);
+        _groups=BuildGroupedLayout(rows.Select(r=>r.DisplayGroupId).ToArray(),_columns)
+            .Select(g=>g with {Name=rows[g.Start].Name}).ToArray();
         _groupIndex=new int[count];
-        var groups=new List<GroupSpan>();
-        for(int start=0;start<count;)
-        {
-            int end=start+1;
-            var id=rows[start].Face.PersonId;
-            if(id.HasValue)while(end<count&&rows[end].Face.PersonId==id)end++;
-            for(int i=start;i<end;i++)_groupIndex[i]=groups.Count;
-            groups.Add(new GroupSpan(start,end,rows[start].Name));
-            start=end;
-        }
-        _groups=groups.ToArray();
+        for(int group=0;group<_groups.Length;group++)
+            for(int i=_groups[group].Start;i<_groups[group].End;i++)_groupIndex[i]=group;
     }
-    private int Slot(int index)=>_groupSlots is not null&&index>=0&&index<_groupSlots.Length?_groupSlots[index]:index;
-    private double ItemTop(int index)=>Slot(index)/_columns*_cellHeight+
-        (_groupIndex is not null?(_groupIndex[index]+1)*HeaderHeight+_groupIndex[index]*GroupGap:0);
-    private double GroupTop(GroupSpan g)=>ItemTop(g.Start)-HeaderHeight;
-    private double GroupBottom(GroupSpan g)=>ItemTop(g.End-1)+_cellHeight;
+    private double ItemLeft(int index)
+    {
+        if(_groupIndex is null)return index%_columns*_cellWidth;
+        var g=_groups[_groupIndex[index]];
+        return (g.Column+(index-g.Start)%g.Columns)*_cellWidth;
+    }
+    private double ItemTop(int index)
+    {
+        if(_groupIndex is null)return index/_columns*_cellHeight;
+        var g=_groups[_groupIndex[index]];
+        return GroupTop(g)+HeaderHeight+(index-g.Start)/g.Columns*_cellHeight;
+    }
+    private double GroupTop(GroupSpan g)=>g.Row*_cellHeight+g.Shelf*(HeaderHeight+GroupGap);
+    private double GroupBottom(GroupSpan g)=>GroupTop(g)+HeaderHeight+g.Rows*_cellHeight;
+    private double GroupLeft(GroupSpan g)=>g.Column*_cellWidth;
+    private double GroupWidth(GroupSpan g)=>g.Columns*_cellWidth;
+    private int FirstGroupAtHeight(double height)
+    {
+        int lo=0,hi=_groups.Length;
+        while(lo<hi)
+        {
+            int mid=lo+(hi-lo)/2;
+            if(GroupBottom(_groups[mid])<height)lo=mid+1;else hi=mid;
+        }
+        return lo;
+    }
     private int FirstIndexAtHeight(double height,int count)
     {
         int lo=0,hi=count;
@@ -123,22 +139,27 @@ public sealed class FaceReviewWrapPanel : VirtualizingPanel, IScrollInfo
         var divider=GroupDividerBrush;
         var outline=new Pen(divider,1);
         dc.PushClip(new RectangleGeometry(new Rect(0,0,_width,_viewport)));
-        foreach(var g in _groups)
+        HashSet<object>? selectedItems=null;
+        for(int gi=FirstGroupAtHeight(_offset);gi<_groups.Length;gi++)
         {
+            var g=_groups[gi];
             double top=GroupTop(g)-_offset,bottom=GroupBottom(g)-_offset;
-            if(bottom<0)continue;
             if(top>_viewport)break;
-            dc.DrawRoundedRectangle(Brushes.Transparent,outline,new Rect(1,top,_width-2,bottom-top),4,4);
+            double left=GroupLeft(g),width=GroupWidth(g);
+            if(width<12)continue;
+            dc.DrawRoundedRectangle(Brushes.Transparent,outline,new Rect(left+1,top,width-2,bottom-top),4,4);
             if(top+HeaderHeight<0)continue;
-            dc.DrawRoundedRectangle(GroupHeaderBrush,null,new Rect(2,top+1,_width-4,HeaderHeight-1),3,3);
+            dc.DrawRoundedRectangle(GroupHeaderBrush,null,new Rect(left+2,top+1,width-4,HeaderHeight-1),3,3);
             var label=UiLanguage.Format("{0} ({1:N0})",g.Name,g.End-g.Start);
             var ft=new FormattedText(label,CultureInfo.CurrentUICulture,FlowDirection.LeftToRight,
                 new Typeface("Segoe UI"),12,textBrush,VisualTreeHelper.GetDpi(this).PixelsPerDip)
-                {MaxTextWidth=Math.Max(1,_width-42),MaxLineCount=1,Trimming=TextTrimming.CharacterEllipsis};
-            dc.DrawText(ft,new Point(9,top+(HeaderHeight-ft.Height)/2));
+                {MaxTextWidth=Math.Max(1,width-34),MaxLineCount=1,Trimming=TextTrimming.CharacterEllipsis};
+            dc.DrawText(ft,new Point(left+27,top+(HeaderHeight-ft.Height)/2));
+            selectedItems??=list.SelectedItems.Cast<object>().ToHashSet();
             int selected=0;
-            for(int i=g.Start;i<g.End;i++)if(list.SelectedItems.Contains(list.Items[i]))selected++;
-            var check=new Rect(_width-23,top+(HeaderHeight-14)/2,14,14);
+            if(selectedItems.Count>0)
+                for(int i=g.Start;i<g.End;i++)if(selectedItems.Contains(list.Items[i]))selected++;
+            var check=new Rect(left+7,top+(HeaderHeight-14)/2,14,14);
             dc.DrawRectangle(null,new Pen(textBrush,1),check);
             if(selected>0)
             {
@@ -154,12 +175,14 @@ public sealed class FaceReviewWrapPanel : VirtualizingPanel, IScrollInfo
     {
         if(_selectionOwner is { } list&&_groups.Length>0)
         {
-            double y=e.GetPosition(this).Y+_offset;
-            foreach(var g in _groups)
+            var point=e.GetPosition(this);
+            double y=point.Y+_offset;
+            for(int gi=FirstGroupAtHeight(y);gi<_groups.Length;gi++)
             {
+                var g=_groups[gi];
                 double top=GroupTop(g);
                 if(y<top)break;
-                if(y>=top+HeaderHeight)continue;
+                if(y>=top+HeaderHeight||point.X<GroupLeft(g)||point.X>=GroupLeft(g)+GroupWidth(g))continue;
                 list.SelectFaceGroup(g.Start,g.End-g.Start,
                     (Keyboard.Modifiers&ModifierKeys.Control)!=0,
                     (Keyboard.Modifiers&ModifierKeys.Shift)!=0);
@@ -242,8 +265,7 @@ public sealed class FaceReviewWrapPanel : VirtualizingPanel, IScrollInfo
         {
             int index=gen.IndexFromGeneratorPosition(new GeneratorPosition(i,0));
             if(index<0)continue;
-            int slot=Slot(index);
-            children[i].Arrange(new Rect((slot%_columns)*_cellWidth,
+            children[i].Arrange(new Rect(ItemLeft(index),
                 ItemTop(index)-_offset,_cellWidth,_cellHeight));
         }
         return finalSize;
@@ -251,7 +273,7 @@ public sealed class FaceReviewWrapPanel : VirtualizingPanel, IScrollInfo
     protected override void OnItemsChanged(object sender,ItemsChangedEventArgs args)
     {
         base.OnItemsChanged(sender,args);
-        _layoutCount=-1;_groupSlots=null;_groupIndex=null;_groups=[];
+        _layoutCount=-1;_groupIndex=null;_groups=[];
         if(args.Action==System.Collections.Specialized.NotifyCollectionChangedAction.Reset)
         {
             if(InternalChildren.Count>0)RemoveInternalChildRange(0,InternalChildren.Count);
@@ -282,8 +304,7 @@ public sealed class FaceReviewWrapPanel : VirtualizingPanel, IScrollInfo
         int index=container is null?-1:owner.ItemContainerGenerator.IndexFromContainer(container);
         if(index<0)return rectangle;
         BringIndexIntoView(index);
-        int slot=Slot(index);
-        return new Rect((slot%_columns)*_cellWidth,ItemTop(index)-_offset,_cellWidth,_cellHeight);
+        return new Rect(ItemLeft(index),ItemTop(index)-_offset,_cellWidth,_cellHeight);
     }
     public void SetVerticalOffset(double offset)
     {
