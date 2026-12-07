@@ -94,7 +94,7 @@ public partial class MainWindow
             _=Dispatcher.BeginInvoke(new Action(()=>{if(!_shutdownStarted)StartPendingTagDrain();}),DispatcherPriority.Background);
         return committed;
     }
-    private sealed record LegacyTitlePhoto(bool Checked,ContactValue? Photo,long? MissingFaceImage=null);
+    private sealed record LegacyTitlePhoto(bool Checked,ContactValue? Photo);
 
     private LegacyTitlePhoto ReadLegacyTitlePhoto(long id,bool explicitOnly,CancellationToken token)
     {
@@ -106,7 +106,10 @@ public partial class MainWindow
         // coordinator gate. The existing local gallery/crop is the source
         // for the previously displayed title image.
         var bitmap=reader.LoadLocalPortrait(portrait,token);
-        if(bitmap is null)return new(false,null,portrait.FaceId.HasValue?portrait.ImageId:null);
+        // A missing local portrait remains eligible for a later sync after
+        // an explicit recognition or a visible portrait read fills the cache.
+        // CardDAV must not initiate face processing or read NAS originals.
+        if(bitmap is null)return new(false,null);
         double scale=Math.Min(1,512d/Math.Max(bitmap.PixelWidth,bitmap.PixelHeight));
         BitmapSource reduced=scale<1?new TransformedBitmap(bitmap,new ScaleTransform(scale,scale)):bitmap;
         var encoder=new JpegBitmapEncoder{QualityLevel=90};
@@ -200,7 +203,6 @@ public partial class MainWindow
                             bool remoteHasPhoto=ContactProfile.Get(remote,"PHOTO").Length>0;
                             var legacy=await Task.Run(()=>ReadLegacyTitlePhoto(id,remoteHasPhoto,token),token);
                             legacyChecked=legacy.Checked;
-                            if(legacy.MissingFaceImage is long missing)RequestVisibleFacePreviews(new[]{missing});
                             if(legacy.Photo is not null)
                             {
                                 localValues=new Dictionary<string,ContactValue[]>(state.Values,StringComparer.Ordinal)
