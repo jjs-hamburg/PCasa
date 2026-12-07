@@ -200,7 +200,7 @@ public partial class MainWindow
         _backgroundCurrentScanCancellation?.Cancel();
         _activeScanCancellation?.Cancel();
         _backgroundDebounceTimer?.Stop();
-        if (_allFolderProjectionRootPath is not null)
+        if (_explorerModeActive)
             HideExplorerFolders();
 
         var key = "folder:rename:" + Guid.NewGuid().ToString("N");

@@ -268,7 +268,7 @@ public partial class MainWindow
             {
                 await RefreshBrowseGalleryAsync(forceIndexReload: true, warmViewport: false,
                     fromScanner: true);
-                if (_allFolderProjectionRootPath is not null)
+                if (_explorerModeActive)
                     RefreshExplorerIndexedFolders();
             }
             StatusText.Text = result.Failed == 0
