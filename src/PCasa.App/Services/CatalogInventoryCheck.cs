@@ -273,6 +273,15 @@ public sealed class CatalogInventoryCheck(LocalDatabase database)
                 {
                     state?.Dispose();resume.RootReviewCursor=null;
                     var excluded=FolderExclusionRules.IsExcluded(directory,exclusions,inclusions);
+                    // An old frontier can still contain a directory alias.
+                    // Do not traverse or reconcile it as a physical subtree.
+                    if(!string.Equals(directory,scanRoot,StringComparison.OrdinalIgnoreCase)&&
+                        Directory.Exists(directory)&&!FolderScanner.IsInventoryDirectory(new DirectoryInfo(directory)))
+                    {
+                        using var skip=Command("UPDATE scan_review_frontier SET completed=2,checked_files=0,changes_json='[]' WHERE root_id=$id AND generation=$generation AND epoch=$epoch AND directory=$directory");
+                        skip.Parameters.AddWithValue("$directory",directory);skip.ExecuteNonQuery();
+                        continue;
+                    }
                     var known=excluded?new Dictionary<string,FileStamp>(StringComparer.OrdinalIgnoreCase)
                         :ReadDirectory(database,root.Id,directory,token);
                     state=new ReviewCursor(generation,epoch,directory,

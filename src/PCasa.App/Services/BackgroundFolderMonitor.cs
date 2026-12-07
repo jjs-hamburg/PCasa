@@ -178,6 +178,7 @@ public sealed class BackgroundFolderMonitor : IDisposable
         if(FolderTreeCopyService.IsStagingPath(path))return;
         if (Directory.Exists(path))
         {
+            if(!FolderScanner.IsInventoryDirectory(new DirectoryInfo(path)))return;
             if(_database is not null&&CatalogRenameService.IsPendingDirectoryMutation(_database,path))return;
             if (created)
             {
@@ -286,6 +287,7 @@ public sealed class BackgroundFolderMonitor : IDisposable
 
         if (Directory.Exists(e.FullPath))
         {
+            if(!FolderScanner.IsInventoryDirectory(new DirectoryInfo(e.FullPath)))return;
             Raise(new BackgroundFolderChange(
                 state.Folder.Id,
                 e.FullPath,

@@ -3281,7 +3281,14 @@ internal static class Program
             Flush(window);
             if (returnToRemembered.IsEnabled || returnToDeparture.IsEnabled)
                 throw new Exception("Clearing bookmark should disable both return actions.");
-            Console.WriteLine("PASS: Bookmark jump and single-use return correctly restore both origin positions.");
+            // A simulated restart clears the pin, but not the ordinary
+            // persisted gallery anchor; it must not resurrect on load.
+            remembered.IsChecked=true;
+            var resetPin=typeof(MainWindow).GetMethod("ClearLegacyGalleryBookmark",System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Instance)!;
+            resetPin.Invoke(window,null);
+            if(remembered.IsChecked==true||returnToRemembered.IsEnabled||returnToDeparture.IsEnabled)
+                throw new Exception("Session-only gallery pin survived startup reset.");
+            Console.WriteLine("PASS: Bookmark jump, single-use return and session-only reset.");
 
             // Real WPF buttons must scroll within the gallery surface, not
             // mutate folder tree selection or move the viewer.

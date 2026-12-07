@@ -216,6 +216,14 @@ public sealed class FolderScanner
                 $"Der einzulesende Ordner ist nicht erreichbar: {scanRoot}");
         }
 
+        // A watcher or old cursor can name a directory directly, bypassing
+        // the parent enumeration. Apply the same link policy to its entry.
+        if(IsThroughDirectoryLink(folder.LocalPath,scanRoot))
+        {
+            PCasaDiagnostics.WriteMessage("Scan.DirectoryLinkSkipped",scanRoot);
+            return new ScanResult(0,0,0,0);
+        }
+
         var faceCatalog = _facePipeline is null ? null : new FaceCatalogRepository(_catalog.Database);
         var facePolicy = faceCatalog?.ReadPolicy();
         var preparationClock = Stopwatch.StartNew();
@@ -1459,7 +1467,9 @@ public sealed class FolderScanner
         RecurseSubdirectories = false,
         IgnoreInaccessible = false,
         ReturnSpecialDirectories = false,
-        AttributesToSkip = FileAttributes.System | FileAttributes.ReparsePoint,
+        // A Windows attribute is not a media exclusion. Cloud placeholders
+        // and ordinary photos can carry System/ReparsePoint.
+        AttributesToSkip = 0,
         BufferSize = 64 * 1024
     };
 
@@ -1490,9 +1500,35 @@ public sealed class FolderScanner
                 {
                     throw new IOException($"Verzeichnis konnte nicht vollständig gelesen werden: {directory}", ex);
                 }
-                if(!FolderTreeCopyService.IsStagingPath(entry.FullName))yield return entry;
+                if(FolderTreeCopyService.IsStagingPath(entry.FullName))continue;
+                if(entry is DirectoryInfo child&&!IsInventoryDirectory(child))
+                {
+                    PCasaDiagnostics.WriteMessage("Scan.DirectoryLinkSkipped",child.FullName);
+                    continue;
+                }
+                yield return entry;
             }
         }
+    }
+
+    // LinkTarget distinguishes actual directory junctions/symbolic links
+    // from non-link reparse points (including cloud-provider directories).
+    // Only the former would recurse through a different directory identity.
+    // The user's explicitly registered root itself is not filtered.
+    internal static bool IsInventoryDirectory(DirectoryInfo directory)
+        => !FolderTreeCopyService.IsStagingPath(directory.FullName)&&
+           ((directory.Attributes&FileAttributes.ReparsePoint)==0||directory.LinkTarget is null);
+
+    internal static bool IsThroughDirectoryLink(string root,string directory)
+    {
+        for(var cursor=new DirectoryInfo(directory);cursor is not null&&
+            !string.Equals(FolderExclusionRules.Normalize(cursor.FullName),FolderExclusionRules.Normalize(root),StringComparison.OrdinalIgnoreCase);
+            cursor=cursor.Parent)
+        {
+            if(!FolderExclusionRules.IsAtOrBelow(cursor.FullName,root))break;
+            if(!IsInventoryDirectory(cursor))return true;
+        }
+        return false;
     }
 
     private static void EnsureInsideMonitoredFolder(MonitoredFolder folder, string scanRoot)

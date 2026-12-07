@@ -4790,6 +4790,10 @@ internal static class Program
         var second = Path.Combine(nested, "second.jpg");
         WriteJpeg(first);
         WriteJpeg(second);
+        // Pictures or files may carry System without being system binaries.
+        // The shared inventory must still report both supported images.
+        File.SetAttributes(first,File.GetAttributes(first)|FileAttributes.System);
+        File.SetAttributes(nested,File.GetAttributes(nested)|FileAttributes.System);
         var completed = new List<string>();
         var files = new List<string>();
         var stamps = new List<FileInfo>();

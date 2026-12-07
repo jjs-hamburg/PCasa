@@ -42,13 +42,12 @@ public sealed class ForegroundReadService
             ct =>
             {
                 ct.ThrowIfCancellationRequested();
-                var options = new EnumerationOptions
-                {
-                    RecurseSubdirectories = false,
-                    IgnoreInaccessible = true,
-                    AttributesToSkip = 0
-                };
-                var result = Directory.EnumerateDirectories(folder, "*", options)
+                // Explorer is a one-level filesystem view; show links too.
+                // Actual recursive import/manager traversal applies the
+                // explicit link policy instead of an attribute mask.
+                var options=FolderScanner.InventoryEnumerationOptions();
+                var result=Directory.EnumerateDirectories(folder,"*",options)
+                    .Where(p=>!FolderTreeCopyService.IsStagingPath(p))
                     .Select(FolderExclusionRules.Normalize)
                     .OrderBy(p => Path.GetFileName(Path.TrimEndingDirectorySeparator(p)),
                         StringComparer.CurrentCultureIgnoreCase)
@@ -57,23 +56,15 @@ public sealed class ForegroundReadService
                 return result;
             }, token);
 
-    // Unlike Explorer projection, the manager avoids system folders and
-    // reparse-point traversal; preserve its existing folder-tree policy.
+    // The manager shares recursive inventory's physical-directory policy.
+    // Cloud reparse directories must remain selectable.
     public Task<string[]> ReadManagerFoldersAsync(string folder, CancellationToken token)
         => ReadAsync(folder, _localExplorer, _remoteExplorer,
             ct =>
             {
                 ct.ThrowIfCancellationRequested();
-                var options = new EnumerationOptions
-                {
-                    RecurseSubdirectories = false,
-                    IgnoreInaccessible = true,
-                    ReturnSpecialDirectories = false,
-                    // All physical folders are visible, including system
-                    // folders; linked trees are not traversed.
-                    AttributesToSkip = FileAttributes.ReparsePoint
-                };
-                var result = Directory.GetDirectories(folder, "*", options)
+                var result = FolderScanner.EnumerateDirectoryEntries(folder,FolderScanner.InventoryEnumerationOptions())
+                    .OfType<DirectoryInfo>().Select(d=>d.FullName)
                     .OrderBy(path => path, StringComparer.CurrentCultureIgnoreCase)
                     .ToArray();
                 ct.ThrowIfCancellationRequested();

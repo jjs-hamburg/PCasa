@@ -894,6 +894,7 @@ public sealed class LocalDatabase
                 """;
             review.ExecuteNonQuery();
         }
+        UpgradeInventoryAttributePolicy(connection);
         // Only a fully completed initialization may publish this marker.
         // A changed schema cookie (including a future migration or an
         // externally altered schema) forces the ordinary idempotent path.
@@ -907,7 +908,7 @@ public sealed class LocalDatabase
     {
         using var cmd = connection.CreateCommand();
         cmd.CommandText = "PRAGMA schema_version;";
-        return "catalog-schema-ready-v20:" + Convert.ToInt64(cmd.ExecuteScalar());
+        return "catalog-schema-ready-v21:" + Convert.ToInt64(cmd.ExecuteScalar());
     }
 
     private static bool HasCurrentSchema(SqliteConnection connection)
@@ -942,6 +943,7 @@ public sealed class LocalDatabase
                AND EXISTS(SELECT 1 FROM catalog_check_sequence WHERE id=1)
                AND EXISTS(SELECT 1 FROM catalog_migrations WHERE migration_key='gallery-projection-v3')
                AND EXISTS(SELECT 1 FROM catalog_migrations WHERE migration_key='alpha64-task-reset')
+               AND EXISTS(SELECT 1 FROM catalog_migrations WHERE migration_key='inventory-attribute-policy-alpha142')
                AND EXISTS(SELECT 1 FROM preview_cache_migrations WHERE name='psd-merged-thumbnail-v2')
                AND EXISTS(SELECT 1 FROM browse_cache_tracking b
                     JOIN browse_cache_settings s ON s.id=b.id AND s.tiers_csv=b.tiers_csv WHERE b.id=1)
@@ -950,6 +952,32 @@ public sealed class LocalDatabase
             """;
         cmd.Parameters.Clear();
         return Convert.ToInt32(cmd.ExecuteScalar()) != 0;
+    }
+
+    // Old receipts cannot prove that a directory was inventoried under the
+    // new inclusion policy. Keep all image IDs/cache/metadata and all accepted
+    // job identities. Only reset traversal evidence, once per catalog.
+    private static void UpgradeInventoryAttributePolicy(SqliteConnection connection)
+    {
+        using var tx=connection.BeginTransaction();
+        using var cmd=connection.CreateCommand();cmd.Transaction=tx;
+        cmd.CommandText="INSERT OR IGNORE INTO catalog_migrations(migration_key) VALUES('inventory-attribute-policy-alpha142')";
+        if(cmd.ExecuteNonQuery()==0){tx.Commit();return;}
+        cmd.CommandText="""
+            DELETE FROM initial_scan_directories;
+            DELETE FROM initial_scan_file_cursors;
+            DELETE FROM scan_directory_first_pass;
+            DELETE FROM scan_directory_verified;
+            DELETE FROM scan_import_frontier;
+            DELETE FROM scan_resume_directories;
+            UPDATE scan_resume_jobs SET checked_count=0;
+            DELETE FROM scan_review_frontier;
+            UPDATE scan_root_review SET retry_after_utc=NULL,completed_cycle=0;
+            UPDATE monitored_folders SET initial_scan_pending=1
+            WHERE initial_scan_pending=0 AND initial_scan_deleted=0
+              AND NOT EXISTS(SELECT 1 FROM images WHERE folder_id=monitored_folders.id);
+            """;
+        cmd.ExecuteNonQuery();tx.Commit();
     }
 
     // One-time, transactional task reset authorized for the Alpha.64 upgrade.

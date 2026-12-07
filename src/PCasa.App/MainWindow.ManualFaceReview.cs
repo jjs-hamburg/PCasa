@@ -130,10 +130,23 @@ public partial class MainWindow
         if(_manualReviewPublishing||_manualFaceReviewImages is null)return;
         UpdateManualFaceActionState();
         UpdateManualFaceSelection();
-        if(!_viewerOpen&&e.AddedItems.OfType<ManualFaceReviewRow>().LastOrDefault() is { } row)
+        if(e.AddedItems.OfType<ManualFaceReviewRow>().LastOrDefault() is { } row)
+            RevealManualFacePhoto(row);
+    }
+
+    private void RevealManualFacePhoto(ManualFaceReviewRow row)
+    {
+        if(_viewerOpen||_manualFaceReviewImages is null)return;
+        // A selected crop does not change the upper photo FILTER. Resolve
+        // the current layout and cancel older gallery reflow anchors before
+        // revealing the actual source image.
+        BrowseScrollViewer.UpdateLayout();
+        if(BrowseSurface.GetImageAnchorOffset(row.Face.ImageId,-36) is double top)
         {
-            if(BrowseSurface.GetImageAnchorOffset(row.Face.ImageId,-36) is double top)
-                BrowseScrollViewer.ScrollToVerticalOffset(Math.Clamp(top,0,BrowseScrollViewer.ScrollableHeight));
+            MarkExplicitGalleryNavigation();
+            var destination=Math.Clamp(top,0,BrowseScrollViewer.ScrollableHeight);
+            BrowseScrollViewer.ScrollToVerticalOffset(destination);
+            BrowseSurface.SetViewport(destination,Math.Max(1,BrowseScrollViewer.ViewportHeight));
         }
     }
     private void UpdateManualFaceActionState()
@@ -249,10 +262,11 @@ public partial class MainWindow
     private void PublishManualReviewBounds()
     {
         // Keep all visible frames clickable even after a face is selected.
+        var selected=SelectedManualFaceRows();
         BrowseSurface.SetFaceReviewBounds(ManualReviewBounds());
+        BrowseSurface.SetSelectedReviewFaces(selected.Select(r=>r.Face.Id).ToHashSet());
         if(_viewerOpen)
         {
-            var selected=SelectedManualFaceRows();
             _viewerFaceReviewBounds=selected.Length==0?_manualAllBounds:BoundsForRows(selected);
             ApplyViewerImageLayout();
         }
@@ -438,7 +452,9 @@ public partial class MainWindow
         _manualPreviewPending.Clear();_manualPreviewVisible.Clear();_manualPreviewMissing.Clear();_manualPreviewMemory.Clear();
         _manualFaceRows=Array.Empty<ManualFaceReviewRow>();
         _manualRowsByPhoto.Clear();_manualAllBounds=new Dictionary<long,FacePersonFilter.Bounds[]>();
-        ManualFaceReviewList.ItemsSource=null;LeaveManualFaceLayout();
+        ManualFaceReviewList.ItemsSource=null;
+        BrowseSurface.SetSelectedReviewFaces(new HashSet<long>());
+        LeaveManualFaceLayout();
         await ApplyTagFilterAsync(preserveFaceAnchor:true);
         if(_manualReviewOriginalSelection is { } ids)
         {
@@ -612,7 +628,13 @@ public partial class MainWindow
 
     private void ManualFaceTile_PreviewMouseLeftButtonDown(object sender,MouseButtonEventArgs e)
     {
-        if(sender is not FrameworkElement{Tag:ManualFaceReviewRow row} tile)return;
+        // Own the gesture at the list, BEFORE the container's normal WPF
+        // selection/mouse-capture handlers. The tick mark, image, padding and
+        // caption are all part of the same tile, including recycled tiles.
+        if(e.ChangedButton!=MouseButton.Left||_manualFaceReviewImages is null||_manualFaceMutating||
+           e.OriginalSource is not DependencyObject source||
+           ItemsControl.ContainerFromElement(ManualFaceReviewList,source) is not ListBoxItem tile||
+           tile.DataContext is not ManualFaceReviewRow row)return;
         if(e.ClickCount==2)
         {
             e.Handled=true;
@@ -620,8 +642,18 @@ public partial class MainWindow
             return;
         }
         var face=row.Face;
+        var scope=_manualFaceReviewImages;
         FaceReviewPhotoWindow.BeginHold(tile,e,this,_database,face.ImageId,face.X,face.Y,face.Width,face.Height,
-            modifiers=>{if(_manualFaceReviewImages is not null)ManualFaceReviewList.SelectFaceItem(row,modifiers);});
+            modifiers=>
+            {
+                if(!ReferenceEquals(scope,_manualFaceReviewImages)||_manualFaceMutating||
+                    !ManualFaceReviewList.Items.Contains(row))return;
+                bool alreadySelected=ManualFaceReviewList.SelectedItems.Contains(row);
+                ManualFaceReviewList.SelectFaceItem(row,modifiers);
+                // SelectionChanged reveals new selections. Re-clicking a
+                // selected tile may not add an item, so reveal it explicitly.
+                if(alreadySelected&&ManualFaceReviewList.SelectedItems.Contains(row))RevealManualFacePhoto(row);
+            },()=>ReferenceEquals(scope,_manualFaceReviewImages)&&ReferenceEquals(tile.DataContext,row)&&!_manualFaceMutating);
     }
 
     private async void ManualFaceConfirm_Click(object sender,RoutedEventArgs e)

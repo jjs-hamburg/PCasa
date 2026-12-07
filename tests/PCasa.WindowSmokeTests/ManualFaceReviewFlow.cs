@@ -60,6 +60,13 @@ internal static class ManualFaceReviewFlow
                 throw new Exception("Clicking gallery face frames did not select the corresponding faces.");
             list.SelectedItems.Clear();
             list.SelectedItems.Add(rows[0]);list.SelectedItems.Add(rows[1]);
+            var selectedFrames=(IReadOnlySet<long>)typeof(BrowseGallerySurface)
+                .GetMethod("CaptureSelectedReviewFaces",flags)!.Invoke(surface,null)!;
+            var allFrames=(IReadOnlyDictionary<long,FacePersonFilter.Bounds[]>)typeof(BrowseGallerySurface)
+                .GetMethod("CaptureReviewBounds",flags)!.Invoke(surface,null)!;
+            if(!selectedFrames.SetEquals(new[]{rows[0].Face.Id,rows[1].Face.Id})||
+                allFrames.Values.SelectMany(f=>f).Count()!=3)
+                throw new Exception("Crop selection must highlight its frames without removing the remaining clickable frames.");
             if(!fileSelection.SetEquals(new[]{42L}))
                 throw new Exception("Selecting faces populated the global file selection.");
             if(blocked.GetValue(main) is not true||surface.FileDragAllowed?.Invoke()!=false)

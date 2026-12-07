@@ -57,6 +57,14 @@ public sealed class BrowseGallerySurface : FrameworkElement
     private IReadOnlyDictionary<long, int> _previewRotations = new Dictionary<long, int>();
     private IReadOnlySet<long> _analyzedFaceImages=new HashSet<long>();
     private IReadOnlyDictionary<long,FacePersonFilter.Bounds[]> _faceReviewBounds=new Dictionary<long,FacePersonFilter.Bounds[]>();
+    private IReadOnlySet<long> _selectedReviewFaces=new HashSet<long>();
+    internal void SetSelectedReviewFaces(IReadOnlySet<long> ids)
+    {
+        _selectedReviewFaces=ids;InvalidateVisual();
+    }
+    internal IReadOnlySet<long> CaptureSelectedReviewFaces()=>_selectedReviewFaces;
+    private static readonly Pen SelectedFaceOutlineDark=new(Brushes.Black,4);
+    private static readonly Pen SelectedFaceOutlineLight=new(Brushes.White,2);
     private static readonly Pen FaceOutlineDark=new(Brushes.Black,1.5);
     private static readonly Pen FaceOutlineLight=new(Brushes.White,.7);
     private bool _showFaceReviewBounds=true;
@@ -101,13 +109,16 @@ public sealed class BrowseGallerySurface : FrameworkElement
     {
         if(!_showFaceReviewBounds||!_faceReviewBounds.TryGetValue(imageId,out var faces))return;
         int turns=_previewRotations.GetValueOrDefault(imageId);
-        foreach(var face in faces)
+        // Unselected frames remain visible and clickable. Selected frames
+        // are drawn last with a thicker, high-contrast outline, not color alone.
+        foreach(var face in faces.OrderBy(f=>_selectedReviewFaces.Contains(f.FaceId)))
         {
             if(!face.ShowInGallery)continue;
             var rect=FaceReviewRectangle(face,imageRect,turns);
             if(rect.IsEmpty)continue;
-            dc.DrawRectangle(null,FaceOutlineDark,rect);
-            dc.DrawRectangle(null,FaceOutlineLight,rect);
+            bool selected=_selectedReviewFaces.Contains(face.FaceId);
+            dc.DrawRectangle(null,selected?SelectedFaceOutlineDark:FaceOutlineDark,rect);
+            dc.DrawRectangle(null,selected?SelectedFaceOutlineLight:FaceOutlineLight,rect);
         }
     }
 

@@ -1970,7 +1970,7 @@
                                     </ListBox.ItemContainerStyle>
                                     <ListBox.ItemTemplate>
                                         <DataTemplate>
-                                            <DockPanel Tag="{Binding}" PreviewMouseLeftButtonDown="ManualFaceTile_PreviewMouseLeftButtonDown">
+                                            <DockPanel Tag="{Binding}">
                                                 <TextBlock DockPanel.Dock="Bottom" Text="{Binding Label}" TextAlignment="Center" TextTrimming="CharacterEllipsis" FontSize="11" Margin="0,3,0,0"
                                                            Foreground="{DynamicResource PcasaTextBrush}">
                                                     <TextBlock.Style>

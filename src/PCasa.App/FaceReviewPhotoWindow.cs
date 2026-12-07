@@ -15,13 +15,14 @@ internal static class FaceReviewPhotoWindow
     // A held tile is a transient preview, not gallery navigation. The
     // originating control retains capture and a short click is committed only on release.
     internal static void BeginHold(FrameworkElement element,MouseButtonEventArgs e,Window owner,
-        LocalDatabase database,long imageId,double x,double y,double w,double h,Action<ModifierKeys> shortClick)
+        LocalDatabase database,long imageId,double x,double y,double w,double h,Action<ModifierKeys> shortClick,
+        Func<bool>? stillCurrent=null)
     {
         if(e.LeftButton!=MouseButtonState.Pressed)return;
-        e.Handled=true;
         var modifiers=Keyboard.Modifiers;
         var start=e.GetPosition(element);
         if(!element.CaptureMouse())return;
+        e.Handled=true;
         var timer=new System.Windows.Threading.DispatcherTimer{Interval=TimeSpan.FromMilliseconds(350)};
         var cancellation=new CancellationTokenSource();
         var token=cancellation.Token;
@@ -31,12 +32,14 @@ internal static class FaceReviewPhotoWindow
         {
             if(finished)return;
             finished=true;timer.Stop();cancellation.Cancel();
-            element.PreviewMouseLeftButtonUp-=Up;element.PreviewMouseMove-=Move;
+            element.RemoveHandler(UIElement.PreviewMouseLeftButtonUpEvent,new MouseButtonEventHandler(Up));
+            element.RemoveHandler(UIElement.PreviewMouseMoveEvent,new MouseEventHandler(Move));
             element.LostMouseCapture-=Lost;element.Unloaded-=Unloaded;owner.Closed-=OwnerClosed;
+            element.DataContextChanged-=Recycled;
             if(element.IsMouseCaptured)element.ReleaseMouseCapture();
             var window=preview;preview=null;window?.Close();
             cancellation.Dispose();
-            if(click&&!held&&element.IsLoaded)shortClick(modifiers);
+            if(click&&!held&&element.IsLoaded&&(stillCurrent?.Invoke()??true))shortClick(modifiers);
         }
         void Up(object sender,MouseButtonEventArgs args)
         {
@@ -51,11 +54,19 @@ internal static class FaceReviewPhotoWindow
             if(Math.Abs(p.X-start.X)>SystemParameters.MinimumHorizontalDragDistance||
                Math.Abs(p.Y-start.Y)>SystemParameters.MinimumVerticalDragDistance)Finish(false);
         }
-        void Lost(object sender,MouseEventArgs args){if(!held)Finish(false);}
+        void Lost(object sender,MouseEventArgs args)
+        {
+            // The input manager can transfer capture when the non-activated
+            // preview window appears. While held, the timer owns release.
+            if(!held)Finish(false);
+        }
+        void Recycled(object sender,DependencyPropertyChangedEventArgs args)
+        {if(stillCurrent is not null&&!stillCurrent())Finish(false);}
         void Unloaded(object sender,RoutedEventArgs args)=>Finish(false);
         void OwnerClosed(object? sender,EventArgs args)=>Finish(false);
         async void Tick(object? sender,EventArgs args)
         {
+            if(stillCurrent is not null&&!stillCurrent()){Finish(false);return;}
             if(Mouse.LeftButton!=MouseButtonState.Pressed){Finish(false);return;}
             if(held)return;
             held=true;timer.Interval=TimeSpan.FromMilliseconds(25);
@@ -98,8 +109,10 @@ internal static class FaceReviewPhotoWindow
             catch(OperationCanceledException){}
             catch(Exception ex){PCasaDiagnostics.Write("Face.HoldPreview",ex);}
         }
-        element.PreviewMouseLeftButtonUp+=Up;element.PreviewMouseMove+=Move;
+        element.AddHandler(UIElement.PreviewMouseLeftButtonUpEvent,new MouseButtonEventHandler(Up),true);
+        element.AddHandler(UIElement.PreviewMouseMoveEvent,new MouseEventHandler(Move),true);
         element.LostMouseCapture+=Lost;element.Unloaded+=Unloaded;owner.Closed+=OwnerClosed;
+        element.DataContextChanged+=Recycled;
         timer.Tick+=Tick;timer.Start();
     }
 

@@ -26,6 +26,52 @@ try
     FaceGroupingTests.Run(directory);
     FacePersonOperationsTests.Run(directory);
     PersonCatalogUpgradeTests.Run(directory);
+    // Reproduce a completed but empty Alpha.141 catalog, then upgrade
+    // without replacing its source or starting a second import identity.
+    {
+        var attributeUpgradePath=Path.Combine(directory,"attribute-upgrade.db");
+        var attributeDatabase=new LocalDatabase(attributeUpgradePath);attributeDatabase.Initialize();
+        var attributePictures=Directory.CreateDirectory(Path.Combine(directory,"attribute-pictures")).FullName;
+        var attributePhoto=Path.Combine(attributePictures,"photo.jpg");File.WriteAllText(attributePhoto,"photo");
+        var attributeRoots=new FolderRepository(attributeDatabase);attributeRoots.Add(attributePictures);
+        var attributeRoot=attributeRoots.GetAll().Single();
+        var attributeState=attributeRoots.GetSourceState(attributeRoot.CanonicalPath)!.Value;
+        if(!attributeRoots.CompleteInitialScan(attributeRoot.Id,attributeState.Generation))
+            throw new Exception("Could not simulate an old completed empty import.");
+        using(var c=attributeDatabase.OpenConnection())using(var cmd=c.CreateCommand())
+        {
+            cmd.CommandText="DELETE FROM catalog_migrations WHERE migration_key='inventory-attribute-policy-alpha142'; DELETE FROM catalog_migrations WHERE migration_key LIKE 'catalog-schema-ready-v21:%';";
+            cmd.ExecuteNonQuery();
+        }
+        attributeDatabase=new LocalDatabase(attributeUpgradePath);attributeDatabase.Initialize();
+        attributeRoots=new FolderRepository(attributeDatabase);
+        if(attributeRoots.GetPendingInitialScans().Single().Id!=attributeRoot.Id)
+            throw new Exception("Empty completed old source was not re-admitted on upgrade.");
+        if(!OperatingSystem.IsWindows())
+        {
+            // File-level links are legitimate entries; a directory loop
+            // must never recurse. No special privileges needed on Unix.
+            var attributeAlias=Path.Combine(attributePictures,"alias.jpg");
+            var attributeLoop=Path.Combine(attributePictures,"loop");
+            File.CreateSymbolicLink(attributeAlias,attributePhoto);
+            Directory.CreateSymbolicLink(attributeLoop,attributePictures);
+            try
+            {
+                var attributeInventory=new CatalogInventoryCheck(attributeDatabase).Check(attributeRoot,[],[],CancellationToken.None);
+                if(attributeInventory.CheckedFiles!=2||!attributeInventory.Changes.Select(x=>x.Path).ToHashSet().SetEquals(new[]{attributePhoto,attributeAlias}))
+                    throw new Exception("Inventory skipped a linked file or followed a directory loop.");
+            }
+            finally{File.Delete(attributeAlias);Directory.Delete(attributeLoop);}
+        }
+        var attributeScanner=new FolderScanner(new ImageCatalogRepository(attributeDatabase),new TestImportMedia(directory),attributeRoots,
+            new BrowseThumbnailProfileRepository(attributeDatabase),()=>new TestExifReader());
+        var attributeResult=attributeScanner.Scan(attributeRoot);
+        if(attributeResult.Updated!=1||new ImageCatalogRepository(attributeDatabase).GetImageId(attributePhoto) is null)
+            throw new Exception("Re-admitted empty source did not import its photo.");
+        attributeDatabase.Initialize();
+        if(attributeRoots.GetPendingInitialScans().Count!=0)
+            throw new Exception("Attribute migration repeated after successful import.");
+    }
     FaceReanalysisTests.Run(directory);
     await FaceSchedulerAdmissionTests.Run(directory);
     await CardDavClientTests.Run();
