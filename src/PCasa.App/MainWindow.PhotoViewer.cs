@@ -1686,7 +1686,6 @@ public partial class MainWindow
         if(_peopleSelectionBeforeViewer is { } peopleSelection&&_peopleWorkspace)
             _peopleSelectionTask=RestorePeopleViewerSelectionAsync(peopleSelection);
         _peopleSelectionBeforeViewer=null;
-        if(_peopleWorkspace)_=AdmitFaceRegroupAsync();
         if(!_peopleWorkspace)_=RefreshPersonViewAsync();
         else if(_peopleRegister is not null)_=RestorePersonTabsAfterViewerAsync(_peopleSelectionTask,_peopleSelectionVersion);
         EmptyPanel.Visibility=!_peopleWorkspace&&_displayedBrowseIndex.Count==0&&BrowseSurface.EmptyNavigationFolderId is null?Visibility.Visible:Visibility.Collapsed;

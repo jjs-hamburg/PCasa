@@ -18,9 +18,9 @@ public partial class MainWindow
 
     private void RetireDisabledFaceRecipesAtStartup()
     {
-        if(FaceRecognitionEnabled)return;
         var journal=new DurablePackageJournal(_database);
-        foreach(var job in journal.Pending().Where(job=>IsOptionalFaceRecipe(job.Type)))journal.Cancel(job.Key);
+        foreach(var job in journal.Pending().Where(job=>IsOptionalFaceRecipe(job.Type)&&
+            (!FaceRecognitionEnabled||job.Type!=FaceAnalysisScheduler.RecipeType)))journal.Cancel(job.Key);
     }
     private void OptionalFeaturesMenu_Opened(object sender,RoutedEventArgs e)
     {
@@ -72,17 +72,13 @@ public partial class MainWindow
                     _appearance.GalleryAttributeFilter="None";_appearance.GalleryAttributeFilterInverted=false;SaveAppearance();
                     await ApplyTagFilterAsync();
                 }
-                _visiblePreviewPending.Clear();
-                foreach(var job in _scheduler.Snapshot().Where(j=>j.Key.StartsWith("face:preview-visible:",StringComparison.Ordinal)))
-                    await _scheduler.CancelActiveTaskAsync(job.Key);
-                _visiblePreviewRetry.Clear();
-                if(_peopleRegister is not null)await _peopleRegister.SetFaceFunctionsEnabledAsync(false);
+                 if(_peopleRegister is not null)await _peopleRegister.SetFaceFunctionsEnabledAsync(false);
                 var journal=new DurablePackageJournal(_database);
                 do
                 {
                     foreach(var job in journal.Pending().Where(job=>IsOptionalFaceRecipe(job.Type)))
                         await _scheduler.DeleteDurableTaskAsync(job.Key);
-                    if(Volatile.Read(ref _faceAnalysisAdmissions)==0&&Volatile.Read(ref _faceRegroupAdmissionRunning)==0)break;
+                    if(Volatile.Read(ref _faceAnalysisAdmissions)==0)break;
                     await Task.Delay(25);
                 }while(!_shutdownStarted);
                 foreach(var job in journal.Pending().Where(job=>IsOptionalFaceRecipe(job.Type)))
@@ -99,12 +95,6 @@ public partial class MainWindow
                 }
             }
             _appearance.FaceRecognitionEnabled=requested;SaveAppearance();
-            if(requested)
-            {
-                _facePreviewBackfillStarted=false;
-                _=AdmitFacePreviewBackfillAsync();
-                _=AdmitFaceRegroupAsync();
-            }
             SyncGalleryAttributeFilterUi();
             if(_peopleRegister is not null)await _peopleRegister.SetFaceFunctionsEnabledAsync(FaceRecognitionEnabled);
             await RefreshFaceBadgesAsync();
@@ -114,6 +104,72 @@ public partial class MainWindow
         catch(Exception ex){PCasaDiagnostics.Write("Face.Options",ex);PcasaDialog.Show(this,ex.Message,"PCasa",MessageBoxButton.OK,MessageBoxImage.Warning);}
         finally{FaceRecognitionOptionsMenuItem.IsEnabled=true;UpdateOptionalFeatureMenuState();}
     }
+    private void AddRemoveRecognitionAction(ContextMenu menu,long[] ids)
+    {
+        var item=new MenuItem{Header=UiLanguage.T("Gesichtserkennungsdaten entfernen"),Visibility=Visibility.Collapsed};
+        item.Click+=(_,_)=>_=RemoveSelectedRecognitionAsync(ids);
+        menu.Items.Add(item);
+        _=ShowRemoveRecognitionActionAsync(menu,item,ids);
+    }
+
+    private async Task ShowRemoveRecognitionActionAsync(ContextMenu menu,MenuItem item,long[] ids)
+    {
+        try
+        {
+            bool available=await _galleryCatalogReader.ReadAsync(token=>_faceCatalog.HasRecognitionData(ids,token));
+            if(available&&!_shutdownStarted&&FaceRecognitionEnabled&&menu.Items.Contains(item))item.Visibility=Visibility.Visible;
+        }
+        catch(OperationCanceledException){}
+        catch(Exception ex){PCasaDiagnostics.Write("Face.RemoveRecognitionMenu",ex);}
+    }
+
+    private async Task RemoveSelectedRecognitionAsync(long[] ids)
+    {
+        if(_shutdownStarted||!FaceRecognitionEnabled||ids.Length==0||_manualFaceMutating||_removingReviewFaces)return;
+        _manualFaceMutating=true;_manualReviewLoad?.Cancel();
+        var scope=_manualFaceReviewImages;
+        try
+        {
+            UpdateManualFaceActionState();
+            var key="face:remove:"+Guid.NewGuid().ToString("N");
+            await Task.Run(()=>_scheduler.EnqueueSessionWriteAsync(key,token=>
+            {
+                using var reader=new FacePreviewReader(_database);
+                reader.RemoveRecognitionAndPreviews(ids,_faceCatalog,token);
+                return Task.CompletedTask;
+            },title:"Gesichtserkennungsdaten entfernen",total:ids.Length,resumable:false));
+            if(_shutdownStarted)return;
+            _manualPreviewLoad?.Cancel();
+            _manualPreviewPending.Clear();_manualPreviewVisible.Clear();_manualPreviewMissing.Clear();_manualPreviewMemory.Clear();
+            if(scope is not null&&ReferenceEquals(scope,_manualFaceReviewImages))
+            {
+                var removed=ids.ToHashSet();
+                var remaining=scope.Where(id=>!removed.Contains(id)).ToHashSet();
+                if(remaining.Count==0)await CloseManualFaceReviewAsync();
+                else
+                {
+                    if(ReferenceEquals(_manualAnalysisScope,scope))_manualAnalysisScope=remaining;
+                    Volatile.Write(ref _manualFaceReviewImages,remaining);
+                    _manualPreviewLoad?.Dispose();_manualPreviewLoad=new CancellationTokenSource();
+                    PublishManualFaceRows(_manualFaceRows.Where(r=>!removed.Contains(r.Face.ImageId)).ToArray());
+                }
+            }
+            if(_peopleRegister is not null)await _peopleRegister.RefreshAsync();
+            await RefreshFaceBadgesAsync();
+        }
+        catch(OperationCanceledException){}
+        catch(Exception ex){PCasaDiagnostics.Write("Face.RemoveRecognition",ex);if(!_shutdownStarted)PcasaDialog.Show(this,ex.Message,"PCasa",MessageBoxButton.OK,MessageBoxImage.Warning);}
+        finally
+        {
+            _manualFaceMutating=false;UpdateManualFaceActionState();
+            if(!_shutdownStarted)
+            {
+                if(_manualFaceReviewImages is not null)await RefreshManualFaceReviewAsync();
+                else await ApplyTagFilterAsync(preserveFaceAnchor:true);
+            }
+        }
+    }
+
     private bool _faceBadgeReadRunning,_faceBadgeReadDirty;
     private async Task RefreshFaceBadgesAsync()
     {
@@ -187,81 +243,26 @@ public partial class MainWindow
         }),System.Windows.Threading.DispatcherPriority.Background);
     }
 
-    private SchedulerTaskPackage BuildFaceRegroupPackage(string key,string payload)
+    private void FinishExplicitFaceWork(CancellationToken token)
     {
-        var package=new SchedulerTaskPackage(key);
-        package.AddStep(token=>
+        void Check()
         {
-            var regrouping=new FaceRegrouping(_database);
-            regrouping.Replay(token,(done,total)=>
-                _scheduler.ReportProgress(key,"Gesichtserkennung",done,total,null),()=>
-                {
-                    if(_scheduler.GracefulShutdownRequested)
-                        throw new OperationCanceledException(token);
-                });
-            // A single durable recipe owns the whole pass. Its database
-            // reference/candidate cursors are checkpointed per batch.
-            // Cooperative yield keeps the same task and does not replay a
-            // committed comparison. No full gallery badge refresh per batch.
-            while(regrouping.SuggestionsNeeded())
-            {
-                token.ThrowIfCancellationRequested();
-                if(_scheduler.GracefulShutdownRequested)throw new OperationCanceledException(token);
-                regrouping.SuggestBatch(token);
-            }
-            return Task.CompletedTask;
-        });
-        return package;
+            token.ThrowIfCancellationRequested();
+            if(_scheduler.GracefulShutdownRequested)throw new OperationCanceledException(token);
+        }
+        Check();
+        var regrouping=new FaceRegrouping(_database);
+        if(regrouping.Needed())regrouping.Replay(token,checkYield:Check);
+        while(regrouping.SuggestionsNeeded())
+        {
+            Check();regrouping.SuggestBatch(token);
+        }
     }
 
-    private int _faceRegroupAdmissionRunning;
     private int _faceAnalysisAdmissions;
     private bool FaceAnalysisInProgress=>Volatile.Read(ref _faceAnalysisAdmissions)>0||
         _scheduler.Snapshot().Any(j=>j.Key.StartsWith("face:analysis:",StringComparison.Ordinal)&&!j.Paused&&
             j.State is SchedulerJobState.Queued or SchedulerJobState.Running or SchedulerJobState.YieldRequested);
-    private async Task AdmitFaceRegroupAsync()
-    {
-        if(!FaceRecognitionEnabled||_shutdownStarted||FaceAnalysisInProgress||_removingReviewFaces||(_viewerOpen&&FaceReviewActive)||Interlocked.Exchange(ref _faceRegroupAdmissionRunning,1)!=0)return;
-        try
-        {
-            var token=_backgroundLifetime?.Token??default;
-            await Task.Run(()=>
-            {
-                var regrouping=new FaceRegrouping(_database);
-                if(!FaceRecognitionEnabled||(!regrouping.Needed()&&!regrouping.SuggestionsNeeded())||
-                    _scheduler.HasActiveDurablePackageType("face-regroup-v1"))return;
-                var key="face:regroup:"+Guid.NewGuid().ToString("N");
-                var completion=_scheduler.EnqueueDurableRecipeAsync(key,"face-regroup-v1","{}",
-                    SchedulerPriority.UserAction,SchedulerWorkKind.CatalogScan,token);
-                _=Dispatcher.BeginInvoke(new Action(()=>ObserveFaceRegroup(key,completion)));
-            },token);
-        }
-        catch(OperationCanceledException){}
-        catch(Exception ex){PCasaDiagnostics.Write("Face.RegroupAdmission",ex);}
-        finally{Interlocked.Exchange(ref _faceRegroupAdmissionRunning,0);}
-    }
-
-    private void ObserveFaceRegroup(string key,Task completion)
-    {
-        if(_shutdownStarted||Dispatcher.HasShutdownStarted)return;
-        // Automatic grouping is derived catalog work, never the active foreground
-        // progress window. Its actual task remains visible in Task Manager.
-        _=FinishFaceRegroupAsync(key,completion);
-    }
-
-    private async Task FinishFaceRegroupAsync(string key,Task completion)
-    {
-        try{await completion;}
-        catch(OperationCanceledException){}
-        catch(Exception ex){PCasaDiagnostics.Write("Face.RegroupPresentation",ex);}
-        finally
-        {
-            if(!Dispatcher.HasShutdownStarted)EndVisibleManualOperation(key);
-        }
-        // Regrouping changes memberships, not analysis status or folder
-        // policy. Its commit notifications already refresh the people list.
-        if(completion.IsCompletedSuccessfully&&!_shutdownStarted)await AdmitFaceRegroupAsync();
-    }
 
     private async Task RecognizeSelectedFacesAsync(long[] images)
     {
@@ -281,7 +282,8 @@ public partial class MainWindow
                 analysisKey=key;
                 _=Dispatcher.BeginInvoke(new Action(()=>
                 {
-                    if(ReferenceEquals(session,_manualAnalysisScope))_manualAnalysisKey=key;
+                    if(ReferenceEquals(session,_manualAnalysisScope)||_manualReviewMinimumCompletedUtc==requestedUtc)
+                        _manualAnalysisKey=key;
                     ObserveFacePresentation(key,completion,null);
                 }));
             },allowDisabledFolder:true,requestedUtc:requestedUtc));
@@ -293,7 +295,7 @@ public partial class MainWindow
                 await OpenManualFaceWorkspaceAsync(session,minimumCompletedUtc:requestedUtc,analysisCompletion:analysis);
             }
             await analysis;
-            if(session is not null&&ReferenceEquals(session,_manualAnalysisScope))
+            if(session is not null&&(ReferenceEquals(session,_manualAnalysisScope)||_manualReviewMinimumCompletedUtc==requestedUtc))
             {
                 _manualAnalysisKey=analysisKey;
                 ManualProgressTick(null,EventArgs.Empty);
@@ -302,16 +304,15 @@ public partial class MainWindow
             }
             if(_shutdownStarted)return;
             await RefreshFaceBadgesAsync();
-            if(session is not null&&ReferenceEquals(session,_manualFaceReviewImages))
+            if(session is not null&&_manualReviewMinimumCompletedUtc==requestedUtc&&_manualFaceReviewImages is { } currentScope)
             {
                 var finalRead=await RefreshManualFaceReviewAsync();
-                if(CanAutoCloseManualFaceReview(session,finalRead))
+                if(CanAutoCloseManualFaceReview(currentScope,finalRead))
                     await CloseManualFaceReviewAsync();
             }
             else await ApplyTagFilterAsync(preserveFaceAnchor:true);
             if(_peopleRegister is not null)await _peopleRegister.RefreshAsync();
             if(_sidebarMode=="Tags")await RefreshTagSidebarAsync();
-            _=AdmitFaceRegroupAsync();
         }
         catch(OperationCanceledException){}
         catch(Exception ex)
@@ -322,9 +323,9 @@ public partial class MainWindow
         finally
         {
             Interlocked.Decrement(ref _faceAnalysisAdmissions);
-            // Follow-up is admitted after the analysis, even on cancellation.
+            // Accepted tag writes outlive the review, not a new grouping job.
             if(!_shutdownStarted)SchedulePersonGroupFollowUp();
-            if(session is not null&&ReferenceEquals(session,_manualAnalysisScope))
+            if(session is not null&&(ReferenceEquals(session,_manualAnalysisScope)||_manualReviewMinimumCompletedUtc==requestedUtc))
             {
                 ManualProgressTick(null,EventArgs.Empty);
                 _manualProgressTimer?.Stop();_manualAnalysisScope=null;

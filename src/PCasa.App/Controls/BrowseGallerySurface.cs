@@ -30,8 +30,6 @@ public sealed class BrowseGallerySurface : FrameworkElement
     private const double HeaderTopMargin = 8;
     private double _cellGap = 10;
     private double _rowGap = 8;
-    private int? _spacingPreviewColumns;
-    private bool _previewUsesLiteralSpacing;
     private const double ShadowDepth = 2;
     private double FileLabelHeight => _filenameFontSize + 8;
     private int _filenameFontSize = 10;
@@ -80,29 +78,61 @@ public sealed class BrowseGallerySurface : FrameworkElement
 
     internal IReadOnlyDictionary<long,FacePersonFilter.Bounds[]> CaptureReviewBounds()=>_faceReviewBounds;
 
+    internal Func<long,long,ModifierKeys,bool>? FaceReviewClick {get;set;}
+
+    // Drawing and pointer hit-testing use the same rotated, padded rectangle.
+    internal static Rect FaceReviewRectangle(FacePersonFilter.Bounds face,Rect imageRect,int turns)
+    {
+        double x=face.X,y=face.Y,w=face.Width,h=face.Height;
+        (x,y,w,h)=(((turns%4)+4)%4) switch
+        {
+            1=>(1-y-h,x,h,w),
+            2=>(1-x-w,1-y-h,w,h),
+            3=>(y,1-x-w,h,w),
+            _=>(x,y,w,h)
+        };
+        var rect=new Rect(imageRect.X+(x-.15*w)*imageRect.Width,imageRect.Y+(y-.15*h)*imageRect.Height,
+            1.3*w*imageRect.Width,1.3*h*imageRect.Height);
+        rect.Intersect(imageRect);
+        return rect;
+    }
+
     private void DrawFaceReviewBounds(DrawingContext dc,long imageId,Rect imageRect)
     {
         if(!_showFaceReviewBounds||!_faceReviewBounds.TryGetValue(imageId,out var faces))return;
-        int turns=((_previewRotations.GetValueOrDefault(imageId)%4)+4)%4;
+        int turns=_previewRotations.GetValueOrDefault(imageId);
         foreach(var face in faces)
         {
             if(!face.ShowInGallery)continue;
-            double x=face.X,y=face.Y,w=face.Width,h=face.Height;
-            (x,y,w,h)=turns switch
-            {
-                1=>(1-y-h,x,h,w),
-                2=>(1-x-w,1-y-h,w,h),
-                3=>(y,1-x-w,h,w),
-                _=>(x,y,w,h)
-            };
-            // Presentation only: preserve the actual face rectangle for hit testing.
-            var rect=new Rect(imageRect.X+(x-.15*w)*imageRect.Width,imageRect.Y+(y-.15*h)*imageRect.Height,
-                1.3*w*imageRect.Width,1.3*h*imageRect.Height);
-            rect.Intersect(imageRect);
+            var rect=FaceReviewRectangle(face,imageRect,turns);
             if(rect.IsEmpty)continue;
             dc.DrawRectangle(null,FaceOutlineDark,rect);
             dc.DrawRectangle(null,FaceOutlineLight,rect);
         }
+    }
+
+    private bool TryClickFace(int imageIndex,Point point,ModifierKeys modifiers)
+    {
+        if(!_showFaceReviewBounds||FaceReviewClick is null)return false;
+        long imageId=_index[imageIndex].ImageId;
+        if(!_faceReviewBounds.TryGetValue(imageId,out var faces)||!faces.Any(f=>f.FaceId!=0))return false;
+        var section=FindSectionAt(point.Y);
+        if(section is null)return false;
+        int relative=imageIndex-section.StartImageIndex;
+        if(relative<0||relative>=section.ImageCount)return false;
+        int row=relative/section.ColumnCount,column=relative%section.ColumnCount;
+        var box=new Rect(ImageColumnLeft(section,column),section.ImagesTop+section.RowOffsets[row],
+            _thumbnailWidth,section.RowImageHeights[row]);
+        // A frame is drawn only when the decoded thumbnail is visible.
+        if(_pageCache is null||!_pageCache.TryGet(imageIndex,out var bitmap)||bitmap is null)return false;
+        int turns=_previewRotations.GetValueOrDefault(imageId);
+        bool rotated=(turns&1)!=0;
+        var imageRect=FitInto(box,rotated?bitmap.PixelHeight:bitmap.PixelWidth,rotated?bitmap.PixelWidth:bitmap.PixelHeight);
+        var hit=faces.Where(f=>f.ShowInGallery&&f.FaceId!=0)
+            .Select(f=>(Face:f,Rect:FaceReviewRectangle(f,imageRect,turns)))
+            .Where(item=>!item.Rect.IsEmpty&&item.Rect.Contains(point))
+            .OrderBy(item=>item.Rect.Width*item.Rect.Height).FirstOrDefault();
+        return hit.Face is not null&&FaceReviewClick(imageId,hit.Face.FaceId,modifiers);
     }
 
     public void SetPreviewRotations(IReadOnlyDictionary<long, int> rotations)
@@ -345,32 +375,11 @@ public sealed class BrowseGallerySurface : FrameworkElement
         return true;
     }
 
-    public void BeginSpacingPreview()
-    {
-        BeginLayoutPreview(literalSpacing: true);
-    }
-
-    public void BeginSizePreview()
-    {
-        BeginLayoutPreview(literalSpacing: false);
-    }
-
-    private void BeginLayoutPreview(bool literalSpacing)
-    {
-        EnsureLayout();
-        _spacingPreviewColumns = _sections.FirstOrDefault()?.ColumnCount;
-        _previewUsesLiteralSpacing = literalSpacing;
-        InvalidateLayout();
-    }
-
-    public void EndSpacingPreview()
-    {
-        _spacingPreviewColumns = null;
-        _previewUsesLiteralSpacing = false;
-        InvalidateLayout();
-    }
-
-    public void EndSizePreview() => EndSpacingPreview();
+    // Compatibility entry points: preview and final geometry are identical.
+    public void BeginSpacingPreview() { }
+    public void BeginSizePreview() { }
+    public void EndSpacingPreview() { }
+    public void EndSizePreview() { }
 
     public void SetThumbnailSpacing(double spacing)
     {
@@ -814,6 +823,10 @@ public sealed class BrowseGallerySurface : FrameworkElement
             return;
         }
 
+        if(e.ClickCount==1&&TryClickFace(imageIndex.Value,e.GetPosition(this),Keyboard.Modifiers))
+        {
+            ResetFileGesture();e.Handled=true;return;
+        }
         Focus();
         _dragStartingPoint = FileDragAllowed?.Invoke()!=false ? e.GetPosition(null) : null;
         _dragStartingImageId = _dragStartingPoint.HasValue ? _index[imageIndex.Value].ImageId : null;
@@ -988,7 +1001,7 @@ public sealed class BrowseGallerySurface : FrameworkElement
         drawingContext.DrawText(name, new Point(HorizontalMargin, y));
 
         var count = new FormattedText(
-            $"{(_filteredCounts?section.ImageCount:section.Folder.ImageCount):N0} Bilder",
+            UiLanguage.Format("{0:N0} Bilder",_filteredCounts?section.ImageCount:section.Folder.ImageCount),
             CultureInfo.CurrentUICulture,
             FlowDirection.LeftToRight,
             new Typeface("Segoe UI"),
@@ -1214,17 +1227,6 @@ public sealed class BrowseGallerySurface : FrameworkElement
     private double ImageColumnLeft(SectionLayout section, int column)
     {
         var available = Math.Max(1, _layoutWidth - 2 * HorizontalMargin);
-        if (_spacingPreviewColumns is not null && _previewUsesLiteralSpacing)
-        {
-            // The original spacing-preview geometry: the real minimum
-            // distance is immediately visible while dragging.
-            // Keep the same geometry for drawing and hit testing.
-            var occupied = section.ColumnCount * _thumbnailWidth
-                + (section.ColumnCount - 1) * _cellGap;
-            return HorizontalMargin + Math.Max(0, available - occupied) / 2
-                + column * (_thumbnailWidth + _cellGap);
-        }
-
         // The requested spacing is a MINIMUM between actual thumbnails.
         // Distribute only the surplus width evenly into N+1 gaps, including
         // both outside margins; never silently reduce the requested minimum.
@@ -1451,10 +1453,7 @@ public sealed class BrowseGallerySurface : FrameworkElement
         var minimumCellWidth = _thumbnailWidth + _cellGap;
         var fittingColumns = Math.Max(1,
             (int)((availableWidth + _cellGap) / minimumCellWidth));
-        // Do not change the preview's column count as the slider moves unless
-        // the requested spacing would otherwise clip images at the right edge.
-        var columnCount = _spacingPreviewColumns is int previewColumns
-            ? Math.Min(previewColumns, fittingColumns) : fittingColumns;
+        var columnCount = fittingColumns;
         var cellWidth = Math.Max(_thumbnailWidth, availableWidth / columnCount);
         var y = 0d;
         var indexPosition = 0;

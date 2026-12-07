@@ -50,6 +50,7 @@ public partial class MainWindow : Window
         ExifToolProcessRegistry.BeginSession();
         InitializeComponent();
         BrowseSurface.FileDragAllowed = () => !FaceFileOperationsBlocked;
+        BrowseSurface.FaceReviewClick=SelectFaceFromGalleryFrame;
         Closing += MainWindow_Closing;
 
         _database = new LocalDatabase();
@@ -114,14 +115,10 @@ public partial class MainWindow : Window
         // Keep recovery registered even if the payload is absent.
         _faceJobs = new FaceAnalysisScheduler(_scheduler, _faceCatalog,
             new PCasaFaceRuntimeInference(_faceRuntimeAvailable,
-                new VipsFaceInference(facePipeline, thumbnailMedia)),PrepareFacePreviews,selectedOnly:true);
+                new VipsFaceInference(facePipeline, thumbnailMedia)),PrepareFacePreviews,selectedOnly:true,finishSelected:FinishExplicitFaceWork);
         _faceJobs.RetireDirectoryRecipes(_database);
-        _scheduler.RegisterDurablePackageType("face-regroup-v1",BuildFaceRegroupPackage);
         _folderScanner = new FolderScanner(_imageCatalog, thumbnailMedia, _folderRepository,
-            facePipeline: _faceRuntimeAvailable ? facePipeline : null,facePreviews:PrepareFacePreviews);
-        _scheduler.RegisterDurablePackageType(FacePreviewRecipe,BuildFacePreviewPackage);
-        _scheduler.RegisterDurablePackageType(LegacyFacePreviewRecipe,BuildLegacyFacePreviewPackage);
-        Loaded+=async (_,_)=>await AdmitFacePreviewBackfillAsync();
+            facePipeline:null);
         InitializeAppearance();
         Loaded+=(_,_)=>StartCardDavSchedule();
         foreach (var recovered in renameRecovery.Applied)

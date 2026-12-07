@@ -213,7 +213,6 @@ public partial class MainWindow
         StartTagBackfill();
         _startupRecoveryComplete = true;
         if(revived>0)StartPendingTagDrain();
-        _=AdmitFaceRegroupAsync();
         LogStartupStage("durable-recovery-registered");
         BeginDeferredBackgroundMonitoring();
     }
@@ -300,10 +299,6 @@ public partial class MainWindow
             var title = SchedulerTaskView.GalleryRotationCaption;
             BeginVisibleManualOperation(key, title, ids.Length);
             _ = ObserveGalleryRotationAsync(completion, key, ids, title);
-        }
-        else if(key.StartsWith("face:regroup:",StringComparison.Ordinal))
-        {
-            ObserveFaceRegroup(key,completion);
         }
         else if(key.StartsWith("face:analysis:",StringComparison.Ordinal))
         {
@@ -1882,41 +1877,18 @@ public partial class MainWindow
             string.IsNullOrWhiteSpace(TagSearchBox?.Text) &&
             _gpsAreaFilterIds is null)
             return false;
-        if (BrowseSurface.HiddenFolderIds.Contains(photoFolderId) ||
-            !_photoFolders.Any(folder => folder.Id == photoFolderId) ||
-            _displayedBrowseIndex.Any(image =>
-                image.PhotoFolderId == photoFolderId))
+        if (!_photoFolders.Any(folder => folder.Id == photoFolderId) ||
+            _displayedBrowseIndex.Any(image => image.PhotoFolderId == photoFolderId))
             return false;
 
-        // Both indices have the same authoritative folder order. Find the
-        // requested folder in the COMPLETE local index, then count only
-        // visible images in preceding folders. No NAS reads, no second
-        // gallery index, and no unfiltered thumbnails are ever displayed.
-        var orderedFolders = new Dictionary<long, int>();
-        foreach (var image in _browseIndex)
-            if (!orderedFolders.ContainsKey(image.PhotoFolderId))
-                orderedFolders.Add(image.PhotoFolderId, orderedFolders.Count);
-        if (!orderedFolders.TryGetValue(photoFolderId, out var targetOrder))
-            return false;
-
-        var insertBefore = 0;
-        foreach (var image in _displayedBrowseIndex)
-        {
-            if (!orderedFolders.TryGetValue(image.PhotoFolderId, out var order) ||
-                order >= targetOrder) break;
-            insertBefore++;
-        }
-
-        BrowseSurface.SetEmptyNavigationFolder(photoFolderId, insertBefore);
-        // A completely empty filtered index normally displays a full-page
-        // empty overlay. The selected folder now has a real gallery header
-        // and its own localized no-results message, so reveal that section.
-        EmptyPanel.Visibility = Visibility.Collapsed;
-        BrowseScrollViewer.UpdateLayout();
-        if (BrowseSurface.GetFolderOffset(photoFolderId) is not double top)
-            return false;
-        ScrollToExplicitGalleryFolder(photoFolderId, top);
-        UpdateActiveFolderDisplay(photoFolderId, updateTreeSelection: false);
+        // Folder selection is independent of the filtered gallery. A
+        // non-matching folder must not manufacture a full-height section,
+        // hide matches elsewhere or trigger a new index read.
+        BrowseSurface.SetEmptyNavigationFolder(null);
+        EmptyPanel.Visibility = !_viewerOpen && !_peopleWorkspace && !EmptyFaceReview && _displayedBrowseIndex.Count == 0
+            ? Visibility.Visible : Visibility.Collapsed;
+        _activePhotoFolderId=photoFolderId;
+        UpdateActiveFolderDisplay(photoFolderId, updateTreeSelection:false);
         return true;
     }
 
@@ -2086,7 +2058,6 @@ public partial class MainWindow
         if (!_browseInitialized || _thumbnailSizePreviewActive||_gedcomToolbar) return;
         _thumbnailSizePreviewActive = true;
         _thumbnailSizeCancellation?.Cancel();
-        ReflowSpacingPreservingScroll(BrowseSurface.BeginSizePreview);
     }
 
     private void ThumbnailSizeThumb_DragCompleted(object sender, System.Windows.Controls.Primitives.DragCompletedEventArgs e)
@@ -2095,7 +2066,6 @@ public partial class MainWindow
         if (_thumbnailSizePreviewActive)
         {
             _thumbnailSizePreviewActive = false;
-            ReflowSpacingPreservingScroll(BrowseSurface.EndSizePreview);
         }
         SaveFooterSettingsNow();
         ScheduleThumbnailTierRefresh();

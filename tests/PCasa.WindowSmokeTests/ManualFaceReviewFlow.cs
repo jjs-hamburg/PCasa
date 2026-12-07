@@ -46,11 +46,19 @@ internal static class ManualFaceReviewFlow
             toggle.IsChecked=false;
             publish.Invoke(main,new object[]{rows,true});
             Pump(main);
-            if(list.SelectionMode!=SelectionMode.Extended||actions.Children.OfType<Button>().Count()!=5||DockPanel.GetDock(actions)!=Dock.Left)
+            if(list.SelectionMode!=SelectionMode.Extended||actions.Children.OfType<Button>().Count()!=6||DockPanel.GetDock(actions)!=Dock.Left||
+                actions.Children[5]!=main.FindName("ManualFaceIgnoreAllButton")||
+                DockPanel.GetDock((Button)main.FindName("ManualFaceCloseButton")!)!=Dock.Right)
                 throw new Exception("One extended selection and one shared action bar required.");
             if(main.FindName("FolderSidebarPanel") is FrameworkElement sidebar&&sidebar.IsVisible)
                 throw new Exception("Face workspace must hide folder sidebar.");
             fileSelection.Clear();fileSelection.Add(42);
+            var frameSelect=type.GetMethod("SelectFaceFromGalleryFrame",flags)!;
+            if(frameSelect.Invoke(main,new object[]{rows[0].Face.ImageId,rows[0].Face.Id,System.Windows.Input.ModifierKeys.None}) is not true||
+               frameSelect.Invoke(main,new object[]{rows[1].Face.ImageId,rows[1].Face.Id,System.Windows.Input.ModifierKeys.Control}) is not true||
+               list.SelectedItems.Count!=2||!list.SelectedItems.Contains(rows[0])||!list.SelectedItems.Contains(rows[1]))
+                throw new Exception("Clicking gallery face frames did not select the corresponding faces.");
+            list.SelectedItems.Clear();
             list.SelectedItems.Add(rows[0]);list.SelectedItems.Add(rows[1]);
             if(!fileSelection.SetEquals(new[]{42L}))
                 throw new Exception("Selecting faces populated the global file selection.");

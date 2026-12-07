@@ -125,6 +125,8 @@ internal static class FaceSchedulerAdmissionTests
         var selectedRecipe=new FaceAnalysisScheduler.Recipe(null,false,oldRevision,true,new[]{2L},DateTime.UtcNow.ToString("O"),true);
         journal.Put("old-directory",FaceAnalysisScheduler.RecipeType,System.Text.Json.JsonSerializer.Serialize(folderRecipe),SchedulerPriority.Idle,SchedulerWorkKind.CatalogScan);
         journal.Put("old-selection",FaceAnalysisScheduler.RecipeType,System.Text.Json.JsonSerializer.Serialize(selectedRecipe),SchedulerPriority.ManualAction,SchedulerWorkKind.CatalogScan);
+        journal.Put("old-group","face-regroup-v1","{}",SchedulerPriority.Idle,SchedulerWorkKind.CatalogScan);
+        journal.Put("old-previews","face-preview-v3","[1,2]",SchedulerPriority.Idle,SchedulerWorkKind.CatalogScan);
         await using var scheduler=new PCasaScheduler();
         scheduler.EnableDurablePackages(db);
         catalog.SwitchToSelectedAnalysis();catalog.SwitchToSelectedAnalysis();
@@ -132,14 +134,17 @@ internal static class FaceSchedulerAdmissionTests
         Check(ops.ImageFaces(1).Single()==confirmed,"Upgrade preserves confirmed face identity and state");
         Check(catalog.TryBegin(1) is null,"Automatic analysis disabled");
         var inference=new Fake{Fail=false};
-        var jobs=new FaceAnalysisScheduler(scheduler,catalog,inference,selectedOnly:true);
+        int finishes=0;
+        var jobs=new FaceAnalysisScheduler(scheduler,catalog,inference,selectedOnly:true,
+            finishSelected:token=>{token.ThrowIfCancellationRequested();Interlocked.Increment(ref finishes);});
         jobs.RetireDirectoryRecipes(db);
-        Check(journal.Pending().All(p=>p.Key!="old-directory")&&journal.Pending().Any(p=>p.Key=="old-selection"),"Only old directory recipe retired");
+        Check(journal.Pending().All(p=>p.Key is not ("old-directory" or "old-group" or "old-previews"))&&
+            journal.Pending().Any(p=>p.Key=="old-selection"),"Retire only obsolete independent/automatic recipes");
         Task? recovered=null;
         Check(scheduler.RecoverDurablePackages((key,task)=>{if(key=="old-selection")recovered=task;}).Count==0,"Selected recipe reconstructs across policy migration");
         Check(recovered is not null,"Selected recipe recovered");
         await recovered!.WaitAsync(TimeSpan.FromSeconds(15));
-        Check(inference.Calls==1,"Only explicitly requested image analyzed after upgrade");
+        Check(inference.Calls==1&&finishes==1,"Recovered explicit job includes its follow-up");
         await jobs.EnqueueAsync(root,true,false);
         await jobs.EnqueueAsync(root,true,true);
         Check(inference.Calls==1,"No automatic or manual directory admission");
@@ -161,7 +166,10 @@ internal static class FaceSchedulerAdmissionTests
         }
         finally{releaseBackground.TrySetResult();}
         await background.WaitAsync(TimeSpan.FromSeconds(15));
-        Check(inference.Calls==2&&ops.ImageFaces(1).Single()==confirmed,"Explicit selected photo works without policy and preserves prior result");
+        Check(inference.Calls==2&&finishes==2&&ops.ImageFaces(1).Single()==confirmed,
+            "Explicit selected photo includes its follow-up without independent jobs and preserves prior result");
+        Check(!journal.Pending().Any(p=>p.Type is "face-regroup-v1" or "face-preview-v2" or "face-preview-v3"),
+            "No new standalone face jobs");
         // Exercise the same atomic decision path used by every face dialog,
         // under a real competing catalog owner. The mutation must commit
         // exactly once and finish without waiting for a background job.

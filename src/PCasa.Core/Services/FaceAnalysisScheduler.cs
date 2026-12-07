@@ -38,16 +38,17 @@ public sealed class FaceAnalysisScheduler
     private readonly Action<long,CancellationToken>? _previews;
     private readonly object _admission = new();
     private readonly bool _selectedOnly;
+    private readonly Action<CancellationToken>? _finishSelected;
 
     public sealed record Recipe(string? Directory, bool Recursive,
         long PolicyRevision, bool Manual,long[]? Images=null,string? RequestedUtc=null,bool AllowDisabledFolder=false);
 
     public FaceAnalysisScheduler(PCasaScheduler scheduler,
-        FaceCatalogRepository catalog, IFaceInference inference,Action<long,CancellationToken>? previews=null,bool selectedOnly=false)
+        FaceCatalogRepository catalog, IFaceInference inference,Action<long,CancellationToken>? previews=null,bool selectedOnly=false,Action<CancellationToken>? finishSelected=null)
     {
         _scheduler = scheduler;
         _catalog = catalog;
-        _inference = inference;_previews=previews;_selectedOnly=selectedOnly;
+        _inference = inference;_previews=previews;_selectedOnly=selectedOnly;_finishSelected=finishSelected;
         scheduler.RegisterDurablePackageType(RecipeType, BuildPackage);
     }
 
@@ -127,18 +128,10 @@ public sealed class FaceAnalysisScheduler
                 PCasaDiagnostics.Write("Face.LegacyRecipe",ex);
             }
         }
-        // Keep the existing identity and comparison cursor, but give old
-        // default idle regroup recipes their new logical rank. Explicit
-        // Taskmanager priority overrides remain owned by the order store.
-        using var db=database.OpenConnection();using var cmd=db.CreateCommand();
-        cmd.CommandText="""
-            UPDATE scheduler_packages SET priority=2
-            WHERE package_type='face-regroup-v1' AND priority=4
-                AND state IN('queued','running','deferred','paused')
-                AND NOT EXISTS(SELECT 1 FROM scheduler_task_order o
-                    WHERE o.task_key=scheduler_packages.package_key AND o.priority_override IS NOT NULL)
-            """;
-        cmd.ExecuteNonQuery();
+        // Old independent grouping and preview sweeps have no manual
+        // request identity. Only explicit selected analysis is recoverable.
+        foreach(var row in journal.Pending().Where(row=>row.Type is "face-regroup-v1" or "face-preview-v2" or "face-preview-v3"))
+            journal.Cancel(row.Key);
     }
 
     private SchedulerTaskPackage BuildPackage(string key,string payload)
@@ -207,9 +200,20 @@ public sealed class FaceAnalysisScheduler
             var ticket=_catalog.TryBegin(id,recipe.RequestedUtc,recipe.AllowDisabledFolder);
             if(ticket is not null&&(_selectedOnly||ticket.PolicyRevision==recipe.PolicyRevision))
                 ProcessTicket(ticket,token,ref completed,ref detectedFaces,ref failed,ref skipped,resetScopeJson);
-            else skipped++;
+            else
+            {
+                skipped++;
+                // A restart can occur between publishing analysis and the crop.
+                // Reuse the receipt and finish the missing local preview, not inference.
+                if(_previews is not null&&_catalog.AllSelectedAnalysisCompleted(new[]{id},recipe.RequestedUtc,token))
+                    _previews(id,token);
+            }
             _scheduler.ReportProgress(key,"Gesichtserkennung",++processed,ids.Length,ticket?.LocalPath);
         }
+        // The same persistent request owns grouping and matching. Its
+        // single recipe step retains the original recovery cursor contract.
+        CheckYield(token);
+        _finishSelected?.Invoke(token);
         PCasaDiagnostics.WriteMessage("Face.AnalysisResult",$"{key}: attempted={processed}, committed={completed}, detectedFaces={detectedFaces}, sourceFailures={failed}, skipped={skipped}.");
     }
 

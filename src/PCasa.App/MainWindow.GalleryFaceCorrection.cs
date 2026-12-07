@@ -18,7 +18,7 @@ public partial class MainWindow
         _peopleSelectionCancellation?.Cancel();
     }
     private Task CommitFaceCorrectionAsync(Action<FacePersonOperations,CancellationToken> mutation)
-        =>FaceDecisionCommitter.CommitAsync(_scheduler,_database,mutation);
+        =>FaceDecisionCommitter.CommitAsync(_scheduler,_database,mutation,FaceRecognitionEnabled?FinishExplicitFaceWork:null);
     private async Task EndFaceCorrectionAsync(bool changed)
     {
         _faceCorrectionDepth=Math.Max(0,_faceCorrectionDepth-1);
@@ -28,7 +28,7 @@ public partial class MainWindow
             if(changed)await RefreshAfterGalleryFaceCorrectionAsync();
             else await ApplyTagFilterAsync(preserveFaceAnchor:true);
         }
-        finally{if(changed){StartPendingTagDrain();_=AdmitFaceRegroupAsync();}}
+        finally{if(changed)StartPendingTagDrain();}
     }
 
     private async Task ShowAssignFaceActionAsync(ContextMenu menu,MenuItem item,long[] images,long[] people,bool review,bool allPhotoFaces=false)

@@ -21,6 +21,11 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
             CREATE TABLE IF NOT EXISTS face_policy_state (
                 id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL);
             INSERT OR IGNORE INTO face_policy_state VALUES(1,0);
+            -- A removed photo must not be re-created by an earlier queued
+            -- selected-photo request. A later explicit request is allowed.
+            CREATE TABLE IF NOT EXISTS face_manual_removals(
+                image_id INTEGER PRIMARY KEY REFERENCES images(id) ON DELETE CASCADE,
+                removed_utc TEXT NOT NULL);
 
             CREATE TABLE IF NOT EXISTS face_people (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -344,6 +349,47 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
         cmd.ExecuteNonQuery();tx.Commit();
     }
 
+    public bool HasRecognitionData(IReadOnlyCollection<long> ids,CancellationToken token=default)
+    {
+        token.ThrowIfCancellationRequested();
+        using var db=database.OpenConnection();using var cmd=db.CreateCommand();
+        cmd.CommandText="SELECT EXISTS(SELECT 1 FROM face_analysis WHERE image_id IN(SELECT value FROM json_each($ids)))";
+        cmd.Parameters.AddWithValue("$ids",System.Text.Json.JsonSerializer.Serialize(ids));
+        return Convert.ToInt64(cmd.ExecuteScalar())!=0;
+    }
+
+    // Same preservation policy as global deletion, restricted to the
+    // selected photo IDs. Do not modify accepted tag intents or contacts.
+    public void ClearRecognitionData(IReadOnlyCollection<long> ids,CancellationToken token=default)
+    {
+        if(ids.Count==0)return;
+        token.ThrowIfCancellationRequested();
+        using var db=database.OpenConnection();using var tx=db.BeginTransaction();
+        using var cmd=db.CreateCommand();cmd.Transaction=tx;
+        var json=System.Text.Json.JsonSerializer.Serialize(ids.Distinct());
+        cmd.Parameters.AddWithValue("$ids",json);
+        cmd.Parameters.AddWithValue("$removed",DateTime.UtcNow.ToString("O"));
+        cmd.CommandText="""
+            SELECT DISTINCT person_id FROM face_observations
+            WHERE person_id IS NOT NULL AND image_id IN(SELECT value FROM json_each($ids));
+            """;
+        var people=new List<long>();
+        using(var rows=cmd.ExecuteReader())while(rows.Read())people.Add(rows.GetInt64(0));
+        cmd.CommandText="""
+            INSERT INTO face_manual_removals(image_id,removed_utc)
+                SELECT id,$removed FROM images WHERE id IN(SELECT value FROM json_each($ids))
+                ON CONFLICT(image_id) DO UPDATE SET removed_utc=excluded.removed_utc;
+            INSERT OR IGNORE INTO face_manual_tags(image_id,tag_key)
+                SELECT image_id,tag_key FROM face_generated_tags WHERE image_id IN(SELECT value FROM json_each($ids));
+            DELETE FROM face_generated_tags WHERE image_id IN(SELECT value FROM json_each($ids));
+            DELETE FROM face_analysis WHERE image_id IN(SELECT value FROM json_each($ids));
+            DELETE FROM face_source_failures WHERE image_id IN(SELECT value FROM json_each($ids));
+            DELETE FROM catalog_migrations WHERE migration_key LIKE 'face-named-suggestions-alpha98-v3%';
+            """;
+        cmd.ExecuteNonQuery();token.ThrowIfCancellationRequested();tx.Commit();
+        database.NotifyFaceMembershipCommitted(people.ToArray());
+    }
+
     public const string ClearUnassignedMarker="face-clear-unassigned-alpha131";
 
     // One explicit upgrade cleanup, not a recurrent policy. Preserve the
@@ -652,6 +698,8 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
                             AND m.created_utc_ticks=i.created_utc_ticks),
                    COALESCE((SELECT revision FROM face_reanalysis r WHERE r.image_id=i.id),0)
             FROM images i WHERE i.id=$id AND i.import_error IS NULL
+              AND NOT EXISTS(SELECT 1 FROM face_manual_removals removed
+                    WHERE removed.image_id=i.id AND ($request IS NULL OR removed.removed_utc >= $request))
               AND lower(i.extension) IN ('.jpg','.jpeg','.png','.tif','.tiff','.bmp','.webp','.arw','.psd')
               AND (($request IS NULL AND (NOT EXISTS(SELECT 1 FROM face_analysis a WHERE a.image_id=i.id)
                    OR EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=i.id)))

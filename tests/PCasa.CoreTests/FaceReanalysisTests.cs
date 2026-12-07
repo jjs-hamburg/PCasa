@@ -240,6 +240,23 @@ internal static class FaceReanalysisTests
         register.SetLink(replacement,new PersonRegister.Link("gedcom","test-source","test-person"));
         var beforeClear=tags.GetKeywordsForSelection(new[]{1L,2L,3L});
         var pendingBefore=tags.PendingEditsForImage(1).ToArray();
+        // Scoped deletion must preserve other photos and defeat an older
+        // request even if it is replayed after its original ticket disappeared.
+        var scopedRequest=DateTime.UtcNow.ToString("O");
+        var scopedTicket=Ticket(1,scopedRequest);
+        var otherFaces=ops.ImageFaces(3).ToArray();
+        catalog.ClearRecognitionData(new[]{1L});
+        Check(!catalog.HasRecognitionData(new[]{1L})&&catalog.HasRecognitionData(new[]{3L})&&
+            ops.ImageFaces(3).SequenceEqual(otherFaces),"Scoped deletion leaves other images unchanged");
+        Check(catalog.TryBegin(1,scopedRequest,true) is null&&
+            (scopedTicket is null||!catalog.TryComplete(scopedTicket,"test",pixels,detected)),
+            "Scoped deletion fences older requests and tickets");
+        Check(catalog.TryBegin(1,DateTime.UtcNow.AddSeconds(1).ToString("O"),true) is not null,
+            "A later explicit recognition request is permitted");
+        Check(register.ReadSelectedPortrait(replacement)?.ImageId==1&&
+            tags.GetKeywordsForSelection(new[]{1L})[1].SetEquals(beforeClear[1])&&
+            tags.PendingEditsForImage(1).SequenceEqual(pendingBefore),
+            "Scoped deletion keeps accepted tags, metadata writes and selected portrait");
         var ticketBeforeClear=Ticket(2,DateTime.UtcNow.AddSeconds(1).ToString("O"));
         catalog.ClearRecognitionData();
         Check(Scalar("SELECT COUNT(*) FROM face_observations")==0&&

@@ -1290,5 +1290,6 @@
   "Gesichtsrahmen": "Face outlines",
   "Gesichtserkennung aktivieren": "Enable face recognition",
   "Sämtliche Gesichtserkennungsdaten löschen …": "Delete all face recognition data …",
-  "Alle erkannten Gesichter, Zuordnungen, Gruppierungen, Vektoren, ignorierten Gesichter und Gesichtsvorschauen werden unwiderruflich gelöscht. Personentags, Personenregister, Titelbilder, CardDAV- und GEDCOM-Verknüpfungen sowie Originaldateien bleiben erhalten. Fortfahren?": "All detected faces, assignments, groups, vectors, ignored faces and face previews will be permanently deleted. Person tags, the person register, title photos, CardDAV and GEDCOM links and original files will be retained. Continue?"
+  "Alle erkannten Gesichter, Zuordnungen, Gruppierungen, Vektoren, ignorierten Gesichter und Gesichtsvorschauen werden unwiderruflich gelöscht. Personentags, Personenregister, Titelbilder, CardDAV- und GEDCOM-Verknüpfungen sowie Originaldateien bleiben erhalten. Fortfahren?": "All detected faces, assignments, groups, vectors, ignored faces and face previews will be permanently deleted. Person tags, the person register, title photos, CardDAV and GEDCOM links and original files will be retained. Continue?",
+  "Gesichtserkennungsdaten entfernen": "Remove face recognition data"
 }

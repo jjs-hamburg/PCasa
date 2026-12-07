@@ -243,18 +243,39 @@ public partial class MainWindow
     }
     private static IReadOnlyDictionary<long,FacePersonFilter.Bounds[]> BoundsForRows(IEnumerable<ManualFaceReviewRow> rows)
         =>rows.GroupBy(r=>r.Face.ImageId).ToDictionary(g=>g.Key,
-            g=>g.Select(r=>new FacePersonFilter.Bounds(r.Face.X,r.Face.Y,r.Face.Width,r.Face.Height)).ToArray());
+            g=>g.Select(r=>new FacePersonFilter.Bounds(r.Face.X,r.Face.Y,r.Face.Width,r.Face.Height){FaceId=r.Face.Id}).ToArray());
 
-    private IReadOnlyDictionary<long,FacePersonFilter.Bounds[]> ManualReviewBounds()
-    {
-        var selected=SelectedManualFaceRows();
-        return selected.Length==0?_manualAllBounds:BoundsForRows(selected);
-    }
+    private IReadOnlyDictionary<long,FacePersonFilter.Bounds[]> ManualReviewBounds()=>_manualAllBounds;
     private void PublishManualReviewBounds()
     {
-        var bounds=ManualReviewBounds();
-        BrowseSurface.SetFaceReviewBounds(bounds);
-        if(_viewerOpen){_viewerFaceReviewBounds=bounds;ApplyViewerImageLayout();}
+        // Keep all visible frames clickable even after a face is selected.
+        BrowseSurface.SetFaceReviewBounds(ManualReviewBounds());
+        if(_viewerOpen)
+        {
+            var selected=SelectedManualFaceRows();
+            _viewerFaceReviewBounds=selected.Length==0?_manualAllBounds:BoundsForRows(selected);
+            ApplyViewerImageLayout();
+        }
+    }
+
+    private bool SelectFaceFromGalleryFrame(long imageId,long faceId,ModifierKeys modifiers)
+    {
+        if(_manualFaceReviewImages is null||_manualFaceMutating||
+            !_manualRowsByPhoto.TryGetValue(imageId,out var rows))return false;
+        var row=rows.FirstOrDefault(r=>r.Face.Id==faceId);
+        if(row is null)return false;
+        if(_manualPhotoSelection.Count>0&&!_manualPhotoSelection.Contains(imageId))
+        {
+            if((modifiers&ModifierKeys.Control)==0)_manualPhotoSelection.Clear();
+            _manualPhotoSelection.Add(imageId);_manualPhotoSelectionModel.Reset();
+            PublishManualFaceProjection();
+        }
+        _manualReviewPublishing=true;
+        try{ManualFaceReviewList.SelectFaceItem(row,modifiers);}
+        finally{_manualReviewPublishing=false;}
+        ManualFaceReviewList.ScrollIntoView(row);
+        UpdateManualFaceActionState();UpdateManualFaceSelection();
+        return true;
     }
 
     private Task ResumeManualFaceReviewAsync(HashSet<long> images)

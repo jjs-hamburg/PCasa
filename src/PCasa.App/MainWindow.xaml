@@ -725,18 +725,20 @@
                                               IsCheckable="True" Click="GalleryAttributeFilterOption_Click"/>
                                     <MenuItem x:Name="GalleryAttributeTagsMenu" Header="{loc:Tr Key='Mit Tags'}" Tag="Tags"
                                               IsCheckable="True" Click="GalleryAttributeFilterOption_Click"/>
-                                    <MenuItem x:Name="GalleryAttributeFacesMenu" Header="{loc:Tr Key='Mit Gesichtern'}" Tag="Faces"
-                                              IsCheckable="True" Click="GalleryAttributeFilterOption_Click"/>
-                                    <MenuItem x:Name="GalleryAttributeFacesUnknownMenu" Header="{loc:Tr Key='Nicht zugeordnete Gesichter'}" Tag="FacesUnknown" IsCheckable="True" Click="GalleryAttributeFilterOption_Click"/>
-                                    <MenuItem x:Name="GalleryAttributeFacesPendingMenu" Header="{loc:Tr Key='Zu bestätigende Gesichter'}" Tag="FacesPending" IsCheckable="True" Click="GalleryAttributeFilterOption_Click"/>
-                                    <MenuItem x:Name="GalleryAttributeFacesIgnoredMenu" Header="{loc:Tr Key='Ignorierte Gesichter'}" Tag="FacesIgnored" IsCheckable="True" Click="GalleryAttributeFilterOption_Click"/>
-                                    <MenuItem x:Name="GalleryAttributeResumeFacesMenu" Header="{loc:Tr Key='Gesichter zuordnen'}" Tag="ResumeFaces" Click="GalleryAttributeFilterOption_Click"/>
                                     <MenuItem x:Name="GalleryAttributeRawMenu" Header="{loc:Tr Key='Nur RAW'}" Tag="Raw"
                                               IsCheckable="True" Click="GalleryAttributeFilterOption_Click"/>
                                     <MenuItem x:Name="GalleryAttributeDateMenu" Header="{loc:Tr Key='Datum'}" Tag="Date"
                                               IsCheckable="True" Click="GalleryAttributeFilterOption_Click"/>
                                     <MenuItem x:Name="GalleryAttributePeopleMenu" Header="{loc:Tr Key='Personen'}" Tag="People"
                                               IsCheckable="True" Click="GalleryAttributeFilterOption_Click"/>
+                                    <Separator/>
+                                    <MenuItem x:Name="GalleryAttributeFacesMenu" Header="{loc:Tr Key='Mit Gesichtern'}" Tag="Faces"
+                                              IsCheckable="True" Click="GalleryAttributeFilterOption_Click"/>
+                                    <MenuItem x:Name="GalleryAttributeFacesUnknownMenu" Header="{loc:Tr Key='Nicht zugeordnete Gesichter'}" Tag="FacesUnknown" IsCheckable="True" Click="GalleryAttributeFilterOption_Click"/>
+                                    <MenuItem x:Name="GalleryAttributeFacesPendingMenu" Header="{loc:Tr Key='Zu bestätigende Gesichter'}" Tag="FacesPending" IsCheckable="True" Click="GalleryAttributeFilterOption_Click"/>
+                                    <MenuItem x:Name="GalleryAttributeFacesIgnoredMenu" Header="{loc:Tr Key='Ignorierte Gesichter'}" Tag="FacesIgnored" IsCheckable="True" Click="GalleryAttributeFilterOption_Click"/>
+                                    <MenuItem x:Name="GalleryAttributeResumeFacesMenu" Header="{loc:Tr Key='Gesichter zuordnen'}" Tag="ResumeFaces" Click="GalleryAttributeFilterOption_Click"/>
+                                    <Separator/>
                                     <MenuItem x:Name="GalleryAttributeImportErrorMenu" Header="{loc:Tr Key='Einlesefehler'}" Tag="ImportError"
                                               IsCheckable="True" Click="GalleryAttributeFilterOption_Click"/>
                                 </ContextMenu></Button.ContextMenu>
@@ -1879,7 +1881,6 @@
                                 Background="{DynamicResource PcasaPanelBrush}" BorderBrush="{DynamicResource PcasaDividerBrush}" BorderThickness="0,1,0,0" Padding="6">
                             <DockPanel>
                                 <DockPanel DockPanel.Dock="Top" Margin="0,0,0,4">
-                                    <Button x:Name="ManualFaceCloseButton" DockPanel.Dock="Right" Content="{loc:Tr Key='Schließen'}" MinWidth="76" Height="26" Click="CloseManualFaceReview_Click"/>
                                     <Slider x:Name="ManualFaceSizeSlider" DockPanel.Dock="Right" Style="{StaticResource PcasaNeutralSliderStyle}"
                                             Width="120" Minimum="64" Maximum="300" Value="132" Margin="8,0"
                                             ValueChanged="ManualFaceSizeSlider_ValueChanged"/>
@@ -1891,15 +1892,16 @@
                                     </StackPanel>
                                 </DockPanel>
                                 <DockPanel DockPanel.Dock="Bottom" Margin="0,4,0,0">
-                                    <Button x:Name="ManualFaceIgnoreAllButton" DockPanel.Dock="Left" Content="{loc:Tr Key='Alle Gesichter ignorieren'}" Visibility="Collapsed" Click="ManualFaceIgnoreAll_Click" Margin="0,0,8,0" Padding="8,3"/>
+                                    <Button x:Name="ManualFaceCloseButton" DockPanel.Dock="Right" Content="{loc:Tr Key='Schließen'}" MinWidth="76" Height="26" Click="CloseManualFaceReview_Click"/>
                                      <WrapPanel x:Name="ManualFaceActions" DockPanel.Dock="Left">
                                         <Button x:Name="ManualFaceConfirmButton" Content="{loc:Tr Key='Bestätigen', GermanText='Übernehmen'}" Click="ManualFaceConfirm_Click" Margin="3,0" Padding="8,3"/>
                                         <Button x:Name="ManualFaceAssignButton" Content="{loc:Tr Key='Zuordnen'}" Click="ManualFaceAssign_Click" Margin="3,0" Padding="8,3"/>
                                         <Button x:Name="ManualFaceRejectButton" Content="{loc:Tr Key='Zuordnung entfernen'}" Click="ManualFaceReject_Click" Margin="3,0" Padding="8,3"/>
                                         <Button x:Name="ManualFaceIgnoreButton" Content="{loc:Tr Key='Ignorieren'}" Click="ManualFaceIgnore_Click" Margin="3,0" Padding="8,3"/>
                                         <Button x:Name="ManualFaceDeleteButton" Content="{loc:Tr Key='Kein Gesicht'}" Click="ManualFaceDelete_Click" Margin="3,0" Padding="8,3"/>
+                                        <Button x:Name="ManualFaceIgnoreAllButton" Content="{loc:Tr Key='Alle Gesichter ignorieren'}" Visibility="Collapsed" Click="ManualFaceIgnoreAll_Click" Margin="10,0,3,0" Padding="8,3"/>
                                     </WrapPanel>
-                                    <TextBlock x:Name="ManualFaceSelectionCount" VerticalAlignment="Center" HorizontalAlignment="Right"/>
+                                    <TextBlock x:Name="ManualFaceSelectionCount" VerticalAlignment="Center" HorizontalAlignment="Right" Margin="8,0"/>
                                 </DockPanel>
                                 <controls:FaceReviewListBox x:Name="ManualFaceReviewList" SelectionMode="Extended" Tag="{Binding Value, ElementName=ManualFaceSizeSlider}"
                                          SelectionChanged="ManualFaceReviewList_SelectionChanged"

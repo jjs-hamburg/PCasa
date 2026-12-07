@@ -21,17 +21,18 @@ public partial class MainWindow
         object? sender, BrowseImageClickedEventArgs e)
     {
         if (_viewerOpen) return;
-        if (!_selectedImageIds.Contains(e.ImageId))
+        if (!(_manualFaceReviewImages is not null?_manualPhotoSelection:_selectedImageIds).Contains(e.ImageId))
             BrowseSurface_ImageClicked(sender, new BrowseImageClickedEventArgs(e.ImageId, ModifierKeys.None));
 
         var id = e.ImageId;
         var menu = new ContextMenu { PlacementTarget = BrowseSurface, Placement = PlacementMode.MousePoint };
         if(FaceFileOperationsBlocked)
         {
-            var images=SelectThumbnailIds(id,_selectedImageIds,_displayedBrowseIndex);
+            var images=SelectThumbnailIds(id,_manualFaceReviewImages is not null?_manualPhotoSelection:_selectedImageIds,_displayedBrowseIndex);
             var people=_peopleRegister?.ReviewSelection.ToArray()??Array.Empty<long>();
             if(FaceReviewActive&&images.Length>0&&people.Length>0)
                 AddContextAction(menu,"Aus Personengruppe entfernen",()=>_=RemoveReviewPhotosAsync(images,people));
+            if(FaceRecognitionEnabled&&images.Length>0)AddRemoveRecognitionAction(menu,images);
             AddContextAction(menu,"Foto öffnen",()=>BrowseSurface_ImageOpened(BrowseSurface,new BrowseImageClickedEventArgs(id,ModifierKeys.None)));
             menu.IsOpen=true;return;
         }
@@ -93,6 +94,7 @@ public partial class MainWindow
             ignored.Click+=(_,_)=>_ = CorrectGalleryFacesAsync(thumbnailIds,Array.Empty<long>(),ignoredOnly:true);
             menu.Items.Add(ignored);
             _=ShowIgnoredFaceActionAsync(menu,ignored,thumbnailIds);
+            AddRemoveRecognitionAction(menu,thumbnailIds);
         }
         if (_displayedBrowseIndex.Any(image => selectedSet.Contains(image.ImageId) &&
                 FilenameCaptureDateWriter.Supports(image.FileName)))

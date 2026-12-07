@@ -86,7 +86,6 @@ public partial class MainWindow
         _peopleRegister=new PersonRegisterPanel(_database,Array.Empty<long>(),_appearance.PersonIndexByFamilyName,
             this,groupWrite:RunPersonGroupMutationAsync,registryOnly:true,embedded:true);
         _peopleRegister.FaceFunctionsEnabled=FaceRecognitionEnabled;
-        _peopleRegister.RequestFacePreviews=RequestVisibleFacePreviews;
         _peopleRegister.SetReviewSort(_appearance.FaceReviewSort,_appearance.FaceReviewDescending);
         _peopleRegister.ReviewSortChanged+=(sort,descending)=>{
             _appearance.FaceReviewSort=sort;_appearance.FaceReviewDescending=descending;SaveAppearance();
@@ -255,7 +254,6 @@ public partial class MainWindow
         finally
         {
             _removingReviewFaces=false;
-            if(!_viewerOpen)_=AdmitFaceRegroupAsync();
         }
     }
     private long _peopleSelectionVersion;

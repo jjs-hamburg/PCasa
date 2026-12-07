@@ -572,17 +572,16 @@ internal static class TagFlow
                 throw new Exception("Leaving tag search did not restore photo position.");
             Console.WriteLine("PASS: Clearing live search restores original parent selection and photo anchor.");
 
-            // Exact selected folder B has no 'roma' hits. Search must not
-            // jump to the first gallery folder A; preserve its empty section
-            // and then restore B when the query is cleared.
+            // Exact selected folder B has no 'roma' hits. Preserve tree
+            // selection without a phantom section, and restore B on clear.
             albumBItem.IsSelected=true;
             Until(window,()=>ReferenceEquals(tree.SelectedItem,albumBItem)&&
                 surface.GetFolderIdAtOffset(scroller.VerticalOffset+4)==b.Id,
                 "Could not navigate to B before selected-folder search test.");
             search.Text="roma";
             Until(window,()=>status.Text.Contains("Bilder mit Tags: roma",StringComparison.OrdinalIgnoreCase)&&
-                surface.EmptyNavigationFolderId==b.Id,
-                "Search with no hits in selected folder failed to retain B.");
+                surface.EmptyNavigationFolderId is null&&surface.GetFolderOffset(b.Id) is null,
+                "Search manufactured a non-matching folder section.");
             if(!ReferenceEquals(tree.SelectedItem,albumBItem))
                 throw new Exception("Search replaced the selected folder with an unrelated folder.");
             search.Clear();
@@ -596,8 +595,9 @@ internal static class TagFlow
             var videoFilter=(Task)changePropertyFilter.Invoke(window,new object[]{"Video",false,true})!;
             Until(window,()=>videoFilter.IsCompleted,"Video filter did not finish.");
             videoFilter.GetAwaiter().GetResult();
-            if(surface.EmptyNavigationFolderId!=b.Id||!ReferenceEquals(tree.SelectedItem,albumBItem))
-                throw new Exception("Property filter did not preserve the selected empty B section.");
+            if(surface.EmptyNavigationFolderId is not null||surface.GetFolderOffset(b.Id) is not null||
+                !ReferenceEquals(tree.SelectedItem,albumBItem))
+                throw new Exception("Property filter invented an empty B section or changed the tree selection.");
             var clearPropertyFilter=(Task)changePropertyFilter.Invoke(window,new object[]{"None",false,true})!;
             Until(window,()=>clearPropertyFilter.IsCompleted&&
                 surface.GetFolderIdAtOffset(scroller.VerticalOffset+4)==b.Id,

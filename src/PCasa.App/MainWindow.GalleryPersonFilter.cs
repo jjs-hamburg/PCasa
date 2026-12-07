@@ -38,7 +38,7 @@ public partial class MainWindow
 
     private async Task RunPersonGroupMutationAsync(Action<FacePersonOperations,CancellationToken> mutation,bool deferFollowUp)
     {
-        await FaceDecisionCommitter.CommitAsync(_scheduler,_database,mutation);
+        await FaceDecisionCommitter.CommitAsync(_scheduler,_database,mutation,FaceRecognitionEnabled?FinishExplicitFaceWork:null);
         if(!deferFollowUp)SchedulePersonGroupFollowUp();
     }
 
@@ -46,7 +46,6 @@ public partial class MainWindow
     {
         if(!_shutdownStarted)
         {
-            _=AdmitFaceRegroupAsync();
             _=Dispatcher.BeginInvoke(new Action(()=>{if(!_shutdownStarted)StartPendingTagDrain();}),System.Windows.Threading.DispatcherPriority.Background);
         }
     }
@@ -146,16 +145,31 @@ internal sealed class PersonRegisterPanel : UserControl
     private readonly Dictionary<PreviewKey,BitmapSource> _cropCache=new();
     private readonly System.Windows.Threading.DispatcherTimer _previewRetry=new(){Interval=TimeSpan.FromSeconds(8)};
     private double TileHeight=>_portraitLayout?140:23;
-    private double TileViewportWidth=>Math.Max(1,
-        double.IsFinite(_scroll.ViewportWidth)&&_scroll.ViewportWidth>0
-            ?_scroll.ViewportWidth:Math.Max(ActualWidth-24,124));
+    private double TileViewportWidth
+    {
+        get
+        {
+            double width=double.IsFinite(_scroll.ViewportWidth)&&_scroll.ViewportWidth>0
+                ?_scroll.ViewportWidth:Math.Max(1,_scroll.ActualWidth);
+            // Measure against the actual content presenter and scrollbar
+            // boundary, not the enclosing control or a guessed fixed margin.
+            if(_scroll.Template?.FindName("PART_ScrollContentPresenter",_scroll) is FrameworkElement presenter&&presenter.ActualWidth>0)
+                width=Math.Min(width,presenter.ActualWidth);
+            if(_scroll.Template?.FindName("PART_VerticalScrollBar",_scroll) is ScrollBar bar&&bar.IsVisible&&bar.ActualWidth>0)
+            {
+                double left=bar.TranslatePoint(new Point(0,0),_scroll).X;
+                if(left>0)width=Math.Min(width,left);
+            }
+            return Math.Max(1,width);
+        }
+    }
     private int TileColumns=>_portraitLayout?Math.Max(1,(int)(TileViewportWidth/124)):1;
 
     private void UpdateTileExtent()
     {
         int columns=TileColumns;
         _tileExtent.Height=Math.Ceiling((double)_tileRows.Length/columns)*TileHeight;
-        _tiles.Width=TileViewportWidth;
+        _tileExtent.Width=_tiles.Width=TileViewportWidth;
     }
 
     private void RealizeTiles(double? requestedOffset=null,bool force=false)
@@ -407,11 +421,14 @@ internal sealed class PersonRegisterPanel : UserControl
         _next.Click+=(_,_)=>_scroll.PageDown();
         _last.Click+=(_,_)=>_scroll.ScrollToEnd();
         _scroll.VerticalContentAlignment=VerticalAlignment.Top;
-        _scroll.HorizontalContentAlignment=HorizontalAlignment.Left;
+        _scroll.HorizontalContentAlignment=HorizontalAlignment.Stretch;
         var scrollContent=new Grid{VerticalAlignment=VerticalAlignment.Stretch,HorizontalAlignment=HorizontalAlignment.Stretch};
         scrollContent.Children.Add(_tileExtent);
         _scroll.Content=scrollContent;
-        _scroll.SizeChanged+=(_,_)=>scrollContent.MinHeight=double.IsFinite(_scroll.ViewportHeight)?Math.Max(0,_scroll.ViewportHeight):0;
+        _scroll.SizeChanged+=(_,_)=>{
+            scrollContent.MinHeight=double.IsFinite(_scroll.ViewportHeight)?Math.Max(0,_scroll.ViewportHeight):0;
+            if(IsVisible&&!_restoringVisibility)RealizeTiles();
+        };
         _scroll.ScrollChanged+=(_,_)=>scrollContent.MinHeight=double.IsFinite(_scroll.ViewportHeight)?Math.Max(0,_scroll.ViewportHeight):0;
         _scroll.ScrollChanged+=(_,_)=>{
             if(!IsVisible||_restoringVisibility)return;
@@ -567,7 +584,6 @@ internal sealed class PersonRegisterPanel : UserControl
 
     // Only decode portraits within the viewport and one adjacent row.
     // Releasing off-screen bitmap references bounds image memory.
-    internal Action<long[]>? RequestFacePreviews;
     private static bool RevisionMatches(FacePersonFilter.Tile person,FacePreviewReader.Source source)
         =>person.PreviewRevision is null||source.Pixels is { } pixels&&
             string.Equals(person.PreviewRevision,Convert.ToHexString(pixels),StringComparison.OrdinalIgnoreCase);
@@ -620,27 +636,22 @@ internal sealed class PersonRegisterPanel : UserControl
             var sources=await Task.Run(()=>reader.ReadSources(work.Select(p=>p.ImageId),token),token);
             long catalogMs=clock.ElapsedMilliseconds;
             int hits=0,misses=0;
-            var request=RequestFacePreviews;
             // Decode small local JPEGs on bounded worker capacity. Publish
             // each completed crop without waiting for the rest of the batch.
             await Parallel.ForEachAsync(work,new ParallelOptions{MaxDegreeOfParallelism=4,CancellationToken=token},async (person,t)=>
             {
                 if(!sources.TryGetValue(person.ImageId,out var source)||!RevisionMatches(person,source))return;
-                var bitmap=request is null
-                    ?reader.Load(person.ImageId,person.X,person.Y,person.Width,person.Height,t)
-                    :reader.LoadCached(source,person.X,person.Y,person.Width,person.Height,t);
+                var bitmap=reader.LoadCached(source,person.X,person.Y,person.Width,person.Height,t);
                 if(bitmap is null)
                 {
                     Interlocked.Increment(ref misses);
-                    // Admit a missing request immediately, not at the end of
-                    // an easily canceled scroll/refresh batch.
-                    if(request is not null)await Dispatcher.InvokeAsync(()=>{if(!_closed&&!t.IsCancellationRequested)request(new[]{person.ImageId});});
+                    // A missing visible crop is a cancellable presentation
+                    // read, not a durable or independently scheduled face job.
+                    bitmap=await FacePreviewReader.LoadMissingAsync(()=>reader.Load(person.ImageId,person.X,person.Y,person.Width,person.Height,t),t);
                 }
-                else
-                {
-                    Interlocked.Increment(ref hits);
+                else Interlocked.Increment(ref hits);
+                if(bitmap is not null)
                     await Dispatcher.InvokeAsync(()=>{if(!token.IsCancellationRequested)PublishCrop(person,bitmap);});
-                }
             });
             PCasaDiagnostics.WriteMessage("Face.RegisterTiming",$"Tiles={work.Length}; cacheHits={hits}; cacheMisses={misses}; catalogMs={catalogMs}; cacheAndPublishMs={clock.ElapsedMilliseconds-catalogMs}.");
         }

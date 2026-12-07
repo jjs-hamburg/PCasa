@@ -12,6 +12,8 @@ namespace PCasa.App;
 
 public partial class App : Application
 {
+    private void MenuPopup_Loaded(object sender,RoutedEventArgs e)
+        =>MenuPopupPlacement.Configure(sender);
     private static bool _tooltipsEnabled = true;
     private Mutex? _singleInstance;
     private bool _ownsSingleInstance;

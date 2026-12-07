@@ -2973,11 +2973,8 @@ internal static class Program
             measureGallery.Invoke(surface, [new Size(layoutWidth, 600)]);
             Console.WriteLine("PASS: Gallery reuses exact geometry at unchanged width.");
             
-            // Alpha.57: the REAL folder-click helper must navigate an entire
-            // folder excluded by the GPS property filter. The selected photo
-            // directory must be a visible header even if its filter matches
-            // are zero. Do not silently switch off the filter or include a
-            // single unfiltered thumbnail.
+            // A filter never invents an empty gallery section for the
+            // selected tree folder. Folder selection remains independent.
             var filterFlags = System.Reflection.BindingFlags.Instance |
                 System.Reflection.BindingFlags.NonPublic;
             var filterType = typeof(PCasa.App.MainWindow);
@@ -3008,9 +3005,7 @@ internal static class Program
                 foldersField.SetValue(window, groups);
                 surface.SetHiddenFolders(new HashSet<long>());
 
-                // The LAST folder has 240 local photos, none matching GPS.
-                // Its empty header must have enough scroll extent to reach
-                // the top of the actual WPF ScrollViewer viewport.
+                // The LAST folder has photos, but no GPS matches.
                 var firstOnly = synthetic.Take(240).ToArray();
                 filteredField.SetValue(window, firstOnly);
                 pages.SetIndex(firstOnly);
@@ -3019,17 +3014,15 @@ internal static class Program
                 if (navigateEmpty.Invoke(window, [200L]) is not true)
                     throw new Exception("GPS-filtered last folder rejected its tree click.");
                 Flush(window);
-                var lastOffset = surface.GetFolderOffset(200)
-                    ?? throw new Exception("Filtered last folder has no gallery section.");
-                if (Math.Abs(scroller.VerticalOffset - lastOffset) > 3 ||
-                    surface.GetFolderIdAtOffset(lastOffset + 4) != 200 ||
-                    surface.GetVisibleFolderIds().Count != 2 ||
-                    surface.GetImageAnchorOffset(synthetic[240].ImageId, 0) is not null)
-                    throw new Exception(
-                        "Filtered last folder did not jump to its own empty header.");
+                if (surface.GetFolderOffset(200) is not null ||
+                    surface.EmptyNavigationFolderId is not null ||
+                    !surface.GetVisibleFolderIds().SequenceEqual(new[]{100L}) ||
+                    surface.GetImageAnchorOffset(synthetic[240].ImageId, 0) is not null ||
+                    !Equals(activeField.GetValue(window),200L))
+                    throw new Exception("Filtered last folder displaced the actual matches.");
 
-                // The FIRST folder has no GPS matches, but the following
-                // folder does. Its header must precede all visible images.
+                // The FIRST folder has no GPS matches. Show the following
+                // matching folder without an artificial empty header.
                 var secondOnly = synthetic.Skip(240).ToArray();
                 filteredField.SetValue(window, secondOnly);
                 pages.SetIndex(secondOnly);
@@ -3039,15 +3032,14 @@ internal static class Program
                 if (navigateEmpty.Invoke(window, [100L]) is not true)
                     throw new Exception("GPS-filtered first folder rejected its tree click.");
                 Flush(window);
-                if (surface.GetFolderOffset(100) is not double firstOffset ||
-                    Math.Abs(firstOffset) > 1 ||
-                    surface.GetVisibleFolderIds()[0] != 100 ||
-                    surface.GetImageAnchorOffset(synthetic[0].ImageId, 0) is not null)
-                    throw new Exception(
-                        "Filtered first folder was not inserted before the visible gallery.");
+                if (surface.GetFolderOffset(100) is not null ||
+                    surface.EmptyNavigationFolderId is not null ||
+                    !surface.GetVisibleFolderIds().SequenceEqual(new[]{200L}) ||
+                    surface.GetImageAnchorOffset(synthetic[0].ImageId, 0) is not null ||
+                    !Equals(activeField.GetValue(window),100L))
+                    throw new Exception("Filtered first folder displaced the actual matches.");
 
-                // With NO GPS photos anywhere, rendering an empty selected
-                // section must not require a dummy thumbnail or cache page.
+                // With NO GPS photos anywhere, keep the ordinary empty overlay.
                 var noImages = Array.Empty<BrowseThumbnailIndexEntry>();
                 filteredField.SetValue(window, noImages);
                 emptyPanel.Visibility = Visibility.Visible;
@@ -3058,15 +3050,12 @@ internal static class Program
                 if (navigateEmpty.Invoke(window, [100L]) is not true)
                     throw new Exception("All-zero GPS results prevented folder navigation.");
                 Flush(window);
-                if (surface.GetVisibleFolderIds().Count != 1 ||
-                    surface.GetVisibleFolderIds()[0] != 100 ||
+                if (surface.GetVisibleFolderIds().Count != 0 ||
                     surface.GetVisibleIndexRanges().Count != 0 ||
-                    surface.GetFolderOffset(100) is null ||
-                    emptyPanel.Visibility != Visibility.Collapsed)
-                    throw new Exception(
-                        "Entirely empty filtered gallery lost its navigable folder header.");
-                Console.WriteLine(
-                    "PASS: GPS filter preserves clickable first/last/entirely empty folders.");
+                    surface.GetFolderOffset(100) is not null ||
+                    emptyPanel.Visibility != Visibility.Visible)
+                    throw new Exception("Entirely empty filtered gallery manufactured a section.");
+                Console.WriteLine("PASS: GPS filter preserves folder selection without empty gallery sections.");
             }
             finally
             {
@@ -3884,17 +3873,17 @@ internal static class Program
                 throw new Exception("Spacing controls did not update BOTH axes.");
             thumbGap.Value = 19;
             Flush(window);
-            // The old preview also applies to live footer dragging, with
-            // a shared column-count lock and a final normal layout.
-            var previewStart = typeof(BrowseGallerySurface).GetMethod("BeginSpacingPreview")!;
-            var previewEnd = typeof(BrowseGallerySurface).GetMethod("EndSpacingPreview")!;
-            previewStart.Invoke(surface, null);
-            if (typeof(BrowseGallerySurface).GetField("_spacingPreviewColumns",
-                    System.Reflection.BindingFlags.NonPublic |
-                    System.Reflection.BindingFlags.Instance)?.GetValue(surface) is not int)
-                throw new Exception("Original spacing preview column lock missing.");
-            previewEnd.Invoke(surface, null);
-            Console.WriteLine("PASS: Wide spacing range, both axes and original preview lock.");
+            // During a drag, decreasing spacing must already produce
+            // exactly the same column geometry as the final layout.
+            thumbGap.Value=125;Flush(window);
+            surface.BeginSpacingPreview();
+            thumbGap.Value=0;Flush(window);
+            var liveColumns=surface.VisibleColumnCount;
+            surface.EndSpacingPreview();Flush(window);
+            if(surface.VisibleColumnCount!=liveColumns)
+                throw new Exception("Spacing layout jumps when the drag ends.");
+            thumbGap.Value=19;Flush(window);
+            Console.WriteLine("PASS: Wide spacing range, both axes and identical live/final geometry.");
 
             // On size changes the visible cache tier must remain in place
             // until the slider drag completes. Image identity stays stable.

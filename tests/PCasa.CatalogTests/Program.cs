@@ -8743,7 +8743,24 @@ internal static class Program
                 .GetValue(gallery)! - 160) > 0.01)
             throw new Exception("Large spacing setting did not change vertical spacing.");
 
+        var liveColumns=gallery.VisibleColumnCount;
+        var liveHeight=gallery.DesiredSize.Height;
         gallery.EndSpacingPreview();
+        gallery.Measure(new System.Windows.Size(970,double.PositiveInfinity));
+        gallery.Arrange(new System.Windows.Rect(0,0,970,gallery.DesiredSize.Height));
+        if(gallery.VisibleColumnCount!=liveColumns||Math.Abs(gallery.DesiredSize.Height-liveHeight)>.01)
+            throw new Exception("Spacing preview and final geometry diverge.");
+        gallery.BeginSizePreview();
+        gallery.SetThumbnailWidth(72);
+        gallery.Measure(new System.Windows.Size(970,double.PositiveInfinity));
+        gallery.Arrange(new System.Windows.Rect(0,0,970,gallery.DesiredSize.Height));
+        liveColumns=gallery.VisibleColumnCount;liveHeight=gallery.DesiredSize.Height;
+        gallery.EndSizePreview();
+        gallery.Measure(new System.Windows.Size(970,double.PositiveInfinity));
+        gallery.Arrange(new System.Windows.Rect(0,0,970,gallery.DesiredSize.Height));
+        if(gallery.VisibleColumnCount!=liveColumns||Math.Abs(gallery.DesiredSize.Height-liveHeight)>.01)
+            throw new Exception("Size preview and final geometry diverge.");
+        gallery.SetThumbnailWidth(190);
         // No filename caption: the gap between uniform landscape photo rows
         // must be exactly the same as the chosen horizontal minimum.
         gallery.SetThumbnailAnnotations(false, true);

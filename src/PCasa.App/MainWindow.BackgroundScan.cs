@@ -333,8 +333,6 @@ public partial class MainWindow
         var wasOffline = _backgroundOfflineRootPaths.ToArray();
         var initialAvailabilitySnapshot = _backgroundFirstMonitorSnapshot;
         var deletionVersion = _automaticDeletionVersion;
-        // Named matching of already analyzed faces remains automatic.
-        var considerFaceWork = _faceRuntimeAvailable;
 
         try
         {
@@ -501,7 +499,6 @@ public partial class MainWindow
                 _backgroundIdleStatus =
                     "Automatische Überwachung deaktiviert – keine Leerlaufprüfung";
                 _backgroundKnownFolderIds.Clear();
-                if(considerFaceWork)_=AdmitFaceRegroupAsync();
                 return;
             }
 
@@ -653,9 +650,6 @@ public partial class MainWindow
                     }
                 }
             }
-            // Resume a pending named-reference pass after a recovered
-            // durable batch, including a catalog with no unanalysed files.
-            if(considerFaceWork)_=AdmitFaceRegroupAsync();
             _backgroundFirstMonitorSnapshot = false;
             _scheduler.NotifyTaskViewChanged();
             if (idleCandidate == 0L && dueRootReviews.Count > 0 &&

@@ -50,8 +50,8 @@ public partial class MainWindow
             ScrollToExplicitGalleryFolder(id,top);
             return true;
         }
-        // A selected exact folder with no hits still has a legitimate
-        // empty section. A parent with no hits does not invent a child.
+        // Preserve the selected exact tree folder without manufacturing
+        // a gallery section or changing the active filter.
         if(!tag.PhotoFolderId.HasValue)return false;
         _pendingGalleryAnchor=null;_galleryLayoutRestoreRevision++;_restoringGalleryLayoutAnchor=false;
         return TryNavigateToFilteredEmptyFolder(id);

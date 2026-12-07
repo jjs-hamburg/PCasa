@@ -71,6 +71,42 @@ internal sealed class FacePreviewReader : IDisposable
         => source.ResetGeneration is null&&source.Info.ContentFingerprint is {Length:32} hash
             ?KeyPath(LegacyDirectory,source.Info.Id,hash,x,y,w,h):null;
 
+    // Resolve currently known cache keys BEFORE deleting their catalog
+    // identities. Publication fencing also covers in-flight viewport reads.
+    internal void RemoveRecognitionAndPreviews(long[] ids,FaceCatalogRepository catalog,CancellationToken token)
+    {
+        var sources=ReadSources(ids,token);
+        var paths=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        using(var db=_database.OpenConnection())
+        using(var cmd=db.CreateCommand())
+        {
+            cmd.CommandText="SELECT image_id,x,y,width,height FROM face_observations WHERE image_id IN(SELECT value FROM json_each($ids))";
+            cmd.Parameters.AddWithValue("$ids",System.Text.Json.JsonSerializer.Serialize(ids.Distinct()));
+            using var rows=cmd.ExecuteReader();
+            while(rows.Read())
+            {
+                token.ThrowIfCancellationRequested();
+                long id=rows.GetInt64(0);
+                if(!sources.TryGetValue(id,out var source))continue;
+                double x=rows.GetDouble(1),y=rows.GetDouble(2),w=rows.GetDouble(3),h=rows.GetDouble(4);
+                if(source.Pixels is {Length:32} fingerprint)
+                    paths.Add(KeyPath(CropDirectory,id,fingerprint,x,y,w,h,source.ResetGeneration));
+                if(source.Info.ContentFingerprint is {Length:32} hash)
+                    paths.Add(KeyPath(LegacyDirectory,id,hash,x,y,w,h));
+            }
+        }
+        lock(CachePublicationGate)
+        {
+            catalog.ClearRecognitionData(ids,token);
+            Interlocked.Increment(ref CacheGeneration);
+            foreach(string path in paths)
+            {
+                try{File.Delete(path);}
+                catch(Exception ex){PCasaDiagnostics.Write("Face.RemovePreview",ex);}
+            }
+        }
+    }
+
     private static BitmapSource? ReadCache(string? path)
     {
         if(path is null||!File.Exists(path))return null;

@@ -240,7 +240,10 @@ public sealed class FacePersonFilter(LocalDatabase database)
         return result;
     }
 
-    public sealed record Bounds(double X,double Y,double Width,double Height,bool ShowInGallery=true);
+    public sealed record Bounds(double X,double Y,double Width,double Height,bool ShowInGallery=true)
+    {
+        public long FaceId {get;init;}
+    }
 
     public IReadOnlyDictionary<long,Bounds[]> ReviewBounds(IReadOnlyCollection<long> people,CancellationToken token=default)
     {

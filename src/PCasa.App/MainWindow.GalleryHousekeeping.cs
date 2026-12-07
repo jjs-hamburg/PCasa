@@ -46,7 +46,6 @@ public partial class MainWindow
     {
         if (!_browseInitialized || _spacingPreviewActive||_gedcomToolbar) return;
         _spacingPreviewActive = true;
-        ReflowSpacingPreservingScroll(BrowseSurface.BeginSpacingPreview);
     }
 
     private void ThumbnailSpacingThumb_DragCompleted(object sender, DragCompletedEventArgs e)
@@ -55,7 +54,6 @@ public partial class MainWindow
         if (_spacingPreviewActive)
         {
             _spacingPreviewActive = false;
-            ReflowSpacingPreservingScroll(BrowseSurface.EndSpacingPreview);
         }
         SaveFooterSettingsNow();
     }
@@ -69,8 +67,7 @@ public partial class MainWindow
         if (Math.Abs(_appearance.ThumbnailSpacing - spacing) < 0.01) return;
         _appearance.ThumbnailSpacing = spacing;
 
-        // The original single spacing-preview layout owns BOTH axes.
-        // Coalescing input to one WPF frame prevents redundant reflows.
+        // One final-layout computation per WPF frame; no drag-only geometry.
         if (!_spacingFrameScheduled)
         {
             _spacingFrameScheduled = true;

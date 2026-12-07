@@ -8,7 +8,7 @@ namespace PCasa.App.Services;
 public static class FaceDecisionCommitter
 {
     public static async Task CommitAsync(PCasaScheduler scheduler,LocalDatabase database,
-        Action<FacePersonOperations,CancellationToken> mutation)
+        Action<FacePersonOperations,CancellationToken> mutation,Action<CancellationToken>? followUp=null)
     {
         var key="face:decision:"+Guid.NewGuid().ToString("N");
         int committed=0;
@@ -21,6 +21,11 @@ public static class FaceDecisionCommitter
             mutation(new FacePersonOperations(database,tagConfirmed:true),token);
             Interlocked.Exchange(ref committed,1);
             PCasaDiagnostics.WriteMessage("Face.Decision",$"{key}: catalog committed after {clock.ElapsedMilliseconds} ms");
+            // Only an explicit decision can initiate this follow-up.
+            // Never replay the already committed decision if matching fails.
+            try{followUp?.Invoke(token);}
+            catch(OperationCanceledException)when(token.IsCancellationRequested||scheduler.GracefulShutdownRequested){}
+            catch(Exception ex){PCasaDiagnostics.Write("Face.DecisionFollowUp",ex);}
             return Task.CompletedTask;
         },title:"Gesichter zuordnen",total:1,resumable:false));
         // A blocked predecessor is diagnosable even when the user has

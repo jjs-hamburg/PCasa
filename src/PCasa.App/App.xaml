@@ -179,7 +179,8 @@
                         </Border>
                         <Popup x:Name="PART_Popup"
                                IsOpen="{Binding IsSubmenuOpen, RelativeSource={RelativeSource TemplatedParent}}"
-                               Placement="Right" AllowsTransparency="True"
+                               Placement="Custom" PlacementTarget="{Binding RelativeSource={RelativeSource TemplatedParent}}"
+                               Loaded="MenuPopup_Loaded" AllowsTransparency="True"
                                Focusable="False" PopupAnimation="None">
                             <Border Background="{DynamicResource PcasaPanelBrush}"
                                     BorderBrush="{DynamicResource PcasaDividerBrush}"

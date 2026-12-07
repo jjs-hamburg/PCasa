@@ -351,6 +351,7 @@ public partial class MainWindow
         RenderPersonSelection(personNames);
         RenderPeopleFolderSelection(folderPeople);
         BrowseSurface.SetFaceReviewBounds(reviewBounds);
+        BrowseSurface.SetEmptyNavigationFolder(null);
         BrowseSurface.SetFilteredCounts(manualReview is not null||_peopleWorkspace||query.Length>0||AttributeFilterActive||DateFilterActive||_gpsAreaFilterIds is not null);
         if(preserveFaceAnchor&&!projectionChanged)
         {
@@ -1196,7 +1197,6 @@ public partial class MainWindow
             (_peopleWorkspace || _personFilterIds.Count>0 || !string.IsNullOrWhiteSpace(TagSearchBox.Text)))
             await ApplyTagFilterAsync();
         if(_peopleWorkspace&&_peopleRegister is not null)await _peopleRegister.RefreshAsync();
-        _=AdmitFaceRegroupAsync();
         _ = RefreshPendingTagDotsAsync();
     }
 
