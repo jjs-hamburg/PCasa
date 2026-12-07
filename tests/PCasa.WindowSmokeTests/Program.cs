@@ -2849,9 +2849,35 @@ internal static class Program
                 if (restoreScroll.VerticalOffset <= 0 || restoredTop < -1 ||
                     restoredTop + restoredHeader.ActualHeight > restoreScroll.ViewportHeight + 2)
                     throw new Exception($"Selected folder header is outside the restored viewport: offset={restoreScroll.VerticalOffset}, top={restoredTop}, header={restoredHeader.ActualHeight}, viewport={restoreScroll.ViewportHeight}, extent={restoreScroll.ExtentHeight}.");
+                var anchorY=FolderTreeNavigation.HeaderViewportY(restoredRow,restoreScroll)
+                    ??throw new Exception("Selected folder anchor unavailable.");
+                var temporaryRows=Enumerable.Range(0,12).Select(i=>new TreeViewItem{Header="Explorer "+i}).ToArray();
+                foreach(var temporary in temporaryRows)restoreTree.Items.Insert(0,temporary);
+                if(!FolderTreeNavigation.RestoreHeaderViewportY(restoreTree,restoredRow,restoreScroll,anchorY))
+                    throw new Exception("Explorer insertion anchor restore failed.");
+                Flush(restoreWindow);
+                if(Math.Abs(FolderTreeNavigation.HeaderViewportY(restoredRow,restoreScroll)!.Value-anchorY)>1||
+                   !ReferenceEquals(restoreTree.SelectedItem,restoredRow))
+                    throw new Exception("Explorer insertion displaced the selected folder.");
+                foreach(var temporary in temporaryRows)restoreTree.Items.Remove(temporary);
+                if(!FolderTreeNavigation.RestoreHeaderViewportY(restoreTree,restoredRow,restoreScroll,anchorY))
+                    throw new Exception("Explorer removal anchor restore failed.");
+                Flush(restoreWindow);
+                if(Math.Abs(FolderTreeNavigation.HeaderViewportY(restoredRow,restoreScroll)!.Value-anchorY)>1||
+                   !ReferenceEquals(restoreTree.SelectedItem,restoredRow))
+                    throw new Exception("Explorer removal displaced the selected folder.");
             }
             finally { restoreWindow.Close(); }
-            Console.WriteLine("PASS: Selected expanded folder header is in the restored viewport.");
+            Console.WriteLine("PASS: Selected expanded folder header stays anchored through Explorer insertions/removals.");
+            var folderEffect=typeof(MainWindow).GetMethod("FolderDropEffect",System.Reflection.BindingFlags.Static|System.Reflection.BindingFlags.NonPublic)!;
+            DragDropEffects Effect(string from,string to,DragDropKeyStates keys)=>(DragDropEffects)folderEffect.Invoke(null,new object[]{from,to,keys})!;
+            if(Effect(@"C:\Album",@"C:\Other",DragDropKeyStates.None)!=DragDropEffects.Move||
+               Effect(@"C:\Album",@"S:\Other",DragDropKeyStates.None)!=DragDropEffects.Copy||
+               Effect(@"C:\Album",@"C:\Other",DragDropKeyStates.ControlKey)!=DragDropEffects.Copy||
+               Effect(@"C:\Album",@"S:\Other",DragDropKeyStates.ShiftKey)!=DragDropEffects.Move||
+               Effect(@"C:\Album",@"S:\Other",DragDropKeyStates.ControlKey|DragDropKeyStates.ShiftKey)!=DragDropEffects.None)
+                throw new Exception("Folder drop effect does not follow Explorer modifier and volume rules.");
+            Console.WriteLine("PASS: Folder drop effect uses Explorer volume/modifier rules; links are not offered.");
 
             // Alpha.56: a large S: library may contain thousands of closed
             // parents. The visibility mask must inspect only each candidate's

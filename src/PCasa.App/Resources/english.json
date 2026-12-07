@@ -1291,5 +1291,13 @@
   "Gesichtserkennung aktivieren": "Enable face recognition",
   "Sämtliche Gesichtserkennungsdaten löschen …": "Delete all face recognition data …",
   "Alle erkannten Gesichter, Zuordnungen, Gruppierungen, Vektoren, ignorierten Gesichter und Gesichtsvorschauen werden unwiderruflich gelöscht. Personentags, Personenregister, Titelbilder, CardDAV- und GEDCOM-Verknüpfungen sowie Originaldateien bleiben erhalten. Fortfahren?": "All detected faces, assignments, groups, vectors, ignored faces and face previews will be permanently deleted. Person tags, the person register, title photos, CardDAV and GEDCOM links and original files will be retained. Continue?",
-  "Gesichtserkennungsdaten entfernen": "Remove face recognition data"
+  "Gesichtserkennungsdaten entfernen": "Remove face recognition data",
+  "Ausschneiden": "Cut",
+  "Einfügen": "Paste",
+  "Ordner verschieben": "Move folder",
+  "Ordner kopieren": "Copy folder",
+  "Ordner können zurzeit nur innerhalb desselben überwachten Bereichs verschoben werden.": "Folders can currently only be moved within the same monitored area.",
+  "Der Zielordner existiert bereits.": "The destination folder already exists.",
+  "Ungültiges Ordnerziel.": "Invalid folder destination.",
+  "Der Ordner wird von einem anderen vorgemerkten Auftrag verwendet.": "The folder is used by another queued operation."
 }

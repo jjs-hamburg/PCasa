@@ -194,23 +194,28 @@ public partial class MainWindow
         if (string.Equals(source, destination, StringComparison.OrdinalIgnoreCase))
             return;
 
-        if(RejectFaceFileOperation("RenameFolderAfterDialog",source))return;
+        await MoveCatalogFolderAsync(source,destination,transfer:false);
+    }
+
+    private async Task<bool> MoveCatalogFolderAsync(string source,string destination,bool transfer)
+    {
+        if(RejectFaceFileOperation("RenameFolderAfterDialog",source))return false;
+        string title=transfer?"Ordner verschieben":"Ordner umbenennen";
         // Stop stale producer callbacks; the source-generation fence below
         // independently protects committed SQLite state.
         _backgroundCurrentScanCancellation?.Cancel();
         _activeScanCancellation?.Cancel();
         _backgroundDebounceTimer?.Stop();
-        if (_explorerModeActive)
-            HideExplorerFolders();
-
+        if(!transfer&&_explorerModeActive)HideExplorerFolders();
+        // Keep Explorer active for the explicitly requested tree transfer.
         var key = "folder:rename:" + Guid.NewGuid().ToString("N");
-        BeginVisibleManualOperation(key, UiLanguage.T("Ordner umbenennen"), 1);
+        BeginVisibleManualOperation(key, UiLanguage.T(title), 2);
         try
         {
             await _scheduler.EnqueueDurableRecipeAsync(key, "folder-rename-v1",
-                JsonSerializer.Serialize(new FolderRenameRecipe(source, destination)),
+                JsonSerializer.Serialize(new FolderRenameRecipe(source, destination,Transfer:transfer)),
                 SchedulerPriority.ManualAction);
-            if (_shutdownStarted || Dispatcher.HasShutdownStarted) return;
+            if (_shutdownStarted || Dispatcher.HasShutdownStarted) return true;
             // The current WPF nodes still carry OLD paths. The new tree must
             // use the just-rebased persisted expansion set rather than taking
             // an obsolete snapshot of those old UI node identities.
@@ -231,14 +236,16 @@ public partial class MainWindow
             RefreshFolderTree(preserveGalleryAnchor: true);
             RefreshBackgroundMonitor();
             _ = RefreshRestoreBadgesAsync();
-            StatusText.Text = UiLanguage.T("Ordner umbenannt: ") + destination;
+            StatusText.Text = transfer?destination:UiLanguage.T("Ordner umbenannt: ")+destination;
+            return true;
         }
-        catch (Exception ex) { ShowFileActionError(ex); }
+        catch (OperationCanceledException) { return false; }
+        catch (Exception ex) { ShowFileActionError(ex);return false; }
         finally { EndVisibleManualOperation(key); }
     }
 
     private sealed record FolderRenameRecipe(string Path, string Destination,
-        string? CanonicalSource = null, string? CanonicalTarget = null);
+        string? CanonicalSource = null, string? CanonicalTarget = null,bool Transfer=false);
 
     private SchedulerTaskPackage BuildFolderRenamePackage(string key, string payload)
     {
@@ -265,6 +272,8 @@ public partial class MainWindow
                     .OrderByDescending(entry => entry.LocalPath.Length)
                     .FirstOrDefault() ?? throw new IOException(
                         "Ordner liegt nicht innerhalb eines überwachten Bereichs.");
+                if(request.Transfer)
+                    ValidateFolderMoveOnWorker(key,source,target,owner);
                 var canonicalSource = FolderScanner.ResolveCanonicalFullPath(owner, source);
                 var canonicalTarget = CatalogRenameService.CanonicalTarget(owner, source, target);
                 if (request.CanonicalSource is not null &&
@@ -290,7 +299,7 @@ public partial class MainWindow
                 PersistWriteRecipe(key, request);
             }
             else throw new IOException("Unklarer oder inzwischen veränderter Ordnerzustand: " + source);
-            _scheduler.ReportProgress(key, UiLanguage.T("Ordner umbenennen"), 1, 2, target);
+            _scheduler.ReportProgress(key, UiLanguage.T(request.Transfer?"Ordner verschieben":"Ordner umbenennen"), 1, 2, target);
             return Task.CompletedTask;
         });
         package.AddStep(token =>
@@ -306,7 +315,7 @@ public partial class MainWindow
             var rename = new CatalogRenameService(_database);
             if (rename.PendingRenames().Any(row => row.Id == key && row.CatalogApplied))
                 rename.CompleteDirectoryRename(key);
-            _scheduler.ReportProgress(key, UiLanguage.T("Ordner umbenennen"), 2, 2, request.Destination);
+            _scheduler.ReportProgress(key, UiLanguage.T(request.Transfer?"Ordner verschieben":"Ordner umbenennen"), 2, 2, request.Destination);
             return Task.CompletedTask;
         });
         return package;

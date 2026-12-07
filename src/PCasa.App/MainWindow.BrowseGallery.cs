@@ -257,6 +257,11 @@ public partial class MainWindow
             BeginVisibleManualOperation(key, UiLanguage.T("Externe Bearbeitung"), 100);
             _ = ObserveRecoveredExternalWriteAsync(completion, key);
         }
+        else if (key.StartsWith("folder:copy:",StringComparison.Ordinal))
+        {
+            BeginVisibleManualOperation(key,UiLanguage.T("Ordner kopieren"),1);
+            _=ObserveRecoveredFolderMutationAsync(completion,key);
+        }
         else if (key.StartsWith("folder:rename:", StringComparison.Ordinal) ||
                  key.StartsWith("folder:filesystem-delete:", StringComparison.Ordinal))
         {
@@ -1739,6 +1744,7 @@ public partial class MainWindow
 
     private void FoldersTree_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
+        _folderDragSource=null;
         if (_syncingFolderSelection || _rebuildingFolderTree) return;
         var source = e.OriginalSource as DependencyObject;
         if (source is null) return;
@@ -1748,6 +1754,11 @@ public partial class MainWindow
         if (FindAncestor<System.Windows.Controls.Primitives.ToggleButton>(source) is not null)
             return;
         var item = FindAncestor<TreeViewItem>(source);
+        if(ReferenceEquals(sender,FoldersTree)&&item?.Tag is FolderTreeTag dragTag&&
+           !FaceFileOperationsBlocked&&FolderTransferSourceAllowed(dragTag.FullPath))
+        {
+            _folderDragSource=dragTag.FullPath;_folderDragStart=e.GetPosition(FoldersTree);
+        }
         if (item?.IsSelected == true && item.Tag is FolderTreeTag tag &&
             ResolveTreePhotoFolder(tag) is long folderId)
         {

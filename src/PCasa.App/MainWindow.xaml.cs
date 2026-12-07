@@ -86,6 +86,7 @@ public partial class MainWindow : Window
         _scheduler.RegisterDurablePackageType("image-edit-v2", BuildEditPackage);
         _scheduler.RegisterDurablePackageType("image-rename-v1", BuildImageRenamePackage);
         _scheduler.RegisterDurablePackageType("folder-rename-v1", BuildFolderRenamePackage);
+        _scheduler.RegisterDurablePackageType("folder-copy-v1",BuildFolderCopyPackage);
         _scheduler.RegisterDurablePackageType("folder-filesystem-delete-v1", BuildFolderDeletePackage);
         _scheduler.RegisterDurablePackageType(ExternalCommitType, BuildExternalCommitPackage);
         _scheduler.RegisterDurablePackageType(ExternalBatchCommitType, BuildExternalBatchCommitPackage);

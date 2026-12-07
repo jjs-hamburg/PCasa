@@ -107,6 +107,28 @@ public static class FolderTreeNavigation
         return true;
     }
 
+    // Capture the HEADER rather than the entire expanded subtree.
+    // Pixel scrolling uses the same content presenter as RevealHeader.
+    public static double? HeaderViewportY(TreeViewItem item,ScrollViewer scroll)
+    {
+        if(scroll.Template?.FindName("PART_ScrollContentPresenter",scroll) is not ScrollContentPresenter viewport||
+           item.Template?.FindName("PART_Header",item) is not FrameworkElement header||
+           !header.IsVisible||header.ActualHeight<=0||!viewport.IsAncestorOf(header))return null;
+        return header.TranslatePoint(new Point(0,0),viewport).Y;
+    }
+
+    public static bool RestoreHeaderViewportY(TreeView tree,TreeViewItem item,ScrollViewer scroll,double y)
+    {
+        tree.UpdateLayout();
+        if(HeaderViewportY(item,scroll) is not double current||
+           scroll.Template.FindName("PART_ScrollContentPresenter",scroll) is not IScrollInfo info||
+           info.ScrollOwner!=scroll)return false;
+        var target=Math.Clamp(info.VerticalOffset+current-y,0,Math.Max(0,info.ExtentHeight-info.ViewportHeight));
+        info.SetVerticalOffset(target);scroll.ScrollToVerticalOffset(target);
+        tree.UpdateLayout();
+        return true;
+    }
+
     public static bool ExpandAncestors(TreeViewItem item)
     {
         ArgumentNullException.ThrowIfNull(item);

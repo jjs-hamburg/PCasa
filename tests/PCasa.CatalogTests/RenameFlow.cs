@@ -172,8 +172,57 @@ internal static class RenameFlow
             if (catalog.PendingRelocationIds().Count != 0)
                 throw new Exception("Completed file rename left an unresolved move intent.");
 
+            // Move a directory to a DIFFERENT parent within the monitored
+            // source, using the same receipt and ID-preserving transaction.
+            var moveSource=Path.GetDirectoryName(destination)!;
+            var moveParent=Path.Combine(rootRenamed,"Other");Directory.CreateDirectory(moveParent);
+            var moveTarget=Path.Combine(moveParent,Path.GetFileName(moveSource));
+            var moveKey=Guid.NewGuid().ToString("N");
+            rename.PrepareDirectoryRename(moveKey,moveSource,moveTarget,moveSource,moveTarget);
+            Directory.Move(moveSource,moveTarget);
+            var moved=rename.RecoverPendingRenames();
+            if(moved.Applied.Count!=1||moved.Applied[0].Id!=moveKey)
+                throw new Exception("Cross-parent move was not recovered.");
+            rename.CompleteDirectoryRename(moveKey);
+            destination=Path.Combine(moveTarget,"new.jpg");
+            VerifySameImage(database,id,destination,thumbnail,pack);
+
+            // Verified copy publishes all files and empty children, keeps
+            // source untouched, and can recover a lost publication receipt.
+            Directory.CreateDirectory(Path.Combine(moveTarget,"Empty"));
+            File.WriteAllText(Path.Combine(moveTarget,"notes.txt"),"retain all files");
+            var copyTarget=Path.Combine(rootRenamed,"CopyTarget");
+            var copyKey="folder:copy:"+Guid.NewGuid().ToString("N");
+            bool interrupted=false;
+            try
+            {
+                FolderTreeCopyService.Materialize(moveTarget,copyTarget,copyKey,false,
+                    ()=>throw new InvalidOperationException("Simulated interruption after publication"),default);
+            }
+            catch(InvalidOperationException){interrupted=true;}
+            if(!interrupted||!Directory.Exists(copyTarget)||!File.Exists(destination))
+                throw new Exception("Copy interruption did not preserve both trees.");
+            bool acknowledged=false;
+            FolderTreeCopyService.Materialize(moveTarget,copyTarget,copyKey,false,()=>acknowledged=true,default);
+            if(!acknowledged||!File.ReadAllBytes(Path.Combine(copyTarget,"new.jpg")).SequenceEqual(File.ReadAllBytes(destination))||
+               File.ReadAllText(Path.Combine(copyTarget,"notes.txt"))!="retain all files"||
+               !Directory.Exists(Path.Combine(copyTarget,"Empty"))||
+               Directory.EnumerateFiles(copyTarget).Count()!=2||
+               (File.GetAttributes(copyTarget)&(FileAttributes.Hidden|FileAttributes.System))!=0)
+                throw new Exception("Folder copy did not publish its verified complete tree.");
+            FolderTreeCopyService.Materialize(moveTarget,copyTarget,copyKey,true,
+                ()=>throw new Exception("Published copy must not replay"),default);
+            bool collision=false;
+            try
+            {
+                FolderTreeCopyService.Materialize(moveTarget,copyTarget,"folder:copy:"+Guid.NewGuid().ToString("N"),false,()=>{},default);
+            }
+            catch(IOException){collision=true;}
+            if(!collision||!File.Exists(destination))
+                throw new Exception("Folder copy overwrote a pre-existing directory.");
+            VerifySameImage(database,id,destination,thumbnail,pack);
             Console.WriteLine(
-                "PASS: Image/subtree/root Rename retains cache and crash recovery handles before/after disk move, committed catalog and offline paths.");
+                "PASS: Image/subtree/root rename and cross-parent move preserve identity; folder copy verifies bytes, keeps source and recovers publication.");
         }
         finally
         {

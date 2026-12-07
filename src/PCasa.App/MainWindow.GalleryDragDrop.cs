@@ -74,7 +74,7 @@ public partial class MainWindow
             path, _dropTargetProjection.Select(entry => entry.Folder));
         valid = owner is not null &&
             !FolderExclusionRules.IsExcluded(path,
-                DisplayedExcludedPaths(owner.Id));
+                DisplayedExcludedPaths(owner.Id),DisplayedIncludedPaths(owner.Id));
         _dragTargetValidity[path] = valid;
         return valid;
     }
@@ -82,7 +82,7 @@ public partial class MainWindow
     private void DragTarget_Leave(object sender, DragEventArgs e)
     {
         _dragTargetValidity.Clear();
-        if (ReferenceEquals(sender, FoldersTree))
+        if (ReferenceEquals(sender, FoldersTree)&&_folderDropHighlightTimer?.IsEnabled!=true)
             HighlightDropFolder(null);
     }
 
@@ -94,6 +94,7 @@ public partial class MainWindow
         var selected = _selectedImageIds.ToArray();
         // P0 file writes retain their own priority; scans and low-priority
         // source probes yield until this native Explorer gesture finishes.
+        _folderDropHighlightTimer?.Stop();
         using var foregroundDrag = _scheduler.BeginNativeDragInteraction();
         try
         {
@@ -368,6 +369,7 @@ public partial class MainWindow
 
     private void FolderTreeFiles_DragOver(object sender, DragEventArgs e)
     {
+        if(TryFolderTransferDragOver(sender,e))return;
         if (FoldersTree.Template.FindName("PART_ScrollViewer", FoldersTree)
             is ScrollViewer scroller)
             AutoScrollOnDrag(scroller, e.GetPosition(scroller));
@@ -386,6 +388,7 @@ public partial class MainWindow
 
     private void FolderTreeFiles_Drop(object sender, DragEventArgs e)
     {
+        if(TryFolderTransferDrop(sender,e))return;
         if(RejectFaceFileOperation("FolderDrop"))
         {e.Effects=DragDropEffects.None;e.Handled=true;HighlightDropFolder(null);return;}
         // Capture the drop hit-test while the highlighted TreeViewItem is

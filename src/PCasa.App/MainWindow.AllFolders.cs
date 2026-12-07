@@ -37,6 +37,7 @@ public partial class MainWindow
     private void ShowAllFilesystemFolders_Click(object sender,RoutedEventArgs e)
     {
         if(_explorerModeActive){HideExplorerFolders();return;}
+        var anchor=CaptureExplorerAnchor();
         _explorerModeActive=true;
         _explorerCatalogPaths=CaptureRenderedFolderPaths();
         _explorerSession=new CancellationTokenSource();
@@ -45,6 +46,7 @@ public partial class MainWindow
         // Keep the entire existing tree, including collapsed nodes.
         // Sentinels are UI only; only already open branches are read.
         AddExplorerExpanders(FoldersTree);
+        RestoreExplorerAnchor(anchor);
         ProbeOpenedExplorerFolders();
     }
 
@@ -63,7 +65,7 @@ public partial class MainWindow
     {
         ++_explorerGeneration; // fence late NAS/drive completions
         _explorerSession?.Cancel();_explorerSession?.Dispose();_explorerSession=null;
-        var scroll=FindTreeScrollViewer(FoldersTree)?.VerticalOffset;
+        var anchor=CaptureExplorerAnchor();
         _bulkFolderExpansion=true;
         var syncing=_syncingFolderSelection;_syncingFolderSelection=true;
         try
@@ -86,7 +88,7 @@ public partial class MainWindow
         // No catalog expansion is forced or restored: genuine changes
         // made by the user while Explorer is active remain valid.
         SaveFolderTreeState();
-        RestoreExplorerScroll(scroll);
+        RestoreExplorerAnchor(anchor);
     }
 
     // Tree rows are 22 px high. Windows' default wheel handling can move
@@ -125,14 +127,23 @@ public partial class MainWindow
         return null;
     }
 
-    private void RestoreExplorerScroll(double? savedOffset)
+    private (double? HeaderY,double Offset)? CaptureExplorerAnchor()
     {
-        if (savedOffset is not double offset) return;
-        _ = Dispatcher.BeginInvoke(new Action(() =>
-        {
-            if (!Dispatcher.HasShutdownStarted)
-                FindTreeScrollViewer(FoldersTree)?.ScrollToVerticalOffset(offset);
-        }), DispatcherPriority.Loaded);
+        var scroll=FindTreeScrollViewer(FoldersTree);
+        if(scroll is null)return null;
+        return (FoldersTree.SelectedItem is TreeViewItem selected
+            ?FolderTreeNavigation.HeaderViewportY(selected,scroll):null,scroll.VerticalOffset);
+    }
+
+    private void RestoreExplorerAnchor((double? HeaderY,double Offset)? anchor)
+    {
+        if(anchor is not { } saved||Dispatcher.HasShutdownStarted||
+           FindTreeScrollViewer(FoldersTree) is not { } scroll)return;
+        // This runs in the same dispatcher turn as the insertion/removal.
+        // No stale callback can undo a later user scroll or folder selection.
+        if(saved.HeaderY is double y&&FoldersTree.SelectedItem is TreeViewItem selected&&
+            FolderTreeNavigation.RestoreHeaderViewportY(FoldersTree,selected,scroll,y))return;
+        scroll.ScrollToVerticalOffset(saved.Offset);
     }
 
     private void RemoveTemporaryExplorerNodes(ItemsControl parent)
@@ -237,13 +248,16 @@ public partial class MainWindow
                 !ReferenceEquals(session, _explorerSession) ||
                 Dispatcher.HasShutdownStarted) return;
 
+            // Capture the CURRENT selection immediately before publishing
+            // this asynchronous batch, not the selection at request time.
+            var anchor=CaptureExplorerAnchor();
             var existing = item.Items.OfType<TreeViewItem>()
                 .Where(node => node.Tag is FolderTreeTag)
                 .Select(node => ((FolderTreeTag)node.Tag).FullPath)
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
             foreach (var child in children)
             {
-                if (!existing.Add(child)||_explorerCatalogPaths.Contains(child)||_explorerInsertedPaths.Contains(child)) continue;
+                if (FolderTreeCopyService.IsStagingPath(child)||!existing.Add(child)||_explorerCatalogPaths.Contains(child)||_explorerInsertedPaths.Contains(child)) continue;
                 var indexed = _photoFolders.FirstOrDefault(f =>
                     string.Equals(FolderExclusionRules.Normalize(f.LocalPath),
                         child, StringComparison.OrdinalIgnoreCase));
@@ -282,6 +296,7 @@ public partial class MainWindow
                 .Where(node => node.Tag is null).ToArray())
                 item.Items.Remove(placeholder);
             _explorerLoadedPaths.Add(path);
+            RestoreExplorerAnchor(anchor);
             // A global mode may have several independent visible reads.
             // Do not replace the status bar with the last completed folder.
         }

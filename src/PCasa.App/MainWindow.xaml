@@ -1043,6 +1043,9 @@
                               PreviewMouseRightButtonDown="FoldersTree_PreviewMouseRightButtonDown"
                               SelectedItemChanged="BrowseFoldersTree_SelectedItemChanged"
                               PreviewMouseLeftButtonDown="FoldersTree_PreviewMouseLeftButtonDown"
+                              PreviewMouseMove="FolderTransfer_PreviewMouseMove"
+                              PreviewMouseLeftButtonUp="FolderTransfer_PreviewMouseLeftButtonUp"
+                              MouseLeave="FolderTransfer_MouseLeave"
                               PreviewMouseWheel="FoldersTree_PreviewMouseWheel"
                               AllowDrop="True"
                               PreviewDragOver="FolderTreeFiles_DragOver"
@@ -1062,6 +1065,11 @@
                                           Header="{loc:Tr Key='Umbenennen'}"
                                           IsEnabled="False"
                                           Click="FolderContext_Rename_Click" />
+                                <Separator/>
+                                <MenuItem x:Name="ContextCutFolderMenuItem" Header="{loc:Tr Key='Ausschneiden'}" Click="FolderTransfer_Cut_Click"/>
+                                <MenuItem x:Name="ContextCopyFolderMenuItem" Header="{loc:Tr Key='Kopieren'}" Click="FolderTransfer_Copy_Click"/>
+                                <MenuItem x:Name="ContextPasteFolderMenuItem" Header="{loc:Tr Key='Einfügen'}" Click="FolderTransfer_Paste_Click"/>
+                                <Separator/>
                                 <MenuItem x:Name="ContextRemoveFromPcasaMenuItem" Header="{loc:Tr Key='Aus PCasa entfernen'}"
                                           Click="FolderContext_Exclude_Click" />
                                 <Separator />

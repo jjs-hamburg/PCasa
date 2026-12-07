@@ -447,6 +447,7 @@ public partial class MainWindow
     {
         if (sender is not ContextMenu menu) return;
         var tag = ContextFolder();
+        UpdateFolderTransferMenu(tag);
 
         var add = menu.Items.OfType<MenuItem>().FirstOrDefault(item =>
             item.Name == "ContextAddToPcasaMenuItem");

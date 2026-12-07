@@ -79,6 +79,17 @@ public sealed class CatalogRenameService(LocalDatabase database)
         command.ExecuteNonQuery();
     }
 
+    internal static bool IsPendingDirectoryMutation(LocalDatabase database,string path,string? target=null)
+    {
+        using var db=database.OpenConnection();using var cmd=db.CreateCommand();
+        cmd.CommandText=target is null?
+            "SELECT EXISTS(SELECT 1 FROM folder_rename_intents WHERE source_path=$p COLLATE NOCASE OR target_path=$p COLLATE NOCASE)":
+            "SELECT EXISTS(SELECT 1 FROM folder_rename_intents WHERE source_path=$p COLLATE NOCASE AND target_path=$t COLLATE NOCASE)";
+        cmd.Parameters.AddWithValue("$p",path);
+        if(target is not null)cmd.Parameters.AddWithValue("$t",target);
+        return Convert.ToInt32(cmd.ExecuteScalar())!=0;
+    }
+
     public IReadOnlyList<PendingRename> PendingRenames()
     {
         var result = new List<PendingRename>();
@@ -190,6 +201,7 @@ public sealed class CatalogRenameService(LocalDatabase database)
             ("monitored_folders", "canonical_path", true),
             ("created_photo_directories", "local_path", false),
             ("excluded_folders", "local_path", false),
+            ("included_folders", "local_path", false),
             ("face_folder_rules", "local_path", false),
             ("initial_scan_directories", "local_path", false),
             ("initial_scan_file_cursors", "local_directory", false),

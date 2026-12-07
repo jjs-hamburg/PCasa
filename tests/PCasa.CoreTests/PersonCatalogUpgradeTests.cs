@@ -87,6 +87,30 @@ internal static class PersonCatalogUpgradeTests
             tags.QueueTagEdits(new[]{5L},new[]{("Zoraya",false)});
             Check(tags.GetKeywordsForSelection(new[]{5L})[5L].Contains("Zoraya"),"Tag transaction succeeds on upgraded catalog");
         }
+        // Alpha.138 has a valid v19 ready marker but lacks the per-photo
+        // removal fence. A restored v20 catalog may be falsely stamped too.
+        foreach(var marker in new[]{"catalog-schema-ready-v19:","catalog-schema-ready-v20:"})
+        {
+            using(var c=db.OpenConnection())using(var cmd=c.CreateCommand())
+            {
+                cmd.CommandText="DROP TABLE face_manual_removals;";cmd.ExecuteNonQuery();
+                cmd.CommandText="PRAGMA schema_version";
+                var cookie=Convert.ToInt64(cmd.ExecuteScalar());
+                cmd.CommandText="INSERT OR REPLACE INTO catalog_migrations(migration_key) VALUES($key)";
+                cmd.Parameters.AddWithValue("$key",marker+cookie);cmd.ExecuteNonQuery();
+            }
+            db=new LocalDatabase(path);db.Initialize();db.Initialize();
+            var upgraded=new FaceCatalogRepository(db);
+            Check(upgraded.TryBegin(5,DateTime.UtcNow.ToString("O"),true) is not null,
+                "Manual analysis can start on an upgraded catalog");
+            using(var c=db.OpenConnection())using(var cmd=c.CreateCommand())
+            {
+                cmd.CommandText="SELECT COUNT(*) FROM face_observations";
+                Check(Convert.ToInt32(cmd.ExecuteScalar())==2,"Upgrade preserves previously recognized faces");
+                cmd.CommandText="SELECT COUNT(*) FROM face_manual_removals";
+                Check(Convert.ToInt32(cmd.ExecuteScalar())==0,"Upgrade creates the missing removal fence");
+            }
+        }
         var filter=new FacePersonFilter(db);
         Check(filter.Letters(false,includeRegisteredWithoutFaces:true).ContainsKey("Z")&&
             filter.Letters(false,includeRegisteredWithoutFaces:true).ContainsKey("?"),"Upgrade keeps tag-only and unknown identities");

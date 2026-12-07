@@ -27,6 +27,14 @@ public partial class MainWindow
              FindAncestor<Controls.BrowseGallerySurface>(selectionFocus) is not null);
         var treeHasFocus = Keyboard.FocusedElement is DependencyObject treeFocus &&
             FindAncestor<TreeView>(treeFocus) is not null;
+        if(ctrl&&treeHasFocus&&(e.Key is Key.C or Key.X or Key.V)&&
+           Keyboard.FocusedElement is DependencyObject folderFocus&&
+           FindAncestor<TreeView>(folderFocus)==FoldersTree)
+        {
+            if(e.Key==Key.V)_=PasteFolderAsync();
+            else CopyFolderToClipboard(e.Key==Key.X);
+            e.Handled=true;return;
+        }
         // Folder-tree Ctrl+A deliberately selects that folder's gallery images.
         // Other shortcuts, especially Delete, must ONLY affect the gallery
         // while the thumbnail canvas actually owns the keyboard focus.

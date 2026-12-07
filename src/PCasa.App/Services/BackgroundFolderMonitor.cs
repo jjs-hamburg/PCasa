@@ -175,8 +175,10 @@ public sealed class BackgroundFolderMonitor : IDisposable
             return;
         }
 
+        if(FolderTreeCopyService.IsStagingPath(path))return;
         if (Directory.Exists(path))
         {
+            if(_database is not null&&CatalogRenameService.IsPendingDirectoryMutation(_database,path))return;
             if (created)
             {
                 Raise(new BackgroundFolderChange(
@@ -244,7 +246,8 @@ public sealed class BackgroundFolderMonitor : IDisposable
         }
         // A native metadata writer may atomically replace the original.
         // Its temporary deletion is owned by the same durable package.
-        if (IsOwnMutation(path)) return;
+        if (IsOwnMutation(path)||FolderTreeCopyService.IsStagingPath(path)) return;
+        if (_database is not null && !CatalogMediaFormats.IsSupported(path)&&CatalogRenameService.IsPendingDirectoryMutation(_database,path))return;
         if (_database is not null && !IsRelevantRemoval(_database, state.Folder.Id, path)) return;
 
         Raise(new BackgroundFolderChange(
@@ -268,7 +271,10 @@ public sealed class BackgroundFolderMonitor : IDisposable
         }
         // Metadata writers may rename a temporary file over the original.
         // Neither half of that replacement is a new source task.
-        if (IsOwnMutation(e.FullPath)) return;
+        if (IsOwnMutation(e.FullPath)||FolderTreeCopyService.IsStagingPath(e.FullPath)||
+            FolderTreeCopyService.IsStagingPath(e.OldFullPath)) return;
+        if(_database is not null&&Directory.Exists(e.FullPath)&&
+            CatalogRenameService.IsPendingDirectoryMutation(_database,e.OldFullPath,e.FullPath))return;
         // A receipt for the OLD name alone must not hide an external rename.
 
         if (_database is null || IsRelevantRemoval(_database, state.Folder.Id, e.OldFullPath))
