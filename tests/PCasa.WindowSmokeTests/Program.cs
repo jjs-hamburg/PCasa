@@ -1641,17 +1641,20 @@ internal static class Program
                 throw new Exception("Global 3D button surfaces are missing.");
             var explorerButton = (Button)window.FindName("ShowAllFilesystemFoldersButton")!;
             var explorerField = typeof(PCasa.App.MainWindow).GetField(
-                "_allFolderProjectionRootPath",
+                "_explorerModeActive",
                 System.Reflection.BindingFlags.NonPublic |
-                System.Reflection.BindingFlags.Instance)!;
+                System.Reflection.BindingFlags.Instance)
+                ?? throw new Exception("Missing global Explorer mode state.");
+            if (explorerField.FieldType != typeof(bool))
+                throw new Exception("Explorer mode state must be Boolean.");
             var explorerRefresh = typeof(PCasa.App.MainWindow).GetMethod(
                 "UpdateAllFoldersButtonState",
                 System.Reflection.BindingFlags.NonPublic |
                 System.Reflection.BindingFlags.Instance)!;
-            var oldExplorerRoot = explorerField.GetValue(window);
+            var oldExplorerMode = (bool)explorerField.GetValue(window)!;
             try
             {
-                explorerField.SetValue(window, @"C:\synthetic");
+                explorerField.SetValue(window, true);
                 explorerRefresh.Invoke(window, null);
                 Flush(window);
                 var explorerOutline = explorerButton.Template.FindName("Outline", explorerButton) as Border;
@@ -1662,7 +1665,7 @@ internal static class Program
             }
             finally
             {
-                explorerField.SetValue(window, oldExplorerRoot);
+                explorerField.SetValue(window, oldExplorerMode);
                 explorerRefresh.Invoke(window, null);
                 Flush(window);
             }
