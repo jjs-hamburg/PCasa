@@ -378,7 +378,7 @@ internal static class Program
             var items = menu.Items.OfType<MenuItem>().ToArray();
             var labels = items.Select(item => item.Header?.ToString()).ToArray();
             if (!labels.SequenceEqual(new[] {
-                    "Datei", "Bearbeiten", "Darstellung", "Optionen", "Hilfe" }))
+                    "Datei", "Bearbeiten", "Darstellung", "Gesichtserkennung", "Optionen", "Hilfe" }))
                 throw new Exception("Unexpected top-level menu labels: " +
                     string.Join(", ", labels));
             var fileMenu = items.Single(item => Equals(item.Header, "Datei"));
@@ -1117,7 +1117,7 @@ internal static class Program
                 !englishMenu.IsChecked || germanMenu.IsChecked ||
                 !menu.Items.OfType<MenuItem>()
                     .Select(item => item.Header?.ToString())
-                    .SequenceEqual(new[] { "File", "Edit", "Appearance", "Options", "Help" }))
+                    .SequenceEqual(new[] { "File", "Edit", "Appearance", "Face recognition", "Options", "Help" }))
                 throw new Exception("English translations were not applied live.");
             AssertCaptionGaps("en");
             if ((window.FindName("GalleryViewFilterToggle") as ToggleButton)
