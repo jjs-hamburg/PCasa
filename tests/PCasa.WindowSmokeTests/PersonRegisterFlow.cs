@@ -71,8 +71,16 @@ internal static class PersonRegisterFlow
             load.GetAwaiter().GetResult();
             if(!Letter("A").IsEnabled||alphabet.Children.OfType<Button>().Any(b=>Equals(b.Content,"?")))
                 throw new Exception("Named register must not expose the old unknown-face queue.");
+            // Alpha.145 separates view filters from workflows. Check both
+            // the removal of the old entries and their new root commands.
             foreach(var name in new[]{"GalleryAttributeFacesUnknownMenu","GalleryAttributeFacesPendingMenu","GalleryAttributeFacesIgnoredMenu","GalleryAttributeResumeFacesMenu"})
-                if(main.FindName(name) is not MenuItem)throw new Exception("Missing gallery face recovery action: "+name);
+                if(main.FindName(name) is not null)throw new Exception("Workflow still exposed as gallery filter: "+name);
+            if(main.FindName("GalleryAttributeFacesMenu") is not MenuItem {Tag:"Faces"}||
+                main.FindName("FaceRecognitionRootMenu") is not MenuItem faceMenu||
+                !faceMenu.Items.OfType<MenuItem>().Select(item=>item.Tag).OfType<string>().ToHashSet()
+                    .SetEquals(new[]{"Recognize","FacesUnknown","FacesPending","Faces","FacesIgnored"})||
+                main.FindName("FaceOpenRequestsMenu") is not MenuItem requests||!faceMenu.Items.Contains(requests))
+                throw new Exception("Face work menu must expose every workflow and open requests; retain the Faces view filter.");
             var allButton=Letter(PCasa.App.Services.UiLanguage.T("Alle"));
             if(!allButton.IsEnabled)throw new Exception("All-person directory missing.");
             allButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -81,7 +89,7 @@ internal static class PersonRegisterFlow
             var count=(TextBlock)type.GetField("_count",flags)!.GetValue(panel)!;
             if(new FacePersonFilter(db).ImagesWithFaces(filter:"FacesUnknown").Count!=1||
                 new FacePersonFilter(db).ImagesWithFaces(filter:"FacesPending").Count!=1)
-                throw new Exception("Removed register queue must remain discoverable in gallery filters.");
+                throw new Exception("Removed register queue must remain discoverable by the face workflow queries.");
             var pickerType=typeof(MainWindow).Assembly.GetType("PCasa.App.FaceGroupNameWindow")!;
             var picker=(Window)Activator.CreateInstance(pickerType,new object?[]{db,"Anna",true})!;
             picker.Owner=host;
@@ -166,7 +174,7 @@ internal static class PersonRegisterFlow
         VerifyNameConflictChoice(details);
         VerifyGedcomNavigationAndFit(main);
         VerifyContactDropdown(main);
-        Console.WriteLine("PASS: Real register alphabet, all people, named-only tiles, gallery face recovery and selection; original filter retained; busy person dialogs close; GEDCOM refresh retains links and last good source.");
+        Console.WriteLine("PASS: Real register alphabet, all people, named-only tiles, root face workflows and selection; view filters retained; busy person dialogs close; GEDCOM refresh retains links and last good source.");
     }
 
     private static void VerifyNamePicker(MainWindow main,LocalDatabase db)
