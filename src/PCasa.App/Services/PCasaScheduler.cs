@@ -1627,6 +1627,12 @@ public sealed class PCasaScheduler : IAsyncDisposable
         return true;
     }
 
+    // Presentation may attach to a restored request without enqueuing it.
+    public Task? ActiveDurableCompletion(string key)
+    {
+        lock(_gate)return _durableActiveTasks.GetValueOrDefault(key);
+    }
+
     public IReadOnlyList<SchedulerJobSnapshot> Snapshot()
     {
         lock (_gate) return _history.ToArray();

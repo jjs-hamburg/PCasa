@@ -340,3 +340,38 @@ migration, automatic catalog reanalysis or identity matching change.
 The private photo corpus and per-image reference hashes remain outside GitHub.
 Native output parity of the production port must be checked on the same local
 corpus; synthetic tests alone cannot establish real-photo accuracy.
+
+
+## Alpha.145: face recognition work area
+
+The root face-recognition menu is available only while the feature is
+enabled. Unassigned, pending, correction and ignored workflows open the
+existing review directly; the normal gallery retains the Faces attribute
+and its inversion, and the People tag filter. Image context actions remain
+photo scoped. Running and completed-but-unreviewed selected requests are
+projected from the existing scheduler ledger and their current catalog
+receipts; opening or closing a review does not enqueue or cancel work.
+Session bookmarks retain selections, group order and viewport positions.
+After a restart the original durable request and catalog receipts remain
+the recovery authority, not the ephemeral view bookmarks.
+
+The lower list retains its collection and surviving rows across decisions
+and new observations. Named groups use identity keys, then unknown
+clusters, then singleton unknowns; initial group sizes rank the groups,
+with stable positions during review and upper-gallery order inside each
+group. Layout caches are invalidated for changed group metadata. Equal
+display names belonging to distinct IDs are diagnosed, never silently
+merged. Selection uses ordinary, Ctrl and Shift clicks; blank space
+clears selection; keyboard navigation uses the actual virtual panel
+geometry. A committed removal advances selection and preserves a surviving
+viewport anchor. Wheel steps are reduced. A single decoded held-photo
+preview is retained per active review and invalidated on source changes
+or close.
+
+The manual review acknowledges the local face transaction before its
+existing scheduled suggestion follow-up finishes. The follow-up remains
+within the original scheduler owner and accepted decisions are never
+replayed. No changes to detection, embeddings or matching thresholds.
+Windows UI and portable regression tests cover collection identity,
+selection advancement and journal/commit semantics; real library and NAS
+behavior still needs runtime verification.

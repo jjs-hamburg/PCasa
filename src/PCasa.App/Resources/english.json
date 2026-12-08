@@ -1298,5 +1298,9 @@
   "Ordner kopieren": "Copy folder",
   "Der Zielordner existiert bereits.": "The destination folder already exists.",
   "Ungültiges Ordnerziel.": "Invalid folder destination.",
-  "Der Ordner wird von einem anderen vorgemerkten Auftrag verwendet.": "The folder is used by another queued operation."
+  "Der Ordner wird von einem anderen vorgemerkten Auftrag verwendet.": "The folder is used by another queued operation.",
+  "Nicht zugeordnete Gesichter bearbeiten": "Review unassigned faces",
+  "Gesichtsvorschläge bestätigen": "Confirm face suggestions",
+  "Ignorierte Gesichter bearbeiten": "Review ignored faces",
+  "Laufende und offene Bearbeitungen": "Running and unfinished reviews"
 }

@@ -57,6 +57,38 @@ public sealed class FaceReviewWrapPanel : VirtualizingPanel, IScrollInfo
     }
     private void OwnerSelectionChanged(object sender,SelectionChangedEventArgs e)=>InvalidateVisual();
     private int _layoutCount=-1,_layoutColumns;
+    internal void RefreshGeometry(){_layoutCount=-1;_groupIndex=null;_groups=[];InvalidateMeasure();InvalidateVisual();}
+    internal (object Item,double RelativeY)? CaptureAnchor()
+    {
+        if(_selectionOwner is not { } list||_layoutCount<=0||list.Items.Count!=_layoutCount)return null;
+        int first=FirstIndexAtHeight(Math.Max(0,_offset-_cellHeight),_layoutCount);
+        for(int i=first;i<_layoutCount;i++)
+            if(ItemTop(i)+_cellHeight>_offset)return(list.Items[i],ItemTop(i)-_offset);
+        return null;
+    }
+    internal void RestoreAnchor((object Item,double RelativeY) anchor)
+    {
+        if(_selectionOwner is not { } list||_layoutCount!=list.Items.Count)return;
+        int index=list.Items.IndexOf(anchor.Item);
+        if(index>=0)SetVerticalOffset(ItemTop(index)-anchor.RelativeY);
+    }
+    internal int Neighbor(int index,Key key)
+    {
+        if(index<0||index>=_layoutCount)return -1;
+        if(key==Key.Left)return Math.Max(0,index-1);
+        if(key==Key.Right)return Math.Min(_layoutCount-1,index+1);
+        double y=ItemTop(index),x=ItemLeft(index);int best=index;
+        double dy=double.PositiveInfinity,dx=double.PositiveInfinity;
+        for(int i=0;i<_layoutCount;i++)
+        {
+            double d=key==Key.Up?y-ItemTop(i):ItemTop(i)-y;
+            if(d<=.01)continue;
+            double horizontal=Math.Abs(ItemLeft(i)-x);
+            if(d<dy-.01||Math.Abs(d-dy)<.01&&horizontal<dx){best=i;dy=d;dx=horizontal;}
+        }
+        return best;
+    }
+
     private bool _layoutGrouped;
 
     // Group geometry is separate from the single native selection and the
@@ -132,7 +164,7 @@ public sealed class FaceReviewWrapPanel : VirtualizingPanel, IScrollInfo
     protected override void OnRender(DrawingContext dc)
     {
         base.OnRender(dc);
-        if(_groups.Length==0||_selectionOwner is not { } list||_width<12)return;
+        if(_selectionOwner is not { } list||_width<12)return;
         // Header and outline occupy only the visible viewport; no extra
         // ListBox items or off-screen WPF containers are created.
         var textBrush=GroupTextBrush;
@@ -168,6 +200,9 @@ public sealed class FaceReviewWrapPanel : VirtualizingPanel, IScrollInfo
                 dc.DrawText(mark,new Point(check.X+(check.Width-mark.Width)/2,check.Y+(check.Height-mark.Height)/2));
             }
         }
+        if(list.KeyboardItem is { } focused&&list.Items.IndexOf(focused) is int index&&index>=0&&index<_layoutCount)
+            dc.DrawRectangle(null,new Pen(GroupTextBrush,1),new Rect(ItemLeft(index)+1,ItemTop(index)-_offset+1,
+                Math.Max(0,_cellWidth-2),Math.Max(0,_cellHeight-2)));
         dc.Pop();
     }
 
@@ -189,6 +224,11 @@ public sealed class FaceReviewWrapPanel : VirtualizingPanel, IScrollInfo
                 e.Handled=true;
                 return;
             }
+        }
+        if(_selectionOwner is { } owner&&e.OriginalSource is DependencyObject source&&
+            ItemsControl.ContainerFromElement(owner,source) is null)
+        {
+            owner.ClearFaceSelection();e.Handled=true;return;
         }
         base.OnPreviewMouseLeftButtonDown(e);
     }
@@ -316,8 +356,8 @@ public sealed class FaceReviewWrapPanel : VirtualizingPanel, IScrollInfo
     public void SetHorizontalOffset(double offset){}
     public void LineUp()=>SetVerticalOffset(_offset-24);
     public void LineDown()=>SetVerticalOffset(_offset+24);
-    public void MouseWheelUp()=>SetVerticalOffset(_offset-72);
-    public void MouseWheelDown()=>SetVerticalOffset(_offset+72);
+    public void MouseWheelUp()=>SetVerticalOffset(_offset-24);
+    public void MouseWheelDown()=>SetVerticalOffset(_offset+24);
     public void PageUp()=>SetVerticalOffset(_offset-_viewport);
     public void PageDown()=>SetVerticalOffset(_offset+_viewport);
     public void LineLeft(){}
@@ -333,7 +373,72 @@ public sealed class FaceReviewWrapPanel : VirtualizingPanel, IScrollInfo
 // uses the normal WPF behavior, and actions read SelectedItems as before.
 public sealed class FaceReviewListBox : ListBox
 {
-    private object? _gestureAnchor;
+    private object? _gestureAnchor,_keyboardItem;
+    private FaceReviewWrapPanel? FacePanel()
+    {
+        FaceReviewWrapPanel? Find(DependencyObject node)
+        {
+            if(node is FaceReviewWrapPanel panel)return panel;
+            for(int i=0;i<VisualTreeHelper.GetChildrenCount(node);i++)
+                if(Find(VisualTreeHelper.GetChild(node,i)) is { } child)return child;
+            return null;
+        }
+        return Find(this);
+    }
+    public void RefreshFaceGeometry()=>FacePanel()?.RefreshGeometry();
+    public (object Item,double RelativeY)? CaptureReviewAnchor()=>FacePanel()?.CaptureAnchor();
+    public void RestoreReviewAnchor((object Item,double RelativeY) anchor)
+    {
+        UpdateLayout();FacePanel()?.RestoreAnchor(anchor);
+    }
+    public double CaptureReviewOffset()=>FacePanel()?.VerticalOffset??0;
+    public void RestoreReviewOffset(double offset)
+    {
+        UpdateLayout();FacePanel()?.SetVerticalOffset(offset);
+    }
+    public void SelectAfterDecision(object item)
+    {
+        if(!Items.Contains(item))return;
+        _keyboardItem=_gestureAnchor=item;
+        SetSelectedItems(new[]{item});
+    }
+    public void ClearFaceSelection(bool focus=true)
+    {
+        _gestureAnchor=_keyboardItem=null;UnselectAll();if(focus)Focus();
+        FacePanel()?.InvalidateVisual();
+    }
+    public void RestoreFaceSelection(IEnumerable<object> items)
+    {
+        var selection=items.ToArray();
+        if(selection.Length==Items.Count&&selection.Length>0)SelectAll();
+        else SetSelectedItems(selection);
+        if(_keyboardItem is not null&&!Items.Contains(_keyboardItem))_keyboardItem=SelectedItem;
+        if(_gestureAnchor is not null&&!Items.Contains(_gestureAnchor))_gestureAnchor=SelectedItem;
+    }
+    protected override void OnPreviewKeyDown(KeyEventArgs e)
+    {
+        if(e.Key==Key.Escape){ClearFaceSelection();e.Handled=true;return;}
+        if(Items.Count==0||e.Key is not (Key.Left or Key.Right or Key.Up or Key.Down or Key.Home or Key.End or Key.Space))
+        {base.OnPreviewKeyDown(e);return;}
+        var modifiers=Keyboard.Modifiers;
+        bool ctrl=(modifiers&ModifierKeys.Control)!=0,shift=(modifiers&ModifierKeys.Shift)!=0;
+        if(e.Key==Key.Space&&!ctrl){base.OnPreviewKeyDown(e);return;}
+        int current=_keyboardItem is null?-1:Items.IndexOf(_keyboardItem);
+        if(current<0&&SelectedItem is not null)current=Items.IndexOf(SelectedItem);
+        if(e.Key is Key.Up or Key.Down)UpdateLayout();
+        int next=e.Key switch
+        {
+            Key.Home=>0,Key.End=>Items.Count-1,Key.Space=>Math.Max(0,current),
+            _=>current<0?0:FacePanel()?.Neighbor(current,e.Key)??current
+        };
+        if(next<0||next>=Items.Count)return;
+        var item=Items[next];
+        if(!ctrl||shift||e.Key==Key.Space)SelectFaceItem(item,modifiers);
+        else _keyboardItem=item;
+        ScrollIntoView(item);
+        FacePanel()?.InvalidateVisual();
+        e.Handled=true;
+    }
     public void SelectFaceItem(object item,System.Windows.Input.ModifierKeys modifiers)
     {
         int index=Items.IndexOf(item);
@@ -352,7 +457,10 @@ public sealed class FaceReviewListBox : ListBox
             if(control&&selection.Contains(item))selection.Remove(item);else selection.Add(item);
             _gestureAnchor=item;
         }
-        Focus();SetSelectedItems(selection);
+        _keyboardItem=item;
+        Focus();
+        if(!SelectedItems.Cast<object>().ToHashSet().SetEquals(selection))SetSelectedItems(selection);
+        FacePanel()?.InvalidateVisual();
     }
 
     public void SelectFaceGroup(int start,int count,bool control,bool shift)
@@ -360,10 +468,13 @@ public sealed class FaceReviewListBox : ListBox
         if(start<0||count<=0||start+count>Items.Count||!IsEnabled)return;
         var group=Enumerable.Range(start,count).Select(i=>Items[i]).ToArray();
         if(!shift)_gestureAnchor=group[0];
+        _keyboardItem=group[0];
         var selection=control||shift?SelectedItems.Cast<object>().ToHashSet():new HashSet<object>();
         bool remove=control&&group.All(selection.Contains);
         foreach(var item in group)
             if(remove)selection.Remove(item);else selection.Add(item);
-        SetSelectedItems(selection);
+        Focus();SetSelectedItems(selection);
+        FacePanel()?.InvalidateVisual();
     }
+    internal object? KeyboardItem=>IsKeyboardFocusWithin?_keyboardItem:null;
 }

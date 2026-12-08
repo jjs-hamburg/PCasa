@@ -15,7 +15,7 @@ public partial class MainWindow
     private string CurrentAttributeFilter =>
         !_peopleWorkspace&&_personFilterIds.Count>0 ? "People" :
         DateFilterActive ? "Date" :
-        _appearance.GalleryAttributeFilter is "Gps" or "Tags" or "Raw" or "Video" or "ImportError" or "Faces" or "FacesUnknown" or "FacesPending" or "FacesIgnored"
+        _appearance.GalleryAttributeFilter is "Gps" or "Tags" or "Raw" or "Video" or "ImportError" or "Faces"
             ? (!FaceRecognitionEnabled&&IsFaceAttribute(_appearance.GalleryAttributeFilter)?"None":_appearance.GalleryAttributeFilter) : "None";
 
     private bool AttributeFilterActive => _peopleWorkspace || CurrentAttributeFilter != "None";
@@ -38,6 +38,14 @@ public partial class MainWindow
     private void SyncGalleryAttributeFilterUi()
     {
         if (GalleryAttributeFilterLabel is null) return;
+        if(FaceRecognitionRootMenu is not null)
+            FaceRecognitionRootMenu.Visibility=FaceRecognitionEnabled?Visibility.Visible:Visibility.Collapsed;
+        // An older saved workflow filter is not a gallery view preference.
+        if(_appearance.GalleryAttributeFilter is "FacesUnknown" or "FacesPending" or "FacesIgnored")
+        {
+            _appearance.GalleryAttributeFilter="None";
+            _appearance.GalleryAttributeFilterInverted=false;
+        }
         var filter = CurrentAttributeFilter;
         var inverse = _appearance.GalleryAttributeFilterInverted;
         GalleryAttributeFilterLabel.Text = UiLanguage.T(filter switch
@@ -60,13 +68,7 @@ public partial class MainWindow
         GalleryAttributeGpsMenu.IsChecked = filter == "Gps";
         GalleryAttributeTagsMenu.IsChecked = filter == "Tags";
         GalleryAttributeFacesMenu.IsChecked = filter == "Faces";
-        GalleryAttributeFacesUnknownMenu.IsChecked = filter == "FacesUnknown";
-        GalleryAttributeFacesPendingMenu.IsChecked = filter == "FacesPending";
-        GalleryAttributeFacesIgnoredMenu.IsChecked = filter == "FacesIgnored";
-        GalleryAttributeResumeFacesMenu.IsEnabled=FaceRecognitionEnabled&&!_peopleWorkspace&&IsFaceAttribute(filter)&&!inverse;
-        foreach(var item in new[]{GalleryAttributeFacesMenu,GalleryAttributeFacesUnknownMenu,
-            GalleryAttributeFacesPendingMenu,GalleryAttributeFacesIgnoredMenu,GalleryAttributeResumeFacesMenu})
-            item.Visibility=FaceRecognitionEnabled?Visibility.Visible:Visibility.Collapsed;
+        GalleryAttributeFacesMenu.Visibility=FaceRecognitionEnabled?Visibility.Visible:Visibility.Collapsed;
         GalleryAttributeRawMenu.IsChecked = filter == "Raw";
         GalleryAttributeImportErrorMenu.IsChecked = filter == "ImportError";
         GalleryAttributeVideoMenu.IsChecked = filter == "Video" && !inverse;
@@ -93,17 +95,8 @@ public partial class MainWindow
     private async void GalleryAttributeFilterOption_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not MenuItem { Tag: string choice }) return;
-        if(!FaceRecognitionEnabled&&(IsFaceAttribute(choice)||choice=="ResumeFaces"))return;
-        if(choice=="ResumeFaces")
-        {
-            if(!_peopleWorkspace&&IsFaceAttribute(CurrentAttributeFilter)&&!_appearance.GalleryAttributeFilterInverted)
-            {
-                var ids=_displayedBrowseIndex.Select(i=>i.ImageId).ToHashSet();
-                var selected=_selectedImageIds.Where(ids.Contains).ToHashSet();
-                await ResumeManualFaceReviewAsync(selected.Count>0?selected:ids);
-            }
-            return;
-        }
+        if(choice is "FacesUnknown" or "FacesPending" or "FacesIgnored" or "ResumeFaces")return;
+        if(!FaceRecognitionEnabled&&choice=="Faces")return;
         if (choice == "People")
         {
             if(_manualFaceMutating)return;
@@ -121,12 +114,9 @@ public partial class MainWindow
         }
         if(_manualFaceMutating)return;
         if(_manualFaceReviewImages is not null)await CloseManualFaceReviewAsync();
-        bool review=choice is "FacesUnknown" or "FacesPending" or "FacesIgnored";
         await ChangeGalleryAttributeFilterAsync(
             choice == "VideoPhotos" ? "Video" : choice,
-            choice == "VideoPhotos",force:review);
-        if(review&&!_peopleWorkspace&&CurrentAttributeFilter==choice&&!_appearance.GalleryAttributeFilterInverted)
-            await ResumeManualFaceReviewAsync(_displayedBrowseIndex.Select(i=>i.ImageId).ToHashSet());
+            choice == "VideoPhotos");
     }
 
     private async void GalleryAttributeFilterInvert_Click(object sender, RoutedEventArgs e)

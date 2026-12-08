@@ -94,11 +94,14 @@ internal static class ManualFaceReviewFlow
                 throw new Exception("Review drag leaked global file selection or out-of-scope photos.");
             var cropClick=type.GetMethod("SelectManualReviewCrop",flags)!;
             cropClick.Invoke(main,new object[]{rows[0],System.Windows.Input.ModifierKeys.None});
-            if(list.SelectedItems.Count!=1||!list.SelectedItems.Contains(rows[1]))
-                throw new Exception("Re-click must deselect only the clicked face.");
-            cropClick.Invoke(main,new object[]{rows[1],System.Windows.Input.ModifierKeys.None});
+            if(list.SelectedItems.Count!=1||!list.SelectedItems.Contains(rows[0]))
+                throw new Exception("Plain click must select the clicked face.");
+            cropClick.Invoke(main,new object[]{rows[0],System.Windows.Input.ModifierKeys.None});
+            if(list.SelectedItems.Count!=1||!list.SelectedItems.Contains(rows[0]))
+                throw new Exception("Plain re-click must not toggle selection.");
+            ((FaceReviewListBox)list).ClearFaceSelection();
             if(list.SelectedItems.Count!=0||((IReadOnlySet<long>)type.GetMethod("ManualReviewPhotoHighlights",flags)!.Invoke(main,null)!).Count!=0)
-                throw new Exception("Last crop deselection must clear highlights.");
+                throw new Exception("Empty space selection must clear highlights.");
             list.SelectedItems.Add(rows[0]);list.SelectedItems.Add(rows[1]);
             var before=scheduler.Snapshot().Where(j=>j.Key.StartsWith("gallery:file-transfer:")||
                 j.Key.StartsWith("gallery:delete:")).Select(j=>j.Key).ToHashSet();
@@ -234,6 +237,31 @@ internal static class ManualFaceReviewFlow
                     throw new Exception("Ignored faces must remain assignable individually.");
             }
             finally{filterField.SetValue(main,previousFilter);}
+            // A committed decision removes only its item; selection advances
+            // while the same collection and the remaining group stay alive.
+            photoSelection.Clear();
+            toggle.IsChecked=true;
+            publish.Invoke(main,new object[]{rows,true});Pump(main);
+            var sourceCollection=list.ItemsSource;
+            int resets=0;
+            var changes=(System.Collections.Specialized.INotifyCollectionChanged)sourceCollection;
+            System.Collections.Specialized.NotifyCollectionChangedEventHandler changed=(_,e)=>
+            {if(e.Action==System.Collections.Specialized.NotifyCollectionChangedAction.Reset)resets++;};
+            changes.CollectionChanged+=changed;
+            try
+            {
+                list.SelectedItem=rows[0];
+                type.GetField("_manualNextFace",flags)!.SetValue(main,rows[2].Face.Id);
+                type.GetField("_manualAdvanceSelection",flags)!.SetValue(main,true);
+                list.IsEnabled=false;
+                try{publish.Invoke(main,new object[]{new[]{rows[1],rows[2]},false});}
+                finally{list.IsEnabled=true;}
+                if(!ReferenceEquals(sourceCollection,list.ItemsSource)||resets!=0||
+                    list.Items.Count!=2||!ReferenceEquals(list.Items[0],rows[2])||
+                    list.SelectedItems.Count!=1||!list.SelectedItems.Contains(rows[2]))
+                    throw new Exception("Decision reset the list, reordered the group, or lost the next selection.");
+            }
+            finally{changes.CollectionChanged-=changed;}
             // Simulate an empty intermediate review after a user decision.
             // Neither temporary emptiness nor a failed/cancelled request can
             // authorize closing; a final catalog read is independently required.

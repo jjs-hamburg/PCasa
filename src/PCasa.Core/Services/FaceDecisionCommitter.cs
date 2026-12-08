@@ -7,8 +7,32 @@ namespace PCasa.App.Services;
 // priority. Once committed, do not replay the decision on a later P0 yield.
 public static class FaceDecisionCommitter
 {
-    public static async Task CommitAsync(PCasaScheduler scheduler,LocalDatabase database,
+    public static Task CommitAsync(PCasaScheduler scheduler,LocalDatabase database,
         Action<FacePersonOperations,CancellationToken> mutation,Action<CancellationToken>? followUp=null)
+        =>CommitCoreAsync(scheduler,database,mutation,followUp,null);
+
+    public static async Task CommitForReviewAsync(PCasaScheduler scheduler,LocalDatabase database,
+        Action<FacePersonOperations,CancellationToken> mutation,Action<CancellationToken>? followUp=null)
+    {
+        var receipt=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var completion=CommitCoreAsync(scheduler,database,mutation,followUp,receipt);
+        if(await Task.WhenAny(completion,receipt.Task).ConfigureAwait(false)==receipt.Task)
+        {
+            // The same scheduler job still owns its follow-up; only the UI
+            // acknowledgement is decoupled. Observe any late scheduler fault.
+            _=ObserveFollowUpAsync(completion);
+            return;
+        }
+        await completion.ConfigureAwait(false);
+    }
+    private static async Task ObserveFollowUpAsync(Task completion)
+    {
+        try{await completion.ConfigureAwait(false);}
+        catch(Exception ex){PCasaDiagnostics.Write("Face.DecisionFollowUp",ex);}
+    }
+    private static async Task CommitCoreAsync(PCasaScheduler scheduler,LocalDatabase database,
+        Action<FacePersonOperations,CancellationToken> mutation,Action<CancellationToken>? followUp,
+        TaskCompletionSource<bool>? receipt)
     {
         var key="face:decision:"+Guid.NewGuid().ToString("N");
         int committed=0;
@@ -20,6 +44,7 @@ public static class FaceDecisionCommitter
             PCasaDiagnostics.WriteMessage("Face.Decision",$"{key}: executing after {clock.ElapsedMilliseconds} ms");
             mutation(new FacePersonOperations(database,tagConfirmed:true),token);
             Interlocked.Exchange(ref committed,1);
+            receipt?.TrySetResult(true);
             PCasaDiagnostics.WriteMessage("Face.Decision",$"{key}: catalog committed after {clock.ElapsedMilliseconds} ms");
             // Only an explicit decision can initiate this follow-up.
             // Never replay the already committed decision if matching fails.

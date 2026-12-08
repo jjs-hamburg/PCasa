@@ -557,6 +557,24 @@
                     <MenuItem x:Name="AppearanceSettingsMenuItem" Header="{loc:Tr Key='Darstellung'}"
                               Margin="0,0,12,0" HorizontalAlignment="Left"
                               Click="AppearanceSettings_Click"/>
+                    <MenuItem x:Name="FaceRecognitionRootMenu" Header="{loc:Tr Key='Gesichtserkennung'}"
+                              Margin="0,0,12,0" HorizontalAlignment="Left" Visibility="Collapsed"
+                              SubmenuOpened="FaceRecognitionRoot_Opened">
+                        <MenuItem x:Name="FaceRecognizeMenuItem" Header="{loc:Tr Key='Gesichter erkennen'}" Tag="Recognize"
+                                  Click="FaceRecognitionRootAction_Click"/>
+                        <Separator/>
+                        <MenuItem Header="{loc:Tr Key='Nicht zugeordnete Gesichter bearbeiten'}" Tag="FacesUnknown"
+                                  Click="FaceRecognitionRootAction_Click"/>
+                        <MenuItem Header="{loc:Tr Key='Gesichtsvorschläge bestätigen'}" Tag="FacesPending"
+                                  Click="FaceRecognitionRootAction_Click"/>
+                        <MenuItem Header="{loc:Tr Key='Gesichter korrigieren'}" Tag="Faces"
+                                  Click="FaceRecognitionRootAction_Click"/>
+                        <MenuItem Header="{loc:Tr Key='Ignorierte Gesichter bearbeiten'}" Tag="FacesIgnored"
+                                  Click="FaceRecognitionRootAction_Click"/>
+                        <Separator x:Name="FaceOpenRequestsSeparator" Visibility="Collapsed"/>
+                        <MenuItem x:Name="FaceOpenRequestsMenu" Header="{loc:Tr Key='Laufende und offene Bearbeitungen'}"
+                                  Visibility="Collapsed"/>
+                    </MenuItem>
                     <MenuItem Header="{loc:Tr Key='Optionen'}" Margin="0,0,12,0" HorizontalAlignment="Left" SubmenuOpened="OptionalFeaturesMenu_Opened">
                         <MenuItem Header="{loc:Tr Key='Ordnermanager'}"
                                   Click="BrowseFolderManager_Click"/>
@@ -734,10 +752,6 @@
                                     <Separator/>
                                     <MenuItem x:Name="GalleryAttributeFacesMenu" Header="{loc:Tr Key='Mit Gesichtern'}" Tag="Faces"
                                               IsCheckable="True" Click="GalleryAttributeFilterOption_Click"/>
-                                    <MenuItem x:Name="GalleryAttributeFacesUnknownMenu" Header="{loc:Tr Key='Nicht zugeordnete Gesichter'}" Tag="FacesUnknown" IsCheckable="True" Click="GalleryAttributeFilterOption_Click"/>
-                                    <MenuItem x:Name="GalleryAttributeFacesPendingMenu" Header="{loc:Tr Key='Zu bestätigende Gesichter'}" Tag="FacesPending" IsCheckable="True" Click="GalleryAttributeFilterOption_Click"/>
-                                    <MenuItem x:Name="GalleryAttributeFacesIgnoredMenu" Header="{loc:Tr Key='Ignorierte Gesichter'}" Tag="FacesIgnored" IsCheckable="True" Click="GalleryAttributeFilterOption_Click"/>
-                                    <MenuItem x:Name="GalleryAttributeResumeFacesMenu" Header="{loc:Tr Key='Gesichter zuordnen'}" Tag="ResumeFaces" Click="GalleryAttributeFilterOption_Click"/>
                                     <Separator/>
                                     <MenuItem x:Name="GalleryAttributeImportErrorMenu" Header="{loc:Tr Key='Einlesefehler'}" Tag="ImportError"
                                               IsCheckable="True" Click="GalleryAttributeFilterOption_Click"/>

@@ -12,11 +12,27 @@ namespace PCasa.App;
 // Zoom and pan are independent of the gallery's currently active filter.
 internal static class FaceReviewPhotoWindow
 {
+    // Single decoded preview per work area; the gesture's cancellation
+    // never publishes a late result for another source.
+    internal sealed class HoldPhotoCache
+    {
+        private long _id;
+        private BitmapSource? _bitmap;
+        internal BitmapSource? Get(long id)
+        {
+            if(_id!=id){_id=id;_bitmap=null;}
+            return _bitmap;
+        }
+        internal void Remember(long id,BitmapSource bitmap)
+        {if(_id==id)_bitmap=bitmap;}
+        internal void Clear(){_id=0;_bitmap=null;}
+    }
+
     // A held tile is a transient preview, not gallery navigation. The
     // originating control retains capture and a short click is committed only on release.
     internal static void BeginHold(FrameworkElement element,MouseButtonEventArgs e,Window owner,
         LocalDatabase database,long imageId,double x,double y,double w,double h,Action<ModifierKeys> shortClick,
-        Func<bool>? stillCurrent=null,FrameworkElement? captureHost=null,Grid? inlineHost=null)
+        Func<bool>? stillCurrent=null,FrameworkElement? captureHost=null,Grid? inlineHost=null,HoldPhotoCache? photoCache=null)
     {
         if(e.LeftButton!=MouseButtonState.Pressed)return;
         var modifiers=Keyboard.Modifiers;
@@ -113,6 +129,8 @@ internal static class FaceReviewPhotoWindow
                     window.Closed+=(_,_)=>{if(ReferenceEquals(preview,window)){preview=null;Finish(false);}};
                     window.Show();
                 }
+                if(photoCache?.Get(imageId) is BitmapSource cached)
+                {image.Source=cached;Layout();return;}
                 var local=await Task.Run(()=>{
                     using var reader=new FacePreviewReader(database);
                     return reader.ReadLocalPhotoPreviews(new[]{imageId},token).GetValueOrDefault(imageId);
@@ -123,7 +141,8 @@ internal static class FaceReviewPhotoWindow
                     var info=new PhotoViewerImageRepository(database).Get(imageId);
                     return info is null?null:PhotoViewerImageLoader.Load(info,2400,token);
                 },token);
-                if(!token.IsCancellationRequested&&full is not null){image.Source=full;Layout();}
+                if(!token.IsCancellationRequested&&full is not null)
+                {photoCache?.Remember(imageId,full);image.Source=full;Layout();}
             }
             catch(OperationCanceledException){}
             catch(Exception ex){PCasaDiagnostics.Write("Face.HoldPreview",ex);Finish(false);}

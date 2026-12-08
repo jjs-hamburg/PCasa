@@ -91,6 +91,7 @@ internal static class FaceSchedulerAdmissionTests
         }
         await SelectedOnlyUpgrade(parent);
         await PromotedScanDoesNotBlockLaterP0(parent);
+        await ReviewCommitAndJournal(parent);
     }
 
     private static async Task SelectedOnlyUpgrade(string parent)
@@ -260,6 +261,55 @@ internal static class FaceSchedulerAdmissionTests
         finally{release.TrySetResult();}
         await Task.WhenAll(completions).WaitAsync(TimeSpan.FromSeconds(15));
         Check(!orderStore.ReadAll().ContainsKey("scan:legacy-promoted"),"Completed promotion restored previous order");
+    }
+
+    private static async Task ReviewCommitAndJournal(string parent)
+    {
+        var db=new LocalDatabase(Path.Combine(parent,"face-work-menu.db"));db.Initialize();
+        var root=Path.Combine(parent,"face-work-menu");Directory.CreateDirectory(root);
+        var folders=new FolderRepository(db);folders.Add(root);
+        var owner=folders.GetAll().Single().Id;
+        var catalog=new FaceCatalogRepository(db);catalog.SetFolderEnabled(owner,root,true);
+        using(var c=db.OpenConnection())using(var cmd=c.CreateCommand())
+        {
+            cmd.CommandText="""
+                INSERT INTO images(id,folder_id,local_path,canonical_path,file_name,extension,
+                    file_size,modified_utc_ticks,width,height,thumbnail_path,indexed_utc)
+                VALUES(1,$owner,$path,$path,'1.jpg','.jpg',1,1,100,100,'','now')
+                """;
+            cmd.Parameters.AddWithValue("$owner",owner);
+            cmd.Parameters.AddWithValue("$path",Path.Combine(root,"1.jpg"));cmd.ExecuteNonQuery();
+        }
+        var journal=new DurablePackageJournal(db);
+        var request=DateTime.UtcNow.AddSeconds(-1).ToString("O");
+        var recipe=new FaceAnalysisScheduler.Recipe(null,false,catalog.ReadPolicy().Revision,true,new[]{1L},request,true);
+        journal.Put("face:analysis:menu",FaceAnalysisScheduler.RecipeType,System.Text.Json.JsonSerializer.Serialize(recipe),
+            SchedulerPriority.ManualAction,SchedulerWorkKind.CatalogScan);
+        Check(journal.OpenFaceReviewRequests().Single().Key=="face:analysis:menu","Queued work visible without a second task");
+        var vector=Enumerable.Repeat(1f/16,256).ToArray();
+        Check(catalog.TryComplete(catalog.TryBegin(1,request,true)!,"test",new byte[32],
+            new[]{new FaceCatalogRepository.Observation(.1,.1,.3,.3,.9,vector)}),"Open face result");
+        journal.SetState("face:analysis:menu","completed",1);
+        Check(journal.OpenFaceReviewRequests().Single().State=="completed"&&
+            journal.FaceReviewRequestCounts("face:analysis:menu")==(1,1),"Completed work remains while decisions are open");
+        var ops=new FacePersonOperations(db);var face=ops.ImageFaces(1).Single();
+        await using var scheduler=new PCasaScheduler();scheduler.EnableDurablePackages(db);
+        var followUpStarted=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int decisions=0;
+        try
+        {
+            var receipt=FaceDecisionCommitter.CommitForReviewAsync(scheduler,db,(writer,token)=>
+            {
+                Interlocked.Increment(ref decisions);
+                writer.Ignore(new[]{new FacePersonOperations.Selection(face.Id,face.PersonId,face.State)},token);
+            },token=>{followUpStarted.TrySetResult();release.Task.Wait(token);});
+            await followUpStarted.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            await receipt.WaitAsync(TimeSpan.FromSeconds(15));
+            Check(decisions==1&&!release.Task.IsCompleted&&journal.OpenFaceReviewRequests().Count==0,
+                "UI acknowledges one committed decision before follow-up; completed review disappears");
+        }
+        finally{release.TrySetResult();}
     }
 
     private sealed class Fake:IFaceInference

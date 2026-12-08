@@ -243,6 +243,77 @@ public sealed class DurablePackageJournal
         return results;
     }
 
+    public string? FaceReviewRequestState(string key)
+    {
+        using var db=_database.OpenConnection();using var cmd=db.CreateCommand();
+        cmd.CommandText="SELECT state FROM scheduler_packages WHERE package_key=$key AND package_type='face-analysis-v1'";
+        cmd.Parameters.AddWithValue("$key",key);
+        return cmd.ExecuteScalar() as string;
+    }
+
+    public (int Analyzed,int OpenFaces) FaceReviewRequestCounts(string key)
+    {
+        using var db=_database.OpenConnection();using var cmd=db.CreateCommand();
+        cmd.CommandText="""
+            WITH scope AS (
+                SELECT a.image_id FROM scheduler_packages q
+                JOIN json_each(q.payload_json,'$.Images') j
+                JOIN face_analysis a ON a.image_id=j.value
+                WHERE q.package_key=$key AND q.package_type='face-analysis-v1'
+                  AND a.completed_utc>=json_extract(q.payload_json,'$.RequestedUtc')
+                  AND NOT EXISTS(SELECT 1 FROM face_reanalysis rr WHERE rr.image_id=a.image_id)
+            )
+            SELECT (SELECT COUNT(*) FROM scope),
+                   (SELECT COUNT(*) FROM scope s JOIN face_observations f ON f.image_id=s.image_id
+                    LEFT JOIN face_people p ON p.id=f.person_id
+                    WHERE f.assignment_state!=3 AND (f.assignment_state=0 OR (p.id IS NOT NULL AND p.tag_key IS NULL))
+                      AND NOT EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=f.person_id));
+            """;
+        cmd.Parameters.AddWithValue("$key",key);
+        using var rows=cmd.ExecuteReader();
+        return rows.Read()?(rows.GetInt32(0),rows.GetInt32(1)):(0,0);
+    }
+
+    // The face work menu is a read-only projection of the SAME journal.
+    // Completed requests remain accessible only while current observations
+    // still require a decision. No arbitrary recent-history cutoff.
+    public IReadOnlyList<DurablePackageRecord> OpenFaceReviewRequests()
+    {
+        using var db=_database.OpenConnection();
+        using var cmd=db.CreateCommand();
+        cmd.CommandText="""
+            WITH requests AS (
+                SELECT * FROM scheduler_packages
+                WHERE package_type='face-analysis-v1'
+                  AND state IN ('queued','running','deferred','paused','completed')
+                  AND json_type(CASE WHEN json_valid(payload_json) THEN payload_json ELSE '{}' END,'$.Images')='array'
+                  AND json_extract(CASE WHEN json_valid(payload_json) THEN payload_json ELSE '{}' END,'$.RequestedUtc') IS NOT NULL
+            )
+            SELECT package_key,package_type,payload_json,priority,work_kind,
+                   sequence,completed_steps,state,error,COALESCE(queue_order,CASE WHEN priority=0 THEN -sequence ELSE sequence END)
+            FROM requests q
+            WHERE state!='completed' OR EXISTS(
+                SELECT 1 FROM json_each(q.payload_json,'$.Images') j
+                JOIN face_analysis a ON a.image_id=j.value
+                JOIN face_observations f ON f.image_id=a.image_id
+                LEFT JOIN face_people p ON p.id=f.person_id
+                WHERE a.completed_utc>=json_extract(q.payload_json,'$.RequestedUtc')
+                  AND f.assignment_state!=3 AND (f.assignment_state=0 OR (p.id IS NOT NULL AND p.tag_key IS NULL))
+                  AND NOT EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=f.person_id)
+                  AND NOT EXISTS(SELECT 1 FROM face_reanalysis rr WHERE rr.image_id=f.image_id))
+            ORDER BY CASE WHEN state='completed' THEN 1 ELSE 0 END,
+                     CASE WHEN state='completed' THEN -sequence ELSE COALESCE(queue_order,-sequence) END,sequence;
+            """;
+        using var reader=cmd.ExecuteReader();
+        var rows=new List<DurablePackageRecord>();
+        while(reader.Read())
+            rows.Add(new DurablePackageRecord(reader.GetString(0),reader.GetString(1),reader.GetString(2),
+                (SchedulerPriority)reader.GetInt32(3),(SchedulerWorkKind)reader.GetInt32(4),
+                reader.GetInt64(5),reader.GetInt32(6),reader.GetString(7),
+                reader.IsDBNull(8)?null:reader.GetString(8)){QueueOrder=reader.GetInt64(9)});
+        return rows;
+    }
+
     // Recent completion is optional presentation history, never a replay
     // source. Old records are not deleted to support diagnostics.
     public IReadOnlyList<DurablePackageRecord> RecentCompleted(int limit = 80)

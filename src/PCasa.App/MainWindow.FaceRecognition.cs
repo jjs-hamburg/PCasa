@@ -67,6 +67,7 @@ public partial class MainWindow
                 _appearance.FaceRecognitionEnabled=false;SaveAppearance();
                 SyncGalleryAttributeFilterUi();
                 if(_manualFaceReviewImages is not null)await CloseManualFaceReviewAsync();
+                _manualReviewBookmarks.Clear();_manualRequestKeys.Clear();
                 if(IsFaceAttribute(_appearance.GalleryAttributeFilter))
                 {
                     _appearance.GalleryAttributeFilter="None";_appearance.GalleryAttributeFilterInverted=false;SaveAppearance();
@@ -266,53 +267,44 @@ public partial class MainWindow
 
     private async Task RecognizeSelectedFacesAsync(long[] images)
     {
-        if(_shutdownStarted||!FaceRecognitionEnabled||!_faceRuntimeAvailable||_manualFaceMutating)return;
-        HashSet<long>? session=null;
-        string? analysisKey=null;
-        // The review and the durable recipe share the same admission
-        // timestamp. An old observation may not enter the new review.
+        if(_shutdownStarted||!FaceRecognitionEnabled||!_faceRuntimeAvailable||_manualFaceMutating||images.Length==0)return;
+        // Preserve the previous work area's scope before admitting another
+        // independent request. Hiding it never cancels its scheduler owner.
+        if(_manualFaceReviewImages is not null)await CloseManualFaceReviewAsync();
+        if(_shutdownStarted||!FaceRecognitionEnabled||_manualFaceMutating)return;
         var requestedUtc=DateTime.UtcNow.ToString("O");
+        var session=images.ToHashSet();
         Interlocked.Increment(ref _faceAnalysisAdmissions);
         try
         {
-            // Admit P0 before awaiting any gallery/query/preview presentation.
-            // Existing scheduler owns preemption and the durable recipe identity.
             var analysis=Task.Run(()=>!FaceRecognitionEnabled?Task.CompletedTask:_faceJobs.EnqueueSelectedAsync(images,accepted:(key,completion)=>
             {
-                analysisKey=key;
                 _=Dispatcher.BeginInvoke(new Action(()=>
                 {
-                    if(ReferenceEquals(session,_manualAnalysisScope)||_manualReviewMinimumCompletedUtc==requestedUtc)
+                    if(!FaceRecognitionEnabled||_shutdownStarted)return;
+                    _manualRequestKeys[requestedUtc]=key;
+                    if(_manualReviewMinimumCompletedUtc==requestedUtc)
                         _manualAnalysisKey=key;
                     ObserveFacePresentation(key,completion,null);
                 }));
             },allowDisabledFolder:true,requestedUtc:requestedUtc));
             if(!_viewerOpen&&!_manualFaceMutating)
-            {
-                session=images.ToHashSet();
-                _manualAnalysisScope=session;
-                _manualAnalysisKey=analysisKey;
                 await OpenManualFaceWorkspaceAsync(session,minimumCompletedUtc:requestedUtc,analysisCompletion:analysis);
-            }
             await analysis;
-            if(session is not null&&(ReferenceEquals(session,_manualAnalysisScope)||_manualReviewMinimumCompletedUtc==requestedUtc))
+            if(_shutdownStarted)return;
+            if(_manualReviewMinimumCompletedUtc==requestedUtc&&ReferenceEquals(_manualReviewAnalysisCompletion,analysis)&&
+                _manualFaceReviewImages is { } currentScope)
             {
-                _manualAnalysisKey=analysisKey;
                 ManualProgressTick(null,EventArgs.Empty);
                 _manualProgressTimer?.Stop();
-                _manualAnalysisScope=null;
-            }
-            if(_shutdownStarted)return;
-            await RefreshFaceBadgesAsync();
-            if(session is not null&&_manualReviewMinimumCompletedUtc==requestedUtc&&_manualFaceReviewImages is { } currentScope)
-            {
                 var finalRead=await RefreshManualFaceReviewAsync();
                 if(CanAutoCloseManualFaceReview(currentScope,finalRead))
                     await CloseManualFaceReviewAsync();
             }
-            else await ApplyTagFilterAsync(preserveFaceAnchor:true);
+            else if(_manualFaceReviewImages is null)await ApplyTagFilterAsync(preserveFaceAnchor:true);
+            await RefreshFaceBadgesAsync();
             if(_peopleRegister is not null)await _peopleRegister.RefreshAsync();
-            if(_sidebarMode=="Tags")await RefreshTagSidebarAsync();
+            if(_sidebarMode=="Tags"&&_manualFaceReviewImages is null)await RefreshTagSidebarAsync();
         }
         catch(OperationCanceledException){}
         catch(Exception ex)
@@ -323,12 +315,11 @@ public partial class MainWindow
         finally
         {
             Interlocked.Decrement(ref _faceAnalysisAdmissions);
-            // Accepted tag writes outlive the review, not a new grouping job.
             if(!_shutdownStarted)SchedulePersonGroupFollowUp();
-            if(session is not null&&(ReferenceEquals(session,_manualAnalysisScope)||_manualReviewMinimumCompletedUtc==requestedUtc))
+            if(_manualReviewMinimumCompletedUtc==requestedUtc)
             {
                 ManualProgressTick(null,EventArgs.Empty);
-                _manualProgressTimer?.Stop();_manualAnalysisScope=null;
+                _manualProgressTimer?.Stop();
             }
         }
     }
@@ -365,6 +356,20 @@ public partial class MainWindow
                 EndVisibleManualOperation(key);
                 if(!_shutdownStarted)
                 {
+                    if(_manualAnalysisKey==key&&_manualFaceReviewImages is { } scope&&
+                        (_manualReviewAnalysisCompletion is null||ReferenceEquals(_manualReviewAnalysisCompletion,completion)))
+                    {
+                        // Restored and retried requests finish through this
+                        // same observer, not through a duplicate UI job.
+                        _manualReviewAnalysisCompletion=completion;
+                        ManualProgressTick(null,EventArgs.Empty);
+                        _manualProgressTimer?.Stop();
+                        if(!_manualFaceMutating)
+                        {
+                            var finalRead=await RefreshManualFaceReviewAsync();
+                            if(CanAutoCloseManualFaceReview(scope,finalRead))await CloseManualFaceReviewAsync();
+                        }
+                    }
                     await RefreshFaceBadgesAsync();
                     SchedulePersonGroupFollowUp();
                 }
