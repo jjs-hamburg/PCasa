@@ -1588,21 +1588,21 @@ internal static class Program
                 ?? throw new Exception("Separate red circled clear button is missing.");
             var attributeSelector = window.FindName("GalleryAttributeFilterSelectorButton") as Button
                 ?? throw new Exception("Property filter selection is missing.");
-            // Alpha.139: verify all four sections, including the exact
-            // separator positions and order, not merely the set of commands.
+            // Alpha.145: verify the exact view-only filter layout. Face
+            // review commands now belong to the separate root menu.
             var expectedFilterLayout = new[] { "None", "VideoPhotos", "Video", "|",
                 "Gps", "Tags", "Raw", "Date", "People", "|",
-                "Faces", "FacesUnknown", "FacesPending", "FacesIgnored", "ResumeFaces", "|", "ImportError" };
+                "Faces", "|", "ImportError" };
             var actualFilterLayout = attributeSelector.ContextMenu?.Items.Cast<object>()
                 .Select(item => item is Separator ? "|" : item is MenuItem menu ? menu.Tag as string : null)
                 .ToArray() ?? Array.Empty<string?>();
             var filterItems = attributeSelector.ContextMenu?.Items.OfType<MenuItem>().ToArray() ?? Array.Empty<MenuItem>();
             if (!actualFilterLayout.SequenceEqual(expectedFilterLayout) ||
-                filterItems.Where(item => !Equals(item.Tag, "ResumeFaces")).Any(item => !item.IsCheckable) ||
-                filterItems.Single(item => Equals(item.Tag, "ResumeFaces")) is not { IsEnabled: false, IsCheckable: false } ||
+                filterItems.Any(item => !item.IsCheckable) ||
+                filterItems.Single(item => Equals(item.Tag, "Faces")) is not { IsChecked: false, Visibility: Visibility.Visible } ||
                 attributeInvert.IsEnabled || attributeClear.IsEnabled ||
                 attributeLabel.Text != "Filter")
-                throw new Exception("Property filter initial state, face-status filters and resume action are incorrect.");
+                throw new Exception("View-only property filter layout or initial state is incorrect.");
             var navigationBar = window.FindName("GalleryNavigationBar") as Border
                 ?? throw new Exception("Navigation bar must be outside the scrollable gallery.");
             var navigationNames = new[] { "FolderStart", "FolderEnd",
