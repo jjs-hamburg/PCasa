@@ -403,8 +403,9 @@ internal static class GalleryFileOperationFlow
             if (knownImages.Count == 0)
                 throw new Exception("Drag lookup index was not published with gallery.");
             var knownImageId = (long)knownImages.Keys.Cast<object>().First();
+            // Reflection does not supply optional C# parameters automatically.
             var immediateDrag = (string[]?)prepareDrag.Invoke(window,
-                [new long[] { knownImageId }]);
+                [new long[] { knownImageId }, null]);
             if (immediateDrag is not { Length: 1 } ||
                 !Path.IsPathFullyQualified(immediateDrag[0]))
                 throw new Exception("Indexed gallery image could not start native FileDrop synchronously.");
