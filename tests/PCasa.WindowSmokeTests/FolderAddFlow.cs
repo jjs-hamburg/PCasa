@@ -466,6 +466,12 @@ internal static class FolderAddFlow
             window = null;
             Console.WriteLine("DIAG: First WPF window fully closed.");
 
+            // Monitoring is mandatory (BackgroundScanSettings.Load ignores
+            // the obsolete disabled preference). Create the missed photo only
+            // while NO application window/watcher is alive, not after restart.
+            var missedPhoto = Path.Combine(initialRoot, "previously-unseen.jpg");
+            WriteJpeg(missedPhoto);
+
             // Re-open PCasa with a second persisted, unfinished user selection.
             // No watcher event or in-memory task survives. Startup must
             // independently find and execute the one durable queued request.
@@ -545,13 +551,9 @@ internal static class FolderAddFlow
                 "Existing thumbnails vanished while another folder's scan was blocked.");
             Console.WriteLine("PASS: Existing thumbnails stay accessible while a separate pending root is blocked.");
 
-            // A previously unseen file created while monitoring is disabled
-            // requires root reconciliation, but NOT ahead of an unfinished
-            // durable first import on another root. The old startup sweep
-            // scanned thousands of already indexed images first.
-            var missedPhoto = Path.Combine(initialRoot, "previously-unseen.jpg");
-            WriteJpeg(missedPhoto);
-            new BackgroundScanSettings { Enabled = true }.Save();
+            // The missed file was created with the app actually closed.
+            // Attaching the watcher must not scan it ahead of an unfinished
+            // durable first import on another root.
             try
             {
                 var monitorFlags = BindingFlags.Instance | BindingFlags.NonPublic;

@@ -136,6 +136,45 @@ try
             throw new Exception("Portable scheduler did not preserve LIFO and durable completion.");
     }
 
+    // A watcher refresh is technical source I/O, not an inventory or a
+    // mutation. A queued catalog job behind a blocked first import must
+    // not prevent watcher attachment on another monitored root.
+    await using (var scheduler = new PCasaScheduler())
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var first = scheduler.EnqueueAsync("test:monitor-held-import",
+            SchedulerPriority.ManualAction, async token =>
+            {
+                entered.TrySetResult();
+                await release.Task.WaitAsync(token);
+            }, workKind: SchedulerWorkKind.InitialImport);
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            var write = scheduler.EnqueueAsync("test:monitor-queued-catalog",
+                SchedulerPriority.Background, _ => Task.CompletedTask,
+                workKind: SchedulerWorkKind.Catalog);
+            Task probe;
+            using(scheduler.BeginNativeDragInteraction())
+            {
+                probe = scheduler.EnqueueAsync("test:monitor-probe",
+                    SchedulerPriority.Background, _ => Task.CompletedTask,
+                    workKind: SchedulerWorkKind.MonitorProbe);
+                // Admission is synchronous for independent reads. The
+                // foreground hold must leave this probe queued.
+                if (scheduler.Snapshot().Single(x=>x.Key=="test:monitor-probe").State != SchedulerJobState.Queued)
+                    throw new Exception("Monitor probe ignored the native drag hold.");
+            }
+            await probe.WaitAsync(TimeSpan.FromSeconds(10));
+            if (first.IsCompleted || write.IsCompleted)
+                throw new Exception("Monitor probe admitted a second catalog owner or completed the blocked import.");
+            release.TrySetResult();
+            await Task.WhenAll(first,write).WaitAsync(TimeSpan.FromSeconds(10));
+        }
+        finally { release.TrySetResult(); }
+    }
+
     var dateImage = new BrowseThumbnailIndexEntry(1, 1, 96, "", 0, 0, 1, 1,
         TakenUtcTicks: new DateTime(1985, 12, 31, 23, 59, 59).Ticks,
         CreatedUtcTicks: new DateTime(2026, 1, 1).Ticks);

@@ -9,7 +9,7 @@ namespace PCasa.App.Services;
 // until independent read admission is extracted from this service.
 public enum SchedulerPriority { ManualAction = 0, Interactive = 1, UserAction = 2, Background = 3, Idle = 4 }
 public enum SchedulerJobState { Queued, Running, YieldRequested, Completed, Canceled, Failed }
-public enum SchedulerWorkKind { Catalog, CatalogScan, CatalogRead, ViewerRead, ThumbnailRead, SourceProbe, InitialImport, DatabaseBackup, BrowseRead, FacePreviewRead }
+public enum SchedulerWorkKind { Catalog, CatalogScan, CatalogRead, ViewerRead, ThumbnailRead, SourceProbe, InitialImport, DatabaseBackup, BrowseRead, FacePreviewRead, MonitorProbe }
 
 public sealed record SchedulerJobSnapshot(
     long Id, string Key, SchedulerPriority Priority, SchedulerJobState State,
@@ -299,6 +299,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
         {
             if (_externalEditInteractionCount == 0) return;
             if (--_externalEditInteractionCount != 0) return;
+            DispatchIndependentReadsUnsafe();
             SignalController();
         }
     }
@@ -320,6 +321,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
         {
             if (_nativeDragInteractionCount == 0) return;
             if (--_nativeDragInteractionCount != 0) return;
+            DispatchIndependentReadsUnsafe();
             SignalController();
         }
     }
@@ -895,21 +897,25 @@ public sealed class PCasaScheduler : IAsyncDisposable
     // Called only under _gate. Read executors share lifetime/cancellation
     // bookkeeping with the coordinator, but admission is driven by read
     // capacity, not by logical job rank or the SQLite journal probe.
-    // SourceProbe is deliberately excluded: some existing callers perform
-    // actual filesystem mutations using that kind.
+    // General SourceProbe is deliberately excluded: some existing callers
+    // perform filesystem mutations. Only MonitorProbe (availability/watcher
+    // attachment, no inventory) can use independent admission on the same
+    // bounded source executor, while retaining foreground interaction holds.
     private void DispatchIndependentReadsUnsafe()
     {
         if (_disposed || _gracefulShutdownRequested || _shutdown.IsCancellationRequested)
             return;
         foreach (var executor in new[] { ExecutorGalleryRead, ExecutorThumbnail,
-                     ExecutorViewer, ExecutorCatalogRead, ExecutorInteractiveSourceProbe })
+                     ExecutorViewer, ExecutorCatalogRead, ExecutorInteractiveSourceProbe, ExecutorSourceProbe })
         {
             while (_runningWork.Count(work => work.ExecutionClass == executor) <
                    ReadCapacity[executor])
             {
                 var next = _pending.Where(item =>
                         IsIndependentReadItem(item) &&
-                        ExecutorFor(item.Priority, item.Kind) == executor)
+                        ExecutorFor(item.Priority, item.Kind) == executor &&
+                        (item.Kind != SchedulerWorkKind.MonitorProbe ||
+                            (!item.Paused && !IsBlockedByInteraction(item))))
                     .OrderByDescending(HasRunningParent)
                     .ThenBy(item => item.Priority)
                     .ThenBy(item => item.QueueOrder)
@@ -1207,6 +1213,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
             SchedulerWorkKind.BrowseRead => ExecutorGalleryRead,
             SchedulerWorkKind.CatalogRead => ExecutorCatalogRead,
             SchedulerWorkKind.FacePreviewRead => ExecutorInteractiveSourceProbe,
+            SchedulerWorkKind.MonitorProbe => ExecutorSourceProbe,
             SchedulerWorkKind.ThumbnailRead => ExecutorThumbnail,
             SchedulerWorkKind.SourceProbe => priority switch
             {
@@ -1228,7 +1235,8 @@ public sealed class PCasaScheduler : IAsyncDisposable
     {
         var bulk = IsBulkWork(item) ||
             (item.Kind == SchedulerWorkKind.SourceProbe &&
-             item.Priority >= SchedulerPriority.UserAction);
+             item.Priority >= SchedulerPriority.UserAction) ||
+            item.Kind == SchedulerWorkKind.MonitorProbe;
         return (_nativeDragInteractionCount > 0 && bulk) ||
                (_externalEditInteractionCount > 0 &&
                 (bulk || (item.Kind == SchedulerWorkKind.CatalogScan &&
@@ -1779,7 +1787,8 @@ public sealed class PCasaScheduler : IAsyncDisposable
 
     private static bool IsIndependentRead(SchedulerWorkKind kind) =>
         kind is SchedulerWorkKind.BrowseRead or SchedulerWorkKind.ThumbnailRead or
-            SchedulerWorkKind.ViewerRead or SchedulerWorkKind.CatalogRead or SchedulerWorkKind.FacePreviewRead;
+            SchedulerWorkKind.ViewerRead or SchedulerWorkKind.CatalogRead or SchedulerWorkKind.FacePreviewRead or
+            SchedulerWorkKind.MonitorProbe;
 
     private static bool IsIndependentReadItem(WorkItem item) =>
         IsIndependentRead(item.Kind);
@@ -1958,6 +1967,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
                 lock (_gate)
                 {
                     var executorWasInteractiveProbe=item.ExecutionClass==ExecutorInteractiveSourceProbe;
+                    var executorWasSourceProbe=item.ExecutionClass==ExecutorSourceProbe;
                     _runningWork.Remove(item);
                     item.YieldSource = null;
                     item.ExecutionClass = -1;
@@ -1982,9 +1992,9 @@ public sealed class PCasaScheduler : IAsyncDisposable
                             item.Completion.TrySetCanceled();
                         }
                     }
-                    if (IsIndependentReadItem(item)||executorWasInteractiveProbe)
+                    if (IsIndependentReadItem(item)||executorWasInteractiveProbe||executorWasSourceProbe)
                         DispatchIndependentReadsUnsafe();
-                    if (!IsIndependentReadItem(item)||executorWasInteractiveProbe)
+                    if (!IsIndependentReadItem(item)||executorWasInteractiveProbe||executorWasSourceProbe)
                         WakePendingWorkersUnsafe();
                 }
                 if (interrupted) PublishState(item);

@@ -366,7 +366,7 @@ public partial class MainWindow
                         .Select(folder => folder.Id).ToArray();
                     return (roots, states, rules, includedRules, reconnected);
                 }, cancellationToken: _backgroundLifetime?.Token ?? default,
-                workKind: SchedulerWorkKind.SourceProbe);
+                workKind: SchedulerWorkKind.MonitorProbe);
 
             if (_backgroundMonitorClosing || Dispatcher.HasShutdownStarted)
                 return;
@@ -484,7 +484,7 @@ public partial class MainWindow
                 _backgroundOfflineRootPaths = offlineRoots;
                 // Probe offline roots frequently but leave healthy roots at
                 // the lower-overhead normal cadence. Both checks run on the
-                // existing scheduler's SourceProbe lane, never on Dispatcher.
+                // existing scheduler's bounded source lane, never on Dispatcher.
                 if (_backgroundMonitorRefreshTimer is not null)
                     _backgroundMonitorRefreshTimer.Interval =
                         TimeSpan.FromSeconds(offlineRoots.Length > 0 ? 10 : 30);
