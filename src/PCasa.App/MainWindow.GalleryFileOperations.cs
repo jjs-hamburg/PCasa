@@ -106,13 +106,13 @@ public partial class MainWindow
     // Called SYNCHRONOUSLY from MouseMove. A native OLE drag can only start
     // while the initiating mouse button remains pressed. Waiting for SQLite
     // here silently loses the gesture, even if the read later succeeds.
-    private string[]? PreparedDragFilesOrQueueLookup(long[] selectedIds)
+    private string[]? PreparedDragFilesOrQueueLookup(long[] selectedIds,Func<bool>? stillSelected=null)
     {
         var pending = SelectedGalleryPathsAsync(selectedIds);
         if (!pending.IsCompletedSuccessfully)
         {
             StatusText.Text = "Bildpfade werden vorbereitet – anschließend erneut ziehen";
-            _ = CompleteDeferredDragLookupAsync(pending, selectedIds);
+            _ = CompleteDeferredDragLookupAsync(pending, selectedIds,stillSelected);
             return null;
         }
         var paths = pending.GetAwaiter().GetResult();
@@ -125,13 +125,13 @@ public partial class MainWindow
     }
 
     private async Task CompleteDeferredDragLookupAsync(
-        Task<string[]> pending, long[] selectedIds)
+        Task<string[]> pending, long[] selectedIds,Func<bool>? stillSelected)
     {
         try
         {
             var paths = await pending;
             if (Dispatcher.HasShutdownStarted ||
-                !_selectedImageIds.SetEquals(selectedIds)) return;
+                !(stillSelected?.Invoke()??_selectedImageIds.SetEquals(selectedIds))) return;
             StatusText.Text = paths.Length == selectedIds.Length
                 ? "Bildpfade vorbereitet – jetzt erneut ziehen"
                 : "Nicht alle ausgewählten Dateien sind im Katalog vorhanden";

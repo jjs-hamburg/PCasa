@@ -86,8 +86,20 @@ internal static class ManualFaceReviewFlow
             finally{inlineHost.Children.Remove(inline);}
             if(!fileSelection.SetEquals(new[]{42L}))
                 throw new Exception("Selecting faces populated the global file selection.");
-            if(blocked.GetValue(main) is not true||surface.FileDragAllowed?.Invoke()!=false)
-                throw new Exception("Manual face workspace did not block native file gestures.");
+            if(blocked.GetValue(main) is not true||surface.FileDragAllowed?.Invoke()!=true)
+                throw new Exception("Manual face workspace must allow only its copy-drag exception.");
+            var dragSelection=type.GetMethod("ManualReviewDragSelection",flags)!;
+            if(((long[])dragSelection.Invoke(main,new object[]{42L})!).Length!=0||
+                !((long[])dragSelection.Invoke(main,new object[]{rows[0].Face.ImageId})!).SequenceEqual(new[]{rows[0].Face.ImageId}))
+                throw new Exception("Review drag leaked global file selection or out-of-scope photos.");
+            var cropClick=type.GetMethod("SelectManualReviewCrop",flags)!;
+            cropClick.Invoke(main,new object[]{rows[0],System.Windows.Input.ModifierKeys.None});
+            if(list.SelectedItems.Count!=1||!list.SelectedItems.Contains(rows[1]))
+                throw new Exception("Re-click must deselect only the clicked face.");
+            cropClick.Invoke(main,new object[]{rows[1],System.Windows.Input.ModifierKeys.None});
+            if(list.SelectedItems.Count!=0||((IReadOnlySet<long>)type.GetMethod("ManualReviewPhotoHighlights",flags)!.Invoke(main,null)!).Count!=0)
+                throw new Exception("Last crop deselection must clear highlights.");
+            list.SelectedItems.Add(rows[0]);list.SelectedItems.Add(rows[1]);
             var before=scheduler.Snapshot().Where(j=>j.Key.StartsWith("gallery:file-transfer:")||
                 j.Key.StartsWith("gallery:delete:")).Select(j=>j.Key).ToHashSet();
             // The same live entry point used by real Drop, Paste and Duplicate

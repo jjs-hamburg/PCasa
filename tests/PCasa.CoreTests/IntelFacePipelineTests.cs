@@ -54,6 +54,25 @@ internal static class IntelFacePipelineTests
         var corroborated=new IntelFacePipeline(weak).Analyze(wide,800,600,detailed:true);
         if(corroborated.Observations.Count!=1||Math.Abs(corroborated.Observations[0].X-200.0/800)>.0001)
             throw new Exception("A weak fine-scale detection must be corroborated by another tile; an isolated weak candidate must not be published.");
+        var edge=new VerificationStub(true);
+        var central=new VerificationStub(false);
+        var photo=new byte[300*300*3];
+        if(new IntelFacePipeline(edge).Analyze(photo,300,300,detailed:true).Observations.Count!=1||edge.Calls!=2||
+           new IntelFacePipeline(central).Analyze(photo,300,300,detailed:true).Observations.Count!=0||central.Calls!=2)
+            throw new Exception("R7 must protect a strong plausible actual-edge face, not an unconfirmed central candidate.");
+    }
+
+    private sealed class VerificationStub(bool edge):IIntelFaceTensors
+    {
+        public int Calls;
+        public float[] Detect(float[] input)
+        {
+            var output=new float[1400];output[0]=-1;
+            if(++Calls==1)PutDetection(output,0,.95f,edge?0:.3,.3,.2,.2);
+            return output;
+        }
+        public float[] Landmarks(float[] input)=>new Stub().Landmarks(input);
+        public float[] Embed(float[] input){var output=new float[256];output[0]=1;return output;}
     }
 
     private static void PutDetection(float[] output,int index,float score,double x,double y,double w,double h)
@@ -107,6 +126,9 @@ internal static class IntelFacePipelineTests
             }
             if(call==13)
                 PutDetection(output,0,.55f,(400-1000.0/3)/300,100.0/300,50.0/300,60.0/300);
+            // R7 performs one verification crop of side 2.2 * 60 = 132.
+            if(call==23)
+                PutDetection(output,0,.9f,.5-25.0/132,.5-30.0/132,50.0/132,60.0/132);
             return output;
         }
         public float[] Landmarks(float[] input)=>new Stub().Landmarks(input);

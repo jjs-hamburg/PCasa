@@ -655,13 +655,21 @@ public partial class MainWindow
             {
                 if(!ReferenceEquals(scope,_manualFaceReviewImages)||_manualFaceMutating||
                     !ManualFaceReviewList.Items.Contains(row))return;
-                bool alreadySelected=ManualFaceReviewList.SelectedItems.Contains(row);
-                ManualFaceReviewList.SelectFaceItem(row,modifiers);
-                // SelectionChanged reveals new selections. Re-clicking a
-                // selected tile may not add an item, so reveal it explicitly.
-                if(alreadySelected&&ManualFaceReviewList.SelectedItems.Contains(row))RevealManualFacePhoto(row);
+                SelectManualReviewCrop(row,modifiers);
             },()=>ReferenceEquals(scope,_manualFaceReviewImages)&&ReferenceEquals(tile.DataContext,row)&&!_manualFaceMutating,
             captureHost:ManualFaceReviewList,inlineHost:MainLayout);
+    }
+
+    private void SelectManualReviewCrop(ManualFaceReviewRow row,ModifierKeys modifiers)
+    {
+        if(modifiers==ModifierKeys.None&&ManualFaceReviewList.SelectedItems.Contains(row))
+        {
+            // Only the clicked crop is deselected; the final deselection restores
+            // the complete upper bounds without changing the explicit photo filter.
+            ManualFaceReviewList.SelectedItems.Remove(row);
+            return;
+        }
+        ManualFaceReviewList.SelectFaceItem(row,modifiers);
     }
 
     private async void ManualFaceConfirm_Click(object sender,RoutedEventArgs e)

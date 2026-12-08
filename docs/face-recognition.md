@@ -323,3 +323,20 @@ No periodic database scan, extra source read, or secondary scheduler.
 The open person picker remains a snapshot until its normal page reload.
 
 First practical test release: [Alpha.85 installation and test guide](alpha85-test.md).
+
+
+## Alpha.144: R7 Combined manual detection
+
+The separate FaceLab R7 ran eight variants on 85 image files (84 distinct),
+with 255 matching frozen reference results and 85 installed Alpha.143 controls.
+R7 Combined retained 550 candidates versus 755 in Alpha.143; these are
+candidate counts, not a fully annotated accuracy or recall measurement.
+The two class photos retained 58 and 49 detections. R7 Combined is intentionally
+ported to explicit detailed analysis only, with the same model, preprocessing,
+candidate order, adaptive fine-tile rule, fragment filter, verification crop,
+R4/R7 evidence protection and two final deduplication passes. Verification
+regions never count as original-region corroboration. No model-key change,
+migration, automatic catalog reanalysis or identity matching change.
+The private photo corpus and per-image reference hashes remain outside GitHub.
+Native output parity of the production port must be checked on the same local
+corpus; synthetic tests alone cannot establish real-photo accuracy.

@@ -86,9 +86,41 @@ public partial class MainWindow
             HighlightDropFolder(null);
     }
 
+    private bool CanCopyManualReviewPhotos=>_manualFaceReviewImages is not null&&!_manualFaceMutating&&!_viewerOpen&&!_shutdownStarted;
+    private long[] ManualReviewDragSelection(long imageId)
+    {
+        if(!CanCopyManualReviewPhotos||!_manualFaceReviewImages!.Contains(imageId)||!_manualRowsByPhoto.ContainsKey(imageId))return [];
+        // Never derive file selection from lower face highlights. An explicit
+        // upper multi-selection is used only if it includes the dragged photo.
+        return _manualPhotoSelection.Contains(imageId)?_manualPhotoSelection.Where(id=>_manualFaceReviewImages.Contains(id)&&_manualRowsByPhoto.ContainsKey(id)).ToArray():new[]{imageId};
+    }
+
+    private void CopyManualReviewPhotosToShell(long imageId)
+    {
+        var scope=_manualFaceReviewImages;
+        var ids=ManualReviewDragSelection(imageId);
+        if(ids.Length==0)return;
+        using var foregroundDrag=_scheduler.BeginNativeDragInteraction();
+        try
+        {
+            var files=PreparedDragFilesOrQueueLookup(ids,()=>ReferenceEquals(scope,_manualFaceReviewImages)&&ManualReviewDragSelection(imageId).ToHashSet().SetEquals(ids));
+            if(files is null||files.Length==0||Dispatcher.HasShutdownStarted||!ReferenceEquals(scope,_manualFaceReviewImages)||
+                !ManualReviewDragSelection(imageId).ToHashSet().SetEquals(ids))return;
+            // Deliberately advertise only Copy: no move, no internal transfer
+            // marker, no catalog reconciliation and no global selection change.
+            DragDrop.DoDragDrop(BrowseSurface,new DataObject(DataFormats.FileDrop,files),DragDropEffects.Copy);
+        }
+        catch(Exception ex){PCasaDiagnostics.Write("Face.ReviewCopyDrag",ex);}
+    }
+
     private void BrowseSurface_ImagesDragRequested(object? sender,
         BrowseImageClickedEventArgs e)
     {
+        if(_manualFaceReviewImages is not null)
+        {
+            CopyManualReviewPhotosToShell(e.ImageId);
+            return;
+        }
         if (_viewerOpen || RejectFaceFileOperation("NativeDrag",e.ImageId.ToString()) ||
             !_selectedImageIds.Contains(e.ImageId)) return;
         var selected = _selectedImageIds.ToArray();

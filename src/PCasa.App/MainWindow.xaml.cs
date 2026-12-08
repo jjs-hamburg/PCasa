@@ -53,7 +53,7 @@ public partial class MainWindow : Window
         // The list-level hit test ignores group headers and scrollbars.
         ManualFaceReviewList.AddHandler(System.Windows.Input.Mouse.PreviewMouseDownEvent,
             new System.Windows.Input.MouseButtonEventHandler(ManualFaceTile_PreviewMouseLeftButtonDown),true);
-        BrowseSurface.FileDragAllowed = () => !FaceFileOperationsBlocked;
+        BrowseSurface.FileDragAllowed = () => !FaceFileOperationsBlocked || CanCopyManualReviewPhotos;
         BrowseSurface.FaceReviewClick=SelectFaceFromGalleryFrame;
         Closing += MainWindow_Closing;
 

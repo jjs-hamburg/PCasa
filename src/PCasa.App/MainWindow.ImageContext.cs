@@ -67,15 +67,14 @@ public partial class MainWindow
             // A photo may belong to a person via its metadata tag but
             // contain a detected face assigned to somebody else. Explicit
             // photo correction must not be restricted by the gallery filter.
-            var correction=new MenuItem{Header=UiLanguage.T("Gesichter korrigieren"),Visibility=Visibility.Collapsed};
-            correction.Click+=(_,_)=>_=CorrectGalleryFacesAsync(thumbnailIds,Array.Empty<long>());
-            menu.Items.Add(correction);
-            _=ShowAssignFaceActionAsync(menu,correction,thumbnailIds,Array.Empty<long>(),false,allPhotoFaces:true);
+            var sectionStart=new Separator{Visibility=Visibility.Collapsed};
+            menu.Items.Add(sectionStart);
+            int start=menu.Items.Count;
             var reanalyze=new MenuItem{Header=UiLanguage.T("Gesichter erkennen"),Visibility=Visibility.Collapsed};
             reanalyze.Click+=(_,_)=>_=RecognizeSelectedFacesAsync(thumbnailIds);
             menu.Items.Add(reanalyze);
             _=ShowReanalyzeFaceActionAsync(menu,reanalyze,thumbnailIds);
-            var assign=new MenuItem{Header=UiLanguage.T(_peopleWorkspace?"Person zuordnen":"Gesichter zuordnen"),Visibility=Visibility.Collapsed};
+            var assign=new MenuItem{Header=UiLanguage.T("Gesichter zuordnen"),Visibility=Visibility.Collapsed};
             var capturedPeople=_peopleWorkspace?_personFilterIds.ToArray():Array.Empty<long>();
             bool review=FaceReviewActive;
             if(_peopleWorkspace)
@@ -89,12 +88,27 @@ public partial class MainWindow
                 _=ShowResumeFaceActionAsync(menu,assign,thumbnailIds);
             }
             menu.Items.Add(assign);
+            var correction=new MenuItem{Header=UiLanguage.T("Gesichter korrigieren"),Visibility=Visibility.Collapsed};
+            correction.Click+=(_,_)=>_=CorrectGalleryFacesAsync(thumbnailIds,Array.Empty<long>());
+            menu.Items.Add(correction);
+            _=ShowAssignFaceActionAsync(menu,correction,thumbnailIds,Array.Empty<long>(),false,allPhotoFaces:true);
+            AddRemoveRecognitionAction(menu,thumbnailIds);
             var ignored=new MenuItem{Header=UiLanguage.T("Ignorierte Gesichter wiederherstellen"),
                 Visibility=Visibility.Collapsed};
             ignored.Click+=(_,_)=>_ = CorrectGalleryFacesAsync(thumbnailIds,Array.Empty<long>(),ignoredOnly:true);
             menu.Items.Add(ignored);
             _=ShowIgnoredFaceActionAsync(menu,ignored,thumbnailIds);
-            AddRemoveRecognitionAction(menu,thumbnailIds);
+            var sectionItems=menu.Items.Cast<object>().Skip(start).OfType<MenuItem>().ToArray();
+            var sectionEnd=new Separator{Visibility=Visibility.Collapsed};
+            menu.Items.Add(sectionEnd);
+            void UpdateSection()
+            {
+                var visibility=sectionItems.Any(item=>item.Visibility==Visibility.Visible)?Visibility.Visible:Visibility.Collapsed;
+                sectionStart.Visibility=sectionEnd.Visibility=visibility;
+            }
+            foreach(var item in sectionItems)item.IsVisibleChanged+=(_,_)=>UpdateSection();
+            menu.Opened+=(_,_)=>UpdateSection();
+            UpdateSection();
         }
         if (_displayedBrowseIndex.Any(image => selectedSet.Contains(image.ImageId) &&
                 FilenameCaptureDateWriter.Supports(image.FileName)))
