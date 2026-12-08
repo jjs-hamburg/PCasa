@@ -462,7 +462,7 @@ internal static class GalleryFileOperationFlow
                     job.State == SchedulerJobState.Running) == 2,
                     "Drag path lookup lanes did not block.");
                 var prepared = (string[]?)prepareDrag.Invoke(window,
-                    [new long[] { dragFallbackId, long.MaxValue }]);
+                    [new long[] { dragFallbackId, long.MaxValue }, null]);
                 if (prepared is not null)
                     throw new Exception("Uncached native drag tried to start before path lookup.");
                 var status = (TextBlock)window.FindName("StatusText");
