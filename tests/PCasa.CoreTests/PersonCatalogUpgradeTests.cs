@@ -118,10 +118,10 @@ internal static class PersonCatalogUpgradeTests
         var requested=DateTime.UtcNow.ToString("O");
         var recipe=new FaceAnalysisScheduler.Recipe(null,false,catalog.ReadPolicy().Revision,true,new[]{5L},requested,true,OwnedResults:true);
         var payload=System.Text.Json.JsonSerializer.Serialize(recipe);
-        var journal=new DurablePackageJournal(db);
-        journal.Put(requestKey,FaceAnalysisScheduler.RecipeType,payload,
+        var upgradeJournal=new DurablePackageJournal(db);
+        upgradeJournal.Put(requestKey,FaceAnalysisScheduler.RecipeType,payload,
             SchedulerPriority.ManualAction,SchedulerWorkKind.CatalogScan);
-        journal.Defer(requestKey,0,"SQLite Error 1: no such table: face_analysis_request");
+        upgradeJournal.Defer(requestKey,0,"SQLite Error 1: no such table: face_analysis_request");
         var previousFaces=ops.ImageFaces(1).Concat(ops.ImageFaces(2)).Select(f=>f.Id).ToArray();
         foreach(var (marker,drop) in new[]{
             ("catalog-schema-ready-v21:","DROP TABLE face_analysis_request; DROP TABLE face_request_results;"),
