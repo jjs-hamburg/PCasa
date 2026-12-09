@@ -720,10 +720,10 @@ internal static class ExternalEditSmokeFlow
             }
             try
             {
-                var export = Path.Combine(followupPano.Directory, "export.jpg");
-                WriteJpeg(export, 80, 64);
-                var baseBytes = File.ReadAllBytes(export);
-                var baseImage = CapturePanorama(export);
+                var panoramaFollowupExport = Path.Combine(followupPano.Directory, "export.jpg");
+                WriteJpeg(panoramaFollowupExport, 80, 64);
+                var baseBytes = File.ReadAllBytes(panoramaFollowupExport);
+                var baseImage = CapturePanorama(panoramaFollowupExport);
                 var edits = new PhotoEditSession(1L, EditableImageFormats.DecodeForEdit(baseImage));
                 edits.Apply(new PhotoEditStep("brightness", Amount: .3));
                 followupSession = (PanoramaSession)prepareFollowup.Invoke(null,
