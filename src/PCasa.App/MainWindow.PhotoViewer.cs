@@ -194,6 +194,7 @@ public partial class MainWindow
         // ongoing original load must NOT cancel and restart that same read.
         // Finish it first; only then request any genuinely larger resolution.
         var wanted = _viewerSequence.At(_viewerCurrentIndex).ImageId;
+        if (IsPendingPanoramaPreview(wanted)) return;
         if (_externalEditReview is { Combined: true, PreviewReady: true, ResultPath: not null } external &&
             external.ImageId == wanted && _photoEditSession?.ImageId == wanted)
             return; // Accepted external history, not the original, owns these pixels.
@@ -1040,7 +1041,7 @@ public partial class MainWindow
             // pixels. While a live edit or external Topaz result is visible,
             // that original must never overwrite the edited preview (the
             // source of the long-press Before/After zoom regression).
-            if ((_photoEditSession is { } edit && edit.ImageId == id &&
+            if (IsPendingPanoramaPreview(id) || (_photoEditSession is { } edit && edit.ImageId == id &&
                     (edit.HasChanges || _cropActive || _straightenActive ||
                      GetPendingLiveEditStep() is not null)) ||
                 (_externalEditReview is { Ready: true, ResultPath: not null } external &&
@@ -1504,7 +1505,8 @@ public partial class MainWindow
                  (_brightnessActive && Math.Abs(_brightnessAmount) > .00001) ||
                  (_advancedToneActive && Math.Abs(_advancedToneAmount) > .00001) ||
                  _pendingAutomaticEdit is not null ||
-                 _photoEditSession?.HasChanges == true))
+                 _photoEditSession?.HasChanges == true ||
+                 _externalBatchReview is { PreviewReady: true, Busy: false, Followup: null }))
                 SaveEdits(asCopy:
                     (Keyboard.Modifiers & ModifierKeys.Shift) != 0);
             return;

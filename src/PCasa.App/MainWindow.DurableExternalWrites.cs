@@ -254,7 +254,8 @@ public partial class MainWindow
         DateTime CreatedUtc, DateTime ModifiedUtc, string? OriginalHash);
     private sealed record ExternalBatchCommitRecipe(PanoramaSession Session,
         ExternalEditDecision Decision, BatchResultInput[] Outputs,
-        BatchResultPrepared[]? Prepared = null, RawOutputTarget[]? RawTargets = null);
+        BatchResultPrepared[]? Prepared = null, RawOutputTarget[]? RawTargets = null,
+        PhotoEditStep[]? PanoramaSteps = null);
 
     private SchedulerTaskPackage BuildExternalBatchCommitPackage(string key, string payload)
     {
@@ -271,6 +272,12 @@ public partial class MainWindow
             replace && !PanoramaTransaction.CanSaveMultiple(session,
                 request.Outputs.Select(item => new ExternalBatchOutput(item.SourceIndex, item.Path)).ToArray()))
             throw new InvalidDataException("Invalid external batch result mapping.");
+        if (request.PanoramaSteps is { Length: > 0 } && (!session.IsPanorama || replace ||
+            request.PanoramaSteps.Any(step => step.Kind == "external" &&
+                (step.ExternalPath is not { } path ||
+                 !FolderExclusionRules.IsAtOrBelow(path, PanoramaTransaction.ResultHistoryDirectory(session)) ||
+                 session.Sources.Contains(path, StringComparer.OrdinalIgnoreCase)))))
+            throw new InvalidDataException("Invalid panorama edit recipe.");
         var package = new SchedulerTaskPackage(key);
         package.AddStep(token =>
         {
@@ -305,10 +312,14 @@ public partial class MainWindow
                     inputIndex >= 0 && (session.InputHashes is null ||
                     WriteHash(output.Path) == session.InputHashes[inputIndex]))
                     throw new IOException("Unveränderte Arbeitskopie ist kein Panoramaergebnis.");
+                var effectivePath = request.PanoramaSteps?.LastOrDefault(step => step.Kind == "external")?.ExternalPath ?? output.Path;
                 var staged = Path.Combine(directory, "batch-" + session.Id.ToString("N") + "-" +
-                    index + result.Extension.ToLowerInvariant());
+                    index + Path.GetExtension(effectivePath).ToLowerInvariant());
                 if (File.Exists(staged)) File.Delete(staged);
-                ExternalEditTransaction.CopyAtomic(output.Path, staged, false, token);
+                if (request.PanoramaSteps is { Length: > 0 } steps)
+                    staged = JpegCropWriter.MaterializeWorkingImage(output.Path, directory,
+                        Path.GetFileNameWithoutExtension(staged), steps, token);
+                else ExternalEditTransaction.CopyAtomic(output.Path, staged, false, token);
                 if (RawImageSource.IsRawPath(staged))
                 {
                     if (session.IsPanorama) throw new IOException("Invalid panorama result format.");
@@ -336,10 +347,11 @@ public partial class MainWindow
                 }
                 var stem = Path.GetFileNameWithoutExtension(source);
                 if (session.IsPanorama) stem += "-" + session.Inputs.Length + "px-Panorama";
-                var desired = Path.Combine(Path.GetDirectoryName(source)!, stem + result.Extension);
+                var desired = Path.Combine(Path.GetDirectoryName(source)!, stem + Path.GetExtension(staged));
                 var rawTarget = planned ? request.RawTargets![index] : null;
                 var target = rawTarget?.Target ?? (replace ? source : ExternalCopyNames.NextAvailable(desired, reserved));
-                if (planned && ((raw && (RawImageSource.IsRawPath(target) || RawImageSource.IsRawPath(staged))) ||
+                if (planned && ((session.IsPanorama && !Path.GetExtension(target).Equals(Path.GetExtension(staged), StringComparison.OrdinalIgnoreCase)) ||
+                    (raw && (RawImageSource.IsRawPath(target) || RawImageSource.IsRawPath(staged))) ||
                     FolderExclusionRules.IsAtOrBelow(target, session.Directory) ||
                     session.Sources.Contains(target, StringComparer.OrdinalIgnoreCase) ||
                     !reserved.Add(target)))

@@ -281,6 +281,12 @@ public partial class MainWindow
     {
         if(RejectFaceFileOperation("ExternalEditor",id.ToString()))return;
         if (_externalEditLaunchPending) return;
+        if (_externalBatchReview is not null)
+        {
+            if (editor is not null && CanStartPanoramaFollowup(id))
+                await StartPanoramaFollowupAsync(id, editor);
+            return;
+        }
         _externalEditLaunchPending = true;
         try
         {
@@ -351,6 +357,8 @@ public partial class MainWindow
             }
 
             var stageKey = "external:stage:" + Guid.NewGuid().ToString("N");
+            var stageClock = Stopwatch.StartNew();
+            long stageStarted = 0;
             BeginVisibleManualOperation(stageKey,
                 UiLanguage.T("Lokale Arbeitskopie erstellen …"), 100);
             ExternalEditSnapshot snapshot;
@@ -358,17 +366,22 @@ public partial class MainWindow
             {
                 snapshot = await _scheduler.RunAsync(stageKey,
                     SchedulerPriority.ManualAction,
-                    token => previous is not null
+                    token =>
+                    {
+                        stageStarted = stageClock.ElapsedMilliseconds;
+                        return previous is not null
                         ? ExternalEditTransaction.PrepareNextInput(previous.Snapshot, steps,
                             editor.ExchangeDirectory, token)
                         : ExternalEditTransaction.Begin(source, token,
                         (completed, total) => _scheduler.ReportProgress(stageKey,
                             UiLanguage.T("Lokale Arbeitskopie erstellen …"),
                             total <= 0 ? 100 : (int)(completed * 100 / total),
-                            100, source), editor.ExchangeDirectory, steps),
-                    workKind: SchedulerWorkKind.Catalog);
+                            100, source), editor.ExchangeDirectory, steps);
+                    }, workKind: SchedulerWorkKind.Catalog);
             }
             finally { EndVisibleManualOperation(stageKey); }
+            if (stageClock.ElapsedMilliseconds >= 1000)
+                PCasaDiagnostics.WriteMessage("ExternalEditor.Timing", $"queue={stageStarted}ms, prepare={stageClock.ElapsedMilliseconds - stageStarted}ms");
             if (Dispatcher.HasShutdownStarted) return; // Manifest survives crash.
 
             var review = new ExternalEditReview(snapshot, id, editor.Name,

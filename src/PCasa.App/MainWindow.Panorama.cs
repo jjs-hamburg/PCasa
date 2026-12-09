@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.IO;
 using System.Windows;
+using System.Windows.Media.Imaging;
 using PCasa.App.Services;
 using PCasa.App.Data;
 
@@ -16,10 +17,38 @@ public partial class MainWindow
         public PanoramaSession Session { get; } = session;
         public ExternalBatchOutput[] Outputs { get; set; } = [];
         public bool Busy { get; set; }
+        public bool PreviewReady { get; set; }
+        public BatchResultInput? PreviewInput { get; set; }
+        public PanoramaSession? Followup { get; set; }
+        public string? FollowupName { get; set; }
+        public BatchResultInput? FollowupCandidate { get; set; }
+        public BatchResultInput? FollowupInput { get; set; }
         public BatchResultInput[]? RawCandidate { get; set; }
         public bool RawOfferFailed { get; set; }
     }
     private ExternalBatchReview? _externalBatchReview;
+
+    // The catalog selection is only a routing anchor. Pending panorama
+    // pixels, dimensions and format belong to the uncommitted output.
+    private bool IsPendingPanoramaPreview(long id)
+        => _externalBatchReview is { PreviewReady: true } batch &&
+           batch.Session.IsPanorama && batch.Session.ImageIds[0] == id &&
+           _viewerOpen && _viewerSequence is { } sequence && _viewerCurrentIndex >= 0 &&
+           _viewerCurrentIndex < sequence.Count && sequence.At(_viewerCurrentIndex).ImageId == id;
+
+    private string? PendingPanoramaFile(long id)
+        => IsPendingPanoramaPreview(id) && _externalBatchReview is { Outputs.Length: 1 } batch
+            ? (_photoEditSession?.ImageId == id ? _photoEditSession.LatestExternalPath : null) ?? batch.Outputs[0].Path
+            : null;
+
+    private bool CanStartPanoramaFollowup(long id)
+        => _externalBatchReview is { Busy: false, Followup: null } &&
+           PendingPanoramaFile(id) is { } path && EditableImageFormats.SupportsExternalResult(path);
+
+    private bool CanEditPendingPanorama(long id)
+        => CanStartPanoramaFollowup(id) && _externalBatchReview is { } batch &&
+           PendingPanoramaFile(id) is { } path && PanoramaTransaction.CanEditSinglePanorama(batch.Session, batch.Outputs, path);
+
     private bool _panoramaImportRunning;
     private bool _panoramaLaunchPending;
     private bool _panoramaActivationHooked;
@@ -60,7 +89,8 @@ public partial class MainWindow
             { Interval = TimeSpan.FromSeconds(1) };
         _rawReturnTimer.Tick += async (_, _) =>
         {
-            if (IsActive && _panoramaSession is { } session && RawDevelopment.IsSession(session))
+            if (IsActive && _panoramaSession is { } session &&
+                (RawDevelopment.IsSession(session) || _externalBatchReview?.Followup is not null))
                 await CheckExternalBatchReturnAsync(activation: false);
         };
         Closed += (_, _) => _rawReturnTimer.Stop();
@@ -75,7 +105,16 @@ public partial class MainWindow
             HasPendingExternalWrites()) return;
         try
         {
-            if (RawDevelopment.IsSession(session))
+            if (review.Followup is not null)
+            {
+                if (activation)
+                {
+                    review.RawOfferFailed = false;
+                }
+                if (!review.RawOfferFailed)
+                    await TryReturnPanoramaFollowupAsync(review, activation);
+            }
+            else if (RawDevelopment.IsSession(session))
             {
                 if (activation) review.RawOfferFailed = false;
                 if (!review.RawOfferFailed) await TryReturnRawDevelopmentAsync(session, review);
@@ -145,6 +184,7 @@ public partial class MainWindow
         try
         {
             // Snapshot every selected identity in visible gallery order.
+            var launchClock = Stopwatch.StartNew();
             var sources = await SelectedGalleryImagePathsAsync(imageIds,
                 SchedulerPriority.ManualAction);
             if (sources.Length != imageIds.Length)
@@ -166,15 +206,19 @@ public partial class MainWindow
             SuspendSchedulerForExternalEdit();
             suspended = true;
             PanoramaSession session;
+            var queuedAt = launchClock.ElapsedMilliseconds;
+            long startedAt = 0, metadataAt = 0;
             try
             {
                 session = await _scheduler.RunAsync(key,
                     SchedulerPriority.ManualAction, token =>
                     {
+                        startedAt = launchClock.ElapsedMilliseconds;
                         string[] tags = [];
                         double? lat = null, lon = null;
                         if (isPanorama)
                             (tags, lat, lon) = ReadPanoramaMetadata(imageIds, token);
+                        metadataAt = launchClock.ElapsedMilliseconds;
                         return PanoramaTransaction.Begin(inputs, tags, lat, lon,
                             token, (completed, total) => _scheduler.ReportProgress(
                                 key, UiLanguage.T(isPanorama
@@ -203,10 +247,15 @@ public partial class MainWindow
                 // output must be exported into this isolated working folder.
                 foreach (var path in session.Inputs)
                     start.ArgumentList.Add(path);
+                var launchAt = launchClock.ElapsedMilliseconds;
                 _panoramaEditorProcess = await Task.Run(() =>
                     Process.Start(start)
                         ?? throw new IOException(
                             "Panoramaprogramm konnte nicht gestartet werden."));
+                if (launchClock.ElapsedMilliseconds >= 1000)
+                    PCasaDiagnostics.WriteMessage("ExternalBatch.Timing", $"files={inputs.Length}, paths={queuedAt}ms, " +
+                    $"queue={startedAt - queuedAt}ms, metadata={metadataAt - startedAt}ms, " +
+                    $"stage={launchAt - metadataAt}ms, process={launchClock.ElapsedMilliseconds - launchAt}ms");
                 StatusText.Text = UiLanguage.T(isPanorama
                     ? "Panorama erstellen" : "Mehrfachbearbeitung") + " · " +
                     program.Name;
@@ -337,24 +386,205 @@ public partial class MainWindow
         try
         {
             var size = GetViewerRequiredPixelSize();
-            var bitmap = await Task.Run(() =>
+            var preview = await Task.Run(() =>
             {
+                var file = new FileInfo(first);
+                var stamp = new BatchResultInput(outputs[0].SourceIndex, first, file.Length, file.LastWriteTimeUtc);
                 var dimensions = EditableImageFormats.Dimensions(first);
-                return PhotoViewerImageLoader.Load(
-                    new PhotoViewerImageInfo(session.ImageIds[0], first,
-                        Path.GetFileName(first), dimensions.Width, dimensions.Height),
-                    size, CancellationToken.None);
+                var info = new PhotoViewerImageInfo(session.ImageIds[0], first,
+                    Path.GetFileName(first), dimensions.Width, dimensions.Height);
+                var bitmap = PhotoViewerImageLoader.Load(info, size, CancellationToken.None);
+                file.Refresh();
+                if (file.Length != stamp.Size || file.LastWriteTimeUtc != stamp.ModifiedUtc)
+                    throw new IOException("External result changed during preview.");
+                return (Info: info, Bitmap: bitmap, Stamp: stamp);
             });
-            if (!ReferenceEquals(_externalBatchReview, review)) return;
+            if (!ReferenceEquals(_externalBatchReview, review) || !_viewerOpen ||
+                _viewerSequence is not { } sequence || _viewerCurrentIndex < 0 ||
+                _viewerCurrentIndex >= sequence.Count || sequence.At(_viewerCurrentIndex).ImageId != session.ImageIds[0]) return;
             _viewerDecodeCancellation?.Cancel();
+            _viewerZoomCancellation?.Cancel();
             ++_viewerImageRequest;
+            _viewerPendingOriginalImageId = null;
+            _viewerPendingOriginalPixels = 0;
             _photoEditSession = null;
-            SetViewerBitmap(bitmap);
+            if (session.IsPanorama)
+            {
+                _viewerImageInfo = preview.Info;
+                review.PreviewInput = preview.Stamp;
+                review.PreviewReady = true;
+                _viewerHasOriginal = true;
+            }
+            SetViewerBitmap(preview.Bitmap);
             ApplyViewerImageLayout();
+            UpdateEditControls();
         }
         catch (Exception ex)
         {
             PCasaDiagnostics.Write("ExternalBatch.Preview", ex);
+        }
+    }
+
+    private async Task StartPanoramaFollowupAsync(long id, ExternalEditorProgram program)
+    {
+        if (!CanStartPanoramaFollowup(id) || _externalBatchReview is not { } review ||
+            GetPendingLiveEditStep() is not null || HasPendingExternalWrites() ||
+            PhotoViewerImage.Source is not BitmapSource bitmap) return;
+        var session = review.Session;
+        if (_photoEditSession?.ImageId != id) _photoEditSession = new PhotoEditSession(id, bitmap);
+        var steps = _photoEditSession.AppliedSteps.ToArray();
+        var current = _photoEditSession.LatestExternalPath ?? review.Outputs[0].Path;
+        if (!program.Matches(current)) return;
+        review.Busy = true;
+        _externalEditLaunchPending = true;
+        UpdateEditControls();
+        var key = "panorama:followup:" + Guid.NewGuid().ToString("N");
+        BeginVisibleManualOperation(key, UiLanguage.T("Lokale Arbeitskopie erstellen …"), 100);
+        try
+        {
+            var initial = review.PreviewInput ?? throw new IOException("Panorama preview identity missing.");
+            // Exactly one scheduler operation owns the entire handoff.
+            // Even a failed staging attempt returns the preserved base
+            // identity: the old flat folder may already have been cleared.
+            var prepared = await _scheduler.RunAsync(key, SchedulerPriority.ManualAction, token =>
+            {
+                var stamp = initial;
+                PanoramaSession? followup = null;
+                try
+                {
+                    if (!FolderExclusionRules.IsAtOrBelow(stamp.Path,
+                            PanoramaTransaction.ResultHistoryDirectory(session)))
+                    {
+                        var history = PanoramaTransaction.CaptureResultCheckpoint(session, stamp.Path,
+                            stamp.Size, stamp.ModifiedUtc, token);
+                        stamp = stamp with { Path = history };
+                    }
+                    followup = PanoramaTransaction.PrepareFollowup(session, stamp.Path, steps,
+                        program.ExchangeDirectory, token);
+                    var info = new FileInfo(followup.Inputs[0]);
+                    return (Base: stamp, Followup: followup,
+                        Input: (BatchResultInput?)new BatchResultInput(0, info.FullName, info.Length, info.LastWriteTimeUtc),
+                        Error: (Exception?)null);
+                }
+                catch (Exception ex)
+                {
+                    if (followup is not null) PanoramaTransaction.CleanupFollowup(session, followup);
+                    return (Base: stamp, Followup: (PanoramaSession?)null,
+                        Input: (BatchResultInput?)null, Error: (Exception?)ex);
+                }
+            }, workKind: SchedulerWorkKind.Catalog);
+            review.PreviewInput = prepared.Base;
+            review.Outputs = [new ExternalBatchOutput(0, prepared.Base.Path)];
+            if (_viewerImageInfo is { } info) _viewerImageInfo = info with { LocalPath = prepared.Base.Path };
+            if (prepared.Error is { } failure) throw failure;
+            var followup = prepared.Followup ?? throw new IOException("Panorama follow-up preparation missing.");
+            review.Followup = followup;
+            review.FollowupName = program.Name;
+            review.FollowupCandidate = null;
+            review.RawOfferFailed = false;
+            review.FollowupInput = prepared.Input;
+            ReleasePanoramaEditorProcess();
+            var start = new ProcessStartInfo
+            {
+                FileName = program.ExecutablePath,
+                WorkingDirectory = followup.Directory,
+                UseShellExecute = false
+            };
+            start.ArgumentList.Add(followup.Inputs[0]);
+            _panoramaEditorProcess = await Task.Run(() => Process.Start(start)
+                ?? throw new IOException("External editor could not be started."));
+        }
+        catch (Exception ex)
+        {
+            if (review.Followup is { } failed)
+                PanoramaTransaction.CleanupFollowup(session, failed);
+            review.Followup = null;
+            PCasaDiagnostics.Write("Panorama.FollowupLaunch", ex);
+            ShowFileActionError(ex);
+        }
+        finally
+        {
+            review.Busy = false;
+            _externalEditLaunchPending = false;
+            EndVisibleManualOperation(key);
+            UpdateEditControls();
+        }
+    }
+
+    private async Task TryReturnPanoramaFollowupAsync(ExternalBatchReview review, bool activation)
+    {
+        if (!IsActive || review.Followup is not { } followup || review.Busy ||
+            !ReferenceEquals(_externalBatchReview, review)) return;
+        _panoramaImportRunning = true;
+        try
+        {
+            var initial = review.FollowupInput;
+            var verify = activation || review.FollowupCandidate is not null;
+            var observed = await Task.Run(() =>
+            {
+                var input = new FileInfo(followup.Inputs[0]);
+                // Always hash on explicit return. Timer ticks check cheap
+                // file stamps first, avoiding repeated reads of a large
+                // unchanged panorama. Changed same-name output is hashed.
+                var changed = initial is null || !input.Exists ||
+                    input.Length != initial.Size || input.LastWriteTimeUtc != initial.ModifiedUtc;
+                var result = PanoramaTransaction.FindResult(followup, verify || changed);
+                if (result is null) return (BatchResultInput?)null;
+                var stamps = RawDevelopment.ReadStableOutputSnapshot([new ExternalBatchOutput(0, result)]);
+                if (stamps is not { Length: 1 }) return null;
+                var stamp = stamps[0];
+                return new BatchResultInput(0, stamp.Path, stamp.Size, stamp.ModifiedUtc);
+            });
+            if (!ReferenceEquals(_externalBatchReview, review) ||
+                !ReferenceEquals(review.Followup, followup) || !IsActive) return;
+            if (observed is null)
+            {
+                // The launched process may only be a launcher. Do not
+                // discard its workspace on process exit or a focus change.
+                // Cancel abandons this follow-up, retaining the panorama.
+                review.FollowupCandidate = null;
+                return;
+            }
+            if (review.FollowupCandidate != observed)
+            {
+                review.FollowupCandidate = observed;
+                return;
+            }
+            // Stable result is accepted irrespective of launcher lifetime.
+            // Keep the checkpoint in the batch history, never in the next
+            // editor's mutable exchange file.
+            var size = GetViewerRequiredPixelSize();
+            var preview = await Task.Run(() =>
+            {
+                var history = PanoramaTransaction.CaptureResultCheckpoint(review.Session,
+                    observed.Path, observed.Size, observed.ModifiedUtc, CancellationToken.None);
+                var dimensions = EditableImageFormats.Dimensions(history);
+                var info = new PhotoViewerImageInfo(review.Session.ImageIds[0], history,
+                    Path.GetFileName(observed.Path), dimensions.Width, dimensions.Height);
+                return (History: history, Bitmap: PhotoViewerImageLoader.Load(info, size, CancellationToken.None));
+            });
+            if (!ReferenceEquals(_externalBatchReview, review) ||
+                !ReferenceEquals(review.Followup, followup) ||
+                !IsPendingPanoramaPreview(review.Session.ImageIds[0]) || _photoEditSession is null) return;
+            _photoEditSession.Apply(new PhotoEditStep("external", ExternalPath: preview.History,
+                ExternalName: review.FollowupName));
+            PanoramaTransaction.CleanupFollowup(review.Session, followup);
+            review.Followup = null;
+            review.FollowupCandidate = null;
+            ReleasePanoramaEditorProcess();
+            SetViewerBitmap(preview.Bitmap);
+            ApplyViewerImageLayout();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // An output held by the writer is not a completed export. The
+            // next activation/tick can retry; preserve the prior cursor.
+            PCasaDiagnostics.Write("Panorama.FollowupOutput", ex);
+        }
+        finally
+        {
+            _panoramaImportRunning = false;
+            UpdateEditControls();
         }
     }
 
@@ -417,12 +647,30 @@ public partial class MainWindow
             return false;
         var session = review.Session;
         if (!ReferenceEquals(_panoramaSession, session)) return false;
-        if (decision != ExternalEditDecision.Cancel && review.Outputs.Length == 0)
+        if (decision == ExternalEditDecision.Cancel && review.Followup is { } abandoned)
+        {
+            // Cancel the current external step, not the already-created
+            // panorama and its accepted history. No process is terminated.
+            PanoramaTransaction.CleanupFollowup(session, abandoned);
+            review.Followup = null;
+            review.FollowupCandidate = null;
+            review.RawOfferFailed = false;
+            ReleasePanoramaEditorProcess();
+            UpdateEditControls();
+            return true;
+        }
+        if (decision != ExternalEditDecision.Cancel && (review.Outputs.Length == 0 || review.Followup is not null))
             return false;
         if (decision == ExternalEditDecision.Save &&
             !PanoramaTransaction.CanSaveMultiple(session, review.Outputs))
             return false;
 
+        // Commit live tools to the panorama cursor, not the first camera file.
+        if (decision != ExternalEditDecision.Cancel && CanEditPendingPanorama(session.ImageIds[0]) &&
+            GetPendingLiveEditStep() is not null && !ApplyEditTool()) return false;
+        PhotoEditStep[] panoramaSteps = session.IsPanorama && review.PreviewReady &&
+            _photoEditSession?.ImageId == session.ImageIds[0]
+            ? _photoEditSession.AppliedSteps.ToArray() : [];
         review.Busy = true;
         _panoramaImportRunning = true;
         UpdateEditControls();
@@ -430,6 +678,13 @@ public partial class MainWindow
         {
             if (decision == ExternalEditDecision.Cancel)
             {
+                if (session.IsPanorama && review.PreviewReady)
+                {
+                    DiscardLiveEditTool();
+                    _photoEditSession = null;
+                }
+                if (review.Followup is { } followup)
+                    PanoramaTransaction.CleanupFollowup(session, followup);
                 _externalBatchReview = null;
                 _panoramaSession = null;
                 ReleasePanoramaEditorProcess();
@@ -501,7 +756,10 @@ public partial class MainWindow
                     var source = session.Sources[session.IsPanorama ? 0 : output.SourceIndex];
                     var stem = Path.GetFileNameWithoutExtension(source);
                     if (session.IsPanorama) stem += "-" + session.Inputs.Length + "px-Panorama";
-                    return Path.Combine(Path.GetDirectoryName(source)!, stem + Path.GetExtension(output.Path));
+                    var effectivePath = session.IsPanorama
+                        ? panoramaSteps.LastOrDefault(step => step.Kind == "external")?.ExternalPath ?? output.Path
+                        : output.Path;
+                    return Path.Combine(Path.GetDirectoryName(source)!, stem + Path.GetExtension(effectivePath));
                 }).ToArray();
                 rawTargets = await ChooseSaveTargetsAsync(desired, session.Sources);
                 if (rawTargets is null) return false;
@@ -517,13 +775,15 @@ public partial class MainWindow
             {
                 var outputs = selectedOutputs.Select(output =>
                 {
+                    if (session.IsPanorama && review.PreviewInput is { } stamp &&
+                        string.Equals(stamp.Path, output.Path, StringComparison.OrdinalIgnoreCase)) return stamp;
                     var info = new FileInfo(output.Path);
                     return new BatchResultInput(output.SourceIndex, output.Path,
                         info.Length, info.LastWriteTimeUtc);
                 }).ToArray();
                 var accepted = _scheduler.EnqueueDurableRecipeAsync(key, ExternalBatchCommitType,
                     System.Text.Json.JsonSerializer.Serialize(new ExternalBatchCommitRecipe(
-                        session, decision, outputs, RawTargets: rawTargets)), SchedulerPriority.ManualAction);
+                        session, decision, outputs, RawTargets: rawTargets, PanoramaSteps: panoramaSteps)), SchedulerPriority.ManualAction);
                 await accepted;
                 if (_shutdownStarted || Dispatcher.HasShutdownStarted) return true;
                 saved = ReadWriteRecipe<ExternalBatchCommitRecipe>(key).Prepared!
@@ -531,10 +791,9 @@ public partial class MainWindow
             }
             finally { EndVisibleManualOperation(key); }
 
-            // A preview has the FIRST INPUT's identity until the result is
-            // indexed. Keep edit tools disabled while switching to the real
-            // panorama image ID; otherwise Crop could write the first source.
-            if (session.IsPanorama && saved.Length == 1)
+            // Activate the new catalog identity after publication, not the
+            // source identity used only to route the pending review.
+            if ((session.IsPanorama || RawDevelopment.IsSession(session) && session.ImageIds.Length == 1) && saved.Length == 1)
             {
                 try
                 {
@@ -552,6 +811,8 @@ public partial class MainWindow
             }
             _externalBatchReview = null;
             _panoramaSession = null;
+            if (session.IsPanorama && _viewerImageInfo?.Id == session.ImageIds[0])
+                _photoEditSession = null;
             ReleasePanoramaEditorProcess();
             ResumeSchedulerAfterExternalEdit();
             PanoramaTransaction.Cleanup(session);

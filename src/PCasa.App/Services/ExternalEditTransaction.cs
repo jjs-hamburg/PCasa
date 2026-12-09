@@ -349,10 +349,10 @@ public static class ExternalEditTransaction
                     var originalWrite = before.LastWriteTimeUtc;
                     string checksum;
                     using (var reader = new FileStream(path, FileMode.Open,
-                               FileAccess.Read, FileShare.Read, 1024 * 1024))
+                               FileAccess.Read, FileShare.Read, 1024 * 1024, FileOptions.SequentialScan))
                     using (var output = new FileStream(work, FileMode.CreateNew,
                                FileAccess.Write, FileShare.None, 1024 * 1024,
-                               FileOptions.WriteThrough))
+                               FileOptions.None))
                     using (var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256))
                     {
                         var buffer = new byte[1024 * 1024];
@@ -368,7 +368,9 @@ public static class ExternalEditTransaction
                             if (copied == originalLength || copied % (4 * 1024 * 1024) < count)
                                 progress?.Invoke(copied, originalLength);
                         }
-                        output.Flush(true);
+                        // This is a disposable exchange copy, not publication
+                        // of a user original or an accepted durable result.
+                        output.Flush();
                         if (copied != originalLength)
                             throw new IOException(UiLanguage.T(
                                 "Das Original wurde während der Sicherung verändert."));
@@ -391,8 +393,9 @@ public static class ExternalEditTransaction
                     {
                         Directory.CreateDirectory(Path.GetDirectoryName(beforePath)!);
                         File.Copy(work, beforePath);
-                        if (new FileInfo(beforePath).Length != originalLength ||
-                            !Hash(beforePath).Equals(checksum, StringComparison.Ordinal))
+                        // File.Copy reports I/O failures. The source is our private local
+                        // working file, not a second read of the NAS original.
+                        if (new FileInfo(beforePath).Length != originalLength)
                             throw new IOException(
                                 "Die Vergleichssicherung stimmt nicht mit der Übergabedatei überein.");
                     }
@@ -486,8 +489,8 @@ public static class ExternalEditTransaction
             var history = HistoryDirectory(session);
             Directory.CreateDirectory(history);
             var original = Path.Combine(history, "original" + Path.GetExtension(session.OriginalPath));
-            if (!File.Exists(original)) CopyAtomic(session.BeforePath, original, false, token);
-            if (!string.Equals(Hash(original), session.OriginalSha256, StringComparison.Ordinal))
+            if (!File.Exists(original)) File.Copy(session.BeforePath, original);
+            if (new FileInfo(original).Length != session.OriginalLength)
                 throw new IOException("External original snapshot changed.");
             var prepared = JpegCropWriter.MaterializeWorkingImage(original, history,
                 "input-" + Guid.NewGuid().ToString("N"), steps, token);
@@ -511,7 +514,10 @@ public static class ExternalEditTransaction
                 if (RemainingFiles(root) != 0) throw new IOException("Exchange files are locked.");
                 if (IsCustomRoot(root)) File.WriteAllText(marker, "PCasa external exchange");
                 var work = Path.Combine(root, "photo" + Path.GetExtension(prepared));
-                CopyAtomic(prepared, work, false, token);
+                // A prepared image is private and disposable. Move it into
+                // the chosen exchange folder instead of copying it again.
+                token.ThrowIfCancellationRequested();
+                File.Move(prepared, work);
                 var next = session with { BackupPath = work,
                     InputSha256 = Hash(work), ConfiguredWorkspaceRoot = string.IsNullOrWhiteSpace(workspaceRoot) ? null : root };
                 WritePending(next);

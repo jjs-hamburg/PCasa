@@ -29,17 +29,23 @@ public partial class MainWindow
     private BitmapSource? _straightenPreviewBase;
     private int _straightenPreviewQuarterTurns = int.MinValue;
 
+    private string? EffectiveViewerEditPath(long id, string? fallback)
+        => PendingPanoramaFile(id) ??
+           (_photoEditSession?.ImageId == id ? _photoEditSession.LatestExternalPath : null) ??
+           (_externalEditReview is { PreviewReady: true, ResultPath: { } path } review &&
+            review.ImageId == id && !review.Combined ? path : null) ?? fallback;
+
     private bool EnsureEditSession()
     {
         if (!_viewerOpen || !_viewerHasOriginal || _externalEditLaunchPending || _viewerImageInfo is not { } info ||
             PhotoViewerImage.Source is not BitmapSource bitmap ||
-            _externalBatchReview is not null ||
+            (_externalBatchReview is not null && !CanEditPendingPanorama(info.Id)) ||
             (_externalEditReview is not null &&
              !CanEditPendingExternalResult(info.Id)) ||
             _pendingEditImageIds.Contains(info.Id))
             return false;
-        if (!EditableImageFormats.Supports(info.LocalPath) ||
-            (_photoEditSession?.LatestExternalPath is string latest && !EditableImageFormats.Supports(latest)))
+        var effectivePath = EffectiveViewerEditPath(info.Id, info.LocalPath);
+        if (effectivePath is null || !EditableImageFormats.Supports(effectivePath))
         {
             PcasaDialog.Show(this, UiLanguage.T(
                 "Dieses Format kann nicht bearbeitet werden. RAW und Videos bleiben unverändert."),
@@ -316,14 +322,17 @@ public partial class MainWindow
         {
             // The exact SAME footer that decides a single external edit
             // decides a panorama or multi-image result. No auto-import.
-            var ready = !batch.Busy && batch.Outputs.Length > 0;
+            var ready = !batch.Busy && batch.Followup is null && batch.Outputs.Length > 0;
             CropSaveCopyButton.IsEnabled = ready;
             CropSaveButton.IsEnabled = ready &&
                 PanoramaTransaction.CanSaveMultiple(batch.Session, batch.Outputs);
             CropCancelButton.IsEnabled = !batch.Busy;
-            CropApplyButton.IsEnabled = false;
-            ViewerToolCancelButton.IsEnabled = false;
-            CropUndoButton.IsEnabled = CropRedoButton.IsEnabled = false;
+            var canEditBatch = _viewerImageInfo is { } batchImage && CanEditPendingPanorama(batchImage.Id);
+            var canUseHistory = _viewerImageInfo is { } historyImage && CanStartPanoramaFollowup(historyImage.Id);
+            CropApplyButton.IsEnabled = canEditBatch && editingTool;
+            ViewerToolCancelButton.IsEnabled = CropApplyButton.IsEnabled;
+            CropUndoButton.IsEnabled = canUseHistory && _photoEditSession?.CanUndo == true;
+            CropRedoButton.IsEnabled = canUseHistory && _photoEditSession?.CanRedo == true;
         }
         // The visible image's file extension is authoritative even before
         // the asynchronous database metadata arrives. Unsupported/RAW/video
@@ -332,9 +341,11 @@ public partial class MainWindow
             _viewerCurrentIndex >= 0 && _viewerCurrentIndex < seq.Count
                 ? seq.At(_viewerCurrentIndex).FileName
                 : _viewerImageInfo?.LocalPath;
-        var editable = currentFile is not null &&
-            EditableImageFormats.Supports(currentFile) &&
-            (_photoEditSession?.LatestExternalPath is not string currentResult || EditableImageFormats.Supports(currentResult));
+        if (_viewerImageInfo is { } pendingImage && _viewerSequence is { } activeSequence &&
+            _viewerCurrentIndex >= 0 && _viewerCurrentIndex < activeSequence.Count &&
+            activeSequence.At(_viewerCurrentIndex).ImageId == pendingImage.Id)
+            currentFile = EffectiveViewerEditPath(pendingImage.Id, currentFile);
+        var editable = currentFile is not null && EditableImageFormats.Supports(currentFile);
         var noExternalEdit = _externalEditReview is null &&
             _externalBatchReview is null;
         // The user must not have to decode low-contrast disabled icons.
@@ -349,7 +360,7 @@ public partial class MainWindow
         var internalToolsEnabled = _viewerHasOriginal && editable && !_externalEditLaunchPending &&
             (noExternalEdit ||
              (_viewerImageInfo is { } readyImage &&
-              CanEditPendingExternalResult(readyImage.Id)));
+              (CanEditPendingExternalResult(readyImage.Id) || CanEditPendingPanorama(readyImage.Id))));
         ViewerToolDecisionRow.Visibility = internalToolsVisible
             ? Visibility.Visible : Visibility.Collapsed;
         EditorToolTabs.Visibility = internalToolsVisible
@@ -372,11 +383,12 @@ public partial class MainWindow
         // editor automatically discards the unchanged working copy.
         var canChooseAnotherEditor = !_externalEditLaunchPending && !editingTool &&
             (noExternalEdit ||
+             (_viewerImageInfo is { } panoramaImage && CanStartPanoramaFollowup(panoramaImage.Id)) ||
              _externalEditReview is { Ready: true, Busy: false, ResultPath: null } ||
              _externalEditReview is { Combined: true, Ready: true, Busy: false, PreviewReady: true, AwaitingReturn: false });
         if (_viewerImageInfo is { } viewer && currentFile is not null)
         {
-            var editorFile = Path.GetFileName(_photoEditSession?.LatestExternalPath ?? currentFile);
+            var editorFile = Path.GetFileName(currentFile);
             if (!string.Equals(editorFile, _externalEditorDisplayedFileName, StringComparison.OrdinalIgnoreCase))
                 RefreshExternalEditorToolButtons(viewer.Id, editorFile);
         }
@@ -499,7 +511,8 @@ public partial class MainWindow
 
     private void MoveEditHistory(int direction)
     {
-        if (_cropSavePending || _externalEditLaunchPending || _externalEditReview is { Busy: true } || _photoEditSession is null) return;
+        if (_cropSavePending || _externalEditLaunchPending || _externalEditReview is { Busy: true } ||
+            _externalBatchReview is { Busy: true } or { Followup: not null } || _photoEditSession is null) return;
         DiscardLiveEditTool();
         if (direction < 0) _photoEditSession.Undo();
         else _photoEditSession.Redo();
@@ -558,7 +571,7 @@ public partial class MainWindow
         if(RejectFaceFileOperation(asCopy ? "SaveCopy" : "SaveEdits"))return;
         if (_externalBatchReview is not null)
         {
-            await CompleteExternalBatchReviewAsync(asCopy
+            await CompleteExternalBatchReviewAsync(asCopy || _externalBatchReview.Session.IsPanorama
                 ? ExternalEditDecision.SaveCopy : ExternalEditDecision.Save);
             return;
         }

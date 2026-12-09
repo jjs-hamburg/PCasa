@@ -652,6 +652,14 @@ internal static class ExternalEditSmokeFlow
                         "Panorama illegally imported an export outside its exchange directory.");
                 var output = Path.Combine(panorama.Directory, "arbitrary-output.jpg");
                 WriteJpeg(output, 211);
+                if (!PanoramaTransaction.CanEditSinglePanorama(panorama with
+                    { Sources = [Path.ChangeExtension(photo, ".arw"), Path.ChangeExtension(other, ".arw")] },
+                    [new ExternalBatchOutput(0, output)]) ||
+                    PanoramaTransaction.CanEditSinglePanorama(panorama,
+                        [new ExternalBatchOutput(0, Path.ChangeExtension(output, ".arw"))]) ||
+                    PanoramaTransaction.CanEditSinglePanorama(panorama with { IsPanorama = false },
+                        [new ExternalBatchOutput(0, output)]))
+                    throw new Exception("Panorama editing must follow the actual single result format.");
                 if (PanoramaTransaction.FindResult(panorama) != output)
                     throw new Exception(
                         "New panorama with unrelated filename was not discovered.");
@@ -691,6 +699,74 @@ internal static class ExternalEditSmokeFlow
                         "Overwritten panorama input was not published as a new result.");
             }
             finally { PanoramaTransaction.Cleanup(overwrittenPanorama); }
+
+            // The follow-up editor receives only the generated JPG, can
+            // reuse the same flat root or its own configured exchange root,
+            // and never changes either camera original.
+            var followupPano = PanoramaTransaction.Begin(
+                [(1L, photo), (2L, other)], [], null, null,
+                workspaceRoot: Path.Combine(root, "PanoramaFollowup"));
+            var sourceBefore = File.ReadAllBytes(photo);
+            var otherBefore = File.ReadAllBytes(other);
+            PanoramaSession? followupSession = null;
+            var checkpointMethod = typeof(PanoramaTransaction).GetMethod("CaptureResultCheckpoint", flags)!;
+            var prepareFollowup = typeof(PanoramaTransaction).GetMethod("PrepareFollowup", flags)!;
+            var cleanupFollowup = typeof(PanoramaTransaction).GetMethod("CleanupFollowup", flags)!;
+            string CapturePanorama(string result)
+            {
+                var info = new FileInfo(result);
+                return (string)checkpointMethod.Invoke(null, [followupPano, result, info.Length,
+                    info.LastWriteTimeUtc, CancellationToken.None])!;
+            }
+            try
+            {
+                var export = Path.Combine(followupPano.Directory, "export.jpg");
+                WriteJpeg(export, 80, 64);
+                var baseBytes = File.ReadAllBytes(export);
+                var baseImage = CapturePanorama(export);
+                var edits = new PhotoEditSession(1L, EditableImageFormats.DecodeForEdit(baseImage));
+                edits.Apply(new PhotoEditStep("brightness", Amount: .3));
+                followupSession = (PanoramaSession)prepareFollowup.Invoke(null,
+                    [followupPano, baseImage, edits.AppliedSteps.ToArray(), followupPano.Directory,
+                        CancellationToken.None])!;
+                if (followupSession.Id != followupPano.Id ||
+                    PanoramaTransaction.FindResult(followupSession) is not null ||
+                    File.ReadAllBytes(followupSession.Inputs[0]).SequenceEqual(baseBytes) ||
+                    !File.ReadAllBytes(baseImage).SequenceEqual(baseBytes))
+                    throw new Exception("Panorama follow-up lost its independent base or internal edits.");
+                WriteJpeg(followupSession.Inputs[0], 150, 64);
+                if (PanoramaTransaction.FindResult(followupSession) != followupSession.Inputs[0])
+                    throw new Exception("Panorama follow-up did not detect the edited working image.");
+                var checkpoint = CapturePanorama(followupSession.Inputs[0]);
+                var checkpointBytes = File.ReadAllBytes(checkpoint);
+                edits.Apply(new PhotoEditStep("external", ExternalPath: checkpoint));
+                edits.Undo();
+                if (edits.LatestExternalPath is not null) throw new Exception("Panorama undo failed.");
+                edits.Redo();
+                if (edits.LatestExternalPath != checkpoint) throw new Exception("Panorama redo failed.");
+                cleanupFollowup.Invoke(null, [followupPano, followupSession]);
+                followupSession = (PanoramaSession)prepareFollowup.Invoke(null,
+                    [followupPano, baseImage, edits.AppliedSteps.ToArray(), Path.Combine(root, "PanoramaFollowupOther"),
+                        CancellationToken.None])!;
+                if (!File.ReadAllBytes(followupSession.Inputs[0]).SequenceEqual(checkpointBytes) ||
+                    PanoramaTransaction.FindResult(followupSession) is not null)
+                    throw new Exception("Successive panorama editor lost the accepted checkpoint.");
+                cleanupFollowup.Invoke(null, [followupPano, followupSession]);
+                followupSession = null;
+                var staged = (string)materialize.Invoke(null, [baseImage,
+                    Path.Combine(followupPano.Directory, ".pcasa-internal"), "final",
+                    edits.AppliedSteps.ToArray(), CancellationToken.None])!;
+                if (!File.ReadAllBytes(staged).SequenceEqual(checkpointBytes) ||
+                    !File.ReadAllBytes(photo).SequenceEqual(sourceBefore) ||
+                    !File.ReadAllBytes(other).SequenceEqual(otherBefore))
+                    throw new Exception("Panorama edit materialization changed a camera original.");
+            }
+            finally
+            {
+                if (followupSession is not null)
+                    cleanupFollowup.Invoke(null, [followupPano, followupSession]);
+                PanoramaTransaction.Cleanup(followupPano);
+            }
 
             // Alpha.49: never inherit Topaz's invented capture timestamps.
             // This regression exercises the real EXIF fields and real

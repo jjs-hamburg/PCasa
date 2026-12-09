@@ -106,6 +106,7 @@ public static class PanoramaTransaction
         {
             var total = images.Sum(image => new FileInfo(image.Path).Length);
             long copied = 0;
+            var copyBuffer = new byte[1024 * 1024];
             foreach (var (index, image) in images.Select((value, i) => (i, value)))
             {
                 token.ThrowIfCancellationRequested();
@@ -114,12 +115,12 @@ public static class PanoramaTransaction
                     (index + 1).ToString("D4") + "-" + Path.GetFileName(original));
                 using (SourceFileLocks.Enter(original, token))
                 using (var source = new FileStream(original, FileMode.Open,
-                    FileAccess.Read, FileShare.Read, 1024 * 1024))
+                    FileAccess.Read, FileShare.Read, 1024 * 1024, FileOptions.SequentialScan))
                 using (var destination = new FileStream(input, FileMode.CreateNew,
-                    FileAccess.Write, FileShare.None, 1024 * 1024, FileOptions.WriteThrough))
+                    FileAccess.Write, FileShare.None, 1024 * 1024, FileOptions.None))
                 using (var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256))
                 {
-                    var buffer = new byte[1024 * 1024];
+                    var buffer = copyBuffer;
                     int read;
                     while ((read = source.Read(buffer)) > 0)
                     {
@@ -127,9 +128,15 @@ public static class PanoramaTransaction
                         destination.Write(buffer, 0, read);
                         hasher.AppendData(buffer, 0, read);
                         copied += read;
-                        progress?.Invoke(copied, total);
+                        if (copied == total || copied % (4 * 1024 * 1024) < read)
+                            progress?.Invoke(copied, total);
                     }
-                    destination.Flush(true);
+                    // Temporary exchange files are consumed by another local
+                    // process; close flushes the managed buffer. The durable
+                    // publication path retains its own physical flush.
+                    destination.Flush();
+                    if (destination.Length != source.Length)
+                        throw new IOException("Unvollständige Arbeitskopie.");
                     stagedHashes.Add(Convert.ToHexString(hasher.GetHashAndReset()));
                 }
                 File.SetCreationTimeUtc(input, File.GetCreationTimeUtc(original));
@@ -150,11 +157,123 @@ public static class PanoramaTransaction
         }
     }
 
+    // A single panorama is a new image, never an in-place edit of a
+    // source. Other batch outputs retain their existing review workflow.
+    public static bool CanEditSinglePanorama(PanoramaSession session, ExternalBatchOutput[] outputs,
+        string? effectivePath = null)
+        => session.IsPanorama && outputs.Length == 1 && outputs[0].SourceIndex == 0 &&
+           EditableImageFormats.Supports(effectivePath ?? outputs[0].Path);
+
+    // The base and accepted external checkpoints stay private even if the
+    // next editor overwrites its flat working image in place. Never use a
+    // camera original as the input of a follow-up panorama edit.
+    internal static string ResultHistoryDirectory(PanoramaSession session)
+        => Path.Combine(session.Directory, ".pcasa-internal", "history");
+
+    internal static string CaptureResultCheckpoint(PanoramaSession session,
+        string path, long length, DateTime modified, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (!session.IsPanorama || session.Sources.Contains(path, StringComparer.OrdinalIgnoreCase))
+            throw new InvalidDataException("Invalid panorama checkpoint.");
+        var directory = ResultHistoryDirectory(session);
+        Directory.CreateDirectory(directory);
+        var target = Path.Combine(directory, "result-" + Guid.NewGuid().ToString("N") +
+            Path.GetExtension(path).ToLowerInvariant());
+        try
+        {
+            using var input = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            if (input.Length != length || File.GetLastWriteTimeUtc(path) != modified)
+                throw new IOException("Panorama result changed during capture.");
+            File.Copy(path, target);
+            if (new FileInfo(target).Length != length)
+                throw new IOException("Unvollständige Arbeitskopie.");
+            File.SetLastWriteTimeUtc(target, modified);
+            return target;
+        }
+        catch
+        {
+            try { if (File.Exists(target)) File.Delete(target); } catch (IOException) { }
+            throw;
+        }
+    }
+
+    // Same logical batch identity, one configured flat exchange root for
+    // the current editor. History remains in the original batch's private
+    // directory until its existing Save Copy / Cancel decision completes.
+    internal static PanoramaSession PrepareFollowup(PanoramaSession session, string basePath,
+        IReadOnlyList<PhotoEditStep> steps, string? workspaceRoot, CancellationToken token)
+    {
+        if (!session.IsPanorama || !FolderExclusionRules.IsAtOrBelow(basePath, ResultHistoryDirectory(session)))
+            throw new InvalidDataException("Invalid panorama follow-up source.");
+        var directory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(
+            string.IsNullOrWhiteSpace(workspaceRoot) ? SessionRoot : workspaceRoot));
+        var same = directory.Equals(Path.TrimEndingDirectorySeparator(session.Directory),
+            StringComparison.OrdinalIgnoreCase);
+        if (Path.GetPathRoot(directory) == directory ||
+            (!same && (FolderExclusionRules.IsAtOrBelow(directory, session.Directory) ||
+                       FolderExclusionRules.IsAtOrBelow(session.Directory, directory))) ||
+            session.Sources.Any(source => FolderExclusionRules.IsAtOrBelow(source, directory)))
+            throw new IOException("Ungültiges Austauschverzeichnis.");
+        Directory.CreateDirectory(directory);
+        var marker = Path.Combine(directory, BatchMarker);
+        var owner = Path.Combine(directory, ".pcasa-exchange-root");
+        var custom = !directory.Equals(Path.TrimEndingDirectorySeparator(SessionRoot),
+            StringComparison.OrdinalIgnoreCase);
+        if (ExternalEditTransaction.FindPending() is not null)
+            throw new IOException("Exchange directory is busy.");
+        if (same)
+        {
+            if (!File.Exists(marker) || !File.ReadAllText(marker).Equals(session.Id.ToString("N"),
+                    StringComparison.OrdinalIgnoreCase))
+                throw new IOException("Panorama exchange ownership missing.");
+        }
+        else
+        {
+            if (File.Exists(marker) || (custom && !File.Exists(owner) &&
+                    Directory.EnumerateFiles(directory).Any()))
+                throw new IOException("Exchange directory is busy or contains foreign files.");
+            if (custom) File.WriteAllText(owner, "PCasa external exchange");
+            File.WriteAllText(marker, session.Id.ToString("N"));
+        }
+        var followup = session with { Directory = directory, Inputs = [], InputHashes = [] };
+        try
+        {
+            // The private immutable result is outside top-level enumeration.
+            // No old camera copies or old exports can become a false result.
+            foreach (var stale in Directory.EnumerateFiles(directory))
+            {
+                token.ThrowIfCancellationRequested();
+                if (stale.Equals(marker, StringComparison.OrdinalIgnoreCase) ||
+                    stale.Equals(owner, StringComparison.OrdinalIgnoreCase)) continue;
+                File.Delete(stale);
+            }
+            var input = JpegCropWriter.MaterializeWorkingImage(basePath, directory, "photo", steps, token);
+            using var stream = File.Open(input, FileMode.Open, FileAccess.Read, FileShare.Read);
+            return followup with { Inputs = [input],
+                InputHashes = [Convert.ToHexString(SHA256.HashData(stream))] };
+        }
+        catch
+        {
+            if (!same) Cleanup(followup);
+            throw;
+        }
+    }
+
+    internal static void CleanupFollowup(PanoramaSession session, PanoramaSession followup)
+    {
+        if (!Path.TrimEndingDirectorySeparator(session.Directory).Equals(
+                Path.TrimEndingDirectorySeparator(followup.Directory), StringComparison.OrdinalIgnoreCase))
+            Cleanup(followup);
+    }
+
     // Exactly ONE session-owned exchange directory is authoritative.
     // The output can be a newly exported file OR a staged input overwritten
     // by the external editor. A byte-for-byte unchanged staged copy is NEVER
     // an output; timestamps alone are not evidence of image changes.
-    public static string? FindResult(PanoramaSession session)
+    public static string? FindResult(PanoramaSession session) => FindResult(session, verifyInputs: true);
+
+    internal static string? FindResult(PanoramaSession session, bool verifyInputs)
     {
         if (!Directory.Exists(session.Directory)) return null;
         var inputs = session.Inputs.ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -170,6 +289,7 @@ public static class PanoramaTransaction
 
         // An unchanged copy of every source is expected after Begin().
         // Only a hash difference makes a same-name overwritten input valid.
+        if (!verifyInputs) return null;
         var changedInputs = Enumerable.Range(0, session.Inputs.Length)
             .Where(index =>
                 File.Exists(session.Inputs[index]) &&

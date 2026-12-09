@@ -120,9 +120,10 @@ public partial class MainWindow
         // is active. Recycle/Undo versions are NOT editing sessions and
         // finishing Save/Cancel revokes this mode immediately.
         var eligible = _viewerOpen && !_comparisonActive &&
-            _externalBatchReview is null &&
             imageId is long id &&
-            EditableImageFormats.Supports(_viewerImageInfo!.LocalPath) &&
+            (_externalBatchReview is null || CanEditPendingPanorama(id)) &&
+            EffectiveViewerEditPath(id, _viewerImageInfo!.LocalPath) is { } editPath &&
+            EditableImageFormats.Supports(editPath) &&
             ((_photoEditSession is { } live && live.ImageId == id &&
                  (live.HasChanges || GetPendingLiveEditStep() is not null)) ||
              (_externalEditReview is { Combined: false, Ready: true, Busy: false,
@@ -211,8 +212,9 @@ public partial class MainWindow
 
     private async Task ShowEditComparisonAsync(EditCompareMode requested)
     {
-        if (!_viewerOpen || _comparisonActive || _externalBatchReview is not null ||
+        if (!_viewerOpen || _comparisonActive ||
             _viewerImageInfo is not { } info ||
+            (_externalBatchReview is not null && !CanEditPendingPanorama(info.Id)) ||
             !EditCompareSideButton.IsEnabled) return;
         var id = info.Id;
         var generation = ++_editCompareRequest;
@@ -530,8 +532,9 @@ public partial class MainWindow
     private bool TryBeginEditOriginalHold(MouseButtonEventArgs e)
     {
         if (e.ClickCount != 1 || _editCompareMode != EditCompareMode.Single ||
-            _externalBatchReview is not null || _comparisonActive ||
+            _comparisonActive ||
             _cropActive || _straightenActive || _viewerImageInfo is not { } info ||
+            (_externalBatchReview is not null && !CanEditPendingPanorama(info.Id)) ||
             _externalEditReview is { ResultPath: null })
             return false;
         var session = _photoEditSession;

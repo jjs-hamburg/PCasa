@@ -290,7 +290,8 @@ public partial class MainWindow
 
     private void BeginCrop()
     {
-        if (!_viewerOpen || _viewerImageInfo is not { LocalPath: { } path } ||
+        if (!_viewerOpen || _viewerImageInfo is not { } info ||
+            EffectiveViewerEditPath(info.Id, info.LocalPath) is not { } path ||
             !EditableImageFormats.Supports(path))
         {
             PcasaDialog.Show(this,
@@ -381,7 +382,7 @@ public partial class MainWindow
         // Navigation/close handles a ready unchanged session asynchronously
         // and resumes the SAME requested action only after output re-check.
         // A changed result still requires an explicit Save/Copy/Cancel.
-        if (_externalEditReview is not null)
+        if (_externalEditReview is not null || _externalBatchReview is { PreviewReady: true })
             return false;
         // Saving is a durable manual job, not an editor modal state. The
         // already submitted recipe owns its pixels and continues after
