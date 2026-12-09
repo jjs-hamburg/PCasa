@@ -25,6 +25,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
         var canonical=PersonName.Validate(tag,givenName,familyName);
         tag=canonical.Tag;givenName=canonical.Given;familyName=canonical.Family;
         var key=tag.ToUpperInvariant();
+        using var admission=database.EnterCatalogWrite(manual:true);
         using var db=database.OpenConnection();
         using var tx=db.BeginTransaction();
         using var cmd=Command(db,tx,"SELECT id FROM face_people WHERE tag_key=$key",("$key",key));
@@ -70,6 +71,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
     public void RenamePerson(long personId,string tag,string? given,string? family,CancellationToken token=default)
     {
         token.ThrowIfCancellationRequested();
+        using var admission=database.EnterCatalogWrite(manual:true,token:token);
         using var db=database.OpenConnection();using var tx=db.BeginTransaction();
         RenameInTransaction(db,tx,personId,tag,given,family,token);
         token.ThrowIfCancellationRequested();tx.Commit();
@@ -97,6 +99,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
     public void MergePeople(IReadOnlyCollection<long> sources,long target,CancellationToken token=default)
     {
         token.ThrowIfCancellationRequested();
+        using var admission=database.EnterCatalogWrite(manual:true,token:token);
         using var db=database.OpenConnection();using var tx=db.BeginTransaction();
         RequirePerson(db,tx,target);
         using var targetName=Command(db,tx,"SELECT tag FROM face_people WHERE id=$id",("$id",target));
@@ -357,6 +360,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
         token.ThrowIfCancellationRequested();
         var ids=people.Distinct().ToArray();
         if(ids.Length==0)return;
+        using var admission=database.EnterCatalogWrite(manual:true,token:token);
         using var db=database.OpenConnection();
         using var tx=db.BeginTransaction();
         using var cmd=Command(db,tx,ignored?"INSERT OR IGNORE INTO face_ignored_people(person_id) VALUES($id)":"DELETE FROM face_ignored_people WHERE person_id=$id",("$id",0L));
@@ -385,6 +389,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
     {
         if(people.Count==0||images.Count==0)return 0;
         token.ThrowIfCancellationRequested();
+        using var admission=database.EnterCatalogWrite(manual:true,token:token);
         using var db=database.OpenConnection();using var tx=db.BeginTransaction();
         // These review observations never own a confirmed named tag.
         // Preserve the embedding/index and every unrelated face and tag.
@@ -443,6 +448,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
         if(images.Count==0||sources.Count==0)throw new InvalidOperationException("No photos selected.");
         var canonical=PersonName.Validate(tag,given,family);
         tag=canonical.Tag;given=canonical.Given;family=canonical.Family;
+        using var admission=database.EnterCatalogWrite(manual:true,token:token);
         using var db=database.OpenConnection();using var tx=db.BeginTransaction();
         using var read=Command(db,tx,"""
             SELECT DISTINCT f.id,f.person_id,f.image_id FROM face_observations f JOIN face_people p ON p.id=f.person_id
@@ -519,6 +525,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
         if(selection.Count==0)return 0;
         if(selection.Select(x=>x.FaceId).Distinct().Count()!=selection.Count)
             throw new ArgumentException("Duplicate selected face.",nameof(selection));
+        using var admission=database.EnterCatalogWrite(manual:true,token:token);
         using var db=database.OpenConnection();
         using var tx=db.BeginTransaction();
         if(tag is not null)
@@ -658,6 +665,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
     {
         if(sourceId==targetId)return 0;
         token.ThrowIfCancellationRequested();
+        using var admission=database.EnterCatalogWrite(manual:true,token:token);
         using var db=database.OpenConnection();
         using var tx=db.BeginTransaction();
         RequirePerson(db,tx,targetId);

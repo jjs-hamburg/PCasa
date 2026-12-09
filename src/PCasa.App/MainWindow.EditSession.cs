@@ -79,7 +79,9 @@ public partial class MainWindow
         StraightenAngleSlider.ValueChanged += (_, _) =>
         {
             if (!_straightenActive) return;
-            _straightenAngle = StraightenAngleSlider.Value;
+            // Match Picasa's correction direction. Preview and saved steps
+            // consume the same signed angle; quarter-turn buttons are unchanged.
+            _straightenAngle = -StraightenAngleSlider.Value;
             QueueStraightenPreview();
         };
         StraightenWideRangeCheckBox.Checked += (_, _) =>

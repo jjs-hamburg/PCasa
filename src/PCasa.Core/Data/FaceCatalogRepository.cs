@@ -317,6 +317,7 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
     public const string SelectedOnlyMarker="face-selected-only-alpha125";
     public void SwitchToSelectedAnalysis()
     {
+        using var admission=database.EnterCatalogWrite(manual:true);
         using var db=database.OpenConnection();using var tx=db.BeginTransaction();
         using var cmd=db.CreateCommand();cmd.Transaction=tx;
         cmd.CommandText="SELECT EXISTS(SELECT 1 FROM catalog_migrations WHERE migration_key=$key)";
@@ -345,6 +346,7 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
     // Reset derived recognition only. Previously generated keywords become ordinary tags.
     public void ClearRecognitionData()
     {
+        using var admission=database.EnterCatalogWrite(manual:true);
         using var db=database.OpenConnection();using var tx=db.BeginTransaction();
         using var cmd=db.CreateCommand();cmd.Transaction=tx;
         cmd.CommandText="""
@@ -376,6 +378,7 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
     {
         if(ids.Count==0)return;
         token.ThrowIfCancellationRequested();
+        using var admission=database.EnterCatalogWrite(manual:true,token:token);
         using var db=database.OpenConnection();using var tx=db.BeginTransaction();
         using var cmd=db.CreateCommand();cmd.Transaction=tx;
         var json=System.Text.Json.JsonSerializer.Serialize(ids.Distinct());
@@ -409,6 +412,7 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
     // (including legacy ignored groups). Do not touch photos, tags or links.
     public int ClearUnassignedOnce()
     {
+        using var admission=database.EnterCatalogWrite(manual:true);
         using var db=database.OpenConnection();using var tx=db.BeginTransaction();
         using var cmd=db.CreateCommand();cmd.Transaction=tx;
         cmd.CommandText="SELECT EXISTS(SELECT 1 FROM catalog_migrations WHERE migration_key=$key)";
@@ -452,6 +456,7 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
     public int SetFolderEnabled(long monitoredFolderId, string directory, bool enabled)
     {
         directory = NormalizeCatalogPath(directory);
+        using var admission=database.EnterCatalogWrite(manual:true);
         using var db = database.OpenConnection();
         using var tx = db.BeginTransaction();
         using var cmd = db.CreateCommand();
@@ -625,6 +630,7 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
     // skips this exact catalog version; explicit manual requests can retry.
     public bool RecordSourceFailure(AnalysisTicket ticket,string message)
     {
+        using var admission=database.EnterCatalogWrite(manual:false);
         using var db=database.OpenConnection();
         using var tx=db.BeginTransaction();
         if(ticket!=ReadCurrentTicket(db,tx,ticket.ImageId,ReadPolicy(db,tx),ticket.ManualRequestedUtc,ticket.AllowDisabledFolder))return false;
@@ -648,6 +654,7 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
     public int ReleaseSourceFailures(string directory)
     {
         directory=NormalizeCatalogPath(directory);
+        using var admission=database.EnterCatalogWrite(manual:false);
         using var db=database.OpenConnection();
         using var tx=db.BeginTransaction();
         db.CreateFunction<string,long>("face_retry_scope",path=>
@@ -782,6 +789,7 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
                 throw new ArgumentException("Invalid face observation.",nameof(observations));
         }
         token.ThrowIfCancellationRequested();
+        using var admission=database.EnterCatalogWrite(manual:false,token:token);
         using var db=database.OpenConnection();
         using var tx=db.BeginTransaction();
         var policy=ReadPolicy(db,tx);

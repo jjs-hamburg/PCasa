@@ -91,6 +91,7 @@ internal static class FaceSchedulerAdmissionTests
         }
         await SelectedOnlyUpgrade(parent);
         await PromotedScanDoesNotBlockLaterP0(parent);
+        await PriorityWriteAdmission(parent);
         await ReviewCommitAndJournal(parent);
     }
 
@@ -263,6 +264,67 @@ internal static class FaceSchedulerAdmissionTests
         Check(!orderStore.ReadAll().ContainsKey("scan:legacy-promoted"),"Completed promotion restored previous order");
     }
 
+    private static async Task PriorityWriteAdmission(string parent)
+    {
+        var path=Path.Combine(parent,"priority-write-admission.db");
+        var db=new LocalDatabase(path);db.Initialize();
+        var reopened=new LocalDatabase(path);
+        await using var scheduler=new PCasaScheduler();scheduler.EnableDurablePackages(db);
+        await scheduler.EnqueueSessionWriteAsync("test:seed-acceptance",_=>Task.CompletedTask)
+            .WaitAsync(TimeSpan.FromSeconds(15));
+        long before;
+        Task manual;
+        Task<long> background;
+        // Hold a real SQLite write transaction and the SAME gate used by
+        // recognition/regrouping. Manual scheduler acceptance must announce
+        // its priority before attempting BEGIN, not compete for SQLite's lock.
+        using(var lease=db.EnterCatalogWrite())
+        using(var connection=db.OpenConnection())
+        using(var tx=connection.BeginTransaction())
+        {
+            using var cmd=connection.CreateCommand();cmd.Transaction=tx;
+            cmd.CommandText="SELECT last_value FROM scheduler_acceptance_sequence WHERE id=1";
+            before=Convert.ToInt64(cmd.ExecuteScalar());
+            manual=Task.Run(()=>scheduler.EnqueueSessionWriteAsync("test:manual-during-grouping",
+                _=>Task.CompletedTask,localFaceDecision:true));
+            Check(SpinWait.SpinUntil(()=>reopened.HasWaitingManualCatalogWrite,TimeSpan.FromSeconds(10)),
+                "Manual acceptance announces priority before SQLite BEGIN");
+            Check(!manual.IsCompleted,"Manual acceptance waits for current atomic write");
+            var lowerStarted=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            background=Task.Run(()=>{
+                lowerStarted.TrySetResult();
+                using var lower=reopened.EnterCatalogWrite();
+                using var read=reopened.OpenConnection();using var write=read.BeginTransaction();
+                using var sequence=read.CreateCommand();sequence.Transaction=write;
+                sequence.CommandText="SELECT last_value FROM scheduler_acceptance_sequence WHERE id=1";
+                long result=Convert.ToInt64(sequence.ExecuteScalar());write.Commit();return result;
+            });
+            await lowerStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Check(!background.IsCompleted,"Next grouping batch waits for current writer");
+            tx.Commit();
+        }
+        Check(await background.WaitAsync(TimeSpan.FromSeconds(15))==before+1,
+            "Manual acceptance wins the transaction boundary before the next background batch");
+        await manual.WaitAsync(TimeSpan.FromSeconds(15));
+
+        // Cancellation must not leave a phantom high-priority waiter that
+        // permanently blocks background publications.
+        using(var lease=db.EnterCatalogWrite())
+        {
+            using var cancel=new CancellationTokenSource();
+            var waiting=Task.Run(()=>{
+                using var ignored=reopened.EnterCatalogWrite(manual:true,token:cancel.Token);
+            });
+            Check(SpinWait.SpinUntil(()=>db.HasWaitingManualCatalogWrite,TimeSpan.FromSeconds(10)),
+                "Cancellation fixture has a waiting manual writer");
+            cancel.Cancel();
+            try{await waiting.WaitAsync(TimeSpan.FromSeconds(10));throw new Exception("Cancellation expected");}
+            catch(OperationCanceledException){}
+            Check(!db.HasWaitingManualCatalogWrite,"Canceled writer releases its priority reservation");
+        }
+        using var subsequent=reopened.EnterCatalogWrite();
+    }
+
     private static async Task ReviewCommitAndJournal(string parent)
     {
         var db=new LocalDatabase(Path.Combine(parent,"face-work-menu.db"));db.Initialize();
@@ -330,6 +392,15 @@ internal static class FaceSchedulerAdmissionTests
             await receipt.WaitAsync(TimeSpan.FromSeconds(15));
             Check(decisions==1&&!release.Task.IsCompleted&&!sourceRelease.Task.IsCompleted&&journal.OpenFaceReviewRequests().Count==0,
                 "UI acknowledges one committed decision while source I/O and follow-up are blocked");
+            var ignored=ops.ImageFaces(1).Single();
+            Check(ignored.State==FaceAssignmentState.Ignored,"First decision committed");
+            await FaceDecisionCommitter.CommitForReviewAsync(scheduler,db,(writer,token)=>{
+                Interlocked.Increment(ref decisions);
+                writer.RestoreIgnored(new[]{new FacePersonOperations.Selection(ignored.Id,ignored.PersonId,ignored.State)},token);
+            }).WaitAsync(TimeSpan.FromSeconds(15));
+            Check(decisions==2&&ops.ImageFaces(1).Single().State!=FaceAssignmentState.Ignored&&
+                !sourceRelease.Task.IsCompleted&&!release.Task.IsCompleted,
+                "Second manual decision preempts the first follow-up without replaying the committed decision");
         }
         finally{release.TrySetResult();sourceRelease.TrySetResult();}
         try{await blockedSource.WaitAsync(TimeSpan.FromSeconds(15));}catch(OperationCanceledException){}

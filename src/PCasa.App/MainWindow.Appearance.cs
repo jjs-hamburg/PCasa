@@ -30,6 +30,7 @@ public partial class MainWindow
         public bool GalleryAttributeFilterInverted { get; set; }
         public bool FaceRecognitionEnabled { get; set; } = true;
         public bool ShowFaceReviewBounds { get; set; } = true;
+        public bool GroupFaceReview { get; set; }
         public double FaceWorkspaceFraction { get; set; } = .48;
         public double FaceTileSize { get; set; } = 132;
         public string FaceReviewSort { get; set; } = "Count";
@@ -171,6 +172,7 @@ public partial class MainWindow
         UpdateOptionalFeatureMenuState();
         BrowseSurface.SetFaceReviewBoundsVisible(_appearance.ShowFaceReviewBounds);
         ManualFaceBoundsToggle.IsChecked=_appearance.ShowFaceReviewBounds;
+        ManualFaceGroupToggle.IsChecked=_appearance.GroupFaceReview;
         SyncGalleryAttributeFilterUi();
         UiLanguage.Current.PropertyChanged += AppearanceUiLanguageChanged;
         RestoreWindowPlacement();

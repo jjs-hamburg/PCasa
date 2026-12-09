@@ -28,6 +28,9 @@ internal static class ManualFaceReviewFlow
             new MainWindow.ManualFaceReviewRow(new FacePersonOperations.Face(long.MaxValue-3,long.MaxValue-3,123,FaceAssignmentState.Automatic,.1,.1,.5,.5),"Anna")};
         var old=scope.GetValue(main);
         var previousToggle=toggle.IsChecked;
+        var appearance=type.GetField("_appearance",flags)!.GetValue(main)!;
+        var grouping=appearance.GetType().GetProperty("GroupFaceReview")!;
+        var previousGrouping=(bool)grouping.GetValue(appearance)!;
         var fileSelection=(HashSet<long>)type.GetField("_selectedImageIds",flags)!.GetValue(main)!;
         var originalFiles=fileSelection.ToArray();
         var blocked=type.GetProperty("FaceFileOperationsBlocked",flags)!;
@@ -43,7 +46,20 @@ internal static class ManualFaceReviewFlow
         {
             scope.SetValue(main,new HashSet<long>(rows.Select(r=>r.Face.ImageId)));
             type.GetMethod("EnterManualFaceLayout",flags)!.Invoke(main,null);
+            toggle.IsChecked=true;
+            if(grouping.GetValue(appearance) is not true)
+                throw new Exception("Grouping toggle did not persist its enabled state.");
+            var savedAppearance=System.Text.Json.JsonSerializer.Serialize(appearance,appearance.GetType());
+            var reloaded=System.Text.Json.JsonSerializer.Deserialize(savedAppearance,appearance.GetType())!;
+            if(grouping.GetValue(reloaded) is not true)
+                throw new Exception("Grouping state did not survive appearance serialization.");
+            type.GetMethod("LeaveManualFaceLayout",flags)!.Invoke(main,null);
             toggle.IsChecked=false;
+            type.GetMethod("EnterManualFaceLayout",flags)!.Invoke(main,null);
+            if(toggle.IsChecked!=true)throw new Exception("Opening another face review lost the saved grouping preference.");
+            toggle.IsChecked=false;
+            if(grouping.GetValue(appearance) is not false)
+                throw new Exception("Grouping toggle did not persist its disabled state.");
             publish.Invoke(main,new object[]{rows,true});
             Pump(main);
             if(list.SelectionMode!=SelectionMode.Extended||actions.Children.OfType<Button>().Count()!=6||DockPanel.GetDock(actions)!=Dock.Left||
@@ -304,7 +320,9 @@ internal static class ManualFaceReviewFlow
             type.GetMethod("LeaveManualFaceLayout",flags)!.Invoke(main,null);
             if(((FrameworkElement)main.FindName("GalleryNavigationCommands")!).Visibility!=Visibility.Visible)
                 throw new Exception("Normal gallery navigation was not restored.");
+            grouping.SetValue(appearance,previousGrouping);
             toggle.IsChecked=previousToggle;
+            type.GetMethod("SaveAppearance",flags)!.Invoke(main,null);
             fileSelection.Clear();fileSelection.UnionWith(originalFiles);
             type.GetMethod("ApplyGallerySelection",flags)!.Invoke(main,null);
             Directory.Delete(folder,true);

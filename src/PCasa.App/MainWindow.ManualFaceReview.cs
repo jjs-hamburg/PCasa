@@ -220,6 +220,13 @@ public partial class MainWindow
 
     private void ManualFaceGroupToggle_Changed(object sender,RoutedEventArgs e)
     {
+        if(ManualFaceGroupToggle is null||!_manualReviewLayoutActive)return;
+        var grouped=ManualFaceGroupToggle.IsChecked==true;
+        if(_appearance.GroupFaceReview!=grouped)
+        {
+            _appearance.GroupFaceReview=grouped;
+            SaveAppearance();
+        }
         if(_manualFaceReviewImages is not null&&!_manualFaceMutating)
             PublishManualFaceProjection();
     }
@@ -303,6 +310,7 @@ public partial class MainWindow
         }
         GalleryNavigationCommands.Visibility=Visibility.Collapsed;
         ManualFaceSizeSlider.Value=Math.Clamp(_appearance.FaceTileSize,64,300);
+        ManualFaceGroupToggle.IsChecked=_appearance.GroupFaceReview;
         ManualFaceBoundsToggle.IsChecked=_appearance.ShowFaceReviewBounds;
         BrowseSurface.SetFaceReviewBoundsVisible(true);
         double fraction=WorkspaceFraction(_appearance.FaceWorkspaceFraction,.48,.2,.8);

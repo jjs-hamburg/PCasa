@@ -136,6 +136,9 @@ public sealed class PCasaScheduler : IAsyncDisposable
         long? order = null;
         if (_sessionAcceptanceDatabase is { } database)
         {
+            // Reserve manual write priority BEFORE SQLite BEGIN, even
+            // while this job is not yet visible to the scheduler controller.
+            using var admission=database.EnterCatalogWrite(manual:true,token:_shutdown.Token);
             using var connection = database.OpenConnection();
             using var tx = connection.BeginTransaction();
             order = -LocalDatabase.NextSchedulerAcceptanceSequence(connection, tx);

@@ -7,6 +7,59 @@ public sealed class LocalDatabase
 {
     public string DatabasePath { get; }
 
+    // One admission gate per catalog, also shared by reopened repository
+    // instances. This is a transaction gate, NOT an additional job queue.
+    // Never enter it while holding a SQLite write transaction or across
+    // source access, inference, or original-file writes.
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string,CatalogWriteGate> WriteGates=
+        new(OperatingSystem.IsWindows()?StringComparer.OrdinalIgnoreCase:StringComparer.Ordinal);
+    private CatalogWriteGate WriteGate=>WriteGates.GetOrAdd(Path.GetFullPath(DatabasePath),_=>new CatalogWriteGate());
+
+    public IDisposable EnterCatalogWrite(bool manual=false,CancellationToken token=default)
+        =>WriteGate.Enter(manual,token);
+    public bool HasWaitingManualCatalogWrite=>WriteGate.HasWaitingManual;
+
+    private sealed class CatalogWriteGate
+    {
+        private readonly object _sync=new();
+        private int _manualWaiters;
+        private bool _held;
+        public bool HasWaitingManual {get{lock(_sync)return _manualWaiters>0;}}
+
+        public IDisposable Enter(bool manual,CancellationToken token)
+        {
+            lock(_sync)
+            {
+                if(manual)_manualWaiters++;
+                try
+                {
+                    while(_held||(!manual&&_manualWaiters>0))
+                    {
+                        token.ThrowIfCancellationRequested();
+                        Monitor.Wait(_sync,25);
+                    }
+                    token.ThrowIfCancellationRequested();
+                    _held=true;
+                    return new Lease(this);
+                }
+                finally
+                {
+                    if(manual){_manualWaiters--;Monitor.PulseAll(_sync);}
+                }
+            }
+        }
+
+        private void Release()
+        {
+            lock(_sync){_held=false;Monitor.PulseAll(_sync);}
+        }
+        private sealed class Lease(CatalogWriteGate owner):IDisposable
+        {
+            private CatalogWriteGate? _owner=owner;
+            public void Dispose()=>Interlocked.Exchange(ref _owner,null)?.Release();
+        }
+    }
+
     // Shared by the scanner and durable face jobs using this database.
     // Notifications never run inside the write transaction.
     public event Action<IReadOnlyCollection<long>>? FaceMembershipCommitted;

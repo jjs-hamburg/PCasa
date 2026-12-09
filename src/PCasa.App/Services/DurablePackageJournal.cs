@@ -158,6 +158,7 @@ public sealed class DurablePackageJournal
     public DurablePackageRecord Put(string key, string type, string payload,
         SchedulerPriority priority, SchedulerWorkKind workKind)
     {
+        using var admission=_database.EnterCatalogWrite(manual:priority==SchedulerPriority.ManualAction);
         using var db = _database.OpenConnection();
         using var tx = db.BeginTransaction();
         using var cmd = db.CreateCommand();
@@ -350,6 +351,7 @@ public sealed class DurablePackageJournal
     public bool DiscardFaceReviewRequest(string key,bool whole,CancellationToken token=default)
     {
         token.ThrowIfCancellationRequested();
+        using var admission=_database.EnterCatalogWrite(manual:true,token:token);
         using var db=_database.OpenConnection();using var tx=db.BeginTransaction();
         using var cmd=db.CreateCommand();cmd.Transaction=tx;
         cmd.CommandText="""

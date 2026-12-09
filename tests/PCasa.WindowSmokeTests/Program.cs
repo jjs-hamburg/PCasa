@@ -4600,6 +4600,8 @@ internal static class Program
                             if (!AllDisabled())
                                 throw new Exception("Unchanged straighten draft enabled write actions.");
                             angleSlider.Value = 4.5;
+                            if (viewerType.GetField("_straightenAngle",reflectFlags)!.GetValue(window) is not double previewAngle||previewAngle!=-4.5)
+                                throw new Exception("Straighten slider direction is not reversed in the live preview.");
                             if (!AllEnabled() || rotationEdit.HasChanges || !compareSplit.IsEnabled)
                                 throw new Exception("Straighten slider did not unlock live decisions.");
                             angleSlider.Value = 0;
@@ -4615,7 +4617,7 @@ internal static class Program
                             angleSlider.Value = -3.5;
                             applyDraft.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                             if (rotationEdit.AppliedSteps.Count != 1 ||
-                                rotationEdit.AppliedSteps[0].Degrees != -3.5 ||
+                                rotationEdit.AppliedSteps[0].Degrees != 3.5 ||
                                 applyDraft.IsEnabled || cancelDraft.IsEnabled ||
                                 !saveDraft.IsEnabled || !copyDraft.IsEnabled)
                                 throw new Exception("Straighten Apply did not commit exactly one rotation and unlock Save/Copy.");

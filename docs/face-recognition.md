@@ -388,3 +388,11 @@ behavior still needs runtime verification.
 ## Alpha.147 — catalog migration hotfix
 
 The Alpha.146 ownership tables were declared in the initialization SQL but omitted from the schema-ready gate. Advance the catalog schema generation to v22 and require both new tables and the ownership index before taking the startup shortcut. The regression fixture covers the genuine v21 marker, a falsely current v22 marker with individual missing objects, preserved face identities and durable recipe, and real analysis receipt publication. Existing jobs are not reset or recreated.
+
+## Alpha.148
+
+- The manual review grouping checkbox is a global appearance preference, persisted across requests and application restarts. The default for profiles without this preference remains unchecked.
+- The straighten slider maps its signed value to the opposite rotation angle. Live preview, comparison and the committed edit share that angle; quarter-turn buttons, fine/wide ranges and zero remain unchanged.
+- The catalog-scoped priority write gate coordinates recognition publication, person mutations, request cleanup, grouping/suggestion batches and scheduler acceptance sequence transactions. The manual waiter registers before SQLite BEGIN; ordinary work cannot start the next batch ahead of that waiter. A full atomic regroup rolls back at a cooperative checkpoint and retries through the same gate if a manual writer is waiting. No gate is held for NAS reads, inference or original file writing. Other catalog writers still use SQLite's normal locking; the gate is not a second scheduler or a database schema change.
+- Regression tests cover the actual acceptance transaction under contention, cancellation of a waiting writer, consecutive decisions during source work and suggestion follow-up, grouping preference serialization and signed straighten preview/application.
+- No changes to the face detection models, embeddings, score thresholds or matching policy.

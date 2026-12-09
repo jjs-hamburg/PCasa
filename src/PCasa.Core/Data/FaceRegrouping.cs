@@ -41,6 +41,9 @@ public sealed class FaceRegrouping(LocalDatabase database)
     {
         const int compareBudget=256, resolveBudget=64;
         token.ThrowIfCancellationRequested();
+        // One bounded comparison batch, then release admission. A waiting
+        // manual transaction wins before the next batch can open SQLite.
+        using var admission=database.EnterCatalogWrite(token:token);
         using var db=database.OpenConnection();using var tx=db.BeginTransaction();
         SqliteCommand Command(string sql,params (string Name,object Value)[] parameters)
         {
@@ -239,9 +242,34 @@ public sealed class FaceRegrouping(LocalDatabase database)
         return Convert.ToInt64(cmd.ExecuteScalar())!=0;
     }
 
+    private sealed class ManualWriteWaitingException:Exception { }
+
     public int Replay(CancellationToken token,Action<int,int>? progress=null,Action? checkYield=null)
     {
+        while(true)
+        {
+            try{return ReplayCore(token,progress,checkYield);}
+            catch(ManualWriteWaitingException)
+            {
+                // A rare full regroup is atomic. Roll back rather than keep
+                // the database occupied while a user decision is waiting.
+                // Retry through the same gate, without publishing any
+                // partial regroup or creating another scheduler identity.
+                token.ThrowIfCancellationRequested();checkYield?.Invoke();
+            }
+        }
+    }
+
+    private int ReplayCore(CancellationToken token,Action<int,int>? progress,Action? checkYield)
+    {
         token.ThrowIfCancellationRequested();checkYield?.Invoke();
+        using var admission=database.EnterCatalogWrite(token:token);
+        void Check()
+        {
+            token.ThrowIfCancellationRequested();checkYield?.Invoke();
+            if(database.HasWaitingManualCatalogWrite)throw new ManualWriteWaitingException();
+        }
+        Check();
         using var db=database.OpenConnection();using var tx=db.BeginTransaction();
         using var cmd=db.CreateCommand();cmd.Transaction=tx;
         cmd.CommandText="SELECT EXISTS(SELECT 1 FROM catalog_migrations WHERE migration_key=$key)";
@@ -261,7 +289,7 @@ public sealed class FaceRegrouping(LocalDatabase database)
         using(var rows=cmd.ExecuteReader())
         while(rows.Read())
         {
-            token.ThrowIfCancellationRequested();checkYield?.Invoke();
+            Check();
             var bytes=(byte[])rows.GetValue(4);
             if(bytes.Length!=1024)continue;
             var vector=new float[256];
@@ -278,7 +306,7 @@ public sealed class FaceRegrouping(LocalDatabase database)
         var detachId=detach.Parameters.Add("$id",SqliteType.Integer);
         foreach(var item in work)
         {
-            token.ThrowIfCancellationRequested();checkYield?.Invoke();
+            Check();
             if(item.Person is long old)changed.Add(old);
             detachId.Value=item.Id;detach.ExecuteNonQuery();
         }
@@ -289,7 +317,7 @@ public sealed class FaceRegrouping(LocalDatabase database)
         int done=0;progress?.Invoke(0,work.Count);
         foreach(var item in work)
         {
-            token.ThrowIfCancellationRequested();checkYield?.Invoke();
+            Check();
             var next=FaceVectorGrouping.ChooseOrCreate(db,tx,item.Model,item.Image,item.Vector,token,item.Id);
             id.Value=item.Id;person.Value=(object?)next??DBNull.Value;attach.ExecuteNonQuery();
             if(next is long target)changed.Add(target);
@@ -313,7 +341,7 @@ public sealed class FaceRegrouping(LocalDatabase database)
             if(!string.Equals(receipt.ExecuteScalar() as string,Marker,StringComparison.Ordinal))
                 throw new InvalidOperationException("Face regroup completion receipt was not stored.");
         }
-        token.ThrowIfCancellationRequested();checkYield?.Invoke();tx.Commit();
+        Check();tx.Commit();
         database.NotifyFaceMembershipCommitted(changed.ToArray());
         PCasaDiagnostics.WriteMessage("Face.Regroup",$"replayed={done}; affectedGroups={changed.Count}");
         return done;
