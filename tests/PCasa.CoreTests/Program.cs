@@ -40,7 +40,7 @@ try
             throw new Exception("Could not simulate an old completed empty import.");
         using(var c=attributeDatabase.OpenConnection())using(var cmd=c.CreateCommand())
         {
-            cmd.CommandText="DELETE FROM catalog_migrations WHERE migration_key='inventory-attribute-policy-alpha142'; DELETE FROM catalog_migrations WHERE migration_key LIKE 'catalog-schema-ready-v21:%';";
+            cmd.CommandText="DELETE FROM catalog_migrations WHERE migration_key='inventory-attribute-policy-alpha142'; DELETE FROM catalog_migrations WHERE migration_key LIKE 'catalog-schema-ready-v%:%';";
             cmd.ExecuteNonQuery();
         }
         attributeDatabase=new LocalDatabase(attributeUpgradePath);attributeDatabase.Initialize();

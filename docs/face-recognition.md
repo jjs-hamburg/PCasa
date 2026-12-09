@@ -384,3 +384,7 @@ behavior still needs runtime verification.
 - Manual review decisions acknowledge the committed local catalog transaction without waiting for unrelated file I/O. The same scheduler owns priority and follow-up; a yielded continuation never repeats a committed decision. Backup and maintenance retain exclusive admission.
 - Bulk ignore is visible during normal review; gallery bounds remain visible independently of the enlargement checkbox. Enlarged photos use cached previews when possible and report missing originals when no preview is available.
 - Ordinary tag icons match the tag toolbar; clicking A/B or A/A comparison images returns to the opening gallery position. GPS clipboard paste uses the existing durable replacement recipe and displays the pending target separately from confirmed original metadata.
+
+## Alpha.147 — catalog migration hotfix
+
+The Alpha.146 ownership tables were declared in the initialization SQL but omitted from the schema-ready gate. Advance the catalog schema generation to v22 and require both new tables and the ownership index before taking the startup shortcut. The regression fixture covers the genuine v21 marker, a falsely current v22 marker with individual missing objects, preserved face identities and durable recipe, and real analysis receipt publication. Existing jobs are not reset or recreated.

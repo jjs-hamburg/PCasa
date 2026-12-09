@@ -1,0 +1,13 @@
+# PCasa development rules
+
+## Mandatory database schema upgrade gate
+
+For every change to a table, column, index, trigger or other persistent schema object:
+
+1. Implement additive/idempotent migration of existing catalogs, not just fresh database creation. Preserve image IDs, metadata, recognized faces, person assignments and durable job identities.
+2. Advance the application schema generation in `LocalDatabase.CurrentSchemaKey` and update `HasCurrentSchema` to validate the required new objects (including columns and indexes where relevant). SQLite's schema cookie alone does not detect a new application release.
+3. Add a regression test that simulates the previous release's schema and its **matching** ready marker, reopens it using the new initializer, and exercises the affected application operation. Test an incorrectly stamped current database missing a required object as well.
+4. Verify repeat initialization is safe and existing data and queued requests survive. Do not solve migration faults by deleting or rebuilding the catalog.
+5. Review the migration, fast-path guard, upgrade test and release identity together before publishing. A fresh-catalog test alone is insufficient.
+
+This rule is required after the recurring missing-table upgrade errors, including Alpha.146 (`face_analysis_request`).

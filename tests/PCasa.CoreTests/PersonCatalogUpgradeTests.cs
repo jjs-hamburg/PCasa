@@ -111,6 +111,68 @@ internal static class PersonCatalogUpgradeTests
                 Check(Convert.ToInt32(cmd.ExecuteScalar())==0,"Upgrade creates the missing removal fence");
             }
         }
+        // Alpha.145 -> Alpha.146: a valid v21 ready marker skipped the
+        // new request ownership schema. Also simulate a falsely stamped
+        // v22 restore missing either table or its index independently.
+        const string requestKey="face:analysis:upgrade-regression";
+        var requested=DateTime.UtcNow.ToString("O");
+        var recipe=new FaceAnalysisScheduler.Recipe(null,false,catalog.ReadPolicy().Revision,true,new[]{5L},requested,true,OwnedResults:true);
+        var payload=System.Text.Json.JsonSerializer.Serialize(recipe);
+        var journal=new DurablePackageJournal(db);
+        journal.Put(requestKey,FaceAnalysisScheduler.RecipeType,payload,
+            SchedulerPriority.ManualAction,SchedulerWorkKind.CatalogScan);
+        journal.Defer(requestKey,0,"SQLite Error 1: no such table: face_analysis_request");
+        var previousFaces=ops.ImageFaces(1).Concat(ops.ImageFaces(2)).Select(f=>f.Id).ToArray();
+        foreach(var (marker,drop) in new[]{
+            ("catalog-schema-ready-v21:","DROP TABLE face_analysis_request; DROP TABLE face_request_results;"),
+            ("catalog-schema-ready-v22:","DROP TABLE face_analysis_request;"),
+            ("catalog-schema-ready-v22:","DROP TABLE face_request_results;"),
+            ("catalog-schema-ready-v22:","DROP INDEX idx_face_analysis_request_key;")})
+        {
+            using(var c=db.OpenConnection())using(var cmd=c.CreateCommand())
+            {
+                cmd.CommandText=drop;cmd.ExecuteNonQuery();
+                cmd.CommandText="PRAGMA schema_version";
+                var cookie=Convert.ToInt64(cmd.ExecuteScalar());
+                cmd.CommandText="INSERT OR REPLACE INTO catalog_migrations(migration_key) VALUES($key)";
+                cmd.Parameters.AddWithValue("$key",marker+cookie);cmd.ExecuteNonQuery();
+            }
+            db=new LocalDatabase(path);db.Initialize();db.Initialize();
+            using(var c=db.OpenConnection())using(var cmd=c.CreateCommand())
+            {
+                cmd.CommandText="SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('face_analysis_request','face_request_results')";
+                Check(Convert.ToInt32(cmd.ExecuteScalar())==2,"Upgrade creates both request tables");
+                cmd.CommandText="SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_face_analysis_request_key' AND tbl_name='face_analysis_request'";
+                Check(Convert.ToInt32(cmd.ExecuteScalar())==1,"Upgrade creates request ownership index");
+            }
+            var restoredJournal=new DurablePackageJournal(db);
+            var pending=restoredJournal.Pending().Single(j=>j.Key==requestKey);
+            Check(pending.Payload==payload&&pending.State=="deferred"&&pending.CompletedSteps==0,
+                "Upgrade preserves the failed request identity, selected photos and cursor");
+            Check(restoredJournal.OpenFaceReviewRequests().Any(j=>j.Key==requestKey)&&
+                restoredJournal.FaceReviewRequestDetails(requestKey).RemainingImages==1,
+                "Open requests and counters work after migration");
+            var restoredOps=new FacePersonOperations(db);
+            Check(restoredOps.ImageFaces(1).Concat(restoredOps.ImageFaces(2)).Select(f=>f.Id).SequenceEqual(previousFaces),
+                "Upgrade preserves existing face identities");
+        }
+        // Exercise the real read and publication path, not just table checks.
+        var requestCatalog=new FaceCatalogRepository(db);
+        var requestTicket=requestCatalog.TryBegin(5,requested,true);
+        Check(requestTicket is not null&&requestCatalog.TryComplete(requestTicket,"test",new byte[32],
+            Array.Empty<FaceCatalogRepository.Observation>(),requestKey:requestKey),
+            "Failed manual request can publish after upgrading");
+        using(var c=db.OpenConnection())using(var cmd=c.CreateCommand())
+        {
+            cmd.CommandText="SELECT COUNT(*) FROM face_analysis_request WHERE image_id=5 AND package_key=$key";
+            cmd.Parameters.AddWithValue("$key",requestKey);
+            Check(Convert.ToInt32(cmd.ExecuteScalar())==1,"Exact request owner recorded");
+            cmd.CommandText="SELECT COUNT(*) FROM face_request_results WHERE image_id=5 AND package_key=$key AND detected_count=0";
+            Check(Convert.ToInt32(cmd.ExecuteScalar())==1,"Detection receipt recorded for zero faces");
+        }
+        new DurablePackageJournal(db).SetState(requestKey,"completed",1);
+        Check(!new DurablePackageJournal(db).OpenFaceReviewRequests().Any(j=>j.Key==requestKey),
+            "Recovered zero-face request leaves open work");
         var filter=new FacePersonFilter(db);
         Check(filter.Letters(false,includeRegisteredWithoutFaces:true).ContainsKey("Z")&&
             filter.Letters(false,includeRegisteredWithoutFaces:true).ContainsKey("?"),"Upgrade keeps tag-only and unknown identities");
