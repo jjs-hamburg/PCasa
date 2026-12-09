@@ -9,7 +9,7 @@ namespace PCasa.App.Services;
 // until independent read admission is extracted from this service.
 public enum SchedulerPriority { ManualAction = 0, Interactive = 1, UserAction = 2, Background = 3, Idle = 4 }
 public enum SchedulerJobState { Queued, Running, YieldRequested, Completed, Canceled, Failed }
-public enum SchedulerWorkKind { Catalog, CatalogScan, CatalogRead, ViewerRead, ThumbnailRead, SourceProbe, InitialImport, DatabaseBackup, BrowseRead, FacePreviewRead, MonitorProbe }
+public enum SchedulerWorkKind { Catalog, CatalogScan, CatalogRead, ViewerRead, ThumbnailRead, SourceProbe, InitialImport, DatabaseBackup, BrowseRead, FacePreviewRead, MonitorProbe, LocalFaceDecision }
 
 public sealed record SchedulerJobSnapshot(
     long Id, string Key, SchedulerPriority Priority, SchedulerJobState State,
@@ -127,7 +127,8 @@ public sealed class PCasaScheduler : IAsyncDisposable
     }
 
     public Task EnqueueSessionWriteAsync(string key, Func<CancellationToken, Task> operation,
-        string? title = null, string? path = null, int total = 0, bool resumable = false)
+        string? title = null, string? path = null, int total = 0, bool resumable = false,
+        bool localFaceDecision = false)
     {
         // Share the acceptance sequence with durable jobs and first imports.
         // A session write is not intrinsically ahead of every durable recipe:
@@ -141,7 +142,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
             tx.Commit();
         }
         return EnqueueAsync(key, SchedulerPriority.ManualAction, operation,
-            workKind: SchedulerWorkKind.Catalog, queueOrder: order,
+            workKind: localFaceDecision ? SchedulerWorkKind.LocalFaceDecision : SchedulerWorkKind.Catalog, queueOrder: order,
             sessionWrite: true, sessionTitle: title, sessionPath: path, sessionTotal: total,
             resumableSession: resumable);
     }
@@ -262,7 +263,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
 
     private static bool IsCatalogMutation(WorkItem item) =>
         item.Kind is SchedulerWorkKind.Catalog or SchedulerWorkKind.CatalogScan or
-            SchedulerWorkKind.InitialImport or SchedulerWorkKind.DatabaseBackup;
+            SchedulerWorkKind.InitialImport or SchedulerWorkKind.DatabaseBackup or SchedulerWorkKind.LocalFaceDecision;
 
     private sealed class NativeDragLease(PCasaScheduler owner) : IDisposable
     {
@@ -1247,7 +1248,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
         item.Kind == SchedulerWorkKind.DatabaseBackup ||
         (item.Priority == SchedulerPriority.ManualAction &&
          item.Kind is SchedulerWorkKind.Catalog or SchedulerWorkKind.CatalogScan
-             or SchedulerWorkKind.InitialImport or SchedulerWorkKind.SourceProbe);
+             or SchedulerWorkKind.InitialImport or SchedulerWorkKind.SourceProbe or SchedulerWorkKind.LocalFaceDecision);
 
     private bool HasManualSourceProbeUnsafe()
         => _runningWork.Any(item => item.ExecutionClass == ExecutorManualSourceProbe) ||
@@ -1826,11 +1827,17 @@ public sealed class PCasaScheduler : IAsyncDisposable
                 !IsIndependentReadItem(x) && !x.Paused && (HasRunningParent(x) || !IsBlockedByInteraction(x)));
         if (executor == ExecutorCatalog)
         {
-            // An active owner can finish its own dependent catalog steps,
-            // but no different owner can start before the safe boundary.
+            // A face decision is an explicitly local SQLite mutation with
+            // revision-checked tag intents, no original-file I/O and no
+            // second logical queue. Admit one such short transaction while
+            // the older owner is blocked on file I/O. SQLite serializes
+            // actual writes. Backup/maintenance and other face decisions
+            // remain exclusive; ordinary catalog owners never overlap.
             candidates = candidates.Where(candidate =>
                 !_runningWork.Any(active => IsCatalogMutation(active) &&
-                    !ReferenceEquals(RankOwner(active), RankOwner(candidate))));
+                    !ReferenceEquals(RankOwner(active), RankOwner(candidate)) &&
+                    !(candidate.Kind == SchedulerWorkKind.LocalFaceDecision &&
+                      active.Kind is SchedulerWorkKind.Catalog or SchedulerWorkKind.CatalogScan or SchedulerWorkKind.InitialImport)));
         }
         var candidate = candidates
             .OrderByDescending(HasRunningParent)
@@ -1858,6 +1865,10 @@ public sealed class PCasaScheduler : IAsyncDisposable
             return null;
         if (IsBlockedByInteraction(candidate))
             return null;
+
+        // Do not wait for a queued file owner to reach its network boundary
+        // before acknowledging a local decision. All other rank rules remain.
+        if(candidate.Kind==SchedulerWorkKind.LocalFaceDecision)return candidate;
 
         // Idle verification yields to runnable requests. Deferred or paused
         // journal entries remain visible but do not reserve the worker.

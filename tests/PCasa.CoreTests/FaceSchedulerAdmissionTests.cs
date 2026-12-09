@@ -282,20 +282,42 @@ internal static class FaceSchedulerAdmissionTests
         }
         var journal=new DurablePackageJournal(db);
         var request=DateTime.UtcNow.AddSeconds(-1).ToString("O");
-        var recipe=new FaceAnalysisScheduler.Recipe(null,false,catalog.ReadPolicy().Revision,true,new[]{1L},request,true);
+        var recipe=new FaceAnalysisScheduler.Recipe(null,false,catalog.ReadPolicy().Revision,true,new[]{1L},request,true,OwnedResults:true);
         journal.Put("face:analysis:menu",FaceAnalysisScheduler.RecipeType,System.Text.Json.JsonSerializer.Serialize(recipe),
             SchedulerPriority.ManualAction,SchedulerWorkKind.CatalogScan);
         Check(journal.OpenFaceReviewRequests().Single().Key=="face:analysis:menu","Queued work visible without a second task");
         var vector=Enumerable.Repeat(1f/16,256).ToArray();
         Check(catalog.TryComplete(catalog.TryBegin(1,request,true)!,"test",new byte[32],
-            new[]{new FaceCatalogRepository.Observation(.1,.1,.3,.3,.9,vector)}),"Open face result");
+            new[]{new FaceCatalogRepository.Observation(.1,.1,.3,.3,.9,vector)},requestKey:"face:analysis:menu"),"Open face result");
         journal.SetState("face:analysis:menu","completed",1);
         Check(journal.OpenFaceReviewRequests().Single().State=="completed"&&
             journal.FaceReviewRequestCounts("face:analysis:menu")==(1,1),"Completed work remains while decisions are open");
+        var counts=journal.FaceReviewRequestDetails("face:analysis:menu");
+        Check(counts.Images==1&&counts.RemainingImages==0&&counts.Faces==1&&counts.OpenFaces==1&&!counts.Legacy,
+            "The original detection total is independent of remaining decisions");
+        // Newer receipt on the same photo cannot be counted or removed
+        // by the old request, even if the old recipe predates its completion.
+        var later=DateTime.UtcNow.AddSeconds(1).ToString("O");
+        const string nextKey="face:analysis:later";
+        journal.Put(nextKey,FaceAnalysisScheduler.RecipeType,System.Text.Json.JsonSerializer.Serialize(recipe with {RequestedUtc=later}),
+            SchedulerPriority.ManualAction,SchedulerWorkKind.CatalogScan);
+        Check(catalog.TryComplete(catalog.TryBegin(1,later,true)!,"test",new byte[32],
+            new[]{new FaceCatalogRepository.Observation(.2,.2,.3,.3,.9,vector)},requestKey:nextKey),"Later result");
+        journal.SetState(nextKey,"completed",1);
+        Check(journal.FaceReviewRequestDetails("face:analysis:menu").OpenFaces==0&&
+            journal.OpenFaceReviewRequests().Single().Key==nextKey,"Old request cannot claim newer faces");
+        Check(journal.DiscardFaceReviewRequest("face:analysis:menu",true)&&
+            journal.FaceReviewRequestDetails(nextKey).OpenFaces==1,"Discard old request preserves newer result");
         var ops=new FacePersonOperations(db);var face=ops.ImageFaces(1).Single();
         await using var scheduler=new PCasaScheduler();scheduler.EnableDurablePackages(db);
         var followUpStarted=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sourceStarted=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sourceRelease=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var blockedSource=scheduler.EnqueueAsync("test:blocked-source",SchedulerPriority.ManualAction,async _=>{
+            sourceStarted.TrySetResult();await sourceRelease.Task;
+        },workKind:SchedulerWorkKind.CatalogScan);
+        await sourceStarted.Task.WaitAsync(TimeSpan.FromSeconds(15));
         int decisions=0;
         try
         {
@@ -306,10 +328,11 @@ internal static class FaceSchedulerAdmissionTests
             },token=>{followUpStarted.TrySetResult();release.Task.Wait(token);});
             await followUpStarted.Task.WaitAsync(TimeSpan.FromSeconds(15));
             await receipt.WaitAsync(TimeSpan.FromSeconds(15));
-            Check(decisions==1&&!release.Task.IsCompleted&&journal.OpenFaceReviewRequests().Count==0,
-                "UI acknowledges one committed decision before follow-up; completed review disappears");
+            Check(decisions==1&&!release.Task.IsCompleted&&!sourceRelease.Task.IsCompleted&&journal.OpenFaceReviewRequests().Count==0,
+                "UI acknowledges one committed decision while source I/O and follow-up are blocked");
         }
-        finally{release.TrySetResult();}
+        finally{release.TrySetResult();sourceRelease.TrySetResult();}
+        try{await blockedSource.WaitAsync(TimeSpan.FromSeconds(15));}catch(OperationCanceledException){}
     }
 
     private sealed class Fake:IFaceInference

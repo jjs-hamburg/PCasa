@@ -41,7 +41,7 @@ public sealed class FaceAnalysisScheduler
     private readonly Action<CancellationToken>? _finishSelected;
 
     public sealed record Recipe(string? Directory, bool Recursive,
-        long PolicyRevision, bool Manual,long[]? Images=null,string? RequestedUtc=null,bool AllowDisabledFolder=false);
+        long PolicyRevision, bool Manual,long[]? Images=null,string? RequestedUtc=null,bool AllowDisabledFolder=false,bool OwnedResults=false);
 
     public FaceAnalysisScheduler(PCasaScheduler scheduler,
         FaceCatalogRepository catalog, IFaceInference inference,Action<long,CancellationToken>? previews=null,bool selectedOnly=false,Action<CancellationToken>? finishSelected=null)
@@ -102,7 +102,7 @@ public sealed class FaceAnalysisScheduler
             var requested=requestedUtc??DateTime.UtcNow.ToString("O");
             var ids=imageIds.Distinct().Order().ToArray();
             if(!_catalog.HasEligibleSelection(ids,token,allowDisabledFolder))return Task.CompletedTask;
-            var recipe=new Recipe(null,false,policy.Revision,true,ids,requested,allowDisabledFolder);
+            var recipe=new Recipe(null,false,policy.Revision,true,ids,requested,allowDisabledFolder,OwnedResults:true);
             var key="face:analysis:"+Guid.NewGuid().ToString("N");
             var completion=_scheduler.EnqueueDurableRecipeAsync(key,RecipeType,JsonSerializer.Serialize(recipe),
                 SchedulerPriority.ManualAction,SchedulerWorkKind.CatalogScan,token);
@@ -199,7 +199,17 @@ public sealed class FaceAnalysisScheduler
             if(!_selectedOnly&&_catalog.ReadPolicy().Revision!=recipe.PolicyRevision)return;
             var ticket=_catalog.TryBegin(id,recipe.RequestedUtc,recipe.AllowDisabledFolder);
             if(ticket is not null&&(_selectedOnly||ticket.PolicyRevision==recipe.PolicyRevision))
-                ProcessTicket(ticket,token,ref completed,ref detectedFaces,ref failed,ref skipped,resetScopeJson);
+            {
+                if(_selectedOnly&&!_scheduler.SourceAvailability.CanAccess(ticket.LocalPath,token))
+                    throw new DurablePackageRetryException("Quelle vorübergehend offline: "+SourceAvailabilityGate.RootOf(ticket.LocalPath));
+                int failuresBefore=failed;
+                ProcessTicket(ticket,token,ref completed,ref detectedFaces,ref failed,ref skipped,resetScopeJson,key);
+                if(failed>failuresBefore&&!_scheduler.SourceAvailability.CheckAfterSourceError(ticket.LocalPath,token))
+                {
+                    PCasaDiagnostics.WriteMessage("Face.AnalysisResult",$"{key}: attempted={processed+1}, committed={completed}, detectedFaces={detectedFaces}, sourceFailures={failed}, skipped={skipped}.");
+                    throw new DurablePackageRetryException("Quelle vorübergehend offline: "+SourceAvailabilityGate.RootOf(ticket.LocalPath));
+                }
+            }
             else
             {
                 skipped++;
@@ -215,10 +225,11 @@ public sealed class FaceAnalysisScheduler
         CheckYield(token);
         _finishSelected?.Invoke(token);
         PCasaDiagnostics.WriteMessage("Face.AnalysisResult",$"{key}: attempted={processed}, committed={completed}, detectedFaces={detectedFaces}, sourceFailures={failed}, skipped={skipped}.");
+        if(failed>0)throw new DurablePackageRetryException("Gesichtserkennung: "+failed+" Bildquellen konnten nicht verarbeitet werden.");
     }
 
     private void ProcessTicket(FaceCatalogRepository.AnalysisTicket ticket,CancellationToken token,
-        ref int completed,ref int detectedFaces,ref int failed,ref int skipped,string? resetScopeJson=null)
+        ref int completed,ref int detectedFaces,ref int failed,ref int skipped,string? resetScopeJson=null,string? requestKey=null)
     {
         // Do not hold a SQLite write transaction during inference.
         using (SourceFileLocks.Enter(ticket.LocalPath,token))
@@ -232,7 +243,7 @@ public sealed class FaceAnalysisScheduler
                     {
                         CheckYield(token);
                         var committed=_catalog.TryComplete(ticket,result.ModelKey,
-                            result.PixelFingerprint,result.Observations,token,resetScopeJson);
+                            result.PixelFingerprint,result.Observations,token,resetScopeJson,requestKey);
                         if(committed)detected=result.Observations.Count;
                         return committed;
                     },token))

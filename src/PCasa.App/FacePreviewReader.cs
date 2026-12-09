@@ -107,6 +107,46 @@ internal sealed class FacePreviewReader : IDisposable
         }
     }
 
+    internal bool DiscardRequestAndPreviews(string key,bool whole,CancellationToken token)
+    {
+        var paths=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        lock(CachePublicationGate)
+        {
+            using(var db=_database.OpenConnection())
+            using(var cmd=db.CreateCommand())
+            {
+                cmd.CommandText="""
+                    SELECT f.image_id,a.pixel_fingerprint,f.x,f.y,f.width,f.height,g.generation
+                    FROM face_observations f
+                    JOIN face_analysis_request o ON o.image_id=f.image_id
+                    JOIN face_analysis a ON a.image_id=f.image_id
+                    JOIN face_explicit_reset_generation g ON g.image_id=f.image_id
+                    WHERE o.package_key=$key AND ($whole=1 OR (
+                        f.assignment_state!=3
+                        AND (f.assignment_state=0 OR EXISTS(SELECT 1 FROM face_people p WHERE p.id=f.person_id AND p.tag_key IS NULL))
+                        AND NOT EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=f.person_id)))
+                    """;
+                cmd.Parameters.AddWithValue("$key",key);
+                cmd.Parameters.AddWithValue("$whole",whole?1:0);
+                using var rows=cmd.ExecuteReader();
+                while(rows.Read())
+                {
+                    token.ThrowIfCancellationRequested();
+                    paths.Add(KeyPath(CropDirectory,rows.GetInt64(0),(byte[])rows.GetValue(1),
+                        rows.GetDouble(2),rows.GetDouble(3),rows.GetDouble(4),rows.GetDouble(5),rows.GetString(6)));
+                }
+            }
+            if(!DurablePackageJournal.OpenExisting(_database).DiscardFaceReviewRequest(key,whole,token))return false;
+            Interlocked.Increment(ref CacheGeneration);
+            foreach(var path in paths)
+            {
+                try{File.Delete(path);}
+                catch(Exception ex){PCasaDiagnostics.Write("Face.RemovePreview",ex);}
+            }
+            return true;
+        }
+    }
+
     private static BitmapSource? ReadCache(string? path)
     {
         if(path is null||!File.Exists(path))return null;

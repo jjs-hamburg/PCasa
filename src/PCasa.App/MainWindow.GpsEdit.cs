@@ -37,6 +37,7 @@ public partial class MainWindow
     }
 
     private (double Lat, double Lon)? _gpsDraft;
+    private string? _gpsPastedPreviewKey;
     private CancellationTokenSource? _gpsPlaceSearchCancellation;
     private long _gpsPlaceSearchRevision;
     private long _gpsAreaRevision;
@@ -68,6 +69,7 @@ public partial class MainWindow
         GpsPlaceResults.ItemsSource = null;
         GpsPlaceSearchBox.Clear();
         GpsPlaceSearchButton.IsEnabled = true;
+        _gpsPastedPreviewKey = null;
         _gpsDraft = null;
         GpsDraftCoordinates.Text = string.Empty;
         GpsEditStatus.Text = string.Empty;
@@ -275,6 +277,7 @@ public partial class MainWindow
         if (_sidebarMode != "GPS") return;
         if (!double.IsFinite(lat) || !double.IsFinite(lon) ||
             lat < -90 || lat > 90 || lon < -180 || lon > 180) return;
+        _gpsPastedPreviewKey = null;
         _gpsDraft = (lat, lon);
         GpsDraftCoordinates.Text = UiLanguage.Format(
             "Neues GPS-Ziel: {0:F6}°, {1:F6}°", lat, lon);
@@ -295,7 +298,7 @@ public partial class MainWindow
     private Task CommitGpsEditAsync(GpsMetadataRepository.EditMode mode,
         (double Lat, double Lon)? coordinatesOverride = null,
         IReadOnlyCollection<long>? explicitTargetIds = null,
-        string? operationKey = null)
+        string? operationKey = null,bool showPastedTarget=false)
     {
         // Gallery and GPS Filmstrip may initiate the SAME durable P0 writer,
         // but they own independent selections. Never mutate one to reuse
@@ -363,7 +366,15 @@ public partial class MainWindow
                     "GPS-Auftrag für {0} Bilder gespeichert.", ids.Length);
             // An accepted persistent package owns an immutable coordinate
             // snapshot; keeping its draft in the editor is misleading.
-                ClearGpsEditorDraft();
+            ClearGpsEditorDraft();
+            if(showPastedTarget&&coordinates is { } target&&_sidebarMode=="GPS")
+            {
+                _gpsPastedPreviewKey=key;
+                GpsDraftCoordinates.Text=UiLanguage.Format("Neues GPS-Ziel: {0:F6}°, {1:F6}°",target.Lat,target.Lon);
+                GpsEditStatus.Text=UiLanguage.Format("GPS-Auftrag für {0} Bilder gespeichert.",ids.Length);
+                if(_gpsBrowserReady&&_gpsBrowser is not null&&!_gpsGoogleWebsiteActive)
+                    _gpsBrowser.ExecuteScriptAsync("window.pcasaSetDraft?.("+target.Lat.ToString("R",CultureInfo.InvariantCulture)+","+target.Lon.ToString("R",CultureInfo.InvariantCulture)+",true)");
+            }
             _ = RefreshPendingTagDotsAsync();
             _ = ObserveGpsEditAsync(completion, key);
         }
@@ -525,6 +536,7 @@ public partial class MainWindow
             if (!Dispatcher.HasShutdownStarted)
             {
                 EndVisibleManualOperation(key);
+                if(_gpsPastedPreviewKey==key)ClearGpsEditorDraft();
                 _ = RefreshPendingTagDotsAsync();
                 // Only refresh the existing locally packed thumbnail index,
                 // so the GPS badge changes without decoding/rebuilding images.

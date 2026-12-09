@@ -49,6 +49,7 @@ public partial class MainWindow : Window
     {
         ExifToolProcessRegistry.BeginSession();
         InitializeComponent();
+        InitializeGpsClipboard();
         // Handle the tunneling gesture before ListBoxItem consumes it.
         // The list-level hit test ignores group headers and scrollbars.
         ManualFaceReviewList.AddHandler(System.Windows.Input.Mouse.PreviewMouseDownEvent,

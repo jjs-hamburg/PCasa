@@ -102,7 +102,8 @@ internal static class FaceVectorGrouping
             referencePredicate+="""
                  AND NOT EXISTS(SELECT 1 FROM face_analysis pending
                     JOIN json_each($resetScope) selected ON selected.value=pending.image_id
-                    WHERE pending.image_id=f.image_id AND pending.completed_utc<$resetRequested)
+                    WHERE pending.image_id=f.image_id AND COALESCE((SELECT requested_utc FROM face_analysis_request o
+                         WHERE o.image_id=pending.image_id),pending.completed_utc)<$resetRequested)
                 """;
         referencePredicate+=namedOnly?" AND p.tag_key IS NOT NULL AND f.assignment_state IN (1,2)":" AND p.tag_key IS NULL";
         var values=new List<string>();

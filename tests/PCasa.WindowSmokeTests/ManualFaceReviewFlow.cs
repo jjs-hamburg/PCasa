@@ -180,7 +180,7 @@ internal static class ManualFaceReviewFlow
             var projection=type.GetMethod("PublishManualFaceProjection",flags)!;
             var ignoreAll=(Button)main.FindName("ManualFaceIgnoreAllButton")!;
             var nav=(FrameworkElement)main.FindName("GalleryNavigationCommands")!;
-            if(nav.Visibility!=Visibility.Collapsed||ignoreAll.Visibility!=Visibility.Collapsed)
+            if(nav.Visibility!=Visibility.Collapsed||ignoreAll.Visibility!=Visibility.Visible||ignoreAll.IsEnabled)
                 throw new Exception("Manual review must hide navigation and unscoped bulk action.");
             var confirmed=new MainWindow.ManualFaceReviewRow(new FacePersonOperations.Face(101,rows[0].Face.ImageId,125,FaceAssignmentState.Confirmed,.1,.1,.5,.5),"Confirmed");
             var u1=new MainWindow.ManualFaceReviewRow(new FacePersonOperations.Face(102,rows[0].Face.ImageId,201,FaceAssignmentState.Automatic,.1,.1,.5,.5),"?");
@@ -202,6 +202,9 @@ internal static class ManualFaceReviewFlow
                 shown=((IEnumerable<FacePersonFilter.Bounds>)visible.Invoke(surface,new object[]{rows[0].Face.ImageId})!).ToArray();
                 if(shown.Length!=3)
                     throw new Exception("Clearing the crop selection must restore all face outlines.");
+                boundsToggle.IsChecked=false;
+                if(((IEnumerable<FacePersonFilter.Bounds>)visible.Invoke(surface,new object[]{rows[0].Face.ImageId})!).Count()!=3)
+                    throw new Exception("The enlargement-only bounds toggle must not hide gallery outlines.");
             }
             finally{boundsToggle.IsChecked=previousBounds;}
             toggle.IsChecked=true;
@@ -223,7 +226,7 @@ internal static class ManualFaceReviewFlow
                 throw new Exception("Incremental refresh lost photo selection.");
             photoSelection.Clear();
             projection.Invoke(main,new object[]{false});
-            if(list.Items.Count!=fullRows.Length||ignoreAll.Visibility!=Visibility.Collapsed)
+            if(list.Items.Count!=fullRows.Length||ignoreAll.Visibility!=Visibility.Visible||ignoreAll.IsEnabled)
                 throw new Exception("Clearing the photo selection must restore all faces.");
             var filterField=type.GetField("_manualReviewFaceFilter",flags)!;
             var previousFilter=filterField.GetValue(main);

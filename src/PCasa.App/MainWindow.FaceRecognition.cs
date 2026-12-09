@@ -261,6 +261,7 @@ public partial class MainWindow
     }
 
     private int _faceAnalysisAdmissions;
+    private int _facePreflightActive;
     private bool FaceAnalysisInProgress=>Volatile.Read(ref _faceAnalysisAdmissions)>0||
         _scheduler.Snapshot().Any(j=>j.Key.StartsWith("face:analysis:",StringComparison.Ordinal)&&!j.Paused&&
             j.State is SchedulerJobState.Queued or SchedulerJobState.Running or SchedulerJobState.YieldRequested);
@@ -268,15 +269,32 @@ public partial class MainWindow
     private async Task RecognizeSelectedFacesAsync(long[] images)
     {
         if(_shutdownStarted||!FaceRecognitionEnabled||!_faceRuntimeAvailable||_manualFaceMutating||images.Length==0)return;
-        // Preserve the previous work area's scope before admitting another
-        // independent request. Hiding it never cancels its scheduler owner.
-        if(_manualFaceReviewImages is not null)await CloseManualFaceReviewAsync();
-        if(_shutdownStarted||!FaceRecognitionEnabled||_manualFaceMutating)return;
+        // No durable admission until the selected source roots are reachable.
+        // Probe once per drive/share, outside the UI thread and catalog owner.
+        if(Interlocked.CompareExchange(ref _facePreflightActive,1,0)!=0)return;
+        bool preflightHeld=true;
         var requestedUtc=DateTime.UtcNow.ToString("O");
         var session=images.ToHashSet();
         Interlocked.Increment(ref _faceAnalysisAdmissions);
         try
         {
+            var preflight=await Task.Run(()=>{
+                    var sources=_faceCatalog.SelectedSources(images);
+                    var unavailable=sources.Select(source=>SourceAvailabilityGate.RootOf(source.Path)).Distinct(StringComparer.OrdinalIgnoreCase)
+                        .FirstOrDefault(root=>!_scheduler.SourceAvailability.CanAccess(root,force:true));
+                    return (Ids:sources.Select(source=>source.ImageId).ToArray(),Unavailable:unavailable);
+                });
+            if(_shutdownStarted||!FaceRecognitionEnabled||_manualFaceMutating||preflight.Ids.Length==0)return;
+            if(preflight.Unavailable is not null)
+            {
+                PcasaDialog.Show(this,UiLanguage.T("Bildquelle nicht erreichbar:")+" "+preflight.Unavailable,"PCasa",MessageBoxButton.OK,MessageBoxImage.Warning);
+                return;
+            }
+            images=preflight.Ids;session=images.ToHashSet();
+            // Hiding the preceding work area never cancels its scheduler owner.
+            if(_manualFaceReviewImages is not null)await CloseManualFaceReviewAsync();
+            if(_shutdownStarted||!FaceRecognitionEnabled||_manualFaceMutating)return;
+            requestedUtc=DateTime.UtcNow.ToString("O");
             var analysis=Task.Run(()=>!FaceRecognitionEnabled?Task.CompletedTask:_faceJobs.EnqueueSelectedAsync(images,accepted:(key,completion)=>
             {
                 _=Dispatcher.BeginInvoke(new Action(()=>
@@ -290,6 +308,7 @@ public partial class MainWindow
             },allowDisabledFolder:true,requestedUtc:requestedUtc));
             if(!_viewerOpen&&!_manualFaceMutating)
                 await OpenManualFaceWorkspaceAsync(session,minimumCompletedUtc:requestedUtc,analysisCompletion:analysis);
+            Interlocked.Exchange(ref _facePreflightActive,0);preflightHeld=false;
             await analysis;
             if(_shutdownStarted)return;
             if(_manualReviewMinimumCompletedUtc==requestedUtc&&ReferenceEquals(_manualReviewAnalysisCompletion,analysis)&&
@@ -314,6 +333,7 @@ public partial class MainWindow
         }
         finally
         {
+            if(preflightHeld)Interlocked.Exchange(ref _facePreflightActive,0);
             Interlocked.Decrement(ref _faceAnalysisAdmissions);
             if(!_shutdownStarted)SchedulePersonGroupFollowUp();
             if(_manualReviewMinimumCompletedUtc==requestedUtc)

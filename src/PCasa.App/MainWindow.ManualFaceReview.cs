@@ -225,7 +225,7 @@ public partial class MainWindow
     }
 
     private IEnumerable<ManualFaceReviewRow> ManualUnconfirmedPhotoFaces()
-        =>_manualPhotoSelection.SelectMany(id=>_manualRowsByPhoto.GetValueOrDefault(id)??Array.Empty<ManualFaceReviewRow>())
+        =>(_manualPhotoSelection.Count>0?_manualPhotoSelection:ManualReviewPhotoHighlights()).SelectMany(id=>_manualRowsByPhoto.GetValueOrDefault(id)??Array.Empty<ManualFaceReviewRow>())
             .Where(r=>!r.Ignored&&(r.Face.State==FaceAssignmentState.Automatic||
                 r.Name=="?"&&r.Face.State!=FaceAssignmentState.Ignored));
     private ManualFaceReviewRow[] ManualIgnoreAllCandidates()=>ManualUnconfirmedPhotoFaces().ToArray();
@@ -270,7 +270,7 @@ public partial class MainWindow
         ManualFaceSelectionCount.Text=UiLanguage.Format("{0:N0} Gesichter ausgewählt",rows.Length);
         ManualFaceConfirmButton.Visibility=ignored?Visibility.Collapsed:Visibility.Visible;
         ManualFaceAssignButton.Visibility=Visibility.Visible;
-        ManualFaceIgnoreAllButton.Visibility=!ignored&&_manualConfirmedPersonId is null&&_manualPhotoSelection.Count>0
+        ManualFaceIgnoreAllButton.Visibility=!ignored&&_manualConfirmedPersonId is null
             ?Visibility.Visible:Visibility.Collapsed;
         ManualFaceIgnoreAllButton.IsEnabled=ManualFaceIgnoreAllButton.Visibility==Visibility.Visible&&
             !_manualFaceMutating&&ManualUnconfirmedPhotoFaces().Any();
@@ -286,7 +286,8 @@ public partial class MainWindow
     {
         if(ManualFaceBoundsToggle is null||BrowseSurface is null)return;
         var show=ManualFaceBoundsToggle.IsChecked==true;
-        BrowseSurface.SetFaceReviewBoundsVisible(show);
+        BrowseSurface.SetFaceReviewBoundsVisible(true);
+        if(_viewerOpen)ApplyViewerImageLayout();
         if(!_manualReviewLayoutActive||_appearance.ShowFaceReviewBounds==show)return;
         _appearance.ShowFaceReviewBounds=show;SaveAppearance();
     }
@@ -303,6 +304,7 @@ public partial class MainWindow
         GalleryNavigationCommands.Visibility=Visibility.Collapsed;
         ManualFaceSizeSlider.Value=Math.Clamp(_appearance.FaceTileSize,64,300);
         ManualFaceBoundsToggle.IsChecked=_appearance.ShowFaceReviewBounds;
+        BrowseSurface.SetFaceReviewBoundsVisible(true);
         double fraction=WorkspaceFraction(_appearance.FaceWorkspaceFraction,.48,.2,.8);
         ManualFaceGalleryRow.Height=new GridLength(1-fraction,GridUnitType.Star);
         ManualFaceListRow.Height=new GridLength(fraction,GridUnitType.Star);
@@ -523,8 +525,9 @@ public partial class MainWindow
                     (requestKey is not null
                         ?DurablePackageJournal.OpenExisting(_database).FaceReviewRequestState(requestKey)=="completed"
                         :analysis is {IsCompletedSuccessfully:true});
-                bool allAnalyzed=requestCompleted&&(minimumCompletedUtc is null||
+                bool allAnalyzed=requestCompleted&&(minimumCompletedUtc is null||requestKey is not null||
                     new FaceCatalogRepository(_database).AllSelectedAnalysisCompleted(scope,minimumCompletedUtc,t));
+                bool legacy=requestKey is not null&&!DurablePackageJournal.OpenExisting(_database).FaceReviewRequestUsesExactOwnership(requestKey);
                 var operations=new FacePersonOperations(_database);
                 var faces=new List<FacePersonOperations.Face>();
                 long after=0;
@@ -534,7 +537,7 @@ public partial class MainWindow
                         confirmedPersonId is long person?new[]{person}:Array.Empty<long>(),
                         after,128,t,reviewOnly:confirmedPersonId is null,
                         galleryFaceFilter:confirmedPersonId is null?faceFilter:null,
-                        minimumCompletedUtc:minimumCompletedUtc);
+                        minimumCompletedUtc:minimumCompletedUtc,requestKey:requestKey,allowLegacyRequestResults:legacy);
                     faces.AddRange(batch.Where(f=>!done.Contains(f.Id)&&(allowed is null||allowed.Contains(f.Id))&&
                         (confirmedPersonId is null||f.PersonId==confirmedPersonId&&
                          f.State is FaceAssignmentState.Confirmed or FaceAssignmentState.Corrected)));
@@ -828,7 +831,8 @@ public partial class MainWindow
                     !ManualFaceReviewList.Items.Contains(row))return;
                 SelectManualReviewCrop(row,modifiers);
             },()=>ReferenceEquals(scope,_manualFaceReviewImages)&&ReferenceEquals(tile.DataContext,row)&&!_manualFaceMutating,
-            captureHost:ManualFaceReviewList,inlineHost:MainLayout,photoCache:_manualFullPhotoCache);
+            captureHost:ManualFaceReviewList,inlineHost:MainLayout,photoCache:_manualFullPhotoCache,
+            showBounds:ManualFaceBoundsToggle.IsChecked==true);
     }
 
     private void SelectManualReviewCrop(ManualFaceReviewRow row,ModifierKeys modifiers)
@@ -851,7 +855,7 @@ public partial class MainWindow
 
     private bool TrySelectManualFaceInViewer(MouseButtonEventArgs e)
     {
-        if(_viewerSequence is null||_viewerCurrentIndex<0||_viewerCurrentIndex>=_viewerSequence.Count)return false;
+        if(ManualFaceBoundsToggle.IsChecked!=true||_viewerSequence is null||_viewerCurrentIndex<0||_viewerCurrentIndex>=_viewerSequence.Count)return false;
         var image=ActiveViewerImage;
         if(image.ActualWidth<=0||image.ActualHeight<=0)return false;
         var p=e.GetPosition(image);

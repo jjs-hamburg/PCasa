@@ -279,7 +279,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
     // the images; a second person in the same picture is not preselected.
     public IReadOnlyList<Face> SelectedFaces(IReadOnlyCollection<long> imageIds,
         IReadOnlyCollection<long> people,long afterFaceId=0,int limit=48,
-        CancellationToken token=default,bool ignoredOnly=false,bool pendingOnly=false,bool allImages=false,bool reviewOnly=false,bool allPhotoFaces=false,string? galleryFaceFilter=null,string? minimumCompletedUtc=null)
+        CancellationToken token=default,bool ignoredOnly=false,bool pendingOnly=false,bool allImages=false,bool reviewOnly=false,bool allPhotoFaces=false,string? galleryFaceFilter=null,string? minimumCompletedUtc=null,string? requestKey=null,bool allowLegacyRequestResults=false)
     {
         CheckLimit(limit);
         token.ThrowIfCancellationRequested();
@@ -289,7 +289,11 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
             SELECT f.id,f.image_id,f.person_id,f.assignment_state,f.x,f.y,f.width,f.height
             FROM face_observations f
             WHERE f.id>$after AND ($allImages=1 OR f.image_id IN (SELECT value FROM json_each($images)))
-              AND ($minimum IS NULL OR EXISTS(SELECT 1 FROM face_analysis a WHERE a.image_id=f.image_id AND a.completed_utc >= $minimum))
+              AND ($minimum IS NULL OR EXISTS(SELECT 1 FROM face_analysis a
+                LEFT JOIN face_analysis_request o ON o.image_id=a.image_id
+                WHERE a.image_id=f.image_id AND
+                  ((o.requested_utc=$minimum AND ($requestKey IS NULL OR o.package_key=$requestKey))
+                    OR ($legacy=1 AND o.image_id IS NULL AND a.completed_utc >= $minimum))))
               AND ($photo=1 OR (
                 ($pending=0 OR (f.assignment_state=0 AND EXISTS(SELECT 1 FROM face_people p WHERE p.id=f.person_id AND p.tag_key IS NOT NULL)))
                 AND ($review=0 OR f.assignment_state=0 OR EXISTS(SELECT 1 FROM face_people p WHERE p.id=f.person_id AND p.tag_key IS NULL))
@@ -303,7 +307,11 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
             SELECT f.id,f.image_id,f.person_id,f.assignment_state,f.x,f.y,f.width,f.height
             FROM face_observations f
             WHERE f.id>$after AND ($allImages=1 OR f.image_id IN (SELECT value FROM json_each($images)))
-            AND ($minimum IS NULL OR EXISTS(SELECT 1 FROM face_analysis a WHERE a.image_id=f.image_id AND a.completed_utc >= $minimum))
+            AND ($minimum IS NULL OR EXISTS(SELECT 1 FROM face_analysis a
+                LEFT JOIN face_analysis_request o ON o.image_id=a.image_id
+                WHERE a.image_id=f.image_id AND
+                  ((o.requested_utc=$minimum AND ($requestKey IS NULL OR o.package_key=$requestKey))
+                    OR ($legacy=1 AND o.image_id IS NULL AND a.completed_utc >= $minimum))))
             AND
             """+" "+FacePersonFilter.GalleryFacePredicate(galleryFaceFilter)+" ORDER BY f.id LIMIT $limit";
         cmd.Parameters.AddWithValue("$images",System.Text.Json.JsonSerializer.Serialize(imageIds.Distinct()));
@@ -318,6 +326,8 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
         }
         cmd.Parameters.AddWithValue("$allImages",allImages?1:0);
         cmd.Parameters.AddWithValue("$minimum",(object?)minimumCompletedUtc??DBNull.Value);
+        cmd.Parameters.AddWithValue("$requestKey",(object?)requestKey??DBNull.Value);
+        cmd.Parameters.AddWithValue("$legacy",allowLegacyRequestResults?1:0);
         cmd.Parameters.AddWithValue("$after",afterFaceId);
         cmd.Parameters.AddWithValue("$limit",limit);
         var result=new List<Face>();

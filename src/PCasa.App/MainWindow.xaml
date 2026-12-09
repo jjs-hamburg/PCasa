@@ -572,7 +572,7 @@
                         <MenuItem Header="{loc:Tr Key='Ignorierte Gesichter bearbeiten'}" Tag="FacesIgnored"
                                   Click="FaceRecognitionRootAction_Click"/>
                         <Separator x:Name="FaceOpenRequestsSeparator" Visibility="Collapsed"/>
-                        <MenuItem x:Name="FaceOpenRequestsMenu" Header="{loc:Tr Key='Laufende und offene Bearbeitungen'}"
+                        <MenuItem x:Name="FaceOpenRequestsMenu" Header="{loc:Tr Key='Offene Aufträge'}"
                                   Visibility="Collapsed"/>
                     </MenuItem>
                     <MenuItem Header="{loc:Tr Key='Optionen'}" Margin="0,0,12,0" HorizontalAlignment="Left" SubmenuOpened="OptionalFeaturesMenu_Opened">
@@ -2184,7 +2184,7 @@
                                 </Border>
                             </Grid>
                         </Grid>
-                        <Grid x:Name="ComparisonPanel" Visibility="Collapsed"
+                        <Grid x:Name="ComparisonPanel" Visibility="Collapsed" PreviewMouseLeftButtonUp="ComparisonPanel_PreviewMouseLeftButtonUp"
                               Background="{Binding Background, ElementName=BrowseScrollViewer}">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
@@ -2281,12 +2281,19 @@
                     <Grid x:Name="InfoSidebarHeader" Margin="4,0,0,0" Height="34" VerticalAlignment="Center">
  <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
  <TextBlock x:Name="SidePanelHeading" Grid.Column="0" Text="{loc:Tr Key='Bildinformationen'}" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center"/>
- <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+ <Grid Grid.Column="1" VerticalAlignment="Center">
+ <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
  <TextBlock x:Name="GpsCoordinatesText" Visibility="Collapsed" Margin="11,0,2,0" FontSize="12" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Text="{loc:Tr Key='GPS-Positionen werden geladen'}" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
-  <Button x:Name="GpsCopyButton" Height="27" Padding="3,1" Margin="2,0,5,0" IsEnabled="False" Width="30" Click="GpsCopy_Click" ToolTip="{loc:Tr Key='GPS-Koordinaten kopieren'}" ToolTipService.ShowOnDisabled="True"><Button.Style><Style TargetType="Button" BasedOn="{StaticResource PcasaStatusButtonStyle}"><Style.Triggers><Trigger Property="IsEnabled" Value="False"><Setter Property="Visibility" Value="Collapsed"/></Trigger></Style.Triggers></Style></Button.Style>
- <Viewbox Width="17" Height="17"><Canvas Width="24" Height="24"><Rectangle Canvas.Left="7" Canvas.Top="7" Width="13" Height="14" Stroke="{DynamicResource PcasaTextBrush}" StrokeThickness="1.7"/><Path Data="M4,17 V3 H17 V5" Stroke="{DynamicResource PcasaTextBrush}" StrokeThickness="1.7" Fill="Transparent"/></Canvas></Viewbox>
+ <Button x:Name="GpsCopyButton" Grid.Column="1" Visibility="Collapsed" Height="27" Padding="3,1" Margin="2,0,3,0" IsEnabled="False" Width="30" Click="GpsCopy_Click" ToolTip="{loc:Tr Key='GPS-Koordinaten kopieren'}" ToolTipService.ShowOnDisabled="True" Style="{StaticResource PcasaStatusButtonStyle}">
+ <Grid>
+ <Viewbox x:Name="GpsCopyGlyph" Width="17" Height="17"><Canvas Width="24" Height="24"><Rectangle Canvas.Left="7" Canvas.Top="7" Width="13" Height="14" Stroke="{DynamicResource PcasaTextBrush}" StrokeThickness="1.7"/><Path Data="M4,17 V3 H17 V5" Stroke="{DynamicResource PcasaTextBrush}" StrokeThickness="1.7" Fill="Transparent"/></Canvas></Viewbox>
+ <Viewbox x:Name="GpsCopyConfirmation" Width="17" Height="17" Visibility="Collapsed"><Canvas Width="24" Height="24"><Path Data="M4,12 L9,17 L20,5" Stroke="{DynamicResource PcasaTextBrush}" StrokeThickness="2.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/></Canvas></Viewbox>
+ </Grid>
  </Button>
- </StackPanel>
+ <Button x:Name="GpsPasteButton" Grid.Column="2" Visibility="Collapsed" Height="27" Padding="3,1" Margin="0,0,5,0" Width="30" IsEnabled="False" Click="GpsPaste_Click" ToolTip="{loc:Tr Key='GPS-Koordinaten einfügen'}" ToolTipService.ShowOnDisabled="True" Style="{StaticResource PcasaStatusButtonStyle}">
+ <Viewbox Width="17" Height="17"><Canvas Width="24" Height="24"><Path Data="M7,4 H4 V21 H20 V4 H17 M8,2 H16 V6 H8 Z M8,11 H16 M8,15 H16" Stroke="{DynamicResource PcasaTextBrush}" StrokeThickness="1.7" Fill="Transparent"/></Canvas></Viewbox>
+ </Button>
+ </Grid>
  <StackPanel Grid.Column="2" Orientation="Horizontal" HorizontalAlignment="Right">
 
  <Button x:Name="GpsExpandButton" Width="30" Height="27" Padding="0" Margin="0,0,3,0" VerticalAlignment="Center" Visibility="Collapsed" ToolTip="{loc:Tr Key='GPS-Leiste vergrößern'}" Style="{StaticResource PcasaStatusButtonStyle}" Click="GpsExpand_Click">

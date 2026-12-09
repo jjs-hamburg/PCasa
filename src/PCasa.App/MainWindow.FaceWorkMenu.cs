@@ -30,10 +30,9 @@ public partial class MainWindow
             var requests=await Task.Run(()=>
             {
                 var journal=DurablePackageJournal.OpenExisting(_database);
-                return journal.OpenFaceReviewRequests().Select(job=>(Job:job,Counts:journal.FaceReviewRequestCounts(job.Key))).ToArray();
+                return journal.OpenFaceReviewRequests().Select(job=>(Job:job,Counts:journal.FaceReviewRequestDetails(job.Key))).ToArray();
             });
             if(version!=_faceWorkMenuVersion||!FaceRecognitionEnabled||_shutdownStarted||!FaceRecognitionRootMenu.IsSubmenuOpen)return;
-            var snapshots=_scheduler.Snapshot().GroupBy(j=>j.Key).ToDictionary(g=>g.Key,g=>g.Last());
             var availableKeys=requests.Select(x=>x.Job.Key).ToHashSet();
             foreach(var request in _manualRequestKeys.Where(x=>!availableKeys.Contains(x.Value)).Select(x=>x.Key).ToArray())
             {
@@ -47,12 +46,22 @@ public partial class MainWindow
                 if(recipe?.Images is not {Length:>0} images||string.IsNullOrEmpty(recipe.RequestedUtc))continue;
                 var timestamp=DateTimeOffset.TryParse(recipe.RequestedUtc,CultureInfo.InvariantCulture,
                     DateTimeStyles.None,out var time)?time.ToLocalTime().ToString("g",CultureInfo.CurrentCulture):recipe.RequestedUtc;
-                var job=snapshots.GetValueOrDefault(request.Key);
-                var count=request.State=="completed"?UiLanguage.Format("{0:N0} Bilder · {1:N0} Gesichter",images.Length,entry.Counts.OpenFaces):
-                    UiLanguage.Format("Bild {0:N0}/{1:N0}",Math.Clamp(Math.Max(job?.Processed??0,entry.Counts.Analyzed),0,images.Length),images.Length);
-                var header=timestamp+" · "+count;
+                var c=entry.Counts;
+                var count=c.Legacy?UiLanguage.Format("{0:N0}/{1:N0} Bilder · ?/{2:N0} Gesichter (gesamt/offen)",c.Images,c.RemainingImages,c.OpenFaces):
+                    UiLanguage.Format("{0:N0}/{1:N0} Bilder · {2:N0}/{3:N0} Gesichter (gesamt/offen)",c.Images,c.RemainingImages,c.Faces,c.OpenFaces);
+                var state=request.State=="completed"?UiLanguage.T("Bearbeitung"):request.State=="deferred"?UiLanguage.T("Wartend"):UiLanguage.T("Erkennung");
+                var header=timestamp+" · "+state+" · "+count+(c.Legacy?" · "+UiLanguage.T("Altauftrag"):"");
                 var item=new MenuItem{Header=header,IsEnabled=!_manualFaceMutating&&!_viewerOpen};
-                item.Click+=async (_,_)=>await ResumeFaceWorkRequestAsync(request,recipe);
+                var open=new MenuItem{Header=UiLanguage.T("Öffnen")};
+                open.Click+=async (_,_)=>await ResumeFaceWorkRequestAsync(request,recipe);
+                item.Items.Add(open);
+                item.Items.Add(new Separator());
+                var remaining=new MenuItem{Header=UiLanguage.T("Verbleibenden Auftrag verwerfen")};
+                remaining.Click+=async (_,_)=>await DiscardFaceWorkRequestAsync(request,recipe,false,c.Legacy);
+                item.Items.Add(remaining);
+                var all=new MenuItem{Header=UiLanguage.T("Gesamten Auftrag verwerfen")};
+                all.Click+=async (_,_)=>await DiscardFaceWorkRequestAsync(request,recipe,true,c.Legacy);
+                item.Items.Add(all);
                 FaceOpenRequestsMenu.Items.Add(item);
             }
             if(FaceOpenRequestsMenu.Items.Count>0)
@@ -60,6 +69,44 @@ public partial class MainWindow
         }
         catch(OperationCanceledException){}
         catch(Exception ex){PCasaDiagnostics.Write("Face.WorkMenu",ex);}
+    }
+
+    private async Task DiscardFaceWorkRequestAsync(DurablePackageRecord request,FaceAnalysisScheduler.Recipe recipe,bool whole,bool legacy)
+    {
+        if(_shutdownStarted||_manualFaceMutating||!FaceRecognitionEnabled)return;
+        if(whole||legacy)
+        {
+            var prompt=UiLanguage.T(whole?"Gesamten Auftrag verwerfen? Personentags und Originalbilder bleiben erhalten.":"Verbleibenden Auftrag verwerfen?");
+            if(legacy)prompt+="\n"+UiLanguage.T("Altauftrag: Nicht eindeutig zugehörige Gesichtsdaten bleiben erhalten.");
+            if(PcasaDialog.Show(this,prompt,"PCasa",MessageBoxButton.YesNo,MessageBoxImage.Warning)!=MessageBoxResult.Yes)return;
+        }
+        _manualFaceMutating=true;
+        try
+        {
+            UpdateManualFaceActionState();
+            await _scheduler.PauseDurableTaskAsync(request.Key);
+            await _scheduler.DeleteDurableTaskAsync(request.Key);
+            if(_manualAnalysisKey==request.Key)await CloseManualFaceReviewAsync();
+            bool removed=false;
+            await Task.Run(()=>_scheduler.EnqueueSessionWriteAsync("face:discard:"+request.Key,token=>
+            {
+                using var reader=new FacePreviewReader(_database);
+                removed=reader.DiscardRequestAndPreviews(request.Key,whole,token);
+                return Task.CompletedTask;
+            },title:"Gesichtserkennung",total:1,localFaceDecision:true));
+            if(!removed)throw new InvalidOperationException(UiLanguage.T("Auftrag konnte nicht verworfen werden."));
+            if(recipe.RequestedUtc is { } utc)
+            {_manualReviewBookmarks.Remove(utc);_manualRequestKeys.Remove(utc);}
+            await RefreshFaceBadgesAsync();
+            if(_manualFaceReviewImages is not null)
+            {
+                _manualFaceMutating=false;
+                await RefreshManualFaceReviewAsync();
+            }
+        }
+        catch(OperationCanceledException){}
+        catch(Exception ex){PCasaDiagnostics.Write("Face.DiscardWork",ex);if(!_shutdownStarted)PcasaDialog.Show(this,ex.Message,"PCasa",MessageBoxButton.OK,MessageBoxImage.Warning);}
+        finally{_manualFaceMutating=false;UpdateManualFaceActionState();}
     }
 
     private async Task ResumeFaceWorkRequestAsync(DurablePackageRecord request,FaceAnalysisScheduler.Recipe recipe)

@@ -41,18 +41,21 @@ public static class FaceDecisionCommitter
         var completion=Task.Run(()=>scheduler.EnqueueSessionWriteAsync(key,token=>
         {
             token.ThrowIfCancellationRequested();
-            PCasaDiagnostics.WriteMessage("Face.Decision",$"{key}: executing after {clock.ElapsedMilliseconds} ms");
-            mutation(new FacePersonOperations(database,tagConfirmed:true),token);
-            Interlocked.Exchange(ref committed,1);
-            receipt?.TrySetResult(true);
-            PCasaDiagnostics.WriteMessage("Face.Decision",$"{key}: catalog committed after {clock.ElapsedMilliseconds} ms");
+            if(Volatile.Read(ref committed)==0)
+            {
+                PCasaDiagnostics.WriteMessage("Face.Decision",$"{key}: executing after {clock.ElapsedMilliseconds} ms");
+                mutation(new FacePersonOperations(database,tagConfirmed:true),token);
+                Interlocked.Exchange(ref committed,1);
+                receipt?.TrySetResult(true);
+                PCasaDiagnostics.WriteMessage("Face.Decision",$"{key}: catalog committed after {clock.ElapsedMilliseconds} ms");
+            }
             // Only an explicit decision can initiate this follow-up.
             // Never replay the already committed decision if matching fails.
             try{followUp?.Invoke(token);}
             catch(OperationCanceledException)when(token.IsCancellationRequested||scheduler.GracefulShutdownRequested){}
             catch(Exception ex){PCasaDiagnostics.Write("Face.DecisionFollowUp",ex);}
             return Task.CompletedTask;
-        },title:"Gesichter zuordnen",total:1,resumable:false));
+        },title:"Gesichter zuordnen",total:1,resumable:receipt is not null,localFaceDecision:receipt is not null));
         // A blocked predecessor is diagnosable even when the user has
         // closed the gallery work view; never bypass the catalog owner.
         while(await Task.WhenAny(completion,Task.Delay(5000)).ConfigureAwait(false)!=completion)

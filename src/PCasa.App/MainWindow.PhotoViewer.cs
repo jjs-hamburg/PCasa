@@ -682,7 +682,7 @@ public partial class MainWindow
     private void ApplyViewerFaceReviewOverlay(Grid canvas,double width,double height)
     {
         foreach(var old in canvas.Children.OfType<Canvas>().Where(c=>Equals(c.Tag,ViewerFaceOverlayTag)).ToArray())canvas.Children.Remove(old);
-        if(_viewerFaceReviewBounds is null||_viewerSequence is null||_viewerCurrentIndex<0||_viewerCurrentIndex>=_viewerSequence.Count||
+        if((_manualFaceReviewImages is not null&&ManualFaceBoundsToggle.IsChecked!=true)||_viewerFaceReviewBounds is null||_viewerSequence is null||_viewerCurrentIndex<0||_viewerCurrentIndex>=_viewerSequence.Count||
             !_viewerFaceReviewBounds.TryGetValue(_viewerSequence.At(_viewerCurrentIndex).ImageId,out var bounds))return;
         var overlay=new Canvas{Tag=ViewerFaceOverlayTag,Width=width,Height=height,HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center,IsHitTestVisible=false,ClipToBounds=true};
         Panel.SetZIndex(overlay,1);
@@ -1590,7 +1590,7 @@ public partial class MainWindow
             return;
         }
         if (!ConfirmCropExit()) return;
-        var comparisonSelection = _comparisonActive ? _comparisonImageIds.Distinct().ToArray() : null;
+        var comparisonSelection = _comparisonActive ? _comparisonReturnSelection.ToArray() : null;
         HideComparison();
         ResetEditComparison();
         CancelViewerPendingClose();
@@ -1605,7 +1605,7 @@ public partial class MainWindow
         var lastGalleryIndex = lastImageId is long id
             ? GallerySelection.Find(_displayedBrowseIndex, id) : -1;
         var settings = PhotoViewerSettings.Load();
-        var returnToCurrent = !_peopleWorkspace&&settings.ReturnPosition == ViewerReturnPosition.CurrentImage;
+        var returnToCurrent = comparisonSelection is null&&!_peopleWorkspace&&settings.ReturnPosition == ViewerReturnPosition.CurrentImage;
         var returnAnchor = returnToCurrent && lastImageId is long current
             ? ((long ImageId, double RelativeY)?)(current, 0)
             : _viewerOpeningGalleryAnchor;
@@ -1655,7 +1655,7 @@ public partial class MainWindow
         UpdateComparisonButtons();
         SetViewerBitmap(null);
         SetViewerQualityMessage(null);
-        if (settings.ReturnPosition == ViewerReturnPosition.CurrentImage &&
+        if (returnToCurrent &&
             lastGalleryIndex >= 0 && lastImageId is long lastId)
         {
             SelectViewerImage(lastId);
@@ -1669,7 +1669,7 @@ public partial class MainWindow
             SelectionText.Text = UiLanguage.Format("Auswahl: {0:N0}", _selectedImageIds.Count);
             UpdateComparisonButtons();
         }
-        if (_gpsSelectionBeforeViewer is { Length: > 0 } gpsSelection &&
+        if (comparisonSelection is null&&_gpsSelectionBeforeViewer is { Length: > 0 } gpsSelection &&
             _sidebarMode == "GPS" && _appearance.ShowGpsFilmstrip)
         {
             _selectedImageIds.Clear();

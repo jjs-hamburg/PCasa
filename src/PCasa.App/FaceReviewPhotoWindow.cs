@@ -32,7 +32,7 @@ internal static class FaceReviewPhotoWindow
     // originating control retains capture and a short click is committed only on release.
     internal static void BeginHold(FrameworkElement element,MouseButtonEventArgs e,Window owner,
         LocalDatabase database,long imageId,double x,double y,double w,double h,Action<ModifierKeys> shortClick,
-        Func<bool>? stillCurrent=null,FrameworkElement? captureHost=null,Grid? inlineHost=null,HoldPhotoCache? photoCache=null)
+        Func<bool>? stillCurrent=null,FrameworkElement? captureHost=null,Grid? inlineHost=null,HoldPhotoCache? photoCache=null,bool showBounds=true)
     {
         if(e.LeftButton!=MouseButtonState.Pressed)return;
         var modifiers=Keyboard.Modifiers;
@@ -96,7 +96,7 @@ internal static class FaceReviewPhotoWindow
             var image=new Image{Stretch=Stretch.Uniform};
             var overlay=new Canvas{IsHitTestVisible=false};
             var border=new System.Windows.Shapes.Rectangle{Stroke=Brushes.White,StrokeThickness=1.5};
-            overlay.Children.Add(border);
+            if(showBounds)overlay.Children.Add(border);
             var root=new Grid{Background=Brushes.Black};root.Children.Add(image);root.Children.Add(overlay);
             Window? window=null;
             if(inlineHost is null)
@@ -116,6 +116,7 @@ internal static class FaceReviewPhotoWindow
                 border.Width=w*iw;border.Height=h*ih;
             }
             root.SizeChanged+=(_,_)=>Layout();
+            BitmapSource? local=null;
             try
             {
                 if(inlineHost is not null)
@@ -131,7 +132,7 @@ internal static class FaceReviewPhotoWindow
                 }
                 if(photoCache?.Get(imageId) is BitmapSource cached)
                 {image.Source=cached;Layout();return;}
-                var local=await Task.Run(()=>{
+                local=await Task.Run(()=>{
                     using var reader=new FacePreviewReader(database);
                     return reader.ReadLocalPhotoPreviews(new[]{imageId},token).GetValueOrDefault(imageId);
                 },token);
@@ -143,9 +144,23 @@ internal static class FaceReviewPhotoWindow
                 },token);
                 if(!token.IsCancellationRequested&&full is not null)
                 {photoCache?.Remember(imageId,full);image.Source=full;Layout();}
+                else if(!token.IsCancellationRequested&&local is not null)
+                    photoCache?.Remember(imageId,local);
+                else if(!token.IsCancellationRequested&&local is null)
+                {
+                    Finish(false);
+                    PcasaDialog.Show(owner,UiLanguage.T("Bild konnte nicht geladen werden."),"PCasa",MessageBoxButton.OK,MessageBoxImage.Warning);
+                }
             }
             catch(OperationCanceledException){}
-            catch(Exception ex){PCasaDiagnostics.Write("Face.HoldPreview",ex);Finish(false);}
+            catch(Exception ex)
+            {
+                PCasaDiagnostics.Write("Face.HoldPreview",ex);
+                if(token.IsCancellationRequested)return;
+                if(local is not null){photoCache?.Remember(imageId,local);return;}
+                Finish(false);
+                PcasaDialog.Show(owner,UiLanguage.T("Bild konnte nicht geladen werden.")+"\n"+ex.Message,"PCasa",MessageBoxButton.OK,MessageBoxImage.Warning);
+            }
         }
         capture.AddHandler(UIElement.PreviewMouseLeftButtonUpEvent,new MouseButtonEventHandler(Up),true);
         capture.AddHandler(UIElement.PreviewMouseMoveEvent,new MouseEventHandler(Move),true);

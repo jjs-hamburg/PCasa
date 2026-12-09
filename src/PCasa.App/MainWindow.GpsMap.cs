@@ -871,6 +871,7 @@ public partial class MainWindow
                 : UiLanguage.T("GPS-Positionen werden geladen");
         }
         ResetGpsEditorOnSelectionChange(selectedIds);
+        RefreshGpsPasteState();
         // Zero gallery selection means ZERO photo markers, not a fallback
         // query of the first 5,000 GPS rows across the entire catalog.
         // Clear synchronously, even if a catalog query for the old selection
@@ -1296,10 +1297,23 @@ public partial class MainWindow
     private static string FormatGpsCoordinates(double lat, double lon) =>
         string.Create(CultureInfo.InvariantCulture, $"{lat:F6}, {lon:F6}");
 
-    private void GpsCopy_Click(object sender, RoutedEventArgs e)
+    private int _gpsCopyFeedbackRevision;
+    private async void GpsCopy_Click(object sender, RoutedEventArgs e)
     {
-        if (_gpsCurrentCoordinates is not { } p) return;
-        Clipboard.SetText(FormatGpsCoordinates(p.Lat, p.Lon));
+        if (_selectedImageIds.Count!=1||_gpsCurrentCoordinates is not { } p) return;
+        try
+        {
+            Clipboard.SetText(FormatGpsCoordinates(p.Lat,p.Lon));
+            RefreshGpsPasteState();
+            int revision=++_gpsCopyFeedbackRevision;
+            GpsCopyGlyph.Visibility=Visibility.Collapsed;
+            GpsCopyConfirmation.Visibility=Visibility.Visible;
+            await Task.Delay(900);
+            if(revision==_gpsCopyFeedbackRevision&&!_shutdownStarted)
+            {GpsCopyGlyph.Visibility=Visibility.Visible;GpsCopyConfirmation.Visibility=Visibility.Collapsed;}
+        }
+        catch(System.Runtime.InteropServices.ExternalException ex)
+        {PCasaDiagnostics.Write("GPS.ClipboardCopy",ex);}
     }
 
     private static string BuildGoogleMapsWebsiteUrl(double latitude, double longitude)

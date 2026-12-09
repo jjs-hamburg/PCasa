@@ -58,6 +58,17 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
                 model_key TEXT NOT NULL,
                 pixel_fingerprint BLOB NOT NULL,
                 completed_utc TEXT NOT NULL);
+            -- The durable scheduler key is the sole owner of new analysis
+            -- results. Historical detection totals survive decisions and
+            -- replacement by another job; current ownership follows the
+            -- current analysis receipt and cascades with its deletion.
+            CREATE TABLE IF NOT EXISTS face_analysis_request(
+                image_id INTEGER PRIMARY KEY REFERENCES face_analysis(image_id) ON DELETE CASCADE,
+                package_key TEXT, requested_utc TEXT NOT NULL);
+            CREATE INDEX IF NOT EXISTS idx_face_analysis_request_key ON face_analysis_request(package_key);
+            CREATE TABLE IF NOT EXISTS face_request_results(
+                package_key TEXT NOT NULL,image_id INTEGER NOT NULL REFERENCES images(id) ON DELETE CASCADE,
+                detected_count INTEGER NOT NULL, PRIMARY KEY(package_key,image_id));
             -- Explicit restart identity for derived previews. Old caches
             -- remain available for images that were not reanalysed.
             CREATE TABLE IF NOT EXISTS face_explicit_reset_generation (
@@ -341,6 +352,7 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
             INSERT OR IGNORE INTO face_manual_tags(image_id,tag_key) SELECT image_id,tag_key FROM face_generated_tags;
             DELETE FROM face_generated_tags;
             DELETE FROM face_analysis;
+            DELETE FROM face_request_results;
             DELETE FROM face_source_failures;
             DELETE FROM face_ignored_people;
             DELETE FROM face_people WHERE tag_key IS NULL;
@@ -673,6 +685,21 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
         return false;
     }
 
+    public IReadOnlyList<(long ImageId,string Path)> SelectedSources(IReadOnlyCollection<long> ids,CancellationToken token=default)
+    {
+        token.ThrowIfCancellationRequested();
+        using var db=database.OpenConnection();using var cmd=db.CreateCommand();
+        cmd.CommandText="""
+            SELECT id,local_path FROM images
+            WHERE id IN (SELECT value FROM json_each($ids)) AND import_error IS NULL
+              AND lower(extension) IN ('.jpg','.jpeg','.png','.tif','.tiff','.bmp','.webp','.arw','.psd')
+            """;
+        cmd.Parameters.AddWithValue("$ids",System.Text.Json.JsonSerializer.Serialize(ids));
+        using var rows=cmd.ExecuteReader();var paths=new List<(long ImageId,string Path)>();
+        while(rows.Read()){token.ThrowIfCancellationRequested();paths.Add((rows.GetInt64(0),rows.GetString(1)));}
+        return paths;
+    }
+
     public AnalysisTicket? TryBegin(long imageId,string? manualRequestedUtc=null,bool allowDisabledFolder=false)
     {
         using var db=database.OpenConnection();
@@ -704,7 +731,8 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
               AND (($request IS NULL AND (NOT EXISTS(SELECT 1 FROM face_analysis a WHERE a.image_id=i.id)
                    OR EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=i.id)))
                 OR ($request IS NOT NULL AND NOT EXISTS(SELECT 1 FROM face_analysis a
-                    WHERE a.image_id=i.id AND a.completed_utc >= $request)));
+                    WHERE a.image_id=i.id AND COALESCE((SELECT requested_utc FROM face_analysis_request o
+                        WHERE o.image_id=a.image_id),a.completed_utc) >= $request)));
             """;
         cmd.Parameters.AddWithValue("$id",imageId);
         cmd.Parameters.AddWithValue("$request",(object?)manualRequestedUtc??DBNull.Value);
@@ -728,7 +756,8 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
         cmd.CommandText="""
             SELECT NOT EXISTS(SELECT 1 FROM json_each($ids) selected
                 WHERE NOT EXISTS(SELECT 1 FROM face_analysis a
-                    WHERE a.image_id=selected.value AND a.completed_utc >= $request
+                    WHERE a.image_id=selected.value AND COALESCE((SELECT requested_utc FROM face_analysis_request o
+                        WHERE o.image_id=a.image_id),a.completed_utc) >= $request
                     AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=a.image_id)));
             """;
         cmd.Parameters.AddWithValue("$ids",System.Text.Json.JsonSerializer.Serialize(ids));
@@ -738,7 +767,7 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
 
     public bool TryComplete(AnalysisTicket ticket,string modelKey,
         byte[] pixelFingerprint,IReadOnlyList<Observation> observations,
-        CancellationToken token=default,string? resetScopeJson=null)
+        CancellationToken token=default,string? resetScopeJson=null,string? requestKey=null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(modelKey);
         if(pixelFingerprint.Length!=32) throw new ArgumentException("Expected SHA-256 pixel fingerprint.",nameof(pixelFingerprint));
@@ -839,6 +868,43 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
         cmd.Parameters.AddWithValue("$pixels",pixelFingerprint);
         cmd.Parameters.AddWithValue("$now",DateTime.UtcNow.ToString("O"));
         cmd.ExecuteNonQuery();
+        // Publish the exact request ownership with the same transaction
+        // as the observations, never infer it from completion timestamps.
+        using(var owner=db.CreateCommand())
+        {
+            owner.Transaction=tx;
+            if(manual)
+            {
+                owner.CommandText="""
+                    INSERT INTO face_analysis_request(image_id,package_key,requested_utc)
+                    VALUES($id,$key,$requested)
+                    ON CONFLICT(image_id) DO UPDATE SET package_key=excluded.package_key,requested_utc=excluded.requested_utc;
+                    """;
+                owner.Parameters.AddWithValue("$id",ticket.ImageId);
+                owner.Parameters.AddWithValue("$key",(object?)requestKey??DBNull.Value);
+                owner.Parameters.AddWithValue("$requested",ticket.ManualRequestedUtc!);
+                owner.ExecuteNonQuery();
+                if(requestKey is not null)
+                {
+                    owner.Parameters.Clear();
+                    owner.CommandText="""
+                        INSERT INTO face_request_results(package_key,image_id,detected_count) VALUES($key,$id,$count)
+                        ON CONFLICT(package_key,image_id) DO UPDATE SET detected_count=excluded.detected_count;
+                        """;
+                    owner.Parameters.AddWithValue("$key",requestKey);
+                    owner.Parameters.AddWithValue("$id",ticket.ImageId);
+                    owner.Parameters.AddWithValue("$count",observations.Count);
+                    owner.ExecuteNonQuery();
+                }
+            }
+            else
+            {
+                // Pixel-changing automatic reconciliation is not owned by
+                // the previous manual job. Identical pixels returned earlier.
+                owner.CommandText="DELETE FROM face_analysis_request WHERE image_id=$id";
+                owner.Parameters.AddWithValue("$id",ticket.ImageId);owner.ExecuteNonQuery();
+            }
+        }
         if(manual)
         {
             using var generation=db.CreateCommand();generation.Transaction=tx;

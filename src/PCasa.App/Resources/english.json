@@ -1302,5 +1302,20 @@
   "Nicht zugeordnete Gesichter bearbeiten": "Review unassigned faces",
   "Gesichtsvorschläge bestätigen": "Confirm face suggestions",
   "Ignorierte Gesichter bearbeiten": "Review ignored faces",
-  "Laufende und offene Bearbeitungen": "Running and unfinished reviews"
+  "Laufende und offene Bearbeitungen": "Running and unfinished reviews",
+  "GPS-Koordinaten einfügen": "Paste GPS coordinates",
+  "Bildquelle nicht erreichbar:": "Image source unavailable:",
+  "Offene Aufträge": "Open requests",
+  "{0:N0}/{1:N0} Bilder · {2:N0}/{3:N0} Gesichter (gesamt/offen)": "{0:N0}/{1:N0} photos · {2:N0}/{3:N0} faces (total/open)",
+  "Erkennung": "Recognition",
+  "Wartend": "Waiting",
+  "Altauftrag": "Legacy request",
+  "Öffnen": "Open",
+  "Verbleibenden Auftrag verwerfen": "Discard remaining work",
+  "Gesamten Auftrag verwerfen": "Discard entire request",
+  "Gesamten Auftrag verwerfen? Personentags und Originalbilder bleiben erhalten.": "Discard entire request? Person tags and original photos are preserved.",
+  "Verbleibenden Auftrag verwerfen?": "Discard remaining work?",
+  "Altauftrag: Nicht eindeutig zugehörige Gesichtsdaten bleiben erhalten.": "Legacy request: face data without provable ownership is preserved.",
+  "Auftrag konnte nicht verworfen werden.": "Could not discard request.",
+  "{0:N0}/{1:N0} Bilder · ?/{2:N0} Gesichter (gesamt/offen)": "{0:N0}/{1:N0} photos · ?/{2:N0} faces (total/open)"
 }

@@ -563,12 +563,14 @@ public partial class MainWindow
             var personGlyph = new Button
             {
                 Tag = "person-tag",
-                Content = new TextBlock
-                {
-                    Text = _faceAssignedTagKeys.Contains(pair.Key) ? "☻" : IsPersonTag(pair.Key) ? "👤" : "🏷",
-                    FontFamily = new System.Windows.Media.FontFamily("Segoe UI Symbol"),
-                    FontSize = 14
-                },
+                Content = _faceAssignedTagKeys.Contains(pair.Key)||IsPersonTag(pair.Key)
+                    ? new TextBlock
+                    {
+                        Text = _faceAssignedTagKeys.Contains(pair.Key) ? "☻" : "👤",
+                        FontFamily = new System.Windows.Media.FontFamily("Segoe UI Symbol"),
+                        FontSize = 14
+                    }
+                    : CreateOrdinaryTagGlyph(),
                 Width = 22, Height = 22,
                 Background = System.Windows.Media.Brushes.Transparent,
                 BorderThickness = new Thickness(0),
@@ -599,6 +601,22 @@ public partial class MainWindow
             row.Children.Add(label);
             TagRowsPanel.Children.Add(row);
         }
+    }
+
+    private Viewbox CreateOrdinaryTagGlyph()
+    {
+        // Match the exact footer TagSidebarButton geometry, including the hole.
+        var canvas=new Canvas{Width=24,Height=24};
+        var shape=new System.Windows.Shapes.Path{
+            Data=System.Windows.Media.Geometry.Parse("M 2,3 L 12,3 L 22,13 L 13,22 L 2,11 Z"),
+            Fill=new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(0x4D,0x9E,0xDB)),
+            StrokeThickness=1};
+        shape.SetResourceReference(System.Windows.Shapes.Shape.StrokeProperty,"PcasaTextBrush");
+        canvas.Children.Add(shape);
+        var hole=new System.Windows.Shapes.Ellipse{Width=3.2,Height=3.2};
+        hole.SetResourceReference(System.Windows.Shapes.Shape.FillProperty,"PcasaPanelBrush");
+        Canvas.SetLeft(hole,5);Canvas.SetTop(hole,6);canvas.Children.Add(hole);
+        return new Viewbox{Width=14,Height=14,Child=canvas};
     }
 
     private async void TagLogic_Changed(object sender, RoutedEventArgs e)

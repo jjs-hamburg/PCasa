@@ -251,36 +251,63 @@ public sealed class DurablePackageJournal
         return cmd.ExecuteScalar() as string;
     }
 
+    public sealed record FaceReviewCounts(int Images,int RemainingImages,int Faces,int OpenFaces,bool Legacy);
+
+    public bool FaceReviewRequestUsesExactOwnership(string key)
+    {
+        using var db=_database.OpenConnection();using var cmd=db.CreateCommand();
+        cmd.CommandText="SELECT COALESCE(json_extract(payload_json,'$.OwnedResults'),0) FROM scheduler_packages WHERE package_key=$key AND package_type='face-analysis-v1'";
+        cmd.Parameters.AddWithValue("$key",key);
+        return Convert.ToInt32(cmd.ExecuteScalar())!=0;
+    }
+
     public (int Analyzed,int OpenFaces) FaceReviewRequestCounts(string key)
+    {
+        var c=FaceReviewRequestDetails(key);
+        return (c.Images-c.RemainingImages,c.OpenFaces);
+    }
+
+    public FaceReviewCounts FaceReviewRequestDetails(string key)
     {
         using var db=_database.OpenConnection();using var cmd=db.CreateCommand();
         cmd.CommandText="""
             WITH scope AS (
-                SELECT a.image_id FROM scheduler_packages q
-                JOIN json_each(q.payload_json,'$.Images') j
-                JOIN face_analysis a ON a.image_id=j.value
+                SELECT j.value AS image_id,q.state,json_extract(q.payload_json,'$.RequestedUtc') AS requested,
+                       COALESCE(json_extract(q.payload_json,'$.OwnedResults'),0) AS exact
+                FROM scheduler_packages q JOIN json_each(q.payload_json,'$.Images') j
                 WHERE q.package_key=$key AND q.package_type='face-analysis-v1'
-                  AND a.completed_utc>=json_extract(q.payload_json,'$.RequestedUtc')
+            ), current_scope AS (
+                SELECT a.image_id,o.package_key FROM scope s JOIN face_analysis a ON a.image_id=s.image_id
+                LEFT JOIN face_analysis_request o ON o.image_id=a.image_id
+                WHERE (o.package_key=$key OR (s.exact=0 AND o.image_id IS NULL AND a.completed_utc>=s.requested))
                   AND NOT EXISTS(SELECT 1 FROM face_reanalysis rr WHERE rr.image_id=a.image_id)
             )
             SELECT (SELECT COUNT(*) FROM scope),
-                   (SELECT COUNT(*) FROM scope s JOIN face_observations f ON f.image_id=s.image_id
+                   (SELECT COUNT(*) FROM scope s JOIN images i ON i.id=s.image_id
+                    WHERE s.state!='completed' AND i.import_error IS NULL
+                    AND NOT EXISTS(SELECT 1 FROM face_manual_removals m WHERE m.image_id=s.image_id AND m.removed_utc>=s.requested)
+                    AND NOT EXISTS(SELECT 1 FROM face_analysis a LEFT JOIN face_analysis_request o ON o.image_id=a.image_id
+                        WHERE a.image_id=s.image_id AND COALESCE(o.requested_utc,a.completed_utc)>=s.requested)),
+                   COALESCE((SELECT SUM(detected_count) FROM face_request_results WHERE package_key=$key),0)+
+                     (SELECT COUNT(*) FROM current_scope c JOIN face_observations f ON f.image_id=c.image_id WHERE c.package_key IS NULL),
+                   (SELECT COUNT(*) FROM current_scope c JOIN face_observations f ON f.image_id=c.image_id
                     LEFT JOIN face_people p ON p.id=f.person_id
                     WHERE f.assignment_state!=3 AND (f.assignment_state=0 OR (p.id IS NOT NULL AND p.tag_key IS NULL))
-                      AND NOT EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=f.person_id));
+                      AND NOT EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=f.person_id)),
+                   COALESCE((SELECT MIN(exact) FROM scope),0)=0;
             """;
         cmd.Parameters.AddWithValue("$key",key);
         using var rows=cmd.ExecuteReader();
-        return rows.Read()?(rows.GetInt32(0),rows.GetInt32(1)):(0,0);
+        return rows.Read()?new(rows.GetInt32(0),rows.GetInt32(1),rows.GetInt32(2),rows.GetInt32(3),rows.GetBoolean(4)):
+            new(0,0,0,0,false);
     }
 
-    // The face work menu is a read-only projection of the SAME journal.
-    // Completed requests remain accessible only while current observations
-    // still require a decision. No arbitrary recent-history cutoff.
+    // The menu is a projection of the SAME journal, never a second task.
+    // Legacy timestamps do not prove ownership; they only permit reading
+    // unowned historical observations, never destructive cleanup of them.
     public IReadOnlyList<DurablePackageRecord> OpenFaceReviewRequests()
     {
-        using var db=_database.OpenConnection();
-        using var cmd=db.CreateCommand();
+        using var db=_database.OpenConnection();using var cmd=db.CreateCommand();
         cmd.CommandText="""
             WITH requests AS (
                 SELECT * FROM scheduler_packages
@@ -295,9 +322,12 @@ public sealed class DurablePackageJournal
             WHERE state!='completed' OR EXISTS(
                 SELECT 1 FROM json_each(q.payload_json,'$.Images') j
                 JOIN face_analysis a ON a.image_id=j.value
+                LEFT JOIN face_analysis_request o ON o.image_id=a.image_id
                 JOIN face_observations f ON f.image_id=a.image_id
                 LEFT JOIN face_people p ON p.id=f.person_id
-                WHERE a.completed_utc>=json_extract(q.payload_json,'$.RequestedUtc')
+                WHERE (o.package_key=q.package_key OR
+                    (COALESCE(json_extract(q.payload_json,'$.OwnedResults'),0)=0 AND o.image_id IS NULL
+                     AND a.completed_utc>=json_extract(q.payload_json,'$.RequestedUtc')))
                   AND f.assignment_state!=3 AND (f.assignment_state=0 OR (p.id IS NOT NULL AND p.tag_key IS NULL))
                   AND NOT EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=f.person_id)
                   AND NOT EXISTS(SELECT 1 FROM face_reanalysis rr WHERE rr.image_id=f.image_id))
@@ -312,6 +342,54 @@ public sealed class DurablePackageJournal
                 reader.GetInt64(5),reader.GetInt32(6),reader.GetString(7),
                 reader.IsDBNull(8)?null:reader.GetString(8)){QueueOrder=reader.GetInt64(9)});
         return rows;
+    }
+
+    // Caller has canceled/settled the actual scheduler owner. No timestamp
+    // heuristic can authorize deletion. Accepted tags remain ordinary tags
+    // even if all face-derived data of this request is removed.
+    public bool DiscardFaceReviewRequest(string key,bool whole,CancellationToken token=default)
+    {
+        token.ThrowIfCancellationRequested();
+        using var db=_database.OpenConnection();using var tx=db.BeginTransaction();
+        using var cmd=db.CreateCommand();cmd.Transaction=tx;
+        cmd.CommandText="""
+            UPDATE scheduler_packages SET state='canceled',retry_after_utc=NULL,updated_utc=$now
+            WHERE package_key=$key AND package_type='face-analysis-v1' AND state IN ('canceled','completed','failed');
+            """;
+        cmd.Parameters.AddWithValue("$key",key);
+        cmd.Parameters.AddWithValue("$now",DateTime.UtcNow.ToString("O"));
+        if(cmd.ExecuteNonQuery()!=1)return false;
+        cmd.CommandText="SELECT DISTINCT person_id FROM face_observations WHERE person_id IS NOT NULL AND image_id IN(SELECT image_id FROM face_analysis_request WHERE package_key=$key)";
+        var people=new List<long>();
+        using(var rows=cmd.ExecuteReader())while(rows.Read())people.Add(rows.GetInt64(0));
+        cmd.CommandText=whole?"""
+            INSERT OR IGNORE INTO face_manual_tags(image_id,tag_key)
+                SELECT image_id,tag_key FROM face_generated_tags WHERE image_id IN(SELECT image_id FROM face_analysis_request WHERE package_key=$key);
+            DELETE FROM face_generated_tags WHERE image_id IN(SELECT image_id FROM face_analysis_request WHERE package_key=$key);
+            DELETE FROM face_analysis WHERE image_id IN(SELECT image_id FROM face_analysis_request WHERE package_key=$key);
+            DELETE FROM face_request_results WHERE package_key=$key;
+            """:"""
+            DELETE FROM face_observations
+            WHERE image_id IN(SELECT image_id FROM face_analysis_request WHERE package_key=$key)
+              AND assignment_state!=3
+              AND (assignment_state=0 OR EXISTS(SELECT 1 FROM face_people p WHERE p.id=face_observations.person_id AND p.tag_key IS NULL))
+              AND NOT EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=face_observations.person_id);
+            """;
+        cmd.ExecuteNonQuery();
+        // Empty anonymous groups have no value; preserve ignored identities,
+        // external links and registered people.
+        cmd.CommandText="""
+            DELETE FROM face_people WHERE tag_key IS NULL
+              AND NOT EXISTS(SELECT 1 FROM face_observations f WHERE f.person_id=face_people.id)
+              AND NOT EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=face_people.id)
+              AND NOT EXISTS(SELECT 1 FROM face_external_links l WHERE l.person_id=face_people.id)
+              AND NOT EXISTS(SELECT 1 FROM person_contact_data c WHERE c.person_id=face_people.id);
+            """;
+        cmd.ExecuteNonQuery();
+        FaceRegrouping.InvalidateSuggestions(db,tx);
+        token.ThrowIfCancellationRequested();tx.Commit();
+        _database.NotifyFaceMembershipCommitted(people.ToArray());
+        return true;
     }
 
     // Recent completion is optional presentation history, never a replay

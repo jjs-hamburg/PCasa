@@ -12,6 +12,7 @@ public partial class MainWindow
 {
     private bool _comparisonActive;
     private long[] _comparisonImageIds = Array.Empty<long>();
+    private long[] _comparisonReturnSelection = Array.Empty<long>();
     private int _comparisonRequest;
 
     private void UpdateComparisonButtons()
@@ -30,8 +31,8 @@ public partial class MainWindow
 
     private async void ViewerAa_Click(object sender, RoutedEventArgs e)
     {
-        if (!_viewerOpen) return;
-        var id = _browseIndex[_viewerCurrentIndex].ImageId;
+        if (!_viewerOpen || _viewerSequence is not { } sequence || _viewerCurrentIndex<0 || _viewerCurrentIndex>=sequence.Count) return;
+        var id = sequence.At(_viewerCurrentIndex).ImageId;
         await DisplayComparisonAsync(new[] { id, id });
     }
 
@@ -53,6 +54,7 @@ public partial class MainWindow
     {
         if (!_viewerOpen || ids.Length != 2) return;
         var request = ++_comparisonRequest;
+        if(!_comparisonActive)_comparisonReturnSelection=ids.Distinct().ToArray();
         _comparisonActive = true;
         _comparisonImageIds = ids;
         ComparisonPanel.Visibility = Visibility.Visible;
@@ -106,10 +108,19 @@ public partial class MainWindow
         return PhotoViewerImageLoader.Load(info, 2000, token);
     }
 
+    private void ComparisonPanel_PreviewMouseLeftButtonUp(object sender,MouseButtonEventArgs e)
+    {
+        if(!_comparisonActive||Environment.TickCount64<_viewerSuppressMouseUntil)return;
+        if(!ReferenceEquals(e.OriginalSource,ComparisonImageA)&&!ReferenceEquals(e.OriginalSource,ComparisonImageB))return;
+        e.Handled=true;
+        ClosePhotoViewer();
+    }
+
     private void HideComparison()
     {
         ++_comparisonRequest;
         _comparisonActive = false;
+        _comparisonReturnSelection=Array.Empty<long>();
         _comparisonImageIds = Array.Empty<long>();
         ComparisonImageA.Source = null;
         ComparisonImageB.Source = null;

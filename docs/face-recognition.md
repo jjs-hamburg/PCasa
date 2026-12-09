@@ -375,3 +375,12 @@ replayed. No changes to detection, embeddings or matching thresholds.
 Windows UI and portable regression tests cover collection identity,
 selection advancement and journal/commit semantics; real library and NAS
 behavior still needs runtime verification.
+
+## Alpha.146
+
+- One open-requests menu shows total/open photo and face counts. New analysis receipts carry the exact durable request key; the original detection total survives review decisions. Historical requests without provable ownership can be dismissed without deleting ambiguous observations.
+- Remaining-work discard preserves accepted assignments; entire-request discard removes only currently owned face data and converts generated tag provenance to ordinary tags. Original photos and written person tags are preserved. The scheduler settles the recognition owner before the local cleanup transaction.
+- Selected recognition preflights distinct source roots before admitting a request. Unavailable sources defer an admitted request without replacing existing recognition data or recording a successful empty analysis.
+- Manual review decisions acknowledge the committed local catalog transaction without waiting for unrelated file I/O. The same scheduler owns priority and follow-up; a yielded continuation never repeats a committed decision. Backup and maintenance retain exclusive admission.
+- Bulk ignore is visible during normal review; gallery bounds remain visible independently of the enlargement checkbox. Enlarged photos use cached previews when possible and report missing originals when no preview is available.
+- Ordinary tag icons match the tag toolbar; clicking A/B or A/A comparison images returns to the opening gallery position. GPS clipboard paste uses the existing durable replacement recipe and displays the pending target separately from confirmed original metadata.

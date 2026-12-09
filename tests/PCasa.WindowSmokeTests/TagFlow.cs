@@ -2716,7 +2716,9 @@ internal static class TagFlow
                 tagRows.Children.OfType<DockPanel>().Any(row =>
                     row.Children.OfType<TextBlock>().Any(label=>label.Text.Contains(editableTag)) &&
                     row.Children.OfType<Button>().Any(button=>Equals(button.Tag,"person-tag") &&
-                        button.IsEnabled && button.Content is TextBlock glyph && glyph.Text=="🏷")),
+                        button.IsEnabled && button.Content is Viewbox { Child: Canvas tagCanvas } &&
+                        tagCanvas.Children.OfType<System.Windows.Shapes.Path>().Any(path=>path.Data.ToString()==
+                            System.Windows.Media.Geometry.Parse("M 2,3 L 12,3 L 22,13 L 13,22 L 2,11 Z").ToString()))),
                 "Person icon did not restore ordinary tag classification.");
             keywordRow=tagRows.Children.OfType<DockPanel>().Single(row =>
                 row.Children.OfType<TextBlock>().Any(label=>label.Text.Contains(editableTag)));

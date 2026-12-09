@@ -3826,9 +3826,13 @@ internal static class Program
                 ?? throw new Exception("Copy GPS icon missing next to coordinates.");
             var gpxEmpty = window.FindName("GpsGpxEmptyText") as TextBlock
                 ?? throw new Exception("GPX empty-folder message missing.");
-            if (gpsCoords.Parent is not StackPanel coordinateGroup ||
+            var headerPaste=window.FindName("GpsPasteButton") as Button
+                ?? throw new Exception("Paste GPS icon missing next to coordinates.");
+            if (gpsCoords.Parent is not Grid coordinateGroup ||
                 Grid.GetColumn(coordinateGroup) != 1 ||
                 !coordinateGroup.Children.Contains(headerCopy) ||
+                !coordinateGroup.Children.Contains(headerPaste) ||
+                Grid.GetColumn(headerPaste)!=Grid.GetColumn(headerCopy)+1 ||
                 gpsControls.RowDefinitions.Count != 8 ||
                 Grid.GetRow(gpsActions) != 2 ||
                 gpsActions.Visibility != Visibility.Visible ||
@@ -3837,6 +3841,18 @@ internal static class Program
                 !Equals(gpxEmpty.Text, "Keine GPX-Dateien.") ||
                 headerCopy.IsEnabled)
                 throw new Exception("GPS grouped controls or coordinate copy are inconsistent.");
+            var gpsParse=typeof(PCasa.App.MainWindow).GetMethod("TryParseGpsClipboard",
+                System.Reflection.BindingFlags.Static|System.Reflection.BindingFlags.NonPublic)!;
+            foreach(var sample in new[]{"39.604687, -9.084700","39,604687°, -9,084700°","39.604687,-9.084700"})
+            {
+                object?[] argsGps={sample,null};
+                if(!(bool)gpsParse.Invoke(null,argsGps)!||argsGps[1] is not ValueTuple<double,double> coord||
+                    Math.Abs(coord.Item1-39.604687)>1e-8||Math.Abs(coord.Item2+9.084700)>1e-8)
+                    throw new Exception("GPS clipboard did not parse valid decimal degrees.");
+            }
+            foreach(var sample in new[]{"91, 0","0,181","one two","1,2,3","NaN, 0"})
+                if((bool)gpsParse.Invoke(null,new object?[]{sample,null})!)
+                    throw new Exception("Invalid GPS clipboard coordinates were accepted.");
             var gpsPin = window.FindName("GpsFilmstripFreezeToggle") as ToggleButton;
             var gpsTransfer = window.FindName("GpsFilmstripToGalleryButton") as Button;
             var gpsReplace = window.FindName("GpsReplaceButton") as Button;
