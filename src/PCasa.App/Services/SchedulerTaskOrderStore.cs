@@ -240,6 +240,18 @@ public sealed class SchedulerTaskOrderStore
         return order;
     }
 
+    // Explicitly discarded identities must not resurrect on restart
+    // through a saved pause or promotion. Caller owns the transaction.
+    internal static void DiscardExternalPlacements(SqliteConnection db,SqliteTransaction tx,IEnumerable<string> keys)
+    {
+        using var cmd=db.CreateCommand();cmd.Transaction=tx;
+        cmd.CommandText="SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='scheduler_task_order')";
+        if(Convert.ToInt32(cmd.ExecuteScalar())==0)return;
+        cmd.CommandText="DELETE FROM scheduler_task_order WHERE task_key=$key";
+        var key=cmd.Parameters.Add("$key",SqliteType.Text);
+        foreach(var identity in keys){key.Value=identity;cmd.ExecuteNonQuery();}
+    }
+
     public bool ClearPromotion(string key)
     {
         using var db = _database.OpenConnection();

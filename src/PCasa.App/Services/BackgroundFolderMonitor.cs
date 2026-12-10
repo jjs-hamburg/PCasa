@@ -246,31 +246,8 @@ public sealed class BackgroundFolderMonitor : IDisposable
     // ExifTool and native writers delete temporary, unsupported files too.
     // Those never belonged to the photo catalog. An unsupported extension
     // can still be a directory name: retain catalogued directory removals.
-    public static bool IsRelevantRemoval(LocalDatabase database, long rootId, string path)
-    {
-        if (CatalogMediaFormats.IsInternalMetadataStagingPath(path)) return false;
-        using var db = database.OpenConnection();
-        using var cmd = db.CreateCommand();
-        var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
-        var prefix = Path.EndsInDirectorySeparator(full) ? full : full + Path.DirectorySeparatorChar;
-        cmd.CommandText = """
-            SELECT EXISTS(
-                SELECT 1 FROM images WHERE folder_id=$root AND local_path=$path COLLATE NOCASE
-                UNION ALL
-                SELECT 1 FROM photo_folders WHERE monitored_folder_id=$root
-                  AND (local_path=$path COLLATE NOCASE OR
-                       substr(local_path,1,length($prefix))=$prefix COLLATE NOCASE)
-                UNION ALL
-                SELECT 1 FROM created_photo_directories WHERE monitored_folder_id=$root
-                  AND local_path=$path COLLATE NOCASE
-                UNION ALL
-                SELECT 1 FROM monitored_folders WHERE id=$root AND local_path=$path COLLATE NOCASE);
-            """;
-        cmd.Parameters.AddWithValue("$root", rootId);
-        cmd.Parameters.AddWithValue("$path", full);
-        cmd.Parameters.AddWithValue("$prefix", prefix);
-        return Convert.ToInt32(cmd.ExecuteScalar()) != 0;
-    }
+    public static bool IsRelevantRemoval(LocalDatabase database,long rootId,string path)
+        => AutomaticChangeAdmission.IsRelevantRemoval(database,rootId,path);
 
     private void OnDeleted(WatcherState state, string path)
     {

@@ -200,6 +200,8 @@ internal static class Program
         Run("Repeated folder monitor disconnect and reconnect preserves catalog", RepeatedMonitorReconnectPreservesCatalog, failures);
         Run("Faulted file watcher is rebuilt after an Error event", FaultedWatcherIsRebuilt, failures);
         Run("Individual watcher file events never scan their entire parent", WatcherFileEventsStayTargeted, failures);
+        Run("Automatic package batch discard is atomic and respects the catalog write gate", AutomaticPackageBatchDiscardRegression, failures);
+        Run("Automatic admission rejects only obsolete watcher notices", AutomaticAdmissionRegression, failures);
         Run("GPS bad-file attempts are durable, bounded and resolvable", GpsWriteFailuresSurviveRestart, failures);
         Run("New tag edit supersedes old errors and discard restores source projection", TagWriteFailureSupersededAndDiscarded, failures);
         Run("Canceled reconciliation never commits deletions", CanceledReconciliationPreservesCatalog, failures);
@@ -6688,6 +6690,108 @@ internal static class Program
             errors.Unresolved().Count != 0 ||
             !string.IsNullOrEmpty(tags.GetKeywords(imageId)))
             throw new Exception("Discard left an optimistic tag not present in original.");
+    }
+
+    private static void AutomaticPackageBatchDiscardRegression()
+    {
+        using var sandbox=new Sandbox();
+        var (db,root,scanner)=sandbox.Prepare();
+        var folders=new FolderRepository(db);
+        var order=new SchedulerTaskOrderStore(db);
+        var firstDir=Path.Combine(sandbox.Images,"A_%");
+        var secondDir=Path.Combine(sandbox.Images,"B");
+        var nestedDir=Path.Combine(firstDir,"nested");
+        var siblingDir=Path.Combine(sandbox.Images,"AXY");
+        foreach(var dir in new[]{firstDir,secondDir,nestedDir,siblingDir})Directory.CreateDirectory(dir);
+        var photo=Path.Combine(firstDir,"existing.jpg");
+        WriteJpeg(photo);scanner.ScanFile(root,photo);
+        var before=new ImageCatalogRepository(db).CountAll();
+        BackgroundFolderChange Change(string directory)=>new(root.Id,Path.Combine(directory,"existing.jpg"),
+            BackgroundFolderChangeKind.ScanFile,false);
+        var first=folders.AcceptAutomaticChange("batch-a",Change(firstDir));
+        var second=folders.AcceptAutomaticChange("batch-b",Change(secondDir));
+        var nested=folders.AcceptAutomaticChange("batch-nested",Change(nestedDir));
+        var sibling=folders.AcceptAutomaticChange("batch-sibling",Change(siblingDir));
+        var firstKey=FolderRepository.FilePackageKey(root.Id,firstDir);
+        var secondKey=FolderRepository.FilePackageKey(root.Id,secondDir);
+        var nestedKey=FolderRepository.FilePackageKey(root.Id,nestedDir);
+        if(!FolderRepository.IsFilePackageKey(firstKey)||FolderRepository.IsFilePackageKey("tags:manual"))
+            throw new Exception("Batch selection did not distinguish file packages from manual intents.");
+        order.SetPaused(firstKey,true);order.PromoteNow(secondKey);
+        order.SetPaused(nestedKey,true);
+        order.SetPaused("tags:manual",true);
+        var selected=new[]{(root.Id,firstDir),(root.Id,secondDir)};
+        using(var sql=db.OpenConnection())using(var command=sql.CreateCommand())
+        {
+            command.CommandText="""
+                CREATE TRIGGER reject_batch_test BEFORE DELETE ON automatic_change_jobs
+                WHEN old.task_key='batch-b' BEGIN SELECT RAISE(ABORT,'simulated batch rollback'); END;
+                """;
+            command.ExecuteNonQuery();
+        }
+        try
+        {
+            folders.DiscardFilePackages(selected);
+            throw new Exception("A failing batch unexpectedly committed.");
+        }
+        catch(Microsoft.Data.Sqlite.SqliteException) {}
+        if(folders.GetPendingAutomaticChange(first.Key)?.Revision!=first.Revision||
+           folders.GetPendingAutomaticChange(second.Key)?.Revision!=second.Revision||
+           !order.ReadPaused().Contains(firstKey)||!order.ReadAll().ContainsKey(secondKey))
+            throw new Exception("Batch failure partially deleted selected intents.");
+        using(var sql=db.OpenConnection())using(var command=sql.CreateCommand())
+        {
+            command.CommandText="DROP TRIGGER reject_batch_test";command.ExecuteNonQuery();
+        }
+        Task<int> deletion;
+        using(db.EnterCatalogWrite())
+        {
+            deletion=Task.Run(()=>folders.DiscardFilePackages(selected));
+            if(!SpinWait.SpinUntil(()=>db.HasWaitingManualCatalogWrite,TimeSpan.FromSeconds(5))||
+                deletion.IsCompleted)
+                throw new Exception("Automatic batch deletion bypassed the common catalog write gate.");
+        }
+        if(deletion.GetAwaiter().GetResult()!=2||
+           folders.GetPendingAutomaticChange(first.Key) is not null||
+           folders.GetPendingAutomaticChange(second.Key) is not null||
+           folders.GetPendingAutomaticChange(nested.Key)?.Revision!=nested.Revision||
+           folders.GetPendingAutomaticChange(sibling.Key)?.Revision!=sibling.Revision||
+           order.ReadAll().ContainsKey(firstKey)||order.ReadAll().ContainsKey(secondKey)||
+           !order.ReadPaused().Contains(nestedKey)||!order.ReadPaused().Contains("tags:manual")||
+           !File.Exists(photo)||new ImageCatalogRepository(db).CountAll()!=before)
+            throw new Exception("Batch discard touched another directory, original, catalog or manual placement.");
+    }
+
+    private static void AutomaticAdmissionRegression()
+    {
+        using var sandbox=new Sandbox();
+        var (db,root,scanner)=sandbox.Prepare();
+        var known=Path.Combine(sandbox.Images,"known.jpg");
+        var unknown=Path.Combine(sandbox.Images,"unknown.jpg");
+        WriteJpeg(known);scanner.ScanFile(root,known);
+        var removal=new BackgroundFolderChange(root.Id,known,BackgroundFolderChangeKind.RemovePath,false)
+            {Origins=AutomaticChangeOrigin.WatcherRemoved};
+        if(AutomaticChangeAdmission.ObsoleteReason(db,removal with {Path=unknown})!="NoCatalogRemoval"||
+           AutomaticChangeAdmission.ObsoleteReason(db,removal with {ForceExifRefresh=true}) is not null||
+           AutomaticChangeAdmission.ObsoleteReason(db,removal with {Origins=AutomaticChangeOrigin.InventoryRemoved}) is not null)
+            throw new Exception("Admission discarded necessary/explicit work or accepted a non-catalog removal.");
+        var fixedLocal=new DriveInfo(Path.GetPathRoot(known)!).DriveType==DriveType.Fixed;
+        if(fixedLocal&&AutomaticChangeAdmission.ObsoleteReason(db,removal)!="PathPresent")
+            throw new Exception("Already restored local path still created a removal task.");
+        File.Delete(known);
+        if(AutomaticChangeAdmission.ObsoleteReason(db,removal) is not null)
+            throw new Exception("A real catalog removal was suppressed.");
+        var creation=new BackgroundFolderChange(root.Id,unknown,BackgroundFolderChangeKind.ScanFile,false)
+            {Origins=AutomaticChangeOrigin.WatcherCreated};
+        if(fixedLocal&&AutomaticChangeAdmission.ObsoleteReason(db,creation)!="TransientCreationGone")
+            throw new Exception("A vanished uncatalogued test file still created a task.");
+        if(AutomaticChangeAdmission.ObsoleteReason(db,creation with {Path=known}) is not null||
+           AutomaticChangeAdmission.ObsoleteReason(db,creation with {ForceExifRefresh=true}) is not null||
+           AutomaticChangeAdmission.ObsoleteReason(db,creation with {Origins=AutomaticChangeOrigin.HashVerification}) is not null)
+            throw new Exception("Admission suppressed a needed repair or catalog reconciliation.");
+        WriteJpeg(unknown);
+        if(AutomaticChangeAdmission.ObsoleteReason(db,creation) is not null)
+            throw new Exception("A real new file was ignored.");
     }
 
     private static void WatcherFileEventsStayTargeted()

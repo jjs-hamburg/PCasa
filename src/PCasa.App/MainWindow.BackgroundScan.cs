@@ -28,6 +28,9 @@ public partial class MainWindow
     private int _backgroundInFlightIndex;
     private readonly HashSet<string> _backgroundSuppressed =
         new(StringComparer.OrdinalIgnoreCase);
+    // Holds selected identities across the async SQLite transaction, even
+    // if the current dispatch batch unwinds in the meantime.
+    private readonly HashSet<string> _filePackagesBeingDiscarded=new(StringComparer.OrdinalIgnoreCase);
     private string? _backgroundLiveTaskKey;
     private int _backgroundLiveChecked;
     private readonly HashSet<long> _backgroundKnownFolderIds = new();
@@ -694,6 +697,7 @@ public partial class MainWindow
     // Held or unreachable work remains accepted, but does not reserve the
     // idle slot. Use the same readiness predicate for admission and dispatch.
     private bool IsRunnableBackgroundRequest(PendingBackgroundScan request) =>
+        !_filePackagesBeingDiscarded.Contains(AutomaticTaskKey(request)) &&
         !_scheduler.IsExternalTaskPaused(request.Kind == BackgroundFolderChangeKind.RescanRoot
             ? PCasaScheduler.ContinuousReviewKey : AutomaticTaskKey(request)) &&
         !IsPathKnownOffline(request.Path);
@@ -924,7 +928,7 @@ public partial class MainWindow
             if (task.Kind is BackgroundFolderChangeKind.RecoverCache or
                 BackgroundFolderChangeKind.RescanRoot) return;
             var key = AutomaticTaskKey(task);
-            var stopping = _backgroundSuppressed.Contains(key);
+            var stopping = _backgroundSuppressed.Contains(key)||_filePackagesBeingDiscarded.Contains(key);
             // A non-interruptible SMB operation may continue briefly after
             // Stop was requested. Keep that live task visible until it
             // actually exits, rather than recreating the empty-manager bug.
@@ -1083,29 +1087,8 @@ public partial class MainWindow
         }
         if (!key.StartsWith("automatic:", StringComparison.Ordinal))
             return false;
-        // A package is stopped as a unit, including any newly accepted
-        // children. Already committed photos are never removed.
-        var parts=key.Split(':',4);
-        if(parts.Length==4&&parts[2]==nameof(BackgroundFolderChangeKind.ScanFilePackage)&&long.TryParse(parts[1],out var packageRoot))
-        {
-            // The canonical scheduler key may be uppercase; retain the
-            // actual directory spelling for SQLite and Unicode paths.
-            var flight=_backgroundInFlight?.Skip(_backgroundInFlightIndex)
-                .FirstOrDefault(item=>string.Equals(AutomaticTaskKey(item),key,StringComparison.OrdinalIgnoreCase));
-            _backgroundPending.Remove(key,out var waiting);
-            var package=flight??waiting;
-            if(package is null)return false;
-            _automaticDeletionVersion++;
-            if(flight is not null)_backgroundSuppressed.Add(key);
-            await ReadOrAcceptAutomaticAsync(()=>{_folderRepository.FinishFilePackage(packageRoot,package.Path,discard:true);return true;});
-            _scheduler.AcknowledgeRecoveredExternalTask(key);
-            _scheduler.SetExternalTaskPaused(key,false);
-            _scheduler.CompleteTaskPromotion(key);
-            if(key==_backgroundLiveTaskKey&&_backgroundCurrentScanCancellation is {IsCancellationRequested:false} activePackage)
-                try{await activePackage.CancelAsync();}catch(ObjectDisposedException){}
-            RefreshFolderStatusVisuals();_scheduler.NotifyTaskViewChanged();
-            return true;
-        }
+        if(FolderRepository.IsFilePackageKey(key))
+            return await StopAutomaticFilePackagesAsync(new[]{key});
 
         // Prefer the currently executing request over a duplicate follow-up
         // watcher event. One user action stops BOTH; otherwise an ongoing
@@ -1166,6 +1149,52 @@ public partial class MainWindow
             return true;
         }
         return false;
+    }
+
+    private async Task<bool> StopAutomaticFilePackagesAsync(IReadOnlyCollection<string> keys)
+    {
+        var requested=keys.Where(FolderRepository.IsFilePackageKey).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var tasks=_backgroundPending.Values.Concat(_backgroundInFlight?.Skip(_backgroundInFlightIndex)
+                ??Enumerable.Empty<PendingBackgroundScan>())
+            .Where(task=>task.Kind==BackgroundFolderChangeKind.ScanFilePackage&&requested.Contains(AutomaticTaskKey(task)))
+            .GroupBy(AutomaticTaskKey,StringComparer.OrdinalIgnoreCase).Select(group=>group.First()).ToArray();
+        if(tasks.Length==0)return false;
+        var identities=tasks.Select(AutomaticTaskKey).ToArray();
+        foreach(var key in identities)_filePackagesBeingDiscarded.Add(key);
+        _automaticDeletionVersion++;
+        try
+        {
+            // Cancel only the selected active package, at its existing safe
+            // boundary. Other queued operations keep their order and cursors.
+            if(_backgroundLiveTaskKey is string live&&requested.Contains(live)&&
+                _backgroundCurrentScanCancellation is {IsCancellationRequested:false} active)
+                try{await active.CancelAsync();}catch(ObjectDisposedException){}
+            var removed=await ReadOrAcceptAutomaticAsync(()=>_folderRepository.DiscardFilePackages(
+                tasks.Select(task=>(task.MonitoredFolderId,task.Path)).ToArray()));
+            _automaticDeletionVersion++;
+            foreach(var key in identities)
+            {
+                _backgroundPending.Remove(key);
+                _filePackageReadVersions.Remove(key);
+                if(_backgroundInFlight?.Skip(_backgroundInFlightIndex)
+                    .Any(task=>string.Equals(AutomaticTaskKey(task),key,StringComparison.OrdinalIgnoreCase))==true)
+                    _backgroundSuppressed.Add(key);
+            }
+            _scheduler.ForgetDiscardedExternalTasks(identities);
+            PCasaDiagnostics.WriteMessage("Automatic.PackageDiscard",
+                $"Packages={identities.Length}; Receipts={removed}");
+            return true;
+        }
+        finally
+        {
+            foreach(var key in identities)_filePackagesBeingDiscarded.Remove(key);
+            RefreshFolderStatusVisuals();
+            _scheduler.NotifyTaskViewChanged();
+            // The persistent remainder, including receipts accepted after
+            // the deletion transaction, is authoritative after failure too.
+            if(!_backgroundMonitorClosing&&!_shutdownStarted&&_backgroundScanSettings?.Enabled==true)
+                RefreshBackgroundMonitor();
+        }
     }
 
     private async Task CompleteAutomaticChangeAsync(PendingBackgroundScan task)
@@ -1304,6 +1333,23 @@ public partial class MainWindow
             var oldReceipt=persisted;
             try
             {
+                // Evaluate new observations off Dispatcher, before the
+                // admission gate. Never reclassify durable/forced work.
+                if(oldReceipt is null&&interruptedCursor is null)
+                {
+                    string? obsolete=null;
+                    try{obsolete=await Task.Run(()=>AutomaticChangeAdmission.ObsoleteReason(
+                        _database,change with {Path=normalized}));}
+                    catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or
+                        Microsoft.Data.Sqlite.SqliteException or ArgumentException or NotSupportedException)
+                    {PCasaDiagnostics.Write("Automatic.AdmissionProbe",ex);}
+                    if(obsolete is not null)
+                    {
+                        PCasaDiagnostics.WriteMessage("Automatic.Admission",
+                            $"Decision={obsolete}; Origin={change.EffectiveOrigins}; File={normalized}");
+                        return;
+                    }
+                }
                 persisted=await ReadOrAcceptAutomaticAsync(()=>
                     Volatile.Read(ref _backgroundMonitorClosing)?null:
                     oldReceipt is null
@@ -1429,7 +1475,7 @@ public partial class MainWindow
     private async Task PublishFilePackageAsync(long rootId,string directory)
     {
         var key=FolderRepository.FilePackageKey(rootId,directory);
-        if(_backgroundSuppressed.Contains(key))return;
+        if(_backgroundSuppressed.Contains(key)||_filePackagesBeingDiscarded.Contains(key))return;
         var deletionVersion=_automaticDeletionVersion;
         var version=++_filePackageReadVersion;
         _filePackageReadVersions[key]=version;
@@ -1440,7 +1486,7 @@ public partial class MainWindow
         }
         catch(Exception ex){PCasaDiagnostics.Write("Background.PackageRead",ex);return;}
         if(_backgroundMonitorClosing||_shutdownStarted||_backgroundScanSettings?.Enabled!=true||
-           _backgroundSuppressed.Contains(key)||deletionVersion!=_automaticDeletionVersion||
+           _backgroundSuppressed.Contains(key)||_filePackagesBeingDiscarded.Contains(key)||deletionVersion!=_automaticDeletionVersion||
            _filePackageReadVersions.GetValueOrDefault(key)!=version)return;
         _filePackageReadVersions.Remove(key);
         if(saved.Files.Count==0)
@@ -1461,7 +1507,8 @@ public partial class MainWindow
     {
         var key=AutomaticTaskKey(request);
         var source=await ReadOrAcceptAutomaticAsync(()=>_folderRepository.GetSourceState(folder.CanonicalPath));
-        if(source is not {DesiredPresent:true}||_shutdownStarted||_backgroundMonitorClosing)return false;
+        if(source is not {DesiredPresent:true}||_shutdownStarted||_backgroundMonitorClosing||
+            _backgroundSuppressed.Contains(key)||_filePackagesBeingDiscarded.Contains(key))return false;
         var generation=source.Value.Generation;
         bool changed=false,unavailable=false,failed=false;
         using var cancel=CancellationTokenSource.CreateLinkedTokenSource(_backgroundLifetime!.Token);
@@ -1495,7 +1542,7 @@ public partial class MainWindow
                     var removal=accepted.Any(f=>f.Change.Kind==BackgroundFolderChangeKind.RemovePath)&&
                         (!excluded||FolderExclusionRules.MayContainIncludedDescendant(path,inclusions));
                     var relevant=!CatalogMediaFormats.IsInternalMetadataStagingPath(path)&&
-                        (scan.Length>0||removal&&BackgroundFolderMonitor.IsRelevantRemoval(_database,folder.Id,path));
+                        (scan.Length>0||removal&&AutomaticChangeAdmission.IsRelevantRemoval(_database,folder.Id,path));
                     if(relevant)
                     {
                         if(!_scheduler.SourceAvailability.CanAccess(path,token))
@@ -1563,7 +1610,7 @@ public partial class MainWindow
             _backgroundActiveScanKind=null;_backgroundLiveTaskKey=null;_backgroundLiveChecked=0;
             if(ReferenceEquals(_backgroundCurrentScanCancellation,cancel))_backgroundCurrentScanCancellation=null;
             _automaticDeletionVersion++;
-            if(!_backgroundSuppressed.Contains(key))
+            if(!_backgroundSuppressed.Contains(key)&&!_filePackagesBeingDiscarded.Contains(key))
             {
                 await ReadOrAcceptAutomaticAsync(()=>{_folderRepository.FinishFilePackage(folder.Id,request.Path);return true;});
                 if(!_shutdownStarted&&!_backgroundMonitorClosing&&_backgroundScanSettings?.Enabled==true)
@@ -1715,7 +1762,7 @@ public partial class MainWindow
                     throw new OperationCanceledException(
                         "Automatic scan paused by the scheduler controller.");
                 }
-                if (_backgroundSuppressed.Contains(taskKey))
+                if (_backgroundSuppressed.Contains(taskKey)||_filePackagesBeingDiscarded.Contains(taskKey))
                 {
                     request.Resume?.Dispose();
                     await DeleteAutomaticInventoryReceiptAsync(request);
@@ -1738,6 +1785,11 @@ public partial class MainWindow
                     return (candidate,excluded,included);
                 });
                 if(_shutdownStarted||_backgroundMonitorClosing)throw new OperationCanceledException();
+                if(_filePackagesBeingDiscarded.Contains(taskKey)||_backgroundSuppressed.Contains(taskKey))
+                {
+                    scanResume?.Dispose();
+                    continue;
+                }
                 if (folder is null)
                 {
                     await CompleteAutomaticChangeAsync(request);

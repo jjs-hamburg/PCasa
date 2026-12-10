@@ -26,6 +26,7 @@ public sealed class TaskManagerWindow : Window
     private readonly Func<OriginalWriteFailureRepository.FailedFile, Task>? _discardFailedFile;
     private readonly Func<IReadOnlyList<AutomaticScanTask>>? _automaticScans;
     private readonly Func<string, Task<bool>>? _stopAutomaticScan;
+    private readonly Func<IReadOnlyCollection<string>,Task<bool>>? _stopFilePackages;
     private readonly Func<string>? _idleScanStatus;
     private readonly Func<string,Task<bool>>? _resumeAutomaticScan;
     private readonly Func<string,Task<bool>>? _startAutomaticNow;
@@ -47,6 +48,7 @@ public sealed class TaskManagerWindow : Window
     private List<TaskRow> _all = [];
     private bool _reading;
     private bool _acting;
+    private bool _deleteBatchActive;
     private readonly HashSet<string> _deleting = new(StringComparer.Ordinal);
     private bool _refreshRequested;
     // A one-shot coalescer, never a polling loop. Each tick is caused by
@@ -92,7 +94,8 @@ public sealed class TaskManagerWindow : Window
         Func<string,string,IReadOnlyList<SchedulerTaskOrderItem>,Task<bool>>?
             moveGlobalTask = null,
         Func<string,Task<bool>>? deleteDurableTask = null,
-        Func<IReadOnlyCollection<string>,string,IReadOnlyList<SchedulerTaskOrderItem>,Task<bool>>? moveGlobalTasks = null)
+        Func<IReadOnlyCollection<string>,string,IReadOnlyList<SchedulerTaskOrderItem>,Task<bool>>? moveGlobalTasks = null,
+        Func<IReadOnlyCollection<string>,Task<bool>>? stopFilePackages=null)
     {
         _scheduler = scheduler;
         _taskView = scheduler.CreateTaskView(database,
@@ -103,6 +106,7 @@ public sealed class TaskManagerWindow : Window
         _discardFailedFile = discardFailedFile;
         _automaticScans = automaticScans;
         _stopAutomaticScan = stopAutomaticScan;
+        _stopFilePackages=stopFilePackages;
         _idleScanStatus = idleScanStatus;
         _resumeAutomaticScan = resumeAutomaticScan;
         _startAutomaticNow = startAutomaticNow;
@@ -279,7 +283,7 @@ public sealed class TaskManagerWindow : Window
             return;
         }
         if (!IsLoaded || Dispatcher.HasShutdownStarted) return;
-        if (_reading || _acting)
+        if (_reading || _acting || _deleteBatchActive)
         {
             _refreshRequested = true;
             return;
@@ -439,7 +443,7 @@ public sealed class TaskManagerWindow : Window
 
     private void TaskMouseMove(object sender, MouseEventArgs e)
     {
-        if (_acting || _dragOrigin is not Point origin || _dragKey is null ||
+        if (_acting || _deleteBatchActive || _dragOrigin is not Point origin || _dragKey is null ||
             _deleting.Contains(_dragKey))
             return;
         if (e.LeftButton != MouseButtonState.Pressed)
@@ -476,7 +480,7 @@ public sealed class TaskManagerWindow : Window
             ? e.Data.GetData(TaskDragFormat) as string[] : null;
         var target = TaskAt(e.OriginalSource as DependencyObject);
         var sources=_all.Where(row=>keys?.Contains(row.Key)==true).ToArray();
-        e.Effects = !_acting && keys is {Length:>0}&&sources.Length==keys.Length&&
+        e.Effects = !_acting && !_deleteBatchActive && keys is {Length:>0}&&sources.Length==keys.Length&&
             sources.All(CanReorder)&&target is not null&&CanReorder(target)&&!keys.Contains(target.Key)
                 ? DragDropEffects.Move : DragDropEffects.None;
         e.Handled = true;
@@ -610,7 +614,7 @@ public sealed class TaskManagerWindow : Window
     {
         var row = Selection;
         var selected=SelectedRows();
-        var busy=_acting||selected.Any(r=>_deleting.Contains(r.Key));
+        var busy=_acting||_deleteBatchActive||selected.Any(r=>_deleting.Contains(r.Key));
         _up.IsEnabled=!busy&&MoveTarget(selected,-1) is not null;
         _down.IsEnabled=!busy&&MoveTarget(selected,1) is not null;
         _startNow.IsEnabled=!busy&&selected.Length>0&&selected.All(CanStart);
@@ -618,7 +622,7 @@ public sealed class TaskManagerWindow : Window
         var canPause=selected.Length>0&&selected.All(CanPause);
         _pauseResume.Content=UiLanguage.T(canResume?"Fortsetzen":"Pausieren");
         _pauseResume.IsEnabled=!busy&&(canResume||canPause);
-        _delete.IsEnabled=!busy&&selected.Length>0&&selected.All(r=>r.Deletable);
+        _delete.IsEnabled=!busy&&!_deleteBatchActive&&selected.Length>0&&selected.All(r=>r.Deletable);
         const string moveInfo =
             "Aufträge frei verschieben. Die neue Reihenfolge wird im Scheduler gespeichert; " +
             "laufende Dateischreibvorgänge geben ihren Platz am nächsten sicheren Schritt frei.";
@@ -640,7 +644,7 @@ public sealed class TaskManagerWindow : Window
 
     private async Task RefreshAsync()
     {
-        if (_reading || _acting || !IsLoaded || Dispatcher.HasShutdownStarted) return;
+        if (_reading || _acting || _deleteBatchActive || !IsLoaded || Dispatcher.HasShutdownStarted) return;
         _reading = true;
         try
         {
@@ -664,7 +668,7 @@ public sealed class TaskManagerWindow : Window
         finally
         {
             _reading = false;
-            if (_refreshRequested && !_acting && IsLoaded &&
+            if (_refreshRequested && !_acting && !_deleteBatchActive && IsLoaded &&
                 !Dispatcher.HasShutdownStarted)
             {
                 _refreshRequested = false;
@@ -744,7 +748,7 @@ public sealed class TaskManagerWindow : Window
     private void Delete()
     {
         var rows=SelectedRows();
-        if(rows.Length==0||rows.Any(row=>!row.Deletable||_deleting.Contains(row.Key)))return;
+        if(_deleteBatchActive||rows.Length==0||rows.Any(row=>!row.Deletable||_deleting.Contains(row.Key)))return;
         var row=rows[0];
         var prompt=rows.Length>1?UiLanguage.Format(
             "{0} ausgewählte Aufträge wirklich löschen? Bereits eingelesene Fotos und erfolgreich geschriebene Dateien bleiben erhalten.",rows.Length):
@@ -754,25 +758,63 @@ public sealed class TaskManagerWindow : Window
                 "Auftrag '{0}' stoppen? Der bestätigte Einlesefortschritt bleibt erhalten.",row.Title):
             UiLanguage.Format("Auftrag '{0}' wirklich löschen? Bereits erfolgreich geschriebene Dateien werden nicht zurückgesetzt.",row.Title);
         if(PcasaDialog.Show(this,prompt,UiLanguage.T("Task löschen"),MessageBoxButton.YesNo,MessageBoxImage.Warning)!=MessageBoxResult.Yes)return;
-        foreach(var selected in rows)
-        {
-            if(_failedRows.TryGetValue(selected.Key,out var failedFiles))
-                _=PerformDeleteAsync(selected.Key,async ()=>
-                {
-                    foreach(var file in failedFiles)await _discardFailedFile!(file);
-                    return true;
-                });
-            else if(selected.Key.StartsWith("external:session:",StringComparison.Ordinal))
-                _=PerformDeleteAsync(selected.Key,()=>_deleteDurableTask(selected.Key));
-            else if(!selected.Durable&&_stopAutomaticScan is not null)
-                _=PerformDeleteAsync(selected.Key,()=>_stopAutomaticScan(selected.Key));
-            else
-                _=PerformDeleteAsync(selected.Key,()=>_deleteDurableTask(selected.Key));
-        }
+        if(rows.Length==1)
+            _=PerformDeleteAsync(row.Key,()=>DeleteSelectedRowAsync(row));
+        else _=PerformDeleteBatchAsync(rows);
     }
 
-    // A stop may wait for an uncancellable SMB call. Only its own row
-    // is busy; unrelated tasks and the live task list remain usable.
+    private async Task<bool> DeleteSelectedRowAsync(TaskRow selected)
+    {
+        if(_failedRows.TryGetValue(selected.Key,out var failedFiles))
+        {
+            foreach(var file in failedFiles)await _discardFailedFile!(file);
+            return true;
+        }
+        if(selected.Key.StartsWith("external:session:",StringComparison.Ordinal)||
+            selected.Durable||_stopAutomaticScan is null)
+            return await _deleteDurableTask(selected.Key);
+        return await _stopAutomaticScan(selected.Key);
+    }
+
+    private async Task PerformDeleteBatchAsync(TaskRow[] rows)
+    {
+        if(_acting||_deleteBatchActive||rows.Any(row=>_deleting.Contains(row.Key)))return;
+        foreach(var row in rows)_deleting.Add(row.Key);
+        _deleteBatchActive=true;UpdateActions();
+        var failures=new List<string>();
+        // Keep failure-file intents distinct from automatic scan identities.
+        var packages=rows.Where(row=>!row.Durable&&!_failedRows.ContainsKey(row.Key)&&
+            FolderRepository.IsFilePackageKey(row.Key)&&_stopFilePackages is not null).ToArray();
+        var packageKeys=packages.Select(r=>r.Key).ToHashSet(StringComparer.Ordinal);
+        try
+        {
+            if(packages.Length>0)
+            {
+                try
+                {
+                    if(!await _stopFilePackages!(packageKeys))
+                        failures.Add(UiLanguage.T("Automatische Aufträge konnten nicht gelöscht werden."));
+                }
+                catch(Exception ex){PCasaDiagnostics.Write("Taskmanager.Delete",ex);failures.Add(ex.Message);}
+            }
+            foreach(var selected in rows.Where(row=>!packageKeys.Contains(row.Key)))
+            {
+                try{await DeleteSelectedRowAsync(selected);}
+                catch(Exception ex){PCasaDiagnostics.Write("Taskmanager.Delete",ex);failures.Add(ex.Message);}
+            }
+        }
+        finally
+        {
+            foreach(var row in rows)_deleting.Remove(row.Key);
+            _deleteBatchActive=false;_refreshRequested=false;UpdateActions();RequestRefresh();
+        }
+        if(failures.Count>0)
+            PcasaDialog.Show(this,string.Join(Environment.NewLine,failures.Distinct().Take(5)),
+                UiLanguage.T("Taskmanager"),MessageBoxButton.OK,MessageBoxImage.Information);
+    }
+
+    // A single stop may wait for an uncancellable SMB call. Unrelated
+    // rows and the live task view remain usable.
     private async Task PerformDeleteAsync(string key, Func<Task<bool>> action)
     {
         if (!_deleting.Add(key)) return;
@@ -794,7 +836,7 @@ public sealed class TaskManagerWindow : Window
 
     private async Task PerformAsync(string key, Func<Task<bool>> action)
     {
-        if (_acting || _deleting.Contains(key)) return;
+        if (_acting || _deleteBatchActive || _deleting.Contains(key)) return;
         _acting = true;
         UpdateActions();
         try

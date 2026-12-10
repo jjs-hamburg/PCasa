@@ -236,6 +236,7 @@ public partial class MainWindow
             resumePausedTask: ResumePausedTaskAsync,
             moveGlobalTask: MoveGlobalTaskAsync,
             moveGlobalTasks: MoveGlobalTasksAsync,
+            stopFilePackages: StopAutomaticFilePackagesAsync,
             deleteDurableTask: async key =>
             {
                 const string sessionPrefix = "external:session:";

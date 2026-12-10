@@ -546,6 +546,7 @@ public sealed class FolderRepository
         long folderId, long generation, long epoch,
         IReadOnlyList<BackgroundFolderChange> changes, bool finishLegacyExifAudit=false)
     {
+        using var admission=_database.EnterCatalogWrite();
         using var db = _database.OpenConnection();
         using var tx = db.BeginTransaction();
         using var cmd = db.CreateCommand();
@@ -1027,6 +1028,7 @@ public sealed class FolderRepository
 
     public bool RetireAutomaticChange(string key, string? revision = null)
     {
+        using var admission=_database.EnterCatalogWrite();
         using var db = _database.OpenConnection();
         using var cmd = db.CreateCommand();
         cmd.CommandText = """
@@ -1044,6 +1046,14 @@ public sealed class FolderRepository
     // have the required path and revision, so no rescan/migration rewrite.
     public static bool IsFilePackageMember(BackgroundFolderChangeKind kind)
         => kind is BackgroundFolderChangeKind.ScanFile or BackgroundFolderChangeKind.RemovePath;
+
+    public static bool IsFilePackageKey(string key)
+    {
+        var parts=key.Split(':',4);
+        return parts.Length==4&&parts[0]=="automatic"&&
+            parts[2]==nameof(BackgroundFolderChangeKind.ScanFilePackage)&&
+            long.TryParse(parts[1],out _)&&!string.IsNullOrWhiteSpace(parts[3]);
+    }
 
     public static string FilePackageKey(long rootId,string directory)
         => $"automatic:{rootId}:{BackgroundFolderChangeKind.ScanFilePackage}:{Path.TrimEndingDirectorySeparator(CatalogPathPolicy.NormalizeSeparators(directory)).ToUpperInvariant()}";
@@ -1103,6 +1113,7 @@ public sealed class FolderRepository
         if(files.Any(file=>file.Change.MonitoredFolderId!=rootId||!IsFilePackageMember(file.Change.Kind)||
            !string.Equals(Path.GetDirectoryName(file.Change.Path),directory,StringComparison.OrdinalIgnoreCase)))
             throw new ArgumentException("File outside package.");
+        using var admission=_database.EnterCatalogWrite();
         using var db=_database.OpenConnection();using var tx=db.BeginTransaction();
         using var cmd=db.CreateCommand();cmd.Transaction=tx;BindFilePackage(cmd,rootId,directory);
         cmd.CommandText="SELECT MIN(queue_order) FROM automatic_change_jobs WHERE "+ExactFilePackageScope;
@@ -1131,15 +1142,41 @@ public sealed class FolderRepository
 
     public void FinishFilePackage(long rootId,string directory,bool discard=false)
     {
+        using var admission=_database.EnterCatalogWrite(manual:discard);
         using var db=_database.OpenConnection();using var tx=db.BeginTransaction();
+        FinishFilePackage(db,tx,rootId,directory,discard);
+        tx.Commit();
+    }
+
+    private static int FinishFilePackage(SqliteConnection db,SqliteTransaction tx,
+        long rootId,string directory,bool discard)
+    {
         using var cmd=db.CreateCommand();cmd.Transaction=tx;BindFilePackage(cmd,rootId,directory);
+        int removed=0;
         if(discard)
         {
             cmd.CommandText="DELETE FROM automatic_change_jobs WHERE "+ExactFilePackageScope;
-            cmd.ExecuteNonQuery();
+            removed=cmd.ExecuteNonQuery();
         }
         cmd.CommandText="DELETE FROM automatic_file_package_progress WHERE monitored_folder_id=$root AND directory=$dir AND NOT EXISTS(SELECT 1 FROM automatic_change_jobs WHERE "+ExactFilePackageScope+")";
-        cmd.ExecuteNonQuery();tx.Commit();
+        cmd.ExecuteNonQuery();
+        return removed;
+    }
+
+    // Explicit deletion of selected automatic packages only. No image,
+    // manual intent or unrelated package is part of this transaction.
+    public int DiscardFilePackages(IReadOnlyCollection<(long RootId,string Directory)> packages)
+    {
+        if(packages.Count==0)return 0;
+        using var admission=_database.EnterCatalogWrite(manual:true);
+        using var db=_database.OpenConnection();using var tx=db.BeginTransaction();
+        int removed=0;
+        foreach(var package in packages)
+            removed+=FinishFilePackage(db,tx,package.RootId,package.Directory,true);
+        SchedulerTaskOrderStore.DiscardExternalPlacements(db,tx,
+            packages.Select(p=>FilePackageKey(p.RootId,p.Directory)));
+        tx.Commit();
+        return removed;
     }
 
     public sealed record RegularScanCheckpoint(

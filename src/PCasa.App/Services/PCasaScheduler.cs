@@ -460,6 +460,26 @@ public sealed class PCasaScheduler : IAsyncDisposable
         NotifyTaskViewChanged();
     }
 
+    // The automatic owner has committed both the receipt deletion and
+    // the corresponding durable placements. Publish the in-memory change
+    // once, without SQLite I/O under the scheduler lock or on Dispatcher.
+    internal void ForgetDiscardedExternalTasks(IReadOnlyCollection<string> keys)
+    {
+        lock(_gate)
+        {
+            foreach(var key in keys)
+            {
+                _releasedStartupExternalTasks.Remove(key);
+                _pausedExternalTasks.Remove(key);
+                _userDispatchOrder.Remove(key);
+                _userPriorityOverrides.Remove(key);
+            }
+            WakePendingWorkersUnsafe();
+            SignalController();
+        }
+        NotifyTaskViewChanged();
+    }
+
     public bool IsExternalTaskPaused(string key)
     {
         lock (_gate) return _pausedExternalTasks.Contains(key);

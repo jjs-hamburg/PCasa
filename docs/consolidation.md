@@ -1,4 +1,4 @@
-# Konsolidierung ab Alpha.154 (Stand Alpha.156)
+# Konsolidierung ab Alpha.154 (Stand Alpha.157)
 
 Eine Verantwortung, eine führende Implementierung, ein verbindliches Regelwerk. Kein neuer globaler Lock, kein universeller Dienst.
 
@@ -11,6 +11,8 @@ Eine Verantwortung, eine führende Implementierung, ein verbindliches Regelwerk.
 | Metadaten-Transport | MetadataFileWriter besitzt die gemeinsame Transportentscheidung und SHA-256-Nachweisbildung; ExifTool-Session führt nur den nativen Edit aus. Bestehende Format-/SMB-Abgrenzung unverändert. |
 | Original-Schreibfehler | OriginalWriteFailurePolicy: nachgewiesene Struktur-/Integritätsfehler sofort parken, bestätigte Originalabwesenheit gesondert behandeln, Quellenfehler ohne Versuchszähler zurückstellen, sonst begrenzt erneut versuchen. Fehlerledger und Scheduler behalten ihre getrennten Zuständigkeiten. Keine automatische Reaktivierung alter Schreibfehler. |
 | Dateirevision | SourceRevisionPolicy: identische Größen-/Zeitstempelregeln für Inventur und Scanner; explizite historische Ausnahme für Decoderfehler. |
+| Auftragslöschung | Automatische Dateipakete werden gemeinsam in einer Transaktion verworfen, einschließlich ihrer Scheduler-Platzierungen. Gemeinsames CatalogWriteGate auch für Annahme, Quittierung, Abschluss und Bestandsprüfungs-Commit. Andere Löschoperationen werden bei Mehrfachauswahl sequenziell ausgeführt. |
+| Auftragsannahme | AutomaticChangeAdmission verwirft eindeutig gegenstandslose neue Watcher-Meldungen vor der Persistenz: nicht katalogisierte Löschpfade, bereits wieder vorhandene lokale Pfade und inzwischen verschwundene, nicht katalogisierte lokale Neuanlagen. Explizite Reparatur-/Hash-Aufträge, unbekannte Zustände und Fernzugriffe bleiben konservativ behandelt. |
 | Automatische Altaufträge | Pro Pfad gemeinsam ausgewertete Änderungs-/Löschmeldungen, atomare revisionssichere Quittierung, unveränderte Dateien über den bestehenden Scanner-Schnellpfad, aggregierte Diagnose Automatic.PackageReconcile. Keine pauschale Löschung unbekannter Aufträge. |
 | Auswahlmodell | GallerySelection verwaltet optional mitwachsende Gesamtauswahl in der Gesichtsprüfung, normale Galerie-Auswahl bleibt Momentaufnahme. |
 | Dateizustand | SourceFilePresence: nachweislich vorhanden, nachweislich fehlend, unbekannt. Keine Katalogentfernung bei unbekanntem Zustand. |
@@ -21,4 +23,4 @@ Manuelle Auftragsidentitäten, Schreibfehler, MPF-Schutz, Transaktions-/Generati
 
 ## Weiterer Inventur- und Konsolidierungsumfang
 
-Direkter gegenüber abgesichertem Metadaten-Schreibpfad (Entscheidung zentralisiert, Format- und Leistungs-/Sicherheitsvergleich noch offen), weitere Katalogpublikationen, übrige Dateizugriffe und Cache-Entscheidungen, GUI-Auswahl/Befehle/Filter/Vorschauen sowie Personen-/Gesichtsdienste. Alte Implementierungen erst nach nachgewiesener Aufruf- und Testabdeckung entfernen. Dieser Stand umfasst drei abgrenzbare Konsolidierungsstufen, keine vollständige Refaktorierung der Anwendung.
+Direkter gegenüber abgesichertem Metadaten-Schreibpfad (Entscheidung zentralisiert, Format- und Leistungs-/Sicherheitsvergleich noch offen), weitere Katalogpublikationen, vollständige Inventur übriger SQLite-Schreibtransaktionen (inkl. Scheduler-Journal und UI-Schreibpfade), übrige Dateizugriffe und Cache-Entscheidungen, GUI-Auswahl/Befehle/Filter/Vorschauen sowie Personen-/Gesichtsdienste. Alte Implementierungen erst nach nachgewiesener Aufruf- und Testabdeckung entfernen. Dieser Stand umfasst vier abgrenzbare Konsolidierungsstufen, keine vollständige Refaktorierung der Anwendung.
