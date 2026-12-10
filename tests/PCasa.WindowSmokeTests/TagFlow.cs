@@ -1444,8 +1444,12 @@ internal static class TagFlow
             if (((Grid?)window.FindName("GpsMapPanel"))?.Visibility != Visibility.Visible ||
                 ((Button?)window.FindName("GpsProviderButton"))?.ContextMenu?.Items.Count < 4 ||
                 Grid.GetRow(filmPanel) != 3 ||
-                filmToggle.Parent is not StackPanel sourceRow ||
-                Grid.GetRow(sourceRow) != 4 ||
+                filmToggle.Parent is not WrapPanel sourceButtons ||
+                sourceButtons.Parent is not Grid sourceRow ||
+                Grid.GetRow(sourceRow) != 3 ||
+                Grid.GetColumn(sourceButtons) != 1 ||
+                window.FindName("GpsGpxToggle") is not System.Windows.Controls.Primitives.ToggleButton gpxSource ||
+                !sourceButtons.Children.Contains(gpxSource) ||
                 window.FindName("GpsMapAttribution") is not null ||
                 window.FindName("GpsFullscreenCorners") is not System.Windows.Shapes.Path ||
                 window.FindName("FolderSidebarSymbolArrow") is not System.Windows.Shapes.Path)
@@ -1939,7 +1943,13 @@ internal static class TagFlow
                 // Responsive groups deliberately change width, alignment and
                 // coordinates between normal, expanded and fullscreen views.
                 // Verify structural ownership and functional visibility instead.
-                if (gpsControls.RowDefinitions.Count != 8 ||
+                if (gpsControls.RowDefinitions.Count != 7 ||
+                    gpsToolsPanel.Parent is not Grid editGroup ||
+                    Grid.GetRow(editGroup) != 2 || Grid.GetColumn(gpsToolsPanel) != 1 ||
+                    gpsCopy.Parent is not Grid coordinatesGroup ||
+                    coordinatesGroup.Parent is not StackPanel coordinatesRow ||
+                    !ReferenceEquals(coordinatesRow.Parent, gpsControls) ||
+                    Grid.GetRow(coordinatesRow) != 0 ||
                     !gpsToolsPanel.Children.Contains(gpsAction) ||
                     !gpsToolsPanel.Children.Contains(replaceGpsButton) ||
                     !gpsToolsPanel.Children.Contains(removeGpsButton) ||
