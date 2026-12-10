@@ -867,8 +867,16 @@ public sealed class FolderRepository
     // receipts share one external task key.
     public void DeleteAutomaticDirectoryInventory(long folderId, string directory)
     {
+        using var admission=_database.EnterCatalogWrite();
         using var db = _database.OpenConnection();
         using var tx = db.BeginTransaction();
+        DeleteAutomaticDirectoryInventory(db,tx,folderId,directory);
+        tx.Commit();
+    }
+
+    private static void DeleteAutomaticDirectoryInventory(SqliteConnection db,SqliteTransaction tx,
+        long folderId,string directory)
+    {
         using var cmd = db.CreateCommand();
         cmd.Transaction = tx;
         cmd.CommandText = """
@@ -883,7 +891,29 @@ public sealed class FolderRepository
         cmd.Parameters.AddWithValue("$id", folderId);
         cmd.Parameters.AddWithValue("$root", directory);
         cmd.ExecuteNonQuery();
-        tx.Commit();
+    }
+
+    // A disappeared directory must retire BOTH its observation and the
+    // resumable inventory. Otherwise startup/monitor recovery recreates it.
+    // The exact revision is mandatory: a newly accepted recreation survives.
+    public bool RetireAbsentDirectoryChange(string key,string revision,long folderId,string directory)
+    {
+        using var admission=_database.EnterCatalogWrite();
+        using var db=_database.OpenConnection();using var tx=db.BeginTransaction();
+        using var cmd=db.CreateCommand();cmd.Transaction=tx;
+        cmd.CommandText="""
+            DELETE FROM automatic_change_jobs
+            WHERE task_key=$key AND revision=$revision AND monitored_folder_id=$root
+              AND local_path=$path COLLATE NOCASE AND kind=$kind;
+            """;
+        cmd.Parameters.AddWithValue("$key",key);
+        cmd.Parameters.AddWithValue("$revision",revision);
+        cmd.Parameters.AddWithValue("$root",folderId);
+        cmd.Parameters.AddWithValue("$path",directory);
+        cmd.Parameters.AddWithValue("$kind",(int)BackgroundFolderChangeKind.ScanDirectory);
+        if(cmd.ExecuteNonQuery()!=1)return false;
+        DeleteAutomaticDirectoryInventory(db,tx,folderId,directory);
+        tx.Commit();return true;
     }
 
     public sealed record AutomaticChangeJob(string Key, long Order,

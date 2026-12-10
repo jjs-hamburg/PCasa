@@ -145,6 +145,7 @@ public partial class MainWindow
             if (_scheduler.IsExternalTaskPaused(key) &&
                 !_scheduler.SetExternalTaskPaused(key, false)) return false;
             if (!_scheduler.PromoteTaskNow(key)) return false;
+            _automaticRetry.Clear(key);
             _backgroundOrderChanged = _backgroundInFlight is { Length: > 0 };
             if (_backgroundOrderChanged &&
                 _backgroundCurrentScanCancellation is

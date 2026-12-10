@@ -202,6 +202,8 @@ internal static class Program
         Run("Individual watcher file events never scan their entire parent", WatcherFileEventsStayTargeted, failures);
         Run("Automatic package batch discard is atomic and respects the catalog write gate", AutomaticPackageBatchDiscardRegression, failures);
         Run("Automatic admission rejects only obsolete watcher notices", AutomaticAdmissionRegression, failures);
+        Run("Automatic deferred identities do not immediately become runnable", AutomaticRetryReadinessRegression, failures);
+        Run("Missing directories and their descendants require reachable ancestor evidence", SourcePresenceWithinRootRegression, failures);
         Run("GPS bad-file attempts are durable, bounded and resolvable", GpsWriteFailuresSurviveRestart, failures);
         Run("New tag edit supersedes old errors and discard restores source projection", TagWriteFailureSupersededAndDiscarded, failures);
         Run("Canceled reconciliation never commits deletions", CanceledReconciliationPreservesCatalog, failures);
@@ -2155,6 +2157,23 @@ internal static class Program
         if (surviving.Count != 1 || surviving[0].ScanKey != key ||
             new ImageCatalogRepository(db).CountAll() != beforeDeletion)
             throw new Exception("Deleted automatic request survived or changed catalog contents.");
+
+        var obsoleteDir=Path.Combine(root.LocalPath,"vanished");
+        var obsoleteKey=$"background:inventory:{root.Id}:{generation}:ScanDirectory:True:{obsoleteDir}";
+        var notice=new BackgroundFolderChange(root.Id,obsoleteDir,BackgroundFolderChangeKind.ScanDirectory,true);
+        var firstDirectoryNotice=folders.AcceptAutomaticChange("vanished-directory",notice);
+        folders.BeginOrResumeRegularScan(obsoleteKey,root.Id,obsoleteDir,root.CanonicalPath,beginManualEpoch:false);
+        var newerDirectoryNotice=folders.AcceptAutomaticChange(firstDirectoryNotice.Key,notice);
+        if(folders.RetireAbsentDirectoryChange(firstDirectoryNotice.Key,firstDirectoryNotice.Revision,root.Id,obsoleteDir)||
+           !folders.GetPendingAutomaticInventories().Any(x=>x.ScanKey==obsoleteKey)||
+           folders.GetPendingAutomaticChange(newerDirectoryNotice.Key)?.Revision!=newerDirectoryNotice.Revision)
+            throw new Exception("Obsolete directory acknowledgement removed a newer revision or cursor.");
+        if(!folders.RetireAbsentDirectoryChange(newerDirectoryNotice.Key,newerDirectoryNotice.Revision,root.Id,obsoleteDir)||
+           folders.GetPendingAutomaticChange(newerDirectoryNotice.Key) is not null||
+           folders.GetPendingAutomaticInventories().Any(x=>x.ScanKey==obsoleteKey)||
+           !folders.GetPendingAutomaticInventories().Any(x=>x.ScanKey==key)||
+           new ImageCatalogRepository(db).CountAll()!=beforeDeletion)
+            throw new Exception("Missing directory could be recovered again or unrelated data was removed.");
 
         // A partial directory inventory MUST NOT authorize deletion of the
         // photo that the new process skipped using its persisted cursor.
@@ -6762,6 +6781,49 @@ internal static class Program
             throw new Exception("Batch discard touched another directory, original, catalog or manual placement.");
     }
 
+    private static void AutomaticRetryReadinessRegression()
+    {
+        var clock=DateTimeOffset.UtcNow;
+        var retry=new AutomaticRetryReadiness(TimeSpan.FromSeconds(10),()=>clock);
+        const string missing="automatic:1:ScanDirectory:missing";
+        const string other="automatic:1:ScanDirectory:other";
+        retry.Defer(missing);
+        for(int i=0;i<100;i++)
+            if(!retry.IsDeferred(missing)||retry.IsDeferred(other))
+                throw new Exception("Deferred work became runnable or blocked a different identity.");
+        clock=clock.AddSeconds(9);
+        if(!retry.IsDeferred(missing))throw new Exception("Retry deadline expired prematurely.");
+        clock=clock.AddSeconds(1);
+        if(retry.IsDeferred(missing))throw new Exception("Deferred work never became eligible again.");
+        retry.Defer(missing);retry.Clear(missing);
+        if(retry.IsDeferred(missing))throw new Exception("Explicit promotion could not retry a deferred identity.");
+        retry.Defer(missing);retry.Reset();
+        if(retry.IsDeferred(missing))throw new Exception("Reset retained stale session-only eligibility.");
+    }
+
+    private static void SourcePresenceWithinRootRegression()
+    {
+        using var sandbox=new Sandbox();
+        var (db,root,scanner)=sandbox.Prepare();
+        var dir=Path.Combine(root.LocalPath,"Temporary Folder");
+        Directory.CreateDirectory(dir);
+        var photo=Path.Combine(dir,"photo.jpg");
+        WriteJpeg(photo);
+        if(SourceFilePresence.ProbeWithinRoot(photo,root.LocalPath)!=FilePresence.Present||
+           SourceFilePresence.ProbeWithinRoot(dir,root.LocalPath)!=FilePresence.Present)
+            throw new Exception("Existing file or directory was not recognized.");
+        File.Delete(photo);Directory.Delete(dir);
+        if(SourceFilePresence.ProbeWithinRoot(dir,root.LocalPath)!=FilePresence.ConfirmedMissing||
+           SourceFilePresence.ProbeWithinRoot(photo,root.LocalPath)!=FilePresence.ConfirmedMissing||
+           SourceFilePresence.ProbeWithinRoot(Path.Combine(dir,"nested","photo.jpg"),root.LocalPath)!=FilePresence.ConfirmedMissing)
+            throw new Exception("Vanished child directory did not explain its absent descendants.");
+        if(SourceFilePresence.ProbeWithinRoot(photo,dir)!=FilePresence.Unknown||
+           SourceFilePresence.ProbeWithinRoot(dir,dir)!=FilePresence.Unknown||
+           SourceFilePresence.ProbeWithinRoot(photo,Path.Combine(root.LocalPath,"unrelated"))!=FilePresence.Unknown||
+           SourceFilePresence.Probe(photo)!=FilePresence.Unknown)
+            throw new Exception("Absence was inferred outside an accessible monitored root.");
+    }
+
     private static void AutomaticAdmissionRegression()
     {
         using var sandbox=new Sandbox();
@@ -6792,6 +6854,16 @@ internal static class Program
         WriteJpeg(unknown);
         if(AutomaticChangeAdmission.ObsoleteReason(db,creation) is not null)
             throw new Exception("A real new file was ignored.");
+        var vanished=Path.Combine(sandbox.Images,"vanished-directory");
+        var directoryNotice=new BackgroundFolderChange(root.Id,vanished,BackgroundFolderChangeKind.ScanDirectory,true)
+            {Origins=AutomaticChangeOrigin.WatcherCreated};
+        if(fixedLocal&&AutomaticChangeAdmission.ObsoleteReason(db,directoryNotice)!="TransientDirectoryGone")
+            throw new Exception("Vanished uncatalogued directory creation was admitted.");
+        if(AutomaticChangeAdmission.ObsoleteReason(db,directoryNotice with {Origins=AutomaticChangeOrigin.Unknown}) is not null)
+            throw new Exception("Unclassified directory intent was silently discarded.");
+        Directory.CreateDirectory(vanished);
+        if(AutomaticChangeAdmission.ObsoleteReason(db,directoryNotice) is not null)
+            throw new Exception("A real new directory was suppressed.");
     }
 
     private static void WatcherFileEventsStayTargeted()

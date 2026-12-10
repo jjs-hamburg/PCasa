@@ -217,7 +217,7 @@ public sealed class BackgroundFolderMonitor : IDisposable
                     state.Folder.Id,
                     path,
                     BackgroundFolderChangeKind.ScanDirectory,
-                    Recursive: true));
+                    Recursive: true){Origins=AutomaticChangeOrigin.WatcherCreated});
             }
 
             return;
@@ -304,7 +304,7 @@ public sealed class BackgroundFolderMonitor : IDisposable
                 state.Folder.Id,
                 e.FullPath,
                 BackgroundFolderChangeKind.ScanDirectory,
-                Recursive: true));
+                Recursive: true){Origins=AutomaticChangeOrigin.WatcherRenamed});
             return;
         }
 

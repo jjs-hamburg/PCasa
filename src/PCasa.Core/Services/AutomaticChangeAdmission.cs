@@ -13,8 +13,14 @@ internal static class AutomaticChangeAdmission
         if(CatalogMediaFormats.IsInternalMetadataStagingPath(change.Path)||
             FolderTreeCopyService.IsStagingPath(change.Path))
             return "InternalStaging";
-        if(change.ForceExifRefresh||change.Recursive)return null;
+        if(change.ForceExifRefresh)return null;
         var origin=change.EffectiveOrigins;
+        if(change.Kind==BackgroundFolderChangeKind.ScanDirectory&&
+            (origin is AutomaticChangeOrigin.WatcherCreated or AutomaticChangeOrigin.WatcherRenamed)&&
+            IsFixedLocal(change.Path)&&SourceFilePresence.Probe(change.Path)==FilePresence.ConfirmedMissing&&
+            !IsRelevantRemoval(database,change.MonitoredFolderId,change.Path))
+            return "TransientDirectoryGone";
+        if(change.Recursive)return null;
         if(change.Kind==BackgroundFolderChangeKind.RemovePath&&origin==AutomaticChangeOrigin.WatcherRemoved)
         {
             if(!IsRelevantRemoval(database,change.MonitoredFolderId,change.Path))

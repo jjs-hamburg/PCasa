@@ -1,4 +1,4 @@
-# Konsolidierung ab Alpha.154 (Stand Alpha.157)
+# Konsolidierung ab Alpha.154 (Stand Alpha.158)
 
 Eine Verantwortung, eine führende Implementierung, ein verbindliches Regelwerk. Kein neuer globaler Lock, kein universeller Dienst.
 
@@ -12,10 +12,12 @@ Eine Verantwortung, eine führende Implementierung, ein verbindliches Regelwerk.
 | Original-Schreibfehler | OriginalWriteFailurePolicy: nachgewiesene Struktur-/Integritätsfehler sofort parken, bestätigte Originalabwesenheit gesondert behandeln, Quellenfehler ohne Versuchszähler zurückstellen, sonst begrenzt erneut versuchen. Fehlerledger und Scheduler behalten ihre getrennten Zuständigkeiten. Keine automatische Reaktivierung alter Schreibfehler. |
 | Dateirevision | SourceRevisionPolicy: identische Größen-/Zeitstempelregeln für Inventur und Scanner; explizite historische Ausnahme für Decoderfehler. |
 | Auftragslöschung | Automatische Dateipakete werden gemeinsam in einer Transaktion verworfen, einschließlich ihrer Scheduler-Platzierungen. Gemeinsames CatalogWriteGate auch für Annahme, Quittierung, Abschluss und Bestandsprüfungs-Commit. Andere Löschoperationen werden bei Mehrfachauswahl sequenziell ausgeführt. |
-| Auftragsannahme | AutomaticChangeAdmission verwirft eindeutig gegenstandslose neue Watcher-Meldungen vor der Persistenz: nicht katalogisierte Löschpfade, bereits wieder vorhandene lokale Pfade und inzwischen verschwundene, nicht katalogisierte lokale Neuanlagen. Explizite Reparatur-/Hash-Aufträge, unbekannte Zustände und Fernzugriffe bleiben konservativ behandelt. |
+| Auftragsannahme | AutomaticChangeAdmission verwirft eindeutig gegenstandslose neue Watcher-Meldungen vor der Persistenz: nicht katalogisierte Löschpfade, bereits wieder vorhandene lokale Pfade und inzwischen verschwundene, nicht katalogisierte lokale Datei- und Verzeichnisneuanlagen. Explizite Reparatur-/Hash-Aufträge, unbekannte Zustände und Fernzugriffe bleiben konservativ behandelt. |
 | Automatische Altaufträge | Pro Pfad gemeinsam ausgewertete Änderungs-/Löschmeldungen, atomare revisionssichere Quittierung, unveränderte Dateien über den bestehenden Scanner-Schnellpfad, aggregierte Diagnose Automatic.PackageReconcile. Keine pauschale Löschung unbekannter Aufträge. |
 | Auswahlmodell | GallerySelection verwaltet optional mitwachsende Gesamtauswahl in der Gesichtsprüfung, normale Galerie-Auswahl bleibt Momentaufnahme. |
-| Dateizustand | SourceFilePresence: nachweislich vorhanden, nachweislich fehlend, unbekannt. Keine Katalogentfernung bei unbekanntem Zustand. |
+| Dateizustand | SourceFilePresence: gemeinsame Prüfung für Dateien und Verzeichnisse. Fehlende Unterpfade nur bei expliziten Fehlermeldungen und erreichbarem Verzeichnis innerhalb einer vorhandenen überwachten Wurzel bestätigen. Keine Katalogentfernung bei unbekanntem Zustand. |
+| Wiederaufnahme automatischer Aufträge | AutomaticRetryReadiness: zurückgestellte Identitäten bleiben sichtbar und bis zur vorhandenen Wiederholungsfrist nicht ausführbar. Der reguläre Monitor weckt sie wieder; keine zusätzliche Queue oder Timer. Sofort ausführen übergeht die Frist. Die Frist ist sitzungslokal; Neustart darf einmal neu prüfen. |
+| Verschwundene Verzeichnisse | Bei nachgewiesener Abwesenheit Katalogbedarf prüfen; erledigte Verzeichnismeldung und zugehörigen Inventory-Cursor gemeinsam und revisionsgesichert entfernen. Keine pauschale Löschung, keine Änderung der überwachten Wurzel. |
 | Eigene Dateiänderung vs. Referenzprüfung | Eigene Watcher-Meldung kann mit bestätigtem Receipt verworfen werden, auch wenn eine separate Inhaltsprüfung bereits dauerhaft vermerkt ist. Die Inhaltsprüfung selbst darf dadurch nicht ausfallen. |
 | Fehlender oder abweichender Referenzhash | Explizit unterschiedliche Diagnose; keine ungeprüfte Übernahme. Einmalige gezielte Prüfung der alten Katalogrevision bleibt erforderlich. |
 
@@ -23,4 +25,4 @@ Manuelle Auftragsidentitäten, Schreibfehler, MPF-Schutz, Transaktions-/Generati
 
 ## Weiterer Inventur- und Konsolidierungsumfang
 
-Direkter gegenüber abgesichertem Metadaten-Schreibpfad (Entscheidung zentralisiert, Format- und Leistungs-/Sicherheitsvergleich noch offen), weitere Katalogpublikationen, vollständige Inventur übriger SQLite-Schreibtransaktionen (inkl. Scheduler-Journal und UI-Schreibpfade), übrige Dateizugriffe und Cache-Entscheidungen, GUI-Auswahl/Befehle/Filter/Vorschauen sowie Personen-/Gesichtsdienste. Alte Implementierungen erst nach nachgewiesener Aufruf- und Testabdeckung entfernen. Dieser Stand umfasst vier abgrenzbare Konsolidierungsstufen, keine vollständige Refaktorierung der Anwendung.
+Direkter gegenüber abgesichertem Metadaten-Schreibpfad (Entscheidung zentralisiert, Format- und Leistungs-/Sicherheitsvergleich noch offen), weitere Katalogpublikationen, vollständige Inventur übriger SQLite-Schreibtransaktionen (inkl. Scheduler-Journal und UI-Schreibpfade), übrige Dateizugriffe und Cache-Entscheidungen, GUI-Auswahl/Befehle/Filter/Vorschauen sowie Personen-/Gesichtsdienste. Alte Implementierungen erst nach nachgewiesener Aufruf- und Testabdeckung entfernen. Dieser Stand umfasst fünf abgrenzbare Konsolidierungsstufen, keine vollständige Refaktorierung der Anwendung.
