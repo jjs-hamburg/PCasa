@@ -941,9 +941,13 @@ public partial class MainWindow
                     $"{mismatchedSources.Count} EXIF catalog rows have another " +
                     "SourceFile; isolated for targeted repair.");
                 foreach (var (rootId, path) in mismatchedSources.Distinct())
-                    QueueBackgroundChange(new BackgroundFolderChange(
+                {
+                    await QueueBackgroundChangeAsync(new BackgroundFolderChange(
                         rootId, path, BackgroundFolderChangeKind.ScanFile,
-                        Recursive: false, ForceExifRefresh: true));
+                        Recursive: false, ForceExifRefresh: true)
+                        { Origins = AutomaticChangeOrigin.ExifSource });
+                    if (revision != _gpsQueryRevision || _sidebarMode != "GPS") return;
+                }
             }
             var galleryTargetIds = selectedIds.ToHashSet();
             // The source may be a separate, previously visited folder.
