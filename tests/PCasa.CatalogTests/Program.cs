@@ -2157,6 +2157,9 @@ internal static class Program
                 c.Path == Path.Combine(directory, "photo-0000.jpg")) ||
             new ImageCatalogRepository(db).CountAll() != beforeCheck)
             throw new Exception("Metadata-only review missed differences or mutated the catalog.");
+        if(comparison.Changes.Where(c=>c.Kind==BackgroundFolderChangeKind.RemovePath)
+            .Any(c=>c.Origins!=AutomaticChangeOrigin.InventoryRemoved))
+            throw new Exception("Inventory removal is missing its persistent cause.");
         // Detected differences must survive a process exit immediately
         // after acknowledging the review, before the UI receives them.
         var epoch = folders.GetScanEpoch(root.CanonicalPath);
@@ -2191,6 +2194,8 @@ internal static class Program
             var recovered=new CatalogInventoryCheck(db).CheckRoot(root,generation,epoch,[],[],CancellationToken.None,recoveredReviewCursor);
             if(recovered.CheckedFiles!=comparison.CheckedFiles||
                 !recovered.Changes.ToHashSet().SetEquals(comparison.Changes)||
+                recovered.Changes.Where(c=>c.Kind==BackgroundFolderChangeKind.RemovePath)
+                    .Any(c=>c.Origins!=AutomaticChangeOrigin.InventoryRemoved)||
                 recovered.Changes.Any(x=>x.Path==afterCheckpoint))
                 throw new Exception("P4 frontier did not resume its original directory inventory.");
         }

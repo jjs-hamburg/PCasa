@@ -56,6 +56,12 @@ public sealed class CatalogInventoryCheck(LocalDatabase database)
     private static string DescribeDifference(MonitoredFolder root,FileStamp? old,FileInfo file)
         =>old is null?$"Inventory.New; Size={file.Length}; Modified={file.LastWriteTimeUtc.Ticks}":
             $"Inventory.Difference; DecoderRetry={old.NeedsDecoderRetry}; HashVerification={old.NeedsHashVerification}; Size={old.Size}->{file.Length}; Modified={old.Modified}->{file.LastWriteTimeUtc.Ticks}; Created={old.Created}->{(root.IsNetwork?"not compared":file.CreationTimeUtc.Ticks.ToString())}";
+    // Both continuous and manually requested inventory use the same
+    // reason for a confirmed removal, including persisted frontier receipts.
+    private static BackgroundFolderChange InventoryRemoval(long rootId,string path)
+        => new(rootId,path,BackgroundFolderChangeKind.RemovePath,false)
+            {Origins=AutomaticChangeOrigin.InventoryRemoved};
+
     private static AutomaticChangeOrigin InventoryOrigins(MonitoredFolder root,FileStamp? old,FileInfo file)
     {
         if(old is null)return AutomaticChangeOrigin.InventoryNew;
@@ -338,8 +344,7 @@ public sealed class CatalogInventoryCheck(LocalDatabase database)
                 // directory boundary. The parent/child frontier and the
                 // differences are committed atomically, before another yield.
                 var changes=state.Changes.Concat(state.Remaining.Keys.Select(path=>
-                    new BackgroundFolderChange(root.Id,path,BackgroundFolderChangeKind.RemovePath,false)
-                        {Origins=AutomaticChangeOrigin.InventoryRemoved})).ToArray();
+                    InventoryRemoval(root.Id,path))).ToArray();
                 using(var tx=db.BeginTransaction())
                 {
                     using(var fence=Command("""
@@ -478,8 +483,7 @@ public sealed class CatalogInventoryCheck(LocalDatabase database)
             throw new DirectoryNotFoundException(scanRoot);
         token.ThrowIfCancellationRequested();
         foreach (var path in missing)
-            changes.Add(new BackgroundFolderChange(root.Id, path,
-                BackgroundFolderChangeKind.RemovePath, false));
+            changes.Add(InventoryRemoval(root.Id,path));
         progress?.Invoke(count, scanRoot);
         return new CatalogInventoryCheckResult(count, changes);
     }
