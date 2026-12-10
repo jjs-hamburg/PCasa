@@ -11,7 +11,10 @@ namespace PCasa.App.Data;
 public sealed record GpsSourceAuditPage(
     long LastImageId, int Checked,
     IReadOnlyList<string> MismatchedPaths,
-    int UnverifiedGpsRows = 0);
+    int UnverifiedGpsRows = 0)
+{
+    public IReadOnlyList<string> CoordinateMismatchedPaths {get;init;}=Array.Empty<string>();
+}
 
 public sealed class GpsSourceIntegrityAudit(LocalDatabase database)
 {
@@ -40,6 +43,7 @@ public sealed class GpsSourceIntegrityAudit(LocalDatabase database)
         var last = afterImageId;
         var checkedCount = 0;
         var mismatched = new List<string>();
+        var coordinateMismatches=new List<string>();
         var unverifiedGpsRows = 0;
         using var reader = command.ExecuteReader();
         while (reader.Read())
@@ -83,7 +87,10 @@ public sealed class GpsSourceIntegrityAudit(LocalDatabase database)
                 if (reader.IsDBNull(4) || reader.IsDBNull(5) ||
                     Math.Abs(reader.GetDouble(4) - lat) > 0.000001 ||
                     Math.Abs(reader.GetDouble(5) - lon) > 0.000001)
+                {
                     mismatched.Add(expectedPath);
+                    coordinateMismatches.Add(expectedPath);
+                }
             }
             catch (System.Text.Json.JsonException)
             {
@@ -95,6 +102,6 @@ public sealed class GpsSourceIntegrityAudit(LocalDatabase database)
             }
         }
         return new GpsSourceAuditPage(last, checkedCount, mismatched,
-            unverifiedGpsRows);
+            unverifiedGpsRows){CoordinateMismatchedPaths=coordinateMismatches};
     }
 }

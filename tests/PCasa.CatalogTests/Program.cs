@@ -2019,11 +2019,14 @@ internal static class Program
         // Deleting a directory request must remove only its restart
         // identity, leaving both a different request and indexed photos.
         var firstChange = new BackgroundFolderChange(root.Id,
-            Path.Combine(directory, "photo-0000.jpg"), BackgroundFolderChangeKind.ScanFile, false);
-        var secondChange = firstChange with { Path = Path.Combine(directory, "photo-0001.jpg") };
+            Path.Combine(directory, "photo-0000.jpg"), BackgroundFolderChangeKind.ScanFile, false)
+            {DiagnosticReason="Watcher.Created"};
+        var secondChange = firstChange with { Path = Path.Combine(directory, "photo-0001.jpg"),
+            DiagnosticReason="Watcher.Changed" };
         var accepted = folders.AcceptAutomaticChange("first", firstChange);
         var second = folders.AcceptAutomaticChange("second", secondChange);
-        var latest = folders.AcceptAutomaticChange("first", firstChange with { ForceExifRefresh = true });
+        var latest = folders.AcceptAutomaticChange("first", firstChange with
+            {ForceExifRefresh=true,DiagnosticReason="Watcher.Changed"});
         var reopened = new FolderRepository(db);
         var persisted = reopened.GetPendingAutomaticChanges();
         // Interruption or late publication resolves the newest accepted
@@ -2031,6 +2034,8 @@ internal static class Program
         var resumedReceipt = reopened.GetPendingAutomaticChange("first");
         if (resumedReceipt is null || resumedReceipt.Revision != latest.Revision ||
             resumedReceipt.Order != accepted.Order || !resumedReceipt.Change.ForceExifRefresh ||
+            resumedReceipt.Change.Origins!=(AutomaticChangeOrigin.WatcherCreated|AutomaticChangeOrigin.WatcherChanged) ||
+            persisted[1].Change.Origins!=AutomaticChangeOrigin.WatcherChanged ||
             reopened.GetPendingAutomaticChange("nonexistent") is not null)
             throw new Exception("Watcher retry did not resolve the current accepted receipt.");
         if (persisted.Count != 2 || persisted[0].Key != "first" ||
@@ -2190,9 +2195,17 @@ internal static class Program
                 throw new Exception("P4 frontier did not resume its original directory inventory.");
         }
         finally{File.Delete(afterCheckpoint);}
+        // A legacy EXIF audit is a one-time migration, not a startup
+        // source scan. Its completion shares the ordinary P4 receipt.
+        using(var c=db.OpenConnection())using(var q=c.CreateCommand())
+        {
+            q.CommandText="INSERT OR IGNORE INTO legacy_exif_audit_pending(root_id) VALUES($id)";
+            q.Parameters.AddWithValue("$id",root.Id);q.ExecuteNonQuery();
+        }
         var beforeReceipt = verified.GetDueRootReviewIds(now);
         if (verified.CompleteRootCheck(root.Id, generation + 1, epoch,
-                comparison.Changes) is not null ||
+                comparison.Changes,finishLegacyExifAudit:true) is not null ||
+            !verified.LegacyExifAuditPending(root.Id) ||
             verified.GetPendingAutomaticChanges().Count != 0 ||
             !verified.GetDueRootReviewIds(now).SequenceEqual(beforeReceipt))
             throw new Exception("Stale review accepted changes or advanced the check sequence.");
@@ -2200,15 +2213,16 @@ internal static class Program
         {
             verified.CompleteRootCheck(root.Id, generation, epoch,
                 comparison.Changes.Append(comparison.Changes[0] with
-                    { MonitoredFolderId = other.Id }).ToArray());
+                    { MonitoredFolderId = other.Id }).ToArray(),finishLegacyExifAudit:true);
             throw new Exception("Invalid review change was accepted.");
         }
         catch (ArgumentException) { }
         if (verified.GetPendingAutomaticChanges().Count != 0 ||
+            !verified.LegacyExifAuditPending(root.Id) ||
             !verified.GetDueRootReviewIds(now).SequenceEqual(beforeReceipt))
             throw new Exception("Review transaction did not roll back all changes.");
         var committed = verified.CompleteRootCheck(root.Id, generation, epoch,
-            comparison.Changes);
+            comparison.Changes,finishLegacyExifAudit:true);
         if (committed is null || committed.Count != comparison.Changes.Count)
             throw new Exception("Completed review did not accept its discoveries.");
         using(var c=db.OpenConnection())using(var q=c.CreateCommand())
@@ -2220,7 +2234,8 @@ internal static class Program
         }
         db.Initialize();
         var reopenedChanges = new FolderRepository(db).GetPendingAutomaticChanges();
-        if (reopenedChanges.Count != committed.Count ||
+        if (new FolderRepository(db).LegacyExifAuditPending(root.Id) ||
+            reopenedChanges.Count != committed.Count ||
             !committed.All(job => reopenedChanges.Any(saved =>
                 saved.Key == job.Key && saved.Revision == job.Revision)) ||
             verified.GetDueRootReviewIds(now).Last() != root.Id ||
@@ -8482,8 +8497,10 @@ internal static class Program
             corruptColumns.ExecuteNonQuery();
         }
         var wrongColumns = audit.ReadPage(root.Id, 0, 100);
-        if (wrongColumns.MismatchedPaths.Count != 1)
-            throw new Exception("Catalog audit accepted mismatched native GPS columns.");
+        if (wrongColumns.MismatchedPaths.Count != 1||
+            !wrongColumns.CoordinateMismatchedPaths.SequenceEqual(wrongColumns.MismatchedPaths)||
+            bad.CoordinateMismatchedPaths.Count!=0)
+            throw new Exception("Catalog audit did not distinguish coordinate mismatches from path discrepancies.");
         result = scanner.ScanFile(root, path, forceExifRefresh: true);
         repaired = Read(conn);
         if (result.MetadataUpdated != 1 ||

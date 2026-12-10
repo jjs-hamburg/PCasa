@@ -961,6 +961,7 @@ public sealed class LocalDatabase
             review.ExecuteNonQuery();
         }
         UpgradeInventoryAttributePolicy(connection);
+        UpgradeAutomaticOrigins(connection);
         // Only a fully completed initialization may publish this marker.
         // A changed schema cookie (including a future migration or an
         // externally altered schema) forces the ordinary idempotent path.
@@ -974,7 +975,7 @@ public sealed class LocalDatabase
     {
         using var cmd = connection.CreateCommand();
         cmd.CommandText = "PRAGMA schema_version;";
-        return "catalog-schema-ready-v22:" + Convert.ToInt64(cmd.ExecuteScalar());
+        return "catalog-schema-ready-v23:" + Convert.ToInt64(cmd.ExecuteScalar());
     }
 
     private static bool HasCurrentSchema(SqliteConnection connection)
@@ -995,10 +996,10 @@ public sealed class LocalDatabase
                 'face_source_failures','face_reanalysis','face_observations',
                 'face_vector_buckets','face_rejected_assignments','face_external_links',
                 'face_named_reference_progress','face_named_similarity','scan_review_frontier','metadata_hash_transition','face_named_dirty_pairs','face_person_portraits','person_contact_data','automatic_file_package_progress','metadata_hash_verification','face_manual_analysis','face_explicit_reset_generation','face_manual_removals',
-                'face_analysis_request','face_request_results');
+                'face_analysis_request','face_request_results','legacy_exif_audit_pending');
             """;
         cmd.Parameters.Clear();
-        if(Convert.ToInt32(cmd.ExecuteScalar())!=28)return false;
+        if(Convert.ToInt32(cmd.ExecuteScalar())!=29)return false;
         cmd.CommandText = "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_face_analysis_request_key' AND tbl_name='face_analysis_request');";
         if(Convert.ToInt32(cmd.ExecuteScalar())==0)return false;
 
@@ -1013,6 +1014,7 @@ public sealed class LocalDatabase
                AND EXISTS(SELECT 1 FROM catalog_migrations WHERE migration_key='gallery-projection-v3')
                AND EXISTS(SELECT 1 FROM catalog_migrations WHERE migration_key='alpha64-task-reset')
                AND EXISTS(SELECT 1 FROM catalog_migrations WHERE migration_key='inventory-attribute-policy-alpha142')
+               AND EXISTS(SELECT 1 FROM catalog_migrations WHERE migration_key='alpha152-legacy-exif-audit')
                AND EXISTS(SELECT 1 FROM preview_cache_migrations WHERE name='psd-merged-thumbnail-v2')
                AND EXISTS(SELECT 1 FROM browse_cache_tracking b
                     JOIN browse_cache_settings s ON s.id=b.id AND s.tiers_csv=b.tiers_csv WHERE b.id=1)
@@ -1021,6 +1023,28 @@ public sealed class LocalDatabase
             """;
         cmd.Parameters.Clear();
         return Convert.ToInt32(cmd.ExecuteScalar()) != 0;
+    }
+
+    // Historical EXIF repair is enrolled once, only for existing images.
+    // New imports do not need a permanent GPS-specific startup audit.
+    private static void UpgradeAutomaticOrigins(SqliteConnection connection)
+    {
+        EnsureColumn(connection,"automatic_change_jobs","origin_mask","INTEGER NOT NULL DEFAULT 1");
+        using var tx=connection.BeginTransaction();
+        using var cmd=connection.CreateCommand();cmd.Transaction=tx;
+        cmd.CommandText="""
+            CREATE TABLE IF NOT EXISTS legacy_exif_audit_pending(
+                root_id INTEGER PRIMARY KEY REFERENCES monitored_folders(id) ON DELETE CASCADE);
+            INSERT OR IGNORE INTO catalog_migrations(migration_key) VALUES('alpha152-legacy-exif-audit');
+            """;
+        cmd.ExecuteNonQuery();
+        cmd.CommandText="SELECT changes()";
+        if(Convert.ToInt32(cmd.ExecuteScalar())!=0)
+        {
+            cmd.CommandText="INSERT OR IGNORE INTO legacy_exif_audit_pending(root_id) SELECT DISTINCT folder_id FROM images";
+            cmd.ExecuteNonQuery();
+        }
+        tx.Commit();
     }
 
     // Old receipts cannot prove that a directory was inventoried under the

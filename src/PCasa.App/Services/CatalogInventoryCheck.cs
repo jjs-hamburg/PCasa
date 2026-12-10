@@ -56,9 +56,21 @@ public sealed class CatalogInventoryCheck(LocalDatabase database)
     private static string DescribeDifference(MonitoredFolder root,FileStamp? old,FileInfo file)
         =>old is null?$"Inventory.New; Size={file.Length}; Modified={file.LastWriteTimeUtc.Ticks}":
             $"Inventory.Difference; DecoderRetry={old.NeedsDecoderRetry}; HashVerification={old.NeedsHashVerification}; Size={old.Size}->{file.Length}; Modified={old.Modified}->{file.LastWriteTimeUtc.Ticks}; Created={old.Created}->{(root.IsNetwork?"not compared":file.CreationTimeUtc.Ticks.ToString())}";
+    private static AutomaticChangeOrigin InventoryOrigins(MonitoredFolder root,FileStamp? old,FileInfo file)
+    {
+        if(old is null)return AutomaticChangeOrigin.InventoryNew;
+        var origin=AutomaticChangeOrigin.None;
+        if(old.NeedsDecoderRetry)origin|=AutomaticChangeOrigin.DecoderRetry;
+        if(old.NeedsHashVerification)origin|=AutomaticChangeOrigin.HashVerification;
+        if(old.Size!=file.Length||old.Modified!=file.LastWriteTimeUtc.Ticks||CreationChanged(root,old,file))
+            origin|=AutomaticChangeOrigin.InventoryChanged;
+        return origin;
+    }
+
     internal sealed record Difference(string Path, bool IsNew, bool ForceExifRefresh)
     {
         public string? DiagnosticReason {get;init;}
+        public AutomaticChangeOrigin Origins {get;init;}
     }
 
     // The only output of this iterator is a genuine difference. A known
@@ -164,14 +176,14 @@ public sealed class CatalogInventoryCheck(LocalDatabase database)
                         activeDirectory = directory;
                     }
                     if (!known!.Remove(path, out var old))
-                        difference = new Difference(path, true, false){DiagnosticReason=DescribeDifference(root,null,file)};
+                        difference = new Difference(path, true, false){DiagnosticReason=DescribeDifference(root,null,file),Origins=AutomaticChangeOrigin.InventoryNew};
                     else
                     {
                         var stampStart = Stopwatch.GetTimestamp();
                         try
                         {
                             if (IsChanged(root, old, file))
-                                difference = new Difference(path,false,old.NeedsDecoderRetry||CreationChanged(root,old,file)){DiagnosticReason=DescribeDifference(root,old,file)};
+                                difference = new Difference(path,false,old.NeedsDecoderRetry||CreationChanged(root,old,file)){DiagnosticReason=DescribeDifference(root,old,file),Origins=InventoryOrigins(root,old,file)};
                         }
                         finally { stamps += Stopwatch.GetTimestamp() - stampStart; }
                     }
@@ -317,7 +329,7 @@ public sealed class CatalogInventoryCheck(LocalDatabase database)
                         state.Checked++;
                         if(!state.Remaining.Remove(file.FullName,out var old)||IsChanged(root,old,file))
                             state.Changes.Add(new BackgroundFolderChange(root.Id,file.FullName,BackgroundFolderChangeKind.ScanFile,false,
-                                ForceExifRefresh:old is not null&&(old.NeedsDecoderRetry||CreationChanged(root,old,file))){DiagnosticReason=DescribeDifference(root,old,file)});
+                                ForceExifRefresh:old is not null&&(old.NeedsDecoderRetry||CreationChanged(root,old,file))){DiagnosticReason=DescribeDifference(root,old,file),Origins=InventoryOrigins(root,old,file)});
                         if(state.Checked%128==0)progress?.Invoke(count+state.Checked,directory);
                     }
                 }
@@ -326,7 +338,8 @@ public sealed class CatalogInventoryCheck(LocalDatabase database)
                 // directory boundary. The parent/child frontier and the
                 // differences are committed atomically, before another yield.
                 var changes=state.Changes.Concat(state.Remaining.Keys.Select(path=>
-                    new BackgroundFolderChange(root.Id,path,BackgroundFolderChangeKind.RemovePath,false))).ToArray();
+                    new BackgroundFolderChange(root.Id,path,BackgroundFolderChangeKind.RemovePath,false)
+                        {Origins=AutomaticChangeOrigin.InventoryRemoved})).ToArray();
                 using(var tx=db.BeginTransaction())
                 {
                     using(var fence=Command("""
@@ -411,7 +424,7 @@ public sealed class CatalogInventoryCheck(LocalDatabase database)
             Count(Path.GetDirectoryName(difference.Path) ?? scanRoot);
             var change = new BackgroundFolderChange(root.Id, difference.Path,
                 BackgroundFolderChangeKind.ScanFile, false,
-                ForceExifRefresh: difference.ForceExifRefresh){DiagnosticReason=difference.DiagnosticReason};
+                ForceExifRefresh: difference.ForceExifRefresh){DiagnosticReason=difference.DiagnosticReason,Origins=difference.Origins};
             if (!difference.IsNew) changes.Add(change);
             else if (importNewImmediately is not null) importNewImmediately(change);
             else added.Add(change);

@@ -150,7 +150,9 @@ public sealed class SchedulerTaskView
                 foreach (var scan in automaticScans)
                 {
                     firstByKey.TryGetValue(scan.Key, out var first);
-                    rows.Add(new SchedulerTaskViewItem(scan.Key, scan.Title,
+                    rows.Add(new SchedulerTaskViewItem(scan.Key,
+                        scan.Key.StartsWith("automatic:",StringComparison.OrdinalIgnoreCase)||scan.Key==PCasaScheduler.ContinuousReviewKey
+                            ? "★ "+scan.Title:scan.Title,
                         scan.Directory, first is not null
                             ? UiLanguage.Format("{0:N0} Bilder", first.CataloguedCount)
                             : scan.CatalogDirectory is string directory
@@ -332,6 +334,15 @@ public sealed class SchedulerTaskView
                         CurrentDirectory(job.CurrentPath),job.Total>0?$"{job.Processed:N0}/{job.Total:N0}":job.Processed.ToString("N0"),
                         job.State==SchedulerJobState.Queued?"Wartet":"Läuft",job.Error,
                         (int)job.Priority,job.QueueOrder,true,job.State==SchedulerJobState.Queued,false,true,job.WorkKind));
+                }
+
+                foreach(var job in latest.Values.Where(j=>j.Key==FaceRegrouping.FollowUpKey&&
+                    j.State is SchedulerJobState.Queued or SchedulerJobState.Running or SchedulerJobState.YieldRequested))
+                {
+                    if(rows.Any(r=>r.Key==job.Key))continue;
+                    rows.Add(new SchedulerTaskViewItem(job.Key,"★ "+UiLanguage.T("Namensvorschläge aktualisieren"),
+                        "–","–",job.State==SchedulerJobState.Queued?"Wartet":"Läuft",
+                        job.Error,(int)job.Priority,job.QueueOrder,false,false,false,false,job.WorkKind));
                 }
 
                 // Actual running work first, then the scheduler's effective
@@ -544,7 +555,7 @@ public sealed class SchedulerTaskView
             "folder-rename-v1" => UiLanguage.T("Ordner umbenennen"),
             "folder-filesystem-delete-v1" => UiLanguage.T("Ordner auf Datenträger löschen"),
             "external-commit-v1" or "external-batch-commit-v1" => UiLanguage.T("Externe Bearbeitung"),
-            "tag-recovery-v1" or "tag-recovery-v2" => UiLanguage.T("Tags wiederherstellen"),
+            "tag-recovery-v1" or "tag-recovery-v2" => "★ "+UiLanguage.T("Tags wiederherstellen"),
             "manual-folder-scan-v1" => UiLanguage.T("Ordner aktualisieren"),
             FaceAnalysisScheduler.RecipeType => UiLanguage.T("Gesichtserkennung"),
             "face-preview-v2" or "face-preview-v3" => UiLanguage.T("Gesichtsvorschauen"),

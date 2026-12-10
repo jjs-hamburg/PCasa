@@ -15,6 +15,30 @@ internal static class ManualFaceReviewFlow
     {
         const BindingFlags flags=BindingFlags.Instance|BindingFlags.NonPublic;
         var type=typeof(MainWindow);
+        // Block the real admission lane's worker deliberately. The UI
+        // must still process an independent input-priority callback.
+        using(var release=new ManualResetEventSlim(false))
+        {
+            var method=type.GetMethod("ReadOrAcceptAutomaticAsync",flags)!.MakeGenericMethod(typeof(int));
+            var admission=(Task<int>)method.Invoke(main,new object[]{(Func<int>)(()=>
+            {
+                if(!release.Wait(TimeSpan.FromSeconds(10)))throw new TimeoutException("Admission fixture timeout");
+                return 42;
+            })})!;
+            try
+            {
+                bool pulse=false;
+                main.Dispatcher.BeginInvoke(DispatcherPriority.Input,new Action(()=>pulse=true));
+                Pump(main);
+                if(!pulse||admission.IsCompleted)
+                    throw new Exception("Blocked automatic admission occupied the WPF dispatcher.");
+            }
+            finally{release.Set();}
+            var until=DateTime.UtcNow.AddSeconds(15);
+            while(!admission.IsCompleted&&DateTime.UtcNow<until){Pump(main);Thread.Sleep(10);}
+            if(!admission.IsCompleted||admission.GetAwaiter().GetResult()!=42)
+                throw new Exception("Automatic admission did not complete after release.");
+        }
         var scope=type.GetField("_manualFaceReviewImages",flags)!;
         var publish=type.GetMethod("PublishManualFaceRows",flags)!;
         var panel=(Border)main.FindName("ManualFaceReviewPanel")!;

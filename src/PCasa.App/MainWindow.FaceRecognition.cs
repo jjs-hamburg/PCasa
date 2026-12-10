@@ -65,6 +65,7 @@ public partial class MainWindow
             if(clear||!requested)
             {
                 _appearance.FaceRecognitionEnabled=false;SaveAppearance();
+                await StopFaceMatchingFollowUpAsync();
                 SyncGalleryAttributeFilterUi();
                 if(_manualFaceReviewImages is not null)await CloseManualFaceReviewAsync();
                 _manualReviewBookmarks.Clear();_manualRequestKeys.Clear();
@@ -96,6 +97,7 @@ public partial class MainWindow
                 }
             }
             _appearance.FaceRecognitionEnabled=requested;SaveAppearance();
+            if(requested)_=ResumeFaceMatchingFollowUpAsync();
             SyncGalleryAttributeFilterUi();
             if(_peopleRegister is not null)await _peopleRegister.SetFaceFunctionsEnabledAsync(FaceRecognitionEnabled);
             await RefreshFaceBadgesAsync();
@@ -258,20 +260,100 @@ public partial class MainWindow
         }),System.Windows.Threading.DispatcherPriority.Background);
     }
 
+    private CancellationTokenSource? _faceMatchingCancellation;
+    private Task? _faceMatchingTask;
+    private bool _faceMatchingRequested;
+    private int _faceMatchingPostPending;
+
+    // Called after an explicit analysis/decision commits. P0 persists only
+    // the intent; no vector replay or global name matching runs in P0.
     private void FinishExplicitFaceWork(CancellationToken token)
     {
-        void Check()
+        new FaceRegrouping(_database).RequestFollowUp();
+        if(Dispatcher.HasShutdownStarted||Interlocked.Exchange(ref _faceMatchingPostPending,1)!=0)return;
+        void Post()=>Dispatcher.BeginInvoke(new Action(()=>
         {
-            token.ThrowIfCancellationRequested();
-            if(_scheduler.GracefulShutdownRequested)throw new OperationCanceledException(token);
-        }
-        Check();
-        var regrouping=new FaceRegrouping(_database);
-        if(regrouping.Needed())regrouping.Replay(token,checkYield:Check);
-        while(regrouping.SuggestionsNeeded())
+            Interlocked.Exchange(ref _faceMatchingPostPending,0);
+            ScheduleFaceMatchingFollowUp();
+        }),System.Windows.Threading.DispatcherPriority.Background);
+        // Do not inherit the scheduler's P0 AsyncLocal parent on Dispatcher.
+        if(ExecutionContext.IsFlowSuppressed())Post();
+        else {using(ExecutionContext.SuppressFlow())Post();}
+    }
+
+    private async Task ResumeFaceMatchingFollowUpAsync()
+    {
+        if(!FaceRecognitionEnabled||_shutdownStarted)return;
+        try
         {
-            Check();regrouping.SuggestBatch(token);
+            if(await Task.Run(()=>new FaceRegrouping(_database).FollowUpPending())&&
+               FaceRecognitionEnabled&&!_shutdownStarted)ScheduleFaceMatchingFollowUp();
         }
+        catch(Exception ex){PCasaDiagnostics.Write("Face.MatchingRecovery",ex);}
+    }
+
+    private void ScheduleFaceMatchingFollowUp()
+    {
+        if(!FaceRecognitionEnabled||_shutdownStarted)return;
+        _faceMatchingRequested=true;
+        if(_faceMatchingTask is not null)return;
+        var cancellation=new CancellationTokenSource();
+        _faceMatchingCancellation=cancellation;
+        _faceMatchingTask=RunFaceMatchingFollowUpAsync(cancellation);
+    }
+
+    private async Task RunFaceMatchingFollowUpAsync(CancellationTokenSource cancellation)
+    {
+        await Task.Yield();
+        try
+        {
+            while(_faceMatchingRequested&&!cancellation.IsCancellationRequested&&
+                  FaceRecognitionEnabled&&!_shutdownStarted)
+            {
+                _faceMatchingRequested=false;
+                await _scheduler.EnqueueAsync(FaceRegrouping.FollowUpKey,SchedulerPriority.Idle,token=>
+                {
+                    var regrouping=new FaceRegrouping(_database);
+                    void Check()
+                    {
+                        token.ThrowIfCancellationRequested();
+                        if(_scheduler.GracefulShutdownRequested)throw new OperationCanceledException(token);
+                    }
+                    // One coalesced scheduler identity. Durable markers and
+                    // bounded suggestion batches survive P0 preemption.
+                    while(regrouping.FollowUpPending())
+                    {
+                        Check();
+                        if(regrouping.Needed())regrouping.Replay(token,checkYield:Check);
+                        while(regrouping.SuggestionsNeeded())
+                        {
+                            Check();regrouping.SuggestBatch(token);
+                        }
+                        Check();
+                        if(regrouping.TryCompleteFollowUp(token))break;
+                    }
+                    return Task.CompletedTask;
+                },cancellationToken:cancellation.Token,workKind:SchedulerWorkKind.Catalog);
+            }
+        }
+        catch(OperationCanceledException){}
+        catch(Exception ex){PCasaDiagnostics.Write("Face.MatchingFollowUp",ex);}
+        finally
+        {
+            if(ReferenceEquals(_faceMatchingCancellation,cancellation))
+            {
+                _faceMatchingCancellation=null;
+                _faceMatchingTask=null;
+            }
+            cancellation.Dispose();
+        }
+    }
+
+    private async Task StopFaceMatchingFollowUpAsync()
+    {
+        _faceMatchingRequested=false;
+        _faceMatchingCancellation?.Cancel();
+        if(_faceMatchingTask is { } task)await task;
     }
 
     private int _faceAnalysisAdmissions;

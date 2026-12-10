@@ -358,7 +358,8 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
             DELETE FROM face_source_failures;
             DELETE FROM face_ignored_people;
             DELETE FROM face_people WHERE tag_key IS NULL;
-            DELETE FROM catalog_migrations WHERE migration_key LIKE 'face-named-suggestions-alpha98-v3%';
+            DELETE FROM catalog_migrations WHERE migration_key LIKE 'face-named-suggestions-alpha98-v3%'
+                OR migration_key='face-matching-followup-pending-v1';
             """;
         cmd.ExecuteNonQuery();tx.Commit();
     }

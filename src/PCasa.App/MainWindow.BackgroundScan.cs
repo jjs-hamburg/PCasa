@@ -12,6 +12,16 @@ public partial class MainWindow
     private readonly Dictionary<string, PendingBackgroundScan> _backgroundPending =
         new(StringComparer.OrdinalIgnoreCase);
     private bool _backgroundOrderChanged;
+    private readonly SemaphoreSlim _automaticAdmissionGate=new(1,1);
+    private readonly Dictionary<string,long> _filePackageReadVersions=new(StringComparer.OrdinalIgnoreCase);
+    private long _filePackageReadVersion;
+
+    private async Task<T> ReadOrAcceptAutomaticAsync<T>(Func<T> operation)
+    {
+        await _automaticAdmissionGate.WaitAsync();
+        try{return await Task.Run(operation);}
+        finally{_automaticAdmissionGate.Release();}
+    }
     // These are references into the already existing one-batch scan dispatcher;
     // they expose its real waiting tasks without spawning extra operations.
     private PendingBackgroundScan[]? _backgroundInFlight;
@@ -22,7 +32,6 @@ public partial class MainWindow
     private int _backgroundLiveChecked;
     private readonly HashSet<long> _backgroundKnownFolderIds = new();
     private readonly HashSet<long> _backgroundDeferredInventoryRoots = new();
-    private readonly HashSet<long> _gpsSourceAuditedRoots = new();
     private bool _backgroundFirstMonitorSnapshot = true;
     // One idle verification selects the least recently checked reachable
     // root. Only a source failure needs retry backoff; no time interval
@@ -236,7 +245,6 @@ public partial class MainWindow
             if (nextSettings.Enabled)
             {
                 _backgroundKnownFolderIds.Clear();
-                _gpsSourceAuditedRoots.Clear();
                 // This is a REAL disabled->enabled transition: changes made
                 // while the watcher was absent require one reconciliation.
                 _backgroundFirstMonitorSnapshot = false;
@@ -441,9 +449,9 @@ public partial class MainWindow
                         _scheduler.SetExternalTaskPaused(pausedKey,false);
                     }
                     _scheduler.CompleteTaskPromotion(pausedKey);
-                    PublishFilePackage(request.MonitoredFolderId,directory);
+                    await PublishFilePackageAsync(request.MonitoredFolderId,directory);
                 }
-                else QueueBackgroundChange(request);
+                else await QueueBackgroundChangeAsync(request);
                 _scheduler.AcknowledgeRecoveredExternalTask(pausedKey);
             }
             // The initial-import retry guard is session-only. After a
@@ -512,7 +520,7 @@ public partial class MainWindow
                     if(_backgroundPending.ContainsKey(group.Key)||
                         _backgroundInFlight?.Any(item=>AutomaticTaskKey(item)==group.Key)==true)continue;
                     var first=group.First().Change;
-                    PublishFilePackage(first.MonitoredFolderId,Path.GetDirectoryName(first.Path)!);
+                    await PublishFilePackageAsync(first.MonitoredFolderId,Path.GetDirectoryName(first.Path)!);
                 }
                 foreach (var saved in durableChanges.Where(j=>j.Change.Kind!=BackgroundFolderChangeKind.ScanFile))
                 {
@@ -520,7 +528,7 @@ public partial class MainWindow
                         _backgroundInFlight?.Any(item =>
                             AutomaticTaskKey(item) == saved.Key) == true)
                         continue;
-                    QueueBackgroundChange(saved.Change, persisted: saved);
+                    await QueueBackgroundChangeAsync(saved.Change, persisted: saved);
                 }
             }
             if (HasRunnableBackgroundRequests())
@@ -529,7 +537,6 @@ public partial class MainWindow
             var currentIds = folders.Select(folder => folder.Id).ToHashSet();
             _backgroundKnownFolderIds.RemoveWhere(id => !currentIds.Contains(id));
             _backgroundDeferredInventoryRoots.RemoveWhere(id => !currentIds.Contains(id));
-            _gpsSourceAuditedRoots.RemoveWhere(id => !currentIds.Contains(id));
 
             // Installing a watcher on startup does NOT prove the directory
             // changed. The old code manufactured a full RescanRoot on every
@@ -581,12 +588,6 @@ public partial class MainWindow
                 if (pendingInitialIds.Contains(folder.Id))
                     continue; // The durable initial-import scanner owns this root.
 
-                // This is a catalog-only read. ONLY mismatched source
-                // identities enter the existing per-file scanner, never a
-                // new whole-folder scan or a second EXIF writer.
-                if (_gpsSourceAuditedRoots.Add(folder.Id))
-                    _ = AuditGpsSourceIdentityAsync(folder.Id);
-
                 var deferred = _backgroundDeferredInventoryRoots.Contains(folder.Id);
                 var idleReviewDue = folder.Id == idleCandidate;
                 // Reconnect can happen long after the first availability
@@ -632,11 +633,11 @@ public partial class MainWindow
                 if (restored.Length > 0)
                 {
                     foreach (var request in restored)
-                        QueueBackgroundChange(request);
+                        await QueueBackgroundChangeAsync(request);
                 }
                 else if (reconcile)
                 {
-                    QueueBackgroundChange(new BackgroundFolderChange(
+                    await QueueBackgroundChangeAsync(new BackgroundFolderChange(
                         folder.Id, folder.LocalPath,
                         BackgroundFolderChangeKind.RescanRoot,
                         Recursive: true));
@@ -724,62 +725,47 @@ public partial class MainWindow
         }
     }
 
-    // Validate previously stored EXIF-to-image identities once per available
-    // root and process launch. The catalog itself is the durable checkpoint:
-    // successfully repaired rows no longer appear as mismatches after restart.
-    // Scheduler P4 owns the read, and the existing scanner P3 owns rereading
-    // the corresponding ORIGINAL file. No directory walking or thumbnail
-    // rebuild is initiated for a valid catalog row.
-    private async Task AuditGpsSourceIdentityAsync(long rootId)
+    // Legacy EXIF repair belongs to a successful ordinary P4 inventory.
+    // No startup/reconnect audit or per-file Dispatcher admission.
+    private IReadOnlyList<BackgroundFolderChange> CollectLegacyExifRepairs(
+        MonitoredFolder folder,IReadOnlyList<BackgroundFolderChange> inventory,
+        IReadOnlyCollection<string> exclusions,IReadOnlyCollection<string> inclusions,
+        CancellationToken token)
     {
-        var finished = false;
-        var afterId = 0L;
-        var mismatches = 0;
-        var unverifiedGps = 0;
-        try
+        var result=inventory.ToList();
+        var paths=new Dictionary<string,int>(StringComparer.OrdinalIgnoreCase);
+        for(int i=0;i<result.Count;i++)paths[result[i].Path]=i;
+        var audit=new GpsSourceIntegrityAudit(_database);
+        long after=0;int source=0,coordinates=0,unverified=0;
+        while(true)
         {
-            var audit = new GpsSourceIntegrityAudit(_database);
-            while (_backgroundLifetime is { IsCancellationRequested: false } lifetime &&
-                   _backgroundScanSettings?.Enabled == true)
+            token.ThrowIfCancellationRequested();
+            var page=audit.ReadPage(folder.Id,after,1000,token);
+            if(page.Checked==0)break;
+            after=page.LastImageId;unverified+=page.UnverifiedGpsRows;
+            var coordinatePaths=page.CoordinateMismatchedPaths.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            foreach(var path in page.MismatchedPaths)
             {
-                var page = await _scheduler.RunAsync(
-                    $"gps:source-audit:{rootId}:{afterId}",
-                    SchedulerPriority.Idle,
-                    token => audit.ReadPage(rootId, afterId, 1000, token),
-                    cancellationToken: lifetime.Token,
-                    workKind: SchedulerWorkKind.CatalogRead);
-                if (page.Checked == 0) break;
-                afterId = page.LastImageId;
-                unverifiedGps += page.UnverifiedGpsRows;
-                foreach (var path in page.MismatchedPaths)
+                token.ThrowIfCancellationRequested();
+                if(!FolderExclusionRules.IsAtOrBelow(path,folder.LocalPath)||
+                   FolderExclusionRules.IsExcluded(path,exclusions,inclusions))continue;
+                var origin=coordinatePaths.Contains(path)?AutomaticChangeOrigin.ExifCoordinates:AutomaticChangeOrigin.ExifSource;
+                if(origin==AutomaticChangeOrigin.ExifCoordinates)coordinates++;else source++;
+                if(paths.TryGetValue(path,out var i))
                 {
-                    if (_backgroundMonitorClosing || lifetime.IsCancellationRequested)
-                        throw new OperationCanceledException();
-                    QueueBackgroundChange(new BackgroundFolderChange(
-                        rootId, path, BackgroundFolderChangeKind.ScanFile,
-                        Recursive: false, ForceExifRefresh: true){DiagnosticReason="GPS.SourceIdentityMismatch"});
-                    mismatches++;
+                    var known=result[i];
+                    if(known.Kind==BackgroundFolderChangeKind.ScanFile)
+                        result[i]=known with {ForceExifRefresh=true,Origins=known.EffectiveOrigins|origin};
+                    continue; // normal inventory owns proven removals
                 }
+                paths[path]=result.Count;
+                result.Add(new BackgroundFolderChange(folder.Id,path,BackgroundFolderChangeKind.ScanFile,false,true)
+                    {Origins=origin,DiagnosticReason=origin==AutomaticChangeOrigin.ExifCoordinates?"LegacyExif.Coordinates":"LegacyExif.SourcePath"});
             }
-            finished = true;
-            if (mismatches > 0 || unverifiedGps > 0)
-                PCasaDiagnostics.WriteMessage("GPS.SourceIdentity.Audit",
-                    $"Root={rootId}; ProvenMismatches={mismatches}; " +
-                    $"UnverifiedLegacyGps={unverifiedGps}; " +
-                    "Only proven mismatches queued for native EXIF repair.");
         }
-        catch (OperationCanceledException) { }
-        catch (Exception ex)
-        {
-            PCasaDiagnostics.Write("GPS.SourceIdentity.Audit", ex);
-        }
-        finally
-        {
-            // A canceled/failed read is retryable; no separate scheduler or
-            // orphaned journal owns the work. Successfully repaired rows are
-            // no longer candidates on the next pass.
-            if (!finished) _gpsSourceAuditedRoots.Remove(rootId);
-        }
+        PCasaDiagnostics.WriteMessage("EXIF.LegacyAudit",
+            $"Root={folder.Id}; SourcePathDifferences={source}; CoordinateDifferences={coordinates}; Unverified={unverified}");
+        return result;
     }
 
     private static BackgroundFolderChange? TryRecoverAutomaticInventory(
@@ -822,13 +808,15 @@ public partial class MainWindow
 
         try
         {
-            _ = Dispatcher.BeginInvoke(() =>
+            _ = Dispatcher.BeginInvoke(new Action(async () =>
             {
-                if (!_backgroundMonitorClosing && !Dispatcher.HasShutdownStarted)
+                try
                 {
-                    QueueBackgroundChange(change);
+                    if (!_backgroundMonitorClosing && !Dispatcher.HasShutdownStarted)
+                        await QueueBackgroundChangeAsync(change);
                 }
-            });
+                catch(Exception ex){PCasaDiagnostics.Write("BackgroundFolderMonitor_Changed",ex);}
+            }),DispatcherPriority.Background);
         }
         catch (Exception ex)
         {
@@ -874,6 +862,27 @@ public partial class MainWindow
             BackgroundFolderChangeKind.RemovePath => "Gelöschte Dateien abgleichen",
             _ => "Vorschaubilder aktualisieren"
         };
+
+    private static string AutomaticScanCaption(PendingBackgroundScan task)
+    {
+        if(task.Kind==BackgroundFolderChangeKind.ScanDirectory&&
+           (task.Origins&AutomaticChangeOrigin.Reinclude)!=0)return UiLanguage.T("Ordner wieder erfassen");
+        if(task.Kind is not (BackgroundFolderChangeKind.ScanFile or BackgroundFolderChangeKind.ScanFilePackage))
+            return UiLanguage.T(AutomaticTaskTitle(task.Kind));
+        var origin=task.Origins;
+        var labels=new List<string>();
+        void Add(AutomaticChangeOrigin flag,string title)
+        {if((origin&flag)!=0)labels.Add(UiLanguage.T(title));}
+        Add(AutomaticChangeOrigin.Unknown,"Altauftrag – Grund unbekannt");
+        Add(AutomaticChangeOrigin.WatcherCreated|AutomaticChangeOrigin.InventoryNew,"Neue Dateien erfassen");
+        Add(AutomaticChangeOrigin.WatcherChanged|AutomaticChangeOrigin.InventoryChanged,"Dateiänderungen abgleichen");
+        Add(AutomaticChangeOrigin.WatcherRenamed,"Umbenennung abgleichen");
+        Add(AutomaticChangeOrigin.HashVerification,"Dateiinhalt verifizieren");
+        Add(AutomaticChangeOrigin.DecoderRetry,"Fehlerhafte Bilder erneut einlesen");
+        Add(AutomaticChangeOrigin.ExifSource,"EXIF-Quelle prüfen");
+        Add(AutomaticChangeOrigin.ExifCoordinates,"GPS-Zuordnung prüfen");
+        return labels.Count==0?UiLanguage.T("Dateien einlesen – Grund unbekannt"):string.Join(" / ",labels);
+    }
 
     private static int AutomaticTaskPriority(BackgroundFolderChangeKind kind)
         => kind == BackgroundFolderChangeKind.RescanRoot ? 4 : 3;
@@ -945,7 +954,7 @@ public partial class MainWindow
                         ? UiLanguage.Format("{0:N0} eingelesen", checkedFiles)
                         : "–";
             rows.Add(new AutomaticScanTask(key,
-                UiLanguage.T(AutomaticTaskTitle(task.Kind)), path,
+                AutomaticScanCaption(task), path,
                 progress,
                 paused ? "Angehalten" :
                     runningSnapshot is not null ? "Läuft" :
@@ -1077,7 +1086,7 @@ public partial class MainWindow
             if(package is null)return false;
             _automaticDeletionVersion++;
             if(flight is not null)_backgroundSuppressed.Add(key);
-            _folderRepository.FinishFilePackage(packageRoot,package.Path,discard:true);
+            await ReadOrAcceptAutomaticAsync(()=>{_folderRepository.FinishFilePackage(packageRoot,package.Path,discard:true);return true;});
             _scheduler.AcknowledgeRecoveredExternalTask(key);
             _scheduler.SetExternalTaskPaused(key,false);
             _scheduler.CompleteTaskPromotion(key);
@@ -1117,8 +1126,8 @@ public partial class MainWindow
                         try { await active.CancelAsync(); }
                         catch (ObjectDisposedException) { }
                     }
-                    _folderRepository.RetireAutomaticChange(key);
-                    DeleteAutomaticInventoryReceipt(task);
+                    await ReadOrAcceptAutomaticAsync(()=>_folderRepository.RetireAutomaticChange(key));
+                    await DeleteAutomaticInventoryReceiptAsync(task);
                     _scheduler.NotifyTaskViewChanged();
                     return true;
                 }
@@ -1126,8 +1135,8 @@ public partial class MainWindow
                 _backgroundSuppressed.Add(key);
                 if (_backgroundPending.Remove(key, out var pendingFollowup))
                     pendingFollowup.Resume?.Dispose();
-                _folderRepository.RetireAutomaticChange(key);
-                DeleteAutomaticInventoryReceipt(task);
+                await ReadOrAcceptAutomaticAsync(()=>_folderRepository.RetireAutomaticChange(key));
+                await DeleteAutomaticInventoryReceiptAsync(task);
                 _scheduler.NotifyTaskViewChanged();
                 return true;
             }
@@ -1139,8 +1148,8 @@ public partial class MainWindow
             _scheduler.AcknowledgeRecoveredExternalTask(key);
             _scheduler.SetExternalTaskPaused(key, false);
             _scheduler.CompleteTaskPromotion(key);
-            _folderRepository.RetireAutomaticChange(key);
-            DeleteAutomaticInventoryReceipt(queued);
+            await ReadOrAcceptAutomaticAsync(()=>_folderRepository.RetireAutomaticChange(key));
+            await DeleteAutomaticInventoryReceiptAsync(queued);
             RefreshFolderStatusVisuals();
             _scheduler.NotifyTaskViewChanged();
             return true;
@@ -1148,11 +1157,11 @@ public partial class MainWindow
         return false;
     }
 
-    private void CompleteAutomaticChange(PendingBackgroundScan task)
+    private async Task CompleteAutomaticChangeAsync(PendingBackgroundScan task)
     {
         if(task.Kind==BackgroundFolderChangeKind.ScanFilePackage)
         {
-            _folderRepository.FinishFilePackage(task.MonitoredFolderId,task.Path,discard:true);
+            await ReadOrAcceptAutomaticAsync(()=>{_folderRepository.FinishFilePackage(task.MonitoredFolderId,task.Path,discard:true);return true;});
             _automaticDeletionVersion++;
             _backgroundPending.Remove(AutomaticTaskKey(task));
             _scheduler.CompleteTaskPromotion(AutomaticTaskKey(task));
@@ -1161,7 +1170,7 @@ public partial class MainWindow
         if (task.Revision is not null)
         {
             var key = AutomaticTaskKey(task);
-            var retired = _folderRepository.RetireAutomaticChange(key, task.Revision);
+            var retired = await ReadOrAcceptAutomaticAsync(()=>_folderRepository.RetireAutomaticChange(key,task.Revision));
             // A newer accepted revision is still the same logical task.
             // Preserve its user placement even if its publication to the
             // Dispatcher has not happened yet.
@@ -1172,11 +1181,11 @@ public partial class MainWindow
         }
     }
 
-    private void DeleteAutomaticInventoryReceipt(PendingBackgroundScan task)
+    private async Task DeleteAutomaticInventoryReceiptAsync(PendingBackgroundScan task)
     {
         if (task.Kind == BackgroundFolderChangeKind.ScanDirectory)
-            _folderRepository.DeleteAutomaticDirectoryInventory(
-                task.MonitoredFolderId, task.Path);
+            await ReadOrAcceptAutomaticAsync(()=>{_folderRepository.DeleteAutomaticDirectoryInventory(
+                task.MonitoredFolderId,task.Path);return true;});
     }
 
     private void DeferStoppedRootReview(PendingBackgroundScan task)
@@ -1191,19 +1200,20 @@ public partial class MainWindow
                 source.Value.Generation, DateTime.UtcNow + SourceRetryInterval);
     }
 
-    private void RequeueBackgroundRequest(PendingBackgroundScan request,
+    private async Task RequeueBackgroundRequestAsync(PendingBackgroundScan request,
         FolderScanner.ScanResumeState? cursor, long? generation)
     {
         if(request.Kind==BackgroundFolderChangeKind.ScanFilePackage)
         {
             cursor?.Dispose();
-            PublishFilePackage(request.MonitoredFolderId,request.Path);
+            await PublishFilePackageAsync(request.MonitoredFolderId,request.Path);
             return;
         }
         FolderRepository.AutomaticChangeJob? receipt = null;
         if (request.Revision is not null)
         {
-            receipt = _folderRepository.GetPendingAutomaticChange(AutomaticTaskKey(request));
+            receipt = await ReadOrAcceptAutomaticAsync(()=>
+                _folderRepository.GetPendingAutomaticChange(AutomaticTaskKey(request)));
             if (receipt is null)
             {
                 cursor?.Dispose();
@@ -1218,17 +1228,17 @@ public partial class MainWindow
                 generation = null;
             }
         }
-        QueueBackgroundChange(new BackgroundFolderChange(request.MonitoredFolderId,
+        await QueueBackgroundChangeAsync(new BackgroundFolderChange(request.MonitoredFolderId,
             request.Path, request.Kind, request.Recursive, request.ForceExifRefresh),
             cursor, generation, receipt);
     }
 
-    private void QueueBackgroundChange(BackgroundFolderChange change,
+    private async Task QueueBackgroundChangeAsync(BackgroundFolderChange change,
         FolderScanner.ScanResumeState? interruptedCursor = null,
         long? cursorGeneration = null,
         FolderRepository.AutomaticChangeJob? persisted = null)
     {
-        if (!_backgroundScanInitialized ||
+        if (!_backgroundScanInitialized || _backgroundMonitorClosing || _shutdownStarted ||
             _backgroundScanSettings?.Enabled != true)
         {
             interruptedCursor?.Dispose();
@@ -1269,41 +1279,50 @@ public partial class MainWindow
         if (change.Kind is BackgroundFolderChangeKind.ScanFile or
             BackgroundFolderChangeKind.ScanDirectory or BackgroundFolderChangeKind.RemovePath)
         {
-            // Persist at acceptance, not when a scanner eventually starts.
-            // Only new events allocate a new revision.
-            if (persisted is null)
+            // Persist before publishing. SQLite busy waits and the write gate
+            // are never allowed to occupy Dispatcher. No new scheduler identity.
+            var deletionVersion=_automaticDeletionVersion;
+            var oldReceipt=persisted;
+            try
             {
-                try
-                {
-                    persisted = _folderRepository.AcceptAutomaticChange(key,
-                        change with { Path = normalized });
-                }
-                catch (Exception ex)
-                {
-                    PCasaDiagnostics.Write("Background.AcceptChange", ex);
-                    interruptedCursor?.Dispose();
-                    return;
-                }
+                persisted=await ReadOrAcceptAutomaticAsync(()=>
+                    Volatile.Read(ref _backgroundMonitorClosing)?null:
+                    oldReceipt is null
+                        ?_folderRepository.AcceptAutomaticChange(key,change with {Path=normalized})
+                        :_folderRepository.GetPendingAutomaticChange(key));
             }
-            else
+            catch(Exception ex)
             {
-                // A review result or a restored snapshot may have been
-                // superseded by a watcher callback before UI publication.
-                var latest = _folderRepository.GetPendingAutomaticChange(key);
-                if (latest is null)
-                {
-                    interruptedCursor?.Dispose();
-                    return;
-                }
-                if (latest.Revision != persisted.Revision)
-                {
-                    interruptedCursor?.Dispose();
-                    interruptedCursor = null;
-                    cursorGeneration = null;
-                }
-                persisted = latest;
+                PCasaDiagnostics.Write("Background.AcceptChange",ex);
+                interruptedCursor?.Dispose();
+                return;
             }
-            change = persisted.Change;
+            if(persisted is null||_backgroundMonitorClosing||_shutdownStarted||
+               _backgroundScanSettings?.Enabled!=true||deletionVersion!=_automaticDeletionVersion)
+            {
+                interruptedCursor?.Dispose();
+                // A concurrently acknowledged/deleted receipt must not be
+                // resurrected by an old read. The monitor restores committed
+                // remaining work from SQLite, not from this stale callback.
+                if(!_backgroundMonitorClosing&&!_shutdownStarted&&_backgroundScanSettings?.Enabled==true)
+                    RefreshBackgroundMonitor();
+                return;
+            }
+            if(oldReceipt is not null&&oldReceipt.Revision!=persisted.Revision)
+            {
+                interruptedCursor?.Dispose();
+                interruptedCursor=null;cursorGeneration=null;
+            }
+            change=persisted.Change;
+            if(_backgroundExcludedPaths.TryGetValue(change.MonitoredFolderId,out var currentExcluded)&&
+               FolderExclusionRules.IsExcluded(normalized,currentExcluded,
+                   _backgroundIncludedPaths.GetValueOrDefault(change.MonitoredFolderId)??Array.Empty<string>())&&
+               !FolderExclusionRules.MayContainIncludedDescendant(normalized,
+                   _backgroundIncludedPaths.GetValueOrDefault(change.MonitoredFolderId)??Array.Empty<string>()))
+            {
+                interruptedCursor?.Dispose();
+                return;
+            }
         }
         if(change.Kind==BackgroundFolderChangeKind.ScanFile)
         {
@@ -1313,10 +1332,12 @@ public partial class MainWindow
             var packageKey=FolderRepository.FilePackageKey(change.MonitoredFolderId,directory);
             if(_backgroundPending.TryGetValue(packageKey,out var package)&&package.FileKeys is not null)
             {
+                _filePackageReadVersions.Remove(packageKey);
                 package.FileKeys.Add(persisted!.Key);
-                _backgroundPending[packageKey]=package with {QueueOrder=Math.Min(package.QueueOrder,persisted.Order)};
+                _backgroundPending[packageKey]=package with {QueueOrder=Math.Min(package.QueueOrder,persisted.Order),
+                    Origins=package.Origins|persisted.Change.EffectiveOrigins};
             }
-            else PublishFilePackage(change.MonitoredFolderId,directory);
+            else await PublishFilePackageAsync(change.MonitoredFolderId,directory);
             TrackFolderActivity(directory,"Pending",false);
             if(_backgroundActiveScanKind==BackgroundFolderChangeKind.RescanRoot&&
                 _backgroundCurrentScanCancellation is {IsCancellationRequested:false} review)
@@ -1347,7 +1368,8 @@ public partial class MainWindow
                 ResumeGeneration = interruptedCursor is not null
                     ? cursorGeneration : revisionChanged ? null : existing.ResumeGeneration,
                 ForceExifRefresh = existing.ForceExifRefresh ||
-                    change.ForceExifRefresh
+                    change.ForceExifRefresh,
+                Origins=existing.Origins|change.EffectiveOrigins
             };
         }
         else
@@ -1361,7 +1383,7 @@ public partial class MainWindow
                 cursorGeneration,
                 ForceExifRefresh: change.ForceExifRefresh,
                 QueueOrder: persisted?.Order ?? long.MaxValue,
-                Revision: persisted?.Revision);
+                Revision: persisted?.Revision,Origins:change.EffectiveOrigins);
         }
 
         if (change.Kind is not (BackgroundFolderChangeKind.RemovePath or BackgroundFolderChangeKind.RecoverCache))
@@ -1385,28 +1407,42 @@ public partial class MainWindow
         _scheduler.NotifyTaskViewChanged();
     }
 
-    private void PublishFilePackage(long rootId,string directory)
+    private async Task PublishFilePackageAsync(long rootId,string directory)
     {
         var key=FolderRepository.FilePackageKey(rootId,directory);
         if(_backgroundSuppressed.Contains(key))return;
-        var saved=_folderRepository.ReadFilePackage(rootId,directory);
+        var deletionVersion=_automaticDeletionVersion;
+        var version=++_filePackageReadVersion;
+        _filePackageReadVersions[key]=version;
+        FolderRepository.FilePackage saved;
+        try
+        {
+            saved=await ReadOrAcceptAutomaticAsync(()=>_folderRepository.ReadFilePackage(rootId,directory));
+        }
+        catch(Exception ex){PCasaDiagnostics.Write("Background.PackageRead",ex);return;}
+        if(_backgroundMonitorClosing||_shutdownStarted||_backgroundScanSettings?.Enabled!=true||
+           _backgroundSuppressed.Contains(key)||deletionVersion!=_automaticDeletionVersion||
+           _filePackageReadVersions.GetValueOrDefault(key)!=version)return;
+        _filePackageReadVersions.Remove(key);
         if(saved.Files.Count==0)
         {
             _backgroundPending.Remove(key);
-            _folderRepository.FinishFilePackage(rootId,directory);
+            // The final member acknowledgement already clears progress.
+            // Do not write to SQLite just to publish an empty package.
             return;
         }
         _backgroundPending[key]=new PendingBackgroundScan(rootId,directory,BackgroundFolderChangeKind.ScanFilePackage,false,
             QueueOrder:saved.Order,FileCompleted:saved.Completed,
-            FileKeys:saved.Files.Select(f=>f.Key).ToHashSet(StringComparer.OrdinalIgnoreCase));
+            FileKeys:saved.Files.Select(f=>f.Key).ToHashSet(StringComparer.OrdinalIgnoreCase),
+            Origins:saved.Files.Aggregate(AutomaticChangeOrigin.None,(mask,file)=>mask|file.Change.EffectiveOrigins));
     }
 
     private async Task<bool> ExecuteFilePackageAsync(PendingBackgroundScan request,MonitoredFolder folder,
         IReadOnlyCollection<string> exclusions,IReadOnlyCollection<string> inclusions)
     {
         var key=AutomaticTaskKey(request);
-        var source=_folderRepository.GetSourceState(folder.CanonicalPath);
-        if(source is not {DesiredPresent:true})return false;
+        var source=await ReadOrAcceptAutomaticAsync(()=>_folderRepository.GetSourceState(folder.CanonicalPath));
+        if(source is not {DesiredPresent:true}||_shutdownStarted||_backgroundMonitorClosing)return false;
         var generation=source.Value.Generation;
         bool changed=false,unavailable=false,failed=false;
         using var cancel=CancellationTokenSource.CreateLinkedTokenSource(_backgroundLifetime!.Token);
@@ -1483,10 +1519,10 @@ public partial class MainWindow
             _automaticDeletionVersion++;
             if(!_backgroundSuppressed.Contains(key))
             {
-                _folderRepository.FinishFilePackage(folder.Id,request.Path);
+                await ReadOrAcceptAutomaticAsync(()=>{_folderRepository.FinishFilePackage(folder.Id,request.Path);return true;});
                 if(!_shutdownStarted&&!_backgroundMonitorClosing&&_backgroundScanSettings?.Enabled==true)
                 {
-                    if(!unavailable)PublishFilePackage(folder.Id,request.Path);
+                    if(!unavailable)await PublishFilePackageAsync(folder.Id,request.Path);
                     else _backgroundPending.Remove(key); // restore on ordinary monitor retry
                     if(!unavailable&&!_backgroundPending.ContainsKey(key))_scheduler.CompleteTaskPromotion(key);
                 }
@@ -1610,10 +1646,10 @@ public partial class MainWindow
                 // waiting in the array. Do not execute an obsolete receipt.
                 if (request.Revision is not null)
                 {
-                    var latestReceipt = _folderRepository.GetPendingAutomaticChange(taskKey);
+                    var latestReceipt = await ReadOrAcceptAutomaticAsync(()=>_folderRepository.GetPendingAutomaticChange(taskKey));
                     if (latestReceipt?.Revision != request.Revision)
                     {
-                        RequeueBackgroundRequest(request, request.Resume, request.ResumeGeneration);
+                        await RequeueBackgroundRequestAsync(request, request.Resume, request.ResumeGeneration);
                         requests[nextRequestIndex] = request with
                         {
                             Resume = null, ResumeGeneration = null
@@ -1636,7 +1672,7 @@ public partial class MainWindow
                 if (_backgroundSuppressed.Contains(taskKey))
                 {
                     request.Resume?.Dispose();
-                    DeleteAutomaticInventoryReceipt(request);
+                    await DeleteAutomaticInventoryReceiptAsync(request);
                     continue; // stopped before the operation began
                 }
                 // The resume state belongs to this queued scan request, not
@@ -1648,25 +1684,29 @@ public partial class MainWindow
                 if (_manualFileTransferActive || _folderRemovalPending)
                     throw new OperationCanceledException("Exclusive folder operation has priority.");
 
-                var folder = _folderRepository.GetAll()
-                    .FirstOrDefault(candidate => candidate.Id == request.MonitoredFolderId);
+                var (folder,currentExclusions,currentInclusions)=await ReadOrAcceptAutomaticAsync(()=>
+                {
+                    var candidate=_folderRepository.GetAll().FirstOrDefault(row=>row.Id==request.MonitoredFolderId);
+                    IReadOnlyList<string> excluded=candidate is null?Array.Empty<string>():_folderRepository.GetExcludedPaths(candidate.Id);
+                    IReadOnlyList<string> included=candidate is null?Array.Empty<string>():_folderRepository.GetIncludedPaths(candidate.Id);
+                    return (candidate,excluded,included);
+                });
+                if(_shutdownStarted||_backgroundMonitorClosing)throw new OperationCanceledException();
                 if (folder is null)
                 {
-                    CompleteAutomaticChange(request);
+                    await CompleteAutomaticChangeAsync(request);
                     scanResume?.Dispose();
                     continue;
                 }
 
                 // Watcher queue admission uses a cached rule snapshot; execution
                 // must use the current committed rules after a folder edit.
-                var currentExclusions = _folderRepository.GetExcludedPaths(folder.Id);
-                var currentInclusions = _folderRepository.GetIncludedPaths(folder.Id);
                 if (FolderExclusionRules.IsExcluded(request.Path, currentExclusions,
                         currentInclusions) &&
                     !FolderExclusionRules.MayContainIncludedDescendant(request.Path,
                         currentInclusions))
                 {
-                    CompleteAutomaticChange(request);
+                    await CompleteAutomaticChangeAsync(request);
                     scanResume?.Dispose();
                     continue;
                 }
@@ -1686,7 +1726,7 @@ public partial class MainWindow
                     {
                         if (_browseCacheRepository is not null &&
                             _browseProfileRepository is not null &&
-                            _browseCacheRepository.CountMissing(_browseProfileRepository.Get()) > 0)
+                            await ReadOrAcceptAutomaticAsync(()=>_browseCacheRepository.CountMissing(_browseProfileRepository.Get())) > 0)
                             await RefreshBrowseAfterBackgroundScanAsync(recovery.Token, null);
                     }
                     finally
@@ -1702,7 +1742,7 @@ public partial class MainWindow
                     // All reachability checks, confirmation and removal run
                     // under the accepted watcher identity and its effective
                     // priority. No unranked preflight and no SMB on WPF.
-                    var deletionSource = _folderRepository.GetSourceState(folder.CanonicalPath);
+                    var deletionSource = await ReadOrAcceptAutomaticAsync(()=>_folderRepository.GetSourceState(folder.CanonicalPath));
                     if (deletionSource is not { DesiredPresent: true })
                         continue;
                     using var removalCancellation = CancellationTokenSource.CreateLinkedTokenSource(
@@ -1755,7 +1795,7 @@ public partial class MainWindow
                         if (_backgroundOrderChanged || _externalEditPauseActive ||
                             _folderRemovalPending || _backgroundLifetime.IsCancellationRequested)
                             throw;
-                        RequeueBackgroundRequest(request, null, null);
+                        await RequeueBackgroundRequestAsync(request, null, null);
                         continue;
                     }
                     finally
@@ -1765,7 +1805,7 @@ public partial class MainWindow
                         _backgroundLiveTaskKey = null;
                     }
                     if (verified)
-                        CompleteAutomaticChange(request);
+                        await CompleteAutomaticChangeAsync(request);
                     catalogChanged |= removed > 0;
                     if (removed > 0)
                     {
@@ -1832,7 +1872,7 @@ public partial class MainWindow
                         {
                             Resume = null, ResumeGeneration = null
                         };
-                        DeleteAutomaticInventoryReceipt(request);
+                        await DeleteAutomaticInventoryReceiptAsync(request);
                         continue;
                     }
                     // Every active NAS scan is visible, even if it only
@@ -1873,7 +1913,7 @@ public partial class MainWindow
                                 $"{value.CacheRepaired:N0} Cache-Reparaturen · {value.Unchanged:N0} unverändert" +
                                 (value.Failed > 0 ? $" · {value.Failed:N0} Fehler" : string.Empty);
                     });
-                    var sourceState = _folderRepository.GetSourceState(folder.CanonicalPath);
+                    var sourceState = await ReadOrAcceptAutomaticAsync(()=>_folderRepository.GetSourceState(folder.CanonicalPath));
                     if (sourceState is not { DesiredPresent: true })
                     {
                         scanResume?.Dispose();
@@ -1883,7 +1923,7 @@ public partial class MainWindow
                     CatalogInventoryCheckResult? inventoryResult = null;
                     IReadOnlyList<FolderRepository.AutomaticChangeJob>? acceptedReviewChanges = null;
                     bool unavailablePath = false;
-                    var reviewEpoch = _folderRepository.GetScanEpoch(folder.CanonicalPath);
+                    var reviewEpoch = await ReadOrAcceptAutomaticAsync(()=>_folderRepository.GetScanEpoch(folder.CanonicalPath));
                     // One confirmed count belongs to the original
                     // directory-inventory receipt, not to a newly allocated
                     // WPF progress object or a new scheduler attempt.
@@ -1991,9 +2031,14 @@ public partial class MainWindow
                                     (count, path) => scanProgress.Report(
                                         new ScanProgress(count, 0, count, 0, path)));
                                 token.ThrowIfCancellationRequested();
+                                var legacyAudit=_folderRepository.LegacyExifAuditPending(folder.Id);
+                                var detected=legacyAudit?CollectLegacyExifRepairs(folder,inventoryResult.Changes,
+                                    _folderRepository.GetExcludedPaths(folder.Id),_folderRepository.GetIncludedPaths(folder.Id),token)
+                                    :inventoryResult.Changes;
+                                token.ThrowIfCancellationRequested();
                                 acceptedReviewChanges = _folderRepository.CompleteRootCheck(
                                     folder.Id, sourceState.Value.Generation, reviewEpoch,
-                                    inventoryResult.Changes);
+                                    detected,finishLegacyExifAudit:legacyAudit);
                                 if (acceptedReviewChanges is null)
                                     throw new OperationCanceledException("Review source changed.");
                                 scanResult = new ScanResult(inventoryResult.CheckedFiles, 0,
@@ -2042,13 +2087,13 @@ public partial class MainWindow
                             .GroupBy(j=>FolderRepository.FilePackageKey(j.Change.MonitoredFolderId,Path.GetDirectoryName(j.Change.Path)!),StringComparer.OrdinalIgnoreCase))
                         {
                             var first=group.First().Change;
-                            PublishFilePackage(first.MonitoredFolderId,Path.GetDirectoryName(first.Path)!);
+                            await PublishFilePackageAsync(first.MonitoredFolderId,Path.GetDirectoryName(first.Path)!);
                             TrackFolderActivity(Path.GetDirectoryName(first.Path)!,"Pending",false);
                         }
                         foreach (var accepted in acceptedReviewChanges!.Where(j=>j.Change.Kind!=BackgroundFolderChangeKind.ScanFile))
-                            QueueBackgroundChange(accepted.Change, persisted: accepted);
+                            await QueueBackgroundChangeAsync(accepted.Change, persisted: accepted);
                     }
-                    CompleteAutomaticChange(request);
+                    await CompleteAutomaticChangeAsync(request);
 
                     scanResume.Dispose();
                     scanResume = null;
@@ -2090,7 +2135,7 @@ public partial class MainWindow
                         {
                             Resume = null, ResumeGeneration = null
                         };
-                        DeleteAutomaticInventoryReceipt(request);
+                        await DeleteAutomaticInventoryReceiptAsync(request);
                         TrackFolderActivity(scanPath, "Ready");
                         RefreshFolderStatusVisuals();
                         continue;
@@ -2122,7 +2167,7 @@ public partial class MainWindow
                         throw;
                     }
                     // Unexpected cancellation still needs a future attempt.
-                    RequeueBackgroundRequest(request, scanResume, resumeGeneration);
+                    await RequeueBackgroundRequestAsync(request, scanResume, resumeGeneration);
                     scanResume = null;
                 }
                 catch (Exception scanError)
@@ -2140,7 +2185,7 @@ public partial class MainWindow
                     if (scanError is IOException && (SourceAvailabilityGate.IsTransientNetworkError(scanError) ||
                         !await Task.Run(()=>_scheduler.SourceAvailability.CheckAfterSourceError(scanPath, _backgroundLifetime?.Token??default))))
                     {
-                        RequeueBackgroundRequest(request, scanResume, resumeGeneration);
+                        await RequeueBackgroundRequestAsync(request, scanResume, resumeGeneration);
                         scanResume = null;
                         TrackFolderActivity(request.Path, "Pending", request.Recursive);
                         RefreshFolderStatusVisuals();
@@ -2246,7 +2291,7 @@ public partial class MainWindow
             var deleted = requests.Where(item =>
                 _backgroundSuppressed.Contains(AutomaticTaskKey(item))).ToArray();
             foreach (var item in deleted)
-                DeleteAutomaticInventoryReceipt(item);
+                await DeleteAutomaticInventoryReceiptAsync(item);
             var deletedKeys = _backgroundSuppressed.ToHashSet(StringComparer.OrdinalIgnoreCase);
             _backgroundSuppressed.Clear();
             _backgroundWorkerRunning = false;
@@ -2266,7 +2311,7 @@ public partial class MainWindow
                         remaining.Resume?.Dispose();
                         continue;
                     }
-                    RequeueBackgroundRequest(remaining,
+                    await RequeueBackgroundRequestAsync(remaining,
                         remaining.Resume, remaining.ResumeGeneration);
                 }
 
@@ -2277,7 +2322,7 @@ public partial class MainWindow
                     var firstRoot = _dropTargetProjection
                         .Select(root => root.Folder).FirstOrDefault();
                     if (firstRoot is not null)
-                        QueueBackgroundChange(new BackgroundFolderChange(
+                        await QueueBackgroundChangeAsync(new BackgroundFolderChange(
                             firstRoot.Id, firstRoot.LocalPath,
                             BackgroundFolderChangeKind.RecoverCache, false));
                 }
@@ -2400,5 +2445,6 @@ public partial class MainWindow
         long QueueOrder = long.MaxValue,
         string? Revision = null,
         int FileCompleted=0,
-        HashSet<string>? FileKeys=null);
+        HashSet<string>? FileKeys=null,
+        AutomaticChangeOrigin Origins=AutomaticChangeOrigin.None);
 }

@@ -436,6 +436,18 @@ internal static class FaceSchedulerAdmissionTests
         }
         finally{release.TrySetResult();sourceRelease.TrySetResult();}
         try{await blockedSource.WaitAsync(TimeSpan.FromSeconds(15));}catch(OperationCanceledException){}
+
+        var followUpDb=new LocalDatabase(Path.Combine(parent,"face-matching-followup.db"));
+        followUpDb.Initialize();
+        var matching=new FaceRegrouping(followUpDb);
+        Check(!matching.FollowUpPending(),"No automatic matching on a new catalog");
+        matching.RequestFollowUp();matching.RequestFollowUp();
+        var reopenedMatching=new FaceRegrouping(new LocalDatabase(followUpDb.DatabasePath));
+        Check(reopenedMatching.FollowUpPending(),"Explicit matching intent survives restart");
+        if(reopenedMatching.Needed())reopenedMatching.Replay(CancellationToken.None);
+        while(reopenedMatching.SuggestionsNeeded())reopenedMatching.SuggestBatch();
+        Check(reopenedMatching.TryCompleteFollowUp(CancellationToken.None)&&!matching.FollowUpPending(),
+            "One coalesced follow-up is retired only after its committed results");
     }
 
     private sealed class Fake:IFaceInference

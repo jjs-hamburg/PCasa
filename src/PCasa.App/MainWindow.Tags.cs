@@ -931,65 +931,88 @@ public partial class MainWindow
     // original. Since the V2 recipe is precisely "drain pending_tag_edits",
     // an empty authoritative backlog means that orphaned recipe is satisfied.
     // Never retire an actively scheduled recovery or any real user edit.
-    private void ReconcileSatisfiedTagRecovery()
+    private async Task ReconcileSatisfiedTagRecoveryAsync()
     {
-        var journal = new DurablePackageJournal(_database);
-        foreach (var record in journal.Pending().Where(p =>
-                     p.Type == TagRecoveryType && p.Payload == "{}"))
+        var completed=await Task.Run(()=>
         {
-            if (_scheduler.HasLiveExecution(record.Key)) continue;
-            journal.SetState(record.Key, "completed", completed: 1);
-            _recoveredTagPresentationKeys.Remove(record.Key);
-            EndVisibleManualOperation(record.Key);
+            var journal=DurablePackageJournal.OpenExisting(_database);
+            var keys=new List<string>();
+            foreach(var record in journal.Pending().Where(p=>p.Type==TagRecoveryType&&p.Payload=="{}"))
+            {
+                if(_scheduler.HasLiveExecution(record.Key))continue;
+                journal.SetState(record.Key,"completed",completed:1);
+                keys.Add(record.Key);
+            }
+            return keys;
+        });
+        if(_shutdownStarted)return;
+        foreach(var key in completed)
+        {
+            _recoveredTagPresentationKeys.Remove(key);
+            EndVisibleManualOperation(key);
             PCasaDiagnostics.WriteMessage("Tags.RecoverySatisfied",
-                "Offener Wiederherstellungsauftrag durch bestätigte " +
-                "SQLite-Originaldateiänderungen erledigt: " + record.Key);
+                "Offener Wiederherstellungsauftrag durch bestätigte SQLite-Originaldateiänderungen erledigt: "+key);
         }
     }
 
-    private void StartPendingTagDrain()
+    private bool _tagRecoveryAdmissionReading;
+    private bool _tagRecoveryAdmissionDirty;
+    private bool CanStartPendingTagDrain()
+        => !_shutdownStarted&&!Dispatcher.HasShutdownStarted&&!FaceAnalysisInProgress&&
+            !_scheduler.Snapshot().Any(job=>job.Key.StartsWith("direct:tags:",StringComparison.Ordinal)&&
+                job.State is SchedulerJobState.Queued or SchedulerJobState.Running or SchedulerJobState.YieldRequested);
+
+    private async void StartPendingTagDrain()
     {
-        // Do not admit automatic P0 follow-up in front of its parent
-        // analysis. Explicit tag edits still keep their own P0 path.
-        if (_shutdownStarted || Dispatcher.HasShutdownStarted || FaceAnalysisInProgress ||
-            _scheduler.Snapshot().Any(job => job.Key.StartsWith("direct:tags:", StringComparison.Ordinal) &&
-                job.State is SchedulerJobState.Queued or SchedulerJobState.Running or SchedulerJobState.YieldRequested)) return;
-        var parked = _originalWriteFailures.Unresolved()
-            .Where(error => error.Kind == OriginalWriteFailureRepository.Tags)
-            .Select(error => error.ImageId).ToHashSet();
-        var imageIds = new ImageTagRepository(_database).PendingEdits(int.MaxValue)
-            .Select(edit => edit.ImageId).Distinct()
-            .Where(id => !parked.Contains(id)).ToArray();
-        if (imageIds.Length == 0)
-        {
-            ReconcileSatisfiedTagRecovery();
-            return;
-        }
-        if (_tagRecoveryQueued ||
-            _scheduler.HasActiveDurablePackageType(TagRecoveryType) ||
-            _scheduler.HasActiveDurablePackageType("tag-recovery-v1") ||
-            // First finish all genuine manually submitted edit packages.
-            _scheduler.HasActiveDurablePackageType("tag-edit-v1") ||
-            _scheduler.HasActiveDurablePackageType("tag-edit-v2")) return;
-        _tagRecoveryQueued = true;
-        var key = "tags:recover:" + Guid.NewGuid().ToString("N");
+        if(!CanStartPendingTagDrain())return;
+        if(_tagRecoveryAdmissionReading){_tagRecoveryAdmissionDirty=true;return;}
+        _tagRecoveryAdmissionReading=true;
         try
         {
-            const string payload = "{}";
-            var package = BuildTagRecoveryPackageV2(key, payload);
-            BeginVisibleManualOperation(key,
-                "Tags in Originaldateien schreiben", imageIds.Length);
-            var task = _scheduler.EnqueueDurablePackageAsync(package,
-                TagRecoveryType, payload, SchedulerPriority.ManualAction);
-            _ = ObserveTagRecoveryAsync(task, key);
-            _ = RefreshPendingTagDotsAsync();
+            do
+            {
+                _tagRecoveryAdmissionDirty=false;
+                var imageIds=await Task.Run(()=>
+                {
+                    var parked=_originalWriteFailures.Unresolved()
+                        .Where(error=>error.Kind==OriginalWriteFailureRepository.Tags)
+                        .Select(error=>error.ImageId).ToHashSet();
+                    return new ImageTagRepository(_database).PendingEdits(int.MaxValue)
+                        .Select(edit=>edit.ImageId).Distinct().Where(id=>!parked.Contains(id)).ToArray();
+                });
+                if(!CanStartPendingTagDrain())return;
+                if(imageIds.Length==0)
+                {
+                    await ReconcileSatisfiedTagRecoveryAsync();
+                    continue;
+                }
+                if(_tagRecoveryQueued||
+                   _scheduler.HasActiveDurablePackageType(TagRecoveryType)||
+                   _scheduler.HasActiveDurablePackageType("tag-recovery-v1")||
+                   _scheduler.HasActiveDurablePackageType("tag-edit-v1")||
+                   _scheduler.HasActiveDurablePackageType("tag-edit-v2"))return;
+                _tagRecoveryQueued=true;
+                var key="tags:recover:"+Guid.NewGuid().ToString("N");
+                try
+                {
+                    const string payload="{}";
+                    var package=BuildTagRecoveryPackageV2(key,payload);
+                    BeginVisibleManualOperation(key,"Tags in Originaldateien schreiben",imageIds.Length);
+                    var task=Task.Run(()=>_scheduler.EnqueueDurablePackageAsync(package,
+                        TagRecoveryType,payload,SchedulerPriority.ManualAction));
+                    _=ObserveTagRecoveryAsync(task,key);
+                    _=RefreshPendingTagDotsAsync();
+                }
+                catch(Exception ex)
+                {
+                    _tagRecoveryQueued=false;
+                    EndVisibleManualOperation(key);
+                    PCasaDiagnostics.Write("Tags.RecoveryQueue",ex);
+                }
+            }while(_tagRecoveryAdmissionDirty&&CanStartPendingTagDrain());
         }
-        catch (Exception ex)
-        {
-            _tagRecoveryQueued = false;
-            EndVisibleManualOperation(key);
-            PCasaDiagnostics.Write("Tags.RecoveryQueue", ex);
-        }
+        catch(Exception ex){PCasaDiagnostics.Write("Tags.RecoveryAdmission",ex);}
+        finally{_tagRecoveryAdmissionReading=false;}
     }
 
     private async Task ObserveTagRecoveryAsync(Task completion, string key)

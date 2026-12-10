@@ -1325,5 +1325,16 @@
   "Bildfilter": "Photo filter",
   "Im Kartenausschnitt": "In map view",
   "Kartenanbieter": "Map provider",
-  "Position bereit – GPS einsetzen.": "Location ready – apply GPS."
+  "Position bereit – GPS einsetzen.": "Location ready – apply GPS.",
+  "Altauftrag – Grund unbekannt": "Legacy task – reason unknown",
+  "Neue Dateien erfassen": "Register new files",
+  "Dateiänderungen abgleichen": "Reconcile file changes",
+  "Umbenennung abgleichen": "Reconcile rename",
+  "Dateiinhalt verifizieren": "Verify file content",
+  "Fehlerhafte Bilder erneut einlesen": "Retry failed image imports",
+  "EXIF-Quelle prüfen": "Verify EXIF source",
+  "GPS-Zuordnung prüfen": "Verify GPS association",
+  "Dateien einlesen – Grund unbekannt": "Read files – reason unknown",
+  "Ordner wieder erfassen": "Register folder again",
+  "Namensvorschläge aktualisieren": "Update name suggestions"
 }

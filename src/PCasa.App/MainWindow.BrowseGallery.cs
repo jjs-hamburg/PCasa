@@ -216,6 +216,8 @@ public partial class MainWindow
         _ = CompleteBrowseStartupMaintenanceAsync();
         StartTagBackfill();
         _startupRecoveryComplete = true;
+        _=ResumeFaceMatchingFollowUpAsync();
+        StartUiLatencyMonitoring();
         if(revived>0)StartPendingTagDrain();
         LogStartupStage("durable-recovery-registered");
         BeginDeferredBackgroundMonitoring();
@@ -1611,10 +1613,10 @@ public partial class MainWindow
         {
             // Re-inclusion must actively repopulate the folder, even if the
             // parent has already been monitored for months.
-            QueueBackgroundChange(new BackgroundFolderChange(
+            _=QueueBackgroundChangeAsync(new BackgroundFolderChange(
                 folderId, path,
                 BackgroundFolderChangeKind.ScanDirectory,
-                Recursive: true));
+                Recursive: true){Origins=AutomaticChangeOrigin.Reinclude});
         }
     }
 

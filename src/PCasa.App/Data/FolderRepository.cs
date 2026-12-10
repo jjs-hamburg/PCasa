@@ -544,7 +544,7 @@ public sealed class FolderRepository
     // its newly detected changes.
     public IReadOnlyList<AutomaticChangeJob>? CompleteRootCheck(
         long folderId, long generation, long epoch,
-        IReadOnlyList<BackgroundFolderChange> changes)
+        IReadOnlyList<BackgroundFolderChange> changes, bool finishLegacyExifAudit=false)
     {
         using var db = _database.OpenConnection();
         using var tx = db.BeginTransaction();
@@ -577,8 +577,34 @@ public sealed class FolderRepository
                 throw new ArgumentException("Invalid inventory change.", nameof(changes));
             var path = CatalogPathPolicy.NormalizeSeparators(Path.GetFullPath(change.Path));
             var normalized = change with { Path = path };
-            accepted.Add(AcceptAutomaticChange(db, tx,
-                $"automatic:{folderId}:{change.Kind}:{path}", normalized));
+            var key=$"automatic:{folderId}:{change.Kind}:{path}";
+            if(finishLegacyExifAudit&&normalized.EffectiveOrigins is AutomaticChangeOrigin.ExifSource or AutomaticChangeOrigin.ExifCoordinates)
+            {
+                // Already accepted forced reads keep their revision and rank.
+                // Legacy provenance remains unknown, even when repair overlaps.
+                using var reuse=db.CreateCommand();reuse.Transaction=tx;
+                reuse.CommandText="""
+                    UPDATE automatic_change_jobs SET origin_mask=origin_mask|$origin
+                    WHERE task_key=$key AND force_exif_refresh=1
+                    RETURNING queue_order,revision,recursive,origin_mask;
+                    """;
+                reuse.Parameters.AddWithValue("$key",key);
+                reuse.Parameters.AddWithValue("$origin",(int)normalized.EffectiveOrigins);
+                using var row=reuse.ExecuteReader();
+                if(row.Read())
+                {
+                    accepted.Add(new(key,row.GetInt64(0),row.GetString(1),
+                        normalized with {Recursive=row.GetBoolean(2),Origins=(AutomaticChangeOrigin)row.GetInt32(3)}));
+                    continue;
+                }
+            }
+            accepted.Add(AcceptAutomaticChange(db, tx,key, normalized));
+        }
+        if(finishLegacyExifAudit)
+        {
+            using var finish=db.CreateCommand();finish.Transaction=tx;
+            finish.CommandText="DELETE FROM legacy_exif_audit_pending WHERE root_id=$id";
+            finish.Parameters.AddWithValue("$id",folderId);finish.ExecuteNonQuery();
         }
         // A completed inventory and all of its change receipts have one
         // commit point. A crash before this transaction leaves the frontier.
@@ -867,8 +893,19 @@ public sealed class FolderRepository
     public AutomaticChangeJob AcceptAutomaticChange(string key,
         BackgroundFolderChange change)
     {
+        // Short admission transaction, outside WPF. Respect the same
+        // database write gate as face decisions and matching.
+        using var admission=_database.EnterCatalogWrite();
         using var db = _database.OpenConnection();
         return AcceptAutomaticChange(db, null, key, change);
+    }
+
+    public bool LegacyExifAuditPending(long rootId)
+    {
+        using var db=_database.OpenConnection();using var cmd=db.CreateCommand();
+        cmd.CommandText="SELECT EXISTS(SELECT 1 FROM legacy_exif_audit_pending WHERE root_id=$id)";
+        cmd.Parameters.AddWithValue("$id",rootId);
+        return Convert.ToInt32(cmd.ExecuteScalar())!=0;
     }
 
     private static AutomaticChangeJob AcceptAutomaticChange(
@@ -888,14 +925,15 @@ public sealed class FolderRepository
         cmd.CommandText = """
             INSERT INTO automatic_change_jobs
                 (task_key,monitored_folder_id,local_path,kind,recursive,
-                 force_exif_refresh,revision)
-            VALUES ($key,$id,$path,$kind,$recursive,$force,$revision)
+                 force_exif_refresh,revision,origin_mask)
+            VALUES ($key,$id,$path,$kind,$recursive,$force,$revision,$origin)
             ON CONFLICT(task_key) DO UPDATE SET
                 recursive=MAX(automatic_change_jobs.recursive,excluded.recursive),
                 force_exif_refresh=MAX(automatic_change_jobs.force_exif_refresh,
                     excluded.force_exif_refresh),
+                origin_mask=automatic_change_jobs.origin_mask|excluded.origin_mask,
                 revision=excluded.revision
-            RETURNING queue_order,revision,recursive,force_exif_refresh;
+            RETURNING queue_order,revision,recursive,force_exif_refresh,origin_mask;
             """;
         cmd.Parameters.AddWithValue("$key", key);
         cmd.Parameters.AddWithValue("$id", change.MonitoredFolderId);
@@ -904,10 +942,11 @@ public sealed class FolderRepository
         cmd.Parameters.AddWithValue("$recursive", change.Recursive ? 1 : 0);
         cmd.Parameters.AddWithValue("$force", change.ForceExifRefresh ? 1 : 0);
         cmd.Parameters.AddWithValue("$revision", Guid.NewGuid().ToString("N"));
+        cmd.Parameters.AddWithValue("$origin",(int)change.EffectiveOrigins);
         using var row = cmd.ExecuteReader();
         if (!row.Read()) throw new InvalidOperationException("Automatic request was not stored.");
         var accepted=new AutomaticChangeJob(key,row.GetInt64(0),row.GetString(1),
-            change with { Recursive=row.GetBoolean(2),ForceExifRefresh=row.GetBoolean(3) });
+            change with { Recursive=row.GetBoolean(2),ForceExifRefresh=row.GetBoolean(3),Origins=(AutomaticChangeOrigin)row.GetInt32(4) });
         if(change.Kind==BackgroundFolderChangeKind.ScanFile)
             PCasaDiagnostics.WriteMessage("Automatic.FileAccepted",
                 $"Origin={change.DiagnosticReason??"unspecified"}; Coalesced={alreadyPending}; ForceExif={accepted.Change.ForceExifRefresh}; File={change.Path}");
@@ -920,7 +959,7 @@ public sealed class FolderRepository
         using var cmd = db.CreateCommand();
         cmd.CommandText = """
             SELECT task_key,queue_order,revision,monitored_folder_id,local_path,
-                   kind,recursive,force_exif_refresh
+                   kind,recursive,force_exif_refresh,origin_mask
             FROM automatic_change_jobs ORDER BY queue_order;
             """;
         using var row = cmd.ExecuteReader();
@@ -929,7 +968,7 @@ public sealed class FolderRepository
             result.Add(new AutomaticChangeJob(row.GetString(0), row.GetInt64(1),
                 row.GetString(2), new BackgroundFolderChange(row.GetInt64(3),
                     row.GetString(4), (BackgroundFolderChangeKind)row.GetInt32(5),
-                    row.GetBoolean(6), row.GetBoolean(7))));
+                    row.GetBoolean(6), row.GetBoolean(7)){Origins=(AutomaticChangeOrigin)row.GetInt32(8)}));
         return result;
     }
 
@@ -941,7 +980,7 @@ public sealed class FolderRepository
         using var cmd = db.CreateCommand();
         cmd.CommandText = """
             SELECT task_key,queue_order,revision,monitored_folder_id,local_path,
-                   kind,recursive,force_exif_refresh
+                   kind,recursive,force_exif_refresh,origin_mask
               FROM automatic_change_jobs WHERE task_key=$key;
             """;
         cmd.Parameters.AddWithValue("$key", key);
@@ -950,7 +989,7 @@ public sealed class FolderRepository
             row.GetInt64(1), row.GetString(2), new BackgroundFolderChange(
                 row.GetInt64(3), row.GetString(4),
                 (BackgroundFolderChangeKind)row.GetInt32(5),
-                row.GetBoolean(6), row.GetBoolean(7))) : null;
+                row.GetBoolean(6), row.GetBoolean(7)){Origins=(AutomaticChangeOrigin)row.GetInt32(8)}) : null;
     }
 
     public bool RetireAutomaticChange(string key, string? revision = null)
@@ -1003,12 +1042,12 @@ public sealed class FolderRepository
         using(var progress=cmd.ExecuteReader())
             if(progress.Read()){completed=progress.GetInt32(0);order=progress.GetInt64(1);}
         cmd.CommandText="""
-            SELECT task_key,queue_order,revision,local_path,force_exif_refresh FROM automatic_change_jobs WHERE
+            SELECT task_key,queue_order,revision,local_path,force_exif_refresh,origin_mask FROM automatic_change_jobs WHERE
             """+" "+ExactFilePackageScope+" ORDER BY queue_order";
         var files=new List<AutomaticChangeJob>();
         using(var rows=cmd.ExecuteReader())
             while(rows.Read())files.Add(new(rows.GetString(0),rows.GetInt64(1),rows.GetString(2),
-                new BackgroundFolderChange(rootId,rows.GetString(3),BackgroundFolderChangeKind.ScanFile,false,rows.GetBoolean(4))));
+                new BackgroundFolderChange(rootId,rows.GetString(3),BackgroundFolderChangeKind.ScanFile,false,rows.GetBoolean(4)){Origins=(AutomaticChangeOrigin)rows.GetInt32(5)}));
         tx.Commit();
         return new(files.Count==0?0:completed,files.Count==0?long.MaxValue:Math.Min(order,files.Min(f=>f.Order)),files);
     }

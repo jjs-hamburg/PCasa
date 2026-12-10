@@ -333,6 +333,14 @@ internal static class TaskManagerFlow
                 checks[3].IsChecked != false)
                 throw new Exception("Task status filters do not use the requested compact default.");
             var grid = Descendants<DataGrid>(manager).Single();
+            string TaskKey(object row)=>row.GetType().GetProperty("Key")?.GetValue(row)?.ToString()??"";
+            string TaskTitle(object row)=>row.GetType().GetProperty("Title")?.GetValue(row)?.ToString()??"";
+            Until(manager,()=>grid.Items.Cast<object>().Any(item=>TaskKey(item)==autoKey),
+                "Automatic task missing from taskmanager.");
+            if(!TaskTitle(grid.Items.Cast<object>().Single(item=>TaskKey(item)==autoKey)).StartsWith("★ ",StringComparison.Ordinal)||
+               grid.Items.Cast<object>().Where(item=>TaskKey(item).StartsWith("initial:",StringComparison.Ordinal))
+                   .Any(item=>TaskTitle(item).StartsWith("★ ",StringComparison.Ordinal)))
+                throw new Exception("Automatic origin marker is missing or manual imports are marked automatic.");
             if (grid.Columns[3] is not DataGridTextColumn statusColumn ||
                 statusColumn.Binding is not System.Windows.Data.Binding statusBinding ||
                 statusBinding.Path.Path != "LocalizedStatus")

@@ -251,6 +251,8 @@ public partial class MainWindow
         // A running import may still publish/reflow the gallery while waiting.
         SaveGalleryPosition();
         _shutdownStarted = true;
+        StopUiLatencyMonitoring();
+        _faceMatchingCancellation?.Cancel();
         StopCardDavSchedule();
         // Freeze new dispatch synchronously. The writer currently inside its
         // original-file transaction will finish and checkpoint, then yield.
@@ -291,11 +293,60 @@ public partial class MainWindow
         _ = FinishShutdownAsync();
     }
 
+    // A worker clock, not a DispatcherTimer: a stuck WPF thread cannot
+    // conceal its own delay. At most one outstanding probe; UI callback
+    // performs only one atomic write and never logs or queries SQLite.
+    private System.Threading.Timer? _uiLatencyTimer;
+    private long _uiProbeStarted,_uiProbeAcknowledged,_uiProbeReported;
+    private int _uiProbeBusy;
+
+    private void StartUiLatencyMonitoring()
+    {
+        if(_uiLatencyTimer is not null)return;
+        _uiLatencyTimer=new System.Threading.Timer(state=>
+        {
+            if(Interlocked.Exchange(ref _uiProbeBusy,1)!=0)return;
+            try
+            {
+                if(Dispatcher.HasShutdownStarted||Dispatcher.HasShutdownFinished)return;
+                long now=Environment.TickCount64;
+                long started=Volatile.Read(ref _uiProbeStarted);
+                long acknowledged=Volatile.Read(ref _uiProbeAcknowledged);
+                if(started!=0&&acknowledged<started)
+                {
+                    if(now-started>=1000&&_uiProbeReported!=started)
+                    {
+                        _uiProbeReported=started;
+                        PCasaDiagnostics.WriteMessage("UI.DispatcherBlocked",$"Input probe pending for {now-started} ms");
+                    }
+                    return;
+                }
+                if(started!=0&&acknowledged-started>=250)
+                    PCasaDiagnostics.WriteMessage("UI.DispatcherLatency",$"Input delay={acknowledged-started} ms");
+                Volatile.Write(ref _uiProbeStarted,now);
+                _=Dispatcher.BeginInvoke(new Action(()=>
+                    Volatile.Write(ref _uiProbeAcknowledged,Environment.TickCount64)),
+                    System.Windows.Threading.DispatcherPriority.Input);
+            }
+            catch(Exception ex){PCasaDiagnostics.Write("UI.DispatcherMonitor",ex);}
+            finally{Interlocked.Exchange(ref _uiProbeBusy,0);}
+        },null,250,250);
+    }
+
+    private void StopUiLatencyMonitoring()
+    {
+        Interlocked.Exchange(ref _uiLatencyTimer,null)?.Dispose();
+    }
+
     private async Task FinishShutdownAsync()
     {
         var watch = System.Diagnostics.Stopwatch.StartNew();
         try
         {
+            // A short automatic acceptance transaction already in flight
+            // must finish before the database/scheduler are disposed.
+            await _automaticAdmissionGate.WaitAsync();
+            _automaticAdmissionGate.Release();
             // A backup is outside scheduler lifetime management. Cancel it
             // and wait for its temporary archive/snapshot cleanup explicitly.
             if (_databaseBackupTask is { } backup)

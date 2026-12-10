@@ -15,6 +15,16 @@ public enum BackgroundFolderChangeKind
     ScanFilePackage
 }
 
+// Stable persisted cause flags. Coalescing must not erase a still-pending
+// reason. Legacy rows with no recorded provenance remain Unknown.
+[Flags]
+public enum AutomaticChangeOrigin
+{
+    None=0, Unknown=1, WatcherCreated=2, WatcherChanged=4, WatcherRenamed=8,
+    InventoryNew=16, InventoryChanged=32, HashVerification=64, DecoderRetry=128,
+    ExifSource=256, ExifCoordinates=512, Reinclude=1024, InventoryRemoved=2048
+}
+
 public sealed record BackgroundFolderChange(
     long MonitoredFolderId,
     string Path,
@@ -23,6 +33,27 @@ public sealed record BackgroundFolderChange(
     bool ForceExifRefresh = false)
 {
     public string? DiagnosticReason {get;init;}
+    public AutomaticChangeOrigin Origins {get;init;}
+    public AutomaticChangeOrigin EffectiveOrigins
+    {
+        get
+        {
+            if(Origins!=AutomaticChangeOrigin.None)return Origins;
+            var reason=DiagnosticReason??"";
+            if(reason=="Watcher.Created")return AutomaticChangeOrigin.WatcherCreated;
+            if(reason=="Watcher.Changed")return AutomaticChangeOrigin.WatcherChanged;
+            if(reason=="Watcher.Renamed")return AutomaticChangeOrigin.WatcherRenamed;
+            if(reason.StartsWith("Inventory.New;",StringComparison.Ordinal))return AutomaticChangeOrigin.InventoryNew;
+            if(reason.StartsWith("Inventory.Difference;",StringComparison.Ordinal))
+            {
+                var result=AutomaticChangeOrigin.InventoryChanged;
+                if(reason.Contains("HashVerification=True",StringComparison.Ordinal))result|=AutomaticChangeOrigin.HashVerification;
+                if(reason.Contains("DecoderRetry=True",StringComparison.Ordinal))result|=AutomaticChangeOrigin.DecoderRetry;
+                return result;
+            }
+            return AutomaticChangeOrigin.Unknown;
+        }
+    }
 }
 
 public sealed class BackgroundFolderMonitor : IDisposable

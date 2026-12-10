@@ -11,6 +11,42 @@ public sealed class FaceRegrouping(LocalDatabase database)
 {
     public const string Marker="face-grouping-alpha90-v1";
     public const string SuggestionsMarker="face-named-suggestions-alpha98-v3";
+    // This durable intent is created only after explicit face work, never
+    // by an ordinary background inventory. Matching itself is idle work.
+    public const string FollowUpKey="face:matching:follow-up";
+    private const string FollowUpMarker="face-matching-followup-pending-v1";
+    public void RequestFollowUp()
+    {
+        using var admission=database.EnterCatalogWrite(manual:true);
+        using var db=database.OpenConnection();using var cmd=db.CreateCommand();
+        cmd.CommandText="INSERT OR IGNORE INTO catalog_migrations(migration_key) VALUES($key)";
+        cmd.Parameters.AddWithValue("$key",FollowUpMarker);cmd.ExecuteNonQuery();
+    }
+
+    public bool FollowUpPending()
+    {
+        using var db=database.OpenConnection();using var cmd=db.CreateCommand();
+        cmd.CommandText="SELECT EXISTS(SELECT 1 FROM catalog_migrations WHERE migration_key=$key)";
+        cmd.Parameters.AddWithValue("$key",FollowUpMarker);
+        return Convert.ToInt64(cmd.ExecuteScalar())!=0;
+    }
+
+    // Clear only when both durable results still exist. A new decision may
+    // invalidate suggestions after the last batch, but before this commit.
+    public bool TryCompleteFollowUp(CancellationToken token)
+    {
+        using var admission=database.EnterCatalogWrite(token:token);
+        using var db=database.OpenConnection();using var tx=db.BeginTransaction();
+        using var cmd=db.CreateCommand();cmd.Transaction=tx;
+        cmd.CommandText="SELECT COUNT(*) FROM catalog_migrations WHERE migration_key IN($group,$suggestions)";
+        cmd.Parameters.AddWithValue("$group",Marker);cmd.Parameters.AddWithValue("$suggestions",SuggestionsMarker);
+        if(Convert.ToInt32(cmd.ExecuteScalar())!=2)return false;
+        cmd.Parameters.Clear();
+        cmd.CommandText="DELETE FROM catalog_migrations WHERE migration_key=$key";
+        cmd.Parameters.AddWithValue("$key",FollowUpMarker);cmd.ExecuteNonQuery();
+        token.ThrowIfCancellationRequested();tx.Commit();return true;
+    }
+
     private const string CursorPrefix=SuggestionsMarker+":resolve:";
     private const string LimitPrefix=SuggestionsMarker+":limit:";
 
