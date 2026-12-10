@@ -509,7 +509,44 @@ public partial class MainWindow
     // True means a fresh, uncancelled read after successful completion of
     // this exact analysis request, including receipts for zero-face images.
     // A transiently empty list while analysis is running is never final.
-    private async Task<bool> RefreshManualFaceReviewAsync()
+    private bool _manualReviewRefreshPending;
+    private TaskCompletionSource<bool>? _manualReviewRefreshCompletion;
+
+    // Notifications never cancel another notification's catalog read. Only
+    // changing the review scope or starting an actual mutation can cancel it.
+    // The single drain owns publication AND the automatic completion decision.
+    private Task<bool> RefreshManualFaceReviewAsync()
+    {
+        if(_manualFaceReviewImages is null||_shutdownStarted)return Task.FromResult(false);
+        _manualReviewRefreshPending=true;
+        if(_manualReviewRefreshCompletion is { } running)return running.Task;
+        var completion=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _manualReviewRefreshCompletion=completion;
+        _=DrainManualFaceReviewRefreshAsync(completion);
+        return completion.Task;
+    }
+
+    private async Task DrainManualFaceReviewRefreshAsync(TaskCompletionSource<bool> completion)
+    {
+        await Task.Yield();
+        bool fresh=false;
+        try
+        {
+            while(_manualReviewRefreshPending&&!_shutdownStarted)
+            {
+                _manualReviewRefreshPending=false;
+                fresh=await RefreshManualFaceReviewCoreAsync();
+            }
+        }
+        catch(Exception ex){PCasaDiagnostics.Write("Face.ManualReviewRefresh",ex);}
+        finally
+        {
+            _manualReviewRefreshCompletion=null;
+            completion.TrySetResult(fresh);
+        }
+    }
+
+    private async Task<bool> RefreshManualFaceReviewCoreAsync()
     {
         var scope=_manualFaceReviewImages;
         var faceFilter=_manualReviewFaceFilter;
@@ -521,7 +558,7 @@ public partial class MainWindow
         var confirmedPersonId=_manualConfirmedPersonId;
         var allowed=_manualReviewAllowed;
         var done=_manualReviewDone.ToHashSet();
-        _manualReviewLoad?.Cancel();_manualReviewLoad?.Dispose();
+        _manualReviewLoad?.Dispose();
         var token=(_manualReviewLoad=new CancellationTokenSource()).Token;
         try
         {
@@ -568,15 +605,23 @@ public partial class MainWindow
             var rows=result.Rows;
             if(!_manualFaceRows.Select(r=>(r.Face,r.Name,r.Ignored,r.Correction)).SequenceEqual(rows.Select(r=>(r.Face,r.Name,r.Ignored,r.Correction))))PublishManualFaceRows(rows);
 
-            if(_viewerOpen)
-            {
-                PublishManualReviewBounds();
-            }
-            else await PublishManualReviewGalleryAsync(scope,token);
-            UpdateGalleryInformation();
-            return result.AllAnalyzed&&!token.IsCancellationRequested&&!_manualFaceMutating&&
+            bool freshFinalRead=result.AllAnalyzed&&!token.IsCancellationRequested&&!_manualFaceMutating&&
                 ReferenceEquals(scope,_manualFaceReviewImages)&&_manualReviewMinimumCompletedUtc==minimumCompletedUtc&&
                 (minimumCompletedUtc is null||_manualReviewAnalysisCompletion is {IsCompletedSuccessfully:true});
+            // The authoritative upper-gallery rows are empty. Do not first
+            // launch another gallery projection which can cancel or delay
+            // closure. A queued membership change receives one fresh read.
+            if(!_manualReviewRefreshPending&&CanAutoCloseManualFaceReview(scope,freshFinalRead))
+            {
+                if(_viewerOpen)ClosePhotoViewer();
+                if(ReferenceEquals(scope,_manualFaceReviewImages))
+                    await CloseManualFaceReviewAsync();
+                return true;
+            }
+            if(_viewerOpen)PublishManualReviewBounds();
+            else await PublishManualReviewGalleryAsync(scope,token);
+            UpdateGalleryInformation();
+            return freshFinalRead;
         }
         catch(OperationCanceledException){}
         catch(Exception ex){PCasaDiagnostics.Write("Face.ManualReview",ex);}
@@ -585,7 +630,7 @@ public partial class MainWindow
 
     private bool CanAutoCloseManualFaceReview(HashSet<long> scope,bool freshFinalRead)
         =>freshFinalRead&&!_shutdownStarted&&!_manualFaceMutating&&
-          ReferenceEquals(scope,_manualFaceReviewImages)&&_manualReviewDone.Count>0&&_manualFaceRows.Length==0&&
+          ReferenceEquals(scope,_manualFaceReviewImages)&&_manualFaceRows.Length==0&&
           (_manualReviewMinimumCompletedUtc is null||_manualReviewAnalysisCompletion is {IsCompletedSuccessfully:true});
 
     // The existing projection can legitimately lose a race to another
@@ -961,12 +1006,7 @@ public partial class MainWindow
                 {
                     // Re-read after the commit before closing: new analysis
                     // results may have arrived while this decision was queued.
-                    var finalRead=await RefreshManualFaceReviewAsync();
-                    if(committed&&CanAutoCloseManualFaceReview(scope,finalRead))
-                    {
-                        if(_viewerOpen)ClosePhotoViewer();
-                        await CloseManualFaceReviewAsync();
-                    }
+                    await RefreshManualFaceReviewAsync();
                 }
                 else if(committed&&!_shutdownStarted)await ApplyTagFilterAsync(preserveFaceAnchor:true);
                 if(committed&&_sidebarMode=="Tags"&&!_viewerOpen)await RefreshTagSidebarAsync();

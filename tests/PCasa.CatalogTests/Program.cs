@@ -9693,6 +9693,10 @@ internal static class Program
 
     private static void VideoCatalogAndPreviewSmoke()
     {
+        var internalStage=".pcasa-metadata-"+Guid.NewGuid().ToString("N")+".jpg";
+        if(FolderScanner.IsSupportedImagePath(internalStage)||
+           !FolderScanner.IsSupportedImagePath(".pcasa-metadata-family.jpg"))
+            throw new Exception("Metadata staging must be excluded without hiding ordinary images.");
         foreach (var extension in new[] {
             ".mp4", ".m4v", ".mov", ".mkv", ".avi", ".wmv", ".mpg",
             ".mpeg", ".m2v", ".mts", ".m2ts", ".3gp", ".3g2", ".webm"

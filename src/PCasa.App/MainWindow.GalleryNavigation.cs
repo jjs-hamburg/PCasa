@@ -66,6 +66,7 @@ public partial class MainWindow
     // for photographs previously selected in OTHER folders. GPS status is
     // irrelevant: the guard checks the immutable catalog folder identity.
     private long? _explicitGalleryFolderTargetId;
+    private bool _explicitGalleryFolderNavigationPending;
     private int _explicitGalleryScrollRevision;
     private bool _scrollingToExplicitGalleryFolder;
 
@@ -82,7 +83,12 @@ public partial class MainWindow
     private void ScrollToExplicitGalleryFolder(long folderId, double offset)
     {
         _activePhotoFolderId = folderId;
+        var wasPending=_explicitGalleryFolderNavigationPending;
         _explicitGalleryFolderTargetId = folderId;
+        _explicitGalleryFolderNavigationPending = false;
+        // A bookmark can have an image-relative offset; a folder click has
+        // relative offset zero. Rebase against the CURRENT section at Loaded.
+        var relativeToHeader = offset - (BrowseSurface.GetFolderOffset(folderId) ?? offset);
         _scrollingToExplicitGalleryFolder = true;
         var revision = ++_explicitGalleryScrollRevision;
         var navigationVersion = _explicitGalleryNavigationVersion;
@@ -91,8 +97,12 @@ public partial class MainWindow
         // clamps the click to the old maximum, and the user sees no change.
         if (offset > BrowseScrollViewer.ScrollableHeight + 1)
             BrowseScrollViewer.UpdateLayout();
-        var destination = Math.Clamp(offset, 0,
+        var currentOffset=(BrowseSurface.GetFolderOffset(folderId)??(offset-relativeToHeader))+relativeToHeader;
+        var destination = Math.Clamp(currentOffset, 0,
             Math.Max(0, BrowseScrollViewer.ScrollableHeight));
+        if(wasPending)
+            PCasaDiagnostics.WriteMessage("Gallery.FolderNavigation",
+                $"Version={navigationVersion}; Folder={folderId}; Result=Published; Offset={destination:F0}");
         PicasaGalleryScrollBar.StopMotion();
         BrowseSurface.SetViewport(destination,
             Math.Max(1, BrowseScrollViewer.ViewportHeight));
@@ -110,9 +120,9 @@ public partial class MainWindow
             // picture-relative gallery bookmarks. Never replace the saved
             // requested position with the folder HEADER offset.
             // A folder click already supplied its header as 'offset'.
-            if (BrowseSurface.GetFolderOffset(folderId) is not null)
+            if (BrowseSurface.GetFolderOffset(folderId) is double currentHeader)
             {
-                var target = Math.Clamp(offset, 0,
+                var target = Math.Clamp(currentHeader + relativeToHeader, 0,
                     Math.Max(0, BrowseScrollViewer.ScrollableHeight));
                 if (Math.Abs(BrowseScrollViewer.VerticalOffset - target) > 2)
                 {
@@ -207,9 +217,28 @@ public partial class MainWindow
     {
         _explicitGalleryNavigationVersion++;
         _explicitGalleryFolderTargetId = folderId;
+        _explicitGalleryFolderNavigationPending = folderId.HasValue;
         _pendingGalleryAnchor = null;
         _galleryLayoutRestoreRevision++;
         _restoringGalleryLayoutAnchor = false;
+    }
+
+    // The latest explicit folder click survives a superseded projection.
+    // Only successful publication, a proven empty filtered folder, or new
+    // explicit user navigation consumes that intent.
+    private bool CompletePendingGalleryFolderNavigation()
+    {
+        if(!_explicitGalleryFolderNavigationPending||
+           _explicitGalleryFolderTargetId is not long id||_manualFaceReviewImages is not null||
+           _peopleWorkspace||_shutdownStarted)return false;
+        if(BrowseSurface.GetFolderOffset(id) is double top)
+        {
+            _pendingGalleryAnchor=null;_galleryLayoutRestoreRevision++;_restoringGalleryLayoutAnchor=false;
+            ScrollToExplicitGalleryFolder(id,top);
+            UpdateActiveFolderDisplay(id,updateTreeSelection:false);
+            return true;
+        }
+        return TryNavigateToFilteredEmptyFolder(id);
     }
 
     private (long ImageId, double RelativeY)? CaptureGalleryAnchor()

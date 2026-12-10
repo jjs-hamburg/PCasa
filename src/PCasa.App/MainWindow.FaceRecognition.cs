@@ -311,14 +311,11 @@ public partial class MainWindow
             Interlocked.Exchange(ref _facePreflightActive,0);preflightHeld=false;
             await analysis;
             if(_shutdownStarted)return;
-            if(_manualReviewMinimumCompletedUtc==requestedUtc&&ReferenceEquals(_manualReviewAnalysisCompletion,analysis)&&
-                _manualFaceReviewImages is { } currentScope)
+            if(_manualReviewMinimumCompletedUtc==requestedUtc&&_manualFaceReviewImages is not null)
             {
                 ManualProgressTick(null,EventArgs.Empty);
                 _manualProgressTimer?.Stop();
-                var finalRead=await RefreshManualFaceReviewAsync();
-                if(CanAutoCloseManualFaceReview(currentScope,finalRead))
-                    await CloseManualFaceReviewAsync();
+                await RefreshManualFaceReviewAsync();
             }
             else if(_manualFaceReviewImages is null)await ApplyTagFilterAsync(preserveFaceAnchor:true);
             await RefreshFaceBadgesAsync();
@@ -376,19 +373,14 @@ public partial class MainWindow
                 EndVisibleManualOperation(key);
                 if(!_shutdownStarted)
                 {
-                    if(_manualAnalysisKey==key&&_manualFaceReviewImages is { } scope&&
-                        (_manualReviewAnalysisCompletion is null||ReferenceEquals(_manualReviewAnalysisCompletion,completion)))
+                    if(_manualAnalysisKey==key&&_manualFaceReviewImages is not null)
                     {
                         // Restored and retried requests finish through this
                         // same observer, not through a duplicate UI job.
                         _manualReviewAnalysisCompletion=completion;
                         ManualProgressTick(null,EventArgs.Empty);
                         _manualProgressTimer?.Stop();
-                        if(!_manualFaceMutating)
-                        {
-                            var finalRead=await RefreshManualFaceReviewAsync();
-                            if(CanAutoCloseManualFaceReview(scope,finalRead))await CloseManualFaceReviewAsync();
-                        }
+                        await RefreshManualFaceReviewAsync();
                     }
                     await RefreshFaceBadgesAsync();
                     SchedulePersonGroupFollowUp();

@@ -72,14 +72,21 @@ public partial class MainWindow
 
     private void RefreshGpsPasteState()
     {
-        if(GpsPasteButton is not null)
-            GpsPasteButton.IsEnabled=_sidebarMode=="GPS"&&_selectedImageIds.Count>0&&ReadGpsClipboard(out _);
+        if(GpsReplaceButton is not null)
+            GpsReplaceButton.IsEnabled=_sidebarMode=="GPS"&&_selectedImageIds.Count>0&&
+                (_gpsDraft.HasValue||ReadGpsClipboard(out _));
     }
 
     private void GpsPaste_Click(object sender,RoutedEventArgs e)
     {
-        if(_sidebarMode!="GPS"||_selectedImageIds.Count==0||!ReadGpsClipboard(out var point))
+        if(_sidebarMode!="GPS"||_selectedImageIds.Count==0)
         {RefreshGpsPasteState();return;}
-        _=CommitGpsEditAsync(GpsMetadataRepository.EditMode.Replace,point,showPastedTarget:true);
+        // An explicitly picked map target wins over the clipboard. Both
+        // coordinate sources use the very same durable replace operation.
+        if(_gpsDraft is { } draft)
+            _=CommitGpsEditAsync(GpsMetadataRepository.EditMode.Replace,draft);
+        else if(ReadGpsClipboard(out var point))
+            _=CommitGpsEditAsync(GpsMetadataRepository.EditMode.Replace,point,showPastedTarget:true);
+        else RefreshGpsPasteState();
     }
 }

@@ -81,6 +81,7 @@ public sealed class BrowseGallerySurface : FrameworkElement
 
     internal void SetFaceReviewBounds(IReadOnlyDictionary<long,FacePersonFilter.Bounds[]> bounds)
     {
+        if(ReferenceEquals(_faceReviewBounds,bounds)||(_faceReviewBounds.Count==0&&bounds.Count==0))return;
         _faceReviewBounds=bounds;InvalidateVisual();
     }
 
@@ -295,13 +296,11 @@ public sealed class BrowseGallerySurface : FrameworkElement
         // folder layout have not changed.
         var sameIndex = ReferenceEquals(_index, index);
         var sameGeometry=geometryEquivalentTo is not null&&ReferenceEquals(_index,geometryEquivalentTo);
-        var sameFolders = _folders.Count == folders.Count &&
-            _folders.Zip(folders).All(pair =>
-                pair.First.Id == pair.Second.Id &&
-                pair.First.ImageCount == pair.Second.ImageCount &&
-                string.Equals(pair.First.LocalPath, pair.Second.LocalPath,
-                    StringComparison.OrdinalIgnoreCase));
-        if (!ReferenceEquals(_pageCache, pageCache))
+        var sameFolderIds = ReferenceEquals(_folders,folders) ||
+            (_folders.Count==folders.Count&&_folders.Zip(folders).All(pair=>pair.First.Id==pair.Second.Id));
+        var sameFolders = ReferenceEquals(_folders,folders)||_folders.SequenceEqual(folders);
+        var sameCache=ReferenceEquals(_pageCache,pageCache);
+        if (!sameCache)
         {
             if (_pageCache is not null)
                 _pageCache.PageReady -= PageCache_PageReady;
@@ -319,10 +318,21 @@ public sealed class BrowseGallerySurface : FrameworkElement
         }
         _index = index;
         _folders = folders;
-        if ((!sameIndex&&!sameGeometry) || !sameFolders)
+        if ((!sameIndex&&!sameGeometry) || !sameFolderIds)
             InvalidateLayout();
         else
-            InvalidateVisual();
+        {
+            // A folder count/name update changes the header only. Keep the
+            // row geometry of hundreds of thousands of unchanged images.
+            if(!sameFolders&&_singleSectionName is null&&_sections.Count>0)
+            {
+                var summaries=folders.ToDictionary(folder=>folder.Id);
+                for(int i=0;i<_sections.Count;i++)
+                    if(summaries.TryGetValue(_sections[i].Folder.Id,out var folder))
+                        _sections[i]=_sections[i] with {Folder=folder};
+            }
+            if(!sameIndex||!sameFolders||!sameCache)InvalidateVisual();
+        }
     }
 
     // Patch only decoded thumbnail locations, without resetting folder layout

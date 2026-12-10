@@ -188,7 +188,7 @@ public partial class MainWindow
         Grid.SetRowSpan(GpsMapHost, gps && (expanded || fullscreen) ? 3 : 1);
         if (_gpsBrowserReady && !_gpsGoogleWebsiteActive && _gpsBrowser is { IsDisposed: false } browser)
             browser.ExecuteScriptAsync("window.pcasaSetControlsInset?.(" + (gps && (expanded || fullscreen) ? "true" : "false") + ")");
-        GpsCoordinatesText.Visibility = GpsCopyButton.Visibility = GpsPasteButton.Visibility = gps
+        GpsCoordinatesText.Visibility = GpsCopyButton.Visibility = gps
             ? Visibility.Visible : Visibility.Collapsed;
         RefreshGpsPasteState();
 

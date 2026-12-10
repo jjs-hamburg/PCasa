@@ -68,6 +68,7 @@ public partial class MainWindow
     // Old queued Chromium messages cannot overwrite a newer viewport.
     private long _gpsCameraRevision = -1;
     private (double Lat, double Lon)? _gpsCurrentCoordinates;
+    private (double Lat, double Lon)? _gpsSelectionCoordinates;
 
     private IEnumerable<GpsMapProvider> AllGpsProviders()
         => BuiltInGpsProviders.Concat(_appearance.GpsProviders ?? []);
@@ -808,15 +809,10 @@ public partial class MainWindow
             // A filmstrip photo can have no GPS. Its focus must NEVER
             // inherit a previous picture's coordinates or Copy-GPS state.
             _gpsCurrentCoordinates = null;
-            GpsCoordinatesText.Text = UiLanguage.T("Keine GPS-Koordinaten für die Auswahl");
-            GpsCopyButton.IsEnabled = false;
             UpdateGpsGoogleButton();
             return;
         }
         _gpsCurrentCoordinates = (photo.Lat, photo.Lon);
-        GpsCoordinatesText.Text = UiLanguage.Format(
-            "{0:F6}°, {1:F6}°", photo.Lat, photo.Lon);
-        GpsCopyButton.IsEnabled = _selectedImageIds.Count == 1;
         UpdateGpsGoogleButton();
     }
 
@@ -865,6 +861,7 @@ public partial class MainWindow
         if (selectionChanged)
         {
             _gpsCurrentCoordinates = null;
+            _gpsSelectionCoordinates = null;
             GpsCopyButton.IsEnabled = false;
             GpsCoordinatesText.Text = selectedIds.Length > 1
                 ? UiLanguage.Format("GPS für {0:N0} ausgewählte Fotos wird gelesen …", selectedIds.Length)
@@ -888,6 +885,7 @@ public partial class MainWindow
             _gpsHighlightedImageId = null;
             _gpsSelectionCount = 0;
             _gpsCurrentCoordinates = null;
+            _gpsSelectionCoordinates = null;
             GpsCopyButton.IsEnabled = false;
             GpsRemoveButton.IsEnabled = false;
             GpsReplaceButton.IsEnabled = false;
@@ -992,31 +990,22 @@ public partial class MainWindow
                 ? (focused.Lat, focused.Lon)
                 : selectedGps.Length == 1
                     ? (selectedGps[0].Lat, selectedGps[0].Lon) : null;
-            GpsCopyButton.IsEnabled = _gpsCurrentCoordinates is not null &&
-                _selectedImageIds.Count == 1;
+            _gpsSelectionCoordinates=selectedIds.Length==1&&selectedGps.Length==1
+                ? (selectedGps[0].Lat,selectedGps[0].Lon):null;
+            GpsCopyButton.IsEnabled=_gpsSelectionCoordinates.HasValue;
             GpsRemoveButton.IsEnabled = selectedIds.Length > 0;
-            GpsReplaceButton.IsEnabled = selectedIds.Length > 0 &&
-                _gpsDraft.HasValue;
+            RefreshGpsPasteState();
             UpdateGpsFilmstripControls();
             UpdateGpsGoogleButton();
-            GpsCoordinatesText.Text = activeSourceFocus is not null &&
-                focused is not null
-                ? UiLanguage.Format("{0:F6}°, {1:F6}°", focused.Lat, focused.Lon)
-                : googleMultiSelection
-                ? UiLanguage.T("Mehrfachauswahl in PCasa-Fotokarte")
-                : selectedIds.Length > 1
-                    ? UiLanguage.Format("GPS: {0:N0} / {1:N0} ausgewählt · {2:N0} Positionen",
-                        selectedGps.Length, selectedIds.Length,
-                        selectedGps.Select(p => (p.Lat, p.Lon)).Distinct().Count())
-                : selectedIds.Length > 0 && selectedGps.Length == 0
-                    ? UiLanguage.T("Keine GPS-Koordinaten für die Auswahl")
-                : points.Count == 0
-                    ? UiLanguage.T("Keine GPS-Koordinaten für die Auswahl")
-                    : _gpsCurrentCoordinates is { } coordinate
-                        ? UiLanguage.Format("{0:F6}°, {1:F6}°",
-                            coordinate.Lat, coordinate.Lon)
-                        : UiLanguage.Format("Bilder mit GPS: {0:N0}",
-                            selectedGps.Length > 0 ? selectedGps.Length : points.Count);
+            var distinctCoordinates=selectedGps.Select(p=>(p.Lat,p.Lon)).Distinct().ToArray();
+            GpsCoordinatesText.Text=selectedIds.Length==0
+                ?UiLanguage.T("Keine Fotos ausgewählt")
+                :selectedGps.Length==0
+                    ?UiLanguage.T("Keine GPS-Koordinaten für die Auswahl")
+                    :selectedGps.Length==selectedIds.Length&&distinctCoordinates.Length==1
+                        ?UiLanguage.Format("{0:F6}°, {1:F6}°",distinctCoordinates[0].Lat,distinctCoordinates[0].Lon)
+                        :UiLanguage.Format("GPS: {0:N0} / {1:N0} ausgewählt · {2:N0} Positionen",
+                            selectedGps.Length,selectedIds.Length,distinctCoordinates.Length);
             if (_gpsGoogleWebsiteActive)
                 NavigateGoogleMapsToSelection();
             else if (selectionChanged || pointsChanged || sourceFocusChanged)
@@ -1300,7 +1289,7 @@ public partial class MainWindow
     private int _gpsCopyFeedbackRevision;
     private async void GpsCopy_Click(object sender, RoutedEventArgs e)
     {
-        if (_selectedImageIds.Count!=1||_gpsCurrentCoordinates is not { } p) return;
+        if (_selectedImageIds.Count!=1||_gpsSelectionCoordinates is not { } p) return;
         try
         {
             Clipboard.SetText(FormatGpsCoordinates(p.Lat,p.Lon));

@@ -73,7 +73,7 @@ public partial class MainWindow
         _gpsDraft = null;
         GpsDraftCoordinates.Text = string.Empty;
         GpsEditStatus.Text = string.Empty;
-        GpsReplaceButton.IsEnabled = false;
+        RefreshGpsPasteState();
         GpsPickPositionToggle.IsChecked = false;
         if (_gpsBrowserReady && !_gpsGoogleWebsiteActive &&
             _gpsBrowser is { IsDisposed: false } browser)
@@ -281,8 +281,8 @@ public partial class MainWindow
         _gpsDraft = (lat, lon);
         GpsDraftCoordinates.Text = UiLanguage.Format(
             "Neues GPS-Ziel: {0:F6}°, {1:F6}°", lat, lon);
-        GpsEditStatus.Text = UiLanguage.T("Position bereit – GPS ersetzen.");
-        GpsReplaceButton.IsEnabled = _selectedImageIds.Count > 0;
+        GpsEditStatus.Text = UiLanguage.T("Position bereit – GPS einsetzen.");
+        RefreshGpsPasteState();
         if (!_gpsBrowserReady || _gpsBrowser is null || _gpsGoogleWebsiteActive) return;
         _gpsBrowser.ExecuteScriptAsync("window.pcasaSetDraft?.(" +
             lat.ToString("R", CultureInfo.InvariantCulture) + "," +
@@ -290,8 +290,6 @@ public partial class MainWindow
             (recenter ? "true" : "false") + ")");
     }
 
-    private void GpsReplace_Click(object sender, RoutedEventArgs e)
-        => _ = CommitGpsEditAsync(GpsMetadataRepository.EditMode.Replace);
     private void GpsRemove_Click(object sender, RoutedEventArgs e)
         => _ = CommitGpsEditAsync(GpsMetadataRepository.EditMode.Remove);
 

@@ -3002,6 +3002,14 @@ internal static class Program
                 throw new Exception("Changed gallery width did not rebuild row geometry.");
             measureGallery.Invoke(surface, [new Size(layoutWidth, 600)]);
             Console.WriteLine("PASS: Gallery reuses exact geometry at unchanged width.");
+            var rowOffsetsProperty=sections[0]!.GetType().GetProperty("RowOffsets")!;
+            var originalOffsets=rowOffsetsProperty.GetValue(sections[0]);
+            var changedFolderCounts=groups.Select(group=>group with {ImageCount=group.ImageCount+1}).ToArray();
+            surface.SetData(synthetic,changedFolderCounts,pages);
+            if(sections.Count==0||!ReferenceEquals(originalOffsets,rowOffsetsProperty.GetValue(sections[0])))
+                throw new Exception("A folder count change invalidated unchanged gallery row geometry.");
+            surface.SetData(synthetic,groups,pages);
+            Console.WriteLine("PASS: Folder count publications keep the existing row geometry.");
             
             // A filter never invents an empty gallery section for the
             // selected tree folder. Folder selection remains independent.
@@ -3128,6 +3136,9 @@ internal static class Program
             var navOldDisplayed = navDisplayedField.GetValue(window);
             var navOldPoints = navPointsField.GetValue(window);
             var navOldTarget = navTargetField.GetValue(window);
+            var navIntentField=navType.GetField("_explicitGalleryFolderNavigationPending",navFlags)!;
+            var navComplete=navType.GetMethod("CompletePendingGalleryFolderNavigation",navFlags)!;
+            var navOldIntent=navIntentField.GetValue(window);
             var navOldPending = navPendingField.GetValue(window);
             var navOldFolder = navType.GetField(
                 "_activePhotoFolderId", navFlags)!.GetValue(window);
@@ -3136,6 +3147,22 @@ internal static class Program
                 navDisplayedField.SetValue(window,
                     synthetic.Select((entry, index) =>
                         entry with { HasGps = index == 0 }).ToArray());
+                // The latest requested folder is not in the old projection.
+                // A later catalog publication must consume the same intent
+                // without another user click or any remote source read.
+                var oldProjection=synthetic.Take(240).ToArray();
+                pages.SetIndex(oldProjection);
+                surface.SetData(oldProjection,groups,pages);
+                Flush(window);
+                navMarkMethod.Invoke(window,[(long?)200]);
+                if(navComplete.Invoke(window,null) is true||navIntentField.GetValue(window) is not true)
+                    throw new Exception("Missing folder projection discarded an explicit navigation intent.");
+                pages.SetIndex(synthetic);
+                surface.SetData(synthetic,groups,pages);
+                Flush(window);
+                if(navComplete.Invoke(window,null) is not true||navIntentField.GetValue(window) is true)
+                    throw new Exception("Latest projection failed to fulfil pending folder navigation.");
+                Flush(window);
                 var newFolderStart = surface.GetFolderOffset(200)
                     ?? throw new Exception("Synthetic destination folder missing.");
                 navMarkMethod.Invoke(window, [(long?)200]);
@@ -3209,6 +3236,7 @@ internal static class Program
                 navDisplayedField.SetValue(window, navOldDisplayed);
                 navPointsField.SetValue(window, navOldPoints);
                 navTargetField.SetValue(window, navOldTarget);
+                navIntentField.SetValue(window,navOldIntent);
                 navPendingField.SetValue(window, navOldPending);
                 navType.GetField("_activePhotoFolderId", navFlags)!
                     .SetValue(window, navOldFolder);
@@ -3826,15 +3854,16 @@ internal static class Program
                 ?? throw new Exception("Copy GPS icon missing next to coordinates.");
             var gpxEmpty = window.FindName("GpsGpxEmptyText") as TextBlock
                 ?? throw new Exception("GPX empty-folder message missing.");
-            var headerPaste=window.FindName("GpsPasteButton") as Button
-                ?? throw new Exception("Paste GPS icon missing next to coordinates.");
             if (gpsCoords.Parent is not Grid coordinateGroup ||
-                Grid.GetColumn(coordinateGroup) != 1 ||
+                coordinateGroup.Parent is not StackPanel selectionRow ||
+                !ReferenceEquals(selectionRow.Parent,gpsControls) ||
+                Grid.GetRow(selectionRow)!=0 ||
                 !coordinateGroup.Children.Contains(headerCopy) ||
-                !coordinateGroup.Children.Contains(headerPaste) ||
-                Grid.GetColumn(headerPaste)!=Grid.GetColumn(headerCopy)+1 ||
-                gpsControls.RowDefinitions.Count != 8 ||
-                Grid.GetRow(gpsActions) != 2 ||
+                Grid.GetColumn(headerCopy)!=Grid.GetColumn(gpsCoords)+1 ||
+                window.FindName("GpsPasteButton") is not null ||
+                gpsControls.RowDefinitions.Count != 7 ||
+                gpsActions.Parent is not Grid editRow ||
+                Grid.GetRow(editRow) != 2 || Grid.GetColumn(gpsActions)!=1 ||
                 gpsActions.Visibility != Visibility.Visible ||
                 gpsControls.HorizontalAlignment != HorizontalAlignment.Stretch ||
                 gpsHeader.HorizontalAlignment != HorizontalAlignment.Stretch ||
@@ -3879,7 +3908,7 @@ internal static class Program
                 !ToolTipService.GetShowOnDisabled(departureJump))
                 throw new Exception("GPS filmstrip actions or disabled-button tooltips are missing.");
             Console.WriteLine("PASS: GPS filmstrip actions and disabled-button explanations are present.");
-            Console.WriteLine("PASS: GPS edit/source/view grouping, responsive buttons and header coordinate copy.");
+            Console.WriteLine("PASS: GPS selection coordinates, unified apply action, compact edit/source/filter/map groups.");
 
 
             var tagButton = Descendants<Button>(window)

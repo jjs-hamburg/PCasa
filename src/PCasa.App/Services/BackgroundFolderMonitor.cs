@@ -175,7 +175,7 @@ public sealed class BackgroundFolderMonitor : IDisposable
             return;
         }
 
-        if(FolderTreeCopyService.IsStagingPath(path))return;
+        if(CatalogMediaFormats.IsInternalMetadataStagingPath(path)||FolderTreeCopyService.IsStagingPath(path))return;
         if (Directory.Exists(path))
         {
             if(!FolderScanner.IsInventoryDirectory(new DirectoryInfo(path)))return;
@@ -217,6 +217,7 @@ public sealed class BackgroundFolderMonitor : IDisposable
     // can still be a directory name: retain catalogued directory removals.
     public static bool IsRelevantRemoval(LocalDatabase database, long rootId, string path)
     {
+        if (CatalogMediaFormats.IsInternalMetadataStagingPath(path)) return false;
         if (CatalogMediaFormats.IsSupported(path)) return true;
         using var db = database.OpenConnection();
         using var cmd = db.CreateCommand();
@@ -247,7 +248,7 @@ public sealed class BackgroundFolderMonitor : IDisposable
         }
         // A native metadata writer may atomically replace the original.
         // Its temporary deletion is owned by the same durable package.
-        if (IsOwnMutation(path)||FolderTreeCopyService.IsStagingPath(path)) return;
+        if (CatalogMediaFormats.IsInternalMetadataStagingPath(path)||FolderTreeCopyService.IsStagingPath(path)||IsOwnMutation(path)) return;
         if (_database is not null && !CatalogMediaFormats.IsSupported(path)&&CatalogRenameService.IsPendingDirectoryMutation(_database,path))return;
         if (_database is not null && !IsRelevantRemoval(_database, state.Folder.Id, path)) return;
 
@@ -272,13 +273,15 @@ public sealed class BackgroundFolderMonitor : IDisposable
         }
         // Metadata writers may rename a temporary file over the original.
         // Neither half of that replacement is a new source task.
-        if (IsOwnMutation(e.FullPath)||FolderTreeCopyService.IsStagingPath(e.FullPath)||
+        if (CatalogMediaFormats.IsInternalMetadataStagingPath(e.FullPath)||
+            IsOwnMutation(e.FullPath)||FolderTreeCopyService.IsStagingPath(e.FullPath)||
             FolderTreeCopyService.IsStagingPath(e.OldFullPath)) return;
         if(_database is not null&&Directory.Exists(e.FullPath)&&
             CatalogRenameService.IsPendingDirectoryMutation(_database,e.OldFullPath,e.FullPath))return;
         // A receipt for the OLD name alone must not hide an external rename.
 
-        if (_database is null || IsRelevantRemoval(_database, state.Folder.Id, e.OldFullPath))
+        if (!CatalogMediaFormats.IsInternalMetadataStagingPath(e.OldFullPath)&&
+            (_database is null || IsRelevantRemoval(_database, state.Folder.Id, e.OldFullPath)))
             Raise(new BackgroundFolderChange(
                 state.Folder.Id,
                 e.OldFullPath,

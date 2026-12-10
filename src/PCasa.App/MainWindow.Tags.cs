@@ -360,6 +360,7 @@ public partial class MainWindow
             // The same image IDs can be displayed in normal filtering and
             // face review. Refresh the visibility mask even in that case.
             UpdateGalleryFolderVisibility();
+            CompletePendingGalleryFolderNavigation();
             return true;
         }
         var faceAnchor=preserveFaceAnchor?CaptureGalleryAnchor():null;
@@ -410,9 +411,12 @@ public partial class MainWindow
         BrowseScrollViewer.UpdateLayout();
         if (leavingSearch&&!_switchingWorkspaceMode)
         {
-            if (_tagSearchNavigation.End() is { } original)
-                RestoreTagSearchNavigation(original);
+            var original=_tagSearchNavigation.End();
+            if(!CompletePendingGalleryFolderNavigation()&&original is { } saved)
+                RestoreTagSearchNavigation(saved);
         }
+        else if (CompletePendingGalleryFolderNavigation())
+        { /* the latest pending explicit click owns the viewport */ }
         else if (explicitFilterNavigation&&navigationVersion==_explicitGalleryNavigationVersion&&
             RestoreSelectedFilterFolder(filterNavigation))
         { /* selection owns the destination */ }
@@ -446,7 +450,7 @@ public partial class MainWindow
 
     private void CaptureTagSearchRoot()
     {
-        if (FoldersTree?.SelectedItem is TreeViewItem item &&
+        if (SelectedGalleryNavigationTree?.SelectedItem is TreeViewItem item &&
             item.Tag is PCasa.App.Models.FolderTreeTag folder)
             _searchRootPath = folder.FullPath;
         else if (_activePhotoFolderId is long id)

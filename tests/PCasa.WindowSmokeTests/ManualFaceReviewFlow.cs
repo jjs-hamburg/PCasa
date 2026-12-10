@@ -303,6 +303,8 @@ internal static class ManualFaceReviewFlow
                 completion.SetResult();
                 if(CanClose(false)||!CanClose(true))
                     throw new Exception("Closing must require a successful final read of the completed request.");
+                done.Clear();
+                if(!CanClose(true))throw new Exception("A completed zero-face review must close without requiring a previous decision.");
                 completedField.SetValue(main,Task.FromCanceled(new CancellationToken(true)));
                 if(CanClose(true))throw new Exception("Cancelled analysis must not auto-close.");
             }

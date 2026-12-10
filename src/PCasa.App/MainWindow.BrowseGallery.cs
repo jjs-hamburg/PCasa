@@ -1225,18 +1225,22 @@ public partial class MainWindow
     private async Task RefreshRestoreBadgesAsync()
     {
         if (_restoreBadgeChecking || Dispatcher.HasShutdownStarted) return;
-        var options = UndoOptions.Load();
-        var archive = Path.Combine(options.DirectoryPath, "Versions");
-        DateTime stamp;
-        try { stamp = Directory.GetLastWriteTimeUtc(archive); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        { PCasaDiagnostics.Write("Undo.Badges", ex); return; }
-        if (stamp == _restoreArchiveStamp) return;
         _restoreBadgeChecking = true;
         try
         {
+            // The undo archive can reside on a disconnected network drive.
+            // Even probing its timestamp must never run on the WPF thread.
+            var snapshot = await Task.Run(() =>
+            {
+                var options = UndoOptions.Load();
+                var archive = Path.Combine(options.DirectoryPath, "Versions");
+                var stamp = Directory.GetLastWriteTimeUtc(archive);
+                return (Options:options,Stamp:stamp);
+            });
+            var stamp=snapshot.Stamp;
+            if(stamp==_restoreArchiveStamp||_shutdownStarted)return;
             var verifiedPaths = await Task.Run(() =>
-                new UndoHistoryService(options).GetVerifiedRestorablePaths(
+                new UndoHistoryService(snapshot.Options).GetVerifiedRestorablePaths(
                     CancellationToken.None));
             HashSet<long> ids = new();
             if (verifiedPaths.Count > 0)
@@ -1679,12 +1683,11 @@ public partial class MainWindow
         }
         var resolutionMs = System.Diagnostics.Stopwatch
             .GetElapsedTime(clickStarted).TotalMilliseconds;
-        if (destinationId is null || resolutionMs > 150)
-            PCasaDiagnostics.WriteMessage("Gallery.FolderClick",
-                $"path={tag.FullPath}; selected={destinationId?.ToString() ?? "none"}; " +
-                $"catalogFolders={_photoFolders.Count}; " +
-                $"visiblePhotos={_displayedBrowseIndex.Count}; " +
-                $"resolveMs={resolutionMs:F0}");
+        PCasaDiagnostics.WriteMessage("Gallery.FolderClick",
+            $"path={tag.FullPath}; selected={destinationId?.ToString() ?? "none"}; " +
+            $"catalogFolders={_photoFolders.Count}; " +
+            $"visiblePhotos={_displayedBrowseIndex.Count}; " +
+            $"resolveMs={resolutionMs:F0}");
 
         // Inversion is a folder-local toggle, never a global permanent
         // selection mode. Reset its visual state on a tree-folder change,
@@ -1722,7 +1725,9 @@ public partial class MainWindow
         if (_searchWithinTree && !string.IsNullOrWhiteSpace(TagSearchBox?.Text))
         {
             CaptureTagSearchRoot();
-            try { await ApplyTagFilterAsync(scrollToTop: true); }
+            var navigationVersion = _explicitGalleryNavigationVersion;
+            bool applied;
+            try { applied=await ApplyTagFilterAsync(scrollToTop: true); }
             catch (OperationCanceledException) { return; }
             catch (Exception ex)
             {
@@ -1733,13 +1738,8 @@ public partial class MainWindow
             // Folder-scoped search also accepts a parent or drive node.
             // Search results already contain the chosen subtree; never
             // start a second catalog scan merely to navigate it.
-            if (destinationId is long filteredId)
-            {
-                if (BrowseSurface.GetFolderOffset(filteredId) is double filteredTop)
-                    ScrollToExplicitGalleryFolder(filteredId, filteredTop);
-                else
-                    TryNavigateToFilteredEmptyFolder(filteredId);
-            }
+            if (applied&&navigationVersion == _explicitGalleryNavigationVersion)
+                CompletePendingGalleryFolderNavigation();
             return;
         }
 
@@ -1829,6 +1829,7 @@ public partial class MainWindow
             var visibleId=visibleIds.FirstOrDefault(within.Contains);
             if(visibleId==0)return;
             photoFolderId=visibleId;_activePhotoFolderId=visibleId;
+            _explicitGalleryFolderTargetId=visibleId;
             offset=BrowseSurface.GetFolderOffset(visibleId);
         }
 
@@ -1879,12 +1880,7 @@ public partial class MainWindow
                     folder.LocalPath, selectedTag.FullPath)))
             return;
 
-        if (BrowseSurface.GetFolderOffset(photoFolderId) is double fresh)
-        {
-            ScrollToExplicitGalleryFolder(photoFolderId, fresh);
-            UpdateActiveFolderDisplay(photoFolderId,
-                updateTreeSelection: false);
-        }
+        CompletePendingGalleryFolderNavigation();
     }
 
     private bool TryNavigateToFilteredEmptyFolder(long photoFolderId)
@@ -1904,6 +1900,12 @@ public partial class MainWindow
         EmptyPanel.Visibility = !_viewerOpen && !_peopleWorkspace && !EmptyFaceReview && _displayedBrowseIndex.Count == 0
             ? Visibility.Visible : Visibility.Collapsed;
         _activePhotoFolderId=photoFolderId;
+        if(_explicitGalleryFolderTargetId==photoFolderId&&_explicitGalleryFolderNavigationPending)
+        {
+            _explicitGalleryFolderNavigationPending=false;
+            PCasaDiagnostics.WriteMessage("Gallery.FolderNavigation",
+                $"Version={_explicitGalleryNavigationVersion}; Folder={photoFolderId}; Result=NoFilterMatches");
+        }
         UpdateActiveFolderDisplay(photoFolderId, updateTreeSelection:false);
         return true;
     }
@@ -1977,8 +1979,8 @@ public partial class MainWindow
                 ShowScannedPhotoFolder(new ScanProgress(0, 0, 0, 0, null,
                     DiscoveredPhotoFolderId: folder.Id,
                     DiscoveredPhotoFolderPath: folder.LocalPath));
-            await ApplyTagFilterAsync();
-            if (navigationVersion != _explicitGalleryNavigationVersion)
+            var applied=await ApplyTagFilterAsync();
+            if (!applied||navigationVersion != _explicitGalleryNavigationVersion)
                 return false;
             BrowseScrollViewer.UpdateLayout();
             PCasaDiagnostics.WriteMessage("Gallery.ClickedFolderProjection",
@@ -2028,7 +2030,9 @@ public partial class MainWindow
         // A filtered search list and a sidebar resize must not change
         // the user's folder-tree focus. They change gallery geometry,
         // not the selected source folder.
-        if (e.VerticalChange == 0 || _pendingGalleryAnchor is not null ||
+        if (e.VerticalChange == 0 || e.ExtentHeightChange != 0 ||
+            e.ViewportHeightChange != 0 || _explicitGalleryFolderNavigationPending ||
+            _pendingGalleryAnchor is not null ||
             _restoringGalleryLayoutAnchor || PublishingFilterNavigation)
         {
             return;
@@ -2248,6 +2252,7 @@ public partial class MainWindow
         {
             // Old coordinates must not be actionable for a new selection.
             _gpsCurrentCoordinates=null;
+            _gpsSelectionCoordinates=null;
             GpsCopyButton.IsEnabled=false;
         }
         try

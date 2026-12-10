@@ -1317,5 +1317,13 @@
   "Verbleibenden Auftrag verwerfen?": "Discard remaining work?",
   "Altauftrag: Nicht eindeutig zugehörige Gesichtsdaten bleiben erhalten.": "Legacy request: face data without provable ownership is preserved.",
   "Auftrag konnte nicht verworfen werden.": "Could not discard request.",
-  "{0:N0}/{1:N0} Bilder · ?/{2:N0} Gesichter (gesamt/offen)": "{0:N0}/{1:N0} photos · ?/{2:N0} faces (total/open)"
+  "{0:N0}/{1:N0} Bilder · ?/{2:N0} Gesichter (gesamt/offen)": "{0:N0}/{1:N0} photos · ?/{2:N0} faces (total/open)",
+  "GPS-Koordinaten Selektion": "Selection GPS coordinates",
+  "Einsetzen": "Apply",
+  "Aus Bildern": "From photos",
+  "Aus GPX-Datei": "From GPX file",
+  "Bildfilter": "Photo filter",
+  "Im Kartenausschnitt": "In map view",
+  "Kartenanbieter": "Map provider",
+  "Position bereit – GPS einsetzen.": "Location ready – apply GPS."
 }
