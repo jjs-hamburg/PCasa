@@ -845,38 +845,7 @@ public sealed class CatalogScanSession : IDisposable
     {
         ThrowIfDisposed();
         EnsureTransaction();
-        using var cmd = _connection.CreateCommand();
-        cmd.Transaction = _transaction;
-        cmd.CommandText = """
-            INSERT INTO image_exif(image_id, source_modified_utc_ticks, source_file_size,
-                exif_json, camera_make, camera_model, date_time_original,
-                gps_latitude, gps_longitude, gps_altitude)
-            SELECT id, $ticks, $size, $json, $make, $model, $date,
-                $lat, $lon, $alt FROM images
-            WHERE canonical_path = $path AND modified_utc_ticks = $ticks
-                  AND file_size = $size
-            ON CONFLICT(image_id) DO UPDATE SET
-                source_modified_utc_ticks = excluded.source_modified_utc_ticks,
-                source_file_size = excluded.source_file_size,
-                exif_json = excluded.exif_json,
-                camera_make = excluded.camera_make,
-                camera_model = excluded.camera_model,
-                date_time_original = excluded.date_time_original,
-                gps_latitude = excluded.gps_latitude,
-                gps_longitude = excluded.gps_longitude,
-                gps_altitude = excluded.gps_altitude;
-            """;
-        cmd.Parameters.AddWithValue("$path", canonicalPath);
-        cmd.Parameters.AddWithValue("$ticks", ticks);
-        cmd.Parameters.AddWithValue("$size", size);
-        cmd.Parameters.AddWithValue("$json", exif.Json);
-        cmd.Parameters.AddWithValue("$make", (object?)exif.CameraMake ?? DBNull.Value);
-        cmd.Parameters.AddWithValue("$model", (object?)exif.CameraModel ?? DBNull.Value);
-        cmd.Parameters.AddWithValue("$date", (object?)exif.DateTimeOriginal ?? DBNull.Value);
-        cmd.Parameters.AddWithValue("$lat", (object?)exif.GpsLatitude ?? DBNull.Value);
-        cmd.Parameters.AddWithValue("$lon", (object?)exif.GpsLongitude ?? DBNull.Value);
-        cmd.Parameters.AddWithValue("$alt", (object?)exif.GpsAltitude ?? DBNull.Value);
-        cmd.ExecuteNonQuery();
+        MetadataCatalogRevision.PublishImportedExif(_connection,_transaction,canonicalPath,ticks,size,exif);
         RegisterWrite();
     }
 

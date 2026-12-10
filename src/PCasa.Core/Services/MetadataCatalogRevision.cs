@@ -50,12 +50,24 @@ internal static class MetadataCatalogRevision
 
     internal static void PublishExif(SqliteConnection db,SqliteTransaction tx,
         long imageId,FileInfo after,ImageExifData verified,string? captureDate)
+        => PublishExifCore(db,tx,imageId,null,after.LastWriteTimeUtc.Ticks,after.Length,verified,captureDate);
+
+    internal static void PublishImportedExif(SqliteConnection db,SqliteTransaction? tx,
+        string canonicalPath,long ticks,long size,ImageExifData verified)
+        => PublishExifCore(db,tx,null,canonicalPath,ticks,size,verified,verified.DateTimeOriginal);
+
+    // One authoritative EXIF projection, with the appropriate identity
+    // selector and revision guard. Callers still own transaction lifetime.
+    private static void PublishExifCore(SqliteConnection db,SqliteTransaction? tx,
+        long? imageId,string? canonicalPath,long ticks,long size,ImageExifData verified,string? captureDate)
     {
         using var cmd=db.CreateCommand();cmd.Transaction=tx;
-        cmd.CommandText="""
+        var identity=canonicalPath is null?"id=$id":"canonical_path=$path";
+        cmd.CommandText=$"""
             INSERT INTO image_exif(image_id,source_modified_utc_ticks,source_file_size,
                 exif_json,camera_make,camera_model,date_time_original,gps_latitude,gps_longitude,gps_altitude)
-            VALUES($id,$ticks,$size,$json,$make,$model,$date,$lat,$lon,$alt)
+            SELECT id,$ticks,$size,$json,$make,$model,$date,$lat,$lon,$alt FROM images
+            WHERE {identity} AND modified_utc_ticks=$ticks AND file_size=$size
             ON CONFLICT(image_id) DO UPDATE SET
                 source_modified_utc_ticks=excluded.source_modified_utc_ticks,
                 source_file_size=excluded.source_file_size,
@@ -64,9 +76,10 @@ internal static class MetadataCatalogRevision
                 date_time_original=excluded.date_time_original,gps_latitude=excluded.gps_latitude,
                 gps_longitude=excluded.gps_longitude,gps_altitude=excluded.gps_altitude;
             """;
-        cmd.Parameters.AddWithValue("$id",imageId);
-        cmd.Parameters.AddWithValue("$ticks",after.LastWriteTimeUtc.Ticks);
-        cmd.Parameters.AddWithValue("$size",after.Length);
+        if(canonicalPath is null)cmd.Parameters.AddWithValue("$id",imageId!.Value);
+        else cmd.Parameters.AddWithValue("$path",canonicalPath);
+        cmd.Parameters.AddWithValue("$ticks",ticks);
+        cmd.Parameters.AddWithValue("$size",size);
         cmd.Parameters.AddWithValue("$json",verified.Json);
         cmd.Parameters.AddWithValue("$make",(object?)verified.CameraMake??DBNull.Value);
         cmd.Parameters.AddWithValue("$model",(object?)verified.CameraModel??DBNull.Value);
@@ -74,7 +87,9 @@ internal static class MetadataCatalogRevision
         cmd.Parameters.AddWithValue("$lat",(object?)verified.GpsLatitude??DBNull.Value);
         cmd.Parameters.AddWithValue("$lon",(object?)verified.GpsLongitude??DBNull.Value);
         cmd.Parameters.AddWithValue("$alt",(object?)verified.GpsAltitude??DBNull.Value);
-        cmd.ExecuteNonQuery();
+        var published=cmd.ExecuteNonQuery();
+        if(imageId.HasValue&&published!=1)
+            throw new IOException("EXIF-Katalogrevision wurde gleichzeitig verändert.");
     }
 
     internal static void RecordVerifiedWrite(SqliteConnection db,SqliteTransaction tx,

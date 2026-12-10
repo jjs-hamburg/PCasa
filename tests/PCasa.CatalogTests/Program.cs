@@ -267,6 +267,8 @@ internal static class Program
             MpfStagedWriterPreservesBothImages, failures);
         Run("MPF reconstruction changes only two proven index fields and refuses ambiguity",
             MpfIndexRepairRegression, failures);
+        Run("Original write policy parks verified integrity failures without repeating native edits", OriginalWriteFailurePolicyRegression, failures);
+        Run("Common EXIF publication rejects stale imported and edited revisions", SharedExifPublicationRegression, failures);
         Run("Adaptive Tag/GPS timeouts track real throughput per source without probes",
             AdaptiveMetadataWriteTimeoutIsolatedAndBounded, failures);
         Run("Explorer gallery selection: ctrl, shift range and live review Ctrl+A", GalleryExplorerSelection, failures);
@@ -7071,6 +7073,99 @@ internal static class Program
             @"\\test-server\photos\photo.jpg");
         if (!uncKey.StartsWith("SMB:", StringComparison.Ordinal))
             throw new Exception("UNC source was not classified as SMB.");
+    }
+
+    private static void OriginalWriteFailurePolicyRegression()
+    {
+        using var sandbox=new Sandbox();
+        var (db,_,_)=sandbox.Prepare();
+        var path=Path.Combine(sandbox.Images,"invalid-container.jpg");
+        var bytes=new byte[]{1,2,3,4,5,6,7,8};
+        File.WriteAllBytes(path,bytes);
+        var token=CancellationToken.None;
+        int probes=0,nativeCalls=0;
+        var gate=new SourceAvailabilityGate(_=>{probes++;return true;});
+        using var session=new ExifToolKeywordWriter.Session();
+        Exception? integrity=null;
+        try
+        {
+            MetadataFileWriter.Write(path,Array.Empty<string>(),session,
+                (_,_,_)=>nativeCalls++,token,true,true);
+            throw new Exception("Invalid container reached publication.");
+        }
+        catch(MetadataIntegrityException ex)
+        {
+            integrity=ex;
+            if(!ex.Message.StartsWith("Original container validation:",StringComparison.Ordinal)||
+               ex.InnerException is not InvalidDataException)
+                throw new Exception("Integrity failure lost the actual validation phase or cause.");
+        }
+        if(nativeCalls!=0||!File.ReadAllBytes(path).SequenceEqual(bytes)||
+            Directory.EnumerateFiles(sandbox.Images).Count()!=1)
+            throw new Exception("Rejected container touched original or leaked stage files.");
+        if(OriginalWriteFailurePolicy.Classify(integrity!,path,gate,token).Disposition!=OriginalWriteDisposition.Park||
+            OriginalWriteFailurePolicy.Classify(new ExifToolStructuralException("bad IFD"),path,gate,token).Disposition!=OriginalWriteDisposition.Park||
+            OriginalWriteFailurePolicy.Classify(new NotSupportedException(),path,gate,token).Disposition!=OriginalWriteDisposition.Park||probes!=0)
+            throw new Exception("Deterministic failures were retried or triggered source probes.");
+        if(OriginalWriteFailurePolicy.Classify(new IOException("sharing violation"),path,gate,token).Disposition!=OriginalWriteDisposition.Retry||
+            OriginalWriteFailurePolicy.Classify(new OperationCanceledException(),path,gate,token).Disposition!=OriginalWriteDisposition.Retry||
+            OriginalWriteFailurePolicy.Classify(new IOException("SMB disconnected",unchecked((int)0x80070040)),path,gate,token).Disposition!=OriginalWriteDisposition.DeferSource)
+            throw new Exception("Transient error or native timeout was misclassified.");
+        var absent=Path.Combine(sandbox.Images,"absent.jpg");
+        var missing=OriginalWriteFailurePolicy.Classify(new FileNotFoundException(),absent,gate,token);
+        if(missing.Disposition!=OriginalWriteDisposition.Park||missing.Error is not MissingOriginalWriteException||
+            OriginalWriteFailurePolicy.Classify(new FileNotFoundException(),path,gate,token).Disposition!=OriginalWriteDisposition.Retry||
+            OriginalWriteFailurePolicy.Classify(new IOException(),path,new SourceAvailabilityGate(_=>false),token).Disposition!=OriginalWriteDisposition.DeferSource)
+            throw new Exception("Missing original, missing helper and offline source were not distinguished.");
+        var ledger=new OriginalWriteFailureRepository(db);
+        if(ledger.RecordFailure(OriginalWriteFailureRepository.Tags,"tags:integrity-test",99999,integrity!)!=OriginalWriteFailureRepository.MaximumAttempts||
+            !ledger.IsParked(OriginalWriteFailureRepository.Tags,99999)||
+            ledger.Unresolved().Single(e=>e.ImageId==99999).AttemptDisplay!="—")
+            throw new Exception("Integrity failure was not parked and displayed as permanent on first attempt.");
+        var ordinary=Path.Combine(sandbox.Images,"ordinary.jpg");
+        WriteJpeg(ordinary);
+        if(MetadataFileWriter.RequiresStaging(ordinary,false,token)||
+           !MetadataFileWriter.RequiresStaging(ordinary,true,token)||
+           !MetadataFileWriter.RequiresStaging(path,false,token)||
+           !MetadataFileWriter.RequiresStaging(@"\\server\photos\test.jpg",false,token)||
+           MetadataFileWriter.RequiresStaging(@"\\server\photos\test.tiff",true,token))
+            throw new Exception("Transport consolidation changed existing format/source routing.");
+    }
+
+    private static void SharedExifPublicationRegression()
+    {
+        using var sandbox=new Sandbox();
+        var (db,root,scanner)=sandbox.Prepare();
+        var path=Path.Combine(sandbox.Images,"shared-exif.jpg");
+        WriteJpeg(path);
+        scanner.ScanFile(root,path);
+        using var conn=db.OpenConnection();using var tx=conn.BeginTransaction();
+        long id,ticks,size;string canonical;
+        using(var select=conn.CreateCommand())
+        {
+            select.Transaction=tx;
+            select.CommandText="SELECT id,canonical_path,modified_utc_ticks,file_size FROM images WHERE local_path=$path";
+            select.Parameters.AddWithValue("$path",path);
+            using var row=select.ExecuteReader();
+            if(!row.Read())throw new Exception("EXIF test image not imported.");
+            id=row.GetInt64(0);canonical=row.GetString(1);ticks=row.GetInt64(2);size=row.GetInt64(3);
+        }
+        var original=ReadMake();
+        var proof=new ImageExifData("{}","PCasa-Test","Test","2020:01:02 03:04:05",53.5,10.25,null);
+        MetadataCatalogRevision.PublishImportedExif(conn,tx,canonical,ticks,size+1,proof);
+        if(!Equals(ReadMake(),original))throw new Exception("Stale import replaced current EXIF.");
+        MetadataCatalogRevision.PublishImportedExif(conn,tx,canonical,ticks,size,proof);
+        if(!Equals(ReadMake(),"PCasa-Test"))throw new Exception("Matching imported revision did not publish EXIF.");
+        MetadataCatalogRevision.PublishExif(conn,tx,id,new FileInfo(path),proof with {CameraMake="PCasa-Edit"},"2021:01:02 03:04:05");
+        if(!Equals(ReadMake(),"PCasa-Edit"))throw new Exception("Edited revision did not use shared EXIF publication.");
+        tx.Rollback();
+        object? ReadMake()
+        {
+            using var cmd=conn.CreateCommand();cmd.Transaction=tx;
+            cmd.CommandText="SELECT camera_make FROM image_exif WHERE image_id=$id";
+            cmd.Parameters.AddWithValue("$id",id);
+            return cmd.ExecuteScalar();
+        }
     }
 
     private static void MpfIndexRepairRegression()

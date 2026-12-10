@@ -404,34 +404,11 @@ public static class ExifToolKeywordWriter
         {
             LastVerifiedExif = null;
             LastMetadataHash = null;
-            bool capture=CaptureMetadataHash&&!commands.Any(c=>c.StartsWith("-IFD0:Orientation",StringComparison.Ordinal))&&
-                !VideoFormats.IsVideo(imagePath);
-            var extension=Path.GetExtension(imagePath).ToLowerInvariant();
-            // The SMB copy already provides the signature: do not make a
-            // separate NAS round trip. Ordinary local JPEGs keep their native
-            // path; MPF JPEGs, PNGs and mismatched containers use verified staging.
-            bool staged=false;
-            if(extension is ".jpg" or ".jpeg" or ".png" or ".gif")
-            {
-                staged=ForceStagedJpegWrites||(extension is ".png" or ".gif")||
-                    AdaptiveMetadataWriteTimeout.SourceKey(imagePath).StartsWith("SMB:",StringComparison.Ordinal);
-                if(!staged)
-                    staged=MetadataFileWriter.ImageContainer(imagePath)!=".jpg" ||
-                        JpegMpfIndexRepair.HasMpf(imagePath,cancellationToken);
-            }
-            if (staged)
-            {
-                LastVerifiedExif = MetadataFileWriter.WriteStagedJpeg(imagePath, commands,
-                    this, (local, verifiedCommands) => ExecuteNativeMetadataEdit(local, verifiedCommands, cancellationToken),
-                    cancellationToken,capture,out var proof);
-                LastMetadataHash=proof;
-                return;
-            }
-            var before=capture?OriginalFileMutationReceipts.HashFile(imagePath,cancellationToken):null;
-            ExecuteNativeMetadataEdit(imagePath, commands, cancellationToken, knownSourceLengthBytes);
-            if(before is not null)
-                LastMetadataHash=new OriginalFileMutationReceipts.MetadataHashProof(imagePath,before,
-                    OriginalFileMutationReceipts.HashFile(imagePath,CancellationToken.None));
+            var result=MetadataFileWriter.Write(imagePath,commands,this,
+                (path,actualCommands,length)=>ExecuteNativeMetadataEdit(path,actualCommands,cancellationToken,length),
+                cancellationToken,CaptureMetadataHash,ForceStagedJpegWrites,knownSourceLengthBytes);
+            LastVerifiedExif=result.VerifiedExif;
+            LastMetadataHash=result.Proof;
         }
 
         private void ExecuteNativeMetadataEdit(string imagePath,

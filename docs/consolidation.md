@@ -1,4 +1,4 @@
-# Konsolidierung ab Alpha.154 (Stand Alpha.155)
+# Konsolidierung ab Alpha.154 (Stand Alpha.156)
 
 Eine Verantwortung, eine führende Implementierung, ein verbindliches Regelwerk. Kein neuer globaler Lock, kein universeller Dienst.
 
@@ -7,7 +7,9 @@ Eine Verantwortung, eine führende Implementierung, ein verbindliches Regelwerk.
 | Vollständiger Datei-SHA-256 und verifizierte Metadaten-Hashtransition | ContentHashService, benutzt von Import/Snapshot, Metadaten, Galerie-/Ordnertransfer, dauerhaftem Publizieren und Undo. Die Katalogtransaktion bleibt atomar; formatbezogene und Pixel-Prüfsummen sind eigenständige Nachweise. |
 | Interne Metadaten-Arbeitsdateien | CatalogMediaFormats: exaktes reserviertes GUID-Muster, Ablehnung bei Auftragsannahme und revisionssichere Bereinigung historischer automatischer Aufträge. |
 | Automatischer Datei- und Löschabgleich | Gemeinsames Ordnerpaket, vorhandene persistente Einzelrevisionen als Mitglieder. Alte echte Löschaufträge bleiben erhalten. |
-| Katalogpublikation von Metadaten | MetadataCatalogRevision: gemeinsamer, revisionsgesicherter Dateistempel, EXIF-Publikation bzw. EXIF-Stempel und bestätigter Schreibnachweis für Tags, GPS und Aufnahmedatum. |
+| Katalogpublikation von Metadaten | MetadataCatalogRevision: gemeinsamer, revisionsgesicherter Dateistempel, EXIF-Publikation bzw. EXIF-Stempel und bestätigter Schreibnachweis für Tags, GPS und Aufnahmedatum; gemeinsame EXIF-Publikation auch beim Import, mit unverändertem Revisionsschutz. |
+| Metadaten-Transport | MetadataFileWriter besitzt die gemeinsame Transportentscheidung und SHA-256-Nachweisbildung; ExifTool-Session führt nur den nativen Edit aus. Bestehende Format-/SMB-Abgrenzung unverändert. |
+| Original-Schreibfehler | OriginalWriteFailurePolicy: nachgewiesene Struktur-/Integritätsfehler sofort parken, bestätigte Originalabwesenheit gesondert behandeln, Quellenfehler ohne Versuchszähler zurückstellen, sonst begrenzt erneut versuchen. Fehlerledger und Scheduler behalten ihre getrennten Zuständigkeiten. Keine automatische Reaktivierung alter Schreibfehler. |
 | Dateirevision | SourceRevisionPolicy: identische Größen-/Zeitstempelregeln für Inventur und Scanner; explizite historische Ausnahme für Decoderfehler. |
 | Automatische Altaufträge | Pro Pfad gemeinsam ausgewertete Änderungs-/Löschmeldungen, atomare revisionssichere Quittierung, unveränderte Dateien über den bestehenden Scanner-Schnellpfad, aggregierte Diagnose Automatic.PackageReconcile. Keine pauschale Löschung unbekannter Aufträge. |
 | Auswahlmodell | GallerySelection verwaltet optional mitwachsende Gesamtauswahl in der Gesichtsprüfung, normale Galerie-Auswahl bleibt Momentaufnahme. |
@@ -19,4 +21,4 @@ Manuelle Auftragsidentitäten, Schreibfehler, MPF-Schutz, Transaktions-/Generati
 
 ## Weiterer Inventur- und Konsolidierungsumfang
 
-Direkter gegenüber abgesichertem Metadaten-Schreibpfad (Formatprüfung und Leistungs-/Sicherheitsvergleich noch offen), weitere Katalogpublikationen, übrige Dateizugriffe und Cache-Entscheidungen, GUI-Auswahl/Befehle/Filter/Vorschauen sowie Personen-/Gesichtsdienste. Alte Implementierungen erst nach nachgewiesener Aufruf- und Testabdeckung entfernen. Dieser Stand umfasst zwei abgrenzbare Konsolidierungsstufen, keine vollständige Refaktorierung der Anwendung.
+Direkter gegenüber abgesichertem Metadaten-Schreibpfad (Entscheidung zentralisiert, Format- und Leistungs-/Sicherheitsvergleich noch offen), weitere Katalogpublikationen, übrige Dateizugriffe und Cache-Entscheidungen, GUI-Auswahl/Befehle/Filter/Vorschauen sowie Personen-/Gesichtsdienste. Alte Implementierungen erst nach nachgewiesener Aufruf- und Testabdeckung entfernen. Dieser Stand umfasst drei abgrenzbare Konsolidierungsstufen, keine vollständige Refaktorierung der Anwendung.

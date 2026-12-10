@@ -8,14 +8,52 @@ using System.Text.Json.Nodes;
 namespace PCasa.App.Services;
 
 /// <summary>
-/// Common transport for lossless JPEG metadata updates on SMB. Native writes
-/// are completed on local scratch; semantic and JPEG integrity checks happen
-/// before publishing. No Undo, no sidecar and no retry through a weaker path.
+/// Common metadata transport and whole-file receipt policy. Protected formats
+/// use local scratch with semantic and container integrity checks before
+/// publication; native-only formats keep their established transport.
 /// </summary>
 internal static class MetadataFileWriter
 {
     private sealed record Picture(byte[] Tail, string[] ProtectedApp, string[] MpfEntries);
     private static long _samples;
+
+    internal sealed record WriteResult(ImageExifData? VerifiedExif,
+        OriginalFileMutationReceipts.MetadataHashProof? Proof);
+
+    // All native metadata commands enter this one transport/receipt policy.
+    // The existing format-specific security boundaries are intentionally
+    // unchanged. A staged failure must NEVER fall back to a direct write.
+    internal static WriteResult Write(string path,IReadOnlyList<string> commands,
+        ExifToolKeywordWriter.Session session,Action<string,IReadOnlyList<string>,long?> nativeEdit,
+        CancellationToken token,bool captureHash,bool forceStaged,long? knownSourceLengthBytes=null)
+    {
+        token.ThrowIfCancellationRequested();
+        bool capture=captureHash&&!commands.Any(c=>c.StartsWith("-IFD0:Orientation",StringComparison.Ordinal))&&
+            !VideoFormats.IsVideo(path);
+        if(RequiresStaging(path,forceStaged,token))
+        {
+            var verified=WriteStagedJpeg(path,commands,session,(local,actual)=>nativeEdit(local,actual,null),
+                token,capture,out var proof);
+            return new WriteResult(verified,proof);
+        }
+        var before=capture?ContentHashService.HashFile(path,token):null;
+        nativeEdit(path,commands,knownSourceLengthBytes);
+        // Native mutation completed: do not yield before producing its proof.
+        return new WriteResult(null,before is null?null:
+            new OriginalFileMutationReceipts.MetadataHashProof(path,before,
+                ContentHashService.HashFile(path,CancellationToken.None)));
+    }
+
+    internal static bool RequiresStaging(string path,bool forceStaged,CancellationToken token)
+    {
+        var ext=Path.GetExtension(path).ToLowerInvariant();
+        if(ext is not (".jpg" or ".jpeg" or ".png" or ".gif"))return false;
+        // The SMB copy already supplies the signature, so no additional NAS
+        // read merely to decide which transport is used.
+        return forceStaged||ext is ".png" or ".gif"||
+            AdaptiveMetadataWriteTimeout.SourceKey(path).StartsWith("SMB:",StringComparison.Ordinal)||
+            ImageContainer(path)!=".jpg"||JpegMpfIndexRepair.HasMpf(path,token);
+    }
 
     // Recognize the container, not the filename. A .jpg can contain PNG
     // data, and ExifTool must receive a correctly suffixed local candidate.
@@ -164,10 +202,12 @@ internal static class MetadataFileWriter
         var stage = Path.Combine(Path.GetDirectoryName(source)!, ".pcasa-metadata-" + Guid.NewGuid().ToString("N") + Path.GetExtension(source));
         var timer = Stopwatch.StartNew();
         long download = 0, native = 0, validation = 0, upload = 0, transport = 0;
+        string? validationPhase=null;
         try
         {
             var beforeHash=Copy(source, local, captureHash, token, size);
             download = timer.ElapsedMilliseconds;
+            validationPhase="Original container validation";
             string format=ImageContainer(local)??throw new InvalidDataException("Unsupported actual JPEG/PNG/GIF container.");
             if(!Path.GetExtension(local).Equals(format,StringComparison.OrdinalIgnoreCase)&&
                 !(format==".jpg"&&Path.GetExtension(local).Equals(".jpeg",StringComparison.OrdinalIgnoreCase)))
@@ -187,6 +227,7 @@ internal static class MetadataFileWriter
             var beforePicture=format==".jpg"?Inspect(local):null;
             var beforePng=format==".png"?InspectPng(local,token):null;
             var beforeGif=format==".gif"?InspectGif(local,token):null;
+            validationPhase=null;
             using var readerLease = MetadataWriteScope.RentReader();
             var reader = readerLease.Value;
             var before = reader.Read(local, token);
@@ -205,6 +246,7 @@ internal static class MetadataFileWriter
             native = timer.ElapsedMilliseconds - download;
             var after = reader.Read(local, token);
             var afterTags = session.ReadSnapshot(local, token);
+            validationPhase="Edited candidate validation";
             if(beforePicture is not null)
             {
                 // Never repair the native result: it must already be valid.
@@ -223,6 +265,7 @@ internal static class MetadataFileWriter
             else if(beforeGif is null||!beforeGif.SequenceEqual(InspectGif(local,token)))
                 throw new InvalidDataException("GIF frames or protected blocks changed.");
             Verify(commands, before, after, beforeTags, afterTags);
+            validationPhase=null;
             validation = timer.ElapsedMilliseconds - download - native;
             token.ThrowIfCancellationRequested();
             var candidateHash=Copy(local, stage, true, token, new FileInfo(local).Length)!;
@@ -262,6 +305,11 @@ internal static class MetadataFileWriter
             if(beforeHash is not null)
                 proof=new OriginalFileMutationReceipts.MetadataHashProof(source,beforeHash,candidateHash);
             return verified;
+        }
+        catch(Exception ex) when(validationPhase is not null &&
+            ex is InvalidDataException or EndOfStreamException)
+        {
+            throw new MetadataIntegrityException(validationPhase,ex);
         }
         finally
         {

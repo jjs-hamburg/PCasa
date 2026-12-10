@@ -63,15 +63,14 @@ public partial class MainWindow
             }
             // This is the root availability gate, not an individual-file
             // probe loop. A disconnected share does not consume 3 attempts.
-            if (!string.IsNullOrWhiteSpace(path) &&
-                (ex is IOException or UnauthorizedAccessException) && ex is not ExifToolStructuralException &&
-                !_scheduler.SourceAvailability.CheckAfterSourceError(path, token))
+            var decision=OriginalWriteFailurePolicy.Classify(ex,path,_scheduler.SourceAvailability,token);
+            if(decision.Disposition==OriginalWriteDisposition.DeferSource)
                 throw new DurablePackageRetryException(
-                    "Original-Quelle vorübergehend offline: " +
-                    SourceAvailabilityGate.RootOf(path));
-            var attempt = errors.RecordFailure(kind, packageKey, imageId, ex,
-                permanent: ex is NotSupportedException or ExifToolStructuralException);
-            PCasaDiagnostics.Write("OriginalWrite." + kind + ":" + imageId, ex);
+                    "Original-Quelle vorübergehend nicht verfügbar: " +
+                    SourceAvailabilityGate.RootOf(path!));
+            var attempt = errors.RecordFailure(kind, packageKey, imageId, decision.Error,
+                permanent: decision.Disposition==OriginalWriteDisposition.Park);
+            PCasaDiagnostics.Write("OriginalWrite." + kind + ":" + imageId, decision.Error);
             if (attempt < OriginalWriteFailureRepository.MaximumAttempts)
                 throw new DurablePackageRetryException(
                     "Originaldatei " + imageId + ": Versuch " + attempt +

@@ -1,5 +1,6 @@
 using Microsoft.Data.Sqlite;
 using System.IO;
+using PCasa.App.Services;
 
 namespace PCasa.App.Data;
 
@@ -32,8 +33,7 @@ public sealed class OriginalWriteFailureRepository
         // Permanent errors use MaximumAttempts as the scheduler's parked
         // sentinel, not a count of physical write attempts.
         public string AttemptDisplay => Attempts >= MaximumAttempts &&
-            (Error.StartsWith("NotSupportedException:",StringComparison.Ordinal) ||
-             Error.StartsWith("ExifToolStructuralException:",StringComparison.Ordinal))
+            OriginalWriteFailurePolicy.IsRecordedPermanent(Error)
             ? "—" : Attempts.ToString(System.Globalization.CultureInfo.CurrentCulture);
     }
 
@@ -110,7 +110,7 @@ public sealed class OriginalWriteFailureRepository
         cmd.Parameters.AddWithValue("$id", imageId);
         cmd.Parameters.AddWithValue("$key", packageKey);
         cmd.Parameters.AddWithValue("$max", MaximumAttempts);
-        cmd.Parameters.AddWithValue("$first", permanent ? MaximumAttempts : 1);
+        cmd.Parameters.AddWithValue("$first", permanent || OriginalWriteFailurePolicy.IsPermanent(exception) ? MaximumAttempts : 1);
         cmd.Parameters.AddWithValue("$error", exception.GetType().Name + ": " +
             (exception.Message.Length > 1500 ? exception.Message[..1500] : exception.Message));
         cmd.Parameters.AddWithValue("$at", DateTimeOffset.UtcNow.ToString("O"));
