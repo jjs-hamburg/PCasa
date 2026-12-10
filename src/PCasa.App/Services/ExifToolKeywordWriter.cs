@@ -408,15 +408,16 @@ public static class ExifToolKeywordWriter
                 !VideoFormats.IsVideo(imagePath);
             var extension=Path.GetExtension(imagePath).ToLowerInvariant();
             // The SMB copy already provides the signature: do not make a
-            // separate NAS round trip. Local JPEGs keep their fast native
-            // path; PNGs and mismatched containers use verified staging.
+            // separate NAS round trip. Ordinary local JPEGs keep their native
+            // path; MPF JPEGs, PNGs and mismatched containers use verified staging.
             bool staged=false;
             if(extension is ".jpg" or ".jpeg" or ".png" or ".gif")
             {
                 staged=ForceStagedJpegWrites||(extension is ".png" or ".gif")||
                     AdaptiveMetadataWriteTimeout.SourceKey(imagePath).StartsWith("SMB:",StringComparison.Ordinal);
                 if(!staged)
-                    staged=MetadataFileWriter.ImageContainer(imagePath)!=".jpg";
+                    staged=MetadataFileWriter.ImageContainer(imagePath)!=".jpg" ||
+                        JpegMpfIndexRepair.HasMpf(imagePath,cancellationToken);
             }
             if (staged)
             {

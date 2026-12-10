@@ -265,6 +265,8 @@ internal static class Program
         Run("Explicit multiple face IDs in one photo and BMP decoder repair", SamePhotoFacesAndBmpRepair, failures);
         Run("MPF dual-image JPEG staging retains second picture, offset and HDR payload during Tag/GPS edits",
             MpfStagedWriterPreservesBothImages, failures);
+        Run("MPF reconstruction changes only two proven index fields and refuses ambiguity",
+            MpfIndexRepairRegression, failures);
         Run("Adaptive Tag/GPS timeouts track real throughput per source without probes",
             AdaptiveMetadataWriteTimeoutIsolatedAndBounded, failures);
         Run("Explorer gallery selection: ctrl, shift range and selected folder Ctrl+A", GalleryExplorerSelection, failures);
@@ -6983,6 +6985,83 @@ internal static class Program
             @"\\test-server\photos\photo.jpg");
         if (!uncKey.StartsWith("SMB:", StringComparison.Ordinal))
             throw new Exception("UNC source was not classified as SMB.");
+    }
+
+    private static void MpfIndexRepairRegression()
+    {
+        using var sandbox=new Sandbox();
+        var path=Path.Combine(sandbox.Images,"repair-mpf.jpg");
+        WriteJpeg(path);
+        var jpeg=File.ReadAllBytes(path);
+        foreach(bool little in new[]{true,false})
+        {
+            // A genuine JPEG in each entry, with opaque padding/trailer and
+            // a nested SOI in an APP segment of the second JPEG.
+            byte[] nested={255,225,0,8,255,216,255,217,12,34};
+            var second=jpeg[..2].Concat(nested).Concat(jpeg[2..]).ToArray();
+            var payload=new byte[94];
+            "MPF\0"u8.CopyTo(payload);
+            payload[4]=payload[5]=(byte)(little?'I':'M');
+            void U16(byte[] b,int at,ushort value)
+            {
+                if(little) System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(b.AsSpan(at,2),value);
+                else System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(b.AsSpan(at,2),value);
+            }
+            void U32(byte[] b,int at,uint value)
+            {
+                if(little) System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(b.AsSpan(at,4),value);
+                else System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(b.AsSpan(at,4),value);
+            }
+            U16(payload,6,42);U32(payload,8,8);U16(payload,12,3);
+            U16(payload,14,0xb000);U16(payload,16,7);U32(payload,18,4);
+            "0100"u8.CopyTo(payload.AsSpan(22));
+            U16(payload,26,0xb001);U16(payload,28,4);U32(payload,30,1);U32(payload,34,2);
+            U16(payload,38,0xb002);U16(payload,40,7);U32(payload,42,32);U32(payload,46,50);
+            U32(payload,54,0x80030000);U16(payload,66,2);
+            U32(payload,70,0x40010002);U32(payload,74,(uint)second.Length);
+            // Non-index bytes in the APP2 must also be preserved.
+            payload[^1]=77;
+            int primaryEnd=jpeg.Length+payload.Length+4;
+            byte[] gap={255,255,255,14,15,16,17}, trailer={255,255,45,46};
+            int secondaryStart=primaryEnd+gap.Length;
+            U32(payload,58,(uint)primaryEnd);
+            U32(payload,78,(uint)(secondaryStart-10)); // TIFF starts at byte 10
+            var segment=new byte[]{255,226,0,(byte)(payload.Length+2)}.Concat(payload);
+            var expected=jpeg[..2].Concat(segment).Concat(jpeg[2..])
+                .Concat(gap).Concat(second).Concat(trailer).ToArray();
+            File.WriteAllBytes(path,expected);
+            if(!JpegMpfIndexRepair.HasMpf(path,CancellationToken.None) ||
+                JpegMpfIndexRepair.ValidateOrRepair(path,CancellationToken.None,true) ||
+                !File.ReadAllBytes(path).SequenceEqual(expected))
+                throw new Exception("Valid MPF was changed.");
+            var damaged=(byte[])expected.Clone();
+            U32(damaged,6+58,(uint)(primaryEnd+22756));
+            U32(damaged,6+78,(uint)(secondaryStart-10-3));
+            File.WriteAllBytes(path,damaged);
+            Reject(damaged,false);
+            if(!JpegMpfIndexRepair.ValidateOrRepair(path,CancellationToken.None,true) ||
+                !File.ReadAllBytes(path).SequenceEqual(expected) ||
+                JpegMpfIndexRepair.ValidateOrRepair(path,CancellationToken.None,false))
+                throw new Exception("MPF repair did not restore exactly the two fields.");
+            var wrongSize=(byte[])damaged.Clone();
+            U32(wrongSize,6+74,(uint)(second.Length+1));
+            Reject(wrongSize,true);
+            Reject(damaged.Concat(second).ToArray(),true);
+            Reject(damaged[..(secondaryStart+second.Length-2)],true);
+        }
+
+        void Reject(byte[] bytes,bool allowRepair)
+        {
+            File.WriteAllBytes(path,bytes);
+            try
+            {
+                JpegMpfIndexRepair.ValidateOrRepair(path,CancellationToken.None,allowRepair);
+                throw new Exception("Unsafe MPF was accepted.");
+            }
+            catch(InvalidDataException) { }
+            if(!File.ReadAllBytes(path).SequenceEqual(bytes))
+                throw new Exception("Rejected MPF was modified.");
+        }
     }
 
     private static void MpfStagedWriterPreservesBothImages()

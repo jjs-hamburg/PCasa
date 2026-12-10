@@ -179,6 +179,12 @@ internal static class MetadataFileWriter
             // Never route an orientation-only JPEG mutation to a disguised PNG.
             if(format!=".jpg"&&commands.Any(c=>c.StartsWith("-IFD0:Orientation",StringComparison.Ordinal)))
                 throw new NotSupportedException("JPEG orientation requires an actual JPEG file.");
+            // Repair only the proven two-picture MPF profile, on disposable
+            // scratch BEFORE native reads or writes. The receipt above still
+            // identifies the actual unmodified original bytes.
+            if(format==".jpg" && JpegMpfIndexRepair.ValidateOrRepair(local, token, true))
+                PCasaDiagnostics.WriteMessage("Metadata.Stage.MpfRepair",
+                    "Reconstructed MPF index on scratch; File="+Path.GetFileName(source));
             var beforePicture=format==".jpg"?Inspect(local):null;
             var beforePng=format==".png"?InspectPng(local,token):null;
             var beforeGif=format==".gif"?InspectGif(local,token):null;
@@ -202,6 +208,8 @@ internal static class MetadataFileWriter
             var afterTags = session.ReadSnapshot(local, token);
             if(beforePicture is not null)
             {
+                // Never repair the native result: it must already be valid.
+                JpegMpfIndexRepair.ValidateOrRepair(local, token, false);
                 var afterPicture=Inspect(local);
                 if(!beforePicture.Tail.SequenceEqual(afterPicture.Tail)||
                    !beforePicture.ProtectedApp.SequenceEqual(afterPicture.ProtectedApp)||
