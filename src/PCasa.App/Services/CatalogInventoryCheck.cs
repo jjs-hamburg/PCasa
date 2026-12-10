@@ -46,12 +46,13 @@ public sealed class CatalogInventoryCheck(LocalDatabase database)
     }
 
     internal static bool CreationChanged(MonitoredFolder root, FileStamp old, FileInfo entry)
-        => !root.IsNetwork && old.Created is long created && created > 0 &&
-            entry.CreationTimeUtc.Ticks != created;
+        => SourceRevisionPolicy.CreationChanged(root.IsNetwork,old.Created,
+            root.IsNetwork?0:entry.CreationTimeUtc.Ticks);
 
     internal static bool IsChanged(MonitoredFolder root, FileStamp old, FileInfo entry)
-        => old.NeedsDecoderRetry||old.NeedsHashVerification||old.Size != entry.Length || old.Modified != entry.LastWriteTimeUtc.Ticks ||
-            CreationChanged(root, old, entry);
+        => old.NeedsDecoderRetry||old.NeedsHashVerification||
+            !SourceRevisionPolicy.Matches(root.IsNetwork,old.Size,old.Modified,old.Created,
+                entry.Length,entry.LastWriteTimeUtc.Ticks,root.IsNetwork?0:entry.CreationTimeUtc.Ticks);
 
     private static string DescribeDifference(MonitoredFolder root,FileStamp? old,FileInfo file)
         =>old is null?$"Inventory.New; Size={file.Length}; Modified={file.LastWriteTimeUtc.Ticks}":
@@ -68,7 +69,8 @@ public sealed class CatalogInventoryCheck(LocalDatabase database)
         var origin=AutomaticChangeOrigin.None;
         if(old.NeedsDecoderRetry)origin|=AutomaticChangeOrigin.DecoderRetry;
         if(old.NeedsHashVerification)origin|=AutomaticChangeOrigin.HashVerification;
-        if(old.Size!=file.Length||old.Modified!=file.LastWriteTimeUtc.Ticks||CreationChanged(root,old,file))
+        if(!SourceRevisionPolicy.Matches(root.IsNetwork,old.Size,old.Modified,old.Created,
+                file.Length,file.LastWriteTimeUtc.Ticks,root.IsNetwork?0:file.CreationTimeUtc.Ticks))
             origin|=AutomaticChangeOrigin.InventoryChanged;
         return origin;
     }

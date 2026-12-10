@@ -672,16 +672,13 @@ public sealed class FolderScanner
                     var existing = scanSession.GetState(canonicalPath);
                     var unchangedError = !retryFailedFiles && !forceExifRefresh && !forceContentRefresh &&
                         existing?.ImportError is not null &&
-                        existing.FileSize == fileLength &&
-                        existing.ModifiedUtcTicks == modifiedUtcTicks &&
-                        (folder.IsNetwork || existing.CreatedUtcTicks == createdUtcTicks);
+                        SourceRevisionPolicy.Matches(folder.IsNetwork,existing.FileSize,existing.ModifiedUtcTicks,
+                            existing.CreatedUtcTicks,fileLength,modifiedUtcTicks,createdUtcTicks,requireKnownCreation:true);
                     firstFolderFile = firstFileInThisScanFolder;
                     var currentIndex = !forceContentRefresh && existing is not null &&
                         !existing.NeedsHashVerification && existing.ImportError is null &&
-                        existing.FileSize == fileLength &&
-                        existing.ModifiedUtcTicks == modifiedUtcTicks &&
-                        (folder.IsNetwork || existing.CreatedUtcTicks is null or <= 0 ||
-                         existing.CreatedUtcTicks == createdUtcTicks) &&
+                        SourceRevisionPolicy.Matches(folder.IsNetwork,existing.FileSize,existing.ModifiedUtcTicks,
+                            existing.CreatedUtcTicks,fileLength,modifiedUtcTicks,createdUtcTicks) &&
                         File.Exists(existing.ThumbnailPath) &&
                         (!_thumbnailCache.IsRawPath(localPath) ||
                          Path.GetFileName(existing.ThumbnailPath).StartsWith(

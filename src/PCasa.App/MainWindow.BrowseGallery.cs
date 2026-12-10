@@ -2182,7 +2182,7 @@ public partial class MainWindow
         if(_viewerOpen)return;
         if(_manualFaceReviewImages is not null)
         {
-            if(!_manualFaceMutating&&_manualPhotoSelection.Count>0)
+            if(!_manualFaceMutating&&(_manualPhotoSelection.Count>0||_manualPhotoSelectionModel.FollowsScope))
             {
                 _manualPhotoSelection.Clear();_manualPhotoSelectionModel.Reset();
                 PublishManualFaceProjection();

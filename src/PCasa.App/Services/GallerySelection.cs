@@ -10,6 +10,7 @@ namespace PCasa.App.Services;
 public sealed class GallerySelection
 {
     public long? AnchorId { get; private set; }
+    public bool FollowsScope { get; private set; }
 
     public static bool PreserveGroupUntilDragDecision(long clickedImageId,
         System.Windows.Input.ModifierKeys modifiers, IReadOnlySet<long> selected)
@@ -23,6 +24,7 @@ public sealed class GallerySelection
     {
         AnchorId = null;
         FocusedId = null;
+        FollowsScope = false;
     }
 
     // The canvas already hit-tested the actual displayed entry. A normal
@@ -39,6 +41,7 @@ public sealed class GallerySelection
 
     private void SelectSingle(long imageId,bool ctrl,HashSet<long> selected)
     {
+        FollowsScope=false;
         if(ctrl)
         {
             if(!selected.Add(imageId))selected.Remove(imageId);
@@ -80,6 +83,7 @@ public sealed class GallerySelection
 
         if (shift)
         {
+            FollowsScope=false;
             var anchor = AnchorId is long saved ? Position(visible, saved) : -1;
             if (anchor < 0 ||
                 hiddenFolderIds?.Contains(visible[anchor].PhotoFolderId) == true)
@@ -97,16 +101,39 @@ public sealed class GallerySelection
         FocusedId = imageId;
     }
 
-    public void SelectAll(IReadOnlyList<BrowseThumbnailIndexEntry> scope,HashSet<long> selected)
+    public void SelectAll(IReadOnlyList<BrowseThumbnailIndexEntry> scope,HashSet<long> selected,bool followScope=false)
     {
+        FollowsScope=followScope;
         selected.Clear();
         foreach(var image in scope)selected.Add(image.ImageId);
         AnchorId=FocusedId=scope.Count==0?null:scope[0].ImageId;
     }
 
+    // A live select-all is a mode, not a snapshot of the IDs that happened
+    // to have arrived before Ctrl+A. Ordinary file selections remain fixed.
+    public void ReconcileScope(IEnumerable<long> currentIds,HashSet<long> selected)
+    {
+        if(FollowsScope)
+        {
+            selected.Clear();
+            selected.UnionWith(currentIds);
+        }
+        else selected.IntersectWith(currentIds);
+        if(AnchorId is long anchor&&!selected.Contains(anchor))AnchorId=null;
+        if(FocusedId is long focus&&!selected.Contains(focus))FocusedId=null;
+        if(FollowsScope&&selected.Count>0)
+        {
+            AnchorId??=selected.First();
+            FocusedId??=AnchorId;
+        }
+    }
+
+    public void RestoreScopeMode(bool followScope) => FollowsScope=followScope;
+
     public void SelectFolder(long folderId,
         IReadOnlyList<BrowseThumbnailIndexEntry> visible, HashSet<long> selected)
     {
+        FollowsScope=false;
         selected.Clear();
         foreach (var image in visible)
             if (image.PhotoFolderId == folderId) selected.Add(image.ImageId);

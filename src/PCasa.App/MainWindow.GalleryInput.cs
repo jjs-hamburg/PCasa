@@ -47,7 +47,7 @@ public partial class MainWindow
             if(ctrl&&e.Key==Key.A)
             {
                 _manualPhotoSelectionModel.SelectAll(_displayedBrowseIndex.Where(i=>
-                    !BrowseSurface.HiddenFolderIds.Contains(i.PhotoFolderId)).ToArray(),_manualPhotoSelection);
+                    !BrowseSurface.HiddenFolderIds.Contains(i.PhotoFolderId)).ToArray(),_manualPhotoSelection,followScope:true);
                 PublishManualFaceProjection();
             }
             else if(e.Key==Key.Escape)

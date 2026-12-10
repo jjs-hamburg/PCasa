@@ -1095,27 +1095,38 @@ public sealed class FolderRepository
     // A new notification received during the scan remains in the same
     // package. Commit acknowledgement and progress in ONE transaction.
     public bool CompleteFilePackageMember(long rootId,string directory,AutomaticChangeJob file)
+        =>CompleteFilePackageMembers(rootId,directory,new[]{file})==1;
+
+    public int CompleteFilePackageMembers(long rootId,string directory,IReadOnlyCollection<AutomaticChangeJob> files)
     {
-        if(file.Change.MonitoredFolderId!=rootId||!IsFilePackageMember(file.Change.Kind)||
-           !string.Equals(Path.GetDirectoryName(file.Change.Path),directory,StringComparison.OrdinalIgnoreCase))
+        if(files.Count==0)return 0;
+        if(files.Any(file=>file.Change.MonitoredFolderId!=rootId||!IsFilePackageMember(file.Change.Kind)||
+           !string.Equals(Path.GetDirectoryName(file.Change.Path),directory,StringComparison.OrdinalIgnoreCase)))
             throw new ArgumentException("File outside package.");
         using var db=_database.OpenConnection();using var tx=db.BeginTransaction();
         using var cmd=db.CreateCommand();cmd.Transaction=tx;BindFilePackage(cmd,rootId,directory);
-        cmd.Parameters.AddWithValue("$key",file.Key);cmd.Parameters.AddWithValue("$revision",file.Revision);
         cmd.CommandText="SELECT MIN(queue_order) FROM automatic_change_jobs WHERE "+ExactFilePackageScope;
         var firstOrder=cmd.ExecuteScalar();
-        if(firstOrder is null or DBNull)return false;
-        cmd.Parameters.AddWithValue("$order",Convert.ToInt64(firstOrder));
+        if(firstOrder is null or DBNull)return 0;
         cmd.CommandText="DELETE FROM automatic_change_jobs WHERE task_key=$key AND revision=$revision AND "+ExactFilePackageScope;
-        if(cmd.ExecuteNonQuery()!=1)return false;
+        var key=cmd.Parameters.Add("$key",SqliteType.Text);var revision=cmd.Parameters.Add("$revision",SqliteType.Text);
+        int completed=0;
+        foreach(var file in files)
+        {
+            key.Value=file.Key;revision.Value=file.Revision;
+            completed+=cmd.ExecuteNonQuery();
+        }
+        if(completed==0)return 0;
+        cmd.Parameters.AddWithValue("$order",Convert.ToInt64(firstOrder));
+        cmd.Parameters.AddWithValue("$completed",completed);
         cmd.CommandText="""
             INSERT INTO automatic_file_package_progress(monitored_folder_id,directory,completed,queue_order)
-            VALUES($root,$dir,1,$order) ON CONFLICT(monitored_folder_id,directory) DO UPDATE SET
-                completed=completed+1,queue_order=MIN(queue_order,excluded.queue_order);
+            VALUES($root,$dir,$completed,$order) ON CONFLICT(monitored_folder_id,directory) DO UPDATE SET
+                completed=completed+excluded.completed,queue_order=MIN(queue_order,excluded.queue_order);
             """;
         cmd.ExecuteNonQuery();
         cmd.CommandText="DELETE FROM automatic_file_package_progress WHERE monitored_folder_id=$root AND directory=$dir AND NOT EXISTS(SELECT 1 FROM automatic_change_jobs WHERE "+ExactFilePackageScope+")";
-        cmd.ExecuteNonQuery();tx.Commit();return true;
+        cmd.ExecuteNonQuery();tx.Commit();return completed;
     }
 
     public void FinishFilePackage(long rootId,string directory,bool discard=false)

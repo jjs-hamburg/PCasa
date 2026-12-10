@@ -272,33 +272,9 @@ public class TagCatalogOperations
         using var transaction = db.BeginTransaction();
         if (metadataOnly)
         {
-            using var size = db.CreateCommand();
-            size.Transaction = transaction;
-            size.CommandText = """
-                UPDATE images SET file_size = $newSize, created_utc_ticks=$created
-                WHERE id = $id AND file_size = $oldSize
-                  AND modified_utc_ticks = $ticks;
-                """;
-            size.Parameters.AddWithValue("$id", imageId);
-            size.Parameters.AddWithValue("$newSize", newSize);
-            size.Parameters.AddWithValue("$created", after.CreationTimeUtc.Ticks);
-            size.Parameters.AddWithValue("$oldSize", oldSize);
-            size.Parameters.AddWithValue("$ticks", oldTicks);
-            if (size.ExecuteNonQuery() == 1)
-            {
-                using var exif = db.CreateCommand();
-                exif.Transaction = transaction;
-                exif.CommandText = """
-                    UPDATE image_exif SET source_file_size = $newSize
-                    WHERE image_id = $id AND source_file_size = $oldSize
-                      AND source_modified_utc_ticks = $ticks;
-                    """;
-                exif.Parameters.AddWithValue("$id", imageId);
-                exif.Parameters.AddWithValue("$newSize", newSize);
-                exif.Parameters.AddWithValue("$oldSize", oldSize);
-                exif.Parameters.AddWithValue("$ticks", oldTicks);
-                exif.ExecuteNonQuery();
-            }
+            metadataOnly=MetadataCatalogRevision.TryAdvanceStamp(db,transaction,imageId,path,oldSize,oldTicks,after);
+            if(metadataOnly)
+                MetadataCatalogRevision.AdvanceExistingExifStamp(db,transaction,imageId,oldSize,oldTicks,newSize);
         }
         using (var update = db.CreateCommand())
         {
@@ -316,8 +292,7 @@ public class TagCatalogOperations
         }
         if (metadataOnly)
         {
-            OriginalFileMutationReceipts.RecordVerifiedHash(db,transaction,imageId,after,hashProof);
-            OriginalFileMutationReceipts.RecordConfirmed(db, transaction, imageId, after);
+            MetadataCatalogRevision.RecordVerifiedWrite(db,transaction,imageId,after,hashProof);
         }
         transaction.Commit();
         if (metadataOnly) ownMutation.Confirm(newSize, newTicks);
@@ -743,46 +718,17 @@ public class TagCatalogOperations
             }
             // A keyword-only edit preserves the original timestamp. Update
             // the cached byte length so scans do not rebuild pixel caches.
-            if (oldSize == indexedSize && oldTicks == indexedTicks &&
-                newTicks == oldTicks)
+            var metadataOnly=oldSize==indexedSize&&oldTicks==indexedTicks&&newTicks==oldTicks;
+            if(metadataOnly)
             {
-                using var size = db.CreateCommand();
-                size.Transaction = tx;
-                size.CommandText = """
-                    UPDATE images SET file_size=$newSize,created_utc_ticks=$created
-                    WHERE id=$id AND file_size=$oldSize
-                      AND modified_utc_ticks=$ticks;
-                    """;
-                size.Parameters.AddWithValue("$newSize", newSize);
-                size.Parameters.AddWithValue("$created", after.CreationTimeUtc.Ticks);
-                size.Parameters.AddWithValue("$id", imageId);
-                size.Parameters.AddWithValue("$oldSize", oldSize);
-                size.Parameters.AddWithValue("$ticks", oldTicks);
-                if (size.ExecuteNonQuery() == 1)
-                {
-                    using var exif = db.CreateCommand();
-                    exif.Transaction = tx;
-                    exif.CommandText = """
-                        UPDATE image_exif SET source_file_size=$newSize
-                        WHERE image_id=$id AND source_file_size=$oldSize
-                          AND source_modified_utc_ticks=$ticks;
-                        """;
-                    exif.Parameters.AddWithValue("$newSize", newSize);
-                    exif.Parameters.AddWithValue("$id", imageId);
-                    exif.Parameters.AddWithValue("$oldSize", oldSize);
-                    exif.Parameters.AddWithValue("$ticks", oldTicks);
-                    exif.ExecuteNonQuery();
-                }
+                metadataOnly=MetadataCatalogRevision.TryAdvanceStamp(db,tx,imageId,path,oldSize,oldTicks,after);
+                if(metadataOnly)
+                    MetadataCatalogRevision.AdvanceExistingExifStamp(db,tx,imageId,oldSize,oldTicks,newSize);
             }
-            if (ownMutation is not null && oldSize == indexedSize &&
-                oldTicks == indexedTicks && newTicks == oldTicks)
-            {
-                OriginalFileMutationReceipts.RecordVerifiedHash(db,tx,imageId,after,hashProof);
-                OriginalFileMutationReceipts.RecordConfirmed(db, tx, imageId, after);
-            }
+            if(ownMutation is not null&&metadataOnly)
+                MetadataCatalogRevision.RecordVerifiedWrite(db,tx,imageId,after,hashProof);
             tx.Commit();
-            if (oldSize == indexedSize && oldTicks == indexedTicks && newTicks == oldTicks)
-                ownMutation?.Confirm(newSize, newTicks);
+            if (metadataOnly) ownMutation?.Confirm(newSize, newTicks);
         }
     }
 

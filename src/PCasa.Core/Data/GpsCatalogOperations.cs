@@ -149,58 +149,12 @@ public class GpsCatalogOperations(LocalDatabase database,
                   !Same(verified.GpsLongitude, longitude)))
                 throw new IOException("GPS-Daten konnten nicht in der Originaldatei bestätigt werden: " + path);
             using var tx = db.BeginTransaction();
-            using (var update = db.CreateCommand())
-            {
-                update.Transaction = tx;
-                update.CommandText = """
-                    UPDATE images SET file_size=$size,created_utc_ticks=$created
-                     WHERE id=$id AND local_path=$path COLLATE NOCASE
-                       AND file_size=$oldSize AND modified_utc_ticks=$ticks;
-                    """;
-                update.Parameters.AddWithValue("$size", after.Length);
-                update.Parameters.AddWithValue("$created", after.CreationTimeUtc.Ticks);
-                update.Parameters.AddWithValue("$id", imageId);
-                update.Parameters.AddWithValue("$path", path);
-                update.Parameters.AddWithValue("$oldSize", indexedSize);
-                update.Parameters.AddWithValue("$ticks", indexedTicks);
-                if (update.ExecuteNonQuery() != 1)
-                    throw new IOException("GPS-Katalog wurde gleichzeitig verändert; Wiederholung nötig.");
-            }
-            using (var exif = db.CreateCommand())
-            {
-                exif.Transaction = tx;
-                exif.CommandText = """
-                    INSERT INTO image_exif(image_id,source_modified_utc_ticks,
-                        source_file_size,exif_json,camera_make,camera_model,
-                        date_time_original,gps_latitude,gps_longitude,gps_altitude)
-                    VALUES($id,$ticks,$size,$json,$make,$model,$date,$lat,$lon,$alt)
-                    ON CONFLICT(image_id) DO UPDATE SET
-                        source_modified_utc_ticks=excluded.source_modified_utc_ticks,
-                        source_file_size=excluded.source_file_size,
-                        exif_json=excluded.exif_json,
-                        camera_make=excluded.camera_make,
-                        camera_model=excluded.camera_model,
-                        date_time_original=excluded.date_time_original,
-                        gps_latitude=excluded.gps_latitude,
-                        gps_longitude=excluded.gps_longitude,
-                        gps_altitude=excluded.gps_altitude;
-                    """;
-                exif.Parameters.AddWithValue("$id", imageId);
-                exif.Parameters.AddWithValue("$ticks", after.LastWriteTimeUtc.Ticks);
-                exif.Parameters.AddWithValue("$size", after.Length);
-                exif.Parameters.AddWithValue("$json", verified.Json);
-                exif.Parameters.AddWithValue("$make", (object?)verified.CameraMake ?? DBNull.Value);
-                exif.Parameters.AddWithValue("$model", (object?)verified.CameraModel ?? DBNull.Value);
-                exif.Parameters.AddWithValue("$date", (object?)verified.DateTimeOriginal ?? DBNull.Value);
-                exif.Parameters.AddWithValue("$lat", (object?)verified.GpsLatitude ?? DBNull.Value);
-                exif.Parameters.AddWithValue("$lon", (object?)verified.GpsLongitude ?? DBNull.Value);
-                exif.Parameters.AddWithValue("$alt", (object?)verified.GpsAltitude ?? DBNull.Value);
-                exif.ExecuteNonQuery();
-            }
+            if(!MetadataCatalogRevision.TryAdvanceStamp(db,tx,imageId,path,indexedSize,indexedTicks,after))
+                throw new IOException("GPS-Katalog wurde gleichzeitig verändert; Wiederholung nötig.");
+            MetadataCatalogRevision.PublishExif(db,tx,imageId,after,verified,verified.DateTimeOriginal);
             if (shouldWrite || alreadyApplied)
             {
-                OriginalFileMutationReceipts.RecordVerifiedHash(db,tx,imageId,after,hashProof);
-                OriginalFileMutationReceipts.RecordConfirmed(db, tx, imageId, after);
+                MetadataCatalogRevision.RecordVerifiedWrite(db,tx,imageId,after,hashProof);
             }
             tx.Commit();
             ownMutation?.Confirm(after.Length, after.LastWriteTimeUtc.Ticks);

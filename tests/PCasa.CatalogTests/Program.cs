@@ -269,7 +269,17 @@ internal static class Program
             MpfIndexRepairRegression, failures);
         Run("Adaptive Tag/GPS timeouts track real throughput per source without probes",
             AdaptiveMetadataWriteTimeoutIsolatedAndBounded, failures);
-        Run("Explorer gallery selection: ctrl, shift range and selected folder Ctrl+A", GalleryExplorerSelection, failures);
+        Run("Explorer gallery selection: ctrl, shift range and live review Ctrl+A", GalleryExplorerSelection, failures);
+        Run("Shared source revision policy distinguishes local, legacy and network stamps", ()=>
+        {
+            if(!SourceRevisionPolicy.Matches(true,12,34,56,12,34,78)||
+               SourceRevisionPolicy.Matches(false,12,34,56,12,34,78)||
+               !SourceRevisionPolicy.Matches(false,12,34,null,12,34,78)||
+               SourceRevisionPolicy.Matches(false,12,34,null,12,34,78,requireKnownCreation:true)||
+               SourceRevisionPolicy.Matches(true,12,34,56,13,34,56)||
+               SourceRevisionPolicy.Matches(true,12,34,56,12,35,56))
+                throw new Exception("Source revision comparison changed the inventory contract.");
+        }, failures);
         Run("Gallery identity survives sidebar width change", GalleryAnchorSurvivesWidthChange, failures);
         Run("Thumbnail resizing retains image anchor across folder boundaries", ResizeThumbnailPreservesImageAnchor, failures);
         Run("Thumbnail spacing preview and cancel retain current image", SpacingPreviewRetainsImageAnchor, failures);
@@ -2090,6 +2100,20 @@ internal static class Program
         if(folders.ReadFilePackage(root.Id,directory).Completed!=0)
             throw new Exception("Completed package progress leaked into a later request.");
         folders.FinishFilePackage(root.Id,directory,discard:true);
+        // Two observations of one path may be acknowledged in one transaction,
+        // but the newer accepted revision must survive.
+        var oldScan=folders.AcceptAutomaticChange("mixed-scan",firstChange);
+        var oldRemove=folders.AcceptAutomaticChange("mixed-remove",firstChange with
+            {Kind=BackgroundFolderChangeKind.RemovePath});
+        var newScan=folders.AcceptAutomaticChange(oldScan.Key,firstChange with {ForceExifRefresh=true});
+        if(folders.CompleteFilePackageMembers(root.Id,directory,new[]{oldScan,oldRemove})!=1||
+           folders.GetPendingAutomaticChange(oldRemove.Key) is not null||
+           folders.GetPendingAutomaticChange(newScan.Key)?.Revision!=newScan.Revision||
+           folders.ReadFilePackage(root.Id,directory).Completed!=1)
+            throw new Exception("Grouped completion acknowledged a newer revision or lost progress.");
+        if(folders.CompleteFilePackageMembers(root.Id,directory,new[]{newScan})!=1||
+           folders.ReadFilePackage(root.Id,directory).Completed!=0)
+            throw new Exception("Grouped completion failed to reset the finished package.");
         try
         {
             folders.AcceptAutomaticChange("internal-stage",firstChange with
@@ -8411,6 +8435,17 @@ internal static class Program
         worker.Apply(before.Id, requested, true, CancellationToken.None);
         if (!bytes.SequenceEqual(SHA256.HashData(File.ReadAllBytes(path))))
             throw new Exception("Resumed date step rewrote an already committed original.");
+        // The metadata publisher must reject a stale revision or path even
+        // when an image ID is valid. A matching revision remains usable.
+        using(var verify=db.OpenConnection())using(var tx=verify.BeginTransaction())
+        {
+            var info=new FileInfo(path);
+            if(MetadataCatalogRevision.TryAdvanceStamp(verify,tx,before.Id,existing,info.Length,info.LastWriteTimeUtc.Ticks,info)||
+               MetadataCatalogRevision.TryAdvanceStamp(verify,tx,before.Id,path,info.Length+1,info.LastWriteTimeUtc.Ticks,info)||
+               !MetadataCatalogRevision.TryAdvanceStamp(verify,tx,before.Id,path,info.Length,info.LastWriteTimeUtc.Ticks,info))
+                throw new Exception("Metadata publication accepted a stale or unrelated source revision.");
+            tx.Rollback();
+        }
         // Simulate exactly the formerly unhandled hash-baseline mismatch
         // after a verified metadata-only write with matching file stamps.
         using(var verify=db.OpenConnection())using(var tx=verify.BeginTransaction())
@@ -8783,6 +8818,26 @@ internal static class Program
         moved = model.MoveFocus(1, false, withHidden, selected, hidden);
         if (moved != 6 || !selected.SetEquals(new long[] { 6 }))
             throw new Exception("Arrow navigation stopped in a collapsed photo folder.");
+        model.SelectAll(visible.Take(2).ToArray(),selected,followScope:true);
+        model.ReconcileScope(new long[]{1,2,3},selected);
+        if(!model.FollowsScope||!selected.SetEquals(new long[]{1,2,3}))
+            throw new Exception("Live select-all omitted a newly published photo.");
+        model.ReconcileScope(Array.Empty<long>(),selected);
+        model.ReconcileScope(new long[]{4,5},selected);
+        if(!model.FollowsScope||!selected.SetEquals(new long[]{4,5}))
+            throw new Exception("An empty intermediate projection lost live select-all.");
+        model.ClickKnown(visible[3],System.Windows.Input.ModifierKeys.None,visible,selected);
+        model.ReconcileScope(new long[]{4,5,6},selected);
+        if(model.FollowsScope||!selected.SetEquals(new long[]{4}))
+            throw new Exception("Explicit photo selection unexpectedly followed new photos.");
+        model.Reset();model.RestoreScopeMode(true);
+        model.ReconcileScope(new long[]{6,7},selected);
+        if(!selected.SetEquals(new long[]{6,7}))
+            throw new Exception("Restored live selection did not include new photos.");
+        model.SelectAll(visible.Take(2).ToArray(),selected);
+        model.ReconcileScope(new long[]{1,2,3},selected);
+        if(model.FollowsScope||!selected.SetEquals(new long[]{1,2}))
+            throw new Exception("Ordinary gallery selection changed its snapshot behavior.");
     }
 
     private static void GalleryAnchorSurvivesWidthChange()

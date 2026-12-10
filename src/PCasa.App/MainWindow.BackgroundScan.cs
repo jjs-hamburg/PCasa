@@ -1481,19 +1481,21 @@ public partial class MainWindow
                 var saved=_folderRepository.ReadFilePackage(folder.Id,request.Path);
                 int done=saved.Completed,total=done+saved.Files.Count;
                 _scheduler.ReportProgress(key,packageTitle,done,total,request.Path);
-                foreach(var accepted in saved.Files)
+                int checkedPaths=0,unchangedPaths=0,obsoletePaths=0,ownWrites=0,mergedNotices=0;
+                foreach(var group in saved.Files.GroupBy(f=>f.Change.Path,StringComparer.OrdinalIgnoreCase))
                 {
                     token.ThrowIfCancellationRequested();
                     if(!_folderRepository.IsCurrentSourceGeneration(folder.CanonicalPath,generation,true))
                         throw new OperationCanceledException();
-                    var latest=_folderRepository.GetPendingAutomaticChange(accepted.Key);
-                    if(latest is null||latest.Revision!=accepted.Revision)continue;
-                    var path=accepted.Change.Path;
-                    var removal=accepted.Change.Kind==BackgroundFolderChangeKind.RemovePath;
+                    var accepted=group.Where(f=>_folderRepository.GetPendingAutomaticChange(f.Key)?.Revision==f.Revision).ToArray();
+                    if(accepted.Length==0)continue;
+                    var path=group.Key;
+                    var excluded=FolderExclusionRules.IsExcluded(path,exclusions,inclusions);
+                    var scan=accepted.Where(f=>f.Change.Kind==BackgroundFolderChangeKind.ScanFile&&!excluded).ToArray();
+                    var removal=accepted.Any(f=>f.Change.Kind==BackgroundFolderChangeKind.RemovePath)&&
+                        (!excluded||FolderExclusionRules.MayContainIncludedDescendant(path,inclusions));
                     var relevant=!CatalogMediaFormats.IsInternalMetadataStagingPath(path)&&
-                        (!removal||BackgroundFolderMonitor.IsRelevantRemoval(_database,folder.Id,path))&&
-                        (!FolderExclusionRules.IsExcluded(path,exclusions,inclusions)||
-                         (removal&&FolderExclusionRules.MayContainIncludedDescendant(path,inclusions)));
+                        (scan.Length>0||removal&&BackgroundFolderMonitor.IsRelevantRemoval(_database,folder.Id,path));
                     if(relevant)
                     {
                         if(!_scheduler.SourceAvailability.CanAccess(path,token))
@@ -1504,27 +1506,33 @@ public partial class MainWindow
                             _scheduler.SourceAvailability.CheckAfterSourceError(path,token);
                             unavailable=true;break;
                         }
+                        checkedPaths++;
                         if(presence==FilePresence.ConfirmedMissing)
                         {
-                            // A reachable parent alone is not enough if the
-                            // monitored root has disappeared.
                             if(!Directory.Exists(folder.LocalPath))
                             {unavailable=true;break;}
-                            changed|=_catalogRemovalService!.RemovePath(folder.Id,path,cancellationToken:token,
-                                sourceCanonicalPath:folder.CanonicalPath,expectedGeneration:generation,deferCleanup:true)>0;
+                            var removed=_catalogRemovalService!.RemovePath(folder.Id,path,cancellationToken:token,
+                                sourceCanonicalPath:folder.CanonicalPath,expectedGeneration:generation,deferCleanup:true);
+                            changed|=removed>0;
+                            if(removed==0)obsoletePaths++;
                         }
-                        else if(!removal)
+                        else if(scan.Length>0)
                         {
-                            if(OriginalFileMutationReceipts.IsConfirmedNotification(_database,path))
+                            var force=scan.Any(f=>f.Change.ForceExifRefresh);
+                            if(!force&&OriginalFileMutationReceipts.IsConfirmedNotification(_database,path))
+                            {
+                                ownWrites++;
                                 PCasaDiagnostics.WriteMessage("Automatic.FileNotice",$"Decision=VerifiedOwnMutation; File={path}");
+                            }
                             else
                             {
                                 try
                                 {
                                     var result=_folderScanner.ScanFile(folder,path,cancellationToken:token,
-                                        forceExifRefresh:accepted.Change.ForceExifRefresh);
+                                        forceExifRefresh:force);
                                     changed|=result.CatalogChanged;
                                     failed|=result.Failed>0;
+                                    if(result.Unchanged>0&&!result.CatalogChanged&&result.Failed==0)unchangedPaths++;
                                 }
                                 catch(IOException ex) when(SourceAvailabilityGate.IsTransientNetworkError(ex))
                                 {
@@ -1533,12 +1541,17 @@ public partial class MainWindow
                                 }
                             }
                         }
+                        else obsoletePaths++; // removal notice, but the path is present
                     }
-                    // Do not yield between a completed file and its durable
-                    // acknowledgement. The next loop boundary is cancellable.
-                    if(_folderRepository.CompleteFilePackageMember(folder.Id,request.Path,accepted))done++;
+                    else obsoletePaths++;
+                    // All observations of this exact path share one evaluation.
+                    // Never acknowledge a newer revision accepted while it ran.
+                    done+=_folderRepository.CompleteFilePackageMembers(folder.Id,request.Path,accepted);
+                    mergedNotices+=accepted.Length-1;
                     _scheduler.ReportProgress(key,packageTitle,done,total,path);
                 }
+                PCasaDiagnostics.WriteMessage("Automatic.PackageReconcile",
+                    $"Directory={request.Path}; Receipts={saved.Files.Count}; CheckedPaths={checkedPaths}; Unchanged={unchangedPaths}; Obsolete={obsoletePaths}; OwnWrites={ownWrites}; MergedNotices={mergedNotices}; Deferred={unavailable}");
                 return Task.CompletedTask;
             },()=>_folderRepository.IsCurrentSourceGeneration(folder.CanonicalPath,generation,true),
                 cancel.Token,workKind:SchedulerWorkKind.CatalogScan,queueOrder:request.QueueOrder);

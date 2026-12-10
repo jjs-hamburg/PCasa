@@ -84,8 +84,12 @@ public partial class MainWindow
         _manualRowsByPhoto=_manualFaceRows.GroupBy(r=>r.Face.ImageId).ToDictionary(g=>g.Key,g=>g.ToArray());
         _manualAllBounds=BoundsForRows(_manualFaceRows);
         // Keep still-displayed photos selected across incremental results.
-        _manualPhotoSelection.IntersectWith(_manualRowsByPhoto.Keys);
-        if(_manualPhotoSelection.Count==0)_manualPhotoSelectionModel.Reset();
+        var hidden=BrowseSurface.HiddenFolderIds;
+        var currentIds=_manualPhotoSelectionModel.FollowsScope&&hidden.Count>0
+            ?_browseIndex.Where(i=>!hidden.Contains(i.PhotoFolderId)&&_manualRowsByPhoto.ContainsKey(i.ImageId)).Select(i=>i.ImageId)
+            :_manualRowsByPhoto.Keys.AsEnumerable();
+        _manualPhotoSelectionModel.ReconcileScope(currentIds,_manualPhotoSelection);
+        if(_manualPhotoSelection.Count==0&&!_manualPhotoSelectionModel.FollowsScope)_manualPhotoSelectionModel.Reset();
         PublishManualFaceProjection(resetSelection);
     }
 
@@ -499,6 +503,7 @@ public partial class MainWindow
             _manualReviewDone.UnionWith(bookmark.Done);
             _manualGroupOrder.AddRange(bookmark.GroupOrder);
             _manualPhotoSelection.UnionWith(bookmark.Photos);
+            _manualPhotoSelectionModel.RestoreScopeMode(bookmark.FollowsScope);
         }
         await RefreshManualFaceReviewAsync();
         if(bookmark is not null&&ReferenceEquals(images,_manualFaceReviewImages))
@@ -709,7 +714,7 @@ public partial class MainWindow
         // Keep only the presentation bookmark; the journal owns the request.
         if(FaceRecognitionEnabled&&!_shutdownStarted&&_manualReviewMinimumCompletedUtc is { } request)
             _manualReviewBookmarks[request]=new ManualReviewBookmark(_manualPhotoSelection.ToArray(),
-                SelectedManualFaceRows().Select(r=>r.Face.Id).ToArray(),_manualReviewDone.ToArray(),
+                _manualPhotoSelectionModel.FollowsScope,SelectedManualFaceRows().Select(r=>r.Face.Id).ToArray(),_manualReviewDone.ToArray(),
                 _manualGroupOrder.ToArray(),ManualFaceReviewList.CaptureReviewOffset(),CaptureGalleryAnchor());
         _manualAnalysisScope=null;_manualAnalysisKey=null;_manualProjectionVersion++;
         _manualReviewAnalysisFinished=false;_manualReviewLastReadStatus=null;_manualReviewGalleryPublished=false;
