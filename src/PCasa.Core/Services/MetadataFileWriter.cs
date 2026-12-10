@@ -166,9 +166,8 @@ internal static class MetadataFileWriter
         long download = 0, native = 0, validation = 0, upload = 0, transport = 0;
         try
         {
-            Copy(source, local, token);
+            var beforeHash=Copy(source, local, captureHash, token, size);
             download = timer.ElapsedMilliseconds;
-            var beforeHash=captureHash?Hash(local):null;
             string format=ImageContainer(local)??throw new InvalidDataException("Unsupported actual JPEG/PNG/GIF container.");
             if(!Path.GetExtension(local).Equals(format,StringComparison.OrdinalIgnoreCase)&&
                 !(format==".jpg"&&Path.GetExtension(local).Equals(".jpeg",StringComparison.OrdinalIgnoreCase)))
@@ -226,12 +225,11 @@ internal static class MetadataFileWriter
             Verify(commands, before, after, beforeTags, afterTags);
             validation = timer.ElapsedMilliseconds - download - native;
             token.ThrowIfCancellationRequested();
-            Copy(local, stage, token);
+            var candidateHash=Copy(local, stage, true, token, new FileInfo(local).Length)!;
             upload = timer.ElapsedMilliseconds - download - native - validation;
             // One sequential remote read before the commit; no remote ExifTool
             // audit after publishing. Same bytes as the verified local candidate.
-            var candidateHash=Hash(local);
-            if (!candidateHash.SequenceEqual(Hash(stage)))
+            if (!candidateHash.SequenceEqual(ContentHashService.HashFile(stage,token)))
                 throw new IOException("Uploaded metadata candidate failed SHA-256 verification.");
             transport = timer.ElapsedMilliseconds - download - native - validation - upload;
             File.SetCreationTimeUtc(stage, created);
@@ -274,25 +272,17 @@ internal static class MetadataFileWriter
         }
     }
 
-    private static byte[] Hash(string path)
+    private static byte[]? Copy(string source,string destination,bool fingerprint,CancellationToken token,long expectedLength)
     {
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read,
-            FileShare.Read, 1024*1024, FileOptions.SequentialScan);
-        return SHA256.HashData(stream);
-    }
-
-    private static void Copy(string source, string destination, CancellationToken token)
-    {
-        using var input = new FileStream(source, FileMode.Open, FileAccess.Read,
-            FileShare.Read, 1024*1024, FileOptions.SequentialScan);
-        using var output = new FileStream(destination, FileMode.CreateNew, FileAccess.Write,
-            FileShare.None, 1024*1024, FileOptions.SequentialScan);
-        var buffer = new byte[1024*1024];
-        int count;
-        while ((count = input.Read(buffer)) != 0)
-        { token.ThrowIfCancellationRequested(); output.Write(buffer,0,count); }
+        using var input=new FileStream(source,FileMode.Open,FileAccess.Read,FileShare.Read,
+            1024*1024,FileOptions.SequentialScan);
+        using var output=new FileStream(destination,FileMode.CreateNew,FileAccess.Write,FileShare.None,
+            1024*1024,FileOptions.SequentialScan);
+        var copied=ContentHashService.Copy(input,output,fingerprint,token);
+        if(copied.Length!=expectedLength)throw new IOException("Source length changed during metadata copy.");
         output.Flush(true);
         token.ThrowIfCancellationRequested();
+        return copied.Fingerprint;
     }
 
     private static Dictionary<string,string> Fields(ImageExifData data)

@@ -14,16 +14,19 @@ public static class SourceFilePresence
 {
     public static FilePresence Probe(string path)
     {
-        var parent = Path.GetDirectoryName(path);
-        if (string.IsNullOrEmpty(parent) || !Directory.Exists(parent))
-            return FilePresence.Unknown;
-
         try
         {
             _ = File.GetAttributes(path);
             return FilePresence.Present;
         }
-        catch (FileNotFoundException) { return FilePresence.ConfirmedMissing; }
+        catch (FileNotFoundException)
+        {
+            // Positive attributes prove presence without a second network query.
+            // A negative observation still requires a reachable parent.
+            var parent=Path.GetDirectoryName(path);
+            return !string.IsNullOrEmpty(parent)&&Directory.Exists(parent)
+                ?FilePresence.ConfirmedMissing:FilePresence.Unknown;
+        }
         catch (DirectoryNotFoundException) { return FilePresence.Unknown; }
         catch (UnauthorizedAccessException) { return FilePresence.Unknown; }
         catch (IOException) { return FilePresence.Unknown; }

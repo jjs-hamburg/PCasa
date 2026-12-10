@@ -33,55 +33,14 @@ public static class OriginalFileMutationReceipts
     public sealed record MetadataHashProof(string Path,byte[] Before,byte[] After);
 
     internal static byte[] HashFile(string path,CancellationToken token=default)
-    {
-        using var input=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read,
-            128*1024,FileOptions.SequentialScan);
-        return System.Security.Cryptography.SHA256.HashDataAsync(input,token).AsTask().GetAwaiter().GetResult();
-    }
+        => ContentHashService.HashFile(path,token);
 
     // Only a proven transition of the current catalog revision preserves
     // pixel caches. Never bless a same-stamp external content change.
+    // Compatibility entry point; reference transitions belong to ContentHashService.
     internal static bool RecordVerifiedHash(SqliteConnection db,SqliteTransaction tx,
         long imageId,FileInfo after,MetadataHashProof? proof)
-    {
-        if(proof is null||proof.Before.Length!=32||proof.After.Length!=32||
-            !string.Equals(Path.GetFullPath(proof.Path),after.FullName,StringComparison.OrdinalIgnoreCase))return false;
-        using var guard=db.CreateCommand();guard.Transaction=tx;
-        guard.CommandText="""
-            INSERT INTO metadata_hash_transition(image_id,old_hash,new_hash)
-            SELECT id,$before,$after FROM images WHERE id=$id AND content_sha256=$before
-                AND file_size=$size AND modified_utc_ticks=$ticks
-            ON CONFLICT(image_id) DO UPDATE SET old_hash=excluded.old_hash,new_hash=excluded.new_hash;
-            """;
-        guard.Parameters.AddWithValue("$id",imageId);
-        guard.Parameters.AddWithValue("$before",proof.Before);
-        guard.Parameters.AddWithValue("$after",proof.After);
-        guard.Parameters.AddWithValue("$size",after.Length);
-        guard.Parameters.AddWithValue("$ticks",after.LastWriteTimeUtc.Ticks);
-        if(guard.ExecuteNonQuery()!=1)
-        {
-            using var state=db.CreateCommand();state.Transaction=tx;
-            state.CommandText="SELECT hex(content_sha256),file_size,modified_utc_ticks FROM images WHERE id=$id";
-            state.Parameters.AddWithValue("$id",imageId);
-            string indexed;
-            using(var row=state.ExecuteReader())
-                indexed=row.Read()?$"Hash={(row.IsDBNull(0)?"NULL":row.GetString(0))}; Size={row.GetInt64(1)}; Modified={row.GetInt64(2)}":"missing";
-            // Updating stamps after a successful metadata write otherwise
-            // hides the old hash discrepancy from every later inventory.
-            // Persist precisely this image's unresolved verification.
-            state.CommandText="INSERT OR IGNORE INTO metadata_hash_verification(image_id) SELECT id FROM images WHERE id=$id";
-            state.ExecuteNonQuery();
-            PCasaDiagnostics.WriteMessage("Metadata.HashBaseline",
-                $"ImageId={imageId}; Indexed=({indexed}); VerifiedBefore={Convert.ToHexString(proof.Before)}; VerifiedAfter={Convert.ToHexString(proof.After)}; Size={after.Length}; Modified={after.LastWriteTimeUtc.Ticks}; File={after.FullName}; Refused unproven transition.");
-            return false;
-        }
-        guard.CommandText="""
-            UPDATE images SET content_sha256=$after WHERE id=$id AND content_sha256=$before;
-            DELETE FROM metadata_hash_transition WHERE image_id=$id;
-            """;
-        guard.ExecuteNonQuery();
-        return true;
-    }
+        => ContentHashService.RecordVerifiedHash(db,tx,imageId,after,proof);
 
     public static void RecordConfirmed(SqliteConnection db, SqliteTransaction tx,
         long imageId, FileInfo after)
@@ -107,7 +66,7 @@ public static class OriginalFileMutationReceipts
         cmd.ExecuteNonQuery();
     }
 
-    public static bool IsConfirmedNotification(LocalDatabase database, string path)
+    public static bool IsConfirmedNotification(LocalDatabase database, string path, bool notificationOnly=false)
     {
         // No file-system access unless the LOCAL catalog has a recent,
         // matching acknowledged write. A stale receipt is not ownership.
@@ -123,10 +82,13 @@ public static class OriginalFileMutationReceipts
                    AND i.file_size=r.file_size
                    AND i.modified_utc_ticks=r.modified_utc_ticks
                    AND i.created_utc_ticks=r.created_utc_ticks
-                   AND NOT EXISTS(SELECT 1 FROM metadata_hash_verification v WHERE v.image_id=i.id);
+                   AND ($notificationOnly=1 OR NOT EXISTS(SELECT 1 FROM metadata_hash_verification v WHERE v.image_id=i.id));
                 """;
             cmd.Parameters.AddWithValue("$path", Path.GetFullPath(path));
             cmd.Parameters.AddWithValue("$since", DateTime.UtcNow.Subtract(DurableDeliveryWindow).Ticks);
+            // Watcher observations need not duplicate already-persisted verification work.
+            // Workers retain the default false and must still complete that work.
+            cmd.Parameters.AddWithValue("$notificationOnly",notificationOnly?1:0);
             long size, modified, created;
             using (var row = cmd.ExecuteReader())
             {

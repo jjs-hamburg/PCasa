@@ -1,5 +1,4 @@
 using System.IO;
-using System.Security.Cryptography;
 
 namespace PCasa.App.Services;
 
@@ -127,8 +126,8 @@ public static class FolderTreeCopyService
                 File.SetAttributes(destination,copiedAttributes);
                 using var output=new FileStream(destination,FileMode.Open,FileAccess.Read,FileShare.Read);
                 if(input.Length!=output.Length||
-                   !SHA256.HashDataAsync(input,token).AsTask().GetAwaiter().GetResult().SequenceEqual(
-                       SHA256.HashDataAsync(output,token).AsTask().GetAwaiter().GetResult()))
+                   !ContentHashService.Hash(input,token).SequenceEqual(
+                       ContentHashService.Hash(output,token)))
                     throw new IOException("Folder copy verification failed: "+entry);
             }
         }
@@ -168,8 +167,8 @@ public static class FolderTreeCopyService
         using var input=new FileStream(source,FileMode.Open,FileAccess.Read,delete?FileShare.Read|FileShare.Delete:FileShare.Read);
         using var output=new FileStream(target,FileMode.Open,FileAccess.Read,FileShare.Read);
         if(input.Length!=output.Length||
-           !SHA256.HashDataAsync(input,token).AsTask().GetAwaiter().GetResult().SequenceEqual(
-                SHA256.HashDataAsync(output,token).AsTask().GetAwaiter().GetResult()))
+           !ContentHashService.Hash(input,token).SequenceEqual(
+                ContentHashService.Hash(output,token)))
             throw new IOException("Source and destination differ: "+source);
         if(delete)
         {

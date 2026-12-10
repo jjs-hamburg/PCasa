@@ -401,9 +401,9 @@ public partial class MainWindow
             return false;
         using var a = File.OpenRead(source);
         using var b = File.OpenRead(destination);
-        var sourceHash = SHA256.HashData(a);
+        var sourceHash = ContentHashService.Hash(a,token);
         token.ThrowIfCancellationRequested();
-        var destinationHash = SHA256.HashData(b);
+        var destinationHash = ContentHashService.Hash(b,token);
         token.ThrowIfCancellationRequested();
         return sourceHash.AsSpan().SequenceEqual(destinationHash);
     }

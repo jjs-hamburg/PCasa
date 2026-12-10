@@ -771,8 +771,7 @@ public sealed class FolderScanner
                             snapshotTiming=$"; SourceBytes={fileLength}; SourceReadMs={staged.ReadMilliseconds}; HashCpuMs={staged.HashMilliseconds}; SnapshotWriteMs={staged.WriteMilliseconds}";
                         var mediaPath = staged?.Path ?? localPath;
                         byte[]? fingerprint = staged?.Fingerprint ?? (sourceBytes is null ? null :
-                            System.Security.Cryptography.SHA256.HashDataAsync(sourceBytes, cancellationToken)
-                                .AsTask().GetAwaiter().GetResult());
+                            ContentHashService.Hash(sourceBytes,cancellationToken));
                         hashMs = (imageClock?.ElapsedMilliseconds ?? 0) - imageStage;
                         imageStage += hashMs;
                         var renderPath = _thumbnailCache.ResolveSource(mediaPath, cancellationToken);

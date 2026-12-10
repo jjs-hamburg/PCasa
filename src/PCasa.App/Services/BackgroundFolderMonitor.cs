@@ -22,7 +22,7 @@ public enum AutomaticChangeOrigin
 {
     None=0, Unknown=1, WatcherCreated=2, WatcherChanged=4, WatcherRenamed=8,
     InventoryNew=16, InventoryChanged=32, HashVerification=64, DecoderRetry=128,
-    ExifSource=256, ExifCoordinates=512, Reinclude=1024, InventoryRemoved=2048
+    ExifSource=256, ExifCoordinates=512, Reinclude=1024, InventoryRemoved=2048, WatcherRemoved=4096, RemovalNotice=8192
 }
 
 public sealed record BackgroundFolderChange(
@@ -197,7 +197,7 @@ public sealed class BackgroundFolderMonitor : IDisposable
 
     private bool IsOwnMutation(string path) =>
         OriginalFileMutationReceipts.IsOwnedNotification(path) ||
-        (_database is not null && OriginalFileMutationReceipts.IsConfirmedNotification(_database, path));
+        (_database is not null && OriginalFileMutationReceipts.IsConfirmedNotification(_database, path, notificationOnly:true));
 
     private void OnCreatedOrChanged(WatcherState state, string path, bool created)
     {
@@ -249,13 +249,14 @@ public sealed class BackgroundFolderMonitor : IDisposable
     public static bool IsRelevantRemoval(LocalDatabase database, long rootId, string path)
     {
         if (CatalogMediaFormats.IsInternalMetadataStagingPath(path)) return false;
-        if (CatalogMediaFormats.IsSupported(path)) return true;
         using var db = database.OpenConnection();
         using var cmd = db.CreateCommand();
         var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
         var prefix = Path.EndsInDirectorySeparator(full) ? full : full + Path.DirectorySeparatorChar;
         cmd.CommandText = """
             SELECT EXISTS(
+                SELECT 1 FROM images WHERE folder_id=$root AND local_path=$path COLLATE NOCASE
+                UNION ALL
                 SELECT 1 FROM photo_folders WHERE monitored_folder_id=$root
                   AND (local_path=$path COLLATE NOCASE OR
                        substr(local_path,1,length($prefix))=$prefix COLLATE NOCASE)
@@ -287,7 +288,7 @@ public sealed class BackgroundFolderMonitor : IDisposable
             state.Folder.Id,
             path,
             BackgroundFolderChangeKind.RemovePath,
-            Recursive: false));
+            Recursive: false){Origins=AutomaticChangeOrigin.WatcherRemoved});
 
         // A deletion (including a directory) is already reconciled by the
         // targeted RemovePath request. Re-enumerating its entire parent here
@@ -317,7 +318,7 @@ public sealed class BackgroundFolderMonitor : IDisposable
                 state.Folder.Id,
                 e.OldFullPath,
                 BackgroundFolderChangeKind.RemovePath,
-                Recursive: false));
+                Recursive: false){Origins=AutomaticChangeOrigin.WatcherRemoved});
 
         if (Directory.Exists(e.FullPath))
         {

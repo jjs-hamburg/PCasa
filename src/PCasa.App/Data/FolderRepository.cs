@@ -576,6 +576,7 @@ public sealed class FolderRepository
                     BackgroundFolderChangeKind.ScanDirectory or BackgroundFolderChangeKind.RemovePath))
                 throw new ArgumentException("Invalid inventory change.", nameof(changes));
             var path = CatalogPathPolicy.NormalizeSeparators(Path.GetFullPath(change.Path));
+            if(CatalogMediaFormats.IsInternalMetadataStagingPath(path))continue;
             var normalized = change with { Path = path };
             var key=$"automatic:{folderId}:{change.Kind}:{path}";
             if(finishLegacyExifAudit&&normalized.EffectiveOrigins is AutomaticChangeOrigin.ExifSource or AutomaticChangeOrigin.ExifCoordinates)
@@ -893,6 +894,8 @@ public sealed class FolderRepository
     public AutomaticChangeJob AcceptAutomaticChange(string key,
         BackgroundFolderChange change)
     {
+        if(CatalogMediaFormats.IsInternalMetadataStagingPath(change.Path))
+            throw new ArgumentException("Internal staging files cannot own automatic jobs.",nameof(change));
         // Short admission transaction, outside WPF. Respect the same
         // database write gate as face decisions and matching.
         using var admission=_database.EnterCatalogWrite();
@@ -972,6 +975,36 @@ public sealed class FolderRepository
         return result;
     }
 
+    // Retire only exact reserved staging names and only the observed revision.
+    // Called off Dispatcher; one transaction for all historical artifacts.
+    public IReadOnlyList<AutomaticChangeJob> RetireInternalAutomaticChanges(IReadOnlyList<AutomaticChangeJob> snapshot)
+    {
+        var obsolete=snapshot.Where(j=>CatalogMediaFormats.IsInternalMetadataStagingPath(j.Change.Path)).ToArray();
+        if(obsolete.Length==0)return snapshot;
+        using var admission=_database.EnterCatalogWrite();
+        using var db=_database.OpenConnection();
+        using var tx=db.BeginTransaction();
+        using var cmd=db.CreateCommand();cmd.Transaction=tx;
+        cmd.CommandText="DELETE FROM automatic_change_jobs WHERE task_key=$key AND revision=$revision;";
+        cmd.Parameters.Add("$key",SqliteType.Text);
+        cmd.Parameters.Add("$revision",SqliteType.Text);
+        foreach(var job in obsolete)
+        {
+            cmd.Parameters["$key"].Value=job.Key;
+            cmd.Parameters["$revision"].Value=job.Revision;
+            cmd.ExecuteNonQuery();
+        }
+        foreach(var group in obsolete.GroupBy(j=>(j.Change.MonitoredFolderId,Path.GetDirectoryName(j.Change.Path)!)))
+        {
+            using var progress=db.CreateCommand();progress.Transaction=tx;
+            BindFilePackage(progress,group.Key.Item1,group.Key.Item2);
+            progress.CommandText="DELETE FROM automatic_file_package_progress WHERE monitored_folder_id=$root AND directory=$dir AND NOT EXISTS(SELECT 1 FROM automatic_change_jobs WHERE "+ExactFilePackageScope+")";
+            progress.ExecuteNonQuery();
+        }
+        tx.Commit();
+        return snapshot.Where(j=>!CatalogMediaFormats.IsInternalMetadataStagingPath(j.Change.Path)).ToArray();
+    }
+
     // A worker interruption is not a new watcher notification. Resolve the
     // current durable receipt without allocating a replacement revision.
     public AutomaticChangeJob? GetPendingAutomaticChange(string key)
@@ -1009,6 +1042,9 @@ public sealed class FolderRepository
     // one exact directory. Keep the existing per-file revision ledger as
     // durable child receipts, not as separate jobs. Legacy receipts already
     // have the required path and revision, so no rescan/migration rewrite.
+    public static bool IsFilePackageMember(BackgroundFolderChangeKind kind)
+        => kind is BackgroundFolderChangeKind.ScanFile or BackgroundFolderChangeKind.RemovePath;
+
     public static string FilePackageKey(long rootId,string directory)
         => $"automatic:{rootId}:{BackgroundFolderChangeKind.ScanFilePackage}:{Path.TrimEndingDirectorySeparator(CatalogPathPolicy.NormalizeSeparators(directory)).ToUpperInvariant()}";
 
@@ -1021,12 +1057,13 @@ public sealed class FolderRepository
         cmd.Parameters.AddWithValue("$root",rootId);
         cmd.Parameters.AddWithValue("$dir",directory);
         cmd.Parameters.AddWithValue("$kind",(int)BackgroundFolderChangeKind.ScanFile);
+        cmd.Parameters.AddWithValue("$remove",(int)BackgroundFolderChangeKind.RemovePath);
         cmd.Parameters.AddWithValue("$prefix",prefix);
         cmd.Parameters.AddWithValue("$sep",Path.DirectorySeparatorChar.ToString());
         cmd.Parameters.AddWithValue("$pattern",prefix.Replace("!","!!").Replace("%","!%").Replace("_","!_")+"%");
     }
     private const string ExactFilePackageScope="""
-        monitored_folder_id=$root AND kind=$kind
+        monitored_folder_id=$root AND kind IN ($kind,$remove)
         AND local_path LIKE $pattern ESCAPE '!'
         AND substr(local_path,1,length($prefix))=$prefix COLLATE NOCASE
         AND instr(substr(local_path,length($prefix)+1),$sep)=0
@@ -1042,12 +1079,14 @@ public sealed class FolderRepository
         using(var progress=cmd.ExecuteReader())
             if(progress.Read()){completed=progress.GetInt32(0);order=progress.GetInt64(1);}
         cmd.CommandText="""
-            SELECT task_key,queue_order,revision,local_path,force_exif_refresh,origin_mask FROM automatic_change_jobs WHERE
+            SELECT task_key,queue_order,revision,local_path,force_exif_refresh,origin_mask,kind FROM automatic_change_jobs WHERE
             """+" "+ExactFilePackageScope+" ORDER BY queue_order";
         var files=new List<AutomaticChangeJob>();
         using(var rows=cmd.ExecuteReader())
             while(rows.Read())files.Add(new(rows.GetString(0),rows.GetInt64(1),rows.GetString(2),
-                new BackgroundFolderChange(rootId,rows.GetString(3),BackgroundFolderChangeKind.ScanFile,false,rows.GetBoolean(4)){Origins=(AutomaticChangeOrigin)rows.GetInt32(5)}));
+                new BackgroundFolderChange(rootId,rows.GetString(3),(BackgroundFolderChangeKind)rows.GetInt32(6),false,rows.GetBoolean(4)){Origins=(AutomaticChangeOrigin)rows.GetInt32(5)|
+                    ((BackgroundFolderChangeKind)rows.GetInt32(6)==BackgroundFolderChangeKind.RemovePath
+                        ?AutomaticChangeOrigin.RemovalNotice:AutomaticChangeOrigin.None)}));
         tx.Commit();
         return new(files.Count==0?0:completed,files.Count==0?long.MaxValue:Math.Min(order,files.Min(f=>f.Order)),files);
     }
@@ -1057,7 +1096,7 @@ public sealed class FolderRepository
     // package. Commit acknowledgement and progress in ONE transaction.
     public bool CompleteFilePackageMember(long rootId,string directory,AutomaticChangeJob file)
     {
-        if(file.Change.MonitoredFolderId!=rootId||file.Change.Kind!=BackgroundFolderChangeKind.ScanFile||
+        if(file.Change.MonitoredFolderId!=rootId||!IsFilePackageMember(file.Change.Kind)||
            !string.Equals(Path.GetDirectoryName(file.Change.Path),directory,StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException("File outside package.");
         using var db=_database.OpenConnection();using var tx=db.BeginTransaction();

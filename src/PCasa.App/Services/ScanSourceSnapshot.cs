@@ -1,5 +1,4 @@
 using System.IO;
-using System.Security.Cryptography;
 
 namespace PCasa.App.Services;
 
@@ -32,46 +31,15 @@ internal sealed class ScanSourceSnapshot : IDisposable
             System.IO.Path.GetExtension(original));
         try
         {
-            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             using var output = new FileStream(path, FileMode.CreateNew,
                 FileAccess.Write, FileShare.None, 1024 * 1024, FileOptions.SequentialScan);
-            // Larger reads can reduce per-request overhead on high-latency SMB.
-            // Still exactly one byte stream and the original full SHA-256.
-            var buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(1024 * 1024);
-            var clock=System.Diagnostics.Stopwatch.StartNew();
-            long readTicks=0,hashTicks=0,writeTicks=0;
-            long length = 0;
-            try
-            {
-            while (true)
-            {
-                token.ThrowIfCancellationRequested();
-                var start=clock.ElapsedTicks;
-                var count = input.ReadAsync(buffer.AsMemory(0,1024*1024), token)
-                    .AsTask().GetAwaiter().GetResult();
-                readTicks+=clock.ElapsedTicks-start;
-                if (count == 0) break;
-                start=clock.ElapsedTicks;
-                hash.AppendData(buffer, 0, count);
-                hashTicks+=clock.ElapsedTicks-start;
-                start=clock.ElapsedTicks;
-                output.Write(buffer, 0, count);
-                writeTicks+=clock.ElapsedTicks-start;
-                length += count;
-            }
-            token.ThrowIfCancellationRequested();
-            if (length != expectedLength)
+            var copied=ContentHashService.Copy(input,output,true,token);
+            if(copied.Length!=expectedLength)
                 throw new IOException("Source length changed during snapshot: " + original);
-            var finalStart=clock.ElapsedTicks;
-            var digest=hash.GetHashAndReset();
-            hashTicks+=clock.ElapsedTicks-finalStart;
-            finalStart=clock.ElapsedTicks;
+            var flush=System.Diagnostics.Stopwatch.StartNew();
             output.Flush();
-            writeTicks+=clock.ElapsedTicks-finalStart;
-            long Milliseconds(long ticks)=>ticks*1000/System.Diagnostics.Stopwatch.Frequency;
-            return new ScanSourceSnapshot(path,digest,Milliseconds(readTicks),Milliseconds(hashTicks),Milliseconds(writeTicks));
-            }
-            finally{System.Buffers.ArrayPool<byte>.Shared.Return(buffer);}
+            return new ScanSourceSnapshot(path,copied.Fingerprint!,copied.ReadMilliseconds,
+                copied.HashMilliseconds,copied.WriteMilliseconds+flush.ElapsedMilliseconds);
         }
         catch
         {

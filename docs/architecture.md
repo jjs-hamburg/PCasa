@@ -14,6 +14,8 @@ Abhängigkeiten: App → Imaging/Core, Imaging → Core, nie umgekehrt. Bestehen
 
 ## Architekturregeln
 
+- Jede fachliche Verantwortlichkeit besitzt eine führende Implementierung und ein verbindliches Regelwerk. Zentralisierung bedeutet nicht globale Serialisierung. Neue Sonderwege müssen einen nachgewiesenen Bedarf und eigene Sicherheitsanforderungen haben. Die [Konsolidierungsphase ab Alpha.154](consolidation.md) dokumentiert umgestellte und noch zu untersuchende Zuständigkeiten.
+
 - Eine fachliche Operation besitzt eine Identität und einen Ausführungspfad. Worker-Lanes sind keine zusätzlichen Scheduler.
 - Quellgenerationen und SQLite-Commit-Grenzen schützen vor verspäteten Scan-Commits. Ordner- und Dateifortschritt bleiben auch beim Entfernen eines Einleseauftrags erhalten.
 - Originale sind die Autorität für unterstützte Tag- und EXIF-Schreibvorgänge. RAW-GPS bleibt als Katalog-Override gespeichert. Keine Sidecars.

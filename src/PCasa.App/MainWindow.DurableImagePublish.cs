@@ -1,5 +1,4 @@
 using System.IO;
-using System.Security.Cryptography;
 using System.Text.Json;
 using PCasa.App.Services;
 using PCasa.App.Data;
@@ -25,10 +24,7 @@ public partial class MainWindow
     }
 
     private static string WriteHash(string path)
-    {
-        using var input = File.OpenRead(path);
-        return Convert.ToHexString(SHA256.HashData(input));
-    }
+        => Convert.ToHexString(ContentHashService.HashFile(path));
 
     // Record the verified candidate BEFORE atomic publication. A crash after
     // publication but before the journal cursor cannot apply a relative edit

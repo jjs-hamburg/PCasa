@@ -1,6 +1,5 @@
 using System.Globalization;
 using System.IO;
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
@@ -92,7 +91,7 @@ public sealed class UndoHistoryService
             token.ThrowIfCancellationRequested();
             using var data = File.OpenRead(version.SnapshotPath);
             if (data.Length != version.ByteCount) return false;
-            var hash = Convert.ToHexString(SHA256.HashData(data));
+            var hash = Convert.ToHexString(ContentHashService.Hash(data,token));
             return string.Equals(hash, version.Sha256,
                 StringComparison.OrdinalIgnoreCase);
         }
@@ -209,28 +208,17 @@ public sealed class UndoHistoryService
                            FileShare.Read, 131072, FileOptions.SequentialScan))
                 using (var output = new FileStream(temp, FileMode.CreateNew,
                            FileAccess.Write, FileShare.None, 131072, FileOptions.WriteThrough))
-                using (var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256))
                 {
-                    var buffer = new byte[131072];
-                    long copied = 0;
-                    while (true)
-                    {
-                        token.ThrowIfCancellationRequested();
-                        var count = input.Read(buffer);
-                        if (count == 0) break;
-                        hasher.AppendData(buffer, 0, count);
-                        output.Write(buffer, 0, count);
-                        copied += count;
-                    }
+                    var copied=ContentHashService.Copy(input,output,true,token);
                     output.Flush(flushToDisk: true);
-                    if (copied != size)
+                    if (copied.Length != size)
                         throw new IOException(UiLanguage.T("Das Original wurde während der Sicherung verändert."));
-                    hash = Convert.ToHexString(hasher.GetHashAndReset());
+                    hash=Convert.ToHexString(copied.Fingerprint!);
                 }
                 File.Move(temp,data);
                 // A fresh read from local backup verifies real stored bytes.
                 using var verified = File.OpenRead(data);
-                if (!string.Equals(Convert.ToHexString(SHA256.HashData(verified)),
+                if (!string.Equals(Convert.ToHexString(ContentHashService.Hash(verified,token)),
                         hash,StringComparison.OrdinalIgnoreCase))
                     throw new IOException(UiLanguage.T("Die Undo-Sicherung hat eine ungültige Prüfsumme."));
                 var version = new UndoVersion(id,path,data,DateTimeOffset.UtcNow,size,hash);
@@ -287,7 +275,7 @@ public sealed class UndoHistoryService
             var version = GetVersions(path).FirstOrDefault(v => v.Id == versionId)
                 ?? throw new FileNotFoundException(UiLanguage.T("Die Undo-Version ist nicht mehr vorhanden."));
             using (var data = File.OpenRead(version.SnapshotPath))
-                if (Convert.ToHexString(SHA256.HashData(data)) != version.Sha256)
+                if (Convert.ToHexString(ContentHashService.Hash(data,token)) != version.Sha256)
                     throw new InvalidDataException(UiLanguage.T("Die Undo-Sicherung hat eine ungültige Prüfsumme."));
             // Restoration itself becomes undoable.
             CaptureBeforeSave(path,token);

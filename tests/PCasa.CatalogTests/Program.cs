@@ -2054,6 +2054,13 @@ internal static class Program
         var f2=folders.AcceptAutomaticChange("file-package-2",secondChange);
         var nested=folders.AcceptAutomaticChange("file-package-nested",firstChange with
             {Path=Path.Combine(directory,"nested","photo.jpg")});
+        var removed=folders.AcceptAutomaticChange("file-package-remove",firstChange with
+            {Path=Path.Combine(directory,"removed.jpg"),Kind=BackgroundFolderChangeKind.RemovePath,
+             Origins=AutomaticChangeOrigin.WatcherRemoved});
+        var mixed=folders.ReadFilePackage(root.Id,directory);
+        if(mixed.Files.Count!=3||mixed.Files.Single(f=>f.Key==removed.Key).Change.Kind!=BackgroundFolderChangeKind.RemovePath)
+            throw new Exception("Removal did not join the existing exact-directory package.");
+        folders.RetireAutomaticChange(removed.Key,removed.Revision);
         var initialPackage=folders.ReadFilePackage(root.Id,directory);
         if(initialPackage.Completed!=0||initialPackage.Files.Count!=2)
             throw new Exception("File package does not use exact directory membership.");
@@ -2075,13 +2082,41 @@ internal static class Program
         folders.RetireAutomaticChange(nested.Key);
         // Final-member completion resets the persisted progress for a
         // subsequent, unrelated notification, even across a crash.
-        var last=folders.AcceptAutomaticChange("file-package-final",firstChange);
+        var last=folders.AcceptAutomaticChange("file-package-final",firstChange with
+            {Kind=BackgroundFolderChangeKind.RemovePath,Origins=AutomaticChangeOrigin.WatcherRemoved});
         if(!folders.CompleteFilePackageMember(root.Id,directory,last))
             throw new Exception("Final package member was not acknowledged.");
         var later=folders.AcceptAutomaticChange("file-package-later",firstChange);
         if(folders.ReadFilePackage(root.Id,directory).Completed!=0)
             throw new Exception("Completed package progress leaked into a later request.");
         folders.FinishFilePackage(root.Id,directory,discard:true);
+        try
+        {
+            folders.AcceptAutomaticChange("internal-stage",firstChange with
+                {Path=Path.Combine(directory,".pcasa-metadata-"+Guid.NewGuid().ToString("N")+".jpg")});
+            throw new Exception("Internal metadata stage accepted as a job.");
+        }
+        catch(ArgumentException) {}
+        // Legacy rows predate the reserved-name admission rule.
+        var obsoletePath=Path.Combine(directory,".pcasa-metadata-"+Guid.NewGuid().ToString("N")+".jpg");
+        using(var sql=db.OpenConnection())using(var insert=sql.CreateCommand())
+        {
+            insert.CommandText="""
+                INSERT INTO automatic_change_jobs(task_key,monitored_folder_id,local_path,kind,recursive,force_exif_refresh,revision,origin_mask)
+                VALUES('old-stage',$root,$path,$kind,0,0,'legacy',0);
+                """;
+            insert.Parameters.AddWithValue("$root",root.Id);
+            insert.Parameters.AddWithValue("$path",obsoletePath);
+            insert.Parameters.AddWithValue("$kind",(int)BackgroundFolderChangeKind.RemovePath);
+            insert.ExecuteNonQuery();
+        }
+        var legitimate=folders.AcceptAutomaticChange("legitimate-removal",firstChange with
+            {Kind=BackgroundFolderChangeKind.RemovePath});
+        var remaining=folders.RetireInternalAutomaticChanges(folders.GetPendingAutomaticChanges());
+        if(remaining.Any(f=>f.Key=="old-stage")||folders.GetPendingAutomaticChange("old-stage") is not null||
+           folders.GetPendingAutomaticChange(legitimate.Key)?.Revision!=legitimate.Revision)
+            throw new Exception("Stage cleanup removed legitimate work or left a reserved receipt.");
+        folders.RetireAutomaticChange(legitimate.Key,legitimate.Revision);
 
         var directoryKey = $"background:inventory:{root.Id}:{generation}:ScanDirectory:True:{directory}";
         folders.BeginOrResumeRegularScan(directoryKey, root.Id, directory,
@@ -4774,6 +4809,18 @@ internal static class Program
         var source = Path.Combine(sandbox.Images, "original.jpg");
         WriteJpeg(source);
         var expected = File.ReadAllBytes(source);
+        using(var input=new MemoryStream(expected))
+        using(var output=new MemoryStream())
+        {
+            var transfer=ContentHashService.Copy(input,output,true,CancellationToken.None);
+            if(transfer.Length!=expected.Length||transfer.Fingerprint is null||
+               !transfer.Fingerprint.SequenceEqual(SHA256.HashData(expected))||!output.ToArray().SequenceEqual(expected))
+                throw new Exception("Central streaming digest differs from the copied bytes.");
+            input.Position=0;output.SetLength(0);output.Position=0;
+            if(ContentHashService.Copy(input,output,false,CancellationToken.None).Fingerprint is not null||
+               !output.ToArray().SequenceEqual(expected))
+                throw new Exception("Non-hashing copy altered the byte stream.");
+        }
         string snapshot;
         using (var input = File.OpenRead(source))
         using (var staged = ScanSourceSnapshot.Create(input, source, expected.Length, CancellationToken.None))
@@ -6620,7 +6667,22 @@ internal static class Program
     private static void WatcherFileEventsStayTargeted()
     {
         using var sandbox = new Sandbox();
-        var (db, root, _) = sandbox.Prepare();
+        var (db, root, scanner) = sandbox.Prepare();
+        var known=Path.Combine(sandbox.Images,"known.jpg");
+        var unknown=Path.Combine(sandbox.Images,"unknown.jpg");
+        var stage=Path.Combine(sandbox.Images,".pcasa-metadata-"+Guid.NewGuid().ToString("N")+".jpg");
+        WriteJpeg(known);
+        scanner.ScanFile(root,known);
+        if(!BackgroundFolderMonitor.IsRelevantRemoval(db,root.Id,known)||
+           BackgroundFolderMonitor.IsRelevantRemoval(db,root.Id,unknown)||
+           BackgroundFolderMonitor.IsRelevantRemoval(db,root.Id,stage)||
+           SourceFilePresence.Probe(known)!=FilePresence.Present)
+            throw new Exception("Removal relevance or presence policy differs from the catalog.");
+        File.Delete(known);
+        if(!BackgroundFolderMonitor.IsRelevantRemoval(db,root.Id,known)||
+           SourceFilePresence.Probe(known)!=FilePresence.ConfirmedMissing||
+           SourceFilePresence.Probe(Path.Combine(sandbox.Images,"missing-parent","photo.jpg"))!=FilePresence.Unknown)
+            throw new Exception("Unknown source state or a real catalog removal was misclassified.");
         FaultInjectingWatcher? fake = null;
         using var monitor = new BackgroundFolderMonitor(path =>
         {
@@ -8361,6 +8423,8 @@ internal static class Program
         }
         if(OriginalFileMutationReceipts.IsConfirmedNotification(db,path))
             throw new Exception("Own-write receipt suppressed required content verification.");
+        if(!OriginalFileMutationReceipts.IsConfirmedNotification(db,path,notificationOnly:true))
+            throw new Exception("Watcher did not recognize the already acknowledged own write.");
         var changes=new CatalogInventoryCheck(db).Check(root,Array.Empty<string>(),Array.Empty<string>(),CancellationToken.None);
         if(!changes.Changes.Any(c=>c.Path==path&&c.DiagnosticReason?.Contains("HashVerification=True")==true))
             throw new Exception("Matching file stamps hid pending hash verification.");
