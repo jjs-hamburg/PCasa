@@ -66,18 +66,24 @@ public class TagCatalogOperations
         }
 
         using var db = _database.OpenConnection();
-        if (registeredPeopleOnly)
+        // A registered person without a detected or tagged photo is still
+        // valid tag vocabulary. Keep the existing ranking of actual tags.
+        if (registeredPeopleOnly) registered = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        using (var people = db.CreateCommand())
         {
-            registered = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            using var people = db.CreateCommand();
             people.CommandText = "SELECT tag FROM face_people WHERE tag_key IS NOT NULL";
             using var rows = people.ExecuteReader();
             while (rows.Read())
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var name = rows.GetString(0);
-                if (name.Contains(prefix, StringComparison.OrdinalIgnoreCase)) registered.Add(name);
+                if (!name.Contains(prefix, StringComparison.OrdinalIgnoreCase)) continue;
+                if (registered is not null) registered.Add(name);
+                else Add(name,0);
             }
+        }
+        if (registered is not null)
+        {
             foreach (var name in registered) counts[name] = 0;
             if (prefix.Length == 0)
                 return registered.OrderBy(name => name, StringComparer.CurrentCultureIgnoreCase).Take(maximum).ToArray();

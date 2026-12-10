@@ -31,6 +31,7 @@ public partial class MainWindow
         public bool FaceRecognitionEnabled { get; set; } = true;
         public bool ShowFaceReviewBounds { get; set; } = true;
         public bool GroupFaceReview { get; set; }
+        public bool ProgressHiddenByUser { get; set; }
         public double FaceWorkspaceFraction { get; set; } = .48;
         public double FaceTileSize { get; set; } = 132;
         public string FaceReviewSort { get; set; } = "Count";
@@ -889,6 +890,7 @@ public partial class MainWindow
     private void CloseSidebar_Click(object sender, RoutedEventArgs e)
     {
         _sidebarInfoRequests.Invalidate();
+        if(_sidebarMode=="Tags")InvalidateTagSidebarSelection();
         _sidebarMode = null;
         _gpsFullscreen = false;
         if(!_manualReviewLayoutActive)_appearance.ActiveSidebarMode = null;
@@ -908,6 +910,7 @@ public partial class MainWindow
         }
 
         _sidebarInfoRequests.Invalidate();
+        if(_sidebarMode=="Tags")InvalidateTagSidebarSelection();
         _sidebarMode = mode;
         _gpsFullscreen = false;
         if(!_manualReviewLayoutActive)_appearance.ActiveSidebarMode = mode;

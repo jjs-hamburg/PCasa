@@ -304,6 +304,7 @@ public partial class MainWindow
         if(!_manualReviewLayoutActive)
         {
             _manualReviewPreviousSidebar=_sidebarMode;
+            if(_sidebarMode=="Tags")InvalidateTagSidebarSelection();
             _manualReviewPreviousGpsFullscreen=_gpsFullscreen;
             _manualReviewLayoutActive=true;
             _sidebarMode=null;_gpsFullscreen=false;
@@ -332,6 +333,7 @@ public partial class MainWindow
         if(_manualReviewLayoutActive)
         {
             _manualReviewLayoutActive=false;
+            if(_sidebarMode=="Tags")InvalidateTagSidebarSelection();
             _sidebarMode=_manualReviewPreviousSidebar;_gpsFullscreen=_manualReviewPreviousGpsFullscreen;
             UpdateWorkspaceLayoutPreservingGallery();
             if(_sidebarMode is not null)_=UpdateSidebarContentAsync();
@@ -351,18 +353,20 @@ public partial class MainWindow
             SaveAppearance();
         }
     }
+    private long _manualReviewNextReadTick;
+    private string? _manualReviewLastReadStatus;
+    private bool _manualReviewAnalysisFinished;
+    private bool _manualReviewGalleryPublished;
+
     private void BeginManualProgress(HashSet<long> images)
     {
         _manualProgressTimer?.Stop();
         ManualFaceProgressText.Text="";
         if(!ReferenceEquals(images,_manualAnalysisScope))return;
         _manualAnalysisProcessed=0;
-        if(_manualReviewAnalysisCompletion?.IsCompletedSuccessfully==true)
-        {
-            _manualAnalysisProcessed=images.Count;
-            ManualProgressTick(null,EventArgs.Empty);
-            return;
-        }
+        _manualReviewNextReadTick=0;
+        _manualReviewLastReadStatus=null;
+        _manualReviewAnalysisFinished=false;
         _manualProgressTimer??=new System.Windows.Threading.DispatcherTimer(
             System.Windows.Threading.DispatcherPriority.Background){Interval=TimeSpan.FromMilliseconds(250)};
         _manualProgressTimer.Tick-=ManualProgressTick;
@@ -381,6 +385,16 @@ public partial class MainWindow
                 _manualAnalysisProcessed=Math.Max(_manualAnalysisProcessed,Math.Min(scope.Count,snapshot.Processed));
         }
         ManualFaceProgressText.Text=UiLanguage.Format("Bild {0:N0}/{1:N0}",_manualAnalysisProcessed,scope.Count);
+        // Durable completion can change after the last result notification
+        // or after a task is resumed. A bounded fallback enters the SAME
+        // serialized refresh, never a competing reader or a scheduler job.
+        var now=Environment.TickCount64;
+        if(!_manualReviewAnalysisFinished&&!_manualFaceMutating&&
+           _manualReviewRefreshCompletion is null&&now>=_manualReviewNextReadTick)
+        {
+            _manualReviewNextReadTick=now+2000;
+            _=RefreshManualFaceReviewAsync();
+        }
     }
     private static IReadOnlyDictionary<long,FacePersonFilter.Bounds[]> BoundsForRows(IEnumerable<ManualFaceReviewRow> rows)
         =>rows.GroupBy(r=>r.Face.ImageId).ToDictionary(g=>g.Key,
@@ -458,6 +472,8 @@ public partial class MainWindow
         _manualReviewCorrection=correction;
         _manualReviewAllowed=allowed;
         _manualReviewDone.Clear();
+        _manualReviewGalleryPublished=false;
+        _manualReviewLastReadStatus=null;
         _manualGroupOrder.Clear();_manualPhotoOrder.Clear();_manualPhotoOrderSource=null;_manualGroupIdentityWarning=false;
         _manualAnalysisScope=minimumCompletedUtc is null?null:images;
         _manualAnalysisKey=minimumCompletedUtc is null?null:_manualRequestKeys.GetValueOrDefault(minimumCompletedUtc);
@@ -566,13 +582,14 @@ public partial class MainWindow
             {
                 // The durable state, not a paused/deferred execution Task,
                 // establishes completion after restarting PCasa.
-                bool requestCompleted=minimumCompletedUtc is null||
-                    (requestKey is not null
-                        ?DurablePackageJournal.OpenExisting(_database).FaceReviewRequestState(requestKey)=="completed"
-                        :analysis is {IsCompletedSuccessfully:true});
-                bool allAnalyzed=requestCompleted&&(minimumCompletedUtc is null||requestKey is not null||
-                    new FaceCatalogRepository(_database).AllSelectedAnalysisCompleted(scope,minimumCompletedUtc,t));
-                bool legacy=requestKey is not null&&!DurablePackageJournal.OpenExisting(_database).FaceReviewRequestUsesExactOwnership(requestKey);
+                var completion=requestKey is not null
+                    ?DurablePackageJournal.OpenExisting(_database).FaceReviewCompletion(requestKey)
+                    :(State:(string?)null,ExactOwnership:false,AnalysisFinished:false);
+                bool allAnalyzed=minimumCompletedUtc is null||
+                    (requestKey is not null?completion.AnalysisFinished:
+                        analysis is {IsCompletedSuccessfully:true}&&
+                        new FaceCatalogRepository(_database).AllSelectedAnalysisCompleted(scope,minimumCompletedUtc,t));
+                bool legacy=requestKey is not null&&!completion.ExactOwnership;
                 var operations=new FacePersonOperations(_database);
                 var faces=new List<FacePersonOperations.Face>();
                 long after=0;
@@ -592,34 +609,58 @@ public partial class MainWindow
                 var names=new FacePersonFilter(_database).Names(faces.Where(f=>f.PersonId.HasValue)
                     .Select(f=>f.PersonId!.Value).Distinct().ToArray(),t);
                 return (Rows:faces.Select(f=>new ManualFaceReviewRow(f,f.PersonId is long person?names.GetValueOrDefault(person,"?"):"?",faceFilter=="FacesIgnored",correction)).ToArray(),
-                    AllAnalyzed:allAnalyzed,RequestCompleted:requestCompleted);
+                    AllAnalyzed:allAnalyzed,RequestState:completion.State);
             },cancellationToken:token);
             if(token.IsCancellationRequested||_manualFaceMutating||!ReferenceEquals(scope,_manualFaceReviewImages))return false;
-            if(minimumCompletedUtc is not null&&requestKey is not null&&result.RequestCompleted&&_manualAnalysisKey==requestKey)
+            if(minimumCompletedUtc!=_manualReviewMinimumCompletedUtc||requestKey!=_manualAnalysisKey)
             {
-                _manualReviewAnalysisCompletion=Task.CompletedTask;
+                _manualReviewRefreshPending=true;
+                return false;
+            }
+            _manualReviewNextReadTick=Environment.TickCount64+2000;
+            if(minimumCompletedUtc is not null&&result.AllAnalyzed)
+            {
+                _manualReviewAnalysisFinished=true;
                 _manualProgressTimer?.Stop();
                 _manualAnalysisProcessed=scope.Count;
                 ManualProgressTick(null,EventArgs.Empty);
             }
+            else if(result.RequestState is "failed" or "canceled")
+                _manualProgressTimer?.Stop();
             var rows=result.Rows;
             if(!_manualFaceRows.Select(r=>(r.Face,r.Name,r.Ignored,r.Correction)).SequenceEqual(rows.Select(r=>(r.Face,r.Name,r.Ignored,r.Correction))))PublishManualFaceRows(rows);
 
             bool freshFinalRead=result.AllAnalyzed&&!token.IsCancellationRequested&&!_manualFaceMutating&&
                 ReferenceEquals(scope,_manualFaceReviewImages)&&_manualReviewMinimumCompletedUtc==minimumCompletedUtc&&
-                (minimumCompletedUtc is null||_manualReviewAnalysisCompletion is {IsCompletedSuccessfully:true});
+                _manualAnalysisKey==requestKey;
+            // Keep a compact state trace even if no previews are requested.
+            var status=$"Request={requestKey??"(review)"}; State={result.RequestState??"(none)"}; Scope={scope.Count}; Photos={_manualRowsByPhoto.Count}; Faces={_manualFaceRows.Length}; FinalRead={freshFinalRead}";
+            if(!string.Equals(_manualReviewLastReadStatus,status,StringComparison.Ordinal))
+            {
+                _manualReviewLastReadStatus=status;
+                PCasaDiagnostics.WriteMessage("Face.ReviewPublication",status);
+            }
             // The authoritative upper-gallery rows are empty. Do not first
             // launch another gallery projection which can cancel or delay
             // closure. A queued membership change receives one fresh read.
             if(!_manualReviewRefreshPending&&CanAutoCloseManualFaceReview(scope,freshFinalRead))
             {
                 if(_viewerOpen)ClosePhotoViewer();
-                if(ReferenceEquals(scope,_manualFaceReviewImages))
+                if(ReferenceEquals(scope,_manualFaceReviewImages)&&!_viewerOpen)
+                {
+                    PCasaDiagnostics.WriteMessage("Face.ReviewClosed",$"Request={requestKey??"(review)"}; Reason=NoOpenFaces");
                     await CloseManualFaceReviewAsync();
+                }
                 return true;
             }
             if(_viewerOpen)PublishManualReviewBounds();
-            else await PublishManualReviewGalleryAsync(scope,token);
+            else if(!_manualReviewGalleryPublished||
+                _displayedBrowseIndex.Count!=_manualRowsByPhoto.Count||
+                _displayedBrowseIndex.Any(i=>!_manualRowsByPhoto.ContainsKey(i.ImageId)))
+                await PublishManualReviewGalleryAsync(scope,token);
+            // Bounds, names and the lower selection have already been
+            // published by PublishManualFaceRows. An unchanged heartbeat
+            // must not scan the entire gallery index again.
             UpdateGalleryInformation();
             return freshFinalRead;
         }
@@ -630,8 +671,7 @@ public partial class MainWindow
 
     private bool CanAutoCloseManualFaceReview(HashSet<long> scope,bool freshFinalRead)
         =>freshFinalRead&&!_shutdownStarted&&!_manualFaceMutating&&
-          ReferenceEquals(scope,_manualFaceReviewImages)&&_manualFaceRows.Length==0&&
-          (_manualReviewMinimumCompletedUtc is null||_manualReviewAnalysisCompletion is {IsCompletedSuccessfully:true});
+          ReferenceEquals(scope,_manualFaceReviewImages)&&_manualFaceRows.Length==0;
 
     // The existing projection can legitimately lose a race to another
     // gallery publication. Retry the current scope, never an old snapshot.
@@ -640,7 +680,14 @@ public partial class MainWindow
         for(int attempt=0;attempt<4&&ReferenceEquals(scope,_manualFaceReviewImages)&&!_shutdownStarted&&!_viewerOpen;attempt++)
         {
             token.ThrowIfCancellationRequested();
-            try{if(await ApplyTagFilterAsync(preserveFaceAnchor:true,cancellationToken:token))return;}
+            try
+            {
+                if(await ApplyTagFilterAsync(preserveFaceAnchor:true,cancellationToken:token))
+                {
+                    if(ReferenceEquals(scope,_manualFaceReviewImages))_manualReviewGalleryPublished=true;
+                    return;
+                }
+            }
             catch(OperationCanceledException)when(!token.IsCancellationRequested){}
         }
         if(ReferenceEquals(scope,_manualFaceReviewImages)&&!_shutdownStarted)
@@ -665,6 +712,7 @@ public partial class MainWindow
                 SelectedManualFaceRows().Select(r=>r.Face.Id).ToArray(),_manualReviewDone.ToArray(),
                 _manualGroupOrder.ToArray(),ManualFaceReviewList.CaptureReviewOffset(),CaptureGalleryAnchor());
         _manualAnalysisScope=null;_manualAnalysisKey=null;_manualProjectionVersion++;
+        _manualReviewAnalysisFinished=false;_manualReviewLastReadStatus=null;_manualReviewGalleryPublished=false;
         Volatile.Write(ref _manualFaceReviewImages,null);
         _manualReviewFaceFilter=null;
         _manualConfirmedPersonId=null;
@@ -857,7 +905,10 @@ public partial class MainWindow
         PublishManualReviewBounds();
         if(_viewerOpen)return;
         if(_manualFaceReviewImages is not null)
+        {
             BrowseSurface.SetSelection(ManualReviewPhotoHighlights());
+            RefreshReviewTagSelection();
+        }
     }
 
     private void ManualFaceTile_PreviewMouseLeftButtonDown(object sender,MouseButtonEventArgs e)

@@ -64,6 +64,19 @@ public sealed class LocalDatabase
     // Notifications never run inside the write transaction.
     public event Action<IReadOnlyCollection<long>>? FaceMembershipCommitted;
 
+    // Analysis results are NOT person-membership changes. Zero-face results
+    // and observations without a person ID still change an open review.
+    public event Action<long,string?>? FaceAnalysisResultCommitted;
+    internal void NotifyFaceAnalysisResultCommitted(long imageId,string? requestKey)
+    {
+        if(FaceAnalysisResultCommitted is not { } handlers)return;
+        foreach(Action<long,string?> handler in handlers.GetInvocationList())
+        {
+            try{handler(imageId,requestKey);}
+            catch(Exception ex){PCasa.App.Services.PCasaDiagnostics.Write("Face.AnalysisNotification",ex);}
+        }
+    }
+
     internal void NotifyFaceMembershipCommitted(IReadOnlyCollection<long> people)
     {
         if(people.Count==0||FaceMembershipCommitted is not { } handlers)return;

@@ -974,8 +974,12 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
         FaceRegrouping.InvalidateSuggestions(db,tx);
         token.ThrowIfCancellationRequested();
         tx.Commit();
-        if(manual)PCasaDiagnostics.WriteMessage("Face.ExplicitReset",
-            $"ImageId={ticket.ImageId}; removedFaces={removedFaces}; newFaces={observations.Count}; tagChanges=0; request={ticket.ManualRequestedUtc}");
+        if(manual)
+        {
+            PCasaDiagnostics.WriteMessage("Face.ExplicitReset",
+                $"ImageId={ticket.ImageId}; removedFaces={removedFaces}; newFaces={observations.Count}; tagChanges=0; request={ticket.ManualRequestedUtc}");
+            database.NotifyFaceAnalysisResultCommitted(ticket.ImageId,requestKey);
+        }
         database.NotifyFaceMembershipCommitted(affectedPeople.ToArray());
         return true;
     }

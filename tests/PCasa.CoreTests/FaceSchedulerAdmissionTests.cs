@@ -348,9 +348,17 @@ internal static class FaceSchedulerAdmissionTests
         journal.Put("face:analysis:menu",FaceAnalysisScheduler.RecipeType,System.Text.Json.JsonSerializer.Serialize(recipe),
             SchedulerPriority.ManualAction,SchedulerWorkKind.CatalogScan);
         Check(journal.OpenFaceReviewRequests().Single().Key=="face:analysis:menu","Queued work visible without a second task");
+        Check(!journal.FaceReviewCompletion("face:analysis:menu").AnalysisFinished,
+            "An admitted request is not an analysis receipt");
         var vector=Enumerable.Repeat(1f/16,256).ToArray();
+        var notifications=new List<(long ImageId,string? Key)>();
+        db.FaceAnalysisResultCommitted+=(id,key)=>notifications.Add((id,key));
         Check(catalog.TryComplete(catalog.TryBegin(1,request,true)!,"test",new byte[32],
             new[]{new FaceCatalogRepository.Observation(.1,.1,.3,.3,.9,vector)},requestKey:"face:analysis:menu"),"Open face result");
+        Check(notifications.SequenceEqual(new[]{(1L,(string?)"face:analysis:menu")}),
+            "Exact committed image result was not announced");
+        Check(journal.FaceReviewCompletion("face:analysis:menu").AnalysisFinished,
+            "All exact image receipts must finish the review analysis phase before global matching");
         journal.SetState("face:analysis:menu","completed",1);
         Check(journal.OpenFaceReviewRequests().Single().State=="completed"&&
             journal.FaceReviewRequestCounts("face:analysis:menu")==(1,1),"Completed work remains while decisions are open");
@@ -370,6 +378,30 @@ internal static class FaceSchedulerAdmissionTests
             journal.OpenFaceReviewRequests().Single().Key==nextKey,"Old request cannot claim newer faces");
         Check(journal.DiscardFaceReviewRequest("face:analysis:menu",true)&&
             journal.FaceReviewRequestDetails(nextKey).OpenFaces==1,"Discard old request preserves newer result");
+        // A separate zero-face result has a real, exact ownership receipt.
+        // Cancellation is terminal; never try to reset the first recipe's state.
+        using(var c=db.OpenConnection())using(var cmd=c.CreateCommand())
+        {
+            cmd.CommandText="""
+                INSERT INTO images(id,folder_id,local_path,canonical_path,file_name,extension,
+                    file_size,modified_utc_ticks,width,height,thumbnail_path,indexed_utc)
+                VALUES(2,$owner,$path,$path,'2.jpg','.jpg',1,1,100,100,'','now')
+                """;
+            cmd.Parameters.AddWithValue("$owner",owner);
+            cmd.Parameters.AddWithValue("$path",Path.Combine(root,"2.jpg"));cmd.ExecuteNonQuery();
+        }
+        const string zeroKey="face:analysis:zero";
+        var zeroRequest=DateTime.UtcNow.AddSeconds(2).ToString("O");
+        journal.Put(zeroKey,FaceAnalysisScheduler.RecipeType,System.Text.Json.JsonSerializer.Serialize(
+            recipe with {Images=new[]{2L},RequestedUtc=zeroRequest}),
+            SchedulerPriority.ManualAction,SchedulerWorkKind.CatalogScan);
+        Check(catalog.TryComplete(catalog.TryBegin(2,zeroRequest,true)!,"test",new byte[32],
+            Array.Empty<FaceCatalogRepository.Observation>(),requestKey:zeroKey),"Zero-face result");
+        Check(notifications.Last()==(2L,zeroKey)&&journal.FaceReviewCompletion(zeroKey).AnalysisFinished,
+            "Zero-face result must notify and finish the image phase");
+        journal.SetState(zeroKey,"canceled",0);
+        Check(!journal.FaceReviewCompletion(zeroKey).AnalysisFinished,
+            "Canceled request cannot authorize automatic review closure even with receipts");
         var ops=new FacePersonOperations(db);var face=ops.ImageFaces(1).Single();
         await using var scheduler=new PCasaScheduler();scheduler.EnableDurablePackages(db);
         var followUpStarted=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

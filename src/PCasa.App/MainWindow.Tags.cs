@@ -380,7 +380,7 @@ public partial class MainWindow
         // gallery mask; it never mutates the user's folder expansion state.
         UpdateGalleryFolderVisibility(preserveGalleryAnchor: false);
         BrowseSurface.SetSelection(manualReview is not null
-            ? _manualPhotoSelection:_selectedImageIds);
+            ? ManualReviewPhotoHighlights():_selectedImageIds);
         UpdateGalleryInformation();
         EmptyPanel.Visibility = manualReview is null && !_viewerOpen && !_peopleWorkspace && !EmptyFaceReview && desired.Count == 0 &&
             BrowseSurface.EmptyNavigationFolderId is null
@@ -461,14 +461,47 @@ public partial class MainWindow
 
     private int _tagSidebarRefreshVersion;
     private CancellationTokenSource? _tagSidebarReadCancellation;
+    // The tag editor edits the photos highlighted in the active workspace.
+    // Never populate the normal file-operation selection from face crops.
+    private long[] TagTargetImageIds()
+        => (_manualFaceReviewImages is not null
+            ? ManualReviewPhotoHighlights():_selectedImageIds).OrderBy(id=>id).ToArray();
+
+    private long[]? _tagSidebarRequestedIds;
+    private void InvalidateTagSidebarSelection()
+    {
+        ++_tagSidebarRefreshVersion;
+        _tagSidebarReadCancellation?.Cancel();
+        _tagSidebarRequestedIds=null;
+        _tagSidebarCountImageIds=Array.Empty<long>();
+        _tagSidebarOriginalTags.Clear();
+        _faceAssignedTagKeys=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        ++_tagSuggestionVersion;
+        _tagSuggestionCancellation?.Cancel();
+        if(TagSuggestionsPopup is not null)TagSuggestionsPopup.IsOpen=false;
+        if(TagSuggestionsList is not null)TagSuggestionsList.ItemsSource=null;
+    }
+
+    private void RefreshReviewTagSelection()
+    {
+        if(_sidebarMode!="Tags"||_shutdownStarted)return;
+        var ids=TagTargetImageIds();
+        if(_tagSidebarRequestedIds is not null&&_tagSidebarRequestedIds.SequenceEqual(ids))return;
+        InvalidateTagSidebarSelection();
+        _=RefreshTagSidebarAsync();
+    }
+
     private long[] _tagSidebarCountImageIds = Array.Empty<long>();
     private Dictionary<long, HashSet<string>> _tagSidebarOriginalTags = new();
 
     private async Task RefreshTagSidebarAsync()
     {
+        var selected = TagTargetImageIds();
+        if(_tagSidebarRequestedIds is not null&&!_tagSidebarRequestedIds.SequenceEqual(selected))
+            InvalidateTagSidebarSelection();
         var revision = ++_tagSidebarRefreshVersion;
         _tagSidebarReadCancellation?.Cancel();
-        var selected = _selectedImageIds.ToArray();
+        _tagSidebarRequestedIds=selected;
         // Selection only changes the editor's projection; uncommitted edits
         // for other photos (and other folders) remain in the ONE draft.
         TagSelectionCaption.Text = UiLanguage.Format("Tags der Auswahl ({0} Bilder)", selected.Length);
@@ -494,7 +527,8 @@ public partial class MainWindow
                     FaceTags: repository.GetFaceAssignedTagsForSelection(selected,token));
             }, () => revision == _tagSidebarRefreshVersion,
                 cancellationToken:readCancellation.Token);
-            if (revision != _tagSidebarRefreshVersion || _sidebarMode != "Tags") return;
+            if (revision != _tagSidebarRefreshVersion || _sidebarMode != "Tags" ||
+                !selected.SequenceEqual(TagTargetImageIds())) return;
             _tagSidebarCountImageIds = selected.OrderBy(id => id).ToArray();
             _tagSidebarOriginalTags = counts.Original;
             _personTagKeys = counts.PersonTags;
@@ -519,7 +553,7 @@ public partial class MainWindow
     private void RenderTagRows()
     {
         if (TagRowsPanel is null) return;
-        var selected = _selectedImageIds.OrderBy(id => id).ToArray();
+        var selected = TagTargetImageIds();
         if (!_tagSidebarCountImageIds.SequenceEqual(selected)) return;
         var projected = _tagDraft.ProjectCounts(selected, _tagSidebarOriginalTags);
         TagRowsPanel.Children.Clear();
@@ -996,7 +1030,7 @@ public partial class MainWindow
     private void StageTagAddition(string value, bool fromSuggestion = false)
     {
         var tag = value.Trim();
-        if (tag.Length == 0 || _tagWriteActive || _selectedImageIds.Count == 0)
+        if (tag.Length == 0 || _tagWriteActive || TagTargetImageIds().Length == 0)
         {
             StageTagChange(value, remove: false);
             return;
@@ -1051,7 +1085,7 @@ public partial class MainWindow
     {
         tag = tag.Trim();
         if (tag.Length == 0 || _tagWriteActive) return;
-        var ids = _selectedImageIds.ToArray();
+        var ids = TagTargetImageIds();
         if (ids.Length == 0)
         {
             StatusText.Text = UiLanguage.T("Zuerst Bilder auswählen.");
@@ -1278,7 +1312,8 @@ public partial class MainWindow
         _tagSuggestionCancellation = null;
         TagSuggestionsPopup.IsOpen = false;
         TagSuggestionsList.ItemsSource = null;
-        if (query.Length == 0 || _selectedImageIds.Count == 0) return;
+        var targetIds=TagTargetImageIds();
+        if (query.Length == 0 || targetIds.Length == 0) return;
         var cancellation = new CancellationTokenSource();
         _tagSuggestionCancellation = cancellation;
         try
@@ -1291,6 +1326,7 @@ public partial class MainWindow
                 cancellationToken: cancellation.Token);
             if (cancellation.IsCancellationRequested ||
                 version != _tagSuggestionVersion ||
+                !targetIds.SequenceEqual(TagTargetImageIds()) ||
                 !string.Equals(TagEntryBox.Text.Trim(), query,
                     StringComparison.Ordinal)) return;
             TagSuggestionsList.ItemsSource = suggestions;

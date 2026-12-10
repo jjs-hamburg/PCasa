@@ -112,7 +112,12 @@ public partial class MainWindow : Window
         if(discardedFaces>0)
             PCasaDiagnostics.WriteMessage("Face.UpgradeCleanup",$"Removed {discardedFaces} unassigned observations; retained photos, analysis receipts and confirmed/ignored faces.");
         _database.FaceMembershipCommitted += OnFaceMembershipCommitted;
-        Closed += (_,_) => _database.FaceMembershipCommitted -= OnFaceMembershipCommitted;
+        _database.FaceAnalysisResultCommitted += OnFaceAnalysisResultCommitted;
+        Closed += (_,_) =>
+        {
+            _database.FaceMembershipCommitted -= OnFaceMembershipCommitted;
+            _database.FaceAnalysisResultCommitted -= OnFaceAnalysisResultCommitted;
+        };
         var modelDirectory = Path.Combine(AppContext.BaseDirectory, "face-models");
         var runtimeDirectory = Path.Combine(AppContext.BaseDirectory, "face-runtime");
         _faceRuntimeAvailable = WindowsFaceRuntime.IsPresent(runtimeDirectory) &&

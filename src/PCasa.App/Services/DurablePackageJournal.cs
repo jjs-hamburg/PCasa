@@ -252,6 +252,38 @@ public sealed class DurablePackageJournal
         return cmd.ExecuteScalar() as string;
     }
 
+    // The image-analysis phase can finish before the recipe's global
+    // regrouping and suggestion follow-up. Every exact result receipt,
+    // including zero faces, is committed with its own image observations.
+    // A canceled/failed/missing request never authorizes automatic closure.
+    public (string? State,bool ExactOwnership,bool AnalysisFinished) FaceReviewCompletion(string key)
+    {
+        using var db=_database.OpenConnection();using var cmd=db.CreateCommand();
+        cmd.CommandText="""
+            SELECT q.state,COALESCE(json_extract(q.payload_json,'$.OwnedResults'),0),
+                CASE WHEN q.state='completed' THEN 1
+                     WHEN q.state IN ('queued','running','deferred','paused')
+                      AND COALESCE(json_extract(q.payload_json,'$.OwnedResults'),0)=1
+                      AND json_array_length(q.payload_json,'$.Images')>0
+                      AND NOT EXISTS(
+                        SELECT 1 FROM json_each(q.payload_json,'$.Images') s
+                        WHERE NOT EXISTS(
+                            SELECT 1 FROM face_request_results r
+                            JOIN face_analysis_request o ON o.image_id=r.image_id
+                              AND o.package_key=r.package_key
+                            JOIN face_analysis a ON a.image_id=r.image_id
+                            WHERE r.package_key=q.package_key AND r.image_id=s.value
+                              AND o.requested_utc=json_extract(q.payload_json,'$.RequestedUtc')
+                        )
+                      ) THEN 1 ELSE 0 END
+            FROM scheduler_packages q
+            WHERE q.package_key=$key AND q.package_type='face-analysis-v1'
+            """;
+        cmd.Parameters.AddWithValue("$key",key);
+        using var row=cmd.ExecuteReader();
+        return row.Read()?(row.GetString(0),row.GetBoolean(1),row.GetBoolean(2)):(null,false,false);
+    }
+
     public sealed record FaceReviewCounts(int Images,int RemainingImages,int Faces,int OpenFaces,bool Legacy);
 
     public bool FaceReviewRequestUsesExactOwnership(string key)

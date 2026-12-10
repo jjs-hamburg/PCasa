@@ -53,6 +53,25 @@ internal static class ManualFaceReviewFlow
             var reloaded=System.Text.Json.JsonSerializer.Deserialize(savedAppearance,appearance.GetType())!;
             if(grouping.GetValue(reloaded) is not true)
                 throw new Exception("Grouping state did not survive appearance serialization.");
+            var progressPreference=appearance.GetType().GetProperty("ProgressHiddenByUser")!;
+            var originalProgress=progressPreference.GetValue(appearance);
+            try
+            {
+                foreach(bool hidden in new[]{true,false})
+                {
+                    type.GetMethod("OnProgressUserHiddenChanged",flags)!.Invoke(main,new object[]{hidden});
+                    var settingsFile=(string)type.GetField("_appearanceFile",flags)!.GetValue(main)!;
+                    var saved=File.ReadAllText(settingsFile);
+                    var restored=System.Text.Json.JsonSerializer.Deserialize(saved,appearance.GetType())!;
+                    if(!Equals(progressPreference.GetValue(restored),hidden))
+                        throw new Exception("Progress visibility did not survive user-settings serialization.");
+                }
+            }
+            finally
+            {
+                progressPreference.SetValue(appearance,originalProgress);
+                type.GetMethod("SaveAppearance",flags)!.Invoke(main,null);
+            }
             type.GetMethod("LeaveManualFaceLayout",flags)!.Invoke(main,null);
             toggle.IsChecked=false;
             type.GetMethod("EnterManualFaceLayout",flags)!.Invoke(main,null);
@@ -299,14 +318,16 @@ internal static class ManualFaceReviewFlow
                 completedField.SetValue(main,completion.Task);
                 var canClose=type.GetMethod("CanAutoCloseManualFaceReview",flags)!;
                 bool CanClose(bool fresh)=>(bool)canClose.Invoke(main,new[]{scope.GetValue(main),(object)fresh})!;
-                if(CanClose(true))throw new Exception("Empty review closed during an active analysis.");
+                if(CanClose(false))throw new Exception("Empty review closed without a final catalog read.");
+                // A successfully completed task alone is not the final-read
+                // proof. The actual journal is exercised in the live flow.
                 completion.SetResult();
                 if(CanClose(false)||!CanClose(true))
                     throw new Exception("Closing must require a successful final read of the completed request.");
                 done.Clear();
                 if(!CanClose(true))throw new Exception("A completed zero-face review must close without requiring a previous decision.");
                 completedField.SetValue(main,Task.FromCanceled(new CancellationToken(true)));
-                if(CanClose(true))throw new Exception("Cancelled analysis must not auto-close.");
+                if(CanClose(false))throw new Exception("Cancelled analysis without final read must not auto-close.");
             }
             finally
             {

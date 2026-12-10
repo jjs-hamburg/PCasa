@@ -205,6 +205,16 @@ public partial class MainWindow
     private int _faceFilterRefreshDirty;
     private int _faceFilterRefreshScheduled;
 
+    private void OnFaceAnalysisResultCommitted(long imageId,string? requestKey)
+    {
+        // The committed image receipt is independent of grouping, tag writes,
+        // preview generation and the number of people in the result.
+        var scope=Volatile.Read(ref _manualFaceReviewImages);
+        if(scope is null||!scope.Contains(imageId))return;
+        Interlocked.Exchange(ref _faceFilterRefreshDirty,1);
+        ScheduleFaceFilterRefresh();
+    }
+
     private void OnFaceMembershipCommitted(IReadOnlyCollection<long> people)
     {
         Interlocked.Increment(ref _faceMembershipRevision);
@@ -224,14 +234,18 @@ public partial class MainWindow
             {
                 await Task.Delay(1000);
                 Interlocked.Exchange(ref _faceFilterRefreshDirty,0);
-                if(_shutdownStarted||Dispatcher.HasShutdownStarted||!_browseInitialized||
-                    (_personFilterIds.Count==0&&_manualFaceReviewImages is null&&!IsFaceAttribute(CurrentAttributeFilter))||_browsePageCache is null||_faceCorrectionDepth>0||_removingReviewFaces||(_viewerOpen&&FaceReviewActive))return;
+                if(_shutdownStarted||Dispatcher.HasShutdownStarted)return;
                 if(_manualFaceReviewImages is not null)
                 {
+                    // A manual review owns its own catalog snapshot. Ordinary
+                    // gallery/people filters must not suppress its publication.
                     if(!_manualFaceMutating)await RefreshManualFaceReviewAsync();
                     // The active decision owns refresh after commit/cancel.
                 }
-                else await ApplyTagFilterAsync(preserveFaceAnchor:true);
+                else if(_browseInitialized&&_browsePageCache is not null&&_faceCorrectionDepth==0&&
+                    !_removingReviewFaces&&!(_viewerOpen&&FaceReviewActive)&&
+                    (_personFilterIds.Count>0||IsFaceAttribute(CurrentAttributeFilter)))
+                    await ApplyTagFilterAsync(preserveFaceAnchor:true);
             }
             catch(OperationCanceledException){}
             catch(Exception ex){PCasaDiagnostics.Write("Face.FilterRefresh",ex);}
@@ -302,7 +316,10 @@ public partial class MainWindow
                     if(!FaceRecognitionEnabled||_shutdownStarted)return;
                     _manualRequestKeys[requestedUtc]=key;
                     if(_manualReviewMinimumCompletedUtc==requestedUtc)
+                    {
                         _manualAnalysisKey=key;
+                        _=RefreshManualFaceReviewAsync();
+                    }
                     ObserveFacePresentation(key,completion,null);
                 }));
             },allowDisabledFolder:true,requestedUtc:requestedUtc));
@@ -313,8 +330,6 @@ public partial class MainWindow
             if(_shutdownStarted)return;
             if(_manualReviewMinimumCompletedUtc==requestedUtc&&_manualFaceReviewImages is not null)
             {
-                ManualProgressTick(null,EventArgs.Empty);
-                _manualProgressTimer?.Stop();
                 await RefreshManualFaceReviewAsync();
             }
             else if(_manualFaceReviewImages is null)await ApplyTagFilterAsync(preserveFaceAnchor:true);
@@ -333,11 +348,8 @@ public partial class MainWindow
             if(preflightHeld)Interlocked.Exchange(ref _facePreflightActive,0);
             Interlocked.Decrement(ref _faceAnalysisAdmissions);
             if(!_shutdownStarted)SchedulePersonGroupFollowUp();
-            if(_manualReviewMinimumCompletedUtc==requestedUtc)
-            {
-                ManualProgressTick(null,EventArgs.Empty);
-                _manualProgressTimer?.Stop();
-            }
+            if(_manualReviewMinimumCompletedUtc==requestedUtc&&!_shutdownStarted)
+                _=RefreshManualFaceReviewAsync();
         }
     }
 
@@ -378,8 +390,6 @@ public partial class MainWindow
                         // Restored and retried requests finish through this
                         // same observer, not through a duplicate UI job.
                         _manualReviewAnalysisCompletion=completion;
-                        ManualProgressTick(null,EventArgs.Empty);
-                        _manualProgressTimer?.Stop();
                         await RefreshManualFaceReviewAsync();
                     }
                     await RefreshFaceBadgesAsync();

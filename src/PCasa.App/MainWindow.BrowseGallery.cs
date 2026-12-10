@@ -57,8 +57,8 @@ public partial class MainWindow
     private bool _folderManagerOpen;
     private bool _folderManagerCommitPending;
     private BrowseCacheProgressWindow? _browseProgressWindow;
-    // One user choice across all present/future progress windows in this session.
-    private bool _progressHiddenByUser;
+    // One persisted user choice across all present/future progress windows.
+    // The existing appearance state is the sole owner of this preference.
 
     // The ONE progress presenter is shared by scanner, cache and manual
     // callers. Its lifetime belongs to this owner, not to whichever caller
@@ -73,7 +73,7 @@ public partial class MainWindow
         if (_browseProgressWindow is null)
         {
             _browseProgressWindow = new BrowseCacheProgressWindow { Owner = this };
-            _browseProgressWindow.SetUserHidden(_progressHiddenByUser);
+            _browseProgressWindow.SetUserHidden(_appearance.ProgressHiddenByUser);
             _browseProgressWindow.UserHiddenChanged += OnProgressUserHiddenChanged;
         }
         var presenter = _browseProgressWindow;
@@ -82,7 +82,11 @@ public partial class MainWindow
     }
 
     private void OnProgressUserHiddenChanged(bool hidden)
-        => _progressHiddenByUser = hidden;
+    {
+        if(_appearance.ProgressHiddenByUser==hidden)return;
+        _appearance.ProgressHiddenByUser=hidden;
+        SaveAppearance();
+    }
 
     private void ReleaseProgressPresenter(object owner)
     {

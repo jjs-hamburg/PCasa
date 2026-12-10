@@ -4088,6 +4088,11 @@ internal static class TagFlow
                 }
             }
 
+            // Run a real catalog-to-WPF face review with a synthetic
+            // inference result. The scheduler job deliberately remains
+            // running for its matching phase after all images are published.
+            ExerciseLiveFaceReview(window);
+
             // Explicitly leave an EXIF reader and keyword writer session
             // alive (not disposed) when closing. The app MUST kill both
             // owned native children after the scheduler's journal finishes.
@@ -4140,6 +4145,160 @@ internal static class TagFlow
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
         }
+    }
+
+    private static void ExerciseLiveFaceReview(MainWindow window)
+    {
+        const System.Reflection.BindingFlags flags=System.Reflection.BindingFlags.Instance|
+            System.Reflection.BindingFlags.NonPublic;
+        var type=typeof(MainWindow);
+        // Notifications are in-process and instance-local: use the actual
+        // MainWindow database, not another connection factory to its file.
+        var db=(LocalDatabase)type.GetField("_database",flags)!.GetValue(window)!;
+        var scopeField=type.GetField("_manualFaceReviewImages",flags)!;
+        var keys=(Dictionary<string,string>)type.GetField("_manualRequestKeys",flags)!.GetValue(window)!;
+        var gallery=(IReadOnlyList<BrowseThumbnailIndexEntry>)type.GetField("_browseIndex",flags)!.GetValue(window)!;
+        var catalog=new FaceCatalogRepository(db);
+        var available=gallery.Select(i=>i.ImageId).Distinct()
+            .Where(id=>catalog.TryBegin(id,DateTime.UtcNow.ToString("O"),true) is not null)
+            .Take(2).ToArray();
+        if(available.Length!=2)throw new Exception("Face review fixture requires two eligible indexed images.");
+        var journal=new DurablePackageJournal(db);
+        var ops=new FacePersonOperations(db);
+        var list=(ListBox)window.FindName("ManualFaceReviewList")!;
+        var panel=(FrameworkElement)window.FindName("ManualFaceReviewPanel")!;
+        var tags=(Button)window.FindName("TagSidebarButton")!;
+        var draft=(TagEditDraft)type.GetField("_tagDraft",flags)!.GetValue(window)!;
+        var personDraft=(HashSet<string>)type.GetField("_draftPersonTags",flags)!.GetValue(window)!;
+        var caption=(TextBlock)window.FindName("TagSelectionCaption")!;
+        var entry=(TextBox)window.FindName("TagEntryBox")!;
+        var suggestions=(ListBox)window.FindName("TagSuggestionsList")!;
+        var surface=(BrowseGallerySurface)window.FindName("BrowseSurface")!;
+        var name="FaceReviewIntegration-"+Guid.NewGuid().ToString("N");
+        var person=ops.Register(name);
+        var manualTag="FaceReviewManualTag-"+Guid.NewGuid().ToString("N");
+        ops.Register(manualTag);
+        var vector=Enumerable.Repeat(1f/16,256).ToArray();
+
+        void RunReview(long[] ids,bool zeroFaceOnly,bool exerciseTagSidebar)
+        {
+            var request=DateTime.UtcNow.ToString("O");
+            var key="face:analysis:"+Guid.NewGuid().ToString("N");
+            var recipe=new FaceAnalysisScheduler.Recipe(null,false,catalog.ReadPolicy().Revision,true,ids,request,true,OwnedResults:true);
+            journal.Put(key,FaceAnalysisScheduler.RecipeType,System.Text.Json.JsonSerializer.Serialize(recipe),
+                SchedulerPriority.ManualAction,SchedulerWorkKind.CatalogScan);
+            journal.SetState(key,"running",0);
+            keys[request]=key;
+            var completion=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            void Publish(long id,bool withFace)
+            {
+                // Commit through the same analysis repository as the real
+                // detector. Only the inference observations are synthetic.
+                var ticket=catalog.TryBegin(id,request,true)
+                    ??throw new Exception("Face integration image is not eligible.");
+                var observations=withFace?new[]{new FaceCatalogRepository.Observation(.1,.1,.3,.3,.99,vector)}
+                    :Array.Empty<FaceCatalogRepository.Observation>();
+                if(!catalog.TryComplete(ticket,"integration-test",new byte[32],observations,requestKey:key))
+                    throw new Exception("Face integration result did not commit.");
+                if(withFace)
+                {
+                    // Deterministic known-name proposal, independent of
+                    // native model installation and similarity thresholds.
+                    using var connection=db.OpenConnection();using var cmd=connection.CreateCommand();
+                    cmd.CommandText="UPDATE face_observations SET person_id=$person WHERE image_id=$id";
+                    cmd.Parameters.AddWithValue("$person",person);cmd.Parameters.AddWithValue("$id",id);
+                    cmd.ExecuteNonQuery();
+                }
+            }
+            void WaitForFace(long id)
+            {
+                Until(window,()=>list.Items.Count==1&&list.Items[0] is MainWindow.ManualFaceReviewRow row&&
+                    row.Face.ImageId==id&&row.Name==name&&surface.GetImageAnchorOffset(id,0) is not null,
+                    "Committed face was not published in both review panes.");
+                list.SelectedIndex=0;
+            }
+            void Confirm()
+            {
+                var confirm=(Button)window.FindName("ManualFaceConfirmButton")!;
+                if(!confirm.IsEnabled)throw new Exception("Live face proposal could not be confirmed.");
+                var row=(MainWindow.ManualFaceReviewRow)list.Items[0];
+                confirm.RaiseEvent(new RoutedEventArgs(Button.ClickEvent,confirm));
+                Until(window,()=>ops.ImageFaces(row.Face.ImageId).Any(f=>f.Id==row.Face.Id&&
+                    f.State==FaceAssignmentState.Confirmed)&&
+                    type.GetField("_manualFaceMutating",flags)!.GetValue(window) is false&&list.Items.Count==0,
+                    "Actual face confirmation did not update the catalog and review.");
+            }
+            void WaitForClosure()
+            {
+                Until(window,()=>scopeField.GetValue(window) is null&&panel.Visibility==Visibility.Collapsed&&
+                    type.GetField("_closingManualFaceReview",flags)!.GetValue(window) is false,
+                    "No remaining faces and exact image receipts did not close the actual review workspace.");
+                if(completion.Task.IsCompleted||journal.FaceReviewRequestState(key)!="running")
+                    throw new Exception("Review test did not preserve the independent matching phase.");
+            }
+
+            try
+            {
+                Task open=(Task)type.GetMethod("OpenManualFaceWorkspaceAsync",flags)!.Invoke(window,
+                    new object?[]{ids.ToHashSet(),null,false,null,request,completion.Task,null})!;
+                Until(window,()=>open.IsCompleted,"Live face workspace did not open.");
+                open.GetAwaiter().GetResult();
+                if(scopeField.GetValue(window) is null||panel.Visibility!=Visibility.Visible)
+                    throw new Exception("Empty running review closed before first image.");
+                Publish(ids[0],!zeroFaceOnly);
+                if(zeroFaceOnly){WaitForClosure();return;}
+                WaitForFace(ids[0]);
+                if(exerciseTagSidebar)
+                {
+                    draft.Clear();personDraft.Clear();
+                    tags.RaiseEvent(new RoutedEventArgs(Button.ClickEvent,tags));
+                    Until(window,()=>((long[])type.GetField("_tagSidebarCountImageIds",flags)!.GetValue(window)!)
+                        .SequenceEqual(new[]{ids[0]}),"Tag sidebar did not use the highlighted review photo.");
+                    if(!caption.Text.Contains("(1",StringComparison.Ordinal))
+                        throw new Exception("Tag sidebar does not show the actual review selection.");
+                    entry.Text=manualTag[..^4];
+                    Until(window,()=>suggestions.Items.OfType<string>().Contains(manualTag),
+                        "Registered person without an existing photo tag was missing from autocomplete.");
+                    type.GetMethod("AcceptTagSuggestion",flags)!.Invoke(window,new object[]{manualTag});
+                    if(!draft.HasChanges||draft.Snapshot().Single().ImageId!=ids[0])
+                        throw new Exception("Review tag was not staged for the highlighted photo.");
+                    var ok=(Button)window.FindName("TagDraftOkButton")!;
+                    ok.RaiseEvent(new RoutedEventArgs(Button.ClickEvent,ok));
+                    Until(window,()=>new ImageTagRepository(db).GetKeywordsForSelection(new[]{ids[0]})[ids[0]].Contains(manualTag),
+                        "Ordinary tag commit did not add the person tag from the review workspace.");
+                    if(ops.ImageFaces(ids[0]).Count!=1)
+                        throw new Exception("Adding a person tag fabricated a face observation.");
+                    tags.RaiseEvent(new RoutedEventArgs(Button.ClickEvent,tags));
+                }
+                Confirm();
+                if(ids.Length==1){WaitForClosure();return;}
+                if(scopeField.GetValue(window) is null||panel.Visibility!=Visibility.Visible)
+                    throw new Exception("Review closed before remaining analysis results arrived.");
+                // A new face must become visible after the tag sidebar has
+                // been toggled. Then the final actual confirmation closes.
+                Publish(ids[1],true);
+                WaitForFace(ids[1]);
+                Confirm();
+                WaitForClosure();
+            }
+            finally
+            {
+                completion.TrySetResult();
+                journal.SetState(key,"completed",1);
+                if(scopeField.GetValue(window) is not null)
+                {
+                    var close=(Task)type.GetMethod("CloseManualFaceReviewAsync",flags)!.Invoke(window,null)!;
+                    Until(window,()=>close.IsCompleted,"Face review fixture could not close.");
+                    close.GetAwaiter().GetResult();
+                }
+                draft.Clear();personDraft.Clear();keys.Remove(request);
+            }
+        }
+
+        RunReview(available,false,true);
+        RunReview(new[]{available[0]},false,false);
+        RunReview(new[]{available[1]},true,false);
+        Console.WriteLine("PASS: Real catalog results, tag sidebar toggle and autocomplete, face decisions, single-photo and zero-face automatic workspace closure.");
     }
 
     private static void CreatePhoto(string path)
