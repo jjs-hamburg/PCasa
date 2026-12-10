@@ -131,8 +131,8 @@ internal static class GlobalTaskOrderFlow
                     != "GPS schreiben" ||
                 projected.Rows.Count(x => x.Key == scanFile.Key) != 1 ||
                 projected.Rows.Single(x => x.Key == scanFile.Key).Title
-                    != "Datei einlesen")
-                throw new Exception("Unified projection confused GPS with ScanFile.");
+                    != "★ Datei einlesen")
+                throw new Exception("Unified projection must distinguish manual GPS writing from an automatic ScanFile task.");
 
             var tags = scheduler.EnqueueDurablePackageAsync(
                 WriteRecipe("tag:edit:waiting", "{}"),
@@ -168,6 +168,10 @@ internal static class GlobalTaskOrderFlow
             if (!Equals(gpsRow.GetType().GetProperty("Title")?.GetValue(gpsRow),
                     "GPS schreiben"))
                 throw new Exception("Accepted GPS v2 shows a technical recipe instead of a task title.");
+            var automaticRow = grid.Items.Cast<object>().Single(item => RowKey(item) == reviewKey);
+            if (!Equals(automaticRow.GetType().GetProperty("Title")?.GetValue(automaticRow),
+                    "★ Neue Fotos einsammeln"))
+                throw new Exception("Automatic directory scan must retain its origin marker in the actual Taskmanager.");
             if(grid.SelectionMode!=DataGridSelectionMode.Extended||grid.ContextMenu is null)
                 throw new Exception("Taskmanager requires Explorer selection and a row context menu.");
             grid.SelectedItems.Add(gpsRow);
