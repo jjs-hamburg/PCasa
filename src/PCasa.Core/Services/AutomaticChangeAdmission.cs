@@ -8,6 +8,14 @@ namespace PCasa.App.Services;
 // the normal revision-safe reconciliation worker.
 internal static class AutomaticChangeAdmission
 {
+    internal static bool IsMaintenanceOnly(AutomaticChangeOrigin origins)
+    {
+        const AutomaticChangeOrigin maintenance=AutomaticChangeOrigin.ExifSource|
+            AutomaticChangeOrigin.ExifCoordinates|AutomaticChangeOrigin.HashVerification|
+            AutomaticChangeOrigin.DecoderRetry;
+        return origins!=AutomaticChangeOrigin.None&&(origins&~maintenance)==0;
+    }
+
     internal static string? ObsoleteReason(LocalDatabase database,BackgroundFolderChange change)
     {
         if(CatalogMediaFormats.IsInternalMetadataStagingPath(change.Path)||

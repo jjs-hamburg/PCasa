@@ -798,8 +798,14 @@ public sealed class FolderScanner
                         else
                         {
                         if(existing?.NeedsHashVerification==true)
+                        {
+                            var reference=existing.VerificationReferenceHash;
+                            string reason=reference is not {Length:32}?"MissingReference":
+                                fingerprint is not {Length:32}?"SourceHashUnavailable":
+                                reference.SequenceEqual(fingerprint)?"CatalogRepairRequired":"UnmatchedReference";
                             PCasaDiagnostics.WriteMessage("Scan.HashVerification",
-                                $"Decision=CatalogReconcileRequired; File={localPath}");
+                                $"Decision=CatalogReconcileRequired; Reason={reason}; File={localPath}");
+                        }
                         var renderPath = _thumbnailCache.ResolveSource(mediaPath, cancellationToken);
                         var cacheIdentity = fingerprint is null ? canonicalPath :
                             canonicalPath + "|sha256:" + Convert.ToHexString(fingerprint);

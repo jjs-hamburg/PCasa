@@ -2591,16 +2591,59 @@ internal static class TagFlow
             var chooseByMouse = typeof(PCasa.App.MainWindow).GetMethod(
                 "TagSuggestion_MouseUp", System.Reflection.BindingFlags.NonPublic |
                 System.Reflection.BindingFlags.Instance)!;
+            // A scrollbar or list background is not a choice. The actual
+            // clicked ListBoxItem must be the source of the accepted tag.
             chooseByMouse.Invoke(window, [suggestions,
                 new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
                 {
-                    RoutedEvent = UIElement.MouseLeftButtonUpEvent
+                    RoutedEvent = UIElement.MouseLeftButtonUpEvent, Source = suggestions
+                }]);
+            if(!suggestionsPopup.IsOpen||tagInput.Text!="PCasa UI M")
+                throw new Exception("A click outside the suggestion row accepted a tag.");
+            suggestions.ScrollIntoView(editableTag);
+            suggestions.UpdateLayout();
+            var clickedSuggestion=suggestions.ItemContainerGenerator.ContainerFromItem(editableTag) as ListBoxItem
+                ?? throw new Exception("The selected suggestion row was not realized.");
+            chooseByMouse.Invoke(window, [suggestions,
+                new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
+                {
+                    RoutedEvent = UIElement.MouseLeftButtonUpEvent, Source = clickedSuggestion
                 }]);
             if (tagInput.Text.Length != 0 || suggestionsPopup.IsOpen ||
                 !tagOk.IsEnabled)
                 throw new Exception("Mouse click did not stage the selected Tag.");
             tagCancel.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, tagCancel));
             Console.WriteLine("PASS: Tag suggestions stage on one Enter or mouse click, without early writes.");
+
+            // More than the old eight/sixteen-item caps, without touching
+            // any original. Verify the last result is actually reachable.
+            using (var probeDb=db.OpenConnection())
+            using (var seed=probeDb.CreateCommand())
+            {
+                seed.CommandText="""
+                    WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<32)
+                    INSERT OR REPLACE INTO recent_tags(tag,last_used_utc)
+                    SELECT 'PCasa UI ScrollProbe '||printf('%02d',i),'2026-01-01T00:00:00Z' FROM n;
+                    """;
+                seed.ExecuteNonQuery();
+                try
+                {
+                    tagInput.Focus();Keyboard.Focus(tagInput);tagInput.Text="PCasa UI ScrollProbe";
+                    Until(window,()=>suggestionsPopup.IsOpen&&suggestions.Items.Count==32,
+                        "Full suggestion vocabulary remained capped.");
+                    var last=suggestions.Items[31];
+                    suggestions.ScrollIntoView(last);
+                    suggestions.UpdateLayout();
+                    Until(window,()=>suggestions.ItemContainerGenerator.ContainerFromItem(last) is ListBoxItem,
+                        "The last suggestion could not be scrolled into view.");
+                    tagInput.Text="";
+                }
+                finally
+                {
+                    seed.CommandText="DELETE FROM recent_tags WHERE tag LIKE 'PCasa UI ScrollProbe %'";
+                    seed.ExecuteNonQuery();
+                }
+            }
 
             // The editable TextBox consumes ordinary bubbling Up/Down
             // KeyDown events for caret navigation. Raise the REAL WPF

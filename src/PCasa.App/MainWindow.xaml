@@ -2734,6 +2734,10 @@
                                         BorderThickness="1" CornerRadius="4" Padding="2"
                                         Width="{Binding ActualWidth, ElementName=TagEntryBox}">
                                     <ListBox x:Name="TagSuggestionsList" MaxHeight="190"
+                                             ScrollViewer.VerticalScrollBarVisibility="Auto"
+                                             ScrollViewer.CanContentScroll="True"
+                                             VirtualizingPanel.IsVirtualizing="True"
+                                             VirtualizingPanel.VirtualizationMode="Recycling"
                                              BorderThickness="0" FontSize="12"
                                              PreviewMouseLeftButtonUp="TagSuggestion_MouseUp"
                                              PreviewKeyDown="TagEntry_KeyDown"/>

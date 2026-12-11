@@ -98,10 +98,7 @@ public sealed class GpsSourceIntegrityAudit(LocalDatabase database)
     internal bool IsRepairSatisfied(MonitoredFolder folder,string path,
         AutomaticChangeOrigin origins,CancellationToken token)
     {
-        const AutomaticChangeOrigin repairs=AutomaticChangeOrigin.ExifSource|
-            AutomaticChangeOrigin.ExifCoordinates|AutomaticChangeOrigin.HashVerification|
-            AutomaticChangeOrigin.DecoderRetry;
-        if(origins==AutomaticChangeOrigin.None||(origins&~repairs)!=0)return false;
+        if(!AutomaticChangeAdmission.IsMaintenanceOnly(origins))return false;
         using var sourceLock=SourceFileLocks.Enter(path,token);
         token.ThrowIfCancellationRequested();
         using var db=database.OpenConnection();
@@ -114,14 +111,24 @@ public sealed class GpsSourceIntegrityAudit(LocalDatabase database)
                        THEN json_extract(x.exif_json,'$.SourceFile') ELSE NULL END,
                    x.gps_latitude,x.gps_longitude,
                    EXISTS(SELECT 1 FROM raw_gps_overrides r WHERE r.image_id=i.id),
-                   x.source_file_size,x.source_modified_utc_ticks
+                   x.source_file_size,x.source_modified_utc_ticks,i.import_decoder_revision
             FROM images i LEFT JOIN image_exif x ON x.image_id=i.id
             WHERE i.folder_id=$root AND i.local_path=$path COLLATE NOCASE;
             """;
         cmd.Parameters.AddWithValue("$root",folder.Id);
         cmd.Parameters.AddWithValue("$path",path);
         using var row=cmd.ExecuteReader();
-        if(!row.Read()||!row.IsDBNull(3)||row.GetBoolean(5))return false;
+        if(!row.Read())return false;
+        // An unsuccessful but already attempted historical decoder repair
+        // is not a new job on the same revision. A stale persistent receipt
+        // must not reopen that original again. Actual changes and other
+        // repair reasons still go through their normal evaluation.
+        if(!row.IsDBNull(3))
+        {
+            if(origins!=AutomaticChangeOrigin.DecoderRetry||row.GetInt32(13)<1)
+                return false;
+        }
+        else if(row.GetBoolean(5))return false;
         if((origins&AutomaticChangeOrigin.HashVerification)!=0&&
             (row.IsDBNull(4)||row.GetInt32(4)!=32))return false;
         long size=row.GetInt64(0),modified=row.GetInt64(1);

@@ -1,4 +1,4 @@
-# Konsolidierung ab Alpha.154 (Stand Alpha.160)
+# Konsolidierung ab Alpha.154 (Stand Alpha.161)
 
 Eine Verantwortung, eine führende Implementierung, ein verbindliches Regelwerk. Kein neuer globaler Lock, kein universeller Dienst.
 
@@ -27,6 +27,8 @@ Eine Verantwortung, eine führende Implementierung, ein verbindliches Regelwerk.
 | Fehlender oder abweichender Referenzhash | Explizit unterschiedliche Diagnose; keine ungeprüfte Übernahme. Einmalige gezielte Prüfung der alten Katalogrevision bleibt erforderlich. |
 
 Alpha.160: Geparkte Auftragsfehler werden in einer eigenen Ansicht derselben Scheduler-Projektion gezeigt; Einzeldateiaktionen nutzen den vorhandenen Schreibfehlerdialog. Nur explizite Wiederholungsanforderungen oder erkannte Transportfehler erhalten automatische Fristen. Die Rezeptkonstruktion darf Ausführungsfehler nicht erneut quittieren. Ein exakter vorhandener SHA-256-Nachweis kann eine historische Verifikationsvormerkung ohne erneute Dekodierung bestätigen; fehlende oder abweichende Referenzen behalten den abgesicherten Katalogabgleich. Beim nachgewiesenen MPF-Zweibildprofil darf auch die bearbeitete Arbeitsdatei ihre zwei relocierbaren Indexfelder rekonstruieren, sofern die übrige Indexidentität, Bilddaten und Metadatenprüfungen unverändert bleiben. Externe Speicherentscheidungen können nach einem geparkten Fehler über dieselbe persistente Identität wiederholt oder verworfen werden.
+
+Alpha.161: Echte einmalige Hochstufungen werden im vorhandenen Scheduler-Order-Ledger erkannt; Abschluss unpromoteter Jobs hat keinen Datenbankzugriff. Reihungs-, Hochstufungs- und Pausierungsänderungen werden über den bestehenden CatalogWriteGate außerhalb des Scheduler-Zustandslocks gespeichert. Reine historische Reparaturmeldungen bleiben in derselben Paketidentität auf Idle-Priorität; gemischte Pakete bearbeiten tatsächliche Änderungen zuerst. Eine bereits mit dem aktuellen Decoder geprüfte unveränderte Fehlerrevision erledigt auch einen alten reinen Decoder-Receipt ohne erneute Dekodierung. Ein bestätigter Metadatenwechsel ohne gültigen Nachweis markiert einen vorhandenen Hash zur gezielten Verifikation. Fehlende historische Hashs werden weiterhin nur bei konkretem Verarbeitungsbedarf sicher aufgebaut, nicht durch eine globale Migration. Namensabgleich liest den bounded reference frontier einmal pro Transaktion; die Schwellenwerte und gespeicherten Vergleichspaare bleiben unverändert. Tag-/Personen-Vervollständigung verwendet die vollständigen Treffer der bestehenden Suchsemantik und virtualisierte, scrollbar erreichbare Listen.
 
 Manuelle Auftragsidentitäten, Schreibfehler, MPF-Schutz, Transaktions-/Generationsschutz und unabhängige Rückleseprüfung der übertragenen Datei bleiben erhalten. Keine pauschale Datenbankbereinigung oder Neuindizierung.
 

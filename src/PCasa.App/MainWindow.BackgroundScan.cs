@@ -430,8 +430,8 @@ public partial class MainWindow
                 var request = ParsePausedAutomaticTask(pausedKey);
                 if(request is not null&&CatalogMediaFormats.IsInternalMetadataStagingPath(request.Path))
                 {
-                    _scheduler.SetExternalTaskPaused(pausedKey,false);
-                    _scheduler.CompleteTaskPromotion(pausedKey);
+                    await Task.Run(()=>_scheduler.SetExternalTaskPaused(pausedKey,false));
+                    await _scheduler.CompleteTaskPromotionAsync(pausedKey);
                     _scheduler.AcknowledgeRecoveredExternalTask(pausedKey);
                     continue;
                 }
@@ -460,10 +460,10 @@ public partial class MainWindow
                     var packageKey=FolderRepository.FilePackageKey(request.MonitoredFolderId,directory);
                     if(_scheduler.IsExternalTaskPaused(pausedKey))
                     {
-                        _scheduler.SetExternalTaskPaused(packageKey,true);
-                        _scheduler.SetExternalTaskPaused(pausedKey,false);
+                        await Task.Run(()=>_scheduler.SetExternalTaskPaused(packageKey,true));
+                        await Task.Run(()=>_scheduler.SetExternalTaskPaused(pausedKey,false));
                     }
-                    _scheduler.CompleteTaskPromotion(pausedKey);
+                    await _scheduler.CompleteTaskPromotionAsync(pausedKey);
                     await PublishFilePackageAsync(request.MonitoredFolderId,directory);
                 }
                 else await QueueBackgroundChangeAsync(request);
@@ -566,7 +566,11 @@ public partial class MainWindow
             // the SAME scheduler, and an actually active first import still
             // has precedence. A different pending root is not a global lock.
             var idleSlotFree = !_backgroundWorkerRunning &&
-                !HasRunnableBackgroundRequests() &&
+                !_backgroundPending.Values.Any(task=>IsRunnableBackgroundRequest(task)&&
+                    (task.Kind==BackgroundFolderChangeKind.RescanRoot||
+                     _scheduler.EffectiveTaskPlacement(AutomaticTaskKey(task),
+                        (SchedulerPriority)AutomaticTaskPriority(task.Kind,task.Origins),task.QueueOrder).Priority
+                        <SchedulerPriority.Idle)) &&
                 !_initialScanActive && !_initialScanPumpRunning &&
                 !_manualContextScanActive && !_manualScanAllActive &&
                 !_manualFileTransferActive;
@@ -917,8 +921,9 @@ public partial class MainWindow
         return labels.Count==0?UiLanguage.T("Dateien einlesen – Grund unbekannt"):string.Join(" / ",labels);
     }
 
-    private static int AutomaticTaskPriority(BackgroundFolderChangeKind kind)
-        => kind == BackgroundFolderChangeKind.RescanRoot ? 4 : 3;
+    private static int AutomaticTaskPriority(BackgroundFolderChangeKind kind,AutomaticChangeOrigin origins)
+        => kind == BackgroundFolderChangeKind.RescanRoot || AutomaticChangeAdmission.IsMaintenanceOnly(origins)
+            ? (int)SchedulerPriority.Idle : (int)SchedulerPriority.Background;
 
     // Called only on the WPF dispatcher. The scheduler reports the actual
     // running state; staging/queued requests come from the one existing
@@ -992,7 +997,7 @@ public partial class MainWindow
                 paused ? "Angehalten" :
                     runningSnapshot is not null ? "Läuft" :
                     IsPathKnownOffline(task.Path) ? "Nicht erreichbar" : "Wartet",
-                AutomaticTaskPriority(task.Kind),
+                AutomaticTaskPriority(task.Kind,task.Origins),
                 task.QueueOrder == long.MaxValue ? rank++ : task.QueueOrder,
                 CanStop: !stopping,
                 CatalogDirectory: task.Kind == BackgroundFolderChangeKind.ScanDirectory
@@ -1006,7 +1011,7 @@ public partial class MainWindow
                 for (var i = _backgroundInFlightIndex; i < inFlight.Length; i++)
                     Add(inFlight[i], i == _backgroundInFlightIndex);
             foreach (var task in _backgroundPending.Values
-                         .OrderBy(row => AutomaticTaskPriority(row.Kind))
+                         .OrderBy(row => AutomaticTaskPriority(row.Kind,row.Origins))
                          .ThenBy(row => row.QueueOrder)
                          .ThenBy(row => row.Path, StringComparer.OrdinalIgnoreCase))
                 Add(task, false);
@@ -1121,8 +1126,8 @@ public partial class MainWindow
                     continue;
                 _automaticDeletionVersion++;
                 _scheduler.AcknowledgeRecoveredExternalTask(key);
-                _scheduler.SetExternalTaskPaused(key, false);
-                _scheduler.CompleteTaskPromotion(key);
+                await Task.Run(()=>_scheduler.SetExternalTaskPaused(key,false));
+                await _scheduler.CompleteTaskPromotionAsync(key);
                 if (index == _backgroundInFlightIndex)
                 {
                     _backgroundSuppressed.Add(key);
@@ -1160,8 +1165,8 @@ public partial class MainWindow
             queued.Resume?.Dispose();
             _automaticDeletionVersion++;
             _scheduler.AcknowledgeRecoveredExternalTask(key);
-            _scheduler.SetExternalTaskPaused(key, false);
-            _scheduler.CompleteTaskPromotion(key);
+            await Task.Run(()=>_scheduler.SetExternalTaskPaused(key,false));
+            await _scheduler.CompleteTaskPromotionAsync(key);
             await ReadOrAcceptAutomaticAsync(()=>_folderRepository.RetireAutomaticChange(key));
             _automaticRetry.Clear(key);
             await DeleteAutomaticInventoryReceiptAsync(queued);
@@ -1227,7 +1232,7 @@ public partial class MainWindow
             _automaticDeletionVersion++;
             _backgroundPending.Remove(AutomaticTaskKey(task));
             _automaticRetry.Clear(AutomaticTaskKey(task));
-            _scheduler.CompleteTaskPromotion(AutomaticTaskKey(task));
+            await _scheduler.CompleteTaskPromotionAsync(AutomaticTaskKey(task));
             return;
         }
         if (task.Revision is not null)
@@ -1241,7 +1246,7 @@ public partial class MainWindow
             // Preserve its user placement even if its publication to the
             // Dispatcher has not happened yet.
             if (retired && !_backgroundPending.ContainsKey(key))
-                _scheduler.CompleteTaskPromotion(key);
+                await _scheduler.CompleteTaskPromotionAsync(key);
             // Discard monitor snapshots made before this acknowledgement.
             _automaticDeletionVersion++;
         }
@@ -1431,6 +1436,7 @@ public partial class MainWindow
             else await PublishFilePackageAsync(change.MonitoredFolderId,directory);
             TrackFolderActivity(directory,"Pending",false);
             if(!_automaticRetry.IsDeferred(packageKey)&&
+                !AutomaticChangeAdmission.IsMaintenanceOnly(change.EffectiveOrigins)&&
                 _backgroundActiveScanKind==BackgroundFolderChangeKind.RescanRoot&&
                 _backgroundCurrentScanCancellation is {IsCancellationRequested:false} review)
                 _=review.CancelAsync();
@@ -1488,6 +1494,7 @@ public partial class MainWindow
 
         // Any higher-priority watcher event yields the review.
         if (!_automaticRetry.IsDeferred(key)&&
+            !AutomaticChangeAdmission.IsMaintenanceOnly(change.EffectiveOrigins)&&
             _backgroundActiveScanKind == BackgroundFolderChangeKind.RescanRoot &&
             (change.Kind is BackgroundFolderChangeKind.ScanFile or
                 BackgroundFolderChangeKind.ScanDirectory or
@@ -1551,7 +1558,7 @@ public partial class MainWindow
             // ONE scheduler admission per directory package. An interruption
             // reloads the durable remainder; completed file revisions never
             // start again. New notifications can extend the same package.
-            await _scheduler.EnqueueAsync(key,SchedulerPriority.Background,token=>
+            await _scheduler.EnqueueAsync(key,(SchedulerPriority)AutomaticTaskPriority(request.Kind,request.Origins),token=>
             {
                 unavailable=false;
                 var saved=_folderRepository.ReadFilePackage(folder.Id,request.Path);
@@ -1560,7 +1567,11 @@ public partial class MainWindow
                 int checkedPaths=0,unchangedPaths=0,obsoletePaths=0,ownWrites=0,mergedNotices=0,satisfiedRepairs=0;
                 var audit=new GpsSourceIntegrityAudit(_database);
                 using var exifReader=_folderScanner.CreateExifReader();
-                foreach(var group in saved.Files.GroupBy(f=>f.Change.Path,StringComparer.OrdinalIgnoreCase))
+                // A mixed directory package retains its one identity.
+                // Handle real changes before historical repair members.
+                foreach(var group in saved.Files.GroupBy(f=>f.Change.Path,StringComparer.OrdinalIgnoreCase)
+                    .OrderBy(g=>AutomaticChangeAdmission.IsMaintenanceOnly(
+                        g.Aggregate(AutomaticChangeOrigin.None,(mask,f)=>mask|f.Change.EffectiveOrigins))?1:0))
                 {
                     token.ThrowIfCancellationRequested();
                     if(!_folderRepository.IsCurrentSourceGeneration(folder.CanonicalPath,generation,true))
@@ -1662,7 +1673,7 @@ public partial class MainWindow
                     else
                         _automaticRetry.Clear(key);
                     await PublishFilePackageAsync(folder.Id,request.Path);
-                    if(!_backgroundPending.ContainsKey(key))_scheduler.CompleteTaskPromotion(key);
+                    if(!_backgroundPending.ContainsKey(key))await _scheduler.CompleteTaskPromotionAsync(key);
                 }
             }
             TrackFolderActivity(request.Path,_backgroundPending.ContainsKey(key)||unavailable?"Pending":failed?"Failed":"Ready",false);
@@ -1715,9 +1726,7 @@ public partial class MainWindow
             .Where(IsRunnableBackgroundRequest)
             .Select(request =>
             {
-                var defaultPriority = request.Kind ==
-                    BackgroundFolderChangeKind.RescanRoot
-                    ? SchedulerPriority.Idle : SchedulerPriority.Background;
+                var defaultPriority = (SchedulerPriority)AutomaticTaskPriority(request.Kind,request.Origins);
                 var defaultOrder = request.QueueOrder;
                 return (Request: request, Placement:
                     _scheduler.EffectiveTaskPlacement(
@@ -1768,11 +1777,11 @@ public partial class MainWindow
                 // A newly accepted/promoted watcher job must not wait
                 // behind the remainder of an older in-flight array.
                 var placement = _scheduler.EffectiveTaskPlacement(taskKey,
-                    (SchedulerPriority)AutomaticTaskPriority(request.Kind), request.QueueOrder);
+                    (SchedulerPriority)AutomaticTaskPriority(request.Kind,request.Origins), request.QueueOrder);
                 if (_backgroundPending.Values.Where(IsRunnableBackgroundRequest)
                     .Select(pending => _scheduler.EffectiveTaskPlacement(
                         AutomaticTaskKey(pending),
-                        (SchedulerPriority)AutomaticTaskPriority(pending.Kind), pending.QueueOrder))
+                        (SchedulerPriority)AutomaticTaskPriority(pending.Kind,pending.Origins), pending.QueueOrder))
                     .Any(other => other.Priority < placement.Priority ||
                         (other.Priority == placement.Priority &&
                          other.QueueOrder < placement.QueueOrder)))
@@ -2028,8 +2037,7 @@ public partial class MainWindow
                         // never a P2 user action. Concrete watcher changes
                         // outrank it at P3; dedicated initial imports and
                         // all manual P0/P1 packages keep their existing lanes.
-                        request.Kind == BackgroundFolderChangeKind.RescanRoot
-                            ? SchedulerPriority.Idle : SchedulerPriority.Background,
+                        (SchedulerPriority)AutomaticTaskPriority(request.Kind,request.Origins),
                         token =>
                         {
                             token.ThrowIfCancellationRequested();

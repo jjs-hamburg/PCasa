@@ -576,7 +576,7 @@ public sealed class SchedulerTaskView
             "folder-move-v1" => UiLanguage.T("Ordner verschieben"),
             "folder-filesystem-delete-v1" => UiLanguage.T("Ordner auf Datenträger löschen"),
             "external-commit-v1" or "external-batch-commit-v1" => UiLanguage.T("Externe Bearbeitung"),
-            "tag-recovery-v1" or "tag-recovery-v2" => "★ "+UiLanguage.T("Tags wiederherstellen"),
+            "tag-recovery-v1" or "tag-recovery-v2" => "★ "+UiLanguage.T("Tags schreiben"),
             "manual-folder-scan-v1" => UiLanguage.T("Ordner aktualisieren"),
             FaceAnalysisScheduler.RecipeType => UiLanguage.T("Gesichtserkennung"),
             "face-preview-v2" or "face-preview-v3" => UiLanguage.T("Gesichtsvorschauen"),

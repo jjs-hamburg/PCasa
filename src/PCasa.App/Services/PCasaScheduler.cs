@@ -58,6 +58,10 @@ public sealed class PCasaScheduler : IAsyncDisposable
         new(StringComparer.Ordinal);
     private readonly Dictionary<string,SchedulerPriority> _userPriorityOverrides =
         new(StringComparer.Ordinal);
+    // Exact one-shot promotions, not arbitrary saved user ranks. Loaded
+    // from the existing durable ledger; ordinary completion is a pure
+    // in-memory no-op and must never acquire a SQLite writer.
+    private readonly HashSet<string> _promotedTasks = new(StringComparer.Ordinal);
     // The owner of external source intents listens and reorders its
     // EXISTING scan cursor. No parallel queue or cloned scan work.
     public event Action? TaskOrderChanged;
@@ -359,6 +363,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
             _releasedStartupExternalTasks.Add(key);
         foreach (var key in _taskOrderStore.ReadPaused())
             _pausedExternalTasks.Add(key);
+        _promotedTasks.UnionWith(_taskOrderStore.ReadPromoted());
         foreach (var (key, placement) in _taskOrderStore.ReadAll())
         {
             if (placement.Order != long.MaxValue)
@@ -395,14 +400,25 @@ public sealed class PCasaScheduler : IAsyncDisposable
         var store = _taskOrderStore ??
             throw new InvalidOperationException("Taskmanager-Reihenfolge nicht aktiviert.");
         List<WorkItem> changed = [];
+        // The catalog admission gate serializes durable order mutations.
+        // Never hold the scheduler state lock while waiting for SQLite.
+        using (var admission = _sessionAcceptanceDatabase!.EnterCatalogWrite(manual:true))
+        {
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             if (_pausedExternalTasks.Contains(key)) return false;
-            // This is a control-plane mutation. The existing worker sees
-            // its new effective rank; no second package is queued.
-            store.PromoteNow(key);
-            foreach (var (identity, placement) in store.ReadAll())
+            // Publish the in-flight promotion before the durable commit.
+            // A simultaneous completion must wait for this same admission
+            // rather than miss the one-shot placement being installed.
+            _promotedTasks.Add(key);
+        }
+        store.PromoteNow(key);
+        var savedOrder = store.ReadAll();
+        lock (_gate)
+        {
+            _promotedTasks.Add(key);
+            foreach (var (identity, placement) in savedOrder)
             {
                 if (placement.Order != long.MaxValue)
                     _userDispatchOrder[identity] = placement.Order;
@@ -430,6 +446,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
             }
             WakePendingWorkersUnsafe();
         }
+        }
         foreach (var item in changed) PublishState(item);
         NotifyTaskViewChanged();
         return true;
@@ -437,25 +454,42 @@ public sealed class PCasaScheduler : IAsyncDisposable
 
     // Revert a one-shot Start Now after successful completion. Repeated
     // future P4 scans must fall back to idle priority, never remain P0.
+    private bool HasTaskPromotion(string key)
+    {
+        lock (_gate) return _promotedTasks.Contains(key);
+    }
+
+    public Task CompleteTaskPromotionAsync(string key)
+        => HasTaskPromotion(key) ? Task.Run(() => CompleteTaskPromotion(key)) : Task.CompletedTask;
+
     public void CompleteTaskPromotion(string key)
     {
         var store = _taskOrderStore;
-        if (store is null) return;
-        lock (_gate)
+        if (store is null || !HasTaskPromotion(key)) return;
+        using (var admission = _sessionAcceptanceDatabase!.EnterCatalogWrite())
         {
-            if (!store.ClearPromotion(key)) return;
+            if (!HasTaskPromotion(key)) return;
+            // SQLite can wait behind a face/catalog writer. Keep both that
+            // wait and the transaction outside the scheduler state lock.
+            var cleared = store.ClearPromotion(key);
             var saved = store.ReadAll();
-            if (saved.TryGetValue(key, out var placement) &&
-                placement.Order != long.MaxValue)
-                _userDispatchOrder[key] = placement.Order;
-            else
-                _userDispatchOrder.Remove(key);
-            if (saved.TryGetValue(key, out placement) &&
-                placement.PriorityOverride is SchedulerPriority priority)
-                _userPriorityOverrides[key] = priority;
-            else
-                _userPriorityOverrides.Remove(key);
-            WakePendingWorkersUnsafe();
+            lock (_gate)
+            {
+                _promotedTasks.Remove(key);
+                if (saved.TryGetValue(key, out var placement) &&
+                    placement.Order != long.MaxValue)
+                    _userDispatchOrder[key] = placement.Order;
+                else
+                    _userDispatchOrder.Remove(key);
+                if (saved.TryGetValue(key, out placement) &&
+                    placement.PriorityOverride is SchedulerPriority priority)
+                    _userPriorityOverrides[key] = priority;
+                else
+                    _userPriorityOverrides.Remove(key);
+                WakePendingWorkersUnsafe();
+            }
+            if (!cleared)
+                PCasaDiagnostics.WriteMessage("Scheduler.Promotion", "Already retired: "+key);
         }
         NotifyTaskViewChanged();
     }
@@ -473,6 +507,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
                 _pausedExternalTasks.Remove(key);
                 _userDispatchOrder.Remove(key);
                 _userPriorityOverrides.Remove(key);
+                _promotedTasks.Remove(key);
             }
             WakePendingWorkersUnsafe();
             SignalController();
@@ -507,12 +542,17 @@ public sealed class PCasaScheduler : IAsyncDisposable
         var store = _taskOrderStore ??
             throw new InvalidOperationException("Taskmanager-Reihenfolge nicht aktiviert.");
         bool changed;
-        lock (_gate)
+        using (var admission = _sessionAcceptanceDatabase!.EnterCatalogWrite(manual:true))
         {
+            lock (_gate)
+                if (!paused && !_pausedExternalTasks.Contains(key)) return false;
             changed = store.SetPaused(key, paused);
-            if (paused) _pausedExternalTasks.Add(key);
-            else _pausedExternalTasks.Remove(key);
-            if (changed) SignalController();
+            lock (_gate)
+            {
+                if (paused) _pausedExternalTasks.Add(key);
+                else _pausedExternalTasks.Remove(key);
+                if (changed) SignalController();
+            }
         }
         if (changed) NotifyTaskViewChanged();
         return changed;
@@ -597,11 +637,13 @@ public sealed class PCasaScheduler : IAsyncDisposable
         var store = _taskOrderStore ??
             throw new InvalidOperationException("Taskmanager-Reihenfolge nicht aktiviert.");
         List<WorkItem> changed = [];
+        using (var admission = _sessionAcceptanceDatabase!.EnterCatalogWrite(manual:true))
+        {
+        lock (_gate) ObjectDisposedException.ThrowIf(_disposed, this);
+        var order = store.ReorderGroup(acceptedTaskKeys, keys, targetKey);
+        if (order is null) return false;
         lock (_gate)
         {
-            ObjectDisposedException.ThrowIf(_disposed, this);
-            var order = store.ReorderGroup(acceptedTaskKeys, keys, targetKey);
-            if (order is null) return false;
             foreach (var (id, placement) in order)
             {
                 _userDispatchOrder[id] = placement.Order;
@@ -637,6 +679,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
                 changed.Add(active);
             }
             WakePendingWorkersUnsafe();
+        }
         }
         foreach (var work in changed) PublishState(work);
         try { TaskOrderChanged?.Invoke(); }

@@ -700,7 +700,7 @@ public partial class MainWindow
                                 completed - 1, ids.Length, path));
                     });
                 }
-                _scheduler.ReportProgress(key, "Tags wiederherstellen",
+                _scheduler.ReportProgress(key, "Tags schreiben",
                     completed, ids.Length);
                 if (!Dispatcher.HasShutdownStarted)
                     _ = Dispatcher.BeginInvoke(new Action(() =>
@@ -800,7 +800,7 @@ public partial class MainWindow
                 // appear complete while its red pending marker remains.
                 if (repo.PendingEditsForImage(imageId).Count == 0)
                     confirmed++;
-                _scheduler.ReportProgress(key, "Tags wiederherstellen",
+                _scheduler.ReportProgress(key, "Tags schreiben",
                     confirmed, images.Length);
                 if (!Dispatcher.HasShutdownStarted)
                     _ = Dispatcher.BeginInvoke(new Action(() =>
@@ -1344,7 +1344,7 @@ public partial class MainWindow
             await Task.Delay(150, cancellation.Token);
             var suggestions = await _galleryCatalogReader.ReadAsync(
                 token => new ImageTagRepository(_database)
-                    .SuggestExistingTags(query, 8, token),
+                    .SuggestExistingTags(query, int.MaxValue, token),
                 () => version == _tagSuggestionVersion,
                 cancellationToken: cancellation.Token);
             if (cancellation.IsCancellationRequested ||
@@ -1383,7 +1383,10 @@ public partial class MainWindow
     private void TagSuggestion_MouseUp(object sender,
         System.Windows.Input.MouseButtonEventArgs e)
     {
-        if (TagSuggestionsList.SelectedItem is string suggestion)
+        // Clicking or dragging the scrollbar must not accept the
+        // previously highlighted suggestion.
+        if (e.OriginalSource is DependencyObject source &&
+            ItemsControl.ContainerFromElement(TagSuggestionsList,source) is ListBoxItem { DataContext: string suggestion })
         {
             AcceptTagSuggestion(suggestion);
             e.Handled = true;

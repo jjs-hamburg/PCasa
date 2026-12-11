@@ -433,7 +433,9 @@ public sealed class CatalogScanSession : IDisposable
                         AND x.source_modified_utc_ticks = i.modified_utc_ticks
                         AND x.source_file_size = i.file_size),
                    i.import_error,
-                   EXISTS(SELECT 1 FROM metadata_hash_verification v WHERE v.image_id=i.id)
+                   EXISTS(SELECT 1 FROM metadata_hash_verification v WHERE v.image_id=i.id),
+                   CASE WHEN EXISTS(SELECT 1 FROM metadata_hash_verification v WHERE v.image_id=i.id)
+                        THEN i.content_sha256 ELSE NULL END
             FROM images i WHERE i.canonical_path = $canonicalPath;
             """;
         _selectState.Parameters.Add("$canonicalPath", SqliteType.Text);
@@ -589,7 +591,11 @@ public sealed class CatalogScanSession : IDisposable
                 ImageExifReader.IsSameSourcePath(reader.GetString(7),
                     reader.GetString(4))),
             reader.IsDBNull(6) ? null : reader.GetInt64(6),
-            reader.IsDBNull(8) ? null : reader.GetString(8)){NeedsHashVerification=reader.GetBoolean(9)};
+            reader.IsDBNull(8) ? null : reader.GetString(8))
+        {
+            NeedsHashVerification=reader.GetBoolean(9),
+            VerificationReferenceHash=reader.IsDBNull(10)?null:(byte[])reader.GetValue(10)
+        };
     }
 
     public long GetOrCreatePhotoFolder(

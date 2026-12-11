@@ -140,11 +140,11 @@ public partial class MainWindow
         if (!TryInitialTaskId(key, out var folderId))
         {
             if (!key.StartsWith("automatic:", StringComparison.Ordinal))
-                return _scheduler.IsSessionTask(key) && _scheduler.SetSessionTaskPaused(key, false) &&
-                    _scheduler.PromoteTaskNow(key);
-            if (_scheduler.IsExternalTaskPaused(key) &&
-                !_scheduler.SetExternalTaskPaused(key, false)) return false;
-            if (!_scheduler.PromoteTaskNow(key)) return false;
+                return await Task.Run(() => _scheduler.IsSessionTask(key) &&
+                    _scheduler.SetSessionTaskPaused(key, false) && _scheduler.PromoteTaskNow(key));
+            if (!await Task.Run(() =>
+                (!_scheduler.IsExternalTaskPaused(key) || _scheduler.SetExternalTaskPaused(key, false)) &&
+                _scheduler.PromoteTaskNow(key))) return false;
             _automaticRetry.Clear(key);
             _backgroundOrderChanged = _backgroundInFlight is { Length: > 0 };
             if (_backgroundOrderChanged &&
@@ -157,7 +157,7 @@ public partial class MainWindow
         }
         // Promote before releasing the pause so the existing import cannot
         // start with an obsolete rank.
-        if (!_scheduler.PromoteTaskNow(key)) return false;
+        if (!await Task.Run(() => _scheduler.PromoteTaskNow(key))) return false;
         await Task.Run(() => _scheduler.ChangeTaskIntent(() =>
             _folderRepository.SetPendingFirstImportPaused(folderId, false)));
         _initialScanAttempted.Remove(folderId);
@@ -166,11 +166,11 @@ public partial class MainWindow
         return true;
     }
 
-    private Task<bool> PauseAutomaticTaskAsync(string key)
+    private async Task<bool> PauseAutomaticTaskAsync(string key)
     {
         if (key == PCasaScheduler.ContinuousReviewKey)
         {
-            if (!_scheduler.SetExternalTaskPaused(key, true)) return Task.FromResult(false);
+            if (!await Task.Run(() => _scheduler.SetExternalTaskPaused(key, true))) return false;
             foreach (var queued in _backgroundPending.Where(entry =>
                 entry.Value.Kind == BackgroundFolderChangeKind.RescanRoot).ToArray())
             {
@@ -181,12 +181,12 @@ public partial class MainWindow
                 _backgroundCurrentScanCancellation is { IsCancellationRequested: false } review)
                 RequestTaskManagerYield(review);
             _scheduler.NotifyTaskViewChanged();
-            return Task.FromResult(true);
+            return true;
         }
         if (!key.StartsWith("automatic:", StringComparison.Ordinal))
-            return Task.FromResult(false);
-        var paused = _scheduler.SetExternalTaskPaused(key, true);
-        if (!paused) return Task.FromResult(false);
+            return false;
+        var paused = await Task.Run(() => _scheduler.SetExternalTaskPaused(key, true));
+        if (!paused) return false;
         if (_backgroundInFlight is { } inflight &&
             inflight.Skip(_backgroundInFlightIndex).Any(scan =>
                 string.Equals(AutomaticTaskKey(scan), key, StringComparison.Ordinal)))
@@ -197,23 +197,23 @@ public partial class MainWindow
                 RequestTaskManagerYield(running);
         }
         _scheduler.NotifyTaskViewChanged();
-        return Task.FromResult(true);
+        return true;
     }
 
-    private Task<bool> ResumePausedTaskAsync(string key)
+    private async Task<bool> ResumePausedTaskAsync(string key)
     {
         if (TryInitialTaskId(key, out _))
-            return ResumeAutomaticScanAsync(key);
+            return await ResumeAutomaticScanAsync(key);
         if (!key.StartsWith("automatic:", StringComparison.Ordinal))
-            return Task.FromResult(false);
-        var resumed = _scheduler.SetExternalTaskPaused(key, false);
+            return false;
+        var resumed = await Task.Run(() => _scheduler.SetExternalTaskPaused(key, false));
         if (resumed)
         {
             _backgroundDebounceTimer?.Start();
             if (_backgroundScanInitialized && !_backgroundMonitorClosing)
                 RefreshBackgroundMonitor();
         }
-        return Task.FromResult(resumed);
+        return resumed;
     }
 
     private Task<bool> PauseTaskAsync(string key)

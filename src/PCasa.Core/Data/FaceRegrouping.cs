@@ -150,10 +150,13 @@ public sealed class FaceRegrouping(LocalDatabase database)
             retire.ExecuteNonQuery();compared++;
         }
         bool comparisonComplete=false;
-        while(compared<compareBudget&&referenceBatches<32)
+        const int referenceBudget=32;
+        // The reference frontier is stable within this one transaction.
+        // Fetch its bounded batch once instead of repeatedly rescanning
+        // every named reference for each empty/small candidate set.
+        var references=new List<(long Reference,long Image,string Model,byte[] Bytes,long Cursor)>();
+        if(compared<compareBudget)
         {
-            token.ThrowIfCancellationRequested();
-            long reference=0,image=0,cursor=0;string model="";byte[] bytes=[];
             using(var next=Command("""
                 SELECT r.id,r.image_id,a.model_key,r.embedding,COALESCE(c.last_face_id,0)
                 FROM face_people p CROSS JOIN face_observations r ON r.person_id=p.id
@@ -163,11 +166,20 @@ public sealed class FaceRegrouping(LocalDatabase database)
                     AND COALESCE(c.last_face_id,0)<$upper
                     AND NOT EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=p.id)
                     AND NOT EXISTS(SELECT 1 FROM face_reanalysis z WHERE z.image_id=r.image_id)
-                ORDER BY r.id LIMIT 1
-                """,("$upper",upper)))
+                ORDER BY r.id LIMIT $limit
+                """,("$upper",upper),("$limit",referenceBudget)))
             using(var rows=next.ExecuteReader())
-                if(rows.Read()){reference=rows.GetInt64(0);image=rows.GetInt64(1);model=rows.GetString(2);bytes=(byte[])rows.GetValue(3);cursor=rows.GetInt64(4);}
-            if(reference==0){comparisonComplete=true;break;}
+                while(rows.Read())
+                {
+                    token.ThrowIfCancellationRequested();
+                    references.Add((rows.GetInt64(0),rows.GetInt64(1),rows.GetString(2),
+                        (byte[])rows.GetValue(3),rows.GetInt64(4)));
+                }
+        }
+        foreach(var (reference,image,model,bytes,cursor) in references)
+        {
+            token.ThrowIfCancellationRequested();
+            if(compared>=compareBudget)break;
             referenceBatches++;
             int limit=compareBudget-compared;
             var work=new List<(long Id,byte[] Bytes)>();
@@ -204,6 +216,12 @@ public sealed class FaceRegrouping(LocalDatabase database)
                 ON CONFLICT(reference_face_id) DO UPDATE SET last_face_id=excluded.last_face_id
                 """,("$ref",reference),("$cursor",work.Count<limit?upper:work[^1].Id)))save.ExecuteNonQuery();
         }
+
+        // A short reference batch is exhausted only if no comparison budget
+        // was consumed before visiting its last reference. Full batches
+        // keep the next persistent cursor for the following transaction.
+        comparisonComplete=compared<compareBudget&&references.Count<referenceBudget&&
+            referenceBatches==references.Count;
 
         // Do not publish a suggestion until ALL new references were compared;
         // otherwise the first reference could win before a better competitor.
@@ -265,6 +283,7 @@ public sealed class FaceRegrouping(LocalDatabase database)
                 """);clear.ExecuteNonQuery();
         }
         token.ThrowIfCancellationRequested();tx.Commit();
+        admission.Dispose();
         if(changed.Count>0)database.NotifyFaceMembershipCommitted(changed.ToArray());
         PCasaDiagnostics.WriteMessage("Face.NamedSuggestions",$"compared={compared}; referenceBatches={referenceBatches}; resolved={resolved}; suggested={matched}; upper={upper}; comparisonsComplete={comparisonComplete}");
         return compared;
@@ -378,6 +397,7 @@ public sealed class FaceRegrouping(LocalDatabase database)
                 throw new InvalidOperationException("Face regroup completion receipt was not stored.");
         }
         Check();tx.Commit();
+        admission.Dispose();
         database.NotifyFaceMembershipCommitted(changed.ToArray());
         PCasaDiagnostics.WriteMessage("Face.Regroup",$"replayed={done}; affectedGroups={changed.Count}");
         return done;

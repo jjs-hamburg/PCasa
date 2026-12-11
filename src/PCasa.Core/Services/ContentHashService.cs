@@ -60,7 +60,23 @@ internal static class ContentHashService
         long imageId,FileInfo after,OriginalFileMutationReceipts.MetadataHashProof? proof)
     {
         if(proof is null||proof.Before.Length!=32||proof.After.Length!=32||
-            !string.Equals(Path.GetFullPath(proof.Path),after.FullName,StringComparison.OrdinalIgnoreCase))return false;
+            !string.Equals(Path.GetFullPath(proof.Path),after.FullName,StringComparison.OrdinalIgnoreCase))
+        {
+            // A confirmed metadata mutation may have a transport without
+            // a complete proof. Do not silently leave an existing hash
+            // representing the pre-edit bytes while advancing its stamps.
+            // Legacy un-hashed entries are NOT globally scheduled here.
+            using var pending=db.CreateCommand();pending.Transaction=tx;
+            pending.CommandText="""
+                INSERT OR IGNORE INTO metadata_hash_verification(image_id)
+                SELECT id FROM images WHERE id=$id AND length(content_sha256)=32;
+                """;
+            pending.Parameters.AddWithValue("$id",imageId);
+            if(pending.ExecuteNonQuery()==1)
+                PCasaDiagnostics.WriteMessage("Metadata.HashBaseline",
+                    $"ImageId={imageId}; Reason=MissingWriteProof; File={after.FullName}");
+            return false;
+        }
         using var guard=db.CreateCommand();guard.Transaction=tx;
         guard.CommandText="""
             INSERT INTO metadata_hash_transition(image_id,old_hash,new_hash)

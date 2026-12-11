@@ -1081,6 +1081,10 @@ internal sealed class FaceGroupNameWindow : Window
         }
         Field("Tag eingeben",_tag);
         var suggestions=new ListBox{MaxHeight=220,Margin=new Thickness(0,0,0,8)};
+        ScrollViewer.SetVerticalScrollBarVisibility(suggestions,ScrollBarVisibility.Auto);
+        ScrollViewer.SetCanContentScroll(suggestions,true);
+        VirtualizingPanel.SetIsVirtualizing(suggestions,true);
+        VirtualizingPanel.SetVirtualizationMode(suggestions,VirtualizationMode.Recycling);
         root.Children.Add(suggestions);
         CancellationTokenSource? load=null;
         bool applying=false,updatingNames=false,settingSuggestions=false;
@@ -1097,11 +1101,17 @@ internal sealed class FaceGroupNameWindow : Window
         }
         suggestions.SelectionChanged+=(_,_)=>{if(!settingSuggestions)selectedByUser=suggestions.SelectedItem is string;UpdateOk();};
         suggestions.PreviewMouseLeftButtonDown+=(_,e)=>{if(e.OriginalSource is DependencyObject source&&ItemsControl.ContainerFromElement(suggestions,source) is ListBoxItem){selectedByUser=true;UpdateOk();}};
-        suggestions.MouseDoubleClick+=(_,_)=>{if(suggestions.SelectedItem is string){AcceptSuggestion();DialogResult=true;}};
+        suggestions.MouseDoubleClick+=(_,e)=>
+        {
+            if(e.OriginalSource is DependencyObject source&&
+                ItemsControl.ContainerFromElement(suggestions,source) is ListBoxItem&&
+                suggestions.SelectedItem is string)
+            {AcceptSuggestion();DialogResult=true;}
+        };
         async Task LoadNamesAsync(string query,CancellationToken token)
         {
             var result=await Task.Run(()=>new TagCatalogOperations(database)
-                .SuggestExistingTags(query,500,token,registeredPeopleOnly:true),token);
+                .SuggestExistingTags(query,int.MaxValue,token,registeredPeopleOnly:true),token);
             if(token.IsCancellationRequested||query!=TagName)return;
             settingSuggestions=true;try{suggestions.ItemsSource=result;suggestions.SelectedIndex=0;}finally{settingSuggestions=false;}selectedByUser=false;UpdateOk();
             suggestions.Visibility=result.Count>0?Visibility.Visible:Visibility.Collapsed;
@@ -1129,8 +1139,16 @@ internal sealed class FaceGroupNameWindow : Window
         _tag.PreviewKeyDown+=(_,e)=>
         {
             if(suggestions.Visibility!=Visibility.Visible)return;
-            if(e.Key==System.Windows.Input.Key.Down){suggestions.SelectedIndex=Math.Min(suggestions.Items.Count-1,suggestions.SelectedIndex+1);e.Handled=true;}
-            else if(e.Key==System.Windows.Input.Key.Up){suggestions.SelectedIndex=Math.Max(0,suggestions.SelectedIndex-1);e.Handled=true;}
+            if(e.Key==System.Windows.Input.Key.Down||e.Key==System.Windows.Input.Key.Up)
+            {
+                if(suggestions.Items.Count>0)
+                {
+                    suggestions.SelectedIndex=Math.Clamp(suggestions.SelectedIndex+
+                        (e.Key==System.Windows.Input.Key.Down?1:-1),0,suggestions.Items.Count-1);
+                    suggestions.ScrollIntoView(suggestions.SelectedItem);
+                }
+                e.Handled=true;
+            }
             else if(e.Key==System.Windows.Input.Key.Enter){AcceptSuggestion();e.Handled=true;}
             else if(e.Key==System.Windows.Input.Key.Escape){selectedByUser=false;suggestions.Visibility=Visibility.Collapsed;UpdateOk();e.Handled=true;}
         };

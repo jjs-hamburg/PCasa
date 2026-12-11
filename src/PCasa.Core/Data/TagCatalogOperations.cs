@@ -53,7 +53,8 @@ public class TagCatalogOperations
     {
         prefix = prefix.Trim();
         if (prefix.Length == 0 && !registeredPeopleOnly) return Array.Empty<string>();
-        maximum = Math.Clamp(maximum, 1, registeredPeopleOnly ? 500 : 16);
+        maximum = Math.Max(1, maximum);
+        bool complete = maximum == int.MaxValue;
         HashSet<string>? registered = null;
         var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         void Add(string? tag, int weight = 1)
@@ -91,7 +92,9 @@ public class TagCatalogOperations
         // Recent and queued words are already real tag vocabulary.
         using (var recents = db.CreateCommand())
         {
-            recents.CommandText = "SELECT tag FROM recent_tags ORDER BY last_used_utc DESC LIMIT 9;";
+            recents.CommandText = complete
+                ? "SELECT tag FROM recent_tags ORDER BY last_used_utc DESC;"
+                : "SELECT tag FROM recent_tags ORDER BY last_used_utc DESC LIMIT 9;";
             using var reader = recents.ExecuteReader();
             while (reader.Read())
             {
@@ -101,12 +104,14 @@ public class TagCatalogOperations
         }
         using (var pending = db.CreateCommand())
         {
-            pending.CommandText = """
+            pending.CommandText = complete
+                ? "SELECT DISTINCT tag FROM pending_tag_edits;"
+                : """
                 SELECT tag FROM pending_tag_edits
                 WHERE instr(lower(tag),lower($fragment)) > 0
                 GROUP BY tag LIMIT 100;
                 """;
-            pending.Parameters.AddWithValue("$fragment", prefix);
+            if(!complete)pending.Parameters.AddWithValue("$fragment", prefix);
             using var reader = pending.ExecuteReader();
             while (reader.Read())
             {
@@ -126,8 +131,7 @@ public class TagCatalogOperations
                 SELECT t.keywords FROM image_tags_fts f
                 JOIN image_tags t ON t.image_id=f.rowid
                 WHERE image_tags_fts MATCH $term
-                LIMIT 1000;
-                """;
+                """ + (complete ? ";" : " LIMIT 1000;");
             cmd.Parameters.AddWithValue("$term", "\"" + term + "\"*");
             using var reader = cmd.ExecuteReader();
             while (reader.Read())

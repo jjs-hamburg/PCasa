@@ -82,6 +82,7 @@ internal static class Program
         Run("Offline manual NAS package reactivates on reconnect without waiting for old backoff", ManualNasReconnectOverridesDeferredDeadline, failures);
         Run("Cyclic durable retry resumes saved cursor in the same app session", DeferredManualRetryWithinSameSession, failures);
         Run("Unclassified durable failure parks one exact recipe until explicit retry", PermanentDurableFailureWaitsForExplicitRetry, failures);
+        Run("Ordinary completion needs no database writer; real promotion restores its rank without blocking scheduler state", PromotionCompletionAdmission, failures);
         Run("NAS source failure is probed once for many folders and files", OfflineSourceGateCoalescesQueries, failures);
         Run("Legacy V1 recovery migrates without losing P0 or pending image tags", LegacyTagRecoveryMigrationPreservesIntents, failures);
         Run("Recovered P0 packages resume newest-first including manual NAS scans", RecoveredManualScanPrecedesOlderTags, failures);
@@ -805,6 +806,46 @@ internal static class Program
                 await Task.Delay(20);
             if(journal.Pending().Any(row=>row.Key==key)||first!=1||second!=2)
                 throw new Exception("Retry lost the accepted cursor or duplicated execution.");
+        }
+        Check().GetAwaiter().GetResult();
+    }
+
+    private static void PromotionCompletionAdmission()
+    {
+        static async Task Check()
+        {
+            using var sandbox=new Sandbox();
+            var (database,_,_)=sandbox.Prepare();
+            await using var scheduler=new PCasaScheduler();
+            scheduler.EnableDurablePackages(database);
+            const string ordinary="test:ordinary", promoted="test:one-shot";
+            using(database.EnterCatalogWrite())
+            {
+                if(!scheduler.CompleteTaskPromotionAsync(ordinary).IsCompletedSuccessfully)
+                    throw new Exception("Unpromoted completion waited for the catalog writer.");
+            }
+            if(!scheduler.PromoteTaskNow(promoted))
+                throw new Exception("Promotion was not installed.");
+            var store=new SchedulerTaskOrderStore(database);
+            if(!store.ReadPromoted().Contains(promoted)||
+                scheduler.EffectiveTaskPlacement(promoted,SchedulerPriority.Idle,123).Priority!=SchedulerPriority.ManualAction)
+                throw new Exception("One-shot promotion was not persisted.");
+            Task completion;
+            using(database.EnterCatalogWrite())
+            {
+                completion=scheduler.CompleteTaskPromotionAsync(promoted);
+                if(completion.IsCompleted)
+                    throw new Exception("Real promotion bypassed the catalog admission gate.");
+                var placement=await Task.Run(()=>scheduler.EffectiveTaskPlacement(promoted,
+                    SchedulerPriority.Idle,123)).WaitAsync(TimeSpan.FromSeconds(5));
+                if(placement.Priority!=SchedulerPriority.ManualAction)
+                    throw new Exception("Scheduler state changed before durable promotion retirement.");
+            }
+            await completion.WaitAsync(TimeSpan.FromSeconds(5));
+            var restored=scheduler.EffectiveTaskPlacement(promoted,SchedulerPriority.Idle,123);
+            if(restored.Priority!=SchedulerPriority.Idle||restored.QueueOrder!=123||
+                store.ReadPromoted().Contains(promoted))
+                throw new Exception("Promotion did not restore the original placement.");
         }
         Check().GetAwaiter().GetResult();
     }
@@ -8866,6 +8907,42 @@ internal static class Program
         var clean=new CatalogInventoryCheck(db).Check(root,Array.Empty<string>(),Array.Empty<string>(),CancellationToken.None);
         if(clean.Changes.Any(c=>c.Path==path)||!PixelHash(path).SequenceEqual(pixels))
             throw new Exception("Verified hash repair was not retired or changed pixels.");
+        // A confirmed mutation without a usable proof must not silently
+        // advance a previously verified reference. Reconcile this one image.
+        using(var verify=db.OpenConnection())using(var tx=verify.BeginTransaction())
+        {
+            if(OriginalFileMutationReceipts.RecordVerifiedHash(verify,tx,before.Id,new FileInfo(path),null))
+                throw new Exception("Missing hash proof was accepted.");
+            tx.Commit();
+        }
+        if(!new CatalogInventoryCheck(db).Check(root,Array.Empty<string>(),Array.Empty<string>(),
+            CancellationToken.None).Changes.Any(c=>c.Path==path&&
+                (c.Origins&AutomaticChangeOrigin.HashVerification)!=0))
+            throw new Exception("Missing proof lost a previously verified baseline.");
+        scanner.ScanFile(root,path);
+        // Missing historical reference is a separate, one-time import case,
+        // never a fabricated successful hash comparison.
+        using(var verify=db.OpenConnection())using(var tx=verify.BeginTransaction())
+        {
+            using var clear=verify.CreateCommand();clear.Transaction=tx;
+            clear.CommandText="UPDATE images SET content_sha256=NULL WHERE id=$id";
+            clear.Parameters.AddWithValue("$id",before.Id);clear.ExecuteNonQuery();
+            if(OriginalFileMutationReceipts.RecordVerifiedHash(verify,tx,before.Id,new FileInfo(path),
+                new OriginalFileMutationReceipts.MetadataHashProof(path,bytes,bytes)))
+                throw new Exception("Missing historical baseline was guessed.");
+            tx.Commit();
+        }
+        scanner.ScanFile(root,path);
+        using(var verify=db.OpenConnection())using(var cmd=verify.CreateCommand())
+        {
+            cmd.CommandText="SELECT content_sha256 FROM images WHERE id=$id";
+            cmd.Parameters.AddWithValue("$id",before.Id);
+            if(cmd.ExecuteScalar() is not byte[] reference||!reference.SequenceEqual(bytes))
+                throw new Exception("Targeted import failed to establish the real reference hash.");
+        }
+        if(new CatalogInventoryCheck(db).Check(root,Array.Empty<string>(),Array.Empty<string>(),
+            CancellationToken.None).Changes.Any(c=>c.Path==path))
+            throw new Exception("Confirmed legacy baseline generated another verification.");
         var oldBytes = SHA256.HashData(File.ReadAllBytes(existing));
         worker.Apply(old.Id, "2024:05:26 11:22:33", true, CancellationToken.None);
         if (!oldBytes.SequenceEqual(SHA256.HashData(File.ReadAllBytes(existing))) ||
@@ -9097,6 +9174,31 @@ internal static class Program
                 throw new Exception("A changed original was acknowledged as an already satisfied repair.");
         }
         finally{File.SetLastWriteTimeUtc(path,originalStamp);}
+
+        if(!AutomaticChangeAdmission.IsMaintenanceOnly(AutomaticChangeOrigin.DecoderRetry|AutomaticChangeOrigin.HashVerification)||
+            AutomaticChangeAdmission.IsMaintenanceOnly(AutomaticChangeOrigin.DecoderRetry|AutomaticChangeOrigin.WatcherChanged)||
+            AutomaticChangeAdmission.IsMaintenanceOnly(AutomaticChangeOrigin.Unknown))
+            throw new Exception("Historical repairs and genuine changes share an incorrect admission class.");
+        using(var decoder=conn.CreateCommand())
+        {
+            decoder.Parameters.AddWithValue("$id",before.Id);
+            try
+            {
+                decoder.CommandText="UPDATE images SET import_error='fixture',import_decoder_revision=0 WHERE id=$id";
+                decoder.ExecuteNonQuery();
+                if(audit.IsRepairSatisfied(root,path,AutomaticChangeOrigin.DecoderRetry,CancellationToken.None))
+                    throw new Exception("An untried historical decoder error was suppressed.");
+                decoder.CommandText="UPDATE images SET import_decoder_revision=1 WHERE id=$id";decoder.ExecuteNonQuery();
+                if(!audit.IsRepairSatisfied(root,path,AutomaticChangeOrigin.DecoderRetry,CancellationToken.None)||
+                    audit.IsRepairSatisfied(root,path,AutomaticChangeOrigin.DecoderRetry|AutomaticChangeOrigin.WatcherChanged,CancellationToken.None))
+                    throw new Exception("A stale decoder receipt was not distinguished from new source work.");
+            }
+            finally
+            {
+                decoder.CommandText="UPDATE images SET import_error=NULL,import_decoder_revision=1 WHERE id=$id";
+                decoder.ExecuteNonQuery();
+            }
+        }
 
         // A subtler corruption has a CORRECT SourceFile but foreign GPS
         // columns. The stored native EXIF JSON must expose the mismatch;

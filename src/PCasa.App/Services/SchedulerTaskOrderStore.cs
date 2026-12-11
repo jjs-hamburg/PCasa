@@ -252,6 +252,17 @@ public sealed class SchedulerTaskOrderStore
         foreach(var identity in keys){key.Value=identity;cmd.ExecuteNonQuery();}
     }
 
+    public IReadOnlySet<string> ReadPromoted()
+    {
+        using var db = _database.OpenConnection();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = "SELECT task_key FROM scheduler_task_order WHERE promoted_now=1";
+        using var rows = cmd.ExecuteReader();
+        var result = new HashSet<string>(StringComparer.Ordinal);
+        while (rows.Read()) result.Add(rows.GetString(0));
+        return result;
+    }
+
     public bool ClearPromotion(string key)
     {
         using var db = _database.OpenConnection();
