@@ -3862,7 +3862,7 @@ internal static class TagFlow
                     }));
                 typeof(PCasa.App.MainWindow).GetMethod("ShowWriteErrorsDialog",
                     System.Reflection.BindingFlags.NonPublic |
-                    System.Reflection.BindingFlags.Instance)!.Invoke(window,null);
+                    System.Reflection.BindingFlags.Instance)!.Invoke(window,new object[] { window });
                 if (reviewFailure is not null) throw reviewFailure;
             }
             finally { sharedErrors.Clear(OriginalWriteFailureRepository.Gps,gpsA); }
