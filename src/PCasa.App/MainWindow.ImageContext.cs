@@ -263,6 +263,38 @@ public partial class MainWindow
         if(valid.Length>0)await RefreshThumbnailsAsync(valid);
     }
 
+    private async Task ApplyThumbnailReplacementsAsync(int tier,
+        IReadOnlyDictionary<long,BrowseThumbnailIndexEntry> refreshed,
+        IReadOnlyDictionary<long,System.Windows.Media.Imaging.BitmapSource> decoded)
+    {
+        if(refreshed.Count==0||_activeBrowseTier!=tier||_browsePageCache is null||
+            Dispatcher.HasShutdownStarted)return;
+        // A different image orientation can alter row height. Keep
+        // the user's exact gallery anchor; ordinary refreshes do
+        // not reflow or reindex the entire gallery.
+        var changesGeometry = ThumbnailRefreshProjection.ChangesLayout(
+            _displayedBrowseIndex, refreshed);
+        if (changesGeometry) QueueGalleryAnchorRestore();
+
+        _browseIndex = ThumbnailRefreshProjection.Replace(
+            _browseIndex, refreshed);
+        _displayedBrowseIndex = ThumbnailRefreshProjection.Replace(
+            _displayedBrowseIndex, refreshed);
+        foreach (var entry in refreshed.Values)
+            _dragPublishedImages[entry.ImageId] = entry;
+        _browsePageCache.ReplaceThumbnailEntries(refreshed, decoded);
+        BrowseSurface.ReplaceThumbnailEntries(refreshed);
+        if (AttributeFilterActive || _gpsAreaFilterIds is not null ||
+            !string.IsNullOrWhiteSpace(TagSearchBox.Text))
+            await ApplyTagFilterAsync();
+        if (changesGeometry)
+        {
+            BrowseSurface.SetViewport(BrowseScrollViewer.VerticalOffset,
+                Math.Max(1, BrowseScrollViewer.ViewportHeight));
+            RestorePendingGalleryAnchor();
+        }
+    }
+
     private async Task RefreshThumbnailsAsync(long[] imageIds)
     {
         if (imageIds.Length == 0 || _activeBrowseTier is not int tier) return;
@@ -322,34 +354,7 @@ public partial class MainWindow
                 }, workKind: SchedulerWorkKind.Catalog);
 
             if (Dispatcher.HasShutdownStarted) return;
-            if (refreshed.Count > 0 && _activeBrowseTier == tier &&
-                _browsePageCache is not null)
-            {
-                // A different image orientation can alter row height. Keep
-                // the user's exact gallery anchor; ordinary refreshes do
-                // not reflow or reindex the entire gallery.
-                var changesGeometry = ThumbnailRefreshProjection.ChangesLayout(
-                    _displayedBrowseIndex, refreshed);
-                if (changesGeometry) QueueGalleryAnchorRestore();
-
-                _browseIndex = ThumbnailRefreshProjection.Replace(
-                    _browseIndex, refreshed);
-                _displayedBrowseIndex = ThumbnailRefreshProjection.Replace(
-                    _displayedBrowseIndex, refreshed);
-                foreach (var entry in refreshed.Values)
-                    _dragPublishedImages[entry.ImageId] = entry;
-                _browsePageCache.ReplaceThumbnailEntries(refreshed, decoded);
-                BrowseSurface.ReplaceThumbnailEntries(refreshed);
-                if (AttributeFilterActive || _gpsAreaFilterIds is not null ||
-                    !string.IsNullOrWhiteSpace(TagSearchBox.Text))
-                    await ApplyTagFilterAsync();
-                if (changesGeometry)
-                {
-                    BrowseSurface.SetViewport(BrowseScrollViewer.VerticalOffset,
-                        Math.Max(1, BrowseScrollViewer.ViewportHeight));
-                    RestorePendingGalleryAnchor();
-                }
-            }
+            await ApplyThumbnailReplacementsAsync(tier,refreshed,decoded);
             StatusText.Text = UiLanguage.Format(
                 "{0:N0} Vorschaubilder aktualisiert, {1:N0} Fehler.",
                 refreshed.Count, failures.Count);

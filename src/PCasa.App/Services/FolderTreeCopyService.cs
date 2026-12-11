@@ -1,4 +1,5 @@
 using System.IO;
+using System.Diagnostics;
 
 namespace PCasa.App.Services;
 
@@ -21,8 +22,11 @@ public static class FolderTreeCopyService
                 throw new IOException("Linked directory is not a supported transfer source or destination: "+directory.FullName);
     }
 
-    public static void Materialize(string source,string target,string key,bool published,Action markPublished,CancellationToken token)
+    public static void Materialize(string source,string target,string key,bool published,Action markPublished,CancellationToken token,
+        Action<int,string>? progress=null)
     {
+        var clock=Stopwatch.StartNew();
+        int copied=0;
         source=FolderExclusionRules.Normalize(source);target=FolderExclusionRules.Normalize(target);
         var parent=Path.GetDirectoryName(target)??throw new IOException("Invalid destination.");
         if(FolderExclusionRules.IsAtOrBelow(target,source)||IsStagingPath(source)||IsStagingPath(target))
@@ -76,16 +80,30 @@ public static class FolderTreeCopyService
         File.SetAttributes(stage,File.GetAttributes(stage)|FileAttributes.Hidden|FileAttributes.System);
         try
         {
-            CopyTree(source,stage,markerName,token);
+            PCasaDiagnostics.WriteMessage("Folder.CopyPreparation",
+                $"Key={key}; Source={source}; Target={target}; ElapsedMs={clock.ElapsedMilliseconds}");
+            CopyTree(source,stage,markerName,token,key,entry=>
+            {
+                copied++;
+                progress?.Invoke(copied,entry);
+            });
             token.ThrowIfCancellationRequested();
+            var copyMs=clock.ElapsedMilliseconds;
             // The final directory becomes visible atomically on its own
             // volume. Directory.Move never overwrites an existing target.
             Directory.Move(stage,target);
+            var renameMs=clock.ElapsedMilliseconds-copyMs;
+            var beforeReceipt=clock.ElapsedMilliseconds;
             markPublished();
+            var receiptMs=clock.ElapsedMilliseconds-beforeReceipt;
             FinalizeTarget();
+            PCasaDiagnostics.WriteMessage("Folder.CopyMaterialized",
+                $"Key={key}; Files={copied}; BeforePublishMs={copyMs}; RenameMs={renameMs}; ReceiptMs={receiptMs}; TotalMs={clock.ElapsedMilliseconds}");
         }
-        catch
+        catch(Exception ex)
         {
+            PCasaDiagnostics.WriteMessage("Folder.CopyInterrupted",
+                $"Key={key}; Files={copied}; ElapsedMs={clock.ElapsedMilliseconds}; Cause={ex.GetType().Name}");
             if(Owns(stage))
             {
                 try{DeleteOwnedStage(stage);}
@@ -95,7 +113,8 @@ public static class FolderTreeCopyService
         }
     }
 
-    private static void CopyTree(string source,string target,string markerName,CancellationToken token)
+    private static void CopyTree(string source,string target,string markerName,CancellationToken token,
+        string key,Action<string> completed)
     {
         foreach(var entry in Directory.EnumerateFileSystemEntries(source))
         {
@@ -109,13 +128,20 @@ public static class FolderTreeCopyService
             if((attributes&FileAttributes.Directory)!=0)
             {
                 Directory.CreateDirectory(destination);
-                CopyTree(entry,destination,markerName,token);
+                CopyTree(entry,destination,markerName,token,key,completed);
             }
             else
             {
-                // Hold a read share for the entire copy and byte verification.
+                // Keep native copy semantics (including additional Windows
+                // streams) until a measured replacement can prove equivalence.
+                // Hold the original read share through independent verification.
+                var clock=Stopwatch.StartNew();
                 using var input=new FileStream(entry,FileMode.Open,FileAccess.Read,FileShare.Read);
+                long openMs=clock.ElapsedMilliseconds;
                 File.Copy(entry,destination,overwrite:false);
+                long copyMs=clock.ElapsedMilliseconds-openMs;
+                token.ThrowIfCancellationRequested();
+                long stampStart=clock.ElapsedMilliseconds;
                 // Preserve both stamps used by the catalog revision, rather
                 // than letting a cross-volume copy look like a changed photo.
                 var copiedAttributes=File.GetAttributes(destination);
@@ -124,11 +150,21 @@ public static class FolderTreeCopyService
                 File.SetCreationTimeUtc(destination,File.GetCreationTimeUtc(entry));
                 File.SetLastWriteTimeUtc(destination,File.GetLastWriteTimeUtc(entry));
                 File.SetAttributes(destination,copiedAttributes);
+                long stampMs=clock.ElapsedMilliseconds-stampStart;
                 using var output=new FileStream(destination,FileMode.Open,FileAccess.Read,FileShare.Read);
-                if(input.Length!=output.Length||
-                   !ContentHashService.Hash(input,token).SequenceEqual(
-                       ContentHashService.Hash(output,token)))
+                if(input.Length!=output.Length)
                     throw new IOException("Folder copy verification failed: "+entry);
+                long hashStart=clock.ElapsedMilliseconds;
+                var sourceHash=ContentHashService.Hash(input,token);
+                long sourceHashMs=clock.ElapsedMilliseconds-hashStart;
+                hashStart=clock.ElapsedMilliseconds;
+                var targetHash=ContentHashService.Hash(output,token);
+                long targetHashMs=clock.ElapsedMilliseconds-hashStart;
+                if(!sourceHash.SequenceEqual(targetHash))
+                    throw new IOException("Folder copy verification failed: "+entry);
+                PCasaDiagnostics.WriteMessage("Folder.CopyFileTiming",
+                    $"Key={key}; File={entry}; Bytes={input.Length}; OpenMs={openMs}; CopyMs={copyMs}; StampMs={stampMs}; SourceHashMs={sourceHashMs}; TargetHashMs={targetHashMs}; TotalMs={clock.ElapsedMilliseconds}");
+                completed(entry);
             }
         }
     }

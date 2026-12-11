@@ -170,13 +170,16 @@ public sealed class FolderScanner
             retryFailedFiles: retryFailedFiles, prioritizeImportFrontier: prioritizeImportFrontier);
     }
 
+    internal IImportExifReader CreateExifReader() => _exifReaderFactory();
+
     public ScanResult ScanFile(
         MonitoredFolder folder,
         string localFile,
         IProgress<ScanProgress>? progress = null,
         CancellationToken cancellationToken = default,
         bool publishCatalogChange = true,
-        bool forceExifRefresh = false, bool forceContentRefresh = false)
+        bool forceExifRefresh = false, bool forceContentRefresh = false,
+        IImportExifReader? sharedExifReader = null)
     {
         if (!IsSupportedImagePath(localFile) || !File.Exists(localFile))
             return new ScanResult(0, 0, 0, 0);
@@ -184,7 +187,8 @@ public sealed class FolderScanner
             folder, Path.GetDirectoryName(localFile)!, false,
             progress, cancellationToken, localFile,
             publishCatalogChange: publishCatalogChange,
-            forceExifRefresh: forceExifRefresh, forceContentRefresh: forceContentRefresh);
+            forceExifRefresh: forceExifRefresh, forceContentRefresh: forceContentRefresh,
+            sharedExifReader:sharedExifReader);
     }
 
     private ScanResult ScanDirectoryLocked(
@@ -202,7 +206,7 @@ public sealed class FolderScanner
         bool preferFirstPass = false,
         bool catalogOwnedProgress = false,
         bool retryFailedFiles = false, bool forceContentRefresh = false,
-        bool prioritizeImportFrontier = false)
+        bool prioritizeImportFrontier = false,IImportExifReader? sharedExifReader=null)
     {
         var scanRoot = CatalogPathPolicy.NormalizeSeparators(Path.GetFullPath(localDirectory));
         EnsureInsideMonitoredFolder(folder, scanRoot);
@@ -469,7 +473,8 @@ public sealed class FolderScanner
         var scanSession = _catalog.CreateScanSession(
             folder.CanonicalPath, folder.Id, generation, cancellationToken);
         // ExifTool is reused throughout this scan, not restarted per file.
-        using var exifReader = _exifReaderFactory();
+        using var ownedExifReader=sharedExifReader is null?_exifReaderFactory():null;
+        var exifReader=sharedExifReader??ownedExifReader!;
         // A first-import frontier is a preferred starting scope, never a
         // filter on an explicit refresh. Revisit the rest of the selected
         // tree after the outstanding directories, without visiting any twice.
@@ -909,7 +914,8 @@ public sealed class FolderScanner
                         // occurs only after the SQLite image+cache index commit.
                         if (publishCatalogChange)
                         {
-                            CatalogChanges.PublishImageIndexed(canonicalPath, photoFolderId);
+                            CatalogChanges.PublishImageIndexed(canonicalPath,photoFolderId,
+                                repaired:existing?.ImportError is not null);
                             CatalogChanges.PublishImageCommitted();
                         }
                         if (firstFileInThisScanFolder)
@@ -1234,9 +1240,9 @@ public sealed class FolderScanner
             PCasaDiagnostics.WriteMessage("Scan.CompletionTiming",
                 $"Root={scanRoot}; FinalizeMs={completionClock.ElapsedMilliseconds}; " +
                 $"ScannerTotalMs={preparationClock.ElapsedMilliseconds}");
-        PCasaDiagnostics.WriteMessage("Scan.DifferenceSummary",
-            $"Root={scanRoot}; Checked={imageFilesSeen}; SourceProcessing={sourceProcessingCount}; " +
-            $"Unchanged={unchanged}; Added={added}; Changed={changed}; Removed={removed}");
+        PCasaDiagnostics.WriteMessage(specificFile is null?"Scan.DifferenceSummary":"Scan.FileSummary",
+            $"Root={scanRoot}; File={specificFile??"(directory)"}; Checked={imageFilesSeen}; SourceProcessing={sourceProcessingCount}; " +
+            $"Unchanged={unchanged}; Added={added}; Changed={changed}; Removed={removed}; MetadataUpdated={metadataUpdated}; Failed={failed}");
         return new ScanResult(imageFilesSeen, updated, unchanged, failed, removed, metadataUpdated)
         {
             SourceProcessingCount = sourceProcessingCount

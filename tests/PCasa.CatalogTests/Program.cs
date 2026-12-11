@@ -202,6 +202,7 @@ internal static class Program
         Run("Individual watcher file events never scan their entire parent", WatcherFileEventsStayTargeted, failures);
         Run("Automatic package batch discard is atomic and respects the catalog write gate", AutomaticPackageBatchDiscardRegression, failures);
         Run("Automatic admission rejects only obsolete watcher notices", AutomaticAdmissionRegression, failures);
+        Run("Folder copies report only verified file progress and replay safely", FolderCopyProgressRegression, failures);
         Run("Automatic deferred identities do not immediately become runnable", AutomaticRetryReadinessRegression, failures);
         Run("Missing directories and their descendants require reachable ancestor evidence", SourcePresenceWithinRootRegression, failures);
         Run("GPS bad-file attempts are durable, bounded and resolvable", GpsWriteFailuresSurviveRestart, failures);
@@ -4529,7 +4530,14 @@ internal static class Program
         if (inventory.Changes.Count != 0)
             throw new Exception("Passive inventory repeatedly requested failed image.");
         WriteJpeg(broken);
-        var repaired = scanner.ScanFile(root, broken, forceExifRefresh: true);
+        var repairNotices=new List<(string Path,long Folder,bool Repaired)>();
+        void OnRepair(string canonical,long folderId,bool repaired)=>repairNotices.Add((canonical,folderId,repaired));
+        ScanResult repaired;
+        CatalogChanges.ImageIndexedWithRepair+=OnRepair;
+        try{repaired=scanner.ScanFile(root,broken,forceExifRefresh:true);}
+        finally{CatalogChanges.ImageIndexedWithRepair-=OnRepair;}
+        if(repairNotices.Count!=1||!repairNotices[0].Repaired)
+            throw new Exception("Committed import repair did not carry its targeted gallery notification.");
         query.CommandText = "SELECT COUNT(*) FROM images WHERE import_error IS NOT NULL";
         if (repaired.Updated != 1 || Convert.ToInt32(query.ExecuteScalar()) != 0)
             throw new Exception("Successful reread did not clear persistent import error.");
@@ -6824,6 +6832,47 @@ internal static class Program
             throw new Exception("Absence was inferred outside an accessible monitored root.");
     }
 
+    private static void FolderCopyProgressRegression()
+    {
+        using var sandbox=new Sandbox();
+        var source=Path.Combine(sandbox.Images,"copy-source");
+        var nested=Path.Combine(source,"nested");
+        var target=Path.Combine(sandbox.Images,"copy-target");
+        Directory.CreateDirectory(nested);
+        var first=Path.Combine(source,"one.bin");
+        var second=Path.Combine(nested,"two.bin");
+        File.WriteAllBytes(first,new byte[]{1,2,3});
+        File.WriteAllBytes(second,new byte[]{4,5,6,7});
+        var key="folder:copy:"+Guid.NewGuid().ToString("N");
+        int published=0;
+        var progress=new List<(int Count,string Path)>();
+        FolderTreeCopyService.Materialize(source,target,key,false,()=>published++,CancellationToken.None,
+            (count,path)=>progress.Add((count,path)));
+        if(published!=1||!progress.Select(item=>item.Count).SequenceEqual(new[]{1,2})||
+            !progress.Select(item=>item.Path).ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(new[]{first,second})||
+            !File.ReadAllBytes(Path.Combine(target,"one.bin")).SequenceEqual(File.ReadAllBytes(first))||
+            !File.ReadAllBytes(Path.Combine(target,"nested","two.bin")).SequenceEqual(File.ReadAllBytes(second)))
+            throw new Exception("Copy progress or verified target contents were incorrect.");
+        progress.Clear();
+        FolderTreeCopyService.Materialize(source,target,key,true,()=>published++,CancellationToken.None,
+            (count,path)=>progress.Add((count,path)));
+        if(published!=1||progress.Count!=0)
+            throw new Exception("A published folder copy was repeated on replay.");
+        var canceledTarget=Path.Combine(sandbox.Images,"copy-canceled");
+        using var cancel=new CancellationTokenSource();
+        try
+        {
+            FolderTreeCopyService.Materialize(source,canceledTarget,"folder:copy:"+Guid.NewGuid().ToString("N"),
+                false,()=>published++,cancel.Token,(count,path)=>cancel.Cancel());
+            throw new Exception("Canceled folder copy was published.");
+        }
+        catch(OperationCanceledException){}
+        if(published!=1||Directory.Exists(canceledTarget)||
+           Directory.EnumerateDirectories(sandbox.Images).Any(FolderTreeCopyService.IsStagingPath)||
+           !File.Exists(first)||!File.Exists(second))
+            throw new Exception("Canceled copy removed originals, leaked staging or published partial contents.");
+    }
+
     private static void AutomaticAdmissionRegression()
     {
         using var sandbox=new Sandbox();
@@ -6833,6 +6882,14 @@ internal static class Program
         WriteJpeg(known);scanner.ScanFile(root,known);
         var removal=new BackgroundFolderChange(root.Id,known,BackgroundFolderChangeKind.RemovePath,false)
             {Origins=AutomaticChangeOrigin.WatcherRemoved};
+        var editStage=Path.Combine(sandbox.Images,".pcasa-edit-"+Guid.NewGuid().ToString("N")+".JPG");
+        WriteJpeg(editStage);
+        if(CatalogMediaFormats.IsSupported(editStage)||
+           AutomaticChangeAdmission.ObsoleteReason(db,removal with {Path=editStage,ForceExifRefresh=true})!="InternalStaging"||
+           scanner.ScanFile(root,editStage).ImageFilesSeen!=0||
+           !CatalogMediaFormats.IsSupported(Path.Combine(sandbox.Images,".pcasa-edit-real-photo.jpg")))
+            throw new Exception("Edit-stage exclusion missed a reserved name or hid an ordinary photo.");
+        File.Delete(editStage);
         if(AutomaticChangeAdmission.ObsoleteReason(db,removal with {Path=unknown})!="NoCatalogRemoval"||
            AutomaticChangeAdmission.ObsoleteReason(db,removal with {ForceExifRefresh=true}) is not null||
            AutomaticChangeAdmission.ObsoleteReason(db,removal with {Origins=AutomaticChangeOrigin.InventoryRemoved}) is not null)
@@ -8923,11 +8980,14 @@ internal static class Program
                 throw new Exception("Couldn't seed misassociated GPS source.");
         }
         var audit = new GpsSourceIntegrityAudit(db);
+        if(audit.IsRepairSatisfied(root,path,AutomaticChangeOrigin.ExifSource,CancellationToken.None))
+            throw new Exception("Unrepaired EXIF source mismatch was acknowledged.");
+        using var sharedReader=scanner.CreateExifReader();
         var bad = audit.ReadPage(root.Id, 0, 100);
         if (bad.MismatchedPaths.Count != 1 ||
             !string.Equals(bad.MismatchedPaths[0], path, StringComparison.OrdinalIgnoreCase))
             throw new Exception("Catalog provenance audit missed a wrong GPS association.");
-        result = scanner.ScanFile(root, path);
+        result = scanner.ScanFile(root,path,sharedExifReader:sharedReader);
         var repaired = Read(conn);
         if (result.MetadataUpdated != 1 || repaired.Id != before.Id ||
             repaired.Cache != before.Cache ||
@@ -8937,6 +8997,27 @@ internal static class Program
             !File.ReadAllBytes(path).SequenceEqual(originalBytes))
             throw new Exception(
                 "Targeted EXIF repair failed to restore original GPS without rebuilding the thumbnail or changing the file.");
+
+        if(!audit.IsRepairSatisfied(root,path,AutomaticChangeOrigin.ExifSource,CancellationToken.None)||
+           audit.IsRepairSatisfied(root,path,AutomaticChangeOrigin.ExifSource|AutomaticChangeOrigin.WatcherChanged,CancellationToken.None)||
+           audit.IsRepairSatisfied(root,path,AutomaticChangeOrigin.Unknown,CancellationToken.None))
+            throw new Exception("Satisfied historical repair was not distinguished from new/unknown observations.");
+        using(var verify=conn.CreateCommand())
+        {
+            verify.CommandText="INSERT OR IGNORE INTO metadata_hash_verification(image_id) VALUES($id)";
+            verify.Parameters.AddWithValue("$id",before.Id);verify.ExecuteNonQuery();
+            if(audit.IsRepairSatisfied(root,path,AutomaticChangeOrigin.ExifSource|AutomaticChangeOrigin.HashVerification,CancellationToken.None))
+                throw new Exception("Pending hash verification was suppressed.");
+            verify.CommandText="DELETE FROM metadata_hash_verification WHERE image_id=$id";verify.ExecuteNonQuery();
+        }
+        var originalStamp=File.GetLastWriteTimeUtc(path);
+        try
+        {
+            File.SetLastWriteTimeUtc(path,originalStamp.AddMinutes(2));
+            if(audit.IsRepairSatisfied(root,path,AutomaticChangeOrigin.ExifSource,CancellationToken.None))
+                throw new Exception("A changed original was acknowledged as an already satisfied repair.");
+        }
+        finally{File.SetLastWriteTimeUtc(path,originalStamp);}
 
         // A subtler corruption has a CORRECT SourceFile but foreign GPS
         // columns. The stored native EXIF JSON must expose the mismatch;
@@ -8955,7 +9036,9 @@ internal static class Program
             !wrongColumns.CoordinateMismatchedPaths.SequenceEqual(wrongColumns.MismatchedPaths)||
             bad.CoordinateMismatchedPaths.Count!=0)
             throw new Exception("Catalog audit did not distinguish coordinate mismatches from path discrepancies.");
-        result = scanner.ScanFile(root, path, forceExifRefresh: true);
+        if(audit.IsRepairSatisfied(root,path,AutomaticChangeOrigin.ExifCoordinates,CancellationToken.None))
+            throw new Exception("Unrepaired GPS columns were acknowledged.");
+        result = scanner.ScanFile(root,path,forceExifRefresh:true,sharedExifReader:sharedReader);
         repaired = Read(conn);
         if (result.MetadataUpdated != 1 ||
             Math.Abs((repaired.Lat ?? 0) - 53.5) > 0.001 ||
@@ -8977,8 +9060,9 @@ internal static class Program
             legacy.ExecuteNonQuery();
         }
         var unknown = audit.ReadPage(root.Id, 0, 100);
-        if (unknown.UnverifiedGpsRows != 1 || unknown.MismatchedPaths.Count != 0)
-            throw new Exception("Legacy GPS without provenance was automatically classified as corrupt.");
+        if (unknown.UnverifiedGpsRows != 1 || unknown.MismatchedPaths.Count != 0 ||
+            audit.IsRepairSatisfied(root,path,AutomaticChangeOrigin.ExifSource,CancellationToken.None))
+            throw new Exception("Legacy GPS without provenance was misclassified or prematurely acknowledged.");
         scanner.ScanFile(root, path, forceExifRefresh: true);
     }
 

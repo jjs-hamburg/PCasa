@@ -16,6 +16,12 @@ public static class ThumbnailRefreshProjection
     {
         if (existing.ImageId != rebuilt.ImageId || existing.Tier != rebuilt.Tier)
             throw new ArgumentException("Thumbnail replacement must keep image ID and tier.");
+        // A successful retry replaces a former error placeholder with
+        // the actual catalog metadata, not just its packed pixel location.
+        // Keep its ID and current list position; normal sort publication
+        // may later place it at a different ordinal.
+        if(existing.HasImportError&&!rebuilt.HasImportError&&existing.PhotoFolderId==rebuilt.PhotoFolderId)
+            return rebuilt;
         return existing with
         {
             PackFile = rebuilt.PackFile,

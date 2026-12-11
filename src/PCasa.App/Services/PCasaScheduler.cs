@@ -1695,7 +1695,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
             publish = work is null ||
                 !string.Equals(previous.Phase, phase, StringComparison.Ordinal) ||
                 (previous.CurrentPath is null && currentPath is { Length: > 0 }) ||
-                processed >= total ||
+                (total>0&&processed>=total) ||
                 now - work.LastProgressNoticeTick >= 100;
             if (publish && work is not null)
                 work.LastProgressNoticeTick = now;

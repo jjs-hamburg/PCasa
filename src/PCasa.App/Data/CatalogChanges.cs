@@ -9,16 +9,26 @@ public static class CatalogChanges
 {
     public static event Action? ImageCommitted;
     public static event Action<string, long>? ImageIndexed;
+    // The host needs to distinguish an actual repair from a newly indexed
+    // image. Older observers still receive the same committed notification.
+    public static event Action<string,long,bool>? ImageIndexedWithRepair;
 
-    public static void PublishImageIndexed(string canonicalPath, long photoFolderId)
+    public static void PublishImageIndexed(string canonicalPath, long photoFolderId,bool repaired=false)
     {
         var listeners = ImageIndexed;
-        if (listeners is null) return;
-        foreach (Action<string, long> listener in listeners.GetInvocationList())
-        {
-            try { listener(canonicalPath, photoFolderId); }
-            catch (Exception ex) { System.Diagnostics.Debug.WriteLine(ex); }
-        }
+        if(listeners is not null)
+            foreach (Action<string, long> listener in listeners.GetInvocationList())
+            {
+                try { listener(canonicalPath, photoFolderId); }
+                catch (Exception ex) { System.Diagnostics.Debug.WriteLine(ex); }
+            }
+        var detailed=ImageIndexedWithRepair;
+        if(detailed is not null)
+            foreach(Action<string,long,bool> listener in detailed.GetInvocationList())
+            {
+                try{listener(canonicalPath,photoFolderId,repaired);}
+                catch(Exception ex){System.Diagnostics.Debug.WriteLine(ex);}
+            }
     }
 
 

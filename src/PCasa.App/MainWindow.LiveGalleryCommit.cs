@@ -18,12 +18,15 @@ public partial class MainWindow
         PhotoFolderSummary? PreviousFolder,
         PhotoFolderSummary TargetFolder,
         int CatalogImageCount,
-        bool FromScanner);
+        bool FromScanner,bool Repaired);
 
     // Scanner publishes only a committed identity. The UI decides whether it
     // belongs to the currently selected photo folder; unrelated NAS progress
     // never rebuilds or moves the user's gallery.
-    private void OnCatalogImageIndexed(string canonicalPath, long photoFolderId)
+    private void OnCatalogImageIndexed(string canonicalPath,long photoFolderId)
+        => OnCatalogImageIndexedWithRepair(canonicalPath,photoFolderId,false);
+
+    private void OnCatalogImageIndexedWithRepair(string canonicalPath,long photoFolderId,bool repaired)
     {
         if (Dispatcher.HasShutdownStarted) return;
         // Tree counters MUST update even when a scanner's gallery/index
@@ -37,18 +40,18 @@ public partial class MainWindow
             // A stable interior viewport never reflows for scanner images.
             // At either live edge, however, EVERY committed folder belongs
             // to the continuous gallery, not just the currently focused one.
-            if (DeferScanGalleryPublication(photoFolderId)) return;
+            if (!repaired&&DeferScanGalleryPublication(photoFolderId)) return;
             // The focused folder is NOT a filter on scanner publication.
             // Every new committed photo uses the SAME indexed-image path:
             // reading the whole catalog for non-active folders on each scan
             // caused the gallery to remain static through long inventories.
             // Do not build a second publisher or prefetch remote originals.
-            _ = InsertIndexedGalleryImageAsync(canonicalPath, photoFolderId, tier);
+            _ = InsertIndexedGalleryImageAsync(canonicalPath,photoFolderId,tier,repaired);
         }), DispatcherPriority.Background);
     }
 
     private async Task InsertIndexedGalleryImageAsync(
-        string canonicalPath, long photoFolderId, int tier)
+        string canonicalPath,long photoFolderId,int tier,bool repaired)
     {
         try
         {
@@ -62,7 +65,7 @@ public partial class MainWindow
                     if (id is long imageId &&
                         _imageCatalog.GetImagePhotoFolderId(imageId) == photoFolderId)
                         PublishCommittedGalleryImage(tier, imageId, null,
-                            fromScanner: true);
+                            fromScanner:true,repaired:repaired);
                     return true;
                 }, workKind: SchedulerWorkKind.CatalogRead);
         }
@@ -75,7 +78,7 @@ public partial class MainWindow
 
     private void PublishCommittedGalleryImage(
         int? activeTier, long imageId, long? previousFolderId,
-        long? replacedImageId = null, bool fromScanner = false)
+        long? replacedImageId = null,bool fromScanner=false,bool repaired=false)
     {
         if (activeTier is not int tier) return;
 
@@ -92,7 +95,7 @@ public partial class MainWindow
 
             var publication = new LiveGalleryCommit(tier, image,
                 previousFolderId, replacedImageId, source, target,
-                _imageCatalog.CountAll(), fromScanner);
+                _imageCatalog.CountAll(),fromScanner,repaired);
             if (Dispatcher.HasShutdownStarted) return;
             _ = Dispatcher.BeginInvoke(
                 new Action(() => _ = ApplyCommittedGalleryImageAsync(publication)),
@@ -111,6 +114,27 @@ public partial class MainWindow
         if (!_browseInitialized || _browsePageCache is null ||
             _activeBrowseTier != change.Tier || Dispatcher.HasShutdownStarted)
             return;
+
+        // Repair of an already visible import error is not an insertion.
+        // Use the ordinary thumbnail replacement path without reopening
+        // the original, preserving the existing ordering/viewport.
+        if(change.Repaired&&_dragPublishedImages.TryGetValue(change.Image.ImageId,out var previousEntry)&&
+            previousEntry.PhotoFolderId==change.Image.PhotoFolderId&&previousEntry.HasImportError&&
+            !change.Image.HasImportError)
+        {
+            _browseRefreshRequests.Invalidate();
+            // The final ordinary refresh owns any structural sort changes.
+            _scanGalleryPublicationDeferred=true;
+            try
+            {
+                await ApplyThumbnailReplacementsAsync(change.Tier,
+                    new Dictionary<long,BrowseThumbnailIndexEntry>{{change.Image.ImageId,change.Image}},
+                    new Dictionary<long,System.Windows.Media.Imaging.BitmapSource>());
+            }
+            catch(OperationCanceledException){}
+            catch(Exception ex){PCasaDiagnostics.Write("Gallery.LiveRepair",ex);}
+            return;
+        }
 
         // An indexed image may have been fetched BEFORE scrolling began.
         // Guard the actual UI publication as well as the initial notification.

@@ -110,7 +110,8 @@ public sealed class SchedulerTaskView
                     // One confirmed scan counter, read from the SAME durable
                     // receipt as the floating progress window. A queued job
                     // restored after restart has no in-memory snapshot yet.
-                    var progress = record.Type == FaceAnalysisScheduler.RecipeType && snapshot is { Total: 0 }
+                    var progress = (record.Type == FaceAnalysisScheduler.RecipeType ||
+                        (record.Type=="folder-copy-v1"&&snapshot?.Phase=="Ordner kopieren")) && snapshot is { Total: 0 }
                         ? snapshot.Processed.ToString("N0")
                         : record.Type == "manual-folder-scan-v1"
                         ? UiLanguage.Format("{0:N0} Bilder",
@@ -394,6 +395,20 @@ public sealed class SchedulerTaskView
     private string DirectoryFor(DurablePackageRecord item,
         string? currentPath, IReadOnlyDictionary<long,string> imagePaths)
     {
+        // The immutable recipe names both endpoints even before the first
+        // progress callback (and after a scheduler yield/restart).
+        if(item.Type=="folder-copy-v1")
+        {
+            try
+            {
+                using var json=JsonDocument.Parse(item.Payload);
+                var root=json.RootElement;
+                if(root.TryGetProperty("Source",out var source)&&root.TryGetProperty("Target",out var target)&&
+                    source.ValueKind==JsonValueKind.String&&target.ValueKind==JsonValueKind.String)
+                    return source.GetString()+" → "+target.GetString();
+            }
+            catch(JsonException){}
+        }
         // The authoritative root of a manual scan is immutable in the
         // durable recipe. A yield/restart clears CurrentPath by design; it
         // must never erase the folder shown in this task's tile.
@@ -553,6 +568,8 @@ public sealed class SchedulerTaskView
             "undo-restore-v1" or "undo-restore-v2" => UiLanguage.T("Bild wiederherstellen"),
             "image-rename-v1" => UiLanguage.T("Bild umbenennen"),
             "folder-rename-v1" => UiLanguage.T("Ordner umbenennen"),
+            "folder-copy-v1" => UiLanguage.T("Ordner kopieren"),
+            "folder-move-v1" => UiLanguage.T("Ordner verschieben"),
             "folder-filesystem-delete-v1" => UiLanguage.T("Ordner auf Datenträger löschen"),
             "external-commit-v1" or "external-batch-commit-v1" => UiLanguage.T("Externe Bearbeitung"),
             "tag-recovery-v1" or "tag-recovery-v2" => "★ "+UiLanguage.T("Tags wiederherstellen"),

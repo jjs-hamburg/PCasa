@@ -261,6 +261,7 @@ public sealed class CatalogInventoryCheck(LocalDatabase database)
             c.Parameters.AddWithValue("$epoch",epoch);return c;
         }
         token.ThrowIfCancellationRequested();
+        using(var admission=database.EnterCatalogWrite(token:token))
         using(var tx=db.BeginTransaction())
         {
             using var seed=Command("""
@@ -298,6 +299,7 @@ public sealed class CatalogInventoryCheck(LocalDatabase database)
                     if(!string.Equals(directory,scanRoot,StringComparison.OrdinalIgnoreCase)&&
                         Directory.Exists(directory)&&!FolderScanner.IsInventoryDirectory(new DirectoryInfo(directory)))
                     {
+                        using var admission=database.EnterCatalogWrite(token:token);
                         using var skip=Command("UPDATE scan_review_frontier SET completed=2,checked_files=0,changes_json='[]' WHERE root_id=$id AND generation=$generation AND epoch=$epoch AND directory=$directory");
                         skip.Parameters.AddWithValue("$directory",directory);skip.ExecuteNonQuery();
                         continue;
@@ -347,6 +349,7 @@ public sealed class CatalogInventoryCheck(LocalDatabase database)
                 // differences are committed atomically, before another yield.
                 var changes=state.Changes.Concat(state.Remaining.Keys.Select(path=>
                     InventoryRemoval(root.Id,path))).ToArray();
+                using(var admission=database.EnterCatalogWrite(token:token))
                 using(var tx=db.BeginTransaction())
                 {
                     using(var fence=Command("""

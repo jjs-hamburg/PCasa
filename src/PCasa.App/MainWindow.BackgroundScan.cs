@@ -1557,7 +1557,9 @@ public partial class MainWindow
                 var saved=_folderRepository.ReadFilePackage(folder.Id,request.Path);
                 int done=saved.Completed,total=done+saved.Files.Count;
                 _scheduler.ReportProgress(key,packageTitle,done,total,request.Path);
-                int checkedPaths=0,unchangedPaths=0,obsoletePaths=0,ownWrites=0,mergedNotices=0;
+                int checkedPaths=0,unchangedPaths=0,obsoletePaths=0,ownWrites=0,mergedNotices=0,satisfiedRepairs=0;
+                var audit=new GpsSourceIntegrityAudit(_database);
+                using var exifReader=_folderScanner.CreateExifReader();
                 foreach(var group in saved.Files.GroupBy(f=>f.Change.Path,StringComparer.OrdinalIgnoreCase))
                 {
                     token.ThrowIfCancellationRequested();
@@ -1604,11 +1606,22 @@ public partial class MainWindow
                             {
                                 try
                                 {
-                                    var result=_folderScanner.ScanFile(folder,path,cancellationToken:token,
-                                        forceExifRefresh:force);
-                                    changed|=result.CatalogChanged;
-                                    failed|=result.Failed>0;
-                                    if(result.Unchanged>0&&!result.CatalogChanged&&result.Failed==0)unchangedPaths++;
+                                    var origins=scan.Aggregate(AutomaticChangeOrigin.None,
+                                        (flags,file)=>flags|file.Change.EffectiveOrigins);
+                                    if(!removal&&audit.IsRepairSatisfied(folder,path,origins,token))
+                                    {
+                                        satisfiedRepairs++;obsoletePaths++;
+                                        PCasaDiagnostics.WriteMessage("Automatic.FileNotice",
+                                            $"Decision=RepairAlreadySatisfied; Origin={origins}; File={path}");
+                                    }
+                                    else
+                                    {
+                                        var result=_folderScanner.ScanFile(folder,path,cancellationToken:token,
+                                            forceExifRefresh:force,sharedExifReader:exifReader);
+                                        changed|=result.CatalogChanged;
+                                        failed|=result.Failed>0;
+                                        if(result.Unchanged>0&&!result.CatalogChanged&&result.Failed==0)unchangedPaths++;
+                                    }
                                 }
                                 catch(IOException ex) when(SourceAvailabilityGate.IsTransientNetworkError(ex))
                                 {
@@ -1627,7 +1640,7 @@ public partial class MainWindow
                     _scheduler.ReportProgress(key,packageTitle,done,total,path);
                 }
                 PCasaDiagnostics.WriteMessage("Automatic.PackageReconcile",
-                    $"Directory={request.Path}; Receipts={saved.Files.Count}; CheckedPaths={checkedPaths}; Unchanged={unchangedPaths}; Obsolete={obsoletePaths}; OwnWrites={ownWrites}; MergedNotices={mergedNotices}; Deferred={unavailable}");
+                    $"Directory={request.Path}; Receipts={saved.Files.Count}; CheckedPaths={checkedPaths}; Unchanged={unchangedPaths}; Obsolete={obsoletePaths}; OwnWrites={ownWrites}; SatisfiedRepairs={satisfiedRepairs}; MergedNotices={mergedNotices}; Deferred={unavailable}");
                 return Task.CompletedTask;
             },()=>_folderRepository.IsCurrentSourceGeneration(folder.CanonicalPath,generation,true),
                 cancel.Token,workKind:SchedulerWorkKind.CatalogScan,queueOrder:request.QueueOrder);

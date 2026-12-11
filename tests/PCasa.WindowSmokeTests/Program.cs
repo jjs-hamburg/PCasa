@@ -457,6 +457,12 @@ internal static class Program
                 !ReferenceEquals(changedList[1], thumbEntries[1]) ||
                 !ReferenceEquals(changedList[3], thumbEntries[3]))
                 throw new Exception("One thumbnail refresh replaced unrelated index entries.");
+            var placeholder=old with {HasImportError=true,OriginalWidth=256,OriginalHeight=256};
+            var repairedEntry=renewed with {HasImportError=false,OriginalWidth=1600,OriginalHeight=1200};
+            var repaired=ThumbnailRefreshProjection.ReplaceLocation(placeholder,repairedEntry);
+            if(repaired.HasImportError||repaired.OriginalWidth!=1600||
+               repaired.ImageId!=placeholder.ImageId||repaired.PhotoFolderId!=placeholder.PhotoFolderId)
+                throw new Exception("Repair did not replace the error placeholder's catalog projection.");
             Console.WriteLine(
                 "PASS: Photo/video thumbnail refresh honors selected IDs and preserves unrelated index entries.");
 

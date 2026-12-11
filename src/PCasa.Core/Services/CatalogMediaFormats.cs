@@ -23,13 +23,13 @@ public static class CatalogMediaFormats
 
     static CatalogMediaFormats() => SupportedExtensions.UnionWith(VideoFormats.SupportedExtensions);
 
-    // MetadataFileWriter reserves this exact GUID-bearing staging filename
-    // beside the original. It is not a photograph, even with a JPG suffix.
+    // Exact reserved GUID-bearing metadata and image-edit stages.
+    // Shared exclusion for watcher, inventory and ingestion.
     public static bool IsInternalMetadataStagingPath(string path)
     {
-        const string prefix=".pcasa-metadata-";
         var stem=Path.GetFileNameWithoutExtension(path);
-        return stem.StartsWith(prefix,StringComparison.OrdinalIgnoreCase)&&
+        return Matches(".pcasa-metadata-")||Matches(".pcasa-edit-");
+        bool Matches(string prefix)=>stem.StartsWith(prefix,StringComparison.OrdinalIgnoreCase)&&
             Guid.TryParseExact(stem[prefix.Length..],"N",out _);
     }
 

@@ -133,7 +133,7 @@ public partial class MainWindow
         BrowseSurface.ImagesDragRequested += BrowseSurface_ImagesDragRequested;
         BrowseSurface.LayoutReflowed += BrowseSurface_LayoutReflowed;
         CatalogChanges.ImageCommitted += OnCatalogImageCommitted;
-        CatalogChanges.ImageIndexed += OnCatalogImageIndexed;
+        CatalogChanges.ImageIndexedWithRepair += OnCatalogImageIndexedWithRepair;
         Closed += BrowseWindow_Closed;
         // Publish the already-committed local catalog BEFORE any durable
         // recovery or first-import admission. Loading a view is not P0-P4
@@ -2281,7 +2281,7 @@ public partial class MainWindow
             SaveGalleryPosition();
         SaveAppearance();
         CatalogChanges.ImageCommitted -= OnCatalogImageCommitted;
-        CatalogChanges.ImageIndexed -= OnCatalogImageIndexed;
+        CatalogChanges.ImageIndexedWithRepair -= OnCatalogImageIndexedWithRepair;
         _catalogPublicationTimer?.Stop();
         _browseProgressWindow?.Finish();
         _browseProgressWindow = null;

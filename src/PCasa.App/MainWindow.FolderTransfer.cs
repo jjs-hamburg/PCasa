@@ -399,12 +399,22 @@ public partial class MainWindow
                 throw new IOException("Destination is not monitored.");
             if(!request.Published&&FolderCatalogTargetExists(request.Target))
                 throw new IOException(UiLanguage.T("Der Zielordner existiert bereits."));
-            _scheduler.ReportProgress(key,"Ordner kopieren",0,1,request.Source);
+            _scheduler.ReportProgress(key,"Ordner kopieren",0,0,request.Source);
+            var clock=System.Diagnostics.Stopwatch.StartNew();
+            int copied=0;
             FolderTreeCopyService.Materialize(request.Source,request.Target,key,request.Published,()=>
             {
                 request=request with {Published=true};PersistWriteRecipe(key,request);
-            },token);
+            },token,(count,path)=>
+            {
+                copied=count;
+                _scheduler.ReportProgress(key,"Ordner kopieren",count,0,path);
+            });
+            var materializedMs=clock.ElapsedMilliseconds;
             _folderRepository.RegisterCreatedDirectory(owner.Id,request.Target);
+            PCasaDiagnostics.WriteMessage("Folder.CopyRegistered",
+                $"Key={key}; Source={request.Source}; Target={request.Target}; MaterializeMs={materializedMs}; RegisterMs={clock.ElapsedMilliseconds-materializedMs}");
+            if(copied>0)_scheduler.ReportProgress(key,"Ordner kopieren",copied,copied,request.Source);
             return Task.CompletedTask;
         });
         var scan=new CompleteFolderScanStep(this,request.Target,new ScanJobProgress(_scheduler,key,null,false),durableScanKey:key);

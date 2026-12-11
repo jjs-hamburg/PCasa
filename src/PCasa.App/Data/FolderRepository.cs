@@ -48,6 +48,7 @@ public sealed class FolderRepository
     // the tree merely because no image has been indexed there yet.
     public void RegisterCreatedDirectory(long monitoredFolderId, string localPath)
     {
+        using var admission=_database.EnterCatalogWrite(manual:true);
         using var db = _database.OpenConnection();
         using var command = db.CreateCommand();
         command.CommandText = """
