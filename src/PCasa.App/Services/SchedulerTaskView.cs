@@ -402,8 +402,8 @@ public sealed class SchedulerTaskView
             try
             {
                 using var json=JsonDocument.Parse(item.Payload);
-                var root=json.RootElement;
-                if(root.TryGetProperty("Source",out var source)&&root.TryGetProperty("Target",out var target)&&
+                var copyRecipe=json.RootElement;
+                if(copyRecipe.TryGetProperty("Source",out var source)&&copyRecipe.TryGetProperty("Target",out var target)&&
                     source.ValueKind==JsonValueKind.String&&target.ValueKind==JsonValueKind.String)
                     return source.GetString()+" → "+target.GetString();
             }
