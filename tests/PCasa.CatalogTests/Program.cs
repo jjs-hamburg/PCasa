@@ -81,6 +81,7 @@ internal static class Program
         Run("Deferred P0 retry frees scans and restarts at its original priority", DurableTransferRetryPreservesPriority, failures);
         Run("Offline manual NAS package reactivates on reconnect without waiting for old backoff", ManualNasReconnectOverridesDeferredDeadline, failures);
         Run("Cyclic durable retry resumes saved cursor in the same app session", DeferredManualRetryWithinSameSession, failures);
+        Run("Unclassified durable failure parks one exact recipe until explicit retry", PermanentDurableFailureWaitsForExplicitRetry, failures);
         Run("NAS source failure is probed once for many folders and files", OfflineSourceGateCoalescesQueries, failures);
         Run("Legacy V1 recovery migrates without losing P0 or pending image tags", LegacyTagRecoveryMigrationPreservesIntents, failures);
         Run("Recovered P0 packages resume newest-first including manual NAS scans", RecoveredManualScanPrecedesOlderTags, failures);
@@ -747,6 +748,63 @@ internal static class Program
                 new DurablePackageJournal(database).Pending().Count != 0)
                 throw new Exception(
                     "Cyclic retry repeated a completed step or did not acknowledge success.");
+        }
+        Check().GetAwaiter().GetResult();
+    }
+
+    private static void PermanentDurableFailureWaitsForExplicitRetry()
+    {
+        static async Task Check()
+        {
+            using var sandbox=new Sandbox();
+            var (database,_,_)=sandbox.Prepare();
+            await using var scheduler=new PCasaScheduler();
+            scheduler.EnableDurablePackages(database);
+            const string key="test:parked-recipe", type="test-parked-v1";
+            int first=0,second=0;
+            SchedulerTaskPackage Recipe(string id,string payload)
+            {
+                var pkg=new SchedulerTaskPackage(id);
+                pkg.AddStep(_=>{Interlocked.Increment(ref first);return Task.CompletedTask;});
+                pkg.AddStep(_=>
+                {
+                    if(Interlocked.Increment(ref second)==1)
+                        throw new InvalidDataException("Synthetic persistent format error");
+                    return Task.CompletedTask;
+                });
+                return pkg;
+            }
+            scheduler.RegisterDurablePackageType(type,Recipe);
+            scheduler.RecoverDurablePackages();
+            try
+            {
+                await scheduler.EnqueueDurableRecipeAsync(key,type,"{}",SchedulerPriority.ManualAction);
+                throw new Exception("The test recipe did not fail.");
+            }
+            catch(InvalidDataException){}
+            var journal=new DurablePackageJournal(database);
+            var saved=journal.Pending().Single(row=>row.Key==key);
+            if(saved.State!="deferred"||saved.RetryAfterUtc is not null||
+                saved.CompletedSteps!=1||journal.DueDeferredKeys().Contains(key)||
+                journal.ActivateDueDeferred(key) is not null)
+                throw new Exception("Permanent failure became automatically runnable.");
+            using(var db=database.OpenConnection())
+            using(var cmd=db.CreateCommand())
+            {
+                cmd.CommandText="SELECT retry_attempts FROM scheduler_packages WHERE package_key=$key";
+                cmd.Parameters.AddWithValue("$key",key);
+                if(Convert.ToInt64(cmd.ExecuteScalar())!=1)
+                    throw new Exception("The same execution failure was recorded twice.");
+            }
+            await scheduler.EnqueueAsync("test:unrelated-after-park",
+                SchedulerPriority.Idle,_=>Task.CompletedTask).WaitAsync(TimeSpan.FromSeconds(10));
+            if(!scheduler.RetryDurableTask(key))
+                throw new Exception("Explicit retry could not reactivate the parked recipe.");
+            var deadline=DateTime.UtcNow.AddSeconds(10);
+            while(journal.Pending().Any(row=>row.Key==key)&&DateTime.UtcNow<deadline)
+                await Task.Delay(20);
+            if(journal.Pending().Any(row=>row.Key==key)||first!=1||second!=2)
+                throw new Exception("Retry lost the accepted cursor or duplicated execution.");
         }
         Check().GetAwaiter().GetResult();
     }
@@ -7452,11 +7510,24 @@ internal static class Program
             U32(damaged,6+58,(uint)(primaryEnd+22756));
             U32(damaged,6+78,(uint)(secondaryStart-10-3));
             File.WriteAllBytes(path,damaged);
+            var damagedIdentity=JpegMpfIndexRepair.SupportedIndexIdentity(path,CancellationToken.None);
+            if(damagedIdentity is null)throw new Exception("Proven MPF profile not recognized.");
             Reject(damaged,false);
             if(!JpegMpfIndexRepair.ValidateOrRepair(path,CancellationToken.None,true) ||
                 !File.ReadAllBytes(path).SequenceEqual(expected) ||
                 JpegMpfIndexRepair.ValidateOrRepair(path,CancellationToken.None,false))
                 throw new Exception("MPF repair did not restore exactly the two fields.");
+            if(!damagedIdentity.SequenceEqual(JpegMpfIndexRepair.SupportedIndexIdentity(path,CancellationToken.None)!))
+                throw new Exception("Relocated MPF fields altered the protected index identity.");
+            // Simulate a native edit leaving those same two fields stale.
+            // The common staged writer must repair only the exact profile,
+            // then perform all its normal integrity and metadata checks.
+            using(var writer=new ExifToolKeywordWriter.Session())
+                MetadataFileWriter.WriteStagedJpeg(path,Array.Empty<string>(),writer,
+                    (local,_)=>File.WriteAllBytes(local,damaged),CancellationToken.None,
+                    false,out _);
+            if(!File.ReadAllBytes(path).SequenceEqual(expected))
+                throw new Exception("Post-edit MPF repair failed the staged publication regression.");
             var wrongSize=(byte[])damaged.Clone();
             U32(wrongSize,6+74,(uint)(second.Length+1));
             Reject(wrongSize,true);
@@ -9008,7 +9079,15 @@ internal static class Program
             verify.Parameters.AddWithValue("$id",before.Id);verify.ExecuteNonQuery();
             if(audit.IsRepairSatisfied(root,path,AutomaticChangeOrigin.ExifSource|AutomaticChangeOrigin.HashVerification,CancellationToken.None))
                 throw new Exception("Pending hash verification was suppressed.");
-            verify.CommandText="DELETE FROM metadata_hash_verification WHERE image_id=$id";verify.ExecuteNonQuery();
+            // Exact whole-source SHA proof must retire the marker without
+            // creating a second thumbnail or reading metadata again.
+            var confirmed=scanner.ScanFile(root,path,sharedExifReader:sharedReader);
+            if(confirmed.Unchanged!=1||confirmed.Updated!=0||confirmed.MetadataUpdated!=0||
+               Read(conn).Cache!=before.Cache)
+                throw new Exception("Matching hash verification rebuilt an unchanged photo.");
+            verify.CommandText="SELECT COUNT(*) FROM metadata_hash_verification WHERE image_id=$id";
+            if(Convert.ToInt32(verify.ExecuteScalar())!=0)
+                throw new Exception("Confirmed hash verification remained pending.");
         }
         var originalStamp=File.GetLastWriteTimeUtc(path);
         try

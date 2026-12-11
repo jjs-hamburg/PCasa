@@ -680,14 +680,15 @@ public sealed class FolderScanner
                         SourceRevisionPolicy.Matches(folder.IsNetwork,existing.FileSize,existing.ModifiedUtcTicks,
                             existing.CreatedUtcTicks,fileLength,modifiedUtcTicks,createdUtcTicks,requireKnownCreation:true);
                     firstFolderFile = firstFileInThisScanFolder;
-                    var currentIndex = !forceContentRefresh && existing is not null &&
-                        !existing.NeedsHashVerification && existing.ImportError is null &&
+                    var currentSourceIndex = !forceContentRefresh && existing is not null &&
+                        existing.ImportError is null &&
                         SourceRevisionPolicy.Matches(folder.IsNetwork,existing.FileSize,existing.ModifiedUtcTicks,
                             existing.CreatedUtcTicks,fileLength,modifiedUtcTicks,createdUtcTicks) &&
                         File.Exists(existing.ThumbnailPath) &&
                         (!_thumbnailCache.IsRawPath(localPath) ||
                          Path.GetFileName(existing.ThumbnailPath).StartsWith(
                              "raw2-", StringComparison.OrdinalIgnoreCase));
+                    var currentIndex = currentSourceIndex && !existing!.NeedsHashVerification;
                     // Publish the actual pending operation BEFORE slow EXIF
                     // or thumbnail work, not after it has finished. Emit the
                     // extra UI callback only on a phase transition.
@@ -776,6 +777,29 @@ public sealed class FolderScanner
                             ContentHashService.Hash(sourceBytes,cancellationToken));
                         hashMs = (imageClock?.ElapsedMilliseconds ?? 0) - imageStage;
                         imageStage += hashMs;
+                        if(currentSourceIndex && !forceExifRefresh &&
+                            existing is { NeedsHashVerification: true, HasCurrentExif: true } &&
+                            existing.PhotoFolderId==photoFolderId &&
+                            string.Equals(existing.LocalPath,localPath,StringComparison.OrdinalIgnoreCase) &&
+                            fingerprint is not null &&
+                            scanSession.TryConfirmExistingHash(canonicalPath,fingerprint,fileLength,modifiedUtcTicks))
+                        {
+                            decodeIdentity=null;
+                            currentThumbnailPath=existing.ThumbnailPath;
+                            unchanged++;
+                            if(firstFileInThisScanFolder)
+                            {
+                                discoveredFolderId=photoFolderId;
+                                discoveredFolderPath=photoFolderLocalPath;
+                            }
+                            PCasaDiagnostics.WriteMessage("Scan.HashVerification",
+                                $"Decision=ExistingReferenceConfirmed; File={localPath}");
+                        }
+                        else
+                        {
+                        if(existing?.NeedsHashVerification==true)
+                            PCasaDiagnostics.WriteMessage("Scan.HashVerification",
+                                $"Decision=CatalogReconcileRequired; File={localPath}");
                         var renderPath = _thumbnailCache.ResolveSource(mediaPath, cancellationToken);
                         var cacheIdentity = fingerprint is null ? canonicalPath :
                             canonicalPath + "|sha256:" + Convert.ToHexString(fingerprint);
@@ -930,6 +954,7 @@ public sealed class FolderScanner
                             changed++;
                         else
                             cacheRepaired++;
+                        }
                     }
                     }
                 }

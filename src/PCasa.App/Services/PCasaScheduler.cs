@@ -720,7 +720,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
                 if (!_packageFactories.TryGetValue(record.Type, out var factory))
                 {
                     journal.Defer(record.Key, record.CompletedSteps,
-                        "Wiederherstellungsfabrik fehlt: " + record.Type);
+                        "Wiederherstellungsfabrik fehlt: " + record.Type, manualOnly: true);
                     unresolved.Add(record);
                     continue;
                 }
@@ -739,7 +739,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
                 catch (Exception ex)
                 {
                     // An unreadable recipe is not a completed operation.
-                    journal.Defer(record.Key, record.CompletedSteps, ex.Message);
+                    journal.Defer(record.Key, record.CompletedSteps, ex.Message, manualOnly: true);
                     unresolved.Add(record);
                 }
             }
@@ -1019,7 +1019,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
             if (!_packageFactories.TryGetValue(record.Type, out var factory))
             {
                 journal.Defer(key, record.CompletedSteps,
-                    "Wiederherstellungsfabrik fehlt: " + record.Type);
+                    "Wiederherstellungsfabrik fehlt: " + record.Type, manualOnly: true);
                 continue;
             }
             SchedulerTaskPackage package;
@@ -1030,7 +1030,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
             }
             catch (Exception ex)
             {
-                journal.Defer(key, record.CompletedSteps, ex.Message);
+                journal.Defer(key, record.CompletedSteps, ex.Message, manualOnly: true);
                 PCasaDiagnostics.Write("Scheduler.RetryRecipe:" + key, ex);
                 continue;
             }
@@ -1096,20 +1096,23 @@ public sealed class PCasaScheduler : IAsyncDisposable
         NotifyTaskAccepted();
         var completion = Task.Run(async () =>
         {
+            SchedulerTaskPackage package;
             try
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var package = factory(record.Key, record.Payload);
+                package = factory(record.Key, record.Payload);
                 package.RestoreCursor(record.CompletedSteps);
-                await QueueDurableExisting(package, record, cancellationToken)
-                    .ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                // Never leave an unconstructable accepted intent invisible.
-                journal.Defer(record.Key, record.CompletedSteps, ex.Message);
+                // The executor records execution failures and their cursor.
+                // This boundary owns only recipe construction errors.
+                journal.Defer(record.Key, record.CompletedSteps, ex.Message, manualOnly: true);
+                NotifyTaskViewChanged();
                 throw;
             }
+            await QueueDurableExisting(package, record, cancellationToken)
+                .ConfigureAwait(false);
         }, CancellationToken.None);
         return TrackDurableCompletion(completion, key);
     }
@@ -1204,7 +1207,11 @@ public sealed class PCasaScheduler : IAsyncDisposable
             else
             {
                 PCasaDiagnostics.Write("Scheduler.PackageDeferred:" + record.Key, ex);
-                journal.Defer(record.Key, package.CompletedSteps, ex.Message);
+                // Explicit retry exceptions and recognized transport errors
+                // have a retry policy. Other failures retain the exact durable
+                // intent but require a deliberate retry or discard.
+                journal.Defer(record.Key, package.CompletedSteps, ex.Message,
+                    manualOnly: !SourceAvailabilityGate.IsTransientNetworkError(ex));
             }
             throw;
         }

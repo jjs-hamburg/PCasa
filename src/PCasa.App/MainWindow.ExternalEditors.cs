@@ -768,10 +768,37 @@ public partial class MainWindow
         ExternalEditDecision decision, bool returnToGalleryAfterCancel = false, bool recheck = true)
     {
         var review = _externalEditReview;
-        if (review is null || !review.Ready || _discardingExternalSession) return false;
+        if (review is null || _discardingExternalSession) return false;
         if (decision == ExternalEditDecision.Cancel)
             return await DiscardExternalSessionAsync(review.Snapshot.Id, returnToGalleryAfterCancel);
-        if (review.Busy || HasPendingExternalWrites()) return false;
+        if (!review.Ready || review.Busy) return false;
+        if (HasPendingExternalWrites())
+        {
+            // Retry the accepted decision, never create a second recipe or
+            // replace its verified workspace after a failed Save.
+            try
+            {
+                var retried = await Task.Run(() =>
+                {
+                    var existing = DurablePackageJournal.OpenExisting(_database).Pending()
+                        .Where(row => row.Type == ExternalCommitType && row.State == "deferred")
+                        .Select(row => (Row: row, Recipe: System.Text.Json.JsonSerializer.Deserialize<ExternalCommitRecipe>(row.Payload)))
+                        .SingleOrDefault(item => item.Recipe is not null &&
+                            item.Recipe.Snapshot.Id == review.Snapshot.Id &&
+                            item.Recipe.Decision == decision);
+                    return existing.Row is not null && _scheduler.RetryDurableTask(existing.Row.Key);
+                });
+                if (!retried)
+                    StatusText.Text = UiLanguage.T("Bitte die laufende externe Bearbeitung zuerst abschließen.");
+            }
+            catch (Exception ex)
+            {
+                PCasaDiagnostics.Write("ExternalEdit.Retry", ex);
+                PcasaDialog.Show(this, ex.Message, UiLanguage.T("Externe Bearbeitung"),
+                    MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+            return false; // existing recovery observer owns completion
+        }
         if (review.Combined && decision != ExternalEditDecision.Cancel)
         {
             if (_externalReviewRefreshing) return false;

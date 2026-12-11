@@ -40,8 +40,10 @@ public sealed class TaskManagerWindow : Window
     private readonly DataGrid _list = new();
     private readonly ObservableCollection<TaskRow> _visible = new();
     private readonly DispatcherTimer _refreshTimer;
-    private readonly CheckBox _running = new(), _waiting = new(),
-        _errors = new(), _completed = new();
+    private readonly CheckBox _running = new(), _waiting = new(), _completed = new();
+    private readonly Button _errorView = new(), _writeErrors = new();
+    private readonly Action? _showWriteErrors;
+    private bool _showErrors;
     private readonly Button _up = new(), _down = new(),
         _startNow = new(), _pauseResume = new(), _delete = new();
     private readonly TextBlock _detail = new();
@@ -95,7 +97,8 @@ public sealed class TaskManagerWindow : Window
             moveGlobalTask = null,
         Func<string,Task<bool>>? deleteDurableTask = null,
         Func<IReadOnlyCollection<string>,string,IReadOnlyList<SchedulerTaskOrderItem>,Task<bool>>? moveGlobalTasks = null,
-        Func<IReadOnlyCollection<string>,Task<bool>>? stopFilePackages=null)
+        Func<IReadOnlyCollection<string>,Task<bool>>? stopFilePackages=null,
+        Action? showWriteErrors=null)
     {
         _scheduler = scheduler;
         _taskView = scheduler.CreateTaskView(database,
@@ -104,6 +107,7 @@ public sealed class TaskManagerWindow : Window
             discardFailedFile is not null);
         _retryFailedFile = retryFailedFile;
         _discardFailedFile = discardFailedFile;
+        _showWriteErrors = showWriteErrors;
         _automaticScans = automaticScans;
         _stopAutomaticScan = stopAutomaticScan;
         _stopFilePackages=stopFilePackages;
@@ -143,8 +147,11 @@ public sealed class TaskManagerWindow : Window
         var filters = new WrapPanel { Margin = new Thickness(12, 7, 8, 7) };
         ConfigureFilter(_running, "Läuft", true, filters);
         ConfigureFilter(_waiting, "Wartet", true, filters);
-        ConfigureFilter(_errors, "Fehler", true, filters);
         ConfigureFilter(_completed, "Abgeschlossen", false, filters);
+        Button(_errorView, "Fehler", () => { _showErrors = !_showErrors; ApplyFilters(); }, filters);
+        _errorView.Content = UiLanguage.T("Fehler") + " (0)";
+        Button(_writeErrors, "Schreibfehler", () => _showWriteErrors?.Invoke(), filters);
+        _writeErrors.Visibility = Visibility.Collapsed;
         var filterFrame = Frame(filters);
         Grid.SetRow(filterFrame, 1);
         outer.Children.Add(filterFrame);
@@ -497,7 +504,7 @@ public sealed class TaskManagerWindow : Window
     }
 
     private SchedulerTaskOrderItem[] AcceptedOrder() =>
-        _all.Where(row => row.Status != "Abgeschlossen" &&
+        _all.Where(row => row.Status is not ("Abgeschlossen" or "Fehler") &&
                 !InformationalExternal(row) && !IsContinuousReview(row))
             .Select(row => new SchedulerTaskOrderItem(
                 row.Key, (SchedulerPriority)row.Priority)).ToArray();
@@ -517,7 +524,7 @@ public sealed class TaskManagerWindow : Window
     private bool CanMove(TaskRow row, int direction)
     {
         if (InformationalExternal(row) || IsContinuousReview(row) ||
-            row.Status == "Abgeschlossen") return false;
+            (row.Status is "Abgeschlossen" or "Fehler")) return false;
         // Visible neighbors determine the target, but the full accepted
         // sequence is always sent to the scheduler.
         var visible = MovableVisibleRows();
@@ -527,7 +534,7 @@ public sealed class TaskManagerWindow : Window
     }
 
     private TaskRow[] MovableVisibleRows() => _visible.Where(item =>
-        item.Status != "Abgeschlossen" &&
+        item.Status is not ("Abgeschlossen" or "Fehler") &&
         !InformationalExternal(item) && !IsContinuousReview(item)).ToArray();
 
     private TaskRow? Selection => _list.SelectedItem as TaskRow;
@@ -537,7 +544,7 @@ public sealed class TaskManagerWindow : Window
         return _visible.Where(row=>selected.Contains(row.Key)).ToArray();
     }
     private bool CanReorder(TaskRow row)=>!_deleting.Contains(row.Key)&&
-        !InformationalExternal(row)&&!IsContinuousReview(row)&&row.Status!="Abgeschlossen";
+        !InformationalExternal(row)&&!IsContinuousReview(row)&&row.Status is not ("Abgeschlossen" or "Fehler");
     private TaskRow? MoveTarget(TaskRow[] rows,int direction)
     {
         if(rows.Length==0||rows.Any(row=>!CanReorder(row)))return null;
@@ -555,7 +562,7 @@ public sealed class TaskManagerWindow : Window
             _moveGlobalTasks(keys,target,accepted));
     }
     private bool CanStart(TaskRow row)=>!_deleting.Contains(row.Key)&&!InformationalExternal(row)&&
-        !IsContinuousReview(row)&&(row is {Status:"Fehler",Retryable:true}||
+        !IsContinuousReview(row)&&(row is {Status:"Fehler" or "Wartet" or "Nicht erreichbar",Retryable:true}||
         (row is {Status:"Wartet" or "Angehalten"}&&(_startAutomaticNow is not null||row.Durable)));
     private bool CanResume(TaskRow row)=>!_deleting.Contains(row.Key)&&!InformationalExternal(row)&&
         row.Status=="Angehalten"&&(row.Durable||_resumePausedTask is not null||
@@ -567,11 +574,20 @@ public sealed class TaskManagerWindow : Window
     private void ApplyFilters()
     {
         var keys=SelectedRows().Select(row=>row.Key).ToHashSet(StringComparer.Ordinal);
-        var filtered = _all.Where(row => IsContinuousReview(row) || (row.Status switch
+        // A separate view over the same scheduler-owned projection. Parked
+        // errors never enter the ordinary work list or its ordering commands.
+        var errorCount = _all.Where(row => row.Status == "Fehler")
+            .Sum(row => _failedRows.TryGetValue(row.Key, out var files) ? files.Count : 1);
+        _errorView.Content = _showErrors ? UiLanguage.T("Taskmanager") :
+            UiLanguage.T("Fehler") + $" ({errorCount:N0})";
+        _running.IsEnabled = _waiting.IsEnabled = _completed.IsEnabled = !_showErrors;
+        _writeErrors.Visibility = _showErrors && _showWriteErrors is not null &&
+            _failedRows.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        var filtered = _all.Where(row => _showErrors ? row.Status == "Fehler" :
+            IsContinuousReview(row) || (row.Status switch
         {
             "Läuft" => _running.IsChecked == true,
             "Wartet" or "Angehalten" or "Nicht erreichbar" => _waiting.IsChecked == true,
-            "Fehler" => _errors.IsChecked == true,
             "Abgeschlossen" => _completed.IsChecked == true,
             _ => false
         })).ToArray();
@@ -630,7 +646,7 @@ public sealed class TaskManagerWindow : Window
         ToolTipService.SetShowOnDisabled(_up, true);
         ToolTipService.SetShowOnDisabled(_down, true);
         _detail.Text = row is null
-            ? _all.Count == 0 ? _idleScanStatus?.Invoke() ?? "" : ""
+            ? !_showErrors && _visible.Count == 0 ? _idleScanStatus?.Invoke() ?? "" : ""
             : row.Error is { Length: > 0 }
             ? UiLanguage.T("Fehler") + ": " + row.Error
             : row.Status == "Abgeschlossen"
@@ -686,7 +702,7 @@ public sealed class TaskManagerWindow : Window
         {
             foreach(var row in rows.Reverse())
             {
-                if(row is {Status:"Fehler",Retryable:true})
+                if(row is {Status:"Fehler" or "Wartet" or "Nicht erreichbar",Retryable:true})
                 {
                     if(_scheduler.IsSessionTask(row.Key))
                     {

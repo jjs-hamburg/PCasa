@@ -13,6 +13,7 @@ public sealed record DurablePackageRecord(
     string State, string? Error)
 {
     public long QueueOrder { get; init; }
+    public string? RetryAfterUtc { get; init; }
 }
 
 public sealed class DurablePackageJournal
@@ -122,13 +123,16 @@ public sealed class DurablePackageJournal
         }
         // Upgrade in-flight Alpha.33 databases: old image edits already parked
         // with a retry timestamp must NOT keep retrying after this version
-        // starts. The durable recipe, cursor and last error remain intact.
+        // starts. Legacy external access-denied failures also wait for an
+        // explicit retry; retain the exact recipe, result and cursor.
         using (var park = db.CreateCommand())
         {
             park.CommandText = """
                 UPDATE scheduler_packages
                    SET retry_after_utc=NULL
-                 WHERE package_type='image-edit-v1' AND state='deferred';
+                 WHERE state='deferred' AND (package_type='image-edit-v1' OR
+                    (package_type IN ('external-commit-v1','external-batch-commit-v1')
+                     AND error='Access to the path is denied.'));
                 """;
             park.ExecuteNonQuery();
         }
@@ -227,7 +231,7 @@ public sealed class DurablePackageJournal
         using var cmd = db.CreateCommand();
         cmd.CommandText = """
             SELECT package_key,package_type,payload_json,priority,work_kind,
-                   sequence,completed_steps,state,error,COALESCE(queue_order,CASE WHEN priority=0 THEN -sequence ELSE sequence END)
+                   sequence,completed_steps,state,error,COALESCE(queue_order,CASE WHEN priority=0 THEN -sequence ELSE sequence END),retry_after_utc
               FROM scheduler_packages WHERE state IN ('queued','running','deferred','paused')
              ORDER BY priority ASC, queue_order ASC, sequence ASC;
             """;
@@ -240,7 +244,7 @@ public sealed class DurablePackageJournal
                 (SchedulerWorkKind)reader.GetInt32(4), reader.GetInt64(5),
                 reader.GetInt32(6), reader.GetString(7),
                 reader.IsDBNull(8) ? null : reader.GetString(8))
-                { QueueOrder = reader.GetInt64(9) });
+                { QueueOrder = reader.GetInt64(9), RetryAfterUtc = reader.IsDBNull(10) ? null : reader.GetString(10) });
         return results;
     }
 
@@ -838,7 +842,7 @@ public sealed class DurablePackageJournal
     // next attempt is durable, bounded, and owned by the existing scheduler.
     // Backoff stops a permanently unavailable NAS monopolizing the worker.
     public void Defer(string key, int completed, string error,
-        TimeSpan? firstAttemptDelay = null)
+        TimeSpan? firstAttemptDelay = null, bool manualOnly = false)
     {
         using var db = _database.OpenConnection();
         using var tx = db.BeginTransaction();
@@ -860,7 +864,7 @@ public sealed class DurablePackageJournal
         // An image file locked by an editor or OneDrive cannot be written
         // again automatically. Park the durable recipe for an EXPLICIT
         // Taskmanager Retry after the user has released the lock.
-        DateTimeOffset? retryAfter = type == "image-edit-v1" ? null :
+        DateTimeOffset? retryAfter = manualOnly || type == "image-edit-v1" ? null :
             DateTimeOffset.UtcNow + (firstAttemptDelay ?? TimeSpan.FromSeconds(seconds));
         using (var command = db.CreateCommand())
         {
@@ -894,8 +898,8 @@ public sealed class DurablePackageJournal
             SELECT package_key
               FROM scheduler_packages
              WHERE state='deferred'
-               AND (package_type <> 'image-edit-v1' OR retry_after_utc IS NOT NULL)
-               AND (retry_after_utc IS NULL OR retry_after_utc <= $now)
+               AND retry_after_utc IS NOT NULL
+               AND retry_after_utc <= $now
              ORDER BY priority ASC, sequence ASC;
             """;
         command.Parameters.AddWithValue("$now", DateTime.UtcNow.ToString("O"));
@@ -915,8 +919,8 @@ public sealed class DurablePackageJournal
             UPDATE scheduler_packages
                SET state='queued',retry_after_utc=NULL,updated_utc=$now
              WHERE package_key=$key AND state='deferred'
-               AND (package_type <> 'image-edit-v1' OR retry_after_utc IS NOT NULL)
-               AND (retry_after_utc IS NULL OR retry_after_utc <= $now);
+               AND retry_after_utc IS NOT NULL
+               AND retry_after_utc <= $now;
             """;
         command.Parameters.AddWithValue("$key", key);
         command.Parameters.AddWithValue("$now", DateTime.UtcNow.ToString("O"));

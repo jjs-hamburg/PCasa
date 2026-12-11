@@ -238,6 +238,7 @@ public partial class MainWindow
             moveGlobalTask: MoveGlobalTaskAsync,
             moveGlobalTasks: MoveGlobalTasksAsync,
             stopFilePackages: StopAutomaticFilePackagesAsync,
+            showWriteErrors: () => ShowWriteErrorsDialog(_taskManagerWindow),
             deleteDurableTask: async key =>
             {
                 const string sessionPrefix = "external:session:";

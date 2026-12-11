@@ -1,4 +1,4 @@
-# Konsolidierung ab Alpha.154 (Stand Alpha.159)
+# Konsolidierung ab Alpha.154 (Stand Alpha.160)
 
 Eine Verantwortung, eine führende Implementierung, ein verbindliches Regelwerk. Kein neuer globaler Lock, kein universeller Dienst.
 
@@ -25,6 +25,8 @@ Eine Verantwortung, eine führende Implementierung, ein verbindliches Regelwerk.
 | Verschwundene Verzeichnisse | Bei nachgewiesener Abwesenheit Katalogbedarf prüfen; erledigte Verzeichnismeldung und zugehörigen Inventory-Cursor gemeinsam und revisionsgesichert entfernen. Keine pauschale Löschung, keine Änderung der überwachten Wurzel. |
 | Eigene Dateiänderung vs. Referenzprüfung | Eigene Watcher-Meldung kann mit bestätigtem Receipt verworfen werden, auch wenn eine separate Inhaltsprüfung bereits dauerhaft vermerkt ist. Die Inhaltsprüfung selbst darf dadurch nicht ausfallen. |
 | Fehlender oder abweichender Referenzhash | Explizit unterschiedliche Diagnose; keine ungeprüfte Übernahme. Einmalige gezielte Prüfung der alten Katalogrevision bleibt erforderlich. |
+
+Alpha.160: Geparkte Auftragsfehler werden in einer eigenen Ansicht derselben Scheduler-Projektion gezeigt; Einzeldateiaktionen nutzen den vorhandenen Schreibfehlerdialog. Nur explizite Wiederholungsanforderungen oder erkannte Transportfehler erhalten automatische Fristen. Die Rezeptkonstruktion darf Ausführungsfehler nicht erneut quittieren. Ein exakter vorhandener SHA-256-Nachweis kann eine historische Verifikationsvormerkung ohne erneute Dekodierung bestätigen; fehlende oder abweichende Referenzen behalten den abgesicherten Katalogabgleich. Beim nachgewiesenen MPF-Zweibildprofil darf auch die bearbeitete Arbeitsdatei ihre zwei relocierbaren Indexfelder rekonstruieren, sofern die übrige Indexidentität, Bilddaten und Metadatenprüfungen unverändert bleiben. Externe Speicherentscheidungen können nach einem geparkten Fehler über dieselbe persistente Identität wiederholt oder verworfen werden.
 
 Manuelle Auftragsidentitäten, Schreibfehler, MPF-Schutz, Transaktions-/Generationsschutz und unabhängige Rückleseprüfung der übertragenen Datei bleiben erhalten. Keine pauschale Datenbankbereinigung oder Neuindizierung.
 

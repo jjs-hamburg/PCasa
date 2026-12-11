@@ -92,6 +92,10 @@ public sealed class SchedulerTaskView
                     var status = record.State switch
                     {
                         "completed" => "Abgeschlossen",
+                        "deferred" when record.RetryAfterUtc is not null =>
+                            record.Error?.StartsWith("Quelle vorübergehend offline", StringComparison.Ordinal) == true ||
+                            record.Error?.StartsWith("Original-Quelle vorübergehend nicht verfügbar", StringComparison.Ordinal) == true
+                                ? "Nicht erreichbar" : "Wartet",
                         "deferred" => "Fehler",
                         "paused" => "Angehalten",
                         _ when snapshot?.State is SchedulerJobState.Running or SchedulerJobState.YieldRequested => "Läuft",
@@ -124,7 +128,7 @@ public sealed class SchedulerTaskView
                                     ? record.CompletedSteps.ToString("N0") : "–";
                     var isWaiting = status == "Wartet";
                     var movable = isWaiting;
-                    var retryable = status == "Fehler" && record.State == "deferred";
+                    var retryable = record.State == "deferred";
                     // Current tag packages can cancel their own staged revisions.
                     // Legacy recovery recipes have no exclusive ownership.
                     var deletable = record.State is "queued" or "deferred" or "running" or "paused" &&

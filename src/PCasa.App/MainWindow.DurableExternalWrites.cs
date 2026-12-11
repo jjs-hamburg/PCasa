@@ -227,7 +227,22 @@ public partial class MainWindow
             if (_externalEditReview is { } review && key.StartsWith("external:commit:", StringComparison.Ordinal))
             {
                 var request = ReadWriteRecipe<ExternalCommitRecipe>(key);
-                if (request.Snapshot.Id == review.Snapshot.Id) _externalEditReview = null;
+                if (request.Snapshot.Id == review.Snapshot.Id)
+                {
+                    _externalEditReview = null;
+                    _photoEditSession = null;
+                    if (_cropActive) EndCrop();
+                    if (_straightenActive) LeaveStraighten();
+                    if (_brightnessActive) LeaveBrightness();
+                    if (_advancedToneActive) LeaveAdvancedTone();
+                    _photoEditSession = null;
+                    _latestExternalComparison = null;
+                    _externalComparisonUnavailableImageId = null;
+                    ResetEditComparison();
+                    _externalVideoReviewDialog?.Close();
+                    _externalVideoReviewDialog = null;
+                    _cropSavePending = false;
+                }
             }
             if (key.StartsWith("external:batch-commit:", StringComparison.Ordinal))
             {

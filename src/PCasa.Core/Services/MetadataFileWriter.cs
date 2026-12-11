@@ -225,6 +225,7 @@ internal static class MetadataFileWriter
                 PCasaDiagnostics.WriteMessage("Metadata.Stage.MpfRepair",
                     "Reconstructed MPF index on scratch; File="+Path.GetFileName(source));
             var beforePicture=format==".jpg"?Inspect(local):null;
+            var repairIdentity=format==".jpg"?JpegMpfIndexRepair.SupportedIndexIdentity(local,token):null;
             var beforePng=format==".png"?InspectPng(local,token):null;
             var beforeGif=format==".gif"?InspectGif(local,token):null;
             validationPhase=null;
@@ -243,13 +244,28 @@ internal static class MetadataFileWriter
                 commands=actual;
             }
             edit(local,commands);
+            // A native metadata edit can relocate APP data without updating
+            // the two known MPF offsets. Only the exact original supported
+            // index may be reconstructed on disposable scratch.
+            validationPhase="Edited candidate validation";
+            if(repairIdentity is not null)
+            {
+                var candidateIdentity=JpegMpfIndexRepair.SupportedIndexIdentity(local,token);
+                if(candidateIdentity is null||!repairIdentity.SequenceEqual(candidateIdentity))
+                    throw new InvalidDataException("Supported MPF index identity changed.");
+                if(JpegMpfIndexRepair.ValidateOrRepair(local,token,true))
+                    PCasaDiagnostics.WriteMessage("Metadata.Stage.MpfRepair",
+                        "Reconstructed edited MPF index on scratch; File="+Path.GetFileName(source));
+            }
+            validationPhase=null;
             native = timer.ElapsedMilliseconds - download;
             var after = reader.Read(local, token);
             var afterTags = session.ReadSnapshot(local, token);
             validationPhase="Edited candidate validation";
             if(beforePicture is not null)
             {
-                // Never repair the native result: it must already be valid.
+                // Require strict validity and unchanged compressed image bytes
+                // and protected APP data even after a permitted index repair.
                 JpegMpfIndexRepair.ValidateOrRepair(local, token, false);
                 var afterPicture=Inspect(local);
                 if(!beforePicture.Tail.SequenceEqual(afterPicture.Tail)||

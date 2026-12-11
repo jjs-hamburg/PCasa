@@ -85,12 +85,12 @@ public partial class MainWindow
     private void WriteErrorsMenu_Click(object sender, RoutedEventArgs e)
         => ShowWriteErrorsDialog();
 
-    private void ShowWriteErrorsDialog()
+    private void ShowWriteErrorsDialog(Window? owner = null)
     {
         var errors = _originalWriteFailures;
         var dialog = new Window
         {
-            Owner = this,
+            Owner = owner ?? this,
             Title = UiLanguage.T("Schreibfehler"),
             Width = 1280, Height = 600,
             MinWidth = 850, MinHeight = 360,

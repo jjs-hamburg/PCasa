@@ -328,9 +328,9 @@ internal static class TaskManagerFlow
             Pump(manager);
             var checks = Descendants<CheckBox>(manager).ToArray();
             var labels = checks.Select(box => box.Content?.ToString()).ToArray();
-            if (!labels.SequenceEqual(new[] { "Läuft", "Wartet", "Fehler", "Abgeschlossen" }) ||
-                checks.Where((_, index) => index < 3).Any(box => box.IsChecked != true) ||
-                checks[3].IsChecked != false)
+            if (!labels.SequenceEqual(new[] { "Läuft", "Wartet", "Abgeschlossen" }) ||
+                checks.Where((_, index) => index < 2).Any(box => box.IsChecked != true) ||
+                checks[2].IsChecked != false)
                 throw new Exception("Task status filters do not use the requested compact default.");
             var grid = Descendants<DataGrid>(manager).Single();
             string TaskKey(object row)=>row.GetType().GetProperty("Key")?.GetValue(row)?.ToString()??"";
@@ -580,10 +580,17 @@ internal static class TaskManagerFlow
             if (!string.Equals(pathRow.GetType().GetProperty("Directory")?.GetValue(pathRow)
                     as string, preservedScanRoot, StringComparison.Ordinal))
                 throw new Exception("Queued manual scan lost the directory in its recipe.");
+            if(grid.Items.Cast<object>().Any(item=>TaskKey(item)=="taskmanager:failed-original"))
+                throw new Exception("Parked failure leaked into ordinary work view.");
+            var errorView=Descendants<Button>(manager).Single(button=>
+                Equals(button.Content,"Fehler (1)"));
+            errorView.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent,errorView));
             Until(manager, () => grid.Items.Cast<object>().Any(item =>
                     item.GetType().GetProperty("Key")?.GetValue(item)?.ToString()
                     == "taskmanager:failed-original"),
-                "Permanent original-file errors are missing from the taskmanager.");
+                "Permanent original-file errors are missing from the separate error view.");
+            if(grid.Items.Cast<object>().Any(item=>TaskKey(item)==autoKey))
+                throw new Exception("Active scan leaked into the separate error view.");
             grid.SelectedItem = grid.Items.Cast<object>().First(item =>
                 item.GetType().GetProperty("Key")?.GetValue(item)?.ToString()
                 == "taskmanager:failed-original");

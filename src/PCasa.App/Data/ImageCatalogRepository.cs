@@ -788,6 +788,34 @@ public sealed class CatalogScanSession : IDisposable
         RegisterWrite();
     }
 
+    // An old verification marker does not itself justify decoding pixels.
+    // Only the exact indexed whole-file hash and revision may retire it.
+    public bool TryConfirmExistingHash(string canonicalPath,byte[] fingerprint,long size,long ticks)
+    {
+        if(fingerprint.Length!=32)return false;
+        ThrowIfDisposed();
+        EnsureTransaction();
+        int removed;
+        using(var cmd=_connection.CreateCommand())
+        {
+            cmd.Transaction=_transaction;
+            cmd.CommandText="""
+                DELETE FROM metadata_hash_verification WHERE image_id IN
+                    (SELECT id FROM images WHERE canonical_path=$path AND content_sha256=$hash
+                        AND file_size=$size AND modified_utc_ticks=$ticks AND import_error IS NULL);
+                """;
+            cmd.Parameters.AddWithValue("$path",canonicalPath);
+            cmd.Parameters.AddWithValue("$hash",fingerprint);
+            cmd.Parameters.AddWithValue("$size",size);
+            cmd.Parameters.AddWithValue("$ticks",ticks);
+            removed=cmd.ExecuteNonQuery();
+        }
+        // Confirm under the same source-generation guard as ordinary import;
+        // never keep this transaction open across a fallback image decode.
+        FlushPending();
+        return removed==1;
+    }
+
     public bool HasFaceAnalysis(string canonicalPath)
     {
         using var cmd=_connection.CreateCommand();cmd.Transaction=_transaction;

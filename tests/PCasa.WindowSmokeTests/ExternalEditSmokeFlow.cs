@@ -366,6 +366,34 @@ internal static class ExternalEditSmokeFlow
             ExternalEditTransaction.Commit(afterLockedSave, null,
                 ExternalEditDecision.Cancel);
 
+            // A locked ORIGINAL is different from a locked editor output:
+            // a failed publication must retain the result, and the original
+            // must still be safe to abandon while its handle is held.
+            var lockedTarget=ExternalEditTransaction.Begin(photo);
+            WriteJpeg(lockedTarget.BackupPath,111);
+            var originalBeforeFailure=File.ReadAllBytes(photo);
+            using(var heldTarget=new FileStream(photo,FileMode.Open,FileAccess.Read,FileShare.Read))
+            {
+                bool blocked=false;
+                try
+                {
+                    ExternalEditTransaction.Commit(lockedTarget,lockedTarget.BackupPath,
+                        ExternalEditDecision.Save,undoOptions:undoOptions);
+                }
+                catch(Exception ex) when(ex is IOException or UnauthorizedAccessException)
+                {
+                    blocked=true;
+                }
+                if(!blocked||ExternalEditTransaction.FindPending()?.Id!=lockedTarget.Id||
+                    !File.Exists(lockedTarget.BackupPath)||
+                    !File.ReadAllBytes(photo).SequenceEqual(originalBeforeFailure))
+                    throw new Exception("Failed target replacement lost the accepted result or original.");
+                ExternalEditTransaction.Commit(lockedTarget,null,ExternalEditDecision.Cancel);
+                if(ExternalEditTransaction.FindPending() is not null||
+                    !File.ReadAllBytes(photo).SequenceEqual(originalBeforeFailure))
+                    throw new Exception("Cancel depended on releasing the original's file handle.");
+            }
+
             // A RAW input is staged verbatim for an explicitly RAW-enabled
             // external application. Cancel must never alter the camera file.
             var cameraRaw = Path.Combine(root, "camera.arw");

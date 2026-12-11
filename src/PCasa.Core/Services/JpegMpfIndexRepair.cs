@@ -20,6 +20,19 @@ internal static class JpegMpfIndexRepair
         return FindIndex(input,token) is not null;
     }
 
+    // Only the two proven relocatable fields are omitted from this identity.
+    // The post-edit repair must not silently accept a different MPF profile.
+    internal static byte[]? SupportedIndexIdentity(string path,CancellationToken token)
+    {
+        using var input=File.OpenRead(path);
+        var index=FindIndex(input,token);
+        if(index is null || Decode(index) is not { } entry) return null;
+        var payload=(byte[])index.Payload.Clone();
+        payload.AsSpan(checked((int)(entry.PrimarySizeAt-index.TiffStart+4)),4).Clear();
+        payload.AsSpan(checked((int)(entry.SecondaryOffsetAt-index.TiffStart+4)),4).Clear();
+        return System.Security.Cryptography.SHA256.HashData(payload);
+    }
+
     // Only header segments are searched; embedded EXIF thumbnails cannot be
     // mistaken for an MPF index. The existing Inspect rejects duplicate MPF.
     private static Index? FindIndex(FileStream input,CancellationToken token)
