@@ -107,7 +107,7 @@ public static class FolderTreeCopyService
             if(Owns(stage))
             {
                 try{DeleteOwnedStage(stage);}
-                catch(Exception ex){PCasaDiagnostics.Write("Folder.CopyStageCleanup",ex);}
+                catch(Exception cleanupError){PCasaDiagnostics.Write("Folder.CopyStageCleanup",cleanupError);}
             }
             throw;
         }
