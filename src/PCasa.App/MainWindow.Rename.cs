@@ -91,6 +91,8 @@ public partial class MainWindow
         }
     }
 
+    private readonly HashSet<string> _renameAdmissions=new(StringComparer.OrdinalIgnoreCase);
+
     private async Task RenameImageAsync(long imageId)
     {
         if(RejectFaceFileOperation("RenameImage",imageId.ToString()))return;
@@ -110,13 +112,31 @@ public partial class MainWindow
         if (string.Equals(source, target, StringComparison.OrdinalIgnoreCase))
             return; // No overwrite or ambiguous case-only rename.
         if(RejectFaceFileOperation("RenameImageAfterDialog",source))return;
+        var identity=imageId+"|"+source+"|"+target;
+        if(!_renameAdmissions.Add(identity))return;
         var key = "image:rename:" + Guid.NewGuid().ToString("N");
         BeginVisibleManualOperation(key, UiLanguage.T("Bild umbenennen"), 1);
         try
         {
             var request = new ImageRenameRecipe(imageId, source, target);
-            await _scheduler.EnqueueDurableRecipeAsync(key, "image-rename-v1",
+            // Reuse an unresolved identical rename rather than creating
+            // another identity after a temporary OS sharing violation.
+            var pending=await Task.Run(()=>DurablePackageJournal.OpenExisting(_database).Pending()
+                .Where(row=>row.Type=="image-rename-v1")
+                .FirstOrDefault(row=>JsonSerializer.Deserialize<ImageRenameRecipe>(row.Payload) is { } prior&&
+                    prior.ImageId==imageId&&string.Equals(prior.Path,source,StringComparison.OrdinalIgnoreCase)&&
+                    string.Equals(prior.Destination,target,StringComparison.OrdinalIgnoreCase)));
+            if(pending is not null)
+            {
+                // A deliberate second attempt may also resume a previously
+                // manually deferred legacy task, using its original identity.
+                if(pending.State=="deferred"&&pending.RetryAfterUtc is null)
+                    await Task.Run(()=>_scheduler.RetryDurableTask(pending.Key));
+                return;
+            }
+            var completion=await _scheduler.AdmitDurableRecipeAsync(key, "image-rename-v1",
                 JsonSerializer.Serialize(request), SchedulerPriority.ManualAction);
+            await completion;
             if (_shutdownStarted || Dispatcher.HasShutdownStarted) return;
             await RefreshBrowseGalleryAsync(forceIndexReload: true,
                 warmViewport: false);
@@ -125,7 +145,7 @@ public partial class MainWindow
         }
         catch (OperationCanceledException) { }
         catch (Exception ex) { if (!_shutdownStarted) ShowFileActionError(ex); }
-        finally { EndVisibleManualOperation(key); }
+        finally { _renameAdmissions.Remove(identity); EndVisibleManualOperation(key); }
     }
 
     private sealed record ImageRenameRecipe(long ImageId, string Path,
@@ -141,6 +161,7 @@ public partial class MainWindow
             token.ThrowIfCancellationRequested();
             var source = request.Path;
             var target = request.Destination;
+            RequireEarlierImageFileOperations(key,source,target);
             _scheduler.ReportProgress(key, UiLanguage.T("Bild umbenennen"), 0, 1, source);
             var root = _folderRepository.GetAll().Where(entry =>
                 FolderExclusionRules.IsAtOrBelow(source, entry.LocalPath))

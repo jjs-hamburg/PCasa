@@ -1239,7 +1239,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
             journal.SetState(record.Key,
                 endingSession
                     ? "queued"
-                    : record.Type=="folder-move-v1"||journal.Pending().Any(p => p.Key == record.Key && p.State == "paused")
+                    : (record.Type is "folder-move-v1" or "folder-copy-v2")||journal.Pending().Any(p => p.Key == record.Key && p.State == "paused")
                         ? "paused" : "canceled",
                 package.CompletedSteps);
             throw;
@@ -1252,6 +1252,14 @@ public sealed class PCasaScheduler : IAsyncDisposable
             // cannot block every subsequent scheduler job until app restart.
             journal.Defer(record.Key, package.CompletedSteps, ex.Message);
             throw;
+        }
+        catch (Exception ex) when (record.Type!="image-edit-v1"&&SourceAvailabilityGate.IsTemporaryFileLock(ex))
+        {
+            // Preserve the same identity and cursor. The existing timer
+            // reactivates the task; the executor is free for other work.
+            journal.Defer(record.Key,package.CompletedSteps,ex.Message);
+            PCasaDiagnostics.Write("Scheduler.FileLockDeferred:"+record.Key,ex);
+            throw new DurablePackageRetryException(ex.Message,ex);
         }
         catch (Exception ex)
         {
@@ -1647,6 +1655,13 @@ public sealed class PCasaScheduler : IAsyncDisposable
         return true;
     }
 
+    private static bool ProgressiveCopyStarted(DurablePackageRecord record)
+    {
+        if(record.CompletedSteps>0)return true;
+        using var payload=JsonDocument.Parse(record.Payload);
+        return payload.RootElement.TryGetProperty("Started",out var started)&&started.ValueKind==JsonValueKind.True;
+    }
+
     public async Task<bool> DeleteDurableTaskAsync(string key)
     {
         var journal = _durableJournal ?? throw new InvalidOperationException("Kein Paketjournal.");
@@ -1692,7 +1707,8 @@ public sealed class PCasaScheduler : IAsyncDisposable
                 throw new InvalidOperationException(
                     "Ein laufender Tag-Schreibauftrag kann erst nach sicherem " +
                     "Abgleich der vorgemerkten Änderungen entfernt werden.");
-            if(record.Type=="folder-move-v1"&&(record.CompletedSteps>0||running is not null))
+            if((record.Type=="folder-move-v1"&&(record.CompletedSteps>0||running is not null))||
+                (record.Type=="folder-copy-v2"&&(running is not null||ProgressiveCopyStarted(record))))
                 throw new InvalidOperationException("Folder transfer must finish or remain paused for recovery.");
             completion = running?.Completion.Task;
             if(running is null&&!_cancelingDurableKeys.Add(key))return false;
@@ -1713,9 +1729,10 @@ public sealed class PCasaScheduler : IAsyncDisposable
                         current.Type.StartsWith("tag-recovery-",StringComparison.Ordinal)))
                         throw new InvalidOperationException(
                             "Dieser Tag-Auftrag enthält bereits vorgemerkte Änderungen.");
-                    if(current.Type=="folder-move-v1"&&
+                    if((current.Type=="folder-move-v1"&&
                        (current.CompletedSteps>0||(_sessionAcceptanceDatabase is { } database&&
-                        new CatalogRenameService(database).PendingRenames().Any(row=>row.Id==key))))
+                        new CatalogRenameService(database).PendingRenames().Any(row=>row.Id==key))))||
+                       (current.Type=="folder-copy-v2"&&ProgressiveCopyStarted(current)))
                         throw new InvalidOperationException("Folder transfer must finish or remain paused for recovery.");
                     return journal.Cancel(key);
                 }).ConfigureAwait(false);

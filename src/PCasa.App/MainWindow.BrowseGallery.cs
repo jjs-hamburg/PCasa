@@ -280,6 +280,11 @@ public partial class MainWindow
                 StringComparison.Ordinal) ? "Ordner umbenennen" : "Ordner auf Datenträger löschen"), 1);
             _ = ObserveRecoveredFolderMutationAsync(completion, key);
         }
+        else if (key.StartsWith("gallery:delete:", StringComparison.Ordinal))
+        {
+            BeginVisibleManualOperation(key,UiLanguage.T("Bilder löschen"),0);
+            _=ObserveCaptureDatePackageAsync(completion,key);
+        }
         else if (key.StartsWith("image:rename:", StringComparison.Ordinal))
         {
             BeginVisibleManualOperation(key, UiLanguage.T("Bild umbenennen"), 1);

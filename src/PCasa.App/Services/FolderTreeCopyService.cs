@@ -1,5 +1,6 @@
 using System.IO;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 
 namespace PCasa.App.Services;
 
@@ -132,41 +133,218 @@ public static class FolderTreeCopyService
             }
             else
             {
-                // Keep native copy semantics (including additional Windows
-                // streams) until a measured replacement can prove equivalence.
-                // Hold the original read share through independent verification.
-                var clock=Stopwatch.StartNew();
-                using var input=new FileStream(entry,FileMode.Open,FileAccess.Read,FileShare.Read);
-                long openMs=clock.ElapsedMilliseconds;
-                File.Copy(entry,destination,overwrite:false);
-                long copyMs=clock.ElapsedMilliseconds-openMs;
-                token.ThrowIfCancellationRequested();
-                long stampStart=clock.ElapsedMilliseconds;
-                // Preserve both stamps used by the catalog revision, rather
-                // than letting a cross-volume copy look like a changed photo.
-                var copiedAttributes=File.GetAttributes(destination);
-                if((copiedAttributes&FileAttributes.ReadOnly)!=0)
-                    File.SetAttributes(destination,copiedAttributes&~FileAttributes.ReadOnly);
-                File.SetCreationTimeUtc(destination,File.GetCreationTimeUtc(entry));
-                File.SetLastWriteTimeUtc(destination,File.GetLastWriteTimeUtc(entry));
-                File.SetAttributes(destination,copiedAttributes);
-                long stampMs=clock.ElapsedMilliseconds-stampStart;
-                using var output=new FileStream(destination,FileMode.Open,FileAccess.Read,FileShare.Read);
-                if(input.Length!=output.Length)
-                    throw new IOException("Folder copy verification failed: "+entry);
-                long hashStart=clock.ElapsedMilliseconds;
-                var sourceHash=ContentHashService.Hash(input,token);
-                long sourceHashMs=clock.ElapsedMilliseconds-hashStart;
-                hashStart=clock.ElapsedMilliseconds;
-                var targetHash=ContentHashService.Hash(output,token);
-                long targetHashMs=clock.ElapsedMilliseconds-hashStart;
-                if(!sourceHash.SequenceEqual(targetHash))
-                    throw new IOException("Folder copy verification failed: "+entry);
-                PCasaDiagnostics.WriteMessage("Folder.CopyFileTiming",
-                    $"Key={key}; File={entry}; Bytes={input.Length}; OpenMs={openMs}; CopyMs={copyMs}; StampMs={stampMs}; SourceHashMs={sourceHashMs}; TargetHashMs={targetHashMs}; TotalMs={clock.ElapsedMilliseconds}");
+                CopyVerifiedFile(entry,destination,key,token);
                 completed(entry);
             }
         }
+    }
+
+    // Copy and fingerprint the same data in one sequential source pass.
+    // Preserve native copy for special attributes or unproven stream layout.
+    public static void CopyVerifiedFile(string source,string destination,string key,CancellationToken token)
+    {
+        var clock=Stopwatch.StartNew();
+        using var input=new FileStream(source,FileMode.Open,FileAccess.Read,FileShare.Read,
+            1024*1024,FileOptions.SequentialScan);
+        var openMs=clock.ElapsedMilliseconds;
+        var attributes=File.GetAttributes(source);
+        if((attributes&FileAttributes.ReparsePoint)!=0)
+            throw new IOException("Linked source entry: "+source);
+        var created=File.GetCreationTimeUtc(source);
+        var modified=File.GetLastWriteTimeUtc(source);
+        var length=input.Length;
+        const FileAttributes plain=FileAttributes.Normal|FileAttributes.Archive|FileAttributes.ReadOnly|
+            FileAttributes.Hidden|FileAttributes.System|FileAttributes.NotContentIndexed;
+        bool singlePass=(attributes&~plain)==0&&HasOnlyDefaultStream(source);
+        long transferStart=clock.ElapsedMilliseconds;
+        long sourceHashMs;
+        byte[] sourceHash;
+        if(singlePass)
+        {
+            using var output=new FileStream(destination,FileMode.CreateNew,FileAccess.Write,FileShare.None,
+                1024*1024,FileOptions.SequentialScan);
+            var copied=ContentHashService.Copy(input,output,true,token);
+            if(copied.Length!=length)throw new IOException("Source length changed: "+source);
+            output.Flush(true);
+            sourceHash=copied.Fingerprint!;
+            sourceHashMs=copied.HashMilliseconds;
+        }
+        else
+        {
+            File.Copy(source,destination,overwrite:false);
+            var copied=ContentHashService.Copy(input,Stream.Null,true,token);
+            if(copied.Length!=length)throw new IOException("Source length changed: "+source);
+            sourceHash=copied.Fingerprint!;
+            sourceHashMs=copied.ReadMilliseconds+copied.HashMilliseconds;
+        }
+        long copyMs=clock.ElapsedMilliseconds-transferStart;
+        token.ThrowIfCancellationRequested();
+        long stampStart=clock.ElapsedMilliseconds;
+        var copiedAttributes=singlePass?attributes:File.GetAttributes(destination);
+        if((File.GetAttributes(destination)&FileAttributes.ReadOnly)!=0)
+            File.SetAttributes(destination,File.GetAttributes(destination)&~FileAttributes.ReadOnly);
+        File.SetCreationTimeUtc(destination,created);
+        File.SetLastWriteTimeUtc(destination,modified);
+        File.SetAttributes(destination,copiedAttributes);
+        long stampMs=clock.ElapsedMilliseconds-stampStart;
+        long hashStart=clock.ElapsedMilliseconds;
+        using var verify=new FileStream(destination,FileMode.Open,FileAccess.Read,FileShare.Read,
+            1024*1024,FileOptions.SequentialScan);
+        if(verify.Length!=length||!sourceHash.SequenceEqual(ContentHashService.Hash(verify,token)))
+            throw new IOException("Folder copy verification failed: "+source);
+        PCasaDiagnostics.WriteMessage("Folder.CopyFileTiming",
+            $"Key={key}; File={source}; Bytes={length}; SinglePass={singlePass}; OpenMs={openMs}; CopyMs={copyMs}; StampMs={stampMs}; SourceHashMs={sourceHashMs}; TargetHashMs={clock.ElapsedMilliseconds-hashStart}; TotalMs={clock.ElapsedMilliseconds}");
+    }
+
+    [StructLayout(LayoutKind.Sequential,CharSet=CharSet.Unicode)]
+    private struct FindStreamData
+    {
+        public long StreamSize;
+        [MarshalAs(UnmanagedType.ByValTStr,SizeConst=296)]
+        public string StreamName;
+    }
+
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true,ExactSpelling=true)]
+    private static extern IntPtr FindFirstStreamW(string fileName,int infoLevel,
+        out FindStreamData data,uint flags);
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true,ExactSpelling=true)]
+    [return:MarshalAs(UnmanagedType.Bool)]
+    private static extern bool FindNextStreamW(IntPtr handle,out FindStreamData data);
+    [DllImport("kernel32.dll",SetLastError=true)]
+    [return:MarshalAs(UnmanagedType.Bool)]
+    private static extern bool FindClose(IntPtr handle);
+
+    private static bool HasOnlyDefaultStream(string path)
+    {
+        if(!OperatingSystem.IsWindows())return false;
+        var handle=FindFirstStreamW(path,0,out var first,0);
+        if(handle==new IntPtr(-1))return false;
+        try
+        {
+            if(!string.Equals(first.StreamName,"::$DATA",StringComparison.OrdinalIgnoreCase))return false;
+            if(FindNextStreamW(handle,out _))return false;
+            return Marshal.GetLastWin32Error()==38;
+        }
+        finally{FindClose(handle);}
+    }
+
+    public sealed record CopyEntry(string RelativePath,bool Directory);
+
+    public static CopyEntry[] PlanProgressiveCopy(string source,string key,CancellationToken token)
+    {
+        RejectLinkedAncestors(source);
+        var entries=new List<CopyEntry>();
+        var marker=ProgressiveMarkerName(key);
+        void Visit(string directory)
+        {
+            foreach(var path in Directory.EnumerateFileSystemEntries(directory)
+                .OrderBy(x=>x,StringComparer.OrdinalIgnoreCase))
+            {
+                token.ThrowIfCancellationRequested();
+                var attributes=File.GetAttributes(path);
+                if((attributes&FileAttributes.ReparsePoint)!=0||IsStagingPath(path)||
+                    string.Equals(Path.GetFileName(path),marker,StringComparison.OrdinalIgnoreCase))
+                    throw new IOException("Linked or reserved source entry: "+path);
+                bool isDirectory=(attributes&FileAttributes.Directory)!=0;
+                entries.Add(new CopyEntry(Path.GetRelativePath(source,path),isDirectory));
+                if(isDirectory)Visit(path);
+            }
+        }
+        Visit(source);
+        return entries.ToArray();
+    }
+
+    private static string ProgressiveMarkerName(string key)
+    {
+        var id=key.Split(':').Last();
+        if(!Guid.TryParseExact(id,"N",out _))throw new InvalidDataException("Invalid copy identity.");
+        return Prefix+id+".receipt";
+    }
+
+    private static bool OwnsProgressiveRoot(string path,string key)
+    {
+        var marker=Path.Combine(path,ProgressiveMarkerName(key));
+        return Directory.Exists(path)&&(File.GetAttributes(path)&FileAttributes.ReparsePoint)==0&&
+            File.Exists(marker)&&(File.GetAttributes(marker)&FileAttributes.ReparsePoint)==0&&
+            File.ReadAllText(marker)==key;
+    }
+
+    // Publish an empty, owned directory atomically; never adopt an unowned
+    // target. The original source is not modified or deleted.
+    public static void PrepareProgressiveTarget(string source,string target,string key,
+        bool prepared,CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        source=FolderExclusionRules.Normalize(source);target=FolderExclusionRules.Normalize(target);
+        if(FolderExclusionRules.IsAtOrBelow(target,source)||IsStagingPath(source)||IsStagingPath(target))
+            throw new IOException("Invalid folder destination.");
+        var parent=Path.GetDirectoryName(target)??throw new IOException("Invalid destination.");
+        RejectLinkedAncestors(parent);
+        RejectLinkedAncestors(source);
+        if(OwnsProgressiveRoot(target,key))return;
+        if(prepared||Directory.Exists(target)||File.Exists(target))
+            throw new IOException("Destination folder already exists or its copy receipt is missing: "+target);
+        var stage=QuarantinePath(target,key);
+        if(Directory.Exists(stage))
+        {
+            if(!OwnsProgressiveRoot(stage,key))throw new IOException("Unverified folder copy staging directory: "+stage);
+        }
+        else
+        {
+            Directory.CreateDirectory(stage);
+            using(var stream=new FileStream(Path.Combine(stage,ProgressiveMarkerName(key)),FileMode.CreateNew,
+                FileAccess.Write,FileShare.None))
+            {
+                using var writer=new StreamWriter(stream,leaveOpen:true);
+                writer.Write(key);writer.Flush();stream.Flush(true);
+            }
+            File.SetAttributes(Path.Combine(stage,ProgressiveMarkerName(key)),FileAttributes.Hidden);
+        }
+        token.ThrowIfCancellationRequested();
+        Directory.Move(stage,target);
+    }
+
+    public static void VerifyProgressiveTarget(string target,string key,bool published)
+    {
+        RejectLinkedAncestors(target);
+        if(!Directory.Exists(target)||(!published&&!OwnsProgressiveRoot(target,key)))
+            throw new IOException("Progressive folder copy ownership lost: "+target);
+    }
+
+    public static void FinishProgressiveTarget(string target,string key)
+    {
+        VerifyProgressiveTarget(target,key,true);
+        var marker=Path.Combine(target,ProgressiveMarkerName(key));
+        if(File.Exists(marker))
+        {
+            if(!OwnsProgressiveRoot(target,key))throw new IOException("Folder copy receipt changed: "+target);
+            File.Delete(marker);
+        }
+    }
+
+    public static void PublishProgressiveFile(string source,string destination,string stage,
+        string key,CancellationToken token)
+    {
+        RejectLinkedAncestors(Path.GetDirectoryName(source)!);
+        RejectLinkedAncestors(Path.GetDirectoryName(destination)!);
+        try
+        {
+            DeletePrivateFile(stage);
+            CopyVerifiedFile(source,stage,key,token);
+            token.ThrowIfCancellationRequested();
+            File.Move(stage,destination,overwrite:false);
+        }
+        finally{DeletePrivateFile(stage);}
+    }
+
+    private static void DeletePrivateFile(string path)
+    {
+        if(!File.Exists(path))return;
+        var attributes=File.GetAttributes(path);
+        if((attributes&FileAttributes.ReparsePoint)!=0)
+            throw new IOException("Linked private copy stage: "+path);
+        if((attributes&FileAttributes.ReadOnly)!=0)File.SetAttributes(path,attributes&~FileAttributes.ReadOnly);
+        File.Delete(path);
     }
 
     // Deterministic sibling on the source volume. Reserved names never

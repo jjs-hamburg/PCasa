@@ -227,6 +227,43 @@ public sealed class DurablePackageJournal
         return result;
     }
 
+    // Chronological dependencies between the three explicitly path-based
+    // image mutation recipes. A shared path is not a new job or a lock held
+    // while waiting. Query only earlier unresolved recipes of these types;
+    // user reorder/LIFO must not invert their file-state prerequisites.
+    public string? EarlierImageFileOperation(string key,params string[] paths)
+    {
+        var normalized=paths.Select(Path.GetFullPath).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        using var db=_database.OpenConnection();
+        using var cmd=db.CreateCommand();
+        cmd.CommandText="""
+            SELECT p.package_key,p.package_type,p.payload_json,p.completed_steps
+            FROM scheduler_packages p JOIN scheduler_packages self ON self.package_key=$key
+            WHERE p.sequence<self.sequence
+              AND p.state IN ('queued','running','deferred','paused')
+              AND p.package_type IN ('image-edit-v1','image-edit-v2','image-rename-v1','gallery-delete-v1')
+            ORDER BY p.sequence;
+            """;
+        cmd.Parameters.AddWithValue("$key",key);
+        using var reader=cmd.ExecuteReader();
+        while(reader.Read())
+        {
+            using var json=JsonDocument.Parse(reader.GetString(2));
+            bool Matches(JsonElement element,string property)
+                =>element.TryGetProperty(property,out var value)&&value.ValueKind==JsonValueKind.String&&
+                    value.GetString() is { Length:>0 } path&&normalized.Contains(Path.GetFullPath(path));
+            if(reader.GetString(1)=="gallery-delete-v1")
+            {
+                if(json.RootElement.EnumerateArray().Skip(reader.GetInt32(3)).Any(item=>Matches(item,"Path")))
+                    return reader.GetString(0);
+            }
+            else if(Matches(json.RootElement,"Path")||Matches(json.RootElement,"CopyPath")||
+                Matches(json.RootElement,"Destination"))
+                return reader.GetString(0);
+        }
+        return null;
+    }
+
     public IReadOnlyList<DurablePackageRecord> Pending()
     {
         using var db = _database.OpenConnection();

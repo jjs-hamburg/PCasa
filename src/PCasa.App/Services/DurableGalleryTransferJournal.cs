@@ -14,6 +14,10 @@ public sealed class DurablePackageRetryException : IOException
     public DurablePackageRetryException(string message) : base(message) { }
     public DurablePackageRetryException(string message, Exception inner)
         : base(message, inner) { }
+    public DurablePackageRetryException(string message,bool fileDependency)
+        : base(message) { FileDependency=fileDependency; }
+    public bool FileDependency { get; }
+    public bool IsFileWait=>FileDependency||SourceAvailabilityGate.IsTemporaryFileLock(this);
 }
 
 public sealed record GalleryTransferReceipt(

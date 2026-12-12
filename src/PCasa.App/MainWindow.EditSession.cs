@@ -687,6 +687,7 @@ public partial class MainWindow
         var package = new SchedulerTaskPackage(key);
         package.AddStep(token =>
         {
+            RequireEarlierImageFileOperations(key,request.Path,request.CopyPath??request.Path);
             _scheduler.ReportProgress(key, UiLanguage.T("Bildbearbeitung speichern"),
                 0, request.CopyPath is null ? 1 : 2, request.Path);
             PublishDurableImage(request.Path, request.CopyPath ?? request.Path,
@@ -879,6 +880,7 @@ public partial class MainWindow
         catch (Exception ex)
         {
             PCasaDiagnostics.Write("Image.Edit", ex);
+            if (ex is DurablePackageRetryException { IsFileWait:true })return;
             if (!Dispatcher.HasShutdownStarted)
                 PcasaDialog.Show(this, ex.Message,
                     UiLanguage.T("Bildbearbeitung speichern"),

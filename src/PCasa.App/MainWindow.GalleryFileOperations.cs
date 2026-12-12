@@ -823,6 +823,7 @@ public partial class MainWindow
             package.AddStep(token =>
             {
                 token.ThrowIfCancellationRequested();
+                RequireEarlierImageFileOperations(key,path);
                 try
                 {
                     using (SourceFileLocks.Enter(path, token))
@@ -862,6 +863,12 @@ public partial class MainWindow
                             "Unklarer oder inzwischen veränderter Dateizustand: " + path);
                     }
                     succeeded?.Add(id);
+                }
+                catch (Exception ex) when (SourceAvailabilityGate.IsTemporaryFileLock(ex))
+                {
+                    // A blocked file must retain this exact step cursor;
+                    // do not swallow the exception and mark deletion done.
+                    throw;
                 }
                 catch (Exception ex) when (ex is IOException or
                     UnauthorizedAccessException or InvalidOperationException)

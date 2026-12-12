@@ -208,6 +208,9 @@ internal static class Program
         Run("Automatic package batch discard is atomic and respects the catalog write gate", AutomaticPackageBatchDiscardRegression, failures);
         Run("Automatic admission rejects only obsolete watcher notices", AutomaticAdmissionRegression, failures);
         Run("Folder copies report only verified file progress and replay safely", FolderCopyProgressRegression, failures);
+        Run("Progressive folder copy publishes an owned empty root and only complete files", ProgressiveFolderCopyRegression, failures);
+        Run("Sharing violations are deferred and retried with the same durable identity", FileLockRetryRegression, failures);
+        Run("Image save/delete/rename dependencies preserve file order without blocking unrelated work", ImageFileDependencyRegression, failures);
         Run("Automatic deferred identities do not immediately become runnable", AutomaticRetryReadinessRegression, failures);
         Run("Missing directories and their descendants require reachable ancestor evidence", SourcePresenceWithinRootRegression, failures);
         Run("GPS bad-file attempts are durable, bounded and resolvable", GpsWriteFailuresSurviveRestart, failures);
@@ -7073,6 +7076,123 @@ internal static class Program
            SourceFilePresence.ProbeWithinRoot(photo,Path.Combine(root.LocalPath,"unrelated"))!=FilePresence.Unknown||
            SourceFilePresence.Probe(photo)!=FilePresence.Unknown)
             throw new Exception("Absence was inferred outside an accessible monitored root.");
+    }
+
+    private static void ProgressiveFolderCopyRegression()
+    {
+        using var sandbox=new Sandbox();
+        var source=Path.Combine(sandbox.Images,"progressive-source");
+        var target=Path.Combine(sandbox.Images,"progressive-target");
+        Directory.CreateDirectory(source);
+        var a=Path.Combine(source,"a.bin");
+        var b=Path.Combine(source,"b.bin");
+        File.WriteAllBytes(a,new byte[]{1,2,3});
+        File.WriteAllBytes(b,new byte[]{4,5,6});
+        var key="folder:copy:"+Guid.NewGuid().ToString("N");
+        FolderTreeCopyService.PrepareProgressiveTarget(source,target,key,false,CancellationToken.None);
+        if(!Directory.Exists(target)||File.Exists(Path.Combine(target,"a.bin")))
+            throw new Exception("Target was not published before copying.");
+        var manifest=FolderTreeCopyService.PlanProgressiveCopy(source,key,CancellationToken.None);
+        if(manifest.Length!=2||manifest.Any(x=>x.Directory))
+            throw new Exception("Unexpected progressive copy manifest.");
+        var destination=Path.Combine(target,"a.bin");
+        var stage=destination+".pcasa-test.tmp";
+        FolderTreeCopyService.PublishProgressiveFile(a,destination,stage,key,CancellationToken.None);
+        if(!File.ReadAllBytes(destination).SequenceEqual(File.ReadAllBytes(a))||
+            File.Exists(stage)||File.Exists(Path.Combine(target,"b.bin")))
+            throw new Exception("First file was not independently published.");
+        FolderTreeCopyService.PrepareProgressiveTarget(source,target,key,true,CancellationToken.None);
+        try
+        {
+            FolderTreeCopyService.PublishProgressiveFile(b,destination,stage,key,CancellationToken.None);
+            throw new Exception("Existing destination was overwritten.");
+        }
+        catch(IOException){}
+        if(!File.ReadAllBytes(destination).SequenceEqual(File.ReadAllBytes(a))||File.Exists(stage))
+            throw new Exception("Collision changed a published file or left a private stage.");
+        if(OperatingSystem.IsWindows())
+        {
+            File.WriteAllText(b+":pcasa-test","alternate stream");
+            FolderTreeCopyService.PublishProgressiveFile(b,Path.Combine(target,"b.bin"),
+                Path.Combine(target,"b.tmp"),key,CancellationToken.None);
+            if(File.ReadAllText(Path.Combine(target,"b.bin")+":pcasa-test")!="alternate stream")
+                throw new Exception("Native alternate stream was lost.");
+        }
+        FolderTreeCopyService.FinishProgressiveTarget(target,key);
+        FolderTreeCopyService.FinishProgressiveTarget(target,key);
+        if(Directory.EnumerateFiles(target).Any(x=>x.EndsWith(".receipt",StringComparison.OrdinalIgnoreCase)))
+            throw new Exception("Completed progressive folder retained its receipt.");
+    }
+
+    private static void ImageFileDependencyRegression()
+    {
+        using var sandbox=new Sandbox();
+        var (db,_,_)=sandbox.Prepare();
+        var journal=new DurablePackageJournal(db);
+        var original=Path.Combine(sandbox.Images,"photo.jpg");
+        var copy=Path.Combine(sandbox.Images,"photo-Kopie.jpg");
+        var other=Path.Combine(sandbox.Images,"unrelated.jpg");
+        string Json(object value)=>System.Text.Json.JsonSerializer.Serialize(value);
+        void Put(string key,string type,object value)
+            =>journal.Put(key,type,Json(value),SchedulerPriority.ManualAction,SchedulerWorkKind.Catalog);
+        Put("save","image-edit-v2",new {Path=original,CopyPath=copy});
+        Put("delete","gallery-delete-v1",new[]{new {Id=1L,Path=original}});
+        Put("rename","image-rename-v1",new {ImageId=2L,Path=copy,Destination=original});
+        Put("other","image-rename-v1",new {ImageId=3L,Path=other,Destination=other+".jpg"});
+        if(journal.EarlierImageFileOperation("delete",original)!="save"||
+            journal.EarlierImageFileOperation("rename",copy,original)!="save"||
+            journal.EarlierImageFileOperation("other",other,other+".jpg") is not null)
+            throw new Exception("Path dependency did not respect chronological acceptance.");
+        journal.SetState("save","completed",2);
+        if(journal.EarlierImageFileOperation("rename",copy,original)!="delete")
+            throw new Exception("Rename overtook deletion of its target.");
+        journal.SetState("delete","completed",1);
+        if(journal.EarlierImageFileOperation("rename",copy,original) is not null)
+            throw new Exception("Completed predecessors still reserve the target.");
+    }
+
+    private static void FileLockRetryRegression()
+    {
+        static async Task Check()
+        {
+            using var sandbox=new Sandbox();
+            var (db,_,_)=sandbox.Prepare();
+            await using var scheduler=new PCasaScheduler();
+            scheduler.EnableDurablePackages(db);
+            int attempts=0;
+            const string type="test-file-lock-v1",key="test:file-lock";
+            scheduler.RegisterDurablePackageType(type,(id,_)=>
+            {
+                var package=new SchedulerTaskPackage(id);
+                package.AddStep(token=>
+                {
+                    if(Interlocked.Increment(ref attempts)==1)
+                        throw new IOException("sharing violation",unchecked((int)0x80070020));
+                    return Task.CompletedTask;
+                });
+                return package;
+            });
+            scheduler.RecoverDurablePackages();
+            try
+            {
+                await scheduler.EnqueueDurableRecipeAsync(key,type,"{}",SchedulerPriority.ManualAction)
+                    .WaitAsync(TimeSpan.FromSeconds(10));
+                throw new Exception("Sharing violation unexpectedly completed.");
+            }
+            catch(DurablePackageRetryException ex) when(SourceAvailabilityGate.IsTemporaryFileLock(ex)){}
+            var journal=new DurablePackageJournal(db);
+            var pending=journal.Pending().Single(x=>x.Key==key);
+            if(pending.State!="deferred"||pending.CompletedSteps!=0)
+                throw new Exception("Sharing violation did not preserve the pending cursor.");
+            var deadline=DateTime.UtcNow.AddSeconds(20);
+            while(DateTime.UtcNow<deadline&&!journal.RecentCompleted().Any(x=>x.Key==key))
+                await Task.Delay(100);
+            if(attempts!=2||!journal.RecentCompleted().Any(x=>x.Key==key))
+                throw new Exception("Sharing violation was not automatically retried.");
+            if(SourceAvailabilityGate.IsTemporaryFileLock(new IOException("denied",unchecked((int)0x80070005))))
+                throw new Exception("Access denied was incorrectly classified as a temporary lock.");
+        }
+        Check().GetAwaiter().GetResult();
     }
 
     private static void FolderCopyProgressRegression()

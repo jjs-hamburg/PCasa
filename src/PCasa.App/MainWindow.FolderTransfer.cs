@@ -187,9 +187,11 @@ public partial class MainWindow
         BeginVisibleManualOperation(key,UiLanguage.T("Ordner kopieren"),1);
         try
         {
-            await _scheduler.EnqueueDurableRecipeAsync(key,"folder-copy-v1",
-                JsonSerializer.Serialize(new FolderCopyRecipe(source,target)),SchedulerPriority.ManualAction);
-            if(!_shutdownStarted)await RefreshFolderMutationProjectionAsync();
+            var completion=await _scheduler.AdmitDurableRecipeAsync(key,"folder-copy-v2",
+                JsonSerializer.Serialize(new ProgressiveFolderCopyRecipe(source,target)),SchedulerPriority.ManualAction);
+            await completion;
+            if(!_shutdownStarted&&!Dispatcher.HasShutdownStarted)
+                await RefreshProgressiveFolderCopyProjectionAsync(target);
             return true;
         }
         catch(OperationCanceledException){return false;}
@@ -384,6 +386,202 @@ public partial class MainWindow
             return Task.CompletedTask;
         });
         return package;
+    }
+
+    // Keep V1 for existing atomic-staging recipes. New copies use the same
+    // scheduler and existing transfer receipts, with a fixed manifest.
+    private sealed record ProgressiveFolderCopyRecipe(string Source,string Target,
+        bool Started=false,bool Prepared=false,bool Published=false,long? OwnerId=null,
+        FolderTreeCopyService.CopyEntry[]? Entries=null);
+
+    private SchedulerTaskPackage BuildProgressiveFolderCopyPackage(string key,string payload)
+    {
+        var request=JsonSerializer.Deserialize<ProgressiveFolderCopyRecipe>(payload)
+            ??throw new InvalidDataException("Invalid progressive folder copy recipe.");
+        var package=new SchedulerTaskPackage(key);
+        var journal=_durableGalleryTransfers;
+        MonitoredFolder Owner()
+        {
+            var owner=FolderExclusionRules.FindOwner(request.Target,_folderRepository.GetAll());
+            if(owner is null||(request.OwnerId.HasValue&&request.OwnerId.Value!=owner.Id)||
+                FolderExclusionRules.IsExcluded(request.Target,_folderRepository.GetExcludedPaths(owner.Id),
+                    _folderRepository.GetIncludedPaths(owner.Id)))
+                throw new IOException("Destination is not monitored or ownership changed.");
+            return owner;
+        }
+
+        package.AddStep(token=>
+        {
+            token.ThrowIfCancellationRequested();
+            _scheduler.ReportProgress(key,"Ordner kopieren",0,0,request.Target);
+            var owner=Owner();
+            if(!request.Started)
+            {
+                if(FolderCatalogTargetExists(request.Target))
+                    throw new IOException(UiLanguage.T("Der Zielordner existiert bereits."));
+                request=request with {Started=true,OwnerId=owner.Id};
+                PersistWriteRecipe(key,request);
+            }
+            FolderTreeCopyService.PrepareProgressiveTarget(request.Source,request.Target,key,request.Prepared,token);
+            if(!request.Prepared)
+            {
+                request=request with {Prepared=true};
+                PersistWriteRecipe(key,request);
+            }
+            _folderRepository.RegisterCreatedDirectory(owner.Id,request.Target);
+            PublishCopiedFolderRoot(request.Target);
+            if(request.Entries is null)
+            {
+                var entries=FolderTreeCopyService.PlanProgressiveCopy(request.Source,key,token);
+                request=request with {Entries=entries};
+                PersistWriteRecipe(key,request);
+            }
+            _scheduler.ReportProgress(key,"Ordner kopieren",0,request.Entries.Count(entry=>!entry.Directory),request.Target);
+            return Task.CompletedTask;
+        });
+
+        package.AddStep(token=>
+        {
+            token.ThrowIfCancellationRequested();
+            if(request.Published)
+            {
+                FolderTreeCopyService.FinishProgressiveTarget(request.Target,key);
+                return Task.CompletedTask;
+            }
+            var owner=Owner();
+            FolderTreeCopyService.VerifyProgressiveTarget(request.Target,key,false);
+            var entries=request.Entries??throw new InvalidDataException("Folder copy manifest missing.");
+            var total=entries.Count(entry=>!entry.Directory);
+            int copied=0;
+            for(int ordinal=0;ordinal<entries.Length;ordinal++)
+            {
+                token.ThrowIfCancellationRequested();
+                var entry=entries[ordinal];
+                var source=Path.GetFullPath(Path.Combine(request.Source,entry.RelativePath));
+                var destination=Path.GetFullPath(Path.Combine(request.Target,entry.RelativePath));
+                if(Path.IsPathRooted(entry.RelativePath)||
+                    !FolderExclusionRules.IsAtOrBelow(source,request.Source)||
+                    !FolderExclusionRules.IsAtOrBelow(destination,request.Target)||
+                    string.Equals(source,request.Source,StringComparison.OrdinalIgnoreCase)||
+                    string.Equals(destination,request.Target,StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("Invalid folder copy manifest entry.");
+                var receipt=journal.Get(key,ordinal)??journal.Prepare(key,ordinal,
+                    new GalleryTransferReceipt(source,destination,false,false,owner.Id,null,null,null,"planned"));
+                if(receipt.TargetRootId!=owner.Id||
+                    !string.Equals(receipt.Source,source,StringComparison.OrdinalIgnoreCase)||
+                    !string.Equals(receipt.Destination,destination,StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("Folder copy checkpoint identity changed.");
+                if(receipt.Phase=="indexed")
+                {
+                    if(!entry.Directory)copied++;
+                    continue;
+                }
+                if(!entry.Directory)
+                    _scheduler.ReportProgress(key,"Ordner kopieren",copied,total,source);
+                if(receipt.Phase is "planned" or "executing")
+                {
+                    using var guard=SourceFileLocks.EnterPair(source,destination,token);
+                    var before=SourceFilePresence.Probe(destination);
+                    if(before==FilePresence.Unknown)
+                        throw new DurablePackageRetryException("Destination not reachable: "+destination);
+                    if(receipt.Phase=="planned")
+                    {
+                        if(before!=FilePresence.ConfirmedMissing)
+                            throw new IOException("Destination already exists: "+destination);
+                        journal.Advance(key,ordinal,"planned","executing");
+                    }
+                    if(entry.Directory)
+                    {
+                        FolderTreeCopyService.RejectLinkedAncestors(source);
+                        FolderTreeCopyService.RejectLinkedAncestors(Path.GetDirectoryName(destination)!);
+                        if(before==FilePresence.ConfirmedMissing)Directory.CreateDirectory(destination);
+                        else FolderTreeCopyService.RejectLinkedAncestors(destination);
+                        if(!Directory.Exists(destination))throw new IOException("Destination is not a directory: "+destination);
+                    }
+                    else if(before==FilePresence.Present)
+                    {
+                        // Only acknowledge the exact published bytes on replay.
+                        if(!FilesHaveEqualContent(source,destination,token))
+                            throw new IOException("Ambiguous copy destination: "+destination);
+                    }
+                    else
+                    {
+                        FolderTreeCopyService.PublishProgressiveFile(source,destination,
+                            TransferStagePath(key,ordinal,destination),key,token);
+                    }
+                    journal.Advance(key,ordinal,"executing","materialized");
+                }
+                else if(receipt.Phase!="materialized")
+                    throw new InvalidDataException("Unexpected folder copy checkpoint: "+receipt.Phase);
+
+                if(!entry.Directory&&CatalogMediaFormats.IsSupported(destination))
+                {
+                    var scanResult=_folderScanner.ScanFile(owner,destination,cancellationToken:token,
+                        publishCatalogChange:false);
+                    if(scanResult.Failed>0)throw new IOException("Copy catalog reconciliation failed: "+destination);
+                    if(CatalogImageIdAtPath(destination) is long imageId)
+                        PublishCommittedGalleryImage(_activeBrowseTier,imageId,null);
+                }
+                journal.Advance(key,ordinal,"materialized","indexed");
+                if(!entry.Directory)
+                    _scheduler.ReportProgress(key,"Ordner kopieren",++copied,total,destination);
+            }
+            request=request with {Published=true};
+            PersistWriteRecipe(key,request);
+            FolderTreeCopyService.FinishProgressiveTarget(request.Target,key);
+            return Task.CompletedTask;
+        });
+
+        // All verified images were already catalogued. Reconcile the local
+        // directory inventory once, without resetting the file-copy counter.
+        var scan=new CompleteFolderScanStep(this,request.Target,null,durableScanKey:key);
+        package.AddStep(async token=>
+        {
+            _=Owner();
+            var total=request.Entries?.Count(entry=>!entry.Directory)??0;
+            _scheduler.ReportProgress(key,"Ordner aktualisieren",total,total,request.Target);
+            try{await scan.ExecuteAsync(token);}
+            finally{if(!token.IsCancellationRequested)scan.Dispose();}
+        });
+        return package;
+    }
+
+    private async Task RefreshProgressiveFolderCopyProjectionAsync(string target)
+    {
+        // Copying a child does not change the monitored-root configuration.
+        // The incremental publisher has already inserted the target and
+        // each photo-folder summary. Avoid rebuilding the entire tree again
+        // unless its target was not actually presented (e.g. hidden tree).
+        var clock=System.Diagnostics.Stopwatch.StartNew();
+        await RefreshBrowseGalleryAsync(forceIndexReload:true,warmViewport:false);
+        if(_shutdownStarted||Dispatcher.HasShutdownStarted)return;
+        long galleryMs=clock.ElapsedMilliseconds;
+        bool rebuilt=FindFolderTreeItemByPath(FoldersTree,target) is null;
+        if(rebuilt)RefreshFolderTree(preserveGalleryAnchor:true);
+        PCasaDiagnostics.WriteMessage("Folder.CopyProjectionTiming",
+            $"Target={target}; GalleryMs={galleryMs}; TreeRebuilt={rebuilt}; TreeMs={clock.ElapsedMilliseconds-galleryMs}");
+    }
+
+    private void PublishCopiedFolderRoot(string path)
+    {
+        if(Dispatcher.HasShutdownStarted)return;
+        _=Dispatcher.BeginInvoke(new Action(()=>
+        {
+            if(_shutdownStarted||_folderManagerOpen||_folderRemovalPending)return;
+            _createdEmptyFolderPaths.Add(path);
+            if(FindFolderTreeItemByPath(FoldersTree,path) is not null)return;
+            var parent=Path.GetDirectoryName(path);
+            if(parent is null||FindFolderTreeItemByPath(FoldersTree,parent) is not { } item)return;
+            MaterializeFolderChildren(item);
+            if(FindFolderTreeItemByPath(item,path) is null)
+            {
+                var child=new TreeViewItem{Header=Path.GetFileName(path),
+                    Tag=CreateFolderTreeTag(path,null),AllowDrop=true};
+                ToolTipService.SetIsEnabled(child,false);
+                item.Items.Add(child);
+            }
+            item.IsExpanded=true;
+        }),DispatcherPriority.Normal);
     }
 
     private sealed record FolderCopyRecipe(string Source,string Target,bool Published=false);

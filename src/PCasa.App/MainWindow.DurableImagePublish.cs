@@ -15,6 +15,13 @@ public partial class MainWindow
             .UpdateActivePayload(key,JsonSerializer.Serialize(recipe));
     }
 
+    private void RequireEarlierImageFileOperations(string key,params string[] paths)
+    {
+        var blocker=DurablePackageJournal.OpenExisting(_database).EarlierImageFileOperation(key,paths);
+        if(blocker is not null)
+            throw new DurablePackageRetryException("Warte auf vorherigen Dateiauftrag: "+blocker,fileDependency:true);
+    }
+
     private static string WriteHash(string path)
         => Convert.ToHexString(ContentHashService.HashFile(path));
 

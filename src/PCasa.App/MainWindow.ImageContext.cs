@@ -638,6 +638,8 @@ public partial class MainWindow
     private void ShowFileActionError(Exception ex)
     {
         PCasaDiagnostics.Write("Context.FileAction", ex);
+        // Only a scheduler-confirmed persistent retry is non-modal.
+        if(ex is DurablePackageRetryException { IsFileWait:true })return;
         PcasaDialog.Show(this, ex.Message, UiLanguage.T("Dateiaktion fehlgeschlagen"),
             MessageBoxButton.OK, MessageBoxImage.Warning);
     }

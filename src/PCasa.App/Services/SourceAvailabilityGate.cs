@@ -133,6 +133,18 @@ public sealed class SourceAvailabilityGate
         return false;
     }
 
+    // Win32 sharing/byte-range lock violations. Access denied, collisions
+    // and malformed data do not qualify. Never parse localized error text.
+    public static bool IsTemporaryFileLock(Exception error)
+    {
+        for(Exception? current=error;current is not null;current=current.InnerException)
+        {
+            uint hr=unchecked((uint)current.HResult);
+            if(hr is 0x80070020u or 0x80070021u)return true;
+        }
+        return false;
+    }
+
     public void ConfirmAvailable(string path)
     {
         var root = RootOf(path);
