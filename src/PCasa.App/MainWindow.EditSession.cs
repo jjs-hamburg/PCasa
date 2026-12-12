@@ -37,7 +37,7 @@ public partial class MainWindow
 
     private bool EnsureEditSession()
     {
-        if (!_viewerOpen || !_viewerHasOriginal || _externalEditLaunchPending || _viewerImageInfo is not { } info ||
+        if (!_viewerOpen || !_viewerHasOriginal || _cropSavePending || _externalEditLaunchPending || _viewerImageInfo is not { } info ||
             PhotoViewerImage.Source is not BitmapSource bitmap ||
             (_externalBatchReview is not null && !CanEditPendingPanorama(info.Id)) ||
             (_externalEditReview is not null &&
@@ -358,6 +358,7 @@ public partial class MainWindow
         // editing rights, but it must not collapse tabs or select Quick.
         var internalToolsVisible = editable;
         var internalToolsEnabled = _viewerHasOriginal && editable && !_externalEditLaunchPending &&
+            !_cropSavePending && (_viewerImageInfo is null || !_pendingEditImageIds.Contains(_viewerImageInfo.Id)) &&
             (noExternalEdit ||
              (_viewerImageInfo is { } readyImage &&
               (CanEditPendingExternalResult(readyImage.Id) || CanEditPendingPanorama(readyImage.Id))));
@@ -642,12 +643,18 @@ public partial class MainWindow
             _cropSavePending = false; // Navigation must not wait for a NAS write.
             UpdateEditControls();
             _taskManagerWindow?.RequestRefresh();
-            _ = ObserveEditCommitAsync(task, key, request);
-            if (_returnToGalleryAfterEditAdmission)
+            // Replay the requested return while the accepted identity
+            // still owns the draft, even if the execution task is already
+            // completed and its observer would synchronously clear that ID.
+            try
             {
-                _returnToGalleryAfterEditAdmission = false;
-                ClosePhotoViewer();
+                if (_returnToGalleryAfterEditAdmission)
+                {
+                    _returnToGalleryAfterEditAdmission = false;
+                    ClosePhotoViewer();
+                }
             }
+            finally { _ = ObserveEditCommitAsync(task, key, request); }
         }
         catch (Exception ex)
         {

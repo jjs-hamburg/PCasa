@@ -4410,21 +4410,52 @@ internal static class Program
                 viewerInfoField.SetValue(window, new PhotoViewerImageInfo(
                     999, @"C:\synthetic\no-file.jpg", "no-file.jpg", 4000, 1000));
                 panel.Visibility = Visibility.Visible;
-                // Alpha.27: every viewer exit uses ConfirmCropExit, which must
-                // NEVER block when a durable image-save recipe is running.
-                // The tested synthetic photo needs no real source file.
+                // A durable image save must NEVER block gallery navigation.
+                // Alpha.163 separates the pre-commit acceptance state from
+                // the accepted job. Exercise both, with an actual edit draft.
                 var editPending = viewerType.GetField("_cropSavePending", reflectFlags)!;
+                var acceptedEdits = (HashSet<long>)viewerType.GetField(
+                    "_pendingEditImageIds", reflectFlags)!.GetValue(window)!;
+                var pendingReturn = viewerType.GetField(
+                    "_returnToGalleryAfterEditAdmission", reflectFlags)!;
+                var draftField = viewerType.GetField("_photoEditSession", reflectFlags)!;
                 var confirmEditorExit = viewerType.GetMethod("ConfirmCropExit", reflectFlags)!;
+                var closeAfterSave = viewerType.GetMethod("ClosePhotoViewer", reflectFlags)!;
+                var oldDraft = draftField.GetValue(window);
+                var draftPixels = BitmapSource.Create(8, 8, 96, 96,
+                    PixelFormats.Bgra32, null, Enumerable.Repeat((byte)128, 8 * 8 * 4).ToArray(), 8 * 4);
+                var pendingDraft = new PhotoEditSession(999, draftPixels);
+                pendingDraft.CommitDraft(new PhotoEditStep("brightness", Amount: .2));
+                draftField.SetValue(window, pendingDraft);
                 editPending.SetValue(window, true);
                 try
                 {
-                    if (!(bool)confirmEditorExit.Invoke(window, null)!)
-                        throw new Exception(
-                            "Gallery navigation is blocked by an in-flight image save.");
+                    if ((bool)confirmEditorExit.Invoke(window, null)! ||
+                        !ReferenceEquals(draftField.GetValue(window), pendingDraft))
+                        throw new Exception("Unaccepted image save discarded its recoverable draft.");
+                    closeAfterSave.Invoke(window, null);
+                    if (pendingReturn.GetValue(window) is not true ||
+                        viewerOpenField.GetValue(window) is not true ||
+                        !ReferenceEquals(draftField.GetValue(window), pendingDraft))
+                        throw new Exception("Gallery return during admission was not retained safely.");
+                    // Model the actual accepted state, not the preflight flag.
+                    // Keep the original assertion that a running write cannot
+                    // prevent viewer-to-gallery navigation.
+                    editPending.SetValue(window, false);
+                    acceptedEdits.Add(999);
+                    if (!(bool)confirmEditorExit.Invoke(window, null)! ||
+                        draftField.GetValue(window) is not null)
+                        throw new Exception("Gallery navigation is blocked by an accepted image save.");
                 }
-                finally { editPending.SetValue(window, false); }
+                finally
+                {
+                    acceptedEdits.Remove(999);
+                    editPending.SetValue(window, false);
+                    pendingReturn.SetValue(window, false);
+                    draftField.SetValue(window, oldDraft);
+                }
                 Console.WriteLine(
-                    "PASS: Save-as-copy does not block viewer-to-gallery navigation.");
+                    "PASS: Unaccepted edit retains its draft; accepted Save/Copy never blocks gallery navigation.");
                 Flush(window);
 
                 // A real before/after is allowed only for an UNSAVED
