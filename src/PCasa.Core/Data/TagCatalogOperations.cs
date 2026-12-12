@@ -632,7 +632,7 @@ public class TagCatalogOperations
                 // A native write can change the original before an error
                 // or interruption is reported. Until its receipt commits,
                 // do not claim a known pre-write baseline for cancellation.
-                using (var admission=_database.EnterCatalogWrite(token:token))
+                using (var uncertaintyAdmission=_database.EnterCatalogWrite(token:token))
                 using (var uncertain = db.CreateCommand())
                 {
                     uncertain.CommandText =
