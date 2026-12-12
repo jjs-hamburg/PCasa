@@ -34,6 +34,11 @@ public sealed class LocalDatabase
         private readonly object _sync=new();
         private int _manualWaiters;
         private bool _held;
+        // Opt-in CI diagnostics: collect the acquiring call path only for
+        // the isolated regression runner, with zero stack capture in normal use.
+        private static readonly bool TraceWaits =
+            Environment.GetEnvironmentVariable("PCASA_TRACE_WRITE_GATE") == "1";
+        private string? _holderTrace;
         public bool HasWaitingManual {get{lock(_sync)return _manualWaiters>0;}}
 
         public IDisposable Enter(bool manual,CancellationToken token)
@@ -43,13 +48,24 @@ public sealed class LocalDatabase
                 if(manual)_manualWaiters++;
                 try
                 {
+                    long waitStarted=TraceWaits?Environment.TickCount64:0;
+                    bool reported=false;
                     while(_held||(!manual&&_manualWaiters>0))
                     {
                         token.ThrowIfCancellationRequested();
+                        if(TraceWaits&&!reported&&Environment.TickCount64-waitStarted>=5000)
+                        {
+                            reported=true;
+                            string detail=$"[CatalogWriteGate.Wait] Manual={manual}; Thread={Environment.CurrentManagedThreadId}; "+
+                                $"Held={_held}; ManualWaiters={_manualWaiters}\nOwner: {_holderTrace}\nWaiter: {Environment.StackTrace}";
+                            // Diagnostic output must not hold the admission monitor.
+                            ThreadPool.QueueUserWorkItem(_=>Console.Error.WriteLine(detail));
+                        }
                         Monitor.Wait(_sync,25);
                     }
                     token.ThrowIfCancellationRequested();
                     _held=true;
+                    if(TraceWaits)_holderTrace=$"Thread={Environment.CurrentManagedThreadId}\n{Environment.StackTrace}";
                     return new Lease(this);
                 }
                 finally
@@ -61,7 +77,7 @@ public sealed class LocalDatabase
 
         private void Release()
         {
-            lock(_sync){_held=false;Monitor.PulseAll(_sync);}
+            lock(_sync){_held=false;_holderTrace=null;Monitor.PulseAll(_sync);}
         }
         private sealed class Lease(CatalogWriteGate owner):IDisposable
         {

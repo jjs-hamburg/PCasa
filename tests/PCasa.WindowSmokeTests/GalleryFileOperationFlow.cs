@@ -57,6 +57,7 @@ internal static class GalleryFileOperationFlow
             var sourceRoot = folderRepo.GetAll().Single(item =>
                 string.Equals(item.LocalPath, root,
                     StringComparison.OrdinalIgnoreCase));
+            Console.WriteLine("START: Seed catalog for WPF gallery transfers.");
             var initial = new FolderScanner(new ImageCatalogRepository(db),
                 new ThumbnailCache(), folderRepo).Scan(sourceRoot);
             if (initial.Failed != 0 || CountInRoot(db, root) != 1)
@@ -68,6 +69,7 @@ internal static class GalleryFileOperationFlow
                     $"Root={root}, Files={string.Join(",", Directory.GetFiles(root, "*", SearchOption.AllDirectories))}");
             var app = new PCasa.App.App();
             app.InitializeComponent();
+            Console.WriteLine("START: Construct WPF gallery window.");
             window = new PCasa.App.MainWindow { Width = 1100, Height = 700 };
             window.Show();
             Until(window, () => CountInRoot(db, root) == 1 &&
@@ -1151,6 +1153,7 @@ internal static class GalleryFileOperationFlow
             Console.WriteLine(
                 "PASS: Save as copy preserves source and selects newly cataloged JPEG in viewer.");
 
+            Console.WriteLine("START: Close WPF gallery window.");
             window.Close();
             window = null;
             Console.WriteLine("RESULT: Real WPF gallery copy/move/catalog tests passed.");
@@ -1250,6 +1253,7 @@ internal static class GalleryFileOperationFlow
     private static Task StartTransfer(PCasa.App.MainWindow window,
         string[] paths, string target, bool move)
     {
+        Console.WriteLine($"START: {(move?"Move":"Copy")} {string.Join(", ",paths.Select(Path.GetFileName))} -> {Path.GetFileName(target)}");
         var method = typeof(PCasa.App.MainWindow).GetMethod(
             "TransferGalleryFilesAsync", BindingFlags.NonPublic | BindingFlags.Instance)
             ?? throw new Exception("Shared gallery file-operation path was not found.");
@@ -1267,6 +1271,7 @@ internal static class GalleryFileOperationFlow
 
     private static void Until(Window window, Func<bool> ready, string message)
     {
+        Console.WriteLine("WAIT: "+message);
         var limit = DateTime.UtcNow.AddSeconds(40);
         while (DateTime.UtcNow < limit)
         {

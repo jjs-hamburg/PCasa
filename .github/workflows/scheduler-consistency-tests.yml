@@ -98,8 +98,17 @@ jobs:
           dotnet run --no-build --project tests/PCasa.CatalogTests/PCasa.CatalogTests.csproj --configuration Release -- --startup-browse-probe
       - name: Exercise real WPF gallery copy and move on monitored folders
         shell: pwsh
+        timeout-minutes: 4
+        env:
+          PCASA_TRACE_WRITE_GATE: '1'
         run: |
           dotnet run --no-build --project tests/PCasa.WindowSmokeTests/PCasa.WindowSmokeTests.csproj --configuration Release -- --gallery-files
+      - name: Report PCasa diagnostics after gallery test failure
+        if: failure()
+        shell: pwsh
+        run: |
+          $log = Join-Path $env:LOCALAPPDATA 'PCasa/logs/pcasa-errors.log'
+          if (Test-Path $log) { Get-Content $log -Tail 160 }
       - name: Test real MTA JPEG crop, central Undo and preserved photo metadata
         shell: pwsh
         run: |
