@@ -128,12 +128,7 @@ public partial class MainWindow
             token.ThrowIfCancellationRequested();
             _scheduler.ReportProgress(key, "Ordner auf Datenträger anlegen", 0, 1,
                 destination);
-            var owner = FolderExclusionRules.FindOwner(
-                destination, _folderRepository.GetAll());
-            if (owner is null || FolderExclusionRules.IsExcluded(
-                destination, _folderRepository.GetExcludedPaths(owner.Id),
-                _folderRepository.GetIncludedPaths(owner.Id)))
-                throw new IOException("Zielordner wird nicht überwacht.");
+            var owner = ResolveFolderCreationOwner(destination,null,allowLegacyRepair:true,token:token);
             if (File.Exists(destination))
                 throw new IOException("Eine Datei mit diesem Namen existiert.");
             if (Directory.Exists(destination))
@@ -236,7 +231,7 @@ public partial class MainWindow
             if (_shutdownStarted || Dispatcher.HasShutdownStarted) return;
             PCasaDiagnostics.Write("FolderContext.PhysicalDelete", ex);
             PcasaDialog.Show(this,
-                UiLanguage.T("Der Dateisystemordner konnte nicht vollständig gelöscht werden. Die PCasa-Katalogentfernung wurde möglicherweise bereits durchgeführt.") + "\n\n" +
+                UiLanguage.T("Der Löschauftrag konnte nicht vollständig abgeschlossen werden.") + "\n\n" +
                 ex.Message, UiLanguage.T("Ordner löschen"), MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
@@ -304,22 +299,25 @@ public partial class MainWindow
                 request = request with { CreationTicks = creation };
                 PersistWriteRecipe(key, request);
             }
-            // Use the same atomic catalogue-domain removal as the normal
-            // exclusion/root-removal path; never recursively queue a second job.
-            if (owner is not null)
-            {
-                if (request.RemoveRoot)
-                    _folderRepository.Remove(request.FolderId);
-                else
-                    new FolderManagerSelectionService(_database)
-                        .ChangeExclusion(request.FolderId, path, true, token);
-            }
+            // A physical deletion is not an exclusion. Never remove the
+            // catalog before confirming the disk operation. A durable
+            // creation stamp allows reconciliation after a process exit.
+            if(CatalogRenameService.HasUncommittedMove(_database,path))
+                throw new DurablePackageRetryException("Ein offener Ordnertransfer schützt diesen Ordner.");
             if (presence == FilePresence.Present)
             {
                 token.ThrowIfCancellationRequested();
                 if (Directory.GetCreationTimeUtc(path).Ticks != request.CreationTicks)
                     throw new IOException("Der Ordner wurde seit der Löschvorbereitung ersetzt: " + path);
                 Directory.Delete(path, recursive: true);
+            }
+            if(owner is not null)
+            {
+                if(request.RemoveRoot)
+                    _folderRepository.Remove(request.FolderId);
+                else
+                    new CatalogRemovalService(_database)
+                        .DetachPhysicallyDeletedDirectory(request.FolderId,path,CancellationToken.None);
             }
             _scheduler.ReportProgress(key, "Datenträgerordner gelöscht", 1, 1, path);
             return Task.CompletedTask;

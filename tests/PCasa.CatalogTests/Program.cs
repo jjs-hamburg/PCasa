@@ -209,6 +209,8 @@ internal static class Program
         Run("Automatic admission rejects only obsolete watcher notices", AutomaticAdmissionRegression, failures);
         Run("Folder copies report only verified file progress and replay safely", FolderCopyProgressRegression, failures);
         Run("Progressive folder copy publishes an owned empty root and only complete files", ProgressiveFolderCopyRegression, failures);
+        Run("Physical folder deletion retires catalog and path state without excluding recreation", PhysicalFolderDeleteRecreationRegression, failures);
+        Run("Legacy physical deletion repair requires exact completed receipt and preserves newer exclusions", LegacyPhysicalDeleteRepairRegression, failures);
         Run("Sharing violations are deferred and retried with the same durable identity", FileLockRetryRegression, failures);
         Run("Image save/delete/rename dependencies preserve file order without blocking unrelated work", ImageFileDependencyRegression, failures);
         Run("Automatic deferred identities do not immediately become runnable", AutomaticRetryReadinessRegression, failures);
@@ -7076,6 +7078,91 @@ internal static class Program
            SourceFilePresence.ProbeWithinRoot(photo,Path.Combine(root.LocalPath,"unrelated"))!=FilePresence.Unknown||
            SourceFilePresence.Probe(photo)!=FilePresence.Unknown)
             throw new Exception("Absence was inferred outside an accessible monitored root.");
+    }
+
+    private static void PhysicalFolderDeleteRecreationRegression()
+    {
+        using var sandbox=new Sandbox();
+        var child=Path.Combine(sandbox.Images,"1999-04");
+        var sibling=Path.Combine(sandbox.Images,"1999-04-extra");
+        Directory.CreateDirectory(child);
+        Directory.CreateDirectory(sibling);
+        WriteJpeg(Path.Combine(child,"original.jpg"));
+        WriteJpeg(Path.Combine(sibling,"other.jpg"));
+        var (db,root,scanner)=sandbox.Prepare();
+        var folders=new FolderRepository(db);
+        scanner.Scan(root);
+        Require(db,2);
+        folders.RegisterCreatedDirectory(root.Id,child);
+        folders.RegisterCreatedDirectory(root.Id,sibling);
+        var removal=new CatalogRemovalService(db);
+        // Existing directories must never be treated as physically deleted.
+        try
+        {
+            removal.DetachPhysicallyDeletedDirectory(root.Id,child);
+            throw new Exception("A present directory was detached.");
+        }
+        catch(IOException){}
+        Require(db,2);
+        Directory.Delete(child,true);
+        removal.DetachPhysicallyDeletedDirectory(root.Id,child);
+        removal.DetachPhysicallyDeletedDirectory(root.Id,child);
+        Require(db,1);
+        if(folders.GetExcludedPaths(root.Id).Count!=0||
+           folders.GetCreatedDirectories().Contains(child,StringComparer.OrdinalIgnoreCase)||
+           !folders.GetCreatedDirectories().Contains(sibling,StringComparer.OrdinalIgnoreCase))
+            throw new Exception("Physical deletion left an exclusion or changed the sibling.");
+        Directory.CreateDirectory(child);
+        WriteJpeg(Path.Combine(child,"new.jpg"));
+        scanner.Scan(root);
+        Require(db,2);
+    }
+
+    private static void LegacyPhysicalDeleteRepairRegression()
+    {
+        using var sandbox=new Sandbox();
+        var old=Path.Combine(sandbox.Images,"old");
+        var intentional=Path.Combine(sandbox.Images,"intentional");
+        var later=Path.Combine(sandbox.Images,"later");
+        var (db,root,_)=sandbox.Prepare();
+        var folders=new FolderRepository(db);
+        var selection=new FolderManagerSelectionService(db);
+        var journal=new DurablePackageJournal(db);
+        var removal=new CatalogRemovalService(db);
+        void CompletedDeletion(string key,string path)
+        {
+            journal.Put(key,"folder-filesystem-delete-v1",
+                System.Text.Json.JsonSerializer.Serialize(new{FolderId=root.Id,Path=path,RemoveRoot=false,CreationTicks=123L}),
+                SchedulerPriority.ManualAction,SchedulerWorkKind.Catalog);
+            journal.SetState(key,"completed",1);
+        }
+        // Exclusion decisions are rewritten as a set, so create the ordinary
+        // exclusions BEFORE writing the old deletion proof.
+        selection.ChangeExclusion(root.Id,intentional,true);
+        selection.ChangeExclusion(root.Id,old,true);
+        folders.RegisterCreatedDirectory(root.Id,old);
+        CompletedDeletion("legacy-delete",old);
+        if(removal.RepairLegacyDeletedDirectory(root.Id,intentional))
+            throw new Exception("Exclusion without a completed deletion was removed.");
+        if(!removal.RepairLegacyDeletedDirectory(root.Id,old)||
+            folders.GetExcludedPaths(root.Id).Contains(old,StringComparer.OrdinalIgnoreCase)||
+            !folders.GetExcludedPaths(root.Id).Contains(intentional,StringComparer.OrdinalIgnoreCase)||
+            folders.GetCreatedDirectories().Contains(old,StringComparer.OrdinalIgnoreCase))
+            throw new Exception("Legacy repair did not retire exactly the old subtree.");
+        CompletedDeletion("legacy-later",later);
+        selection.ChangeExclusion(root.Id,later,true);
+        // Make the ordering deterministic independently of clock granularity.
+        using(var sql=db.OpenConnection())
+        using(var cmd=sql.CreateCommand())
+        {
+            cmd.CommandText="UPDATE excluded_folders SET created_utc='9999-12-31T23:59:59.0000000Z' WHERE monitored_folder_id=$id AND local_path=$path;";
+            cmd.Parameters.AddWithValue("$id",root.Id);
+            cmd.Parameters.AddWithValue("$path",later);
+            cmd.ExecuteNonQuery();
+        }
+        if(removal.RepairLegacyDeletedDirectory(root.Id,later)||
+            !folders.GetExcludedPaths(root.Id).Contains(later,StringComparer.OrdinalIgnoreCase))
+            throw new Exception("A more recent explicit exclusion was lost.");
     }
 
     private static void ProgressiveFolderCopyRegression()

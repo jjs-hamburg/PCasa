@@ -42,6 +42,31 @@ public sealed class CatalogRemovalService
             sourceCanonicalPath: sourceCanonicalPath, expectedGeneration: expectedGeneration);
     }
 
+    // Only after a confirmed physical deletion. The selected path is no
+    // longer a folder-manager decision. Fence stale scans and remove its
+    // path-scoped state in the SAME transaction as catalog removal.
+    public void DetachPhysicallyDeletedDirectory(long monitoredFolderId,string path,
+        CancellationToken token=default)
+    {
+        var normalized=FolderExclusionRules.Normalize(path);
+        if(SourceFilePresence.Probe(normalized)!=FilePresence.ConfirmedMissing)
+            throw new IOException("Der gelöschte Ordner ist nicht sicher abwesend: "+normalized);
+        Remove(monitoredFolderId,normalized,normalized+Path.DirectorySeparatorChar,false,null,
+            cancellationToken:token,deferCleanup:true,physicalDeletion:true);
+    }
+
+    // Only called for an explicit new folder creation/copy. A legacy delete
+    // receipt and a confirmed absent target are required; never globally
+    // remove exclusion rules or treat an offline share as deleted.
+    public bool RepairLegacyDeletedDirectory(long monitoredFolderId,string path,
+        CancellationToken token=default)
+    {
+        var normalized=FolderExclusionRules.Normalize(path);
+        if(SourceFilePresence.Probe(normalized)!=FilePresence.ConfirmedMissing)return false;
+        return Remove(monitoredFolderId,normalized,normalized+Path.DirectorySeparatorChar,false,null,
+            cancellationToken:token,deferCleanup:true,physicalDeletion:true,legacyDeletionOnly:true)>=0;
+    }
+
     public int RemoveFolder(long monitoredFolderId, IProgress<string>? progress = null)
         => Remove(monitoredFolderId, "", "", removeRoot: true, progress);
 
@@ -309,7 +334,8 @@ public sealed class CatalogRemovalService
         bool recursive = true, CancellationToken cancellationToken = default,
         bool deferCleanup = false, string? requireExcludedPath = null,
         string? sourceCanonicalPath = null, long? expectedGeneration = null,
-        long? expectedScanEpoch = null, bool pathsAreMissing = false)
+        long? expectedScanEpoch = null, bool pathsAreMissing = false,
+        bool physicalDeletion=false,bool legacyDeletionOnly=false)
     {
         if(!removeRoot&&CatalogRenameService.HasUncommittedMove(_database,path))
             throw new DurablePackageRetryException("Pending folder transfer protects catalog identities.");
@@ -345,7 +371,7 @@ public sealed class CatalogRemovalService
             progress?.Report("Bildkatalog bereinigen …");
             var legacyPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             int removed;
-            using (var admission = _database.EnterCatalogWrite(manual:removeRoot || requireExcludedPath is not null, token:cancellationToken))
+            using (var admission = _database.EnterCatalogWrite(manual:removeRoot || requireExcludedPath is not null || physicalDeletion, token:cancellationToken))
             using (var transaction = reconciliationConnection.BeginTransaction())
             {
                 var connection = reconciliationConnection;
@@ -398,6 +424,110 @@ public sealed class CatalogRemovalService
                     guard.Parameters.AddWithValue("$path", requireExcludedPath);
                     if (Convert.ToInt64(guard.ExecuteScalar()) == 0)
                         return 0;
+                }
+
+                if(physicalDeletion)
+                {
+                    using var owner=connection.CreateCommand();
+                    owner.Transaction=transaction;
+                    owner.CommandText="SELECT local_path,canonical_path FROM monitored_folders WHERE id=$folderId;";
+                    owner.Parameters.AddWithValue("$folderId",folderId);
+                    string rootPath,canonical;
+                    using(var row=owner.ExecuteReader())
+                    {
+                        if(!row.Read())throw new OperationCanceledException("Überwachungsordner wurde entfernt.");
+                        rootPath=row.GetString(0);canonical=row.GetString(1);
+                    }
+                    if(!FolderExclusionRules.IsAtOrBelow(path,rootPath)||
+                        string.Equals(FolderExclusionRules.Normalize(rootPath),path,StringComparison.OrdinalIgnoreCase))
+                        throw new IOException("Ungültiger physischer Löschbereich: "+path);
+                    using(var nested=connection.CreateCommand())
+                    {
+                        nested.Transaction=transaction;
+                        nested.CommandText="""
+                            SELECT EXISTS(SELECT 1 FROM monitored_folders WHERE id<>$folderId AND
+                              (local_path=$path COLLATE NOCASE OR substr(local_path,1,length($prefix))=$prefix COLLATE NOCASE));
+                            """;
+                        Bind(nested,folderId,path,prefix);
+                        if(Convert.ToInt32(nested.ExecuteScalar())!=0)
+                            throw new IOException("Weiterer Überwachungsordner im Löschbereich: "+path);
+                    }
+                    if(legacyDeletionOnly)
+                    {
+                        // A completed physical delete explicitly retired this
+                        // exact subtree. A later rule decision wins, even if
+                        // the old receipt remains in the scheduler history.
+                        using var proof=connection.CreateCommand();
+                        proof.Transaction=transaction;
+                        proof.CommandText="""
+                            SELECT MAX(updated_utc) FROM scheduler_packages
+                            WHERE package_type='folder-filesystem-delete-v1' AND state='completed'
+                              AND json_extract(payload_json,'$.FolderId')=$folderId
+                              AND json_extract(payload_json,'$.Path')=$path COLLATE NOCASE
+                              AND json_extract(payload_json,'$.RemoveRoot')=0
+                              AND json_extract(payload_json,'$.CreationTicks') IS NOT NULL;
+                            """;
+                        proof.Parameters.AddWithValue("$folderId",folderId);
+                        proof.Parameters.AddWithValue("$path",path);
+                        if(proof.ExecuteScalar() is not string completed)return -1;
+                        using var rules=connection.CreateCommand();
+                        rules.Transaction=transaction;
+                        rules.CommandText="""
+                            SELECT EXISTS(SELECT 1 FROM excluded_folders
+                              WHERE monitored_folder_id=$folderId AND local_path=$path COLLATE NOCASE
+                                AND created_utc<=$completed)
+                            AND NOT EXISTS(
+                              SELECT 1 FROM excluded_folders WHERE monitored_folder_id=$folderId AND
+                                (local_path=$path COLLATE NOCASE OR substr(local_path,1,length($prefix))=$prefix COLLATE NOCASE)
+                                AND created_utc>$completed
+                              UNION ALL SELECT 1 FROM included_folders WHERE monitored_folder_id=$folderId AND
+                                (local_path=$path COLLATE NOCASE OR substr(local_path,1,length($prefix))=$prefix COLLATE NOCASE)
+                                AND created_utc>$completed);
+                            """;
+                        Bind(rules,folderId,path,prefix);
+                        rules.Parameters.AddWithValue("$completed",completed);
+                        if(Convert.ToInt32(rules.ExecuteScalar())!=1)return -1;
+                    }
+                    using(var fence=connection.CreateCommand())
+                    {
+                        fence.Transaction=transaction;
+                        fence.CommandText="""
+                            UPDATE scheduler_sources SET generation=generation+1,scan_epoch=scan_epoch+1,updated_utc=$now
+                            WHERE canonical_path=$canonical AND desired_present=1;
+                            """;
+                        fence.Parameters.AddWithValue("$canonical",canonical);
+                        fence.Parameters.AddWithValue("$now",DateTime.UtcNow.ToString("O"));
+                        if(fence.ExecuteNonQuery()!=1)throw new OperationCanceledException("Überwachungsordner wurde entfernt.");
+                    }
+                    // Path-bound rows describe a deleted directory, not the
+                    // next directory that happens to receive the same name.
+                    // Ancestor and sibling rules are deliberately untouched.
+                    bool faceRulesChanged=false;
+                    foreach(var (table,column) in new[]{
+                        ("created_photo_directories","local_path"),("excluded_folders","local_path"),
+                        ("included_folders","local_path"),("face_folder_rules","local_path"),
+                        ("initial_scan_directories","local_path"),("initial_scan_file_cursors","local_directory"),
+                        ("scan_directory_first_pass","local_directory"),("scan_directory_verified","local_directory"),
+                        ("scan_import_frontier","scan_root"),("scan_resume_jobs","scan_root"),
+                        ("automatic_change_jobs","local_path"),("automatic_file_package_progress","directory")})
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        using var clear=connection.CreateCommand();
+                        clear.Transaction=transaction;
+                        clear.CommandText=$"DELETE FROM {table} WHERE monitored_folder_id=$folderId AND ({column}=$path COLLATE NOCASE OR substr({column},1,length($prefix))=$prefix COLLATE NOCASE);";
+                        Bind(clear,folderId,path,prefix);
+                        int changed=clear.ExecuteNonQuery();
+                        if(table=="face_folder_rules"&&changed>0)faceRulesChanged=true;
+                    }
+                    using var resume=connection.CreateCommand();
+                    resume.Transaction=transaction;
+                    resume.CommandText="""
+                        DELETE FROM scan_resume_directories WHERE scan_key IN
+                          (SELECT scan_key FROM scan_resume_jobs WHERE monitored_folder_id=$folderId)
+                          AND (local_directory=$path COLLATE NOCASE OR substr(local_directory,1,length($prefix))=$prefix COLLATE NOCASE);
+                        """;
+                    Bind(resume,folderId,path,prefix);resume.ExecuteNonQuery();
+                    if(faceRulesChanged)FaceCatalogRepository.FolderPathsChanged(connection,transaction);
                 }
 
                 var predicate = removeRoot

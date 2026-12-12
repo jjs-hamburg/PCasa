@@ -4,6 +4,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Threading;
+using PCasa.App.Data;
 using PCasa.App.Models;
 using PCasa.App.Services;
 
@@ -183,6 +184,36 @@ public partial class MainWindow
         if(!FolderTransferTargetAllowed(source,parent,move))return false;
         var target=Path.Combine(parent,Path.GetFileName(Path.TrimEndingDirectorySeparator(source)));
         if(move)return await MoveCatalogFolderAsync(source,target,transfer:true);
+        // A new explicit drag of the same source to the same target may
+        // retry an unresolved recipe. Do not accumulate identical failed
+        // intents, or discard a partial copy that owns physical files.
+        try
+        {
+            var pending=await Task.Run(()=>DurablePackageJournal.OpenExisting(_database).Pending()
+                .Where(row=>row.Type=="folder-copy-v2")
+                .Select(row=>(Row:row,Recipe:JsonSerializer.Deserialize<ProgressiveFolderCopyRecipe>(row.Payload)))
+                .Where(item=>item.Recipe is not null&&
+                    string.Equals(item.Recipe.Source,source,StringComparison.OrdinalIgnoreCase)&&
+                    string.Equals(item.Recipe.Target,target,StringComparison.OrdinalIgnoreCase))
+                .OrderBy(item=>item.Row.Sequence).ToArray());
+            if(pending.Length>0)
+            {
+                var started=pending.Where(item=>item.Recipe!.Started||item.Row.CompletedSteps>0||
+                    item.Row.State is "running" or "queued").ToArray();
+                if(started.Length>1)
+                    throw new IOException("Mehrere offene Kopieraufträge für dieses Ziel. Bitte Taskmanager prüfen.");
+                var selected=started.Length==1?started[0]:pending[0];
+                foreach(var duplicate in pending.Where(item=>item.Row.Key!=selected.Row.Key&&
+                    item.Row.State=="deferred"&&!item.Recipe!.Started&&item.Row.CompletedSteps==0))
+                    await _scheduler.DeleteDurableTaskAsync(duplicate.Row.Key);
+                if(selected.Row.State=="deferred"&&selected.Row.RetryAfterUtc is null)
+                    await Task.Run(()=>_scheduler.RetryDurableTask(selected.Row.Key));
+                else if(selected.Row.State=="paused")
+                    await Task.Run(()=>_scheduler.ResumeDurableTask(selected.Row.Key));
+                return true;
+            }
+        }
+        catch(Exception ex){ShowFileActionError(ex);return false;}
         var key="folder:copy:"+Guid.NewGuid().ToString("N");
         BeginVisibleManualOperation(key,UiLanguage.T("Ordner kopieren"),1);
         try
@@ -400,21 +431,14 @@ public partial class MainWindow
             ??throw new InvalidDataException("Invalid progressive folder copy recipe.");
         var package=new SchedulerTaskPackage(key);
         var journal=_durableGalleryTransfers;
-        MonitoredFolder Owner()
-        {
-            var owner=FolderExclusionRules.FindOwner(request.Target,_folderRepository.GetAll());
-            if(owner is null||(request.OwnerId.HasValue&&request.OwnerId.Value!=owner.Id)||
-                FolderExclusionRules.IsExcluded(request.Target,_folderRepository.GetExcludedPaths(owner.Id),
-                    _folderRepository.GetIncludedPaths(owner.Id)))
-                throw new IOException("Destination is not monitored or ownership changed.");
-            return owner;
-        }
+        MonitoredFolder Owner(bool allowLegacyRepair=false,CancellationToken token=default)
+            =>ResolveFolderCreationOwner(request.Target,request.OwnerId,allowLegacyRepair,token);
 
         package.AddStep(token=>
         {
             token.ThrowIfCancellationRequested();
             _scheduler.ReportProgress(key,"Ordner kopieren",0,0,request.Target);
-            var owner=Owner();
+            var owner=Owner(allowLegacyRepair:!request.Started,token:token);
             if(!request.Started)
             {
                 if(FolderCatalogTargetExists(request.Target))
@@ -546,6 +570,50 @@ public partial class MainWindow
         return package;
     }
 
+    // One authoritative check for creating a physical child directory.
+    // The target may be absent, but its parent must still be monitored.
+    // Only an exact, proven legacy physical deletion can retire old rules.
+    private MonitoredFolder ResolveFolderCreationOwner(string target,long? expectedOwner,
+        bool allowLegacyRepair,CancellationToken token)
+    {
+        target=FolderExclusionRules.Normalize(target);
+        var parent=Path.GetDirectoryName(target)??throw new IOException("Ungültiges Ordnerziel.");
+        var roots=_folderRepository.GetAll();
+        var owner=FolderExclusionRules.FindOwner(target,roots);
+        var parentOwner=FolderExclusionRules.FindOwner(parent,roots);
+        if(owner is null||parentOwner is null||owner.Id!=parentOwner.Id||
+            (expectedOwner.HasValue&&expectedOwner.Value!=owner.Id))
+            throw new IOException("Zielordner liegt außerhalb der Überwachung oder die Zuordnung wurde geändert: "+target);
+        var excluded=_folderRepository.GetExcludedPaths(owner.Id);
+        var included=_folderRepository.GetIncludedPaths(owner.Id);
+        if(FolderExclusionRules.IsExcluded(parent,excluded,included))
+            throw new IOException("Übergeordneter Zielordner ist ausgeschlossen: "+parent);
+        if(FolderExclusionRules.IsExcluded(target,excluded,included))
+        {
+            if(!allowLegacyRepair||
+                !new CatalogRemovalService(_database).RepairLegacyDeletedDirectory(owner.Id,target,token))
+            {
+                PCasaDiagnostics.WriteMessage("Folder.CreationRejected",
+                    $"Target={target}; Owner={owner.Id}; Root={owner.LocalPath}; MatchingExclusions={string.Join("|",excluded.Where(rule=>FolderExclusionRules.IsAtOrBelow(target,rule)))}");
+                throw new IOException("Zielordner ist von der Überwachung ausgeschlossen: "+target);
+            }
+            excluded=_folderRepository.GetExcludedPaths(owner.Id);
+            included=_folderRepository.GetIncludedPaths(owner.Id);
+            if(FolderExclusionRules.IsExcluded(target,excluded,included))
+                throw new IOException("Zielordner bleibt ausgeschlossen: "+target);
+            PCasaDiagnostics.WriteMessage("Folder.LegacyDeletionRepaired",$"Target={target}; Owner={owner.Id}");
+            var projection=ReadFolderTreeConfigurationSnapshot();
+            if(!Dispatcher.HasShutdownStarted)
+                _=Dispatcher.BeginInvoke(new Action(()=>
+                {
+                    if(_shutdownStarted)return;
+                    _dropTargetProjection=projection;
+                    _dragTargetValidity.Clear();
+                }),DispatcherPriority.Normal);
+        }
+        return owner;
+    }
+
     private async Task RefreshProgressiveFolderCopyProjectionAsync(string target)
     {
         // Copying a child does not change the monitored-root configuration.
@@ -592,9 +660,7 @@ public partial class MainWindow
         package.AddStep(token=>
         {
             token.ThrowIfCancellationRequested();
-            var owner=FolderExclusionRules.FindOwner(request.Target,_folderRepository.GetAll());
-            if(owner is null||FolderExclusionRules.IsExcluded(request.Target,_folderRepository.GetExcludedPaths(owner.Id),_folderRepository.GetIncludedPaths(owner.Id)))
-                throw new IOException("Destination is not monitored.");
+            var owner=ResolveFolderCreationOwner(request.Target,null,!request.Published,token);
             if(!request.Published&&FolderCatalogTargetExists(request.Target))
                 throw new IOException(UiLanguage.T("Der Zielordner existiert bereits."));
             _scheduler.ReportProgress(key,"Ordner kopieren",0,0,request.Source);
