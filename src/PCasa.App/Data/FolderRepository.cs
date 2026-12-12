@@ -160,6 +160,7 @@ public sealed class FolderRepository
     {
         var classification = PathClassifier.Classify(path);
 
+        using var admission = _database.EnterCatalogWrite(manual:true);
         using var connection = _database.OpenConnection();
         using var transaction = connection.BeginTransaction();
         using var command = connection.CreateCommand();
@@ -306,6 +307,7 @@ public sealed class FolderRepository
     // maintenance connection is opened in the current session.
     public void ReleaseStartupImportPauses()
     {
+        using var admission = _database.EnterCatalogWrite();
         using var db = _database.OpenConnection();
         using var cmd = db.CreateCommand();
         cmd.CommandText = """
@@ -318,6 +320,7 @@ public sealed class FolderRepository
 
     public bool SetPendingFirstImportPaused(long folderId, bool paused)
     {
+        using var admission = _database.EnterCatalogWrite(manual:true);
         using var db = _database.OpenConnection();
         using var cmd = db.CreateCommand();
         cmd.CommandText = """
@@ -336,6 +339,7 @@ public sealed class FolderRepository
     // Catalog images, thumbnails and confirmed file cursors are untouched.
     public bool DeletePendingFirstImport(long folderId)
     {
+        using var admission = _database.EnterCatalogWrite(manual:true);
         using var db = _database.OpenConnection();
         using var cmd = db.CreateCommand();
         cmd.CommandText = """
@@ -373,6 +377,7 @@ public sealed class FolderRepository
     public bool MovePendingFirstImport(long folderId, long targetFolderId)
     {
         if (folderId == targetFolderId) return false;
+        using var admission = _database.EnterCatalogWrite(manual:true);
         using var db = _database.OpenConnection();
         using var tx = db.BeginTransaction();
         var ordered = new List<long>();
@@ -653,6 +658,7 @@ public sealed class FolderRepository
     public bool MoveRootReview(long sourceId, long targetId)
     {
         if (sourceId == targetId) return false;
+        using var admission = _database.EnterCatalogWrite(manual:true);
         using var db = _database.OpenConnection();
         using var tx = db.BeginTransaction();
         var ordered = new List<long>();
@@ -713,6 +719,7 @@ public sealed class FolderRepository
     // the source's confirmed inventory cursor.
     public bool RequestRootReviewNow(long folderId)
     {
+        using var admission = _database.EnterCatalogWrite(manual:true);
         using var db = _database.OpenConnection();
         using var cmd = db.CreateCommand();
         cmd.CommandText = """
@@ -791,6 +798,7 @@ public sealed class FolderRepository
     // changing the review round, saved directory receipts or prior progress.
     public bool ReleaseRootReviewRetryOnReconnect(long folderId)
     {
+        using var admission = _database.EnterCatalogWrite();
         using var db = _database.OpenConnection();
         using var cmd = db.CreateCommand();
         cmd.CommandText = """
@@ -810,6 +818,7 @@ public sealed class FolderRepository
     public void DeferRootReview(long folderId, long generation,
         DateTime retryAfterUtc)
     {
+        using var admission = _database.EnterCatalogWrite();
         using var db = _database.OpenConnection();
         using var cmd = db.CreateCommand();
         cmd.CommandText = """
@@ -1238,6 +1247,7 @@ public sealed class FolderRepository
         string sourceCanonicalPath, bool beginManualEpoch,
         bool loadLegacyProgress = true, bool verifiedDirectoryReceipts = false)
     {
+        using var admission = _database.EnterCatalogWrite();
         using var connection = _database.OpenConnection();
         using var tx = connection.BeginTransaction();
         using var source = connection.CreateCommand();
@@ -1436,6 +1446,7 @@ public sealed class FolderRepository
     public bool SaveImportFrontier(long folderId, long generation, string scanRoot,
         IReadOnlyCollection<string> pending)
     {
+        using var admission = _database.EnterCatalogWrite();
         using var connection = _database.OpenConnection();
         using var cmd = connection.CreateCommand();
         cmd.CommandText = """
@@ -1492,6 +1503,7 @@ public sealed class FolderRepository
     public bool SaveDirectoryFirstPass(long folderId, long generation,
         string directory, string? fileName, bool completed)
     {
+        using var admission = _database.EnterCatalogWrite();
         using var connection = _database.OpenConnection();
         using var cmd = connection.CreateCommand();
         cmd.CommandText = $"""
@@ -1522,6 +1534,7 @@ public sealed class FolderRepository
     public void ImportFirstPassFromRegularScans(
         long folderId, long generation)
     {
+        using var admission = _database.EnterCatalogWrite();
         using var connection = _database.OpenConnection();
         using var cmd = connection.CreateCommand();
         cmd.CommandText = $"""
@@ -1566,6 +1579,7 @@ public sealed class FolderRepository
         string? fileName, bool completed, int checkedCount,
         long generation, long epoch)
     {
+        using var admission = _database.EnterCatalogWrite();
         using var connection = _database.OpenConnection();
         using var tx = connection.BeginTransaction();
         using var validate = connection.CreateCommand();
@@ -1641,6 +1655,7 @@ public sealed class FolderRepository
 
     public void FinishRegularScan(string scanKey, long generation, long epoch)
     {
+        using var admission = _database.EnterCatalogWrite();
         using var connection = _database.OpenConnection();
         using var tx = connection.BeginTransaction();
         // Mark a *root-wide* cycle complete only after the caller has
@@ -1725,6 +1740,7 @@ public sealed class FolderRepository
         long folderId, string directory, string fileName,
         long generation, long epoch)
     {
+        using var admission = _database.EnterCatalogWrite();
         using var db = _database.OpenConnection();
         using var cmd = db.CreateCommand();
         cmd.CommandText = """
@@ -1755,6 +1771,7 @@ public sealed class FolderRepository
     public bool CompleteInitialScanDirectory(
         long folderId, string path, long generation, long epoch)
     {
+        using var admission = _database.EnterCatalogWrite();
         using var db = _database.OpenConnection();
         using var cmd = db.CreateCommand();
         cmd.CommandText = """
@@ -1782,6 +1799,7 @@ public sealed class FolderRepository
     public bool CompleteInitialScan(long folderId, long expectedGeneration,
         long? expectedScanEpoch = null)
     {
+        using var admission = _database.EnterCatalogWrite();
         using var connection = _database.OpenConnection();
         using var transaction = connection.BeginTransaction();
         using var update = connection.CreateCommand();
@@ -1876,6 +1894,7 @@ public sealed class FolderRepository
                 "Ordner liegt nicht innerhalb der überwachten Wurzel.");
         }
 
+        using var admission = _database.EnterCatalogWrite(manual:true);
         using var connection = _database.OpenConnection();
         using var transaction = connection.BeginTransaction();
 
@@ -1971,6 +1990,7 @@ public sealed class FolderRepository
     // Source generation remains reserved for remove/re-add/exclusion changes.
     public long BeginManualScan(string canonicalPath)
     {
+        using var admission = _database.EnterCatalogWrite(manual:true);
         using var connection = _database.OpenConnection();
         using var transaction = connection.BeginTransaction();
         using var update = connection.CreateCommand();
@@ -2040,6 +2060,7 @@ public sealed class FolderRepository
 
     public void SetServerSync(long id, bool enabled)
     {
+        using var admission = _database.EnterCatalogWrite(manual:true);
         using var connection = _database.OpenConnection();
         using var command = connection.CreateCommand();
         command.CommandText =

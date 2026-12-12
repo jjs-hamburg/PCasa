@@ -62,6 +62,10 @@ public sealed class PCasaScheduler : IAsyncDisposable
     // from the existing durable ledger; ordinary completion is a pure
     // in-memory no-op and must never acquire a SQLite writer.
     private readonly HashSet<string> _promotedTasks = new(StringComparer.Ordinal);
+    // Short control-plane reservation, not a second work queue. A waiting
+    // recipe cannot start while its durable cancellation is being committed
+    // outside the scheduler state lock.
+    private readonly HashSet<string> _cancelingDurableKeys = new(StringComparer.Ordinal);
     // The owner of external source intents listens and reorders its
     // EXISTING scan cursor. No parallel queue or cloned scan work.
     public event Action? TaskOrderChanged;
@@ -980,6 +984,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
             {
                 var next = _pending.Where(item =>
                         IsIndependentReadItem(item) &&
+                        !_cancelingDurableKeys.Contains(item.Key) &&
                         ExecutorFor(item.Priority, item.Kind) == executor &&
                         (item.Kind != SchedulerWorkKind.MonitorProbe ||
                             (!item.Paused && !IsBlockedByInteraction(item))))
@@ -1557,11 +1562,14 @@ public sealed class PCasaScheduler : IAsyncDisposable
     {
         var journal = _durableJournal ??
             throw new InvalidOperationException("Kein Paketjournal.");
+        // Persist the hold without waiting for SQLite on Dispatcher or
+        // inside _gate. A newly dispatched worker rechecks the journal;
+        // capture and cancel any owner that did start in the meantime.
+        if (!await Task.Run(()=>journal.Pause(key)).ConfigureAwait(false))return false;
         WorkItem? executing;
         Task? lifetime;
         lock (_gate)
         {
-            if (!journal.Pause(key)) return false;
             var waiting = _pending.FirstOrDefault(item => item.Key == key);
             if (waiting is not null)
             {
@@ -1660,38 +1668,68 @@ public sealed class PCasaScheduler : IAsyncDisposable
                 "Dieser Tag-Auftrag enthält bereits vorgemerkte Änderungen. " +
                 "Er darf erst nach deren sicherem Abgleich oder Verwerfen gelöscht werden.");
         WorkItem? running;
-        Task? completion = null;
+        Task? completion;
         lock (_gate)
         {
             // The first tag step can be staging SQLite intents while its
             // durable cursor still reads zero. Do not cancel in that gap.
+            running = _runningWork.FirstOrDefault(item => item.Key == key);
             if (record.Type.StartsWith("tag-", StringComparison.Ordinal) &&
-                _runningWork.Any(item => item.Key == key && IsCatalogMutation(item)))
+                running is not null && IsCatalogMutation(running))
                 throw new InvalidOperationException(
                     "Ein laufender Tag-Schreibauftrag kann erst nach sicherem " +
                     "Abgleich der vorgemerkten Änderungen entfernt werden.");
-            if(record.Type=="folder-move-v1"&&
-               (record.CompletedSteps>0||_runningWork.Any(item=>item.Key==key)||
-                (_sessionAcceptanceDatabase is { } db&&new CatalogRenameService(db).PendingRenames().Any(row=>row.Id==key))))
+            if(record.Type=="folder-move-v1"&&(record.CompletedSteps>0||running is not null))
                 throw new InvalidOperationException("Folder transfer must finish or remain paused for recovery.");
-            var waiting = _pending.FirstOrDefault(item => item.Key == key);
-            if (waiting is not null)
+            completion = running?.Completion.Task;
+            if(running is null&&!_cancelingDurableKeys.Add(key))return false;
+        }
+        if(running is null)
+        {
+            // No executor can start this key until the durable decision is
+            // settled. Re-read the cursor and protected relocation intent,
+            // not the old snapshot, after reserving that dispatch identity.
+            try
             {
-                if (!journal.Cancel(key)) return false;
-                _pending.Remove(waiting);
-                SetStateUnsafe(waiting, SchedulerJobState.Canceled);
-                waiting.Completion.TrySetCanceled();
-                WakePendingWorkersUnsafe();
-                return true;
-            }
-            running = _runningWork.FirstOrDefault(item => item.Key == key);
-            if (running is null)
-            {
-                var canceled = journal.Cancel(key); // deferred; no live executor
-                if (canceled) WakePendingWorkersUnsafe();
+                var canceled=await Task.Run(()=>
+                {
+                    var current=journal.Pending().FirstOrDefault(row=>row.Key==key);
+                    if(current is null)return false;
+                    if(current.Type.StartsWith("tag-",StringComparison.Ordinal)&&
+                       (current.CompletedSteps>0||current.State=="running"||
+                        current.Type.StartsWith("tag-recovery-",StringComparison.Ordinal)))
+                        throw new InvalidOperationException(
+                            "Dieser Tag-Auftrag enthält bereits vorgemerkte Änderungen.");
+                    if(current.Type=="folder-move-v1"&&
+                       (current.CompletedSteps>0||(_sessionAcceptanceDatabase is { } database&&
+                        new CatalogRenameService(database).PendingRenames().Any(row=>row.Id==key))))
+                        throw new InvalidOperationException("Folder transfer must finish or remain paused for recovery.");
+                    return journal.Cancel(key);
+                }).ConfigureAwait(false);
+                if(canceled)
+                {
+                    lock(_gate)
+                    {
+                        foreach(var waiting in _pending.Where(item=>item.Key==key).ToArray())
+                        {
+                            _pending.Remove(waiting);
+                            SetStateUnsafe(waiting,SchedulerJobState.Canceled);
+                            waiting.Completion.TrySetCanceled();
+                        }
+                    }
+                    CompleteTaskPromotion(key);
+                }
                 return canceled;
             }
-            completion = running.Completion.Task;
+            finally
+            {
+                lock(_gate)
+                {
+                    _cancelingDurableKeys.Remove(key);
+                    WakePendingWorkersUnsafe();
+                }
+                NotifyTaskViewChanged();
+            }
         }
         // Cooperative cancellation respects a file's atomic write/commit
         // boundary. Only once the worker exits may the journal record cancel.
@@ -1897,6 +1935,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
     {
         var candidates = _pending
             .Where(x => ExecutorFor(x.Priority, x.Kind) == executor &&
+                !_cancelingDurableKeys.Contains(x.Key) &&
                 !IsIndependentReadItem(x) && !x.Paused && (HasRunningParent(x) || !IsBlockedByInteraction(x)));
         if (executor == ExecutorCatalog)
         {

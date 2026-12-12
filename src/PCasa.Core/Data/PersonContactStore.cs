@@ -39,6 +39,7 @@ public sealed class PersonContactStore(LocalDatabase database)
     public bool Write(long id,State state,PersonRegister.Details? expected,(string Given,string Family)? rename,CancellationToken token=default)
     {
         token.ThrowIfCancellationRequested();
+        using var admission=database.EnterCatalogWrite(manual:rename is not null,token:token);
         using var db=database.OpenConnection();using var tx=db.BeginTransaction();using var cmd=db.CreateCommand();cmd.Transaction=tx;
         cmd.CommandText="SELECT COALESCE((SELECT revision FROM person_contact_data WHERE person_id=$id),0)";
         cmd.Parameters.AddWithValue("$id",id);
@@ -63,6 +64,7 @@ public sealed class PersonContactStore(LocalDatabase database)
         cmd.Parameters.AddWithValue("$revision",state.Revision+1);
         cmd.Parameters.AddWithValue("$data",JsonSerializer.Serialize(state with {Revision=0}));
         bool changed=cmd.ExecuteNonQuery()>0;if(!changed)return false;token.ThrowIfCancellationRequested();tx.Commit();
+        admission.Dispose();
         if(rename is not null)database.NotifyFaceMembershipCommitted(new[]{id});
         return true;
     }

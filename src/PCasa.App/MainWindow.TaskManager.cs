@@ -120,8 +120,7 @@ public partial class MainWindow
         // Persist the pause first. Otherwise cancellation is mistaken for a
         // scheduler yield and the initial-import pump can restart immediately.
         var paused = await Task.Run(() =>
-            _scheduler.ChangeTaskIntent(() =>
-                _folderRepository.SetPendingFirstImportPaused(folderId, true)));
+            _folderRepository.SetPendingFirstImportPaused(folderId, true));
         if (!paused) return false;
         _initialScanAttempted.Add(folderId);
         if (_initialScanActive && _initialScanTaskKey == key &&
@@ -158,8 +157,7 @@ public partial class MainWindow
         // Promote before releasing the pause so the existing import cannot
         // start with an obsolete rank.
         if (!await Task.Run(() => _scheduler.PromoteTaskNow(key))) return false;
-        await Task.Run(() => _scheduler.ChangeTaskIntent(() =>
-            _folderRepository.SetPendingFirstImportPaused(folderId, false)));
+        await Task.Run(() => _folderRepository.SetPendingFirstImportPaused(folderId, false));
         _initialScanAttempted.Remove(folderId);
         ReconsiderInitialImportOrder();
         _scheduler.NotifyTaskViewChanged();

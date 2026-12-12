@@ -13,7 +13,17 @@ public sealed class LocalDatabase
     // source access, inference, or original-file writes.
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string,CatalogWriteGate> WriteGates=
         new(OperatingSystem.IsWindows()?StringComparer.OrdinalIgnoreCase:StringComparer.Ordinal);
-    private CatalogWriteGate WriteGate=>WriteGates.GetOrAdd(Path.GetFullPath(DatabasePath),_=>new CatalogWriteGate());
+    private static CatalogWriteGate GateForPath(string path)
+        => WriteGates.GetOrAdd(Path.GetFullPath(path),_=>new CatalogWriteGate());
+
+    private CatalogWriteGate WriteGate=>GateForPath(DatabasePath);
+
+    // Batch repositories already own an open connection. Their write
+    // transaction must participate in the SAME per-catalog gate, without
+    // another LocalDatabase instance or a gate held for the whole session.
+    internal static IDisposable EnterCatalogWriteForConnection(SqliteConnection connection,
+        bool manual=false,CancellationToken token=default)
+        =>GateForPath(connection.DataSource).Enter(manual,token);
 
     public IDisposable EnterCatalogWrite(bool manual=false,CancellationToken token=default)
         =>WriteGate.Enter(manual,token);

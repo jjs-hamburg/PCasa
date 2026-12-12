@@ -148,6 +148,11 @@ public class GpsCatalogOperations(LocalDatabase database,
                 : !Same(verified.GpsLatitude, latitude) ||
                   !Same(verified.GpsLongitude, longitude)))
                 throw new IOException("GPS-Daten konnten nicht in der Originaldatei bestätigt werden: " + path);
+            // Populate the FileInfo cache before admission; the original
+            // may reside on an unavailable NAS. The verified native write
+            // must commit its receipt even after a scheduler yield.
+            _ = after.Length;
+            using var admission=database.EnterCatalogWrite();
             using var tx = db.BeginTransaction();
             if(!MetadataCatalogRevision.TryAdvanceStamp(db,tx,imageId,path,indexedSize,indexedTicks,after))
                 throw new IOException("GPS-Katalog wurde gleichzeitig verändert; Wiederholung nötig.");
@@ -168,7 +173,7 @@ public class GpsCatalogOperations(LocalDatabase database,
     // For camera RAW formats the catalog is intentionally the GPS authority:
     // no EXIF/XMP/sidecar write is permitted. The separate durable override
     // protects the selected coordinates from later scanner EXIF refreshes.
-    private static void ApplyRawGpsToCatalog(SqliteConnection db, long imageId,
+    private void ApplyRawGpsToCatalog(SqliteConnection db, long imageId,
         string path, long indexedSize, long indexedTicks, double? latitude,
         double? longitude, EditMode mode, CancellationToken token)
     {
@@ -205,6 +210,7 @@ public class GpsCatalogOperations(LocalDatabase database,
         var lon = mode == EditMode.Remove ? null : longitude;
         if (Same(oldLat, lat) && Same(oldLon, lon)) return;
         token.ThrowIfCancellationRequested();
+        using var admission=database.EnterCatalogWrite(manual:true,token:token);
         using var transaction = db.BeginTransaction();
         using (var overrideCommand = db.CreateCommand())
         {

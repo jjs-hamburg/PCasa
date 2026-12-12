@@ -16,6 +16,7 @@ public sealed class BrowseCacheRepository
 
     public void InvalidateImage(long imageId)
     {
+        using var admission=_database.EnterCatalogWrite(manual:true);
         using var connection = _database.OpenConnection();
         using var command = connection.CreateCommand();
         command.CommandText = "DELETE FROM thumbnail_entries WHERE image_id=$id;";
@@ -363,8 +364,8 @@ public sealed class BrowseCacheRepository
         return result;
     }
 
-    public BrowseCacheWriteSession CreateWriteSession()
-        => new(_database.OpenConnection());
+    public BrowseCacheWriteSession CreateWriteSession(CancellationToken token=default)
+        => new(_database.OpenConnection(),token);
 
     private static SqliteCommand CreateMissingCandidatesCommand(
         SqliteConnection connection,
@@ -434,12 +435,15 @@ public sealed class BrowseCacheWriteSession : IDisposable
     private readonly SqliteConnection _connection;
     private readonly SqliteCommand _upsert;
     private SqliteTransaction? _transaction;
+    private IDisposable? _writeAdmission;
+    private readonly CancellationToken _token;
     private int _pendingWrites;
     private bool _disposed;
 
-    public BrowseCacheWriteSession(SqliteConnection connection)
+    public BrowseCacheWriteSession(SqliteConnection connection,CancellationToken token=default)
     {
         _connection = connection;
+        _token=token;
         _upsert = connection.CreateCommand();
         _upsert.CommandText =
             """
@@ -543,22 +547,21 @@ public sealed class BrowseCacheWriteSession : IDisposable
             return;
         }
 
-        _transaction.Commit();
-        _transaction.Dispose();
-        _transaction = null;
-        _upsert.Transaction = null;
-        _pendingWrites = 0;
+        try { _transaction.Commit(); }
+        catch
+        {
+            try { _transaction.Rollback(); } catch { }
+            throw;
+        }
+        finally { ReleaseTransaction(); }
     }
 
     public void RollbackPending()
     {
         ThrowIfDisposed();
         if (_transaction is null) return;
-        _transaction.Rollback();
-        _transaction.Dispose();
-        _transaction = null;
-        _upsert.Transaction = null;
-        _pendingWrites = 0;
+        try { _transaction.Rollback(); }
+        finally { ReleaseTransaction(); }
     }
 
     private void EnsureTransaction()
@@ -568,8 +571,24 @@ public sealed class BrowseCacheWriteSession : IDisposable
             return;
         }
 
-        _transaction = _connection.BeginTransaction();
+        var admission=LocalDatabase.EnterCatalogWriteForConnection(_connection,token:_token);
+        try { _transaction = _connection.BeginTransaction(); }
+        catch { admission.Dispose(); throw; }
+        _writeAdmission=admission;
         _upsert.Transaction = _transaction;
+    }
+
+    private void ReleaseTransaction()
+    {
+        try { _transaction!.Dispose(); }
+        finally
+        {
+            _transaction=null;
+            _upsert.Transaction=null;
+            _pendingWrites=0;
+            _writeAdmission?.Dispose();
+            _writeAdmission=null;
+        }
     }
 
     private void ThrowIfDisposed()

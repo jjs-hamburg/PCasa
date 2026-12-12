@@ -257,6 +257,8 @@ public partial class MainWindow
         OriginalFileMutationReceipts.MetadataHashProof proof)
     {
         var after=new FileInfo(request.Path);
+        _=after.Length; // load source stamps before the catalog admission
+        using var admission=_database.EnterCatalogWrite();
         using var db=_database.OpenConnection();using var tx=db.BeginTransaction();
         using var cmd=db.CreateCommand();cmd.Transaction=tx;
         cmd.CommandText="""

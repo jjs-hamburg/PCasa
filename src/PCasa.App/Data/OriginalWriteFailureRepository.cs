@@ -16,8 +16,9 @@ public sealed class OriginalWriteFailureRepository
     public OriginalWriteFailureRepository(LocalDatabase database)
     {
         this.database = database;
-        using var connection = database.OpenConnection();
-        EnsureSchema(connection); // one migration on service creation, never per photo
+        using (var admission = database.EnterCatalogWrite())
+        using (var connection = database.OpenConnection())
+            EnsureSchema(connection); // one migration on service creation, never per photo
         RetryNewlySupportedTagFormats();
         ParkUnsupportedPendingTags();
     }
@@ -84,6 +85,7 @@ public sealed class OriginalWriteFailureRepository
     public int RecordFailure(string kind, string packageKey, long imageId, Exception exception,
         bool permanent = false)
     {
+        using var admission = database.EnterCatalogWrite();
         using var db = database.OpenConnection();
         using var cmd = db.CreateCommand();
         cmd.CommandText = """
@@ -121,6 +123,7 @@ public sealed class OriginalWriteFailureRepository
     // suffix assumption. Other failure records and discarded edits stay put.
     public int RetryLegacyJpegSignatureFailures()
     {
+        using var admission = database.EnterCatalogWrite();
         using var db=database.OpenConnection();using var tx=db.BeginTransaction();
         using var cmd=db.CreateCommand();cmd.Transaction=tx;
         cmd.CommandText="INSERT OR IGNORE INTO catalog_migrations(migration_key) VALUES('alpha91-jpeg-signature-retry')";
@@ -138,6 +141,7 @@ public sealed class OriginalWriteFailureRepository
     // do not reopen the original or repeatedly schedule a hopeless retry.
     private void RetryNewlySupportedTagFormats()
     {
+        using var admission = database.EnterCatalogWrite();
         using var db=database.OpenConnection();using var tx=db.BeginTransaction();
         using var cmd=db.CreateCommand();cmd.Transaction=tx;
         cmd.CommandText="INSERT OR IGNORE INTO catalog_migrations(migration_key) VALUES('alpha102-gif-png-tag-retry')";
@@ -154,6 +158,7 @@ public sealed class OriginalWriteFailureRepository
 
     public int ParkUnsupportedPendingTags()
     {
+        using var admission = database.EnterCatalogWrite();
         using var db=database.OpenConnection();using var cmd=db.CreateCommand();
         cmd.CommandText="""
             INSERT INTO original_write_failures(kind,image_id,package_key,file_path,
@@ -193,6 +198,7 @@ public sealed class OriginalWriteFailureRepository
 
     public void Clear(string kind, long imageId)
     {
+        using var admission = database.EnterCatalogWrite();
         using var db = database.OpenConnection();
         using var cmd = db.CreateCommand();
         cmd.CommandText = """
@@ -211,6 +217,7 @@ public sealed class OriginalWriteFailureRepository
         CancellationToken token = default, string? acceptedBeforeUtc = null)
     {
         if (imageIds.Count == 0) return;
+        using var admission = database.EnterCatalogWrite(manual:true, token:token);
         using var db = database.OpenConnection();
         using var tx = db.BeginTransaction();
         foreach (var batch in imageIds.Distinct().Chunk(400))
@@ -238,6 +245,7 @@ public sealed class OriginalWriteFailureRepository
     // already failed. It must never clear the newer package's error.
     public void ClearIfOwned(string kind, long imageId, string packageKey)
     {
+        using var admission = database.EnterCatalogWrite();
         using var db = database.OpenConnection();
         using var cmd = db.CreateCommand();
         cmd.CommandText = """

@@ -57,6 +57,7 @@ public sealed class ImageCatalogRepository
     public void BeginRelocationIntent(string operationId, long imageId,
         string sourcePath, string destinationPath, long targetRootId)
     {
+        using var admission=_database.EnterCatalogWrite(manual:true);
         using var connection = _database.OpenConnection();
         using var command = connection.CreateCommand();
         command.CommandText = """
@@ -204,6 +205,7 @@ public sealed class ImageCatalogRepository
 
     private void ClearRelocationIntent(string operationId)
     {
+        using var admission=_database.EnterCatalogWrite();
         using var connection = _database.OpenConnection();
         using var command = connection.CreateCommand();
         command.CommandText =
@@ -399,6 +401,7 @@ public sealed class CatalogScanSession : IDisposable
     private readonly SqliteCommand _updateCreatedUtc;
     private readonly SqliteCommand _upsert;
     private SqliteTransaction? _transaction;
+    private IDisposable? _writeAdmission;
     private int _pendingWrites;
     private bool _disposed;
     private readonly string? _sourcePath;
@@ -966,9 +969,12 @@ public sealed class CatalogScanSession : IDisposable
             return;
         }
 
-        _transaction.Rollback();
-        _transaction.Dispose();
-        ClearTransactionState();
+        try { _transaction.Rollback(); }
+        finally
+        {
+            try { _transaction.Dispose(); }
+            finally { ClearTransactionState(); }
+        }
     }
 
     private void EnsureTransaction()
@@ -978,7 +984,12 @@ public sealed class CatalogScanSession : IDisposable
             return;
         }
 
-        _transaction = _connection.BeginTransaction();
+        // A session owns only the current transaction's lease; read-only
+        // directory lookups and original decoding never acquire it.
+        var admission=LocalDatabase.EnterCatalogWriteForConnection(_connection,token:_cancellationToken);
+        try { _transaction = _connection.BeginTransaction(); }
+        catch { admission.Dispose(); throw; }
+        _writeAdmission=admission;
         _selectState.Transaction = _transaction;
         _selectPhotoFolder.Transaction = _transaction;
         _upsertPhotoFolder.Transaction = _transaction;
@@ -1038,8 +1049,8 @@ public sealed class CatalogScanSession : IDisposable
         }
         finally
         {
-            _transaction.Dispose();
-            ClearTransactionState();
+            try { _transaction.Dispose(); }
+            finally { ClearTransactionState(); }
         }
     }
 
@@ -1053,6 +1064,8 @@ public sealed class CatalogScanSession : IDisposable
         _updateCreatedUtc.Transaction = null;
         _upsert.Transaction = null;
         _pendingWrites = 0;
+        _writeAdmission?.Dispose();
+        _writeAdmission=null;
     }
 
     private void ThrowIfDisposed()

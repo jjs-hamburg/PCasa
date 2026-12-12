@@ -1,0 +1,38 @@
+# Stufe 1 – SQLite-Schreibzugriffe (Alpha.162)
+
+## Basis und Regel
+
+Statische Inventur aller 281 C#-Quelldateien unter src/ auf Transaktionsbeginn, SQL-Schreibaufrufe und ausgewählte Aufrufstellen, Basis Alpha.161 (b26945ff49e363e47d3077112ad074dfc1486923). Das ist keine dynamische Vollständigkeitsgarantie. Keine Änderung des SQLite-Schemas, keine Neuerfassung des Katalogs.
+
+Die führende Schreibzulassung ist LocalDatabase.EnterCatalogWrite: ein Gate je Datenbankpfad, manuelle Zulassung vor Hintergrundzulassung. Sitzungen mit bereits geöffneter Verbindung benutzen dasselbe Gate über EnterCatalogWriteForConnection. Gate erst vor dem Transaktionsbeginn, nach Commit/Rollback freigeben, niemals über Netzlaufwerkszugriffe, ExifTool oder Bilddekodierung halten. Bestehende SourceFileLocks und CacheLock behalten ihren fachlichen Schutz; Reihenfolge: Quell-/Cache-Schutz vor Schreibzulassung vor SQLite-Transaktion. Keine zweite Zulassung in SQL-Hilfsroutinen, die bereits eine Transaktion des Aufrufers erhalten. Lesesnapshots und TEMP-Tabellen benötigen keine Katalog-Schreibzulassung. Scheduler-Zustandslock nicht beim Warten auf Schreibzulassung halten.
+
+## Inventur und Umstellung
+
+| Bereich / Verantwortung | Stand Alpha.162 |
+| --- | --- |
+| LocalDatabase / CatalogWriteGate | Identische pfadbezogene Zulassung auch für bereits geöffnete Katalogverbindungen; Schema-Initialisierung separat. |
+| ImageCatalogRepository / CatalogScanSession | Transaktionslebensdauer einschließlich Rollback an Gate gebunden; Verschiebungsintents zugelassen. |
+| BrowseCacheRepository / BrowseCacheWriteSession | Gate für Indexmutationen und Batches; vorbereitete Pack-Anhänge vor dem SQLite-Commit. |
+| BrowseThumbnailProfileRepository | Profiländerung zugelassen. |
+| FolderRepository | Quellen, Pausierungen, Import-/Review-Cursor, Scan-Epochen und Ausschlussentscheidungen zugelassen; bestehende automatische Paketannahme und Quittierung unverändert. |
+| FolderManagerSelectionService | Auswahl, Ausschluss und Bereinigung mit bestehendem CacheLock und Gate. |
+| CatalogInventoryCheck | Kurze Frontier-Transaktionen bereits mit Gate; unverändert. |
+| CatalogRenameService | Intents, Quelleninvalidierung und Pfad-Rebase zugelassen. |
+| CatalogRemovalService | Kataloglöschung, Wartungsquittierung und kurze Packindex-Commits zugelassen; TEMP-Vorbereitung und physische Bereinigung getrennt. |
+| DurableGalleryTransferJournal | Transfer-Quittierungen und Relocation-Intents zugelassen. Konstruktor-DDL separat prüfen. |
+| DurablePackageJournal | Zustandswechsel, Retry, Cursor, Löschung und Migration zugelassen; UpdateActivePayload als gemeinsamer Rezept-Publikationspfad. |
+| PCasaScheduler / SchedulerTaskOrderStore | Pause und Löschannahme ohne SQLite-Wartezeit im Zustandslock; bestehende Placement-Zulassung erhalten. Löschreservierung ist keine neue Auftragsidentität. |
+| OriginalWriteFailureRepository | Fehlerledger, Löschung und bestehende Migrationen zugelassen. |
+| TagCatalogOperations | Schreibabsicht, Unsicherheitsmarkierung und finale Bestätigung zugelassen; Originalzugriff bleibt außerhalb. |
+| GpsCatalogOperations / FilenameCaptureDateWriter / explizite Datumsfelder | Finale revisionsgeschützte Metadatenpublikation zugelassen; native Bearbeitung davor. |
+| PersonContactStore / PersonRegister / PersonTagOperations | Kurze Katalogmutationen zugelassen; Benachrichtigung nach Transaktionsabschluss. |
+| FaceCatalogRepository / FacePersonOperations / FaceRegrouping | Bereits vorhandene Schreibzulassung und Vergleichslogik erhalten. |
+| MetadataCatalogRevision / ContentHashService / OriginalFileMutationReceipts / FaceReconciliation / FaceVectorGrouping / GalleryProjectionStore | Transaktionsinterne Helfer: kein zweiter Gate-Erwerb. |
+| WPF-Bildpublikation / Rotation | Gemeinsamer Rezept-Publikationspfad statt doppelter SQL-Updates. |
+| DatabaseMaintenance / LocalDatabase.Initialize | Sonderlebenszyklus (Start, exklusive Wartung, Wiederherstellung): nicht blind durch zusätzliche Transaktionsleases über Datei-I/O sperren. |
+
+## Nachweise und noch offene Freigabe
+
+Regression SharedWriteAdmission: dieselbe Katalogdatei über zwei LocalDatabase-Instanzen, blockierter Journal-Schreiber bei offenem Scan-Batch, paralleles Lesen, Freigabe nach Rollback, Abbruch beim Warten, nachfolgender Commit. Bestehende Regression PromotionCompletionAdmission und weitere Scheduler-/Katalogtests bleiben erhalten.
+
+Vor Abschluss der Stufe 1 noch prüfen: synchrone dauerhafte Auftragsannahme aus WPF (unter Erhalt der Annahmeidentität und LIFO-Reihenfolge), weitere UI-Aufrufstellen, Lebenszyklus von Initialisierung/Wartung/Restore und die Verzeichnisbereinigung PruneMissingCreatedDirectories, deren Existenzprüfung noch innerhalb der Transaktion liegt. Keine Abschwächung dieser Existenzprüfung auf Verdacht. Die statische Inventur ersetzt weder Build noch Laufzeittests; Praxistest mit großer Datenbank und konkurrierender Gesichtszuordnung/Import/TM-Aktion erforderlich. Stufe 2 beginnt erst nach Freigabe von Stufe 1.

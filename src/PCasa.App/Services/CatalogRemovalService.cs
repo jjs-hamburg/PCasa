@@ -53,6 +53,7 @@ public sealed class CatalogRemovalService
     {
         lock (CacheLock)
         {
+            using var admission = _database.EnterCatalogWrite(manual:true);
             using var db = _database.OpenConnection();
             using var transaction = db.BeginTransaction();
             int removed;
@@ -114,6 +115,7 @@ public sealed class CatalogRemovalService
     {
         lock (CacheLock)
         {
+            using var admission = _database.EnterCatalogWrite(manual:true);
             using var connection = _database.OpenConnection();
             using var transaction = connection.BeginTransaction();
             // Do not cascade away the catalog identity of an unfinished
@@ -199,6 +201,7 @@ public sealed class CatalogRemovalService
             {
                 // A delete/add occurring during cleanup sets a newer request.
                 // Never acknowledge work belonging to that newer generation.
+                using var admission = _database.EnterCatalogWrite(token:cancellationToken);
                 using var done = connection.CreateCommand();
                 done.CommandText = """
                     UPDATE cache_maintenance SET cleanup_pending = 0
@@ -342,6 +345,7 @@ public sealed class CatalogRemovalService
             progress?.Report("Bildkatalog bereinigen …");
             var legacyPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             int removed;
+            using (var admission = _database.EnterCatalogWrite(manual:removeRoot || requireExcludedPath is not null, token:cancellationToken))
             using (var transaction = reconciliationConnection.BeginTransaction())
             {
                 var connection = reconciliationConnection;
@@ -492,6 +496,7 @@ public sealed class CatalogRemovalService
             }
 
             // Never compact multi-megabyte pack files while holding CacheLock.
+            using (var admission = _database.EnterCatalogWrite())
             using (var db = _database.OpenConnection())
             using (var schedule = db.CreateCommand())
             {
@@ -618,6 +623,7 @@ public sealed class CatalogRemovalService
                     cancellationToken.ThrowIfCancellationRequested();
                     lock (CacheLock)
                     {
+                        using var admission = _database.EnterCatalogWrite(token:cancellationToken);
                         using var transaction = connection.BeginTransaction();
                         using var update = connection.CreateCommand();
                         update.Transaction = transaction;

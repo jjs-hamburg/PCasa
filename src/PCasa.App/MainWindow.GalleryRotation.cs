@@ -152,16 +152,7 @@ public partial class MainWindow
                     recipe.Prepared[index] = prepared;
                     // The immutable acceptance identity and cursor remain the
                     // same. Record the absolute target BEFORE touching pixels.
-                    using var db = _database.OpenConnection();
-                    using var cmd = db.CreateCommand();
-                    cmd.CommandText = """
-                        UPDATE scheduler_packages SET payload_json=$payload
-                         WHERE package_key=$key AND state IN ('queued','running','paused','deferred');
-                        """;
-                    cmd.Parameters.AddWithValue("$payload", JsonSerializer.Serialize(recipe));
-                    cmd.Parameters.AddWithValue("$key", key);
-                    if (cmd.ExecuteNonQuery() != 1)
-                        throw new IOException("Rotation intent could not be recorded.");
+                    PersistWriteRecipe(key,recipe);
                 }
                 var prepared = recipe.Prepared[index];
                 if (prepared is null)

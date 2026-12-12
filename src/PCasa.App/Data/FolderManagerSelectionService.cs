@@ -101,6 +101,7 @@ public sealed class FolderManagerSelectionService
         lock (CatalogRemovalService.CacheLock)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            using var admission = _database.EnterCatalogWrite(manual:true, token:cancellationToken);
             using var connection = _database.OpenConnection();
             using var transaction = connection.BeginTransaction();
             var existing = new Dictionary<string, (long Id, string Canonical)>(
@@ -411,6 +412,7 @@ public sealed class FolderManagerSelectionService
         lock (CatalogRemovalService.CacheLock)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            using var admission = _database.EnterCatalogWrite(manual:true, token:cancellationToken);
             using var connection = _database.OpenConnection();
             using var transaction = connection.BeginTransaction();
             string rootPath;
@@ -478,6 +480,7 @@ public sealed class FolderManagerSelectionService
         lock (CatalogRemovalService.CacheLock)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            using var admission = _database.EnterCatalogWrite(manual:false, token:cancellationToken);
             using var connection = _database.OpenConnection();
             using var transaction = connection.BeginTransaction();
             var roots = new List<(long Id, string Local, string Canonical)>();

@@ -80,6 +80,8 @@ public sealed class DurableGalleryTransferJournal
     public GalleryTransferReceipt Prepare(string key, int ordinal,
         GalleryTransferReceipt proposed)
     {
+        // Receipt publication shares the catalog's transaction admission.
+        using (var admission = _database.EnterCatalogWrite())
         using (var db = _database.OpenConnection())
         using (var cmd = db.CreateCommand())
         {
@@ -120,6 +122,7 @@ public sealed class DurableGalleryTransferJournal
 
     public void Advance(string key, int ordinal, string from, string to)
     {
+        using var admission = _database.EnterCatalogWrite();
         using var db = _database.OpenConnection();
         using var cmd = db.CreateCommand();
         cmd.CommandText = """
@@ -140,6 +143,7 @@ public sealed class DurableGalleryTransferJournal
     // no filesystem deletion is performed here.
     public void SkipExecuting(string key, int ordinal, string? relocationId)
     {
+        using var admission = _database.EnterCatalogWrite();
         using var db = _database.OpenConnection();
         using var tx = db.BeginTransaction();
         using var cmd = db.CreateCommand();
@@ -202,6 +206,7 @@ public sealed class DurableGalleryTransferJournal
     // is preserved for catalog recovery, not for replaying a user action.
     public void PruneDirectCompleted(string key)
     {
+        using var admission = _database.EnterCatalogWrite();
         using var db = _database.OpenConnection();
         using var cmd = db.CreateCommand();
         cmd.CommandText = """
@@ -214,6 +219,7 @@ public sealed class DurableGalleryTransferJournal
 
     public void PruneCompleted()
     {
+        using var admission = _database.EnterCatalogWrite();
         using var db = _database.OpenConnection();
         using var cmd = db.CreateCommand();
         cmd.CommandText = """
@@ -243,6 +249,7 @@ public sealed class DurableGalleryTransferJournal
     {
         if (!item.Move || item.SourceImageId is not long imageId ||
             item.RelocationId is not string intentId) return;
+        using var admission = _database.EnterCatalogWrite();
         using var db = _database.OpenConnection();
         using (var cmd = db.CreateCommand())
         {

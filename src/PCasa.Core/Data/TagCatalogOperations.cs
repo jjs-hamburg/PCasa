@@ -273,6 +273,8 @@ public class TagCatalogOperations
         // for a known metadata-only edit, the changed byte size. This keeps
         // the EXISTING EXIF and thumbnail cache valid without starting a
         // redundant NAS decode/pack rebuild on a watcher notification.
+        // The native edit has completed; never cancel its catalog receipt.
+        using var admission=_database.EnterCatalogWrite();
         using var transaction = db.BeginTransaction();
         if (metadataOnly)
         {
@@ -320,12 +322,14 @@ public class TagCatalogOperations
         long ImageId, IReadOnlyList<(string Tag, bool Remove)> Edits)> editsByImage,
         string? ownerKey = null, IReadOnlyCollection<string>? personTags = null)
     {
+        using var admission=_database.EnterCatalogWrite(manual:true);
         using var db = _database.OpenConnection();
         using var tx = db.BeginTransaction();
         var affected=new HashSet<long>();
         var count = QueueTagEdits(db,tx,editsByImage,ownerKey,personTags,manualFaces:affected);
         if(affected.Count>0)FaceRegrouping.InvalidateSuggestions(db,tx);
         tx.Commit();
+        admission.Dispose();
         if(affected.Count>0)_database.NotifyFaceMembershipCommitted(affected.ToArray());
         return count;
     }
@@ -628,6 +632,7 @@ public class TagCatalogOperations
                 // A native write can change the original before an error
                 // or interruption is reported. Until its receipt commits,
                 // do not claim a known pre-write baseline for cancellation.
+                using (var admission=_database.EnterCatalogWrite(token:token))
                 using (var uncertain = db.CreateCommand())
                 {
                     uncertain.CommandText =
@@ -654,6 +659,7 @@ public class TagCatalogOperations
             var after = new FileInfo(path);
             var newSize = after.Length;
             var newTicks = after.LastWriteTimeUtc.Ticks;
+            using var admission=_database.EnterCatalogWrite();
             using var tx = db.BeginTransaction();
             // Preserve the optimistic projection: newer edits may have landed
             // while the source write was in progress.
@@ -767,6 +773,7 @@ public class TagCatalogOperations
             var snapshot = writer.ReadSnapshot(path, token);
             var originalKeywords = string.Join("\n",
                 snapshot.Combined.Distinct(StringComparer.OrdinalIgnoreCase));
+            using var admission=_database.EnterCatalogWrite(manual:true,token:token);
             using var tx = db.BeginTransaction();
             var current = new List<(string Tag,long Revision)>();
             using (var cmd = db.CreateCommand())
@@ -945,6 +952,7 @@ public class TagCatalogOperations
                 // an image since the earlier metadata read.
                 lock (CatalogRemovalService.CacheLock)
                 {
+                using var admission=_database.EnterCatalogWrite(token:cancellationToken);
                 using var db = _database.OpenConnection();
                 using var tx = db.BeginTransaction();
                 using var cmd = db.CreateCommand();

@@ -63,6 +63,7 @@ public sealed class PersonRegister(LocalDatabase database)
         if(link.Provider is not ("carddav" or "gedcom")||
             string.IsNullOrWhiteSpace(link.SourceKey)||string.IsNullOrWhiteSpace(link.ExternalId))
             throw new ArgumentException("Invalid person link.");
+        using var admission=database.EnterCatalogWrite(manual:true,token:token);
         using var db=database.OpenConnection();
         using var tx=db.BeginTransaction();
         using var cmd=db.CreateCommand();cmd.Transaction=tx;
@@ -94,6 +95,7 @@ public sealed class PersonRegister(LocalDatabase database)
     public void RemoveLink(long id,Link link,CancellationToken token=default)
     {
         token.ThrowIfCancellationRequested();
+        using var admission=database.EnterCatalogWrite(manual:true,token:token);
         using var db=database.OpenConnection();
         using var cmd=db.CreateCommand();
         cmd.CommandText="DELETE FROM face_external_links WHERE person_id=$id AND provider=$provider AND source_key=$source AND external_id=$external";
@@ -193,6 +195,7 @@ public sealed class PersonRegister(LocalDatabase database)
 
     public bool SetPortrait(long id,long imageId,CancellationToken token=default)
     {
+        using var admission=database.EnterCatalogWrite(manual:true,token:token);
         using var db=database.OpenConnection();using var tx=db.BeginTransaction();
         if(!TaggedPersonImages(db,tx,id,token).Contains(imageId))return false;
         using var cmd=db.CreateCommand();cmd.Transaction=tx;

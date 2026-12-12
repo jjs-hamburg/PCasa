@@ -1,4 +1,4 @@
-# Konsolidierung ab Alpha.154 (Stand Alpha.161)
+# Konsolidierung ab Alpha.154 (Stand Alpha.162)
 
 Eine Verantwortung, eine führende Implementierung, ein verbindliches Regelwerk. Kein neuer globaler Lock, kein universeller Dienst.
 
@@ -35,3 +35,15 @@ Manuelle Auftragsidentitäten, Schreibfehler, MPF-Schutz, Transaktions-/Generati
 ## Weiterer Inventur- und Konsolidierungsumfang
 
 Direkter gegenüber abgesichertem Metadaten-Schreibpfad (Entscheidung zentralisiert, Format- und Leistungs-/Sicherheitsvergleich noch offen), weitere Katalogpublikationen, vollständige Inventur übriger SQLite-Schreibtransaktionen (inkl. Scheduler-Journal und UI-Schreibpfade), übrige Dateizugriffe und Cache-Entscheidungen, GUI-Auswahl/Befehle/Filter/Vorschauen sowie Personen-/Gesichtsdienste. Alte Implementierungen erst nach nachgewiesener Aufruf- und Testabdeckung entfernen. Dieser Stand umfasst sechs abgrenzbare Konsolidierungsstufen, keine vollständige Refaktorierung der Anwendung.
+
+## Verbindlicher Konsolidierungsfahrplan
+
+1. SQLite-Schreibzugriffe (Alpha.162: Inventur und erste durchgängige Umstellung; Prüfung der restlichen Sonderpfade und Praxistest offen).
+2. Dateilese-, Schreib- und Kopiervorgänge.
+3. Cache- und Invalidierungsmechanismen.
+4. Auftragserzeuger und Scheduler.
+5. Fachliche Dienste.
+6. GUI-Funktionen.
+7. Nachweislich redundante Altimplementierungen entfernen.
+
+Die Stufen werden nacheinander bearbeitet. Pro Stufe: Quellcode-Inventur, Verantwortlichkeit, Umstellung, Regressionstests, dokumentierte Ausnahmen und Praxistest vor dem Übergang zur nächsten Stufe. Die SQLite-Inventur ist in [sqlite-write-inventory.md](sqlite-write-inventory.md) dokumentiert. Keine Änderung der Auftragsidentität, keine neue Scheduler-Warteschlange und kein Katalogneuaufbau in Alpha.162.

@@ -83,6 +83,7 @@ internal static class Program
         Run("Cyclic durable retry resumes saved cursor in the same app session", DeferredManualRetryWithinSameSession, failures);
         Run("Unclassified durable failure parks one exact recipe until explicit retry", PermanentDurableFailureWaitsForExplicitRetry, failures);
         Run("Ordinary completion needs no database writer; real promotion restores its rank without blocking scheduler state", PromotionCompletionAdmission, failures);
+        Run("Catalog transactions and journal share admission across repository instances; rollback releases it", SharedWriteAdmission, failures);
         Run("NAS source failure is probed once for many folders and files", OfflineSourceGateCoalescesQueries, failures);
         Run("Legacy V1 recovery migrates without losing P0 or pending image tags", LegacyTagRecoveryMigrationPreservesIntents, failures);
         Run("Recovered P0 packages resume newest-first including manual NAS scans", RecoveredManualScanPrecedesOlderTags, failures);
@@ -806,6 +807,72 @@ internal static class Program
                 await Task.Delay(20);
             if(journal.Pending().Any(row=>row.Key==key)||first!=1||second!=2)
                 throw new Exception("Retry lost the accepted cursor or duplicated execution.");
+        }
+        Check().GetAwaiter().GetResult();
+    }
+
+    private static void SharedWriteAdmission()
+    {
+        static async Task Check()
+        {
+            using var sandbox=new Sandbox();
+            var (db,root,_)=sandbox.Prepare();
+            var reopened=new LocalDatabase(db.DatabasePath);
+            var journal=new DurablePackageJournal(reopened);
+            const string key="test:write-admission";
+            journal.Put(key,"test","{}",SchedulerPriority.Background,SchedulerWorkKind.Catalog);
+            var path=Path.Combine(sandbox.Images,"Admission");
+            using var session=new ImageCatalogRepository(db).CreateScanSession();
+            session.GetOrCreatePhotoFolder(root.Id,path,path,"Admission");
+            var started=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var writer=Task.Run(()=>
+            {
+                started.SetResult(true);
+                journal.SetState(key,"running",1);
+            });
+            try
+            {
+                await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                if(await Task.WhenAny(writer,Task.Delay(150))==writer)
+                    throw new Exception("Journal bypassed the active catalog transaction.");
+                var snapshot=await Task.Run(()=>journal.Pending().Single(r=>r.Key==key))
+                    .WaitAsync(TimeSpan.FromSeconds(5));
+                if(snapshot.CompletedSteps!=0)
+                    throw new Exception("A reader observed the uncommitted journal step.");
+            }
+            finally { session.RollbackPending(); }
+            await writer.WaitAsync(TimeSpan.FromSeconds(5));
+            if(journal.Pending().Single(r=>r.Key==key).CompletedSteps!=1)
+                throw new Exception("Journal could not commit after catalog rollback.");
+
+            // Cancellation while waiting for admission must not leak a lease.
+            using var cancellation=new CancellationTokenSource();
+            Task blocked;
+            using(db.EnterCatalogWrite())
+            {
+                var entered=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                blocked=Task.Run(()=>
+                {
+                    using var pending=new ImageCatalogRepository(reopened)
+                        .CreateScanSession(cancellationToken:cancellation.Token);
+                    entered.SetResult(true);
+                    pending.GetOrCreatePhotoFolder(root.Id,path,path,"Admission");
+                });
+                await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                cancellation.Cancel();
+                try
+                {
+                    await blocked.WaitAsync(TimeSpan.FromSeconds(5));
+                    throw new Exception("Canceled writer entered the catalog.");
+                }
+                catch(OperationCanceledException) { }
+            }
+            await Task.Run(()=>
+            {
+                using var pending=new ImageCatalogRepository(reopened).CreateScanSession();
+                pending.GetOrCreatePhotoFolder(root.Id,path,path,"Admission");
+                pending.FlushPending();
+            }).WaitAsync(TimeSpan.FromSeconds(5));
         }
         Check().GetAwaiter().GetResult();
     }

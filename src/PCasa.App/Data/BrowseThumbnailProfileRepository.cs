@@ -36,6 +36,7 @@ public sealed class BrowseThumbnailProfileRepository
         var profile = BrowseThumbnailProfile.Normalize(tiers);
         var csv = string.Join(',', profile.Tiers);
 
+        using var admission=_database.EnterCatalogWrite(manual:true);
         using var connection = _database.OpenConnection();
         using var transaction = connection.BeginTransaction();
         using var previous = connection.CreateCommand();

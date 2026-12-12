@@ -60,6 +60,7 @@ public sealed class DurablePackageJournal
 
     private void InitializeSchema()
     {
+        using var admission=_database.EnterCatalogWrite();
         using var db = _database.OpenConnection();
         using var cmd = db.CreateCommand();
         cmd.CommandText = """
@@ -146,6 +147,7 @@ public sealed class DurablePackageJournal
     // older libraries. Only legacy intermediate user ranks are migrated.
     public void NormalizeLegacyJobPriorities()
     {
+        using var admission=_database.EnterCatalogWrite();
         using var db = _database.OpenConnection();
         using var cmd = db.CreateCommand();
         cmd.CommandText = """
@@ -426,6 +428,7 @@ public sealed class DurablePackageJournal
         cmd.ExecuteNonQuery();
         FaceRegrouping.InvalidateSuggestions(db,tx);
         token.ThrowIfCancellationRequested();tx.Commit();
+        admission.Dispose();
         _database.NotifyFaceMembershipCommitted(people.ToArray());
         return true;
     }
@@ -457,8 +460,26 @@ public sealed class DurablePackageJournal
         return rows;
     }
 
+    // The durable journal is the only owner of recipe payload writes.
+    // Preparation and candidate hashes must commit before native mutation.
+    public void UpdateActivePayload(string key,string payload)
+    {
+        using var admission=_database.EnterCatalogWrite();
+        using var db=_database.OpenConnection();
+        using var cmd=db.CreateCommand();
+        cmd.CommandText="""
+            UPDATE scheduler_packages SET payload_json=$payload
+            WHERE package_key=$key AND state IN ('queued','running','paused','deferred');
+            """;
+        cmd.Parameters.AddWithValue("$payload",payload);
+        cmd.Parameters.AddWithValue("$key",key);
+        if(cmd.ExecuteNonQuery()!=1)
+            throw new IOException("Write intent could not be recorded.");
+    }
+
     public bool Cancel(string key)
     {
+        using var admission=_database.EnterCatalogWrite(manual:true);
         using var db = _database.OpenConnection();
         using var cmd = db.CreateCommand();
         cmd.CommandText = """
@@ -477,6 +498,7 @@ public sealed class DurablePackageJournal
     // The projection, pending intents and terminal job state commit together.
     public bool CancelOwnedTagEdits(string key)
     {
+        using var admission=_database.EnterCatalogWrite(manual:true);
         using var db = _database.OpenConnection();
         using var tx = db.BeginTransaction();
         using (var job = db.CreateCommand())
@@ -568,6 +590,7 @@ public sealed class DurablePackageJournal
     // cancellation. No recovery controller may reactivate this state.
     public bool Pause(string key)
     {
+        using var admission=_database.EnterCatalogWrite(manual:true);
         using var db = _database.OpenConnection();
         using var cmd = db.CreateCommand();
         cmd.CommandText = """
@@ -587,6 +610,7 @@ public sealed class DurablePackageJournal
     private const string LegacyTransferSafetyHold="gallery-transfer-alpha133-safety-hold";
     public int HoldLegacyGalleryTransfersOnce()
     {
+        using var admission=_database.EnterCatalogWrite();
         using var db=_database.OpenConnection();
         using var tx=db.BeginTransaction();
         using var cmd=db.CreateCommand();
@@ -612,6 +636,7 @@ public sealed class DurablePackageJournal
     // Recovery preserves the original key, queue position, recipe and cursor.
     public void ReleaseStartupPauses()
     {
+        using var admission=_database.EnterCatalogWrite();
         using var db = _database.OpenConnection();
         using var cmd = db.CreateCommand();
         cmd.CommandText = """
@@ -628,6 +653,7 @@ public sealed class DurablePackageJournal
 
     public DurablePackageRecord? ResumePaused(string key)
     {
+        using var admission=_database.EnterCatalogWrite(manual:true);
         using var db = _database.OpenConnection();
         using var cmd = db.CreateCommand();
         cmd.CommandText = """
@@ -643,6 +669,7 @@ public sealed class DurablePackageJournal
 
     public DurablePackageRecord? RestartDeferred(string key)
     {
+        using var admission=_database.EnterCatalogWrite();
         using var db = _database.OpenConnection();
         using var cmd = db.CreateCommand();
         cmd.CommandText = """
@@ -667,6 +694,7 @@ public sealed class DurablePackageJournal
     // The same migration is safe to invoke on every startup.
     public int RetireLegacyTransferReconciliationPackages()
     {
+        using var admission=_database.EnterCatalogWrite();
         using var db = _database.OpenConnection();
         using var cmd = db.CreateCommand();
         cmd.CommandText = """
@@ -699,6 +727,7 @@ public sealed class DurablePackageJournal
     // confirmed file write is invented or removed by this migration.
     public int UpgradeLegacyTagRecovery()
     {
+        using var admission=_database.EnterCatalogWrite();
         using var db = _database.OpenConnection();
         using var transaction = db.BeginTransaction();
         var legacy = new List<(string Key, string Payload, int Cursor)>();
@@ -844,6 +873,7 @@ public sealed class DurablePackageJournal
     public void Defer(string key, int completed, string error,
         TimeSpan? firstAttemptDelay = null, bool manualOnly = false)
     {
+        using var admission=_database.EnterCatalogWrite();
         using var db = _database.OpenConnection();
         using var tx = db.BeginTransaction();
         long attempts;
@@ -913,6 +943,7 @@ public sealed class DurablePackageJournal
     // two racing observations or restarts from scheduling duplicate writers.
     public DurablePackageRecord? ActivateDueDeferred(string key)
     {
+        using var admission=_database.EnterCatalogWrite();
         using var db = _database.OpenConnection();
         using var command = db.CreateCommand();
         command.CommandText = """
@@ -931,6 +962,7 @@ public sealed class DurablePackageJournal
     public void SetState(string key, string state, int? completed = null,
         string? error = null)
     {
+        using var admission=_database.EnterCatalogWrite();
         using var db = _database.OpenConnection();
         using var cmd = db.CreateCommand();
         cmd.CommandText = """

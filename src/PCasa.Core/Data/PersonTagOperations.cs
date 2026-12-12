@@ -22,6 +22,7 @@ public sealed class PersonTagOperations(LocalDatabase database)
 
     public void Set(string tag,bool enabled)
     {
+        using var admission=database.EnterCatalogWrite(manual:true);
         using var db=database.OpenConnection();
         using var tx=db.BeginTransaction();
         Set(db,tx,tag,enabled);
@@ -30,6 +31,7 @@ public sealed class PersonTagOperations(LocalDatabase database)
         cmd.Parameters.AddWithValue("$key",tag.Trim().ToUpperInvariant());
         var id=cmd.ExecuteScalar();
         tx.Commit();
+        admission.Dispose();
         if(id is long person)database.NotifyFaceMembershipCommitted(new[]{person});
     }
 

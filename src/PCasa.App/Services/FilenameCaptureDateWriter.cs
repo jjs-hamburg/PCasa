@@ -103,6 +103,8 @@ public sealed class FilenameCaptureDateWriter(LocalDatabase database, UndoOption
             dates.CreateDate != current.CreateDate || dates.ModifyDate != current.ModifyDate ||
             after.LastWriteTimeUtc.Ticks != indexedTicks)
             throw new IOException("Gespeichertes Aufnahmedatum konnte nicht bestätigt werden: " + path);
+        _ = after.Length;
+        using var admission=database.EnterCatalogWrite();
         using var tx = db.BeginTransaction();
         if(!MetadataCatalogRevision.TryAdvanceStamp(db,tx,imageId,path,indexedSize,indexedTicks,after))
             throw new IOException("Bildkatalog wurde gleichzeitig verändert.");

@@ -20,6 +20,7 @@ public sealed class CatalogRenameService(LocalDatabase database)
     // source generation while Windows is renaming the tree.
     public void InvalidateScans(string sourceDirectory)
     {
+        using var admission = database.EnterCatalogWrite(manual:true);
         using var connection = database.OpenConnection();
         using var tx = connection.BeginTransaction();
         using var read = connection.CreateCommand();
@@ -63,6 +64,7 @@ public sealed class CatalogRenameService(LocalDatabase database)
     {
         InvalidateScans(source);
         if(operationId.StartsWith("folder:move:",StringComparison.Ordinal))InvalidateScans(target);
+        using var admission = database.EnterCatalogWrite(manual:true);
         using var db = database.OpenConnection();
         using var command = db.CreateCommand();
         command.CommandText = """
@@ -179,6 +181,7 @@ public sealed class CatalogRenameService(LocalDatabase database)
 
     public void CompleteDirectoryRename(string operationId)
     {
+        using var admission = database.EnterCatalogWrite(manual:true);
         using var db = database.OpenConnection();
         using var command = db.CreateCommand();
         command.CommandText = """
@@ -193,6 +196,7 @@ public sealed class CatalogRenameService(LocalDatabase database)
 
     public void AbortDirectoryRename(string operationId)
     {
+        using var admission = database.EnterCatalogWrite(manual:true);
         using var db = database.OpenConnection();
         using var command = db.CreateCommand();
         command.CommandText = """
@@ -207,6 +211,7 @@ public sealed class CatalogRenameService(LocalDatabase database)
         string canonicalSource, string canonicalTarget,
         string? operationId = null,long? targetRootId=null)
     {
+        using var admission = database.EnterCatalogWrite(manual:true);
         using var db = database.OpenConnection();
         using var tx = db.BeginTransaction();
         // Path columns are rewritten in ONE SQLite transaction. Numeric IDs,

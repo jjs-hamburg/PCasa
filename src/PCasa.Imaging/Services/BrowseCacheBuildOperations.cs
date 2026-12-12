@@ -179,12 +179,15 @@ public class BrowseCacheBuildOperations
             cancellationToken.ThrowIfCancellationRequested();
             // The connection has no open write transaction during slow
             // decoding; every candidate is one short, atomic index commit.
-            using var writeSession = _repository.CreateWriteSession();
+            using var writeSession = _repository.CreateWriteSession(cancellationToken);
             try
             {
-                foreach (var loc in store.AppendPrepared(preparedLegacy.ToArray(), cancellationToken))
-                    writeSession.Save(candidate.ImageId, candidate.ModifiedUtcTicks, loc);
-                foreach (var loc in store.AppendPrepared(preparedOriginal.ToArray(), cancellationToken))
+                // Both local pack appends precede the SQLite admission.
+                // CacheLock protects their index publication; a face
+                // decision must not wait behind file writes.
+                var locations=store.AppendPrepared(preparedLegacy.ToArray(), cancellationToken)
+                    .Concat(store.AppendPrepared(preparedOriginal.ToArray(), cancellationToken)).ToArray();
+                foreach (var loc in locations)
                     writeSession.Save(candidate.ImageId, candidate.ModifiedUtcTicks, loc);
                 writeSession.MarkComplete(candidate.ImageId, candidate.ModifiedUtcTicks, profile);
                 cancellationToken.ThrowIfCancellationRequested();
