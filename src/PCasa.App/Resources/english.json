@@ -211,6 +211,7 @@
   "Datenbankwartung konnte nicht gestartet werden": "Could not start database maintenance",
   "Der Ausschnitt ist zu klein.": "The crop is too small.",
   "Der Dateisystemordner konnte nicht vollständig gelöscht werden. Die PCasa-Katalogentfernung wurde möglicherweise bereits durchgeführt.": "The filesystem folder could not be completely deleted. PCasa may already have removed its catalog entries.",
+  "Der Löschauftrag konnte nicht vollständig abgeschlossen werden.": "The deletion operation could not be completed.",
   "Der linke Baum zeigt überwachte Wurzeln und bereits katalogisierte Bildordner. Zusätzliche Verzeichnisse über Ordner hinzufügen wählen.": "The tree on the left shows monitored roots and indexed photo folders. Use Add folder for other directories.",
   "Der Ordner ist bereits deaktiviert.": "This folder is already disabled.",
   "Der Ordnermanager konnte nicht geöffnet werden.": "Could not open Folder Manager.",
