@@ -34,7 +34,7 @@ Manuelle Auftragsidentitäten, Schreibfehler, MPF-Schutz, Transaktions-/Generati
 
 ## Weiterer Inventur- und Konsolidierungsumfang
 
-Direkter gegenüber abgesichertem Metadaten-Schreibpfad (Entscheidung zentralisiert, Format- und Leistungs-/Sicherheitsvergleich noch offen), weitere Katalogpublikationen, vollständige Inventur übriger SQLite-Schreibtransaktionen (inkl. Scheduler-Journal und UI-Schreibpfade), übrige Dateizugriffe und Cache-Entscheidungen, GUI-Auswahl/Befehle/Filter/Vorschauen sowie Personen-/Gesichtsdienste. Alte Implementierungen erst nach nachgewiesener Aufruf- und Testabdeckung entfernen. Dieser Stand umfasst sechs abgrenzbare Konsolidierungsstufen, keine vollständige Refaktorierung der Anwendung.
+Direkter gegenüber abgesichertem Metadaten-Schreibpfad (Entscheidung zentralisiert, Format- und Leistungs-/Sicherheitsvergleich noch offen), weitere Katalogpublikationen, vollständige Inventur übriger SQLite-Schreibtransaktionen (inkl. Scheduler-Journal und UI-Schreibpfade), übrige Dateizugriffe und Cache-Entscheidungen, GUI-Auswahl/Befehle/Filter/Vorschauen sowie Personen-/Gesichtsdienste. Alte Implementierungen erst nach nachgewiesener Aufruf- und Testabdeckung entfernen. Dieser Stand umfasst sieben abgrenzbare Konsolidierungsstufen, keine vollständige Refaktorierung der Anwendung.
 
 ## Verbindlicher Konsolidierungsfahrplan
 
@@ -47,3 +47,21 @@ Direkter gegenüber abgesichertem Metadaten-Schreibpfad (Entscheidung zentralisi
 7. Nachweislich redundante Altimplementierungen entfernen.
 
 Die Stufen werden nacheinander bearbeitet. Pro Stufe: Quellcode-Inventur, Verantwortlichkeit, Umstellung, Regressionstests, dokumentierte Ausnahmen und Praxistest vor dem Übergang zur nächsten Stufe. Die SQLite-Inventur ist in [sqlite-write-inventory.md](sqlite-write-inventory.md) dokumentiert. Keine Änderung der Auftragsidentität, keine neue Scheduler-Warteschlange und kein Katalogneuaufbau in Alpha.162.
+
+## Verbindliche Abschlussregel (12.12.2026)
+
+Keine Vertagung innerhalb einer Konsolidierungsstufe, unabhängig von der zunächst vermuteten Bedeutung eines Befunds. Eine Stufe gilt erst als abgeschlossen, wenn:
+
+- der gesamte relevante Quellcode untersucht wurde;
+- sämtliche festgestellten Redundanzen und Umgehungen beseitigt wurden;
+- alle betroffenen Aufrufpfade überprüft wurden;
+- bewusst unterschiedliche Implementierungen technisch begründet und dokumentiert sind;
+- keine offenen Restarbeiten mehr existieren;
+- die Regressionstests bestanden sind;
+- der Praxistest erfolgreich war.
+
+Vollständigkeit vor Entwicklungstempo; die Zahl erforderlicher Releases ist unerheblich. Auch bereits konsolidierte Bereiche werden auf verbliebene Altimplementierungen überprüft. Ein zentraler Mechanismus, den nicht alle relevanten Routinen benutzen, ist keine abgeschlossene Konsolidierung. Stufe 1 bleibt offen; Stufe 2 beginnt erst nach vollständiger Freigabe.
+
+### Aktueller Befund: Navigation nach Bildspeicherung
+
+Anforderung: Nach dem Speichern einer Bildbearbeitung muss ein Klick aufs Bild die Rückkehr zur Galerie ohne Warten auf die eigentliche Schreiboperation erlauben. Im Stand Alpha.162 ruft `MainWindow.EditSession.SaveEdits` den Scheduler `EnqueueDurableRecipeAsync` auf; dieser führt `journal.Put` synchron vor dem Start des Hintergrundtasks aus. Damit besteht trotz des Methodennamens ein synchroner SQLite-Annahmepfad aus WPF. `ConfirmCropExit` erlaubt dagegen grundsätzlich die Navigation bei einem laufenden internen Speicherauftrag, unterscheidet aber nicht sauber zwischen noch nicht dauerhaft angenommener und bereits persistierter Bearbeitung. Diese Befunde sind in Stufe 1 zu untersuchen und abzusichern; die konkrete Laufzeitursache der gemeldeten Verzögerung ist noch nicht nachgewiesen. Keine zweite Auftragsidentität, keine Aufgabe des dauerhaften Journals, keine Verlustmöglichkeit bei abgelehnter Annahme. Der bestehende Doppelklick-/Zoom-Vertrag bleibt erhalten. Regression: Navigation bei blockierter SQLite-Schreibzulassung und bei langsamem Originalschreiben, Fehler bei Annahme, Neustart/Wiederherstellung, keine Doppelannahme, keine ungefragte Rückkehr in den Viewer nach Jobabschluss. Weitere Dateitransport- und Cachepfade werden gemäß Fahrplan untersucht, nicht als Ersatz für die Beseitigung der UI-/SQLite-Kopplung in Stufe 1.
