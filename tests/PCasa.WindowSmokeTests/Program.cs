@@ -4422,10 +4422,17 @@ internal static class Program
                 var confirmEditorExit = viewerType.GetMethod("ConfirmCropExit", reflectFlags)!;
                 var closeAfterSave = viewerType.GetMethod("ClosePhotoViewer", reflectFlags)!;
                 var oldDraft = draftField.GetValue(window);
-                var draftPixels = BitmapSource.Create(8, 8, 96, 96,
-                    PixelFormats.Bgra32, null, Enumerable.Repeat((byte)128, 8 * 8 * 4).ToArray(), 8 * 4);
+                // PhotoEditSession.Render requires at least 16 pixels on each
+                // axis; use an opaque, valid image to exercise the real editor.
+                const int draftSize = 32;
+                var draftBytes = Enumerable.Repeat((byte)128, draftSize * draftSize * 4).ToArray();
+                for (var i = 3; i < draftBytes.Length; i += 4) draftBytes[i] = 255;
+                var draftPixels = BitmapSource.Create(draftSize, draftSize, 96, 96,
+                    PixelFormats.Bgra32, null, draftBytes, draftSize * 4);
                 var pendingDraft = new PhotoEditSession(999, draftPixels);
                 pendingDraft.CommitDraft(new PhotoEditStep("brightness", Amount: .2));
+                if (!pendingDraft.HasChanges)
+                    throw new Exception("Save-navigation fixture failed to create an actual edit.");
                 draftField.SetValue(window, pendingDraft);
                 editPending.SetValue(window, true);
                 try
