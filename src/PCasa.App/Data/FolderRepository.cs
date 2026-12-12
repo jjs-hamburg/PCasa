@@ -52,9 +52,11 @@ public sealed class FolderRepository
         using var db = _database.OpenConnection();
         using var command = db.CreateCommand();
         command.CommandText = """
-            INSERT OR IGNORE INTO created_photo_directories
+            INSERT INTO created_photo_directories
                 (monitored_folder_id, local_path, created_utc)
-            VALUES ($id, $path, $now);
+            VALUES ($id, $path, $now)
+            ON CONFLICT(monitored_folder_id,local_path) DO UPDATE SET
+                created_utc=excluded.created_utc;
             """;
         command.Parameters.AddWithValue("$id", monitoredFolderId);
         command.Parameters.AddWithValue("$path", FolderExclusionRules.Normalize(localPath));
@@ -99,61 +101,71 @@ public sealed class FolderRepository
         if (!Directory.Exists(scannedDirectory))
             return Array.Empty<string>();
 
-        using var db = _database.OpenConnection();
-        using var read = db.CreateCommand();
-        read.CommandText = """
-            SELECT local_path FROM created_photo_directories
-            WHERE monitored_folder_id = $owner;
-            """;
-        read.Parameters.AddWithValue("$owner", monitoredFolderId);
-        var candidates = new List<string>();
-        using (var reader = read.ExecuteReader())
-            while (reader.Read()) candidates.Add(reader.GetString(0));
+        var candidates = new List<(string Path, string Registration)>();
+        using (var db = _database.OpenConnection())
+        using (var read = db.CreateCommand())
+        {
+            read.CommandText = """
+                SELECT local_path,created_utc FROM created_photo_directories
+                WHERE monitored_folder_id = $owner;
+                """;
+            read.Parameters.AddWithValue("$owner", monitoredFolderId);
+            using var reader = read.ExecuteReader();
+            while (reader.Read()) candidates.Add((reader.GetString(0), reader.GetString(1)));
+        }
 
-        var missing = new List<string>();
+        // All source evidence is collected BEFORE entering SQLite admission.
+        // Unknown/denied/offline paths are never evidence of deletion.
+        var missing = new List<(string Path, string Registration)>();
         foreach (var candidate in candidates)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (!FolderExclusionRules.IsAtOrBelow(candidate, scannedDirectory) ||
-                Directory.Exists(candidate))
-                continue;
-            // Never conclude an entire SMB subtree is deleted solely from
-            // an unresponsive path. Require a reachable surviving ancestor
-            // inside the successfully scanned directory.
-            var ancestor = Path.GetDirectoryName(candidate);
-            while (!string.IsNullOrWhiteSpace(ancestor) &&
-                   FolderExclusionRules.IsAtOrBelow(ancestor, scannedDirectory) &&
-                   !Directory.Exists(ancestor))
-                ancestor = Path.GetDirectoryName(ancestor);
-            if (string.IsNullOrWhiteSpace(ancestor) ||
-                !FolderExclusionRules.IsAtOrBelow(ancestor, scannedDirectory) ||
-                !Directory.Exists(ancestor))
-                continue;
-            missing.Add(candidate);
+            if (FolderExclusionRules.IsAtOrBelow(candidate.Path, scannedDirectory) &&
+                SourceFilePresence.ProbeWithinRoot(candidate.Path, scannedDirectory)
+                    == FilePresence.ConfirmedMissing)
+                missing.Add(candidate);
         }
         if (missing.Count == 0) return Array.Empty<string>();
 
-        using var transaction = db.BeginTransaction();
-        using var remove = db.CreateCommand();
-        remove.Transaction = transaction;
-        remove.CommandText = """
-            DELETE FROM created_photo_directories
-            WHERE monitored_folder_id = $owner
-              AND local_path = $path COLLATE NOCASE;
-            """;
-        remove.Parameters.AddWithValue("$owner", monitoredFolderId);
-        var pathParam = remove.Parameters.Add("$path", SqliteType.Text);
+        // Recheck the negative evidence without holding the writer gate.
+        var confirmed = new List<(string Path, string Registration)>();
         foreach (var candidate in missing)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            // Recheck immediately before deletion, in case another manual
-            // packet recreated the path between the scan and this commit.
-            if (Directory.Exists(candidate)) continue;
-            pathParam.Value = candidate;
-            remove.ExecuteNonQuery();
+            if (SourceFilePresence.ProbeWithinRoot(candidate.Path, scannedDirectory)
+                == FilePresence.ConfirmedMissing)
+                confirmed.Add(candidate);
         }
-        transaction.Commit();
-        return missing.Where(path => !Directory.Exists(path)).ToArray();
+        if (confirmed.Count == 0) return Array.Empty<string>();
+
+        var removed = new List<string>();
+        using (var admission = _database.EnterCatalogWrite(manual:true, token:cancellationToken))
+        using (var db = _database.OpenConnection())
+        using (var transaction = db.BeginTransaction())
+        using (var remove = db.CreateCommand())
+        {
+            remove.Transaction = transaction;
+            remove.CommandText = """
+                DELETE FROM created_photo_directories
+                WHERE monitored_folder_id = $owner
+                  AND local_path = $path COLLATE NOCASE
+                  AND created_utc = $registration;
+                """;
+            remove.Parameters.AddWithValue("$owner", monitoredFolderId);
+            var pathParam = remove.Parameters.Add("$path", SqliteType.Text);
+            var registrationParam = remove.Parameters.Add("$registration", SqliteType.Text);
+            foreach (var candidate in confirmed)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                pathParam.Value = candidate.Path;
+                registrationParam.Value = candidate.Registration;
+                // A fresh PCasa registration supersedes stale absence evidence.
+                if (remove.ExecuteNonQuery() != 0) removed.Add(candidate.Path);
+            }
+            cancellationToken.ThrowIfCancellationRequested();
+            transaction.Commit();
+        }
+        return removed;
     }
 
     public void Add(string path)

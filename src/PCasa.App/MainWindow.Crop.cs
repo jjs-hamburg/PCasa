@@ -387,11 +387,21 @@ public partial class MainWindow
         // Saving is a durable manual job, not an editor modal state. The
         // already submitted recipe owns its pixels and continues after
         // closing the viewer; do not ask to discard those saved changes.
-        if (_cropSavePending ||
-            (_viewerImageInfo is { } info &&
-             _pendingEditImageIds.Contains(info.Id)))
+        // The preflight/journal may still fail. Do not discard the only
+        // editable draft before durable acceptance. ClosePhotoViewer records
+        // a requested gallery return and replays it once acceptance succeeds.
+        if (_cropSavePending) return false;
+        if (_viewerImageInfo is { } info &&
+            _pendingEditImageIds.Contains(info.Id))
         {
-            CancelEditSession();
+            // The recipe now owns the edit. Do not render the old original
+            // (including its histogram/layout) on the way out of the viewer.
+            _photoEditSession = null;
+            _pendingAutomaticEdit = null;
+            if (_cropActive) EndCrop();
+            if (_straightenActive) LeaveStraighten();
+            if (_brightnessActive) LeaveBrightness();
+            if (_advancedToneActive) LeaveAdvancedTone();
             return true;
         }
         var hasAccepted = _photoEditSession?.HasChanges == true;

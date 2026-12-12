@@ -84,6 +84,8 @@ internal static class Program
         Run("Unclassified durable failure parks one exact recipe until explicit retry", PermanentDurableFailureWaitsForExplicitRetry, failures);
         Run("Ordinary completion needs no database writer; real promotion restores its rank without blocking scheduler state", PromotionCompletionAdmission, failures);
         Run("Catalog transactions and journal share admission across repository instances; rollback releases it", SharedWriteAdmission, failures);
+        Run("Durable recipe admission is asynchronous and distinct from execution", AsyncRecipeAdmission, failures);
+        Run("Created directory pruning uses shared admission and confirmed absence", CreatedDirectoryPruneAdmission, failures);
         Run("NAS source failure is probed once for many folders and files", OfflineSourceGateCoalescesQueries, failures);
         Run("Legacy V1 recovery migrates without losing P0 or pending image tags", LegacyTagRecoveryMigrationPreservesIntents, failures);
         Run("Recovered P0 packages resume newest-first including manual NAS scans", RecoveredManualScanPrecedesOlderTags, failures);
@@ -807,6 +809,81 @@ internal static class Program
                 await Task.Delay(20);
             if(journal.Pending().Any(row=>row.Key==key)||first!=1||second!=2)
                 throw new Exception("Retry lost the accepted cursor or duplicated execution.");
+        }
+        Check().GetAwaiter().GetResult();
+    }
+
+    private static void AsyncRecipeAdmission()
+    {
+        static async Task Check()
+        {
+            using var sandbox = new Sandbox();
+            var (db, _, _) = sandbox.Prepare();
+            await using var scheduler = new PCasaScheduler();
+            scheduler.EnableDurablePackages(db);
+            const string type = "test-async-admission-v1";
+            const string key = "test:async-admission";
+            var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            scheduler.RegisterDurablePackageType(type, (id, _) =>
+            {
+                var package = new SchedulerTaskPackage(id);
+                package.AddStep(async token =>
+                {
+                    started.TrySetResult();
+                    await release.Task.WaitAsync(token);
+                });
+                return package;
+            });
+            Task<Task> acceptance;
+            using (db.EnterCatalogWrite())
+            {
+                acceptance = scheduler.AdmitDurableRecipeAsync(key, type, "{}", SchedulerPriority.ManualAction);
+                if (await Task.WhenAny(acceptance, Task.Delay(150)) == acceptance)
+                    throw new Exception("Recipe was accepted through a blocked write gate.");
+            }
+            try
+            {
+                var completion = await acceptance.WaitAsync(TimeSpan.FromSeconds(10));
+                await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                if (completion.IsCompleted || !new DurablePackageJournal(db).Pending().Any(x => x.Key == key))
+                    throw new Exception("Admission and execution were not separate milestones.");
+                release.TrySetResult();
+                await completion.WaitAsync(TimeSpan.FromSeconds(10));
+            }
+            finally { release.TrySetResult(); }
+        }
+        Check().GetAwaiter().GetResult();
+    }
+
+    private static void CreatedDirectoryPruneAdmission()
+    {
+        static async Task Check()
+        {
+            using var sandbox = new Sandbox();
+            var (db, root, _) = sandbox.Prepare();
+            var folders = new FolderRepository(db);
+            var gone = Path.Combine(root.LocalPath, "gone-created");
+            var kept = Path.Combine(root.LocalPath, "kept-created");
+            Directory.CreateDirectory(gone);
+            Directory.CreateDirectory(kept);
+            folders.RegisterCreatedDirectory(root.Id, gone);
+            folders.RegisterCreatedDirectory(root.Id, kept);
+            Directory.Delete(gone);
+            Task<IReadOnlyList<string>> pruning;
+            using (db.EnterCatalogWrite())
+            {
+                pruning = Task.Run(() => folders.PruneMissingCreatedDirectories(root.Id, root.LocalPath));
+                if (await Task.WhenAny(pruning, Task.Delay(150)) == pruning)
+                    throw new Exception("Created-directory pruning bypassed shared admission.");
+            }
+            var removed = await pruning.WaitAsync(TimeSpan.FromSeconds(10));
+            if (!removed.SequenceEqual(new[]{gone}, StringComparer.OrdinalIgnoreCase) ||
+                !folders.GetCreatedDirectories().Contains(kept, StringComparer.OrdinalIgnoreCase) ||
+                folders.GetCreatedDirectories().Contains(gone, StringComparer.OrdinalIgnoreCase))
+                throw new Exception("Created-directory reconciliation removed the wrong registration.");
+            if (folders.PruneMissingCreatedDirectories(root.Id, gone).Count != 0)
+                throw new Exception("Unavailable scan root must never prune.");
         }
         Check().GetAwaiter().GetResult();
     }

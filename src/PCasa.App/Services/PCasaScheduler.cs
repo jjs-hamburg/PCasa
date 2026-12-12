@@ -1123,6 +1123,19 @@ public sealed class PCasaScheduler : IAsyncDisposable
         return TrackDurableCompletion(QueueDurableExisting(package, record, cancellationToken), record.Key);
     }
 
+    // Two distinct milestones: acceptance is complete only after the journal
+    // transaction commits; the returned inner task observes the actual job.
+    // WPF can await admission without blocking its dispatcher. Keep the
+    // existing journal, queue order and recovery path; never enqueue twice.
+    public Task<Task> AdmitDurableRecipeAsync(string key, string type,
+        string payload, SchedulerPriority priority,
+        SchedulerWorkKind workKind = SchedulerWorkKind.Catalog,
+        CancellationToken cancellationToken = default)
+        => Task.Factory.StartNew(() => EnqueueDurableRecipeAsync(key, type,
+            payload, priority, workKind, cancellationToken),
+            CancellationToken.None, TaskCreationOptions.DenyChildAttach,
+            TaskScheduler.Default);
+
     // Register immutable intent synchronously. Building thousands of GPS
     // file steps happens AFTER the journal commit, off the WPF click thread.
     // A crash in between is handled by the normal durable recovery factory.

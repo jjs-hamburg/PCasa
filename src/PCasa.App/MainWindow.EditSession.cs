@@ -565,6 +565,7 @@ public partial class MainWindow
                 item.Payload)?.ImageId == imageId));
 
     private bool _closeAfterEditAdmission;
+    private bool _returnToGalleryAfterEditAdmission;
 
     private async void SaveEdits(bool asCopy = false)
     {
@@ -587,17 +588,13 @@ public partial class MainWindow
         if (_photoEditSession is not { HasChanges: true } session ||
             session.ImageId != info.Id) return;
 
-        long folderId;
-        using (var db = _database.OpenConnection())
-        using (var command = db.CreateCommand())
-        {
-            command.CommandText = "SELECT folder_id FROM images WHERE id=$id";
-            command.Parameters.AddWithValue("$id", info.Id);
-            folderId = Convert.ToInt64(command.ExecuteScalar() ??
-                throw new InvalidDataException("Foto nicht im Katalog."));
-        }
-        var request = new EditWriteRecipe(info.Id, folderId, info.LocalPath,
-            session.AppliedSteps.ToArray());
+        // Capture the immutable edit before yielding. Close an inactive
+        // crop overlay too, so it cannot consume a post-save gallery click.
+        var steps = session.AppliedSteps.ToArray();
+        if (_cropActive) EndCrop();
+        if (_straightenActive) LeaveStraighten();
+        if (_brightnessActive) LeaveBrightness();
+        if (_advancedToneActive) LeaveAdvancedTone();
         var key = "image:edit:" + Guid.NewGuid().ToString("N");
         _cropSavePending = true;
         UpdateEditControls();
@@ -605,6 +602,17 @@ public partial class MainWindow
             asCopy ? 2 : 1);
         try
         {
+            var folderId = await _galleryCatalogReader.ReadAsync(token =>
+            {
+                token.ThrowIfCancellationRequested();
+                using var db = _database.OpenConnection();
+                using var command = db.CreateCommand();
+                command.CommandText = "SELECT folder_id FROM images WHERE id=$id";
+                command.Parameters.AddWithValue("$id", info.Id);
+                return Convert.ToInt64(command.ExecuteScalar() ??
+                    throw new InvalidDataException("Foto nicht im Katalog."));
+            });
+            var request = new EditWriteRecipe(info.Id, folderId, info.LocalPath, steps);
             if (await HasUnfinishedImageEditAsync(info.Id))
                 throw new InvalidOperationException(UiLanguage.T(
                     "Für dieses Bild ist bereits ein Speicherauftrag vorgemerkt. Bitte dessen Status im Taskmanager prüfen; keinen zweiten Auftrag starten."));
@@ -628,13 +636,18 @@ public partial class MainWindow
             {
                 _cropSavePending=false;EndVisibleManualOperation(key);UpdateEditControls();return;
             }
-            var task = _scheduler.EnqueueDurableRecipeAsync(key, "image-edit-v2",
+            var task = await _scheduler.AdmitDurableRecipeAsync(key, "image-edit-v2",
                 JsonSerializer.Serialize(request), SchedulerPriority.ManualAction);
             _pendingEditImageIds.Add(info.Id);
             _cropSavePending = false; // Navigation must not wait for a NAS write.
             UpdateEditControls();
             _taskManagerWindow?.RequestRefresh();
             _ = ObserveEditCommitAsync(task, key, request);
+            if (_returnToGalleryAfterEditAdmission)
+            {
+                _returnToGalleryAfterEditAdmission = false;
+                ClosePhotoViewer();
+            }
         }
         catch (Exception ex)
         {
@@ -651,6 +664,7 @@ public partial class MainWindow
         }
         finally
         {
+            _returnToGalleryAfterEditAdmission = false;
             if (_closeAfterEditAdmission)
             {
                 _closeAfterEditAdmission = false;
