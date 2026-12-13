@@ -38,7 +38,7 @@ public static class FaceDecisionCommitter
         int committed=0;
         var clock=System.Diagnostics.Stopwatch.StartNew();
         PCasaDiagnostics.WriteMessage("Face.Decision",$"{key}: accepted");
-        var completion=Task.Run(()=>scheduler.EnqueueSessionWriteAsync(key,token=>
+        var completion=scheduler.AdmitSessionWriteAsync(key,token=>
         {
             token.ThrowIfCancellationRequested();
             if(Volatile.Read(ref committed)==0)
@@ -55,7 +55,7 @@ public static class FaceDecisionCommitter
             catch(OperationCanceledException)when(token.IsCancellationRequested||scheduler.GracefulShutdownRequested){}
             catch(Exception ex){PCasaDiagnostics.Write("Face.DecisionFollowUp",ex);}
             return Task.CompletedTask;
-        },title:"Gesichter zuordnen",total:1,resumable:receipt is not null,localFaceDecision:receipt is not null));
+        },title:"Gesichter zuordnen",total:1,resumable:receipt is not null,localFaceDecision:receipt is not null).Unwrap();
         // A blocked predecessor is diagnosable even when the user has
         // closed the gallery work view; never bypass the catalog owner.
         while(await Task.WhenAny(completion,Task.Delay(5000)).ConfigureAwait(false)!=completion)

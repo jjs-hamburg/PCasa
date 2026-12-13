@@ -63,3 +63,19 @@ Alpha.168: zusätzliche UI-Rezept- und Paketannahmen (externe Bearbeitung, Panor
 
 
 Alpha.169: Ordnerkopierziel von Überwachungszuordnung entkoppelt, vorhandene Transfer-Receipts und Schreibzulassung beibehalten; physische-only Kopien ohne Katalogregistrierung (OwnerId 0, kein Schemawechsel). WPF-Regression ergänzt. Vollständige aktuelle Nachinventur aller Schreib-/Shutdown-Pfade, CI und Großkatalog-Praxistest weiterhin nicht als erledigt nachgewiesen. Keine Freigabe von Stufe 1.
+
+## Alpha.170 – Abschlusskandidat Stufe 1
+
+Statische Nachinventur auf festem Stand Alpha.169 (`64b619975873e60af9ef2dc0767dd4a1be601598`): sämtliche 282 C#-Quelldateien unter src/ abgerufen und auf direkte Transaktions-/SQL-Schreibzugriffe, Katalogverbindungen und Auftragsannahme durchsucht. Treffer nach Aufrufkontext untersucht; reine Textsuche ist kein dynamischer Vollständigkeitsbeweis.
+
+| Befund | Korrektur / Nachweis |
+| --- | --- |
+| SchedulerTaskOrderStore: DDL/Migration und Startbereinigung ohne gemeinsame Zulassung; öffentliche Mutationsmethoden konnten die Zulassung des Scheduler-Aufrufers umgehen. | Gemeinsames pfadbezogenes Gate auch hier; explizite interne UnderAdmission-Methoden nur für den bereits zugelassenen Scheduler. Pause-Aufhebung und Bereinigung in derselben Transaktion. InitializationWriteAdmission prüft sämtliche öffentlichen Mutationspfade unter konkurrierender Zulassung. |
+| FaceDecisionCommitter und FaceAnalysisScheduler verwendeten eigene Task.Run-/Lock-Annahme. | Eine gemeinsame Annahmekette, keine zweite Queue. Rezeptvorbereitung/Identitätsprüfung in derselben geordneten Annahme; Callback und Ausführung außerhalb der Kette. Bestehende synchron benannte Kompatibilitätseinstiege delegieren an die gemeinsame Annahme. |
+| Explizite Personverknüpfungen, Personentag-Klassifikation, Ordnermanager, Explorer-Aufnahme, Überwachungsentfernung und Ausschlussentscheidungen benutzten generische Enqueue/Run-Aufrufe. | Dieselbe nichtpersistente Session-Annahme; bestehende fachliche Transaktionen, Publikationsgrenzen und Identitäten bleiben erhalten. Auch Tag-Fehlerverwerfen verwendet die gemeinsame Session-Annahme. |
+| Neun Commit-Benachrichtigungspfade in FaceCatalogRepository/FacePersonOperations hielten das Schreibgate nach Commit noch während der Benachrichtigung. | Gate vor Beobachtern freigeben; Commit vor Benachrichtigung erhalten. FacePersonOperationsTests prüft erneuten Gate-Erwerb im Beobachter. |
+| Programmende sperrte die asynchrone Annahme erst bei DisposeAsync, nachdem GracefulShutdown bereits Dispatch eingefroren hatte. | Annahmesperre am Beginn des Shutdown; bereits eingereichte Annahmen vor GracefulDrain/Dispose bis zu ihrem Commit-/Fehlerabschluss abwarten, keine neue Annahme nach Sperre. ShutdownAdmissionRegression prüft blockierte Zulassung, Ablehnung und Erhalt des bestätigten Rezepts. |
+
+Bewusste Abgrenzung: Leseverbindungen und verbindungslokale TEMP-Tabellen benötigen kein Schreibgate; SQL-Helfer mit übergebener Transaktion benutzen die Zulassung des Transaktionsbesitzers. Start-/Offline-Wartung nutzt die bereits konsolidierte exklusive Prozessübergabe. Hintergrund-Scans, Cachearbeit und technische Folgeoperationen bleiben beim bestehenden Besitzer und verwenden die gemeinsame SQL-Zulassung, ohne eine neue manuelle Auftragsidentität zu erzeugen. Die Reihenfolge- und Shutdown-Änderungen sind keine neue fachliche Ausführungsqueue. Keine Schemaänderung und keine Neuerfassung des Katalogs.
+
+Abnahme: Die genannten statischen Korrekturen und Regressionen sind gemeinsam Bestandteil von Alpha.170. CI, tatsächliche Laufzeit-/Deadlock-Prüfung mit konkurrierenden Operationen und Großkatalog-Praxistest sind nicht ausgeführt; Stufe 1 ist erst nach erfolgreicher Abnahme freigegeben. Stufe 2 wurde nicht begonnen.

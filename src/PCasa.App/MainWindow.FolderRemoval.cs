@@ -45,9 +45,8 @@ public partial class MainWindow
             {
                 // No scan may repopulate this folder after the removal barrier.
                 removed = 0;
-                await _scheduler.EnqueueAsync(
-                    key, SchedulerPriority.ManualAction,
-                    async token =>
+                var completion=await _scheduler.AdmitSessionWriteAsync(
+                    key, async token =>
                     {
                         token.ThrowIfCancellationRequested();
                         _scheduler.ReportProgress(key, UiLanguage.T("Ordner entfernen"), 0, 1, normalized);
@@ -77,6 +76,7 @@ public partial class MainWindow
                         }).Task.Unwrap();
                         _scheduler.ReportProgress(key, UiLanguage.T("Ordner entfernt"), 1, 1, normalized);
                     });
+                await completion;
             }
             else
             {

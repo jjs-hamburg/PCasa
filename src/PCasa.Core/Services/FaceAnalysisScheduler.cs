@@ -36,7 +36,6 @@ public sealed class FaceAnalysisScheduler
     private readonly FaceCatalogRepository _catalog;
     private readonly IFaceInference _inference;
     private readonly Action<long,CancellationToken>? _previews;
-    private readonly object _admission = new();
     private readonly bool _selectedOnly;
     private readonly Action<CancellationToken>? _finishSelected;
 
@@ -62,30 +61,28 @@ public sealed class FaceAnalysisScheduler
         if (manual && directory is null)
             throw new ArgumentException("Manual face analysis requires a directory.",nameof(directory));
         token.ThrowIfCancellationRequested();
-        lock (_admission)
+        return _scheduler.EnqueuePreparedDurableRecipeAsync(()=>
         {
             var policy = _catalog.ReadPolicy();
             if (!policy.HasEnabledRules ||
                 (directory is not null && !(recursive
                     ? policy.HasEnabledAtOrBelow(directory) : policy.IsEnabled(directory))))
-                return Task.CompletedTask;
+                return null;
             var recipe = new Recipe(directory is null ? null :
                 FolderExclusionRules.Normalize(directory),recursive,policy.Revision,manual);
             var payload = JsonSerializer.Serialize(recipe);
             if (_scheduler.HasActiveDurablePackage(RecipeType,payload) ||
                 (!manual && _scheduler.HasActiveDurablePackageType(RecipeType)))
-                return Task.CompletedTask;
+                return null;
             // Do not create empty automatic journal entries on every idle
             // probe. Manual admission can explicitly retry failed sources.
             if(_catalog.Pending(0,1,recipe.Directory,recipe.Recursive,
-                includeFailed:manual).Count==0)return Task.CompletedTask;
+                includeFailed:manual).Count==0)return null;
             var key = "face:analysis:" + Guid.NewGuid().ToString("N");
-            var completion=_scheduler.EnqueueDurableRecipeAsync(key,RecipeType,payload,
+            return new PCasaScheduler.PreparedDurableRecipe(key,RecipeType,payload,
                 manual ? SchedulerPriority.ManualAction : SchedulerPriority.Idle,
-                SchedulerWorkKind.CatalogScan,token);
-            accepted?.Invoke(key,completion);
-            return completion;
-        }
+                SchedulerWorkKind.CatalogScan);
+        },accepted,token);
     }
 
     // Capture only the explicitly selected image IDs. No folder scan,
@@ -94,21 +91,19 @@ public sealed class FaceAnalysisScheduler
     public Task EnqueueSelectedAsync(IReadOnlyCollection<long> imageIds,CancellationToken token=default,Action<string,Task>? accepted=null,bool allowDisabledFolder=false,string? requestedUtc=null)
     {
         token.ThrowIfCancellationRequested();
-        lock(_admission)
+        allowDisabledFolder|=_selectedOnly;
+        var requested=requestedUtc??DateTime.UtcNow.ToString("O");
+        var ids=imageIds.Distinct().Order().ToArray();
+        return _scheduler.EnqueuePreparedDurableRecipeAsync(()=>
         {
-            allowDisabledFolder|=_selectedOnly;
             var policy=_catalog.ReadPolicy();
-            if((!allowDisabledFolder&&!policy.HasEnabledRules)||imageIds.Count==0)return Task.CompletedTask;
-            var requested=requestedUtc??DateTime.UtcNow.ToString("O");
-            var ids=imageIds.Distinct().Order().ToArray();
-            if(!_catalog.HasEligibleSelection(ids,token,allowDisabledFolder))return Task.CompletedTask;
+            if((!allowDisabledFolder&&!policy.HasEnabledRules)||ids.Length==0)return null;
+            if(!_catalog.HasEligibleSelection(ids,token,allowDisabledFolder))return null;
             var recipe=new Recipe(null,false,policy.Revision,true,ids,requested,allowDisabledFolder,OwnedResults:true);
             var key="face:analysis:"+Guid.NewGuid().ToString("N");
-            var completion=_scheduler.EnqueueDurableRecipeAsync(key,RecipeType,JsonSerializer.Serialize(recipe),
-                SchedulerPriority.ManualAction,SchedulerWorkKind.CatalogScan,token);
-            accepted?.Invoke(key,completion);
-            return completion;
-        }
+            return new PCasaScheduler.PreparedDurableRecipe(key,RecipeType,JsonSerializer.Serialize(recipe),
+                SchedulerPriority.ManualAction,SchedulerWorkKind.CatalogScan);
+        },accepted,token);
     }
 
     public void RetireDirectoryRecipes(LocalDatabase database)

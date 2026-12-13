@@ -56,7 +56,17 @@ internal static class FacePersonOperationsTests
         Check(initialFilter.Page("?",false,0,reviewQueue:true,reviewSort:"Recent",descending:false).Select(t=>t.PersonId)
             .SequenceEqual(new[]{other.Id,group.Id}),"Reverse recent observation order");
         var ignoredGroup=groups.Single(x=>x.ImageCount==1);
-        ops.SetPersonIgnored(ignoredGroup.Id,true);
+        var notifiedAfterRelease=false;
+        void ObserveMembership(IReadOnlyCollection<long> ids)
+        {
+            using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(2));
+            using var lease=db.EnterCatalogWrite(token:timeout.Token);
+            notifiedAfterRelease=ids.Contains(ignoredGroup.Id);
+        }
+        db.FaceMembershipCommitted+=ObserveMembership;
+        try{ops.SetPersonIgnored(ignoredGroup.Id,true);}
+        finally{db.FaceMembershipCommitted-=ObserveMembership;}
+        Check(notifiedAfterRelease,"Membership notification occurs after releasing the catalog write gate");
         Check(initialFilter.ImagesWithFaces().SetEquals(new[]{1L,2L,4L}),"Face filter excludes ignored identities");
         Check(initialFilter.Page("?",false,0,registryOnly:true).Count==1&&initialFilter.ImageIds(new[]{ignoredGroup.Id}).Count==0,"Ignored person hidden from register and filter");
         Check(initialFilter.Page("?",false,0,registryOnly:true,ignoredPeopleOnly:true).Single().PersonId==ignoredGroup.Id,"Ignored identity remains in recovery register");

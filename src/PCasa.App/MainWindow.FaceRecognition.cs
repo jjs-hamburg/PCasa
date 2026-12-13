@@ -392,7 +392,7 @@ public partial class MainWindow
             if(_manualFaceReviewImages is not null)await CloseManualFaceReviewAsync();
             if(_shutdownStarted||!FaceRecognitionEnabled||_manualFaceMutating)return;
             requestedUtc=DateTime.UtcNow.ToString("O");
-            var analysis=Task.Run(()=>!FaceRecognitionEnabled?Task.CompletedTask:_faceJobs.EnqueueSelectedAsync(images,accepted:(key,completion)=>
+            var analysis=_faceJobs.EnqueueSelectedAsync(images,accepted:(key,completion)=>
             {
                 _=Dispatcher.BeginInvoke(new Action(()=>
                 {
@@ -405,7 +405,7 @@ public partial class MainWindow
                     }
                     ObserveFacePresentation(key,completion,null);
                 }));
-            },allowDisabledFolder:true,requestedUtc:requestedUtc));
+            },allowDisabledFolder:true,requestedUtc:requestedUtc);
             if(!_viewerOpen&&!_manualFaceMutating)
                 await OpenManualFaceWorkspaceAsync(session,minimumCompletedUtc:requestedUtc,analysisCompletion:analysis);
             Interlocked.Exchange(ref _facePreflightActive,0);preflightHeld=false;

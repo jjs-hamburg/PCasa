@@ -403,6 +403,7 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
             DELETE FROM catalog_migrations WHERE migration_key LIKE 'face-named-suggestions-alpha98-v3%';
             """;
         cmd.ExecuteNonQuery();token.ThrowIfCancellationRequested();tx.Commit();
+        admission.Dispose();
         database.NotifyFaceMembershipCommitted(people.ToArray());
     }
 
@@ -861,6 +862,7 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
                 FaceRegrouping.InvalidateSuggestions(db,tx);
                 token.ThrowIfCancellationRequested();
                 tx.Commit();
+                admission.Dispose();
                 database.NotifyFaceMembershipCommitted(affectedPeople.ToArray());
                 return true;
             }
@@ -975,6 +977,7 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
         FaceRegrouping.InvalidateSuggestions(db,tx);
         token.ThrowIfCancellationRequested();
         tx.Commit();
+        admission.Dispose();
         if(manual)
         {
             PCasaDiagnostics.WriteMessage("Face.ExplicitReset",

@@ -75,6 +75,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
         using var db=database.OpenConnection();using var tx=db.BeginTransaction();
         RenameInTransaction(db,tx,personId,tag,given,family,token);
         token.ThrowIfCancellationRequested();tx.Commit();
+        admission.Dispose();
         database.NotifyFaceMembershipCommitted(new[]{personId});
     }
 
@@ -141,6 +142,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
         if(tagConfirmed)QueueConfirmedTags(db,tx,target,null);
         FaceRegrouping.InvalidateSuggestions(db,tx);
         token.ThrowIfCancellationRequested();tx.Commit();
+        admission.Dispose();
         database.NotifyFaceMembershipCommitted(sources.Append(target).Distinct().ToArray());
     }
 
@@ -373,6 +375,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
         }
         FaceRegrouping.InvalidateSuggestions(db,tx);
         token.ThrowIfCancellationRequested();tx.Commit();
+        admission.Dispose();
         database.NotifyFaceMembershipCommitted(ids);
     }
 
@@ -421,6 +424,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
         foreach(var person in people.Distinct())DeleteEmptyUnknown(db,tx,person);
         if(rows.Count>0)FaceRegrouping.InvalidateSuggestions(db,tx);
         token.ThrowIfCancellationRequested();tx.Commit();
+        admission.Dispose();
         if(changed.Count>0)database.NotifyFaceMembershipCommitted(changed.ToArray());
         return rows.Count;
     }
@@ -489,6 +493,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
             if(source!=target)DeleteEmptyUnknown(db,tx,source);
         FaceRegrouping.InvalidateSuggestions(db,tx);
         token.ThrowIfCancellationRequested();tx.Commit();
+        admission.Dispose();
         database.NotifyFaceMembershipCommitted(sources.Append(target).Distinct().ToArray());
         return target;
     }
@@ -653,6 +658,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
         FaceRegrouping.InvalidateSuggestions(db,tx);
         token.ThrowIfCancellationRequested();
         tx.Commit();
+        admission.Dispose();
         database.NotifyFaceMembershipCommitted(selection.Where(x=>x.ExpectedPersonId.HasValue)
             .Select(x=>x.ExpectedPersonId!.Value).Concat(target is long id?new[]{id}:Array.Empty<long>()).Distinct().ToArray());
         return selection.Count;

@@ -86,6 +86,7 @@ internal static class Program
         Run("Catalog transactions and journal share admission across repository instances; rollback releases it", SharedWriteAdmission, failures);
         Run("Schema and transfer journal initialization share catalog write admission", InitializationWriteAdmission, failures);
         Run("Session and durable admissions share manual acceptance sequence", MixedWriteAdmission, failures);
+        Run("Shutdown freezes and drains accepted journal writes", ShutdownAdmissionRegression, failures);
         Run("Durable recipe admission is asynchronous and distinct from execution", AsyncRecipeAdmission, failures);
         Run("Created directory pruning uses shared admission and confirmed absence", CreatedDirectoryPruneAdmission, failures);
         Run("Missing child refresh prunes only its own directory registrations", ScopedCreatedDirectoryPrune, failures);
@@ -947,6 +948,15 @@ internal static class Program
             }
             await BlocksUntilRelease(()=>reopened.Initialize());
             await BlocksUntilRelease(()=>{_=new DurableGalleryTransferJournal(reopened);});
+            await BlocksUntilRelease(()=>{_=new SchedulerTaskOrderStore(reopened);});
+            var order=new SchedulerTaskOrderStore(reopened);
+            await BlocksUntilRelease(()=>order.NormalizeLegacyJobPriorities());
+            await BlocksUntilRelease(()=>{_=order.ReleaseStartupPauses();});
+            await BlocksUntilRelease(()=>{_=order.SetPaused("test:pause",true);});
+            await BlocksUntilRelease(()=>{_=order.SetPaused("test:pause",false);});
+            await BlocksUntilRelease(()=>{_=order.PromoteNow("test:promote");});
+            await BlocksUntilRelease(()=>{_=order.ClearPromotion("test:promote");});
+            await BlocksUntilRelease(()=>{_=order.ReorderGroup(new[]{new SchedulerTaskOrderItem("test:a",SchedulerPriority.Idle),new SchedulerTaskOrderItem("test:b",SchedulerPriority.Idle)},new[]{"test:b"},"test:a");});
             using var connection=reopened.OpenConnection();
             using var command=connection.CreateCommand();
             command.CommandText="SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('images','gallery_transfer_receipts');";
@@ -990,6 +1000,43 @@ internal static class Program
                 await Task.WhenAll(completions).WaitAsync(TimeSpan.FromSeconds(10));
             }
             finally{release.TrySetResult();}
+        }
+        Check().GetAwaiter().GetResult();
+    }
+
+    private static void ShutdownAdmissionRegression()
+    {
+        static async Task Check()
+        {
+            using var sandbox=new Sandbox();
+            var (db,_,_)=sandbox.Prepare();
+            await using var scheduler=new PCasaScheduler();
+            scheduler.EnableDurablePackages(db);
+            const string type="shutdown-admission-test";
+            int executed=0;
+            scheduler.RegisterDurablePackageType(type,(key,_)=>{
+                var package=new SchedulerTaskPackage(key);
+                package.AddStep(token=>{Interlocked.Increment(ref executed);return Task.CompletedTask;});
+                return package;
+            });
+            Task<Task> accepted,rejected;
+            Task drain;
+            using(db.EnterCatalogWrite())
+            {
+                accepted=scheduler.AdmitDurableRecipeAsync("shutdown:accepted",type,"{}",SchedulerPriority.ManualAction);
+                scheduler.BeginGracefulShutdown();
+                drain=scheduler.PrepareGracefulShutdownAsync();
+                rejected=scheduler.AdmitDurableRecipeAsync("shutdown:rejected",type,"{}",SchedulerPriority.ManualAction);
+                if(drain.IsCompleted||!rejected.IsCanceled)
+                    throw new Exception("Shutdown bypassed admission drain or admitted new work.");
+            }
+            var completion=await accepted.WaitAsync(TimeSpan.FromSeconds(10));
+            await drain.WaitAsync(TimeSpan.FromSeconds(10));
+            try{await completion.WaitAsync(TimeSpan.FromSeconds(10));}
+            catch(OperationCanceledException){}
+            var rows=new DurablePackageJournal(db).Pending();
+            if(executed!=0||!rows.Any(r=>r.Key=="shutdown:accepted")||rows.Any(r=>r.Key=="shutdown:rejected"))
+                throw new Exception("Shutdown lost accepted work or executed/replayed a rejected request.");
         }
         Check().GetAwaiter().GetResult();
     }

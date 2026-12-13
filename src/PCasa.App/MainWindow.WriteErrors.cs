@@ -343,12 +343,10 @@ public partial class MainWindow
             // Tag intents have already changed the DB's gallery projection.
             // Restore the ORIGINAL's keywords before discarding the pending
             // revisions. Never silently leave a false tag in the catalog.
-            await _scheduler.RunAsync(
+            await _scheduler.RunSessionWriteAsync(
                 "tags:discard:" + issue.ImageId + ":" + Guid.NewGuid().ToString("N"),
-                SchedulerPriority.ManualAction,
                 token => new ImageTagRepository(_database)
-                    .DiscardPendingImageEdits(issue.ImageId, token),
-                workKind: SchedulerWorkKind.Catalog);
+                    .DiscardPendingImageEdits(issue.ImageId, token));
             _ = RefreshPendingTagDotsAsync();
         }
         await Task.Run(()=>errors.ClearIfOwned(issue.Kind, issue.ImageId, issue.PackageKey));

@@ -43,9 +43,8 @@ public partial class MainWindow
         var directory = Path.GetFullPath(tag.FullPath).Replace('/', '\\');
         try
         {
-            var registration = await _scheduler.RunAsync(
+            var registration = await _scheduler.RunSessionWriteAsync(
                 "folder-manager:explorer-add:" + Guid.NewGuid().ToString("N"),
-                SchedulerPriority.ManualAction,
                 token =>
                 {
                     var result = new FolderManagerSelectionService(_database)
@@ -58,7 +57,7 @@ public partial class MainWindow
                     return (result.Changed, result.CreatedRoot,
                         result.AcknowledgeTargetedPending, RootId: root.Id,
                         Snapshot: snapshot);
-                }, workKind: SchedulerWorkKind.Catalog);
+                });
             if (registration.Changed)
             {
                 _dropTargetProjection = registration.Snapshot;

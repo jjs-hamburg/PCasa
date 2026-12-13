@@ -1085,13 +1085,14 @@ public partial class MainWindow
         RenderTagRows();
         try
         {
-            await _scheduler.EnqueueAsync("face:person-tag:" + Guid.NewGuid().ToString("N"),
-                SchedulerPriority.ManualAction, token =>
+            var completion=await _scheduler.AdmitSessionWriteAsync("face:person-tag:" + Guid.NewGuid().ToString("N"),
+                token =>
                 {
                     token.ThrowIfCancellationRequested();
                     new PersonTagOperations(_database).Set(tag, enable);
                     return Task.CompletedTask;
                 });
+            await completion;
         }
         catch (OperationCanceledException) { }
         catch (Exception ex) { PCasaDiagnostics.Write("Tags.PersonClassification", ex); }

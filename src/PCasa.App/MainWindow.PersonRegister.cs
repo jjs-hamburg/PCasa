@@ -36,8 +36,8 @@ public partial class MainWindow
 
     private async Task WritePersonExternalLinkAsync(long id,PersonRegister.Link link,bool remove,bool requireUnlinked=false)
     {
-        await _scheduler.EnqueueAsync("person:link:"+Guid.NewGuid().ToString("N"),
-            SchedulerPriority.ManualAction,token=>
+        var completion=await _scheduler.AdmitSessionWriteAsync("person:link:"+Guid.NewGuid().ToString("N"),
+            token=>
             {
                 var register=new PersonRegister(_database);
                 if(remove)register.RemoveLink(id,link,token);
@@ -47,6 +47,7 @@ public partial class MainWindow
                     throw new InvalidOperationException("Person link was not committed.");
                 return Task.CompletedTask;
             });
+        await completion;
         if(!_shutdownStarted){_personViewLoad?.Cancel();_=RefreshPersonViewAsync();}
     }
 

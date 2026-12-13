@@ -31,9 +31,8 @@ public sealed class FolderExclusionService
         var normalized = FolderExclusionRules.Normalize(path);
         FolderManagerSelectionService.ExclusionTransition transition = default;
         var key = operationKey ?? $"folder-exclusion:{folderId}:{Guid.NewGuid():N}";
-        await _scheduler.EnqueueAsync(
-            key, SchedulerPriority.ManualAction,
-            async token =>
+        var completion=await _scheduler.AdmitSessionWriteAsync(
+            key, async token =>
             {
                 _scheduler.ReportProgress(key,
                     excluded ? "Unterordner entfernen" : "Unterordner aufnehmen",
@@ -60,6 +59,7 @@ public sealed class FolderExclusionService
                     excluded ? "Unterordner entfernt" : "Unterordner aufgenommen",
                     1, 1, normalized);
             });
+        await completion;
 
         // Post-completion observers (e.g. tests) may enqueue another decision
         // without deadlocking the manual lane. Production WPF publication is

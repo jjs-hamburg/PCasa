@@ -22,6 +22,7 @@ public sealed class SchedulerTaskOrderStore
     public SchedulerTaskOrderStore(LocalDatabase database)
     {
         _database = database;
+        using var admission = _database.EnterCatalogWrite(manual:true);
         using var db = _database.OpenConnection();
         using var cmd = db.CreateCommand();
         cmd.CommandText = """
@@ -93,6 +94,7 @@ public sealed class SchedulerTaskOrderStore
     // while mapping the affected user jobs to P0.
     public void NormalizeLegacyJobPriorities()
     {
+        using var admission = _database.EnterCatalogWrite(manual:true);
         using var db = _database.OpenConnection();
         using var cmd = db.CreateCommand();
         cmd.CommandText = """
@@ -126,6 +128,7 @@ public sealed class SchedulerTaskOrderStore
     // review holds are migrated to the permanent review identity.
     public IReadOnlyList<string> ReleaseStartupPauses()
     {
+        using var admission = _database.EnterCatalogWrite(manual:true);
         using var db = _database.OpenConnection();
         using var tx = db.BeginTransaction();
         var keys = new List<string>();
@@ -183,6 +186,12 @@ public sealed class SchedulerTaskOrderStore
     // durable LIFO sequence, not a permanent super-priority. New manual
     // decisions can therefore interrupt a promoted multi-hour scan.
     public long PromoteNow(string key)
+    {
+        using var admission = _database.EnterCatalogWrite(manual:true);
+        return PromoteNowUnderAdmission(key);
+    }
+
+    internal long PromoteNowUnderAdmission(string key)
     {
         using var db = _database.OpenConnection();
         using var tx = db.BeginTransaction();
@@ -265,6 +274,12 @@ public sealed class SchedulerTaskOrderStore
 
     public bool ClearPromotion(string key)
     {
+        using var admission = _database.EnterCatalogWrite(manual:false);
+        return ClearPromotionUnderAdmission(key);
+    }
+
+    internal bool ClearPromotionUnderAdmission(string key)
+    {
         using var db = _database.OpenConnection();
         using var tx = db.BeginTransaction();
         long? priorOrder;
@@ -309,8 +324,16 @@ public sealed class SchedulerTaskOrderStore
 
     public bool SetPaused(string key, bool paused)
     {
+        using var admission = _database.EnterCatalogWrite(manual:true);
+        return SetPausedUnderAdmission(key, paused);
+    }
+
+    internal bool SetPausedUnderAdmission(string key, bool paused)
+    {
         using var db = _database.OpenConnection();
+        using var tx = db.BeginTransaction();
         using var cmd = db.CreateCommand();
+        cmd.Transaction = tx;
         cmd.CommandText = paused ? """
             INSERT INTO scheduler_task_order
                 (task_key,dispatch_order,paused,updated_utc)
@@ -328,6 +351,7 @@ public sealed class SchedulerTaskOrderStore
         if (!paused && changed)
         {
             using var cleanup = db.CreateCommand();
+            cleanup.Transaction = tx;
             cleanup.CommandText = """
                 DELETE FROM scheduler_task_order
                  WHERE task_key=$key AND paused=0
@@ -337,6 +361,7 @@ public sealed class SchedulerTaskOrderStore
             cleanup.Parameters.AddWithValue("$key", key);
             cleanup.ExecuteNonQuery();
         }
+        tx.Commit();
         return changed;
     }
 
@@ -371,6 +396,14 @@ public sealed class SchedulerTaskOrderStore
     }
 
     public IReadOnlyDictionary<string,SchedulerStoredTaskOrder>? ReorderGroup(
+        IReadOnlyList<SchedulerTaskOrderItem> orderedItems,
+        IReadOnlyCollection<string> movedKeys,string targetKey)
+    {
+        using var admission = _database.EnterCatalogWrite(manual:true);
+        return ReorderGroupUnderAdmission(orderedItems,movedKeys,targetKey);
+    }
+
+    internal IReadOnlyDictionary<string,SchedulerStoredTaskOrder>? ReorderGroupUnderAdmission(
         IReadOnlyList<SchedulerTaskOrderItem> orderedItems,
         IReadOnlyCollection<string> movedKeys,string targetKey)
     {

@@ -138,11 +138,28 @@ public sealed class PCasaScheduler : IAsyncDisposable
     // chain as durable jobs. Their execution/lifetime semantics are unchanged.
     public Task<Task> AdmitSessionWriteAsync(string key,Func<CancellationToken,Task> operation,
         string? title=null,string? path=null,int total=0,bool resumable=false,bool localFaceDecision=false)
-        =>AdmitDurableAsync(()=>EnqueueSessionWriteAsync(key,operation,title,path,total,resumable,localFaceDecision));
+        =>AdmitDurableAsync(()=>AcceptSessionWrite(key,operation,title,path,total,resumable,localFaceDecision));
+
+    public async Task<T> RunSessionWriteAsync<T>(string key,Func<CancellationToken,T> operation,
+        string? title=null,string? path=null,int total=0)
+    {
+        T result=default!;
+        var completion=await AdmitSessionWriteAsync(key,token=>
+        {
+            result=operation(token);
+            return Task.CompletedTask;
+        },title,path,total).ConfigureAwait(false);
+        await completion.ConfigureAwait(false);
+        return result;
+    }
 
     public Task EnqueueSessionWriteAsync(string key, Func<CancellationToken, Task> operation,
         string? title = null, string? path = null, int total = 0, bool resumable = false,
         bool localFaceDecision = false)
+        => AdmitSessionWriteAsync(key,operation,title,path,total,resumable,localFaceDecision).GetAwaiter().GetResult();
+
+    private Task AcceptSessionWrite(string key, Func<CancellationToken,Task> operation,
+        string? title,string? path,int total,bool resumable,bool localFaceDecision)
     {
         // Share the acceptance sequence with durable jobs and first imports.
         // A session write is not intrinsically ahead of every durable recipe:
@@ -168,6 +185,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
     // Never cancel an original-file writer while its atomic write is in flight.
     public void BeginGracefulShutdown()
     {
+        CloseAdmission();
         lock (_gate)
         {
             _gracefulShutdownRequested = true;
@@ -187,6 +205,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
     public async Task PrepareGracefulShutdownAsync()
     {
         BeginGracefulShutdown();
+        await DrainAdmissionsAsync().ConfigureAwait(false);
         // Lifetime is defined by admission: every durable recipe survives exit.
         // Only the active catalog mutation needs a safe file boundary.
         Task[] writing;
@@ -423,7 +442,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
             // rather than miss the one-shot placement being installed.
             _promotedTasks.Add(key);
         }
-        store.PromoteNow(key);
+        store.PromoteNowUnderAdmission(key);
         var savedOrder = store.ReadAll();
         lock (_gate)
         {
@@ -481,7 +500,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
             if (!HasTaskPromotion(key)) return;
             // SQLite can wait behind a face/catalog writer. Keep both that
             // wait and the transaction outside the scheduler state lock.
-            var cleared = store.ClearPromotion(key);
+            var cleared = store.ClearPromotionUnderAdmission(key);
             var saved = store.ReadAll();
             lock (_gate)
             {
@@ -556,7 +575,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
         {
             lock (_gate)
                 if (!paused && !_pausedExternalTasks.Contains(key)) return false;
-            changed = store.SetPaused(key, paused);
+            changed = store.SetPausedUnderAdmission(key, paused);
             lock (_gate)
             {
                 if (paused) _pausedExternalTasks.Add(key);
@@ -650,7 +669,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
         using (var admission = _sessionAcceptanceDatabase!.EnterCatalogWrite(manual:true))
         {
         lock (_gate) ObjectDisposedException.ThrowIf(_disposed, this);
-        var order = store.ReorderGroup(acceptedTaskKeys, keys, targetKey);
+        var order = store.ReorderGroupUnderAdmission(acceptedTaskKeys, keys, targetKey);
         if (order is null) return false;
         lock (_gate)
         {
@@ -1109,6 +1128,11 @@ public sealed class PCasaScheduler : IAsyncDisposable
         string type, string payload, SchedulerPriority priority,
         SchedulerWorkKind workKind = SchedulerWorkKind.Catalog,
         CancellationToken cancellationToken = default)
+        => AdmitDurablePackageAsync(package,type,payload,priority,workKind,cancellationToken).GetAwaiter().GetResult();
+
+    private Task AcceptDurablePackage(SchedulerTaskPackage package,
+        string type, string payload, SchedulerPriority priority,
+        SchedulerWorkKind workKind,CancellationToken cancellationToken)
     {
         var journal = _durableJournal ??
             throw new InvalidOperationException("Paketjournal nicht aktiviert.");
@@ -1144,7 +1168,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
     {
         lock(_durableAdmissionGate)
         {
-            if(_durableAdmissionClosed)throw new ObjectDisposedException(nameof(PCasaScheduler));
+            if(_durableAdmissionClosed)return Task.FromCanceled<Task>(new CancellationToken(true));
             var admission=_durableAdmissionTail.ContinueWith(previous=>
             {
                 _=previous.Exception;
@@ -1159,12 +1183,35 @@ public sealed class PCasaScheduler : IAsyncDisposable
         string payload, SchedulerPriority priority,
         SchedulerWorkKind workKind = SchedulerWorkKind.Catalog,
         CancellationToken cancellationToken = default)
-        => AdmitDurableAsync(()=>EnqueueDurableRecipeAsync(key,type,payload,priority,workKind,cancellationToken));
+        => AdmitDurableAsync(()=>AcceptDurableRecipe(key,type,payload,priority,workKind,cancellationToken));
 
     public Task<Task> AdmitDurablePackageAsync(SchedulerTaskPackage package,string type,
         string payload,SchedulerPriority priority,
         SchedulerWorkKind workKind=SchedulerWorkKind.Catalog,CancellationToken cancellationToken=default)
-        => AdmitDurableAsync(()=>EnqueueDurablePackageAsync(package,type,payload,priority,workKind,cancellationToken));
+        => AdmitDurableAsync(()=>AcceptDurablePackage(package,type,payload,priority,workKind,cancellationToken));
+
+    internal sealed record PreparedDurableRecipe(string Key,string Type,string Payload,
+        SchedulerPriority Priority,SchedulerWorkKind WorkKind);
+
+    // Preparation, duplicate check and journal admission share one ordered
+    // boundary. Presentation callbacks and execution are outside it.
+    internal async Task EnqueuePreparedDurableRecipeAsync(Func<PreparedDurableRecipe?> prepare,
+        Action<string,Task>? accepted,CancellationToken cancellationToken=default)
+    {
+        string? key=null;
+        var completion=await AdmitDurableAsync(()=>
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var request=prepare();
+            if(request is null)return Task.CompletedTask;
+            var task=AcceptDurableRecipe(request.Key,request.Type,request.Payload,
+                request.Priority,request.WorkKind,cancellationToken);
+            key=request.Key;
+            return task;
+        }).ConfigureAwait(false);
+        if(key is not null)accepted?.Invoke(key,completion);
+        await completion.ConfigureAwait(false);
+    }
 
     // Register immutable intent synchronously. Building thousands of GPS
     // file steps happens AFTER the journal commit, off the WPF click thread.
@@ -1175,6 +1222,11 @@ public sealed class PCasaScheduler : IAsyncDisposable
         string payload, SchedulerPriority priority,
         SchedulerWorkKind workKind = SchedulerWorkKind.Catalog,
         CancellationToken cancellationToken = default)
+        => AdmitDurableRecipeAsync(key,type,payload,priority,workKind,cancellationToken).GetAwaiter().GetResult();
+
+    private Task AcceptDurableRecipe(string key, string type,
+        string payload, SchedulerPriority priority,
+        SchedulerWorkKind workKind,CancellationToken cancellationToken)
     {
         var journal = _durableJournal ??
             throw new InvalidOperationException("Paketjournal nicht aktiviert.");
@@ -2249,18 +2301,26 @@ public sealed class PCasaScheduler : IAsyncDisposable
         }
     }
 
-    public async ValueTask DisposeAsync()
+    private Task CloseAdmission()
     {
-        Task admissions;
         lock(_durableAdmissionGate)
         {
             _durableAdmissionClosed=true;
-            admissions=_durableAdmissionTail;
+            return _durableAdmissionTail;
         }
-        // Every submitted asynchronous journal admission must reach its
-        // commit/error boundary before the scheduler's database lifetime ends.
-        try { await admissions.ConfigureAwait(false); }
+    }
+
+    private async Task DrainAdmissionsAsync()
+    {
+        // Every submission reaches its journal commit/error boundary before
+        // shutdown can detach background readers or dispose the scheduler.
+        try { await CloseAdmission().ConfigureAwait(false); }
         catch(Exception ex){PCasaDiagnostics.Write("Scheduler.AdmissionDrain",ex);}
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await DrainAdmissionsAsync().ConfigureAwait(false);
         lock (_gate)
         {
             if (_disposed) return;

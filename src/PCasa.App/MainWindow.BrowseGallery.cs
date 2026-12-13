@@ -1499,9 +1499,8 @@ public partial class MainWindow
         {
             // One user operation owns the persisted decision, the updated
             // folder-tree snapshot AND publication of its catalog view.
-            await _scheduler.EnqueueAsync(
-                operationKey, SchedulerPriority.ManualAction,
-                async token =>
+            var completion=await _scheduler.AdmitSessionWriteAsync(
+                operationKey, async token =>
                 {
                     _scheduler.ReportProgress(operationKey,
                         UiLanguage.T("Ordnerauswahl übernehmen"), 0, 1);
@@ -1550,6 +1549,7 @@ public partial class MainWindow
                     _scheduler.ReportProgress(operationKey,
                         UiLanguage.T("Ordnerauswahl übernommen"), 1, 1);
                 });
+            await completion;
         }
         catch (Exception ex)
         {
