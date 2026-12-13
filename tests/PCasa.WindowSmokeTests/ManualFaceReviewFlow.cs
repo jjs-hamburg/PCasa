@@ -299,6 +299,28 @@ internal static class ManualFaceReviewFlow
                     throw new Exception("Ignored faces must remain assignable individually.");
             }
             finally{filterField.SetValue(main,previousFilter);}
+            // A transient held photo must fence even an already requested
+            // background review refresh, without advancing the selection.
+            publish.Invoke(main,new object[]{rows,true});
+            list.SelectedItem=rows[0];
+            var hold=type.GetMethod("SetManualFaceHoldActive",flags)!;
+            var deferred=type.GetField("_manualFaceHoldRefreshDeferred",flags)!;
+            hold.Invoke(main,new object[]{true});
+            try
+            {
+                var refresh=(Task<bool>)type.GetMethod("RefreshManualFaceReviewCoreAsync",flags)!.Invoke(main,null)!;
+                if(!refresh.IsCompletedSuccessfully||refresh.Result||
+                    !(bool)deferred.GetValue(main)!||list.SelectedItems.Count!=1||
+                    !list.SelectedItems.Contains(rows[0]))
+                    throw new Exception("Held photo did not fence the background selection refresh.");
+            }
+            finally
+            {
+                // These synthetic row IDs are not catalog rows; no real
+                // publication should be started after this fixture.
+                deferred.SetValue(main,false);
+                hold.Invoke(main,new object[]{false});
+            }
             // A committed decision removes only its item; selection advances
             // while the same collection and the remaining group stay alive.
             photoSelection.Clear();

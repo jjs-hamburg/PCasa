@@ -115,7 +115,7 @@ public sealed class SchedulerTaskView
                     // receipt as the floating progress window. A queued job
                     // restored after restart has no in-memory snapshot yet.
                     var progress = (record.Type == FaceAnalysisScheduler.RecipeType ||
-                        (record.Type=="folder-copy-v1"&&snapshot?.Phase=="Ordner kopieren")) && snapshot is { Total: 0 }
+                        ((record.Type is "folder-copy-v1" or "folder-copy-v2")&&snapshot?.Phase=="Ordner kopieren")) && snapshot is { Total: 0 }
                         ? snapshot.Processed.ToString("N0")
                         : record.Type == "manual-folder-scan-v1"
                         ? UiLanguage.Format("{0:N0} Bilder",
@@ -401,7 +401,7 @@ public sealed class SchedulerTaskView
     {
         // The immutable recipe names both endpoints even before the first
         // progress callback (and after a scheduler yield/restart).
-        if(item.Type=="folder-copy-v1")
+        if(item.Type is "folder-copy-v1" or "folder-copy-v2")
         {
             try
             {
@@ -572,7 +572,7 @@ public sealed class SchedulerTaskView
             "undo-restore-v1" or "undo-restore-v2" => UiLanguage.T("Bild wiederherstellen"),
             "image-rename-v1" => UiLanguage.T("Bild umbenennen"),
             "folder-rename-v1" => UiLanguage.T("Ordner umbenennen"),
-            "folder-copy-v1" => UiLanguage.T("Ordner kopieren"),
+            "folder-copy-v1" or "folder-copy-v2" => UiLanguage.T("Ordner kopieren"),
             "folder-move-v1" => UiLanguage.T("Ordner verschieben"),
             "folder-filesystem-delete-v1" => UiLanguage.T("Ordner auf Datenträger löschen"),
             "external-commit-v1" or "external-batch-commit-v1" => UiLanguage.T("Externe Bearbeitung"),

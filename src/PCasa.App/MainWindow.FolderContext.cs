@@ -247,7 +247,7 @@ public partial class MainWindow
         var request = JsonSerializer.Deserialize<FolderDeleteRecipe>(payload)
             ?? throw new InvalidDataException("Invalid folder deletion recipe.");
         var package = new SchedulerTaskPackage(key);
-        package.AddStep(token =>
+        package.AddStep(async token =>
         {
             token.ThrowIfCancellationRequested();
             var path = request.Path;
@@ -323,8 +323,8 @@ public partial class MainWindow
                     new CatalogRemovalService(_database)
                         .DetachPhysicallyDeletedDirectory(request.FolderId,path,CancellationToken.None);
             }
+            await _scheduler.RetireRemovedFolderCopiesAsync(path).ConfigureAwait(false);
             _scheduler.ReportProgress(key, "Datenträgerordner gelöscht", 1, 1, path);
-            return Task.CompletedTask;
         });
         return package;
     }

@@ -213,6 +213,7 @@ internal static class Program
         Run("Automatic admission rejects only obsolete watcher notices", AutomaticAdmissionRegression, failures);
         Run("Folder copies report only verified file progress and replay safely", FolderCopyProgressRegression, failures);
         Run("Progressive folder copy publishes an owned empty root and only complete files", ProgressiveFolderCopyRegression, failures);
+        Run("Removed copy target retires its exact receipt, never an existing or unreachable target", RemovedCopyTargetRegression, failures);
         Run("Physical folder deletion retires catalog and path state without excluding recreation", PhysicalFolderDeleteRecreationRegression, failures);
         Run("Legacy physical deletion repair requires exact completed receipt and preserves newer exclusions", LegacyPhysicalDeleteRepairRegression, failures);
         Run("Sharing violations are deferred and retried with the same durable identity", FileLockRetryRegression, failures);
@@ -7357,6 +7358,48 @@ internal static class Program
         FolderTreeCopyService.FinishProgressiveTarget(target,key);
         if(Directory.EnumerateFiles(target).Any(x=>x.EndsWith(".receipt",StringComparison.OrdinalIgnoreCase)))
             throw new Exception("Completed progressive folder retained its receipt.");
+    }
+
+    private static void RemovedCopyTargetRegression()
+    {
+        static async Task Check()
+        {
+            using var sandbox=new Sandbox();
+            var (db,_,_)=sandbox.Prepare();
+            var source=Path.Combine(sandbox.Images,"copy-source");
+            var target=Path.Combine(sandbox.Images,"copy-target");
+            Directory.CreateDirectory(source);
+            var original=Path.Combine(source,"original.bin");
+            File.WriteAllBytes(original,new byte[]{1,2,3});
+            var key="folder:copy:"+Guid.NewGuid().ToString("N");
+            FolderTreeCopyService.PrepareProgressiveTarget(source,target,key,false,CancellationToken.None);
+            if(FolderTreeCopyService.ProgressiveTargetRemoved(target,key))
+                throw new Exception("Owned target must not be discarded.");
+            await using var scheduler=new PCasaScheduler();
+            scheduler.EnableDurablePackages(db);
+            var journal=DurablePackageJournal.OpenExisting(db);
+            journal.Put(key,"folder-copy-v2",System.Text.Json.JsonSerializer.Serialize(new
+            {Source=source,Target=target,Started=true,Prepared=true,OwnerId=0}),SchedulerPriority.ManualAction,SchedulerWorkKind.Catalog);
+            journal.Pause(key);
+            Directory.Delete(target,true);
+            if(!FolderTreeCopyService.ProgressiveTargetRemoved(target,key))
+                throw new Exception("Reachable parent did not establish target absence.");
+            bool missing=false;
+            try{FolderTreeCopyService.VerifyProgressiveTarget(target,key,false);}
+            catch(IOException ex){missing=ex.Message.Contains("removed",StringComparison.OrdinalIgnoreCase);}
+            if(!missing)throw new Exception("Deleted target was misreported as a linked directory.");
+            var stage=FolderTreeCopyService.QuarantinePath(target,key);
+            Directory.CreateDirectory(stage);
+            if(FolderTreeCopyService.ProgressiveTargetRemoved(target,key))
+                throw new Exception("A surviving private stage was ignored.");
+            Directory.Delete(stage);
+            if(FolderTreeCopyService.ProgressiveTargetRemoved(Path.Combine(target,"child"),key))
+                throw new Exception("Missing/unreachable parent was accepted as proof.");
+            await scheduler.RetireRemovedFolderCopiesAsync(target);
+            if(journal.Pending().Any(row=>row.Key==key)||!File.ReadAllBytes(original).SequenceEqual(new byte[]{1,2,3}))
+                throw new Exception("Removed copy was not retired, or source was touched.");
+        }
+        Check().GetAwaiter().GetResult();
     }
 
     private static void ImageFileDependencyRegression()

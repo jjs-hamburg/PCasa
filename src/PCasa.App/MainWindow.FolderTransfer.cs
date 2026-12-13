@@ -193,6 +193,20 @@ public partial class MainWindow
                     string.Equals(item.Recipe.Source,source,StringComparison.OrdinalIgnoreCase)&&
                     string.Equals(item.Recipe.Target,target,StringComparison.OrdinalIgnoreCase))
                 .OrderBy(item=>item.Row.Sequence).ToArray());
+            // Explicit new copy after proven physical deletion: do not
+            // revive the old manifest, file receipts or cursor.
+            var retired=new HashSet<string>(StringComparer.Ordinal);
+            foreach(var old in pending.Where(item=>(item.Row.State is "deferred" or "paused")&&
+                (item.Recipe!.Started||item.Row.CompletedSteps>0)))
+            {
+                if(!await Task.Run(()=>FolderTreeCopyService.ProgressiveTargetRemoved(target,old.Row.Key)))continue;
+                if(await _scheduler.DeleteDurableTaskAsync(old.Row.Key))
+                {
+                    retired.Add(old.Row.Key);
+                    PCasaDiagnostics.WriteMessage("Folder.CopyRetired",$"Key={old.Row.Key}; Target={target}");
+                }
+            }
+            pending=pending.Where(item=>!retired.Contains(item.Row.Key)).ToArray();
             if(pending.Length>0)
             {
                 var started=pending.Where(item=>item.Recipe!.Started||item.Row.CompletedSteps>0||
@@ -213,6 +227,7 @@ public partial class MainWindow
         catch(Exception ex){ShowFileActionError(ex);return false;}
         var key="folder:copy:"+Guid.NewGuid().ToString("N");
         BeginVisibleManualOperation(key,UiLanguage.T("Ordner kopieren"),1);
+        PCasaDiagnostics.WriteMessage("Folder.CopyRequested",$"Key={key}; Source={source}; Target={target}");
         try
         {
             var completion=await _scheduler.AdmitDurableRecipeAsync(key,"folder-copy-v2",
@@ -440,7 +455,16 @@ public partial class MainWindow
                 throw new IOException("Invalid folder destination.");
             if(!Directory.Exists(parent))
                 throw new DurablePackageRetryException("Destination directory is not reachable: "+parent);
-            return ResolveFolderTargetOwner(request.Target,request.OwnerId,allowLegacyRepair,token,allowUnmonitored:true);
+            if(!request.Started)
+                return ResolveFolderTargetOwner(request.Target,null,allowLegacyRepair,token,allowUnmonitored:true);
+            // OwnerId belongs to the receipt identity, not mutable monitoring.
+            // Re-read present registration independently; the owned marker
+            // remains mandatory before writing anything.
+            if(request.OwnerId is null)throw new InvalidDataException("Copy receipt owner missing.");
+            var current=FolderExclusionRules.FindOwner(request.Target,_folderRepository.GetAll());
+            return current is not null&&!FolderExclusionRules.IsExcluded(request.Target,
+                _folderRepository.GetExcludedPaths(current.Id),_folderRepository.GetIncludedPaths(current.Id))
+                ?current:null;
         }
 
         package.AddStep(token=>
@@ -450,6 +474,11 @@ public partial class MainWindow
             var owner=Owner(allowLegacyRepair:!request.Started,token:token);
             if(!request.Started)
             {
+                var presence=SourceFilePresence.Probe(request.Target);
+                if(presence==FilePresence.Unknown)
+                    throw new DurablePackageRetryException("Destination not reachable: "+request.Target);
+                if(presence==FilePresence.Present)
+                    throw new IOException("Destination already exists: "+request.Target);
                 if(FolderCatalogTargetExists(request.Target,ignoreExclusionRules:owner is null))
                     throw new IOException(UiLanguage.T("Der Zielordner existiert bereits."));
                 request=request with {Started=true,OwnerId=owner?.Id??0};
@@ -461,11 +490,13 @@ public partial class MainWindow
                 request=request with {Prepared=true};
                 PersistWriteRecipe(key,request);
             }
-            if(owner is not null)
+            if(owner is not null&&!string.Equals(FolderExclusionRules.Normalize(owner.LocalPath),
+                FolderExclusionRules.Normalize(request.Target),StringComparison.OrdinalIgnoreCase))
             {
                 _folderRepository.RegisterCreatedDirectory(owner.Id,request.Target);
                 PublishCopiedFolderRoot(request.Target);
             }
+            else if(owner is null)PublishPhysicalCopyRoot(request.Target);
             if(request.Entries is null)
             {
                 var entries=FolderTreeCopyService.PlanProgressiveCopy(request.Source,key,token);
@@ -484,10 +515,21 @@ public partial class MainWindow
                 FolderTreeCopyService.FinishProgressiveTarget(request.Target,key);
                 return Task.CompletedTask;
             }
-            var owner=Owner();
+            _=Owner();
             FolderTreeCopyService.VerifyProgressiveTarget(request.Target,key,false);
+            var receiptOwner=request.OwnerId??throw new InvalidDataException("Copy receipt owner missing.");
             var entries=request.Entries??throw new InvalidDataException("Folder copy manifest missing.");
             var total=entries.Count(entry=>!entry.Directory);
+            // Catalog changes run at a scheduler boundary. Re-read the
+            // projection on each execution/resume, not once per copied file.
+            var currentRoots=_folderRepository.GetAll();
+            var currentRules=new Dictionary<long,(IReadOnlyCollection<string> Excluded,IReadOnlyCollection<string> Included)>();
+            bool Catalogues(MonitoredFolder owner,string path)
+            {
+                if(!currentRules.TryGetValue(owner.Id,out var rules))
+                    currentRules[owner.Id]=rules=(_folderRepository.GetExcludedPaths(owner.Id),_folderRepository.GetIncludedPaths(owner.Id));
+                return !FolderExclusionRules.IsExcluded(path,rules.Excluded,rules.Included);
+            }
             int copied=0;
             for(int ordinal=0;ordinal<entries.Length;ordinal++)
             {
@@ -502,8 +544,8 @@ public partial class MainWindow
                     string.Equals(destination,request.Target,StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException("Invalid folder copy manifest entry.");
                 var receipt=journal.Get(key,ordinal)??journal.Prepare(key,ordinal,
-                    new GalleryTransferReceipt(source,destination,false,false,owner?.Id??0,null,null,null,"planned"));
-                if(receipt.TargetRootId!=(owner?.Id??0)||
+                    new GalleryTransferReceipt(source,destination,false,false,receiptOwner,null,null,null,"planned"));
+                if(receipt.TargetRootId!=receiptOwner||
                     !string.Equals(receipt.Source,source,StringComparison.OrdinalIgnoreCase)||
                     !string.Equals(receipt.Destination,destination,StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException("Folder copy checkpoint identity changed.");
@@ -550,7 +592,11 @@ public partial class MainWindow
                 else if(receipt.Phase!="materialized")
                     throw new InvalidDataException("Unexpected folder copy checkpoint: "+receipt.Phase);
 
-                if(owner is not null&&!entry.Directory&&CatalogMediaFormats.IsSupported(destination))
+                // The original receipt owner remains immutable; current
+                // catalog ownership alone decides whether to index the file.
+                var owner=!entry.Directory&&CatalogMediaFormats.IsSupported(destination)
+                    ?FolderExclusionRules.FindOwner(destination,currentRoots):null;
+                if(owner is not null&&Catalogues(owner,destination))
                 {
                     var scanResult=_folderScanner.ScanFile(owner,destination,cancellationToken:token,
                         publishCatalogChange:false);
@@ -570,15 +616,21 @@ public partial class MainWindow
 
         // All verified images were already catalogued. Reconcile the local
         // directory inventory once, without resetting the file-copy counter.
-        var scan=new CompleteFolderScanStep(this,request.Target,null,durableScanKey:key);
+        CompleteFolderScanStep? scan=null;
+        long? scanOwner=null;
         package.AddStep(async token=>
         {
             var owner=Owner();
-            if(owner is null){scan.Dispose();return;}
+            if(owner is null){scan?.Dispose();scan=null;return;}
+            if(scan is null||scanOwner!=owner.Id||scan.SourceChanged)
+            {
+                scan?.Dispose();scan=new CompleteFolderScanStep(this,request.Target,null,expectedMonitoredFolderId:owner.Id,durableScanKey:key);
+                scanOwner=owner.Id;
+            }
             var total=request.Entries?.Count(entry=>!entry.Directory)??0;
             _scheduler.ReportProgress(key,"Ordner aktualisieren",total,total,request.Target);
             try{await scan.ExecuteAsync(token);}
-            finally{if(!token.IsCancellationRequested)scan.Dispose();}
+            finally{if(!token.IsCancellationRequested){scan.Dispose();scan=null;}}
         });
         return package;
     }
@@ -665,6 +717,20 @@ public partial class MainWindow
         if(rebuilt)RefreshFolderTree(preserveGalleryAnchor:true);
         PCasaDiagnostics.WriteMessage("Folder.CopyProjectionTiming",
             $"Target={target}; GalleryMs={galleryMs}; TreeRebuilt={rebuilt}; TreeMs={clock.ElapsedMilliseconds-galleryMs}");
+    }
+
+    private void PublishPhysicalCopyRoot(string path)
+    {
+        if(Dispatcher.HasShutdownStarted)return;
+        _=Dispatcher.BeginInvoke(new Action(()=>
+        {
+            if(_shutdownStarted||!_explorerModeActive||_folderManagerOpen||_folderRemovalPending)return;
+            var parent=Path.GetDirectoryName(path);
+            if(parent is null||FindFolderTreeItemByPath(FoldersTree,parent) is not { } item)return;
+            _explorerLoadedPaths.Remove(parent);
+            item.IsExpanded=true;
+            _=LoadExplorerChildrenAsync(item);
+        }),DispatcherPriority.Normal);
     }
 
     private void PublishCopiedFolderRoot(string path)

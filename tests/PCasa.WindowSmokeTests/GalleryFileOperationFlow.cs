@@ -1153,6 +1153,59 @@ internal static class GalleryFileOperationFlow
             Console.WriteLine(
                 "PASS: Save as copy preserves source and selects newly cataloged JPEG in viewer.");
 
+            // Real external recipe and real viewer: hold the executor
+            // AFTER durable acceptance, so the click cannot be satisfied by
+            // merely finishing the save quickly.
+            var externalOriginal=expectedEditCopy;
+            var externalOriginalBytes=File.ReadAllBytes(externalOriginal);
+            var externalId=CatalogIdAt(db,externalOriginal);
+            var externalSnapshot=ExternalEditTransaction.Begin(externalOriginal);
+            var externalResult=Path.Combine(externalSnapshot.DirectoryPath,"regression-export.jpg");
+            WriteJpeg(externalResult);
+            var resultInfo=new FileInfo(externalResult);
+            var mainType=typeof(PCasa.App.MainWindow);
+            const BindingFlags privateInstance=BindingFlags.Instance|BindingFlags.NonPublic;
+            var reviewType=mainType.GetNestedType("ExternalEditReview",BindingFlags.NonPublic)!;
+            var review=Activator.CreateInstance(reviewType,BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic,
+                null,new object[]{externalSnapshot,externalId,"Regression",false},null)!;
+            void SetReview(string name,object value)=>reviewType.GetProperty(name)!.SetValue(review,value);
+            SetReview("Ready",true);SetReview("PreviewReady",true);
+            SetReview("ResultPath",externalResult);SetReview("ResultSize",resultInfo.Length);
+            SetReview("ResultWriteUtc",resultInfo.LastWriteTimeUtc);
+            mainType.GetField("_externalEditReview",privateInstance)!.SetValue(window,review);
+            var viewerOpenField=mainType.GetField("_viewerOpen",privateInstance)!;
+            using(var releaseExternal=new ManualResetEventSlim(false))
+            using(var enteredExternal=new ManualResetEventSlim(false))
+            {
+                void BlockExternal(SchedulerJobSnapshot snapshot)
+                {
+                    if(!snapshot.Key.StartsWith("external:commit:",StringComparison.Ordinal)||snapshot.Total!=100||snapshot.Processed!=0)return;
+                    enteredExternal.Set();
+                    releaseExternal.Wait(TimeSpan.FromSeconds(35));
+                }
+                scheduler.ProgressChanged+=BlockExternal;
+                Task<bool>? save=null;
+                try
+                {
+                    save=(Task<bool>)mainType.GetMethod("CompleteExternalReviewAsync",privateInstance)!
+                        .Invoke(window,new object[]{ExternalEditDecision.SaveCopy,false,false})!;
+                    Until(window,()=>enteredExternal.IsSet&&(bool)reviewType.GetProperty("SaveAccepted")!.GetValue(review)!,
+                        "External save did not reach its durable acceptance boundary.");
+                    mainType.GetMethod("ClosePhotoViewer",privateInstance)!.Invoke(window,null);
+                    if((bool)viewerOpenField.GetValue(window)!||save.IsCompleted)
+                        throw new Exception("External save prevented gallery return while executor was blocked.");
+                    releaseExternal.Set();
+                    Until(window,()=>save.IsCompleted,"Detached external save never completed.");
+                    var externalCopy=ExternalCopyNames.Candidate(externalOriginal,1);
+                    if(!save.GetAwaiter().GetResult()||(bool)viewerOpenField.GetValue(window)!||
+                        !File.Exists(externalCopy)||!CatalogContains(db,externalCopy)||
+                        !File.ReadAllBytes(externalOriginal).SequenceEqual(externalOriginalBytes))
+                        throw new Exception("Detached external save lost the copy, changed the source or reopened viewer.");
+                }
+                finally{releaseExternal.Set();scheduler.ProgressChanged-=BlockExternal;}
+            }
+            Console.WriteLine("PASS: Real accepted external copy returns immediately to gallery while writer is blocked.");
+
             // A real directory outside the monitored root must be a valid
             // copy destination without being added to the catalog.
             var outside=root+"-outside";
@@ -1180,6 +1233,79 @@ internal static class GalleryFileOperationFlow
                     folderRepo.GetAll().Any(item=>FolderExclusionRules.IsAtOrBelow(item.LocalPath,outside)))
                     throw new Exception("Unmonitored folder copy did not preserve bytes or changed the catalog.");
                 Console.WriteLine("PASS: Physical-only folder copy outside monitored roots.");
+
+                // SUBST gives an actual Windows drive root backed only by
+                // the test sandbox; no elevated permission or production
+                // drive contents are required.
+                var used=DriveInfo.GetDrives().Select(d=>d.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var drive=Enumerable.Range((int)'R',9).Reverse().Select(c=>$"{(char)c}:")
+                    .FirstOrDefault(d=>!used.Contains(d+"\\"))
+                    ??throw new Exception("No free fixture drive letter.");
+                void Subst(bool remove)
+                {
+                    var start=new System.Diagnostics.ProcessStartInfo("subst.exe"){UseShellExecute=false,CreateNoWindow=true};
+                    start.ArgumentList.Add(drive);
+                    start.ArgumentList.Add(remove?"/D":outside);
+                    using var proc=System.Diagnostics.Process.Start(start)??throw new Exception("Cannot start subst.");
+                    if(!proc.WaitForExit(10000)||proc.ExitCode!=0)
+                        throw new Exception("Cannot map/unmap root fixture: "+drive);
+                }
+                Subst(false);
+                try
+                {
+                    var driveRoot=drive+"\\";
+                    var rootSource=Path.Combine(root,"physical-root-test");
+                    Directory.CreateDirectory(rootSource);
+                    var rootFile=Path.Combine(rootSource,"root.jpg");
+                    WriteJpeg(rootFile);
+                    var rootCopy=(Task<bool>)copyMethod.Invoke(window,new object[]{rootSource,driveRoot,false})!;
+                    Until(window,()=>rootCopy.IsCompleted,"Actual drive-root copy never completed.");
+                    if(!rootCopy.GetAwaiter().GetResult()||
+                        !File.ReadAllBytes(Path.Combine(outside,"physical-root-test","root.jpg")).SequenceEqual(File.ReadAllBytes(rootFile))||
+                        CountInRoot(db,driveRoot)!=0)
+                        throw new Exception("Physical drive-root copy or catalog separation failed.");
+
+                    // Construct the real first package step and persist its
+                    // prepared checkpoint, exactly as if it yielded before
+                    // the next file. Then explicitly register its target.
+                    // Recovery must preserve the original receipt OwnerId=0.
+                    var changingSource=Path.Combine(root,"copy-monitor-change");
+                    Directory.CreateDirectory(changingSource);
+                    WriteJpeg(Path.Combine(changingSource,"first.jpg"));
+                    WriteJpeg(Path.Combine(changingSource,"second.jpg"));
+                    var changingTarget=Path.Combine(driveRoot,"copy-monitor-change");
+                    var key="folder:copy:"+Guid.NewGuid().ToString("N");
+                    var payload=System.Text.Json.JsonSerializer.Serialize(new{Source=changingSource,Target=changingTarget});
+                    var journal=DurablePackageJournal.OpenExisting(db);
+                    journal.Put(key,"folder-copy-v2",payload,SchedulerPriority.ManualAction,SchedulerWorkKind.Catalog);
+                    journal.Pause(key);
+                    var builder=mainType.GetMethod("BuildProgressiveFolderCopyPackage",privateInstance)!;
+                    var firstStep=(SchedulerTaskPackage)builder.Invoke(window,new object[]{key,payload})!;
+                    firstStep.OnStepCompleted=step=>journal.SetState(key,"running",step);
+                    firstStep.ShouldYieldAfterStep=()=>true;
+                    var checkpoint=Task.Run(async()=>
+                    {
+                        try{await firstStep.ExecuteAsync(CancellationToken.None);}
+                        catch(OperationCanceledException) when(firstStep.CompletedSteps==1){}
+                    });
+                    Until(window,()=>checkpoint.IsCompleted,"Owned root checkpoint did not finish.");
+                    checkpoint.GetAwaiter().GetResult();
+                    if(firstStep.CompletedSteps!=1||!Directory.Exists(changingTarget))
+                        throw new Exception("Fixture did not leave an owned partial copy.");
+                    new FolderManagerSelectionService(db).EnsureMonitoredFolder(changingTarget,CancellationToken.None);
+                    if(!scheduler.ResumeDurableTask(key))throw new Exception("Cannot resume registered copy target.");
+                    Until(window,()=>!journal.Pending().Any(row=>row.Key==key),
+                        "Copy failed to finish after target was registered.");
+                    var receipts=new DurableGalleryTransferJournal(db);
+                    if(!CatalogContains(db,Path.Combine(changingTarget,"first.jpg"))||
+                        !CatalogContains(db,Path.Combine(changingTarget,"second.jpg"))||
+                        receipts.Get(key,0)?.TargetRootId!=0||receipts.Get(key,1)?.TargetRootId!=0)
+                        throw new Exception("Monitoring change rewrote copy identity or lost copied images.");
+                    foreach(var monitored in folderRepo.GetAll().Where(item=>
+                        FolderExclusionRules.IsAtOrBelow(item.LocalPath,driveRoot)).ToArray())folderRepo.Remove(monitored.Id);
+                    Console.WriteLine("PASS: Actual drive-root copy and resume after monitoring change.");
+                }
+                finally{Subst(true);}
             }
             finally{if(Directory.Exists(outside))Directory.Delete(outside,true);}
 

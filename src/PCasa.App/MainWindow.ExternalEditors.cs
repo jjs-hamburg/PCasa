@@ -180,6 +180,8 @@ public partial class MainWindow
         public string? ResultFingerprint { get; set; }
         public bool Ready { get; set; }
         public bool Busy { get; set; }
+        public bool SaveAccepted { get; set; }
+        public bool ViewerDetached { get; set; }
         // True ONLY after the actual external-result pixels are displayed.
         // A failed preview must never make tools edit the old source image.
         public bool PreviewReady { get; set; }
@@ -764,6 +766,34 @@ public partial class MainWindow
         finally { _externalReviewRefreshing = false; }
     }
 
+    private void ClearExternalReviewPresentation(ExternalEditReview review)
+    {
+        if(!ReferenceEquals(_externalEditReview,review))return;
+        _externalEditReview=null;
+        _photoEditSession=null;
+        if(_cropActive)EndCrop();
+        if(_straightenActive)LeaveStraighten();
+        if(_brightnessActive)LeaveBrightness();
+        if(_advancedToneActive)LeaveAdvancedTone();
+        _photoEditSession=null;
+        _latestExternalComparison=null;
+        _externalComparisonUnavailableImageId=null;
+        ResetEditComparison();
+        _externalVideoReviewDialog?.Close();
+        _externalVideoReviewDialog=null;
+        UpdateEditControls();
+    }
+
+    private void DetachAcceptedExternalReview(ExternalEditReview review)
+    {
+        if(!review.SaveAccepted||!ReferenceEquals(_externalEditReview,review))return;
+        review.ViewerDetached=true;
+        ClearExternalReviewPresentation(review);
+        // The durable package now owns the private workspace. This releases
+        // only presentation/background suspension, never the accepted write.
+        ResumeSchedulerAfterExternalEdit();
+    }
+
     private async Task<bool> CompleteExternalReviewAsync(
         ExternalEditDecision decision, bool returnToGalleryAfterCancel = false, bool recheck = true)
     {
@@ -896,14 +926,19 @@ public partial class MainWindow
                     var accepted = await _scheduler.AdmitDurableRecipeAsync(saveKey,
                         ExternalCommitType, System.Text.Json.JsonSerializer.Serialize(request),
                         SchedulerPriority.ManualAction);
+                    review.SaveAccepted=true;
+                    _pendingEditImageIds.Add(review.ImageId);
                     _cropSavePending = false;
+                    UpdateEditControls();
+                    _taskManagerWindow?.RequestRefresh();
+                    ReplayGalleryReturnAfterEditAdmission();
                     if (_closeAfterEditAdmission)
                     {
                         _closeAfterEditAdmission = false;
                         Dispatcher.BeginInvoke(new Action(Close));
                     }
                     await accepted;
-                    if (_discardingExternalSession || !ReferenceEquals(_externalEditReview, review))
+                    if (_discardingExternalSession || (!review.ViewerDetached&&!ReferenceEquals(_externalEditReview, review)))
                         return false;
                     if (_shutdownStarted || Dispatcher.HasShutdownStarted) return true;
                     committed = ReadWriteRecipe<ExternalCommitRecipe>(saveKey).Target;
@@ -912,24 +947,13 @@ public partial class MainWindow
             finally { EndVisibleManualOperation(saveKey); }
             // The file transaction is now complete, even if a subsequent
             // catalog refresh fails. It must not be submitted a second time.
-            _externalEditReview = null;
-            _photoEditSession = null;
-            if (_cropActive) EndCrop();
-            if (_straightenActive) LeaveStraighten();
-            if (_brightnessActive) LeaveBrightness();
-            if (_advancedToneActive) LeaveAdvancedTone();
-            _photoEditSession = null;
-            _latestExternalComparison = null;
-            _externalComparisonUnavailableImageId = null;
-            ResetEditComparison();
-            _externalVideoReviewDialog?.Close();
-            _externalVideoReviewDialog = null;
-            UpdateEditControls();
+            ClearExternalReviewPresentation(review);
 
             try
             {
                 await RefreshExternalEditCatalogAsync(review, committed,
-                    alreadyIndexed: decision != ExternalEditDecision.Cancel);
+                    alreadyIndexed: decision != ExternalEditDecision.Cancel,
+                    allowViewerActivation: !review.ViewerDetached);
             }
             catch (Exception ex)
             {
@@ -942,7 +966,7 @@ public partial class MainWindow
             // Once Save/Copy/Cancel has committed, internal tools belong
             // to the current (possibly newly activated) image again.
             // Do not leave them disabled from the completed Topaz review.
-            ResumeSchedulerAfterExternalEdit();
+            if(!review.ViewerDetached)ResumeSchedulerAfterExternalEdit();
             if (_viewerOpen) UpdateEditControls();
             if (decision == ExternalEditDecision.Cancel &&
                 returnToGalleryAfterCancel && _viewerOpen &&
@@ -966,7 +990,7 @@ public partial class MainWindow
         catch (OperationCanceledException) when (_shutdownStarted || Dispatcher.HasShutdownStarted) { return true; }
         catch (Exception ex)
         {
-            if (_discardingExternalSession || !ReferenceEquals(_externalEditReview, review) ||
+            if (_discardingExternalSession || (!review.ViewerDetached&&!ReferenceEquals(_externalEditReview, review)) ||
                 _shutdownStarted || Dispatcher.HasShutdownStarted) return false;
             PCasaDiagnostics.Write("ExternalEdit.Commit", ex);
             PcasaDialog.Show(this, ex.Message,
@@ -977,18 +1001,26 @@ public partial class MainWindow
         finally
         {
             review.Busy = false;
-            _cropSavePending = false;
-            if (_closeAfterEditAdmission)
+            if(review.SaveAccepted)_pendingEditImageIds.Remove(review.ImageId);
+            // A detached completion must not clear a newer editor's pending
+            // navigation or shutdown state.
+            if(!review.ViewerDetached)
             {
-                _closeAfterEditAdmission = false;
-                Dispatcher.BeginInvoke(new Action(Close));
+                _cropSavePending = false;
+                _returnToGalleryAfterEditAdmission=false;
+                if (_closeAfterEditAdmission)
+                {
+                    _closeAfterEditAdmission = false;
+                    Dispatcher.BeginInvoke(new Action(Close));
+                }
             }
             if (!Dispatcher.HasShutdownStarted) UpdateEditControls();
         }
     }
 
     private async Task RefreshExternalEditCatalogAsync(
-        ExternalEditReview review, string? committed, bool alreadyIndexed = false)
+        ExternalEditReview review, string? committed, bool alreadyIndexed = false,
+        bool allowViewerActivation = true)
     {
         var original = review.Snapshot.OriginalPath;
         if (committed is null)
@@ -1070,7 +1102,7 @@ public partial class MainWindow
         if (committed is not null &&
             committed.Equals(original, StringComparison.OrdinalIgnoreCase))
             await RefreshThumbnailsAsync([review.ImageId]);
-        if (committed is { } copyPath &&
+        if (allowViewerActivation && committed is { } copyPath &&
             !copyPath.Equals(original, StringComparison.OrdinalIgnoreCase))
         {
             // The same viewer activation path as Crop -> Save as Copy.
@@ -1089,7 +1121,7 @@ public partial class MainWindow
                     $"Saved={original}; ImageId={review.ImageId}; " +
                     $"InPublishedIndex=false; ViewerOpen={_viewerOpen}; " +
                     $"CurrentViewerId={_viewerImageInfo?.Id}");
-            if (_viewerOpen && _viewerImageInfo?.Id == review.ImageId)
+            if (allowViewerActivation && _viewerOpen && _viewerImageInfo?.Id == review.ImageId)
             {
                 // The result has already been decoded for the review. Do not
                 // blank it while an asynchronous catalog/metadata/original

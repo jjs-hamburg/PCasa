@@ -33,6 +33,7 @@ public partial class MainWindow
     private bool _manualProjectionGrouped;
     private long? _manualNextFace;
     private bool _manualAdvanceSelection;
+    private bool _manualPhotoHoldActive,_manualFaceHoldRefreshDeferred;
     private long _manualProjectionVersion;
 
     private readonly HashSet<long> _manualPhotoSelection=new();
@@ -575,6 +576,7 @@ public partial class MainWindow
         var analysis=_manualReviewAnalysisCompletion;
         var requestKey=_manualAnalysisKey;
         if(scope is null||_shutdownStarted||_manualFaceMutating)return false;
+        if(_manualPhotoHoldActive){_manualFaceHoldRefreshDeferred=true;return false;}
         var correction=_manualReviewCorrection;
         var confirmedPersonId=_manualConfirmedPersonId;
         var allowed=_manualReviewAllowed;
@@ -617,6 +619,7 @@ public partial class MainWindow
                     AllAnalyzed:allAnalyzed,RequestState:completion.State);
             },cancellationToken:token);
             if(token.IsCancellationRequested||_manualFaceMutating||!ReferenceEquals(scope,_manualFaceReviewImages))return false;
+            if(_manualPhotoHoldActive){_manualFaceHoldRefreshDeferred=true;return false;}
             if(minimumCompletedUtc!=_manualReviewMinimumCompletedUtc||requestKey!=_manualAnalysisKey)
             {
                 _manualReviewRefreshPending=true;
@@ -941,7 +944,18 @@ public partial class MainWindow
                 SelectManualReviewCrop(row,modifiers);
             },()=>ReferenceEquals(scope,_manualFaceReviewImages)&&ReferenceEquals(tile.DataContext,row)&&!_manualFaceMutating,
             captureHost:ManualFaceReviewList,inlineHost:MainLayout,photoCache:_manualFullPhotoCache,
-            showBounds:ManualFaceBoundsToggle.IsChecked==true);
+            showBounds:ManualFaceBoundsToggle.IsChecked==true,
+            gestureState:SetManualFaceHoldActive);
+    }
+
+    private void SetManualFaceHoldActive(bool active)
+    {
+        _manualPhotoHoldActive=active;
+        if(active)return;
+        var deferred=_manualFaceHoldRefreshDeferred;
+        _manualFaceHoldRefreshDeferred=false;
+        if(deferred&&_manualFaceReviewImages is not null&&!_shutdownStarted)
+            _=Dispatcher.BeginInvoke(new Action(()=>_=RefreshManualFaceReviewAsync()),DispatcherPriority.Background);
     }
 
     private void SelectManualReviewCrop(ManualFaceReviewRow row,ModifierKeys modifiers)

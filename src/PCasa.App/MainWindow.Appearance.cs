@@ -243,7 +243,10 @@ public partial class MainWindow
             (InfoDateOriginal.Text != ExifDateMetadata.DisplayDate(_infoDatesOriginal.DateTimeOriginal) ||
              InfoDateCreated.Text != ExifDateMetadata.DisplayDate(_infoDatesOriginal.CreateDate) ||
              InfoDateModified.Text != ExifDateMetadata.DisplayDate(_infoDatesOriginal.ModifyDate));
-        bool unsavedImage=_viewerOpen&&!acceptedImageEdit&&!acceptedExternal&&
+        // A detached accepted external save must not suppress the warning
+        // for an unrelated, newly opened editor draft.
+        bool acceptedExternalReview=acceptedExternal&&(_externalEditReview is not null||_externalBatchReview is not null);
+        bool unsavedImage=_viewerOpen&&!acceptedImageEdit&&!acceptedExternalReview&&
             (_photoEditSession?.HasChanges==true||GetPendingLiveEditStep() is not null);
         bool unsavedExternal=!acceptedExternal&&
             (_externalEditReview?.ResultPath is not null||_externalBatchReview is {Outputs.Length:>0});

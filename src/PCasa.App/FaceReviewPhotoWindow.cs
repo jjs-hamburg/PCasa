@@ -32,7 +32,7 @@ internal static class FaceReviewPhotoWindow
     // originating control retains capture and a short click is committed only on release.
     internal static void BeginHold(FrameworkElement element,MouseButtonEventArgs e,Window owner,
         LocalDatabase database,long imageId,double x,double y,double w,double h,Action<ModifierKeys> shortClick,
-        Func<bool>? stillCurrent=null,FrameworkElement? captureHost=null,Grid? inlineHost=null,HoldPhotoCache? photoCache=null,bool showBounds=true)
+        Func<bool>? stillCurrent=null,FrameworkElement? captureHost=null,Grid? inlineHost=null,HoldPhotoCache? photoCache=null,bool showBounds=true,Action<bool>? gestureState=null)
     {
         if(e.LeftButton!=MouseButtonState.Pressed)return;
         var modifiers=Keyboard.Modifiers;
@@ -40,6 +40,7 @@ internal static class FaceReviewPhotoWindow
         var start=e.GetPosition(capture);
         if(!capture.CaptureMouse())return;
         e.Handled=true;
+        gestureState?.Invoke(true);
         var timer=new System.Windows.Threading.DispatcherTimer(System.Windows.Threading.DispatcherPriority.Input)
             {Interval=TimeSpan.FromMilliseconds(350)};
         var cancellation=new CancellationTokenSource();
@@ -60,11 +61,16 @@ internal static class FaceReviewPhotoWindow
             if(inlinePreview is not null){inlineHost?.Children.Remove(inlinePreview);inlinePreview=null;}
             var window=preview;preview=null;window?.Close();
             cancellation.Dispose();
-            if(click&&!held&&element.IsLoaded&&(stillCurrent?.Invoke()??true))shortClick(modifiers);
+            try
+            {
+                if(click&&!held&&element.IsLoaded&&(stillCurrent?.Invoke()??true))shortClick(modifiers);
+            }
+            finally{gestureState?.Invoke(false);}
         }
         void Up(object sender,MouseButtonEventArgs args)
         {
             args.Handled=true;
+            if(held){Finish(false);return;}
             var p=args.GetPosition(element);
             Finish(p.X>=0&&p.Y>=0&&p.X<=element.ActualWidth&&p.Y<=element.ActualHeight);
         }
@@ -73,7 +79,7 @@ internal static class FaceReviewPhotoWindow
             if(held)return;
             var p=args.GetPosition(capture);
             if(Math.Abs(p.X-start.X)>SystemParameters.MinimumHorizontalDragDistance||
-               Math.Abs(p.Y-start.Y)>SystemParameters.MinimumVerticalDragDistance)Finish(false);
+               Math.Abs(p.Y-start.Y)>SystemParameters.MinimumVerticalDragDistance)InvalidateTile();
         }
         void Lost(object sender,MouseEventArgs args)
         {
@@ -83,14 +89,28 @@ internal static class FaceReviewPhotoWindow
         }
         void OwnerDeactivated(object? sender,EventArgs args)
         {if(inlineHost is not null)Finish(false);}
+        // A virtualized tile can disappear under the mouse. Its stable
+        // list capture must still consume the original release, never
+        // reinterpret it as a click on the replacement tile.
+        void InvalidateTile()
+        {
+            if(!ReferenceEquals(capture,element)&&capture.IsLoaded&&Mouse.LeftButton==MouseButtonState.Pressed)
+            {
+                held=true;
+                cancellation.Cancel();
+                timer.Interval=TimeSpan.FromMilliseconds(25);
+                return;
+            }
+            Finish(false);
+        }
         void Recycled(object sender,DependencyPropertyChangedEventArgs args)
-        {if(stillCurrent is not null&&!stillCurrent())Finish(false);}
-        void Unloaded(object sender,RoutedEventArgs args)=>Finish(false);
+        {if(stillCurrent is not null&&!stillCurrent())InvalidateTile();}
+        void Unloaded(object sender,RoutedEventArgs args)=>InvalidateTile();
         void OwnerClosed(object? sender,EventArgs args)=>Finish(false);
         async void Tick(object? sender,EventArgs args)
         {
-            if(stillCurrent is not null&&!stillCurrent()){Finish(false);return;}
             if(Mouse.LeftButton!=MouseButtonState.Pressed){Finish(false);return;}
+            if(stillCurrent is not null&&!stillCurrent()){InvalidateTile();return;}
             if(held)return;
             held=true;timer.Interval=TimeSpan.FromMilliseconds(25);
             var image=new Image{Stretch=Stretch.Uniform};

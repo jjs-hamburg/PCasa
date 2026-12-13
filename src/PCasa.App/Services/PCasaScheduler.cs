@@ -1744,6 +1744,42 @@ public sealed class PCasaScheduler : IAsyncDisposable
         return payload.RootElement.TryGetProperty("Started",out var started)&&started.ValueKind==JsonValueKind.True;
     }
 
+    private static bool CanDiscardProgressiveCopy(DurablePackageRecord record)
+    {
+        if(!ProgressiveCopyStarted(record))return true;
+        if(record.State is not ("deferred" or "paused" or "queued"))return false;
+        using var payload=JsonDocument.Parse(record.Payload);
+        return payload.RootElement.TryGetProperty("Target",out var target)&&
+            target.GetString() is string path&&FolderTreeCopyService.ProgressiveTargetRemoved(path,record.Key);
+    }
+
+    // Called after an explicit filesystem deletion. The job being deleted
+    // must target that subtree, not merely read from it. Never touch files
+    // here; discard only a manifest whose target and staging root are gone.
+    public async Task RetireRemovedFolderCopiesAsync(string removed)
+    {
+        if(_durableJournal is not { } journal)return;
+        foreach(var row in journal.Pending().Where(item=>item.Type=="folder-copy-v2"))
+        {
+            try
+            {
+                using var payload=JsonDocument.Parse(row.Payload);
+                if(!payload.RootElement.TryGetProperty("Target",out var field)||
+                    field.GetString() is not string target||
+                    !FolderExclusionRules.IsAtOrBelow(target,removed)||
+                    !FolderTreeCopyService.ProgressiveTargetRemoved(target,row.Key))continue;
+                if(await DeleteDurableTaskAsync(row.Key).ConfigureAwait(false))
+                    PCasaDiagnostics.WriteMessage("Folder.CopyRetired",$"Key={row.Key}; Target={target}; Reason=ExplicitDeletion");
+            }
+            catch(Exception ex)
+            {
+                // A competing/ambiguous transfer retains its original
+                // receipt; its worker will fail safely rather than recreate.
+                PCasaDiagnostics.Write("Folder.CopyRetirement",ex);
+            }
+        }
+    }
+
     public async Task<bool> DeleteDurableTaskAsync(string key)
     {
         var journal = _durableJournal ?? throw new InvalidOperationException("Kein Paketjournal.");
@@ -1777,6 +1813,8 @@ public sealed class PCasaScheduler : IAsyncDisposable
             throw new InvalidOperationException(
                 "Dieser Tag-Auftrag enthält bereits vorgemerkte Änderungen. " +
                 "Er darf erst nach deren sicherem Abgleich oder Verwerfen gelöscht werden.");
+        var copyDiscardable=record.Type!="folder-copy-v2"||
+            await Task.Run(()=>CanDiscardProgressiveCopy(record)).ConfigureAwait(false);
         WorkItem? running;
         Task? completion;
         lock (_gate)
@@ -1790,7 +1828,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
                     "Ein laufender Tag-Schreibauftrag kann erst nach sicherem " +
                     "Abgleich der vorgemerkten Änderungen entfernt werden.");
             if((record.Type=="folder-move-v1"&&(record.CompletedSteps>0||running is not null))||
-                (record.Type=="folder-copy-v2"&&(running is not null||ProgressiveCopyStarted(record))))
+                (record.Type=="folder-copy-v2"&&(running is not null||!copyDiscardable)))
                 throw new InvalidOperationException("Folder transfer must finish or remain paused for recovery.");
             completion = running?.Completion.Task;
             if(running is null&&!_cancelingDurableKeys.Add(key))return false;
@@ -1814,7 +1852,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
                     if((current.Type=="folder-move-v1"&&
                        (current.CompletedSteps>0||(_sessionAcceptanceDatabase is { } database&&
                         new CatalogRenameService(database).PendingRenames().Any(row=>row.Id==key))))||
-                       (current.Type=="folder-copy-v2"&&ProgressiveCopyStarted(current)))
+                       (current.Type=="folder-copy-v2"&&!CanDiscardProgressiveCopy(current)))
                         throw new InvalidOperationException("Folder transfer must finish or remain paused for recovery.");
                     return journal.Cancel(key);
                 }).ConfigureAwait(false);

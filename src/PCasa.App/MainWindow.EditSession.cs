@@ -560,13 +560,25 @@ public partial class MainWindow
     // current viewer's in-memory pending IDs. Two edits of the same original
     // must never compete in File.Replace while either receipt is unresolved.
     private Task<bool> HasUnfinishedImageEditAsync(long imageId)
-        => Task.Run(() => new DurablePackageJournal(_database).Pending()
-            .Where(item => item.Type is "image-edit-v1" or "image-edit-v2")
-            .Any(item => JsonSerializer.Deserialize<EditWriteRecipe>(
-                item.Payload)?.ImageId == imageId));
+        => Task.Run(() => DurablePackageJournal.OpenExisting(_database).Pending()
+            .Any(item => item.Type switch
+            {
+                "image-edit-v1" or "image-edit-v2" => JsonSerializer.Deserialize<EditWriteRecipe>(item.Payload)?.ImageId==imageId,
+                ExternalCommitType => JsonSerializer.Deserialize<ExternalCommitRecipe>(item.Payload)?.ImageId==imageId,
+                _=>false
+            }));
 
     private bool _closeAfterEditAdmission;
     private bool _returnToGalleryAfterEditAdmission;
+
+    // Internal and external writes cross exactly the same navigation boundary:
+    // only a durably accepted recipe can release its editable draft.
+    private void ReplayGalleryReturnAfterEditAdmission()
+    {
+        if(!_returnToGalleryAfterEditAdmission)return;
+        _returnToGalleryAfterEditAdmission=false;
+        ClosePhotoViewer();
+    }
 
     private async void SaveEdits(bool asCopy = false)
     {
@@ -648,11 +660,7 @@ public partial class MainWindow
             // completed and its observer would synchronously clear that ID.
             try
             {
-                if (_returnToGalleryAfterEditAdmission)
-                {
-                    _returnToGalleryAfterEditAdmission = false;
-                    ClosePhotoViewer();
-                }
+                ReplayGalleryReturnAfterEditAdmission();
             }
             finally { _ = ObserveEditCommitAsync(task, key, request); }
         }

@@ -1591,11 +1591,13 @@ public partial class MainWindow
             _ = ReleaseUnchangedExternalEditorAsync(unchanged, ClosePhotoViewer);
             return;
         }
-        if (_cropSavePending && _externalEditReview is null && _externalBatchReview is null)
+        if (_cropSavePending && _externalBatchReview is null)
         {
             _returnToGalleryAfterEditAdmission = true;
             return;
         }
+        if (_externalEditReview is { SaveAccepted: true } accepted)
+            DetachAcceptedExternalReview(accepted);
         if (!ConfirmCropExit()) return;
         var comparisonSelection = _comparisonActive ? _comparisonReturnSelection.ToArray() : null;
         HideComparison();

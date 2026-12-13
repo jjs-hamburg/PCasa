@@ -33,8 +33,14 @@ public static class FolderTreeCopyService
     public static void RejectLinkedAncestors(string path)
     {
         for(DirectoryInfo? directory=new DirectoryInfo(path);directory is not null;directory=directory.Parent)
-            if((directory.Attributes&FileAttributes.ReparsePoint)!=0)
+        {
+            // Missing DirectoryInfo.Attributes can be -1, not a reparse point.
+            var attributes=File.GetAttributes(directory.FullName);
+            if((attributes&FileAttributes.Directory)==0)
+                throw new IOException("Not a directory: "+directory.FullName);
+            if((attributes&FileAttributes.ReparsePoint)!=0)
                 throw new IOException("Linked directory is not a supported transfer source or destination: "+directory.FullName);
+        }
     }
 
     public static void Materialize(string source,string target,string key,bool published,Action markPublished,CancellationToken token,
@@ -318,8 +324,18 @@ public static class FolderTreeCopyService
         Directory.Move(stage,target);
     }
 
+    // Never infer absence from an offline share or access failure.
+    public static bool ProgressiveTargetRemoved(string target,string key)
+        =>SourceFilePresence.Probe(target)==FilePresence.ConfirmedMissing&&
+          SourceFilePresence.Probe(QuarantinePath(target,key))==FilePresence.ConfirmedMissing;
+
     public static void VerifyProgressiveTarget(string target,string key,bool published)
     {
+        var presence=SourceFilePresence.Probe(target);
+        if(presence==FilePresence.ConfirmedMissing)
+            throw new IOException("Copy destination was removed: "+target);
+        if(presence==FilePresence.Unknown)
+            throw new DurablePackageRetryException("Copy destination not reachable: "+target);
         RejectLinkedAncestors(target);
         if(!Directory.Exists(target)||(!published&&!OwnsProgressiveRoot(target,key)))
             throw new IOException("Progressive folder copy ownership lost: "+target);
