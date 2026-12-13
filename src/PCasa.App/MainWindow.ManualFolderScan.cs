@@ -364,11 +364,11 @@ public partial class MainWindow
             var payload = System.Text.Json.JsonSerializer.Serialize(
                 new ManualScanRecipe(directory, expectedMonitoredFolderId,
                     requirePendingInitialImport, acknowledgeTargetedPending));
-            var completion = _scheduler.EnqueueDurablePackageAsync(package,
+            var completion = await _scheduler.AdmitDurablePackageAsync(package,
                 "manual-folder-scan-v1", payload, priority,
                 SchedulerWorkKind.CatalogScan, cancellationToken);
-            // The journal entry exists synchronously. Refresh the filtered
-            // scheduler view immediately, not after a timer or first photo.
+            // The journal entry now exists. Refresh the filtered scheduler
+            // view immediately, not after a timer or first photo.
             _taskManagerWindow?.RequestRefresh();
             await completion;
         }

@@ -112,11 +112,13 @@
             <Setter Property="Background" Value="{DynamicResource PcasaPanelAltBrush}" />
             <Setter Property="BorderBrush" Value="{DynamicResource PcasaDividerBrush}" />
             <Setter Property="CaretBrush" Value="{DynamicResource PcasaTextBrush}" />
-            <!-- A text selection is not a gallery selection. Keep the
-                 Windows highlight/foreground pair, including high contrast. -->
-            <Setter Property="SelectionBrush" Value="{DynamicResource {x:Static SystemColors.HighlightBrushKey}}" />
-            <Setter Property="SelectionTextBrush" Value="{DynamicResource {x:Static SystemColors.HighlightTextBrushKey}}" />
-            <Setter Property="SelectionOpacity" Value="1" />
+            <!-- Fluent themes can resolve system highlight resources to
+                 incompatible colors. Keep an explicit Windows-style pair.
+                 A translucent selection also preserves glyphs in the WPF
+                 selection-adorner rendering path. -->
+            <Setter Property="SelectionBrush" Value="#005A9E" />
+            <Setter Property="SelectionTextBrush" Value="#FFFFFF" />
+            <Setter Property="SelectionOpacity" Value="0.55" />
         </Style>
         <!-- Context menus own their entire visual tree, including the icon gutter
              and separators, instead of mixing WPF's native menu chrome with PCasa. -->

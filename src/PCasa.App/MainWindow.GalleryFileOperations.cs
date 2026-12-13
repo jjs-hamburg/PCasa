@@ -767,10 +767,11 @@ public partial class MainWindow
                 move ? "Bilder verschieben" : "Bilder kopieren", requested.Length);
             var package = BuildDurableGalleryTransferPackage(
                 key, payload, recovered: false);
-            await _scheduler.EnqueueDurablePackageAsync(
+            var completion=await _scheduler.AdmitDurablePackageAsync(
                     package, "gallery-transfer-v1", payload,
                     SchedulerPriority.ManualAction);
-            _durableGalleryTransfers.PruneCompleted();
+            await completion;
+            await Task.Run(()=>_durableGalleryTransfers.PruneCompleted());
         }
         catch (OperationCanceledException)
         {
@@ -971,8 +972,9 @@ public partial class MainWindow
             var payload = System.Text.Json.JsonSerializer.Serialize(
                 selected.Select(image => new DurableDeleteItem(image.Id, image.Path)).ToArray());
             var package = BuildDurableDeletePackage(key, payload, succeeded, errors);
-            await _scheduler.EnqueueDurablePackageAsync(package,
+            var completion=await _scheduler.AdmitDurablePackageAsync(package,
                     "gallery-delete-v1", payload, SchedulerPriority.ManualAction);
+            await completion;
             if (_shutdownStarted || Dispatcher.HasShutdownStarted) return;
             _selectedImageIds.ExceptWith(succeeded);
             if (_selectedImageIds.Count == 0) _gallerySelection.Reset();

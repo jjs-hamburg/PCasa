@@ -70,7 +70,7 @@ public partial class MainWindow
             var onlyMissing = missingOnly.IsChecked == true;
             var items = plan.Candidates.Where(item => !onlyMissing || !item.HasCapture).ToArray();
             if (items.Length == 0) return;
-            QueueCaptureDateRecipe(new CaptureDateRecipe(items.Select(item => item.ImageId).ToArray(),
+            await QueueCaptureDateRecipe(new CaptureDateRecipe(items.Select(item => item.ImageId).ToArray(),
                 items.Select(item => item.Date).ToArray(), onlyMissing));
         }
         catch (Exception ex)
@@ -121,14 +121,14 @@ public partial class MainWindow
             dateOnly, noDate, unsupported + distinct.Length - found);
     }
 
-    private void QueueCaptureDateRecipe(CaptureDateRecipe recipe)
+    private async Task QueueCaptureDateRecipe(CaptureDateRecipe recipe)
     {
         var key = "capture-date:" + Guid.NewGuid().ToString("N");
         var payload = JsonSerializer.Serialize(recipe);
         BeginVisibleManualOperation(key, "Aufnahmedatum aus Dateinamen übernehmen", recipe.ImageIds.Length);
         try
         {
-            var task = _scheduler.EnqueueDurableRecipeAsync(key, "capture-date-from-name-v1", payload,
+            var task = await _scheduler.AdmitDurableRecipeAsync(key, "capture-date-from-name-v1", payload,
                     SchedulerPriority.ManualAction, SchedulerWorkKind.Catalog);
             _taskManagerWindow?.RequestRefresh();
             _ = ObserveCaptureDatePackageAsync(task, key);

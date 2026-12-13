@@ -275,12 +275,12 @@ public partial class MainWindow
         BeginVisibleManualOperation(key, UiLanguage.T(title), 2);
         try
         {
-            if(transfer)
-                await _scheduler.EnqueueDurableRecipeAsync(key,"folder-move-v1",
-                    JsonSerializer.Serialize(new FolderMoveRecipe(source,destination)),SchedulerPriority.ManualAction);
-            else
-                await _scheduler.EnqueueDurableRecipeAsync(key,"folder-rename-v1",
+            var completion=transfer
+                ?await _scheduler.AdmitDurableRecipeAsync(key,"folder-move-v1",
+                    JsonSerializer.Serialize(new FolderMoveRecipe(source,destination)),SchedulerPriority.ManualAction)
+                :await _scheduler.AdmitDurableRecipeAsync(key,"folder-rename-v1",
                     JsonSerializer.Serialize(new FolderRenameRecipe(source,destination)),SchedulerPriority.ManualAction);
+            await completion;
             if (_shutdownStarted || Dispatcher.HasShutdownStarted) return true;
             // The current WPF nodes still carry OLD paths. The new tree must
             // use the just-rebased persisted expansion set rather than taking

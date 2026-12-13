@@ -1127,14 +1127,38 @@ public sealed class PCasaScheduler : IAsyncDisposable
     // transaction commits; the returned inner task observes the actual job.
     // WPF can await admission without blocking its dispatcher. Keep the
     // existing journal, queue order and recovery path; never enqueue twice.
+    private readonly object _durableAdmissionGate=new();
+    private Task _durableAdmissionTail=Task.CompletedTask;
+    private bool _durableAdmissionClosed;
+
+    // Serialize only the short journal admission, never execution. This
+    // preserves the arrival order of asynchronous admissions even while
+    // SQLite is busy. No scheduler state lock is held during admission.
+    private Task<Task> AdmitDurableAsync(Func<Task> accept)
+    {
+        lock(_durableAdmissionGate)
+        {
+            if(_durableAdmissionClosed)throw new ObjectDisposedException(nameof(PCasaScheduler));
+            var admission=_durableAdmissionTail.ContinueWith(previous=>
+            {
+                _=previous.Exception;
+                return accept();
+            },CancellationToken.None,TaskContinuationOptions.None,TaskScheduler.Default);
+            _durableAdmissionTail=admission;
+            return admission;
+        }
+    }
+
     public Task<Task> AdmitDurableRecipeAsync(string key, string type,
         string payload, SchedulerPriority priority,
         SchedulerWorkKind workKind = SchedulerWorkKind.Catalog,
         CancellationToken cancellationToken = default)
-        => Task.Factory.StartNew(() => EnqueueDurableRecipeAsync(key, type,
-            payload, priority, workKind, cancellationToken),
-            CancellationToken.None, TaskCreationOptions.DenyChildAttach,
-            TaskScheduler.Default);
+        => AdmitDurableAsync(()=>EnqueueDurableRecipeAsync(key,type,payload,priority,workKind,cancellationToken));
+
+    public Task<Task> AdmitDurablePackageAsync(SchedulerTaskPackage package,string type,
+        string payload,SchedulerPriority priority,
+        SchedulerWorkKind workKind=SchedulerWorkKind.Catalog,CancellationToken cancellationToken=default)
+        => AdmitDurableAsync(()=>EnqueueDurablePackageAsync(package,type,payload,priority,workKind,cancellationToken));
 
     // Register immutable intent synchronously. Building thousands of GPS
     // file steps happens AFTER the journal commit, off the WPF click thread.
@@ -2221,6 +2245,16 @@ public sealed class PCasaScheduler : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        Task admissions;
+        lock(_durableAdmissionGate)
+        {
+            _durableAdmissionClosed=true;
+            admissions=_durableAdmissionTail;
+        }
+        // Every submitted asynchronous journal admission must reach its
+        // commit/error boundary before the scheduler's database lifetime ends.
+        try { await admissions.ConfigureAwait(false); }
+        catch(Exception ex){PCasaDiagnostics.Write("Scheduler.AdmissionDrain",ex);}
         lock (_gate)
         {
             if (_disposed) return;

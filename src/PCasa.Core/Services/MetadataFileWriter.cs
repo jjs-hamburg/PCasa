@@ -30,7 +30,8 @@ internal static class MetadataFileWriter
         token.ThrowIfCancellationRequested();
         bool capture=captureHash&&!commands.Any(c=>c.StartsWith("-IFD0:Orientation",StringComparison.Ordinal))&&
             !VideoFormats.IsVideo(path);
-        if(RequiresStaging(path,forceStaged,token))
+        bool orientationOnly=TryOrientationCommand(commands,out _);
+        if(RequiresStaging(path,forceStaged||orientationOnly,token))
         {
             var verified=WriteStagedJpeg(path,commands,session,(local,actual)=>nativeEdit(local,actual,null),
                 token,capture,out var proof);
@@ -243,7 +244,15 @@ internal static class MetadataFileWriter
                 if(beforeTags.Iptc.Count>0)actual.Add("-IPTC:Keywords=");
                 commands=actual;
             }
-            edit(local,commands);
+            // An existing, unambiguous inline IFD0 SHORT can be changed
+            // without rebuilding EXIF. This also tolerates unrelated broken
+            // preview references, while the ordinary staged checks remain.
+            if(format==".jpg"&&TryOrientationCommand(commands,out var target)&&
+                TryPatchExistingOrientation(local,Orientation(before),target,token))
+                PCasaDiagnostics.WriteMessage("Metadata.Stage.OrientationPatch",
+                    "Updated existing IFD0 orientation on scratch; File="+Path.GetFileName(source));
+            else
+                edit(local,commands);
             // A native metadata edit can relocate APP data without updating
             // the two known MPF offsets. Only the exact original supported
             // index may be reconstructed on disposable scratch.
@@ -355,6 +364,77 @@ internal static class MetadataFileWriter
         return doc.RootElement.EnumerateObject().Where(p => p.Name != "SourceFile")
             .ToDictionary(p=>p.Name,p=>p.Value.ValueKind == JsonValueKind.String
                 ? p.Value.GetString()! : p.Value.GetRawText(),StringComparer.Ordinal);
+    }
+
+    private static bool TryOrientationCommand(IReadOnlyList<string> commands,out int target)
+    {
+        const string prefix="-IFD0:Orientation#=";
+        target=0;
+        return commands.Count==1&&commands[0].StartsWith(prefix,StringComparison.Ordinal)&&
+            int.TryParse(commands[0].AsSpan(prefix.Length),NumberStyles.None,CultureInfo.InvariantCulture,out target)&&
+            target is >=1 and <=8;
+    }
+
+    // Only the disposable staging file may be passed here. Locate exactly
+    // one EXIF APP1 and one valid inline orientation in IFD0, in either
+    // byte order. No offsets are rewritten, no metadata is removed.
+    // Complete the structural search before writing even a single byte.
+    internal static bool TryPatchExistingOrientation(string scratch,int expected,int target,CancellationToken token)
+    {
+        if(expected is <1 or >8||target is <1 or >8)return false;
+        using var stream=new FileStream(scratch,FileMode.Open,FileAccess.ReadWrite,FileShare.None);
+        if(stream.ReadByte()!=255||stream.ReadByte()!=216)return false;
+        long valueOffset=-1;
+        bool little=false,seenExif=false,foundScan=false;
+        for(int segment=0;segment<512;segment++)
+        {
+            token.ThrowIfCancellationRequested();
+            if(stream.ReadByte()!=255)return false;
+            int marker;
+            do{marker=stream.ReadByte();}while(marker==255);
+            if(marker==218){foundScan=true;break;}
+            if(marker<=0||marker==216||marker==217||marker==1||marker is >=208 and <=215)return false;
+            int hi=stream.ReadByte(),lo=stream.ReadByte();
+            if(hi<0||lo<0)return false;
+            int length=(hi<<8)|lo;
+            if(length<2||stream.Position+length-2>stream.Length)return false;
+            long payloadOffset=stream.Position;
+            if(marker!=225){stream.Position+=length-2;continue;}
+            var payload=new byte[length-2];
+            stream.ReadExactly(payload);
+            if(!payload.AsSpan().StartsWith("Exif\0\0"u8))continue;
+            if(seenExif)return false;
+            seenExif=true;
+            var tiff=payload.AsSpan(6);
+            if(tiff.Length<8)return false;
+            little=tiff[..2].SequenceEqual("II"u8);
+            if(!little&&!tiff[..2].SequenceEqual("MM"u8))return false;
+            ushort U16(ReadOnlySpan<byte> b)=>little?BinaryPrimitives.ReadUInt16LittleEndian(b):BinaryPrimitives.ReadUInt16BigEndian(b);
+            uint U32(ReadOnlySpan<byte> b)=>little?BinaryPrimitives.ReadUInt32LittleEndian(b):BinaryPrimitives.ReadUInt32BigEndian(b);
+            if(U16(tiff[2..])!=42)return false;
+            uint first=U32(tiff[4..]);
+            if(first<8||first>(uint)(tiff.Length-2))return false;
+            int start=(int)first;
+            int count=U16(tiff[start..]);
+            if((long)start+2+12L*count+4>tiff.Length)return false;
+            for(int i=0;i<count;i++)
+            {
+                int entry=start+2+12*i;
+                if(U16(tiff[entry..])!=0x0112)continue;
+                if(valueOffset>=0||U16(tiff[(entry+2)..])!=3||
+                    U32(tiff[(entry+4)..])!=1||U16(tiff[(entry+8)..])!=expected)return false;
+                valueOffset=payloadOffset+6+entry+8;
+            }
+        }
+        if(!foundScan||!seenExif||valueOffset<0)return false;
+        token.ThrowIfCancellationRequested();
+        Span<byte> value=stackalloc byte[2];
+        if(little)BinaryPrimitives.WriteUInt16LittleEndian(value,(ushort)target);
+        else BinaryPrimitives.WriteUInt16BigEndian(value,(ushort)target);
+        stream.Position=valueOffset;
+        stream.Write(value);
+        stream.Flush(true);
+        return true;
     }
 
     internal static int Orientation(ImageExifData data) =>

@@ -283,6 +283,8 @@ internal static class Program
             MpfStagedWriterPreservesBothImages, failures);
         Run("MPF reconstruction changes only two proven index fields and refuses ambiguity",
             MpfIndexRepairRegression, failures);
+        Run("Existing JPEG orientation is patched without rebuilding damaged EXIF", ExistingOrientationPatchRegression, failures);
+        Run("Asynchronous journal admission preserves submission order", OrderedAsyncAdmissionRegression, failures);
         Run("Original write policy parks verified integrity failures without repeating native edits", OriginalWriteFailurePolicyRegression, failures);
         Run("Common EXIF publication rejects stale imported and edited revisions", SharedExifPublicationRegression, failures);
         Run("Adaptive Tag/GPS timeouts track real throughput per source without probes",
@@ -7877,6 +7879,102 @@ internal static class Program
             cmd.Parameters.AddWithValue("$id",id);
             return cmd.ExecuteScalar();
         }
+    }
+
+    private static void ExistingOrientationPatchRegression()
+    {
+        using var sandbox=new Sandbox();
+        var path=Path.Combine(sandbox.Images,"orientation.jpg");
+        WriteJpeg(path);
+        var jpeg=File.ReadAllBytes(path);
+        foreach(bool little in new[]{false,true})
+        {
+            // An unsorted IFD0 with the same invalid preview-reference shape
+            // as the reported phone image. No personal photo in the tests.
+            var tiff=new byte[8+2+3*12+4];
+            tiff[0]=tiff[1]=(byte)(little?'I':'M');
+            void U16(int offset,ushort n)
+            {
+                if(little)System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(tiff.AsSpan(offset),n);
+                else System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(tiff.AsSpan(offset),n);
+            }
+            void U32(int offset,uint n)
+            {
+                if(little)System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(tiff.AsSpan(offset),n);
+                else System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(tiff.AsSpan(offset),n);
+            }
+            U16(2,42);U32(4,8);U16(8,3);
+            U16(10,0x0201);U16(12,4);U32(14,1);U32(18,1066);
+            U16(22,0x0202);U16(24,4);U32(26,1);U32(30,59501);
+            U16(34,0x0112);U16(36,3);U32(38,1);U16(42,1);
+            var app=new byte[]{255,225,0,(byte)(tiff.Length+8),69,120,105,102,0,0}
+                .Concat(tiff).ToArray();
+            var original=jpeg.Take(2).Concat(app).Concat(jpeg.Skip(2)).ToArray();
+            File.WriteAllBytes(path,original);
+            if(!MetadataFileWriter.TryPatchExistingOrientation(path,1,6,CancellationToken.None))
+                throw new Exception("Valid inline orientation was rejected.");
+            var expected=(byte[])original.Clone();
+            expected[2+10+42+(little?0:1)]=6;
+            if(!File.ReadAllBytes(path).SequenceEqual(expected))
+                throw new Exception("Orientation patch modified unrelated EXIF or image bytes.");
+            if(MetadataFileWriter.TryPatchExistingOrientation(path,1,8,CancellationToken.None)||
+                !File.ReadAllBytes(path).SequenceEqual(expected))
+                throw new Exception("Stale expected orientation permitted a mutation.");
+            // A second EXIF APP1 makes the owner ambiguous; refuse unchanged.
+            var ambiguous=jpeg.Take(2).Concat(app).Concat(app).Concat(jpeg.Skip(2)).ToArray();
+            File.WriteAllBytes(path,ambiguous);
+            if(MetadataFileWriter.TryPatchExistingOrientation(path,1,6,CancellationToken.None)||
+                !File.ReadAllBytes(path).SequenceEqual(ambiguous))
+                throw new Exception("Ambiguous EXIF ownership was mutated.");
+            // Exercise the common staged transport including native readback
+            // and existing integrity checks; the native writer must not run.
+            File.WriteAllBytes(path,original);
+            using var writer=new ExifToolKeywordWriter.Session();
+            MetadataFileWriter.WriteStagedJpeg(path,new[]{"-IFD0:Orientation#=6"},writer,
+                (_,_)=>throw new Exception("Unexpected native rewrite of existing orientation."),
+                CancellationToken.None,false,out _);
+            if(!File.ReadAllBytes(path).SequenceEqual(expected))
+                throw new Exception("Staged rotation changed unrelated original bytes.");
+        }
+    }
+
+    private static void OrderedAsyncAdmissionRegression()
+    {
+        static async Task Check()
+        {
+            using var sandbox=new Sandbox();
+            var (db,_,_)=sandbox.Prepare();
+            await using var scheduler=new PCasaScheduler();
+            scheduler.EnableDurablePackages(db);
+            const string type="test-ordered-admission-v1";
+            var release=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            scheduler.RegisterDurablePackageType(type,(id,_)=>{
+                var package=new SchedulerTaskPackage(id);
+                package.AddStep(token=>release.Task.WaitAsync(token));
+                return package;
+            });
+            Task<Task> first,second,third;
+            using(db.EnterCatalogWrite())
+            {
+                first=scheduler.AdmitDurableRecipeAsync("order:first",type,"{}",SchedulerPriority.ManualAction);
+                second=scheduler.AdmitDurableRecipeAsync("order:second",type,"{}",SchedulerPriority.ManualAction);
+                third=scheduler.AdmitDurableRecipeAsync("order:third",type,"{}",SchedulerPriority.ManualAction);
+            }
+            try
+            {
+                var tasks=await Task.WhenAll(first,second,third).WaitAsync(TimeSpan.FromSeconds(10));
+                var rows=new DurablePackageJournal(db).Pending().Where(r=>r.Key.StartsWith("order:"))
+                    .OrderBy(r=>r.Sequence).Select(r=>r.Key).ToArray();
+                if(!rows.SequenceEqual(new[]{"order:first","order:second","order:third"}))
+                    throw new Exception("Asynchronous admission inverted the journal sequence.");
+                if(tasks.Any(t=>t.IsCompleted))
+                    throw new Exception("Admission was incorrectly coupled to file execution.");
+                release.TrySetResult();
+                await Task.WhenAll(tasks).WaitAsync(TimeSpan.FromSeconds(10));
+            }
+            finally{release.TrySetResult();}
+        }
+        Check().GetAwaiter().GetResult();
     }
 
     private static void MpfIndexRepairRegression()

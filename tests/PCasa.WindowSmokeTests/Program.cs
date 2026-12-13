@@ -23,9 +23,14 @@ internal static class Program
                 setter.Value is Thickness thickness&&thickness.Left>=2)))
             throw new Exception("Effective Return target has no non-color default border.");
         var textStyle=(Style)app.FindResource(typeof(TextBox));
-        if(!textStyle.Setters.OfType<Setter>().Any(setter=>
-            setter.Property==TextBoxBase.SelectionOpacityProperty&&setter.Value is double opacity&&opacity==1))
-            throw new Exception("Text selection is not rendered opaque.");
+        var selection=new TextBox{Style=textStyle,Text="1999-12"};
+        selection.SelectAll();
+        if(selection.SelectionBrush is not SolidColorBrush highlight||
+            selection.SelectionTextBrush is not SolidColorBrush glyphs||
+            highlight.Color!=Color.FromRgb(0,90,158)||glyphs.Color!=Colors.White||
+            selection.SelectionOpacity<=0||selection.SelectionOpacity>=1||
+            selection.SelectionLength!=selection.Text.Length)
+            throw new Exception("Text selection lost its contrasting glyph/background pair or adorner transparency.");
         var configure=typeof(MainWindow).Assembly.GetType("PCasa.App.DialogInteraction")!
             .GetMethod("EnsureSafeDefault",System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Static)!;
         var panel=new StackPanel();
@@ -48,7 +53,7 @@ internal static class Program
                 throw new Exception("Dialog policy invented a default for a chooser.");
         }
         finally{test.Close();}
-        Console.WriteLine("PASS: Effective default border, opaque selection, and safe default policy.");
+        Console.WriteLine("PASS: Effective default border, contrasting selection, and safe default policy.");
     }
 
     [STAThread]

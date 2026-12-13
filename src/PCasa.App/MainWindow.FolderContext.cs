@@ -158,13 +158,14 @@ public partial class MainWindow
         return package;
     }
 
-    private Task CreateGallerySubfolderAsync(string destination, string key)
+    private async Task CreateGallerySubfolderAsync(string destination, string key)
     {
         var payload = System.Text.Json.JsonSerializer.Serialize(destination);
         var package = BuildCreateGalleryFolderPackage(key, payload, recovery: false);
-        return _scheduler.EnqueueDurablePackageAsync(package,
+        var completion=await _scheduler.AdmitDurablePackageAsync(package,
             "create-gallery-folder-v1", payload, SchedulerPriority.ManualAction,
             SchedulerWorkKind.SourceProbe);
+        await completion;
     }
 
     private async void FolderContext_DeletePhysicalDirectory_Click(
@@ -216,9 +217,10 @@ public partial class MainWindow
             BeginVisibleManualOperation(key, "Ordner auf Datenträger löschen", 1);
             try
             {
-                await _scheduler.EnqueueDurableRecipeAsync(key, "folder-filesystem-delete-v1",
+                var completion=await _scheduler.AdmitDurableRecipeAsync(key, "folder-filesystem-delete-v1",
                     JsonSerializer.Serialize(new FolderDeleteRecipe(owner.Id, path, root)),
                     SchedulerPriority.ManualAction);
+                await completion;
                 if (_shutdownStarted || Dispatcher.HasShutdownStarted) return;
                 ForgetDeletedFolderProjection(path);
                 await RefreshFolderMutationProjectionAsync();

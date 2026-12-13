@@ -60,6 +60,7 @@ public static class ExifToolKeywordWriter
     internal static bool IsStructuralFailure(string stderr) => stderr.Split('\n').Any(line =>
         line.TrimStart().StartsWith("Error:", StringComparison.OrdinalIgnoreCase) &&
         (line.Contains("Truncated ExifIFD directory", StringComparison.OrdinalIgnoreCase) ||
+         line.Contains("Error reading OtherImageStart data in IFD0", StringComparison.OrdinalIgnoreCase) ||
          line.Contains("Bad format (", StringComparison.OrdinalIgnoreCase) &&
          line.Contains("IFD", StringComparison.OrdinalIgnoreCase)));
 
