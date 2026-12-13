@@ -497,6 +497,17 @@ public sealed class DurablePackageJournal
         return rows;
     }
 
+    // An exact completed receipt is stronger than a successful executor
+    // Task: a paused recipe can return without executing any steps.
+    public string? CompletedPayload(string key)
+    {
+        using var db=_database.OpenConnection();
+        using var cmd=db.CreateCommand();
+        cmd.CommandText="SELECT payload_json FROM scheduler_packages WHERE package_key=$key AND state='completed'";
+        cmd.Parameters.AddWithValue("$key",key);
+        return cmd.ExecuteScalar() as string;
+    }
+
     // The durable journal is the only owner of recipe payload writes.
     // Preparation and candidate hashes must commit before native mutation.
     public void UpdateActivePayload(string key,string payload)

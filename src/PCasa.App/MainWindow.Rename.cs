@@ -273,6 +273,7 @@ public partial class MainWindow
         }
         var key = (transfer?"folder:move:":"folder:rename:") + Guid.NewGuid().ToString("N");
         BeginVisibleManualOperation(key, UiLanguage.T(title), 2);
+        bool completed=false;
         try
         {
             var completion=transfer
@@ -281,6 +282,7 @@ public partial class MainWindow
                 :await _scheduler.AdmitDurableRecipeAsync(key,"folder-rename-v1",
                     JsonSerializer.Serialize(new FolderRenameRecipe(source,destination)),SchedulerPriority.ManualAction);
             await completion;
+            if(await Task.Run(()=>DurablePackageJournal.OpenExisting(_database).CompletedPayload(key)) is null)return false;
             if (_shutdownStarted || Dispatcher.HasShutdownStarted) return true;
             // The current WPF nodes still carry OLD paths. The new tree must
             // use the just-rebased persisted expansion set rather than taking
@@ -304,12 +306,17 @@ public partial class MainWindow
             await RefreshFolderTreeAfterMutationAsync();
             RefreshBackgroundMonitor();
             _ = RefreshRestoreBadgesAsync();
-            StatusText.Text = UiLanguage.T(transfer?"Ordner verschoben: ":"Ordner umbenannt: ")+destination;
+            completed=true;
             return true;
         }
         catch (OperationCanceledException) { return false; }
         catch (Exception ex) { ShowFileActionError(ex);return false; }
-        finally { EndVisibleManualOperation(key); }
+        finally
+        {
+            EndVisibleManualOperation(key);
+            if(completed&&!_shutdownStarted&&!Dispatcher.HasShutdownStarted&&_visibleManualOperations.Count==0)
+                StatusText.Text=UiLanguage.T(transfer?"Ordner verschoben: ":"Ordner umbenannt: ")+destination;
+        }
     }
 
     private sealed record FolderRenameRecipe(string Path, string Destination,
@@ -397,18 +404,34 @@ public partial class MainWindow
 
     private async Task ObserveRecoveredFolderMutationAsync(Task completion, string key)
     {
+        string? status=null;
         try
         {
             await completion;
+            var payload=await Task.Run(()=>DurablePackageJournal.OpenExisting(_database).CompletedPayload(key));
+            if(payload is null)return;
             if (!_shutdownStarted && !Dispatcher.HasShutdownStarted)
+            {
                 await RefreshFolderMutationProjectionAsync();
+                if(key.StartsWith("folder:copy:",StringComparison.Ordinal)||
+                   key.StartsWith("folder:move:",StringComparison.Ordinal))
+                {
+                    using var document=JsonDocument.Parse(payload);
+                    if(document.RootElement.TryGetProperty("Target",out var target)&&target.GetString() is string path)
+                        status=UiLanguage.T(key.StartsWith("folder:copy:",StringComparison.Ordinal)
+                            ?"Ordner kopiert: ":"Ordner verschoben: ")+path;
+                }
+            }
         }
         catch (OperationCanceledException) { }
         catch (Exception ex) { PCasaDiagnostics.Write("Folder.Mutation.Recovery", ex); }
         finally
         {
             if (!_shutdownStarted && !Dispatcher.HasShutdownStarted)
+            {
                 EndVisibleManualOperation(key);
+                if(status is not null&&_visibleManualOperations.Count==0)StatusText.Text=status;
+            }
         }
     }
 

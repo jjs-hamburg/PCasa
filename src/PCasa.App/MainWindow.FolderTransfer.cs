@@ -269,14 +269,20 @@ public partial class MainWindow
         BeginVisibleManualOperation(key,UiLanguage.T("Ordner kopieren"),1);
         PCasaDiagnostics.WriteMessage("Folder.CopyRequested",$"Key={key}; Source={source}; Target={target}; MonitorRequested={monitorTarget}");
         bool completed=false;
+        var displayedOwner=DisplayedMonitoredRoot(target);
+        bool newRegistration=monitorTarget&&(displayedOwner is null||
+            FolderExclusionRules.IsExcluded(target,DisplayedExcludedPaths(displayedOwner.Id),
+                DisplayedIncludedPaths(displayedOwner.Id)));
         try
         {
             var completion=await _scheduler.AdmitDurableRecipeAsync(key,"folder-copy-v2",
                 JsonSerializer.Serialize(new ProgressiveFolderCopyRecipe(source,target,AutoMonitorTarget:monitorTarget)),SchedulerPriority.ManualAction);
             await completion;
+            var committed=await Task.Run(()=>DurablePackageJournal.OpenExisting(_database).CompletedPayload(key));
+            if(committed is null)return false;
             if(!_shutdownStarted&&!Dispatcher.HasShutdownStarted)
             {
-                if(monitorTarget)await RefreshFolderMutationProjectionAsync();
+                if(newRegistration)await RefreshFolderMutationProjectionAsync();
                 else await RefreshProgressiveFolderCopyProjectionAsync(target);
             }
             completed=true;
