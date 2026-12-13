@@ -304,7 +304,7 @@ public partial class MainWindow
             await RefreshFolderTreeAfterMutationAsync();
             RefreshBackgroundMonitor();
             _ = RefreshRestoreBadgesAsync();
-            StatusText.Text = transfer?destination:UiLanguage.T("Ordner umbenannt: ")+destination;
+            StatusText.Text = UiLanguage.T(transfer?"Ordner verschoben: ":"Ordner umbenannt: ")+destination;
             return true;
         }
         catch (OperationCanceledException) { return false; }

@@ -118,6 +118,27 @@ public partial class MainWindow
         _folderDropHighlightTimer?.Stop();HighlightDropFolder(null);
     }
 
+    // Capture the source-view decision at the gesture, not at a later paste
+    // or when a persisted job is recovered. Exclusions are effective rules.
+    private bool FolderCopyMonitoringRequested(string source)
+    {
+        if(!_explorerModeActive)return true;
+        var owner=DisplayedMonitoredRoot(source);
+        return owner is not null&&!FolderExclusionRules.IsExcluded(source,
+            DisplayedExcludedPaths(owner.Id),DisplayedIncludedPaths(owner.Id));
+    }
+
+    private static bool IsRemovableFolderTarget(string target)
+    {
+        var root=Path.GetPathRoot(target)??throw new IOException("Invalid folder destination.");
+        // UNC shares are network destinations, not local removable drives.
+        if(root.StartsWith(@"\\",StringComparison.Ordinal))return false;
+        var type=new DriveInfo(root).DriveType;
+        if(type is DriveType.Unknown or DriveType.NoRootDirectory)
+            throw new DurablePackageRetryException("Destination drive type not available: "+root);
+        return type==DriveType.Removable;
+    }
+
     private void CopyFolderToClipboard(bool cut)
     {
         if(RejectFaceFileOperation("FolderClipboard")||ContextFolder() is not { } folder||
@@ -126,17 +147,19 @@ public partial class MainWindow
         {
             var data=new DataObject(FolderTransferFormat,folder.FullPath);
             data.SetData(FolderTransferFormat+".Move",cut?"1":"0");
+            data.SetData(FolderTransferFormat+".Monitor",FolderCopyMonitoringRequested(folder.FullPath)?"1":"0");
             Clipboard.SetDataObject(data,true);
         }
         catch(Exception ex){ShowFileActionError(ex);}
     }
 
-    private static (string Path,bool Move)? ReadFolderClipboard()
+    private static (string Path,bool Move,bool? Monitor)? ReadFolderClipboard()
     {
         try
         {
             if(Clipboard.GetData(FolderTransferFormat) is string path)
-                return (path,Equals(Clipboard.GetData(FolderTransferFormat+".Move"),"1"));
+                return (path,Equals(Clipboard.GetData(FolderTransferFormat+".Move"),"1"),
+                    Clipboard.GetData(FolderTransferFormat+".Monitor") is string monitor?monitor=="1":null);
         }
         catch(Exception ex){PCasaDiagnostics.Write("Folder.Clipboard",ex);}
         return null;
@@ -146,7 +169,8 @@ public partial class MainWindow
     {
         if(RejectFaceFileOperation("FolderPaste")||ContextFolder() is not { } target)return;
         if(ReadFolderClipboard() is not { } request)return;
-        if(await TransferFolderAsync(request.Path,target.FullPath,request.Move)&&request.Move)
+        if(await TransferFolderCoreAsync(request.Path,target.FullPath,request.Move,
+            request.Monitor??FolderCopyMonitoringRequested(request.Path))&&request.Move)
         {
             try{if(ReadFolderClipboard()==request)Clipboard.Clear();}
             catch(Exception ex){PCasaDiagnostics.Write("Folder.ClipboardClear",ex);}
@@ -170,7 +194,10 @@ public partial class MainWindow
             FolderTransferTargetAllowed(request.Path,path,request.Move);
     }
 
-    private async Task<bool> TransferFolderAsync(string source,string parent,bool move)
+    private Task<bool> TransferFolderAsync(string source,string parent,bool move)
+        =>TransferFolderCoreAsync(source,parent,move,FolderCopyMonitoringRequested(source));
+
+    private async Task<bool> TransferFolderCoreAsync(string source,string parent,bool move,bool monitorTarget)
     {
         if(RejectFaceFileOperation("FolderTransfer",source))return false;
         if(move&&!FolderMoveAllowed(source,parent))
@@ -240,14 +267,19 @@ public partial class MainWindow
         catch(Exception ex){ShowFileActionError(ex);return false;}
         var key="folder:copy:"+Guid.NewGuid().ToString("N");
         BeginVisibleManualOperation(key,UiLanguage.T("Ordner kopieren"),1);
-        PCasaDiagnostics.WriteMessage("Folder.CopyRequested",$"Key={key}; Source={source}; Target={target}");
+        PCasaDiagnostics.WriteMessage("Folder.CopyRequested",$"Key={key}; Source={source}; Target={target}; MonitorRequested={monitorTarget}");
+        bool completed=false;
         try
         {
             var completion=await _scheduler.AdmitDurableRecipeAsync(key,"folder-copy-v2",
-                JsonSerializer.Serialize(new ProgressiveFolderCopyRecipe(source,target)),SchedulerPriority.ManualAction);
+                JsonSerializer.Serialize(new ProgressiveFolderCopyRecipe(source,target,AutoMonitorTarget:monitorTarget)),SchedulerPriority.ManualAction);
             await completion;
             if(!_shutdownStarted&&!Dispatcher.HasShutdownStarted)
-                await RefreshProgressiveFolderCopyProjectionAsync(target);
+            {
+                if(monitorTarget)await RefreshFolderMutationProjectionAsync();
+                else await RefreshProgressiveFolderCopyProjectionAsync(target);
+            }
+            completed=true;
             return true;
         }
         catch(OperationCanceledException){return false;}
@@ -257,7 +289,14 @@ public partial class MainWindow
             ShowFileActionError(ex);
             return false;
         }
-        finally{EndVisibleManualOperation(key);}
+        finally
+        {
+            EndVisibleManualOperation(key);
+            // EndManualOperation can itself publish presenter text. The
+            // confirmed success must be the last status for this operation.
+            if(completed&&!_shutdownStarted&&!Dispatcher.HasShutdownStarted&&_visibleManualOperations.Count==0)
+                StatusText.Text=UiLanguage.T("Ordner kopiert: ")+target;
+        }
     }
 
     private void ValidateFolderMoveOnWorker(string key,string source,string target,MonitoredFolder owner)
@@ -454,7 +493,9 @@ public partial class MainWindow
     // scheduler and existing transfer receipts, with a fixed manifest.
     private sealed record ProgressiveFolderCopyRecipe(string Source,string Target,
         bool Started=false,bool Prepared=false,bool Published=false,long? OwnerId=null,
-        FolderTreeCopyService.CopyEntry[]? Entries=null);
+        FolderTreeCopyService.CopyEntry[]? Entries=null,
+        bool? AutoMonitorTarget=null,bool RegistrationCompleted=false,
+        bool? AcknowledgeRegistrationImport=null,long? RegisteredOwnerId=null,long? RegisteredGeneration=null);
 
     private SchedulerTaskPackage BuildProgressiveFolderCopyPackage(string key,string payload)
     {
@@ -499,7 +540,10 @@ public partial class MainWindow
                     throw new IOException("Destination already exists: "+request.Target);
                 if(FolderCatalogTargetExists(request.Target,ignoreExclusionRules:owner is null))
                     throw new IOException(UiLanguage.T("Der Zielordner existiert bereits."));
-                request=request with {Started=true,OwnerId=owner?.Id??0};
+                // Null retains the contract of an Alpha.172 or earlier recipe.
+                var autoMonitor=request.AutoMonitorTarget;
+                if(autoMonitor==true&&IsRemovableFolderTarget(request.Target))autoMonitor=false;
+                request=request with {Started=true,OwnerId=owner?.Id??0,AutoMonitorTarget=autoMonitor};
                 PersistWriteRecipe(key,request);
             }
             FolderTreeCopyService.PrepareProgressiveTarget(request.Source,request.Target,key,request.Prepared,token);
@@ -507,6 +551,40 @@ public partial class MainWindow
             {
                 request=request with {Prepared=true};
                 PersistWriteRecipe(key,request);
+            }
+            // The owned physical target must exist before registering it.
+            // A persisted original receipt OwnerId never changes. A copied
+            // target added to monitoring is independent of that receipt.
+            if(request.AutoMonitorTarget==true&&!request.RegistrationCompleted)
+            {
+                if(request.AcknowledgeRegistrationImport is null)
+                {
+                    var covering=FolderExclusionRules.FindOwner(request.Target,_folderRepository.GetAll());
+                    bool acknowledge=owner is null&&(covering is null||
+                        !_folderRepository.GetPendingInitialScans().Any(root=>root.Id==covering.Id));
+                    request=request with {AcknowledgeRegistrationImport=acknowledge};
+                    PersistWriteRecipe(key,request);
+                }
+                if(owner is null)
+                {
+                    new FolderManagerSelectionService(_database).EnsureMonitoredFolder(request.Target,token);
+                    owner=Owner()??throw new IOException("Copy target monitoring registration failed: "+request.Target);
+                }
+                var generation=_folderRepository.GetSourceState(owner.CanonicalPath);
+                if(generation is not {DesiredPresent:true})
+                    throw new IOException("Copy target monitoring source missing: "+request.Target);
+                request=request with {RegistrationCompleted=true,RegisteredOwnerId=owner.Id,
+                    RegisteredGeneration=generation.Value.Generation};
+                PersistWriteRecipe(key,request);
+                var snapshot=ReadFolderTreeConfigurationSnapshot();
+                if(!Dispatcher.HasShutdownStarted)
+                    _=Dispatcher.BeginInvoke(new Action(()=>
+                    {
+                        if(_shutdownStarted)return;
+                        _dropTargetProjection=snapshot;
+                        _dragTargetValidity.Clear();
+                        RefreshFolderTree(preserveGalleryAnchor:true);
+                    }),DispatcherPriority.Normal);
             }
             if(owner is not null&&!string.Equals(FolderExclusionRules.Normalize(owner.LocalPath),
                 FolderExclusionRules.Normalize(request.Target),StringComparison.OrdinalIgnoreCase))
@@ -644,12 +722,20 @@ public partial class MainWindow
             if(owner is null){scan?.Dispose();scan=null;return;}
             if(scan is null||scanOwner!=owner.Id||scan.SourceChanged)
             {
-                scan?.Dispose();scan=new CompleteFolderScanStep(this,request.Target,null,expectedMonitoredFolderId:owner.Id,durableScanKey:key);
+                var generation=_folderRepository.GetSourceState(owner.CanonicalPath);
+                bool acknowledge=request.AcknowledgeRegistrationImport==true&&request.RegisteredOwnerId==owner.Id&&
+                    generation is {DesiredPresent:true}&&generation.Value.Generation==request.RegisteredGeneration;
+                scan?.Dispose();scan=new CompleteFolderScanStep(this,request.Target,null,expectedMonitoredFolderId:owner.Id,
+                    acknowledgeTargetedPending:acknowledge,durableScanKey:key);
                 scanOwner=owner.Id;
             }
             var total=request.Entries?.Count(entry=>!entry.Directory)??0;
             _scheduler.ReportProgress(key,"Ordner aktualisieren",total,total,request.Target);
-            try{await scan.ExecuteAsync(token);}
+            try
+            {
+                await scan.ExecuteAsync(token);
+                if(scan.Result is {Failed:>0})throw new IOException("Copy catalog reconciliation failed: "+request.Target);
+            }
             finally{if(!token.IsCancellationRequested){scan.Dispose();scan=null;}}
         });
         return package;

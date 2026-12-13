@@ -1268,7 +1268,10 @@ internal static class GalleryFileOperationFlow
                     throw new Exception("Folder-copy destination policy is still tied to monitored roots.");
                 var copyMethod=typeof(PCasa.App.MainWindow).GetMethod(
                     "TransferFolderAsync",BindingFlags.NonPublic|BindingFlags.Instance)!;
-                var copy=(Task<bool>)copyMethod.Invoke(window,[physicalSource,outside,false])!;
+                var core=typeof(PCasa.App.MainWindow).GetMethod(
+                    "TransferFolderCoreAsync",BindingFlags.NonPublic|BindingFlags.Instance)!;
+                // Exercise an explicitly physical-only source-view decision.
+                var copy=(Task<bool>)core.Invoke(window,[physicalSource,outside,false,false])!;
                 Until(window,()=>copy.IsCompleted,"Unmonitored folder copy never completed.");
                 var destination=Path.Combine(outside,"physical-copy-test","physical.jpg");
                 if(!copy.GetAwaiter().GetResult()||!File.Exists(destination)||
@@ -1277,6 +1280,46 @@ internal static class GalleryFileOperationFlow
                     folderRepo.GetAll().Any(item=>FolderExclusionRules.IsAtOrBelow(item.LocalPath,outside)))
                     throw new Exception("Unmonitored folder copy did not preserve bytes or changed the catalog.");
                 Console.WriteLine("PASS: Physical-only folder copy outside monitored roots.");
+                // A monitored source remains monitored even in Explorer mode.
+                // Inspect the actual source-view policy without starting an
+                // unrelated Explorer enumeration in this test fixture.
+                var explorer=mainType.GetField("_explorerModeActive",privateInstance)!;
+                var policy=mainType.GetMethod("FolderCopyMonitoringRequested",privateInstance)!;
+                var previousMode=(bool)explorer.GetValue(window)!;
+                try
+                {
+                    explorer.SetValue(window,true);
+                    if(!(bool)policy.Invoke(window,[physicalSource])!||
+                        (bool)policy.Invoke(window,[outside])!)
+                        throw new Exception("Explorer source monitoring decision is incorrect.");
+                }
+                finally{explorer.SetValue(window,previousMode);}
+                var monitoredSource=Path.Combine(root,"monitored-copy-test");
+                Directory.CreateDirectory(monitoredSource);
+                WriteJpeg(Path.Combine(monitoredSource,"monitored.jpg"));
+                var monitoredTarget=Path.Combine(outside,"monitored-copy-test");
+                try
+                {
+                    var monitoredCopy=(Task<bool>)copyMethod.Invoke(window,[monitoredSource,outside,false])!;
+                    Until(window,()=>monitoredCopy.IsCompleted,"Monitored folder copy never completed.");
+                    var owner=FolderExclusionRules.FindOwner(monitoredTarget,folderRepo.GetAll());
+                    if(!monitoredCopy.GetAwaiter().GetResult()||owner is null||
+                        !CatalogContains(db,Path.Combine(monitoredTarget,"monitored.jpg"))||
+                        !File.ReadAllBytes(Path.Combine(monitoredSource,"monitored.jpg")).SequenceEqual(
+                            File.ReadAllBytes(Path.Combine(monitoredTarget,"monitored.jpg"))))
+                        throw new Exception("Monitored folder copy did not register or preserve the target.");
+                    var status=(System.Windows.Controls.TextBlock)mainType.GetField("StatusText",
+                        BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public)!.GetValue(window)!;
+                    if(!status.Text.Contains(monitoredTarget,StringComparison.OrdinalIgnoreCase))
+                        throw new Exception("Folder copy did not publish its completed target.");
+                }
+                finally
+                {
+                    foreach(var monitored in folderRepo.GetAll().Where(item=>
+                        string.Equals(item.LocalPath,monitoredTarget,StringComparison.OrdinalIgnoreCase)).ToArray())
+                        folderRepo.Remove(monitored.Id);
+                }
+                Console.WriteLine("PASS: Monitored folder copy registration and success status.");
 
                 // SUBST gives an actual Windows drive root backed only by
                 // the test sandbox; no elevated permission or production
@@ -1302,7 +1345,7 @@ internal static class GalleryFileOperationFlow
                     Directory.CreateDirectory(rootSource);
                     var rootFile=Path.Combine(rootSource,"root.jpg");
                     WriteJpeg(rootFile);
-                    var rootCopy=(Task<bool>)copyMethod.Invoke(window,new object[]{rootSource,driveRoot,false})!;
+                    var rootCopy=(Task<bool>)core.Invoke(window,new object[]{rootSource,driveRoot,false,false})!;
                     Until(window,()=>rootCopy.IsCompleted,"Actual drive-root copy never completed.");
                     if(!rootCopy.GetAwaiter().GetResult()||
                         !File.ReadAllBytes(Path.Combine(outside,"physical-root-test","root.jpg")).SequenceEqual(File.ReadAllBytes(rootFile))||

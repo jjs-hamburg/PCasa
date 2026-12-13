@@ -1338,5 +1338,7 @@
   "GPS-Zuordnung prüfen": "Verify GPS association",
   "Dateien einlesen – Grund unbekannt": "Read files – reason unknown",
   "Ordner wieder erfassen": "Register folder again",
-  "Namensvorschläge aktualisieren": "Update name suggestions"
+  "Namensvorschläge aktualisieren": "Update name suggestions",
+  "Ordner kopiert: ": "Folder copied: ",
+  "Ordner verschoben: ": "Folder moved: "
 }
