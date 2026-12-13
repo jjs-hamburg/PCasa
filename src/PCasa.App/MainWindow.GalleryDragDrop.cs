@@ -382,7 +382,7 @@ public partial class MainWindow
         return ValidDragTarget(tag.FullPath) ? tag.FullPath : null;
     }
 
-    private TreeViewItem? TreeDropItem(DragEventArgs e)
+    private TreeViewItem? TreeDropItem(DragEventArgs e,bool requireMonitored=true)
     {
         if(FaceFileOperationsBlocked)return null;
         // Use the innermost tree item directly under the pointer.
@@ -391,7 +391,7 @@ public partial class MainWindow
         var item = FindAncestor<TreeViewItem>(hit);
         if (item?.Tag is not FolderTreeTag tag ||
             !ReferenceEquals(FindAncestor<TreeView>(item), FoldersTree) ||
-            !ValidDragTarget(tag.FullPath))
+            (requireMonitored&&!ValidDragTarget(tag.FullPath)))
             return null;
         return item;
     }

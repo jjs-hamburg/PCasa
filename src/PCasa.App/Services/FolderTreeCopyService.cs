@@ -16,6 +16,20 @@ public static class FolderTreeCopyService
             .Any(part=>part.Length==Prefix.Length+32+Suffix.Length&&part.StartsWith(Prefix,StringComparison.OrdinalIgnoreCase)&&part.EndsWith(Suffix,StringComparison.OrdinalIgnoreCase)&&
                 Guid.TryParseExact(part.Substring(Prefix.Length,part.Length-Prefix.Length-Suffix.Length),"N",out _));
 
+    // Structural check only: safe on the WPF drag-over path. Actual parent
+    // existence, reparse points, permissions and collisions are checked by
+    // the worker and the existing owned staging/publication operations.
+    public static bool CanCopyToParent(string source,string parent)
+    {
+        if(!Path.IsPathFullyQualified(source)||!Path.IsPathFullyQualified(parent))return false;
+        source=FolderExclusionRules.Normalize(source);
+        parent=FolderExclusionRules.Normalize(parent);
+        return !string.IsNullOrEmpty(Path.GetFileName(source))&&
+            !IsStagingPath(source)&&!IsStagingPath(parent)&&
+            !FolderExclusionRules.IsAtOrBelow(parent,source)&&
+            !string.Equals(Path.GetDirectoryName(source),parent,StringComparison.OrdinalIgnoreCase);
+    }
+
     public static void RejectLinkedAncestors(string path)
     {
         for(DirectoryInfo? directory=new DirectoryInfo(path);directory is not null;directory=directory.Parent)

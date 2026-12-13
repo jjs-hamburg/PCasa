@@ -1153,6 +1153,36 @@ internal static class GalleryFileOperationFlow
             Console.WriteLine(
                 "PASS: Save as copy preserves source and selects newly cataloged JPEG in viewer.");
 
+            // A real directory outside the monitored root must be a valid
+            // copy destination without being added to the catalog.
+            var outside=root+"-outside";
+            try
+            {
+                Directory.CreateDirectory(outside);
+                var physicalSource=Path.Combine(root,"physical-copy-test");
+                Directory.CreateDirectory(physicalSource);
+                WriteJpeg(Path.Combine(physicalSource,"physical.jpg"));
+                var allowed=typeof(PCasa.App.MainWindow).GetMethod(
+                    "FolderTransferTargetAllowed",BindingFlags.NonPublic|BindingFlags.Instance)!;
+                if(!(bool)allowed.Invoke(window,[physicalSource,outside,false])!||
+                    (bool)allowed.Invoke(window,[physicalSource,outside,true])!||
+                    (bool)allowed.Invoke(window,[physicalSource,physicalSource,false])!||
+                    !FolderTreeCopyService.CanCopyToParent(physicalSource,Path.GetPathRoot(outside)!))
+                    throw new Exception("Folder-copy destination policy is still tied to monitored roots.");
+                var copyMethod=typeof(PCasa.App.MainWindow).GetMethod(
+                    "TransferFolderAsync",BindingFlags.NonPublic|BindingFlags.Instance)!;
+                var copy=(Task<bool>)copyMethod.Invoke(window,[physicalSource,outside,false])!;
+                Until(window,()=>copy.IsCompleted,"Unmonitored folder copy never completed.");
+                var destination=Path.Combine(outside,"physical-copy-test","physical.jpg");
+                if(!copy.GetAwaiter().GetResult()||!File.Exists(destination)||
+                    !File.ReadAllBytes(destination).SequenceEqual(File.ReadAllBytes(Path.Combine(physicalSource,"physical.jpg")))||
+                    CountInRoot(db,outside)!=0||
+                    folderRepo.GetAll().Any(item=>FolderExclusionRules.IsAtOrBelow(item.LocalPath,outside)))
+                    throw new Exception("Unmonitored folder copy did not preserve bytes or changed the catalog.");
+                Console.WriteLine("PASS: Physical-only folder copy outside monitored roots.");
+            }
+            finally{if(Directory.Exists(outside))Directory.Delete(outside,true);}
+
             Console.WriteLine("START: Close WPF gallery window.");
             window.Close();
             window = null;

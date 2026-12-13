@@ -33,11 +33,8 @@ public partial class MainWindow
     }
 
     private bool FolderTransferTargetAllowed(string source,string targetParent,bool move)
-        =>!FaceFileOperationsBlocked&&FolderTransferSourceAllowed(source)&&
-          !FolderTreeCopyService.IsStagingPath(targetParent)&&
-          !FolderExclusionRules.IsAtOrBelow(targetParent,source)&&
-          !string.Equals(Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(source)),targetParent,StringComparison.OrdinalIgnoreCase)&&
-          ValidDragTarget(targetParent)&&(!move||FolderMoveAllowed(source,targetParent));
+        =>!FaceFileOperationsBlocked&&FolderTreeCopyService.CanCopyToParent(source,targetParent)&&
+          (!move||(ValidDragTarget(targetParent)&&FolderMoveAllowed(source,targetParent)));
 
     internal static DragDropEffects FolderDropEffect(string source,string target,DragDropKeyStates keys)
     {
@@ -89,7 +86,7 @@ public partial class MainWindow
         {HighlightDropFolder(null);return true;}
         if(FindTreeScrollViewer(FoldersTree) is { } scroller)
             AutoScrollOnDrag(scroller,e.GetPosition(scroller));
-        var item=TreeDropItem(e);
+        var item=TreeDropItem(e,requireMonitored:false);
         if(item?.Tag is FolderTreeTag tag)
         {
             var effect=FolderDropEffect(source,tag.FullPath,e.KeyStates);
@@ -272,7 +269,7 @@ public partial class MainWindow
         if(FolderCatalogTargetExists(target))throw new IOException(UiLanguage.T("Der Zielordner existiert bereits."));
     }
 
-    private bool FolderCatalogTargetExists(string target)
+    private bool FolderCatalogTargetExists(string target,bool ignoreExclusionRules=false)
     {
         using var db=_database.OpenConnection();using var cmd=db.CreateCommand();
         cmd.CommandText="""
@@ -280,7 +277,7 @@ public partial class MainWindow
                 UNION ALL SELECT 1 FROM photo_folders WHERE local_path=$p COLLATE NOCASE OR substr(local_path,1,length($prefix))=$prefix COLLATE NOCASE
                 UNION ALL SELECT 1 FROM created_photo_directories WHERE local_path=$p COLLATE NOCASE OR substr(local_path,1,length($prefix))=$prefix COLLATE NOCASE
                 UNION ALL SELECT 1 FROM monitored_folders WHERE local_path=$p COLLATE NOCASE OR substr(local_path,1,length($prefix))=$prefix COLLATE NOCASE
-                UNION ALL SELECT 1 FROM excluded_folders WHERE local_path=$p COLLATE NOCASE OR substr(local_path,1,length($prefix))=$prefix COLLATE NOCASE
+                UNION ALL SELECT 1 FROM excluded_folders WHERE $ignoreExclusions=0 AND (local_path=$p COLLATE NOCASE OR substr(local_path,1,length($prefix))=$prefix COLLATE NOCASE)
                 UNION ALL SELECT 1 FROM included_folders WHERE local_path=$p COLLATE NOCASE OR substr(local_path,1,length($prefix))=$prefix COLLATE NOCASE
                 UNION ALL SELECT 1 FROM face_folder_rules WHERE local_path=$p COLLATE NOCASE OR substr(local_path,1,length($prefix))=$prefix COLLATE NOCASE
                 UNION ALL SELECT 1 FROM initial_scan_directories WHERE local_path=$p COLLATE NOCASE OR substr(local_path,1,length($prefix))=$prefix COLLATE NOCASE
@@ -292,6 +289,7 @@ public partial class MainWindow
                 UNION ALL SELECT 1 FROM automatic_file_package_progress WHERE directory=$p COLLATE NOCASE OR substr(directory,1,length($prefix))=$prefix COLLATE NOCASE);
             """;
         cmd.Parameters.AddWithValue("$p",target);cmd.Parameters.AddWithValue("$prefix",target+Path.DirectorySeparatorChar);
+        cmd.Parameters.AddWithValue("$ignoreExclusions",ignoreExclusionRules?1:0);
         return Convert.ToInt32(cmd.ExecuteScalar())!=0;
     }
 
@@ -431,8 +429,19 @@ public partial class MainWindow
             ??throw new InvalidDataException("Invalid progressive folder copy recipe.");
         var package=new SchedulerTaskPackage(key);
         var journal=_durableGalleryTransfers;
-        MonitoredFolder Owner(bool allowLegacyRepair=false,CancellationToken token=default)
-            =>ResolveFolderCreationOwner(request.Target,request.OwnerId,allowLegacyRepair,token);
+        // Zero is a durable receipt identity for a physical-only copy.
+        // Existing started recipes retain their positive monitored-root ID.
+        MonitoredFolder? Owner(bool allowLegacyRepair=false,CancellationToken token=default)
+        {
+            var parent=Path.GetDirectoryName(request.Target)??throw new IOException("Invalid folder destination.");
+            if(!FolderTreeCopyService.CanCopyToParent(request.Source,parent)||
+                !string.Equals(Path.GetFileName(Path.TrimEndingDirectorySeparator(request.Source)),
+                    Path.GetFileName(request.Target),StringComparison.OrdinalIgnoreCase))
+                throw new IOException("Invalid folder destination.");
+            if(!Directory.Exists(parent))
+                throw new DurablePackageRetryException("Destination directory is not reachable: "+parent);
+            return ResolveFolderTargetOwner(request.Target,request.OwnerId,allowLegacyRepair,token,allowUnmonitored:true);
+        }
 
         package.AddStep(token=>
         {
@@ -441,9 +450,9 @@ public partial class MainWindow
             var owner=Owner(allowLegacyRepair:!request.Started,token:token);
             if(!request.Started)
             {
-                if(FolderCatalogTargetExists(request.Target))
+                if(FolderCatalogTargetExists(request.Target,ignoreExclusionRules:owner is null))
                     throw new IOException(UiLanguage.T("Der Zielordner existiert bereits."));
-                request=request with {Started=true,OwnerId=owner.Id};
+                request=request with {Started=true,OwnerId=owner?.Id??0};
                 PersistWriteRecipe(key,request);
             }
             FolderTreeCopyService.PrepareProgressiveTarget(request.Source,request.Target,key,request.Prepared,token);
@@ -452,8 +461,11 @@ public partial class MainWindow
                 request=request with {Prepared=true};
                 PersistWriteRecipe(key,request);
             }
-            _folderRepository.RegisterCreatedDirectory(owner.Id,request.Target);
-            PublishCopiedFolderRoot(request.Target);
+            if(owner is not null)
+            {
+                _folderRepository.RegisterCreatedDirectory(owner.Id,request.Target);
+                PublishCopiedFolderRoot(request.Target);
+            }
             if(request.Entries is null)
             {
                 var entries=FolderTreeCopyService.PlanProgressiveCopy(request.Source,key,token);
@@ -490,8 +502,8 @@ public partial class MainWindow
                     string.Equals(destination,request.Target,StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException("Invalid folder copy manifest entry.");
                 var receipt=journal.Get(key,ordinal)??journal.Prepare(key,ordinal,
-                    new GalleryTransferReceipt(source,destination,false,false,owner.Id,null,null,null,"planned"));
-                if(receipt.TargetRootId!=owner.Id||
+                    new GalleryTransferReceipt(source,destination,false,false,owner?.Id??0,null,null,null,"planned"));
+                if(receipt.TargetRootId!=(owner?.Id??0)||
                     !string.Equals(receipt.Source,source,StringComparison.OrdinalIgnoreCase)||
                     !string.Equals(receipt.Destination,destination,StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException("Folder copy checkpoint identity changed.");
@@ -538,7 +550,7 @@ public partial class MainWindow
                 else if(receipt.Phase!="materialized")
                     throw new InvalidDataException("Unexpected folder copy checkpoint: "+receipt.Phase);
 
-                if(!entry.Directory&&CatalogMediaFormats.IsSupported(destination))
+                if(owner is not null&&!entry.Directory&&CatalogMediaFormats.IsSupported(destination))
                 {
                     var scanResult=_folderScanner.ScanFile(owner,destination,cancellationToken:token,
                         publishCatalogChange:false);
@@ -561,7 +573,8 @@ public partial class MainWindow
         var scan=new CompleteFolderScanStep(this,request.Target,null,durableScanKey:key);
         package.AddStep(async token=>
         {
-            _=Owner();
+            var owner=Owner();
+            if(owner is null){scan.Dispose();return;}
             var total=request.Entries?.Count(entry=>!entry.Directory)??0;
             _scheduler.ReportProgress(key,"Ordner aktualisieren",total,total,request.Target);
             try{await scan.ExecuteAsync(token);}
@@ -570,29 +583,51 @@ public partial class MainWindow
         return package;
     }
 
-    // One authoritative check for creating a physical child directory.
-    // The target may be absent, but its parent must still be monitored.
-    // Only an exact, proven legacy physical deletion can retire old rules.
+    // Folder creation and legacy recipes retain their monitored-only contract.
     private MonitoredFolder ResolveFolderCreationOwner(string target,long? expectedOwner,
         bool allowLegacyRepair,CancellationToken token)
+        =>ResolveFolderTargetOwner(target,expectedOwner,allowLegacyRepair,token,allowUnmonitored:false)
+            ??throw new IOException("Target has no monitored owner: "+target);
+
+    // Copy eligibility is independent of monitoring. This method determines
+    // catalog registration only; it never creates or removes a monitored root.
+    private MonitoredFolder? ResolveFolderTargetOwner(string target,long? expectedOwner,
+        bool allowLegacyRepair,CancellationToken token,bool allowUnmonitored)
     {
+        MonitoredFolder? Unmonitored()
+        {
+            if(!allowUnmonitored||(expectedOwner.HasValue&&expectedOwner.Value!=0))
+                throw new IOException("Zielordner liegt außerhalb der Überwachung oder die Zuordnung wurde geändert: "+target);
+            return null;
+        }
         target=FolderExclusionRules.Normalize(target);
         var parent=Path.GetDirectoryName(target)??throw new IOException("Ungültiges Ordnerziel.");
         var roots=_folderRepository.GetAll();
         var owner=FolderExclusionRules.FindOwner(target,roots);
         var parentOwner=FolderExclusionRules.FindOwner(parent,roots);
-        if(owner is null||parentOwner is null||owner.Id!=parentOwner.Id||
-            (expectedOwner.HasValue&&expectedOwner.Value!=owner.Id))
-            throw new IOException("Zielordner liegt außerhalb der Überwachung oder die Zuordnung wurde geändert: "+target);
+        if(owner is null)return Unmonitored();
+        // A pre-existing nested monitored root is a catalog collision, not
+        // an empty destination that can be claimed by a new copy.
+        if(parentOwner is null||owner.Id!=parentOwner.Id)
+            throw new IOException("Zielordner ist ein bereits definierter Stammordner: "+target);
+        if(expectedOwner.HasValue&&expectedOwner.Value!=0&&expectedOwner.Value!=owner.Id)
+            throw new IOException("Folder copy ownership changed: "+target);
         var excluded=_folderRepository.GetExcludedPaths(owner.Id);
         var included=_folderRepository.GetIncludedPaths(owner.Id);
         if(FolderExclusionRules.IsExcluded(parent,excluded,included))
-            throw new IOException("Übergeordneter Zielordner ist ausgeschlossen: "+parent);
+        {
+            // A specifically included target beneath an excluded ancestor
+            // must not be copied as physical-only.
+            if(!FolderExclusionRules.IsExcluded(target,excluded,included))
+                throw new IOException("Zielordner hat eine abweichende Überwachungsregel: "+target);
+            return Unmonitored();
+        }
         if(FolderExclusionRules.IsExcluded(target,excluded,included))
         {
             if(!allowLegacyRepair||
                 !new CatalogRemovalService(_database).RepairLegacyDeletedDirectory(owner.Id,target,token))
             {
+                if(allowUnmonitored)return Unmonitored();
                 PCasaDiagnostics.WriteMessage("Folder.CreationRejected",
                     $"Target={target}; Owner={owner.Id}; Root={owner.LocalPath}; MatchingExclusions={string.Join("|",excluded.Where(rule=>FolderExclusionRules.IsAtOrBelow(target,rule)))}");
                 throw new IOException("Zielordner ist von der Überwachung ausgeschlossen: "+target);
@@ -611,6 +646,8 @@ public partial class MainWindow
                     _dragTargetValidity.Clear();
                 }),DispatcherPriority.Normal);
         }
+        if(expectedOwner.HasValue&&expectedOwner.Value!=owner.Id)
+            throw new IOException("Folder copy ownership changed: "+target);
         return owner;
     }
 
