@@ -52,7 +52,7 @@ public partial class MainWindow
     private void UndoRestore_Click(object sender, RoutedEventArgs e)
         => UndoRestoreImage(CurrentRestoreImageId);
 
-    private void UndoRestoreImage(long imageId)
+    private async void UndoRestoreImage(long imageId)
     {
         if(RejectFaceFileOperation("UndoRestore",imageId.ToString()))return;
         if (imageId <= 0)
@@ -90,7 +90,7 @@ public partial class MainWindow
         Task task;
         try
         {
-            task = _scheduler.EnqueueDurableRecipeAsync(key, "undo-restore-v2",
+            task = await _scheduler.AdmitDurableRecipeAsync(key, "undo-restore-v2",
                 JsonSerializer.Serialize(request), SchedulerPriority.ManualAction);
             _taskManagerWindow?.RequestRefresh();
         }

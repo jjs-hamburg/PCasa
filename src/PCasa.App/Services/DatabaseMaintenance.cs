@@ -137,6 +137,10 @@ public sealed class DatabaseMaintenance
         }
         if (request.ParentProcessId != parentProcessId)
             throw new InvalidDataException("Wartungsauftrag gehört zu einem anderen Prozess.");
+        // Keep the existing desktop instance mutex alive before waiting
+        // for its current owner to exit. Normal startup uses createdNew,
+        // so no new desktop process can enter the handoff gap.
+        using var exclusive=new Mutex(false,@"Global\PCasa.Desktop.SingleInstance");
         progress?.Report(new("PCasa wird beendet – warte auf Freigabe der Datenbank"));
         try
         {
@@ -149,9 +153,15 @@ public sealed class DatabaseMaintenance
         }
         catch (ArgumentException) { /* Parent has already exited. */ }
 
-        progress?.Report(new("Datenbank freigegeben"));
-        var maintenance = new DatabaseMaintenance();
-        switch (request.Operation)
+        bool owns=false;
+        try
+        {
+            try{owns=exclusive.WaitOne(0);}
+            catch(AbandonedMutexException){owns=true;}
+            if(!owns)throw new IOException("PCasa ist noch geöffnet. Die Datenbank wurde nicht verändert.");
+            progress?.Report(new("Datenbank freigegeben"));
+            var maintenance = new DatabaseMaintenance();
+            switch (request.Operation)
         {
             case "backup":
                 if (string.IsNullOrWhiteSpace(request.Archive))
@@ -169,9 +179,11 @@ public sealed class DatabaseMaintenance
             case "reset":
                 maintenance.Reset(progress);
                 return "Die lokale PCasa-Datenbank wurde vollständig zurückgesetzt.";
-            default:
-                throw new InvalidDataException("Unbekannte Datenbankoperation.");
+                default:
+                    throw new InvalidDataException("Unbekannte Datenbankoperation.");
+            }
         }
+        finally{if(owns)exclusive.ReleaseMutex();}
     }
 
     public void Backup(string destination,

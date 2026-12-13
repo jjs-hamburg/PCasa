@@ -135,12 +135,13 @@ public partial class MainWindow
         {
             UpdateManualFaceActionState();
             var key="face:remove:"+Guid.NewGuid().ToString("N");
-            await Task.Run(()=>_scheduler.EnqueueSessionWriteAsync(key,token=>
+            var completion=await _scheduler.AdmitSessionWriteAsync(key,token=>
             {
                 using var reader=new FacePreviewReader(_database);
                 reader.RemoveRecognitionAndPreviews(ids,_faceCatalog,token);
                 return Task.CompletedTask;
-            },title:"Gesichtserkennungsdaten entfernen",total:ids.Length,resumable:false));
+            },title:"Gesichtserkennungsdaten entfernen",total:ids.Length,resumable:false);
+            await completion;
             if(_shutdownStarted)return;
             _manualPreviewLoad?.Cancel();
             _manualPreviewPending.Clear();_manualPreviewVisible.Clear();_manualPreviewMissing.Clear();_manualPreviewMemory.Clear();

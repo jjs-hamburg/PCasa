@@ -288,7 +288,7 @@ public partial class MainWindow
         {
             // The latest pending_tag_edits revisions are the only intent.
             // Old retry recipes are never recreated from an obsolete tag set.
-            errors.ClearIfOwned(issue.Kind, issue.ImageId, issue.PackageKey);
+            await Task.Run(()=>errors.ClearIfOwned(issue.Kind, issue.ImageId, issue.PackageKey));
             StartPendingTagDrain();
             return;
         }
@@ -302,15 +302,15 @@ public partial class MainWindow
                 ?? throw new InvalidDataException("Datumsrezept nicht lesbar.");
             var index = Array.IndexOf(originalDate.ImageIds, issue.ImageId);
             if (index < 0) return;
-            QueueCaptureDateRecipe(new CaptureDateRecipe([issue.ImageId],
+            await QueueCaptureDateRecipe(new CaptureDateRecipe([issue.ImageId],
                 [originalDate.Dates[index]], originalDate.MissingOnly));
-            errors.ClearIfOwned(issue.Kind, issue.ImageId, issue.PackageKey);
+            await Task.Run(()=>errors.ClearIfOwned(issue.Kind, issue.ImageId, issue.PackageKey));
             return;
         }
 
         if (errors.HasNewerGpsIntent(issue.PackageKey, issue.ImageId))
         {
-            errors.ClearIfOwned(issue.Kind, issue.ImageId, issue.PackageKey);
+            await Task.Run(()=>errors.ClearIfOwned(issue.Kind, issue.ImageId, issue.PackageKey));
             return; // The newer request already superseded this one.
         }
         var recipe = errors.OriginalRecipe(issue.PackageKey);
@@ -322,10 +322,10 @@ public partial class MainWindow
             original.Longitude, original.Mode);
         var payload = JsonSerializer.Serialize(retry);
         var key = "gps:retry:" + Guid.NewGuid().ToString("N");
-        var task = _scheduler.EnqueueDurablePackageAsync(
+        var task = await _scheduler.AdmitDurablePackageAsync(
             BuildGpsEditPackage(key, payload), "gps-edit-v1", payload,
             SchedulerPriority.ManualAction);
-        errors.ClearIfOwned(issue.Kind, issue.ImageId, issue.PackageKey);
+        await Task.Run(()=>errors.ClearIfOwned(issue.Kind, issue.ImageId, issue.PackageKey));
         BeginVisibleManualOperation(key, "GPS in Originaldateien schreiben", 1);
         _ = ObserveGpsEditAsync(task, key);
         await Task.CompletedTask;
@@ -351,6 +351,6 @@ public partial class MainWindow
                 workKind: SchedulerWorkKind.Catalog);
             _ = RefreshPendingTagDotsAsync();
         }
-        errors.ClearIfOwned(issue.Kind, issue.ImageId, issue.PackageKey);
+        await Task.Run(()=>errors.ClearIfOwned(issue.Kind, issue.ImageId, issue.PackageKey));
     }
 }

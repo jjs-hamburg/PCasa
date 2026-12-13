@@ -1387,9 +1387,10 @@ public partial class MainWindow
 
         try
         {
-            await _scheduler.EnqueueDurablePackageAsync(package,
+            var completion=await _scheduler.AdmitDurablePackageAsync(package,
                 "manual-scan-all-v1", payload, SchedulerPriority.ManualAction,
                 SchedulerWorkKind.CatalogScan, cancellation.Token);
+            await completion;
         }
         catch (OperationCanceledException) when (_folderRemovalPending ||
             cancellation.IsCancellationRequested)

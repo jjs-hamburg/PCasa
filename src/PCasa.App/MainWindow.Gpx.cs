@@ -287,7 +287,7 @@ public partial class MainWindow
             Task completion;
             try
             {
-                completion = _scheduler.EnqueueDurableRecipeAsync(key,
+                completion = await _scheduler.AdmitDurableRecipeAsync(key,
                     "gpx-write-v1", payload,
                     SchedulerPriority.ManualAction, SchedulerWorkKind.Catalog);
                 _taskManagerWindow?.RequestRefresh();

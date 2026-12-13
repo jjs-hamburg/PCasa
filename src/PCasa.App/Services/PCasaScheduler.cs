@@ -134,6 +134,12 @@ public sealed class PCasaScheduler : IAsyncDisposable
         get { lock (_gate) return _pending.Concat(_runningWork).Any(item => item.SessionWrite); }
     }
 
+    // Interactive, nonpersistent writes use the same short acceptance
+    // chain as durable jobs. Their execution/lifetime semantics are unchanged.
+    public Task<Task> AdmitSessionWriteAsync(string key,Func<CancellationToken,Task> operation,
+        string? title=null,string? path=null,int total=0,bool resumable=false,bool localFaceDecision=false)
+        =>AdmitDurableAsync(()=>EnqueueSessionWriteAsync(key,operation,title,path,total,resumable,localFaceDecision));
+
     public Task EnqueueSessionWriteAsync(string key, Func<CancellationToken, Task> operation,
         string? title = null, string? path = null, int total = 0, bool resumable = false,
         bool localFaceDecision = false)

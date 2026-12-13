@@ -425,7 +425,7 @@ public partial class MainWindow
         {
             var payload = System.Text.Json.JsonSerializer.Serialize(
                 new ImportErrorRetryRecipe(imageIds));
-            var completion = _scheduler.EnqueueDurableRecipeAsync(key,
+            var completion = await _scheduler.AdmitDurableRecipeAsync(key,
                 "import-error-retry-v1", payload, SchedulerPriority.ManualAction,
                 SchedulerWorkKind.CatalogScan);
             _taskManagerWindow?.RequestRefresh();

@@ -293,7 +293,7 @@ public partial class MainWindow
     private void GpsRemove_Click(object sender, RoutedEventArgs e)
         => _ = CommitGpsEditAsync(GpsMetadataRepository.EditMode.Remove);
 
-    private Task CommitGpsEditAsync(GpsMetadataRepository.EditMode mode,
+    private async Task CommitGpsEditAsync(GpsMetadataRepository.EditMode mode,
         (double Lat, double Lon)? coordinatesOverride = null,
         IReadOnlyCollection<long>? explicitTargetIds = null,
         string? operationKey = null,bool showPastedTarget=false)
@@ -308,16 +308,17 @@ public partial class MainWindow
             GpsEditStatus.Text = UiLanguage.T(reason);
             StatusText.Text = UiLanguage.T(reason);
             PCasaDiagnostics.WriteMessage("GPS.Edit.Rejected", "No targets selected");
-            return Task.CompletedTask;
+            return;
         }
-        var coordinates = coordinatesOverride ?? _gpsDraft;
+        var draftAtAdmission=_gpsDraft;
+        var coordinates = coordinatesOverride ?? draftAtAdmission;
         if (mode != GpsMetadataRepository.EditMode.Remove && coordinates is null)
         {
             GpsEditStatus.Text = UiLanguage.T("Zuerst einen Ort suchen oder auf die Karte klicken.");
             StatusText.Text = GpsEditStatus.Text;
             PCasaDiagnostics.WriteMessage("GPS.Edit.Rejected",
                 $"Missing coordinates; TargetCount={ids.Length}; Mode={mode}");
-            return Task.CompletedTask;
+            return;
         }
         try
         {
@@ -337,7 +338,7 @@ public partial class MainWindow
                 var admissionWatch = System.Diagnostics.Stopwatch.StartNew();
                 try
                 {
-                    completion = _scheduler.EnqueueDurableRecipeAsync(
+                    completion = await _scheduler.AdmitDurableRecipeAsync(
                             key, "gps-edit-v2", payload,
                             SchedulerPriority.ManualAction, SchedulerWorkKind.Catalog);
                 }
@@ -350,7 +351,7 @@ public partial class MainWindow
                 }
                 PCasaDiagnostics.WriteMessage("GPS.Edit.Accepted",
                     $"Key={key}; Targets={ids.Length}; Mode={mode}; Priority=P0");
-                // The journal row is committed synchronously: notify the
+                // The journal row is now committed: notify the
                 // Taskmanager before the worker prepares its many file steps.
                 _taskManagerWindow?.RequestRefresh();
             }
@@ -364,8 +365,10 @@ public partial class MainWindow
                     "GPS-Auftrag für {0} Bilder gespeichert.", ids.Length);
             // An accepted persistent package owns an immutable coordinate
             // snapshot; keeping its draft in the editor is misleading.
-            ClearGpsEditorDraft();
-            if(showPastedTarget&&coordinates is { } target&&_sidebarMode=="GPS")
+            // An intervening map click belongs to a newer draft.
+            bool sameDraft=_gpsDraft==draftAtAdmission;
+            if(sameDraft)ClearGpsEditorDraft();
+            if(sameDraft&&showPastedTarget&&coordinates is { } target&&_sidebarMode=="GPS")
             {
                 _gpsPastedPreviewKey=key;
                 GpsDraftCoordinates.Text=UiLanguage.Format("Neues GPS-Ziel: {0:F6}°, {1:F6}°",target.Lat,target.Lon);
@@ -383,7 +386,6 @@ public partial class MainWindow
             StatusText.Text = UiLanguage.T("GPS-Auftrag konnte nicht eingereiht werden: ") +
                 ex.Message;
         }
-        return Task.CompletedTask;
     }
 
     // The v1 factory stays unchanged for old persisted jobs; v2 reserves a

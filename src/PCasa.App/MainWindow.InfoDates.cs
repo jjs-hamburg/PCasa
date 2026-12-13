@@ -123,6 +123,9 @@ public partial class MainWindow
         SetInfoDateEditing(false);
     }
 
+    private bool _infoDateAdmissionPending;
+    private bool _closeAfterInfoDateAdmission;
+
     private async void InfoDatesSave_Click(object sender, RoutedEventArgs e)
     {
         if (_infoDatesSaving || !_infoDatesEditing ||
@@ -161,9 +164,23 @@ public partial class MainWindow
         BeginVisibleManualOperation(key, UiLanguage.T("EXIF-Datumsfelder speichern"), 1);
         try
         {
-            var task = _scheduler.EnqueueDurableRecipeAsync(key, "explicit-exif-dates-v1",
-                JsonSerializer.Serialize(request), SchedulerPriority.ManualAction);
-            SetInfoDateEditing(false);
+            _infoDateAdmissionPending=true;
+            Task task;
+            try
+            {
+                task=await _scheduler.AdmitDurableRecipeAsync(key,"explicit-exif-dates-v1",
+                    JsonSerializer.Serialize(request),SchedulerPriority.ManualAction);
+                SetInfoDateEditing(false);
+            }
+            finally
+            {
+                _infoDateAdmissionPending=false;
+                if(_closeAfterInfoDateAdmission)
+                {
+                    _closeAfterInfoDateAdmission=false;
+                    Dispatcher.BeginInvoke(new Action(Close));
+                }
+            }
             await task;
             if (_shutdownStarted || Dispatcher.HasShutdownStarted) return;
             _viewerOriginalCache.Remove(imageId);

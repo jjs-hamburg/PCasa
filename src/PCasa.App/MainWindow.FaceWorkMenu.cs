@@ -88,12 +88,13 @@ public partial class MainWindow
             await _scheduler.DeleteDurableTaskAsync(request.Key);
             if(_manualAnalysisKey==request.Key)await CloseManualFaceReviewAsync();
             bool removed=false;
-            await Task.Run(()=>_scheduler.EnqueueSessionWriteAsync("face:discard:"+request.Key,token=>
+            var completion=await _scheduler.AdmitSessionWriteAsync("face:discard:"+request.Key,token=>
             {
                 using var reader=new FacePreviewReader(_database);
                 removed=reader.DiscardRequestAndPreviews(request.Key,whole,token);
                 return Task.CompletedTask;
-            },title:"Gesichtserkennung",total:1,localFaceDecision:true));
+            },title:"Gesichtserkennung",total:1,localFaceDecision:true);
+            await completion;
             if(!removed)throw new InvalidOperationException(UiLanguage.T("Auftrag konnte nicht verworfen werden."));
             if(recipe.RequestedUtc is { } utc)
             {_manualReviewBookmarks.Remove(utc);_manualRequestKeys.Remove(utc);}

@@ -998,8 +998,8 @@ public partial class MainWindow
                     const string payload="{}";
                     var package=BuildTagRecoveryPackageV2(key,payload);
                     BeginVisibleManualOperation(key,"Tags in Originaldateien schreiben",imageIds.Length);
-                    var task=Task.Run(()=>_scheduler.EnqueueDurablePackageAsync(package,
-                        TagRecoveryType,payload,SchedulerPriority.ManualAction));
+                    var task=await _scheduler.AdmitDurablePackageAsync(package,
+                        TagRecoveryType,payload,SchedulerPriority.ManualAction);
                     _=ObserveTagRecoveryAsync(task,key);
                     _=RefreshPendingTagDotsAsync();
                 }
@@ -1221,7 +1221,9 @@ public partial class MainWindow
         return package;
     }
 
-    private void TagDraftOk_Click(object sender, RoutedEventArgs e)
+    private bool _closeAfterTagAdmission;
+
+    private async void TagDraftOk_Click(object sender, RoutedEventArgs e)
     {
         if (_tagWriteActive || !_tagDraft.HasChanges) return;
         var snapshot = _tagDraft.Snapshot();
@@ -1238,11 +1240,12 @@ public partial class MainWindow
         var package = BuildTagEditPackage(key, payload);
 
         _tagWriteActive = true;
+        RefreshTagDraftControls();
         try
         {
             BeginVisibleManualOperation(key,
                 "Tags in Originaldateien schreiben", ids.Length);
-            var completion = _scheduler.EnqueueDurablePackageAsync(package,
+            var completion = await _scheduler.AdmitDurablePackageAsync(package,
                 "tag-edit-v2", payload, SchedulerPriority.ManualAction);
             _ = ObserveTagPackageAsync(completion, key);
             // The edit is accepted. The next manual action MUST be possible
@@ -1265,6 +1268,11 @@ public partial class MainWindow
         {
             _tagWriteActive = false;
             RefreshTagDraftControls();
+            if(_closeAfterTagAdmission)
+            {
+                _closeAfterTagAdmission=false;
+                Dispatcher.BeginInvoke(new Action(Close));
+            }
         }
     }
 

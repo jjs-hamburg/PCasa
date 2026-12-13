@@ -52,7 +52,7 @@ public partial class MainWindow
         if (_galleryRotationTimer is null)
         {
             _galleryRotationTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
-            _galleryRotationTimer.Tick += (_, _) => FlushGalleryRotations();
+            _galleryRotationTimer.Tick += async (_, _) => await FlushGalleryRotationsAsync();
         }
         _galleryRotationTimer.Stop();
         if (_galleryRotationDraft.Count != 0) _galleryRotationTimer.Start();
@@ -65,9 +65,30 @@ public partial class MainWindow
         BrowseSurface.SetPreviewRotations(preview);
     }
 
-    private bool FlushGalleryRotations()
+    // Close and timer share one admission task. A later rotation can
+    // accumulate while admission waits; never clear it with the older batch.
+    private Task<bool>? _rotationAdmission;
+
+    private async Task<bool> FlushGalleryRotationsAsync()
     {
         _galleryRotationTimer?.Stop();
+        while(true)
+        {
+            var pending=_rotationAdmission;
+            if(pending is null)
+            {
+                if(_galleryRotationDraft.Count==0)return true;
+                pending=FlushGalleryRotationsCoreAsync();
+                _rotationAdmission=pending;
+            }
+            bool accepted=await pending;
+            if(ReferenceEquals(_rotationAdmission,pending))_rotationAdmission=null;
+            if(!accepted)return false;
+        }
+    }
+
+    private async Task<bool> FlushGalleryRotationsCoreAsync()
+    {
         if (_galleryRotationDraft.Count == 0) return true;
         var items = _galleryRotationDraft.ToArray();
         _galleryRotationDraft.Clear();
@@ -86,7 +107,7 @@ public partial class MainWindow
             var recipe = new RotationRecipe(items.Select(x => x.Key).ToArray(),
                 items.Select(x => x.Value).ToArray(), new RotationPreparation?[items.Length]);
             var payload = JsonSerializer.Serialize(recipe);
-            var task = _scheduler.EnqueueDurableRecipeAsync(key, RotationRecipeType, payload,
+            var task = await _scheduler.AdmitDurableRecipeAsync(key, RotationRecipeType, payload,
                     SchedulerPriority.ManualAction, SchedulerWorkKind.Catalog);
             _ = ObserveGalleryRotationAsync(task, key, items.Select(item => item.Key).ToArray(), title);
             return true;

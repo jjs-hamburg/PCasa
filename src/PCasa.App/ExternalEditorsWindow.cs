@@ -255,11 +255,22 @@ public sealed class ExternalEditorsWindow : Window
     private void Browse()
     {
         if (_editingIndex < 0) return;
+        var start=ProgramPickerStart(_exe.Text);
         var dialog = new OpenFileDialog {
             Title = UiLanguage.T("Programmdatei auswählen"),
             Filter = "Windows-Programme (*.exe)|*.exe|Alle Dateien (*.*)|*.*",
+            InitialDirectory=start.Directory, FileName=start.FileName,
             CheckFileExists = true };
         if (dialog.ShowDialog(this) == true) _exe.Text = dialog.FileName;
+    }
+
+    internal static (string Directory,string FileName) ProgramPickerStart(string configured)
+    {
+        var path=configured.Trim();
+        if(Path.IsPathFullyQualified(path)&&File.Exists(path)&&
+            Path.GetDirectoryName(path) is { } directory)
+            return (directory,Path.GetFileName(path));
+        return (Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),string.Empty);
     }
 
     private void BrowseExchange()

@@ -84,6 +84,8 @@ internal static class Program
         Run("Unclassified durable failure parks one exact recipe until explicit retry", PermanentDurableFailureWaitsForExplicitRetry, failures);
         Run("Ordinary completion needs no database writer; real promotion restores its rank without blocking scheduler state", PromotionCompletionAdmission, failures);
         Run("Catalog transactions and journal share admission across repository instances; rollback releases it", SharedWriteAdmission, failures);
+        Run("Schema and transfer journal initialization share catalog write admission", InitializationWriteAdmission, failures);
+        Run("Session and durable admissions share manual acceptance sequence", MixedWriteAdmission, failures);
         Run("Durable recipe admission is asynchronous and distinct from execution", AsyncRecipeAdmission, failures);
         Run("Created directory pruning uses shared admission and confirmed absence", CreatedDirectoryPruneAdmission, failures);
         Run("Missing child refresh prunes only its own directory registrations", ScopedCreatedDirectoryPrune, failures);
@@ -919,6 +921,75 @@ internal static class Program
                 throw new Exception("Created-directory reconciliation removed the wrong registration.");
             if (folders.PruneMissingCreatedDirectories(root.Id, gone).Count != 0)
                 throw new Exception("Unavailable scan root must never prune.");
+        }
+        Check().GetAwaiter().GetResult();
+    }
+
+    private static void InitializationWriteAdmission()
+    {
+        static async Task Check()
+        {
+            using var sandbox=new Sandbox();
+            var (db,_,_)=sandbox.Prepare();
+            var reopened=new LocalDatabase(db.DatabasePath);
+            async Task BlocksUntilRelease(Action initialize)
+            {
+                var entered=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                Task work;
+                using(db.EnterCatalogWrite())
+                {
+                    work=Task.Run(()=>{entered.TrySetResult();initialize();});
+                    await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                    if(await Task.WhenAny(work,Task.Delay(150))==work)
+                        throw new Exception("Schema or transfer journal bypassed the common gate.");
+                }
+                await work.WaitAsync(TimeSpan.FromSeconds(15));
+            }
+            await BlocksUntilRelease(()=>reopened.Initialize());
+            await BlocksUntilRelease(()=>{_=new DurableGalleryTransferJournal(reopened);});
+            using var connection=reopened.OpenConnection();
+            using var command=connection.CreateCommand();
+            command.CommandText="SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('images','gallery_transfer_receipts');";
+            if(Convert.ToInt32(command.ExecuteScalar())!=2)
+                throw new Exception("Schema initialization did not complete after admission.");
+        }
+        Check().GetAwaiter().GetResult();
+    }
+
+    private static void MixedWriteAdmission()
+    {
+        static async Task Check()
+        {
+            using var sandbox=new Sandbox();
+            var (db,_,_)=sandbox.Prepare();
+            await using var scheduler=new PCasaScheduler();
+            scheduler.EnableDurablePackages(db);
+            const string type="test-mixed-admission-v1";
+            var release=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            scheduler.RegisterDurablePackageType(type,(key,_)=>{
+                var package=new SchedulerTaskPackage(key);
+                package.AddStep(token=>release.Task.WaitAsync(token));
+                return package;
+            });
+            Task<Task> first,middle,last;
+            using(db.EnterCatalogWrite())
+            {
+                first=scheduler.AdmitDurableRecipeAsync("mixed:first",type,"{}",SchedulerPriority.ManualAction);
+                middle=scheduler.AdmitSessionWriteAsync("mixed:session",token=>release.Task.WaitAsync(token));
+                last=scheduler.AdmitDurableRecipeAsync("mixed:last",type,"{}",SchedulerPriority.ManualAction);
+            }
+            try
+            {
+                var completions=await Task.WhenAll(first,middle,last).WaitAsync(TimeSpan.FromSeconds(10));
+                var rows=new DurablePackageJournal(db).Pending().Where(row=>row.Key.StartsWith("mixed:")).ToDictionary(row=>row.Key);
+                if(rows.Count!=2||rows["mixed:first"].QueueOrder-rows["mixed:last"].QueueOrder!=2)
+                    throw new Exception("Session admission did not consume the intermediate manual sequence.");
+                if(completions.Any(task=>task.IsCompleted))
+                    throw new Exception("Admission waited for or duplicated execution.");
+                release.TrySetResult();
+                await Task.WhenAll(completions).WaitAsync(TimeSpan.FromSeconds(10));
+            }
+            finally{release.TrySetResult();}
         }
         Check().GetAwaiter().GetResult();
     }

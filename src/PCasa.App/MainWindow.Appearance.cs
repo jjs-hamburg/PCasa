@@ -191,7 +191,7 @@ public partial class MainWindow
     private ShutdownProgressWindow? _shutdownProgressWindow;
     private bool _shutdownReviewOpen;
 
-    private void MainWindow_Closing(object? sender, CancelEventArgs e)
+    private async void MainWindow_Closing(object? sender, CancelEventArgs e)
     {
         if (_shutdownFinished)
         {
@@ -208,7 +208,30 @@ public partial class MainWindow
             _closeAfterEditAdmission = true;
             return;
         }
-        if (!FlushGalleryRotations()) return;
+        if(_tagWriteActive)
+        {
+            _closeAfterTagAdmission=true;
+            return;
+        }
+        if(_infoDateAdmissionPending)
+        {
+            _closeAfterInfoDateAdmission=true;
+            return;
+        }
+        // Keep the first Close canceled while the rotation batch reaches
+        // the journal. Both timer and close await that same admission.
+        _shutdownReviewOpen=true;
+        try
+        {
+            if(!await FlushGalleryRotationsAsync())return;
+        }
+        finally{_shutdownReviewOpen=false;}
+        if(_shutdownStarted)return;
+        // The dispatcher remained responsive while awaiting rotation. A
+        // new Save/Tag/Date admission may have started during that wait.
+        if(_cropSavePending){_closeAfterEditAdmission=true;return;}
+        if(_tagWriteActive){_closeAfterTagAdmission=true;return;}
+        if(_infoDateAdmissionPending){_closeAfterInfoDateAdmission=true;return;}
 
         var acceptedExternal = HasPendingExternalWrites();
         var acceptedImageEdit = _photoEditSession is { } session &&

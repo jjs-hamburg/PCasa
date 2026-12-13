@@ -32,6 +32,7 @@ public sealed class DurableGalleryTransferJournal
     public DurableGalleryTransferJournal(LocalDatabase database)
     {
         _database = database;
+        using var admission=_database.EnterCatalogWrite();
         using var db = _database.OpenConnection();
         using var cmd = db.CreateCommand();
         cmd.CommandText = """

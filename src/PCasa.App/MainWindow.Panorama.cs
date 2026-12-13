@@ -781,9 +781,23 @@ public partial class MainWindow
                     return new BatchResultInput(output.SourceIndex, output.Path,
                         info.Length, info.LastWriteTimeUtc);
                 }).ToArray();
-                var accepted = _scheduler.EnqueueDurableRecipeAsync(key, ExternalBatchCommitType,
-                    System.Text.Json.JsonSerializer.Serialize(new ExternalBatchCommitRecipe(
-                        session, decision, outputs, RawTargets: rawTargets, PanoramaSteps: panoramaSteps)), SchedulerPriority.ManualAction);
+                _cropSavePending=true;
+                Task accepted;
+                try
+                {
+                    accepted=await _scheduler.AdmitDurableRecipeAsync(key, ExternalBatchCommitType,
+                        System.Text.Json.JsonSerializer.Serialize(new ExternalBatchCommitRecipe(
+                            session, decision, outputs, RawTargets: rawTargets, PanoramaSteps: panoramaSteps)), SchedulerPriority.ManualAction);
+                }
+                finally
+                {
+                    _cropSavePending=false;
+                    if(_closeAfterEditAdmission)
+                    {
+                        _closeAfterEditAdmission=false;
+                        Dispatcher.BeginInvoke(new Action(Close));
+                    }
+                }
                 await accepted;
                 if (_shutdownStarted || Dispatcher.HasShutdownStarted) return true;
                 saved = ReadWriteRecipe<ExternalBatchCommitRecipe>(key).Prepared!

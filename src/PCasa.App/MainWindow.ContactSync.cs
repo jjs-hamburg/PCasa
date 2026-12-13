@@ -86,7 +86,10 @@ public partial class MainWindow
                 return Task.CompletedTask;
             }
             if(priority==SchedulerPriority.ManualAction)
-                await _scheduler.EnqueueSessionWriteAsync(key,Write,title:"CardDAV",total:1);
+            {
+                var completion=await _scheduler.AdmitSessionWriteAsync(key,Write,title:"CardDAV",total:1);
+                await completion;
+            }
             else await _scheduler.EnqueueAsync(key,priority,Write,cancellationToken:token);
         }
         finally{if(ownsGate&&_gatedContactCommitKey==key)_gatedContactCommitKey=null;}

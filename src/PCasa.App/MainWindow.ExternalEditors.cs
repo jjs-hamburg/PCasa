@@ -821,7 +821,9 @@ public partial class MainWindow
             ? [] : _photoEditSession.AppliedSteps.ToArray();
         if (review.Combined && decision != ExternalEditDecision.Cancel && internalSteps.Length == 0) return false;
         review.Busy = true;
-        _cropSavePending = review.Combined && decision != ExternalEditDecision.Cancel;
+        // No shutdown may discard an external result while its immutable
+        // save recipe is being admitted to SQLite.
+        _cropSavePending = decision != ExternalEditDecision.Cancel;
         UpdateEditControls();
         try
         {
@@ -891,7 +893,7 @@ public partial class MainWindow
                         if (plan is null) return false;
                         request = request with { ChosenTarget = plan[0].Target, ExistingTargetHash = plan[0].ExistingHash };
                     }
-                    var accepted = _scheduler.EnqueueDurableRecipeAsync(saveKey,
+                    var accepted = await _scheduler.AdmitDurableRecipeAsync(saveKey,
                         ExternalCommitType, System.Text.Json.JsonSerializer.Serialize(request),
                         SchedulerPriority.ManualAction);
                     _cropSavePending = false;

@@ -157,6 +157,9 @@ public sealed class LocalDatabase
 
     public void Initialize()
     {
+        // Schema migrations own the catalog for their duration. Their SQL
+        // helpers receive this connection and do not acquire a second gate.
+        using var admission=EnterCatalogWrite(manual:true);
         using var connection = OpenConnection();
 
         using (var journalMode = connection.CreateCommand())
