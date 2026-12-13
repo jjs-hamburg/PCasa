@@ -75,7 +75,7 @@ public sealed class DatabaseManagementWindow : Window
         footer.Children.Add(explanation);
         var close = new Button
         {
-            Content = UiLanguage.T("Schließen"), Width = 92, Height = 30,
+            Content = UiLanguage.T("Schließen"), Width = 92, Height = 30, IsDefault=true, IsCancel=true,
             Margin = new Thickness(10, 0, 0, 0),
             HorizontalAlignment = HorizontalAlignment.Right
         };
@@ -323,7 +323,7 @@ public sealed class DatabaseRestoreFoldersWindow : Window
             HorizontalAlignment = HorizontalAlignment.Right,
             Margin = new Thickness(0, 12, 0, 0)
         };
-        var cancel = new Button { Content = UiLanguage.T("Abbrechen"),
+        var cancel = new Button { Content = UiLanguage.T("Abbrechen"), IsCancel=true,
             MinWidth = 100, Height = 32, Margin = new Thickness(8, 0, 0, 0) };
         cancel.Click += (_, _) => { DialogResult = false; Close(); };
         var accept = new Button { Content = UiLanguage.T("Weiter"),

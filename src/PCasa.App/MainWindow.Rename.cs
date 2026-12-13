@@ -49,7 +49,7 @@ public partial class MainWindow
         row.Children.Add(cancel); row.Children.Add(accept);
         root.Children.Add(row);
         dialog.Content = root;
-        text.Loaded += (_, _) => { text.SelectAll(); text.Focus(); };
+        text.Loaded += (_, _) => { text.Focus(); text.SelectAll(); };
         if (dialog.ShowDialog() != true) return null;
         var candidate = text.Text.Trim();
         if (!ValidRenamePart(candidate))
@@ -229,6 +229,48 @@ public partial class MainWindow
         _backgroundDebounceTimer?.Stop();
         if(!transfer&&_explorerModeActive)HideExplorerFolders();
         // Keep Explorer active for the explicitly requested tree transfer.
+        source=FolderExclusionRules.Normalize(source);
+        destination=FolderExclusionRules.Normalize(destination);
+        if(!transfer)
+        {
+            // A second click must resume a prepared rename rather than
+            // produce another durable identity for the same endpoints.
+            try
+            {
+                var old=await Task.Run(()=>
+                {
+                    var receipts=new CatalogRenameService(_database).PendingRenames();
+                    var matches=DurablePackageJournal.OpenExisting(_database).Pending()
+                        .Where(row=>row.Type=="folder-rename-v1")
+                        .Select(row=>(Row:row,Recipe:JsonSerializer.Deserialize<FolderRenameRecipe>(row.Payload)))
+                        .Where(item=>item.Recipe is not null&&
+                            string.Equals(item.Recipe.Path,source,StringComparison.OrdinalIgnoreCase)&&
+                            string.Equals(item.Recipe.Destination,destination,StringComparison.OrdinalIgnoreCase))
+                        .OrderBy(item=>item.Row.Sequence).ToArray();
+                    var prepared=matches.Where(item=>item.Row.CompletedSteps>0||
+                        receipts.Any(r=>r.Id==item.Row.Key)||item.Recipe!.CanonicalSource is not null||
+                        item.Row.State is "running" or "queued").ToArray();
+                    if(prepared.Length>1)throw new IOException("Mehrere vorbereitete Umbenennungsaufträge für dieselben Ordner.");
+                    var selected=prepared.Length==1?prepared[0]:matches.FirstOrDefault();
+                    var duplicates=matches.Where(item=>item.Row.Key!=selected.Row?.Key&&
+                        item.Row.State=="deferred"&&item.Row.CompletedSteps==0&&
+                        item.Recipe!.CanonicalSource is null&&!receipts.Any(r=>r.Id==item.Row.Key))
+                        .Select(item=>item.Row.Key).ToArray();
+                    return (selected.Row,duplicates);
+                });
+                if(old.Row is not null)
+                {
+                    foreach(var duplicate in old.duplicates)
+                        await _scheduler.DeleteDurableTaskAsync(duplicate);
+                    if(old.Row.State=="deferred"&&old.Row.RetryAfterUtc is null)
+                        await Task.Run(()=>_scheduler.RetryDurableTask(old.Row.Key));
+                    else if(old.Row.State=="paused")
+                        await Task.Run(()=>_scheduler.ResumeDurableTask(old.Row.Key));
+                    return true;
+                }
+            }
+            catch(Exception ex){ShowFileActionError(ex);return false;}
+        }
         var key = (transfer?"folder:move:":"folder:rename:") + Guid.NewGuid().ToString("N");
         BeginVisibleManualOperation(key, UiLanguage.T(title), 2);
         try
@@ -255,9 +297,11 @@ public partial class MainWindow
                 SchedulerPriority.Interactive,
                 token => ReadFolderTreeConfigurationSnapshot(),
                 workKind: SchedulerWorkKind.CatalogRead);
+            await RefreshCreatedFolderProjectionAsync();
             await RefreshBrowseGalleryAsync(forceIndexReload: true,
                 warmViewport: false);
-            RefreshFolderTree(preserveGalleryAnchor: true);
+            if(_shutdownStarted||Dispatcher.HasShutdownStarted)return true;
+            await RefreshFolderTreeAfterMutationAsync();
             RefreshBackgroundMonitor();
             _ = RefreshRestoreBadgesAsync();
             StatusText.Text = transfer?destination:UiLanguage.T("Ordner umbenannt: ")+destination;
@@ -285,6 +329,12 @@ public partial class MainWindow
             var receipt = rename.PendingRenames().FirstOrDefault(row => row.Id == key);
             var sourcePresence = SourceFilePresence.Probe(source);
             var targetPresence = SourceFilePresence.Probe(target);
+            PCasaDiagnostics.WriteMessage("Folder.RenameEndpoints",
+                $"Key={key}; Source={source}; SourcePresence={sourcePresence}; Target={target}; TargetPresence={targetPresence}; Receipt={receipt?.Id??"-"}; CatalogApplied={receipt?.CatalogApplied}");
+            if(sourcePresence==FilePresence.Unknown||targetPresence==FilePresence.Unknown)
+                throw new DurablePackageRetryException("Ordnerzustand vorübergehend nicht überprüfbar: "+source+" → "+target);
+            if(sourcePresence==FilePresence.Present&&targetPresence==FilePresence.Present)
+                throw new IOException("Der Zielname ist bereits vorhanden: "+target);
             if (sourcePresence == FilePresence.Present &&
                 targetPresence == FilePresence.ConfirmedMissing &&
                 receipt?.CatalogApplied != true)
@@ -322,7 +372,7 @@ public partial class MainWindow
                     CanonicalTarget = receipt.CanonicalTarget };
                 PersistWriteRecipe(key, request);
             }
-            else throw new IOException("Unklarer oder inzwischen veränderter Ordnerzustand: " + source);
+            else throw new IOException("Ordnerumbenennung nicht eindeutig: "+source+" ("+sourcePresence+") → "+target+" ("+targetPresence+").");
             _scheduler.ReportProgress(key, UiLanguage.T(request.Transfer?"Ordner verschieben":"Ordner umbenennen"), 1, 2, target);
             return Task.CompletedTask;
         });

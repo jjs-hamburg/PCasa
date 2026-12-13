@@ -38,6 +38,9 @@ public partial class App : Application
         EventManager.RegisterClassHandler(typeof(FrameworkContentElement),
             ToolTipService.ToolTipOpeningEvent,
             new RoutedEventHandler(GlobalToolTipOpening), true);
+        // All owned WPF windows use the same keyboard and close policy.
+        EventManager.RegisterClassHandler(typeof(Window),FrameworkElement.LoadedEvent,
+            new RoutedEventHandler(DialogInteraction.WindowLoaded));
         DispatcherUnhandledException += App_DispatcherUnhandledException;
         AppDomain.CurrentDomain.UnhandledException += CurrentDomain_UnhandledException;
         TaskScheduler.UnobservedTaskException += TaskScheduler_UnobservedTaskException;

@@ -86,6 +86,7 @@ internal static class Program
         Run("Catalog transactions and journal share admission across repository instances; rollback releases it", SharedWriteAdmission, failures);
         Run("Durable recipe admission is asynchronous and distinct from execution", AsyncRecipeAdmission, failures);
         Run("Created directory pruning uses shared admission and confirmed absence", CreatedDirectoryPruneAdmission, failures);
+        Run("Missing child refresh prunes only its own directory registrations", ScopedCreatedDirectoryPrune, failures);
         Run("NAS source failure is probed once for many folders and files", OfflineSourceGateCoalescesQueries, failures);
         Run("Legacy V1 recovery migrates without losing P0 or pending image tags", LegacyTagRecoveryMigrationPreservesIntents, failures);
         Run("Recovered P0 packages resume newest-first including manual NAS scans", RecoveredManualScanPrecedesOlderTags, failures);
@@ -859,6 +860,33 @@ internal static class Program
             finally { release.TrySetResult(); }
         }
         Check().GetAwaiter().GetResult();
+    }
+
+    private static void ScopedCreatedDirectoryPrune()
+    {
+        using var sandbox=new Sandbox();
+        var (db,root,_)=sandbox.Prepare();
+        var folders=new FolderRepository(db);
+        var gone=Path.Combine(root.LocalPath,"AI");
+        var nested=Path.Combine(gone,"child");
+        var sibling=Path.Combine(root.LocalPath,"AI-extra");
+        var kept=Path.Combine(root.LocalPath,"kept");
+        Directory.CreateDirectory(nested);
+        Directory.CreateDirectory(sibling);
+        Directory.CreateDirectory(kept);
+        foreach(var path in new[]{gone,nested,sibling,kept})
+            folders.RegisterCreatedDirectory(root.Id,path);
+        Directory.Delete(gone,true);
+        Directory.Delete(sibling);
+        var removed=folders.PruneMissingCreatedDirectories(root.Id,root.LocalPath,
+            restrictToSubtree:gone);
+        if(!removed.ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(new[]{gone,nested}))
+            throw new Exception("Targeted missing child refresh pruned wrong registrations.");
+        var remaining=folders.GetCreatedDirectories().ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if(!remaining.Contains(sibling)||!remaining.Contains(kept)||remaining.Contains(gone))
+            throw new Exception("Scoped reconciliation changed a sibling or retained the deleted directory.");
+        if(folders.PruneMissingCreatedDirectories(root.Id,root.LocalPath,restrictToSubtree:kept).Count!=0)
+            throw new Exception("A real empty directory was incorrectly removed.");
     }
 
     private static void CreatedDirectoryPruneAdmission()

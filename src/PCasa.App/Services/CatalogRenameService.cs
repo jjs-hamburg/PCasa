@@ -146,9 +146,10 @@ public sealed class CatalogRenameService(LocalDatabase database)
             }
             try
             {
-                var sourceExists = Directory.Exists(receipt.Source);
-                var targetExists = Directory.Exists(receipt.Target);
-                if (targetExists && !sourceExists)
+                var sourcePresence=SourceFilePresence.Probe(receipt.Source);
+                var targetPresence=SourceFilePresence.Probe(receipt.Target);
+                if (targetPresence==FilePresence.Present&&Directory.Exists(receipt.Target)&&
+                    sourcePresence==FilePresence.ConfirmedMissing)
                 {
                     if (!receipt.CatalogApplied)
                         RebaseDirectory(receipt.Source, receipt.Target,
@@ -156,7 +157,8 @@ public sealed class CatalogRenameService(LocalDatabase database)
                             receipt.Id);
                     applied.Add(receipt with { CatalogApplied = true });
                 }
-                else if (sourceExists && !targetExists && !receipt.CatalogApplied)
+                else if (sourcePresence==FilePresence.Present&&Directory.Exists(receipt.Source)&&
+                    targetPresence==FilePresence.ConfirmedMissing&&!receipt.CatalogApplied)
                 {
                     // Power loss before Directory.Move, or a successful
                     // filesystem rollback after a failed database operation.

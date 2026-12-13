@@ -100,8 +100,8 @@ public sealed class ExternalEditorsWindow : Window
         Grid.SetRow(footer, 1);
         Grid.SetColumnSpan(footer, 3);
         root.Children.Add(footer);
-        AddButton(footer, "Abbrechen", () => { DialogResult = false; Close(); }, 90);
-        AddButton(footer, "Speichern", Save, 90);
+        AddButton(footer, "Abbrechen", () => { DialogResult = false; Close(); }, 90).IsCancel=true;
+        AddButton(footer, "Speichern", Save, 90).IsDefault=true;
         RefreshList(0);
     }
 
@@ -163,11 +163,12 @@ public sealed class ExternalEditorsWindow : Window
         return button;
     }
 
-    private static void AddButton(Panel parent, string label, Action action, double width)
+    private static Button AddButton(Panel parent, string label, Action action, double width)
     {
         var button = MakeButton(UiLanguage.T(label), action);
         button.MinWidth = width;
         parent.Children.Add(button);
+        return button;
     }
 
     private void CommitFields()

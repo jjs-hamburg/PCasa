@@ -10,7 +10,7 @@ internal sealed class GedcomReverseLinkWindow : Window
     private readonly PersonRegister.LinkCandidate[] _all;
     private readonly ListBox _list=new(){DisplayMemberPath="Name"};
     private readonly TextBox _search=new();
-    private readonly Button _link=new(){MinWidth=110,IsEnabled=false};
+    private readonly Button _link=new(){MinWidth=110,IsEnabled=false,IsDefault=true};
     public long? SelectedPersonId{get;private set;}
     public GedcomReverseLinkWindow(GedcomDocument doc,GedcomDocument.Person person,IReadOnlyList<PersonRegister.LinkCandidate> candidates)
     {

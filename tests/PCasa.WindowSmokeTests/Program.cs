@@ -12,6 +12,45 @@ using PCasa.App.Services;
 
 internal static class Program
 {
+    private static void VerifyDialogInteraction(Application app)
+    {
+        var style=(Style)app.FindResource("PcasaStatusButtonStyle");
+        var template=(ControlTemplate)style.Setters.OfType<Setter>()
+            .Single(setter=>setter.Property==Control.TemplateProperty).Value;
+        if(!template.Triggers.OfType<Trigger>().Any(trigger=>
+            trigger.Property==Button.IsDefaultedProperty&&
+            trigger.Setters.OfType<Setter>().Any(setter=>setter.Property==Border.BorderThicknessProperty&&
+                setter.Value is Thickness thickness&&thickness.Left>=2)))
+            throw new Exception("Effective Return target has no non-color default border.");
+        var textStyle=(Style)app.FindResource(typeof(TextBox));
+        if(!textStyle.Setters.OfType<Setter>().Any(setter=>
+            setter.Property==TextBoxBase.SelectionOpacityProperty&&setter.Value is double opacity&&opacity==1))
+            throw new Exception("Text selection is not rendered opaque.");
+        var configure=typeof(MainWindow).Assembly.GetType("PCasa.App.DialogInteraction")!
+            .GetMethod("EnsureSafeDefault",System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Static)!;
+        var panel=new StackPanel();
+        var action=new Button();
+        var cancel=new Button{IsCancel=true};
+        panel.Children.Add(action);panel.Children.Add(cancel);
+        var test=new Window{Content=panel};
+        try
+        {
+            configure.Invoke(null,new object[]{test});
+            if(!cancel.IsDefault||action.IsDefault)
+                throw new Exception("Missing default did not prefer the explicit safe cancellation.");
+            cancel.IsDefault=false;action.IsDefault=true;
+            configure.Invoke(null,new object[]{test});
+            if(!action.IsDefault||cancel.IsDefault)
+                throw new Exception("Dialog policy overwrote an explicit default.");
+            action.IsDefault=false;cancel.IsCancel=false;
+            configure.Invoke(null,new object[]{test});
+            if(action.IsDefault||cancel.IsDefault)
+                throw new Exception("Dialog policy invented a default for a chooser.");
+        }
+        finally{test.Close();}
+        Console.WriteLine("PASS: Effective default border, opaque selection, and safe default policy.");
+    }
+
     [STAThread]
     private static int Main(string[] args)
     {
@@ -76,6 +115,7 @@ internal static class Program
             app.InitializeComponent();
             window = new PCasa.App.MainWindow();
             window.Show();
+            VerifyDialogInteraction(app);
             // Only global export settings remain. The native Windows
             // share adapter must be built and shipped with the app.
             {

@@ -138,6 +138,7 @@ public static class PcasaDialog
             MessageBoxButton.OKCancel => new[] { MessageBoxResult.OK, MessageBoxResult.Cancel },
             _ => new[] { MessageBoxResult.OK }
         };
+        Button? defaultButton=null;
         foreach (var choice in choices)
         {
             var button = new Button
@@ -166,7 +167,10 @@ public static class PcasaDialog
                 dialog.Close();
             };
             buttonsPanel.Children.Add(button);
+            if(button.IsDefault)defaultButton=button;
         }
+        // The confirmation's explicit safe default also owns initial focus.
+        dialog.Loaded+=(_,_)=>defaultButton?.Focus();
         dialog.Closed += (_, _) =>
         {
             if (answer == MessageBoxResult.None)

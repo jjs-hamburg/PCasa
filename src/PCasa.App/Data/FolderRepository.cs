@@ -95,7 +95,7 @@ public sealed class FolderRepository
     // Disk probes remain in the scheduler's source worker, never in WPF.
     public IReadOnlyList<string> PruneMissingCreatedDirectories(
         long monitoredFolderId, string scannedDirectory,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, string? restrictToSubtree = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (!Directory.Exists(scannedDirectory))
@@ -121,6 +121,7 @@ public sealed class FolderRepository
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (FolderExclusionRules.IsAtOrBelow(candidate.Path, scannedDirectory) &&
+                (restrictToSubtree is null||FolderExclusionRules.IsAtOrBelow(candidate.Path,restrictToSubtree)) &&
                 SourceFilePresence.ProbeWithinRoot(candidate.Path, scannedDirectory)
                     == FilePresence.ConfirmedMissing)
                 missing.Add(candidate);

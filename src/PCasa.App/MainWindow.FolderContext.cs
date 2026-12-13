@@ -220,6 +220,7 @@ public partial class MainWindow
                     JsonSerializer.Serialize(new FolderDeleteRecipe(owner.Id, path, root)),
                     SchedulerPriority.ManualAction);
                 if (_shutdownStarted || Dispatcher.HasShutdownStarted) return;
+                ForgetDeletedFolderProjection(path);
                 await RefreshFolderMutationProjectionAsync();
             }
             finally { EndVisibleManualOperation(key); }
@@ -266,7 +267,8 @@ public partial class MainWindow
                 throw new IOException("Löschbereich hat sich geändert.");
 
             var presence = SourceFilePresence.Probe(path);
-            if (presence == FilePresence.ConfirmedMissing && request.CreationTicks.HasValue)
+            if (presence == FilePresence.ConfirmedMissing &&
+                (request.CreationTicks.HasValue || (owner is not null && !request.RemoveRoot)))
             {
                 // A previous execution deleted the confirmed directory.
                 // Never delete anything on an unreachable source.
@@ -325,16 +327,91 @@ public partial class MainWindow
         return package;
     }
 
+    private int _createdFolderProjectionRequest;
+
+    private void ForgetDeletedFolderProjection(string path)
+    {
+        ++_createdFolderProjectionRequest;
+        _createdEmptyFolderPaths.RemoveWhere(p=>FolderExclusionRules.IsAtOrBelow(p,path));
+        foreach(var id in _liveFolderCountSummaries.Where(pair=>pair.Value is { } folder&&
+            FolderExclusionRules.IsAtOrBelow(folder.LocalPath,path)).Select(pair=>pair.Key).ToArray())
+            _liveFolderCountSummaries.Remove(id);
+        ForgetFolderActivity(path);
+        FindFolderTreeItemByPath(FoldersTree,path);
+        RemoveVisualFolderNode(FoldersTree,path);
+    }
+
+    private async Task RefreshCreatedFolderProjectionAsync()
+    {
+        // Preserve optimistic additions made while the committed snapshot is
+        // being read; do not retain older registrations that disappeared.
+        var request=++_createdFolderProjectionRequest;
+        var before=_createdEmptyFolderPaths.ToArray();
+        var committed=await _galleryCatalogReader.ReadAsync(_=>_folderRepository.GetCreatedDirectories());
+        if(_shutdownStarted||Dispatcher.HasShutdownStarted||request!=_createdFolderProjectionRequest)return;
+        var current=committed.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach(var path in before)
+            if(!current.Contains(path))_createdEmptyFolderPaths.Remove(path);
+        _createdEmptyFolderPaths.UnionWith(current);
+    }
+
     private async Task RefreshFolderMutationProjectionAsync()
     {
         if (_shutdownStarted || Dispatcher.HasShutdownStarted) return;
+        var watch=Stopwatch.StartNew();
         _dropTargetProjection = await _galleryCatalogReader.ReadAsync(
             _ => ReadFolderTreeConfigurationSnapshot());
+        await RefreshCreatedFolderProjectionAsync();
         if (_shutdownStarted || Dispatcher.HasShutdownStarted) return;
         _dragTargetValidity.Clear();
+        long configurationMs=watch.ElapsedMilliseconds;
         await RefreshBrowseGalleryAsync(forceIndexReload: true, warmViewport: false);
-        RefreshFolderTree(preserveGalleryAnchor: true);
+        long galleryMs=watch.ElapsedMilliseconds-configurationMs;
+        if (_shutdownStarted || Dispatcher.HasShutdownStarted) return;
+        long treeStart=watch.ElapsedMilliseconds;
+        await RefreshFolderTreeAfterMutationAsync();
+        long treeMs=watch.ElapsedMilliseconds-treeStart;
         RefreshBackgroundMonitor();
+        PCasaDiagnostics.WriteMessage("Folder.MutationProjectionTiming",
+            $"ConfigurationMs={configurationMs}; GalleryMs={galleryMs}; TreeMs={treeMs}; TotalMs={watch.ElapsedMilliseconds}");
+    }
+
+    // Building the pure tree model does not require the WPF dispatcher.
+    // Use only immutable snapshots and publish only while their identities
+    // and live count revision still match the current view.
+    private async Task RefreshFolderTreeAfterMutationAsync()
+    {
+        var config=_dropTargetProjection;
+        var originalFolders=_photoFolders;
+        var serial=_liveFolderCountSerial;
+        var committed=originalFolders.ToDictionary(f=>f.Id);
+        foreach(var (id,latest) in _liveFolderCountSummaries)
+        {
+            if(latest is null)committed.Remove(id);
+            else committed[id]=latest;
+        }
+        var folders=committed.Values.ToArray();
+        var created=_createdEmptyFolderPaths.ToArray();
+        var hidden=_folderRemovalPending?_pendingFolderRemovalPath:null;
+        var clock=Stopwatch.StartNew();
+        var model=await Task.Run(()=>BuildFolderTreeModel(config,folders,created,
+            p=>hidden is not null&&FolderExclusionRules.IsAtOrBelow(p,hidden)));
+        if(_shutdownStarted||Dispatcher.HasShutdownStarted)return;
+        long modelMs=clock.ElapsedMilliseconds;
+        bool current=ReferenceEquals(config,_dropTargetProjection)&&
+            ReferenceEquals(originalFolders,_photoFolders)&&serial==_liveFolderCountSerial&&
+            _createdEmptyFolderPaths.SetEquals(created)&&
+            string.Equals(hidden,_folderRemovalPending?_pendingFolderRemovalPath:null,StringComparison.OrdinalIgnoreCase);
+        await Dispatcher.InvokeAsync(()=>{},System.Windows.Threading.DispatcherPriority.Background);
+        if(_shutdownStarted||Dispatcher.HasShutdownStarted)return;
+        current=current&&ReferenceEquals(config,_dropTargetProjection)&&
+            ReferenceEquals(originalFolders,_photoFolders)&&serial==_liveFolderCountSerial&&
+            _createdEmptyFolderPaths.SetEquals(created)&&
+            string.Equals(hidden,_folderRemovalPending?_pendingFolderRemovalPath:null,StringComparison.OrdinalIgnoreCase);
+        long uiStart=clock.ElapsedMilliseconds;
+        RefreshFolderTreeCore(preserveGalleryAnchor:true,preparedModel:current?model:null);
+        PCasaDiagnostics.WriteMessage("Folder.TreeProjectionTiming",
+            $"ModelMs={modelMs}; Reused={current}; UiMs={clock.ElapsedMilliseconds-uiStart}");
     }
 
     private void FolderContext_OpenExplorer_Click(object sender, RoutedEventArgs e)

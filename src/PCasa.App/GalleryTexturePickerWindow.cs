@@ -92,7 +92,7 @@ public sealed class GalleryTexturePickerWindow : Window
         refresh.Click += (_, _) => Populate();
         footer.Children.Add(refresh);
 
-        var close = new Button { Content = UiLanguage.T("Schließen"), Margin = new Thickness(4), Padding = new Thickness(10, 5, 10, 5) };
+        var close = new Button { Content = UiLanguage.T("Schließen"), IsDefault=true, IsCancel=true, Margin = new Thickness(4), Padding = new Thickness(10, 5, 10, 5) };
         close.Click += (_, _) => Close();
         footer.Children.Add(close);
 

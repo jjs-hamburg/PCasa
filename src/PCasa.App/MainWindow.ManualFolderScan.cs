@@ -241,6 +241,7 @@ public partial class MainWindow
                 operationKey: operationKey,
                 acknowledgeTargetedPending: acknowledgeTargetedPending);
             scanActive = false;
+            await RefreshCreatedFolderProjectionAsync();
             TrackFolderActivity(directory,
                 result.Failed > 0 ? "Failed" : "Ready", recursive: true);
             RefreshFolderStatusVisuals();
@@ -249,7 +250,7 @@ public partial class MainWindow
             // Explorer must not rebuild its one existing TreeView, even after
             // a newly registered folder commits images to the catalog.
             if (!_explorerModeActive)
-                RefreshFolderTree();
+                await RefreshFolderTreeAfterMutationAsync();
             else
             {
                 RefreshExplorerIndexedFolders();
@@ -439,6 +440,28 @@ public partial class MainWindow
                     SourceAvailabilityGate.RootOf(directory));
             if (!Directory.Exists(directory))
             {
+                // A manual refresh of a confirmed absent child reconciles
+                // catalog rows and created-directory receipts, not exclusion
+                // choices. A missing monitored root or uncertain NAS is
+                // never interpreted as an empty inventory.
+                if(!requirePendingInitialImport&&
+                    durableScanKey?.StartsWith("catalog:complete-scan:",StringComparison.Ordinal)==true&&
+                    !string.Equals(FolderExclusionRules.Normalize(directory),
+                        FolderExclusionRules.Normalize(folder.LocalPath),StringComparison.OrdinalIgnoreCase)&&
+                    SourceFilePresence.ProbeWithinRoot(directory,folder.LocalPath)==FilePresence.ConfirmedMissing)
+                {
+                    if(CatalogRenameService.HasUncommittedMove(owner._database,directory))
+                        throw new DurablePackageRetryException("Pending folder transfer protects catalog identities.");
+                    var removed=new CatalogRemovalService(owner._database).RemoveMissing(folder.Id,directory,
+                        new HashSet<string>(StringComparer.OrdinalIgnoreCase),recursive:true,
+                        cancellationToken:token,sourceCanonicalPath:folder.CanonicalPath,
+                        expectedGeneration:currentSource.Value.Generation);
+                    owner._folderRepository.PruneMissingCreatedDirectories(folder.Id,folder.LocalPath,token,
+                        restrictToSubtree:directory);
+                    Result=new ScanResult(0,0,0,0,Removed:removed);
+                    PCasaDiagnostics.WriteMessage("Folder.ConfirmedAbsentReconciled",$"Path={directory}; Removed={removed}");
+                    return Task.CompletedTask;
+                }
                 if (!owner._scheduler.SourceAvailability.CheckAfterSourceError(directory, token))
                     throw new DurablePackageRetryException("Quelle vorübergehend offline: " + SourceAvailabilityGate.RootOf(directory));
                 throw new DirectoryNotFoundException(

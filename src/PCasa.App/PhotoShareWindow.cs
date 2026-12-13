@@ -31,7 +31,8 @@ internal sealed class PhotoShareWindow : Window
         _tags.Content=UiLanguage.T("Personen und Tags entfernen");_clipboard.Content=UiLanguage.T("Zwischenablage");
         var root=new DockPanel{Margin=new Thickness(16)};Content=root;
         var footer=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,14,0,0)};
-        Button(footer,"Abbrechen",()=>DialogResult=false);Button(footer,"Übernehmen",Save);
+        Button(footer,"Abbrechen",()=>DialogResult=false).IsCancel=true;
+        Button(footer,"Übernehmen",Save).IsDefault=true;
         DockPanel.SetDock(footer,Dock.Bottom);root.Children.Add(footer);
         var form=new StackPanel();root.Children.Add(form);
         form.Children.Add(_enabled);form.Children.Add(_jpeg);
@@ -57,10 +58,10 @@ internal sealed class PhotoShareWindow : Window
         _jpeg.Unchecked+=(_,_)=>SyncJpeg();_jpeg.Checked+=(_,_)=>SyncJpeg();
         _enabled.Checked+=(_,_)=>SyncJpeg();_enabled.Unchecked+=(_,_)=>SyncJpeg();SyncJpeg();
     }
-    private static void Button(Panel parent,string label,Action action)
+    private static Button Button(Panel parent,string label,Action action)
     {
         var button=new Button{Content=UiLanguage.T(label),MinWidth=85,Padding=new Thickness(8,3,8,3),Margin=new Thickness(3)};
-        button.Click+=(_,_)=>action();parent.Children.Add(button);
+        button.Click+=(_,_)=>action();parent.Children.Add(button);return button;
     }
     private void Save()
     {

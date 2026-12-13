@@ -112,7 +112,11 @@
             <Setter Property="Background" Value="{DynamicResource PcasaPanelAltBrush}" />
             <Setter Property="BorderBrush" Value="{DynamicResource PcasaDividerBrush}" />
             <Setter Property="CaretBrush" Value="{DynamicResource PcasaTextBrush}" />
-            <Setter Property="SelectionBrush" Value="{DynamicResource PcasaSelectionBrush}" />
+            <!-- A text selection is not a gallery selection. Keep the
+                 Windows highlight/foreground pair, including high contrast. -->
+            <Setter Property="SelectionBrush" Value="{DynamicResource {x:Static SystemColors.HighlightBrushKey}}" />
+            <Setter Property="SelectionTextBrush" Value="{DynamicResource {x:Static SystemColors.HighlightTextBrushKey}}" />
+            <Setter Property="SelectionOpacity" Value="1" />
         </Style>
         <!-- Context menus own their entire visual tree, including the icon gutter
              and separators, instead of mixing WPF's native menu chrome with PCasa. -->
@@ -419,6 +423,18 @@
                             <Trigger Property="Tag" Value="Active">
                                 <Setter TargetName="ButtonBorder" Property="BorderBrush"
                                         Value="{DynamicResource PcasaAccentBrush}"/>
+                                <Setter TargetName="ButtonBorder" Property="BorderThickness" Value="2"/>
+                            </Trigger>
+                            <!-- IsDefaulted is the effective Return target,
+                                 not merely the nominal IsDefault flag. -->
+                            <Trigger Property="IsDefaulted" Value="True">
+                                <Setter TargetName="ButtonBorder" Property="BorderBrush"
+                                        Value="{DynamicResource PcasaTextBrush}"/>
+                                <Setter TargetName="ButtonBorder" Property="BorderThickness" Value="2"/>
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="ButtonBorder" Property="BorderBrush"
+                                        Value="{DynamicResource PcasaTextBrush}"/>
                                 <Setter TargetName="ButtonBorder" Property="BorderThickness" Value="2"/>
                             </Trigger>
                             <Trigger Property="IsEnabled" Value="False">
