@@ -757,7 +757,7 @@ public partial class MainWindow
             $"{FaceFileOperationContext()}; Sources(first 16)={string.Join(" | ",requested.Take(16))}; Caller={origin}");
         var payload = System.Text.Json.JsonSerializer.Serialize(
             new DurableGalleryTransferRecipe(requested, target, move, neverReplace,
-                NativeShell: !neverReplace));
+                NativeShell: move && !neverReplace));
         _outstandingGalleryMutations++;
         _outstandingFileTransfers++;
         _backgroundDebounceTimer?.Stop();

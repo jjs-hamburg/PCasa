@@ -214,6 +214,8 @@ internal static class Program
         Run("Folder copies report only verified file progress and replay safely", FolderCopyProgressRegression, failures);
         Run("Progressive folder copy publishes an owned empty root and only complete files", ProgressiveFolderCopyRegression, failures);
         Run("Removed copy target retires its exact receipt, never an existing or unreachable target", RemovedCopyTargetRegression, failures);
+        Run("Direct folder creation protects collisions and recovers legacy copy stages", CopyConsolidationRegression.DirectCreation, failures);
+        Run("Failed copy remains actionable after scheduler restart and retries same identity", CopyConsolidationRegression.FailureProjection, failures);
         Run("Physical folder deletion retires catalog and path state without excluding recreation", PhysicalFolderDeleteRecreationRegression, failures);
         Run("Legacy physical deletion repair requires exact completed receipt and preserves newer exclusions", LegacyPhysicalDeleteRepairRegression, failures);
         Run("Sharing violations are deferred and retried with the same durable identity", FileLockRetryRegression, failures);
@@ -7326,21 +7328,22 @@ internal static class Program
         File.WriteAllBytes(b,new byte[]{4,5,6});
         var key="folder:copy:"+Guid.NewGuid().ToString("N");
         FolderTreeCopyService.PrepareProgressiveTarget(source,target,key,false,CancellationToken.None);
-        if(!Directory.Exists(target)||File.Exists(Path.Combine(target,"a.bin")))
-            throw new Exception("Target was not published before copying.");
+        if(!Directory.Exists(target)||File.Exists(Path.Combine(target,"a.bin"))||
+            Directory.Exists(FolderTreeCopyService.QuarantinePath(target,key)))
+            throw new Exception("Target was not directly published before copying.");
         var manifest=FolderTreeCopyService.PlanProgressiveCopy(source,key,CancellationToken.None);
         if(manifest.Length!=2||manifest.Any(x=>x.Directory))
             throw new Exception("Unexpected progressive copy manifest.");
         var destination=Path.Combine(target,"a.bin");
         var stage=destination+".pcasa-test.tmp";
-        FolderTreeCopyService.PublishProgressiveFile(a,destination,stage,key,CancellationToken.None);
+        FolderTreeCopyService.PublishVerifiedFile(a,destination,stage,key,CancellationToken.None);
         if(!File.ReadAllBytes(destination).SequenceEqual(File.ReadAllBytes(a))||
             File.Exists(stage)||File.Exists(Path.Combine(target,"b.bin")))
             throw new Exception("First file was not independently published.");
         FolderTreeCopyService.PrepareProgressiveTarget(source,target,key,true,CancellationToken.None);
         try
         {
-            FolderTreeCopyService.PublishProgressiveFile(b,destination,stage,key,CancellationToken.None);
+            FolderTreeCopyService.PublishVerifiedFile(b,destination,stage,key,CancellationToken.None);
             throw new Exception("Existing destination was overwritten.");
         }
         catch(IOException){}
@@ -7349,7 +7352,7 @@ internal static class Program
         if(OperatingSystem.IsWindows())
         {
             File.WriteAllText(b+":pcasa-test","alternate stream");
-            FolderTreeCopyService.PublishProgressiveFile(b,Path.Combine(target,"b.bin"),
+            FolderTreeCopyService.PublishVerifiedFile(b,Path.Combine(target,"b.bin"),
                 Path.Combine(target,"b.tmp"),key,CancellationToken.None);
             if(File.ReadAllText(Path.Combine(target,"b.bin")+":pcasa-test")!="alternate stream")
                 throw new Exception("Native alternate stream was lost.");

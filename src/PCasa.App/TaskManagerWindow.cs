@@ -148,7 +148,12 @@ public sealed class TaskManagerWindow : Window
         ConfigureFilter(_running, "Läuft", true, filters);
         ConfigureFilter(_waiting, "Wartet", true, filters);
         ConfigureFilter(_completed, "Abgeschlossen", false, filters);
-        Button(_errorView, "Fehler", () => { _showErrors = !_showErrors; ApplyFilters(); }, filters);
+        Button(_errorView, "Fehler", () =>
+        {
+            _showErrors = !_showErrors;
+            ApplyFilters();
+            RequestRefresh();
+        }, filters);
         _errorView.Content = UiLanguage.T("Fehler") + " (0)";
         Button(_writeErrors, "Schreibfehler", () => _showWriteErrors?.Invoke(), filters);
         _writeErrors.Visibility = Visibility.Collapsed;

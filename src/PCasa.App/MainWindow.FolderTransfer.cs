@@ -217,10 +217,23 @@ public partial class MainWindow
                 foreach(var duplicate in pending.Where(item=>item.Row.Key!=selected.Row.Key&&
                     item.Row.State=="deferred"&&!item.Recipe!.Started&&item.Row.CompletedSteps==0))
                     await _scheduler.DeleteDurableTaskAsync(duplicate.Row.Key);
-                if(selected.Row.State=="deferred"&&selected.Row.RetryAfterUtc is null)
-                    await Task.Run(()=>_scheduler.RetryDurableTask(selected.Row.Key));
+                if(selected.Row.State=="deferred")
+                {
+                    if(!await Task.Run(()=>_scheduler.RetryDurableTask(selected.Row.Key)))
+                    {
+                        _taskManagerWindow?.RequestRefresh();
+                        return false;
+                    }
+                }
                 else if(selected.Row.State=="paused")
-                    await Task.Run(()=>_scheduler.ResumeDurableTask(selected.Row.Key));
+                {
+                    if(!await Task.Run(()=>_scheduler.ResumeDurableTask(selected.Row.Key)))
+                    {
+                        _taskManagerWindow?.RequestRefresh();
+                        return false;
+                    }
+                }
+                _taskManagerWindow?.RequestRefresh();
                 return true;
             }
         }
@@ -238,7 +251,12 @@ public partial class MainWindow
             return true;
         }
         catch(OperationCanceledException){return false;}
-        catch(Exception ex){ShowFileActionError(ex);return false;}
+        catch(Exception ex)
+        {
+            _taskManagerWindow?.RequestRefresh();
+            ShowFileActionError(ex);
+            return false;
+        }
         finally{EndVisibleManualOperation(key);}
     }
 
@@ -584,7 +602,9 @@ public partial class MainWindow
                     }
                     else
                     {
-                        FolderTreeCopyService.PublishProgressiveFile(source,destination,
+                        FolderTreeCopyService.RejectLinkedAncestors(Path.GetDirectoryName(source)!);
+                        FolderTreeCopyService.RejectLinkedAncestors(Path.GetDirectoryName(destination)!);
+                        FolderTreeCopyService.PublishVerifiedFile(source,destination,
                             TransferStagePath(key,ordinal,destination),key,token);
                     }
                     journal.Advance(key,ordinal,"executing","materialized");

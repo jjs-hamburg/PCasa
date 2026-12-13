@@ -933,6 +933,7 @@ public sealed class DurablePackageJournal
         // Taskmanager Retry after the user has released the lock.
         DateTimeOffset? retryAfter = manualOnly || type == "image-edit-v1" ? null :
             DateTimeOffset.UtcNow + (firstAttemptDelay ?? TimeSpan.FromSeconds(seconds));
+        int changed;
         using (var command = db.CreateCommand())
         {
             command.Transaction = tx;
@@ -952,9 +953,13 @@ public sealed class DurablePackageJournal
             command.Parameters.AddWithValue("$retry",
                 retryAfter is { } next ? next.UtcDateTime.ToString("O") : DBNull.Value);
             command.Parameters.AddWithValue("$now", DateTime.UtcNow.ToString("O"));
-            command.ExecuteNonQuery();
+            changed=command.ExecuteNonQuery();
         }
         tx.Commit();
+        admission.Dispose();
+        if(type is "folder-copy-v1" or "folder-copy-v2")
+            PCasaDiagnostics.WriteMessage("Scheduler.CopyDeferredCommitted",
+                $"Key={key}; Changed={changed}; Steps={completed}; ManualRetry={retryAfter is null}; Error={error}");
     }
 
     public IReadOnlyList<string> DueDeferredKeys()

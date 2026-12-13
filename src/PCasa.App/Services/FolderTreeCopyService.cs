@@ -4,9 +4,8 @@ using System.Runtime.InteropServices;
 
 namespace PCasa.App.Services;
 
-// A copy is materialized in a uniquely owned, system-hidden staging tree.
-// No original is ever removed by this service. A durable receipt is written
-// before the target marker is removed, allowing replay after a process exit.
+// Verified physical file copy and owned progressive directory publication.
+// Legacy tree staging remains for v1 receipts and directory move quarantine.
 public static class FolderTreeCopyService
 {
     private const string Prefix="PCasa-FolderCopy-";
@@ -168,7 +167,10 @@ public static class FolderTreeCopyService
             1024*1024,FileOptions.SequentialScan);
         var openMs=clock.ElapsedMilliseconds;
         var attributes=File.GetAttributes(source);
-        if((attributes&FileAttributes.ReparsePoint)!=0)
+        // A cloud-provider file can be a non-link reparse point. Preserve
+        // native-copy fallback for these files as well as special streams;
+        // never follow an actual file symlink in the shared copy primitive.
+        if((attributes&FileAttributes.ReparsePoint)!=0&&new FileInfo(source).LinkTarget is not null)
             throw new IOException("Linked source entry: "+source);
         var created=File.GetCreationTimeUtc(source);
         var modified=File.GetLastWriteTimeUtc(source);
@@ -289,8 +291,48 @@ public static class FolderTreeCopyService
             File.ReadAllText(marker)==key;
     }
 
-    // Publish an empty, owned directory atomically; never adopt an unowned
-    // target. The original source is not modified or deleted.
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true,ExactSpelling=true)]
+    [return:MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CreateDirectoryW(string path,IntPtr securityAttributes);
+
+    // Directory.CreateDirectory is idempotent and cannot tell us whether
+    // an external process won the race. Native exclusive mkdir can.
+    private static void CreateExclusiveDirectory(string path)
+    {
+        if(!OperatingSystem.IsWindows())throw new PlatformNotSupportedException();
+        var full=Path.GetFullPath(path);
+        if(!full.StartsWith(@"\\?\",StringComparison.Ordinal))
+            full=full.StartsWith(@"\\",StringComparison.Ordinal)
+                ?@"\\?\UNC\"+full[2..]:@"\\?\"+full;
+        if(CreateDirectoryW(full,IntPtr.Zero))return;
+        int error=Marshal.GetLastWin32Error();
+        throw new IOException("Cannot exclusively create copy destination: "+path+
+            " (Win32 "+error+")",unchecked((int)(0x80070000u|(uint)error)));
+    }
+
+    private static bool IsEmptyOwnedLegacyStage(string stage,string key)
+        =>OwnsProgressiveRoot(stage,key)&&
+          Directory.EnumerateFileSystemEntries(stage).All(entry=>
+              string.Equals(Path.GetFileName(entry),ProgressiveMarkerName(key),StringComparison.OrdinalIgnoreCase));
+
+    private static void RetireEmptyLegacyStage(string stage,string key)
+    {
+        // Never recursively delete a private stage. The old progressive
+        // protocol staged only its marker, not actual file data.
+        try
+        {
+            if(!IsEmptyOwnedLegacyStage(stage,key))return;
+            File.Delete(Path.Combine(stage,ProgressiveMarkerName(key)));
+            Directory.Delete(stage,false);
+            PCasaDiagnostics.WriteMessage("Folder.CopyLegacyStageRetired",$"Key={key}; Stage={stage}");
+        }
+        catch(Exception ex) when(ex is IOException or UnauthorizedAccessException)
+        {PCasaDiagnostics.Write("Folder.CopyLegacyStageCleanup",ex);}
+    }
+
+    // Create the final directory once, exclusively, before copying files.
+    // If interrupted between mkdir and marker commit, fail closed: do not
+    // adopt an unmarked target or delete potentially foreign contents.
     public static void PrepareProgressiveTarget(string source,string target,string key,
         bool prepared,CancellationToken token)
     {
@@ -301,27 +343,43 @@ public static class FolderTreeCopyService
         var parent=Path.GetDirectoryName(target)??throw new IOException("Invalid destination.");
         RejectLinkedAncestors(parent);
         RejectLinkedAncestors(source);
-        if(OwnsProgressiveRoot(target,key))return;
-        if(prepared||Directory.Exists(target)||File.Exists(target))
-            throw new IOException("Destination folder already exists or its copy receipt is missing: "+target);
         var stage=QuarantinePath(target,key);
-        if(Directory.Exists(stage))
+        if(OwnsProgressiveRoot(target,key))
         {
-            if(!OwnsProgressiveRoot(stage,key))throw new IOException("Unverified folder copy staging directory: "+stage);
+            RetireEmptyLegacyStage(stage,key);
+            return;
         }
-        else
+        var targetPresence=SourceFilePresence.Probe(target);
+        if(targetPresence==FilePresence.Unknown)
+            throw new DurablePackageRetryException("Destination not reachable: "+target);
+        if(prepared||targetPresence!=FilePresence.ConfirmedMissing)
+            throw new IOException("Destination folder already exists or its copy receipt is missing: "+target);
+        var stagePresence=SourceFilePresence.Probe(stage);
+        if(stagePresence==FilePresence.Unknown)
+            throw new DurablePackageRetryException("Legacy copy stage not reachable: "+stage);
+        if(stagePresence==FilePresence.Present&&!IsEmptyOwnedLegacyStage(stage,key))
+            throw new IOException("Unverified or nonempty legacy copy staging directory: "+stage);
+        token.ThrowIfCancellationRequested();
+        CreateExclusiveDirectory(target);
+        // No cancellation between exclusive creation and ownership proof.
+        var marker=Path.Combine(target,ProgressiveMarkerName(key));
+        try
         {
-            Directory.CreateDirectory(stage);
-            using(var stream=new FileStream(Path.Combine(stage,ProgressiveMarkerName(key)),FileMode.CreateNew,
-                FileAccess.Write,FileShare.None))
+            RejectLinkedAncestors(target);
+            using(var stream=new FileStream(marker,FileMode.CreateNew,FileAccess.Write,FileShare.None))
             {
                 using var writer=new StreamWriter(stream,leaveOpen:true);
                 writer.Write(key);writer.Flush();stream.Flush(true);
             }
-            File.SetAttributes(Path.Combine(stage,ProgressiveMarkerName(key)),FileAttributes.Hidden);
+            File.SetAttributes(marker,FileAttributes.Hidden);
         }
-        token.ThrowIfCancellationRequested();
-        Directory.Move(stage,target);
+        catch(Exception ex)
+        {
+            PCasaDiagnostics.Write("Folder.CopyOwnership",ex);
+            throw;
+        }
+        PCasaDiagnostics.WriteMessage("Folder.CopyTargetCreated",$"Key={key}; Target={target}; Direct=True");
+        if(stagePresence==FilePresence.Present)RetireEmptyLegacyStage(stage,key);
     }
 
     // Never infer absence from an offline share or access failure.
@@ -352,17 +410,21 @@ public static class FolderTreeCopyService
         }
     }
 
-    public static void PublishProgressiveFile(string source,string destination,string stage,
-        string key,CancellationToken token)
+    // Common physical publication for PCasa-owned copies. Replacement
+    // is permitted only by the caller's explicit conflict receipt.
+    public static void PublishVerifiedFile(string source,string destination,string stage,
+        string key,CancellationToken token,bool replace=false)
     {
-        RejectLinkedAncestors(Path.GetDirectoryName(source)!);
-        RejectLinkedAncestors(Path.GetDirectoryName(destination)!);
+        token.ThrowIfCancellationRequested();
+        if(File.Exists(destination)&&(File.GetAttributes(destination)&FileAttributes.ReparsePoint)!=0&&
+            new FileInfo(destination).LinkTarget is not null)
+            throw new IOException("Linked copy destination: "+destination);
         try
         {
             DeletePrivateFile(stage);
             CopyVerifiedFile(source,stage,key,token);
             token.ThrowIfCancellationRequested();
-            File.Move(stage,destination,overwrite:false);
+            File.Move(stage,destination,overwrite:replace);
         }
         finally{DeletePrivateFile(stage);}
     }
@@ -371,7 +433,7 @@ public static class FolderTreeCopyService
     {
         if(!File.Exists(path))return;
         var attributes=File.GetAttributes(path);
-        if((attributes&FileAttributes.ReparsePoint)!=0)
+        if((attributes&FileAttributes.ReparsePoint)!=0&&new FileInfo(path).LinkTarget is not null)
             throw new IOException("Linked private copy stage: "+path);
         if((attributes&FileAttributes.ReadOnly)!=0)File.SetAttributes(path,attributes&~FileAttributes.ReadOnly);
         File.Delete(path);

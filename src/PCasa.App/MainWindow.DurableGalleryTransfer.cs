@@ -222,7 +222,7 @@ public partial class MainWindow
 
                         try
                         {
-                            if (recipe.NativeShell && !recipe.NeverReplace)
+                            if (recipe.NativeShell && !recipe.NeverReplace && receipt.Move)
                             {
                                 // The shell owns physical transfer and its native
                                 // progress/cancel UI. PCasa owns only the receipt
@@ -268,8 +268,10 @@ public partial class MainWindow
                                         receipt.Destination),
                                     cancellationToken: token);
                             else
-                                StageCopyToDestination(
-                                    key, ordinal, receipt, token);
+                                FolderTreeCopyService.PublishVerifiedFile(
+                                    receipt.Source, receipt.Destination,
+                                    TransferStagePath(key,ordinal,receipt.Destination),
+                                    key,token,replace:receipt.Replace);
                         }
                         catch (IOException ex)
                         {
@@ -416,26 +418,4 @@ public partial class MainWindow
         return destination + ".pcasa-" + fingerprint + ".tmp";
     }
 
-    private static void StageCopyToDestination(string key, int ordinal,
-        GalleryTransferReceipt item, CancellationToken token)
-    {
-        // The stage belongs uniquely to this immutable package and file.
-        var stage = TransferStagePath(key, ordinal, item.Destination);
-        try
-        {
-            token.ThrowIfCancellationRequested();
-            // A prior interrupted copy may have left OUR stage. It is never
-            // mistaken for a final target; rebuild from the intact source.
-            if (File.Exists(stage)) File.Delete(stage);
-            File.Copy(item.Source, stage, overwrite: false);
-            if (new FileInfo(item.Source).Length != new FileInfo(stage).Length)
-                throw new IOException("Kopierter Datenbestand ist unvollständig.");
-            token.ThrowIfCancellationRequested();
-            File.Move(stage, item.Destination, overwrite: item.Replace);
-        }
-        finally
-        {
-            if (File.Exists(stage)) File.Delete(stage);
-        }
-    }
 }

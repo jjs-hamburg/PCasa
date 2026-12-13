@@ -223,6 +223,7 @@ public partial class MainWindow
         if (_taskManagerWindow is { IsVisible: true } existing)
         {
             existing.Activate();
+            existing.RequestRefresh();
             return;
         }
         var manager = new TaskManagerWindow(_scheduler, _database,

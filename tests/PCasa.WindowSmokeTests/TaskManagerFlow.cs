@@ -611,6 +611,44 @@ internal static class TaskManagerFlow
             manager = null;
             journal.Cancel("taskmanager:path-check");
 
+            // The real error view must include a newly parked folder copy,
+            // not just file-level write failures. Drive the normal
+            // notification/filter path while a taskmanager is already open.
+            const string failedCopyKey="folder:copy:taskmanager-projection";
+            var copySource=Path.Combine(dir,"copy-source");
+            var copyTarget=Path.Combine(dir,"copy-target");
+            var copyManager=new PCasa.App.TaskManagerWindow(scheduler,database);
+            try
+            {
+                copyManager.Show();
+                var copyGrid=Descendants<DataGrid>(copyManager).Single();
+                journal.Put(failedCopyKey,"folder-copy-v2",
+                    System.Text.Json.JsonSerializer.Serialize(new{Source=copySource,Target=copyTarget}),
+                    SchedulerPriority.ManualAction,SchedulerWorkKind.Catalog);
+                journal.Defer(failedCopyKey,0,"Copy destination collision",manualOnly:true);
+                scheduler.NotifyTaskViewChanged();
+                var copyErrorButton=Descendants<Button>(copyManager).Single(button=>
+                    button.Content is string title&&title.StartsWith("Fehler (",StringComparison.Ordinal));
+                Until(copyManager,()=>!Equals(copyErrorButton.Content,"Fehler (0)"),
+                    "Newly parked copy did not refresh the error count.");
+                copyErrorButton.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent,copyErrorButton));
+                Until(copyManager,()=>copyGrid.Items.Cast<object>().Any(row=>TaskKey(row)==failedCopyKey),
+                    "Newly parked folder copy is missing in the actual error view.");
+                var copyRow=copyGrid.Items.Cast<object>().Single(row=>TaskKey(row)==failedCopyKey);
+                copyGrid.SelectedItem=copyRow;
+                Pump(copyManager);
+                var copyRetry=Descendants<Button>(copyManager).Single(button=>Equals(button.Content,"Jetzt ausführen"));
+                if(!copyRetry.IsEnabled||
+                    copyRow.GetType().GetProperty("Directory")?.GetValue(copyRow) is not string copyPath||
+                    !copyPath.Contains(copyTarget,StringComparison.OrdinalIgnoreCase))
+                    throw new Exception("Folder copy failure is not actionable or lost its target.");
+            }
+            finally
+            {
+                copyManager.Close();
+                journal.Cancel(failedCopyKey);
+            }
+
             // A manually requested full-root scan is a continuation of the
             // pending import, never a second task tile for the same root.
             const string continuingKey = "taskmanager:continuing-import";
