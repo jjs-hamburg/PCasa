@@ -474,6 +474,9 @@ public partial class MainWindow
         if (snapshot is { State: SchedulerJobState.Queued })
         {
             _visibleManualWindow?.EndManualOperation();
+            if(IsVisibleTransfer(key))
+                StatusText.Text=UiLanguage.T(item.Title)+" · "+UiLanguage.T("wartet")+
+                    (string.IsNullOrWhiteSpace(item.Directory)?"":" · "+item.Directory);
             return;
         }
         // BeginManualOperation clears the previous picture. Also reset the
@@ -676,6 +679,9 @@ public partial class MainWindow
                     job.SessionWrite && job.State == SchedulerJobState.YieldRequested)))
             {
                 _visibleManualWindow?.EndManualOperation();
+                if(IsVisibleTransfer(current.Key)&&_visibleManualOperations.TryGetValue(current.Key,out var waiting))
+                    StatusText.Text=UiLanguage.T(waiting.Title)+" · "+UiLanguage.T("wartet")+
+                        (string.IsNullOrWhiteSpace(waiting.Directory)?"":" · "+waiting.Directory);
                 return;
             }
             if (current.Key == _visibleManualActiveKey &&
@@ -804,6 +810,7 @@ public partial class MainWindow
         _outstandingGalleryMutations++;
         _outstandingFileTransfers++;
         _backgroundDebounceTimer?.Stop();
+        bool transferCompleted=false;
         try
         {
             BeginVisibleManualOperationForDirectory(key,
@@ -814,7 +821,10 @@ public partial class MainWindow
                     package, "gallery-transfer-v1", payload,
                     SchedulerPriority.ManualAction);
             await completion;
-            await Task.Run(()=>_durableGalleryTransfers.PruneCompleted());
+            transferCompleted=await Task.Run(()=>DurablePackageJournal.OpenExisting(_database).CompletedPayload(key)) is not null;
+            if(!transferCompleted&&throwOnFailure)
+                throw new DurablePackageRetryException("File transfer is not durably completed: "+target);
+            if(transferCompleted)await Task.Run(()=>_durableGalleryTransfers.PruneCompleted());
         }
         catch (OperationCanceledException)
         {
@@ -833,7 +843,12 @@ public partial class MainWindow
         }
         finally
         {
-            try { EndVisibleManualOperation(key); }
+            try
+            {
+                EndVisibleManualOperation(key);
+                if(transferCompleted&&!_shutdownStarted&&!Dispatcher.HasShutdownStarted&&_visibleManualOperations.Count==0)
+                    StatusText.Text=UiLanguage.T("Dateiübertragung abgeschlossen: ")+target;
+            }
             finally
             {
                 _outstandingGalleryMutations--;

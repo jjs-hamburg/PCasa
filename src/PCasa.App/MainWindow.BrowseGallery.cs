@@ -288,15 +288,46 @@ public partial class MainWindow
             BeginVisibleManualOperation(key, UiLanguage.T("Externe Bearbeitung"), 100);
             _ = ObserveRecoveredExternalWriteAsync(completion, key);
         }
-        else if(key.StartsWith("folder:move:",StringComparison.Ordinal))
+        else if(key.StartsWith("folder:move:",StringComparison.Ordinal)||
+                key.StartsWith("folder:copy:",StringComparison.Ordinal)||
+                key.StartsWith("gallery:file-transfer:",StringComparison.Ordinal))
         {
-            BeginVisibleManualOperation(key,UiLanguage.T("Ordner verschieben"),2);
-            _=ObserveRecoveredFolderMutationAsync(completion,key);
-        }
-        else if (key.StartsWith("folder:copy:",StringComparison.Ordinal))
-        {
-            BeginVisibleManualOperation(key,UiLanguage.T("Ordner kopieren"),1);
-            _=ObserveRecoveredFolderMutationAsync(completion,key);
+            // The very same presenter for new and recovered transfers.
+            string? directory=null;
+            string title=key.StartsWith("folder:move:",StringComparison.Ordinal)
+                ?"Ordner verschieben":key.StartsWith("folder:copy:",StringComparison.Ordinal)
+                    ?"Ordner kopieren":"Dateiübertragung";
+            int total=0;
+            bool gallery=key.StartsWith("gallery:file-transfer:",StringComparison.Ordinal);
+            try
+            {
+                var journal=DurablePackageJournal.OpenExisting(_database);
+                var payload=journal.Pending().FirstOrDefault(row=>row.Key==key)?.Payload??
+                    journal.CompletedPayload(key);
+                if(payload is not null)
+                {
+                    if(gallery)
+                    {
+                        var recipe=System.Text.Json.JsonSerializer.Deserialize<DurableGalleryTransferRecipe>(payload);
+                        if(recipe is not null)
+                        {
+                            directory=recipe.Destination;total=recipe.Sources.Length;
+                            title=recipe.Move?"Bilder verschieben":"Bilder kopieren";
+                        }
+                    }
+                    else
+                    {
+                        using var document=System.Text.Json.JsonDocument.Parse(payload);
+                        if(document.RootElement.TryGetProperty("Target",out var field))directory=field.GetString();
+                        if(document.RootElement.TryGetProperty("RenameOnly",out var flag)&&
+                            flag.ValueKind==System.Text.Json.JsonValueKind.True)title="Ordner umbenennen";
+                    }
+                }
+            }
+            catch(Exception ex){PCasaDiagnostics.Write("Transfer.RecoveredPresentation",ex);}
+            BeginVisibleManualOperationForDirectory(key,UiLanguage.T(title),total,directory);
+            if(gallery)_=ObserveRecoveredGalleryTransferAsync(completion,key);
+            else _=ObserveRecoveredFolderMutationAsync(completion,key);
         }
         else if (key.StartsWith("folder:rename:", StringComparison.Ordinal) ||
                  key.StartsWith("folder:filesystem-delete:", StringComparison.Ordinal))
@@ -938,7 +969,9 @@ public partial class MainWindow
                     // navigation, a changed tier or live catalog publication.
                     if(!fromScanner&&candidate is not null&&candidate.Tier==tier&&
                         candidate.CountSerial==_liveFolderCountSerial&&
-                        candidate.Rows.Count==imageCount&&_explicitGalleryNavigationVersion==0)
+                        candidate.Rows.Count==imageCount&&_explicitGalleryNavigationVersion==0&&
+                        _visibleManualOperations.Count==0&&_outstandingGalleryMutations==0&&
+                        !_folderManagerOpen&&!_folderManagerCommitPending)
                         prefetched=candidate;
                     if(!_browseRefreshRequests.IsCurrent(refresh))return;
                 }

@@ -76,6 +76,23 @@ internal static class GalleryFileOperationFlow
                 folderRepo.GetPendingInitialScans().Count == 0,
                 "Initial source image was not indexed.");
 
+            var transferBar=(ProgressBar)window.FindName("StatusTransferProgress");
+            var updateTransferBar=typeof(PCasa.App.MainWindow).GetMethod("UpdateStatusTransferProgress",
+                BindingFlags.NonPublic|BindingFlags.Instance)!;
+            const string sampleTransferKey="folder:copy:progress-test";
+            updateTransferBar.Invoke(window,new object?[]{sampleTransferKey,null});
+            if(transferBar.Visibility!=Visibility.Visible||!transferBar.IsIndeterminate)
+                throw new Exception("Transfer preparation progress is not visible.");
+            var sample=new SchedulerJobSnapshot(1,sampleTransferKey,SchedulerPriority.ManualAction,
+                SchedulerJobState.Running,DateTimeOffset.UtcNow,null){Processed=4,Total=10};
+            updateTransferBar.Invoke(window,new object?[]{sampleTransferKey,sample});
+            if(transferBar.IsIndeterminate||Math.Abs(transferBar.Value-40)>0.01)
+                throw new Exception("Status progress does not match the scheduler.");
+            updateTransferBar.Invoke(window,new object?[]{null,null});
+            if(transferBar.Visibility!=Visibility.Collapsed)
+                throw new Exception("Finished transfer left a progress bar.");
+            Console.WriteLine("PASS: Transfer status bar projects scheduler progress and clears.");
+
             // Keep a background catalog worker occupied. The copy must
             // START and finish in the dedicated manual lane without waiting.
             var scheduler = (PCasaScheduler?)typeof(PCasa.App.MainWindow)

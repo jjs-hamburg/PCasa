@@ -351,8 +351,7 @@ public sealed class BrowseCacheRepository
     }
 
     private static IReadOnlyList<BrowseThumbnailIndexEntry> ReadRows(
-        SqliteDataReader reader, long locationSnapshot, Action CheckCurrent,
-        bool hasPreparedCaptureTicks = false)
+        SqliteDataReader reader, long locationSnapshot, Action CheckCurrent)
     {
         var result = new List<BrowseThumbnailIndexEntry>();
         while (reader.Read())
@@ -361,10 +360,8 @@ public sealed class BrowseCacheRepository
             // allocating and sorting every remaining catalog row.
             if ((result.Count & 255) == 0) CheckCurrent();
             var hasCaptureDate = !reader.IsDBNull(15);
-            long? captureTicks = hasPreparedCaptureTicks && !reader.IsDBNull(20)
-                ? reader.GetInt64(20)
-                : hasCaptureDate
-                    ? GalleryFolderOrdering.ParseCaptureDateTicks(reader.GetString(15)) : null;
+            long? captureTicks = hasCaptureDate
+                ? GalleryFolderOrdering.ParseCaptureDateTicks(reader.GetString(15)) : null;
             result.Add(new BrowseThumbnailIndexEntry(
                 reader.GetInt64(0),
                 reader.GetInt64(1),
@@ -387,8 +384,7 @@ public sealed class BrowseCacheRepository
                 reader.IsDBNull(18) ? null : reader.GetString(18),
                 HasImportError: reader.GetInt32(19) != 0,
                 HasInvalidCaptureDate: hasCaptureDate && captureTicks is null,
-                DeferredLocationSnapshot: hasPreparedCaptureTicks&&reader.GetInt64(21)!=0
-                    ?reader.GetInt64(21):locationSnapshot));
+                DeferredLocationSnapshot:locationSnapshot));
         }
 
         CheckCurrent();

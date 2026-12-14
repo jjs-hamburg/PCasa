@@ -396,7 +396,8 @@ public partial class MainWindow
         package.AddStep(token=>
         {
             token.ThrowIfCancellationRequested();
-            _scheduler.ReportProgress(key,"Ordner verschieben",0,MoveTotal(),source);
+            _scheduler.ReportProgress(key,"Ordner verschieben",0,
+                request.AutoMonitorTarget.HasValue&&request.Entries is null?0:MoveTotal(),source);
             var receipt=rename.PendingRenames().FirstOrDefault(row=>row.Id==key);
             // A committed move may have removed or relocated its old owner.
             // Recovery must not require the old source configuration again.

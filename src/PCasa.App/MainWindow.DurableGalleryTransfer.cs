@@ -405,6 +405,31 @@ public partial class MainWindow
         return package;
     }
 
+    private async Task ObserveRecoveredGalleryTransferAsync(Task completion,string key)
+    {
+        string? status=null;
+        try
+        {
+            await completion;
+            var payload=await Task.Run(()=>DurablePackageJournal.OpenExisting(_database).CompletedPayload(key));
+            if(payload is not null&&JsonSerializer.Deserialize<DurableGalleryTransferRecipe>(payload) is { } recipe)
+            {
+                status=UiLanguage.T("Dateiübertragung abgeschlossen: ")+recipe.Destination;
+                await Task.Run(()=>_durableGalleryTransfers.PruneCompleted());
+            }
+        }
+        catch(OperationCanceledException){}
+        catch(Exception ex){PCasaDiagnostics.Write("Gallery.TransferRecovery",ex);}
+        finally
+        {
+            if(!_shutdownStarted&&!Dispatcher.HasShutdownStarted)
+            {
+                EndVisibleManualOperation(key);
+                if(status is not null&&_visibleManualOperations.Count==0)StatusText.Text=status;
+            }
+        }
+    }
+
     private const AutomaticChangeOrigin TransferWatcherOrigins=AutomaticChangeOrigin.WatcherCreated|
         AutomaticChangeOrigin.WatcherChanged|AutomaticChangeOrigin.WatcherRenamed;
     private static bool OnlyTransferWatcherOrigins(AutomaticChangeOrigin origins)

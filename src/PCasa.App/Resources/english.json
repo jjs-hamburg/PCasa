@@ -1340,6 +1340,8 @@
   "Dateien einlesen – Grund unbekannt": "Read files – reason unknown",
   "Ordner wieder erfassen": "Register folder again",
   "Namensvorschläge aktualisieren": "Update name suggestions",
+  "Dateiübertragung abgeschlossen: ": "File transfer completed: ",
+  "Dateiübertragung": "File transfer",
   "Ordner kopiert: ": "Folder copied: ",
   "Ordner verschoben: ": "Folder moved: "
 }
