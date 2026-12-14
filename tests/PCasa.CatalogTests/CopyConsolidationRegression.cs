@@ -96,7 +96,13 @@ internal static class CopyConsolidationRegression
                 folders.GetPendingAutomaticChange("watcher-retired") is not null)
                 throw new Exception("A retired watcher recreated a queue entry.");
         }
-        finally{Directory.Delete(root,true);}
+        finally
+        {
+            // Disposed SQLite connections can retain Windows file handles
+            // in the connection pool. Release them before deleting the fixture.
+            SqliteConnection.ClearAllPools();
+            Directory.Delete(root,true);
+        }
     }
 
     public static void FailureProjection()=>FailureProjectionAsync().GetAwaiter().GetResult();
