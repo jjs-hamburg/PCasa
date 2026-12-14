@@ -821,10 +821,10 @@ public partial class MainWindow
                     package, "gallery-transfer-v1", payload,
                     SchedulerPriority.ManualAction);
             await completion;
-            transferCompleted=await Task.Run(()=>DurablePackageJournal.OpenExisting(_database).CompletedPayload(key)) is not null;
+            PCasaDiagnostics.WriteMessage("Gallery.TransferCompletion",$"Key={key}; Phase=SchedulerReturned");
+            transferCompleted=await ConfirmGalleryTransferCompletionAsync(key);
             if(!transferCompleted&&throwOnFailure)
                 throw new DurablePackageRetryException("File transfer is not durably completed: "+target);
-            if(transferCompleted)await Task.Run(()=>_durableGalleryTransfers.PruneCompleted());
         }
         catch (OperationCanceledException)
         {
@@ -836,6 +836,9 @@ public partial class MainWindow
         }
         catch (Exception ex)
         {
+            // Record the original error before attempting a UI refresh or
+            // opening a modal dialog; neither may conceal the failing phase.
+            PCasaDiagnostics.Write("Gallery.TransferFailed:"+key,ex);
             if (!Dispatcher.HasShutdownStarted)
                 await RefreshBrowseGalleryAsync(forceIndexReload: true);
             if (throwOnFailure) throw;

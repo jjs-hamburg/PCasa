@@ -108,7 +108,12 @@ jobs:
         shell: pwsh
         run: |
           $log = Join-Path $env:LOCALAPPDATA 'PCasa/logs/pcasa-errors.log'
-          if (Test-Path $log) { Get-Content $log -Tail 160 }
+          if (Test-Path $log) {
+            # Repeated idle inventory checks can otherwise bury the actual
+            # transfer failure before the step timeout's final tail.
+            Get-Content $log | Select-String -Pattern 'Gallery\.Transfer|Context\.FileAction|Scheduler\.PackageDeferred|Scheduler\.FileLockDeferred|Scheduler\.Deferred|SQLite Error' -Context 0,12 | Select-Object -Last 80
+            Get-Content $log -Tail 160
+          }
       - name: Test real MTA JPEG crop, central Undo and preserved photo metadata
         shell: pwsh
         run: |

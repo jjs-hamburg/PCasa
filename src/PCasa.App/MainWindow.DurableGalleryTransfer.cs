@@ -405,6 +405,20 @@ public partial class MainWindow
         return package;
     }
 
+    // A committed transfer is not made unsuccessful by optional receipt
+    // garbage collection. Completed receipts remain safe until the existing
+    // startup cleanup or the next successful transfer can reclaim them.
+    private Task<bool> ConfirmGalleryTransferCompletionAsync(string key)
+        =>Task.Run(()=>
+        {
+            if(DurablePackageJournal.OpenExisting(_database).CompletedPayload(key) is null)
+                return false;
+            PCasaDiagnostics.WriteMessage("Gallery.TransferCompletion",$"Key={key}; Phase=JournalConfirmed");
+            try{_durableGalleryTransfers.PruneCompleted();}
+            catch(Exception ex){PCasaDiagnostics.Write("Gallery.TransferReceiptCleanup",ex);}
+            return true;
+        });
+
     private async Task ObserveRecoveredGalleryTransferAsync(Task completion,string key)
     {
         string? status=null;
@@ -414,8 +428,8 @@ public partial class MainWindow
             var payload=await Task.Run(()=>DurablePackageJournal.OpenExisting(_database).CompletedPayload(key));
             if(payload is not null&&JsonSerializer.Deserialize<DurableGalleryTransferRecipe>(payload) is { } recipe)
             {
-                status=UiLanguage.T("Dateiübertragung abgeschlossen: ")+recipe.Destination;
-                await Task.Run(()=>_durableGalleryTransfers.PruneCompleted());
+                if(await ConfirmGalleryTransferCompletionAsync(key))
+                    status=UiLanguage.T("Dateiübertragung abgeschlossen: ")+recipe.Destination;
             }
         }
         catch(OperationCanceledException){}

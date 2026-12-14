@@ -667,9 +667,26 @@ internal static class GalleryFileOperationFlow
                     throw new Exception(
                         "A partial move temporarily emptied an unrelated gallery folder.");
             }
-            Until(window, () => midFlightTransfer.IsCompleted,
-                "Partially completed manual package did not resume after lock release.");
-            midFlightTransfer.GetAwaiter().GetResult();
+            try
+            {
+                Until(window, () => midFlightTransfer.IsCompleted,
+                    "Partially completed manual package did not resume after lock release.");
+                midFlightTransfer.GetAwaiter().GetResult();
+            }
+            catch(Exception ex)
+            {
+                var jobs=string.Join(" | ",scheduler.Snapshot().TakeLast(20)
+                    .Select(j=>$"{j.Key}: {j.State}/{j.Phase}/{j.Processed}/{j.Total}; {j.Error}"));
+                var pending=string.Join(" | ",DurablePackageJournal.OpenExisting(db).Pending()
+                    .Select(j=>$"{j.Key}: {j.State}/{j.CompletedSteps}"));
+                Console.Error.WriteLine($"Mid-flight move diagnostic: Task={midFlightTransfer.Status}; "+
+                    $"Source={File.Exists(secondMidFlight)}; Destination={File.Exists(Path.Combine(midFlightTarget,Path.GetFileName(secondMidFlight)))}; "+
+                    $"Jobs={jobs}; Pending={pending}; {ex}");
+                throw;
+            }
+            if(File.Exists(secondMidFlight)||
+                !CatalogContains(db,Path.Combine(midFlightTarget,Path.GetFileName(secondMidFlight))))
+                throw new Exception("Second move did not physically and durably finish.");
             if (!Displayed().Any(image => image.ImageId == unrelatedId))
                 throw new Exception(
                     "Completed manual move lost the unaffected gallery projection.");
@@ -1608,10 +1625,13 @@ internal static class GalleryFileOperationFlow
         string[] paths, string target, bool move)
     {
         Console.WriteLine($"START: {(move?"Move":"Copy")} {string.Join(", ",paths.Select(Path.GetFileName))} -> {Path.GetFileName(target)}");
+        // Use the identical production core with its existing strict error
+        // contract. A failed transfer must fault the test, not open a modal
+        // error window that an unattended runner cannot acknowledge.
         var method = typeof(PCasa.App.MainWindow).GetMethod(
-            "TransferGalleryFilesAsync", BindingFlags.NonPublic | BindingFlags.Instance)
+            "TransferGalleryFilesCoreAsync", BindingFlags.NonPublic | BindingFlags.Instance)
             ?? throw new Exception("Shared gallery file-operation path was not found.");
-        return (Task?)method.Invoke(window, [paths, target, move])
+        return (Task?)method.Invoke(window, [paths, target, move, false, true])
             ?? throw new Exception("Transfer method did not return completion task.");
     }
 
