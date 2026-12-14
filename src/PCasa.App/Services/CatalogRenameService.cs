@@ -97,7 +97,14 @@ public sealed class CatalogRenameService(LocalDatabase database)
     // owns both endpoints until its catalog transaction is committed.
     public static bool HasUncommittedMove(LocalDatabase database,string path,string? exceptOperationId=null)
     {
-        using var db=database.OpenConnection();using var cmd=db.CreateCommand();
+        using var db=database.OpenConnection();
+        return HasUncommittedMove(db,null,path,exceptOperationId);
+    }
+
+    internal static bool HasUncommittedMove(SqliteConnection db,SqliteTransaction? transaction,
+        string path,string? exceptOperationId=null)
+    {
+        using var cmd=db.CreateCommand();cmd.Transaction=transaction;
         cmd.CommandText="SELECT source_path,target_path FROM folder_rename_intents WHERE catalog_applied=0 AND operation_id LIKE 'folder:move:%' AND ($except IS NULL OR operation_id<>$except)";
         cmd.Parameters.AddWithValue("$except",(object?)exceptOperationId??DBNull.Value);
         using var rows=cmd.ExecuteReader();

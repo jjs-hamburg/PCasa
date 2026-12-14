@@ -1015,10 +1015,13 @@ public partial class MainWindow
             _browseIndex.Count > 0 ? 1 : 0);
 
         await ApplyTagFilterAsync();
-        _=RefreshFaceBadgesAsync();
         if (!_startupGalleryPublished)
             LogStartupStage("filtered-gallery-projection-ready");
-        if (!_restoreBadgeChecking) _ = RefreshRestoreBadgesAsync();
+        else
+        {
+            _=RefreshFaceBadgesAsync();
+            if (!_restoreBadgeChecking) _=RefreshRestoreBadgesAsync();
+        }
         if (!_browseRefreshRequests.IsCurrent(refresh))
             return;
 
@@ -1119,6 +1122,8 @@ public partial class MainWindow
             _startupGalleryPresented = true;
             LogStartupStage("first-gallery-frame");
             BrowseSurface.DeferViewportPageRequests(false);
+            _=RefreshFaceBadgesAsync();
+            if(!_restoreBadgeChecking)_=RefreshRestoreBadgesAsync();
             StartCardDavSchedule();
             BeginDeferredBackgroundMonitoring();
         }), DispatcherPriority.ContextIdle);

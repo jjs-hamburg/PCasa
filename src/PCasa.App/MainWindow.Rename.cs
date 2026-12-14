@@ -451,6 +451,16 @@ public partial class MainWindow
                         if(_explorerModeActive)PublishPhysicalCopyRoot(path);
                     }
                 }
+                else if(key.StartsWith("folder:filesystem-delete:",StringComparison.Ordinal))
+                {
+                    using var document=JsonDocument.Parse(payload);
+                    if(document.RootElement.TryGetProperty("Path",out var field)&&field.GetString() is string path)
+                    {
+                        ForgetDeletedFolderProjection(path);
+                        status=UiLanguage.T("Ordner dauerhaft gelöscht: ")+path;
+                        if(_explorerModeActive)PublishPhysicalCopyRoot(path);
+                    }
+                }
             }
         }
         catch (OperationCanceledException) { }

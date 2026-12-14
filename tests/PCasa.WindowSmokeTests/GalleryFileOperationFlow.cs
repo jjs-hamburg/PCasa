@@ -1308,9 +1308,9 @@ internal static class GalleryFileOperationFlow
                 File.WriteAllText(Path.Combine(physicalMove,"note.txt"),"move fixture");
                 var moving=(Task<bool>)core.Invoke(window,[physicalMove,moveParent,true,false])!;
                 Until(window,()=>moving.IsCompleted,"Physical folder move never completed.");
-                var moved=Path.Combine(moveParent,"physical-move-source");
+                var physicalMoved=Path.Combine(moveParent,"physical-move-source");
                 if(!moving.GetAwaiter().GetResult()||Directory.Exists(physicalMove)||
-                    File.ReadAllText(Path.Combine(moved,"note.txt"))!="move fixture"||CountInRoot(db,outside)!=0)
+                    File.ReadAllText(Path.Combine(physicalMoved,"note.txt"))!="move fixture"||CountInRoot(db,outside)!=0)
                     throw new Exception("Unmonitored folder move did not retain bytes or changed the catalog.");
                 Console.WriteLine("PASS: Physical-only folder move.");
 
@@ -1332,6 +1332,34 @@ internal static class GalleryFileOperationFlow
                     !Directory.Exists(physicalRenamed)||CountInRoot(db,outside)!=0)
                     throw new Exception("Physical create/rename changed the catalog or failed.");
                 Console.WriteLine("PASS: Physical-only folder creation and rename.");
+
+                var sourceAlbum=Path.Combine(root,"registered-move-test");
+                Directory.CreateDirectory(sourceAlbum);
+                var sourceAlbumFile=Path.Combine(sourceAlbum,"preserve.jpg");
+                WriteJpeg(sourceAlbumFile);
+                var sourceOwner=FolderExclusionRules.FindOwner(sourceAlbum,folderRepo.GetAll())!;
+                var sourceResult=new FolderScanner(new ImageCatalogRepository(db),new ThumbnailCache(),
+                    folderRepo,new BrowseThumbnailProfileRepository(db)).ScanFile(sourceOwner,sourceAlbumFile);
+                if(sourceResult.Failed>0)throw new Exception("Monitored move fixture could not be indexed.");
+                var sourceAlbumId=CatalogIdAt(db,sourceAlbumFile);
+                var targetAlbum=Path.Combine(outside,"registered-move-test");
+                try
+                {
+                    var albumMove=(Task<bool>)core.Invoke(window,[sourceAlbum,outside,true,true])!;
+                    Until(window,()=>albumMove.IsCompleted,"Monitored move to a new root never completed.");
+                    var targetAlbumFile=Path.Combine(targetAlbum,"preserve.jpg");
+                    if(!albumMove.GetAwaiter().GetResult()||Directory.Exists(sourceAlbum)||
+                        CatalogIdAt(db,targetAlbumFile)!=sourceAlbumId||
+                        FolderExclusionRules.FindOwner(targetAlbum,folderRepo.GetAll()) is null)
+                        throw new Exception("Monitored move did not retain the original catalog identity.");
+                }
+                finally
+                {
+                    foreach(var monitored in folderRepo.GetAll().Where(item=>
+                        string.Equals(item.LocalPath,targetAlbum,StringComparison.OrdinalIgnoreCase)).ToArray())
+                        folderRepo.Remove(monitored.Id);
+                }
+                Console.WriteLine("PASS: Monitored folder move retains original image identity.");
                 // A monitored source remains monitored even in Explorer mode.
                 // Inspect the actual source-view policy without starting an
                 // unrelated Explorer enumeration in this test fixture.
@@ -1403,6 +1431,20 @@ internal static class GalleryFileOperationFlow
                         !File.ReadAllBytes(Path.Combine(outside,"physical-root-test","root.jpg")).SequenceEqual(File.ReadAllBytes(rootFile))||
                         CountInRoot(db,driveRoot)!=0)
                         throw new Exception("Physical drive-root copy or catalog separation failed.");
+
+                    var crossSource=Path.Combine(outside,"cross-move-source");
+                    Directory.CreateDirectory(crossSource);
+                    File.WriteAllText(Path.Combine(crossSource,"data.txt"),"cross-volume fixture");
+                    // The destination is inside the mapped alias, but outside
+                    // the source subtree. Use a distinct physical parent.
+                    var crossParent=Path.Combine(driveRoot,"cross-move-parent");
+                    Directory.CreateDirectory(crossParent);
+                    var crossMove=(Task<bool>)core.Invoke(window,new object[]{crossSource,crossParent,true,false})!;
+                    Until(window,()=>crossMove.IsCompleted,"Cross-drive folder move never completed.");
+                    if(!crossMove.GetAwaiter().GetResult()||Directory.Exists(crossSource)||
+                        File.ReadAllText(Path.Combine(crossParent,"cross-move-source","data.txt"))!="cross-volume fixture")
+                        throw new Exception("Shared progressive move path did not preserve data.");
+                    Console.WriteLine("PASS: Cross-drive move uses the shared progressive copy.");
 
                     // Construct the real first package step and persist its
                     // prepared checkpoint, exactly as if it yielded before

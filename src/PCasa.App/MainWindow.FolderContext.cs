@@ -88,12 +88,13 @@ public partial class MainWindow
         }
         StatusText.Text = UiLanguage.T("Ordner anlegen … ") + name;
         BeginVisibleManualOperation(key, UiLanguage.T("Ordner anlegen"), 1);
+        bool completed=false;
         try
         {
             await CreateGallerySubfolderAsync(destination, key);
             if(await Task.Run(()=>DurablePackageJournal.OpenExisting(_database).CompletedPayload(key)) is null)return;
             if(!monitored)PublishPhysicalCopyRoot(destination);
-            StatusText.Text = UiLanguage.T("Unterordner angelegt: ") + destination;
+            completed=true;
         }
         catch (Exception ex)
         {
@@ -112,6 +113,8 @@ public partial class MainWindow
         finally
         {
             EndVisibleManualOperation(key);
+            if(completed&&!_shutdownStarted&&!Dispatcher.HasShutdownStarted&&_visibleManualOperations.Count==0)
+                StatusText.Text = UiLanguage.T("Unterordner angelegt: ") + destination;
         }
     }
 

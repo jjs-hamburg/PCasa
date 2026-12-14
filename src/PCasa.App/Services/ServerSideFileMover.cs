@@ -74,7 +74,7 @@ public static class ServerSideFileMover
 
     public static MoveMethod Move(string source, string destination,
         bool replace = false, string? stagingPath = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,Action? onCopyPublished=null)
     {
         if (!OperatingSystem.IsWindows())
         {
@@ -82,7 +82,7 @@ public static class ServerSideFileMover
             var error = TryUnixRename(source, destination, replace);
             if (error == 0) return MoveMethod.Rename;
             if (error != UnixCrossDevice) throw UnixRenameError(error);
-            return TransferAcrossVolumes(source, destination, replace, stagingPath, cancellationToken);
+            return TransferAcrossVolumes(source, destination, replace, stagingPath, cancellationToken,onCopyPublished);
         }
         var flags = replace ? MoveFileReplaceExisting : 0;
         // A newly created destination can be briefly opened by a scanner
@@ -111,11 +111,11 @@ public static class ServerSideFileMover
                 unchecked((int)(0x80070000u | (uint)error)));
         }
 
-        return TransferAcrossVolumes(source, destination, replace, stagingPath, cancellationToken);
+        return TransferAcrossVolumes(source, destination, replace, stagingPath, cancellationToken,onCopyPublished);
     }
 
     private static MoveMethod TransferAcrossVolumes(string source, string destination,
-        bool replace, string? stagingPath, CancellationToken cancellationToken)
+        bool replace, string? stagingPath, CancellationToken cancellationToken,Action? onCopyPublished)
     {
         // Different volumes require physical transfer. Stage the entire file
         // on the destination volume, verify size, then rename there. Never
@@ -137,6 +137,7 @@ public static class ServerSideFileMover
                 var error = TryUnixRename(stage, destination, replace);
                 if (error != 0) throw UnixRenameError(error);
             }
+            onCopyPublished?.Invoke();
             FolderTreeCopyService.RemoveVerifiedFileSource(source,destination,cancellationToken);
             return MoveMethod.CrossVolumeCopy;
         }

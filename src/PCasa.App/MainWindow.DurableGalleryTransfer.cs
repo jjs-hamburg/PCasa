@@ -13,7 +13,7 @@ public partial class MainWindow
 
     private sealed record DurableGalleryTransferRecipe(
         string[] Sources, string Destination, bool Move, bool NeverReplace = false,
-        bool NativeShell = false);
+        bool NativeShell = false,int[]? PublishedMoves=null);
 
     // This factory is called both for new manual drops and, with exactly the
     // same fixed step layout, by the scheduler after an application restart.
@@ -198,6 +198,14 @@ public partial class MainWindow
                         // The next fixed step will reconcile its existing intent.
                         journal.Advance(key, ordinal, "executing", "materialized");
                     }
+                    else if(!initialAttempt&&receipt.Move&&recipe.PublishedMoves?.Contains(ordinal)==true&&
+                        sourcePresence==FilePresence.Present&&destinationPresence==FilePresence.Present)
+                    {
+                        // Only a positively persisted publication can authorize
+                        // retrying source removal. Recheck both current bytes.
+                        FolderTreeCopyService.RemoveVerifiedFileSource(receipt.Source,receipt.Destination,token);
+                        journal.Advance(key,ordinal,"executing","materialized");
+                    }
                     else if (!initialAttempt &&
                         !receipt.Move &&
                         sourcePresence == FilePresence.Present &&
@@ -266,7 +274,11 @@ public partial class MainWindow
                                     receipt.Replace,
                                     stagingPath: TransferStagePath(key, ordinal,
                                         receipt.Destination),
-                                    cancellationToken: token);
+                                    cancellationToken: token,onCopyPublished:()=>
+                                    {
+                                        recipe=recipe with {PublishedMoves=(recipe.PublishedMoves??Array.Empty<int>()).Append(ordinal).Distinct().ToArray()};
+                                        PersistWriteRecipe(key,recipe);
+                                    });
                             else
                                 FolderTreeCopyService.PublishVerifiedFile(
                                     receipt.Source, receipt.Destination,

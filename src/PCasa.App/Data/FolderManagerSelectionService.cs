@@ -23,7 +23,7 @@ public sealed class FolderManagerSelectionService
     // path. An excluded direct child belongs to its existing monitored root:
     // reactivate its checkbox, never create a duplicate independent root.
     public ExplorerRegistration EnsureMonitoredFolder(string path,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,string? moveOperationId=null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var normalized = FolderExclusionRules.Normalize(path);
@@ -68,7 +68,7 @@ public sealed class FolderManagerSelectionService
             }).ToList();
             var changed = Apply(new FolderManagerSelection(
                 choices, BackgroundScanSettings.Load().Enabled),
-                cancellationToken);
+                cancellationToken,moveOperationId);
             // Reactivating one previously excluded child creates a durable
             // initial-import marker for its parent. If its parent was already
             // fully imported, the successful targeted manual scan can
@@ -81,10 +81,10 @@ public sealed class FolderManagerSelectionService
         choices.Add(new FolderManagerRootChoice(normalized, [], false));
         return new ExplorerRegistration(Apply(new FolderManagerSelection(
             choices, BackgroundScanSettings.Load().Enabled),
-            cancellationToken), true);
+            cancellationToken,moveOperationId), true);
     }
 
-    public bool Apply(FolderManagerSelection selection, CancellationToken cancellationToken = default)
+    public bool Apply(FolderManagerSelection selection, CancellationToken cancellationToken = default,string? moveOperationId=null)
     {
         ArgumentNullException.ThrowIfNull(selection);
 
@@ -132,6 +132,8 @@ public sealed class FolderManagerSelectionService
                     id = current.Id;
                 else
                 {
+                    if(CatalogRenameService.HasUncommittedMove(connection,transaction,classified.LocalPath,moveOperationId))
+                        throw new DurablePackageRetryException("Pending folder transfer protects monitoring configuration.");
                     using (var insert = Command(connection, transaction, """
                         INSERT INTO monitored_folders (
                             local_path, canonical_path, is_network,
@@ -182,7 +184,7 @@ public sealed class FolderManagerSelectionService
                     .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
                 var transition = ApplyExclusionSet(connection, transaction, id,
                     classified.LocalPath, classified.CanonicalPath, wanted,
-                    included, cancellationToken);
+                    included, cancellationToken,moveOperationId);
                 if (transition.Changed)
                 {
                     modified = true;
@@ -220,6 +222,8 @@ public sealed class FolderManagerSelectionService
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 if (selectedPaths.Contains(path)) continue;
+                if(CatalogRenameService.HasUncommittedMove(connection,transaction,path,moveOperationId))
+                    throw new DurablePackageRetryException("Pending folder transfer protects monitoring configuration.");
                 RehomeCatalogRows(connection, transaction, old.Id,
                     retainedRoots.Select(target =>
                         (target.Path, target.Id, target.Excluded, target.Included)).ToArray(),
@@ -554,7 +558,7 @@ public sealed class FolderManagerSelectionService
         SqliteConnection connection, SqliteTransaction transaction,
         long folderId, string rootPath, string canonicalPath,
         IEnumerable<string> targetPaths, IEnumerable<string> includedPaths,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,string? moveOperationId=null)
     {
         var wanted = targetPaths.Select(FolderExclusionRules.Normalize)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -574,6 +578,15 @@ public sealed class FolderManagerSelectionService
         var rulesChanged = !previous.SetEquals(wanted) ||
                            !previousInclusions.SetEquals(included);
 
+        if(rulesChanged)
+        {
+            var changedPaths=previous.Except(wanted,StringComparer.OrdinalIgnoreCase)
+                .Concat(wanted.Except(previous,StringComparer.OrdinalIgnoreCase))
+                .Concat(previousInclusions.Except(included,StringComparer.OrdinalIgnoreCase))
+                .Concat(included.Except(previousInclusions,StringComparer.OrdinalIgnoreCase));
+            if(changedPaths.Any(path=>CatalogRenameService.HasUncommittedMove(connection,transaction,path,moveOperationId)))
+                throw new DurablePackageRetryException("Pending folder transfer protects monitoring configuration.");
+        }
         // Select only indexed images below excluded rules, not all 500k.
         // A more-specific inclusion protects its image IDs and metadata.
         var obsolete = new HashSet<long>();

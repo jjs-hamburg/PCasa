@@ -756,8 +756,9 @@ public partial class MainWindow
             $"Key={key}; Trigger={trigger}; Action={(move?"Move":"Copy")}; Destination={target}; Count={requested.Length}; " +
             $"{FaceFileOperationContext()}; Sources(first 16)={string.Join(" | ",requested.Take(16))}; Caller={origin}");
         var payload = System.Text.Json.JsonSerializer.Serialize(
-            new DurableGalleryTransferRecipe(requested, target, move, neverReplace,
-                NativeShell: move && !neverReplace));
+            new DurableGalleryTransferRecipe(requested, target, move, neverReplace));
+        // New jobs use the verified central transfer path. A persisted old
+        // NativeShell recipe remains recoverable through its legacy branch.
         _outstandingGalleryMutations++;
         _outstandingFileTransfers++;
         _backgroundDebounceTimer?.Stop();

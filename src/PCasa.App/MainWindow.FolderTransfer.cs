@@ -379,6 +379,7 @@ public partial class MainWindow
         bool CopyPublished=false,bool CrossVolume=false,bool? AutoMonitorTarget=null,bool RenameOnly=false,
         bool KeepSourceRoot=false,bool DetachSource=false,bool MonitorDestination=false,
         bool SourceWasMonitored=false,long? SourceCreationTicks=null,bool TargetIsNetwork=false,
+        bool TargetWasMonitored=false,
         bool RegistrationStarted=false,long? RegisteredTargetId=null,
         long? RegisteredTargetGeneration=null,bool AcknowledgeRegistrationImport=false,
         bool Prepared=false,FolderTreeCopyService.CopyEntry[]? Entries=null);
@@ -390,16 +391,18 @@ public partial class MainWindow
         var package=new SchedulerTaskPackage(key);
         string source=request.Source,target=request.Target;
         string quarantine=FolderTreeCopyService.QuarantinePath(source,key);
+        int MoveTotal()=>request.AutoMonitorTarget.HasValue?
+            (request.Entries?.Count(entry=>!entry.Directory)??0)+3:2;
         package.AddStep(token=>
         {
             token.ThrowIfCancellationRequested();
-            _scheduler.ReportProgress(key,"Ordner verschieben",0,2,source);
+            _scheduler.ReportProgress(key,"Ordner verschieben",0,MoveTotal(),source);
             var receipt=rename.PendingRenames().FirstOrDefault(row=>row.Id==key);
             // A committed move may have removed or relocated its old owner.
             // Recovery must not require the old source configuration again.
             if(receipt?.CatalogApplied==true)
             {
-                _scheduler.ReportProgress(key,"Ordner verschieben",1,2,target);
+                _scheduler.ReportProgress(key,"Ordner verschieben",MoveTotal()-(request.AutoMonitorTarget.HasValue?2:1),MoveTotal(),target);
                 return Task.CompletedTask;
             }
             var roots=_folderRepository.GetAll();
@@ -440,7 +443,7 @@ public partial class MainWindow
                         FolderScanner.ResolveCanonicalFullPath(to,target),
                     CrossVolume=!string.Equals(Path.GetPathRoot(source),Path.GetPathRoot(target),StringComparison.OrdinalIgnoreCase),
                     KeepSourceRoot=keepRoot,DetachSource=extended&&from is not null&&(!monitor||!sourceMonitored),
-                    MonitorDestination=monitor,SourceWasMonitored=sourceMonitored,
+                    MonitorDestination=monitor,SourceWasMonitored=sourceMonitored,TargetWasMonitored=targetMonitored,
                     SourceCreationTicks=extended?Directory.GetCreationTimeUtc(source).Ticks:null,
                     TargetIsNetwork=classifiedTarget.IsNetwork};
                 if(FolderExclusionRules.IsAtOrBelow(request.CanonicalTarget!,request.CanonicalSource!))
@@ -457,7 +460,9 @@ public partial class MainWindow
                (request.ToRoot!=(to?.Id??0)&&
                    !(extended&&request.RegistrationStarted&&to is not null&&
                      (request.RegisteredTargetId==to.Id||string.Equals(to.LocalPath,target,StringComparison.OrdinalIgnoreCase))))||
-               request.CanonicalSource!=receipt.CanonicalSource||request.CanonicalTarget!=receipt.CanonicalTarget)
+               request.CanonicalSource!=receipt.CanonicalSource||request.CanonicalTarget!=receipt.CanonicalTarget||
+               extended&&(request.SourceWasMonitored!=Effective(from,source)||
+                   !request.RegistrationStarted&&request.TargetWasMonitored!=Effective(to,target)))
                 throw new IOException("Folder transfer ownership changed after preparation.");
             if(!receipt.CatalogApplied)
             {
@@ -483,7 +488,7 @@ public partial class MainWindow
                                 request=request with {Entries=FolderTreeCopyService.PlanProgressiveCopy(source,key,token)};
                                 PersistWriteRecipe(key,request);
                             }
-                            int copied=0,total=request.Entries.Count(entry=>!entry.Directory)+2;
+                            int copied=0,total=MoveTotal();
                             for(int ordinal=0;ordinal<request.Entries.Length;ordinal++)
                             {
                                 token.ThrowIfCancellationRequested();
@@ -568,7 +573,7 @@ public partial class MainWindow
                     if(request.MonitorDestination&&!request.KeepSourceRoot&&!Effective(to,target))
                     {
                         request=request with {RegistrationStarted=true};PersistWriteRecipe(key,request);
-                        var registration=new FolderManagerSelectionService(_database).EnsureMonitoredFolder(target,token);
+                        var registration=new FolderManagerSelectionService(_database).EnsureMonitoredFolder(target,token,key);
                         to=FolderExclusionRules.FindOwner(target,_folderRepository.GetAll());
                         if(!Effective(to,target))throw new IOException("Destination monitoring registration failed.");
                         var generation=_folderRepository.GetSourceState(to!.CanonicalPath);
@@ -591,7 +596,7 @@ public partial class MainWindow
                             request.KeepSourceRoot?from.Id:to?.Id,request.KeepSourceRoot?request.TargetIsNetwork:null);
                 }
             }
-            _scheduler.ReportProgress(key,"Ordner verschieben",1,2,target);
+            _scheduler.ReportProgress(key,"Ordner verschieben",MoveTotal()-(request.AutoMonitorTarget.HasValue?2:1),MoveTotal(),target);
             return Task.CompletedTask;
         });
         package.AddStep(token=>
@@ -611,18 +616,24 @@ public partial class MainWindow
             new UndoHistoryService(UndoOptions.Load()).RebaseSourcePaths(source,target,subtree:true);
             Dispatcher.Invoke(()=>RebaseRenamedTreePreferences(source,target,receipt.CanonicalSource,receipt.CanonicalTarget));
             rename.CompleteDirectoryRename(key);
-            _scheduler.ReportProgress(key,"Ordner verschieben",2,2,target);
+            _scheduler.ReportProgress(key,"Ordner verschieben",MoveTotal()-(request.AutoMonitorTarget.HasValue?1:0),MoveTotal(),target);
             return Task.CompletedTask;
         });
         // A newly monitored physical-only source has no reusable catalog
         // IDs. Reconcile only the actual destination, within this identity.
         package.AddStep(async token=>
         {
-            if(request.AutoMonitorTarget.HasValue&&request.MonitorDestination&&
-                (!request.SourceWasMonitored||request.RegistrationStarted))
+            if(request.AutoMonitorTarget.HasValue&&request.MonitorDestination)
             {
                 var owner=FolderExclusionRules.FindOwner(target,_folderRepository.GetAll());
                 if(owner is null)throw new IOException("Move target monitoring disappeared.");
+                if(!string.Equals(FolderExclusionRules.Normalize(owner.LocalPath),target,StringComparison.OrdinalIgnoreCase))
+                    _folderRepository.RegisterCreatedDirectory(owner.Id,target);
+                if(request.SourceWasMonitored&&!request.RegistrationStarted)
+                {
+                    _scheduler.ReportProgress(key,"Ordner verschieben",MoveTotal(),MoveTotal(),target);
+                    return;
+                }
                 var generation=_folderRepository.GetSourceState(owner.CanonicalPath);
                 bool acknowledge=request.AcknowledgeRegistrationImport&&request.RegisteredTargetId==owner.Id&&
                     generation is {DesiredPresent:true}&&generation.Value.Generation==request.RegisteredTargetGeneration;
@@ -631,6 +642,7 @@ public partial class MainWindow
                 await scan.ExecuteAsync(token);
                 if(scan.Result is {Failed:>0})throw new IOException("Move target reconciliation failed.");
             }
+            _scheduler.ReportProgress(key,"Ordner verschieben",MoveTotal(),MoveTotal(),target);
         });
         return package;
     }
