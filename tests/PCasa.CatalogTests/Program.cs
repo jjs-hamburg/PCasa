@@ -2000,6 +2000,7 @@ internal static class Program
                 order.Add("original");
                 return Task.CompletedTask;
             });
+            scheduler.RegisterDurablePackageType("tag-edit-v2", (_, _) => package);
             var tag = scheduler.EnqueueDurablePackageAsync(package, "tag-edit-v2",
                 "{}", SchedulerPriority.ManualAction);
             try
@@ -2026,6 +2027,7 @@ internal static class Program
                 remoteEntered.TrySetResult();
                 await remoteRelease.Task; // Simulates a non-cancellable native write.
             });
+            scheduler.RegisterDurablePackageType("test-remote-isolation-v1", (_, _) => remote);
             var remoteTask = scheduler.EnqueueDurablePackageAsync(remote, "test-remote-isolation-v1",
                 "{}", SchedulerPriority.Background);
             try
