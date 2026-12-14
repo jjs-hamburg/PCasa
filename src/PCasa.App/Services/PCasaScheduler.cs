@@ -4,9 +4,9 @@ using System.IO;
 
 namespace PCasa.App.Services;
 
-// Persisted logical job priorities: P0=ManualAction, P1=Background,
-// P2=Idle. Intermediate legacy values are retained for technical reads
-// until independent read admission is extracted from this service.
+// P0 direct actions/local intent, P1 interactive, P2 new images,
+// P3 background propagation/reconciliation, P4 idle maintenance.
+// Persisted acceptance rank and execution phase are distinct.
 public enum SchedulerPriority { ManualAction = 0, Interactive = 1, UserAction = 2, Background = 3, Idle = 4 }
 public enum SchedulerJobState { Queued, Running, YieldRequested, Completed, Canceled, Failed }
 public enum SchedulerWorkKind { Catalog, CatalogScan, CatalogRead, ViewerRead, ThumbnailRead, SourceProbe, InitialImport, DatabaseBackup, BrowseRead, FacePreviewRead, MonitorProbe, LocalFaceDecision }
@@ -1280,6 +1280,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
                     ReferenceEquals(current, task))
                     _durableActiveTasks.Remove(key);
             }
+            NotifyTaskViewChanged();
         }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously,
             TaskScheduler.Default);
         return completion;
@@ -1289,7 +1290,15 @@ public sealed class PCasaScheduler : IAsyncDisposable
         DurablePackageRecord record, CancellationToken cancellationToken = default)
     {
         var journal = _durableJournal!;
-        package.OnStepCompleted = step => journal.SetState(record.Key, "running", step);
+        package.OnStepCompleted = step =>
+        {
+            journal.SetState(record.Key, "running", step);
+            // Change rank only AFTER the local intent and cursor are durable.
+            // Yield the SAME owner at this exact boundary.
+            var rank = DurablePackageRecord.PriorityAt(record.Type, record.Priority, step);
+            if (ChangePhasePriorityAtCheckpoint(record.Key, rank))
+                throw new OperationCanceledException("Scheduler phase checkpoint");
+        };
         package.ShouldYieldAfterStep = () => _gracefulShutdownRequested;
         try
         {
@@ -1300,7 +1309,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
                 return;
             // Durable identity/priority come only from the journal; never
             // substitute a default background priority on restart.
-            await EnqueuePackageAsync(package, record.Priority,
+            await EnqueuePackageAsync(package, record.ExecutionPriority,
                 cancellationToken, workKind: record.WorkKind,
                 queueOrder: record.QueueOrder,
                 isCurrent: () => journal.Pending().Any(item =>
@@ -1377,6 +1386,22 @@ public sealed class PCasaScheduler : IAsyncDisposable
             // journal commits completion/defer only in this continuation.
             // Notify after that commit so the task view never stays stale.
             NotifyTaskViewChanged();
+        }
+    }
+
+    private bool ChangePhasePriorityAtCheckpoint(string key, SchedulerPriority rank)
+    {
+        lock (_gate)
+        {
+            var item = _runningWork.FirstOrDefault(work => work.Key == key);
+            if (item is null || _userPriorityOverrides.ContainsKey(key) ||
+                item.Priority == rank || item.UserCancellation.IsCancellationRequested)
+                return false;
+            item.Priority = rank;
+            item.YieldRequested = true;
+            SetStateUnsafe(item, SchedulerJobState.YieldRequested);
+            SignalController();
+            return true;
         }
     }
 
@@ -1661,7 +1686,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
 
     // The controller commits PAUSED before requesting cooperative worker
     // cancellation. The journal preserves the original cursor and priority.
-    public async Task<bool> PauseDurableTaskAsync(string key)
+    public async Task<bool> PauseDurableTaskAsync(string key, bool waitForSettlement = true)
     {
         var journal = _durableJournal ??
             throw new InvalidOperationException("Kein Paketjournal.");
@@ -1688,12 +1713,20 @@ public sealed class PCasaScheduler : IAsyncDisposable
         {
             // Atomic original-file writes finish at their existing safe
             // cancellation boundary, never midway through an EXIF update.
-            try { await executing.UserCancellation.CancelAsync(); }
+            try
+            {
+                var cancellation = executing.UserCancellation.CancelAsync();
+                if (waitForSettlement) await cancellation.ConfigureAwait(false);
+                else _ = cancellation.ContinueWith(task =>
+                    PCasaDiagnostics.Write("Taskmanager.PauseRequest", task.Exception!),
+                    CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted,
+                    TaskScheduler.Default);
+            }
             catch (ObjectDisposedException) { }
         }
-        if (lifetime is not null)
+        if (waitForSettlement && lifetime is not null)
         {
-            try { await lifetime; }
+            try { await lifetime.ConfigureAwait(false); }
             catch (OperationCanceledException) { }
             catch (Exception ex)
             {
@@ -1707,7 +1740,14 @@ public sealed class PCasaScheduler : IAsyncDisposable
     }
 
     // Resume reconstructs the SAME recipe using the persisted step cursor.
-    // It cannot run alongside a still-active worker; Pause awaits its exit.
+    // It cannot run alongside a still-active worker. A requested hold is
+    // visible immediately; resume only becomes eligible after settlement.
+    public bool IsDurableTaskSettling(string key)
+    {
+        lock (_gate)
+            return _durableActiveTasks.TryGetValue(key, out var task) && !task.IsCompleted;
+    }
+
     public bool ResumeDurableTask(string key)
     {
         var journal = _durableJournal ??

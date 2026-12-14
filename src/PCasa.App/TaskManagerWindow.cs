@@ -591,7 +591,7 @@ public sealed class TaskManagerWindow : Window
         var filtered = _all.Where(row => _showErrors ? row.Status == "Fehler" :
             IsContinuousReview(row) || (row.Status switch
         {
-            "Läuft" => _running.IsChecked == true,
+            "Läuft" or "Pause angefordert" => _running.IsChecked == true,
             "Wartet" or "Angehalten" or "Nicht erreichbar" => _waiting.IsChecked == true,
             "Abgeschlossen" => _completed.IsChecked == true,
             _ => false
@@ -754,7 +754,7 @@ public sealed class TaskManagerWindow : Window
                     success&=await Task.Run(()=>_scheduler.SetSessionTaskPaused(row.Key,!resume));
                 else if(row.Durable)
                     success&=resume?await Task.Run(()=>_scheduler.ResumeDurableTask(row.Key)):
-                        await _scheduler.PauseDurableTaskAsync(row.Key);
+                        await _scheduler.PauseDurableTaskAsync(row.Key, waitForSettlement: false);
                 else if(resume&&_resumePausedTask is not null)
                     success&=await _resumePausedTask(row.Key);
                 else if(resume&&_resumeAutomaticScan is not null&&IsInitialImport(row.Key))

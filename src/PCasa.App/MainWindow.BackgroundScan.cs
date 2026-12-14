@@ -923,7 +923,10 @@ public partial class MainWindow
 
     private static int AutomaticTaskPriority(BackgroundFolderChangeKind kind,AutomaticChangeOrigin origins)
         => kind == BackgroundFolderChangeKind.RescanRoot || AutomaticChangeAdmission.IsMaintenanceOnly(origins)
-            ? (int)SchedulerPriority.Idle : (int)SchedulerPriority.Background;
+            ? (int)SchedulerPriority.Idle
+            : kind == BackgroundFolderChangeKind.ScanDirectory ||
+              (origins & (AutomaticChangeOrigin.WatcherCreated | AutomaticChangeOrigin.InventoryNew)) != 0
+                ? (int)SchedulerPriority.UserAction : (int)SchedulerPriority.Background;
 
     // Called only on the WPF dispatcher. The scheduler reports the actual
     // running state; staging/queued requests come from the one existing

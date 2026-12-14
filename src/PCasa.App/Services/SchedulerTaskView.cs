@@ -97,6 +97,7 @@ public sealed class SchedulerTaskView
                             record.Error?.StartsWith("Original-Quelle vorübergehend nicht verfügbar", StringComparison.Ordinal) == true
                                 ? "Nicht erreichbar" : "Wartet",
                         "deferred" => "Fehler",
+                        "paused" when _scheduler.IsDurableTaskSettling(record.Key) => "Pause angefordert",
                         "paused" => "Angehalten",
                         _ when snapshot?.State is SchedulerJobState.Running or SchedulerJobState.YieldRequested => "Läuft",
                         _ when snapshot?.State == SchedulerJobState.Failed => "Fehler",
@@ -140,7 +141,7 @@ public sealed class SchedulerTaskView
                     // Action restrictions must never hide the task itself.
                     rows.Add(new SchedulerTaskViewItem(record.Key, work, path, progress,
                         status, record.Error ?? snapshot?.Error,
-                        (int)record.Priority, record.QueueOrder, true,
+                        (int)record.ExecutionPriority, record.QueueOrder, true,
                         movable, retryable, deletable, record.WorkKind));
                 }
                 // Automatic discoveries and full-root reviews are REAL
@@ -364,7 +365,7 @@ public sealed class SchedulerTaskView
                         Priority = (int)priority,
                         Order = order
                     },
-                    row => row.Status == "Läuft");
+                    row => row.Status is "Läuft" or "Pause angefordert");
                 var ordered = positioned.Where(row =>
                     row.Key != PCasaScheduler.ContinuousReviewKey).Concat(
                     positioned.Where(row => row.Key == PCasaScheduler.ContinuousReviewKey));

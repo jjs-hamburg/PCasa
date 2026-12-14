@@ -14,6 +14,16 @@ public sealed record DurablePackageRecord(
 {
     public long QueueOrder { get; init; }
     public string? RetryAfterUtc { get; init; }
+
+    public SchedulerPriority ExecutionPriority => PriorityAt(Type, Priority, CompletedSteps);
+
+    // Keep immutable acceptance rank/identity and exact journal cursor.
+    // The local tag intent is foreground; original-file propagation is not.
+    public static SchedulerPriority PriorityAt(string type, SchedulerPriority accepted, int completed)
+        => accepted == SchedulerPriority.ManualAction &&
+           ((type is "tag-edit-v1" or "tag-edit-v2") && completed > 0 ||
+            type is "tag-recovery-v1" or "tag-recovery-v2" or "gps-edit-v1" or "gps-edit-v2" or "gpx-write-v1")
+            ? SchedulerPriority.Background : accepted;
 }
 
 public sealed class DurablePackageJournal
@@ -845,9 +855,10 @@ public sealed class DurablePackageJournal
         using var db = _database.OpenConnection();
         using var cmd = db.CreateCommand();
         cmd.CommandText = """
-            SELECT p.package_key,COALESCE(o.priority_override,p.priority),
+            SELECT p.package_key,p.priority,
                    COALESCE(o.dispatch_order,p.queue_order,
-                       CASE WHEN p.priority=0 THEN -p.sequence ELSE p.sequence END)
+                       CASE WHEN p.priority=0 THEN -p.sequence ELSE p.sequence END),
+                   p.package_type,p.completed_steps,o.priority_override
               FROM scheduler_packages p
               LEFT JOIN scheduler_task_order o ON o.task_key=p.package_key
              WHERE p.state IN ('queued','running');
@@ -855,7 +866,11 @@ public sealed class DurablePackageJournal
         using var reader = cmd.ExecuteReader();
         var result = new List<(string, SchedulerPriority, long)>();
         while (reader.Read())
-            result.Add((reader.GetString(0), (SchedulerPriority)reader.GetInt32(1),
+            result.Add((reader.GetString(0),
+                reader.IsDBNull(5)
+                    ? DurablePackageRecord.PriorityAt(reader.GetString(3),
+                        (SchedulerPriority)reader.GetInt32(1), reader.GetInt32(4))
+                    : (SchedulerPriority)reader.GetInt32(5),
                 reader.GetInt64(2)));
         return result;
     }
@@ -901,19 +916,7 @@ public sealed class DurablePackageJournal
     // priority; testing the original package priority would deadlock a
     // user-demoted P0 job behind itself.
     public bool HasPendingEffectiveManualActions()
-    {
-        using var db = _database.OpenConnection();
-        using var cmd = db.CreateCommand();
-        cmd.CommandText = """
-            SELECT EXISTS(
-                SELECT 1 FROM scheduler_packages p
-                LEFT JOIN scheduler_task_order o ON o.task_key=p.package_key
-                WHERE COALESCE(o.priority_override,p.priority)=0
-                  AND p.state IN ('queued','running')
-            );
-            """;
-        return Convert.ToInt32(cmd.ExecuteScalar()) != 0;
-    }
+        => RunnablePlacements().Any(row => row.Priority == SchedulerPriority.ManualAction);
 
     // A failed attempt is not a finished or canceled user action. The
     // next attempt is durable, bounded, and owned by the existing scheduler.
