@@ -71,6 +71,8 @@ internal static class Program
         Run("One UI translation catalog switches de/en and preserves user metadata", LanguageSwitchPreservesUserMetadata, failures);
         Run("Diagnostic log rotates to three one-megabyte files and trims old oversized logs", BoundedDiagnosticsRotateAndTrim, failures);
         Run("Scheduler prioritizes queued user work", SchedulerPriorityOrdering, failures);
+        Run("Metadata phase priority and isolated remote write ownership", MetadataPhaseAndRemoteIsolation, failures);
+        Run("Directory discovery joins exact file package", DirectoryDiscoveryJoinsFilePackage, failures);
         Run("Durable scheduler journal preserves original priority and LIFO order", DurableSchedulerPrioritySurvivesRestart, failures);
         Run("Durable package resumes saved step after process restart", DurableSchedulerCursorSurvivesRestart, failures);
         Run("Durable gallery transfer receipt survives restart and rejects changed identity", DurableGalleryTransferReceiptSurvivesRestart, failures);
@@ -1973,6 +1975,108 @@ internal static class Program
                 throw new Exception("Finished recovered package stayed in durable queue.");
         }
         Check().GetAwaiter().GetResult();
+    }
+
+    private static void MetadataPhaseAndRemoteIsolation()
+    {
+        static async Task Check()
+        {
+            using var sandbox = new Sandbox();
+            var (db, _, _) = sandbox.Prepare();
+            await using var scheduler = new PCasaScheduler();
+            scheduler.EnableDurablePackages(db);
+            var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var order = new List<string>();
+            var package = new SchedulerTaskPackage("test:177:tag-phase");
+            package.AddStep(async _ =>
+            {
+                order.Add("intent");
+                entered.TrySetResult();
+                await release.Task;
+            });
+            package.AddStep(_ =>
+            {
+                order.Add("original");
+                return Task.CompletedTask;
+            });
+            var tag = scheduler.EnqueueDurablePackageAsync(package, "tag-edit-v2",
+                "{}", SchedulerPriority.ManualAction);
+            try
+            {
+                await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                var scan = scheduler.EnqueueAsync("test:177:new", SchedulerPriority.UserAction,
+                    _ => { order.Add("new"); return Task.CompletedTask; },
+                    workKind: SchedulerWorkKind.CatalogScan);
+                release.TrySetResult();
+                await Task.WhenAll(tag, scan).WaitAsync(TimeSpan.FromSeconds(15));
+                if (!order.SequenceEqual(new[]{"intent","new","original"}))
+                    throw new Exception("New images did not outrank original metadata propagation.");
+            }
+            finally { release.TrySetResult(); }
+
+            if (!SourceAvailabilityGate.IsFixedLocalPath(sandbox.Images)) return;
+            var remoteEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var remoteRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var remote = new SchedulerTaskPackage("test:177:remote");
+            remote.AddStep(async token =>
+            {
+                using var scope = scheduler.EnterRemoteOriginalStep(@"\\test-nas\photos\blocked.jpg", token);
+                if (scope is null) throw new Exception("Remote step did not retain an isolation lease.");
+                remoteEntered.TrySetResult();
+                await remoteRelease.Task; // Simulates a non-cancellable native write.
+            });
+            var remoteTask = scheduler.EnqueueDurablePackageAsync(remote, "test-remote-isolation-v1",
+                "{}", SchedulerPriority.Background);
+            try
+            {
+                await remoteEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                var local = scheduler.EnqueueAsync("test:177:local", SchedulerPriority.UserAction,
+                    _ => Task.CompletedTask, workKind: SchedulerWorkKind.CatalogScan,
+                    fixedLocalScope: sandbox.Images);
+                await local.WaitAsync(TimeSpan.FromSeconds(10));
+                if (remoteTask.IsCompleted) throw new Exception("Remote ownership was released prematurely.");
+                if (!await scheduler.PauseDurableTaskAsync(remote.Key, waitForSettlement: false)
+                    .WaitAsync(TimeSpan.FromSeconds(5)))
+                    throw new Exception("Pause was not acknowledged.");
+                if (scheduler.ResumeDurableTask(remote.Key))
+                    throw new Exception("Paused original started again while its previous write was active.");
+            }
+            finally { remoteRelease.TrySetResult(); }
+            try { await remoteTask.WaitAsync(TimeSpan.FromSeconds(10)); }
+            catch (OperationCanceledException) { }
+        }
+        Check().GetAwaiter().GetResult();
+    }
+
+    private static void DirectoryDiscoveryJoinsFilePackage()
+    {
+        using var sandbox = new Sandbox();
+        var (db, root, _) = sandbox.Prepare();
+        var folders = new FolderRepository(db);
+        var directory = Path.Combine(sandbox.Images, "new");
+        Directory.CreateDirectory(directory);
+        var discovery = new BackgroundFolderChange(root.Id, directory,
+            BackgroundFolderChangeKind.ScanDirectory, true);
+        var first = folders.AcceptAutomaticChange("test:177:directory", discovery);
+        var file = folders.AcceptAutomaticChange("test:177:file",
+            new BackgroundFolderChange(root.Id, Path.Combine(directory,"a.jpg"),
+                BackgroundFolderChangeKind.ScanFile, false));
+        var nested = folders.AcceptAutomaticChange("test:177:nested",
+            new BackgroundFolderChange(root.Id, Path.Combine(directory,"nested","b.jpg"),
+                BackgroundFolderChangeKind.ScanFile, false));
+        var members = folders.ReadFilePackage(root.Id,directory).Files;
+        if (members.Count != 2 || !members.Any(x => x.Key == first.Key && x.Change.Recursive) ||
+            !members.Any(x=>x.Key == file.Key))
+            throw new Exception("Directory discovery did not join the exact file package.");
+        var replacement = folders.AcceptAutomaticChange(first.Key, discovery);
+        if (folders.CompleteFilePackageMember(root.Id,directory,first) ||
+            !folders.CompleteFilePackageMember(root.Id,directory,replacement))
+            throw new Exception("Superseded directory revision was acknowledged.");
+        if (!folders.CompleteFilePackageMember(root.Id,directory,file) ||
+            folders.ReadFilePackage(root.Id,directory).Files.Count != 0 ||
+            folders.GetPendingAutomaticChange(nested.Key) is null)
+            throw new Exception("Directory completion lost independent nested work.");
     }
 
     private static void SchedulerPriorityOrdering()
