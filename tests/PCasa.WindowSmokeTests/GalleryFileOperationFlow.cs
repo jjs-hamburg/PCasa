@@ -1280,6 +1280,25 @@ internal static class GalleryFileOperationFlow
                     folderRepo.GetAll().Any(item=>FolderExclusionRules.IsAtOrBelow(item.LocalPath,outside)))
                     throw new Exception("Unmonitored folder copy did not preserve bytes or changed the catalog.");
                 Console.WriteLine("PASS: Physical-only folder copy outside monitored roots.");
+
+                // Real durable delete worker: an unmonitored directory
+                // with non-image contents requires no catalog registration.
+                var physicalDelete=Path.Combine(outside,"physical-delete-test");
+                Directory.CreateDirectory(Path.Combine(physicalDelete,"child"));
+                File.WriteAllText(Path.Combine(physicalDelete,"child","note.txt"),"fixture");
+                var deleteKey="folder:filesystem-delete:"+Guid.NewGuid().ToString("N");
+                var deletePayload=System.Text.Json.JsonSerializer.Serialize(new
+                    {FolderId=0L,Path=physicalDelete,RemoveRoot=false});
+                var deleteAdmission=scheduler.AdmitDurableRecipeAsync(deleteKey,
+                    "folder-filesystem-delete-v1",deletePayload,SchedulerPriority.ManualAction);
+                Until(window,()=>deleteAdmission.IsCompleted,"Physical delete admission did not finish.");
+                var deleteCompletion=deleteAdmission.GetAwaiter().GetResult();
+                Until(window,()=>deleteCompletion.IsCompleted,"Physical delete did not finish.");
+                deleteCompletion.GetAwaiter().GetResult();
+                if(Directory.Exists(physicalDelete)||CountInRoot(db,outside)!=0||
+                    DurablePackageJournal.OpenExisting(db).CompletedPayload(deleteKey) is null)
+                    throw new Exception("Unmonitored physical deletion did not complete independently of the catalog.");
+                Console.WriteLine("PASS: Durable physical-only directory deletion.");
                 // A monitored source remains monitored even in Explorer mode.
                 // Inspect the actual source-view policy without starting an
                 // unrelated Explorer enumeration in this test fixture.

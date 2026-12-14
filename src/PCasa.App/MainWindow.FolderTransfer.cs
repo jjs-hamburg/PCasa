@@ -536,23 +536,37 @@ public partial class MainWindow
         {
             token.ThrowIfCancellationRequested();
             _scheduler.ReportProgress(key,"Ordner kopieren",0,0,request.Target);
+            var preparationClock=System.Diagnostics.Stopwatch.StartNew();
+            long lastPreparationMs=0;
+            void Measure(string phase)
+            {
+                var now=preparationClock.ElapsedMilliseconds;
+                PCasaDiagnostics.WriteMessage("Folder.CopyPreparationTiming",
+                    $"Key={key}; Phase={phase}; ElapsedMs={now-lastPreparationMs}; TotalMs={now}");
+                lastPreparationMs=now;
+            }
             var owner=Owner(allowLegacyRepair:!request.Started,token:token);
+            Measure("Owner");
             if(!request.Started)
             {
                 var presence=SourceFilePresence.Probe(request.Target);
+                Measure("TargetPresence");
                 if(presence==FilePresence.Unknown)
                     throw new DurablePackageRetryException("Destination not reachable: "+request.Target);
                 if(presence==FilePresence.Present)
                     throw new IOException("Destination already exists: "+request.Target);
                 if(FolderCatalogTargetExists(request.Target,ignoreExclusionRules:owner is null))
                     throw new IOException(UiLanguage.T("Der Zielordner existiert bereits."));
+                Measure("CatalogCollision");
                 // Null retains the contract of an Alpha.172 or earlier recipe.
                 var autoMonitor=request.AutoMonitorTarget;
                 if(autoMonitor==true&&IsRemovableFolderTarget(request.Target))autoMonitor=false;
                 request=request with {Started=true,OwnerId=owner?.Id??0,AutoMonitorTarget=autoMonitor};
                 PersistWriteRecipe(key,request);
             }
+            Measure("InitialJournal");
             FolderTreeCopyService.PrepareProgressiveTarget(request.Source,request.Target,key,request.Prepared,token);
+            Measure("PhysicalTarget");
             if(!request.Prepared)
             {
                 request=request with {Prepared=true};
@@ -592,6 +606,7 @@ public partial class MainWindow
                         RefreshFolderTree(preserveGalleryAnchor:true);
                     }),DispatcherPriority.Normal);
             }
+            Measure("MonitoringRegistration");
             if(owner is not null&&!string.Equals(FolderExclusionRules.Normalize(owner.LocalPath),
                 FolderExclusionRules.Normalize(request.Target),StringComparison.OrdinalIgnoreCase))
             {
@@ -605,6 +620,7 @@ public partial class MainWindow
                 request=request with {Entries=entries};
                 PersistWriteRecipe(key,request);
             }
+            Measure("ManifestAndProjection");
             _scheduler.ReportProgress(key,"Ordner kopieren",0,request.Entries.Count(entry=>!entry.Directory),request.Target);
             return Task.CompletedTask;
         });

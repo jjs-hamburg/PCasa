@@ -176,17 +176,18 @@ public partial class MainWindow
         if (tag is null) return;
         var path = FolderExclusionRules.Normalize(tag.FullPath);
         var owner = DisplayedMonitoredRoot(path);
-        if (owner is null ||
-            !FolderExclusionRules.IsAtOrBelow(path, owner.LocalPath))
+        // A physical folder is independent of monitoring. A root or
+        // private transfer stage, however, is never a valid delete target.
+        if (IsProtectedPhysicalDeletePath(path))
         {
-            PcasaDialog.Show(this, UiLanguage.T("Nur überwachte Ordner können hier gelöscht werden."),
+            PcasaDialog.Show(this, UiLanguage.T("Laufwerks- und Freigabewurzeln dürfen nicht gelöscht werden."),
                 "PCasa", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
 
         // A monitored root can contain another independently monitored root.
         // Never delete a tree that crosses such a boundary.
-        if (_dropTargetProjection.Any(entry => entry.Folder.Id != owner.Id &&
+        if (_dropTargetProjection.Any(entry => entry.Folder.Id != (owner?.Id ?? 0) &&
             FolderExclusionRules.IsAtOrBelow(entry.Folder.LocalPath, path)))
         {
             PcasaDialog.Show(this,
@@ -207,7 +208,7 @@ public partial class MainWindow
             MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
             return;
 
-        var root = string.Equals(path,
+        var root = owner is not null && string.Equals(path,
             FolderExclusionRules.Normalize(owner.LocalPath),
             StringComparison.OrdinalIgnoreCase);
         if(RejectFaceFileOperation("DeleteFolderAfterConfirmation",path))return;
@@ -218,12 +219,15 @@ public partial class MainWindow
             try
             {
                 var completion=await _scheduler.AdmitDurableRecipeAsync(key, "folder-filesystem-delete-v1",
-                    JsonSerializer.Serialize(new FolderDeleteRecipe(owner.Id, path, root)),
+                    JsonSerializer.Serialize(new FolderDeleteRecipe(owner?.Id ?? 0, path, root)),
                     SchedulerPriority.ManualAction);
                 await completion;
+                if (await Task.Run(()=>DurablePackageJournal.OpenExisting(_database).CompletedPayload(key)) is null)
+                    return;
                 if (_shutdownStarted || Dispatcher.HasShutdownStarted) return;
                 ForgetDeletedFolderProjection(path);
-                await RefreshFolderMutationProjectionAsync();
+                if(owner is not null)await RefreshFolderMutationProjectionAsync();
+                else await RefreshFolderTreeAfterMutationAsync();
             }
             finally { EndVisibleManualOperation(key); }
             StatusText.Text = UiLanguage.T("Ordner dauerhaft gelöscht: ") + path;
@@ -239,6 +243,13 @@ public partial class MainWindow
         }
     }
 
+    private static bool IsProtectedPhysicalDeletePath(string path)
+        => !Path.IsPathFullyQualified(path) || FolderTreeCopyService.IsStagingPath(path) ||
+           (Path.GetPathRoot(path) is string root &&
+            string.Equals(path.TrimEnd('\\'),root.TrimEnd('\\'),StringComparison.OrdinalIgnoreCase));
+
+    // FolderId=0 is an explicitly physical-only deletion. Existing positive
+    // IDs and durable creation-stamp receipts retain their original meaning.
     private sealed record FolderDeleteRecipe(long FolderId, string Path, bool RemoveRoot,
         long? CreationTicks = null);
 
@@ -252,9 +263,7 @@ public partial class MainWindow
             token.ThrowIfCancellationRequested();
             var path = request.Path;
             _scheduler.ReportProgress(key, "Dateisystemordner löschen", 0, 1, path);
-            if (Path.GetPathRoot(path) is string driveRoot &&
-                string.Equals(path.TrimEnd('\\'), driveRoot.TrimEnd('\\'),
-                    StringComparison.OrdinalIgnoreCase))
+            if (IsProtectedPhysicalDeletePath(path))
                 throw new IOException("Laufwerks- und Freigabewurzeln dürfen nicht gelöscht werden.");
 
             var roots = _folderRepository.GetAll();
@@ -262,6 +271,9 @@ public partial class MainWindow
                 FolderExclusionRules.IsAtOrBelow(entry.LocalPath, path)))
                 throw new IOException("Ein weiterer überwachter Stammordner liegt im Löschbereich.");
             var owner = roots.FirstOrDefault(entry => entry.Id == request.FolderId);
+            bool physicalOnly=request.FolderId==0;
+            if(physicalOnly&&(request.RemoveRoot||FolderExclusionRules.FindOwner(path,roots) is not null))
+                throw new IOException("Löschbereich hat sich geändert.");
             if (owner is not null &&
                 (!FolderExclusionRules.IsAtOrBelow(path, owner.LocalPath) ||
                  request.RemoveRoot != string.Equals(path, FolderExclusionRules.Normalize(owner.LocalPath),
@@ -278,11 +290,14 @@ public partial class MainWindow
             else
             {
                 if (presence != FilePresence.Present || !Directory.Exists(path) ||
-                    (owner is null && (!request.RemoveRoot || !request.CreationTicks.HasValue)))
+                    (!physicalOnly && owner is null && (!request.RemoveRoot || !request.CreationTicks.HasValue)))
                     throw new IOException("Der Ordner ist nicht erreichbar; er wurde nicht gelöscht: " + path);
                 var creation = Directory.GetCreationTimeUtc(path).Ticks;
                 if (request.CreationTicks is long prepared && creation != prepared)
                     throw new IOException("Der Ordner wurde seit der Löschvorbereitung ersetzt: " + path);
+                // Also reject linked ancestors: an apparently ordinary
+                // child below a junction must not redirect a physical delete.
+                FolderTreeCopyService.RejectLinkedAncestors(path);
                 // Validate the entire tree before any irreversible mutation.
                 var stack = new Stack<string>();
                 stack.Push(path);
@@ -315,6 +330,8 @@ public partial class MainWindow
                     throw new IOException("Der Ordner wurde seit der Löschvorbereitung ersetzt: " + path);
                 Directory.Delete(path, recursive: true);
             }
+            if(SourceFilePresence.Probe(path)!=FilePresence.ConfirmedMissing)
+                throw new DurablePackageRetryException("Der gelöschte Ordner ist nicht sicher abwesend: "+path);
             if(owner is not null)
             {
                 if(request.RemoveRoot)

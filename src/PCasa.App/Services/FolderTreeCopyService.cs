@@ -202,9 +202,11 @@ public static class FolderTreeCopyService
         long copyMs=clock.ElapsedMilliseconds-transferStart;
         token.ThrowIfCancellationRequested();
         long stampStart=clock.ElapsedMilliseconds;
-        var copiedAttributes=singlePass?attributes:File.GetAttributes(destination);
-        if((File.GetAttributes(destination)&FileAttributes.ReadOnly)!=0)
-            File.SetAttributes(destination,File.GetAttributes(destination)&~FileAttributes.ReadOnly);
+        // One destination attribute read, not up to three SMB round trips.
+        var destinationAttributes=File.GetAttributes(destination);
+        var copiedAttributes=singlePass?attributes:destinationAttributes;
+        if((destinationAttributes&FileAttributes.ReadOnly)!=0)
+            File.SetAttributes(destination,destinationAttributes&~FileAttributes.ReadOnly);
         File.SetCreationTimeUtc(destination,created);
         File.SetLastWriteTimeUtc(destination,modified);
         File.SetAttributes(destination,copiedAttributes);
@@ -337,12 +339,22 @@ public static class FolderTreeCopyService
         bool prepared,CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
+        var clock=Stopwatch.StartNew();
+        long lastMs=0;
+        void Measure(string phase)
+        {
+            var now=clock.ElapsedMilliseconds;
+            PCasaDiagnostics.WriteMessage("Folder.CopyPhysicalPreparationTiming",
+                $"Key={key}; Phase={phase}; ElapsedMs={now-lastMs}; TotalMs={now}");
+            lastMs=now;
+        }
         source=FolderExclusionRules.Normalize(source);target=FolderExclusionRules.Normalize(target);
         if(FolderExclusionRules.IsAtOrBelow(target,source)||IsStagingPath(source)||IsStagingPath(target))
             throw new IOException("Invalid folder destination.");
         var parent=Path.GetDirectoryName(target)??throw new IOException("Invalid destination.");
         RejectLinkedAncestors(parent);
         RejectLinkedAncestors(source);
+        Measure("Ancestors");
         var stage=QuarantinePath(target,key);
         if(OwnsProgressiveRoot(target,key))
         {
@@ -355,12 +367,14 @@ public static class FolderTreeCopyService
         if(prepared||targetPresence!=FilePresence.ConfirmedMissing)
             throw new IOException("Destination folder already exists or its copy receipt is missing: "+target);
         var stagePresence=SourceFilePresence.Probe(stage);
+        Measure("OwnershipAndPresence");
         if(stagePresence==FilePresence.Unknown)
             throw new DurablePackageRetryException("Legacy copy stage not reachable: "+stage);
         if(stagePresence==FilePresence.Present&&!IsEmptyOwnedLegacyStage(stage,key))
             throw new IOException("Unverified or nonempty legacy copy staging directory: "+stage);
         token.ThrowIfCancellationRequested();
         CreateExclusiveDirectory(target);
+        Measure("CreateDirectory");
         // No cancellation between exclusive creation and ownership proof.
         var marker=Path.Combine(target,ProgressiveMarkerName(key));
         try
@@ -378,6 +392,7 @@ public static class FolderTreeCopyService
             PCasaDiagnostics.Write("Folder.CopyOwnership",ex);
             throw;
         }
+        Measure("OwnershipMarker");
         PCasaDiagnostics.WriteMessage("Folder.CopyTargetCreated",$"Key={key}; Target={target}; Direct=True");
         if(stagePresence==FilePresence.Present)RetireEmptyLegacyStage(stage,key);
     }
