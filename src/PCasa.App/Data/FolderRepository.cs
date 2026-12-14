@@ -1090,7 +1090,7 @@ public sealed class FolderRepository
             cmd.Parameters["$revision"].Value=job.Revision;
             cmd.ExecuteNonQuery();
         }
-        foreach(var group in obsolete.GroupBy(j=>(j.Change.MonitoredFolderId,Path.GetDirectoryName(j.Change.Path)!)))
+        foreach(var group in obsolete.GroupBy(j=>(j.Change.MonitoredFolderId,FilePackageDirectory(j.Change))))
         {
             using var progress=db.CreateCommand();progress.Transaction=tx;
             BindFilePackage(progress,group.Key.Item1,group.Key.Item2);
@@ -1140,7 +1140,14 @@ public sealed class FolderRepository
     // durable child receipts, not as separate jobs. Legacy receipts already
     // have the required path and revision, so no rescan/migration rewrite.
     public static bool IsFilePackageMember(BackgroundFolderChangeKind kind)
-        => kind is BackgroundFolderChangeKind.ScanFile or BackgroundFolderChangeKind.RemovePath;
+        => kind is BackgroundFolderChangeKind.ScanFile or BackgroundFolderChangeKind.RemovePath or
+            BackgroundFolderChangeKind.ScanDirectory;
+
+    // A directory discovery is a receipt inside its OWN package, not in
+    // the parent's package. Descendants keep their exact-directory scope.
+    public static string FilePackageDirectory(BackgroundFolderChange change)
+        => change.Kind == BackgroundFolderChangeKind.ScanDirectory
+            ? change.Path : Path.GetDirectoryName(change.Path)!;
 
     public static bool IsFilePackageKey(string key)
     {
@@ -1163,15 +1170,19 @@ public sealed class FolderRepository
         cmd.Parameters.AddWithValue("$dir",directory);
         cmd.Parameters.AddWithValue("$kind",(int)BackgroundFolderChangeKind.ScanFile);
         cmd.Parameters.AddWithValue("$remove",(int)BackgroundFolderChangeKind.RemovePath);
+        cmd.Parameters.AddWithValue("$directoryKind",(int)BackgroundFolderChangeKind.ScanDirectory);
         cmd.Parameters.AddWithValue("$prefix",prefix);
         cmd.Parameters.AddWithValue("$sep",Path.DirectorySeparatorChar.ToString());
         cmd.Parameters.AddWithValue("$pattern",prefix.Replace("!","!!").Replace("%","!%").Replace("_","!_")+"%");
     }
     private const string ExactFilePackageScope="""
-        monitored_folder_id=$root AND kind IN ($kind,$remove)
-        AND local_path LIKE $pattern ESCAPE '!'
-        AND substr(local_path,1,length($prefix))=$prefix COLLATE NOCASE
-        AND instr(substr(local_path,length($prefix)+1),$sep)=0
+        monitored_folder_id=$root AND (
+            (kind=$directoryKind AND local_path=$dir COLLATE NOCASE)
+            OR (kind IN ($kind,$remove)
+                AND local_path LIKE $pattern ESCAPE '!'
+                AND substr(local_path,1,length($prefix))=$prefix COLLATE NOCASE
+                AND instr(substr(local_path,length($prefix)+1),$sep)=0)
+        )
         """;
 
     public FilePackage ReadFilePackage(long rootId,string directory)
@@ -1184,16 +1195,35 @@ public sealed class FolderRepository
         using(var progress=cmd.ExecuteReader())
             if(progress.Read()){completed=progress.GetInt32(0);order=progress.GetInt64(1);}
         cmd.CommandText="""
-            SELECT task_key,queue_order,revision,local_path,force_exif_refresh,origin_mask,kind FROM automatic_change_jobs WHERE
+            SELECT task_key,queue_order,revision,local_path,force_exif_refresh,origin_mask,kind,recursive FROM automatic_change_jobs WHERE
             """+" "+ExactFilePackageScope+" ORDER BY queue_order";
         var files=new List<AutomaticChangeJob>();
         using(var rows=cmd.ExecuteReader())
             while(rows.Read())files.Add(new(rows.GetString(0),rows.GetInt64(1),rows.GetString(2),
-                new BackgroundFolderChange(rootId,rows.GetString(3),(BackgroundFolderChangeKind)rows.GetInt32(6),false,rows.GetBoolean(4)){Origins=(AutomaticChangeOrigin)rows.GetInt32(5)|
+                new BackgroundFolderChange(rootId,rows.GetString(3),(BackgroundFolderChangeKind)rows.GetInt32(6),rows.GetBoolean(7),rows.GetBoolean(4)){Origins=(AutomaticChangeOrigin)rows.GetInt32(5)|
                     ((BackgroundFolderChangeKind)rows.GetInt32(6)==BackgroundFolderChangeKind.RemovePath
                         ?AutomaticChangeOrigin.RemovalNotice:AutomaticChangeOrigin.None)}));
         tx.Commit();
         return new(files.Count==0?0:completed,files.Count==0?long.MaxValue:Math.Min(order,files.Min(f=>f.Order)),files);
+    }
+
+    // One bounded catalog read, used before/after a successful directory
+    // import to acknowledge only newly catalogued file receipts it covered.
+    public HashSet<string> CataloguedPackagePaths(long rootId,string directory)
+    {
+        using var db=_database.OpenConnection();
+        using var cmd=db.CreateCommand();
+        BindFilePackage(cmd,rootId,directory);
+        cmd.CommandText="""
+            SELECT local_path FROM images WHERE folder_id=$root
+              AND local_path LIKE $pattern ESCAPE '!'
+              AND substr(local_path,1,length($prefix))=$prefix COLLATE NOCASE
+              AND instr(substr(local_path,length($prefix)+1),$sep)=0;
+            """;
+        var paths=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        using var row=cmd.ExecuteReader();
+        while(row.Read())paths.Add(row.GetString(0));
+        return paths;
     }
 
     // Only the exact processed revision can advance the committed cursor.
@@ -1206,7 +1236,7 @@ public sealed class FolderRepository
     {
         if(files.Count==0)return 0;
         if(files.Any(file=>file.Change.MonitoredFolderId!=rootId||!IsFilePackageMember(file.Change.Kind)||
-           !string.Equals(Path.GetDirectoryName(file.Change.Path),directory,StringComparison.OrdinalIgnoreCase)))
+           !string.Equals(FilePackageDirectory(file.Change),directory,StringComparison.OrdinalIgnoreCase)))
             throw new ArgumentException("File outside package.");
         using var admission=_database.EnterCatalogWrite();
         using var db=_database.OpenConnection();using var tx=db.BeginTransaction();
@@ -1220,7 +1250,10 @@ public sealed class FolderRepository
         foreach(var file in files)
         {
             key.Value=file.Key;revision.Value=file.Revision;
-            completed+=cmd.ExecuteNonQuery();
+            var acknowledged=cmd.ExecuteNonQuery();
+            completed+=acknowledged;
+            if(acknowledged!=0&&file.Change.Kind==BackgroundFolderChangeKind.ScanDirectory)
+                DeleteAutomaticDirectoryInventory(db,tx,rootId,directory);
         }
         if(completed==0)return 0;
         cmd.Parameters.AddWithValue("$order",Convert.ToInt64(firstOrder));
@@ -1252,6 +1285,7 @@ public sealed class FolderRepository
         {
             cmd.CommandText="DELETE FROM automatic_change_jobs WHERE "+ExactFilePackageScope;
             removed=cmd.ExecuteNonQuery();
+            DeleteAutomaticDirectoryInventory(db,tx,rootId,directory);
         }
         cmd.CommandText="DELETE FROM automatic_file_package_progress WHERE monitored_folder_id=$root AND directory=$dir AND NOT EXISTS(SELECT 1 FROM automatic_change_jobs WHERE "+ExactFilePackageScope+")";
         cmd.ExecuteNonQuery();

@@ -132,7 +132,8 @@ public sealed class SchedulerTaskView
                     var retryable = record.State == "deferred";
                     // Current tag packages can cancel their own staged revisions.
                     // Legacy recovery recipes have no exclusive ownership.
-                    var deletable = record.State is "queued" or "deferred" or "running" or "paused" &&
+                    var deletable = status != "Pause angefordert" &&
+                        record.State is "queued" or "deferred" or "running" or "paused" &&
                         !(record.Type != "tag-edit-v2" &&
                             record.Type.StartsWith("tag-", StringComparison.Ordinal) &&
                             (record.CompletedSteps > 0 || record.State == "running" ||

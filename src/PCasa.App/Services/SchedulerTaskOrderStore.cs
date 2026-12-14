@@ -96,14 +96,20 @@ public sealed class SchedulerTaskOrderStore
     {
         using var admission = _database.EnterCatalogWrite(manual:true);
         using var db = _database.OpenConnection();
+        using var tx = db.BeginTransaction();
         using var cmd = db.CreateCommand();
+        cmd.Transaction=tx;
         cmd.CommandText = """
             UPDATE scheduler_task_order
                SET priority_override=CASE WHEN priority_override IN (1,2)
                        THEN 0 ELSE priority_override END,
                    previous_priority=CASE WHEN previous_priority IN (1,2)
                        THEN 0 ELSE previous_priority END
-             WHERE priority_override IN (1,2) OR previous_priority IN (1,2);
+             WHERE (priority_override IN (1,2) OR previous_priority IN (1,2))
+               AND NOT EXISTS(SELECT 1 FROM catalog_migrations
+                   WHERE migration_key='scheduler-priority-177');
+            INSERT OR IGNORE INTO catalog_migrations(migration_key)
+                VALUES('scheduler-priority-177');
             -- Legacy Start Now ranks at Int64.MinValue permanently blocked
             -- subsequently accepted P0 work, including after restart. Keep
             -- the request and its saved previous placement, but put those
@@ -121,6 +127,33 @@ public sealed class SchedulerTaskOrderStore
              WHERE task_key IN (SELECT task_key FROM legacy);
             """;
         cmd.ExecuteNonQuery();
+        // Existing directory requests now share the exact file-package key.
+        // Preserve the package's explicit rank if both were reordered;
+        // never discard a hold merely because the display identity merges.
+        var oldKeys=new List<string>();
+        cmd.CommandText="SELECT task_key FROM scheduler_task_order WHERE task_key GLOB 'automatic:*:ScanDirectory:*';";
+        using(var reader=cmd.ExecuteReader())
+            while(reader.Read())oldKeys.Add(reader.GetString(0));
+        foreach(var old in oldKeys)
+        {
+            var parts=old.Split(':',4);
+            if(parts.Length!=4||!long.TryParse(parts[1],out var rootId))continue;
+            var package=FolderRepository.FilePackageKey(rootId,parts[3]);
+            using var move=db.CreateCommand();move.Transaction=tx;
+            move.CommandText="""
+                UPDATE scheduler_task_order SET paused=MAX(paused,
+                    COALESCE((SELECT paused FROM scheduler_task_order WHERE task_key=$old),0))
+                    WHERE task_key=$new;
+                UPDATE scheduler_task_order SET task_key=$new
+                    WHERE task_key=$old AND NOT EXISTS(
+                        SELECT 1 FROM scheduler_task_order WHERE task_key=$new);
+                DELETE FROM scheduler_task_order WHERE task_key=$old;
+                """;
+            move.Parameters.AddWithValue("$old",old);
+            move.Parameters.AddWithValue("$new",package);
+            move.ExecuteNonQuery();
+        }
+        tx.Commit();
     }
 
     // Release ordinary automatic requests on restart, returning their
