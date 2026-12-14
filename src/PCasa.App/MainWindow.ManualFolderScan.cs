@@ -423,8 +423,8 @@ public partial class MainWindow
             _initialSourceGeneration ??= currentSource.Value.Generation;
             _sourceCanonicalPath ??= folder.CanonicalPath;
             if (requirePendingInitialImport &&
-                !owner._folderRepository.GetPendingInitialScans().Any(candidate =>
-                    candidate.Id == folder.Id))
+                !owner._folderRepository.GetPendingFirstImportQueue().Any(candidate =>
+                    candidate.FolderId == folder.Id && !candidate.Paused))
                 throw new OperationCanceledException(
                     "Der Erstimport wurde bereits durch einen neueren Scan erledigt.");
             if (FolderExclusionRules.IsExcluded(directory,

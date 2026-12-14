@@ -545,6 +545,19 @@ internal static class ExternalEditSmokeFlow
             }
             finally { PanoramaTransaction.Cleanup(rawBatch); }
 
+            var rawPanorama=PanoramaTransaction.Begin([(124L,rawOriginal),(125L,photo)], [], null, null,
+                isPanorama:true,workspaceRoot:Path.Combine(root,"RawPanorama"));
+            try
+            {
+                var output=new ExternalBatchOutput(0,Path.Combine(rawPanorama.Directory,"result.tif"));
+                if(!RawDevelopment.RequiresOutputLocation(rawPanorama,output) ||
+                    RawDevelopment.RequiresOutputLocation(rawPanorama,output with {Path=Path.ChangeExtension(output.Path,".arw")}) ||
+                    RawDevelopment.Destination(rawPanorama,output,new RawOutputOptions(RawOutputLocation.Parallel)) !=
+                        Path.Combine(root,"Portugal.TIF","DSC1234-2px-Panorama.TIF"))
+                    throw new Exception("Mixed RAW panorama output format or destination policy is incorrect.");
+            }
+            finally { PanoramaTransaction.Cleanup(rawPanorama); }
+
             // Panorama is the SAME flat workspace as a single external
             // session: no extra Panorama root and no session-GUID folder.
             var flatPano = PanoramaTransaction.Begin(

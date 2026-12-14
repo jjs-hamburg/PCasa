@@ -268,7 +268,9 @@ public partial class MainWindow
         var session = request.Session;
         var replace = request.Decision == ExternalEditDecision.Save;
         var planned = request.RawTargets is not null;
-        var raw = RawDevelopment.IsSession(session) && planned;
+        var raw = planned && request.Outputs.Any(output =>
+            RawDevelopment.RequiresOutputLocation(session, new ExternalBatchOutput(output.SourceIndex,
+                session.IsPanorama ? request.PanoramaSteps?.LastOrDefault(step => step.Kind == "external")?.ExternalPath ?? output.Path : output.Path)));
         if (planned && (replace || request.RawTargets!.Length != request.Outputs.Length ||
             request.RawTargets.Where((target, index) => target.OutputIndex != index).Any()))
             throw new InvalidDataException("Invalid RAW output plan.");
@@ -355,7 +357,8 @@ public partial class MainWindow
                 var rawTarget = planned ? request.RawTargets![index] : null;
                 var target = rawTarget?.Target ?? (replace ? source : ExternalCopyNames.NextAvailable(desired, reserved));
                 if (planned && ((session.IsPanorama && !Path.GetExtension(target).Equals(Path.GetExtension(staged), StringComparison.OrdinalIgnoreCase)) ||
-                    (raw && (RawImageSource.IsRawPath(target) || RawImageSource.IsRawPath(staged))) ||
+                    (RawDevelopment.RequiresOutputLocation(session, new ExternalBatchOutput(output.SourceIndex, effectivePath)) &&
+                     (RawImageSource.IsRawPath(target) || RawImageSource.IsRawPath(staged))) ||
                     FolderExclusionRules.IsAtOrBelow(target, session.Directory) ||
                     session.Sources.Contains(target, StringComparer.OrdinalIgnoreCase) ||
                     !reserved.Add(target)))
@@ -379,6 +382,7 @@ public partial class MainWindow
                 _scheduler.ReportProgress(key, UiLanguage.T("Externe Bearbeitung"), i,
                     request.Outputs.Length, item.Target);
                 if (raw) Directory.CreateDirectory(Path.GetDirectoryName(item.Target)!);
+                using var ownWrite = OriginalFileMutationReceipts.Begin(item.Target);
                 using (SourceFileLocks.Enter(item.Target, token))
                 {
                     var presence = SourceFilePresence.Probe(item.Target);
@@ -404,6 +408,8 @@ public partial class MainWindow
                     !FolderExclusionRules.IsExcluded(Path.GetDirectoryName(item.Target)!,
                         _folderRepository.GetExcludedPaths(owner.Id), _folderRepository.GetIncludedPaths(owner.Id)))
                     IndexAcceptedExternalResult(item.Target, token);
+                var confirmed = new FileInfo(item.Target);
+                ownWrite.Confirm(confirmed.Length, confirmed.LastWriteTimeUtc.Ticks);
                 _scheduler.ReportProgress(key, UiLanguage.T("Externe Bearbeitung"), i + 1,
                     request.Outputs.Length, item.Target);
                 return Task.CompletedTask;

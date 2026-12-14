@@ -206,7 +206,8 @@ public sealed class BackgroundFolderMonitor : IDisposable
             return;
         }
 
-        if(CatalogMediaFormats.IsInternalMetadataStagingPath(path)||FolderTreeCopyService.IsStagingPath(path))return;
+        if(CatalogMediaFormats.IsInternalMetadataStagingPath(path)||FolderTreeCopyService.IsStagingPath(path)||
+            OriginalFileMutationReceipts.IsOwnedNotification(path))return;
         if (Directory.Exists(path))
         {
             if(!FolderScanner.IsInventoryDirectory(new DirectoryInfo(path)))return;
@@ -229,7 +230,7 @@ public sealed class BackgroundFolderMonitor : IDisposable
         }
         // An acknowledged original mutation is already part of its parent
         // GPS/tag package, not a new independent scan request.
-        if (IsOwnMutation(path))
+        if (_database is not null && OriginalFileMutationReceipts.IsConfirmedNotification(_database,path,notificationOnly:true))
         {
             PCasaDiagnostics.WriteMessage("Automatic.FileNotice",$"Origin=Watcher; Decision=OwnMutation; File={path}");
             return;

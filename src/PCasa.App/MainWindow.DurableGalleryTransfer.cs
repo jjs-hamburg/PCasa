@@ -153,6 +153,8 @@ public partial class MainWindow
                     return;
                 }
 
+                using var ownTarget=OriginalFileMutationReceipts.Begin(receipt.Destination);
+                using var ownSource=receipt.Move ? OriginalFileMutationReceipts.Begin(receipt.Source) : null;
                 using (SourceFileLocks.EnterPair(
                     receipt.Source, receipt.Destination, token))
                 {
@@ -299,6 +301,8 @@ public partial class MainWindow
                         journal.Advance(key, ordinal, "executing", "materialized");
                     }
                 }
+                var confirmed=new FileInfo(receipt.Destination);
+                ownTarget.Confirm(confirmed.Length,confirmed.LastWriteTimeUtc.Ticks);
                 _scheduler.ReportProgress(key, phase, ordinal + 1,
                     recipe.Sources.Length, receipt.Destination);
             });

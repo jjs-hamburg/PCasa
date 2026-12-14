@@ -1450,9 +1450,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
              item.Priority >= SchedulerPriority.UserAction) ||
             item.Kind == SchedulerWorkKind.MonitorProbe;
         return (_nativeDragInteractionCount > 0 && bulk) ||
-               (_externalEditInteractionCount > 0 &&
-                (bulk || (item.Kind == SchedulerWorkKind.CatalogScan &&
-                          item.Priority == SchedulerPriority.ManualAction)));
+               (_externalEditInteractionCount > 0 && bulk);
     }
 
     private static bool WaitsForRestoredOrder(WorkItem item) =>

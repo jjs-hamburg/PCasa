@@ -808,6 +808,8 @@ public partial class MainWindow
                 var entry=entries[ordinal];
                 if(!entry.Directory)
                     _scheduler.ReportProgress(key,"Ordner kopieren",copied,total,Path.Combine(request.Source,entry.RelativePath));
+                var targetPath=Path.Combine(request.Target,entry.RelativePath);
+                using var ownWrite=OriginalFileMutationReceipts.Begin(targetPath);
                 var receipt=MaterializeProgressiveEntry(key,ordinal,request.Source,request.Target,entry,receiptOwner,token);
                 var destination=receipt.Destination;
                 if(receipt.Phase=="indexed")
@@ -829,7 +831,11 @@ public partial class MainWindow
                 }
                 journal.Advance(key,ordinal,"materialized","indexed");
                 if(!entry.Directory)
+                {
+                    var confirmed=new FileInfo(destination);
+                    ownWrite.Confirm(confirmed.Length,confirmed.LastWriteTimeUtc.Ticks);
                     _scheduler.ReportProgress(key,"Ordner kopieren",++copied,total,destination);
+                }
             }
             request=request with {Published=true};
             PersistWriteRecipe(key,request);

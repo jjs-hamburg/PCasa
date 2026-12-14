@@ -51,8 +51,6 @@ public partial class MainWindow
 
     private bool _panoramaImportRunning;
     private bool _panoramaLaunchPending;
-    private bool _panoramaActivationHooked;
-    private System.Windows.Threading.DispatcherTimer? _rawReturnTimer;
     // The launched external process is tracked until its session ends.
     // A mere Alt+Tab back to PCasa must NOT be treated as editor exit.
     private Process? _panoramaEditorProcess;
@@ -77,27 +75,6 @@ public partial class MainWindow
         return StartPanoramaAsync(imageIds, program, isPanorama: false);
     }
 
-    private void HookPanoramaActivation()
-    {
-        if (_panoramaActivationHooked) return;
-        _panoramaActivationHooked = true;
-        // RAW programs can keep running, hand off to another process or
-        // reuse an existing instance. Returning focus and stable exports,
-        // not the launcher process lifetime, own the RAW output decision.
-        _rawReturnTimer = new System.Windows.Threading.DispatcherTimer(
-            System.Windows.Threading.DispatcherPriority.Background)
-            { Interval = TimeSpan.FromSeconds(1) };
-        _rawReturnTimer.Tick += async (_, _) =>
-        {
-            if (IsActive && _panoramaSession is { } session &&
-                (RawDevelopment.IsSession(session) || _externalBatchReview?.Followup is not null))
-                await CheckExternalBatchReturnAsync(activation: false);
-        };
-        Closed += (_, _) => _rawReturnTimer.Stop();
-        _rawReturnTimer.Start();
-        Activated += async (_, _) => await CheckExternalBatchReturnAsync(activation: true);
-    }
-
     private async Task CheckExternalBatchReturnAsync(bool activation)
     {
         if (_panoramaSession is not { } session || _panoramaImportRunning ||
@@ -119,8 +96,11 @@ public partial class MainWindow
                 if (activation) review.RawOfferFailed = false;
                 if (!review.RawOfferFailed) await TryReturnRawDevelopmentAsync(session, review);
             }
-            else if (activation && ExternalBatchEditorHasExited())
+            else if (ExternalBatchEditorHasExited() && (activation || !review.RawOfferFailed))
+            {
+                if (activation) review.RawOfferFailed = false;
                 await TryImportPanoramaAsync(session);
+            }
         }
         catch (Exception ex)
         {
@@ -232,7 +212,7 @@ public partial class MainWindow
 
             _panoramaSession = session;
             _externalBatchReview = new ExternalBatchReview(session);
-            HookPanoramaActivation();
+            EnsureExternalReviewActivationHook();
             UpdateEditControls();
             try
             {
@@ -602,7 +582,10 @@ public partial class MainWindow
         _panoramaImportRunning = true;
         try
         {
+            var clock = Stopwatch.StartNew();
             var resultPath = await Task.Run(() => PanoramaTransaction.FindResult(session));
+            PCasaDiagnostics.WriteMessage("ExternalBatch.Return",
+                $"Session={session.Id}; ResultSearchMs={clock.ElapsedMilliseconds}; Found={resultPath is not null}");
             if (!ReferenceEquals(_panoramaSession, session)) return;
             if (resultPath is null)
             {
@@ -613,6 +596,8 @@ public partial class MainWindow
             }
             await PresentExternalBatchReviewAsync(session,
                 [new ExternalBatchOutput(0, resultPath)]);
+            PCasaDiagnostics.WriteMessage("ExternalBatch.Return",
+                $"Session={session.Id}; PreviewMs={clock.ElapsedMilliseconds}; Ready={_externalBatchReview?.PreviewReady}");
         }
         finally { _panoramaImportRunning = false; }
     }
@@ -699,8 +684,12 @@ public partial class MainWindow
 
             RawOutputTarget[]? rawTargets = null;
             var selectedOutputs = review.Outputs;
-            if (RawDevelopment.IsSession(session))
+            var effectiveOutputs = review.Outputs.Select(output => session.IsPanorama
+                ? output with { Path = panoramaSteps.LastOrDefault(step => step.Kind == "external")?.ExternalPath ?? output.Path }
+                : output).ToArray();
+            if (effectiveOutputs.Any(output => RawDevelopment.RequiresOutputLocation(session, output)))
             {
+                decision = ExternalEditDecision.SaveCopy;
                 var dialog = new RawOutputWindow(RawOutputOptions.Load()) { Owner = this };
                 if (dialog.ShowDialog() != true || dialog.Selection is not { } options)
                 {
@@ -727,8 +716,12 @@ public partial class MainWindow
                         return false;
                     }
                 }
-                var desired = review.Outputs.Select(output => RawDevelopment.Destination(
-                    session.Sources[output.SourceIndex], output.Path, options)).ToArray();
+                var desired = effectiveOutputs.Select(output =>
+                    RawDevelopment.RequiresOutputLocation(session, output)
+                        ? RawDevelopment.Destination(session, output, options)
+                        : Path.Combine(Path.GetDirectoryName(session.Sources[output.SourceIndex])!,
+                            Path.GetFileNameWithoutExtension(session.Sources[output.SourceIndex]) +
+                            Path.GetExtension(output.Path))).ToArray();
                 if (desired.Any(target => FolderExclusionRules.IsAtOrBelow(target, session.Directory)))
                     throw new IOException("Das Ausgabeverzeichnis darf nicht im Austauschverzeichnis liegen.");
                 var plan = await ChooseSaveTargetsAsync(desired, session.Sources);

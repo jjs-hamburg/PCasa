@@ -257,7 +257,9 @@ public partial class MainWindow
         { Interval = TimeSpan.FromSeconds(2) };
         _externalResultRetryTimer.Tick += async (_, _) =>
         {
-            if (IsActive && _externalEditReview is { Ready: true, Busy: false, IsVideo: false } review &&
+            if (IsActive && _panoramaSession is not null)
+                await CheckExternalBatchReturnAsync(activation: false);
+            else if (IsActive && _externalEditReview is { Ready: true, Busy: false, IsVideo: false } review &&
                 !_externalEditLaunchPending && !_externalReviewRefreshing &&
                 GetPendingLiveEditStep() is null)
                 await PresentExternalResultAsync(review);
@@ -266,7 +268,9 @@ public partial class MainWindow
         Closed += (_, _) => _externalResultRetryTimer.Stop();
         Activated += async (_, _) =>
         {
-            if (_externalEditReview is { Ready: true, Busy: false } review)
+            if (_panoramaSession is not null)
+                await CheckExternalBatchReturnAsync(activation: true);
+            else if (_externalEditReview is { Ready: true, Busy: false } review)
             {
                 try { await PresentExternalResultAsync(review); }
                 catch (Exception ex)

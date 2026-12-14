@@ -165,3 +165,9 @@ Nachprüfung des Abschlusses: direkter und wiederaufgenommener Ordnertransfer pr
 - Directory and file discovery use the existing exact-directory package and revision acknowledgements; nested work and later changes survive. Existing directory task-order entries migrate to the package identity. Routine completed inventory checks have a one-minute minimum interval.
 - Status progress is positioned after the information text on the left.
 - Added catalog regressions for phase ordering, protected remote isolation, pause/resume and directory membership. CI and real NAS interruption tests remain required. GPS intent is durable immediately, but the verified GPS catalog projection still requires the original-file update. No additional unmeasured startup optimization is claimed.
+
+### Alpha.178 — follow-up on stage 1
+- The existing external-return activation/timer checks batch and panorama sessions as well; result lookup and preview timings are logged separately from save/commit.
+- Manual P0 scans no longer wait on the external-edit bulk hold. Background holds still require a path-scoped safety audit.
+- A RAW-derived non-RAW batch result uses the shared destination dialog, including mixed-source panoramas; the panorama filename suffix is retained.
+- Copy-owned registration markers stay durable but are excluded from the standalone first-import dispatch/projection. Copy and batch-result publication use the existing exact-path mutation receipt; no new watcher queue is introduced. Broader directory/delete ownership and late-event verification need further coverage.

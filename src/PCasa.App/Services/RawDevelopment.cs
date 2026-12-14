@@ -59,11 +59,33 @@ public static class RawDevelopment
     public static bool IsSession(PanoramaSession session) => !session.IsPanorama &&
         session.Sources.Length > 0 && session.Sources.All(RawImageSource.IsRawPath);
 
+    // Session kind is a return-detection policy, NOT a save-format policy.
+    public static bool RequiresOutputLocation(PanoramaSession session, ExternalBatchOutput output)
+        => EditableImageFormats.SupportsExternalResult(output.Path) &&
+           !RawImageSource.IsRawPath(output.Path) &&
+           (session.IsPanorama ? session.Sources.Any(RawImageSource.IsRawPath) :
+            output.SourceIndex >= 0 && output.SourceIndex < session.Sources.Length &&
+            RawImageSource.IsRawPath(session.Sources[output.SourceIndex]));
+
+    public static string Destination(PanoramaSession session, ExternalBatchOutput output, RawOutputOptions options)
+    {
+        if (!RequiresOutputLocation(session, output))
+            throw new InvalidDataException("Ungültiges RAW-Entwicklungsergebnis.");
+        var source = session.Sources[session.IsPanorama ? 0 : output.SourceIndex];
+        var suffix = session.IsPanorama ? "-" + session.Inputs.Length + "px-Panorama" : "";
+        return DestinationCore(source, output.Path, options, suffix);
+    }
+
     public static string Destination(string source, string output, RawOutputOptions options)
     {
         if (!RawImageSource.IsRawPath(source) || !EditableImageFormats.SupportsExternalResult(output) ||
             RawImageSource.IsRawPath(output))
             throw new InvalidDataException("Ungültiges RAW-Entwicklungsergebnis.");
+        return DestinationCore(source, output, options, "");
+    }
+
+    private static string DestinationCore(string source, string output, RawOutputOptions options, string suffix)
+    {
         var extension = Path.GetExtension(output).ToUpperInvariant();
         var folder = Path.GetDirectoryName(Path.GetFullPath(source))!;
         var directory = options.Location switch
@@ -74,7 +96,7 @@ public static class RawDevelopment
                 Path.IsPathFullyQualified(options.CustomDirectory) => Path.GetFullPath(options.CustomDirectory),
             _ => throw new InvalidDataException("Ungültiges Ausgabeverzeichnis.")
         };
-        return Path.Combine(directory, Path.GetFileNameWithoutExtension(source) + extension);
+        return Path.Combine(directory, Path.GetFileNameWithoutExtension(source) + suffix + extension);
     }
 
     public static RawOutputTarget[] Plan(PanoramaSession session, ExternalBatchOutput[] outputs,

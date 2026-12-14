@@ -274,7 +274,7 @@ public sealed class FolderRepository
     public sealed record PendingFirstImport(long FolderId, string Directory,
         long QueueOrder, bool Paused, int CataloguedCount = 0);
 
-    public IReadOnlyList<PendingFirstImport> GetPendingFirstImportQueue()
+    public IReadOnlyList<PendingFirstImport> GetPendingFirstImportQueue(bool includeTransferOwned = false)
     {
         using var db = _database.OpenConnection();
         using var cmd = db.CreateCommand();
@@ -290,8 +290,31 @@ public sealed class FolderRepository
               JOIN scheduler_sources s ON s.canonical_path=m.canonical_path
              WHERE m.initial_scan_pending=1 AND m.initial_scan_deleted=0
                AND s.desired_present=1
-             ORDER BY 3 ASC,m.id ASC;
             """;
+        // Registration retains the first-import recovery marker, but its
+        // new obligation belongs to the existing copy recipe until that
+        // recipe completes or is explicitly discarded. A pre-existing
+        // pending ancestor import is never taken over.
+        if (!includeTransferOwned)
+        {
+            using var schema = db.CreateCommand();
+            schema.CommandText = "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='scheduler_packages')";
+            if (Convert.ToInt32(schema.ExecuteScalar()) != 0)
+                cmd.CommandText += """
+                     AND NOT EXISTS (
+                         SELECT 1 FROM scheduler_packages p
+                          WHERE p.package_type='folder-copy-v2'
+                            AND p.state IN ('queued','running','deferred','paused')
+                            AND json_extract(p.payload_json,'$.AcknowledgeRegistrationImport')=1
+                            AND (json_extract(p.payload_json,'$.RegisteredGeneration') IS NULL OR
+                                 json_extract(p.payload_json,'$.RegisteredGeneration')=s.generation)
+                            AND (json_extract(p.payload_json,'$.RegisteredOwnerId')=m.id OR
+                                 (json_extract(p.payload_json,'$.RegisteredOwnerId') IS NULL AND
+                                  json_extract(p.payload_json,'$.Target')=m.local_path COLLATE NOCASE))
+                     )
+                    """;
+        }
+        cmd.CommandText += " ORDER BY 3 ASC,m.id ASC;";
         var pending = new List<PendingFirstImport>();
         using var reader = cmd.ExecuteReader();
         while (reader.Read())
@@ -307,7 +330,7 @@ public sealed class FolderRepository
     public IReadOnlyList<MonitoredFolder> GetPendingInitialScans()
     {
         var byId = GetAll().ToDictionary(folder => folder.Id);
-        return GetPendingFirstImportQueue()
+        return GetPendingFirstImportQueue(includeTransferOwned: true)
             .Where(row => !row.Paused && byId.ContainsKey(row.FolderId))
             .Select(row => byId[row.FolderId])
             .ToArray();
