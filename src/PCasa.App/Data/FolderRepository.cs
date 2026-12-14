@@ -514,7 +514,7 @@ public sealed class FolderRepository
     // The catalog owns the persistent verification order. Offline and
     // incomplete roots never block the other roots from being checked again.
     // utcNow is used only for the existing source-error retry mechanism.
-    public IReadOnlyList<long> GetDueRootReviewIds(DateTime utcNow)
+    public IReadOnlyList<long> GetDueRootReviewIds(DateTime utcNow, TimeSpan? minimumCompletedInterval = null)
     {
         using var db = _database.OpenConnection();
         using var cmd = db.CreateCommand();
@@ -528,9 +528,19 @@ public sealed class FolderRepository
                     OR r.source_generation != s.generation
                     OR r.retry_after_utc IS NULL
                     OR r.retry_after_utc <= $now)
+               AND (r.monitored_folder_id IS NULL
+                    OR r.source_generation != s.generation
+                    OR r.requested_priority < 4
+                    OR r.last_completed_utc IS NULL
+                    OR r.last_completed_utc <= $completedBefore)
              ORDER BY m.last_check_sequence ASC, m.local_path COLLATE NOCASE ASC;
             """;
         cmd.Parameters.AddWithValue("$now", utcNow.ToUniversalTime().ToString("O"));
+        // The monitor supplies a minimum cadence to avoid hot-looping healthy
+        // roots. Explicit urgent checks still bypass the completed interval.
+        cmd.Parameters.AddWithValue("$completedBefore", minimumCompletedInterval is { } interval
+            ? (utcNow.ToUniversalTime() - interval).ToString("O")
+            : DateTime.MaxValue.ToString("O"));
         using var reader = cmd.ExecuteReader();
         var ids = new List<long>();
         while (reader.Read()) ids.Add(reader.GetInt64(0));

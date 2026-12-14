@@ -30,6 +30,11 @@ public partial class MainWindow
             return false;
         try
         {
+            if (!string.IsNullOrWhiteSpace(path) &&
+                !_scheduler.SourceAvailability.CanAccess(path, token))
+                throw new DurablePackageRetryException(
+                    "Original-Quelle vorübergehend nicht verfügbar: " +
+                    SourceAvailabilityGate.RootOf(path));
             write();
             // A tag write returning with pending newer revisions is not
             // necessarily a completed intent; do not clear its error then.

@@ -32,10 +32,14 @@ internal static class OriginalWriteFailurePolicy
         token.ThrowIfCancellationRequested();
         if(IsPermanent(error))return (OriginalWriteDisposition.Park,error);
         if(!string.IsNullOrWhiteSpace(originalPath) &&
-            (error is IOException or UnauthorizedAccessException))
+            (error is IOException or UnauthorizedAccessException or TimeoutException))
         {
-            if(!sources.CheckAfterSourceError(originalPath,token) ||
-                SourceAvailabilityGate.IsTransientNetworkError(error))
+            if(SourceAvailabilityGate.IsTransientNetworkError(error))
+            {
+                sources.MarkUnavailable(originalPath);
+                return (OriginalWriteDisposition.DeferSource,error);
+            }
+            if(!sources.CheckAfterSourceError(originalPath,token))
                 return (OriginalWriteDisposition.DeferSource,error);
             if(error is FileNotFoundException &&
                 SourceFilePresence.Probe(originalPath)==FilePresence.ConfirmedMissing)

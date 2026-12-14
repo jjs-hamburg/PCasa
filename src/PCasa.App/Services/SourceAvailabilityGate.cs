@@ -20,17 +20,19 @@ public sealed class SourceAvailabilityGate
     private readonly TimeSpan _offlineInterval;
     private readonly TimeSpan _onlineInterval;
     private readonly TimeSpan _failedFileProbeInterval;
+    private readonly TimeSpan _probeTimeout;
 
     public SourceAvailabilityGate(Func<string, bool>? probeRoot = null,
         Func<DateTimeOffset>? clock = null,
         TimeSpan? offlineInterval = null,
-        TimeSpan? onlineInterval = null)
+        TimeSpan? onlineInterval = null, TimeSpan? probeTimeout = null)
     {
         _probeRoot = probeRoot ?? Directory.Exists;
         _now = clock ?? (() => DateTimeOffset.UtcNow);
         _offlineInterval = offlineInterval ?? TimeSpan.FromSeconds(10);
         _onlineInterval = onlineInterval ?? TimeSpan.FromSeconds(30);
         _failedFileProbeInterval = TimeSpan.FromSeconds(30);
+        _probeTimeout = probeTimeout ?? TimeSpan.FromSeconds(2);
     }
 
     private sealed class SourceState
@@ -38,6 +40,7 @@ public sealed class SourceAvailabilityGate
         internal bool HasResult;
         internal bool Reachable;
         internal bool Probing;
+        internal long ObservationVersion;
         internal DateTimeOffset NextProbeUtc;
         internal DateTimeOffset NextErrorProbeUtc;
     }
@@ -55,48 +58,59 @@ public sealed class SourceAvailabilityGate
         token.ThrowIfCancellationRequested();
         var root = RootOf(path);
         var state = _sources.GetOrAdd(root, _ => new SourceState());
-        var now = _now();
+        Task<bool> probe;
         lock (state)
         {
-            if (!force && state.HasResult && now < state.NextProbeUtc)
+            // A timed-out probe is not evidence that the source is online.
+            // Never launch another blocked probe for the same root.
+            if (state.Probing) return false;
+            if (!force && state.HasResult && _now() < state.NextProbeUtc)
                 return state.Reachable;
-            // Never queue additional SMB probes behind a blocked one. The
-            // caller can defer itself; the scheduler tries again later.
-            if (state.Probing)
-                return state.HasResult && state.Reachable;
             state.Probing = true;
+            var version = state.ObservationVersion;
+            probe = Task.Run(() => ProbeAndPublish(root, state, version));
         }
+        // Passive I/O can finish later; only the observer is bounded.
+        // This NEVER abandons a mutating operation or releases a file lock.
+        _ = probe.ContinueWith(task => PCasaDiagnostics.Write("Source.Probe", task.Exception!),
+            CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+        try { return probe.WaitAsync(_probeTimeout, token).GetAwaiter().GetResult(); }
+        catch (TimeoutException) { return false; }
+    }
 
-        bool reachable;
+    private bool ProbeAndPublish(string root, SourceState state, long version)
+    {
         try
         {
-            token.ThrowIfCancellationRequested();
-            reachable = _probeRoot(root);
+            bool reachable;
+            try { reachable = _probeRoot(root); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            { reachable = false; }
+            lock (state)
+            {
+                if (state.ObservationVersion != version)
+                    return state.HasResult && state.Reachable;
+                state.HasResult = true;
+                state.Reachable = reachable;
+                state.NextProbeUtc = _now() + (reachable ? _onlineInterval : _offlineInterval);
+            }
+            return reachable;
         }
-        catch (OperationCanceledException) when (token.IsCancellationRequested)
-        {
-            lock (state) state.Probing = false;
-            throw;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            reachable = false;
-        }
-        catch
-        {
-            lock (state) state.Probing = false;
-            throw;
-        }
+        finally { lock (state) state.Probing = false; }
+    }
 
+    // Positive transport error, independent of a subsequent quick reconnect.
+    public void MarkUnavailable(string path)
+    {
+        var state = _sources.GetOrAdd(RootOf(path), _ => new SourceState());
         lock (state)
         {
+            state.ObservationVersion++;
             state.HasResult = true;
-            state.Reachable = reachable;
-            state.NextProbeUtc = _now() +
-                (reachable ? _onlineInterval : _offlineInterval);
-            state.Probing = false;
+            state.Reachable = false;
+            state.NextProbeUtc = _now() + _offlineInterval;
+            state.NextErrorProbeUtc = _now() + _offlineInterval;
         }
-        return reachable;
     }
 
     // An original-file error does NOT by itself prove that the whole drive
@@ -109,6 +123,7 @@ public sealed class SourceAvailabilityGate
         var state = _sources.GetOrAdd(root, _ => new SourceState());
         lock (state)
         {
+            if (state.Probing) return false;
             if (state.HasResult && !state.Reachable &&
                 _now() < state.NextProbeUtc)
                 return false;
@@ -151,6 +166,7 @@ public sealed class SourceAvailabilityGate
         var state = _sources.GetOrAdd(root, _ => new SourceState());
         lock (state)
         {
+            state.ObservationVersion++;
             state.HasResult = true;
             state.Reachable = true;
             state.NextProbeUtc = _now() + _onlineInterval;

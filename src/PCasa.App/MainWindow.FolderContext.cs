@@ -285,7 +285,14 @@ public partial class MainWindow
                      StringComparison.OrdinalIgnoreCase)))
                 throw new IOException("Löschbereich hat sich geändert.");
 
+            if (!_scheduler.SourceAvailability.CanAccess(path, token))
+                throw new DurablePackageRetryException("Quelle vorübergehend offline: " +
+                    SourceAvailabilityGate.RootOf(path));
             var presence = SourceFilePresence.Probe(path);
+            if (presence == FilePresence.Unknown &&
+                !_scheduler.SourceAvailability.CheckAfterSourceError(path, token))
+                throw new DurablePackageRetryException("Quelle vorübergehend offline: " +
+                    SourceAvailabilityGate.RootOf(path));
             if (presence == FilePresence.ConfirmedMissing &&
                 (request.CreationTicks.HasValue || (owner is not null && !request.RemoveRoot)))
             {

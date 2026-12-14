@@ -407,7 +407,7 @@ public partial class MainWindow
                     var inventories = _folderRepository.GetPendingAutomaticInventories();
                     // Read dates while already on the scheduled probe lane.
                     // Never schedule a new review from a WPF timer alone.
-                    var due = _folderRepository.GetDueRootReviewIds(DateTime.UtcNow);
+                    var due = _folderRepository.GetDueRootReviewIds(DateTime.UtcNow, TimeSpan.FromMinutes(1));
                     var changes = _folderRepository.GetPendingAutomaticChanges();
                     return (pending, inventories, changes, due);
                 }, cancellationToken: _backgroundLifetime?.Token ?? default,
