@@ -30,7 +30,11 @@ internal static class ExternalEditSmokeFlow
                 DateTimeKind.Utc);
             File.SetCreationTimeUtc(photo, originalCreation);
             var original = File.ReadAllBytes(photo);
-            VerifyIndependentStaging(root, photo, original);
+            // The console smoke runner installs a WPF DispatcherSynchronizationContext.
+            // This scheduler-only regression synchronously joins asynchronous workers;
+            // run its orchestration without the UI context, as no window is involved.
+            Task.Run(() => VerifyIndependentStaging(root, photo, original))
+                .GetAwaiter().GetResult();
 
             // Windows ReplaceFile may return ERROR_UNABLE_TO_REMOVE_REPLACED
             // while a short-lived image reader lacks FILE_SHARE_DELETE.
