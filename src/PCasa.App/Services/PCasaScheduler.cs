@@ -1280,6 +1280,9 @@ public sealed class PCasaScheduler : IAsyncDisposable
                     ReferenceEquals(current, task))
                     _durableActiveTasks.Remove(key);
             }
+            // The final journal continuation may outlive the worker's last
+            // progress callback. Publish again after its lifetime has settled.
+            NotifyTaskViewChanged();
         }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously,
             TaskScheduler.Default);
         return completion;
@@ -1659,67 +1662,78 @@ public sealed class PCasaScheduler : IAsyncDisposable
         return true;
     }
 
-    // The controller commits PAUSED before requesting cooperative worker
-    // cancellation. The journal preserves the original cursor and priority.
+    // Persist the user's hold on the existing admission chain. This is a
+    // control-plane acknowledgement, NOT a wait for a native file operation.
+    // The durable lifetime and cursor remain authoritative until settlement.
     public async Task<bool> PauseDurableTaskAsync(string key)
     {
         var journal = _durableJournal ??
             throw new InvalidOperationException("Kein Paketjournal.");
-        // Persist the hold without waiting for SQLite on Dispatcher or
-        // inside _gate. A newly dispatched worker rechecks the journal;
-        // capture and cancel any owner that did start in the meantime.
-        if (!await Task.Run(()=>journal.Pause(key)).ConfigureAwait(false))return false;
-        WorkItem? executing;
-        Task? lifetime;
-        lock (_gate)
+        bool accepted = false;
+        await AdmitDurableAsync(() =>
         {
-            var waiting = _pending.FirstOrDefault(item => item.Key == key);
-            if (waiting is not null)
+            if (!journal.Pause(key)) return Task.CompletedTask;
+            accepted = true;
+            Task? cancellation = null;
+            lock (_gate)
             {
-                _pending.Remove(waiting);
-                SetStateUnsafe(waiting, SchedulerJobState.Canceled);
-                waiting.Completion.TrySetCanceled();
+                var waiting = _pending.FirstOrDefault(item => item.Key == key);
+                if (waiting is not null)
+                {
+                    _pending.Remove(waiting);
+                    SetStateUnsafe(waiting, SchedulerJobState.Canceled);
+                    waiting.Completion.TrySetCanceled();
+                }
+                var executing = _runningWork.FirstOrDefault(item => item.Key == key);
+                if (executing is not null)
+                {
+                    executing.Paused = true;
+                    // Request cancellation before the old owner can yield and
+                    // requeue. CancelAsync signals the token synchronously;
+                    // native I/O and callbacks can finish at their safe boundary.
+                    try { cancellation = executing.UserCancellation.CancelAsync(); }
+                    catch (ObjectDisposedException) { }
+                    SetStateUnsafe(executing, SchedulerJobState.YieldRequested);
+                }
                 WakePendingWorkersUnsafe();
             }
-            executing = _runningWork.FirstOrDefault(item => item.Key == key);
-            _durableActiveTasks.TryGetValue(key, out lifetime);
-        }
-        if (executing is not null)
-        {
-            // Atomic original-file writes finish at their existing safe
-            // cancellation boundary, never midway through an EXIF update.
-            try { await executing.UserCancellation.CancelAsync(); }
-            catch (ObjectDisposedException) { }
-        }
-        if (lifetime is not null)
-        {
-            try { await lifetime; }
-            catch (OperationCanceledException) { }
-            catch (Exception ex)
-            {
-                // A concurrent IO failure may have been reported, but the
-                // explicit PAUSED journal marker still owns this task.
-                PCasaDiagnostics.Write("Taskmanager.PauseSettled", ex);
-            }
-        }
-        NotifyTaskViewChanged();
-        return true;
+            if (cancellation is not null)
+                _ = ObservePauseCancellationAsync(key, cancellation);
+            NotifyTaskViewChanged();
+            return Task.CompletedTask;
+        }).ConfigureAwait(false);
+        return accepted;
     }
 
-    // Resume reconstructs the SAME recipe using the persisted step cursor.
-    // It cannot run alongside a still-active worker; Pause awaits its exit.
+    private async Task ObservePauseCancellationAsync(string key, Task cancellation)
+    {
+        try { await cancellation.ConfigureAwait(false); }
+        catch (Exception ex) { PCasaDiagnostics.Write("Taskmanager.PauseRequest:" + key, ex); }
+    }
+
+    // One existing owner/lifetime, not another queue. The task projection
+    // distinguishes a persisted hold from the old attempt still settling.
+    public bool IsDurableTaskSettling(string key)
+    {
+        lock (_gate)
+            return (_durableActiveTasks.TryGetValue(key, out var lifetime) &&
+                    !lifetime.IsCompleted) ||
+                   _pending.Any(item => item.DurableJob && item.Key == key) ||
+                   _runningWork.Any(item => item.DurableJob && item.Key == key);
+    }
+
+    // Resume reconstructs the SAME recipe from the confirmed cursor.
+    // Never start while the previous physical attempt is still settling.
     public bool ResumeDurableTask(string key)
     {
         var journal = _durableJournal ??
             throw new InvalidOperationException("Kein Paketjournal.");
         lock (_gate)
         {
-            if (_durableActiveTasks.TryGetValue(key, out var previous))
-            {
-                if (!previous.IsCompleted)
-                    return false; // previous worker still settling
+            if (IsDurableTaskSettling(key)) return false;
+            if (_durableActiveTasks.TryGetValue(key, out var previous) &&
+                previous.IsCompleted)
                 _durableActiveTasks.Remove(key);
-            }
         }
         var record = journal.Pending().FirstOrDefault(row =>
             row.Key == key && row.State == "paused");
@@ -2277,6 +2291,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
                         WakePendingWorkersUnsafe();
                 }
                 if (interrupted) PublishState(item);
+                else if (item.Paused) NotifyTaskViewChanged();
             }
         }
     }

@@ -573,7 +573,7 @@ public sealed class TaskManagerWindow : Window
         row.Status=="Angehalten"&&(row.Durable||_resumePausedTask is not null||
         IsInitialImport(row.Key)&&_resumeAutomaticScan is not null);
     private bool CanPause(TaskRow row)=>!_deleting.Contains(row.Key)&&!InformationalExternal(row)&&
-        (row.Status is "Läuft" or "Wartet")&&(row.Durable||_scheduler.CanPauseSessionTask(row.Key)||
+        !row.PauseRequested&&(row.Status is "Läuft" or "Wartet")&&(row.Durable||_scheduler.CanPauseSessionTask(row.Key)||
         _pauseInitialImport is not null&&(IsInitialImport(row.Key)||row.Key.StartsWith("automatic:",StringComparison.Ordinal)));
 
     private void ApplyFilters()

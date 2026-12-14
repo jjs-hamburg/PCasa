@@ -14,6 +14,7 @@ internal static class DurablePauseFlow
         try
         {
             ExercisePauseAndRestart(dir).GetAwaiter().GetResult();
+            ExercisePauseAcknowledgementBeforeSettlement(dir).GetAwaiter().GetResult();
             ExercisePersistentMultiWrite(dir).GetAwaiter().GetResult();
             ExerciseQueuedSessionWrites(dir).GetAwaiter().GetResult();
             ExerciseSessionControls(dir).GetAwaiter().GetResult();
@@ -759,6 +760,70 @@ internal static class DurablePauseFlow
                 placement.QueueOrder != 15)
                 throw new Exception("Start Now left a permanent P0 override");
         }
+    }
+
+    private static async Task ExercisePauseAcknowledgementBeforeSettlement(string dir)
+    {
+        var database = new LocalDatabase(Path.Combine(dir, "pause-blocked-original.db"));
+        database.Initialize();
+        var journal = new DurablePackageJournal(database);
+        await using var scheduler = new PCasaScheduler();
+        const string key = "test:pause:blocked-original";
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resumed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int attempts = 0;
+        int confirmed = 0;
+        SchedulerTaskPackage Make(string identity, string payload)
+        {
+            var package = new SchedulerTaskPackage(identity);
+            package.AddStep(token =>
+            {
+                token.ThrowIfCancellationRequested();
+                Interlocked.Increment(ref confirmed);
+                return Task.CompletedTask;
+            });
+            package.AddStep(async token =>
+            {
+                if (Interlocked.Increment(ref attempts) == 1)
+                {
+                    started.TrySetResult();
+                    // Model a native SMB operation that cannot observe the
+                    // token until it returns. Do not write a real original.
+                    await release.Task;
+                    token.ThrowIfCancellationRequested();
+                }
+                resumed.TrySetResult();
+            });
+            return package;
+        }
+        scheduler.RegisterDurablePackageType("pause-blocked-v1", Make);
+        scheduler.EnableDurablePackages(database);
+        scheduler.RecoverDurablePackages();
+        var original = scheduler.EnqueueDurableRecipeAsync(key, "pause-blocked-v1",
+            "{}", SchedulerPriority.ManualAction, SchedulerWorkKind.Catalog);
+        try
+        {
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(12));
+            if (!await scheduler.PauseDurableTaskAsync(key).WaitAsync(TimeSpan.FromSeconds(5)))
+                throw new Exception("Blocked original refused pause request");
+            var paused = journal.Pending().Single(x => x.Key == key);
+            if (paused.State != "paused" || paused.CompletedSteps != 1 ||
+                !scheduler.IsDurableTaskSettling(key) || original.IsCompleted)
+                throw new Exception("Pause request was confused with physical settlement");
+            if (scheduler.ResumeDurableTask(key))
+                throw new Exception("Resume started before the old original write settled");
+        }
+        finally { release.TrySetResult(); }
+        try { await original.WaitAsync(TimeSpan.FromSeconds(12)); }
+        catch (OperationCanceledException) { }
+        for (int i = 0; i < 100 && scheduler.IsDurableTaskSettling(key); i++)
+            await Task.Delay(30);
+        if (scheduler.IsDurableTaskSettling(key) || !scheduler.ResumeDurableTask(key))
+            throw new Exception("Settled pause could not resume");
+        await resumed.Task.WaitAsync(TimeSpan.FromSeconds(12));
+        if (Volatile.Read(ref confirmed) != 1 || Volatile.Read(ref attempts) != 2)
+            throw new Exception("Resume repeated the confirmed step or duplicated the attempt");
     }
 
     private static async Task ExercisePauseAndRestart(string dir)

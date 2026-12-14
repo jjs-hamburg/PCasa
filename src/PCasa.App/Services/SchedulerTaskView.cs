@@ -17,7 +17,10 @@ public sealed record SchedulerTaskViewItem(
 {
     // Internal state remains stable German tokens for actions and filters.
     // Only the visible cell is translated at the presentation boundary.
-    public string LocalizedStatus => UiLanguage.T(Status);
+    public bool PauseRequested { get; init; }
+    public string LocalizedStatus => PauseRequested
+        ? UiLanguage.T("Pausieren") + "…"
+        : UiLanguage.T(Status);
 }
 
 public sealed record SchedulerTaskViewResult(
@@ -89,6 +92,8 @@ public sealed class SchedulerTaskView
                     // no meaningful restart, delete or priority action.
                     if (record.Type == "transfer-reconcile-v1") continue;
                     latest.TryGetValue(record.Key, out var snapshot);
+                    var pauseRequested = record.State == "paused" &&
+                        _scheduler.IsDurableTaskSettling(record.Key);
                     var status = record.State switch
                     {
                         "completed" => "Abgeschlossen",
@@ -97,7 +102,7 @@ public sealed class SchedulerTaskView
                             record.Error?.StartsWith("Original-Quelle vorübergehend nicht verfügbar", StringComparison.Ordinal) == true
                                 ? "Nicht erreichbar" : "Wartet",
                         "deferred" => "Fehler",
-                        "paused" => "Angehalten",
+                        "paused" => pauseRequested ? "Läuft" : "Angehalten",
                         _ when snapshot?.State is SchedulerJobState.Running or SchedulerJobState.YieldRequested => "Läuft",
                         _ when snapshot?.State == SchedulerJobState.Failed => "Fehler",
                         _ => "Wartet"
@@ -126,8 +131,7 @@ public sealed class SchedulerTaskView
                                 ? $"{Math.Clamp(record.CompletedSteps - (record.Type.StartsWith("tag-edit-", StringComparison.Ordinal) ? 1 : 0), 0, total):N0}/{total:N0}"
                                 : record.CompletedSteps > 0
                                     ? record.CompletedSteps.ToString("N0") : "–";
-                    var isWaiting = status == "Wartet";
-                    var movable = isWaiting;
+                    var movable = status is "Läuft" or "Wartet" or "Angehalten" or "Nicht erreichbar";
                     var retryable = record.State == "deferred";
                     // Current tag packages can cancel their own staged revisions.
                     // Legacy recovery recipes have no exclusive ownership.
@@ -141,7 +145,8 @@ public sealed class SchedulerTaskView
                     rows.Add(new SchedulerTaskViewItem(record.Key, work, path, progress,
                         status, record.Error ?? snapshot?.Error,
                         (int)record.Priority, record.QueueOrder, true,
-                        movable, retryable, deletable, record.WorkKind));
+                        movable, retryable, deletable, record.WorkKind)
+                    { PauseRequested = pauseRequested });
                 }
                 // Automatic discoveries and full-root reviews are REAL
                 // scanner requests, not transient maintenance probes.
