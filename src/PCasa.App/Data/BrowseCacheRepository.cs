@@ -130,8 +130,8 @@ public sealed class BrowseCacheRepository
             {
                 command.CommandText = GalleryProjectionStore.ReadSql;
                 using var reader = command.ExecuteReader();
-                var result = ReadRows(reader, Interlocked.Increment(ref _locationSnapshot), CheckCurrent,
-                    hasPreparedCaptureTicks: true);
+                var result = ReadCompactProjectionRows(reader,tier,
+                    Interlocked.Increment(ref _locationSnapshot),CheckCurrent);
                 return result;
             }
         }
@@ -317,6 +317,37 @@ public sealed class BrowseCacheRepository
 
         using var reader = command.ExecuteReader();
         return ReadRows(reader, locationSnapshot, CheckCurrent);
+    }
+
+    // The full gallery read touches hundreds of thousands of rows. The
+    // compact projection omits constant/deferred pack fields and reads its
+    // four boolean flags in one native SQLite column access. The ordinary
+    // exact-index reader below remains the fallback for unconfigured tiers.
+    private static IReadOnlyList<BrowseThumbnailIndexEntry> ReadCompactProjectionRows(
+        SqliteDataReader reader,int tier,long locationSnapshot,Action checkCurrent)
+    {
+        var result=new List<BrowseThumbnailIndexEntry>();
+        while(reader.Read())
+        {
+            if((result.Count&255)==0)checkCurrent();
+            var flags=reader.GetInt32(5);
+            var captureDate=!reader.IsDBNull(9);
+            long? captureTicks=!reader.IsDBNull(12)?reader.GetInt64(12):
+                captureDate?GalleryFolderOrdering.ParseCaptureDateTicks(reader.GetString(9)):null;
+            var packedRevision=reader.GetInt64(13);
+            result.Add(new BrowseThumbnailIndexEntry(
+                reader.GetInt64(0),reader.GetInt64(1),tier,"",0,0,
+                reader.GetInt32(2),reader.GetInt32(3),reader.GetString(4),
+                (flags&1)!=0,(flags&2)!=0,(flags&4)!=0,
+                reader.GetInt64(6),reader.GetInt64(7),
+                reader.IsDBNull(8)?null:reader.GetInt64(8),
+                captureTicks,reader.GetInt32(10),reader.GetInt32(11),null,
+                HasImportError:(flags&8)!=0,
+                HasInvalidCaptureDate:captureDate&&captureTicks is null,
+                DeferredLocationSnapshot:packedRevision!=0?packedRevision:locationSnapshot));
+        }
+        checkCurrent();
+        return result;
     }
 
     private static IReadOnlyList<BrowseThumbnailIndexEntry> ReadRows(

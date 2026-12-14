@@ -2818,12 +2818,19 @@
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
-                <TextBlock x:Name="StatusText"
-                           MouseLeftButtonUp="BrowseStatus_Click"
-                           Cursor="Hand" ToolTip="{loc:Tr Key='Laufenden Fortschritt anzeigen'}"
-                           VerticalAlignment="Center"
-                           Foreground="{DynamicResource PcasaMutedTextBrush}"
-                           Text="{loc:Tr Key='0 Bilder'}" />
+                <DockPanel LastChildFill="True" VerticalAlignment="Center">
+                    <ProgressBar x:Name="StatusTransferProgress" DockPanel.Dock="Right"
+                                 Width="140" Height="9" Margin="10,0,10,0"
+                                 Minimum="0" Maximum="100" Foreground="#42965B"
+                                 Background="#505050" Visibility="Collapsed"
+                                 IsHitTestVisible="False" AutomationProperties.Name="{loc:Tr Key='Laufenden Fortschritt anzeigen'}"/>
+                    <TextBlock x:Name="StatusText"
+                               MouseLeftButtonUp="BrowseStatus_Click"
+                               Cursor="Hand" ToolTip="{loc:Tr Key='Laufenden Fortschritt anzeigen'}"
+                               VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                               Foreground="{DynamicResource PcasaMutedTextBrush}"
+                               Text="{loc:Tr Key='0 Bilder'}" />
+                </DockPanel>
                 <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                     <StackPanel x:Name="ThumbnailSizeToolbar" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,11,0">
                         <Viewbox Width="19" Height="19" Margin="0,0,4,0" ToolTip="{loc:Tr Key='Thumbnailgröße'}">

@@ -215,6 +215,7 @@ internal static class Program
         Run("Progressive folder copy publishes an owned empty root and only complete files", ProgressiveFolderCopyRegression, failures);
         Run("Removed copy target retires its exact receipt, never an existing or unreachable target", RemovedCopyTargetRegression, failures);
         Run("Direct folder creation protects collisions and recovers legacy copy stages", CopyConsolidationRegression.DirectCreation, failures);
+        Run("Late watcher notices cannot recreate a retired root's queue", CopyConsolidationRegression.RetiredWatcherAdmission, failures);
         Run("Failed copy remains actionable after scheduler restart and retries same identity", CopyConsolidationRegression.FailureProjection, failures);
         Run("Physical folder deletion retires catalog and path state without excluding recreation", PhysicalFolderDeleteRecreationRegression, failures);
         Run("Legacy physical deletion repair requires exact completed receipt and preserves newer exclusions", LegacyPhysicalDeleteRepairRegression, failures);

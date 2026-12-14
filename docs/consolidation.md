@@ -142,3 +142,12 @@ Nachprüfung des Abschlusses: direkter und wiederaufgenommener Ordnertransfer pr
 - New gallery moves no longer invoke a separate shell transfer implementation; conflict decisions remain in PCasa. A persisted publication of a verified cross-volume file copy authorizes a byte-verified source-removal retry. Existing NativeShell payloads keep their legacy execution.
 - Protect monitoring root/rule changes that conflict with an uncommitted move, except its own exact destination registration. Revalidate effective monitoring as well as root identity. Added smoke fixtures for preserving image IDs in a monitored move and for progressive cross-drive movement.
 - Defer face/restore badges until after first render in addition to CardDAV. Actual first-frame gain must be measured on the large catalog.
+
+
+### Alpha.176 — first-frame critical path and transfer presentation
+
+- Startup reads the compact projection concurrently with the independent folder snapshot using the existing bounded foreground reader. Sorting/publication still use the complete final tree, and prefetched rows are discarded on tier/count/navigation changes. The compact SQLite row omits constant deferred pack fields and combines flags; existing full-projection equivalence tests remain applicable. No thumbnail storage change.
+- Status bar displays a green transfer progress bar from the existing scheduler snapshot; unknown/queued progress is indeterminate, and terminal failed/canceled or released operations remove it. Direct transfers supply their target directory to the existing presenter; no parallel counter.
+- Late watcher admission now validates the current root's ID, desired source state and path inside the queue insertion transaction. A retired owner cannot produce a foreign-key exception or recreate a job. Regression covers live, outside-root and retired-root observations.
+- PNG analysis: packed and legacy thumbnail encoders flatten alpha to white. A correct transparency change requires preserving alpha in both pipelines, rendering a checkerboard and selectively rebuilding affected cached thumbnails. It belongs to image processing/cache work, not the transfer-stage changes. No original files or thumbnail packs are rewritten by this release.
+- Stage 1 completion candidate; verify startup timing and stale-watcher regression with Windows build and actual catalog.

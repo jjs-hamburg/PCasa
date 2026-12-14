@@ -53,6 +53,31 @@ public partial class MainWindow
     // than repeating the same grouping/count query on a 500K-photo SQLite DB.
     private (IReadOnlyList<PhotoFolderSummary> Folders, int ImageCount)?
         _startupFolderSnapshot;
+    private sealed record StartupIndexRead(int Tier,long CountSerial,
+        IReadOnlyList<BrowseThumbnailIndexEntry> Rows,long ReadMs);
+    private Task<StartupIndexRead?>? _startupIndexRead;
+    private readonly CancellationTokenSource _startupIndexCancellation=new();
+
+    private async Task<StartupIndexRead?> ReadStartupIndexAsync(int tier,long countSerial)
+    {
+        try
+        {
+            var cache=_browseCacheRepository!;
+            return await _galleryCatalogReader.ReadAsync(token=>
+            {
+                var clock=System.Diagnostics.Stopwatch.StartNew();
+                var rows=cache.GetGalleryProjection(tier,cancellationToken:token);
+                return new StartupIndexRead(tier,countSerial,rows,clock.ElapsedMilliseconds);
+            },cancellationToken:_startupIndexCancellation.Token);
+        }
+        catch(OperationCanceledException){return null;}
+        catch(Exception ex)
+        {
+            PCasaDiagnostics.Write("Gallery.StartupIndexPrefetch",ex);
+            return null; // ordinary authoritative read remains the fallback
+        }
+    }
+
     private bool _browseCacheBuilding;
     private bool _folderManagerOpen;
     private bool _folderManagerCommitPending;
@@ -478,6 +503,14 @@ public partial class MainWindow
         imageCount = 0;
         long initialFolderSqlMs = 0, initialConfigurationSqlMs = 0, initialTreeModelMs = 0;
         FolderTreeModel? initialTreeModel = null;
+        // The SQL projection itself is independent of tree order. Use the
+        // existing second foreground read slot, while the folder snapshot is
+        // built. Sorting and publication still use the final actual tree.
+        if(initialProjectionOnly&&!_startupGalleryPublished&&_startupIndexRead is null)
+        {
+            var startupTier=_browseProfileRepository.Get().ChooseForDisplayWidth(_appearance.ThumbnailWidth);
+            _startupIndexRead=ReadStartupIndexAsync(startupTier,_liveFolderCountSerial);
+        }
         await _galleryCatalogReader.ReadAsync(
             token =>
             {
@@ -532,7 +565,7 @@ public partial class MainWindow
         if (initialProjectionOnly)
         {
             LogStartupStage("folder-tree-ready");
-            // Give WPF a render boundary before starting the large index read.
+            // Give WPF a render boundary while the independent index read proceeds.
             await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ContextIdle);
             if (Dispatcher.HasShutdownStarted || _shutdownStarted || _folderRemovalPending) return;
             LogStartupStage("first-folder-tree-frame");
@@ -896,6 +929,19 @@ public partial class MainWindow
             IReadOnlyList<BrowseThumbnailIndexEntry> index = Array.Empty<BrowseThumbnailIndexEntry>();
             try
             {
+                StartupIndexRead? prefetched=null;
+                if(!_startupGalleryPublished&&_startupIndexRead is { } initialRead)
+                {
+                    _startupIndexRead=null;
+                    var candidate=await initialRead;
+                    // Do not publish an older snapshot after explicit user
+                    // navigation, a changed tier or live catalog publication.
+                    if(!fromScanner&&candidate is not null&&candidate.Tier==tier&&
+                        candidate.CountSerial==_liveFolderCountSerial&&
+                        candidate.Rows.Count==imageCount&&_explicitGalleryNavigationVersion==0)
+                        prefetched=candidate;
+                    if(!_browseRefreshRequests.IsCurrent(refresh))return;
+                }
                 await _galleryCatalogReader.ReadAsync(
                     token =>
                     {
@@ -903,10 +949,18 @@ public partial class MainWindow
                         var watch = System.Diagnostics.Stopwatch.StartNew();
                         // The canonical gallery comparer below owns all ordering.
                         // Avoid the redundant SQL sort of every catalog row.
-                        index = _browseCacheRepository.GetGalleryProjection(tier,
-                            cancellationToken: token,
-                            isCurrent: () => _browseRefreshRequests.IsCurrent(refresh));
-                        indexSqlMs = watch.ElapsedMilliseconds;
+                        if(prefetched is not null)
+                        {
+                            index=prefetched.Rows;
+                            indexSqlMs=prefetched.ReadMs;
+                        }
+                        else
+                        {
+                            index = _browseCacheRepository.GetGalleryProjection(tier,
+                                cancellationToken: token,
+                                isCurrent: () => _browseRefreshRequests.IsCurrent(refresh));
+                            indexSqlMs = watch.ElapsedMilliseconds;
+                        }
                         // Keep the canonical sort next to the SQL read.
                         if (readTreeOrder is not null)
                         {
@@ -2300,6 +2354,9 @@ public partial class MainWindow
         _thumbnailSizeCancellation?.Cancel();
         _thumbnailSizeCancellation?.Dispose();
         _browseRefreshRequests.Invalidate();
+        _startupIndexCancellation.Cancel();
+        _startupIndexCancellation.Dispose();
+        _startupIndexRead=null;
         _browseCacheCancellation?.Cancel();
         _browseCacheCancellation?.Dispose();
         StopTagWork();

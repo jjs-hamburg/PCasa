@@ -353,6 +353,44 @@ public partial class MainWindow
         // been detached from the background-cache window field. Its progress
         // still owns the status bar; do not discard those notifications.
         StatusText.Text = presenter.ProgressStatusText;
+        if(IsVisibleTransfer(_visibleManualActiveKey)&&presenter.IsManualPresentationActive&&
+            !presenter.ShowingScanDuringManualWait&&
+            _visibleManualOperations.TryGetValue(_visibleManualActiveKey!,out var operation)&&
+            !string.IsNullOrWhiteSpace(operation.Directory))
+            StatusText.Text+=" · "+operation.Directory;
+    }
+
+    private static bool IsVisibleTransfer(string? key)=>key is not null&&
+        (key.StartsWith("folder:copy:",StringComparison.Ordinal)||
+         key.StartsWith("folder:move:",StringComparison.Ordinal)||
+         key.StartsWith("gallery:file-transfer:",StringComparison.Ordinal));
+
+    // The status bar is a second view of the existing scheduler snapshot.
+    // It owns neither a counter nor a timer, and is independent of the
+    // floating presenter's visibility.
+    private void UpdateStatusTransferProgress(string? key,SchedulerJobSnapshot? snapshot)
+    {
+        if(!IsVisibleTransfer(key))
+        {
+            StatusTransferProgress.Visibility=Visibility.Collapsed;
+            StatusTransferProgress.IsIndeterminate=false;
+            return;
+        }
+        if(snapshot is {State:SchedulerJobState.Canceled or SchedulerJobState.Failed})
+        {
+            StatusTransferProgress.Visibility=Visibility.Collapsed;
+            StatusTransferProgress.IsIndeterminate=false;
+            return;
+        }
+        StatusTransferProgress.Visibility=Visibility.Visible;
+        if(snapshot is null||snapshot.Total<=0||
+            snapshot.State==SchedulerJobState.Queued)
+        {
+            StatusTransferProgress.IsIndeterminate=true;
+            return;
+        }
+        StatusTransferProgress.IsIndeterminate=false;
+        StatusTransferProgress.Value=Math.Clamp(100d*snapshot.Processed/snapshot.Total,0d,100d);
     }
 
     // Keep the original three-argument entry point used by existing
@@ -432,6 +470,7 @@ public partial class MainWindow
         if (!_visibleManualOperations.TryGetValue(key, out var item)) return;
         _visibleManualActiveKey = key;
         var snapshot = _scheduler.Snapshot().LastOrDefault(job => job.Key == key);
+        UpdateStatusTransferProgress(key,snapshot);
         if (snapshot is { State: SchedulerJobState.Queued })
         {
             _visibleManualWindow?.EndManualOperation();
@@ -629,6 +668,8 @@ public partial class MainWindow
                 (_visibleManualWindow?.ShowingScanDuringManualWait == true ||
                  _visibleManualWindow?.IsManualPresentationActive != true) && current.Key == preferred)
                 DisplayManualOperation(current.Key);
+            if(current.Key==_visibleManualActiveKey)
+                UpdateStatusTransferProgress(current.Key,current);
             if (current.State == SchedulerJobState.Queued && current.Key == _visibleManualActiveKey &&
                 !_scheduler.Snapshot().Any(job => _visibleManualOperations.ContainsKey(job.Key) &&
                     (job.State == SchedulerJobState.Running ||
@@ -679,6 +720,7 @@ public partial class MainWindow
 
         _scheduler.ProgressChanged -= VisibleManualProgressChanged;
         _visibleManualActiveKey = null;
+        UpdateStatusTransferProgress(null,null);
         var window = _visibleManualWindow;
         _visibleManualWindow = null;
         window?.EndManualOperation();
@@ -764,8 +806,8 @@ public partial class MainWindow
         _backgroundDebounceTimer?.Stop();
         try
         {
-            BeginVisibleManualOperation(key,
-                move ? "Bilder verschieben" : "Bilder kopieren", requested.Length);
+            BeginVisibleManualOperationForDirectory(key,
+                move ? "Bilder verschieben" : "Bilder kopieren", requested.Length,target);
             var package = BuildDurableGalleryTransferPackage(
                 key, payload, recovered: false);
             var completion=await _scheduler.AdmitDurablePackageAsync(

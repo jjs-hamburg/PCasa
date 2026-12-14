@@ -297,7 +297,7 @@ public partial class MainWindow
             catch(Exception ex){ShowFileActionError(ex);return false;}
         }
         var key = (useMove?"folder:move:":"folder:rename:") + Guid.NewGuid().ToString("N");
-        BeginVisibleManualOperation(key, UiLanguage.T(title), 2);
+        BeginVisibleManualOperationForDirectory(key, UiLanguage.T(title), 0,destination);
         bool completed=false;
         try
         {

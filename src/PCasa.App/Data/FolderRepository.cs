@@ -957,6 +957,38 @@ public sealed class FolderRepository
         return AcceptAutomaticChange(db, null, key, change);
     }
 
+    // Watcher callbacks can outlive their monitoring root, or its old
+    // path after a move. Check the current owner inside the SAME catalog
+    // admission transaction as the queue insert, not against a UI snapshot.
+    public AutomaticChangeJob? TryAcceptWatcherChange(string key,BackgroundFolderChange change)
+    {
+        if(CatalogMediaFormats.IsInternalMetadataStagingPath(change.Path)||
+            FolderTreeCopyService.IsStagingPath(change.Path))return null;
+        using var admission=_database.EnterCatalogWrite();
+        using var db=_database.OpenConnection();
+        using var tx=db.BeginTransaction();
+        using(var owner=db.CreateCommand())
+        {
+            owner.Transaction=tx;
+            owner.CommandText="""
+                SELECT m.local_path FROM monitored_folders m
+                JOIN scheduler_sources s ON s.canonical_path=m.canonical_path
+                WHERE m.id=$id AND s.desired_present=1;
+                """;
+            owner.Parameters.AddWithValue("$id",change.MonitoredFolderId);
+            if(owner.ExecuteScalar() is not string root||
+                !FolderExclusionRules.IsAtOrBelow(change.Path,root))
+            {
+                PCasaDiagnostics.WriteMessage("Automatic.Admission",
+                    $"Decision=RetiredWatcherOwner; RootId={change.MonitoredFolderId}; File={change.Path}");
+                return null;
+            }
+        }
+        var accepted=AcceptAutomaticChange(db,tx,key,change);
+        tx.Commit();
+        return accepted;
+    }
+
     public bool LegacyExifAuditPending(long rootId)
     {
         using var db=_database.OpenConnection();using var cmd=db.CreateCommand();

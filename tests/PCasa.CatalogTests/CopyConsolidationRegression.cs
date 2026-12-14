@@ -72,6 +72,33 @@ internal static class CopyConsolidationRegression
         finally{Directory.Delete(root,true);}
     }
 
+    public static void RetiredWatcherAdmission()
+    {
+        var root=Path.Combine(Path.GetTempPath(),"PCasa-WatcherFence-"+Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var db=new LocalDatabase(Path.Combine(root,"pcasa.db"));
+            db.Initialize();
+            var folders=new FolderRepository(db);
+            var path=Path.Combine(root,"photos");
+            Directory.CreateDirectory(path);
+            folders.Add(path);
+            var owner=folders.GetAll().Single();
+            var change=new BackgroundFolderChange(owner.Id,Path.Combine(path,"test.jpg"),
+                BackgroundFolderChangeKind.ScanFile,false,true);
+            if(folders.TryAcceptWatcherChange("watcher-live",change) is null)
+                throw new Exception("Current watcher owner was rejected.");
+            if(folders.TryAcceptWatcherChange("watcher-other",change with {Path=Path.Combine(root,"other.jpg")}) is not null)
+                throw new Exception("A stale watcher outside its live root was accepted.");
+            folders.Remove(owner.Id);
+            if(folders.TryAcceptWatcherChange("watcher-retired",change) is not null||
+                folders.GetPendingAutomaticChange("watcher-retired") is not null)
+                throw new Exception("A retired watcher recreated a queue entry.");
+        }
+        finally{Directory.Delete(root,true);}
+    }
+
     public static void FailureProjection()=>FailureProjectionAsync().GetAwaiter().GetResult();
 
     private static async Task FailureProjectionAsync()

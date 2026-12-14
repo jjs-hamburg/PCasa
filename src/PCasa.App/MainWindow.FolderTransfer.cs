@@ -264,7 +264,7 @@ public partial class MainWindow
         }
         catch(Exception ex){ShowFileActionError(ex);return false;}
         var key="folder:copy:"+Guid.NewGuid().ToString("N");
-        BeginVisibleManualOperation(key,UiLanguage.T("Ordner kopieren"),1);
+        BeginVisibleManualOperationForDirectory(key,UiLanguage.T("Ordner kopieren"),0,target);
         PCasaDiagnostics.WriteMessage("Folder.CopyRequested",$"Key={key}; Source={source}; Target={target}; MonitorRequested={monitorTarget}");
         bool completed=false;
         var displayedOwner=DisplayedMonitoredRoot(target);

@@ -1384,7 +1384,7 @@ public partial class MainWindow
                 persisted=await ReadOrAcceptAutomaticAsync(()=>
                     Volatile.Read(ref _backgroundMonitorClosing)?null:
                     oldReceipt is null
-                        ?_folderRepository.AcceptAutomaticChange(key,change with {Path=normalized})
+                        ?_folderRepository.TryAcceptWatcherChange(key,change with {Path=normalized})
                         :_folderRepository.GetPendingAutomaticChange(key));
             }
             catch(Exception ex)
@@ -1400,7 +1400,8 @@ public partial class MainWindow
                 // A concurrently acknowledged/deleted receipt must not be
                 // resurrected by an old read. The monitor restores committed
                 // remaining work from SQLite, not from this stale callback.
-                if(!_backgroundMonitorClosing&&!_shutdownStarted&&_backgroundScanSettings?.Enabled==true)
+                if((oldReceipt is not null||persisted is not null||deletionVersion!=_automaticDeletionVersion)&&
+                    !_backgroundMonitorClosing&&!_shutdownStarted&&_backgroundScanSettings?.Enabled==true)
                     RefreshBackgroundMonitor();
                 return;
             }
