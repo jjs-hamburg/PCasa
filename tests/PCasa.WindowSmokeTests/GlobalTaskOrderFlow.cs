@@ -250,12 +250,12 @@ internal static class GlobalTaskOrderFlow
                 group["d"].PriorityOverride!=SchedulerPriority.ManualAction)
                 throw new Exception("Multi-task order lost relative ordering or priority.");
             AssertDefaultP0AndBackgroundSafety(root);
-            AssertManualScanYieldsBeforeGps(root);
+            AssertNewImageScanPrecedesGpsWrite(root);
             AssertOwnedMetadataChangeStaysInItsPackage(root);
             AssertReorderNeverWaitsForNetworkCancellation();
             Console.WriteLine("PASS: GPS accepted before eligibility, visible in TM; " +
                 "free cross-priority up/down and real persisted execution order.");
-            Console.WriteLine("PASS: Default P0 LIFO and background isolation unchanged.");
+            Console.WriteLine("PASS: Default P0 LIFO, new-image priority over GPS and background isolation.");
             return 0;
         }
         catch (Exception ex)
@@ -352,11 +352,10 @@ internal static class GlobalTaskOrderFlow
         }
     }
 
-    // A NAS inventory may be stuck inside non-cancellable SMB I/O. A newly
-    // accepted P0 original-file mutation must begin on its own scheduler
-    // capacity WITHOUT waiting for that inventory's cancellation callback.
-    // Both requests still belong to the same scheduler and durable journal.
-    private static void AssertManualScanYieldsBeforeGps(string parent)
+    // Alpha.177: accepting a GPS intent must remain nonblocking, but its
+    // original-file write is background work. New-image discovery must
+    // keep its higher rank and exclusive ownership until its safe boundary.
+    private static void AssertNewImageScanPrecedesGpsWrite(string parent)
     {
         var database = new LocalDatabase(Path.Combine(parent, "blocked-manual-scan.db"));
         database.Initialize();
@@ -374,20 +373,22 @@ internal static class GlobalTaskOrderFlow
                 (key, _) =>
                 {
                     var pkg = new SchedulerTaskPackage(key);
-                    pkg.AddStep(async _ =>
+                    pkg.AddStep(async token =>
                     {
                         scanEntered.TrySetResult();
                         // Simulates one uninterruptible synchronous SMB call.
                         await releaseScan.Task;
+                        if (token.IsCancellationRequested)
+                            throw new Exception("Background GPS incorrectly preempted the new-image scan.");
                     });
                     return pkg;
                 });
             var scan = engine.EnqueueDurableRecipeAsync(
                 "catalog:scan:regression-blocked-manual-nas",
                 "test-manual-nas-scan-v1", "{}",
-                SchedulerPriority.ManualAction, SchedulerWorkKind.CatalogScan);
+                SchedulerPriority.UserAction, SchedulerWorkKind.CatalogScan);
             AwaitWithPump(() => scanEntered.Task.IsCompleted,
-                "Manual NAS scan did not occupy its execution capacity.");
+                "New-image NAS scan did not occupy its execution capacity.");
             engine.RegisterDurablePackageType("gps-edit-v2", (key, _) =>
             {
                 var pkg = new SchedulerTaskPackage(key);
@@ -403,14 +404,22 @@ internal static class GlobalTaskOrderFlow
                 "gps:edit:regression-blocked-nas", "gps-edit-v2", "{}",
                 SchedulerPriority.ManualAction);
             AwaitWithPump(() => engine.Snapshot().Any(x =>
-                x.Key == "catalog:scan:regression-blocked-manual-nas" &&
-                x.State == SchedulerJobState.YieldRequested),
-                "New GPS P0 did not request a safe yield from the running scan.");
+                x.Key == "gps:edit:regression-blocked-nas" &&
+                x.State == SchedulerJobState.Queued),
+                "GPS intent was not admitted while the scan was blocked.");
+            var gpsSnapshot = engine.Snapshot().Single(x =>
+                x.Key == "gps:edit:regression-blocked-nas");
+            var scanSnapshot = engine.Snapshot().Single(x =>
+                x.Key == "catalog:scan:regression-blocked-manual-nas");
+            if (gpsSnapshot.Priority != SchedulerPriority.Background ||
+                scanSnapshot.Priority != SchedulerPriority.UserAction ||
+                scanSnapshot.State != SchedulerJobState.Running)
+                throw new Exception("New-image scan must outrank background GPS propagation.");
             if (gpsStarted.Task.IsCompleted || scan.IsCompleted)
                 throw new Exception("Two durable jobs executed before the scan released its safe boundary.");
             releaseScan.TrySetResult();
             AwaitWithPump(() => Task.WhenAll(scan, gps).IsCompleted,
-                "Manual NAS scan did not finish after release.");
+                "New-image NAS scan and background GPS did not finish after release.");
             Task.WhenAll(scan, gps).GetAwaiter().GetResult();
             if (!gpsStarted.Task.IsCompleted)
                 throw new Exception("GPS did not run after the scan reached its safe boundary.");
