@@ -945,7 +945,11 @@ public sealed class PCasaScheduler : IAsyncDisposable
                               IsBlockedByInteraction(running) ||
                               (IsCatalogMutation(running) &&
                                preparing.Any(row => AcceptedPrecedes(row, running))) ||
-                              (highest is not null && Precedes(highest, running))))
+                              (highest is not null && Precedes(highest, running)) ||
+                              (running.RemoteOriginalStep &&
+                               Environment.TickCount64 - running.RemoteStepStarted >= 2000 &&
+                               _pending.Any(p => p.FixedLocalOnly && !p.Paused &&
+                                   !IsBlockedByInteraction(p)))))
                             continue;
                         running.YieldRequested = true;
                         SetStateUnsafe(running, SchedulerJobState.YieldRequested);
@@ -1296,7 +1300,8 @@ public sealed class PCasaScheduler : IAsyncDisposable
             // Change rank only AFTER the local intent and cursor are durable.
             // Yield the SAME owner at this exact boundary.
             var rank = DurablePackageRecord.PriorityAt(record.Type, record.Priority, step);
-            if (ChangePhasePriorityAtCheckpoint(record.Key, rank))
+            if (rank != DurablePackageRecord.PriorityAt(record.Type, record.Priority, step - 1) &&
+                ChangePhasePriorityAtCheckpoint(record.Key, rank))
                 throw new OperationCanceledException("Scheduler phase checkpoint");
         };
         package.ShouldYieldAfterStep = () => _gracefulShutdownRequested;
@@ -1473,7 +1478,8 @@ public sealed class PCasaScheduler : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(package);
         return EnqueueAsync(package.Key, priority, package.ExecuteAsync,
             isCurrent: isCurrent, cancellationToken: cancellationToken,
-            workKind: workKind, queueOrder: queueOrder, durableJob: durableJob);
+            workKind: workKind, queueOrder: queueOrder, durableJob: durableJob,
+            fixedLocalScope: package.FixedLocalScope);
     }
 
     // A dismissed read-only projection must leave no queued scheduler work.
@@ -1995,10 +2001,14 @@ public sealed class PCasaScheduler : IAsyncDisposable
         long? queueOrder = null, string? parentKey = null,
         bool durableJob = false, bool sessionWrite = false,
         string? sessionTitle = null, string? sessionPath = null, int sessionTotal = 0,
-        bool resumableSession = false)
+        bool resumableSession = false, string? fixedLocalScope = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(key);
         ArgumentNullException.ThrowIfNull(operation);
+        // Classification is local OS metadata, not a filesystem enumeration.
+        // Do not infer independence from a job name or displayed progress.
+        var fixedLocal = fixedLocalScope is not null &&
+            SourceAvailabilityGate.IsFixedLocalPath(fixedLocalScope);
         Task completion;
         lock (_gate)
         {
@@ -2031,6 +2041,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
                     DurableJob = durableJob,
                     SessionWrite = sessionWrite,
                     ResumableSession = resumableSession,
+                    FixedLocalOnly = fixedLocal,
                     // Ephemeral manual preflight (e.g. GPS eligibility)
                     // must never be buried behind the old durable ledger's
                     // large historical sequence values. Durable ranks remain
@@ -2093,6 +2104,53 @@ public sealed class PCasaScheduler : IAsyncDisposable
                  (a.QueueOrder == b.QueueOrder && a.Id < b.Id)));
     }
 
+    // Keep ownership of a protected remote original while allowing a
+    // strictly independent local operation to finish. No second job identity,
+    // no new queue, no abort/retry of the in-flight native mutation.
+    public IDisposable? EnterRemoteOriginalStep(string path, CancellationToken token)
+    {
+        if (!SourceAvailabilityGate.IsNetworkPath(path)) return null;
+        lock (_gate)
+        {
+            token.ThrowIfCancellationRequested();
+            var owner = _currentPackage.Value;
+            if (owner is null || !owner.DurableJob || !_runningWork.Contains(owner))
+                return null;
+            if (owner.YieldRequested || owner.UserCancellation.IsCancellationRequested)
+                throw new OperationCanceledException();
+            if (owner.RemoteOriginalStep)
+                throw new InvalidOperationException("Nested remote original step.");
+            owner.RemoteOriginalStep = true;
+            owner.RemoteStepStarted = Environment.TickCount64;
+            SignalController();
+            return new RemoteOriginalLease(this, owner);
+        }
+    }
+
+    private sealed class RemoteOriginalLease(PCasaScheduler scheduler, WorkItem owner) : IDisposable
+    {
+        public void Dispose()
+        {
+            lock (scheduler._gate)
+            {
+                owner.RemoteOriginalStep = false;
+                scheduler.SignalController();
+            }
+        }
+    }
+
+    // A single isolated remote owner, and at most one independent local
+    // catalog owner. The old owner must be yielding or explicitly paused.
+    private static bool IsIsolatedRemoteOwner(WorkItem active) =>
+        active.RemoteOriginalStep &&
+        (active.UserCancellation.IsCancellationRequested ||
+         active.YieldRequested && active.YieldSource?.IsCancellationRequested == true);
+
+    private bool CanOverlapIsolatedOriginal(WorkItem candidate, WorkItem active) =>
+        candidate.FixedLocalOnly && IsIsolatedRemoteOwner(active) &&
+        !_runningWork.Any(other => !ReferenceEquals(other, active) &&
+            IsCatalogMutation(other) && !ReferenceEquals(RankOwner(other), RankOwner(candidate)));
+
     private static bool IsIndependentRead(SchedulerWorkKind kind) =>
         kind is SchedulerWorkKind.BrowseRead or SchedulerWorkKind.ThumbnailRead or
             SchedulerWorkKind.ViewerRead or SchedulerWorkKind.CatalogRead or SchedulerWorkKind.FacePreviewRead or
@@ -2138,6 +2196,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
             candidates = candidates.Where(candidate =>
                 !_runningWork.Any(active => IsCatalogMutation(active) &&
                     !ReferenceEquals(RankOwner(active), RankOwner(candidate)) &&
+                    !CanOverlapIsolatedOriginal(candidate, active) &&
                     !(candidate.Kind == SchedulerWorkKind.LocalFaceDecision &&
                       active.Kind is SchedulerWorkKind.Catalog or SchedulerWorkKind.CatalogScan or SchedulerWorkKind.InitialImport)));
         }
@@ -2149,6 +2208,8 @@ public sealed class PCasaScheduler : IAsyncDisposable
             .FirstOrDefault();
         if (candidate is null) return null;
 
+        var independentLocal = candidate.FixedLocalOnly &&
+            _runningWork.Any(active => CanOverlapIsolatedOriginal(candidate, active));
         var childOfRunningPackage = HasRunningParent(candidate);
         var ownedCatalogStep = childOfRunningPackage &&
             _runningWork.Any(active => IsCatalogMutation(active) &&
@@ -2188,6 +2249,9 @@ public sealed class PCasaScheduler : IAsyncDisposable
         if (!childOfRunningPackage &&
             _pending.Any(other => !ReferenceEquals(other, candidate) &&
                 !IsIndependentReadItem(other) && !other.Paused && !IsBlockedByInteraction(other) &&
+                // A higher-ranked remote job cannot start while its protected
+                // owner settles. It must not reserve the independent local slot.
+                !(independentLocal && IsCatalogMutation(other) && !other.FixedLocalOnly) &&
                   Precedes(other, candidate)))
             return null;
         // Manual P0 packages form an actual LIFO interruption stack.
@@ -2199,6 +2263,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
             _runningWork.Any(active =>
                 !IsIndependentReadItem(active) &&
                 RankOwner(active).Priority == SchedulerPriority.ManualAction &&
+                !CanOverlapIsolatedOriginal(candidate, active) &&
                 Precedes(active, candidate)))
             return null;
 
@@ -2206,7 +2271,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
         // rank, not merely a broad P0-versus-background flag. A newer
         // accepted P0 may therefore overtake an older runnable P0.
         if (!childOfRunningPackage && IsCatalogMutation(candidate) &&
-            preparing.Any(row => AcceptedPrecedes(row, candidate)))
+            !independentLocal && preparing.Any(row => AcceptedPrecedes(row, candidate)))
             return null;
 
         // Source preflight retains its existing protection while it is
@@ -2446,6 +2511,11 @@ public sealed class PCasaScheduler : IAsyncDisposable
         public bool DurableJob { get; init; }
         public bool SessionWrite { get; init; }
         public bool ResumableSession { get; init; }
+        public bool FixedLocalOnly { get; init; }
+        // A remote original step owns its file and receipt until it really
+        // settles. Only this explicitly registered scope can be isolated.
+        public bool RemoteOriginalStep { get; set; }
+        public long RemoteStepStarted { get; set; }
         public bool Paused { get; set; }
         public CancellationTokenSource UserCancellation { get; } = new();
         public SchedulerPriority Priority { get; set; } = priority;

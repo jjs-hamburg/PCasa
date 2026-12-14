@@ -1667,7 +1667,8 @@ public partial class MainWindow
                     $"Directory={request.Path}; Receipts={saved.Files.Count}; CheckedPaths={checkedPaths}; Unchanged={unchangedPaths}; Obsolete={obsoletePaths}; OwnWrites={ownWrites}; SatisfiedRepairs={satisfiedRepairs}; MergedNotices={mergedNotices}; Deferred={unavailable}");
                 return Task.CompletedTask;
             },()=>_folderRepository.IsCurrentSourceGeneration(folder.CanonicalPath,generation,true),
-                cancel.Token,workKind:SchedulerWorkKind.CatalogScan,queueOrder:request.QueueOrder);
+                cancel.Token,workKind:SchedulerWorkKind.CatalogScan,queueOrder:request.QueueOrder,
+                fixedLocalScope: folder.IsNetwork ? null : request.Path);
         }
         catch(OperationCanceledException){}
         catch(Exception ex){failed=true;unavailable=true;PCasaDiagnostics.Write("Background.FilePackage",ex);}
@@ -2152,7 +2153,9 @@ public partial class MainWindow
                         scanCancellation.Token,
                         workKind: SchedulerWorkKind.CatalogScan,
                         queueOrder: request.QueueOrder == long.MaxValue
-                            ? null : request.QueueOrder);
+                            ? null : request.QueueOrder,
+                        fixedLocalScope: folder.IsNetwork || request.Kind == BackgroundFolderChangeKind.RescanRoot
+                            ? null : scanPath);
                     if (unavailablePath)
                     {
                         // Keep accepted watcher receipts for the normal

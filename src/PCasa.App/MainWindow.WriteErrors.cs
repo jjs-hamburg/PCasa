@@ -35,6 +35,12 @@ public partial class MainWindow
                 throw new DurablePackageRetryException(
                     "Original-Quelle vorübergehend nicht verfügbar: " +
                     SourceAvailabilityGate.RootOf(path));
+            // Tag/GPS original steps have been audited: their SQLite commits
+            // are short and do not hold admission during native source I/O.
+            // Keep the scope through verification; never detach the file lock.
+            using var remote = !string.IsNullOrWhiteSpace(path) &&
+                kind is (OriginalWriteFailureRepository.Tags or OriginalWriteFailureRepository.Gps)
+                ? _scheduler.EnterRemoteOriginalStep(path, token) : null;
             write();
             // A tag write returning with pending newer revisions is not
             // necessarily a completed intent; do not clear its error then.

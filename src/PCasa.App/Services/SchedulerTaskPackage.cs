@@ -32,6 +32,9 @@ public sealed class SchedulerTaskPackage
     }
 
     public string Key { get; }
+    // Set only by a factory whose entire operation is known to affect a
+    // fixed local directory. Unknown/mixed recipes retain exclusive admission.
+    internal string? FixedLocalScope { get; set; }
     public int CompletedSteps => _nextIndex;
     public int TotalSteps => _steps.Count;
 

@@ -52,6 +52,21 @@ public sealed class SourceAvailabilityGate
             ?? throw new ArgumentException("Source has no filesystem root.", nameof(path));
     }
 
+    // Drive classification is OS-local; it does not open a remote share.
+    public static bool IsNetworkPath(string path)
+    {
+        var root = RootOf(path);
+        return root.StartsWith(@"\\", StringComparison.Ordinal) ||
+            new DriveInfo(root).DriveType == DriveType.Network;
+    }
+
+    public static bool IsFixedLocalPath(string path)
+    {
+        var root = RootOf(path);
+        return !root.StartsWith(@"\\", StringComparison.Ordinal) &&
+            new DriveInfo(root).DriveType == DriveType.Fixed;
+    }
+
     public bool CanAccess(string path, CancellationToken token = default,
         bool force = false)
     {

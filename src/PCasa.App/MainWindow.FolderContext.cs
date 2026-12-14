@@ -262,7 +262,7 @@ public partial class MainWindow
     {
         var request = JsonSerializer.Deserialize<FolderDeleteRecipe>(payload)
             ?? throw new InvalidDataException("Invalid folder deletion recipe.");
-        var package = new SchedulerTaskPackage(key);
+        var package = new SchedulerTaskPackage(key) { FixedLocalScope = request.Path };
         package.AddStep(async token =>
         {
             token.ThrowIfCancellationRequested();

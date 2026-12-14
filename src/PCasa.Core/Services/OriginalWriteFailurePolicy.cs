@@ -36,6 +36,12 @@ internal static class OriginalWriteFailurePolicy
         {
             if(SourceAvailabilityGate.IsTransientNetworkError(error))
             {
+                if (SourceAvailabilityGate.IsNetworkPath(originalPath))
+                    sources.MarkUnavailable(originalPath);
+                return (OriginalWriteDisposition.DeferSource,error);
+            }
+            if (error is TimeoutException && SourceAvailabilityGate.IsNetworkPath(originalPath))
+            {
                 sources.MarkUnavailable(originalPath);
                 return (OriginalWriteDisposition.DeferSource,error);
             }
