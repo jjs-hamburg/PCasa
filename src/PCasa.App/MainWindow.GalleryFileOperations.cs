@@ -332,6 +332,29 @@ public partial class MainWindow
     // window. There is no second progress counter or polling loop.
     private BrowseCacheProgressWindow? _attachedProgressPresenter;
 
+    // A verified transfer completion must be readable even if a watcher
+    // starts scanning at the same instant. This is presentation only: no
+    // additional job, counter, timer or change to scheduler ordering.
+    private string? _recentTransferCompletion;
+    private long _transferCompletionUntil;
+
+    private string? RecentTransferCompletion =>
+        Environment.TickCount64 < _transferCompletionUntil
+            ? _recentTransferCompletion : null;
+
+    private void PublishTransferCompletionStatus(string text)
+    {
+        _recentTransferCompletion = text;
+        _transferCompletionUntil = Environment.TickCount64 + 5000;
+        StatusText.Text = text;
+    }
+
+    private void PublishPassiveStatus(string text)
+    {
+        if (RecentTransferCompletion is null)
+            StatusText.Text = text;
+    }
+
     private void AttachProgressStatus(BrowseCacheProgressWindow presenter)
     {
         if (ReferenceEquals(_attachedProgressPresenter, presenter)) return;
@@ -352,12 +375,18 @@ public partial class MainWindow
         // A manual operation can be displayed in a presenter that has already
         // been detached from the background-cache window field. Its progress
         // still owns the status bar; do not discard those notifications.
-        StatusText.Text = presenter.ProgressStatusText;
-        if(IsVisibleTransfer(_visibleManualActiveKey)&&presenter.IsManualPresentationActive&&
-            !presenter.ShowingScanDuringManualWait&&
+        var text = presenter.ProgressStatusText;
+        bool manual = presenter.IsManualPresentationActive &&
+            !presenter.ShowingScanDuringManualWait && _visibleManualActiveKey is not null;
+        if(IsVisibleTransfer(_visibleManualActiveKey)&&manual&&
             _visibleManualOperations.TryGetValue(_visibleManualActiveKey!,out var operation)&&
             !string.IsNullOrWhiteSpace(operation.Directory))
-            StatusText.Text+=" · "+operation.Directory;
+            text+=" · "+operation.Directory;
+        if (manual)
+            StatusText.Text = RecentTransferCompletion is string completed
+                ? text + " · " + completed : text;
+        else
+            PublishPassiveStatus(text);
     }
 
     private static bool IsVisibleTransfer(string? key)=>key is not null&&
@@ -403,6 +432,8 @@ public partial class MainWindow
         string key, string title, int total, string? directory)
     {
         if (_visibleManualOperations.ContainsKey(key)) return;
+        // A new explicit action may immediately take over the status bar.
+        _transferCompletionUntil = 0;
         if (_visibleManualOperations.Count == 0)
         {
             _visibleManualWindow = AcquireProgressPresenter(_manualProgressOwner);
@@ -849,8 +880,8 @@ public partial class MainWindow
             try
             {
                 EndVisibleManualOperation(key);
-                if(transferCompleted&&!_shutdownStarted&&!Dispatcher.HasShutdownStarted&&_visibleManualOperations.Count==0)
-                    StatusText.Text=UiLanguage.T("Dateiübertragung abgeschlossen: ")+target;
+                if(transferCompleted&&!_shutdownStarted&&!Dispatcher.HasShutdownStarted)
+                    PublishTransferCompletionStatus(UiLanguage.T("Dateiübertragung abgeschlossen: ")+target);
             }
             finally
             {

@@ -2055,10 +2055,10 @@ public partial class MainWindow
                         // authoritative status-bar projection.
                         if (_visibleManualOperations.Count == 0 &&
                             string.IsNullOrWhiteSpace(TagSearchBox?.Text))
-                            StatusText.Text =
+                            PublishPassiveStatus(
                                 $"Hintergrund: {value.Added:N0} neu · {value.Changed:N0} geändert · " +
                                 $"{value.CacheRepaired:N0} Cache-Reparaturen · {value.Unchanged:N0} unverändert" +
-                                (value.Failed > 0 ? $" · {value.Failed:N0} Fehler" : string.Empty);
+                                (value.Failed > 0 ? $" · {value.Failed:N0} Fehler" : string.Empty));
                     });
                     var sourceState = await ReadOrAcceptAutomaticAsync(()=>_folderRepository.GetSourceState(folder.CanonicalPath));
                     if (sourceState is not { DesiredPresent: true })
@@ -2422,7 +2422,7 @@ public partial class MainWindow
                 // SQLite connection to update a cosmetic WPF status label.
                 if (!reviewCompleted && _visibleManualOperations.Count == 0 &&
                     string.IsNullOrWhiteSpace(TagSearchBox?.Text))
-                    StatusText.Text = $"{_lastCatalogImageCount:N0} Bilder";
+                    PublishPassiveStatus($"{_lastCatalogImageCount:N0} Bilder");
             }
         }
         catch (OperationCanceledException)
@@ -2534,7 +2534,7 @@ public partial class MainWindow
             {
                 if (string.IsNullOrWhiteSpace(TagSearchBox?.Text) &&
                     _visibleManualOperations.Count == 0)
-                    StatusText.Text = $"Hintergrund: {missing:N0} Vorschaudaten vorbereiten";
+                    PublishPassiveStatus($"Hintergrund: {missing:N0} Vorschaudaten vorbereiten");
                 activityWindow?.BeginCachePhase(cacheOwner);
                 var currentWindow = activityWindow;
                 var cacheProgress = currentWindow is null ? null

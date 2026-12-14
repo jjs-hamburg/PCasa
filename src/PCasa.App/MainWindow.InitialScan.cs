@@ -240,11 +240,11 @@ public partial class MainWindow
                 // While a queued Tag series shares this presenter, the
                 // dialog itself owns the status-bar text as well.
                 if (!shownWindow.IsManualPresentationActive)
-                    StatusText.Text =
+                    PublishPassiveStatus(
                         $"Ordner einlesen: {folder.LocalPath} · {scan.ImageFilesSeen:N0} geprüft · " +
-                        $"{scan.Added:N0} neu · {scan.Changed:N0} geändert · {scan.Failed:N0} Fehler";
+                        $"{scan.Added:N0} neu · {scan.Changed:N0} geändert · {scan.Failed:N0} Fehler");
             });
-            StatusText.Text = $"Ordner wird eingelesen: {folder.LocalPath}";
+            PublishPassiveStatus($"Ordner wird eingelesen: {folder.LocalPath}");
 
             // A user add overrides old watcher work for exactly this source.
             // The scanner itself owns cache writes and generation-safe commits;
@@ -271,9 +271,10 @@ public partial class MainWindow
                 if (_explorerModeActive)
                     RefreshExplorerIndexedFolders();
             }
-            StatusText.Text = result.Failed == 0
-                ? $"Ordner eingelesen: {folder.LocalPath} · {result.Updated:N0} aktualisiert"
-                : $"Ordner unvollständig: {folder.LocalPath} · {result.Failed:N0} Fehler";
+            if(result.Failed==0)
+                PublishPassiveStatus($"Ordner eingelesen: {folder.LocalPath} · {result.Updated:N0} aktualisiert");
+            else
+                StatusText.Text = $"Ordner unvollständig: {folder.LocalPath} · {result.Failed:N0} Fehler";
         }
         catch (OperationCanceledException)
         {

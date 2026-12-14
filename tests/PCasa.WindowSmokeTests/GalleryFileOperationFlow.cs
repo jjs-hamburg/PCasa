@@ -1424,8 +1424,15 @@ internal static class GalleryFileOperationFlow
                         throw new Exception("Monitored folder copy did not register or preserve the target.");
                     var status=(System.Windows.Controls.TextBlock)mainType.GetField("StatusText",
                         BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public)!.GetValue(window)!;
+                    if(!status.Text.Contains(monitoredTarget,StringComparison.OrdinalIgnoreCase)||
+                        !status.Text.Contains(UiLanguage.T("Ordner kopiert: "),StringComparison.Ordinal))
+                        throw new Exception("Folder copy did not publish its completed target: "+status.Text);
+                    // A concurrent watcher/gallery update must not erase the
+                    // confirmed copy result before the user can read it.
+                    var passiveStatus=mainType.GetMethod("PublishPassiveStatus",privateInstance)!;
+                    passiveStatus.Invoke(window,["123 Bilder"]);
                     if(!status.Text.Contains(monitoredTarget,StringComparison.OrdinalIgnoreCase))
-                        throw new Exception("Folder copy did not publish its completed target.");
+                        throw new Exception("Passive status erased the verified transfer completion.");
                 }
                 finally
                 {

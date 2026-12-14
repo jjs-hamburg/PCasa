@@ -340,8 +340,8 @@ public partial class MainWindow
         finally
         {
             EndVisibleManualOperation(key);
-            if(completed&&!_shutdownStarted&&!Dispatcher.HasShutdownStarted&&_visibleManualOperations.Count==0)
-                StatusText.Text=UiLanguage.T(transfer?"Ordner verschoben: ":"Ordner umbenannt: ")+destination;
+            if(completed&&!_shutdownStarted&&!Dispatcher.HasShutdownStarted)
+                PublishTransferCompletionStatus(UiLanguage.T(transfer?"Ordner verschoben: ":"Ordner umbenannt: ")+destination);
         }
     }
 
@@ -470,7 +470,11 @@ public partial class MainWindow
             if (!_shutdownStarted && !Dispatcher.HasShutdownStarted)
             {
                 EndVisibleManualOperation(key);
-                if(status is not null&&_visibleManualOperations.Count==0)StatusText.Text=status;
+                if(status is not null)
+                {
+                    if(IsVisibleTransfer(key))PublishTransferCompletionStatus(status);
+                    else if(_visibleManualOperations.Count==0)StatusText.Text=status;
+                }
             }
         }
     }

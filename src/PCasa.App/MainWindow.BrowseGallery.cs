@@ -621,7 +621,7 @@ public partial class MainWindow
         if (_manualScanRunning) return;
         if (imageCount == 0)
         {
-            StatusText.Text = UiLanguage.T("0 Bilder");
+            PublishPassiveStatus(UiLanguage.T("0 Bilder"));
             return;
         }
         } // Initial tree and gallery projection already published on startup.
@@ -661,7 +661,7 @@ public partial class MainWindow
             progressWindow.BeginCachePhase(cacheOwner);
             // A queued background task has not started. Show the existing
             // presenter only when real cache-build progress arrives.
-            StatusText.Text = UiLanguage.Format("Vorschaudaten vorgemerkt: {0:N0}", missing);
+            PublishPassiveStatus(UiLanguage.Format("Vorschaudaten vorgemerkt: {0:N0}", missing));
 
             var progress = new Progress<BrowseCacheBuildProgress>(value =>
             {
@@ -710,7 +710,7 @@ public partial class MainWindow
         else
         {
             if (!_isScanning && !_manualScanRunning && _visibleManualWindow is null)
-            StatusText.Text = UiLanguage.Format("{0:N0} Bilder", imageCount);
+            PublishPassiveStatus(UiLanguage.Format("{0:N0} Bilder", imageCount));
         }
     }
 
@@ -931,7 +931,7 @@ public partial class MainWindow
             UpdateComparisonButtons();
             _ = UpdateSidebarContentAsync();
             EmptyPanel.Visibility = _viewerOpen || _peopleWorkspace ? Visibility.Collapsed : Visibility.Visible;
-            StatusText.Text = UiLanguage.T("0 Bilder");
+            PublishPassiveStatus(UiLanguage.T("0 Bilder"));
             RestorePendingGalleryAnchor();
             PublishStartupGalleryOnce();
             return;
@@ -956,7 +956,7 @@ public partial class MainWindow
         if (forceIndexReload || _activeBrowseTier != tier || _browseIndex.Count == 0)
         {
             if (!_isScanning && !_manualScanRunning && _visibleManualWindow is null)
-                StatusText.Text = $"Galerieindex {tier}px laden...";
+                PublishPassiveStatus($"Galerieindex {tier}px laden...");
             IReadOnlyList<BrowseThumbnailIndexEntry> index = Array.Empty<BrowseThumbnailIndexEntry>();
             try
             {
@@ -1191,7 +1191,7 @@ public partial class MainWindow
 
         if (string.IsNullOrWhiteSpace(TagSearchBox.Text) && !DateFilterActive && !AttributeFilterActive)
             if (!_isScanning && !_manualScanRunning && _visibleManualWindow is null)
-            StatusText.Text = UiLanguage.Format("{0:N0} Bilder", imageCount);
+            PublishPassiveStatus(UiLanguage.Format("{0:N0} Bilder", imageCount));
         UpdateGalleryInformation();
     }
 

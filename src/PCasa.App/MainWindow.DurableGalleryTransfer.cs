@@ -439,7 +439,7 @@ public partial class MainWindow
             if(!_shutdownStarted&&!Dispatcher.HasShutdownStarted)
             {
                 EndVisibleManualOperation(key);
-                if(status is not null&&_visibleManualOperations.Count==0)StatusText.Text=status;
+                if(status is not null)PublishTransferCompletionStatus(status);
             }
         }
     }

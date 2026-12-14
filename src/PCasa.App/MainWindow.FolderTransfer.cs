@@ -298,8 +298,8 @@ public partial class MainWindow
             EndVisibleManualOperation(key);
             // EndManualOperation can itself publish presenter text. The
             // confirmed success must be the last status for this operation.
-            if(completed&&!_shutdownStarted&&!Dispatcher.HasShutdownStarted&&_visibleManualOperations.Count==0)
-                StatusText.Text=UiLanguage.T("Ordner kopiert: ")+target;
+            if(completed&&!_shutdownStarted&&!Dispatcher.HasShutdownStarted)
+                PublishTransferCompletionStatus(UiLanguage.T("Ordner kopiert: ")+target);
         }
     }
 
