@@ -55,6 +55,21 @@ public partial class MainWindow
     // A mere Alt+Tab back to PCasa must NOT be treated as editor exit.
     private Process? _panoramaEditorProcess;
 
+    // Same read-only projection as the single external-edit session.
+    // No scheduler lane is occupied while the user or external app works.
+    private SchedulerTaskViewItem? SnapshotExternalBatchTask()
+    {
+        if(_externalBatchReview is not { Busy:false } review)return null;
+        var session=review.Session;
+        var ready=review.Outputs.Length>0&&review.Followup is null;
+        return new SchedulerTaskViewItem("external:batch-session:"+session.Id.ToString("N"),
+            UiLanguage.T(session.IsPanorama?"Panorama erstellen":"Mehrfachbearbeitung"),
+            Path.GetDirectoryName(session.Sources[0])??session.Directory,
+            UiLanguage.T(ready?"Ergebnis bereit":"Warte auf Ergebnis oder Entscheidung"),
+            _panoramaImportRunning?"Läuft":"Wartet",null,(int)SchedulerPriority.ManualAction,
+            long.MinValue,false,false,false,false);
+    }
+
     private async Task StartPanoramaSelectionAsync(long[] imageIds)
     {
         if (RejectFaceFileOperation("Panorama") || imageIds.Length < 2) return;
@@ -260,6 +275,7 @@ public partial class MainWindow
             _panoramaLaunchPending = false;
             if (suspended && _panoramaSession is null)
                 ResumeSchedulerAfterExternalEdit();
+            _scheduler.NotifyTaskViewChanged();
         }
     }
 
@@ -580,6 +596,7 @@ public partial class MainWindow
             !ExternalBatchEditorHasExited())
             return;
         _panoramaImportRunning = true;
+        _scheduler.NotifyTaskViewChanged();
         try
         {
             var clock = Stopwatch.StartNew();
@@ -599,7 +616,11 @@ public partial class MainWindow
             PCasaDiagnostics.WriteMessage("ExternalBatch.Return",
                 $"Session={session.Id}; PreviewMs={clock.ElapsedMilliseconds}; Ready={_externalBatchReview?.PreviewReady}");
         }
-        finally { _panoramaImportRunning = false; }
+        finally
+        {
+            _panoramaImportRunning = false;
+            _scheduler.NotifyTaskViewChanged();
+        }
     }
 
     private async Task TryImportMultipleAsync(PanoramaSession session)
@@ -852,6 +873,7 @@ public partial class MainWindow
         {
             review.Busy = false;
             _panoramaImportRunning = false;
+            _scheduler.NotifyTaskViewChanged();
             if (!Dispatcher.HasShutdownStarted) UpdateEditControls();
         }
     }

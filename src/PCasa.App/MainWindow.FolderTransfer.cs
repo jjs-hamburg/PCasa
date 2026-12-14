@@ -699,6 +699,7 @@ public partial class MainWindow
                 lastPreparationMs=now;
             }
             var owner=Owner(allowLegacyRepair:!request.Started,token:token);
+            using var ownRoot=OriginalFileMutationReceipts.Begin(request.Target);
             Measure("Owner");
             if(!request.Started)
             {
@@ -774,6 +775,8 @@ public partial class MainWindow
                 PersistWriteRecipe(key,request);
             }
             Measure("ManifestAndProjection");
+            var createdRoot=new DirectoryInfo(request.Target);
+            ownRoot.ConfirmDirectory(createdRoot.CreationTimeUtc.Ticks,createdRoot.LastWriteTimeUtc.Ticks);
             _scheduler.ReportProgress(key,"Ordner kopieren",0,request.Entries.Count(entry=>!entry.Directory),request.Target);
             return Task.CompletedTask;
         });
@@ -835,6 +838,11 @@ public partial class MainWindow
                     var confirmed=new FileInfo(destination);
                     ownWrite.Confirm(confirmed.Length,confirmed.LastWriteTimeUtc.Ticks);
                     _scheduler.ReportProgress(key,"Ordner kopieren",++copied,total,destination);
+                }
+                else
+                {
+                    var createdDirectory=new DirectoryInfo(destination);
+                    ownWrite.ConfirmDirectory(createdDirectory.CreationTimeUtc.Ticks,createdDirectory.LastWriteTimeUtc.Ticks);
                 }
             }
             request=request with {Published=true};

@@ -768,6 +768,7 @@ public static class ExternalEditTransaction
                     // A crash after the replace but before cleanup must NOT
                     // produce a second Undo copy of the edited file.
                     beforePublish?.Invoke(session.OriginalPath, Hash(source));
+                    using var ownWrite=OriginalFileMutationReceipts.Begin(session.OriginalPath);
                     if (Hash(session.OriginalPath) != Hash(source))
                     {
                         if (OriginalChanged(session))
@@ -781,6 +782,8 @@ public static class ExternalEditTransaction
                     }
                     if (Hash(session.OriginalPath) != Hash(source))
                         throw new IOException("ExternalEdit: Speichern nicht überprüfbar.");
+                    var confirmed=new FileInfo(session.OriginalPath);
+                    ownWrite.Confirm(confirmed.Length,confirmed.LastWriteTimeUtc.Ticks);
                     Finish(session);
                     return session.OriginalPath;
                 }
@@ -804,6 +807,7 @@ public static class ExternalEditTransaction
                 };
                 if (session.Finalizing is null) WritePending(copying);
                 beforePublish?.Invoke(destination, Hash(source));
+                using var ownCopy=OriginalFileMutationReceipts.Begin(destination);
                 using (SourceFileLocks.Enter(destination, token))
                 {
                     var presence = SourceFilePresence.Probe(destination);
@@ -820,6 +824,8 @@ public static class ExternalEditTransaction
                     }
                     else throw new IOException("ExternalEdit: Kopie besitzt einen anderen Inhalt.");
                 }
+                var confirmedCopy=new FileInfo(destination);
+                ownCopy.Confirm(confirmedCopy.Length,confirmedCopy.LastWriteTimeUtc.Ticks);
                 Finish(session);
                 return destination;
             }

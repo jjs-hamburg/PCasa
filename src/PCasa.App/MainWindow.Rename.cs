@@ -168,6 +168,8 @@ public partial class MainWindow
                 .OrderByDescending(entry => entry.LocalPath.Length)
                 .FirstOrDefault() ?? throw new IOException(
                     "Bild liegt nicht in einem überwachten Ordner.");
+            using var ownSource=OriginalFileMutationReceipts.Begin(source);
+            using var ownTarget=OriginalFileMutationReceipts.Begin(target);
             using var guard = SourceFileLocks.EnterPair(source, target, token);
             var sourcePresence = SourceFilePresence.Probe(source);
             var targetPresence = SourceFilePresence.Probe(target);
@@ -196,6 +198,9 @@ public partial class MainWindow
                 throw new IOException("Datei wurde umbenannt; Katalogaktualisierung ausstehend.");
             new UndoHistoryService(UndoOptions.Load())
                 .RebaseSourcePaths(source, target, subtree: false);
+            ownSource.ConfirmMissing();
+            var renamedFile=new FileInfo(target);
+            ownTarget.Confirm(renamedFile.Length,renamedFile.LastWriteTimeUtc.Ticks);
             _scheduler.ReportProgress(key, UiLanguage.T("Bild umbenennen"), 1, 1, target);
             return Task.CompletedTask;
         });
@@ -358,6 +363,8 @@ public partial class MainWindow
             token.ThrowIfCancellationRequested();
             var source = request.Path;
             var target = request.Destination;
+            using var ownSource=OriginalFileMutationReceipts.Begin(source);
+            using var ownTarget=OriginalFileMutationReceipts.Begin(target);
             var rename = new CatalogRenameService(_database);
             var receipt = rename.PendingRenames().FirstOrDefault(row => row.Id == key);
             var sourcePresence = SourceFilePresence.Probe(source);
@@ -406,6 +413,9 @@ public partial class MainWindow
                 PersistWriteRecipe(key, request);
             }
             else throw new IOException("Ordnerumbenennung nicht eindeutig: "+source+" ("+sourcePresence+") → "+target+" ("+targetPresence+").");
+            ownSource.ConfirmMissing();
+            var renamedDirectory=new DirectoryInfo(target);
+            ownTarget.ConfirmDirectory(renamedDirectory.CreationTimeUtc.Ticks,renamedDirectory.LastWriteTimeUtc.Ticks);
             _scheduler.ReportProgress(key, UiLanguage.T(request.Transfer?"Ordner verschieben":"Ordner umbenennen"), 1, 2, target);
             return Task.CompletedTask;
         });

@@ -303,6 +303,7 @@ public partial class MainWindow
                 }
                 var confirmed=new FileInfo(receipt.Destination);
                 ownTarget.Confirm(confirmed.Length,confirmed.LastWriteTimeUtc.Ticks);
+                ownSource?.ConfirmMissing();
                 _scheduler.ReportProgress(key, phase, ordinal + 1,
                     recipe.Sources.Length, receipt.Destination);
             });

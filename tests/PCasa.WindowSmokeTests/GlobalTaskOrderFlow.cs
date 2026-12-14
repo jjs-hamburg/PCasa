@@ -252,6 +252,8 @@ internal static class GlobalTaskOrderFlow
             AssertDefaultP0AndBackgroundSafety(root);
             AssertNewImageScanPrecedesGpsWrite(root);
             AssertOwnedMetadataChangeStaysInItsPackage(root);
+            AssertCopyOwnsRegistrationImport(root);
+            AssertManualScanDuringExternalEdit();
             AssertReorderNeverWaitsForNetworkCancellation();
             Console.WriteLine("PASS: GPS accepted before eligibility, visible in TM; " +
                 "free cross-priority up/down and real persisted execution order.");
@@ -450,6 +452,57 @@ internal static class GlobalTaskOrderFlow
         File.AppendAllText(path, "external modification");
         if (OriginalFileMutationReceipts.IsOwnedNotification(path))
             throw new Exception("External modification was suppressed as a package step.");
+        using(var removal=OriginalFileMutationReceipts.Begin(path))
+        {
+            File.Delete(path);
+            removal.ConfirmMissing();
+        }
+        if(!OriginalFileMutationReceipts.IsOwnedNotification(path))
+            throw new Exception("Delayed own delete was not acknowledged.");
+        File.WriteAllText(path,"external replacement");
+        if(OriginalFileMutationReceipts.IsOwnedNotification(path))
+            throw new Exception("External replacement was hidden by a deletion receipt.");
+    }
+
+    private static void AssertCopyOwnsRegistrationImport(string root)
+    {
+        var path=Path.Combine(root,"copy-owned-import");
+        Directory.CreateDirectory(path);
+        var db=new LocalDatabase(Path.Combine(root,"copy-owned-import.db"));
+        db.Initialize();
+        var journal=new DurablePackageJournal(db);
+        var folders=new FolderRepository(db);
+        const string key="folder:copy:owned-import-test";
+        journal.Put(key,"folder-copy-v2",System.Text.Json.JsonSerializer.Serialize(new
+        {
+            Target=path,AcknowledgeRegistrationImport=true
+        }),SchedulerPriority.ManualAction,SchedulerWorkKind.Catalog);
+        new FolderManagerSelectionService(db).EnsureMonitoredFolder(path);
+        if(!folders.GetPendingInitialScans().Any(row=>row.LocalPath==path)||
+            folders.GetPendingFirstImportQueue().Any(row=>row.Directory==path))
+            throw new Exception("Copy-owned import marker was lost or duplicated.");
+        journal.SetState(key,"canceled",0);
+        if(!folders.GetPendingFirstImportQueue().Any(row=>row.Directory==path))
+            throw new Exception("Discarded copy stranded the first-import recovery marker.");
+    }
+
+    private static void AssertManualScanDuringExternalEdit()
+    {
+        var engine=new PCasaScheduler();
+        try
+        {
+            using var external=engine.BeginExternalEditInteraction();
+            var scan=engine.EnqueueAsync("test:manual-scan-during-external",SchedulerPriority.ManualAction,
+                _=>Task.CompletedTask,workKind:SchedulerWorkKind.CatalogScan);
+            AwaitWithPump(()=>scan.IsCompleted,"External-edit hold blocked explicit manual scan.");
+            scan.GetAwaiter().GetResult();
+        }
+        finally
+        {
+            var cleanup=Task.Run(async()=>await engine.DisposeAsync());
+            if(!cleanup.Wait(TimeSpan.FromSeconds(5)))
+                throw new TimeoutException("External-edit scheduler cleanup stalled.");
+        }
     }
 
     // Scanner cancellation callbacks may be blocked in native SMB I/O.

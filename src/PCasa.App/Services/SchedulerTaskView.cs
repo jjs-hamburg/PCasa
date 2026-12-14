@@ -62,7 +62,8 @@ public sealed class SchedulerTaskView
     }
 
     public SchedulerTaskViewResult Snapshot(
-        IReadOnlyList<AutomaticScanTask> automaticScans, bool includeCompleted)
+        IReadOnlyList<AutomaticScanTask> automaticScans, bool includeCompleted,
+        SchedulerTaskViewItem? externalBatch = null)
     {
         var snapshots = _scheduler.Snapshot();
         var showCompleted = includeCompleted;
@@ -242,6 +243,7 @@ public sealed class SchedulerTaskView
                         false, false, _canRetryFailed,
                         _canDiscardFailed));
                 }
+                if(externalBatch is not null)rows.Add(externalBatch);
                 // External processes are user interactions, not scheduler workers.
                 // Project the persisted single session read-only so waiting for
                 // Topaz never looks like an idle PCasa; no shadow task is queued.
@@ -274,14 +276,19 @@ public sealed class SchedulerTaskView
                 // only displayed durable packages and a few special jobs,
                 // leaving the external edit invisible while bytes were copied.
                 foreach (var job in latest.Values.Where(job =>
-                    job.Key.StartsWith("external:", StringComparison.Ordinal) &&
+                    (job.Key.StartsWith("external:", StringComparison.Ordinal) ||
+                     job.Key.StartsWith("panorama:stage:", StringComparison.Ordinal)) &&
+                    !rows.Any(row=>row.Key==job.Key) &&
                     !job.Key.StartsWith("external:session:", StringComparison.Ordinal) &&
                     !job.Key.StartsWith("external:cleanup:", StringComparison.Ordinal) &&
                     (job.State is SchedulerJobState.Queued or SchedulerJobState.Running
                         or SchedulerJobState.YieldRequested or SchedulerJobState.Failed ||
                      (showCompleted && job.State == SchedulerJobState.Completed))))
                 {
-                    var label = job.Key.StartsWith("external:stage:", StringComparison.Ordinal)
+                    var label = job.Key.StartsWith("panorama:stage:", StringComparison.Ordinal)
+                        ? "Panorama erstellen"
+                        : job.Key.StartsWith("external:stage:", StringComparison.Ordinal) ||
+                          job.Key.StartsWith("external:multi-stage:", StringComparison.Ordinal)
                         ? "Arbeitskopie erstellen"
                         : job.Key.StartsWith("external:commit:", StringComparison.Ordinal)
                             ? "Externes Ergebnis übernehmen"

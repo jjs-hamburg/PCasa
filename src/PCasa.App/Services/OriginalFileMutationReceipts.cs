@@ -17,6 +17,8 @@ public static class OriginalFileMutationReceipts
         public int Active;
         public long Length;
         public long LastWriteUtcTicks;
+        public bool ConfirmedMissing;
+        public bool ConfirmedDirectory;
         public DateTimeOffset ConfirmedUntil;
     }
 
@@ -127,7 +129,36 @@ public static class OriginalFileMutationReceipts
                 if (!Entries.TryGetValue(_path, out var entry)) return;
                 entry.Length = length;
                 entry.LastWriteUtcTicks = lastWriteUtcTicks;
+                entry.ConfirmedMissing = false;
+                entry.ConfirmedDirectory = false;
                 entry.ConfirmedUntil = DateTimeOffset.UtcNow + EventDeliveryWindow;
+            }
+        }
+
+        // A confirmed removal must not hide a replacement at this path.
+        public void ConfirmMissing()
+        {
+            lock (Gate)
+            {
+                if (_disposed) throw new ObjectDisposedException(nameof(Mutation));
+                if (!Entries.TryGetValue(_path, out var entry)) return;
+                entry.ConfirmedMissing = true;
+                entry.ConfirmedDirectory = false;
+                entry.ConfirmedUntil = DateTimeOffset.UtcNow + EventDeliveryWindow;
+            }
+        }
+
+        public void ConfirmDirectory(long creationTicks,long modifiedTicks)
+        {
+            lock(Gate)
+            {
+                if (_disposed) throw new ObjectDisposedException(nameof(Mutation));
+                if (!Entries.TryGetValue(_path,out var entry))return;
+                entry.ConfirmedMissing=false;
+                entry.ConfirmedDirectory=true;
+                entry.Length=creationTicks;
+                entry.LastWriteUtcTicks=modifiedTicks;
+                entry.ConfirmedUntil=DateTimeOffset.UtcNow+EventDeliveryWindow;
             }
         }
 
@@ -178,6 +209,7 @@ public static class OriginalFileMutationReceipts
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException
                                      or PathTooLongException) { return false; }
         long length, ticks;
+        bool missing,directory;
         lock (Gate)
         {
             if (!Entries.TryGetValue(key, out var entry)) return false;
@@ -189,9 +221,18 @@ public static class OriginalFileMutationReceipts
             }
             length = entry.Length;
             ticks = entry.LastWriteUtcTicks;
+            missing = entry.ConfirmedMissing;
+            directory = entry.ConfirmedDirectory;
         }
         try
         {
+            if(missing)
+                return SourceFilePresence.Probe(key)==FilePresence.ConfirmedMissing;
+            if(directory)
+            {
+                var folder=new DirectoryInfo(key);
+                return folder.Exists&&folder.CreationTimeUtc.Ticks==length&&folder.LastWriteTimeUtc.Ticks==ticks;
+            }
             var info = new FileInfo(key);
             if (!info.Exists || info.Length != length ||
                 info.LastWriteTimeUtc.Ticks != ticks)

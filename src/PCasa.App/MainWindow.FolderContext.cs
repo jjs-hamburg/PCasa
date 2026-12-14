@@ -143,7 +143,8 @@ public partial class MainWindow
                 // A crash may occur after creation but before SQLite commit.
                 // Adopt only the same explicitly requested directory.
             }
-            else Directory.CreateDirectory(destination);
+            using var ownDirectory=OriginalFileMutationReceipts.Begin(destination);
+            if(!Directory.Exists(destination))Directory.CreateDirectory(destination);
             try
             {
                 if(owner is not null)_folderRepository.RegisterCreatedDirectory(owner.Id, destination);
@@ -157,6 +158,8 @@ public partial class MainWindow
                     Directory.Delete(destination);
                 throw;
             }
+            var createdDirectory=new DirectoryInfo(destination);
+            ownDirectory.ConfirmDirectory(createdDirectory.CreationTimeUtc.Ticks,createdDirectory.LastWriteTimeUtc.Ticks);
             _scheduler.ReportProgress(key, "Ordner angelegt", 1, 1, destination);
             return Task.CompletedTask;
         });
@@ -335,6 +338,7 @@ public partial class MainWindow
             // creation stamp allows reconciliation after a process exit.
             if(CatalogRenameService.HasUncommittedMove(_database,path))
                 throw new DurablePackageRetryException("Ein offener Ordnertransfer schützt diesen Ordner.");
+            using var ownDelete=OriginalFileMutationReceipts.Begin(path);
             if (presence == FilePresence.Present)
             {
                 token.ThrowIfCancellationRequested();
@@ -352,6 +356,7 @@ public partial class MainWindow
                     new CatalogRemovalService(_database)
                         .DetachPhysicallyDeletedDirectory(request.FolderId,path,CancellationToken.None);
             }
+            ownDelete.ConfirmMissing();
             await _scheduler.RetireRemovedFolderCopiesAsync(path).ConfigureAwait(false);
             _scheduler.ReportProgress(key, "Datenträgerordner gelöscht", 1, 1, path);
         });

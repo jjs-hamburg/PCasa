@@ -919,6 +919,7 @@ public partial class MainWindow
                 RequireEarlierImageFileOperations(key,path);
                 try
                 {
+                    using var ownDelete=OriginalFileMutationReceipts.Begin(path);
                     using (SourceFileLocks.Enter(path, token))
                     {
                         token.ThrowIfCancellationRequested();
@@ -955,6 +956,7 @@ public partial class MainWindow
                         else throw new InvalidOperationException(
                             "Unklarer oder inzwischen veränderter Dateizustand: " + path);
                     }
+                    ownDelete.ConfirmMissing();
                     succeeded?.Add(id);
                 }
                 catch (Exception ex) when (SourceAvailabilityGate.IsTemporaryFileLock(ex))

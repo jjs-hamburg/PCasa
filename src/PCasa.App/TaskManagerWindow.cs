@@ -25,6 +25,7 @@ public sealed class TaskManagerWindow : Window
     private readonly Func<OriginalWriteFailureRepository.FailedFile, Task>? _retryFailedFile;
     private readonly Func<OriginalWriteFailureRepository.FailedFile, Task>? _discardFailedFile;
     private readonly Func<IReadOnlyList<AutomaticScanTask>>? _automaticScans;
+    private readonly Func<SchedulerTaskViewItem?>? _externalBatch;
     private readonly Func<string, Task<bool>>? _stopAutomaticScan;
     private readonly Func<IReadOnlyCollection<string>,Task<bool>>? _stopFilePackages;
     private readonly Func<string>? _idleScanStatus;
@@ -98,7 +99,8 @@ public sealed class TaskManagerWindow : Window
         Func<string,Task<bool>>? deleteDurableTask = null,
         Func<IReadOnlyCollection<string>,string,IReadOnlyList<SchedulerTaskOrderItem>,Task<bool>>? moveGlobalTasks = null,
         Func<IReadOnlyCollection<string>,Task<bool>>? stopFilePackages=null,
-        Action? showWriteErrors=null)
+        Action? showWriteErrors=null,
+        Func<SchedulerTaskViewItem?>? externalBatch=null)
     {
         _scheduler = scheduler;
         _taskView = scheduler.CreateTaskView(database,
@@ -109,6 +111,7 @@ public sealed class TaskManagerWindow : Window
         _discardFailedFile = discardFailedFile;
         _showWriteErrors = showWriteErrors;
         _automaticScans = automaticScans;
+        _externalBatch=externalBatch;
         _stopAutomaticScan = stopAutomaticScan;
         _stopFilePackages=stopFilePackages;
         _idleScanStatus = idleScanStatus;
@@ -674,8 +677,9 @@ public sealed class TaskManagerWindow : Window
             var automaticScans = _automaticScans?.Invoke() ??
                 Array.Empty<AutomaticScanTask>();
             var showCompleted = _completed.IsChecked == true;
+            var batch=_externalBatch?.Invoke();
             var prepared = await Task.Run(() =>
-                _taskView.Snapshot(automaticScans, showCompleted));
+                _taskView.Snapshot(automaticScans, showCompleted,batch));
             if (!IsLoaded || Dispatcher.HasShutdownStarted) return;
             _all = prepared.Rows;
             _failedRows = prepared.Failed;
