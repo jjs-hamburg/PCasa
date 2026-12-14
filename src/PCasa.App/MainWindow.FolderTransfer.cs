@@ -25,16 +25,14 @@ public partial class MainWindow
     private bool FolderMoveAllowed(string source,string targetParent)
     {
         var from=DisplayedMonitoredRoot(source);
-        var to=DisplayedMonitoredRoot(targetParent);
-        return from is not null&&to is not null&&
-            !string.Equals(FolderExclusionRules.Normalize(source),FolderExclusionRules.Normalize(from.LocalPath),StringComparison.OrdinalIgnoreCase)&&
-            !_dropTargetProjection.Any(entry=>FolderExclusionRules.IsAtOrBelow(entry.Folder.LocalPath,source))&&
-            !FolderExclusionRules.IsExcluded(source,DisplayedExcludedPaths(from.Id),DisplayedIncludedPaths(from.Id));
+        return FolderTransferSourceAllowed(source)&&
+            !_dropTargetProjection.Any(entry=>entry.Folder.Id!=from?.Id&&
+                FolderExclusionRules.IsAtOrBelow(entry.Folder.LocalPath,source));
     }
 
     private bool FolderTransferTargetAllowed(string source,string targetParent,bool move)
         =>!FaceFileOperationsBlocked&&FolderTreeCopyService.CanCopyToParent(source,targetParent)&&
-          (!move||(ValidDragTarget(targetParent)&&FolderMoveAllowed(source,targetParent)));
+          (!move||FolderMoveAllowed(source,targetParent));
 
     internal static DragDropEffects FolderDropEffect(string source,string target,DragDropKeyStates keys)
     {
@@ -187,9 +185,9 @@ public partial class MainWindow
         bool source=path is not null&&!FaceFileOperationsBlocked&&FolderTransferSourceAllowed(path);
         ContextCopyFolderMenuItem.IsEnabled=source;
         var owner=path is not null?DisplayedMonitoredRoot(path):null;
-        ContextCutFolderMenuItem.IsEnabled=source&&owner is not null&&
-            !string.Equals(FolderExclusionRules.Normalize(path!),FolderExclusionRules.Normalize(owner.LocalPath),StringComparison.OrdinalIgnoreCase)&&
-            !_dropTargetProjection.Any(entry=>FolderExclusionRules.IsAtOrBelow(entry.Folder.LocalPath,path!));
+        ContextCutFolderMenuItem.IsEnabled=source&&
+            !_dropTargetProjection.Any(entry=>entry.Folder.Id!=owner?.Id&&
+                FolderExclusionRules.IsAtOrBelow(entry.Folder.LocalPath,path!));
         ContextPasteFolderMenuItem.IsEnabled=path is not null&&ReadFolderClipboard() is { } request&&
             FolderTransferTargetAllowed(request.Path,path,request.Move);
     }
@@ -207,7 +205,7 @@ public partial class MainWindow
         }
         if(!FolderTransferTargetAllowed(source,parent,move))return false;
         var target=Path.Combine(parent,Path.GetFileName(Path.TrimEndingDirectorySeparator(source)));
-        if(move)return await MoveCatalogFolderAsync(source,target,transfer:true);
+        if(move)return await MoveCatalogFolderCoreAsync(source,target,transfer:true,monitorTarget);
         // A new explicit drag of the same source to the same target may
         // retry an unresolved recipe. Do not accumulate identical failed
         // intents, or discard a partial copy that owns physical files.
@@ -305,16 +303,18 @@ public partial class MainWindow
         }
     }
 
-    private void ValidateFolderMoveOnWorker(string key,string source,string target,MonitoredFolder owner)
+    private void ValidateFolderMoveOnWorker(string key,string source,string target,MonitoredFolder? owner,bool extended=false)
     {
         var parent=Path.GetDirectoryName(target)??throw new IOException("Invalid folder destination.");
         var roots=_folderRepository.GetAll();
         var targetOwner=FolderExclusionRules.FindOwner(target,roots);
-        if(targetOwner is null||
-           roots.Any(root=>FolderExclusionRules.IsAtOrBelow(root.LocalPath,source)||FolderExclusionRules.IsAtOrBelow(root.LocalPath,target))||
+        if(!FolderTransferSourceAllowed(source)||FolderTreeCopyService.IsStagingPath(target)||
+           roots.Any(root=>(!extended||root.Id!=owner?.Id)&&FolderExclusionRules.IsAtOrBelow(root.LocalPath,source)||
+                FolderExclusionRules.IsAtOrBelow(root.LocalPath,target))||
            FolderExclusionRules.IsAtOrBelow(target,source)||
-           FolderExclusionRules.IsExcluded(source,_folderRepository.GetExcludedPaths(owner.Id),_folderRepository.GetIncludedPaths(owner.Id))||
-           FolderExclusionRules.IsExcluded(target,_folderRepository.GetExcludedPaths(targetOwner.Id),_folderRepository.GetIncludedPaths(targetOwner.Id)))
+           (!extended&&(owner is null||targetOwner is null||
+                FolderExclusionRules.IsExcluded(source,_folderRepository.GetExcludedPaths(owner.Id),_folderRepository.GetIncludedPaths(owner.Id))||
+                FolderExclusionRules.IsExcluded(target,_folderRepository.GetExcludedPaths(targetOwner.Id),_folderRepository.GetIncludedPaths(targetOwner.Id)))))
             throw new IOException(UiLanguage.T("Ungültiges Ordnerziel."));
         FolderTreeCopyService.RejectLinkedAncestors(source);
         FolderTreeCopyService.RejectLinkedAncestors(parent);
@@ -376,7 +376,10 @@ public partial class MainWindow
     // copy is verified while the source still has its original name.
     private sealed record FolderMoveRecipe(string Source,string Target,
         long? FromRoot=null,long? ToRoot=null,string? CanonicalSource=null,string? CanonicalTarget=null,
-        bool CopyPublished=false,bool CrossVolume=false);
+        bool CopyPublished=false,bool CrossVolume=false,bool? AutoMonitorTarget=null,bool RenameOnly=false,
+        bool KeepSourceRoot=false,bool DetachSource=false,bool MonitorDestination=false,
+        bool SourceWasMonitored=false,long? SourceCreationTicks=null,bool TargetIsNetwork=false,
+        bool RegistrationStarted=false,long? RegisteredTargetId=null);
 
     private SchedulerTaskPackage BuildFolderMovePackage(string key,string payload)
     {
@@ -390,28 +393,64 @@ public partial class MainWindow
             token.ThrowIfCancellationRequested();
             _scheduler.ReportProgress(key,"Ordner verschieben",0,2,source);
             var receipt=rename.PendingRenames().FirstOrDefault(row=>row.Id==key);
+            // A committed move may have removed or relocated its old owner.
+            // Recovery must not require the old source configuration again.
+            if(receipt?.CatalogApplied==true)
+            {
+                _scheduler.ReportProgress(key,"Ordner verschieben",1,2,target);
+                return Task.CompletedTask;
+            }
             var roots=_folderRepository.GetAll();
             var from=FolderExclusionRules.FindOwner(source,roots);
             var to=FolderExclusionRules.FindOwner(target,roots);
-            if(from is null||to is null)throw new IOException("Monitored folder ownership changed.");
+            bool extended=request.AutoMonitorTarget.HasValue;
+            bool Effective(MonitoredFolder? owner,string path)=>owner is not null&&
+                !FolderExclusionRules.IsExcluded(path,_folderRepository.GetExcludedPaths(owner.Id),
+                    _folderRepository.GetIncludedPaths(owner.Id));
+            if(!extended&&(from is null||to is null))throw new IOException("Monitored folder ownership changed.");
             if(receipt is null)
             {
-                ValidateFolderMoveOnWorker(key,source,target,from);
+                ValidateFolderMoveOnWorker(key,source,target,from,extended);
                 if(SourceFilePresence.Probe(source)!=FilePresence.Present||!Directory.Exists(source)||
                    SourceFilePresence.Probe(target)!=FilePresence.ConfirmedMissing||
                    SourceFilePresence.Probe(quarantine)!=FilePresence.ConfirmedMissing)
                     throw new IOException("Folder transfer endpoints are not verified.");
-                request=request with {FromRoot=from.Id,ToRoot=to.Id,
-                    CanonicalSource=FolderScanner.ResolveCanonicalFullPath(from,source),
-                    CanonicalTarget=FolderScanner.ResolveCanonicalFullPath(to,target),
-                    CrossVolume=!string.Equals(Path.GetPathRoot(source),Path.GetPathRoot(target),StringComparison.OrdinalIgnoreCase)};
+                bool sourceMonitored=Effective(from,source);
+                bool targetMonitored=Effective(to,target);
+                bool removable=extended&&!request.RenameOnly&&IsRemovableFolderTarget(target);
+                // Never silently alter an independently configured destination.
+                if(removable&&targetMonitored)
+                    throw new IOException("Removable target is already monitored; remove that monitoring first.");
+                bool monitor=extended?(request.RenameOnly?sourceMonitored:
+                    !removable&&(request.AutoMonitorTarget==true||sourceMonitored||targetMonitored)):true;
+                bool keepRoot=extended&&monitor&&from is not null&&
+                    string.Equals(FolderExclusionRules.Normalize(from.LocalPath),source,StringComparison.OrdinalIgnoreCase);
+                // Included descendants inside an excluded source are real
+                // monitored subtrees, not a physical-only folder.
+                if(extended&&from is not null&&!sourceMonitored&&
+                    _folderRepository.GetIncludedPaths(from.Id).Any(path=>FolderExclusionRules.IsAtOrBelow(path,source)))
+                    throw new IOException("Excluded source contains independently included directories.");
+                var classifiedTarget=PathClassifier.Classify(target);
+                request=request with {FromRoot=from?.Id??0,ToRoot=to?.Id??0,
+                    CanonicalSource=from is null?PathClassifier.Classify(source).CanonicalPath:
+                        FolderScanner.ResolveCanonicalFullPath(from,source),
+                    CanonicalTarget=to is null?classifiedTarget.CanonicalPath:
+                        FolderScanner.ResolveCanonicalFullPath(to,target),
+                    CrossVolume=!string.Equals(Path.GetPathRoot(source),Path.GetPathRoot(target),StringComparison.OrdinalIgnoreCase),
+                    KeepSourceRoot=keepRoot,DetachSource=extended&&from is not null&&(!monitor||!sourceMonitored),
+                    MonitorDestination=monitor,SourceWasMonitored=sourceMonitored,
+                    SourceCreationTicks=extended?Directory.GetCreationTimeUtc(source).Ticks:null,
+                    TargetIsNetwork=classifiedTarget.IsNetwork};
                 if(FolderExclusionRules.IsAtOrBelow(request.CanonicalTarget!,request.CanonicalSource!))
                     throw new IOException("Destination resolves to the same source subtree.");
                 PersistWriteRecipe(key,request);
                 rename.PrepareDirectoryRename(key,source,target,request.CanonicalSource!,request.CanonicalTarget!);
                 receipt=rename.PendingRenames().Single(row=>row.Id==key);
             }
-            if(request.FromRoot!=from.Id||request.ToRoot!=to.Id||
+            if(request.FromRoot!=(from?.Id??0)||
+               (request.ToRoot!=(to?.Id??0)&&
+                   !(extended&&request.RegistrationStarted&&to is not null&&
+                     (request.RegisteredTargetId==to.Id||string.Equals(to.LocalPath,target,StringComparison.OrdinalIgnoreCase))))||
                request.CanonicalSource!=receipt.CanonicalSource||request.CanonicalTarget!=receipt.CanonicalTarget)
                 throw new IOException("Folder transfer ownership changed after preparation.");
             if(!receipt.CatalogApplied)
@@ -459,15 +498,45 @@ public partial class MainWindow
                        SourceFilePresence.Probe(target)==FilePresence.ConfirmedMissing)
                     {
                         token.ThrowIfCancellationRequested();
+                        if(request.SourceCreationTicks is long creation&&Directory.GetCreationTimeUtc(source).Ticks!=creation)
+                            throw new IOException("Move source was replaced.");
+                        FolderTreeCopyService.RejectLinkedAncestors(source);
+                        FolderTreeCopyService.RejectLinkedAncestors(Path.GetDirectoryName(target)!);
                         Directory.Move(source,target);
                     }
                     if(SourceFilePresence.Probe(source)!=FilePresence.ConfirmedMissing||
                        SourceFilePresence.Probe(target)!=FilePresence.Present||!Directory.Exists(target))
                         throw new IOException("Cannot verify the physical folder move.");
+                    if(request.SourceCreationTicks is long creation&&Directory.GetCreationTimeUtc(target).Ticks!=creation)
+                        throw new IOException("Moved directory identity cannot be verified.");
                 }
                 // No token check between the final verified state and its
                 // catalog commit. Recovery retains the same primary keys.
-                rename.RebaseDirectory(source,target,receipt.CanonicalSource,receipt.CanonicalTarget,key,to.Id);
+                if(!extended)
+                    rename.RebaseDirectory(source,target,receipt.CanonicalSource,receipt.CanonicalTarget,key,to!.Id);
+                else
+                {
+                    if(request.MonitorDestination&&!request.KeepSourceRoot&&!Effective(to,target))
+                    {
+                        request=request with {RegistrationStarted=true};PersistWriteRecipe(key,request);
+                        new FolderManagerSelectionService(_database).EnsureMonitoredFolder(target,token);
+                        to=FolderExclusionRules.FindOwner(target,_folderRepository.GetAll());
+                        if(!Effective(to,target))throw new IOException("Destination monitoring registration failed.");
+                        request=request with {RegisteredTargetId=to!.Id};PersistWriteRecipe(key,request);
+                    }
+                    if(request.DetachSource&&from is not null)
+                    {
+                        var removal=new CatalogRemovalService(_database);
+                        if(string.Equals(FolderExclusionRules.Normalize(from.LocalPath),source,StringComparison.OrdinalIgnoreCase))
+                            removal.DetachMonitoredFolder(from.Id,key,source);
+                        else removal.DetachPhysicallyDeletedDirectory(from.Id,source,CancellationToken.None,key);
+                    }
+                    else if(from is null)
+                        rename.MarkPhysicalOnlyMoveApplied(key,source);
+                    else
+                        rename.RebaseDirectory(source,target,receipt.CanonicalSource,receipt.CanonicalTarget,key,
+                            request.KeepSourceRoot?from.Id:to?.Id,request.KeepSourceRoot?request.TargetIsNetwork:null);
+                }
             }
             _scheduler.ReportProgress(key,"Ordner verschieben",1,2,target);
             return Task.CompletedTask;
@@ -491,6 +560,21 @@ public partial class MainWindow
             rename.CompleteDirectoryRename(key);
             _scheduler.ReportProgress(key,"Ordner verschieben",2,2,target);
             return Task.CompletedTask;
+        });
+        // A newly monitored physical-only source has no reusable catalog
+        // IDs. Reconcile only the actual destination, within this identity.
+        package.AddStep(async token=>
+        {
+            if(request.AutoMonitorTarget.HasValue&&request.MonitorDestination&&
+                (!request.SourceWasMonitored||request.RegistrationStarted))
+            {
+                var owner=FolderExclusionRules.FindOwner(target,_folderRepository.GetAll());
+                if(owner is null)throw new IOException("Move target monitoring disappeared.");
+                using var scan=new CompleteFolderScanStep(this,target,null,expectedMonitoredFolderId:owner.Id,
+                    durableScanKey:key);
+                await scan.ExecuteAsync(token);
+                if(scan.Result is {Failed:>0})throw new IOException("Move target reconciliation failed.");
+            }
         });
         return package;
     }

@@ -95,10 +95,11 @@ public sealed class CatalogRenameService(LocalDatabase database)
 
     // The durable move recipe, not the legacy rename startup heuristic,
     // owns both endpoints until its catalog transaction is committed.
-    public static bool HasUncommittedMove(LocalDatabase database,string path)
+    public static bool HasUncommittedMove(LocalDatabase database,string path,string? exceptOperationId=null)
     {
         using var db=database.OpenConnection();using var cmd=db.CreateCommand();
-        cmd.CommandText="SELECT source_path,target_path FROM folder_rename_intents WHERE catalog_applied=0 AND operation_id LIKE 'folder:move:%'";
+        cmd.CommandText="SELECT source_path,target_path FROM folder_rename_intents WHERE catalog_applied=0 AND operation_id LIKE 'folder:move:%' AND ($except IS NULL OR operation_id<>$except)";
+        cmd.Parameters.AddWithValue("$except",(object?)exceptOperationId??DBNull.Value);
         using var rows=cmd.ExecuteReader();
         while(rows.Read())
         {
@@ -211,7 +212,7 @@ public sealed class CatalogRenameService(LocalDatabase database)
 
     public void RebaseDirectory(string sourcePath, string targetPath,
         string canonicalSource, string canonicalTarget,
-        string? operationId = null,long? targetRootId=null)
+        string? operationId = null,long? targetRootId=null,bool? movedRootIsNetwork=null)
     {
         using var admission = database.EnterCatalogWrite(manual:true);
         using var db = database.OpenConnection();
@@ -357,6 +358,13 @@ public sealed class CatalogRenameService(LocalDatabase database)
                 progress.ExecuteNonQuery();
             }
         }
+        if(movedRootIsNetwork is bool network)
+        {
+            using var location=db.CreateCommand();location.Transaction=tx;
+            location.CommandText="UPDATE monitored_folders SET is_network=$network,server_sync_enabled=CASE WHEN $network=1 THEN server_sync_enabled ELSE 0 END WHERE local_path=$target COLLATE NOCASE";
+            location.Parameters.AddWithValue("$network",network?1:0);
+            location.Parameters.AddWithValue("$target",targetPath);location.ExecuteNonQuery();
+        }
         FaceCatalogRepository.FolderPathsChanged(db,tx);
         // Mark the SQLite part complete IN THE SAME transaction as every
         // path rewrite. Recovery can then finish Undo / appearance without
@@ -377,6 +385,21 @@ public sealed class CatalogRenameService(LocalDatabase database)
         // Reuse the same primary keys. Neither image_tags, image_exif,
         // raw_gps_overrides, image thumbnails nor packs need touching.
         tx.Commit();
+    }
+
+    internal static void MarkMoveApplied(SqliteConnection db,SqliteTransaction tx,string key,string source)
+    {
+        using var receipt=db.CreateCommand();receipt.Transaction=tx;
+        receipt.CommandText="UPDATE folder_rename_intents SET catalog_applied=1 WHERE operation_id=$key AND source_path=$source COLLATE NOCASE AND catalog_applied=0";
+        receipt.Parameters.AddWithValue("$key",key);receipt.Parameters.AddWithValue("$source",source);
+        if(receipt.ExecuteNonQuery()!=1)throw new IOException("Folder move receipt missing or changed.");
+    }
+
+    public void MarkPhysicalOnlyMoveApplied(string key,string source)
+    {
+        using var admission=database.EnterCatalogWrite(manual:true);
+        using var db=database.OpenConnection();using var tx=db.BeginTransaction();
+        MarkMoveApplied(db,tx,key,source);tx.Commit();
     }
 
     public static string CanonicalTarget(MonitoredFolder owner,

@@ -127,3 +127,10 @@ Nachprüfung des Abschlusses: direkter und wiederaufgenommener Ordnertransfer pr
 - Physical folder deletion admits an explicit zero-owner durable recipe, with live owner/nested-root checks, root/staging protection, linked-ancestor and tree validation, creation-stamp fencing, confirmed absence and completed-journal status. Positive-owner legacy recipes retain their meaning. Added a durable physical-only deletion smoke case.
 - Shared verified file copy reads destination attributes once before stamping. Preparation timing separates owner lookup, target presence, catalog collision, journal, filesystem ancestor checks, ownership/presence, exclusive directory creation, ownership marker, monitoring and manifest/projection. No safety probes are removed on the basis of network timings alone.
 - Remaining stage 1: unify higher-level transfer protocols and extend physical move/rename/create; reconcile transfer-owned watcher notices without losing external edits; startup first-frame analysis. Thumbnail storage remains unchanged.
+
+
+### Alpha.175 — folder filesystem mutations and transfer modes
+
+- Alpha.174 failure: missing English localization for the drive/share root deletion guard. Its new durable deletion test passed.
+- Physical create and rename, physical and monitored directory moves share durable scheduler admission; new move modes preserve catalog identities by transactional rebase when still monitored, or atomically acknowledge source detach if monitoring ends. Existing move/rename recipes retain their recovery semantics. New move requests refuse ambiguous nested independent roots, existing target catalog collisions and already monitored removable destinations.
+- Defer CardDAV startup until the first gallery frame. More first-frame optimization requires measured projection phases.

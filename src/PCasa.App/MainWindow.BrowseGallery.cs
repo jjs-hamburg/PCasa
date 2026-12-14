@@ -1119,6 +1119,7 @@ public partial class MainWindow
             _startupGalleryPresented = true;
             LogStartupStage("first-gallery-frame");
             BrowseSurface.DeferViewportPageRequests(false);
+            StartCardDavSchedule();
             BeginDeferredBackgroundMonitoring();
         }), DispatcherPriority.ContextIdle);
     }

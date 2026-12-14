@@ -1262,7 +1262,7 @@ internal static class GalleryFileOperationFlow
                 var allowed=typeof(PCasa.App.MainWindow).GetMethod(
                     "FolderTransferTargetAllowed",BindingFlags.NonPublic|BindingFlags.Instance)!;
                 if(!(bool)allowed.Invoke(window,[physicalSource,outside,false])!||
-                    (bool)allowed.Invoke(window,[physicalSource,outside,true])!||
+                    !(bool)allowed.Invoke(window,[physicalSource,outside,true])!||
                     (bool)allowed.Invoke(window,[physicalSource,physicalSource,false])!||
                     !FolderTreeCopyService.CanCopyToParent(physicalSource,Path.GetPathRoot(outside)!))
                     throw new Exception("Folder-copy destination policy is still tied to monitored roots.");
@@ -1299,6 +1299,20 @@ internal static class GalleryFileOperationFlow
                     DurablePackageJournal.OpenExisting(db).CompletedPayload(deleteKey) is null)
                     throw new Exception("Unmonitored physical deletion did not complete independently of the catalog.");
                 Console.WriteLine("PASS: Durable physical-only directory deletion.");
+                // The same move recipe handles an entirely physical source
+                // and destination; no registration is requested.
+                var physicalMove=Path.Combine(outside,"physical-move-source");
+                var moveParent=Path.Combine(outside,"physical-move-parent");
+                Directory.CreateDirectory(physicalMove);
+                Directory.CreateDirectory(moveParent);
+                File.WriteAllText(Path.Combine(physicalMove,"note.txt"),"move fixture");
+                var moving=(Task<bool>)core.Invoke(window,[physicalMove,moveParent,true,false])!;
+                Until(window,()=>moving.IsCompleted,"Physical folder move never completed.");
+                var moved=Path.Combine(moveParent,"physical-move-source");
+                if(!moving.GetAwaiter().GetResult()||Directory.Exists(physicalMove)||
+                    File.ReadAllText(Path.Combine(moved,"note.txt"))!="move fixture"||CountInRoot(db,outside)!=0)
+                    throw new Exception("Unmonitored folder move did not retain bytes or changed the catalog.");
+                Console.WriteLine("PASS: Physical-only folder move.");
                 // A monitored source remains monitored even in Explorer mode.
                 // Inspect the actual source-view policy without starting an
                 // unrelated Explorer enumeration in this test fixture.

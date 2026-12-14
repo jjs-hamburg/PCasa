@@ -218,7 +218,10 @@ public partial class MainWindow
         await MoveCatalogFolderAsync(source,destination,transfer:false);
     }
 
-    private async Task<bool> MoveCatalogFolderAsync(string source,string destination,bool transfer)
+    private Task<bool> MoveCatalogFolderAsync(string source,string destination,bool transfer)
+        =>MoveCatalogFolderCoreAsync(source,destination,transfer,FolderCopyMonitoringRequested(source));
+
+    private async Task<bool> MoveCatalogFolderCoreAsync(string source,string destination,bool transfer,bool monitorTarget)
     {
         if(RejectFaceFileOperation("RenameFolderAfterDialog",source))return false;
         string title=transfer?"Ordner verschieben":"Ordner umbenennen";
@@ -227,11 +230,12 @@ public partial class MainWindow
         _backgroundCurrentScanCancellation?.Cancel();
         _activeScanCancellation?.Cancel();
         _backgroundDebounceTimer?.Stop();
-        if(!transfer&&_explorerModeActive)HideExplorerFolders();
+        bool physicalRename=!transfer&&DisplayedMonitoredRoot(source) is null;
+        if(!transfer&&!physicalRename&&_explorerModeActive)HideExplorerFolders();
         // Keep Explorer active for the explicitly requested tree transfer.
         source=FolderExclusionRules.Normalize(source);
         destination=FolderExclusionRules.Normalize(destination);
-        if(!transfer)
+        if(!transfer&&!physicalRename)
         {
             // A second click must resume a prepared rename rather than
             // produce another durable identity for the same endpoints.
@@ -271,14 +275,35 @@ public partial class MainWindow
             }
             catch(Exception ex){ShowFileActionError(ex);return false;}
         }
-        var key = (transfer?"folder:move:":"folder:rename:") + Guid.NewGuid().ToString("N");
+        // New physical renames and all moves use the same persistent move
+        // strategy. Legacy monitored renames retain their recovery protocol.
+        bool useMove=transfer||physicalRename;
+        if(useMove)
+        {
+            try
+            {
+                var pending=await Task.Run(()=>DurablePackageJournal.OpenExisting(_database).Pending()
+                    .Where(row=>row.Type=="folder-move-v1")
+                    .FirstOrDefault(row=>JsonSerializer.Deserialize<FolderMoveRecipe>(row.Payload) is { } prior&&
+                        string.Equals(prior.Source,source,StringComparison.OrdinalIgnoreCase)&&
+                        string.Equals(prior.Target,destination,StringComparison.OrdinalIgnoreCase)));
+                if(pending is not null)
+                {
+                    if(pending.State=="deferred")await Task.Run(()=>_scheduler.RetryDurableTask(pending.Key));
+                    else if(pending.State=="paused")await Task.Run(()=>_scheduler.ResumeDurableTask(pending.Key));
+                    return false;
+                }
+            }
+            catch(Exception ex){ShowFileActionError(ex);return false;}
+        }
+        var key = (useMove?"folder:move:":"folder:rename:") + Guid.NewGuid().ToString("N");
         BeginVisibleManualOperation(key, UiLanguage.T(title), 2);
         bool completed=false;
         try
         {
-            var completion=transfer
+            var completion=useMove
                 ?await _scheduler.AdmitDurableRecipeAsync(key,"folder-move-v1",
-                    JsonSerializer.Serialize(new FolderMoveRecipe(source,destination)),SchedulerPriority.ManualAction)
+                    JsonSerializer.Serialize(new FolderMoveRecipe(source,destination,AutoMonitorTarget:monitorTarget,RenameOnly:physicalRename)),SchedulerPriority.ManualAction)
                 :await _scheduler.AdmitDurableRecipeAsync(key,"folder-rename-v1",
                     JsonSerializer.Serialize(new FolderRenameRecipe(source,destination)),SchedulerPriority.ManualAction);
             await completion;
@@ -306,6 +331,7 @@ public partial class MainWindow
             await RefreshFolderTreeAfterMutationAsync();
             RefreshBackgroundMonitor();
             _ = RefreshRestoreBadgesAsync();
+            if(_explorerModeActive)PublishPhysicalCopyRoot(destination);
             completed=true;
             return true;
         }

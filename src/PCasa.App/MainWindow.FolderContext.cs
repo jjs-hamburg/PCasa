@@ -35,12 +35,7 @@ public partial class MainWindow
         if(RejectFaceFileOperation("CreateFolder"))return;
         var selected = FoldersTree.SelectedItem as TreeViewItem;
         if (selected?.Tag is not FolderTreeTag tag) return;
-        if (!ValidDragTarget(tag.FullPath))
-        {
-            PcasaDialog.Show(this, UiLanguage.T("Der Zielordner wird nicht überwacht."), "PCasa",
-                MessageBoxButton.OK, MessageBoxImage.Warning);
-            return;
-        }
+        if (FolderTreeCopyService.IsStagingPath(tag.FullPath)) return;
 
         var dialog = new Window
         {
@@ -75,7 +70,10 @@ public partial class MainWindow
         var key = $"folder:create:{Guid.NewGuid():N}";
         // Publish the user's request immediately, before SMB/SQLite work.
         // The scheduler remains the sole authority for physical creation.
-        var pendingAdded = _createdEmptyFolderPaths.Add(destination);
+        var parentOwner=DisplayedMonitoredRoot(tag.FullPath);
+        var monitored=parentOwner is not null&&!FolderExclusionRules.IsExcluded(destination,
+            DisplayedExcludedPaths(parentOwner.Id),DisplayedIncludedPaths(parentOwner.Id));
+        var pendingAdded = monitored && _createdEmptyFolderPaths.Add(destination);
         if (FindFolderTreeItemByPath(FoldersTree, destination) is null)
         {
             var item = new TreeViewItem
@@ -93,13 +91,17 @@ public partial class MainWindow
         try
         {
             await CreateGallerySubfolderAsync(destination, key);
+            if(await Task.Run(()=>DurablePackageJournal.OpenExisting(_database).CompletedPayload(key)) is null)return;
+            if(!monitored)PublishPhysicalCopyRoot(destination);
+            EndVisibleManualOperation(key);
             StatusText.Text = UiLanguage.T("Unterordner angelegt: ") + destination;
         }
         catch (Exception ex)
         {
-            if (pendingAdded)
+            if (pendingAdded || !monitored)
             {
                 _createdEmptyFolderPaths.Remove(destination);
+                RemoveVisualFolderNode(FoldersTree,destination);
                 // Rebuild only the cached tree projection: no SQLite/NAS
                 // reads on the dispatcher; rollback the optimistic node.
                 RefreshFolderTree(preserveGalleryAnchor: true);
@@ -128,7 +130,8 @@ public partial class MainWindow
             token.ThrowIfCancellationRequested();
             _scheduler.ReportProgress(key, "Ordner auf Datenträger anlegen", 0, 1,
                 destination);
-            var owner = ResolveFolderCreationOwner(destination,null,allowLegacyRepair:true,token:token);
+            var owner = ResolveFolderTargetOwner(destination,null,allowLegacyRepair:true,token:token,allowUnmonitored:true);
+            FolderTreeCopyService.RejectLinkedAncestors(Path.GetDirectoryName(destination)!);
             if (File.Exists(destination))
                 throw new IOException("Eine Datei mit diesem Namen existiert.");
             if (Directory.Exists(destination))
@@ -141,7 +144,7 @@ public partial class MainWindow
             else Directory.CreateDirectory(destination);
             try
             {
-                _folderRepository.RegisterCreatedDirectory(owner.Id, destination);
+                if(owner is not null)_folderRepository.RegisterCreatedDirectory(owner.Id, destination);
             }
             catch
             {
@@ -564,8 +567,8 @@ public partial class MainWindow
                 DisplayedExcludedPaths(root.Id), DisplayedIncludedPaths(root.Id));
         add.Visibility = covered ? Visibility.Collapsed : Visibility.Visible;
         remove.Visibility = covered ? Visibility.Visible : Visibility.Collapsed;
-        rename.Visibility = covered ? Visibility.Visible : Visibility.Collapsed;
-        if (covered)
+        rename.Visibility = FolderTransferSourceAllowed(tag.FullPath) ? Visibility.Visible : Visibility.Collapsed;
+        if (rename.Visibility==Visibility.Visible)
             _ = EnableFolderRenameIfAvailableAsync(menu, rename, tag.FullPath);
     }
 }

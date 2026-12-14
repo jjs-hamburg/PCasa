@@ -133,7 +133,8 @@ public partial class MainWindow : Window
         _folderScanner = new FolderScanner(_imageCatalog, thumbnailMedia, _folderRepository,
             facePipeline:null);
         InitializeAppearance();
-        Loaded+=(_,_)=>StartCardDavSchedule();
+        // CardDAV is independent of the local first gallery frame.
+        // Start it after that frame, not during the initial SQLite projection.
         foreach (var recovered in renameRecovery.Applied)
         {
             try

@@ -46,13 +46,13 @@ public sealed class CatalogRemovalService
     // longer a folder-manager decision. Fence stale scans and remove its
     // path-scoped state in the SAME transaction as catalog removal.
     public void DetachPhysicallyDeletedDirectory(long monitoredFolderId,string path,
-        CancellationToken token=default)
+        CancellationToken token=default,string? moveOperationId=null)
     {
         var normalized=FolderExclusionRules.Normalize(path);
         if(SourceFilePresence.Probe(normalized)!=FilePresence.ConfirmedMissing)
             throw new IOException("Der gelöschte Ordner ist nicht sicher abwesend: "+normalized);
         Remove(monitoredFolderId,normalized,normalized+Path.DirectorySeparatorChar,false,null,
-            cancellationToken:token,deferCleanup:true,physicalDeletion:true);
+            cancellationToken:token,deferCleanup:true,physicalDeletion:true,moveOperationId:moveOperationId);
     }
 
     // Only called for an explicit new folder creation/copy. A legacy delete
@@ -136,8 +136,11 @@ public sealed class CatalogRemovalService
     // copy multi-gigabyte thumbnail packs while the user waits for its removal.
     // Foreign-key cascades remove all image, tag, job and thumbnail-index rows.
     // Actual disk reclamation is persisted and runs only when PCasa is idle.
-    public void DetachMonitoredFolder(long monitoredFolderId)
+    public void DetachMonitoredFolder(long monitoredFolderId,string? moveOperationId=null,string? movedSource=null)
     {
+        if(moveOperationId is not null&&(movedSource is null||
+            SourceFilePresence.Probe(movedSource)!=FilePresence.ConfirmedMissing))
+            throw new IOException("Moved monitored root is not confirmed absent.");
         lock (CacheLock)
         {
             using var admission = _database.EnterCatalogWrite(manual:true);
@@ -150,7 +153,10 @@ public sealed class CatalogRemovalService
                 guard.Transaction=transaction;
                 guard.CommandText="SELECT local_path FROM monitored_folders WHERE id=$id";
                 guard.Parameters.AddWithValue("$id",monitoredFolderId);
-                if(guard.ExecuteScalar() is string path&&CatalogRenameService.HasUncommittedMove(_database,path))
+                var path=guard.ExecuteScalar() as string;
+                if(moveOperationId is not null&&!string.Equals(path,movedSource,StringComparison.OrdinalIgnoreCase))
+                    throw new IOException("Move source monitoring changed.");
+                if(path is not null&&CatalogRenameService.HasUncommittedMove(_database,path,moveOperationId))
                     throw new InvalidOperationException("A pending folder transfer protects this monitored root.");
             }
             // Advance the persistent source generation in the same transaction
@@ -186,6 +192,7 @@ public sealed class CatalogRemovalService
                     "UPDATE cache_maintenance SET cleanup_pending = 1, request_generation = request_generation + 1 WHERE id = 1;";
                 schedule.ExecuteNonQuery();
             }
+            if(moveOperationId is not null)CatalogRenameService.MarkMoveApplied(connection,transaction,moveOperationId,movedSource!);
             transaction.Commit();
         }
     }
@@ -335,9 +342,9 @@ public sealed class CatalogRemovalService
         bool deferCleanup = false, string? requireExcludedPath = null,
         string? sourceCanonicalPath = null, long? expectedGeneration = null,
         long? expectedScanEpoch = null, bool pathsAreMissing = false,
-        bool physicalDeletion=false,bool legacyDeletionOnly=false)
+        bool physicalDeletion=false,bool legacyDeletionOnly=false,string? moveOperationId=null)
     {
-        if(!removeRoot&&CatalogRenameService.HasUncommittedMove(_database,path))
+        if(!removeRoot&&CatalogRenameService.HasUncommittedMove(_database,path,moveOperationId))
             throw new DurablePackageRetryException("Pending folder transfer protects catalog identities.");
         // A complete scan may have observed hundreds of thousands of paths.
         // Filling this connection-local TEMP table is preparation, not a
@@ -596,6 +603,7 @@ public sealed class CatalogRemovalService
                 // uncommitted transaction must roll back instead of pruning
                 // a catalog after its scan was interrupted.
                 cancellationToken.ThrowIfCancellationRequested();
+                if(moveOperationId is not null)CatalogRenameService.MarkMoveApplied(connection,transaction,moveOperationId,path);
                 transaction.Commit();
             }
 
