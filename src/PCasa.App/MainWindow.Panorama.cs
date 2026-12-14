@@ -221,7 +221,7 @@ public partial class MainWindow
                                 total > 0 ? (int)(100.0 * completed / total) : 100,
                                 100, inputs[0].Path), isPanorama,
                             workspaceRoot: program.ExchangeDirectory);
-                    }, workKind: SchedulerWorkKind.Catalog);
+                    }, workKind: SchedulerWorkKind.ExternalStaging);
             }
             finally { EndVisibleManualOperation(key); }
 
@@ -468,7 +468,7 @@ public partial class MainWindow
                     return (Base: stamp, Followup: (PanoramaSession?)null,
                         Input: (BatchResultInput?)null, Error: (Exception?)ex);
                 }
-            }, workKind: SchedulerWorkKind.Catalog);
+            }, workKind: SchedulerWorkKind.ExternalStaging);
             review.PreviewInput = prepared.Base;
             review.Outputs = [new ExternalBatchOutput(0, prepared.Base.Path)];
             if (_viewerImageInfo is { } info) _viewerImageInfo = info with { LocalPath = prepared.Base.Path };

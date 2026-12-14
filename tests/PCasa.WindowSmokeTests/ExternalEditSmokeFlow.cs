@@ -30,6 +30,7 @@ internal static class ExternalEditSmokeFlow
                 DateTimeKind.Utc);
             File.SetCreationTimeUtc(photo, originalCreation);
             var original = File.ReadAllBytes(photo);
+            VerifyIndependentStaging(root, photo, original);
 
             // Windows ReplaceFile may return ERROR_UNABLE_TO_REMOVE_REPLACED
             // while a short-lived image reader lacks FILE_SHARE_DELETE.
@@ -918,6 +919,85 @@ internal static class ExternalEditSmokeFlow
         {
             try { Directory.Delete(root, recursive: true); }
             catch (IOException) { }
+        }
+    }
+
+    private static void VerifyIndependentStaging(string root, string photo, byte[] original)
+    {
+        // RAW staging is byte-for-byte; no decoder or external EXE is needed.
+        var raw = Path.Combine(root, "independent.arw");
+        File.WriteAllBytes(raw, [1, 2, 3, 4, 5]);
+        var blocked = Path.Combine(root, "blocked.jpg");
+        // SourceFileLocks deliberately uses bounded stripes. Exercise unrelated
+        // locks, not a random hash-stripe collision.
+        while (ReferenceEquals(SourceFileLocks.ForPath(blocked), SourceFileLocks.ForPath(photo)) ||
+               ReferenceEquals(SourceFileLocks.ForPath(blocked), SourceFileLocks.ForPath(raw)))
+            blocked = Path.Combine(root, Guid.NewGuid().ToString("N") + ".jpg");
+        File.WriteAllBytes(blocked, original);
+
+        var scheduler = new PCasaScheduler();
+        using var ownerEntered = new ManualResetEventSlim(false);
+        using var releaseOwner = new ManualResetEventSlim(false);
+        using var sameStageEntered = new ManualResetEventSlim(false);
+        try
+        {
+            var owner = scheduler.EnqueueAsync("test:blocked-metadata",
+                SchedulerPriority.Background, token =>
+                {
+                    using var source = SourceFileLocks.Enter(blocked, token);
+                    ownerEntered.Set();
+                    // Simulate native SMB/ExifTool I/O that cannot yield yet.
+                    if (!releaseOwner.Wait(TimeSpan.FromSeconds(30)))
+                        throw new TimeoutException("Test metadata owner was not released.");
+                    return Task.CompletedTask;
+                }, workKind: SchedulerWorkKind.Catalog);
+            if (!ownerEntered.Wait(TimeSpan.FromSeconds(5)))
+                throw new TimeoutException("Test metadata owner did not enter.");
+            using var interaction = scheduler.BeginExternalEditInteraction();
+            var single = scheduler.RunAsync("external:stage:test-single",
+                SchedulerPriority.ManualAction,
+                token => ExternalEditTransaction.Begin(photo, token),
+                workKind: SchedulerWorkKind.ExternalStaging)
+                .WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+            if (owner.IsCompleted || !File.ReadAllBytes(single.BackupPath).SequenceEqual(original))
+                throw new Exception("Single external staging did not overlap the unrelated catalog owner.");
+            ExternalEditTransaction.Commit(single, null, ExternalEditDecision.Cancel);
+
+            var batch = scheduler.RunAsync("external:multi-stage:test-raw",
+                SchedulerPriority.ManualAction,
+                token => PanoramaTransaction.Begin([(1L, raw)], [], null, null,
+                    token, isPanorama: false),
+                workKind: SchedulerWorkKind.ExternalStaging)
+                .WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+            try
+            {
+                if (owner.IsCompleted ||
+                    !File.ReadAllBytes(batch.Inputs[0]).SequenceEqual(File.ReadAllBytes(raw)))
+                    throw new Exception("RAW staging did not overlap the unrelated catalog owner.");
+            }
+            finally { PanoramaTransaction.Cleanup(batch); }
+
+            var same = scheduler.RunAsync("external:stage:test-same-source",
+                SchedulerPriority.ManualAction, token =>
+                {
+                    sameStageEntered.Set();
+                    return ExternalEditTransaction.Begin(blocked, token);
+                }, workKind: SchedulerWorkKind.ExternalStaging);
+            if (!sameStageEntered.Wait(TimeSpan.FromSeconds(5)))
+                throw new TimeoutException("Same-source staging was not independently dispatched.");
+            if (same.Wait(TimeSpan.FromMilliseconds(200)))
+                throw new Exception("External staging bypassed the original-file lock.");
+            releaseOwner.Set();
+            var session = same.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+            ExternalEditTransaction.Commit(session, null, ExternalEditDecision.Cancel);
+            if (!File.ReadAllBytes(blocked).SequenceEqual(original))
+                throw new Exception("Staging modified the original.");
+            Console.WriteLine("PASS: single and RAW staging bypass unrelated catalog work, not the source lock.");
+        }
+        finally
+        {
+            releaseOwner.Set();
+            scheduler.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult();
         }
     }
 

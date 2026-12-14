@@ -383,7 +383,7 @@ public partial class MainWindow
                             UiLanguage.T("Lokale Arbeitskopie erstellen …"),
                             total <= 0 ? 100 : (int)(completed * 100 / total),
                             100, source), editor.ExchangeDirectory, steps);
-                    }, workKind: SchedulerWorkKind.Catalog);
+                    }, workKind: SchedulerWorkKind.ExternalStaging);
             }
             finally { EndVisibleManualOperation(stageKey); }
             if (stageClock.ElapsedMilliseconds >= 1000)

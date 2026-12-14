@@ -9,7 +9,7 @@ namespace PCasa.App.Services;
 // Persisted acceptance rank and execution phase are distinct.
 public enum SchedulerPriority { ManualAction = 0, Interactive = 1, UserAction = 2, Background = 3, Idle = 4 }
 public enum SchedulerJobState { Queued, Running, YieldRequested, Completed, Canceled, Failed }
-public enum SchedulerWorkKind { Catalog, CatalogScan, CatalogRead, ViewerRead, ThumbnailRead, SourceProbe, InitialImport, DatabaseBackup, BrowseRead, FacePreviewRead, MonitorProbe, LocalFaceDecision }
+public enum SchedulerWorkKind { Catalog, CatalogScan, CatalogRead, ViewerRead, ThumbnailRead, SourceProbe, InitialImport, DatabaseBackup, BrowseRead, FacePreviewRead, MonitorProbe, LocalFaceDecision, ExternalStaging }
 
 public sealed record SchedulerJobSnapshot(
     long Id, string Key, SchedulerPriority Priority, SchedulerJobState State,
@@ -50,6 +50,9 @@ public sealed class PCasaScheduler : IAsyncDisposable
     private const int ExecutorManualSourceProbe = 5;
     private const int ExecutorInteractiveSourceProbe = 6;
     private const int ExecutorGalleryRead = 7;
+    // Only private external workspaces are written here; the catalog and
+    // original-file publication continue to use their existing owner.
+    private const int ExecutorExternalStaging = 8;
     private readonly object _gate = new();
     private DurablePackageJournal? _durableJournal;
     private LocalDatabase? _sessionAcceptanceDatabase;
@@ -119,7 +122,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
     // The controller admits work directly to the thread pool. These tasks
     // are tracked only to await shutdown, not to decide order or eligibility.
     private readonly List<Task> _executions = new();
-    private static readonly int[] ReadCapacity = [0, 2, 2, 2, 2, 1, 1, 2];
+    private static readonly int[] ExecutorCapacity = [0, 2, 2, 2, 2, 1, 1, 2, 1];
     private readonly SemaphoreSlim _controllerWake = new(0, 1);
     private readonly Task _controller;
     private readonly CancellationTokenSource _shutdown = new();
@@ -275,7 +278,8 @@ public sealed class PCasaScheduler : IAsyncDisposable
                 lock (_gate)
                 {
                     ObjectDisposedException.ThrowIf(_disposed, this);
-                    if (!_runningWork.Any(IsCatalogMutation))
+                    if (!_runningWork.Any(item => IsCatalogMutation(item) ||
+                        item.Kind == SchedulerWorkKind.ExternalStaging))
                         return lease;
                 }
                 await Task.Delay(25, cancellationToken).ConfigureAwait(false);
@@ -293,7 +297,11 @@ public sealed class PCasaScheduler : IAsyncDisposable
         lock (_gate)
         {
             if (_maintenancePauseCount > 0) _maintenancePauseCount--;
-            if (!_disposed) SignalController();
+            if (!_disposed)
+            {
+                DispatchIndependentWorkUnsafe();
+                SignalController();
+            }
         }
     }
 
@@ -336,7 +344,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
         {
             if (_externalEditInteractionCount == 0) return;
             if (--_externalEditInteractionCount != 0) return;
-            DispatchIndependentReadsUnsafe();
+            DispatchIndependentWorkUnsafe();
             SignalController();
         }
     }
@@ -358,7 +366,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
         {
             if (_nativeDragInteractionCount == 0) return;
             if (--_nativeDragInteractionCount != 0) return;
-            DispatchIndependentReadsUnsafe();
+            DispatchIndependentWorkUnsafe();
             SignalController();
         }
     }
@@ -927,7 +935,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
                         accepted.Any(row => row.Priority < SchedulerPriority.Idle &&
                             (represented.Contains(row.Key) || _durableActiveTasks.ContainsKey(row.Key)));
                     // Global rank, not per-lane callbacks, decides preemption.
-                    var highest = _pending.Where(p => !IsIndependentReadItem(p) && !p.Paused && !IsBlockedByInteraction(p))
+                    var highest = _pending.Where(p => !IsIndependentWorkItem(p) && !p.Paused && !IsBlockedByInteraction(p))
                         .OrderBy(p => RankOwner(p).Priority)
                         .ThenBy(p => RankOwner(p).QueueOrder)
                         .ThenBy(p => RankOwner(p).Id).FirstOrDefault();
@@ -940,7 +948,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
                         if (!(running.Paused || (_maintenancePauseCount > 0 && IsCatalogMutation(running)) ||
                               (RankOwner(running).Priority == SchedulerPriority.Idle &&
                                (nonIdleWaiting || _pending.Any(p =>
-                                   !IsIndependentReadItem(p) && !p.Paused && !IsBlockedByInteraction(p) &&
+                                   !IsIndependentWorkItem(p) && !p.Paused && !IsBlockedByInteraction(p) &&
                                    RankOwner(p).Priority < SchedulerPriority.Idle))) ||
                               IsBlockedByInteraction(running) ||
                               (IsCatalogMutation(running) &&
@@ -962,16 +970,16 @@ public sealed class PCasaScheduler : IAsyncDisposable
                     while (available && !_gracefulShutdownRequested)
                     {
                         available = false;
-                        for (var executor = 0; executor <= ExecutorGalleryRead; executor++)
+                        for (var executor = 0; executor <= ExecutorExternalStaging; executor++)
                         {
                             // Presentation I/O is admitted independently of
                             // the journal probe and logical job arbitration.
                             if (executor is ExecutorGalleryRead or ExecutorThumbnail or
-                                ExecutorViewer or ExecutorCatalogRead)
+                                ExecutorViewer or ExecutorCatalogRead or ExecutorExternalStaging)
                                 continue;
                             if (executor != ExecutorCatalog &&
                                 _runningWork.Count(work => work.ExecutionClass == executor) >=
-                                    ReadCapacity[executor]) continue;
+                                    ExecutorCapacity[executor]) continue;
                             var item = SelectNextJobUnsafe(executor,
                                 preparing, nonIdleWaiting);
                             if (item is null) continue;
@@ -1001,22 +1009,28 @@ public sealed class PCasaScheduler : IAsyncDisposable
     // perform filesystem mutations. Only MonitorProbe (availability/watcher
     // attachment, no inventory) can use independent admission on the same
     // bounded source executor, while retaining foreground interaction holds.
-    private void DispatchIndependentReadsUnsafe()
+    // ExternalStaging reads originals under the existing source-file locks
+    // and writes only the private exchange workspace. Its one execution slot
+    // must not be reserved by a blocked tag/GPS catalog owner.
+    private void DispatchIndependentWorkUnsafe()
     {
         if (_disposed || _gracefulShutdownRequested || _shutdown.IsCancellationRequested)
             return;
         foreach (var executor in new[] { ExecutorGalleryRead, ExecutorThumbnail,
-                     ExecutorViewer, ExecutorCatalogRead, ExecutorInteractiveSourceProbe, ExecutorSourceProbe })
+                     ExecutorViewer, ExecutorCatalogRead, ExecutorInteractiveSourceProbe, ExecutorSourceProbe,
+                     ExecutorExternalStaging })
         {
             while (_runningWork.Count(work => work.ExecutionClass == executor) <
-                   ReadCapacity[executor])
+                   ExecutorCapacity[executor])
             {
                 var next = _pending.Where(item =>
-                        IsIndependentReadItem(item) &&
+                        IsIndependentWorkItem(item) &&
                         !_cancelingDurableKeys.Contains(item.Key) &&
                         ExecutorFor(item.Priority, item.Kind) == executor &&
                         (item.Kind != SchedulerWorkKind.MonitorProbe ||
-                            (!item.Paused && !IsBlockedByInteraction(item))))
+                            (!item.Paused && !IsBlockedByInteraction(item))) &&
+                        (item.Kind != SchedulerWorkKind.ExternalStaging ||
+                            (!item.Paused && _maintenancePauseCount == 0)))
                     .OrderByDescending(HasRunningParent)
                     .ThenBy(item => item.Priority)
                     .ThenBy(item => item.QueueOrder)
@@ -1422,6 +1436,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
         => kind switch
         {
             SchedulerWorkKind.ViewerRead => ExecutorViewer,
+            SchedulerWorkKind.ExternalStaging => ExecutorExternalStaging,
             SchedulerWorkKind.BrowseRead => ExecutorGalleryRead,
             SchedulerWorkKind.CatalogRead => ExecutorCatalogRead,
             SchedulerWorkKind.FacePreviewRead => ExecutorInteractiveSourceProbe,
@@ -2069,8 +2084,8 @@ public sealed class PCasaScheduler : IAsyncDisposable
                 completion = item.Completion.Task;
             }
 
-            if (IsIndependentRead(workKind))
-                DispatchIndependentReadsUnsafe();
+            if (IsIndependentWork(workKind))
+                DispatchIndependentWorkUnsafe();
             else
                 SignalController();
         }
@@ -2149,13 +2164,13 @@ public sealed class PCasaScheduler : IAsyncDisposable
         !_runningWork.Any(other => !ReferenceEquals(other, active) &&
             IsCatalogMutation(other) && !ReferenceEquals(RankOwner(other), RankOwner(candidate)));
 
-    private static bool IsIndependentRead(SchedulerWorkKind kind) =>
+    private static bool IsIndependentWork(SchedulerWorkKind kind) =>
         kind is SchedulerWorkKind.BrowseRead or SchedulerWorkKind.ThumbnailRead or
             SchedulerWorkKind.ViewerRead or SchedulerWorkKind.CatalogRead or SchedulerWorkKind.FacePreviewRead or
-            SchedulerWorkKind.MonitorProbe;
+            SchedulerWorkKind.MonitorProbe or SchedulerWorkKind.ExternalStaging;
 
-    private static bool IsIndependentReadItem(WorkItem item) =>
-        IsIndependentRead(item.Kind);
+    private static bool IsIndependentWorkItem(WorkItem item) =>
+        IsIndependentWork(item.Kind);
 
     // Durable mutation packages and catalog inventories are logical jobs.
     // A worker lane is not permission to overlap a second logical job.
@@ -2182,7 +2197,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
         var candidates = _pending
             .Where(x => ExecutorFor(x.Priority, x.Kind) == executor &&
                 !_cancelingDurableKeys.Contains(x.Key) &&
-                !IsIndependentReadItem(x) && !x.Paused && (HasRunningParent(x) || !IsBlockedByInteraction(x)));
+                !IsIndependentWorkItem(x) && !x.Paused && (HasRunningParent(x) || !IsBlockedByInteraction(x)));
         if (executor == ExecutorCatalog)
         {
             // A face decision is an explicitly local SQLite mutation with
@@ -2236,9 +2251,9 @@ public sealed class PCasaScheduler : IAsyncDisposable
         if (RankOwner(candidate).Priority == SchedulerPriority.Idle &&
             (durableNonIdlePending ||
              _pending.Any(other => !ReferenceEquals(other, candidate) &&
-                 !IsIndependentReadItem(other) && !other.Paused && !IsBlockedByInteraction(other) &&
+                 !IsIndependentWorkItem(other) && !other.Paused && !IsBlockedByInteraction(other) &&
                  RankOwner(other).Priority < SchedulerPriority.Idle) ||
-             _runningWork.Any(other => !IsIndependentReadItem(other) &&
+             _runningWork.Any(other => !IsIndependentWorkItem(other) &&
                  RankOwner(other).Priority < SchedulerPriority.Idle)))
             return null;
 
@@ -2246,7 +2261,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
         // behind an unrelated queued P0 while the owner awaits them.
         if (!childOfRunningPackage &&
             _pending.Any(other => !ReferenceEquals(other, candidate) &&
-                !IsIndependentReadItem(other) && !other.Paused && !IsBlockedByInteraction(other) &&
+                !IsIndependentWorkItem(other) && !other.Paused && !IsBlockedByInteraction(other) &&
                 // A higher-ranked remote job cannot start while its protected
                 // owner settles. It must not reserve the independent local slot.
                 !(independentLocal && IsCatalogMutation(other) && !other.FixedLocalOnly) &&
@@ -2259,7 +2274,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
         if (!childOfRunningPackage &&
             RankOwner(candidate).Priority == SchedulerPriority.ManualAction &&
             _runningWork.Any(active =>
-                !IsIndependentReadItem(active) &&
+                !IsIndependentWorkItem(active) &&
                 RankOwner(active).Priority == SchedulerPriority.ManualAction &&
                 !CanOverlapIsolatedOriginal(candidate, active) &&
                 Precedes(active, candidate)))
@@ -2374,9 +2389,9 @@ public sealed class PCasaScheduler : IAsyncDisposable
                             item.Completion.TrySetCanceled();
                         }
                     }
-                    if (IsIndependentReadItem(item)||executorWasInteractiveProbe||executorWasSourceProbe)
-                        DispatchIndependentReadsUnsafe();
-                    if (!IsIndependentReadItem(item)||executorWasInteractiveProbe||executorWasSourceProbe)
+                    if (IsIndependentWorkItem(item)||executorWasInteractiveProbe||executorWasSourceProbe)
+                        DispatchIndependentWorkUnsafe();
+                    if (!IsIndependentWorkItem(item)||executorWasInteractiveProbe||executorWasSourceProbe)
                         WakePendingWorkersUnsafe();
                 }
                 if (interrupted) PublishState(item);
