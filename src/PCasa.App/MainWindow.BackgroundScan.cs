@@ -1619,7 +1619,14 @@ public partial class MainWindow
                                 {
                                     var origins=scan.Aggregate(AutomaticChangeOrigin.None,
                                         (flags,file)=>flags|file.Change.EffectiveOrigins);
-                                    if(!removal&&audit.IsRepairSatisfied(folder,path,origins,token))
+                                    var transferDecision=!removal&&OnlyTransferWatcherOrigins(origins)
+                                        ?VerifyRecentTransferNotice(path,token):TransferNoticeDecision.None;
+                                    if(transferDecision==TransferNoticeDecision.Verified)
+                                    {
+                                        ownWrites++;
+                                        PCasaDiagnostics.WriteMessage("Automatic.FileNotice",$"Decision=VerifiedTransfer; File={path}");
+                                    }
+                                    else if(!removal&&audit.IsRepairSatisfied(folder,path,origins,token))
                                     {
                                         satisfiedRepairs++;obsoletePaths++;
                                         PCasaDiagnostics.WriteMessage("Automatic.FileNotice",
@@ -1628,7 +1635,9 @@ public partial class MainWindow
                                     else
                                     {
                                         var result=_folderScanner.ScanFile(folder,path,cancellationToken:token,
-                                            forceExifRefresh:force,sharedExifReader:exifReader);
+                                            forceExifRefresh:force,
+                                            forceContentRefresh:transferDecision==TransferNoticeDecision.Changed,
+                                            sharedExifReader:exifReader);
                                         changed|=result.CatalogChanged;
                                         failed|=result.Failed>0;
                                         if(result.Unchanged>0&&!result.CatalogChanged&&result.Failed==0)unchangedPaths++;

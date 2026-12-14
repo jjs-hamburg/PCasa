@@ -126,11 +126,9 @@ public static class ServerSideFileMover
         {
             // A durable caller owns its deterministic stage and may safely
             // retry an interrupted partial copy without touching the target.
-            if (stagingPath is not null && File.Exists(stage)) File.Delete(stage);
+            if (stagingPath is not null) FolderTreeCopyService.DeletePrivateFile(stage);
             cancellationToken.ThrowIfCancellationRequested();
-            File.Copy(source, stage, overwrite: false);
-            if (new FileInfo(source).Length != new FileInfo(stage).Length)
-                throw new IOException("Kopiervorgang unvollständig; Quelldatei bleibt erhalten.");
+            FolderTreeCopyService.CopyVerifiedFile(source,stage,"file:move",cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
             if (OperatingSystem.IsWindows())
                 File.Move(stage, destination, overwrite: replace);
@@ -139,12 +137,12 @@ public static class ServerSideFileMover
                 var error = TryUnixRename(stage, destination, replace);
                 if (error != 0) throw UnixRenameError(error);
             }
-            File.Delete(source);
+            FolderTreeCopyService.RemoveVerifiedFileSource(source,destination,cancellationToken);
             return MoveMethod.CrossVolumeCopy;
         }
         finally
         {
-            if (File.Exists(stage)) File.Delete(stage);
+            FolderTreeCopyService.DeletePrivateFile(stage);
         }
     }
 }

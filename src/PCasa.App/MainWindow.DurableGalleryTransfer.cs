@@ -337,9 +337,7 @@ public partial class MainWindow
                             CatalogImageIdAtPath(receipt.Destination) == oldId)
                             new CatalogRemovalService(_database)
                                 .DetachImage(oldId, receipt.Destination);
-                        var scan = _folderScanner.ScanFile(root,
-                            receipt.Destination, cancellationToken: token,
-                            publishCatalogChange: false);
+                        var scan = ScanTransferredFile(root,receipt.Destination,token);
                         if (scan.Failed > 0)
                             throw new IOException(
                                 "Katalogaufnahme fehlgeschlagen: " +
@@ -393,6 +391,76 @@ public partial class MainWindow
                 recipe.Sources.Length, recipe.Sources.Length);
         });
         return package;
+    }
+
+    private const AutomaticChangeOrigin TransferWatcherOrigins=AutomaticChangeOrigin.WatcherCreated|
+        AutomaticChangeOrigin.WatcherChanged|AutomaticChangeOrigin.WatcherRenamed;
+    private static bool OnlyTransferWatcherOrigins(AutomaticChangeOrigin origins)
+        =>origins!=AutomaticChangeOrigin.None&&(origins&~TransferWatcherOrigins)==0;
+
+    private sealed record TransferNoticeProof(byte[] Hash,long Size,long Modified,long Created,DateTime Until);
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string,TransferNoticeProof> _transferNoticeProofs=
+        new(StringComparer.OrdinalIgnoreCase);
+    private enum TransferNoticeDecision { None,Verified,Changed }
+
+    private TransferNoticeProof? ReadTransferProof(string path)
+    {
+        using var db=_database.OpenConnection();using var cmd=db.CreateCommand();
+        cmd.CommandText="""
+            SELECT content_sha256,file_size,modified_utc_ticks,created_utc_ticks FROM images
+            WHERE local_path=$path COLLATE NOCASE AND length(content_sha256)=32
+              AND created_utc_ticks IS NOT NULL AND import_error IS NULL
+              AND NOT EXISTS(SELECT 1 FROM metadata_hash_verification WHERE image_id=images.id);
+            """;
+        cmd.Parameters.AddWithValue("$path",path);
+        using var row=cmd.ExecuteReader();
+        return row.Read()?new TransferNoticeProof((byte[])row.GetValue(0),row.GetInt64(1),row.GetInt64(2),
+            row.GetInt64(3),DateTime.UtcNow.AddMinutes(2)):null;
+    }
+
+    private ScanResult ScanTransferredFile(MonitoredFolder root,string path,CancellationToken token)
+    {
+        // A pre-scan watcher revision is covered by the fresh import.
+        // Never retire a newer notice or mixed maintenance/audit request.
+        var key=$"automatic:{root.Id}:{BackgroundFolderChangeKind.ScanFile}:{path}";
+        var accepted=_folderRepository.GetPendingAutomaticChange(key);
+        var scan=_folderScanner.ScanFile(root,path,cancellationToken:token,publishCatalogChange:false);
+        if(scan.Failed==0&&scan.Updated>0&&ReadTransferProof(path) is { } proof)
+        {
+            _transferNoticeProofs[path]=proof;
+            if(accepted is not null&&OnlyTransferWatcherOrigins(accepted.Change.EffectiveOrigins))
+                _folderRepository.CompleteFilePackageMember(root.Id,Path.GetDirectoryName(path)!,accepted);
+            if(_transferNoticeProofs.Count>4096)
+                foreach(var item in _transferNoticeProofs)
+                    if(item.Value.Until<DateTime.UtcNow)_transferNoticeProofs.TryRemove(item.Key,out _);
+        }
+        return scan;
+    }
+
+    private TransferNoticeDecision VerifyRecentTransferNotice(string path,CancellationToken token)
+    {
+        if(!_transferNoticeProofs.TryGetValue(path,out var proof))return TransferNoticeDecision.None;
+        if(proof.Until<DateTime.UtcNow)
+        {
+            _transferNoticeProofs.TryRemove(path,out _);return TransferNoticeDecision.None;
+        }
+        var catalog=ReadTransferProof(path);
+        if(catalog is null||!catalog.Hash.SequenceEqual(proof.Hash)||catalog.Size!=proof.Size||
+            catalog.Modified!=proof.Modified||catalog.Created!=proof.Created)
+        {
+            _transferNoticeProofs.TryRemove(path,out _);return TransferNoticeDecision.None;
+        }
+        using var guard=SourceFileLocks.Enter(path,token);
+        var info=new FileInfo(path);
+        if(!info.Exists||info.Length!=proof.Size||info.LastWriteTimeUtc.Ticks!=proof.Modified||
+            info.CreationTimeUtc.Ticks!=proof.Created)
+        {
+            _transferNoticeProofs.TryRemove(path,out _);return TransferNoticeDecision.Changed;
+        }
+        // Delayed notifications may also be genuine same-stamp external
+        // changes. Verify bytes before skipping any forced EXIF reread.
+        if(ContentHashService.HashFile(path,token).SequenceEqual(proof.Hash))return TransferNoticeDecision.Verified;
+        _transferNoticeProofs.TryRemove(path,out _);return TransferNoticeDecision.Changed;
     }
 
     private static bool FilesHaveEqualContent(

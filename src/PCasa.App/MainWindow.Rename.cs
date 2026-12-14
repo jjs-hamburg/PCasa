@@ -444,8 +444,12 @@ public partial class MainWindow
                 {
                     using var document=JsonDocument.Parse(payload);
                     if(document.RootElement.TryGetProperty("Target",out var target)&&target.GetString() is string path)
+                    {
+                        bool renameOnly=document.RootElement.TryGetProperty("RenameOnly",out var flag)&&flag.ValueKind==JsonValueKind.True;
                         status=UiLanguage.T(key.StartsWith("folder:copy:",StringComparison.Ordinal)
-                            ?"Ordner kopiert: ":"Ordner verschoben: ")+path;
+                            ?"Ordner kopiert: ":renameOnly?"Ordner umbenannt: ":"Ordner verschoben: ")+path;
+                        if(_explorerModeActive)PublishPhysicalCopyRoot(path);
+                    }
                 }
             }
         }

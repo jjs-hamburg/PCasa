@@ -444,7 +444,7 @@ public static class FolderTreeCopyService
         finally{DeletePrivateFile(stage);}
     }
 
-    private static void DeletePrivateFile(string path)
+    internal static void DeletePrivateFile(string path)
     {
         if(!File.Exists(path))return;
         var attributes=File.GetAttributes(path);
@@ -481,6 +481,9 @@ public static class FolderTreeCopyService
             else VerifyFile(path,other,token,delete:false);
         }
     }
+
+    internal static void RemoveVerifiedFileSource(string source,string target,CancellationToken token)
+        =>VerifyFile(source,target,token,delete:true);
 
     private static void VerifyFile(string source,string target,CancellationToken token,bool delete)
     {

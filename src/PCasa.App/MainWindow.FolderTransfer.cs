@@ -379,7 +379,9 @@ public partial class MainWindow
         bool CopyPublished=false,bool CrossVolume=false,bool? AutoMonitorTarget=null,bool RenameOnly=false,
         bool KeepSourceRoot=false,bool DetachSource=false,bool MonitorDestination=false,
         bool SourceWasMonitored=false,long? SourceCreationTicks=null,bool TargetIsNetwork=false,
-        bool RegistrationStarted=false,long? RegisteredTargetId=null);
+        bool RegistrationStarted=false,long? RegisteredTargetId=null,
+        long? RegisteredTargetGeneration=null,bool AcknowledgeRegistrationImport=false,
+        bool Prepared=false,FolderTreeCopyService.CopyEntry[]? Entries=null);
 
     private SchedulerTaskPackage BuildFolderMovePackage(string key,string payload)
     {
@@ -443,6 +445,10 @@ public partial class MainWindow
                     TargetIsNetwork=classifiedTarget.IsNetwork};
                 if(FolderExclusionRules.IsAtOrBelow(request.CanonicalTarget!,request.CanonicalSource!))
                     throw new IOException("Destination resolves to the same source subtree.");
+                // Alias collisions must fail before touching physical data.
+                if(extended&&(CanonicalMoveCollision(request.CanonicalTarget!,keepRoot)||
+                    from is null&&CanonicalMoveCollision(request.CanonicalSource!,false)))
+                    throw new IOException("Folder transfer canonical path is already catalogued.");
                 PersistWriteRecipe(key,request);
                 rename.PrepareDirectoryRename(key,source,target,request.CanonicalSource!,request.CanonicalTarget!);
                 receipt=rename.PendingRenames().Single(row=>row.Id==key);
@@ -457,7 +463,45 @@ public partial class MainWindow
             {
                 if(request.CrossVolume)
                 {
-                    if(!request.CopyPublished)
+                    if(extended)
+                    {
+                        // Same directly published, individually journalled
+                        // physical copy as an ordinary folder copy. The
+                        // catalog stays at the source until quarantine.
+                        if(!request.CopyPublished)
+                        {
+                            if(request.SourceCreationTicks is long originalCreation&&
+                                Directory.GetCreationTimeUtc(source).Ticks!=originalCreation)
+                                throw new IOException("Move source was replaced.");
+                            FolderTreeCopyService.PrepareProgressiveTarget(source,target,key,request.Prepared,token);
+                            if(!request.Prepared)
+                            {
+                                request=request with {Prepared=true};PersistWriteRecipe(key,request);
+                            }
+                            if(request.Entries is null)
+                            {
+                                request=request with {Entries=FolderTreeCopyService.PlanProgressiveCopy(source,key,token)};
+                                PersistWriteRecipe(key,request);
+                            }
+                            int copied=0,total=request.Entries.Count(entry=>!entry.Directory)+2;
+                            for(int ordinal=0;ordinal<request.Entries.Length;ordinal++)
+                            {
+                                token.ThrowIfCancellationRequested();
+                                var entry=request.Entries[ordinal];
+                                var item=MaterializeProgressiveEntry(key,ordinal,source,target,entry,request.ToRoot??0,token);
+                                // Here "indexed" means the durable physical
+                                // child is complete; catalog rebase is atomic
+                                // for the whole tree in the following phase.
+                                if(item.Phase!="indexed")
+                                    _durableGalleryTransfers.Advance(key,ordinal,"materialized","indexed");
+                                if(!entry.Directory)
+                                    _scheduler.ReportProgress(key,"Ordner verschieben",++copied,total,item.Destination);
+                            }
+                            request=request with {CopyPublished=true};PersistWriteRecipe(key,request);
+                        }
+                        FolderTreeCopyService.FinishProgressiveTarget(target,key);
+                    }
+                    else if(!request.CopyPublished)
                     {
                         FolderTreeCopyService.Materialize(source,target,key,false,()=>
                         {
@@ -466,10 +510,13 @@ public partial class MainWindow
                     }
                     // Replay finalizes the stage marker if publication was
                     // persisted immediately before a process interruption.
-                    FolderTreeCopyService.Materialize(source,target,key,true,()=>{},token);
+                    if(!extended)FolderTreeCopyService.Materialize(source,target,key,true,()=>{},token);
                     if(SourceFilePresence.Probe(source)==FilePresence.Present&&
                        SourceFilePresence.Probe(quarantine)==FilePresence.ConfirmedMissing)
                     {
+                        if(request.SourceCreationTicks is long originalCreation&&
+                            Directory.GetCreationTimeUtc(source).Ticks!=originalCreation)
+                            throw new IOException("Move source was replaced.");
                         FolderTreeCopyService.VerifyTrees(source,target,token);
                         token.ThrowIfCancellationRequested();
                         Directory.Move(source,quarantine);
@@ -478,6 +525,8 @@ public partial class MainWindow
                        SourceFilePresence.Probe(quarantine)!=FilePresence.Present||
                        SourceFilePresence.Probe(target)!=FilePresence.Present)
                         throw new IOException("Cannot verify the quarantined source and destination.");
+                    if(request.SourceCreationTicks is long quarantineCreation&&Directory.GetCreationTimeUtc(quarantine).Ticks!=quarantineCreation)
+                        throw new IOException("Quarantined directory identity cannot be verified.");
                     // Revalidate after the atomic source rename. If another
                     // application changed a file, keep both trees and defer.
                     try { FolderTreeCopyService.VerifyTrees(quarantine,target,token); }
@@ -498,7 +547,7 @@ public partial class MainWindow
                        SourceFilePresence.Probe(target)==FilePresence.ConfirmedMissing)
                     {
                         token.ThrowIfCancellationRequested();
-                        if(request.SourceCreationTicks is long creation&&Directory.GetCreationTimeUtc(source).Ticks!=creation)
+                        if(request.SourceCreationTicks is long sourceCreation&&Directory.GetCreationTimeUtc(source).Ticks!=sourceCreation)
                             throw new IOException("Move source was replaced.");
                         FolderTreeCopyService.RejectLinkedAncestors(source);
                         FolderTreeCopyService.RejectLinkedAncestors(Path.GetDirectoryName(target)!);
@@ -507,7 +556,7 @@ public partial class MainWindow
                     if(SourceFilePresence.Probe(source)!=FilePresence.ConfirmedMissing||
                        SourceFilePresence.Probe(target)!=FilePresence.Present||!Directory.Exists(target))
                         throw new IOException("Cannot verify the physical folder move.");
-                    if(request.SourceCreationTicks is long creation&&Directory.GetCreationTimeUtc(target).Ticks!=creation)
+                    if(request.SourceCreationTicks is long targetCreation&&Directory.GetCreationTimeUtc(target).Ticks!=targetCreation)
                         throw new IOException("Moved directory identity cannot be verified.");
                 }
                 // No token check between the final verified state and its
@@ -519,10 +568,14 @@ public partial class MainWindow
                     if(request.MonitorDestination&&!request.KeepSourceRoot&&!Effective(to,target))
                     {
                         request=request with {RegistrationStarted=true};PersistWriteRecipe(key,request);
-                        new FolderManagerSelectionService(_database).EnsureMonitoredFolder(target,token);
+                        var registration=new FolderManagerSelectionService(_database).EnsureMonitoredFolder(target,token);
                         to=FolderExclusionRules.FindOwner(target,_folderRepository.GetAll());
                         if(!Effective(to,target))throw new IOException("Destination monitoring registration failed.");
-                        request=request with {RegisteredTargetId=to!.Id};PersistWriteRecipe(key,request);
+                        var generation=_folderRepository.GetSourceState(to!.CanonicalPath);
+                        request=request with {RegisteredTargetId=to.Id,
+                            RegisteredTargetGeneration=generation?.Generation,
+                            AcknowledgeRegistrationImport=registration.CreatedRoot||registration.AcknowledgeTargetedPending};
+                        PersistWriteRecipe(key,request);
                     }
                     if(request.DetachSource&&from is not null)
                     {
@@ -570,8 +623,11 @@ public partial class MainWindow
             {
                 var owner=FolderExclusionRules.FindOwner(target,_folderRepository.GetAll());
                 if(owner is null)throw new IOException("Move target monitoring disappeared.");
+                var generation=_folderRepository.GetSourceState(owner.CanonicalPath);
+                bool acknowledge=request.AcknowledgeRegistrationImport&&request.RegisteredTargetId==owner.Id&&
+                    generation is {DesiredPresent:true}&&generation.Value.Generation==request.RegisteredTargetGeneration;
                 using var scan=new CompleteFolderScanStep(this,target,null,expectedMonitoredFolderId:owner.Id,
-                    durableScanKey:key);
+                    acknowledgeTargetedPending:acknowledge,durableScanKey:key);
                 await scan.ExecuteAsync(token);
                 if(scan.Result is {Failed:>0})throw new IOException("Move target reconciliation failed.");
             }
@@ -737,64 +793,15 @@ public partial class MainWindow
             {
                 token.ThrowIfCancellationRequested();
                 var entry=entries[ordinal];
-                var source=Path.GetFullPath(Path.Combine(request.Source,entry.RelativePath));
-                var destination=Path.GetFullPath(Path.Combine(request.Target,entry.RelativePath));
-                if(Path.IsPathRooted(entry.RelativePath)||
-                    !FolderExclusionRules.IsAtOrBelow(source,request.Source)||
-                    !FolderExclusionRules.IsAtOrBelow(destination,request.Target)||
-                    string.Equals(source,request.Source,StringComparison.OrdinalIgnoreCase)||
-                    string.Equals(destination,request.Target,StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidDataException("Invalid folder copy manifest entry.");
-                var receipt=journal.Get(key,ordinal)??journal.Prepare(key,ordinal,
-                    new GalleryTransferReceipt(source,destination,false,false,receiptOwner,null,null,null,"planned"));
-                if(receipt.TargetRootId!=receiptOwner||
-                    !string.Equals(receipt.Source,source,StringComparison.OrdinalIgnoreCase)||
-                    !string.Equals(receipt.Destination,destination,StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidDataException("Folder copy checkpoint identity changed.");
+                if(!entry.Directory)
+                    _scheduler.ReportProgress(key,"Ordner kopieren",copied,total,Path.Combine(request.Source,entry.RelativePath));
+                var receipt=MaterializeProgressiveEntry(key,ordinal,request.Source,request.Target,entry,receiptOwner,token);
+                var destination=receipt.Destination;
                 if(receipt.Phase=="indexed")
                 {
                     if(!entry.Directory)copied++;
                     continue;
                 }
-                if(!entry.Directory)
-                    _scheduler.ReportProgress(key,"Ordner kopieren",copied,total,source);
-                if(receipt.Phase is "planned" or "executing")
-                {
-                    using var guard=SourceFileLocks.EnterPair(source,destination,token);
-                    var before=SourceFilePresence.Probe(destination);
-                    if(before==FilePresence.Unknown)
-                        throw new DurablePackageRetryException("Destination not reachable: "+destination);
-                    if(receipt.Phase=="planned")
-                    {
-                        if(before!=FilePresence.ConfirmedMissing)
-                            throw new IOException("Destination already exists: "+destination);
-                        journal.Advance(key,ordinal,"planned","executing");
-                    }
-                    if(entry.Directory)
-                    {
-                        FolderTreeCopyService.RejectLinkedAncestors(source);
-                        FolderTreeCopyService.RejectLinkedAncestors(Path.GetDirectoryName(destination)!);
-                        if(before==FilePresence.ConfirmedMissing)Directory.CreateDirectory(destination);
-                        else FolderTreeCopyService.RejectLinkedAncestors(destination);
-                        if(!Directory.Exists(destination))throw new IOException("Destination is not a directory: "+destination);
-                    }
-                    else if(before==FilePresence.Present)
-                    {
-                        // Only acknowledge the exact published bytes on replay.
-                        if(!FilesHaveEqualContent(source,destination,token))
-                            throw new IOException("Ambiguous copy destination: "+destination);
-                    }
-                    else
-                    {
-                        FolderTreeCopyService.RejectLinkedAncestors(Path.GetDirectoryName(source)!);
-                        FolderTreeCopyService.RejectLinkedAncestors(Path.GetDirectoryName(destination)!);
-                        FolderTreeCopyService.PublishVerifiedFile(source,destination,
-                            TransferStagePath(key,ordinal,destination),key,token);
-                    }
-                    journal.Advance(key,ordinal,"executing","materialized");
-                }
-                else if(receipt.Phase!="materialized")
-                    throw new InvalidDataException("Unexpected folder copy checkpoint: "+receipt.Phase);
 
                 // The original receipt owner remains immutable; current
                 // catalog ownership alone decides whether to index the file.
@@ -802,8 +809,7 @@ public partial class MainWindow
                     ?FolderExclusionRules.FindOwner(destination,currentRoots):null;
                 if(owner is not null&&Catalogues(owner,destination))
                 {
-                    var scanResult=_folderScanner.ScanFile(owner,destination,cancellationToken:token,
-                        publishCatalogChange:false);
+                    var scanResult=ScanTransferredFile(owner,destination,token);
                     if(scanResult.Failed>0)throw new IOException("Copy catalog reconciliation failed: "+destination);
                     if(CatalogImageIdAtPath(destination) is long imageId)
                         PublishCommittedGalleryImage(_activeBrowseTier,imageId,null);
@@ -845,6 +851,84 @@ public partial class MainWindow
             finally{if(!token.IsCancellationRequested){scan.Dispose();scan=null;}}
         });
         return package;
+    }
+
+    // A single manifest-entry executor owns both ordinary folder copies
+    // and the copy phase of cross-volume folder moves.
+    private GalleryTransferReceipt MaterializeProgressiveEntry(string key,int ordinal,string sourceRoot,string targetRoot,
+        FolderTreeCopyService.CopyEntry entry,long receiptOwner,CancellationToken token)
+    {
+        var journal=_durableGalleryTransfers;
+        var source=Path.GetFullPath(Path.Combine(sourceRoot,entry.RelativePath));
+        var destination=Path.GetFullPath(Path.Combine(targetRoot,entry.RelativePath));
+        if(Path.IsPathRooted(entry.RelativePath)||
+            !FolderExclusionRules.IsAtOrBelow(source,sourceRoot)||
+            !FolderExclusionRules.IsAtOrBelow(destination,targetRoot)||
+            string.Equals(source,sourceRoot,StringComparison.OrdinalIgnoreCase)||
+            string.Equals(destination,targetRoot,StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Invalid folder copy manifest entry.");
+        var receipt=journal.Get(key,ordinal)??journal.Prepare(key,ordinal,
+            new GalleryTransferReceipt(source,destination,false,false,receiptOwner,null,null,null,"planned"));
+        if(receipt.TargetRootId!=receiptOwner||
+            !string.Equals(receipt.Source,source,StringComparison.OrdinalIgnoreCase)||
+            !string.Equals(receipt.Destination,destination,StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Folder copy checkpoint identity changed.");
+        if(receipt.Phase=="indexed")return receipt;
+        if(receipt.Phase is "planned" or "executing")
+        {
+            using var guard=SourceFileLocks.EnterPair(source,destination,token);
+            var before=SourceFilePresence.Probe(destination);
+            if(before==FilePresence.Unknown)
+                throw new DurablePackageRetryException("Destination not reachable: "+destination);
+            if(receipt.Phase=="planned")
+            {
+                if(before!=FilePresence.ConfirmedMissing)
+                    throw new IOException("Destination already exists: "+destination);
+                journal.Advance(key,ordinal,"planned","executing");
+            }
+            if(entry.Directory)
+            {
+                FolderTreeCopyService.RejectLinkedAncestors(source);
+                FolderTreeCopyService.RejectLinkedAncestors(Path.GetDirectoryName(destination)!);
+                if(before==FilePresence.ConfirmedMissing)Directory.CreateDirectory(destination);
+                else FolderTreeCopyService.RejectLinkedAncestors(destination);
+                if(!Directory.Exists(destination))throw new IOException("Destination is not a directory: "+destination);
+            }
+            else if(before==FilePresence.Present)
+            {
+                // Only acknowledge the exact published bytes on replay.
+                if(!FilesHaveEqualContent(source,destination,token))
+                    throw new IOException("Ambiguous copy destination: "+destination);
+            }
+            else
+            {
+                FolderTreeCopyService.RejectLinkedAncestors(Path.GetDirectoryName(source)!);
+                FolderTreeCopyService.RejectLinkedAncestors(Path.GetDirectoryName(destination)!);
+                FolderTreeCopyService.PublishVerifiedFile(source,destination,
+                    TransferStagePath(key,ordinal,destination),key,token);
+            }
+            journal.Advance(key,ordinal,"executing","materialized");
+            receipt=receipt with {Phase="materialized"};
+        }
+        else if(receipt.Phase!="materialized")
+            throw new InvalidDataException("Unexpected folder copy checkpoint: "+receipt.Phase);
+        return receipt;
+    }
+
+    private bool CanonicalMoveCollision(string canonical,bool includeSourceState)
+    {
+        using var db=_database.OpenConnection();using var cmd=db.CreateCommand();
+        cmd.CommandText="""
+            SELECT EXISTS(
+                SELECT 1 FROM images WHERE canonical_path=$path COLLATE NOCASE OR substr(canonical_path,1,length($prefix))=$prefix COLLATE NOCASE
+                UNION ALL SELECT 1 FROM photo_folders WHERE canonical_path=$path COLLATE NOCASE OR substr(canonical_path,1,length($prefix))=$prefix COLLATE NOCASE
+                UNION ALL SELECT 1 FROM monitored_folders WHERE canonical_path=$path COLLATE NOCASE OR substr(canonical_path,1,length($prefix))=$prefix COLLATE NOCASE
+                UNION ALL SELECT 1 FROM scheduler_sources WHERE $sources=1 AND (canonical_path=$path COLLATE NOCASE OR substr(canonical_path,1,length($prefix))=$prefix COLLATE NOCASE));
+            """;
+        cmd.Parameters.AddWithValue("$path",canonical);
+        cmd.Parameters.AddWithValue("$prefix",canonical+Path.DirectorySeparatorChar);
+        cmd.Parameters.AddWithValue("$sources",includeSourceState?1:0);
+        return Convert.ToInt32(cmd.ExecuteScalar())!=0;
     }
 
     // Folder creation and legacy recipes retain their monitored-only contract.

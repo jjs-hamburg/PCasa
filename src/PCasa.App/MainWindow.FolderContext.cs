@@ -93,7 +93,6 @@ public partial class MainWindow
             await CreateGallerySubfolderAsync(destination, key);
             if(await Task.Run(()=>DurablePackageJournal.OpenExisting(_database).CompletedPayload(key)) is null)return;
             if(!monitored)PublishPhysicalCopyRoot(destination);
-            EndVisibleManualOperation(key);
             StatusText.Text = UiLanguage.T("Unterordner angelegt: ") + destination;
         }
         catch (Exception ex)
@@ -230,7 +229,7 @@ public partial class MainWindow
                 if (_shutdownStarted || Dispatcher.HasShutdownStarted) return;
                 ForgetDeletedFolderProjection(path);
                 if(owner is not null)await RefreshFolderMutationProjectionAsync();
-                else await RefreshFolderTreeAfterMutationAsync();
+                else if(_explorerModeActive)PublishPhysicalCopyRoot(path);
             }
             finally { EndVisibleManualOperation(key); }
             StatusText.Text = UiLanguage.T("Ordner dauerhaft gelöscht: ") + path;

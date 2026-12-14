@@ -1313,6 +1313,25 @@ internal static class GalleryFileOperationFlow
                     File.ReadAllText(Path.Combine(moved,"note.txt"))!="move fixture"||CountInRoot(db,outside)!=0)
                     throw new Exception("Unmonitored folder move did not retain bytes or changed the catalog.");
                 Console.WriteLine("PASS: Physical-only folder move.");
+
+                // Creating and renaming an empty physical directory use
+                // real scheduler recipes, not mocked filesystem calls.
+                var physicalCreated=Path.Combine(outside,"physical-create-test");
+                var createKey="folder:create:"+Guid.NewGuid().ToString("N");
+                var createAdmission=scheduler.AdmitDurableRecipeAsync(createKey,"create-gallery-folder-v1",
+                    System.Text.Json.JsonSerializer.Serialize(physicalCreated),SchedulerPriority.ManualAction);
+                Until(window,()=>createAdmission.IsCompleted,"Physical folder create admission never completed.");
+                var createCompletion=createAdmission.GetAwaiter().GetResult();
+                Until(window,()=>createCompletion.IsCompleted,"Physical folder creation never completed.");
+                createCompletion.GetAwaiter().GetResult();
+                var physicalRenamed=Path.Combine(outside,"physical-renamed-test");
+                var renamePhysical=mainType.GetMethod("MoveCatalogFolderAsync",privateInstance)!;
+                var renaming=(Task<bool>)renamePhysical.Invoke(window,[physicalCreated,physicalRenamed,false])!;
+                Until(window,()=>renaming.IsCompleted,"Physical folder rename never completed.");
+                if(!renaming.GetAwaiter().GetResult()||Directory.Exists(physicalCreated)||
+                    !Directory.Exists(physicalRenamed)||CountInRoot(db,outside)!=0)
+                    throw new Exception("Physical create/rename changed the catalog or failed.");
+                Console.WriteLine("PASS: Physical-only folder creation and rename.");
                 // A monitored source remains monitored even in Explorer mode.
                 // Inspect the actual source-view policy without starting an
                 // unrelated Explorer enumeration in this test fixture.
