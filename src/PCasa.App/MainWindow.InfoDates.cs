@@ -315,7 +315,10 @@ public partial class MainWindow
         cmd.Parameters.AddWithValue("$alt",(object?)exif.GpsAltitude??DBNull.Value);
         cmd.ExecuteNonQuery();
         OriginalFileMutationReceipts.RecordConfirmed(db,tx,request.ImageId,after);
-        tx.Commit();return true;
+        var changedFolders=CatalogChanges.AffectedPhotoFolders(db,tx,[request.ImageId]);
+        tx.Commit();
+        CatalogChanges.PublishPhotoFoldersChanged(changedFolders);
+        return true;
     }
 
 }

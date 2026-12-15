@@ -159,6 +159,7 @@ public partial class MainWindow
         BrowseSurface.LayoutReflowed += BrowseSurface_LayoutReflowed;
         CatalogChanges.ImageCommitted += OnCatalogImageCommitted;
         CatalogChanges.ImageIndexedWithRepair += OnCatalogImageIndexedWithRepair;
+        CatalogChanges.PhotoFolderChanged += QueueLiveFolderCountUpdate;
         Closed += BrowseWindow_Closed;
         // Publish the already-committed local catalog BEFORE any durable
         // recovery or first-import admission. Loading a view is not P0-P4
@@ -914,8 +915,9 @@ public partial class MainWindow
             .Where(folder => !IsPendingFolderRemovalHidden(folder.LocalPath))
             .ToArray();
 
-        if (imageCount == 0)
+        if (imageCount == 0 && countReadSerial == _liveFolderCountSerial)
         {
+            ResetLiveGalleryCounts();
             PublishPhotoFolderSnapshot(nextFolders, imageCount, countReadSerial);
             System.Threading.Volatile.Write(ref _galleryHasIndexedImages, 0);
             _browseIndex = Array.Empty<BrowseThumbnailIndexEntry>();
@@ -1061,6 +1063,8 @@ public partial class MainWindow
             liveFolder is { } liveEdge && (liveEdge.AtStart || liveEdge.AtEnd)
                 ? liveEdge : null;
         var navigationVersion = _explicitGalleryNavigationVersion;
+        if(nextIndex is not null && countReadSerial==_liveFolderCountSerial)
+            ResetLiveGalleryCounts();
         PublishPhotoFolderSnapshot(nextFolders, imageCount, countReadSerial);
         if (nextIndex is null && _publishedGallerySort != CurrentGallerySort)
             nextIndex = _browseIndex;
@@ -1231,10 +1235,11 @@ public partial class MainWindow
         {
             _liveFolderCountSummaries.Clear();
             _liveCatalogImageCount = null;
+            _lastCatalogImageCount = imageCount;
+            _liveFolderCountSerial++;
         }
         _dragPublishedFolders = folders.ToDictionary(folder => folder.Id,
             folder => folder.LocalPath);
-        _lastCatalogImageCount = imageCount;
         foreach (var discovered in folders)
         {
             if (HasCatalogTreeFolder(discovered.Id)) continue;
@@ -1780,9 +1785,10 @@ public partial class MainWindow
         // Explicit folder navigation still wins; do not alter the saved tree
         // expansion state to make this folder's thumbnails reachable.
         if (_appearance.FlatFolderView && destinationId is long flatId &&
-            _flatExplicitRevealId != flatId)
+            (_flatExplicitRevealIds.Count != 1 || !_flatExplicitRevealIds.Contains(flatId)))
         {
-            _flatExplicitRevealId = flatId;
+            _flatExplicitRevealIds.Clear();
+            _flatExplicitRevealIds.Add(flatId);
             if (_appearance.HideCollapsedFolders)
                 UpdateGalleryFolderVisibility(preserveGalleryAnchor: false);
         }
@@ -2381,6 +2387,9 @@ public partial class MainWindow
         SaveAppearance();
         CatalogChanges.ImageCommitted -= OnCatalogImageCommitted;
         CatalogChanges.ImageIndexedWithRepair -= OnCatalogImageIndexedWithRepair;
+        CatalogChanges.PhotoFolderChanged -= QueueLiveFolderCountUpdate;
+        _folderCountRefreshTimer?.Stop();
+        _galleryInformationCancellation?.Cancel();
         _catalogPublicationTimer?.Stop();
         _browseProgressWindow?.Finish();
         _browseProgressWindow = null;

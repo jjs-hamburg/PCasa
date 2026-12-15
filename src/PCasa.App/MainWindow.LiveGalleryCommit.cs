@@ -18,6 +18,7 @@ public partial class MainWindow
         PhotoFolderSummary? PreviousFolder,
         PhotoFolderSummary TargetFolder,
         int CatalogImageCount,
+        long CountSerial,
         bool FromScanner,bool Repaired);
 
     // Scanner publishes only a committed identity. The UI decides whether it
@@ -84,6 +85,7 @@ public partial class MainWindow
 
         try
         {
+            var countSerial=System.Threading.Volatile.Read(ref _liveFolderCountSerial);
             var image = _browseCacheRepository?.GetIndexEntry(tier, imageId);
             if (image is null) return; // An uncached file needs final import.
 
@@ -95,7 +97,7 @@ public partial class MainWindow
 
             var publication = new LiveGalleryCommit(tier, image,
                 previousFolderId, replacedImageId, source, target,
-                _imageCatalog.CountAll(),fromScanner,repaired);
+                _imageCatalog.CountAll(),countSerial,fromScanner,repaired);
             if (Dispatcher.HasShutdownStarted) return;
             _ = Dispatcher.BeginInvoke(
                 new Action(() => _ = ApplyCommittedGalleryImageAsync(publication)),
@@ -185,11 +187,23 @@ public partial class MainWindow
         // A manual P0 transfer has newer source/target counts than any
         // previously queued scanner-only counter read. Do not let its
         // independent tree-only summaries overwrite this committed move.
-        _liveFolderCountSummaries.Remove(change.TargetFolder.Id);
-        if (change.PreviousFolderId is long updatedSourceId)
-            _liveFolderCountSummaries.Remove(updatedSourceId);
-        _liveCatalogImageCount = null;
-        _lastCatalogImageCount = change.CatalogImageCount;
+        if(change.CountSerial==_liveFolderCountSerial)
+        {
+            _liveFolderCountSummaries.Remove(change.TargetFolder.Id);
+            if (change.PreviousFolderId is long updatedSourceId)
+                _liveFolderCountSummaries.Remove(updatedSourceId);
+            _liveCatalogImageCount = null;
+            _lastCatalogImageCount = change.CatalogImageCount;
+            _liveFolderCountSerial++;
+        }
+        // The count-only consumer also sees other commits in these folders
+        // which were deliberately not published in the stationary gallery.
+        if(!change.FromScanner)
+        {
+            QueueLiveFolderCountUpdate(change.TargetFolder.Id);
+            if(change.PreviousFolderId is long sourceId)
+                QueueLiveFolderCountUpdate(sourceId);
+        }
 
         if (!HasCatalogTreeFolder(change.TargetFolder.Id))
             ShowScannedPhotoFolder(new ScanProgress(0, 0, 0, 0, null,

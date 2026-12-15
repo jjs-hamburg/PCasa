@@ -764,6 +764,9 @@ public sealed class CatalogScanSession : IDisposable
             }
         }
         FlushPending();
+        if(oldPhotoFolderId is long oldId && oldId!=targetFolderId)
+            CatalogChanges.PublishPhotoFolderChanged(oldId);
+        CatalogChanges.PublishPhotoFolderChanged(targetFolderId);
         return true;
     }
 

@@ -165,6 +165,7 @@ public sealed class MediaDerivationRepository(LocalDatabase database)
         }
         token.ThrowIfCancellationRequested();
         var output=Asset(outputId,"output:"+publicationKey,Convert.FromHexString(outputHash),false);
+        var affectedAssets=new HashSet<long>{output};
         if(!string.Equals(Scalar("SELECT publication_key FROM derivation_assets WHERE id=$id;",("$id",output)) as string,
             publicationKey,StringComparison.Ordinal))
         {
@@ -184,6 +185,7 @@ public sealed class MediaDerivationRepository(LocalDatabase database)
                 ? Convert.FromHexString(value) : null;
             var source=Asset(sourceIds[i],"source:"+sourceIds[i],hash,true);
             if(source==output)continue;
+            affectedAssets.Add(source);
             Execute("""
                 INSERT INTO media_derivations(source_asset_id,output_asset_id,kind)
                 VALUES($source,$output,$kind) ON CONFLICT DO NOTHING;
@@ -196,7 +198,18 @@ public sealed class MediaDerivationRepository(LocalDatabase database)
                 """,("$source",source),("$kind",(int)kind));
         }
         token.ThrowIfCancellationRequested();
+        cmd.Parameters.Clear();
+        cmd.CommandText="""
+            SELECT DISTINCT i.photo_folder_id FROM derivation_assets a
+            JOIN images i ON i.id=a.image_id
+            WHERE a.id IN (SELECT value FROM json_each($assets)) AND i.photo_folder_id IS NOT NULL;
+            """;
+        cmd.Parameters.AddWithValue("$assets",System.Text.Json.JsonSerializer.Serialize(affectedAssets));
+        var changedFolders=new List<long>();
+        using(var rows=cmd.ExecuteReader())
+            while(rows.Read())changedFolders.Add(rows.GetInt64(0));
         tx.Commit();
+        CatalogChanges.PublishPhotoFoldersChanged(changedFolders);
     }
 
     public IReadOnlyList<RelatedMedia> Related(long imageId)

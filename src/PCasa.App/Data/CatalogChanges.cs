@@ -1,3 +1,5 @@
+using Microsoft.Data.Sqlite;
+
 namespace PCasa.App.Data;
 
 /// <summary>
@@ -9,6 +11,44 @@ public static class CatalogChanges
 {
     public static event Action? ImageCommitted;
     public static event Action<string, long>? ImageIndexed;
+    // Membership changes without a new thumbnail (deletion, move, detach).
+    // Delivered only after the owning SQLite transaction commits.
+    public static event Action<long>? PhotoFolderChanged;
+
+    // Resolve the affected folders inside the metadata transaction. The
+    // observer is called only after commit; no read of originals or NAS.
+    internal static long[] AffectedPhotoFolders(SqliteConnection db,SqliteTransaction tx,
+        IEnumerable<long> imageIds)
+    {
+        if(PhotoFolderChanged is null)return [];
+        using var cmd=db.CreateCommand();
+        cmd.Transaction=tx;
+        cmd.CommandText="""
+            SELECT DISTINCT i.photo_folder_id FROM images i
+            WHERE i.id IN (SELECT value FROM json_each($ids))
+            AND i.photo_folder_id IS NOT NULL;
+            """;
+        cmd.Parameters.AddWithValue("$ids",System.Text.Json.JsonSerializer.Serialize(imageIds.Distinct()));
+        using var rows=cmd.ExecuteReader();
+        var result=new List<long>();
+        while(rows.Read())result.Add(rows.GetInt64(0));
+        return result.ToArray();
+    }
+
+    internal static void PublishPhotoFoldersChanged(IEnumerable<long> ids)
+    {
+        foreach(var id in ids)PublishPhotoFolderChanged(id);
+    }
+
+    public static void PublishPhotoFolderChanged(long photoFolderId)
+    {
+        if(photoFolderId<=0 || PhotoFolderChanged is not { } listeners)return;
+        foreach(Action<long> listener in listeners.GetInvocationList())
+        {
+            try{listener(photoFolderId);}
+            catch(Exception ex){System.Diagnostics.Debug.WriteLine(ex);}
+        }
+    }
     // The host needs to distinguish an actual repair from a newly indexed
     // image. Older observers still receive the same committed notification.
     public static event Action<string,long,bool>? ImageIndexedWithRepair;

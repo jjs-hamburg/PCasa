@@ -581,7 +581,7 @@ public partial class MainWindow : Window
     {
         if (FolderImageTotalText is not null)
             FolderImageTotalText.Text =
-                $"({(_matchingFolderCounts is not null?_displayedBrowseIndex.Count:(_liveCatalogImageCount ?? _lastCatalogImageCount)):N0})";
+                $"({(_liveCatalogImageCount ?? _lastCatalogImageCount):N0})";
     }
 
     private void RefreshVisibleFolderCounts() => RefreshVisibleFolderCountsCore(null);

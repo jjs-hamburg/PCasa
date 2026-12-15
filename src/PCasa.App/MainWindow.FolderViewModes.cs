@@ -14,7 +14,7 @@ public partial class MainWindow
         new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, string> _flatFolderDisplayNames =
         new(StringComparer.OrdinalIgnoreCase);
-    private long? _flatExplicitRevealId;
+    private readonly HashSet<long> _flatExplicitRevealIds = new();
     private bool _updatingFolderViewButtons;
 
     private void FolderViewMode_Changed(object sender, RoutedEventArgs e)
@@ -33,7 +33,7 @@ public partial class MainWindow
             RefreshFlatFolderList();
         }
         _appearance.FlatFolderView = flat;
-        _flatExplicitRevealId = null;
+        _flatExplicitRevealIds.Clear();
         ApplyFolderViewVisibility();
         UpdateGalleryFolderVisibility();
         SaveAppearance();

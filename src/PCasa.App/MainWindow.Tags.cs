@@ -173,20 +173,30 @@ public partial class MainWindow
         }
     }
 
-    private async Task<bool> ApplyTagFilterAsync(
+    private Task<bool> ApplyTagFilterAsync(
         bool scrollToTop = false,
         CancellationToken cancellationToken = default,
         bool preserveFaceAnchor = false,double? fixedReviewOffset=null)
+        => ApplyTagFilterCoreAsync(scrollToTop,cancellationToken,preserveFaceAnchor,fixedReviewOffset,null);
+
+    // The count-only consumer uses exactly the normal filter pipeline, but
+    // projects only changed folders and never mutates the visible gallery.
+    private async Task<bool> ApplyTagFilterCoreAsync(bool scrollToTop,CancellationToken cancellationToken,
+        bool preserveFaceAnchor,double? fixedReviewOffset,LiveGalleryCountRequest? countOnly)
     {
         if (_browsePageCache is null||_faceCorrectionDepth>0) return false;
-        var version = ++_tagSearchVersion;
-        Volatile.Write(ref _observedFaceFilterPeople,_personFilterIds.ToArray());
+        if(countOnly is not null && (countOnly.FilterVersion!=_tagSearchVersion ||
+            !ReferenceEquals(countOnly.Baseline,_displayedBrowseIndex) ||
+            _filterNavigationPublications>0 || _switchingWorkspaceMode ||
+            !string.Equals(TagSearchBox.Text.Trim(),_lastAppliedTagQuery,StringComparison.Ordinal)))return false;
+        var version = countOnly?.FilterVersion ?? ++_tagSearchVersion;
+        if(countOnly is null)Volatile.Write(ref _observedFaceFilterPeople,_personFilterIds.ToArray());
         var query = TagSearchBox.Text.Trim();
         var manualReview=_manualFaceReviewImages;
         var manualRemaining=manualReview is null?null:_manualFaceRows.Select(r=>r.Face.ImageId).ToHashSet();
         var faceAttribute=CurrentAttributeFilter;
         var facesActive=!_peopleWorkspace&&IsFaceAttribute(faceAttribute);
-        Volatile.Write(ref _observedFacesAttribute,facesActive?1:0);
+        if(countOnly is null)Volatile.Write(ref _observedFacesAttribute,facesActive?1:0);
         HashSet<long>? imagesWithFaces=manualReview is null&&facesActive
             ?await _galleryCatalogReader.ReadAsync(t=>new FacePersonFilter(_database).ImagesWithFaces(t,faceAttribute),
                 ()=>version==_tagSearchVersion,cancellationToken):null;
@@ -244,7 +254,7 @@ public partial class MainWindow
             !string.Equals(query, TagSearchBox.Text.Trim(), StringComparison.Ordinal))
             return false;
 
-        if (_searchWithinTree && (_searchRootPath is null ||
+        if (countOnly is null && _searchWithinTree && (_searchRootPath is null ||
             (_lastAppliedTagQuery.Length == 0 && query.Length > 0)))
             CaptureTagSearchRoot();
 
@@ -256,19 +266,20 @@ public partial class MainWindow
         var nowFiltered = query.Length > 0 || _gpsAreaFilterIds is not null;
         var enteringSearch = !wasFiltered && nowFiltered;
         var leavingSearch = wasFiltered && !nowFiltered;
-        bool explicitFilterNavigation=manualReview is null&&!_peopleWorkspace&&!_switchingWorkspaceMode&&
+        bool explicitFilterNavigation=countOnly is null&&manualReview is null&&!_peopleWorkspace&&!_switchingWorkspaceMode&&
             (scrollToTop||enteringSearch||leavingSearch||!string.Equals(query,_lastAppliedTagQuery,StringComparison.Ordinal));
         var filterNavigation=explicitFilterNavigation?CaptureFilterNavigation():default;
         var navigationVersion=_explicitGalleryNavigationVersion;
-        if (enteringSearch&&!_switchingWorkspaceMode)
+        if (countOnly is null&&enteringSearch&&!_switchingWorkspaceMode)
             _tagSearchNavigation.Begin(CaptureFilterNavigation());
 
         // Capture every WPF-dependent option before entering the worker.
         // Filtering, inversion and equality comparison are pure projection
         // work over immutable catalog data, not Dispatcher work.
-        var indexSnapshot=_browseIndex;
+        var publishedIndex=_browseIndex;
+        var indexSnapshot=countOnly?.Entries??publishedIndex;
         var oldProjection=_displayedBrowseIndex;
-        var folderSnapshot=_photoFolders;
+        var folderSnapshot=countOnly?.Folders??_photoFolders;
         var withinTree=_searchWithinTree;
         var onlyCurrentFolder=_searchCurrentFolderOnly;
         var rootPath=_searchRootPath;
@@ -330,6 +341,7 @@ public partial class MainWindow
                 desired=scope.Where(image=>!matching.Contains(image.ImageId)).ToArray();
             }
             cancellationToken.ThrowIfCancellationRequested();
+            if(countOnly is not null)return (desired,false,false);
             bool changed=!ReferenceEquals(oldProjection,desired)&&
                 (oldProjection.Count!=desired.Count||!oldProjection.SequenceEqual(desired));
             bool sameGeometry=oldProjection.Count==desired.Count;
@@ -344,9 +356,14 @@ public partial class MainWindow
             return (desired,changed,sameGeometry);
         }
         var computed=manualReview is not null?ComputeProjection():await Task.Run(ComputeProjection,cancellationToken);
-        if(_faceCorrectionDepth>0||version!=_tagSearchVersion||!ReferenceEquals(indexSnapshot,_browseIndex)||
+        if(_faceCorrectionDepth>0||version!=_tagSearchVersion||!ReferenceEquals(publishedIndex,_browseIndex)||
             !ReferenceEquals(oldProjection,_displayedBrowseIndex))return false;
         var desired=computed.desired;
+        if(countOnly is not null)
+            return await PublishLiveGalleryCountsAsync(countOnly,desired,cancellationToken);
+        // Rebase the lightweight count projection if a normal filter or
+        // actual gallery index was republished while imports were deferred.
+        RequestLiveGalleryCountRefresh();
         bool projectionChanged=computed.changed;
         RenderPersonSelection(personNames);
         RenderPeopleFolderSelection(folderPeople);

@@ -207,6 +207,9 @@ public partial class MainWindow
     // ordinary gallery and the optional search universe use this exact set;
     // no second tree walk with different hide semantics.
     private IReadOnlySet<long> GetGalleryHiddenFolderIds()
+        => GetHiddenFolderIdsFor(CurrentCountFolders());
+
+    private IReadOnlySet<long> GetHiddenFolderIdsFor(IReadOnlyList<PhotoFolderSummary> folders)
     {
         // In the person workspace identities, not tree expansion, define
         // visibility. Normal gallery filters retain the appearance option.
@@ -215,8 +218,8 @@ public partial class MainWindow
         // A flat list has no expandable ancestors. Preserve the ORIGINAL
         // tree's collapsed state independently of the current projection.
         if (_appearance.FlatFolderView)
-            return _photoFolders
-                .Where(folder => folder.Id != _flatExplicitRevealId &&
+            return folders
+                .Where(folder => !_flatExplicitRevealIds.Contains(folder.Id) &&
                     IsDescendantOfCollapsedPath(
                         folder.LocalPath, _collapsedTreePathsForFlat))
                 .Select(folder => folder.Id).ToHashSet();
@@ -232,7 +235,7 @@ public partial class MainWindow
         // this ran millions of GetFullPath checks ON the WPF thread after
         // a click and made the gallery look completely unresponsive.
         // A photo can only be hidden by its actual path ancestors.
-        return _photoFolders
+        return folders
             .Where(folder => IsDescendantOfCollapsedPath(
                 folder.LocalPath, collapsed))
             .Select(folder => folder.Id)
@@ -253,13 +256,14 @@ public partial class MainWindow
         return false;
     }
 
+    private IReadOnlySet<long> GetEffectiveGalleryHiddenFolderIds()
+        => !string.IsNullOrWhiteSpace(TagSearchBox?.Text) || CurrentAttributeFilter=="People" ||
+                (CurrentAttributeFilter == "ImportError" && !_appearance.GalleryAttributeFilterInverted)
+                ? new HashSet<long>() : GetGalleryHiddenFolderIds();
+
     private void UpdateGalleryFolderVisibility(bool preserveGalleryAnchor = true)
     {
-        IReadOnlySet<long> hidden =
-            !string.IsNullOrWhiteSpace(TagSearchBox?.Text) || CurrentAttributeFilter=="People" ||
-                (CurrentAttributeFilter == "ImportError" && !_appearance.GalleryAttributeFilterInverted)
-                ? new HashSet<long>()
-                : GetGalleryHiddenFolderIds();
+        IReadOnlySet<long> hidden = GetEffectiveGalleryHiddenFolderIds();
 
         if(_peopleWorkspace&&_matchingFolderCounts is not null)
             hidden=hidden.Concat(_photoFolders.Where(folder=>!_matchingFolderCounts.ContainsKey(folder.Id))

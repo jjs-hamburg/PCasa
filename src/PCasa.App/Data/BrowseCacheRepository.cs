@@ -111,6 +111,18 @@ public sealed class BrowseCacheRepository
     public IReadOnlyList<BrowseThumbnailIndexEntry> GetGalleryProjection(
         int tier, CancellationToken cancellationToken = default,
         Func<bool>? isCurrent = null)
+        => GetGalleryProjectionCore(tier,null,cancellationToken,isCurrent);
+
+    // Count updates only read folders changed since the published gallery.
+    // The compact row reader is also the normal gallery's filter data source.
+    public IReadOnlyList<BrowseThumbnailIndexEntry> GetGalleryProjectionForFolders(
+        int tier,IReadOnlyCollection<long> folderIds,CancellationToken cancellationToken=default)
+        => folderIds.Count==0 ? Array.Empty<BrowseThumbnailIndexEntry>() :
+            GetGalleryProjectionCore(tier,folderIds,cancellationToken,null);
+
+    private IReadOnlyList<BrowseThumbnailIndexEntry> GetGalleryProjectionCore(
+        int tier,IReadOnlyCollection<long>? folderIds,CancellationToken cancellationToken,
+        Func<bool>? isCurrent)
     {
         void CheckCurrent()
         {
@@ -128,7 +140,10 @@ public sealed class BrowseCacheRepository
             command.CommandText = "SELECT EXISTS(SELECT 1 FROM gallery_projection_tiers WHERE tier=$tier);";
             if (Convert.ToInt32(command.ExecuteScalar()) != 0)
             {
-                command.CommandText = GalleryProjectionStore.ReadSql;
+                command.CommandText = folderIds is null
+                    ? GalleryProjectionStore.ReadSql : GalleryProjectionStore.ReadFoldersSql;
+                if(folderIds is not null)
+                    command.Parameters.AddWithValue("$folders",System.Text.Json.JsonSerializer.Serialize(folderIds));
                 using var reader = command.ExecuteReader();
                 var result = ReadCompactProjectionRows(reader,tier,
                     Interlocked.Increment(ref _locationSnapshot),CheckCurrent);
@@ -137,6 +152,10 @@ public sealed class BrowseCacheRepository
         }
         // An unconfigured tier (e.g. an in-flight old view after a profile
         // change) retains the original exact query, not a partial gallery.
+        if(folderIds is not null)
+            return folderIds.Distinct().SelectMany(id=>ReadIndex(tier,imageId:null,
+                includeMissing:true,photoFolderId:id,orderByPath:false,
+                cancellationToken:cancellationToken,isCurrent:isCurrent,deferLocations:true)).ToArray();
         return ReadIndex(tier, imageId: null, includeMissing: true, orderByPath: false,
             cancellationToken: cancellationToken, isCurrent: isCurrent, deferLocations: true);
     }

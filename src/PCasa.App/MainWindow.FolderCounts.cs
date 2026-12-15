@@ -21,6 +21,55 @@ public partial class MainWindow
     // snapshot must not erase newer tree counters when it finally completes.
     private long _liveFolderCountSerial;
 
+    // Only the IDs of folders changed since the last complete projection.
+    // Coalesce counter-only work with the existing count timer.
+    private readonly HashSet<long> _liveGalleryDirtyFolders = new();
+    private bool _liveGalleryCountRefreshRequested;
+
+    private IReadOnlyList<PhotoFolderSummary> CurrentCountFolders()
+    {
+        if(_liveFolderCountSummaries.Count==0)return _photoFolders;
+        var folders=_photoFolders.ToDictionary(folder=>folder.Id);
+        foreach(var (id,latest) in _liveFolderCountSummaries)
+            if(latest is null)folders.Remove(id);else folders[id]=latest;
+        return folders.Values.ToArray();
+    }
+
+    private void RequestLiveGalleryCountRefresh()
+    {
+        if(_liveGalleryDirtyFolders.Count==0||_shutdownStarted)return;
+        _liveGalleryCountRefreshRequested=true;
+        _folderCountRefreshTimer??=CreateFolderCountRefreshTimer();
+        if(!_folderCountRefreshTimer.IsEnabled)_folderCountRefreshTimer.Start();
+    }
+
+    private void ResetLiveGalleryCounts()
+    {
+        _liveGalleryDirtyFolders.Clear();
+        _liveGalleryCountRefreshRequested=false;
+        _liveGalleryCounts=null;
+    }
+
+    private async Task RefreshLiveGalleryInformationAsync(IReadOnlyCollection<long> changed)
+    {
+        if(_liveGalleryDirtyFolders.Count==0||_activeBrowseTier is not int tier||
+            _browseCacheRepository is not { } repository)return;
+        var ids=LiveGalleryCountsCurrent && changed.Count>0
+            ? changed.Where(_liveGalleryDirtyFolders.Contains).Distinct().ToArray()
+            : _liveGalleryDirtyFolders.ToArray();
+        if(ids.Length==0)return;
+        var baseline=_displayedBrowseIndex;
+        var filterVersion=_tagSearchVersion;
+        var serial=_liveFolderCountSerial;
+        var folders=CurrentCountFolders();
+        var entries=await _galleryCatalogReader.ReadAsync(token=>
+            repository.GetGalleryProjectionForFolders(tier,ids,token));
+        if(_shutdownStarted)return;
+        var request=new LiveGalleryCountRequest(baseline,filterVersion,serial,ids,entries,folders);
+        if(!await ApplyTagFilterCoreAsync(false,default,false,null,request))
+            RequestLiveGalleryCountRefresh();
+    }
+
     private void QueueLiveFolderCountUpdate(long photoFolderId)
     {
         if (photoFolderId <= 0 || Dispatcher.HasShutdownStarted) return;
@@ -56,47 +105,62 @@ public partial class MainWindow
     private async void FolderCountRefreshTimer_Tick(object? sender, EventArgs e)
     {
         _folderCountRefreshTimer?.Stop();
-        if (_folderCountRefreshRunning || _pendingFolderCountIds.Count == 0)
+        if (_folderCountRefreshRunning || (_pendingFolderCountIds.Count == 0&&!_liveGalleryCountRefreshRequested))
         {
-            if (_pendingFolderCountIds.Count != 0)
+            if (_pendingFolderCountIds.Count != 0||_liveGalleryCountRefreshRequested)
                 _folderCountRefreshTimer?.Start();
             return;
         }
         var ids = _pendingFolderCountIds.ToArray();
         _pendingFolderCountIds.Clear();
+        _liveGalleryCountRefreshRequested=false;
         _folderCountRefreshRunning = true;
         try
         {
             // The same bounded foreground catalog reader as the gallery.
             // The read never opens NAS photos or waits on P3/P4 scanning.
-            var result = await _galleryCatalogReader.ReadAsync(token =>
+            if(ids.Length>0)
             {
-                var counts = new Dictionary<long, PhotoFolderSummary?>(ids.Length);
-                foreach (var id in ids)
+                var serial=_liveFolderCountSerial;
+                var result = await _galleryCatalogReader.ReadAsync(token =>
                 {
+                    var counts = new Dictionary<long, PhotoFolderSummary?>(ids.Length);
+                    foreach (var id in ids)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        counts[id] = _imageCatalog.GetPhotoFolderSummary(id);
+                    }
                     token.ThrowIfCancellationRequested();
-                    counts[id] = _imageCatalog.GetPhotoFolderSummary(id);
+                    return (Folders: counts, Total: _imageCatalog.CountAll());
+                });
+                if (Dispatcher.HasShutdownStarted || _shutdownStarted) return;
+                if(serial!=_liveFolderCountSerial)
+                {
+                    foreach(var id in ids)_pendingFolderCountIds.Add(id);
+                    return;
                 }
-                token.ThrowIfCancellationRequested();
-                return (Folders: counts, Total: _imageCatalog.CountAll());
-            });
-            if (Dispatcher.HasShutdownStarted || _shutdownStarted) return;
-            // Apply exact committed deltas to the changed folder and its
-            // ancestors. No synchronous full-tree walk on the WPF thread.
-            ApplyLiveFolderCounts(result.Folders, result.Total);
+                _liveGalleryDirtyFolders.UnionWith(ids);
+                ApplyLiveFolderCounts(result.Folders, result.Total);
+            }
+            await RefreshLiveGalleryInformationAsync(ids);
         }
-        catch (OperationCanceledException) { }
+        catch (OperationCanceledException)
+        {
+            foreach(var id in ids)_pendingFolderCountIds.Add(id);
+            RequestLiveGalleryCountRefresh();
+        }
         catch (Exception ex)
         {
             // Do not lose a committed folder notification on a busy database
             // or a transient foreground read failure.
             foreach (var id in ids) _pendingFolderCountIds.Add(id);
+            RequestLiveGalleryCountRefresh();
             PCasaDiagnostics.Write("Gallery.LiveFolderCounts", ex);
         }
         finally
         {
             _folderCountRefreshRunning = false;
-            if (_pendingFolderCountIds.Count > 0 &&
+            if ((_pendingFolderCountIds.Count > 0||_liveGalleryCountRefreshRequested) &&
                 !Dispatcher.HasShutdownStarted && !_shutdownStarted)
                 _folderCountRefreshTimer?.Start();
         }

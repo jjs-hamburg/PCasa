@@ -52,6 +52,38 @@ internal static class MediaDerivationFlow
                 !entries[bid].IsRawDeveloped && entries[bid].IsPanoramaSource &&
                 entries[pid].IsPanoramaResult && !entries[jid].IsPanoramaResult,"independent flags in both projections");
         }
+        // A live count reads only the changed folder, using the same rows,
+        // flags and date parsing as the complete gallery projection.
+        var photoFolderId=catalog.GetImagePhotoFolderId(aid)!.Value;
+        var subfolder=Path.Combine(pictures,"other");
+        Directory.CreateDirectory(subfolder);
+        var other=Path.Combine(subfolder,"other.jpg");
+        File.WriteAllBytes(other,new byte[]{9,2,3});
+        var otherId=Import(other);
+        var otherFolderId=catalog.GetImagePhotoFolderId(otherId)!.Value;
+        var scoped=browse.GetGalleryProjectionForFolders(192,[photoFolderId]);
+        Require(scoped.Select(x=>x.ImageId).ToHashSet().SetEquals([aid,bid,jid,pid]) &&
+            scoped.Single(x=>x.ImageId==aid).IsRawDeveloped &&
+            scoped.Single(x=>x.ImageId==pid).IsPanoramaResult,
+            "changed-folder projection agrees with full projection and excludes other folder");
+        Require(browse.GetGalleryProjectionForFolders(192,[otherFolderId]).Single().ImageId==otherId &&
+            browse.GetGalleryProjectionForFolders(192,[]).Count==0,
+            "folder projection handles one or zero folders");
+        bool removalPublished=false;
+        void ObserveRemoval(long changed)
+        {
+            if(changed==otherFolderId)
+                removalPublished=catalog.GetImageId(other) is null;
+        }
+        CatalogChanges.PhotoFolderChanged+=ObserveRemoval;
+        try
+        {
+            File.Delete(other);
+            Require(new CatalogRemovalService(db).DetachImage(otherId,other,true),"remove changed folder's final image");
+            Require(removalPublished && browse.GetGalleryProjectionForFolders(192,[otherFolderId]).Count==0,
+                "after-commit removal notification and empty folder projection");
+        }
+        finally{CatalogChanges.PhotoFolderChanged-=ObserveRemoval;}
         var moved=Path.Combine(pictures,"renamed.jpg");
         File.Move(jpeg,moved);
         var mid=Import(moved);

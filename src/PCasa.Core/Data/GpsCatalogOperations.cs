@@ -161,7 +161,9 @@ public class GpsCatalogOperations(LocalDatabase database,
             {
                 MetadataCatalogRevision.RecordVerifiedWrite(db,tx,imageId,after,hashProof);
             }
+            var changedFolders=CatalogChanges.AffectedPhotoFolders(db,tx,[imageId]);
             tx.Commit();
+            CatalogChanges.PublishPhotoFoldersChanged(changedFolders);
             ownMutation?.Confirm(after.Length, after.LastWriteTimeUtc.Ticks);
             PCasaDiagnostics.WriteMessage("GPS.Edit.Timing",
                 $"ImageId={imageId}; Changed={shouldWrite}; Bytes={after.Length}; " +
@@ -240,7 +242,9 @@ public class GpsCatalogOperations(LocalDatabase database,
             if (update.ExecuteNonQuery() != 1)
                 throw new IOException("RAW-GPS-Katalogeintrag wurde nicht aktualisiert.");
         }
+        var changedFolders=CatalogChanges.AffectedPhotoFolders(db,transaction,[imageId]);
         transaction.Commit();
+        CatalogChanges.PublishPhotoFoldersChanged(changedFolders);
         PCasaDiagnostics.WriteMessage("GPS.RawCatalog",
             $"ImageId={imageId}; Mode={mode}; OriginalUnchanged=true");
     }

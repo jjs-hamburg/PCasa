@@ -92,6 +92,20 @@ public partial class MainWindow
             return;
         }
 
+        RememberCurrentGalleryPosition();
+    }
+
+    // One pin owner for both the toolbar and relationship navigation.
+    private void PinRelatedImagesDeparture()
+    {
+        if (GalleryRememberPositionToggle.IsChecked == true)
+            RememberCurrentGalleryPosition();
+        else
+            GalleryRememberPositionToggle.IsChecked = true;
+    }
+
+    private void RememberCurrentGalleryPosition()
+    {
         var position = CaptureBookmarkPosition();
         if (position is null)
         {

@@ -110,7 +110,9 @@ public sealed class FilenameCaptureDateWriter(LocalDatabase database, UndoOption
             throw new IOException("Bildkatalog wurde gleichzeitig verändert.");
         MetadataCatalogRevision.PublishExif(db,tx,imageId,after,verified,target);
         MetadataCatalogRevision.RecordVerifiedWrite(db,tx,imageId,after,hashProof);
+        var changedFolders=CatalogChanges.AffectedPhotoFolders(db,tx,[imageId]);
         tx.Commit();
+        CatalogChanges.PublishPhotoFoldersChanged(changedFolders);
         receipt.Confirm(after.Length, after.LastWriteTimeUtc.Ticks);
     }
 }

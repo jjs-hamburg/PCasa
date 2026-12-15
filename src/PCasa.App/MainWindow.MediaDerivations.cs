@@ -36,80 +36,103 @@ public partial class MainWindow
     private void AddDerivationContextMenu(ContextMenu menu,long imageId)
     {
         var item=new MenuItem{Header=UiLanguage.T("Verknüpfte Bilder"),Visibility=Visibility.Collapsed};
+        item.Click+=(_,_)=>_=NavigateToRelatedImagesAsync(imageId);
         menu.Items.Add(item);
-        _=PopulateDerivationContextAsync(item,imageId);
+        _=UpdateDerivationContextAsync(item,imageId);
     }
 
-    private async Task PopulateDerivationContextAsync(MenuItem item,long imageId)
+    private Task<IReadOnlyList<RelatedMedia>> ReadRelatedImagesAsync(long imageId)
+        => _galleryCatalogReader.ReadAsync(token=>
+        {
+            token.ThrowIfCancellationRequested();
+            return new MediaDerivationRepository(_database).Related(imageId);
+        });
+
+    private async Task UpdateDerivationContextAsync(MenuItem item,long imageId)
     {
         try
         {
-            var related=await _scheduler.RunAsync("derivation:read:"+Guid.NewGuid().ToString("N"),
-                SchedulerPriority.Interactive,
-                token=>{token.ThrowIfCancellationRequested();return new MediaDerivationRepository(_database).Related(imageId);},
-                workKind:SchedulerWorkKind.CatalogRead);
-            if(_shutdownStarted)return;
-            foreach(var group in related.GroupBy(r=>(r.Kind,r.IsSource)))
-            {
-                var title=group.Key.Kind==MediaDerivationKind.Raw
-                    ? group.Key.IsSource?"RAW-Original":"Entwicklungsergebnisse"
-                    : group.Key.IsSource?"Panorama-Ausgangsbilder":"Panoramen";
-                var category=new MenuItem{Header=UiLanguage.T(title)};
-                foreach(var target in group)
-                {
-                    var link=new MenuItem{Header=target.FileName};
-                    link.Click+=(_,_)=>_=NavigateToRelatedImageAsync(target.ImageId);
-                    category.Items.Add(link);
-                }
-                item.Items.Add(category);
-            }
-            item.Visibility=item.Items.Count>0?Visibility.Visible:Visibility.Collapsed;
+            var related=await ReadRelatedImagesAsync(imageId);
+            if(!_shutdownStarted)
+                item.Visibility=related.Count>0?Visibility.Visible:Visibility.Collapsed;
         }
         catch(OperationCanceledException){}
         catch(Exception ex){PCasaDiagnostics.Write("Gallery.RelatedMedia",ex);}
     }
 
-    private async Task NavigateToRelatedImageAsync(long id)
+    private async Task NavigateToRelatedImagesAsync(long imageId)
     {
         try
         {
             if(_shutdownStarted || _viewerOpen || _manualFaceReviewImages is not null)return;
+            var navigationVersion=_explicitGalleryNavigationVersion;
+            var related=await ReadRelatedImagesAsync(imageId);
+            if(_shutdownStarted || _viewerOpen || navigationVersion!=_explicitGalleryNavigationVersion)return;
+            var ids=related.Select(x=>x.ImageId).ToHashSet();
+            if(ids.Count==0)return;
+            // Keep the existing session-local pin semantics, including replacing
+            // an earlier pin. Capture before removing filters or changing folders.
+            PinRelatedImagesDeparture();
             if(_peopleWorkspace)await SwitchWorkspaceAsync(false);
-            if(!_displayedBrowseIndex.Any(x=>x.ImageId==id))
+            if(_displayedBrowseIndex.Count(x=>ids.Contains(x.ImageId))!=ids.Count)
             {
-                // A deliberate cross-relationship jump must also work from
-                // the RAW-only filter. Reuse the normal filter publication.
                 TagSearchBox.Clear();
+                // This explicit action owns filter publication; the delayed
+                // text-change search must not restore a previous viewport.
+                _tagSearchCancellation?.Cancel();
                 _gpsAreaFilterIds=null;
                 await ChangeGalleryAttributeFilterAsync("None",false);
+                _scanGalleryPublicationDeferred=false;
                 await RefreshBrowseGalleryAsync(forceIndexReload:true,warmViewport:false);
             }
-            var target=_displayedBrowseIndex.FirstOrDefault(x=>x.ImageId==id);
-            if(target is null)
+            var targets=_displayedBrowseIndex.Where(x=>ids.Contains(x.ImageId)).ToArray();
+            if(targets.Length==0)
             {
                 StatusText.Text=UiLanguage.T("Position nicht mehr in der aktuellen Galerie sichtbar");
                 return;
             }
-            if(BrowseSurface.HiddenFolderIds.Contains(target.PhotoFolderId))
+            var hiddenTargets=targets.Select(x=>x.PhotoFolderId)
+                .Where(BrowseSurface.HiddenFolderIds.Contains).Distinct().ToArray();
+            if(hiddenTargets.Length>0)
             {
-                if(_appearance.FlatFolderView)_flatExplicitRevealId=target.PhotoFolderId;
-                else if(GetCatalogTreeFolder(target.PhotoFolderId) is { } tree)
-                    for(var parent=ItemsControl.ItemsControlFromItemContainer(tree) as TreeViewItem;
-                        parent is not null;parent=ItemsControl.ItemsControlFromItemContainer(parent) as TreeViewItem)
-                        parent.IsExpanded=true;
+                if(_appearance.FlatFolderView)
+                {
+                    // Retain every target folder of this jump, not only
+                    // the folder of the first highlighted image.
+                    _flatExplicitRevealIds.UnionWith(targets.Select(x=>x.PhotoFolderId));
+                }
+                else
+                {
+                    _bulkFolderExpansion=true;
+                    try
+                    {
+                        foreach(var folderId in hiddenTargets)
+                            if(GetCatalogTreeFolder(folderId) is { } tree)
+                                for(var parent=ItemsControl.ItemsControlFromItemContainer(tree) as TreeViewItem;
+                                    parent is not null;parent=ItemsControl.ItemsControlFromItemContainer(parent) as TreeViewItem)
+                                    parent.IsExpanded=true;
+                    }
+                    finally{_bulkFolderExpansion=false;}
+                    SaveFolderTreeState();
+                }
                 UpdateGalleryFolderVisibility(preserveGalleryAnchor:false);
             }
-            if(BrowseSurface.GetImageAnchorOffset(id,0) is not double offset)
+            var visible=targets.Where(x=>!BrowseSurface.HiddenFolderIds.Contains(x.PhotoFolderId)).ToArray();
+            if(visible.Length==0)
             {
                 StatusText.Text=UiLanguage.T("Position nicht mehr in der aktuellen Galerie sichtbar");
                 return;
             }
-            MarkExplicitGalleryNavigation(target.PhotoFolderId);
-            _gallerySelection.ClickKnown(target,System.Windows.Input.ModifierKeys.None,
-                _displayedBrowseIndex,_selectedImageIds,BrowseSurface.HiddenFolderIds);
+            var first=visible[0];
+            MarkExplicitGalleryNavigation();
+            _gallerySelection.SelectAll(visible,_selectedImageIds,followScope:false);
             ApplyGallerySelection();
-            ScrollToExplicitGalleryFolder(target.PhotoFolderId,offset);
-            UpdateActiveFolderDisplay(target.PhotoFolderId,updateTreeSelection:true);
+            BrowseScrollViewer.UpdateLayout();
+            if(BrowseSurface.GetImageAnchorOffset(first.ImageId,0) is double offset)
+                ScrollToExplicitGalleryFolder(first.PhotoFolderId,offset);
+            _activePhotoFolderId=first.PhotoFolderId;
+            UpdateActiveFolderDisplay(first.PhotoFolderId,updateTreeSelection:true);
+            System.Windows.Input.Keyboard.Focus(BrowseSurface);
         }
         catch(OperationCanceledException){}
         catch(Exception ex){ShowFileActionError(ex);}

@@ -82,6 +82,15 @@ public sealed class CatalogRemovalService
             using var db = _database.OpenConnection();
             using var transaction = db.BeginTransaction();
             int removed;
+            long? changedFolder;
+            using(var lookup=db.CreateCommand())
+            {
+                lookup.Transaction=transaction;
+                lookup.CommandText="SELECT photo_folder_id FROM images WHERE id=$id AND local_path=$path COLLATE NOCASE;";
+                lookup.Parameters.AddWithValue("$id",imageId);
+                lookup.Parameters.AddWithValue("$path",expectedPath);
+                changedFolder=lookup.ExecuteScalar() is long folderId?folderId:null;
+            }
             if (forgetDerivation)
             {
                 using var forget = db.CreateCommand();
@@ -126,6 +135,7 @@ public sealed class CatalogRemovalService
                 maintenance.ExecuteNonQuery();
             }
             transaction.Commit();
+            if(changedFolder is long id)CatalogChanges.PublishPhotoFolderChanged(id);
             return true;
         }
     }
@@ -171,6 +181,15 @@ public sealed class CatalogRemovalService
                 if(path is not null&&CatalogRenameService.HasUncommittedMove(_database,path,moveOperationId))
                     throw new InvalidOperationException("A pending folder transfer protects this monitored root.");
             }
+            var changedFolders=new List<long>();
+            using(var lookup=connection.CreateCommand())
+            {
+                lookup.Transaction=transaction;
+                lookup.CommandText="SELECT id FROM photo_folders WHERE monitored_folder_id=$id;";
+                lookup.Parameters.AddWithValue("$id",monitoredFolderId);
+                using var rows=lookup.ExecuteReader();
+                while(rows.Read())changedFolders.Add(rows.GetInt64(0));
+            }
             // Advance the persistent source generation in the same transaction
             // that detaches the monitored root and cascades its catalog rows.
             using (var source = connection.CreateCommand())
@@ -206,6 +225,7 @@ public sealed class CatalogRemovalService
             }
             if(moveOperationId is not null)CatalogRenameService.MarkMoveApplied(connection,transaction,moveOperationId,movedSource!);
             transaction.Commit();
+            foreach(var id in changedFolders)CatalogChanges.PublishPhotoFolderChanged(id);
         }
     }
 
@@ -389,6 +409,7 @@ public sealed class CatalogRemovalService
             cancellationToken.ThrowIfCancellationRequested();
             progress?.Report("Bildkatalog bereinigen …");
             var legacyPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var changedFolders = new List<long>();
             int removed;
             using (var admission = _database.EnterCatalogWrite(manual:removeRoot || requireExcludedPath is not null || physicalDeletion, token:cancellationToken))
             using (var transaction = reconciliationConnection.BeginTransaction())
@@ -581,6 +602,18 @@ public sealed class CatalogRemovalService
                 }
 
                 cancellationToken.ThrowIfCancellationRequested();
+                using(var lookup=connection.CreateCommand())
+                {
+                    lookup.Transaction=transaction;
+                    lookup.CommandText=$"SELECT DISTINCT photo_folder_id FROM images WHERE {predicate} AND photo_folder_id IS NOT NULL;";
+                    Bind(lookup,folderId,path,prefix);
+                    using var rows=lookup.ExecuteReader();
+                    while(rows.Read())
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        changedFolders.Add(rows.GetInt64(0));
+                    }
+                }
                 if (physicalDeletion && moveOperationId is null && !legacyDeletionOnly)
                 {
                     using var forget = connection.CreateCommand();
@@ -630,6 +663,7 @@ public sealed class CatalogRemovalService
             if (removed == 0)
                 return 0;
 
+            foreach(var id in changedFolders)CatalogChanges.PublishPhotoFolderChanged(id);
             if (deferCleanup)
             {
                 progress?.Report($"{removed:N0} Bildeinträge entfernt · Cache wird im Leerlauf bereinigt");

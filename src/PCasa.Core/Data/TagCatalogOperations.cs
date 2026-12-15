@@ -328,8 +328,10 @@ public class TagCatalogOperations
         var affected=new HashSet<long>();
         var count = QueueTagEdits(db,tx,editsByImage,ownerKey,personTags,manualFaces:affected);
         if(affected.Count>0)FaceRegrouping.InvalidateSuggestions(db,tx);
+        var changedFolders=count>0?CatalogChanges.AffectedPhotoFolders(db,tx,editsByImage.Select(x=>x.ImageId)):[];
         tx.Commit();
         admission.Dispose();
+        CatalogChanges.PublishPhotoFoldersChanged(changedFolders);
         if(affected.Count>0)_database.NotifyFaceMembershipCommitted(affected.ToArray());
         return count;
     }

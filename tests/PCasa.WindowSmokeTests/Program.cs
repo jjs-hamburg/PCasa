@@ -3400,6 +3400,19 @@ internal static class Program
                 returnToDeparture.IsEnabled)
                 throw new Exception("Return used stale departure instead of second origin.");
 
+            // The Related Images jump must replace an existing pin using
+            // exactly the same session-local bookmark state.
+            scroller.ScrollToVerticalOffset(1990);
+            Flush(window);
+            var relatedDeparture=scroller.VerticalOffset;
+            var pinRelated=typeof(MainWindow).GetMethod("PinRelatedImagesDeparture",
+                System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Instance)!;
+            pinRelated.Invoke(window,null);
+            scroller.ScrollToTop();
+            Flush(window);
+            ClickSyntheticGalleryButton(returnToRemembered);
+            if(Math.Abs(scroller.VerticalOffset-relatedDeparture)>3||!returnToRemembered.IsEnabled)
+                throw new Exception("Related Images did not replace the existing pin.");
             remembered.IsChecked = false;
             Flush(window);
             if (returnToRemembered.IsEnabled || returnToDeparture.IsEnabled)
