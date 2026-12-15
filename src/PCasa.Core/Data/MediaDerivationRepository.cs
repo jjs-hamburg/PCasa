@@ -58,13 +58,13 @@ public sealed class MediaDerivationRepository(LocalDatabase database)
         cmd.CommandText = """
             CREATE TRIGGER IF NOT EXISTS derivation_image_insert AFTER INSERT ON images
             WHEN length(NEW.content_sha256)=32 BEGIN
-            """ + bind + " END;";
+            """ + "\n" + bind + "\nEND;";
         cmd.ExecuteNonQuery();
         cmd.CommandText = """
             CREATE TRIGGER IF NOT EXISTS derivation_image_hash AFTER UPDATE OF content_sha256 ON images
             WHEN length(NEW.content_sha256)=32 AND NEW.content_sha256 IS NOT OLD.content_sha256 BEGIN
             UPDATE derivation_assets SET fingerprint=NEW.content_sha256 WHERE image_id=NEW.id;
-            """ + bind + " END;";
+            """ + "\n" + bind + "\nEND;";
         cmd.ExecuteNonQuery();
     }
 
