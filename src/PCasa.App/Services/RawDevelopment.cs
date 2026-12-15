@@ -65,6 +65,15 @@ public static class RawDevelopment
         { return null; }
     }
 
+    // A stable subset is not proof of completion. Count DISTINCT valid
+    // source identities; multiple formats for one RAW do not cover another.
+    public static bool CoversAllSources(PanoramaSession session,IEnumerable<int> sourceIndices)
+    {
+        var ids=sourceIndices.ToHashSet();
+        return session.Sources.Length>0 && ids.Count==session.Sources.Length &&
+            ids.All(id=>id>=0&&id<session.Sources.Length);
+    }
+
     public static bool IsSession(PanoramaSession session) => !session.IsPanorama &&
         session.Sources.Length > 0 && session.Sources.All(RawImageSource.IsRawPath);
 

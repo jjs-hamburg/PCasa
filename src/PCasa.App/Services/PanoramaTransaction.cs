@@ -541,10 +541,10 @@ public static class PanoramaTransaction
     public static bool CanSaveMultiple(PanoramaSession session,
         IReadOnlyList<ExternalBatchOutput> results)
     {
-        if (session.IsPanorama || session.Sources.Any(RawImageSource.IsRawPath) || results.Count != session.Sources.Length)
+        if (session.IsPanorama || session.Sources.Any(RawImageSource.IsRawPath) || results.Count == 0)
             return false;
         return results.Select(result => result.SourceIndex).Distinct().Count()
-                == session.Sources.Length &&
+                == results.Count &&
             results.All(result => result.SourceIndex >= 0 &&
                 result.SourceIndex < session.Sources.Length &&
                 Path.GetExtension(result.Path).Equals(
@@ -690,7 +690,47 @@ public static class PanoramaTransaction
         }
     }
 
-    public static void Cleanup(PanoramaSession session)
+    // Once a result set is accepted, a late export is NOT disposable
+    // workspace data. Preserve it outside every normal workspace cleanup.
+    // Called by the durable final step, never by the result detector.
+    internal static string? CleanupAcceptedBatch(PanoramaSession session,
+        IReadOnlyList<RawOutputSnapshot> confirmed,IReadOnlySet<string> accepted,
+        CancellationToken token)
+    {
+        var retained=Path.Combine(Path.GetDirectoryName(ExternalEditTransaction.DirectoryPath)!,
+            "ExternalEditRecovery",session.Id.ToString("N"));
+        var known=confirmed.ToDictionary(x=>x.Path,StringComparer.OrdinalIgnoreCase);
+        var raw=RawDevelopment.IsSession(session);
+        CleanupCore(session,file=>
+        {
+            token.ThrowIfCancellationRequested();
+            if(!EditableImageFormats.SupportsExternalResult(file)&&!RawImageSource.IsRawPath(file))
+                return true;
+            var inputIndex=Array.FindIndex(session.Inputs,input=>
+                string.Equals(input,file,StringComparison.OrdinalIgnoreCase));
+            if(raw&&inputIndex>=0&&RawImageSource.IsRawPath(file))return true;
+            using var lease=File.Open(file,FileMode.Open,FileAccess.Read,FileShare.Read|FileShare.Delete);
+            var info=new FileInfo(file);
+            // Accepted paths were moved away. A file newly written there
+            // after acceptance is also a late export, even with equal stamps.
+            if(!accepted.Contains(file))
+            {
+                if(known.TryGetValue(file,out var skipped)&&skipped.Size==info.Length&&
+                    skipped.ModifiedUtc==info.LastWriteTimeUtc)return true;
+                if(inputIndex>=0&&!InputWasModified(session,inputIndex))return true;
+            }
+            Directory.CreateDirectory(retained);
+            var target=ExternalCopyNames.NextAvailable(Path.Combine(retained,info.Name));
+            ServerSideFileMover.Move(file,target,cancellationToken:token);
+            PCasaDiagnostics.WriteMessage("ExternalBatch.LateOutput",$"Session={session.Id}; Retained={target}");
+            return false;
+        });
+        return Directory.Exists(retained)&&Directory.EnumerateFiles(retained).Any()?retained:null;
+    }
+
+    public static void Cleanup(PanoramaSession session)=>CleanupCore(session,null);
+
+    private static void CleanupCore(PanoramaSession session,Func<string,bool>? canDelete)
     {
         // A shared flat exchange root must never be deleted. Its ownership
         // marker gates other sessions until cleanup is attempted.
@@ -706,7 +746,11 @@ public static class PanoramaTransaction
                 Path.GetFileName(file).Equals(".pcasa-exchange-root",
                     StringComparison.OrdinalIgnoreCase))
                 continue;
+            if(canDelete is not null&&!canDelete(file))continue;
             try { File.Delete(file); }
+            // A known disposable input may still be held by the editor.
+            // Late-output retention above, in contrast, must succeed before
+            // the workspace is retired and must never swallow its errors.
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
         }

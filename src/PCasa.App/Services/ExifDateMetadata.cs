@@ -72,8 +72,17 @@ public static class ExifDateMetadata
         if (ImageExifReader.IsSameSourcePath(original, result))
             return;
         using var reader = new ImageExifReader();
-        var sourceTags = ParseJson(reader.Read(original, token).Json);
-        var resultTags = ParseJson(reader.Read(result, token).Json);
+        PreserveReadMetadata(reader.Read(original,token),reader.Read(result,token),result,reader,token);
+    }
+
+    // CopyAll has already read both files. Use those exact observations
+    // instead of starting two more ExifTool reads for the same dates.
+    internal static void PreserveReadMetadata(ImageExifData source,ImageExifData observed,
+        string result,ImageExifReader reader,CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var sourceTags = ParseJson(source.Json);
+        var resultTags = ParseJson(observed.Json);
         // Compare time VALUES, not the punctuation used by the scanner.
         // ExifTool may normalize 2022/01/30 into 2022:01:30, which is
         // not a change of date. Write only genuinely different fields.
@@ -97,8 +106,7 @@ public static class ExifDateMetadata
 
         // Reject before publication if the native writer failed, ignored a
         // format-specific tag, or unintentionally changed another date field.
-        using var verifyReader = new ImageExifReader();
-        var verified = ParseJson(verifyReader.Read(result, token).Json);
+        var verified = ParseJson(reader.Read(result, token).Json);
         if (!SameTags(sourceTags, verified))
         {
             ReportDateDifferences("Image.Edit.ExifDateRepairRemaining",

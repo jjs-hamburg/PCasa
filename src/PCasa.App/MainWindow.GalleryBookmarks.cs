@@ -10,6 +10,8 @@ public partial class MainWindow
     private (long FolderId, double RelativeTop,
         (long ImageId, double RelativeY)? ImageAnchor)? _rememberedGalleryPosition;
 
+    private long? _rememberedGalleryImageId;
+
     // Single-use departure snapshot, available ONLY after jumping to
     // the bookmark. No navigation stack or independent job mechanism.
     private (long FolderId, double RelativeTop,
@@ -67,6 +69,7 @@ public partial class MainWindow
         // Only the explicit pushpin is session-local. The ordinary startup
         // gallery anchor remains persisted independently.
         _rememberedGalleryPosition=null;
+        _rememberedGalleryImageId=null;
         ClearBookmarkDeparture();
         GalleryRememberPositionToggle.IsChecked=false;
         GalleryReturnToRememberedButton.IsEnabled=false;
@@ -85,6 +88,7 @@ public partial class MainWindow
         if (GalleryRememberPositionToggle.IsChecked != true)
         {
             _rememberedGalleryPosition = null;
+            _rememberedGalleryImageId = null;
             ClearBookmarkDeparture();
             GalleryReturnToRememberedButton.IsEnabled = false;
             GalleryRememberPositionToggle.ToolTip =
@@ -96,15 +100,14 @@ public partial class MainWindow
     }
 
     // One pin owner for both the toolbar and relationship navigation.
-    private void PinRelatedImagesDeparture()
+    private void PinRelatedImagesDeparture(long? imageId)
     {
-        if (GalleryRememberPositionToggle.IsChecked == true)
-            RememberCurrentGalleryPosition();
-        else
+        if (GalleryRememberPositionToggle.IsChecked != true)
             GalleryRememberPositionToggle.IsChecked = true;
+        RememberCurrentGalleryPosition(imageId);
     }
 
-    private void RememberCurrentGalleryPosition()
+    private void RememberCurrentGalleryPosition(long? imageId = null)
     {
         var position = CaptureBookmarkPosition();
         if (position is null)
@@ -113,6 +116,15 @@ public partial class MainWindow
             return;
         }
         _rememberedGalleryPosition = position;
+        // The scroll anchor and the selected photo are distinct. A Related
+        // Images jump pins its actual source even if it is in another row.
+        var focused = _gallerySelection.FocusedId;
+        if(imageId is null && focused is long selected && _selectedImageIds.Contains(selected) &&
+            BrowseSurface.GetImageAnchorOffset(selected,0) is double row &&
+            row>=BrowseScrollViewer.VerticalOffset-1 &&
+            row<BrowseScrollViewer.VerticalOffset+BrowseScrollViewer.ViewportHeight)
+            imageId=selected;
+        _rememberedGalleryImageId=imageId??position.Value.ImageAnchor?.ImageId;
         ClearBookmarkDeparture();
         GalleryRememberPositionToggle.ToolTip =
             UiLanguage.T("Gemerkte Position löschen");
@@ -132,7 +144,10 @@ public partial class MainWindow
             MarkExplicitGalleryNavigation();
             // The saved image identity is resolved in the currently
             // published surface; scanner refresh never blocks a jump.
-            var target = ResolveBookmarkPosition(saved);
+            var pinned=_rememberedGalleryImageId is long imageId
+                ?_displayedBrowseIndex.FirstOrDefault(entry=>entry.ImageId==imageId):null;
+            var pinnedRow=pinned is not null?BrowseSurface.GetImageAnchorOffset(pinned.ImageId,0):null;
+            var target = ResolveBookmarkPosition(saved)??pinnedRow;
             if (target is not double top)
             {
                 StatusText.Text = UiLanguage.T(
@@ -140,6 +155,17 @@ public partial class MainWindow
                 return;
             }
 
+            if(pinned is not null && pinnedRow is double row)
+            {
+                // The anchor row can be partially above the viewport.
+                // Keep its exact saved pixel offset when it is the pin.
+                if(saved.ImageAnchor?.ImageId!=pinned.ImageId &&
+                    (row<top-1 || row>=top+BrowseScrollViewer.ViewportHeight))
+                    top=row;
+                _gallerySelection.ClickKnown(pinned,System.Windows.Input.ModifierKeys.None,
+                    _displayedBrowseIndex,_selectedImageIds,BrowseSurface.HiddenFolderIds);
+                ApplyGallerySelection();
+            }
             var destination = Math.Clamp(top, 0,
                 BrowseScrollViewer.ScrollableHeight);
             ClearBookmarkDeparture();

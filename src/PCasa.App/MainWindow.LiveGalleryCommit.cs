@@ -19,7 +19,8 @@ public partial class MainWindow
         PhotoFolderSummary TargetFolder,
         int CatalogImageCount,
         long CountSerial,
-        bool FromScanner,bool Repaired);
+        bool FromScanner,bool Repaired,
+        IReadOnlyList<BrowseThumbnailIndexEntry> DerivationSources);
 
     // Scanner publishes only a committed identity. The UI decides whether it
     // belongs to the currently selected photo folder; unrelated NAS progress
@@ -79,7 +80,8 @@ public partial class MainWindow
 
     private void PublishCommittedGalleryImage(
         int? activeTier, long imageId, long? previousFolderId,
-        long? replacedImageId = null,bool fromScanner=false,bool repaired=false)
+        long? replacedImageId = null,bool fromScanner=false,bool repaired=false,
+        IReadOnlyList<long>? derivationSourceIds=null)
     {
         if (activeTier is not int tier) return;
 
@@ -95,9 +97,14 @@ public partial class MainWindow
                 previous != image.PhotoFolderId
                 ? _imageCatalog.GetPhotoFolderSummary(previous) : null;
 
+            var related=derivationSourceIds is {Count:>0}
+                ?derivationSourceIds.Where(id=>id!=imageId).Distinct()
+                    .Select(id=>_browseCacheRepository?.GetIndexEntry(tier,id))
+                    .OfType<BrowseThumbnailIndexEntry>().ToArray()
+                :Array.Empty<BrowseThumbnailIndexEntry>();
             var publication = new LiveGalleryCommit(tier, image,
                 previousFolderId, replacedImageId, source, target,
-                _imageCatalog.CountAll(),countSerial,fromScanner,repaired);
+                _imageCatalog.CountAll(),countSerial,fromScanner,repaired,related);
             if (Dispatcher.HasShutdownStarted) return;
             _ = Dispatcher.BeginInvoke(
                 new Action(() => _ = ApplyCommittedGalleryImageAsync(publication)),
@@ -231,6 +238,21 @@ public partial class MainWindow
         if (insertion < 0) insertion = ~insertion;
         updated.Insert(insertion, change.Image);
 
+        if(change.DerivationSources.Count>0)
+        {
+            var flags=change.DerivationSources.ToDictionary(entry=>entry.ImageId);
+            for(int i=0;i<updated.Count;i++)
+            {
+                var old=updated[i];
+                if(!flags.TryGetValue(old.ImageId,out var latest))continue;
+                // Only the provenance flags belong to this receipt; never
+                // overwrite a concurrently updated source path or thumbnail.
+                var refreshed=old with {IsRawDeveloped=latest.IsRawDeveloped,
+                    IsPanoramaSource=latest.IsPanoramaSource,IsPanoramaResult=latest.IsPanoramaResult};
+                updated[i]=refreshed;
+                _dragPublishedImages[old.ImageId]=refreshed;
+            }
+        }
         QueueGalleryAnchorRestore();
         _browseIndex = updated;
         _dragPublishedImages[change.Image.ImageId] = change.Image;

@@ -24,6 +24,7 @@ public partial class MainWindow
         public BatchResultInput? FollowupCandidate { get; set; }
         public BatchResultInput? FollowupInput { get; set; }
         public BatchResultInput[]? RawCandidate { get; set; }
+        public BatchResultInput[]? DeclinedCandidate { get; set; }
         public bool RawOfferFailed { get; set; }
     }
     private ExternalBatchReview? _externalBatchReview;
@@ -106,10 +107,14 @@ public partial class MainWindow
                 if (!review.RawOfferFailed)
                     await TryReturnPanoramaFollowupAsync(review, activation);
             }
-            else if (RawDevelopment.IsSession(session))
+            else if (!session.IsPanorama)
             {
-                if (activation) review.RawOfferFailed = false;
-                if (!review.RawOfferFailed) await TryReturnRawDevelopmentAsync(session, review);
+                if (activation)
+                {
+                    review.RawOfferFailed = false;
+                    review.DeclinedCandidate = null;
+                }
+                if (!review.RawOfferFailed) await TryReturnMultipleResultsAsync(session, review);
             }
             else if (ExternalBatchEditorHasExited() && (activation || !review.RawOfferFailed))
             {
@@ -128,39 +133,112 @@ public partial class MainWindow
         }
     }
 
-    private async Task TryReturnRawDevelopmentAsync(PanoramaSession session, ExternalBatchReview review)
+    private async Task<BatchResultInput[]?> ReadBatchSnapshotAsync(PanoramaSession session)
+        => await Task.Run(() => RawDevelopment.ReadStableOutputSnapshot(
+            PanoramaTransaction.FindMultipleResults(session))?.Select(item =>
+                new BatchResultInput(item.SourceIndex,item.Path,item.Size,item.ModifiedUtc)).ToArray());
+
+    private async Task<bool> BatchSnapshotStillCurrentAsync(ExternalBatchReview review)
+    {
+        if(review.RawCandidate is not { } expected)return true; // panorama preview has its own stamp
+        var current=await ReadBatchSnapshotAsync(review.Session);
+        if(current is not null&&expected.SequenceEqual(current))return true;
+        review.RawCandidate=null;
+        review.Outputs=[];
+        review.DeclinedCandidate=null;
+        return false;
+    }
+
+    private async Task TryReturnMultipleResultsAsync(PanoramaSession session, ExternalBatchReview review)
     {
         if (!IsActive || !ReferenceEquals(_externalBatchReview, review)) return;
-        _panoramaImportRunning = true;
-        bool ready = false;
+        _panoramaImportRunning=true;
+        ExternalEditDecision? decision=null;
         try
         {
-            var observed = await Task.Run(() =>
+            var current=await ReadBatchSnapshotAsync(session);
+            if(!ReferenceEquals(_panoramaSession,session)||!ReferenceEquals(_externalBatchReview,review))return;
+            if(!IsActive||current is null)
             {
-                var outputs = PanoramaTransaction.FindMultipleResults(session);
-                return RawDevelopment.ReadStableOutputSnapshot(outputs);
-            });
-            if (!ReferenceEquals(_panoramaSession, session) || !ReferenceEquals(_externalBatchReview, review))
-                return;
-            if (!IsActive || observed is null || observed.Length == 0)
-            {
-                review.RawCandidate = null;
+                review.RawCandidate=null;
                 return;
             }
-            var current = observed.Select(item =>
-                new BatchResultInput(item.SourceIndex, item.Path, item.Size, item.ModifiedUtc)).ToArray();
-            ready = review.RawCandidate is { } previous && previous.SequenceEqual(current);
-            review.RawCandidate = current;
-            if (ready)
-                review.Outputs = current.Select(item =>
-                    new ExternalBatchOutput(item.SourceIndex, item.Path)).ToArray();
+            bool stable=review.RawCandidate is { } previous && previous.SequenceEqual(current);
+            review.RawCandidate=current;
+            if(!stable)return;
+            if(review.DeclinedCandidate is { } declined&&declined.SequenceEqual(current))return;
+            if(current.Length==0&&!ExternalBatchEditorHasExited())return;
+            var covered=current.Select(item=>item.SourceIndex).Distinct().Count();
+            bool complete=RawDevelopment.CoversAllSources(session,current.Select(item=>item.SourceIndex));
+            PCasaDiagnostics.WriteMessage("ExternalBatch.ExportSnapshot",
+                $"Session={session.Id}; Sources={session.Sources.Length}; Covered={covered}; Outputs={current.Length}; Complete={complete}; ProcessExited={ExternalBatchEditorHasExited()}");
+            if(current.Length==0)
+            {
+                // A launcher can exit while the real editor remains alive.
+                // Even an empty workspace is abandoned only by the user.
+                if(!ExternalBatchEditorHasExited())return;
+                if(PcasaDialog.Show(this,UiLanguage.T("Keine Ergebnisse vorhanden. Bearbeitung beenden?"),
+                    UiLanguage.T("Mehrfachbearbeitung"),MessageBoxButton.YesNo,MessageBoxImage.Question,
+                    MessageBoxResult.No)==MessageBoxResult.Yes)
+                {
+                    if(await BatchSnapshotStillCurrentAsync(review))
+                        decision=ExternalEditDecision.Cancel;
+                }
+                else review.DeclinedCandidate=current;
+            }
+            else
+            {
+                if(!complete)
+                {
+                    // A pause between exports is NOT an end-of-export event.
+                    // The user may deliberately finish with fewer pictures.
+                    var choice=PcasaDialog.Show(this,UiLanguage.Format(
+                        "{0} von {1} Ausgangsbildern haben Ergebnisse. Bearbeitung beenden und vorhandene Ergebnisse übernehmen?",
+                        covered,session.Sources.Length),UiLanguage.T("Mehrfachbearbeitung"),
+                        MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No);
+                    if(choice!=MessageBoxResult.Yes)
+                    {
+                        review.DeclinedCandidate=current;
+                        review.Outputs=[];
+                        return;
+                    }
+                    if(!await BatchSnapshotStillCurrentAsync(review))return;
+                }
+                review.Outputs=current.Select(item=>new ExternalBatchOutput(item.SourceIndex,item.Path)).ToArray();
+                if(RawDevelopment.IsSession(session))
+                    decision=ExternalEditDecision.SaveCopy;
+                else
+                {
+                    // Ordinary batches never open the single-photo editor.
+                    // Retain the existing Save / Save Copy semantics.
+                    var canSave=PanoramaTransaction.CanSaveMultiple(session,review.Outputs);
+                    var captions=new Dictionary<MessageBoxResult,string>
+                    {
+                        [MessageBoxResult.Yes]=UiLanguage.T(canSave?"Speichern":"Als Kopie speichern"),
+                        [MessageBoxResult.No]=UiLanguage.T(canSave?"Als Kopie speichern":"Abbrechen"),
+                        [MessageBoxResult.Cancel]=UiLanguage.T("Abbrechen")
+                    };
+                    var choice=PcasaDialog.Show(this,UiLanguage.Format("{0} Ergebnisse übernehmen?",current.Length),
+                        UiLanguage.T("Mehrfachbearbeitung"),canSave?MessageBoxButton.YesNoCancel:MessageBoxButton.YesNo,
+                        MessageBoxImage.Question,canSave?MessageBoxResult.Cancel:MessageBoxResult.No,captions);
+                    if(choice==MessageBoxResult.Yes)decision=canSave?ExternalEditDecision.Save:ExternalEditDecision.SaveCopy;
+                    else if(canSave&&choice==MessageBoxResult.No)decision=ExternalEditDecision.SaveCopy;
+                    else
+                    {
+                        review.DeclinedCandidate=current;
+                        review.Outputs=[];
+                    }
+                }
+            }
         }
-        finally { _panoramaImportRunning = false; }
-        if (!ready || !IsActive || !ReferenceEquals(_panoramaSession, session)) return;
-        // Open the destination dialog directly from gallery OR viewer.
-        // No preview, no click on a disabled Save Copy footer required.
-        if (!await CompleteExternalBatchReviewAsync(ExternalEditDecision.SaveCopy))
-            review.RawOfferFailed = true;
+        finally{_panoramaImportRunning=false;_scheduler.NotifyTaskViewChanged();}
+        if(decision is null||!ReferenceEquals(_panoramaSession,session))return;
+        if(!await CompleteExternalBatchReviewAsync(decision.Value)&&review.RawCandidate is not null)
+        {
+            review.DeclinedCandidate=review.RawCandidate;
+            review.Outputs=[];
+            UpdateEditControls();
+        }
     }
 
     private async Task StartPanoramaAsync(
@@ -586,11 +664,7 @@ public partial class MainWindow
 
     private async Task TryImportPanoramaAsync(PanoramaSession session)
     {
-        if (!session.IsPanorama)
-        {
-            await TryImportMultipleAsync(session);
-            return;
-        }
+        if (!session.IsPanorama) return;
         if (_panoramaImportRunning || !ReferenceEquals(_panoramaSession, session) ||
             _externalBatchReview is { Outputs.Length: > 0 } ||
             !ExternalBatchEditorHasExited())
@@ -621,28 +695,6 @@ public partial class MainWindow
             _panoramaImportRunning = false;
             _scheduler.NotifyTaskViewChanged();
         }
-    }
-
-    private async Task TryImportMultipleAsync(PanoramaSession session)
-    {
-        if (_panoramaImportRunning || !ReferenceEquals(_panoramaSession, session) ||
-            _externalBatchReview is { Outputs.Length: > 0 } ||
-            !ExternalBatchEditorHasExited())
-            return;
-        _panoramaImportRunning = true;
-        try
-        {
-            var outputs = await Task.Run(() =>
-                PanoramaTransaction.FindMultipleResults(session));
-            if (!ReferenceEquals(_panoramaSession, session)) return;
-            if (outputs.Length == 0)
-            {
-                CompleteUnchangedExternalBatch(session);
-                return;
-            }
-            await PresentExternalBatchReviewAsync(session, outputs);
-        }
-        finally { _panoramaImportRunning = false; }
     }
 
     private async Task<bool> CompleteExternalBatchReviewAsync(
@@ -715,32 +767,12 @@ public partial class MainWindow
                 var dialog = options.AskLocation ? new RawOutputWindow(options,
                     exampleSource: session.Sources[session.IsPanorama ? 0 : effectiveOutputs[0].SourceIndex],
                     exampleOutput: effectiveOutputs[0].Path, panorama: session.IsPanorama, panoramaCount: session.Inputs.Length) { Owner = this } : null;
+                // Closing a destination dialog is not permission to erase
+                // potentially unfinished exports. Leave the session intact.
                 if (dialog is not null && (dialog.ShowDialog() != true || dialog.Selection is null))
-                {
-                    // Explicit Cancel abandons only this session's exchange copies.
-                    _externalBatchReview = null;
-                    _panoramaSession = null;
-                    ReleasePanoramaEditorProcess();
-                    ResumeSchedulerAfterExternalEdit();
-                    PanoramaTransaction.Cleanup(session);
-                    if (_viewerOpen && _viewerImageInfo?.Id == session.ImageIds[0]) ShowViewerImage();
-                    return true;
-                }
+                    return false;
                 if (dialog?.Selection is { } chosen) options = chosen;
-                // The modal dialog may have been open while the developer
-                // continued writing exports. Recheck the exact observed set.
-                if (review.RawCandidate is { } observed)
-                {
-                    var current = await Task.Run(() => RawDevelopment.ReadStableOutputSnapshot(
-                        PanoramaTransaction.FindMultipleResults(session)));
-                    if (current is null || !observed.SequenceEqual(current.Select(item =>
-                        new BatchResultInput(item.SourceIndex, item.Path, item.Size, item.ModifiedUtc))))
-                    {
-                        review.RawCandidate = null;
-                        review.Outputs = [];
-                        return false;
-                    }
-                }
+                if(!await BatchSnapshotStillCurrentAsync(review))return false;
                 var desired = effectiveOutputs.Select(output =>
                     RawDevelopment.RequiresOutputLocation(session, output)
                         ? RawDevelopment.Destination(session, output, options)
@@ -752,17 +784,7 @@ public partial class MainWindow
                 var plan = await ChooseSaveTargetsAsync(desired, session.Sources, collision: options.Collision);
                 if (plan is null) return false;
                 if (dialog is not null) options.Save();
-                if (plan.Length == 0)
-                {
-                    // All existing results were deliberately skipped.
-                    _externalBatchReview = null;
-                    _panoramaSession = null;
-                    ReleasePanoramaEditorProcess();
-                    ResumeSchedulerAfterExternalEdit();
-                    PanoramaTransaction.Cleanup(session);
-                    if (_viewerOpen && _viewerImageInfo?.Id == session.ImageIds[0]) ShowViewerImage();
-                    return true;
-                }
+                if(!await BatchSnapshotStillCurrentAsync(review))return false;
                 selectedOutputs = plan.Select(item => review.Outputs[item.OutputIndex]).ToArray();
                 rawTargets = plan.Select((item, index) => item with { OutputIndex = index }).ToArray();
             }
@@ -779,14 +801,47 @@ public partial class MainWindow
                         : output.Path;
                     return Path.Combine(Path.GetDirectoryName(source)!, stem + Path.GetExtension(effectivePath));
                 }).ToArray();
-                rawTargets = await ChooseSaveTargetsAsync(desired, session.Sources);
-                if (rawTargets is null) return false;
+                var plan = await ChooseSaveTargetsAsync(desired, session.Sources);
+                if (plan is null) return false;
+                selectedOutputs=plan.Select(item=>review.Outputs[item.OutputIndex]).ToArray();
+                rawTargets=plan.Select((item,index)=>item with { OutputIndex=index }).ToArray();
             }
 
+            // Revalidate after ALL destination/collision questions, before
+            // freezing the durable recipe. Do not silently adopt new stamps.
+            if(!await BatchSnapshotStillCurrentAsync(review))return false;
+            if(selectedOutputs.Length==0)
+            {
+                // All detected results were deliberately skipped, not any
+                // outputs that might have arrived after that decision.
+                var confirmed=review.RawCandidate;
+                var retained=await Task.Run(()=>
+                {
+                    if(confirmed is null)
+                    {
+                        PanoramaTransaction.Cleanup(session);
+                        return (string?)null;
+                    }
+                    return PanoramaTransaction.CleanupAcceptedBatch(session,
+                        confirmed.Select(item=>new RawOutputSnapshot(item.SourceIndex,item.Path,item.Size,item.ModifiedUtc)).ToArray(),
+                        new HashSet<string>(StringComparer.OrdinalIgnoreCase),CancellationToken.None);
+                });
+                _externalBatchReview=null;
+                _panoramaSession=null;
+                ReleasePanoramaEditorProcess();
+                ResumeSchedulerAfterExternalEdit();
+                if (_viewerOpen && _viewerImageInfo?.Id == session.ImageIds[0]) ShowViewerImage();
+                if(retained is not null)
+                    PcasaDialog.Show(this,UiLanguage.Format("Weitere Ergebnisse wurden gesichert: {0}",retained),
+                        UiLanguage.T("Externe Bearbeitung"),MessageBoxButton.OK,MessageBoxImage.Warning);
+                return true;
+            }
+            PCasaDiagnostics.WriteMessage("ExternalBatch.Accept",
+                $"Session={session.Id}; Sources={session.Sources.Length}; Detected={review.Outputs.Length}; Accepted={selectedOutputs.Length}; Skipped={review.Outputs.Length-selectedOutputs.Length}");
             var label = decision == ExternalEditDecision.Save
                 ? UiLanguage.T("Speichern") : UiLanguage.T("Als Kopie speichern");
             var key = "external:batch-commit:" + Guid.NewGuid().ToString("N");
-            BeginVisibleManualOperation(key, label, Math.Max(1, review.Outputs.Length));
+            BeginVisibleManualOperation(key, label, selectedOutputs.Length);
             string[] saved;
             var catalogWarnings = new List<string>();
             try
@@ -795,6 +850,9 @@ public partial class MainWindow
                 {
                     if (session.IsPanorama && review.PreviewInput is { } stamp &&
                         string.Equals(stamp.Path, output.Path, StringComparison.OrdinalIgnoreCase)) return stamp;
+                    if(review.RawCandidate is { } confirmed)
+                        return confirmed.Single(item=>item.SourceIndex==output.SourceIndex&&
+                            string.Equals(item.Path,output.Path,StringComparison.OrdinalIgnoreCase));
                     var info = new FileInfo(output.Path);
                     return new BatchResultInput(output.SourceIndex, output.Path,
                         info.Length, info.LastWriteTimeUtc);
@@ -805,7 +863,8 @@ public partial class MainWindow
                 {
                     accepted=await _scheduler.AdmitDurableRecipeAsync(key, ExternalBatchCommitType,
                         System.Text.Json.JsonSerializer.Serialize(new ExternalBatchCommitRecipe(
-                            session, decision, outputs, RawTargets: rawTargets, PanoramaSteps: panoramaSteps)), SchedulerPriority.ManualAction);
+                            session, decision, outputs, RawTargets: rawTargets, PanoramaSteps: panoramaSteps,
+                            ConfirmedOutputs:review.RawCandidate)), SchedulerPriority.ManualAction);
                 }
                 finally
                 {
@@ -818,8 +877,10 @@ public partial class MainWindow
                 }
                 await accepted;
                 if (_shutdownStarted || Dispatcher.HasShutdownStarted) return true;
-                saved = ReadWriteRecipe<ExternalBatchCommitRecipe>(key).Prepared!
-                    .Select(item => item.Target).ToArray();
+                var committed=ReadWriteRecipe<ExternalBatchCommitRecipe>(key);
+                saved=committed.Prepared!.Select(item=>item.Target).ToArray();
+                if(committed.RetainedDirectory is { } retained)
+                    catalogWarnings.Add(UiLanguage.Format("Weitere Ergebnisse wurden gesichert: {0}",retained));
             }
             finally { EndVisibleManualOperation(key); }
 
@@ -850,7 +911,7 @@ public partial class MainWindow
                 _photoEditSession = null;
             ReleasePanoramaEditorProcess();
             ResumeSchedulerAfterExternalEdit();
-            PanoramaTransaction.Cleanup(session);
+            // The durable package alone owns cleanup, including late exports.
             UpdateEditControls();
             // If the activation failed, discard the misleading preview.
             if ((session.IsPanorama || RawDevelopment.IsSession(session)) && _viewerOpen &&

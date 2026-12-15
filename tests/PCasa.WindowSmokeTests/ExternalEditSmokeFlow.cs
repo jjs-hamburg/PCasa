@@ -564,6 +564,54 @@ internal static class ExternalEditSmokeFlow
             }
             finally { PanoramaTransaction.Cleanup(rawBatch); }
 
+            // A stable 2/4 result set is incomplete, including duplicate
+            // output formats for one source. Explicit partial acceptance
+            // may move those files; a late third export must survive cleanup.
+            var fourRaw=Enumerable.Range(1,4).Select(i=>
+            {
+                var path=Path.Combine(rawParent,"multi"+i+".ARW");
+                File.WriteAllBytes(path,cameraBytes);
+                return (Id:(long)(200+i),Path:path);
+            }).ToArray();
+            var multiRaw=PanoramaTransaction.Begin(fourRaw,[],null,null,
+                isPanorama:false,workspaceRoot:Path.Combine(root,"MultiRaw"));
+            try
+            {
+                var exportPaths=multiRaw.Inputs.Select(input=>Path.ChangeExtension(input,".jpg")).ToArray();
+                WriteJpeg(exportPaths[0],81);
+                WriteJpeg(exportPaths[1],82);
+                var partial=RawDevelopment.ReadStableOutputSnapshot(PanoramaTransaction.FindMultipleResults(multiRaw))!;
+                if(partial.Length!=2||RawDevelopment.CoversAllSources(multiRaw,partial.Select(x=>x.SourceIndex))||
+                    RawDevelopment.CoversAllSources(multiRaw,new[]{0,0,1,1})||
+                    RawDevelopment.CoversAllSources(multiRaw,new[]{0,1,2,4})||
+                    !RawDevelopment.CoversAllSources(multiRaw,new[]{3,2,1,0}))
+                    throw new Exception("Batch completeness must cover four distinct valid sources.");
+                var accepted=partial.Select(x=>x.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var dest=Path.Combine(root,"MultiRawTargets");
+                Directory.CreateDirectory(dest);
+                foreach(var output in partial)
+                {
+                    var bytes=File.ReadAllBytes(output.Path);
+                    var target=Path.Combine(dest,Path.GetFileName(output.Path));
+                    using(var lease=File.Open(output.Path,FileMode.Open,FileAccess.Read,FileShare.Read|FileShare.Delete))
+                    {
+                        if(ServerSideFileMover.Move(output.Path,target)!=ServerSideFileMover.MoveMethod.Rename)
+                            throw new Exception("Same-volume accepted batch export was copied.");
+                    }
+                    if(File.Exists(output.Path)||!File.ReadAllBytes(target).SequenceEqual(bytes))
+                        throw new Exception("Batch move did not retain the accepted bytes.");
+                }
+                WriteJpeg(exportPaths[2],83);
+                var lateBytes=File.ReadAllBytes(exportPaths[2]);
+                var cleanup=typeof(PanoramaTransaction).GetMethod("CleanupAcceptedBatch",
+                    System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Static)!;
+                var recovery=cleanup.Invoke(null,[multiRaw,partial,accepted,CancellationToken.None]) as string;
+                if(recovery is null||!File.ReadAllBytes(Path.Combine(recovery,Path.GetFileName(exportPaths[2]))).SequenceEqual(lateBytes)||
+                    fourRaw.Any(item=>!File.ReadAllBytes(item.Path).SequenceEqual(cameraBytes)))
+                    throw new Exception("Late export or RAW original was lost during batch cleanup.");
+            }
+            finally{PanoramaTransaction.Cleanup(multiRaw);}
+
             var rawPanorama=PanoramaTransaction.Begin([(124L,rawOriginal),(125L,photo)], [], null, null,
                 isPanorama:true,workspaceRoot:Path.Combine(root,"RawPanorama"));
             try
@@ -658,8 +706,9 @@ internal static class ExternalEditSmokeFlow
                     new ExternalBatchOutput(0, batch.Inputs[0]),
                     new ExternalBatchOutput(1, batch.Inputs[1])
                 };
-                if (!PanoramaTransaction.CanSaveMultiple(batch, sameFormat))
-                    throw new Exception("Same-format one-to-one batch cannot use Save.");
+                if (!PanoramaTransaction.CanSaveMultiple(batch, sameFormat)||
+                    !PanoramaTransaction.CanSaveMultiple(batch,[sameFormat[0]]))
+                    throw new Exception("Same-format one-to-one full or partial batch cannot use Save.");
                 var ambiguous = new[]
                 {
                     new ExternalBatchOutput(0, batch.Inputs[0]),

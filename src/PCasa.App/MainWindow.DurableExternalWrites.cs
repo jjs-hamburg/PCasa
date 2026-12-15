@@ -202,19 +202,20 @@ public partial class MainWindow
         return package;
     }
 
-    private void IndexAcceptedExternalResult(string path, CancellationToken token)
+    private long IndexAcceptedExternalResult(string path, CancellationToken token)
     {
         var root = FolderExclusionRules.FindOwner(path, _folderRepository.GetAll())
             ?? throw new IOException("Ausgabeverzeichnis nicht im Katalog: " + path);
-        if (CatalogImageIdAtPath(path) is long existing)
-            new BrowseCacheRepository(_database).InvalidateImage(existing);
+        // ScanFile already hashes, decodes and commits every configured tier.
+        // Force content refresh for an overwritten result with equal stamps.
+        // Never invalidate and then decode/pack the same image a second time.
         var result = _folderScanner.ScanFile(root, path,
-            cancellationToken: token, publishCatalogChange: false, forceExifRefresh: true);
+            cancellationToken: token, publishCatalogChange: false, forceExifRefresh: true,
+            forceContentRefresh:true);
         if (result.Failed > 0 || result.ImageFilesSeen == 0 ||
             CatalogImageIdAtPath(path) is not long imageId)
             throw new IOException("Gespeichert, aber Katalogisierung fehlgeschlagen: " + path);
-        new BrowseCacheBuilder(new BrowseCacheRepository(_database),
-            new BrowseThumbnailProfileRepository(_database)).RebuildSingleImage(imageId, token);
+        return imageId;
     }
 
     private async Task ObserveRecoveredExternalWriteAsync(Task task, string key)
@@ -259,7 +260,16 @@ public partial class MainWindow
     private sealed record ExternalBatchCommitRecipe(PanoramaSession Session,
         ExternalEditDecision Decision, BatchResultInput[] Outputs,
         BatchResultPrepared[]? Prepared = null, RawOutputTarget[]? RawTargets = null,
-        PhotoEditStep[]? PanoramaSteps = null);
+        PhotoEditStep[]? PanoramaSteps = null,
+        BatchResultInput[]? ConfirmedOutputs = null,
+        string? RetainedDirectory = null);
+
+    private static void VerifyBatchOutput(BatchResultInput output)
+    {
+        var file=new FileInfo(output.Path);
+        if(!file.Exists||file.Length!=output.Size||file.LastWriteTimeUtc!=output.ModifiedUtc)
+            throw new IOException("External batch result changed after confirmation.");
+    }
 
     private SchedulerTaskPackage BuildExternalBatchCommitPackage(string key, string payload)
     {
@@ -285,91 +295,54 @@ public partial class MainWindow
                  session.Sources.Contains(path, StringComparer.OrdinalIgnoreCase)))))
             throw new InvalidDataException("Invalid panorama edit recipe.");
         var package = new SchedulerTaskPackage(key);
+        // Keep the original N+2 step shape: existing accepted v1 jobs have
+        // either a complete Prepared array or have not checkpointed step 0.
+        // New jobs persist the full target plan, with empty Hash until each
+        // individual output has been claimed and metadata finalized.
         package.AddStep(token =>
         {
-            if (request.Prepared is not null) return Task.CompletedTask;
-            if (replace)
-            {
-                if (session.InputHashes is not { } hashes || hashes.Length != session.Sources.Length)
-                    throw new IOException("Die ursprüngliche Sitzungsidentität fehlt.");
-                for (var i = 0; i < hashes.Length; i++)
-                    if (WriteHash(session.Sources[i]) != hashes[i])
-                        throw new IOException("Ein Original wurde seit Beginn der externen Bearbeitung verändert.");
-            }
-            var directory = Path.Combine(session.Directory, ".pcasa-internal");
+            if(request.Prepared is not null)return Task.CompletedTask;
+            if(replace&&(session.InputHashes is not { } hashes||hashes.Length!=session.Sources.Length))
+                throw new IOException("Die ursprüngliche Sitzungsidentität fehlt.");
+            var directory=Path.Combine(session.Directory,".pcasa-internal");
             Directory.CreateDirectory(directory);
-            var prepared = new List<BatchResultPrepared>();
-            var reserved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            for (var index = 0; index < request.Outputs.Length; index++)
+            var reserved=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var prepared=new List<BatchResultPrepared>();
+            var paths=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for(var index=0;index<request.Outputs.Length;index++)
             {
                 token.ThrowIfCancellationRequested();
-                var output = request.Outputs[index];
-                var sourceIndex = session.IsPanorama ? 0 : output.SourceIndex;
-                if (sourceIndex < 0 || sourceIndex >= session.Sources.Length)
+                var output=request.Outputs[index];
+                var sourceIndex=session.IsPanorama?0:output.SourceIndex;
+                if(sourceIndex<0||sourceIndex>=session.Sources.Length)
                     throw new IOException("Ungültige Ergebnis-Zuordnung.");
-                var source = session.Sources[sourceIndex];
-                var result = new FileInfo(output.Path);
-                if (!result.Exists || result.Length != output.Size || result.LastWriteTimeUtc != output.ModifiedUtc)
-                    throw new IOException("External batch result changed after confirmation.");
-                if (session.Sources.Any(original => string.Equals(original, output.Path, StringComparison.OrdinalIgnoreCase)))
-                    throw new IOException("Ein Ausgangsbild darf nicht als Panoramaergebnis übernommen werden.");
-                if (session.IsPanorama && Array.FindIndex(session.Inputs, input =>
-                    string.Equals(input, output.Path, StringComparison.OrdinalIgnoreCase)) is int inputIndex &&
-                    inputIndex >= 0 && (session.InputHashes is null ||
-                    WriteHash(output.Path) == session.InputHashes[inputIndex]))
-                    throw new IOException("Unveränderte Arbeitskopie ist kein Panoramaergebnis.");
-                var effectivePath = request.PanoramaSteps?.LastOrDefault(step => step.Kind == "external")?.ExternalPath ?? output.Path;
-                var staged = Path.Combine(directory, "batch-" + session.Id.ToString("N") + "-" +
-                    index + Path.GetExtension(effectivePath).ToLowerInvariant());
-                if (File.Exists(staged)) File.Delete(staged);
-                if (request.PanoramaSteps is { Length: > 0 } steps)
-                    staged = JpegCropWriter.MaterializeWorkingImage(output.Path, directory,
-                        Path.GetFileNameWithoutExtension(staged), steps, token);
-                else ExternalEditTransaction.CopyAtomic(output.Path, staged, false, token);
-                if (RawImageSource.IsRawPath(staged))
-                {
-                    if (session.IsPanorama) throw new IOException("Invalid panorama result format.");
-                    ExternalEditTransaction.ValidateExternalRawResult(staged, token);
-                }
-                else
-                {
-                    EditableImageFormats.ValidateStillImage(staged);
-                    ExternalResultMetadata.CopyAll(source, staged, token);
-                }
-                if (!RawImageSource.IsPsdPath(staged))
-                    ExifDateMetadata.Preserve(source, staged, token);
-                if (session.IsPanorama)
-                {
-                    if (session.Tags.Length > 0)
-                    {
-                        using var writer = new ExifToolKeywordWriter.Session();
-                        writer.Write(staged, session.Tags, token);
-                    }
-                    if (session.Latitude is double lat && session.Longitude is double lon)
-                    {
-                        using var writer = new ExifToolKeywordWriter.Session();
-                        writer.WriteGps(staged, lat, lon, token);
-                    }
-                }
-                var stem = Path.GetFileNameWithoutExtension(source);
-                if (session.IsPanorama) stem += "-" + session.Inputs.Length + "px-Panorama";
-                var desired = Path.Combine(Path.GetDirectoryName(source)!, stem + Path.GetExtension(staged));
-                var rawTarget = planned ? request.RawTargets![index] : null;
-                var target = rawTarget?.Target ?? (replace ? source : ExternalCopyNames.NextAvailable(desired, reserved));
-                if (planned && ((session.IsPanorama && !Path.GetExtension(target).Equals(Path.GetExtension(staged), StringComparison.OrdinalIgnoreCase)) ||
-                    (RawDevelopment.RequiresOutputLocation(session, new ExternalBatchOutput(output.SourceIndex, effectivePath)) &&
-                     (RawImageSource.IsRawPath(target) || RawImageSource.IsRawPath(staged))) ||
-                    FolderExclusionRules.IsAtOrBelow(target, session.Directory) ||
-                    session.Sources.Contains(target, StringComparer.OrdinalIgnoreCase) ||
-                    !reserved.Add(target)))
+                var source=session.Sources[sourceIndex];
+                if(!string.Equals(Path.GetDirectoryName(Path.GetFullPath(output.Path)),
+                    Path.TrimEndingDirectorySeparator(Path.GetFullPath(session.Directory)),StringComparison.OrdinalIgnoreCase)||
+                    session.Sources.Contains(output.Path,StringComparer.OrdinalIgnoreCase)||
+                    !paths.Add(output.Path))
+                    throw new IOException("Invalid external batch output path.");
+                var effectivePath=request.PanoramaSteps?.LastOrDefault(step=>step.Kind=="external")?.ExternalPath??output.Path;
+                var staged=Path.Combine(directory,"accepted-"+session.Id.ToString("N")+"-"+
+                    index+Path.GetExtension(effectivePath).ToLowerInvariant());
+                var stem=Path.GetFileNameWithoutExtension(source);
+                if(session.IsPanorama)stem+="-"+session.Inputs.Length+"px-Panorama";
+                var desired=Path.Combine(Path.GetDirectoryName(source)!,stem+Path.GetExtension(staged));
+                var rawTarget=planned?request.RawTargets![index]:null;
+                var target=rawTarget?.Target??(replace?source:ExternalCopyNames.NextAvailable(desired,reserved));
+                if(planned&&((session.IsPanorama&&!Path.GetExtension(target).Equals(Path.GetExtension(staged),StringComparison.OrdinalIgnoreCase))||
+                    (RawDevelopment.RequiresOutputLocation(session,new ExternalBatchOutput(output.SourceIndex,effectivePath))&&
+                     (RawImageSource.IsRawPath(target)||RawImageSource.IsRawPath(staged)))||
+                    FolderExclusionRules.IsAtOrBelow(target,session.Directory)||
+                    session.Sources.Contains(target,StringComparer.OrdinalIgnoreCase)))
                     throw new IOException("Invalid RAW output destination.");
-                reserved.Add(target);
-                prepared.Add(new BatchResultPrepared(staged, target, WriteHash(staged),
-                    File.GetCreationTimeUtc(source), output.ModifiedUtc,
-                    replace ? session.InputHashes![sourceIndex] : rawTarget?.ExistingHash));
+                if(!reserved.Add(target))throw new IOException("Duplicate external batch target.");
+                prepared.Add(new BatchResultPrepared(staged,target,"",DateTime.MinValue,
+                    output.ModifiedUtc,replace?session.InputHashes![sourceIndex]:rawTarget?.ExistingHash));
             }
-            request = request with { Prepared = prepared.ToArray() };
-            PersistWriteRecipe(key, request);
+            var next=request with {Prepared=prepared.ToArray()};
+            PersistWriteRecipe(key,next);
+            request=next;
             return Task.CompletedTask;
         });
         for (var index = 0; index < request.Outputs.Length; index++)
@@ -381,7 +354,84 @@ public partial class MainWindow
                 token.ThrowIfCancellationRequested();
                 _scheduler.ReportProgress(key, UiLanguage.T("Externe Bearbeitung"), i,
                     request.Outputs.Length, item.Target);
-                if (raw) Directory.CreateDirectory(Path.GetDirectoryName(item.Target)!);
+                var clock=System.Diagnostics.Stopwatch.StartNew();
+                var output=request.Outputs[i];
+                var sourceIndex=session.IsPanorama?0:output.SourceIndex;
+                var source=session.Sources[sourceIndex];
+                long claimMs=0,metadataMs=0,hashMs=0;
+                if(string.IsNullOrEmpty(item.Hash))
+                {
+                    if(replace&&WriteHash(source)!=item.OriginalHash)
+                        throw new IOException("Ein Original wurde seit Beginn der externen Bearbeitung verändert.");
+                    // Only panorama cursors with accepted internal edits
+                    // require rendering a new file from immutable history.
+                    // Ordinary batch outputs are moved into private staging.
+                    if(request.PanoramaSteps is {Length:>0} steps)
+                    {
+                        VerifyBatchOutput(output);
+                        if(File.Exists(item.Staged))File.Delete(item.Staged);
+                        var materialized=JpegCropWriter.MaterializeWorkingImage(output.Path,
+                            Path.GetDirectoryName(item.Staged)!,Path.GetFileNameWithoutExtension(item.Staged),steps,token);
+                        if(!string.Equals(materialized,item.Staged,StringComparison.OrdinalIgnoreCase))
+                            throw new IOException("Unexpected panorama render path.");
+                    }
+                    else if(!File.Exists(item.Staged))
+                    {
+                        // Reject a writer that has not closed the export.
+                        // Sharing DELETE permits our atomic rename but no
+                        // other writer can modify the accepted bytes.
+                        using var lease=File.Open(output.Path,FileMode.Open,FileAccess.Read,FileShare.Read|FileShare.Delete);
+                        VerifyBatchOutput(output);
+                        if(session.IsPanorama&&Array.FindIndex(session.Inputs,input=>
+                            string.Equals(input,output.Path,StringComparison.OrdinalIgnoreCase)) is int inputIndex&&inputIndex>=0&&
+                            (session.InputHashes is null||WriteHash(output.Path)==session.InputHashes[inputIndex]))
+                            throw new IOException("Unveränderte Arbeitskopie ist kein Panoramaergebnis.");
+                        ServerSideFileMover.Move(output.Path,item.Staged,cancellationToken:token);
+                    }
+                    // If the process stopped after the rename, the durable
+                    // plan still owns this exact private path. Never delete
+                    // the sole accepted result in order to recreate it.
+                    claimMs=clock.ElapsedMilliseconds;
+                    var createdUtc=File.GetCreationTimeUtc(source);
+                    using(SourceFileLocks.Enter(source,token))
+                    {
+                        if(RawImageSource.IsRawPath(item.Staged))
+                        {
+                            if(session.IsPanorama)throw new IOException("Invalid panorama result format.");
+                            ExternalEditTransaction.ValidateExternalRawResult(item.Staged,token);
+                            ExifDateMetadata.Preserve(source,item.Staged,token);
+                        }
+                        else
+                        {
+                            EditableImageFormats.ValidateStillImage(item.Staged);
+                            ExternalResultMetadata.CopyAll(source,item.Staged,token,
+                                preserveProtectedDates:!RawImageSource.IsPsdPath(item.Staged));
+                        }
+                        if(session.IsPanorama)
+                        {
+                            if(session.Tags.Length>0)
+                            {
+                                using var writer=new ExifToolKeywordWriter.Session();
+                                writer.Write(item.Staged,session.Tags,token);
+                            }
+                            if(session.Latitude is double lat&&session.Longitude is double lon)
+                            {
+                                using var writer=new ExifToolKeywordWriter.Session();
+                                writer.WriteGps(item.Staged,lat,lon,token);
+                            }
+                        }
+                    }
+                    metadataMs=clock.ElapsedMilliseconds-claimMs;
+                    item=item with {Hash=WriteHash(item.Staged),CreatedUtc=createdUtc};
+                    hashMs=clock.ElapsedMilliseconds-claimMs-metadataMs;
+                    var receipts=request.Prepared!.ToArray();
+                    receipts[i]=item;
+                    var next=request with {Prepared=receipts};
+                    PersistWriteRecipe(key,next);
+                    request=next;
+                }
+                Directory.CreateDirectory(Path.GetDirectoryName(item.Target)!);
+                var publishStart=clock.ElapsedMilliseconds;
                 using var ownWrite = OriginalFileMutationReceipts.Begin(item.Target);
                 using (SourceFileLocks.Enter(item.Target, token))
                 {
@@ -399,16 +449,26 @@ public partial class MainWindow
                         }
                         else if (presence != FilePresence.ConfirmedMissing)
                             throw new IOException("External result target is not confirmed free.");
-                        ExternalEditTransaction.CopyAtomic(item.Staged, item.Target,
-                            overwrite, token, creationUtc: item.CreatedUtc, modifiedUtc: item.ModifiedUtc);
+                        // Same-volume publication is the existing central
+                        // rename; cross-volume transfer is its verified fallback.
+                        File.SetCreationTimeUtc(item.Staged,item.CreatedUtc);
+                        File.SetLastWriteTimeUtc(item.Staged,item.ModifiedUtc);
+                        ServerSideFileMover.Move(item.Staged,item.Target,overwrite,
+                            cancellationToken:token);
                     }
+                    if(WriteHash(item.Target)!=item.Hash)
+                        throw new IOException("External result publication could not be verified.");
                 }
+                var publishMs=clock.ElapsedMilliseconds-publishStart;
+                var indexStart=clock.ElapsedMilliseconds;
                 var owner = raw ? FolderExclusionRules.FindOwner(item.Target, _folderRepository.GetAll()) : null;
                 var indexResult = !raw || owner is not null &&
                     !FolderExclusionRules.IsExcluded(Path.GetDirectoryName(item.Target)!,
                         _folderRepository.GetExcludedPaths(owner.Id), _folderRepository.GetIncludedPaths(owner.Id));
-                if (indexResult)
-                    IndexAcceptedExternalResult(item.Target, token);
+                long? resultId=indexResult?IndexAcceptedExternalResult(item.Target,token):null;
+                var indexMs=clock.ElapsedMilliseconds-indexStart;
+                var relationStart=clock.ElapsedMilliseconds;
+                long[] derivationSources=[];
                 // Only an accepted non-RAW publication creates provenance.
                 // Panoramas use every input, never a RAW development edge.
                 if (!RawImageSource.IsRawPath(item.Target) && (session.IsPanorama ||
@@ -417,15 +477,24 @@ public partial class MainWindow
                 {
                     var indices=session.IsPanorama ? Enumerable.Range(0,session.ImageIds.Length).ToArray()
                         : new[]{request.Outputs[i].SourceIndex};
-                    var ids=indices.Select(index=>session.ImageIds[index]).ToArray();
+                    derivationSources=indices.Select(index=>session.ImageIds[index]).ToArray();
                     var hashes=indices.Select(index=>session.InputHashes is { } sourceHashes &&
                         index<sourceHashes.Length ? sourceHashes[index] : null).ToArray();
-                    new MediaDerivationRepository(_database).RecordPublication(key+":"+i,ids,hashes,
-                        indexResult?CatalogImageIdAtPath(item.Target):null,item.Hash,
+                    new MediaDerivationRepository(_database).RecordPublication(key+":"+i,derivationSources,hashes,
+                        resultId,item.Hash,
                         session.IsPanorama?MediaDerivationKind.Panorama:MediaDerivationKind.Raw,token);
                 }
+                var relationMs=clock.ElapsedMilliseconds-relationStart;
                 var confirmed = new FileInfo(item.Target);
                 ownWrite.Confirm(confirmed.Length, confirmed.LastWriteTimeUtc.Ticks);
+                // Same foreground commit publication as manual file moves.
+                // Includes the new provenance flags, without a folder scan.
+                if(resultId is long publishedId)
+                    PublishCommittedGalleryImage(_activeBrowseTier,publishedId,null,derivationSourceIds:derivationSources);
+                else if(derivationSources.Length>0)
+                    PublishCommittedGalleryImage(_activeBrowseTier,derivationSources[0],null,derivationSourceIds:derivationSources);
+                PCasaDiagnostics.WriteMessage("ExternalBatch.FileTiming",
+                    $"Session={session.Id}; File={i+1}/{request.Outputs.Length}; ClaimMs={claimMs}; MetadataMs={metadataMs}; HashMs={hashMs}; PublishMs={publishMs}; IndexMs={indexMs}; RelationsMs={relationMs}; TotalMs={clock.ElapsedMilliseconds}; Target={item.Target}");
                 _scheduler.ReportProgress(key, UiLanguage.T("Externe Bearbeitung"), i + 1,
                     request.Outputs.Length, item.Target);
                 return Task.CompletedTask;
@@ -434,7 +503,19 @@ public partial class MainWindow
         package.AddStep(token =>
         {
             token.ThrowIfCancellationRequested();
-            PanoramaTransaction.Cleanup(session);
+            if(request.ConfirmedOutputs is { } confirmed&&!session.IsPanorama)
+            {
+                var retained=PanoramaTransaction.CleanupAcceptedBatch(session,
+                    confirmed.Select(item=>new RawOutputSnapshot(item.SourceIndex,item.Path,item.Size,item.ModifiedUtc)).ToArray(),
+                    request.Outputs.Select(item=>item.Path).ToHashSet(StringComparer.OrdinalIgnoreCase),token);
+                if(retained is not null)
+                {
+                    var next=request with {RetainedDirectory=retained};
+                    PersistWriteRecipe(key,next);
+                    request=next;
+                }
+            }
+            else PanoramaTransaction.Cleanup(session);
             return Task.CompletedTask;
         });
         return package;

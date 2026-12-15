@@ -3407,12 +3407,30 @@ internal static class Program
             var relatedDeparture=scroller.VerticalOffset;
             var pinRelated=typeof(MainWindow).GetMethod("PinRelatedImagesDeparture",
                 System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Instance)!;
-            pinRelated.Invoke(window,null);
-            scroller.ScrollToTop();
-            Flush(window);
-            ClickSyntheticGalleryButton(returnToRemembered);
-            if(Math.Abs(scroller.VerticalOffset-relatedDeparture)>3||!returnToRemembered.IsEnabled)
-                throw new Exception("Related Images did not replace the existing pin.");
+            var pinnedImage=surface.CaptureImageAnchor(relatedDeparture)!.Value.ImageId;
+            var pinDisplayed=syntheticType.GetField("_displayedBrowseIndex",syntheticFlags)!;
+            var priorPinDisplayed=pinDisplayed.GetValue(window);
+            var pinSelection=(HashSet<long>)syntheticType.GetField("_selectedImageIds",syntheticFlags)!.GetValue(window)!;
+            var priorPinSelection=pinSelection.ToArray();
+            try
+            {
+                pinDisplayed.SetValue(window,synthetic);
+                pinRelated.Invoke(window,[pinnedImage]);
+                pinSelection.Clear();
+                pinSelection.Add(synthetic[0].ImageId);
+                scroller.ScrollToTop();
+                Flush(window);
+                ClickSyntheticGalleryButton(returnToRemembered);
+                if(Math.Abs(scroller.VerticalOffset-relatedDeparture)>3||!returnToRemembered.IsEnabled||
+                    !pinSelection.SetEquals(new[]{pinnedImage}))
+                    throw new Exception("Related Images did not replace the existing pin and select the pinned photo.");
+            }
+            finally
+            {
+                pinDisplayed.SetValue(window,priorPinDisplayed);
+                pinSelection.Clear();
+                pinSelection.UnionWith(priorPinSelection);
+            }
             remembered.IsChecked = false;
             Flush(window);
             if (returnToRemembered.IsEnabled || returnToDeparture.IsEnabled)

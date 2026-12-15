@@ -13,7 +13,7 @@ namespace PCasa.App.Services;
 public static class ExternalResultMetadata
 {
     public static void CopyAll(string original, string result,
-        CancellationToken token = default)
+        CancellationToken token = default,bool preserveProtectedDates=false)
     {
         token.ThrowIfCancellationRequested();
         if (!File.Exists(original) || !File.Exists(result))
@@ -27,9 +27,8 @@ public static class ExternalResultMetadata
         if (!File.Exists(program))
             throw new FileNotFoundException("ExifTool für Panorama-/PSD-Metadaten fehlt.", program);
 
-        var originalData = new ImageExifReader();
-        ImageExifData before;
-        using (originalData) before = originalData.Read(original, token);
+        using var reader = new ImageExifReader();
+        var before = reader.Read(original, token);
 
         var start = new ProcessStartInfo(program)
         {
@@ -43,14 +42,17 @@ public static class ExternalResultMetadata
             "-EXIF:All", "-IPTC:All", "-XMP:All",
             // Some PSD writers represent these fields only as XMP. Preserve
             // the original camera capture even when native EXIF is unavailable.
-            "-XMP-exif:DateTimeOriginal<EXIF:DateTimeOriginal",
+            // PSD keeps its explicit native-to-XMP fallback. For ordinary
+            // still images with exact-date preservation, do not manufacture
+            // a new XMP date that must immediately be removed again.
+            preserveProtectedDates?null:"-XMP-exif:DateTimeOriginal<EXIF:DateTimeOriginal",
             "-XMP-tiff:Make<EXIF:Make",
             "-XMP-tiff:Model<EXIF:Model",
             "-XMP-exif:GPSLatitude<Composite:GPSLatitude",
             "-XMP-exif:GPSLongitude<Composite:GPSLongitude",
             result
         })
-            start.ArgumentList.Add(arg);
+            if(arg is not null)start.ArgumentList.Add(arg);
         using var process = ExifToolProcessRegistry.Start(start);
         using var cancellation = token.Register(() =>
         {
@@ -74,8 +76,7 @@ public static class ExternalResultMetadata
         }
         finally { ExifToolProcessRegistry.Retire(process); }
 
-        using var resultReader = new ImageExifReader();
-        var after = resultReader.Read(result, token);
+        var after = reader.Read(result, token);
         if (!string.IsNullOrWhiteSpace(before.DateTimeOriginal) &&
             !string.Equals(before.DateTimeOriginal, after.DateTimeOriginal,
                 StringComparison.Ordinal))
@@ -96,5 +97,7 @@ public static class ExternalResultMetadata
              Math.Abs(latitude - resultLat) > .00001 ||
              Math.Abs(longitude - resultLon) > .00001))
             throw new InvalidDataException("GPS-Koordinaten wurden nicht übertragen.");
+        if(preserveProtectedDates)
+            ExifDateMetadata.PreserveReadMetadata(before,after,result,reader,token);
     }
 }

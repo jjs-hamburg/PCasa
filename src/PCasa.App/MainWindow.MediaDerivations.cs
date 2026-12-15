@@ -72,7 +72,7 @@ public partial class MainWindow
             if(ids.Count==0)return;
             // Keep the existing session-local pin semantics, including replacing
             // an earlier pin. Capture before removing filters or changing folders.
-            PinRelatedImagesDeparture();
+            PinRelatedImagesDeparture(imageId);
             if(_peopleWorkspace)await SwitchWorkspaceAsync(false);
             if(_displayedBrowseIndex.Count(x=>ids.Contains(x.ImageId))!=ids.Count)
             {
