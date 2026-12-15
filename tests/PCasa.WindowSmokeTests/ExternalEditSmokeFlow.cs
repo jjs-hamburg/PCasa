@@ -529,13 +529,13 @@ internal static class ExternalEditSmokeFlow
                     throw new Exception("RAW development output mapping failed.");
                 var planned = RawDevelopment.Plan(rawBatch, outputs,
                     new RawOutputOptions(RawOutputLocation.Parallel));
-                var expected = Path.Combine(root, "Portugal.JPG", "DSC1234.JPG");
+                var expected = Path.Combine(root, "Portugal.jpg", "DSC1234.JPG");
                 if (planned.Length != 1 || planned[0].Target != expected)
                     throw new Exception("RAW development parallel folder name changed.");
                 Directory.CreateDirectory(Path.GetDirectoryName(expected)!);
                 WriteJpeg(expected, 80);
                 if (RawDevelopment.Plan(rawBatch, outputs,
-                    new RawOutputOptions(RawOutputLocation.Parallel)).Length != 0)
+                    new RawOutputOptions(RawOutputLocation.Parallel, Collision: RawOutputCollision.Skip)).Length != 0)
                     throw new Exception("RAW skip replaced an existing result.");
                 var overwrite = RawDevelopment.Plan(rawBatch, outputs,
                     new RawOutputOptions(RawOutputLocation.Parallel, Collision: RawOutputCollision.Overwrite));
@@ -543,8 +543,22 @@ internal static class ExternalEditSmokeFlow
                     throw new Exception("RAW overwrite lacked existing-file identity.");
                 var copies = RawDevelopment.Plan(rawBatch, outputs,
                     new RawOutputOptions(RawOutputLocation.Parallel, Collision: RawOutputCollision.Copy));
-                if (copies.Single().Target != Path.Combine(root, "Portugal.JPG", "DSC1234-Kopie.JPG"))
+                if (copies.Single().Target != Path.Combine(root, "Portugal.jpg", "DSC1234-Kopie.JPG"))
                     throw new Exception("RAW copy naming differs from existing naming rule.");
+                var prefix = Path.Combine(root,"Developed");
+                var tif = Path.ChangeExtension(jpg,".tif");
+                if (RawDevelopment.Destination(rawOriginal,tif,
+                        new RawOutputOptions(RawOutputLocation.Original, Prefix: prefix)) !=
+                        Path.Combine(prefix,"Portugal","DSC1234.TIF") ||
+                    RawDevelopment.Destination(rawOriginal,tif,
+                        new RawOutputOptions(RawOutputLocation.Parallel, Prefix: prefix)) !=
+                        Path.Combine(prefix,"Portugal.jpg","DSC1234.TIF") ||
+                    RawDevelopment.Destination(rawOriginal,tif,
+                        new RawOutputOptions(RawOutputLocation.Parallel, Prefix: prefix, RawFormatExtension:true)) !=
+                        Path.Combine(prefix,"Portugal.TIF","DSC1234.TIF"))
+                    throw new Exception("RAW prefix or independent directory extension failed.");
+                if (RawDevelopment.ValidDirectoryExtension("") || RawDevelopment.ValidDirectoryExtension("."))
+                    throw new Exception("Empty parallel extension accepted.");
                 if (!File.ReadAllBytes(rawOriginal).SequenceEqual(cameraBytes))
                     throw new Exception("RAW development modified the original.");
             }
@@ -558,7 +572,7 @@ internal static class ExternalEditSmokeFlow
                 if(!RawDevelopment.RequiresOutputLocation(rawPanorama,output) ||
                     RawDevelopment.RequiresOutputLocation(rawPanorama,output with {Path=Path.ChangeExtension(output.Path,".arw")}) ||
                     RawDevelopment.Destination(rawPanorama,output,new RawOutputOptions(RawOutputLocation.Parallel)) !=
-                        Path.Combine(root,"Portugal.TIF","DSC1234-2px-Panorama.TIF"))
+                        Path.Combine(root,"Portugal.Panorama","DSC1234-2px-Panorama.TIF"))
                     throw new Exception("Mixed RAW panorama output format or destination policy is incorrect.");
             }
             finally { PanoramaTransaction.Cleanup(rawPanorama); }

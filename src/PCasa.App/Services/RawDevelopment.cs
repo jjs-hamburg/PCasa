@@ -4,10 +4,14 @@ using System.Text.Json;
 namespace PCasa.App.Services;
 
 public enum RawOutputLocation { Original, Parallel, Custom }
-public enum RawOutputCollision { Skip, Overwrite, Copy }
+public enum RawOutputCollision { Skip, Overwrite, Copy, Ask }
 
 public sealed record RawOutputOptions(RawOutputLocation Location = RawOutputLocation.Original,
-    string? CustomDirectory = null, RawOutputCollision Collision = RawOutputCollision.Skip)
+    string? CustomDirectory = null, RawOutputCollision Collision = RawOutputCollision.Ask,
+    bool AskLocation = true, string? Prefix = null,
+    string RawExtension = ".jpg", string PanoramaExtension = ".Panorama",
+    bool RawFormatExtension = false, bool PanoramaFormatExtension = false,
+    bool ShowDeveloped = true, bool ShowPanoramaSources = true, int SchemaVersion = 0)
 {
     private static string SettingsPath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -15,7 +19,12 @@ public sealed record RawOutputOptions(RawOutputLocation Location = RawOutputLoca
 
     public static RawOutputOptions Load()
     {
-        try { return JsonSerializer.Deserialize<RawOutputOptions>(File.ReadAllText(SettingsPath)) ?? new(); }
+        try
+        {
+            var value = JsonSerializer.Deserialize<RawOutputOptions>(File.ReadAllText(SettingsPath)) ?? new();
+            // The former dialog never applied the serialized collision choice.
+            return value.SchemaVersion == 0 ? value with { Collision = RawOutputCollision.Ask, AskLocation = true } : value;
+        }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         { return new(); }
     }
@@ -24,7 +33,7 @@ public sealed record RawOutputOptions(RawOutputLocation Location = RawOutputLoca
     {
         Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath)!);
         var temp = SettingsPath + ".tmp";
-        File.WriteAllText(temp, JsonSerializer.Serialize(this));
+        File.WriteAllText(temp, JsonSerializer.Serialize(this with { SchemaVersion = 1 }));
         File.Move(temp, SettingsPath, overwrite: true);
     }
 }
@@ -63,7 +72,7 @@ public static class RawDevelopment
     public static bool RequiresOutputLocation(PanoramaSession session, ExternalBatchOutput output)
         => EditableImageFormats.SupportsExternalResult(output.Path) &&
            !RawImageSource.IsRawPath(output.Path) &&
-           (session.IsPanorama ? session.Sources.Any(RawImageSource.IsRawPath) :
+           (session.IsPanorama ? session.Sources.Length > 0 :
             output.SourceIndex >= 0 && output.SourceIndex < session.Sources.Length &&
             RawImageSource.IsRawPath(session.Sources[output.SourceIndex]));
 
@@ -73,7 +82,7 @@ public static class RawDevelopment
             throw new InvalidDataException("Ungültiges RAW-Entwicklungsergebnis.");
         var source = session.Sources[session.IsPanorama ? 0 : output.SourceIndex];
         var suffix = session.IsPanorama ? "-" + session.Inputs.Length + "px-Panorama" : "";
-        return DestinationCore(source, output.Path, options, suffix);
+        return DestinationCore(source, output.Path, options, suffix, session.IsPanorama);
     }
 
     public static string Destination(string source, string output, RawOutputOptions options)
@@ -81,22 +90,57 @@ public static class RawDevelopment
         if (!RawImageSource.IsRawPath(source) || !EditableImageFormats.SupportsExternalResult(output) ||
             RawImageSource.IsRawPath(output))
             throw new InvalidDataException("Ungültiges RAW-Entwicklungsergebnis.");
-        return DestinationCore(source, output, options, "");
+        return DestinationCore(source, output, options, "", false);
     }
 
-    private static string DestinationCore(string source, string output, RawOutputOptions options, string suffix)
+    public static string DestinationCore(string source, string output, RawOutputOptions options,
+        string suffix, bool panorama)
     {
         var extension = Path.GetExtension(output).ToUpperInvariant();
         var folder = Path.GetDirectoryName(Path.GetFullPath(source))!;
+        var prefix = options.Location == RawOutputLocation.Custom || string.IsNullOrWhiteSpace(options.Prefix)
+            ? null : options.Prefix.Trim();
+        if (prefix is not null && !Path.IsPathFullyQualified(prefix))
+            throw new InvalidDataException("Ungültiges Ausgabeverzeichnis.");
+        var name = Path.GetFileName(Path.TrimEndingDirectorySeparator(folder));
+        var parallelExtension = panorama
+            ? (options.PanoramaFormatExtension ? extension : options.PanoramaExtension)
+            : (options.RawFormatExtension ? extension : options.RawExtension);
+        if (options.Location == RawOutputLocation.Parallel &&
+            (string.IsNullOrWhiteSpace(name) || !ValidDirectoryExtension(parallelExtension)))
+            throw new InvalidDataException("Ungültige Verzeichnis-Endung.");
+        if (prefix is not null && options.Location != RawOutputLocation.Custom && string.IsNullOrWhiteSpace(name))
+            throw new InvalidDataException("Ungültiges Ausgabeverzeichnis.");
         var directory = options.Location switch
         {
-            RawOutputLocation.Original => folder,
-            RawOutputLocation.Parallel when Path.GetDirectoryName(folder) is not null => folder + extension,
+            RawOutputLocation.Original => prefix is null ? folder : Path.Combine(prefix, name),
+            RawOutputLocation.Parallel when Path.GetDirectoryName(folder) is not null =>
+                prefix is null ? folder + parallelExtension : Path.Combine(prefix, name + parallelExtension),
             RawOutputLocation.Custom when !string.IsNullOrWhiteSpace(options.CustomDirectory) &&
                 Path.IsPathFullyQualified(options.CustomDirectory) => Path.GetFullPath(options.CustomDirectory),
             _ => throw new InvalidDataException("Ungültiges Ausgabeverzeichnis.")
         };
         return Path.Combine(directory, Path.GetFileNameWithoutExtension(source) + suffix + extension);
+    }
+
+    public static bool ValidDirectoryExtension(string? value) =>
+        !string.IsNullOrWhiteSpace(value) && value != "." && value != ".." &&
+        value.IndexOfAny(Path.GetInvalidFileNameChars()) < 0 && !value.EndsWith(' ') && !value.EndsWith('.');
+
+    // Used by the UI and the noninteractive planner. Never replace a
+    // reserved output or any input to the current session.
+    public static RawOutputTarget? ResolveOccupiedTarget(int index, string target,
+        RawOutputCollision choice, bool canReplace, IReadOnlySet<string> reserved,
+        CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        if (choice == RawOutputCollision.Skip) return null;
+        if (choice == RawOutputCollision.Copy)
+            return new(index, ExternalCopyNames.NextAvailable(target, reserved), null);
+        if (choice != RawOutputCollision.Overwrite || !canReplace)
+            throw new IOException("Mehrere Ergebnisse haben denselben Zieldateinamen: " + target);
+        using var stream = File.OpenRead(target);
+        return new(index, target, Convert.ToHexString(ContentHashService.Hash(stream, token)));
     }
 
     public static RawOutputTarget[] Plan(PanoramaSession session, ExternalBatchOutput[] outputs,
@@ -124,16 +168,11 @@ public static class RawDevelopment
             // must never be overwritten without a known original identity.
             if (reserved.Contains(target) || presence == FilePresence.Present)
             {
-                if (options.Collision == RawOutputCollision.Skip) continue;
-                if (options.Collision == RawOutputCollision.Copy)
-                    target = ExternalCopyNames.NextAvailable(target, reserved);
-                else
-                {
-                    if (reserved.Contains(target))
-                        throw new IOException("Mehrere Ergebnisse haben denselben Zieldateinamen: " + target);
-                    using var stream = File.OpenRead(target);
-                    hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(stream));
-                }
+                var resolved = ResolveOccupiedTarget(i, target, options.Collision,
+                    !reserved.Contains(target), reserved, token);
+                if (resolved is null) continue;
+                target = resolved.Target;
+                hash = resolved.ExistingHash;
             }
             reserved.Add(target);
             plan.Add(new RawOutputTarget(i, target, hash));

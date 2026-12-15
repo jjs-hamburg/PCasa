@@ -18,6 +18,8 @@ internal static class ThumbnailStatusIconRenderer
         "M 3.9,9 C 1.4,7.5 1.1,4.5 2.8,2.5 M 2.8,4.7 L 2.8,2.1 L 0.6,2.7");
     private static readonly Brush RawIconBrush =
         new SolidColorBrush(Color.FromArgb(215, 33, 37, 42));
+    private static readonly Brush CompletedIconBrush =
+        new SolidColorBrush(Color.FromRgb(37,139,57));
     private static readonly Geometry GpsPinGeometry = Geometry.Parse(
         "M 4.5,0 C 2,0 0,2 0,4.5 C 0,7 4.5,12 4.5,12 C 4.5,12 9,7 9,4.5 C 9,2 7,0 4.5,0 Z");
     private static readonly Geometry TagIconGeometry = Geometry.Parse(
@@ -29,7 +31,8 @@ internal static class ThumbnailStatusIconRenderer
 
     public static void Draw(DrawingContext context, Rect imageRect,
         bool hasGps, bool hasTags, bool isRaw, double dpi,
-        bool hasRestore = false, bool isPsd = false, bool hasFaceAnalysis = false)
+        bool hasRestore = false, bool isPsd = false, bool hasFaceAnalysis = false,
+        bool rawDeveloped = false, bool panoramaSource = false, bool panoramaResult = false)
     {
         var x = imageRect.Right - 11;
         var y = imageRect.Bottom - 14;
@@ -63,16 +66,20 @@ internal static class ThumbnailStatusIconRenderer
             context.Pop();
             x -= 19;
         }
-        if (isRaw || isPsd)
+        void Badge(string text, bool completed)
         {
-            var label = new FormattedText(isPsd ? "PSD" : "RAW", CultureInfo.InvariantCulture,
+            var label = new FormattedText(text, CultureInfo.InvariantCulture,
                 FlowDirection.LeftToRight, new Typeface("Segoe UI Semibold"),
                 8, Brushes.White, dpi);
             var width = label.Width + 4;
-            context.DrawRoundedRectangle(RawIconBrush, null,
+            context.DrawRoundedRectangle(completed ? CompletedIconBrush : RawIconBrush, null,
                 new Rect(x - width + 9, y + 1, width, 11), 2, 2);
             context.DrawText(label, new Point(x - width + 11, y + 1));
+            x -= width + 3;
         }
+        if (isRaw || isPsd) Badge(isPsd ? "PSD" : "RAW",isRaw && rawDeveloped);
+        if (panoramaResult) Badge("PAN",false);
+        if (panoramaSource) Badge("PAN",true);
     }
 }
 
@@ -112,6 +119,35 @@ public sealed class ThumbnailStatusIconOverlay : FrameworkElement
             new FrameworkPropertyMetadata(true,
                 FrameworkPropertyMetadataOptions.AffectsRender));
 
+    public static readonly DependencyProperty RawDevelopedProperty =
+        DependencyProperty.Register(nameof(RawDeveloped), typeof(bool),
+            typeof(ThumbnailStatusIconOverlay),
+            new FrameworkPropertyMetadata(false, FrameworkPropertyMetadataOptions.AffectsRender));
+    public bool RawDeveloped
+    {
+        get => (bool)GetValue(RawDevelopedProperty);
+        set => SetValue(RawDevelopedProperty,value);
+    }
+
+    public static readonly DependencyProperty PanoramaSourceProperty =
+        DependencyProperty.Register(nameof(PanoramaSource), typeof(bool),
+            typeof(ThumbnailStatusIconOverlay),
+            new FrameworkPropertyMetadata(false, FrameworkPropertyMetadataOptions.AffectsRender));
+    public bool PanoramaSource
+    {
+        get => (bool)GetValue(PanoramaSourceProperty);
+        set => SetValue(PanoramaSourceProperty,value);
+    }
+
+    public static readonly DependencyProperty PanoramaResultProperty =
+        DependencyProperty.Register(nameof(PanoramaResult), typeof(bool),
+            typeof(ThumbnailStatusIconOverlay),
+            new FrameworkPropertyMetadata(false, FrameworkPropertyMetadataOptions.AffectsRender));
+    public bool PanoramaResult
+    {
+        get => (bool)GetValue(PanoramaResultProperty);
+        set => SetValue(PanoramaResultProperty,value);
+    }
     public bool HasGps
     {
         get => (bool)GetValue(HasGpsProperty);
@@ -146,10 +182,11 @@ public sealed class ThumbnailStatusIconOverlay : FrameworkElement
     protected override void OnRender(DrawingContext drawingContext)
     {
         base.OnRender(drawingContext);
-        if (!ShowIcons || !(HasGps || HasTags || IsRaw || HasRestore || IsPsd)) return;
+        if (!ShowIcons || !(HasGps || HasTags || IsRaw || HasRestore || IsPsd || PanoramaSource || PanoramaResult)) return;
         ThumbnailStatusIconRenderer.Draw(drawingContext,
             new Rect(0, 0, ActualWidth, ActualHeight),
             HasGps, HasTags, IsRaw,
-            VisualTreeHelper.GetDpi(this).PixelsPerDip, HasRestore, IsPsd);
+            VisualTreeHelper.GetDpi(this).PixelsPerDip, HasRestore, IsPsd,
+            rawDeveloped: RawDeveloped, panoramaSource: PanoramaSource, panoramaResult: PanoramaResult);
     }
 }

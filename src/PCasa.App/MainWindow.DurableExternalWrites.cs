@@ -404,10 +404,26 @@ public partial class MainWindow
                     }
                 }
                 var owner = raw ? FolderExclusionRules.FindOwner(item.Target, _folderRepository.GetAll()) : null;
-                if (!raw || owner is not null &&
+                var indexResult = !raw || owner is not null &&
                     !FolderExclusionRules.IsExcluded(Path.GetDirectoryName(item.Target)!,
-                        _folderRepository.GetExcludedPaths(owner.Id), _folderRepository.GetIncludedPaths(owner.Id)))
+                        _folderRepository.GetExcludedPaths(owner.Id), _folderRepository.GetIncludedPaths(owner.Id));
+                if (indexResult)
                     IndexAcceptedExternalResult(item.Target, token);
+                // Only an accepted non-RAW publication creates provenance.
+                // Panoramas use every input, never a RAW development edge.
+                if (!RawImageSource.IsRawPath(item.Target) && (session.IsPanorama ||
+                    RawDevelopment.RequiresOutputLocation(session,
+                        new ExternalBatchOutput(request.Outputs[i].SourceIndex,item.Target))))
+                {
+                    var indices=session.IsPanorama ? Enumerable.Range(0,session.ImageIds.Length).ToArray()
+                        : new[]{request.Outputs[i].SourceIndex};
+                    var ids=indices.Select(index=>session.ImageIds[index]).ToArray();
+                    var hashes=indices.Select(index=>session.InputHashes is { } sourceHashes &&
+                        index<sourceHashes.Length ? sourceHashes[index] : null).ToArray();
+                    new MediaDerivationRepository(_database).RecordPublication(key+":"+i,ids,hashes,
+                        indexResult?CatalogImageIdAtPath(item.Target):null,item.Hash,
+                        session.IsPanorama?MediaDerivationKind.Panorama:MediaDerivationKind.Raw,token);
+                }
                 var confirmed = new FileInfo(item.Target);
                 ownWrite.Confirm(confirmed.Length, confirmed.LastWriteTimeUtc.Ticks);
                 _scheduler.ReportProgress(key, UiLanguage.T("Externe Bearbeitung"), i + 1,

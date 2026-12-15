@@ -36,6 +36,14 @@ public sealed class BrowseGallerySurface : FrameworkElement
     private bool _showFileNames = true;
     private bool _boldFileNames;
     private bool _showStatusIcons = true;
+    private bool _showDevelopedRaw = true, _showPanoramaSources = true;
+    internal void SetDerivationIconOptions(bool raw, bool panorama)
+    {
+        if (_showDevelopedRaw == raw && _showPanoramaSources == panorama) return;
+        _showDevelopedRaw = raw;
+        _showPanoramaSources = panorama;
+        InvalidateVisual();
+    }
     private static readonly Typeface RegularFilenameTypeface = new("Segoe UI");
     private static readonly Typeface BoldFilenameTypeface =
         new(new FontFamily("Segoe UI"), FontStyles.Normal, FontWeights.Bold, FontStretches.Normal);
@@ -1129,7 +1137,9 @@ public sealed class BrowseGallerySurface : FrameworkElement
                             entry.HasGps, entry.HasTags, entry.IsRaw, pixelsPerDip,
                             entry.HasRestore,
                             entry.FileName.EndsWith(".psd", StringComparison.OrdinalIgnoreCase),
-                            _analyzedFaceImages.Contains(entry.ImageId));
+                            _analyzedFaceImages.Contains(entry.ImageId),
+                            _showDevelopedRaw && entry.IsRawDeveloped,
+                            _showPanoramaSources && entry.IsPanoramaSource, entry.IsPanoramaResult);
 
                 }
                 // Selection is a UI state, independent of bitmap readiness.

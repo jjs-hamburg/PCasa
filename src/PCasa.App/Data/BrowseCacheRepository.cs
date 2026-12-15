@@ -274,7 +274,8 @@ public sealed class BrowseCacheRepository
                 CASE WHEN te.image_id IS NULL AND
                     (LOWER(i.extension) <> '.psd' OR i.import_error IS NOT NULL)
                      THEN i.thumbnail_path ELSE NULL END,
-                CASE WHEN i.import_error IS NOT NULL THEN 1 ELSE 0 END
+                CASE WHEN i.import_error IS NOT NULL THEN 1 ELSE 0 END,
+                COALESCE(d.flags,0)
             FROM images i
             """ + (!orderByPath && imageId is null && photoFolderId is null
                 // Walk the images table in row-ID order, rather than following
@@ -290,6 +291,7 @@ public sealed class BrowseCacheRepository
                 AND x.source_file_size = i.file_size
             LEFT JOIN image_tags t ON t.image_id = i.id
                 AND t.source_modified_utc_ticks = i.modified_utc_ticks
+            LEFT JOIN image_derivation_status d ON d.image_id=i.id
             WHERE i.photo_folder_id IS NOT NULL
             """ + (imageId is long ? " AND i.id = $imageId " : " ")
                 + (imageIds is not null?" AND i.id IN (SELECT value FROM json_each($imageIds)) ":"")
@@ -344,7 +346,8 @@ public sealed class BrowseCacheRepository
                 captureTicks,reader.GetInt32(10),reader.GetInt32(11),null,
                 HasImportError:(flags&8)!=0,
                 HasInvalidCaptureDate:captureDate&&captureTicks is null,
-                DeferredLocationSnapshot:packedRevision!=0?packedRevision:locationSnapshot));
+                DeferredLocationSnapshot:packedRevision!=0?packedRevision:locationSnapshot,
+                IsRawDeveloped:(flags&16)!=0, IsPanoramaSource:(flags&32)!=0, IsPanoramaResult:(flags&64)!=0));
         }
         checkCurrent();
         return result;
@@ -384,7 +387,10 @@ public sealed class BrowseCacheRepository
                 reader.IsDBNull(18) ? null : reader.GetString(18),
                 HasImportError: reader.GetInt32(19) != 0,
                 HasInvalidCaptureDate: hasCaptureDate && captureTicks is null,
-                DeferredLocationSnapshot:locationSnapshot));
+                DeferredLocationSnapshot:locationSnapshot,
+                IsRawDeveloped:(reader.GetInt32(20)&16)!=0,
+                IsPanoramaSource:(reader.GetInt32(20)&32)!=0,
+                IsPanoramaResult:(reader.GetInt32(20)&64)!=0));
         }
 
         CheckCurrent();

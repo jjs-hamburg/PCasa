@@ -934,7 +934,7 @@ public partial class MainWindow
                                     RecycleOption.SendToRecycleBin);
                             // The operation may be interrupted between the
                             // physical deletion and SQLite reconciliation.
-                            if (!new CatalogRemovalService(_database).DetachImage(id, path))
+                            if (!new CatalogRemovalService(_database).DetachImage(id, path, forgetDerivation:true))
                                 throw new InvalidOperationException(
                                     "Datei entfernt, Katalogeintrag nicht bestätigt.");
                         }
@@ -944,7 +944,7 @@ public partial class MainWindow
                             // Crash after the physical delete, before the
                             // catalogue commit. Resume only when missing is
                             // authoritative, never for an unreachable NAS.
-                            if (!new CatalogRemovalService(_database).DetachImage(id, path))
+                            if (!new CatalogRemovalService(_database).DetachImage(id, path, forgetDerivation:true))
                                 throw new InvalidOperationException(
                                     "Bereits gelöschte Datei nicht aus dem Katalog entfernt.");
                         }

@@ -185,6 +185,7 @@ public partial class MainWindow
                 menu.Items.Add(external);
             }
         }
+        if (thumbnailIds.Length == 1) AddDerivationContextMenu(menu,id);
         var restore = new MenuItem { Header = UiLanguage.T("Bild wiederherstellen"),
             IsEnabled = false };
         restore.Click += (_, _) => UndoRestoreImage(id);

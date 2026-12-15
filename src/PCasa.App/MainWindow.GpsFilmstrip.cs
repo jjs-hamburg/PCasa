@@ -23,6 +23,10 @@ public partial class MainWindow
         private bool _isRaw;
         private bool _isPsd;
         private bool _hasRestore;
+        private bool _rawDeveloped, _panoramaSource, _panoramaResult;
+        public bool RawDeveloped => _rawDeveloped;
+        public bool PanoramaSource => _panoramaSource;
+        public bool PanoramaResult => _panoramaResult;
         private bool _showIcons = true;
         public bool HasGps => _hasGps;
         public bool HasTags => _hasTags;
@@ -39,8 +43,18 @@ public partial class MainWindow
                 PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ShowIcons)));
             }
         }
-        public void UpdateStatus(BrowseThumbnailIndexEntry index)
+        public void UpdateStatus(BrowseThumbnailIndexEntry index, bool showDeveloped = true,
+            bool showPanoramaSources = true)
         {
+            void Flag(ref bool field, bool value, string name)
+            {
+                if (field == value) return;
+                field = value;
+                PropertyChanged?.Invoke(this,new PropertyChangedEventArgs(name));
+            }
+            Flag(ref _rawDeveloped,index.IsRawDeveloped && showDeveloped,nameof(RawDeveloped));
+            Flag(ref _panoramaSource,index.IsPanoramaSource && showPanoramaSources,nameof(PanoramaSource));
+            Flag(ref _panoramaResult,index.IsPanoramaResult,nameof(PanoramaResult));
             if (_hasGps != index.HasGps)
             {
                 _hasGps = index.HasGps;
@@ -437,7 +451,7 @@ public partial class MainWindow
                 foreach (var index in _browseIndex)
                     if (visible.TryGetValue(index.ImageId, out var item))
                     {
-                        item.UpdateStatus(index);
+                        item.UpdateStatus(index,_rawOutputOptions.ShowDeveloped,_rawOutputOptions.ShowPanoramaSources);
                         if (!index.HasGps) removed.Add(item.Id);
                     }
                 RemoveGpsFilmstripEntries(removed);
@@ -487,7 +501,7 @@ public partial class MainWindow
                         ? gpsName : index.FileName,
                     ShowIcons = _appearance.ShowThumbnailIcons
                 };
-            item.UpdateStatus(index);
+            item.UpdateStatus(index,_rawOutputOptions.ShowDeveloped,_rawOutputOptions.ShowPanoramaSources);
             item.ShowIcons = _appearance.ShowThumbnailIcons;
             entries.Add(item);
             indexes[item.Id] = index;

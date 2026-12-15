@@ -11,12 +11,13 @@ namespace PCasa.App.Data;
 internal static class GalleryProjectionStore
 {
     internal const string ReadSql = """
-        SELECT image_id,photo_folder_id,pixel_width,pixel_height,file_name,
-               has_gps | (has_tags << 1) | (is_raw << 2) | (has_import_error << 3),
+        SELECT gp.image_id,photo_folder_id,pixel_width,pixel_height,file_name,
+               has_gps | (has_tags << 1) | (is_raw << 2) | (has_import_error << 3) | COALESCE(d.flags,0),
                file_size,modified_ticks,created_ticks,
                CASE WHEN capture_ticks IS NULL THEN capture_date END,
                original_width,original_height,capture_ticks,packed_revision
-        FROM gallery_projection WHERE tier=$tier ORDER BY image_id;
+        FROM gallery_projection gp LEFT JOIN image_derivation_status d ON d.image_id=gp.image_id
+        WHERE gp.tier=$tier ORDER BY gp.image_id;
         """;
 
     internal static void Initialize(SqliteConnection connection)

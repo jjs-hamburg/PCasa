@@ -592,6 +592,7 @@
                         <MenuItem x:Name="ExternalEditorsOptionsMenuItem"
                                   Header="{loc:Tr Key='Externe Bildbearbeitung'}"
                                   Click="ExternalEditorsOptions_Click"/>
+                        <MenuItem Header="{loc:Tr Key='RAW / Panorama'}" Click="RawOutputOptions_Click"/>
                         <MenuItem Header="{loc:Tr Key='Teilen'}" Click="PhotoShareOptions_Click"/>
                         <MenuItem Header="{loc:Tr Key='GPX Import'}" Click="GpxOptions_Click"/>
                         <MenuItem x:Name="SlideshowOptionsMenuItem"
@@ -744,6 +745,14 @@
                                     <MenuItem x:Name="GalleryAttributeTagsMenu" Header="{loc:Tr Key='Mit Tags'}" Tag="Tags"
                                               IsCheckable="True" Click="GalleryAttributeFilterOption_Click"/>
                                     <MenuItem x:Name="GalleryAttributeRawMenu" Header="{loc:Tr Key='Nur RAW'}" Tag="Raw"
+                                              IsCheckable="True" Click="GalleryAttributeFilterOption_Click"/>
+                                    <MenuItem x:Name="GalleryAttributeRawDevelopedMenu" Header="{loc:Tr Key='RAW entwickelt'}" Tag="RawDeveloped"
+                                              IsCheckable="True" Click="GalleryAttributeFilterOption_Click"/>
+                                    <MenuItem x:Name="GalleryAttributeRawUndevelopedMenu" Header="{loc:Tr Key='RAW nicht entwickelt'}" Tag="RawUndeveloped"
+                                              IsCheckable="True" Click="GalleryAttributeFilterOption_Click"/>
+                                    <MenuItem x:Name="GalleryAttributePanoramaSourceMenu" Header="{loc:Tr Key='Panorama-Ausgangsbilder'}" Tag="PanoramaSource"
+                                              IsCheckable="True" Click="GalleryAttributeFilterOption_Click"/>
+                                    <MenuItem x:Name="GalleryAttributePanoramaResultMenu" Header="{loc:Tr Key='Panoramen'}" Tag="PanoramaResult"
                                               IsCheckable="True" Click="GalleryAttributeFilterOption_Click"/>
                                     <MenuItem x:Name="GalleryAttributeDateMenu" Header="{loc:Tr Key='Datum'}" Tag="Date"
                                               IsCheckable="True" Click="GalleryAttributeFilterOption_Click"/>
@@ -2658,13 +2667,16 @@
                                                            RenderOptions.BitmapScalingMode="HighQuality"/>
                                                     <!-- Use the identical GPS/TAG/RAW renderer as the gallery,
                                                          over the photograph, never over its caption. -->
-                                                    <controls:ThumbnailStatusIconOverlay Width="70" Height="18"
+                                                    <controls:ThumbnailStatusIconOverlay Width="100" Height="18"
                                                         HorizontalAlignment="Right" VerticalAlignment="Bottom"
                                                         Margin="0,0,2,2" IsHitTestVisible="False"
                                                         HasGps="{Binding HasGps}"
                                                         HasTags="{Binding HasTags}"
                                                         IsRaw="{Binding IsRaw}"
                                                         IsPsd="{Binding IsPsd}"
+                                                        RawDeveloped="{Binding RawDeveloped}"
+                                                        PanoramaSource="{Binding PanoramaSource}"
+                                                        PanoramaResult="{Binding PanoramaResult}"
                                                         HasRestore="{Binding HasRestore}"
                                                         ShowIcons="{Binding ShowIcons}"/>
                                                 </Grid>

@@ -15,7 +15,7 @@ public partial class MainWindow
     private string CurrentAttributeFilter =>
         !_peopleWorkspace&&_personFilterIds.Count>0 ? "People" :
         DateFilterActive ? "Date" :
-        _appearance.GalleryAttributeFilter is "Gps" or "Tags" or "Raw" or "Video" or "ImportError" or "Faces"
+        _appearance.GalleryAttributeFilter is "Gps" or "Tags" or "Raw" or "RawDeveloped" or "RawUndeveloped" or "PanoramaSource" or "PanoramaResult" or "Video" or "ImportError" or "Faces"
             ? (!FaceRecognitionEnabled&&IsFaceAttribute(_appearance.GalleryAttributeFilter)?"None":_appearance.GalleryAttributeFilter) : "None";
 
     private bool AttributeFilterActive => _peopleWorkspace || CurrentAttributeFilter != "None";
@@ -23,11 +23,15 @@ public partial class MainWindow
     private static bool AttributeFilterMatches(
         BrowseThumbnailIndexEntry image, string filter, bool inverted)
     {
+        if (filter is "RawDeveloped" or "RawUndeveloped")
+            return image.IsRaw && (image.IsRawDeveloped == ((filter == "RawDeveloped") != inverted));
         var matches = filter switch
         {
             "Gps" => image.HasGps,
             "Tags" => image.HasTags,
             "Raw" => image.IsRaw,
+            "PanoramaSource" => image.IsPanoramaSource,
+            "PanoramaResult" => image.IsPanoramaResult,
             "Video" => VideoFormats.IsVideo(image.FileName),
             "ImportError" => image.HasImportError,
             _ => true
@@ -59,6 +63,10 @@ public partial class MainWindow
             "FacesPending" => "Zu bestätigende Gesichter",
             "FacesIgnored" => "Ignorierte Gesichter",
             "Raw" => inverse ? "Ohne RAW" : "Nur RAW",
+            "RawDeveloped" => inverse ? "RAW nicht entwickelt" : "RAW entwickelt",
+            "RawUndeveloped" => inverse ? "RAW entwickelt" : "RAW nicht entwickelt",
+            "PanoramaSource" => inverse ? "Keine Panorama-Ausgangsbilder" : "Panorama-Ausgangsbilder",
+            "PanoramaResult" => inverse ? "Keine Panoramen" : "Panoramen",
             "Video" => inverse ? "Nur Fotos" : "Nur Videos",
             "ImportError" => inverse ? "Ohne Einlesefehler" : "Einlesefehler",
             _ => "Filter"
@@ -70,6 +78,10 @@ public partial class MainWindow
         GalleryAttributeFacesMenu.IsChecked = filter == "Faces";
         GalleryAttributeFacesMenu.Visibility=FaceRecognitionEnabled?Visibility.Visible:Visibility.Collapsed;
         GalleryAttributeRawMenu.IsChecked = filter == "Raw";
+        GalleryAttributeRawDevelopedMenu.IsChecked = filter == "RawDeveloped";
+        GalleryAttributeRawUndevelopedMenu.IsChecked = filter == "RawUndeveloped";
+        GalleryAttributePanoramaSourceMenu.IsChecked = filter == "PanoramaSource";
+        GalleryAttributePanoramaResultMenu.IsChecked = filter == "PanoramaResult";
         GalleryAttributeImportErrorMenu.IsChecked = filter == "ImportError";
         GalleryAttributeVideoMenu.IsChecked = filter == "Video" && !inverse;
         GalleryAttributePhotosMenu.IsChecked = filter == "Video" && inverse;
@@ -181,7 +193,7 @@ public partial class MainWindow
 
     private async Task ChangeGalleryAttributeFilterAsync(string next, bool inverted, bool force = false)
     {
-        if (next is not ("None" or "Gps" or "Tags" or "Faces" or "FacesUnknown" or "FacesPending" or "FacesIgnored" or "Raw" or "Video" or "ImportError" or "Date" or "People")) return;
+        if (next is not ("None" or "Gps" or "Tags" or "Faces" or "FacesUnknown" or "FacesPending" or "FacesIgnored" or "Raw" or "RawDeveloped" or "RawUndeveloped" or "PanoramaSource" or "PanoramaResult" or "Video" or "ImportError" or "Date" or "People")) return;
         if (!force && CurrentAttributeFilter == next &&
             _appearance.GalleryAttributeFilterInverted == inverted) return;
 

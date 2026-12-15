@@ -711,8 +711,11 @@ public partial class MainWindow
             if (effectiveOutputs.Any(output => RawDevelopment.RequiresOutputLocation(session, output)))
             {
                 decision = ExternalEditDecision.SaveCopy;
-                var dialog = new RawOutputWindow(RawOutputOptions.Load()) { Owner = this };
-                if (dialog.ShowDialog() != true || dialog.Selection is not { } options)
+                var options = RawOutputOptions.Load();
+                var dialog = options.AskLocation ? new RawOutputWindow(options,
+                    exampleSource: session.Sources[session.IsPanorama ? 0 : effectiveOutputs[0].SourceIndex],
+                    exampleOutput: effectiveOutputs[0].Path, panorama: session.IsPanorama, panoramaCount: session.Inputs.Length) { Owner = this } : null;
+                if (dialog is not null && (dialog.ShowDialog() != true || dialog.Selection is null))
                 {
                     // Explicit Cancel abandons only this session's exchange copies.
                     _externalBatchReview = null;
@@ -723,6 +726,7 @@ public partial class MainWindow
                     if (_viewerOpen && _viewerImageInfo?.Id == session.ImageIds[0]) ShowViewerImage();
                     return true;
                 }
+                if (dialog?.Selection is { } chosen) options = chosen;
                 // The modal dialog may have been open while the developer
                 // continued writing exports. Recheck the exact observed set.
                 if (review.RawCandidate is { } observed)
@@ -745,9 +749,9 @@ public partial class MainWindow
                             Path.GetExtension(output.Path))).ToArray();
                 if (desired.Any(target => FolderExclusionRules.IsAtOrBelow(target, session.Directory)))
                     throw new IOException("Das Ausgabeverzeichnis darf nicht im Austauschverzeichnis liegen.");
-                var plan = await ChooseSaveTargetsAsync(desired, session.Sources);
+                var plan = await ChooseSaveTargetsAsync(desired, session.Sources, collision: options.Collision);
                 if (plan is null) return false;
-                options.Save();
+                if (dialog is not null) options.Save();
                 if (plan.Length == 0)
                 {
                     // All existing results were deliberately skipped.
@@ -825,9 +829,12 @@ public partial class MainWindow
             {
                 try
                 {
-                    await ActivateSavedCopyAsync(new EditWriteRecipe(
-                        session.ImageIds[0], 0, session.Sources[0], [], saved[0]),
-                        linkToSourceForComparison: false);
+                    // A configured destination need not belong to a monitored root.
+                    // Preserve the saved result and provenance without forcing a viewer switch.
+                    if (await Task.Run(() => CatalogImageIdAtPath(saved[0])) is not null)
+                        await ActivateSavedCopyAsync(new EditWriteRecipe(
+                            session.ImageIds[0], 0, session.Sources[0], [], saved[0]),
+                            linkToSourceForComparison: false);
                 }
                 catch (Exception ex)
                 {

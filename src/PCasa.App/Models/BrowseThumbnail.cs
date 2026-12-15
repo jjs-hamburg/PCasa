@@ -72,7 +72,10 @@ public sealed record BrowseThumbnailIndexEntry(
     bool HasRestore = false,
     bool HasImportError = false,
     bool HasInvalidCaptureDate = false,
-    long DeferredLocationSnapshot = 0);
+    long DeferredLocationSnapshot = 0,
+    bool IsRawDeveloped = false,
+    bool IsPanoramaSource = false,
+    bool IsPanoramaResult = false);
 
 public sealed record BrowseCacheCandidate(
     long ImageId,

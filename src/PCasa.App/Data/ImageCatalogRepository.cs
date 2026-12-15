@@ -851,7 +851,18 @@ public sealed class CatalogScanSession : IDisposable
         if(cmd.ExecuteNonQuery()>0)FaceRegrouping.InvalidateSuggestions(_connection,_transaction!);
     }
 
+    internal MediaDerivationRepository.MoveCandidate? FindDerivationMoveCandidate(byte[] fingerprint)
+    {
+        // No physical probe may run while holding the catalog write gate.
+        FlushPending();
+        return MediaDerivationRepository.FindMoveCandidate(_connection,_transaction,fingerprint);
+    }
+
     public void Upsert(CatalogImageData image, byte[]? fingerprint = null)
+        => Upsert(image,fingerprint,null);
+
+    internal void Upsert(CatalogImageData image, byte[]? fingerprint,
+        MediaDerivationRepository.MoveCandidate? derivationMove)
     {
         ThrowIfDisposed();
         EnsureTransaction();
@@ -875,6 +886,9 @@ public sealed class CatalogScanSession : IDisposable
             (object?)image.ImportError ?? DBNull.Value;
         _upsert.Parameters["$contentSha256"].Value = (object?)fingerprint ?? DBNull.Value;
         _upsert.ExecuteNonQuery();
+        if (derivationMove is not null && fingerprint is {Length:32})
+            MediaDerivationRepository.RebindImportedMove(_connection,_transaction!,derivationMove,
+                image.CanonicalPath,fingerprint);
         RegisterWrite();
     }
 

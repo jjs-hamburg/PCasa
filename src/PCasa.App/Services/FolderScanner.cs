@@ -885,6 +885,13 @@ public sealed class FolderScanner
 
                         metadataMs = (imageClock?.ElapsedMilliseconds ?? 0) - imageStage;
                         imageStage += metadataMs;
+                        var derivationMove = existing is null && fingerprint is {Length:32}
+                            ? scanSession.FindDerivationMoveCandidate(fingerprint) : null;
+                        if (derivationMove is not null &&
+                            SourceFilePresence.ProbeWithinRoot(derivationMove.Path,derivationMove.Root)
+                                != FilePresence.ConfirmedMissing)
+                            derivationMove = null;
+                        cancellationToken.ThrowIfCancellationRequested();
                         lock (CatalogRemovalService.CacheLock)
                         {
                             cancellationToken.ThrowIfCancellationRequested();
@@ -895,7 +902,7 @@ public sealed class FolderScanner
                                 folder.Id, photoFolderId, localPath, canonicalPath,
                                 file.Name, extension.ToLowerInvariant(), fileLength,
                                 modifiedUtcTicks, thumbnail.Width, thumbnail.Height,
-                                thumbnail.Path, createdUtcTicks), fingerprint);
+                                thumbnail.Path, createdUtcTicks), fingerprint, derivationMove);
                             if(verifiedFacePixels is not null)
                                 scanSession.PreserveIdenticalFacePixels(canonicalPath,verifiedFacePixels);
                             scanSession.SaveExif(canonicalPath, modifiedUtcTicks, fileLength, exif);

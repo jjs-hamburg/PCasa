@@ -46,7 +46,8 @@ public partial class MainWindow
     }
 
     private async Task<RawOutputTarget[]?> ChooseSaveTargetsAsync(
-        string[] desired, IReadOnlyCollection<string>? protectedPaths = null, bool internalCopy = false)
+        string[] desired, IReadOnlyCollection<string>? protectedPaths = null, bool internalCopy = false,
+        RawOutputCollision collision = RawOutputCollision.Ask)
     {
         var reserved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var targets = new List<RawOutputTarget>();
@@ -60,17 +61,26 @@ public partial class MainWindow
             if (occupied || presence == FilePresence.Present)
             {
                 bool canReplace = !occupied && !(protectedPaths?.Contains(target, StringComparer.OrdinalIgnoreCase) ?? false);
-                var choice = all is { } previous && (previous != NameConflict.Replace || canReplace)
-                    ? new SaveConflictChoice(previous, true)
-                    : AskSaveConflict(target, desired.Length > 1, canReplace);
-                if (choice.Choice == NameConflict.Cancel) return null;
-                if (choice.ApplyAll) all = choice.Choice;
-                if (choice.Choice == NameConflict.Replace)
-                    hash = await Task.Run(() => WriteHash(target));
+                var policy = collision;
+                if (policy == RawOutputCollision.Ask)
+                {
+                    var choice = all is { } previous && (previous != NameConflict.Replace || canReplace)
+                        ? new SaveConflictChoice(previous, true)
+                        : AskSaveConflict(target, desired.Length > 1, canReplace);
+                    if (choice.Choice == NameConflict.Cancel) return null;
+                    if (choice.ApplyAll) all = choice.Choice;
+                    policy = choice.Choice == NameConflict.Replace ? RawOutputCollision.Overwrite : RawOutputCollision.Copy;
+                }
+                if (policy == RawOutputCollision.Copy && internalCopy)
+                    target = await Task.Run(() => JpegCropWriter.GetAvailableCopyPath(protectedPaths!.Single()));
                 else
-                    target = await Task.Run(() => internalCopy
-                        ? JpegCropWriter.GetAvailableCopyPath(protectedPaths!.Single())
-                        : ExternalCopyNames.NextAvailable(target, reserved));
+                {
+                    var resolved = await Task.Run(() => RawDevelopment.ResolveOccupiedTarget(
+                        i, target, policy, canReplace, reserved));
+                    if (resolved is null) continue;
+                    target = resolved.Target;
+                    hash = resolved.ExistingHash;
+                }
             }
             reserved.Add(target);
             targets.Add(new RawOutputTarget(i, target, hash));

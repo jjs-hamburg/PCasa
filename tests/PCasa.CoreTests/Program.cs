@@ -23,6 +23,7 @@ try
     await FaceFolderPolicyTests.Run(directory);
     IntelFacePipelineTests.Run();
     PhotoShareSettingsTests.Run(directory);
+    MediaDerivationFlow.Run(directory);
     FaceGroupingTests.Run(directory);
     FacePersonOperationsTests.Run(directory);
     PersonCatalogUpgradeTests.Run(directory);
