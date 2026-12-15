@@ -261,6 +261,7 @@ public partial class MainWindow
                 queueOrder: queueOrder);
 
             scanActive = false;
+            if(result is null)return;
             TrackFolderActivity(folder.LocalPath,
                 result.Failed > 0 ? "Failed" : "Ready", recursive: true);
             RefreshFolderStatusVisuals();

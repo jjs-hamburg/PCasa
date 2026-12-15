@@ -312,6 +312,20 @@ public sealed class FolderRepository
                                  (json_extract(p.payload_json,'$.RegisteredOwnerId') IS NULL AND
                                   json_extract(p.payload_json,'$.Target')=m.local_path COLLATE NOCASE))
                      )
+                     AND NOT EXISTS (
+                         SELECT 1 FROM scheduler_packages p
+                         LEFT JOIN scan_resume_jobs j ON j.scan_key=p.package_key
+                          WHERE p.package_type='manual-folder-scan-v1'
+                            AND p.state IN ('queued','running','deferred','paused')
+                            AND CASE WHEN json_valid(p.payload_json) THEN
+                                json_extract(p.payload_json,'$.MonitoredRootId')=m.id
+                                AND json_extract(p.payload_json,'$.AcknowledgeTargetedPending')=1
+                                AND COALESCE(json_extract(p.payload_json,'$.RequirePendingInitialImport'),0)=0
+                                AND rtrim(replace(json_extract(p.payload_json,'$.Directory'),char(92),'/'),'/')
+                                  =rtrim(replace(m.local_path,char(92),'/'),'/') COLLATE NOCASE
+                                ELSE 0 END
+                            AND (j.scan_key IS NULL OR (j.monitored_folder_id=m.id AND j.source_generation=s.generation))
+                     )
                     """;
         }
         cmd.CommandText += " ORDER BY 3 ASC,m.id ASC;";

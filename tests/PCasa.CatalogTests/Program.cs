@@ -95,6 +95,8 @@ internal static class Program
         Run("NAS source failure is probed once for many folders and files", OfflineSourceGateCoalescesQueries, failures);
         Run("Legacy V1 recovery migrates without losing P0 or pending image tags", LegacyTagRecoveryMigrationPreservesIntents, failures);
         Run("Recovered P0 packages resume newest-first including manual NAS scans", RecoveredManualScanPrecedesOlderTags, failures);
+        Run("Repeated full folder requests promote one durable scan and resume its identity", RepeatedManualScanAdmission, failures);
+        Run("Startup consolidates exact legacy scan duplicates without losing verified receipts", LegacyManualScanConsolidation, failures);
         Run("Durable packages reject non-reconstructable dynamic steps", DurablePackageRejectsDynamicSteps, failures);
         Run("Startup recovery does not duplicate a live accepted package", StartupRecoverySkipsLivePackage, failures);
         Run("Scheduler cancels stale source work", SchedulerRejectsStaleGeneration, failures);
@@ -1605,6 +1607,145 @@ internal static class Program
                 throw new Exception("Reconnected package did not commit its original durable identity.");
         }
         Check().GetAwaiter().GetResult();
+    }
+
+    private static void RepeatedManualScanAdmission()
+    {
+        static async Task Check()
+        {
+            using var sandbox=new Sandbox();
+            var (db,root,_)=sandbox.Prepare();
+            var folders=new FolderRepository(db);
+            var journal=new DurablePackageJournal(db);
+            await using var scheduler=new PCasaScheduler();
+            scheduler.EnableDurablePackages(db);
+            var order=new System.Collections.Concurrent.ConcurrentQueue<string>();
+            var aStarted=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseA=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            const string a="catalog:complete-scan:test-a",b="catalog:complete-scan:test-b";
+            SchedulerTaskPackage Make(string key)
+            {
+                var package=new SchedulerTaskPackage(key);
+                package.AddStep(async token=>
+                {
+                    order.Enqueue(key);
+                    if(key==a)
+                    {
+                        aStarted.TrySetResult();
+                        await releaseA.Task.WaitAsync(token);
+                    }
+                });
+                return package;
+            }
+            scheduler.RegisterDurablePackageType("manual-folder-scan-v1",(key,_)=>Make(key));
+            string Payload(string path,bool ack=false)=>System.Text.Json.JsonSerializer.Serialize(new
+            {
+                Directory=path,MonitoredRootId=(long?)root.Id,
+                RequirePendingInitialImport=false,AcknowledgeTargetedPending=ack
+            });
+            var initial=scheduler.AdmitOrPromoteManualScanAsync(Make("test-initial-duplicate"),
+                Payload(root.LocalPath,true));
+            var existingInitial=await initial;
+            if(existingInitial.Created||existingInitial.Key!=$"initial:{root.Id}"||journal.Pending().Count!=0)
+                throw new Exception("A pending first import became a second manual scan.");
+            var directoryA=Path.Combine(root.LocalPath,"A");
+            var directoryB=Path.Combine(root.LocalPath,"B");
+            PCasaScheduler.ManualScanAdmission first,second;
+            try
+            {
+                using(await scheduler.AcquireMaintenancePauseAsync())
+                {
+                    first=await scheduler.AdmitOrPromoteManualScanAsync(Make(a),Payload(directoryA));
+                    second=await scheduler.AdmitOrPromoteManualScanAsync(Make(b),Payload(directoryB));
+                    var again=await scheduler.AdmitOrPromoteManualScanAsync(Make("test-a-duplicate"),
+                        Payload(directoryA.ToLowerInvariant()+Path.DirectorySeparatorChar));
+                    await again.Completion;
+                    var rows=journal.Pending();
+                    if(!first.Created||!second.Created||again.Created||again.Key!=a||rows.Count!=2||
+                        !rows.Select(row=>row.Key).ToHashSet().SetEquals(new[]{a,b}))
+                        throw new Exception("A -> B -> A created another durable identity.");
+                    if(scheduler.EffectiveTaskPlacement(a,SchedulerPriority.ManualAction,0).QueueOrder>=
+                        scheduler.EffectiveTaskPlacement(b,SchedulerPriority.ManualAction,rows.Single(row=>row.Key==b).QueueOrder).QueueOrder)
+                        throw new Exception("Repeated request did not renew the existing LIFO rank.");
+                    if(!await scheduler.PauseDurableTaskAsync(a))
+                        throw new Exception("Scan A could not be paused.");
+                    try{await first.Completion;}catch(OperationCanceledException){}
+                    var resumed=await scheduler.AdmitOrPromoteManualScanAsync(Make("test-a-paused-duplicate"),Payload(directoryA));
+                    await resumed.Completion.WaitAsync(TimeSpan.FromSeconds(5));
+                    if(resumed.Created||resumed.Key!=a||
+                        journal.Pending().Single(row=>row.Key==a).State!="queued")
+                        throw new Exception("Repeated paused scan did not resume its original identity.");
+                }
+                await aStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                var running=await scheduler.AdmitOrPromoteManualScanAsync(Make("test-a-running-duplicate"),Payload(directoryA));
+                await running.Completion;
+                if(running.Created||running.Key!=a||!order.SequenceEqual(new[]{a})||journal.Pending().Count!=2)
+                    throw new Exception("Repeating a running scan restarted it or changed the scope.");
+            }
+            finally{releaseA.TrySetResult();}
+            await second.Completion.WaitAsync(TimeSpan.FromSeconds(10));
+            var deadline=DateTime.UtcNow.AddSeconds(5);
+            while(journal.Pending().Count!=0&&DateTime.UtcNow<deadline)await Task.Delay(20);
+            if(journal.Pending().Count!=0||!order.SequenceEqual(new[]{a,b}))
+                throw new Exception("Promoted A and distinct B did not finish in the correct order.");
+            var fresh=await scheduler.AdmitOrPromoteManualScanAsync(Make("test-a-fresh"),Payload(directoryA));
+            await fresh.Completion.WaitAsync(TimeSpan.FromSeconds(10));
+            if(!fresh.Created||fresh.Key!="test-a-fresh")
+                throw new Exception("A completed scan blocked a genuinely new request.");
+            const string deferredKey="test-deferred-scan";
+            var deferredPayload=Payload(Path.Combine(root.LocalPath,"C"));
+            journal.Put(deferredKey,"manual-folder-scan-v1",deferredPayload,
+                SchedulerPriority.ManualAction,SchedulerWorkKind.CatalogScan);
+            journal.Defer(deferredKey,0,"Test offline source",TimeSpan.FromMinutes(30));
+            var retry=await scheduler.AdmitOrPromoteManualScanAsync(Make("test-deferred-duplicate"),deferredPayload);
+            await retry.Completion.WaitAsync(TimeSpan.FromSeconds(5));
+            deadline=DateTime.UtcNow.AddSeconds(5);
+            while(journal.Pending().Any(row=>row.Key==deferredKey)&&DateTime.UtcNow<deadline)
+                await Task.Delay(20);
+            if(retry.Created||retry.Key!=deferredKey||journal.Pending().Count!=0||
+                order.Count(key=>key==deferredKey)!=1)
+                throw new Exception("Deferred scan was duplicated or not retried on its original identity.");
+        }
+        Check().GetAwaiter().GetResult();
+    }
+
+    private static void LegacyManualScanConsolidation()
+        =>LegacyManualScanConsolidationAsync().GetAwaiter().GetResult();
+
+    private static async Task LegacyManualScanConsolidationAsync()
+    {
+        using var sandbox=new Sandbox();
+        var (db,root,_)=sandbox.Prepare();
+        var folders=new FolderRepository(db);
+        var journal=new DurablePackageJournal(db);
+        var path=Path.Combine(root.LocalPath,"A");
+        const string oldKey="legacy-scan-with-receipt",dupKey="legacy-scan-duplicate",otherKey="legacy-distinct-child";
+        string Payload(string directory)=>System.Text.Json.JsonSerializer.Serialize(new
+        {
+            Directory=directory,MonitoredRootId=(long?)root.Id,
+            RequirePendingInitialImport=false,AcknowledgeTargetedPending=false
+        });
+        journal.Put(oldKey,"manual-folder-scan-v1",Payload(path),SchedulerPriority.ManualAction,SchedulerWorkKind.CatalogScan);
+        var receipt=folders.BeginOrResumeRegularScan(oldKey,root.Id,path,root.CanonicalPath,
+            beginManualEpoch:true,loadLegacyProgress:false,verifiedDirectoryReceipts:true);
+        var generation=folders.GetSourceState(root.CanonicalPath)!.Value.Generation;
+        if(!folders.SaveRegularScanFile(oldKey,path,"one.jpg",37,generation,receipt.Epoch))
+            throw new Exception("Cannot establish valid legacy scan progress.");
+        var duplicate=journal.Put(dupKey,"manual-folder-scan-v1",Payload(path.ToLowerInvariant()+Path.DirectorySeparatorChar),
+            SchedulerPriority.ManualAction,SchedulerWorkKind.CatalogScan);
+        journal.Put(otherKey,"manual-folder-scan-v1",Payload(Path.Combine(root.LocalPath,"B")),
+            SchedulerPriority.ManualAction,SchedulerWorkKind.CatalogScan);
+        await using var scheduler=new PCasaScheduler();
+        scheduler.EnableDurablePackages(db);
+        var remaining=journal.Pending();
+        if(!remaining.Select(row=>row.Key).ToHashSet().SetEquals(new[]{oldKey,otherKey})||
+            remaining.Single(row=>row.Key==oldKey).QueueOrder!=duplicate.QueueOrder)
+            throw new Exception("Startup retained a duplicate or lost the requested rank.");
+        var resumed=folders.BeginOrResumeRegularScan(oldKey,root.Id,path,root.CanonicalPath,
+            beginManualEpoch:true,loadLegacyProgress:true,verifiedDirectoryReceipts:true);
+        if(resumed.Checked!=37||resumed.Epoch!=receipt.Epoch||
+            !resumed.Cursors.TryGetValue(path,out var last)||last!="one.jpg")
+            throw new Exception("Startup consolidation lost the original verified scan receipt.");
     }
 
     private static void RecoveredManualScanPrecedesOlderTags()

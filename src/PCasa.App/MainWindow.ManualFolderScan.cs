@@ -140,17 +140,10 @@ public partial class MainWindow
         UpdateManualScanControls();
 
         using var cancellation = new CancellationTokenSource();
-        _manualContextCancellation = cancellation;
-        _activeScanCancellation = cancellation;
-        _activeScanFolderId = null;
-        // Requesting work is not the same as executing it. A newer P0
-        // package may still be ahead of this scan on the LIFO stack.
-        TrackFolderActivity(directory, "Pending", recursive: true);
-        RefreshFolderStatusVisuals();
+        // A repeated request must not replace the original scan's
+        // cancellation token or mark its already-running folder as pending.
 
         var operationKey = $"catalog:complete-scan:{Guid.NewGuid():N}:{directory}";
-        BeginVisibleManualOperationForDirectory(operationKey,
-            "Ordner aktualisieren", 0, directory);
         StatusText.Text = $"Manueller Scan angefordert (höchste Priorität): {directory}";
         var scanActive = false;
         var progress = new Progress<ScanProgress>(scan =>
@@ -238,8 +231,20 @@ public partial class MainWindow
                 expectedMonitoredFolderId: expectedRootId,
                 requirePendingInitialImport: newRoot,
                 operationKey: operationKey,
-                acknowledgeTargetedPending: acknowledgeTargetedPending);
+                acknowledgeTargetedPending: acknowledgeTargetedPending,
+                onAccepted: ()=>
+                {
+                    _manualContextCancellation=cancellation;
+                    _activeScanCancellation=cancellation;
+                    _activeScanFolderId=null;
+                    if(_folderScanStatuses.Get(directory)?.Code!="Working")
+                    {
+                        TrackFolderActivity(directory,"Pending",recursive:true);
+                        RefreshFolderStatusVisuals();
+                    }
+                });
             scanActive = false;
+            if(result is null)return; // Existing scheduler owner presents completion.
             await RefreshCreatedFolderProjectionAsync();
             TrackFolderActivity(directory,
                 result.Failed > 0 ? "Failed" : "Ready", recursive: true);
@@ -342,14 +347,14 @@ public partial class MainWindow
     // One shared entrance for every complete user-initiated directory scan.
     // The scheduler owns validation, generation advancement, scan, thumbnail
     // indexing and reconciliation; the entry points only present UI progress.
-    private async Task<ScanResult> ScheduleCompleteFolderScanAsync(
+    private async Task<ScanResult?> ScheduleCompleteFolderScanAsync(
         string directory, SchedulerPriority priority,
         IProgress<ScanProgress>? progress, CancellationToken cancellationToken,
         long? expectedMonitoredFolderId = null,
         bool requirePendingInitialImport = false,
         string? operationKey = null,
         bool acknowledgeTargetedPending = false,
-        long? queueOrder = null)
+        long? queueOrder = null, Action? onAccepted=null)
     {
         var key = operationKey ?? $"catalog:complete-scan:{Guid.NewGuid():N}:{directory}";
         var schedulerProgress = new ScanJobProgress(_scheduler, key, progress, requirePendingInitialImport);
@@ -363,13 +368,22 @@ public partial class MainWindow
             var payload = System.Text.Json.JsonSerializer.Serialize(
                 new ManualScanRecipe(directory, expectedMonitoredFolderId,
                     requirePendingInitialImport, acknowledgeTargetedPending));
-            var completion = await _scheduler.AdmitDurablePackageAsync(package,
-                "manual-folder-scan-v1", payload, priority,
-                SchedulerWorkKind.CatalogScan, cancellationToken);
-            // The journal entry now exists. Refresh the filtered scheduler
-            // view immediately, not after a timer or first photo.
+            var accepted=await _scheduler.AdmitOrPromoteManualScanAsync(package,payload,cancellationToken);
             _taskManagerWindow?.RequestRefresh();
-            await completion;
+            if(!accepted.Created)
+            {
+                await accepted.Completion;
+                if(TryInitialTaskId(accepted.Key,out var initialId))
+                {
+                    _initialScanAttempted.Remove(initialId);
+                    if(_initialScanTaskKey==accepted.Key)QueuePendingInitialScans();
+                    else ReconsiderInitialImportOrder();
+                }
+                return null;
+            }
+            onAccepted?.Invoke();
+            BeginVisibleManualOperationForDirectory(key,"Ordner aktualisieren",0,directory);
+            await accepted.Completion;
         }
         else
         {

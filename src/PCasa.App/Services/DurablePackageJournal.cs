@@ -26,6 +26,30 @@ public sealed record DurablePackageRecord(
             ? SchedulerPriority.Background : accepted;
 }
 
+// GUIDs identify accepted lifetimes, not the semantic scope of a scan.
+internal sealed record ManualFolderScanScope(long RootId,string Directory,bool AcknowledgeTargetedPending)
+{
+    internal const string RecipeType="manual-folder-scan-v1";
+    internal static ManualFolderScanScope? Read(string payload)
+    {
+        try
+        {
+            using var json=JsonDocument.Parse(payload);
+            var recipe=json.RootElement;
+            if(!recipe.TryGetProperty("Directory",out var path)||path.ValueKind!=JsonValueKind.String||
+                path.GetString() is not {Length:>0} directory||!Path.IsPathFullyQualified(directory)||
+                !recipe.TryGetProperty("MonitoredRootId",out var root)||root.ValueKind!=JsonValueKind.Number||
+                !root.TryGetInt64(out var rootId)||rootId<=0||
+                recipe.TryGetProperty("RequirePendingInitialImport",out var initial)&&initial.ValueKind==JsonValueKind.True)
+                return null;
+            return new(rootId,FolderExclusionRules.Normalize(directory).ToUpperInvariant(),
+                recipe.TryGetProperty("AcknowledgeTargetedPending",out var ack)&&ack.ValueKind==JsonValueKind.True);
+        }
+        catch(Exception ex) when(ex is JsonException or ArgumentException or NotSupportedException or InvalidOperationException)
+        {return null;}
+    }
+}
+
 public sealed class DurablePackageJournal
 {
     private readonly LocalDatabase _database;
@@ -235,6 +259,121 @@ public sealed class DurablePackageJournal
         reader.Close();
         tx.Commit();
         return result;
+    }
+
+    // Only the exact complete-scan scope is interchangeable. Watcher
+    // revisions, child scans and continuous inventory have separate duties.
+    internal DurablePackageRecord? FindPendingManualFolderScan(ManualFolderScanScope scope)
+    {
+        using var db=_database.OpenConnection();
+        using var cmd=db.CreateCommand();
+        cmd.CommandText="""
+            SELECT p.package_key,p.package_type,p.payload_json,p.priority,p.work_kind,
+                   p.sequence,p.completed_steps,p.state,p.error,
+                   COALESCE(p.queue_order,CASE WHEN p.priority=0 THEN -p.sequence ELSE p.sequence END),p.retry_after_utc
+              FROM scheduler_packages p
+              JOIN monitored_folders m ON m.id=$root
+              JOIN scheduler_sources s ON s.canonical_path=m.canonical_path AND s.desired_present=1
+              LEFT JOIN scan_resume_jobs j ON j.scan_key=p.package_key
+             WHERE p.package_type=$type AND p.state IN ('queued','running','deferred','paused')
+               AND (j.scan_key IS NULL OR (j.monitored_folder_id=m.id AND j.source_generation=s.generation))
+             ORDER BY CASE WHEN j.scan_key IS NOT NULL AND j.receipt_version=1 THEN 0 ELSE 1 END,
+                      j.scan_epoch DESC,j.checked_count DESC,p.sequence DESC;
+            """;
+        cmd.Parameters.AddWithValue("$root",scope.RootId);
+        cmd.Parameters.AddWithValue("$type",ManualFolderScanScope.RecipeType);
+        using var rows=cmd.ExecuteReader();
+        while(rows.Read())
+        {
+            var payload=rows.GetString(2);
+            if(ManualFolderScanScope.Read(payload)!=scope)continue;
+            return new DurablePackageRecord(rows.GetString(0),rows.GetString(1),payload,
+                (SchedulerPriority)rows.GetInt32(3),(SchedulerWorkKind)rows.GetInt32(4),
+                rows.GetInt64(5),rows.GetInt32(6),rows.GetString(7),rows.IsDBNull(8)?null:rows.GetString(8))
+            {QueueOrder=rows.GetInt64(9),RetryAfterUtc=rows.IsDBNull(10)?null:rows.GetString(10)};
+        }
+        return null;
+    }
+
+    // Startup only: no worker can own these receipts yet. Retain the
+    // newest valid verified traversal and its key. Never merge filename
+    // frontiers across epochs. Already committed images remain untouched.
+    internal int ConsolidateDuplicateManualScans()
+    {
+        using var admission=_database.EnterCatalogWrite(manual:true);
+        using var db=_database.OpenConnection();
+        using var tx=db.BeginTransaction();
+        var candidates=new List<(string Key,ManualFolderScanScope Scope,long Sequence,
+            long? Epoch,int Checked,bool Valid,bool HasReceipt,long Order,bool Verified)>();
+        using(var query=db.CreateCommand())
+        {
+            query.Transaction=tx;
+            query.CommandText="""
+                SELECT p.package_key,p.payload_json,p.sequence,j.scan_epoch,
+                       COALESCE(j.checked_count,0),
+                       CASE WHEN j.scan_key IS NULL THEN 1
+                            WHEN j.monitored_folder_id=m.id AND j.source_generation=s.generation THEN 1 ELSE 0 END,
+                       j.scan_key,COALESCE(NULLIF(o.dispatch_order,9223372036854775807),p.queue_order,-p.sequence),
+                       COALESCE(j.receipt_version,0)
+                  FROM scheduler_packages p
+                  JOIN monitored_folders m ON m.id=CASE WHEN json_valid(p.payload_json)
+                      THEN json_extract(p.payload_json,'$.MonitoredRootId') END
+                  JOIN scheduler_sources s ON s.canonical_path=m.canonical_path AND s.desired_present=1
+                  LEFT JOIN scan_resume_jobs j ON j.scan_key=p.package_key
+                  LEFT JOIN scheduler_task_order o ON o.task_key=p.package_key
+                 WHERE p.package_type=$type AND p.state IN ('queued','running','deferred','paused');
+                """;
+            query.Parameters.AddWithValue("$type",ManualFolderScanScope.RecipeType);
+            using var rows=query.ExecuteReader();
+            while(rows.Read())
+                if(ManualFolderScanScope.Read(rows.GetString(1)) is { } scope)
+                    candidates.Add((rows.GetString(0),scope,rows.GetInt64(2),
+                        rows.IsDBNull(3)?null:rows.GetInt64(3),rows.GetInt32(4),
+                        rows.GetInt32(5)!=0,!rows.IsDBNull(6),rows.GetInt64(7),rows.GetInt32(8)==1));
+        }
+        int count=0;
+        foreach(var group in candidates.GroupBy(item=>item.Scope).Where(group=>group.Count()>1))
+        {
+            var valid=group.Where(item=>item.Valid)
+                .OrderByDescending(item=>item.Verified)
+                .ThenByDescending(item=>item.HasReceipt)
+                .ThenByDescending(item=>item.Epoch)
+                .ThenByDescending(item=>item.Checked)
+                .ThenByDescending(item=>item.Sequence).ToArray();
+            if(valid.Length==0)continue;
+            var winner=valid[0];
+            foreach(var duplicate in group.Where(item=>item.Key!=winner.Key))
+            {
+                using var discard=db.CreateCommand();
+                discard.Transaction=tx;
+                discard.CommandText="""
+                    UPDATE scheduler_packages SET state='canceled',retry_after_utc=NULL,
+                        error=$reason,updated_utc=$now
+                    WHERE package_key=$key AND state IN ('queued','running','deferred','paused');
+                    DELETE FROM scan_resume_jobs WHERE scan_key=$key;
+                    DELETE FROM scheduler_task_order WHERE task_key=$key;
+                    """;
+                discard.Parameters.AddWithValue("$key",duplicate.Key);
+                discard.Parameters.AddWithValue("$reason","Duplicate complete scan; retained "+winner.Key);
+                discard.Parameters.AddWithValue("$now",DateTime.UtcNow.ToString("O"));
+                discard.ExecuteNonQuery();
+                count++;
+            }
+            using var rank=db.CreateCommand();
+            rank.Transaction=tx;
+            rank.CommandText="""
+                UPDATE scheduler_packages SET queue_order=MIN(COALESCE(queue_order,$rank),$rank)
+                 WHERE package_key=$key;
+                UPDATE scheduler_task_order SET dispatch_order=MIN(dispatch_order,$rank)
+                 WHERE task_key=$key;
+                """;
+            rank.Parameters.AddWithValue("$key",winner.Key);
+            rank.Parameters.AddWithValue("$rank",group.Min(item=>item.Order));
+            rank.ExecuteNonQuery();
+        }
+        tx.Commit();
+        if(count>0)PCasaDiagnostics.WriteMessage("Scheduler.ManualScanConsolidation",$"Retired={count}");
+        return count;
     }
 
     // Chronological dependencies between the three explicitly path-based

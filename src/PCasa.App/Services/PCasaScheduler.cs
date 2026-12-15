@@ -392,10 +392,10 @@ public sealed class PCasaScheduler : IAsyncDisposable
         // Capture identities before the first UI interaction. Recovery may
         // run after the initial asynchronous gallery frame; jobs accepted
         // meanwhile already have a live scheduler owner, not a restart recipe.
-        _startupDurableKeys = _durableJournal.Pending().Select(p => p.Key)
-            .ToHashSet(StringComparer.Ordinal);
         _taskOrderStore = new SchedulerTaskOrderStore(database);
         _taskOrderStore.NormalizeLegacyJobPriorities();
+        _durableJournal.ConsolidateDuplicateManualScans();
+        _startupDurableKeys = _durableJournal.Pending().Select(p=>p.Key).ToHashSet(StringComparer.Ordinal);
         foreach (var key in _taskOrderStore.ReleaseStartupPauses())
             _releasedStartupExternalTasks.Add(key);
         foreach (var key in _taskOrderStore.ReadPaused())
@@ -431,7 +431,9 @@ public sealed class PCasaScheduler : IAsyncDisposable
         return true;
     }
 
-    public bool PromoteTaskNow(string key)
+    public bool PromoteTaskNow(string key)=>PromoteTaskNowCore(key,false);
+
+    private bool PromoteTaskNowCore(string key,bool requirePendingDurable,long? requirePendingInitial=null)
     {
         if (key == ContinuousReviewKey) return false;
         var store = _taskOrderStore ??
@@ -441,10 +443,16 @@ public sealed class PCasaScheduler : IAsyncDisposable
         // Never hold the scheduler state lock while waiting for SQLite.
         using (var admission = _sessionAcceptanceDatabase!.EnterCatalogWrite(manual:true))
         {
+        if(requirePendingDurable&&!_durableJournal!.Pending().Any(row=>row.Key==key))return false;
+        if(requirePendingInitial is long rootId&&
+            !new FolderRepository(_sessionAcceptanceDatabase!).GetPendingFirstImportQueue().Any(row=>row.FolderId==rootId))
+            return false;
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             if (_pausedExternalTasks.Contains(key)) return false;
+            // Even a running scan may already have a newer P0 waiting to
+            // preempt it. Renew rank without canceling its existing worker.
             // Publish the in-flight promotion before the durable commit.
             // A simultaneous completion must wait for this same admission
             // rather than miss the one-shot placement being installed.
@@ -1207,6 +1215,77 @@ public sealed class PCasaScheduler : IAsyncDisposable
         string payload,SchedulerPriority priority,
         SchedulerWorkKind workKind=SchedulerWorkKind.Catalog,CancellationToken cancellationToken=default)
         => AdmitDurableAsync(()=>AcceptDurablePackage(package,type,payload,priority,workKind,cancellationToken));
+
+    public sealed record ManualScanAdmission(bool Created,string Key,Task Completion);
+
+    // Semantic scope lookup and durable acceptance share the existing
+    // serialized boundary. No second package, cursor or completion owner.
+    public async Task<ManualScanAdmission> AdmitOrPromoteManualScanAsync(
+        SchedulerTaskPackage package,string payload,CancellationToken cancellationToken=default)
+    {
+        var scope=ManualFolderScanScope.Read(payload)??throw new InvalidDataException("Invalid manual scan scope.");
+        string key=package.Key;
+        bool created=false;
+        var completion=await AdmitDurableAsync(()=>
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var journal=_durableJournal??throw new InvalidOperationException("No durable journal.");
+            var existing=journal.FindPendingManualFolderScan(scope);
+            if(existing is not null&&PromoteTaskNowCore(existing.Key,true))
+            {
+                key=existing.Key;
+                PCasaDiagnostics.WriteMessage("Scheduler.ManualScanReused",$"Key={key}; State={existing.State}; Scope={scope.Directory}");
+                return ReactivatePromotedScanAsync(key);
+            }
+            // A root that still owes its first import already has a
+            // persistent scheduler identity. Promote that exact obligation
+            // rather than admit a parallel full-root scan.
+            if(scope.AcknowledgeTargetedPending)
+            {
+                var folders=new FolderRepository(_sessionAcceptanceDatabase!);
+                var first=folders.GetPendingFirstImportQueue().FirstOrDefault(row=>
+                    row.FolderId==scope.RootId&&string.Equals(
+                        FolderExclusionRules.Normalize(row.Directory),scope.Directory,StringComparison.OrdinalIgnoreCase));
+                if(first is not null)
+                {
+                    var initialKey=$"initial:{first.FolderId}";
+                    if(PromoteTaskNowCore(initialKey,false,first.FolderId))
+                    {
+                        key=initialKey;
+                        if(first.Paused)folders.SetPendingFirstImportPaused(first.FolderId,false);
+                        NotifyTaskAccepted();
+                        return Task.CompletedTask;
+                    }
+                    // The initial import may have just completed. In that
+                    // case this is a genuinely new full refresh request.
+                }
+            }
+            created=true;
+            return AcceptDurablePackage(package,ManualFolderScanScope.RecipeType,payload,
+                SchedulerPriority.ManualAction,SchedulerWorkKind.CatalogScan,cancellationToken);
+        }).ConfigureAwait(false);
+        return new(created,key,completion);
+    }
+
+    private async Task ReactivatePromotedScanAsync(string key)
+    {
+        var journal=_durableJournal!;
+        var record=journal.Pending().FirstOrDefault(row=>row.Key==key);
+        if(record?.State is not ("paused" or "deferred"))return;
+        Task? previous;
+        lock(_gate)_durableActiveTasks.TryGetValue(key,out previous);
+        if(previous is not null)
+        {
+            try{await previous.ConfigureAwait(false);}
+            catch(OperationCanceledException){}
+            catch(Exception ex){PCasaDiagnostics.Write("Scheduler.ManualScanResumeSettlement",ex);}
+        }
+        if(_shutdown.IsCancellationRequested||_gracefulShutdownRequested)return;
+        record=journal.Pending().FirstOrDefault(row=>row.Key==key);
+        if(record?.State=="paused")ResumeDurableTask(key);
+        else if(record?.State=="deferred")RetryDurableTask(key);
+        NotifyTaskViewChanged();
+    }
 
     internal sealed record PreparedDurableRecipe(string Key,string Type,string Payload,
         SchedulerPriority Priority,SchedulerWorkKind WorkKind);
