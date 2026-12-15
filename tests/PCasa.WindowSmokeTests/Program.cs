@@ -463,7 +463,7 @@ internal static class Program
                 .Select(item => item.Header?.ToString()).ToArray();
             if (!optionLabels.SequenceEqual(new[]
                 {
-                    "Ordnermanager", "Sprache", "CardDAV", "GEDCOM", "Gesichtserkennung", "Externe Bildbearbeitung", "Teilen",
+                    "Ordnermanager", "Sprache", "CardDAV", "GEDCOM", "Gesichtserkennung", "Externe Bildbearbeitung", "RAW / Panorama", "Teilen",
                     "GPX Import", "Slideshow", "Taskmanager...",
                     "Datenbankverwaltung...", "Schreibfehler (GPS/Tags)"
                 }))
@@ -1670,7 +1670,8 @@ internal static class Program
             // Alpha.145: verify the exact view-only filter layout. Face
             // review commands now belong to the separate root menu.
             var expectedFilterLayout = new[] { "None", "VideoPhotos", "Video", "|",
-                "Gps", "Tags", "Raw", "Date", "People", "|",
+                "Gps", "Tags", "Raw", "RawDeveloped", "RawUndeveloped", "PanoramaSource", "PanoramaResult",
+                "Date", "People", "|",
                 "Faces", "|", "ImportError" };
             var actualFilterLayout = attributeSelector.ContextMenu?.Items.Cast<object>()
                 .Select(item => item is Separator ? "|" : item is MenuItem menu ? menu.Tag as string : null)
@@ -2063,6 +2064,21 @@ internal static class Program
             var photoEntry = synthetic[2] with { FileName = "scene.jpg" };
             bool IsMatch(BrowseThumbnailIndexEntry image, string kind, bool inverted) =>
                 (bool)matcher.Invoke(null, new object[] { image, kind, inverted })!;
+            var developedEntry = propertyPhoto with { IsRawDeveloped = true };
+            var panoramaSourceEntry = photoEntry with { IsPanoramaSource = true };
+            var panoramaResultEntry = photoEntry with { IsPanoramaResult = true };
+            if (!IsMatch(developedEntry, "RawDeveloped", false) ||
+                IsMatch(developedEntry, "RawUndeveloped", false) ||
+                !IsMatch(propertyPhoto, "RawUndeveloped", false) ||
+                !IsMatch(propertyPhoto, "RawDeveloped", true) ||
+                IsMatch(photoEntry, "RawUndeveloped", false) ||
+                IsMatch(photoEntry, "RawDeveloped", true) ||
+                !IsMatch(panoramaSourceEntry, "PanoramaSource", false) ||
+                IsMatch(panoramaSourceEntry, "PanoramaResult", false) ||
+                !IsMatch(panoramaResultEntry, "PanoramaResult", false) ||
+                IsMatch(panoramaResultEntry, "PanoramaSource", false))
+                throw new Exception("RAW development and panorama property predicates are incorrect.");
+            Console.WriteLine("PASS: RAW development and panorama filters remain independent.");
             if (!IsMatch(videoEntry, "Video", false) ||
                 IsMatch(videoEntry, "Video", true) ||
                 IsMatch(photoEntry, "Video", false) ||
