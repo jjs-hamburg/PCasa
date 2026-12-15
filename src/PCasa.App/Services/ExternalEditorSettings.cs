@@ -83,8 +83,7 @@ public sealed class ExternalEditorSettings
             p.Formats.Length > 512 ||
             (!string.IsNullOrWhiteSpace(p.ExchangeDirectory) &&
              (!Path.IsPathFullyQualified(p.ExchangeDirectory) ||
-              p.ExchangeDirectory.Length > 1024 ||
-              !Directory.Exists(p.ExchangeDirectory)))))
+              p.ExchangeDirectory.Length > 1024))))
             throw new InvalidDataException("Ungültiger externer Bildeditor.");
         var temporary = ConfigPath + ".tmp";
         try

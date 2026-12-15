@@ -28,20 +28,25 @@ internal static class Program
             if(configured.Directory!=folder||configured.FileName!="editor.exe")
                 throw new Exception("External program picker ignored the configured executable.");
             var programFiles=Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
-            foreach(var value in new[]{"",Path.Combine(folder,"missing.exe")})
+            var fallback=Start("");
+            if(fallback.Directory!=programFiles||fallback.FileName.Length!=0)
+                throw new Exception("Unconfigured editor did not start in Program Files.");
+            foreach(var value in new[]{Path.Combine(folder,"missing.exe"),
+                Path.Combine(folder,"old-version","editor.exe")})
             {
-                var fallback=Start(value);
-                if(fallback.Directory!=programFiles||fallback.FileName.Length!=0)
-                    throw new Exception("Unconfigured or missing editor did not start in Program Files.");
+                var existingParent=Start(value);
+                if(existingParent.Directory!=folder||existingParent.FileName.Length!=0)
+                    throw new Exception("Missing editor did not start in its nearest existing parent.");
             }
         }
         finally{Directory.Delete(folder,true);}
-        Console.WriteLine("PASS: external program picker starts at its configured executable or Program Files.");
+        Console.WriteLine("PASS: external program picker starts at its configured executable, existing parent or Program Files.");
     }
 
     private static void VerifyDialogInteraction(Application app)
     {
         VerifyProgramPickerStart();
+        ExternalEditorConfigurationFlow.Run();
         var style=(Style)app.FindResource("PcasaStatusButtonStyle");
         var template=(ControlTemplate)style.Setters.OfType<Setter>()
             .Single(setter=>setter.Property==Control.TemplateProperty).Value;

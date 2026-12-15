@@ -11,6 +11,7 @@ namespace PCasa.App;
 public sealed class ExternalEditorsWindow : Window
 {
     private readonly List<ExternalEditorProgram> _programs;
+    private readonly HashSet<string> _originalExecutablePaths;
     private readonly ListBox _list = new() { DisplayMemberPath = nameof(ExternalEditorProgram.Name) };
     private readonly TextBox _name = new();
     private readonly TextBox _exe = new();
@@ -37,6 +38,8 @@ public sealed class ExternalEditorsWindow : Window
         SetResourceReference(BackgroundProperty, "PcasaPanelBrush");
         SetResourceReference(ForegroundProperty, "PcasaTextBrush");
         _programs = existing.Programs.ToList();
+        _originalExecutablePaths = _programs.Select(p=>p.ExecutablePath)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
         var root = new Grid { Margin = new Thickness(12) };
         root.RowDefinitions.Add(new RowDefinition {
@@ -266,10 +269,18 @@ public sealed class ExternalEditorsWindow : Window
 
     internal static (string Directory,string FileName) ProgramPickerStart(string configured)
     {
-        var path=configured.Trim();
-        if(Path.IsPathFullyQualified(path)&&File.Exists(path)&&
-            Path.GetDirectoryName(path) is { } directory)
-            return (directory,Path.GetFileName(path));
+        var path=configured.Trim().Trim('"');
+        if(Path.IsPathFullyQualified(path))
+        {
+            var directory=Path.GetDirectoryName(path);
+            if(directory is not null && File.Exists(path))
+                return (directory,Path.GetFileName(path));
+            while(!string.IsNullOrEmpty(directory))
+            {
+                if(Directory.Exists(directory))return (directory,string.Empty);
+                directory=Path.GetDirectoryName(directory);
+            }
+        }
         return (Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),string.Empty);
     }
 
@@ -287,27 +298,27 @@ public sealed class ExternalEditorsWindow : Window
             _exchange.Text = picker.FolderName;
     }
 
+    // Saving a definition is independent of executable availability.
+    private ExternalEditorSettings SaveConfiguration()
+    {
+        CommitFields();
+        if (_programs.Any(entry=>string.IsNullOrWhiteSpace(entry.Name)))
+            throw new InvalidDataException(UiLanguage.T("Bitte einen Programmnamen eingeben."));
+        var settings = new ExternalEditorSettings { Programs = _programs.ToList() };
+        settings.Save();
+        return settings;
+    }
+
     private async void Save()
     {
         try
         {
-            CommitFields();
-            foreach (var entry in _programs)
-            {
-                if (string.IsNullOrWhiteSpace(entry.Name))
-                    throw new InvalidDataException(UiLanguage.T(
-                        "Bitte einen Programmnamen eingeben."));
-                if (!Path.IsPathFullyQualified(entry.ExecutablePath) ||
-                    !File.Exists(entry.ExecutablePath))
-                    throw new FileNotFoundException(UiLanguage.T(
-                        "Programmdatei nicht gefunden: ") + entry.ExecutablePath);
-            }
-            var settings = new ExternalEditorSettings {
-                Programs = _programs.ToList() };
-            settings.Save();
+            var settings=SaveConfiguration();
             // EXE icon extraction occurs ONLY when editor definitions are
             // explicitly saved. Viewer/card opening never extracts them.
+            // Unchanged programs need no new icon extraction on save.
             var executables = settings.Programs.Select(p => p.ExecutablePath)
+                .Where(path=>!string.IsNullOrWhiteSpace(path)&&!_originalExecutablePaths.Contains(path))
                 .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
             await Task.Run(() =>
             {

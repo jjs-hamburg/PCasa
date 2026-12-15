@@ -322,9 +322,7 @@ public partial class MainWindow
                     start.ArgumentList.Add(path);
                 var launchAt = launchClock.ElapsedMilliseconds;
                 _panoramaEditorProcess = await Task.Run(() =>
-                    Process.Start(start)
-                        ?? throw new IOException(
-                            "Panoramaprogramm konnte nicht gestartet werden."));
+                    LaunchConfiguredExternalEditor(start));
                 if (launchClock.ElapsedMilliseconds >= 1000)
                     PCasaDiagnostics.WriteMessage("ExternalBatch.Timing", $"files={inputs.Length}, paths={queuedAt}ms, " +
                     $"queue={startedAt - queuedAt}ms, metadata={metadataAt - startedAt}ms, " +
@@ -565,8 +563,7 @@ public partial class MainWindow
                 UseShellExecute = false
             };
             start.ArgumentList.Add(followup.Inputs[0]);
-            _panoramaEditorProcess = await Task.Run(() => Process.Start(start)
-                ?? throw new IOException("External editor could not be started."));
+            _panoramaEditorProcess = await Task.Run(() => LaunchConfiguredExternalEditor(start));
         }
         catch (Exception ex)
         {

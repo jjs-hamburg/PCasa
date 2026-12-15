@@ -283,6 +283,16 @@ public partial class MainWindow
         };
     }
 
+    // Common actual launch boundary, never called while saving settings.
+    private static Process LaunchConfiguredExternalEditor(ProcessStartInfo launch)
+    {
+        if (!File.Exists(launch.FileName))
+            throw new FileNotFoundException(UiLanguage.T(
+                "Programmdatei nicht gefunden: ") + launch.FileName,launch.FileName);
+        return Process.Start(launch) ?? throw new IOException(UiLanguage.T(
+            "Das externe Programm konnte nicht gestartet werden."));
+    }
+
     private async Task StartExternalEditorAsync(long id, ExternalEditorProgram? editor)
     {
         if(RejectFaceFileOperation("ExternalEditor",id.ToString()))return;
@@ -404,9 +414,6 @@ public partial class MainWindow
 
             try
             {
-                if (!File.Exists(editor.ExecutablePath))
-                    throw new FileNotFoundException(UiLanguage.T(
-                        "Programmdatei nicht gefunden: ") + editor.ExecutablePath);
                 // The EXE receives ONLY the local fixed working image.
                 // Never use the gallery folder as a process work directory.
                 var launch = new ProcessStartInfo
@@ -418,9 +425,7 @@ public partial class MainWindow
                 launch.ArgumentList.Add(snapshot.BackupPath);
                 await Task.Run(() =>
                 {
-                    using var launched = Process.Start(launch)
-                        ?? throw new IOException(UiLanguage.T(
-                            "Das externe Programm konnte nicht gestartet werden."));
+                    using var launched = LaunchConfiguredExternalEditor(launch);
                     // Deliberately NO WaitForExit: Topaz may use a launcher,
                     // a secondary process or a pre-existing instance.
                 });
