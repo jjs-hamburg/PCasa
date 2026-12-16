@@ -163,6 +163,7 @@ public class GpsCatalogOperations(LocalDatabase database,
             }
             var changedFolders=CatalogChanges.AffectedPhotoFolders(db,tx,[imageId]);
             tx.Commit();
+            admission.Dispose();
             CatalogChanges.PublishPhotoFoldersChanged(changedFolders);
             ownMutation?.Confirm(after.Length, after.LastWriteTimeUtc.Ticks);
             PCasaDiagnostics.WriteMessage("GPS.Edit.Timing",
@@ -244,6 +245,7 @@ public class GpsCatalogOperations(LocalDatabase database,
         }
         var changedFolders=CatalogChanges.AffectedPhotoFolders(db,transaction,[imageId]);
         transaction.Commit();
+        admission.Dispose();
         CatalogChanges.PublishPhotoFoldersChanged(changedFolders);
         PCasaDiagnostics.WriteMessage("GPS.RawCatalog",
             $"ImageId={imageId}; Mode={mode}; OriginalUnchanged=true");

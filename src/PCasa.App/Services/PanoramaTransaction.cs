@@ -1,5 +1,4 @@
 using System.IO;
-using System.Security.Cryptography;
 
 namespace PCasa.App.Services;
 
@@ -106,7 +105,6 @@ public static class PanoramaTransaction
         {
             var total = images.Sum(image => new FileInfo(image.Path).Length);
             long copied = 0;
-            var copyBuffer = new byte[1024 * 1024];
             foreach (var (index, image) in images.Select((value, i) => (i, value)))
             {
                 token.ThrowIfCancellationRequested();
@@ -118,26 +116,22 @@ public static class PanoramaTransaction
                     FileAccess.Read, FileShare.Read, 1024 * 1024, FileOptions.SequentialScan))
                 using (var destination = new FileStream(input, FileMode.CreateNew,
                     FileAccess.Write, FileShare.None, 1024 * 1024, FileOptions.None))
-                using (var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256))
                 {
-                    var buffer = copyBuffer;
-                    int read;
-                    while ((read = source.Read(buffer)) > 0)
+                    var baseCopied=copied;
+                    var transfer=ContentHashService.Copy(source,destination,true,token,(length,count)=>
                     {
-                        token.ThrowIfCancellationRequested();
-                        destination.Write(buffer, 0, read);
-                        hasher.AppendData(buffer, 0, read);
-                        copied += read;
-                        if (copied == total || copied % (4 * 1024 * 1024) < read)
-                            progress?.Invoke(copied, total);
-                    }
+                        var current=baseCopied+length;
+                        if (current == total || current % (4 * 1024 * 1024) < count)
+                            progress?.Invoke(current, total);
+                    });
+                    copied+=transfer.Length;
                     // Temporary exchange files are consumed by another local
                     // process; close flushes the managed buffer. The durable
                     // publication path retains its own physical flush.
                     destination.Flush();
                     if (destination.Length != source.Length)
                         throw new IOException("Unvollständige Arbeitskopie.");
-                    stagedHashes.Add(Convert.ToHexString(hasher.GetHashAndReset()));
+                    stagedHashes.Add(Convert.ToHexString(transfer.Fingerprint!));
                 }
                 File.SetCreationTimeUtc(input, File.GetCreationTimeUtc(original));
                 File.SetLastWriteTimeUtc(input, File.GetLastWriteTimeUtc(original));
@@ -251,7 +245,7 @@ public static class PanoramaTransaction
             var input = JpegCropWriter.MaterializeWorkingImage(basePath, directory, "photo", steps, token);
             using var stream = File.Open(input, FileMode.Open, FileAccess.Read, FileShare.Read);
             return followup with { Inputs = [input],
-                InputHashes = [Convert.ToHexString(SHA256.HashData(stream))] };
+                InputHashes = [Convert.ToHexString(ContentHashService.Hash(stream,token))] };
         }
         catch
         {
@@ -311,7 +305,7 @@ public static class PanoramaTransaction
         var path = session.Inputs[index];
         using var stream = new FileStream(path, FileMode.Open,
             FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-        return !Convert.ToHexString(SHA256.HashData(stream)).Equals(
+        return !Convert.ToHexString(ContentHashService.Hash(stream)).Equals(
             hashes[index], StringComparison.OrdinalIgnoreCase);
     }
 
@@ -637,7 +631,7 @@ public static class PanoramaTransaction
                 {
                     token.ThrowIfCancellationRequested();
                     using var stream = File.OpenRead(session.Sources[i]);
-                    var current = Convert.ToHexString(SHA256.HashData(stream));
+                    var current = Convert.ToHexString(ContentHashService.Hash(stream,token));
                     if (!current.Equals(stamps[i], StringComparison.OrdinalIgnoreCase))
                         throw new IOException(
                             "Ein Original wurde seit Beginn der externen Bearbeitung verändert.");

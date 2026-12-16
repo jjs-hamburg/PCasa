@@ -1,5 +1,4 @@
 using System.IO;
-using System.Security.Cryptography;
 using System.Text.Json;
 
 namespace PCasa.App.Services;
@@ -121,7 +120,7 @@ public static class ExternalEditTransaction
     {
         using var input = File.Open(path, FileMode.Open, FileAccess.Read,
             FileShare.ReadWrite | FileShare.Delete);
-        return Convert.ToHexString(SHA256.HashData(input));
+        return Convert.ToHexString(ContentHashService.Hash(input));
     }
 
     private static ExternalEditSnapshot? ReadPending()
@@ -353,28 +352,19 @@ public static class ExternalEditTransaction
                     using (var output = new FileStream(work, FileMode.CreateNew,
                                FileAccess.Write, FileShare.None, 1024 * 1024,
                                FileOptions.None))
-                    using (var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256))
                     {
-                        var buffer = new byte[1024 * 1024];
-                        long copied = 0;
-                        while (true)
+                        var transfer=ContentHashService.Copy(reader,output,true,token,(copied,count)=>
                         {
-                            token.ThrowIfCancellationRequested();
-                            var count = reader.Read(buffer);
-                            if (count == 0) break;
-                            output.Write(buffer, 0, count);
-                            hasher.AppendData(buffer, 0, count);
-                            copied += count;
                             if (copied == originalLength || copied % (4 * 1024 * 1024) < count)
                                 progress?.Invoke(copied, originalLength);
-                        }
+                        });
                         // This is a disposable exchange copy, not publication
                         // of a user original or an accepted durable result.
                         output.Flush();
-                        if (copied != originalLength)
+                        if (transfer.Length != originalLength)
                             throw new IOException(UiLanguage.T(
                                 "Das Original wurde während der Sicherung verändert."));
-                        checksum = Convert.ToHexString(hasher.GetHashAndReset());
+                        checksum = Convert.ToHexString(transfer.Fingerprint!);
                     }
                     if (new FileInfo(path).LastWriteTimeUtc != originalWrite ||
                         new FileInfo(path).Length != originalLength)

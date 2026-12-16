@@ -604,7 +604,7 @@ public partial class MainWindow
             {
                 var f = new FileInfo(result);
                 using var input = File.Open(result, FileMode.Open, FileAccess.Read, FileShare.Read);
-                var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(input));
+                var hash = Convert.ToHexString(ContentHashService.Hash(input));
                 return (Length: f.Length, Time: f.LastWriteTimeUtc, Hash: (string?)hash);
             }) : (Length: 0L, Time: DateTime.MinValue, Hash: (string?)null);
             // An active tool owns its live preview. Delay newly arriving exports
@@ -682,7 +682,7 @@ public partial class MainWindow
                         var bitmap = await Task.Run(() =>
                         {
                             using (var input = File.Open(historyPath, FileMode.Open, FileAccess.Read, FileShare.Read))
-                                if (Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(input)) != metadata.Hash)
+                                if (Convert.ToHexString(ContentHashService.Hash(input)) != metadata.Hash)
                                     throw new IOException("External result changed during capture.");
                             var (width, height) = EditableImageFormats.Dimensions(historyPath);
                             return PhotoViewerImageLoader.Load(

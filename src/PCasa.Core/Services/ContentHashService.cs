@@ -23,7 +23,8 @@ internal static class ContentHashService
 
     // Hash the same bytes actually copied. Callers own the stream leases
     // and destination durability policy; no additional source pass.
-    internal static Transfer Copy(Stream input,Stream output,bool fingerprint,CancellationToken token)
+    internal static Transfer Copy(Stream input,Stream output,bool fingerprint,CancellationToken token,
+        Action<long,int>? progress=null)
     {
         using var hash=fingerprint?IncrementalHash.CreateHash(HashAlgorithmName.SHA256):null;
         var buffer=ArrayPool<byte>.Shared.Rent(1024*1024);
@@ -45,6 +46,7 @@ internal static class ContentHashService
                 output.Write(buffer,0,count);
                 write+=clock.ElapsedTicks-start;
                 length+=count;
+                progress?.Invoke(length,count);
             }
             token.ThrowIfCancellationRequested();
             var final=clock.ElapsedTicks;

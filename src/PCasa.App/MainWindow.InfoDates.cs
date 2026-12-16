@@ -297,26 +297,13 @@ public partial class MainWindow
             WHERE image_id=$id AND source_modified_utc_ticks=$old;
             UPDATE image_tags SET source_modified_utc_ticks=$ticks
             WHERE image_id=$id AND source_modified_utc_ticks=$old;
-            INSERT INTO image_exif(image_id,source_modified_utc_ticks,source_file_size,
-                exif_json,camera_make,camera_model,date_time_original,gps_latitude,gps_longitude,gps_altitude)
-            VALUES($id,$ticks,$size,$json,$make,$model,$date,$lat,$lon,$alt)
-            ON CONFLICT(image_id) DO UPDATE SET source_modified_utc_ticks=excluded.source_modified_utc_ticks,
-                source_file_size=excluded.source_file_size,exif_json=excluded.exif_json,
-                camera_make=excluded.camera_make,camera_model=excluded.camera_model,
-                date_time_original=excluded.date_time_original,gps_latitude=excluded.gps_latitude,
-                gps_longitude=excluded.gps_longitude,gps_altitude=excluded.gps_altitude;
             """;
-        cmd.Parameters.AddWithValue("$json",exif.Json);
-        cmd.Parameters.AddWithValue("$make",(object?)exif.CameraMake??DBNull.Value);
-        cmd.Parameters.AddWithValue("$model",(object?)exif.CameraModel??DBNull.Value);
-        cmd.Parameters.AddWithValue("$date",(object?)exif.DateTimeOriginal??DBNull.Value);
-        cmd.Parameters.AddWithValue("$lat",(object?)exif.GpsLatitude??DBNull.Value);
-        cmd.Parameters.AddWithValue("$lon",(object?)exif.GpsLongitude??DBNull.Value);
-        cmd.Parameters.AddWithValue("$alt",(object?)exif.GpsAltitude??DBNull.Value);
         cmd.ExecuteNonQuery();
+        MetadataCatalogRevision.PublishExif(db,tx,request.ImageId,after,exif,exif.DateTimeOriginal);
         OriginalFileMutationReceipts.RecordConfirmed(db,tx,request.ImageId,after);
         var changedFolders=CatalogChanges.AffectedPhotoFolders(db,tx,[request.ImageId]);
         tx.Commit();
+        admission.Dispose();
         CatalogChanges.PublishPhotoFoldersChanged(changedFolders);
         return true;
     }

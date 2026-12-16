@@ -112,6 +112,7 @@ public sealed class FilenameCaptureDateWriter(LocalDatabase database, UndoOption
         MetadataCatalogRevision.RecordVerifiedWrite(db,tx,imageId,after,hashProof);
         var changedFolders=CatalogChanges.AffectedPhotoFolders(db,tx,[imageId]);
         tx.Commit();
+        admission.Dispose();
         CatalogChanges.PublishPhotoFoldersChanged(changedFolders);
         receipt.Confirm(after.Length, after.LastWriteTimeUtc.Ticks);
     }

@@ -76,13 +76,13 @@ public sealed class CatalogRemovalService
     // stale context-menu selection after background rescans.
     public bool DetachImage(long imageId, string expectedPath, bool forgetDerivation = false)
     {
+        long? changedFolder;
         lock (CacheLock)
         {
             using var admission = _database.EnterCatalogWrite(manual:true);
             using var db = _database.OpenConnection();
             using var transaction = db.BeginTransaction();
             int removed;
-            long? changedFolder;
             using(var lookup=db.CreateCommand())
             {
                 lookup.Transaction=transaction;
@@ -135,9 +135,10 @@ public sealed class CatalogRemovalService
                 maintenance.ExecuteNonQuery();
             }
             transaction.Commit();
-            if(changedFolder is long id)CatalogChanges.PublishPhotoFolderChanged(id);
-            return true;
         }
+        // Observers run only after both catalog and cache admission release.
+        if(changedFolder is long id)CatalogChanges.PublishPhotoFolderChanged(id);
+        return true;
     }
 
     // The same transactional pruning as RemovePath, but physical cache
@@ -163,6 +164,7 @@ public sealed class CatalogRemovalService
         if(moveOperationId is not null&&(movedSource is null||
             SourceFilePresence.Probe(movedSource)!=FilePresence.ConfirmedMissing))
             throw new IOException("Moved monitored root is not confirmed absent.");
+        var changedFolders=new List<long>();
         lock (CacheLock)
         {
             using var admission = _database.EnterCatalogWrite(manual:true);
@@ -181,7 +183,6 @@ public sealed class CatalogRemovalService
                 if(path is not null&&CatalogRenameService.HasUncommittedMove(_database,path,moveOperationId))
                     throw new InvalidOperationException("A pending folder transfer protects this monitored root.");
             }
-            var changedFolders=new List<long>();
             using(var lookup=connection.CreateCommand())
             {
                 lookup.Transaction=transaction;
@@ -225,8 +226,8 @@ public sealed class CatalogRemovalService
             }
             if(moveOperationId is not null)CatalogRenameService.MarkMoveApplied(connection,transaction,moveOperationId,movedSource!);
             transaction.Commit();
-            foreach(var id in changedFolders)CatalogChanges.PublishPhotoFolderChanged(id);
         }
+        CatalogChanges.PublishPhotoFoldersChanged(changedFolders);
     }
 
     public bool HasPendingMaintenance()

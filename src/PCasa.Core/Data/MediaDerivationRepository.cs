@@ -209,6 +209,7 @@ public sealed class MediaDerivationRepository(LocalDatabase database)
         using(var rows=cmd.ExecuteReader())
             while(rows.Read())changedFolders.Add(rows.GetInt64(0));
         tx.Commit();
+        gate.Dispose();
         CatalogChanges.PublishPhotoFoldersChanged(changedFolders);
     }
 

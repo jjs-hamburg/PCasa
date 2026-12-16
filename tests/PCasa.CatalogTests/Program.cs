@@ -264,6 +264,7 @@ internal static class Program
                 throw new Exception("EXIF rotation direction is incorrect.");
         }, failures);
         Run("JPEG gallery rotation preserves compressed picture and EXIF dates", GalleryRotationPreservesBytes, failures);
+        Run("External metadata transfer preserves rendered EXIF/XMP orientation and dimensions", ExternalResultGeometryPreserved, failures);
         Run("JPEG EXIF orientation 6/8 is honored by viewer without altering original", JpegExifOrientationViewer, failures);
         Run("Viewer uses decoded EXIF axes at original pixel size", ViewerDecodedGeometry, failures);
         Run("RAW preview applies container orientation exactly once", RawPreviewOrientation, failures);
@@ -5514,8 +5515,14 @@ internal static class Program
         using(var input=new MemoryStream(expected))
         using(var output=new MemoryStream())
         {
-            var transfer=ContentHashService.Copy(input,output,true,CancellationToken.None);
-            if(transfer.Length!=expected.Length||transfer.Fingerprint is null||
+            long observedBytes=0;
+            var transfer=ContentHashService.Copy(input,output,true,CancellationToken.None,(length,count)=>
+            {
+                observedBytes+=count;
+                if(observedBytes!=length||output.Length!=length)
+                    throw new Exception("Shared streaming progress precedes written bytes.");
+            });
+            if(observedBytes!=expected.Length||transfer.Length!=expected.Length||transfer.Fingerprint is null||
                !transfer.Fingerprint.SequenceEqual(SHA256.HashData(expected))||!output.ToArray().SequenceEqual(expected))
                 throw new Exception("Central streaming digest differs from the copied bytes.");
             input.Position=0;output.SetLength(0);output.Position=0;
@@ -9144,8 +9151,28 @@ internal static class Program
                 throw new Exception("GPS editing produced a forbidden sidecar or native orphan.");
         }
 
-        edit.Apply(id, -33.81, 151.2, GpsMetadataRepository.EditMode.MissingOnly,
-            CancellationToken.None);
+        bool observerReleased=false;
+        void ObserveFolder(long _)
+        {
+            // Callback exceptions are deliberately isolated by CatalogChanges.
+            // Test the result, not a thrown exception from that callback.
+            using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(2));
+            try
+            {
+                using var admission=db.EnterCatalogWrite(manual:true,token:deadline.Token);
+                observerReleased=true;
+            }
+            catch(OperationCanceledException){}
+        }
+        CatalogChanges.PhotoFolderChanged+=ObserveFolder;
+        try
+        {
+            edit.Apply(id, -33.81, 151.2, GpsMetadataRepository.EditMode.MissingOnly,
+                CancellationToken.None);
+            if(!observerReleased)
+                throw new Exception("GPS publication held the catalog writer gate during observer notification.");
+        }
+        finally{CatalogChanges.PhotoFolderChanged-=ObserveFolder;}
         AssertGps(-33.81,151.2);
         edit.Apply(id, 50.1, 11.3, GpsMetadataRepository.EditMode.MissingOnly,
             CancellationToken.None);
@@ -9635,6 +9662,88 @@ internal static class Program
             if (!sha.SequenceEqual(SHA256.HashData(File.ReadAllBytes(original))))
                 throw new Exception("RAW preview orientation modified its source.");
         }
+    }
+
+    private static void ExternalResultGeometryPreserved()
+    {
+        using var sandbox=new Sandbox();
+        var original=Path.Combine(sandbox.Images,"source-landscape-pixels.jpg");
+        void WriteGeometry(string path,int width,int height)
+        {
+            var pixels=new byte[width*height*4];
+            for(int i=0;i<pixels.Length;i+=4)
+            {
+                pixels[i]=(byte)(i%251);
+                pixels[i+1]=125;pixels[i+2]=180;pixels[i+3]=255;
+            }
+            var bitmap=BitmapSource.Create(width,height,96,96,PixelFormats.Bgr32,null,pixels,width*4);
+            var encoder=new JpegBitmapEncoder();
+            encoder.Frames.Add(BitmapFrame.Create(bitmap));
+            using var stream=File.Create(path);
+            encoder.Save(stream);
+        }
+        WriteGeometry(original,96,48);
+        RunExifTool("-overwrite_original","-IFD0:Orientation#=6","-XMP-tiff:Orientation#=6",
+            "-EXIF:ExifImageWidth=96","-EXIF:ExifImageHeight=48",
+            "-XMP-tiff:ImageWidth=96","-XMP-tiff:ImageHeight=48",
+            "-EXIF:DateTimeOriginal=2024:01:02 03:04:05","-EXIF:Make=PCasa Test",
+            "-EXIF:Model=Test Camera",original);
+        var originalBytes=SHA256.HashData(File.ReadAllBytes(original));
+        Dictionary<string,string> Geometry(string path)
+        {
+            using var json=System.Text.Json.JsonDocument.Parse(RunExifTool("-j","-G1","-a","-s","-n",
+                "-Orientation","-ImageWidth","-ImageHeight","-ExifImageWidth","-ExifImageHeight",path));
+            return json.RootElement[0].EnumerateObject()
+                .Where(field=>field.Name!="SourceFile")
+                .ToDictionary(field=>field.Name,field=>field.Value.ToString());
+        }
+        var sourceGeometry=Geometry(original);
+        if(!sourceGeometry.TryGetValue("IFD0:Orientation",out var sourceOrientation)||sourceOrientation!="6"||
+            !sourceGeometry.TryGetValue("XMP-tiff:Orientation",out var sourceXmp)||sourceXmp!="6")
+            throw new Exception("Test source has no nontrivial EXIF/XMP orientation.");
+        foreach(var orientation in new[]{0,1,8})
+        {
+            var result=Path.Combine(sandbox.Images,$"portrait-{orientation}.jpg");
+            WriteGeometry(result,48,96);
+            var args=new List<string>{"-overwrite_original",
+                "-EXIF:ExifImageWidth=48","-EXIF:ExifImageHeight=96",
+                "-XMP-tiff:ImageWidth=48","-XMP-tiff:ImageHeight=96"};
+            if(orientation!=0)
+            {
+                args.Add($"-IFD0:Orientation#={orientation}");
+                args.Add($"-XMP-tiff:Orientation#={orientation}");
+            }
+            else
+            {
+                args.Add("-IFD0:Orientation=");
+                args.Add("-XMP-tiff:Orientation=");
+            }
+            args.Add(result);
+            RunExifTool(args.ToArray());
+            var expected=Geometry(result);
+            var expectedOrientation=expected.Where(pair=>pair.Key.EndsWith(":Orientation",StringComparison.Ordinal)).ToArray();
+            if(orientation==0?expectedOrientation.Length!=0:
+                expectedOrientation.Length<2||expectedOrientation.Any(pair=>pair.Value!=orientation.ToString(System.Globalization.CultureInfo.InvariantCulture)))
+                throw new Exception("Test result orientation was not established: "+orientation);
+            var pixels=JpegGpsPatchPrototype.CompressedImageHash(result);
+            // Exercise the common transfer both with and without the
+            // protected-date reconciliation used by durable batch results.
+            ExternalResultMetadata.CopyAll(original,result,
+                preserveProtectedDates:orientation!=1);
+            var actual=Geometry(result);
+            if(expected.Count!=actual.Count||expected.Any(pair=>
+                !actual.TryGetValue(pair.Key,out var value)||value!=pair.Value))
+                throw new Exception("Source geometry overwrote the external result: "+orientation);
+            if(!pixels.SequenceEqual(JpegGpsPatchPrototype.CompressedImageHash(result)))
+                throw new Exception("External result metadata changed compressed pixels.");
+            using var reader=new ImageExifReader();
+            var metadata=reader.Read(result);
+            if(metadata.CameraMake!="PCasa Test"||metadata.CameraModel!="Test Camera"||
+                metadata.DateTimeOriginal!="2024:01:02 03:04:05")
+                throw new Exception("Capture metadata was not preserved.");
+        }
+        if(!originalBytes.SequenceEqual(SHA256.HashData(File.ReadAllBytes(original))))
+            throw new Exception("External metadata transfer modified the original.");
     }
 
     private static void GalleryRotationPreservesBytes()

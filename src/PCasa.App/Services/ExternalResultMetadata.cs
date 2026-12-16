@@ -40,6 +40,13 @@ public static class ExternalResultMetadata
             "-overwrite_original", "-P",
             "-TagsFromFile", original,
             "-EXIF:All", "-IPTC:All", "-XMP:All",
+            // Orientation and dimensions describe the rendered result, not
+            // the capture. The editor may have baked the original rotation
+            // into the pixels, cropped, or produced an entirely new panorama.
+            // Exclude the source tags in all groups (including XMP); preserve
+            // the result's existing values or absence. Never rotate pixels.
+            "--Orientation", "--ImageWidth", "--ImageHeight",
+            "--ExifImageWidth", "--ExifImageHeight",
             // Some PSD writers represent these fields only as XMP. Preserve
             // the original camera capture even when native EXIF is unavailable.
             // PSD keeps its explicit native-to-XMP fallback. For ordinary
