@@ -242,14 +242,16 @@ public class TagCatalogOperations
             .Where(value => !string.IsNullOrWhiteSpace(value))
             .Select(value => value.Trim())
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var original = native.Concat((GetKeywords(imageId) ?? "").Split(['\n','\r'],
-                StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+        var catalogTags = (GetKeywords(imageId) ?? "").Split(['\n','\r'],
+                StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var original = native.Concat(catalogTags)
             .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         if (remove)
             original.RemoveAll(value => value.Equals(tag, StringComparison.OrdinalIgnoreCase));
         else if (!original.Contains(tag, StringComparer.OrdinalIgnoreCase))
             original.Add(tag);
-        if (native.SetEquals(original)) return;
+        if (native.SetEquals(original) && catalogTags.SetEquals(original)) return;
         cancellationToken.ThrowIfCancellationRequested();
         using var ownMutation = OriginalFileMutationReceipts.Begin(path);
         session.CaptureMetadataHash=true;
