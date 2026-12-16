@@ -8,136 +8,142 @@ public partial class MainWindow
 {
     private bool _advancedToneToolsReady;
     private bool _advancedToneActive;
-    private string? _advancedToneKind;
-    private double _advancedToneAmount;
     private BitmapSource? _advancedTonePreviewBase;
     private CancellationTokenSource? _advancedTonePreviewCancellation;
     private int _advancedTonePreviewRevision;
     private bool _ignoreAdvancedSliderChanges;
-    private readonly Dictionary<string, Slider> _advancedToneSliders = new();
+    private readonly List<(string Kind, Slider Slider)> _advancedToneSliders = [];
 
     private void InitializeAdvancedToneTools()
     {
         if (_advancedToneToolsReady) return;
         _advancedToneToolsReady = true;
+        // Fixed recipe order, independent of the order of mouse gestures.
         var controls = new (string Kind, Slider Slider, Button Reset)[]
         {
-            ("denoise-luma", DenoiseLumaSlider, DenoiseLumaResetButton),
-            ("denoise-chroma", DenoiseChromaSlider, DenoiseChromaResetButton),
-            ("sharpen", SharpenSlider, SharpenResetButton),
+            ("brightness", BrightnessSlider, BrightnessResetButton),
             ("highlights", HighlightsSlider, HighlightsResetButton),
             ("shadows", ShadowsSlider, ShadowsResetButton),
             ("contrast", ContrastSlider, ContrastResetButton),
             ("temperature", TemperatureSlider, TemperatureResetButton),
             ("tint", TintSlider, TintResetButton),
-            ("saturation", SaturationSlider, SaturationResetButton)
+            ("saturation", SaturationSlider, SaturationResetButton),
+            ("denoise-luma", DenoiseLumaSlider, DenoiseLumaResetButton),
+            ("denoise-chroma", DenoiseChromaSlider, DenoiseChromaResetButton),
+            ("sharpen", SharpenSlider, SharpenResetButton)
         };
         foreach (var (kind, slider, reset) in controls)
         {
-            _advancedToneSliders.Add(kind, slider);
-            slider.ValueChanged += (_, _) => ChangeAdvancedTone(kind, slider.Value);
+            _advancedToneSliders.Add((kind, slider));
+            slider.ValueChanged += (_, _) => ChangeAdvancedTone(slider);
             reset.Click += (_, _) => slider.Value = 0;
         }
-        SharpenAutoButton.Click += (_, _) =>
-            ApplyAutomaticImageEdit("auto-sharpen");
+        SharpenAutoButton.Click += (_, _) => ApplyAutomaticImageEdit("auto-sharpen");
         SharpenRadiusSlider.ValueChanged += (_, _) =>
         {
-            if (_advancedToneActive && _advancedToneKind == "sharpen")
+            if (_advancedToneActive && Math.Abs(SharpenSlider.Value) > .00001)
                 QueueAdvancedTonePreview();
         };
         SharpenDetailSlider.ValueChanged += (_, _) =>
         {
-            if (_advancedToneActive && _advancedToneKind == "sharpen")
+            if (_advancedToneActive && Math.Abs(SharpenSlider.Value) > .00001)
                 QueueAdvancedTonePreview();
         };
     }
 
-    private void ChangeAdvancedTone(string kind, double amount)
+    private void ChangeAdvancedTone(Slider slider)
     {
-        if (_ignoreAdvancedSliderChanges || _cropSavePending ||
-            _viewerImageInfo is not { } viewer ||
+        if (_ignoreAdvancedSliderChanges) return;
+        if (_cropSavePending || _viewerImageInfo is not { } viewer ||
             _pendingEditImageIds.Contains(viewer.Id))
+        {
+            ResetAdvancedSlider(slider);
             return;
-
-        // Switching tools must never silently append an undo step.
-        if (_advancedToneActive && _advancedToneKind != kind)
-            DiscardLiveEditTool();
-
+        }
         if (!_advancedToneActive)
         {
-            if (Math.Abs(amount) < .00001) return;
-            if (_cropActive || _straightenActive || _brightnessActive ||
-                _pendingAutomaticEdit is not null)
-                DiscardLiveEditTool();
+            if (Math.Abs(slider.Value) < .00001) return;
             if (!EnsureEditSession())
             {
-                ResetAdvancedSlider(kind);
+                ResetAdvancedSlider(slider);
                 return;
             }
+            if (_cropActive || _straightenActive || _pendingAutomaticEdit is not null)
+                DiscardLiveEditTool();
             _advancedTonePreviewBase = _photoEditSession!.Render();
-            _advancedToneKind = kind;
             _advancedToneActive = true;
         }
-
-        _advancedToneAmount = amount;
+        UpdateBrightnessValue();
         QueueAdvancedTonePreview();
         UpdateEditControls();
     }
 
-    private void ResetAdvancedSlider(string kind)
+    private void UpdateBrightnessValue()
+        => BrightnessValueText.Text = BrightnessSlider.Value.ToString("+0.00;-0.00;0.00",
+            System.Globalization.CultureInfo.CurrentCulture) + " EV";
+
+    private void ResetAdvancedSlider(Slider slider)
     {
-        if (!_advancedToneSliders.TryGetValue(kind, out var slider)) return;
         _ignoreAdvancedSliderChanges = true;
-        try { slider.Value = 0; }
+        try { slider.Value = 0; UpdateBrightnessValue(); }
         finally { _ignoreAdvancedSliderChanges = false; }
+    }
+
+    private PhotoEditStep? BuildToneDraft()
+    {
+        if (!_advancedToneActive) return null;
+        var steps = _advancedToneSliders
+            .Where(item => Math.Abs(item.Slider.Value) > .00001)
+            .Select(item => new PhotoEditStep(item.Kind, Amount: item.Slider.Value,
+                Radius: item.Kind == "sharpen" ? SharpenRadiusSlider.Value : 1,
+                Detail: item.Kind == "sharpen" ? SharpenDetailSlider.Value : .5))
+            .ToArray();
+        return steps.Length switch
+        {
+            0 => null,
+            1 => steps[0],
+            _ => new PhotoEditStep("tone-group", ToneSteps: steps)
+        };
     }
 
     private void LeaveAdvancedTone()
     {
         _advancedToneActive = false;
-        var kind = _advancedToneKind;
-        _advancedToneKind = null;
-        _advancedToneAmount = 0;
         _advancedTonePreviewBase = null;
         ++_advancedTonePreviewRevision;
         _advancedTonePreviewCancellation?.Cancel();
         _advancedTonePreviewCancellation?.Dispose();
         _advancedTonePreviewCancellation = null;
-        if (kind is not null) ResetAdvancedSlider(kind);
+        _ignoreAdvancedSliderChanges = true;
+        try
+        {
+            foreach (var (_, slider) in _advancedToneSliders) slider.Value = 0;
+            UpdateBrightnessValue();
+        }
+        finally { _ignoreAdvancedSliderChanges = false; }
     }
 
     private void QueueAdvancedTonePreview()
     {
-        if (!_advancedToneActive || _advancedTonePreviewBase is null ||
-            _advancedToneKind is null)
-            return;
+        if (!_advancedToneActive || _advancedTonePreviewBase is null) return;
         _advancedTonePreviewCancellation?.Cancel();
         _advancedTonePreviewCancellation?.Dispose();
         var cancellation = new CancellationTokenSource();
         _advancedTonePreviewCancellation = cancellation;
-        var token = cancellation.Token;
         var revision = ++_advancedTonePreviewRevision;
-        var kind = _advancedToneKind;
-        var amount = _advancedToneAmount;
-        var source = _advancedTonePreviewBase;
-        var radius = kind == "sharpen" ? SharpenRadiusSlider.Value : 1;
-        var detail = kind == "sharpen" ? SharpenDetailSlider.Value : .5;
-        _ = RenderAdvancedTonePreviewAsync(source, kind, amount,
-            radius, detail, revision, token);
+        _ = RenderAdvancedTonePreviewAsync(_advancedTonePreviewBase, BuildToneDraft(),
+            revision, cancellation.Token);
     }
 
     private async Task RenderAdvancedTonePreviewAsync(
-        BitmapSource source, string kind, double amount,
-        double radius, double detail, int revision, CancellationToken token)
+        BitmapSource source, PhotoEditStep? draft, int revision, CancellationToken token)
     {
         try
         {
-            await Task.Delay(40, token); // Coalesce rapid slider movement.
+            await Task.Delay(40, token);
             token.ThrowIfCancellationRequested();
-            var bitmap = Math.Abs(amount) < .00001 ? source : await Task.Run(
-                () => PhotoEditSession.Render(source,
-                    [new PhotoEditStep(kind, Amount: amount,
-                        Radius: radius, Detail: detail)], token), token);
+            var bitmap = draft is null ? source : await Task.Run(
+                () => PhotoEditSession.Render(source, [draft], token), token);
             if (token.IsCancellationRequested || !_advancedToneActive ||
                 revision != _advancedTonePreviewRevision ||
                 Dispatcher.HasShutdownStarted) return;
@@ -147,9 +153,6 @@ public partial class MainWindow
             UpdateEditComparisonFromSession();
         }
         catch (OperationCanceledException) { }
-        catch (Exception ex)
-        {
-            PCasaDiagnostics.Write("Image.AdvancedPreview", ex);
-        }
+        catch (Exception ex) { PCasaDiagnostics.Write("Image.AdvancedPreview", ex); }
     }
 }

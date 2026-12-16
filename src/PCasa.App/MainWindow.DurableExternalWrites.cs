@@ -63,7 +63,6 @@ public partial class MainWindow
                 _photoEditSession = null;
                 if (_cropActive) EndCrop();
                 if (_straightenActive) LeaveStraighten();
-                if (_brightnessActive) LeaveBrightness();
                 if (_advancedToneActive) LeaveAdvancedTone();
                 _photoEditSession = null;
                 _latestExternalComparison = null;

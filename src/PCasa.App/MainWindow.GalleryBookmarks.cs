@@ -99,15 +99,7 @@ public partial class MainWindow
         RememberCurrentGalleryPosition();
     }
 
-    // One pin owner for both the toolbar and relationship navigation.
-    private void PinRelatedImagesDeparture(long? imageId)
-    {
-        if (GalleryRememberPositionToggle.IsChecked != true)
-            GalleryRememberPositionToggle.IsChecked = true;
-        RememberCurrentGalleryPosition(imageId);
-    }
-
-    private void RememberCurrentGalleryPosition(long? imageId = null)
+    private void RememberCurrentGalleryPosition()
     {
         var position = CaptureBookmarkPosition();
         if (position is null)
@@ -116,10 +108,10 @@ public partial class MainWindow
             return;
         }
         _rememberedGalleryPosition = position;
-        // The scroll anchor and the selected photo are distinct. A Related
-        // Images jump pins its actual source even if it is in another row.
+        // The scroll anchor and the explicitly selected photo are distinct.
+        long? imageId = null;
         var focused = _gallerySelection.FocusedId;
-        if(imageId is null && focused is long selected && _selectedImageIds.Contains(selected) &&
+        if(focused is long selected && _selectedImageIds.Contains(selected) &&
             BrowseSurface.GetImageAnchorOffset(selected,0) is double row &&
             row>=BrowseScrollViewer.VerticalOffset-1 &&
             row<BrowseScrollViewer.VerticalOffset+BrowseScrollViewer.ViewportHeight)

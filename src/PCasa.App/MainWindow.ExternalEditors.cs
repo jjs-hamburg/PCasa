@@ -352,7 +352,6 @@ public partial class MainWindow
             }
             if (_cropActive) EndCrop();
             if (_straightenActive) LeaveStraighten();
-            if (_brightnessActive) LeaveBrightness();
             if (_advancedToneActive) LeaveAdvancedTone();
             var steps = edit?.AppliedSteps.ToArray() ?? [];
             // Freeze tools while the immutable input is prepared and launched.
@@ -782,7 +781,6 @@ public partial class MainWindow
         _photoEditSession=null;
         if(_cropActive)EndCrop();
         if(_straightenActive)LeaveStraighten();
-        if(_brightnessActive)LeaveBrightness();
         if(_advancedToneActive)LeaveAdvancedTone();
         _photoEditSession=null;
         _latestExternalComparison=null;

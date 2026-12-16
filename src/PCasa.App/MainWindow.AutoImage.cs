@@ -8,12 +8,6 @@ namespace PCasa.App;
 
 public partial class MainWindow
 {
-    private bool _brightnessActive;
-    private double _brightnessAmount;
-    private BitmapSource? _brightnessPreviewBase;
-    private CancellationTokenSource? _brightnessPreviewCancellation;
-    private int _brightnessPreviewRevision;
-
     // One registration path for every edit tool: identical icon-button
     // geometry, captions OUTSIDE the button and live language switching.
     private readonly List<(TextBlock Caption, Button Button,
@@ -73,23 +67,7 @@ public partial class MainWindow
         AddAutoImageButton("◉", "Farbe (automatisch)", "auto-color",
             "Farbstich automatisch korrigieren");
 
-        BrightnessResetButton.Click += (_, _) => BrightnessSlider.Value = 0;
-        BrightnessSlider.ValueChanged += (_, _) =>
-        {
-            if (!_brightnessActive && Math.Abs(BrightnessSlider.Value) < .00001)
-                return;
-            if (!_brightnessActive && !BeginBrightness())
-            {
-                BrightnessSlider.Value = 0;
-                return;
-            }
-            _brightnessAmount = BrightnessSlider.Value;
-            BrightnessValueText.Text =
-                _brightnessAmount.ToString("+0.00;-0.00;0.00",
-                    System.Globalization.CultureInfo.CurrentCulture) + " EV";
-            QueueBrightnessPreview();
-            UpdateEditControls();
-        };
+
     }
 
     private void AddAutoImageButton(string symbol, string label,
@@ -113,76 +91,6 @@ public partial class MainWindow
         _pendingAutomaticEdit = draft;
         SetViewerBitmap(_photoEditSession.RenderDraft(draft));
         ApplyViewerImageLayout();
-        UpdateEditControls();
-    }
-
-    private bool BeginBrightness()
-    {
-        if (_cropSavePending || !EnsureEditSession()) return false;
-        DiscardLiveEditTool();
-        _brightnessPreviewBase = _photoEditSession!.Render();
-        _brightnessAmount = BrightnessSlider.Value;
-        _brightnessActive = true;
-        // Slider remains visible in the main editor; its changes never
-        // replace or resize the editor panel.
-        UpdateEditControls();
-        return true;
-    }
-
-    // A preview is made from an immutable in-memory BitmapSource on a worker
-    // thread. Rapid slider changes cancel/supersede older previews; only the
-    // last result may update the WPF viewer. No NAS read or JPEG write here.
-    private async void QueueBrightnessPreview()
-    {
-        if (!_brightnessActive || _brightnessPreviewBase is null) return;
-        _brightnessPreviewCancellation?.Cancel();
-        _brightnessPreviewCancellation?.Dispose();
-        var cancellation = new CancellationTokenSource();
-        _brightnessPreviewCancellation = cancellation;
-        var token = cancellation.Token;
-        var revision = ++_brightnessPreviewRevision;
-        var amount = _brightnessAmount;
-        var source = _brightnessPreviewBase;
-        try
-        {
-            // Coalesce mouse events without delaying the final slider value.
-            await Task.Delay(25, token);
-            token.ThrowIfCancellationRequested();
-            var rendered = await Task.Run(() =>
-                PhotoEditSession.Render(source,
-                    [new PhotoEditStep("brightness", Amount: amount)], token), token);
-            if (token.IsCancellationRequested || !_brightnessActive ||
-                revision != _brightnessPreviewRevision ||
-                Dispatcher.HasShutdownStarted)
-                return;
-            SetViewerBitmap(rendered);
-            ApplyViewerImageLayout();
-            UpdateEditComparisonAvailability();
-            UpdateEditComparisonFromSession();
-        }
-        catch (OperationCanceledException) { }
-        catch (Exception ex)
-        {
-            PCasaDiagnostics.Write("Image.BrightnessPreview", ex);
-        }
-    }
-
-    private void LeaveBrightness()
-    {
-        _brightnessActive = false;
-        ++_brightnessPreviewRevision;
-        _brightnessPreviewCancellation?.Cancel();
-        _brightnessPreviewCancellation?.Dispose();
-        _brightnessPreviewCancellation = null;
-        _brightnessPreviewBase = null;
-        _brightnessAmount = 0;
-        BrightnessSlider.Value = 0;
-        BrightnessValueText.Text = "0,00 EV";
-        if (_photoEditSession is not null)
-        {
-            SetViewerBitmap(_photoEditSession.Render());
-            ApplyViewerImageLayout();
-        }
         UpdateEditControls();
     }
 }

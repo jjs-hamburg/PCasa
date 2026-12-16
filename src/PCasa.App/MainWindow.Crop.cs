@@ -18,6 +18,8 @@ public partial class MainWindow
         double X, double Y, double Width, double Height);
     private sealed record CropStep(Rect Bounds, double AspectRatio, string Mode);
     private readonly List<CropStep> _cropHistory = [];
+    private CropStep? _horizontalCropMask;
+    private CropStep? _verticalCropMask;
     private int _cropHistoryIndex = -1;
     private bool _cropActive;
     private bool _cropDragging;
@@ -320,7 +322,8 @@ public partial class MainWindow
         _cropActive = true;
         _cropRatioMode = "Original";
         _cropRatio = _cropInput.PixelWidth / (double)_cropInput.PixelHeight;
-        _cropRect = FitToImageAspect(new Rect(.08, .08, .84, .84));
+        _cropRect = FitToImageAspect(new Rect(0, 0, 1, 1));
+        _horizontalCropMask = _verticalCropMask = null;
         _cropHistory.Clear();
         _cropHistory.Add(new CropStep(_cropRect, _cropRatio, _cropRatioMode));
         _cropHistoryIndex = 0;
@@ -373,6 +376,7 @@ public partial class MainWindow
         ViewerToolsOverview.Visibility = Visibility.Visible;
         _cropHistory.Clear();
         _cropHistoryIndex = -1;
+        _horizontalCropMask = _verticalCropMask = null;
     }
 
     private bool ConfirmCropExit()
@@ -400,7 +404,6 @@ public partial class MainWindow
             _pendingAutomaticEdit = null;
             if (_cropActive) EndCrop();
             if (_straightenActive) LeaveStraighten();
-            if (_brightnessActive) LeaveBrightness();
             if (_advancedToneActive) LeaveAdvancedTone();
             return true;
         }
@@ -421,6 +424,7 @@ public partial class MainWindow
     {
         if (!_cropActive || sender is not Button { Tag: string name }) return;
         _cropRatioMode = name;
+        _horizontalCropMask = _verticalCropMask = null;
         if (name == "Frei") _cropRatio = 0;
         else if (name == "Original" && _cropInput is BitmapSource bmp)
             _cropRatio = bmp.PixelWidth / (double)bmp.PixelHeight;
@@ -431,7 +435,7 @@ public partial class MainWindow
                 double.TryParse(numbers[0], out var w) &&
                 double.TryParse(numbers[1], out var h) && h > 0) _cropRatio = w / h;
         }
-        _cropRect = FitToImageAspect(_cropRect);
+        _cropRect = FitToImageAspect(new Rect(0, 0, 1, 1));
         AddCropHistory(_cropRect);
         UpdateCropSelectionButtons();
     }
@@ -441,10 +445,23 @@ public partial class MainWindow
         if (!_cropActive) return;
         var ratio = _cropRatio > 0 ? _cropRatio : _cropRect.Width / _cropRect.Height *
             (_cropInput?.PixelWidth / (double)(_cropInput?.PixelHeight ?? 1) ?? 1);
-        if (horizontal && ratio < 1 || !horizontal && ratio > 1) ratio = 1 / ratio;
-        _cropRatio = ratio;
-        _cropRatioMode = "Fixed";
-        _cropRect = FitToImageAspect(_cropRect);
+        if (ratio == 1 || horizontal == (ratio > 1)) return;
+        var current = new CropStep(_cropRect, _cropRatio, _cropRatioMode);
+        if (ratio > 1) _horizontalCropMask = current;
+        else _verticalCropMask = current;
+        var previous = horizontal ? _horizontalCropMask : _verticalCropMask;
+        if (previous is { } saved)
+        {
+            _cropRect = saved.Bounds;
+            _cropRatio = saved.AspectRatio;
+            _cropRatioMode = saved.Mode;
+        }
+        else
+        {
+            _cropRatio = 1 / ratio;
+            _cropRatioMode = "Fixed";
+            _cropRect = FitToImageAspect(new Rect(0, 0, 1, 1));
+        }
         AddCropHistory(_cropRect);
         UpdateCropSelectionButtons();
     }
@@ -461,7 +478,8 @@ public partial class MainWindow
             item.FontWeight = chosen ? FontWeights.Bold : FontWeights.Normal;
         }
         bool landscape = _cropRatio > 0 ? _cropRatio >= 1 :
-            _cropRect.Width >= _cropRect.Height;
+            _cropRect.Width * (_cropInput?.PixelWidth ?? 1) >=
+            _cropRect.Height * (_cropInput?.PixelHeight ?? 1);
         foreach (var pair in new[] { (CropHorizontalButton, landscape),
                                      (CropVerticalButton, !landscape) })
         {
@@ -745,6 +763,7 @@ public partial class MainWindow
         var next = _cropHistoryIndex + delta;
         if (next < 0 || next >= _cropHistory.Count) return;
         _cropHistoryIndex = next;
+        _horizontalCropMask = _verticalCropMask = null;
         _cropRect = _cropHistory[next].Bounds;
         _cropRatio = _cropHistory[next].AspectRatio;
         _cropRatioMode = _cropHistory[next].Mode;

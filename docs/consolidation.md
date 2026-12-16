@@ -189,3 +189,12 @@ Nachprüfung des Abschlusses: direkter und wiederaufgenommener Ordnertransfer pr
 ### Alpha.187 – Abschlusskandidat Stufe 1
 
 Nachinventur des festen Quellstandes Alpha.186: 284 C#-Dateien, 206 gegenüber der dokumentierten Alpha.169-Inventur byte-identisch, alle 78 geänderten/neuen Dateien auf Schreib-/Annahmepfade und direkte Datei-/Hashoperationen durchsucht. Korrekturen: wieder eingeführtes EXIF-Upsert durch gemeinsame revisionsgesicherte Publikation ersetzt; sieben Beobachteraufrufe aus der Schreibzulassung gelöst; vollständige externe Datei-Hashes und kopierende Hash-Schleifen auf ContentHashService konsolidiert. Metadatenübernahme respektiert Ergebnisorientierung und -abmessungen statt Originalgeometrie. Siehe sqlite-write-inventory.md. Regressionen ergänzt; CI/Praxisabnahme erforderlich. Keine neue Sicherheitsfunktion, keine zusätzliche Queue oder Katalogmigration. Stufe 2 nicht begonnen.
+
+
+## Alpha.188 – Editor und PIN
+
+Die zwei getrennten Helligkeits-/Tonwert-Vorschaupfade sind durch einen gemeinsamen Reglerentwurf ersetzt. Festgelegte Reihenfolge der bestehenden Pixeloperationen; bei mehreren aktiven Reglern ein serialisierbarer tone-group-Schritt im bestehenden Undo-/Redo-Cursor, keine neue Schreibpipeline. Der erlaubte Helligkeitsbereich ist ±2 EV. Verhältniswechsel initialisiert die maximale mittige Crop-Maske; horizontal/vertikal bewahrt die jeweilige Größe, Position und Modus bis zum nächsten expliziten Verhältniswechsel oder Ende des Crop-Tools. Beziehungsnavigation setzt keinen PIN mehr; manueller PIN unverändert.
+
+Regressionen: gemeinsamer Reglerentwurf, Apply/Cancel, Live-Vergleich, Rezept-Serialisierung und Pixelgleichheit, Undo/Redo, maximale Crop-Maske und exakte Orientierungs-Rundreise, manueller PIN ohne automatische Kopplung. Windows-CI und Praxis noch nicht ausgeführt.
+
+Nicht Bestandteil dieser Änderung: fortlaufende automatische RAW-Ergebnisübernahme und Mehrfachpanoramen. Die bestehende dauerhafte Batch-Publikation beendet die Sitzung und räumt den Arbeitsordner auf; sie darf nicht unverändert je RAW-Ergebnis aufgerufen werden. Mehrfachpanoramen benötigen außerdem eine fachlich korrekte, programmneutrale Ergebnis-/Quellzuordnung ohne erfundene Bildgruppen. Keine Freigabe von Stufe 1 oder Stufe 2 aufgrund dieses Commits.

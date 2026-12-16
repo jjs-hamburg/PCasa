@@ -780,7 +780,7 @@ internal static class Program
             Console.WriteLine("PASS: Light/Color/Details tone axes show localized directions.");
             var brightness = (Slider)window.FindName("BrightnessSlider")!;
             var highlights = (Slider)window.FindName("HighlightsSlider")!;
-            if (brightness.Minimum != -1 || brightness.Maximum != 1 ||
+            if (brightness.Minimum != -2 || brightness.Maximum != 2 ||
                 !double.IsNaN(highlights.Width) || highlights.SmallChange > .01)
                 throw new Exception("Light sliders lack fine adjustments.");
             var leftCropTools = window.FindName("ViewerOnImageToolsBar") as Border;
@@ -3405,37 +3405,15 @@ internal static class Program
                 returnToDeparture.IsEnabled)
                 throw new Exception("Return used stale departure instead of second origin.");
 
-            // The Related Images jump must replace an existing pin using
-            // exactly the same session-local bookmark state.
+            // Relationship navigation no longer owns or replaces the explicit pin.
+            if (typeof(MainWindow).GetMethod("PinRelatedImagesDeparture",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance) is not null)
+                throw new Exception("Related Images still has an automatic PIN path.");
             scroller.ScrollToVerticalOffset(1990);
             Flush(window);
-            var relatedDeparture=scroller.VerticalOffset;
-            var pinRelated=typeof(MainWindow).GetMethod("PinRelatedImagesDeparture",
-                System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Instance)!;
-            var pinnedImage=surface.CaptureImageAnchor(relatedDeparture)!.Value.ImageId;
-            var pinDisplayed=syntheticType.GetField("_displayedBrowseIndex",syntheticFlags)!;
-            var priorPinDisplayed=pinDisplayed.GetValue(window);
-            var pinSelection=(HashSet<long>)syntheticType.GetField("_selectedImageIds",syntheticFlags)!.GetValue(window)!;
-            var priorPinSelection=pinSelection.ToArray();
-            try
-            {
-                pinDisplayed.SetValue(window,synthetic);
-                pinRelated.Invoke(window,[pinnedImage]);
-                pinSelection.Clear();
-                pinSelection.Add(synthetic[0].ImageId);
-                scroller.ScrollToTop();
-                Flush(window);
-                ClickSyntheticGalleryButton(returnToRemembered);
-                if(Math.Abs(scroller.VerticalOffset-relatedDeparture)>3||!returnToRemembered.IsEnabled||
-                    !pinSelection.SetEquals(new[]{pinnedImage}))
-                    throw new Exception("Related Images did not replace the existing pin and select the pinned photo.");
-            }
-            finally
-            {
-                pinDisplayed.SetValue(window,priorPinDisplayed);
-                pinSelection.Clear();
-                pinSelection.UnionWith(priorPinSelection);
-            }
+            ClickSyntheticGalleryButton(returnToRemembered);
+            if (Math.Abs(scroller.VerticalOffset - markedOffset) > 3 || remembered.IsChecked != true)
+                throw new Exception("Explicit PIN did not retain its position.");
             remembered.IsChecked = false;
             Flush(window);
             if (returnToRemembered.IsEnabled || returnToDeparture.IsEnabled)
@@ -4834,47 +4812,100 @@ internal static class Program
                     // it is accepted into Undo history or saved to disk.
                     var advancedActive = viewerType.GetField(
                         "_advancedToneActive", reflectFlags)!;
-                    var advancedKind = viewerType.GetField(
-                        "_advancedToneKind", reflectFlags)!;
-                    var advancedAmount = viewerType.GetField(
-                        "_advancedToneAmount", reflectFlags)!;
-                    var oldAdvancedActive = advancedActive.GetValue(window);
-                    var oldAdvancedKind = advancedKind.GetValue(window);
-                    var oldAdvancedAmount = advancedAmount.GetValue(window);
+                    var leaveTone = viewerType.GetMethod("LeaveAdvancedTone", reflectFlags)!;
+                    var light = (Slider)window.FindName("BrightnessSlider")!;
+                    var shadow = (Slider)window.FindName("ShadowsSlider")!;
+                    var detail = (Slider)window.FindName("DenoiseLumaSlider")!;
+                    var applyTone = (Button)window.FindName("CropApplyButton")!;
+                    var cancelTone = (Button)window.FindName("ViewerToolCancelButton")!;
+                    var toneDraft = new PhotoEditSession(999, originalPixels);
                     try
                     {
-                        editStateFixture.SetValue(window, edit);
+                        editStateFixture.SetValue(window, toneDraft);
                         viewerImage.Source = originalPixels;
-                        advancedActive.SetValue(window, true);
-                        advancedKind.SetValue(window, "denoise-luma");
-                        advancedAmount.SetValue(window, .35d);
+                        light.Value = 1.5;
+                        shadow.Value = .25;
+                        detail.Value = .35;
+                        if (light.Value != 1.5 || shadow.Value != .25 || detail.Value != .35 ||
+                            !applyTone.IsEnabled || toneDraft.HasChanges)
+                            throw new Exception("Changing tone sliders discarded another slider or committed prematurely.");
                         updateComparison.Invoke(window, null);
-                        if (!compareSplit.IsEnabled ||
-                            compareSplit.Visibility != Visibility.Visible ||
-                            edit.HasChanges)
-                            throw new Exception(
-                                "Live Details preview had no comparison before applying.");
+                        if (!compareSplit.IsEnabled || compareSplit.Visibility != Visibility.Visible)
+                            throw new Exception("Live grouped tone draft had no comparison.");
                         var liveTask = (Task)showComparison.Invoke(window,
                             [Enum.Parse(compareMode, "Split")])!;
-                        Until(window, () => liveTask.IsCompleted,
-                            "Live Details comparison did not render.");
+                        Until(window, () => liveTask.IsCompleted, "Live grouped comparison did not render.");
                         liveTask.GetAwaiter().GetResult();
                         Flush(window);
-                        if (swipe.Visibility != Visibility.Visible ||
-                            !ReferenceEquals(beforeImage.Source, actualBefore) ||
-                            afterImage.Source is null)
-                            throw new Exception(
-                                "Live Details comparison lost its before/after pair.");
+                        if (swipe.Visibility != Visibility.Visible || afterImage.Source is null)
+                            throw new Exception("Live grouped comparison lost its before/after pair.");
                         resetComparison.Invoke(window, null);
+                        applyTone.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        if (toneDraft.AppliedSteps.Count != 1 ||
+                            toneDraft.AppliedSteps[0].ToneSteps?.Length != 3 ||
+                            light.Value != 0 || shadow.Value != 0 || detail.Value != 0)
+                            throw new Exception("Apply did not commit all tone sliders as one step.");
+                        light.Value = -.5;
+                        shadow.Value = .2;
+                        cancelTone.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        if (light.Value != 0 || shadow.Value != 0 || toneDraft.AppliedSteps.Count != 1)
+                            throw new Exception("Cancel changed committed tone history.");
                     }
                     finally
                     {
-                        advancedActive.SetValue(window, oldAdvancedActive);
-                        advancedKind.SetValue(window, oldAdvancedKind);
-                        advancedAmount.SetValue(window, oldAdvancedAmount);
+                        if (advancedActive.GetValue(window) is true) leaveTone.Invoke(window, null);
+                        editStateFixture.SetValue(window, edit);
+                        viewerImage.Source = originalPixels;
                     }
-                    Console.WriteLine(
-                        "PASS: Unsaved live Details preview enables real before/after.");
+                    Console.WriteLine("PASS: Combined tone sliders, live comparison, one Apply and Cancel.");
+
+                    // The initial crop uses the full extent; switching aspect
+                    // orientation twice must restore a manually adjusted mask.
+                    var beginCropDraft = viewerType.GetMethod("BeginCrop", reflectFlags)!;
+                    var endCropDraft = viewerType.GetMethod("EndCrop", reflectFlags)!;
+                    var maskField = viewerType.GetField("_cropRect", reflectFlags)!;
+                    var cropActiveField = viewerType.GetField("_cropActive", reflectFlags)!;
+                    var ratioButtons = (Panel)window.FindName("CropAspectButtons")!;
+                    var horizontalCrop = (Button)window.FindName("CropHorizontalButton")!;
+                    var verticalCrop = (Button)window.FindName("CropVerticalButton")!;
+                    try
+                    {
+                        editStateFixture.SetValue(window, new PhotoEditSession(999, originalPixels));
+                        viewerImage.Source = originalPixels;
+                        beginCropDraft.Invoke(window, null);
+                        if ((Rect)maskField.GetValue(window)! != new Rect(0, 0, 1, 1))
+                            throw new Exception("Initial crop does not include the entire image.");
+                        var wideCrop = ratioButtons.Children.OfType<Button>()
+                            .Single(button => Equals(button.Tag, "16:9"));
+                        wideCrop.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        var wideMask = (Rect)maskField.GetValue(window)!;
+                        var sourceAspect = originalPixels.PixelWidth / (double)originalPixels.PixelHeight;
+                        if (Math.Abs(wideMask.Width / wideMask.Height * sourceAspect - 16d / 9) > .000001 ||
+                            Math.Abs(Math.Max(wideMask.Width, wideMask.Height) - 1) > .000001)
+                            throw new Exception("Fixed-aspect crop is not maximal.");
+                        var adjustedMask = new Rect(.1, .1, wideMask.Width * .7, wideMask.Height * .7);
+                        maskField.SetValue(window, adjustedMask);
+                        verticalCrop.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        var verticalMask = (Rect)maskField.GetValue(window)!;
+                        if (Math.Abs(verticalMask.Width / verticalMask.Height * sourceAspect - 9d / 16) > .000001 ||
+                            Math.Abs(Math.Max(verticalMask.Width, verticalMask.Height) - 1) > .000001)
+                            throw new Exception("Initial portrait crop is not maximal.");
+                        horizontalCrop.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        if ((Rect)maskField.GetValue(window)! != adjustedMask)
+                            throw new Exception("Crop orientation did not restore the exact adjusted mask.");
+                        verticalCrop.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        if ((Rect)maskField.GetValue(window)! != verticalMask)
+                            throw new Exception("Crop orientation did not restore the portrait mask.");
+                    }
+                    finally
+                    {
+                        if (cropActiveField.GetValue(window) is true) endCropDraft.Invoke(window, null);
+                        editStateFixture.SetValue(window, edit);
+                        viewerImage.Source = originalPixels;
+                        editControls.Invoke(window, null);
+                    }
+                    Console.WriteLine("PASS: Maximal crop and exact orientation round trip.");
+
 
                     edit.Apply(new PhotoEditStep("contrast", Amount: 0.25));
                     editStateFixture.SetValue(window, edit);

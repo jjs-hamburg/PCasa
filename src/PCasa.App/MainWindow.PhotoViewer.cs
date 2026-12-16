@@ -1502,8 +1502,7 @@ public partial class MainWindow
             e.Handled = true;
             if (!_comparisonActive && !_cropSavePending &&
                 (_cropActive || _straightenActive ||
-                 (_brightnessActive && Math.Abs(_brightnessAmount) > .00001) ||
-                 (_advancedToneActive && Math.Abs(_advancedToneAmount) > .00001) ||
+                 (_advancedToneActive && BuildToneDraft() is not null) ||
                  _pendingAutomaticEdit is not null ||
                  _photoEditSession?.HasChanges == true ||
                  _externalBatchReview is { PreviewReady: true, Busy: false, Followup: null }))
@@ -1526,7 +1525,7 @@ public partial class MainWindow
             if(RejectFaceFileOperation("ViewerDelete"))return;
             if (_externalEditReview is not null || _externalBatchReview is not null ||
                 _cropSavePending || _photoEditSession?.HasChanges == true ||
-                _cropActive || _straightenActive || _brightnessActive ||
+                _cropActive || _straightenActive ||
                 _advancedToneActive || _pendingAutomaticEdit is not null)
             {
                 PcasaDialog.Show(this, UiLanguage.T(

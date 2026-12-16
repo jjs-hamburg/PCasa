@@ -430,15 +430,7 @@ public partial class MainWindow
             return Math.Abs(degrees) > .00001
                 ? new PhotoEditStep("rotate", Degrees: degrees) : null;
         }
-        if (_brightnessActive)
-            return Math.Abs(_brightnessAmount) > .00001
-                ? new PhotoEditStep("brightness", Amount: _brightnessAmount) : null;
-        if (_advancedToneActive && _advancedToneKind is { } kind)
-            return Math.Abs(_advancedToneAmount) > .00001
-                ? new PhotoEditStep(kind, Amount: _advancedToneAmount,
-                    Radius: kind == "sharpen" ? SharpenRadiusSlider.Value : 1,
-                    Detail: kind == "sharpen" ? SharpenDetailSlider.Value : .5)
-                : null;
+        if (_advancedToneActive) return BuildToneDraft();
         return null;
     }
 
@@ -465,7 +457,6 @@ public partial class MainWindow
         _pendingAutomaticEdit = null;
         if (_cropActive) EndCrop();
         if (_straightenActive) LeaveStraighten();
-        if (_brightnessActive) LeaveBrightness();
         if (_advancedToneActive) LeaveAdvancedTone();
         if (_photoEditSession is not null)
         {
@@ -542,7 +533,6 @@ public partial class MainWindow
         // viewer. Leaving the editor never cancels that durable write.
         if (_cropActive) EndCrop();
         if (_straightenActive) LeaveStraighten();
-        if (_brightnessActive) LeaveBrightness();
         if (_advancedToneActive) LeaveAdvancedTone();
         _pendingAutomaticEdit = null;
         var original = _photoEditSession?.Original;
@@ -606,7 +596,6 @@ public partial class MainWindow
         var steps = session.AppliedSteps.ToArray();
         if (_cropActive) EndCrop();
         if (_straightenActive) LeaveStraighten();
-        if (_brightnessActive) LeaveBrightness();
         if (_advancedToneActive) LeaveAdvancedTone();
         var key = "image:edit:" + Guid.NewGuid().ToString("N");
         _cropSavePending = true;
@@ -835,7 +824,6 @@ public partial class MainWindow
         _photoEditSession = null;
         if (_cropActive) EndCrop();
         if (_straightenActive) LeaveStraighten();
-        if (_brightnessActive) LeaveBrightness();
         if (_advancedToneActive) LeaveAdvancedTone();
         _viewerSequence = sequence;
         _viewerCurrentIndex = next;
@@ -869,7 +857,6 @@ public partial class MainWindow
                     _photoEditSession = null;
                     if (_cropActive) EndCrop();
                     if (_straightenActive) LeaveStraighten();
-                    if (_brightnessActive) LeaveBrightness();
                     if (_advancedToneActive) LeaveAdvancedTone();
                 }
                 _viewerOriginalCache.Remove(request.ImageId);

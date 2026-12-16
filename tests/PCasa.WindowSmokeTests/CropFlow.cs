@@ -44,6 +44,28 @@ internal static class CropFlow
             var bitmap = BitmapSource.Create(480, 320, 96, 96,
                 PixelFormats.Bgra32, null, pixels, 480 * 4);
 
+            // Grouped sliders are one serializable history entry, rendered
+            // by the same pipeline as the individual legacy operations.
+            PhotoEditStep[] groupSteps = [new("brightness", Amount: 1.5),
+                new("shadows", Amount: .25), new("contrast", Amount: -.15)];
+            var group = new PhotoEditStep("tone-group", ToneSteps: groupSteps);
+            var grouped = new PhotoEditSession(188, bitmap);
+            var expectedGroup = PhotoEditSession.Render(bitmap, groupSteps);
+            if (!PixelsEqual(grouped.RenderDraft(group), expectedGroup) ||
+                grouped.HasChanges)
+                throw new Exception("Grouped tone preview differs from individual operations.");
+            var serialized = System.Text.Json.JsonSerializer.Serialize(group);
+            var replay = System.Text.Json.JsonSerializer.Deserialize<PhotoEditStep>(serialized)!;
+            if (!PixelsEqual(grouped.CommitDraft(replay), expectedGroup) ||
+                grouped.AppliedSteps.Count != 1)
+                throw new Exception("Grouped tone recipe was not one replayable step.");
+            grouped.Undo();
+            if (grouped.HasChanges || !PixelsEqual(grouped.Render(), bitmap))
+                throw new Exception("Grouped tone undo failed.");
+            grouped.Redo();
+            if (!PixelsEqual(grouped.Render(), expectedGroup))
+                throw new Exception("Grouped tone redo failed.");
+
             // Alpha.47: the swipe viewer must compare corresponding
             // pixels even after several edits and an actual crop. Do not
             // stretch the entire original onto the cropped output frame.

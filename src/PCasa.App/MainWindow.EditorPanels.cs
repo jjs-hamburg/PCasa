@@ -24,7 +24,7 @@ public partial class MainWindow
             return;
         if (EditorToolTabs.SelectedItem is TabItem { Tag: string name })
         {
-            if (GetPendingLiveEditStep() is not null)
+            if (!_advancedToneActive && GetPendingLiveEditStep() is not null)
                 DiscardLiveEditTool();
             SwitchEditorPanel(name);
         }

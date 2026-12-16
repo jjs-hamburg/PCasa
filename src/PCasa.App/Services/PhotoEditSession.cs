@@ -15,7 +15,8 @@ public sealed record PhotoEditStep(
     double Width = 1, double Height = 1, double Degrees = 0,
     double Amount = 0, double Radius = 1, double Detail = .5,
     string Mask = "all", PhotoMaskStroke[]? MaskStrokes = null,
-    string? ExternalPath = null, string? ExternalName = null);
+    string? ExternalPath = null, string? ExternalName = null,
+    PhotoEditStep[]? ToneSteps = null);
 
 public sealed class PhotoEditSession
 {
@@ -116,7 +117,18 @@ public sealed class PhotoEditSession
         foreach (var step in steps)
         {
             token.ThrowIfCancellationRequested();
-            if (step.Kind == "external")
+            if (step.Kind == "tone-group")
+            {
+                // A grouped draft is one history entry, but uses the same
+                // individual pixel operations as legacy recipes.
+                if (step.ToneSteps is not { Length: > 0 } tones ||
+                    tones.Any(tone => tone.Kind is not ("brightness" or "highlights" or
+                        "shadows" or "contrast" or "temperature" or "tint" or
+                        "saturation" or "denoise-luma" or "denoise-chroma" or "sharpen")))
+                    throw new InvalidDataException("Ungültige Bildbearbeitung.");
+                bitmap = Render(bitmap, tones, token, previewSize);
+            }
+            else if (step.Kind == "external")
             {
                 var path = step.ExternalPath ?? throw new InvalidDataException("External history file missing.");
                 if (previewSize is int size)
