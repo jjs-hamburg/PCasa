@@ -115,8 +115,6 @@ public sealed class FolderScanner
     private readonly Func<IImportExifReader> _exifReaderFactory;
     private readonly FolderRepository _folderRepository;
     private readonly BrowseThumbnailProfileRepository _browseProfile;
-    private readonly IntelFacePipeline? _facePipeline;
-    private readonly Action<long,CancellationToken>? _facePreviews;
 
     public FolderScanner(
         ImageCatalogRepository catalog,
@@ -128,7 +126,6 @@ public sealed class FolderScanner
     {
         _browseProfile = profileRepository ?? new BrowseThumbnailProfileRepository(new LocalDatabase());
         _catalog = catalog;
-        _facePipeline = facePipeline;_facePreviews=facePreviews;
         _thumbnailCache = thumbnailCache;
         _exifReaderFactory = exifReaderFactory ?? (() => new ImageExifReader());
         _folderRepository = folderRepository ?? new FolderRepository(new LocalDatabase());
@@ -229,8 +226,6 @@ public sealed class FolderScanner
             return new ScanResult(0,0,0,0);
         }
 
-        var faceCatalog = _facePipeline is null ? null : new FaceCatalogRepository(_catalog.Database);
-        var facePolicy = faceCatalog?.ReadPolicy();
         var preparationClock = Stopwatch.StartNew();
         var progressClock = Stopwatch.StartNew();
         var catalogCountClock = Stopwatch.StartNew();
@@ -810,46 +805,10 @@ public sealed class FolderScanner
                         var renderPath = _thumbnailCache.ResolveSource(mediaPath, cancellationToken);
                         var cacheIdentity = fingerprint is null ? canonicalPath :
                             canonicalPath + "|sha256:" + Convert.ToHexString(fingerprint);
-                        FaceInferenceResult? faceResult = null;
-                        byte[]? verifiedFacePixels=null;
-                        bool existingFaces=!imageEditPublication&&existing is not null&&_thumbnailCache is IFaceImportMedia&&
-                            scanSession.HasFaceAnalysis(canonicalPath);
-                        // First import may infer; existing images only compare
-                        // their previous RGB input, never replace decisions here.
-                        var shareFacePixels = !imageEditPublication && (existingFaces||(existing is null&&
-                            facePolicy?.IsEnabled(photoFolderLocalPath)==true)) &&
-                            _thumbnailCache is IFaceImportMedia &&
-                            (extension.Equals(".jpg",StringComparison.OrdinalIgnoreCase) ||
-                             extension.Equals(".jpeg",StringComparison.OrdinalIgnoreCase) ||
-                             extension.Equals(".png",StringComparison.OrdinalIgnoreCase));
-                        var thumbnail = shareFacePixels
-                            ? ((IFaceImportMedia)_thumbnailCache).CreateOrUpdateWithFacePixels(
-                                renderPath,cacheIdentity,fileLength,modifiedUtcTicks,mediaPath,
-                                (rgb,w,h) =>
-                                {
-                                    try
-                                    {
-                                        if(existingFaces)verifiedFacePixels=IntelFacePipeline.PixelFingerprint(rgb,w,h);
-                                        else faceResult=_facePipeline!.Analyze(rgb,w,h,cancellationToken);
-                                    }
-                                    catch (OperationCanceledException) { throw; }
-                                    catch (Exception ex)
-                                    {
-                                        // Inference failure must not turn a valid
-                                        // photo into an import-error placeholder.
-                                        PCasaDiagnostics.Write("Scan.FaceInference",ex);
-                                    }
-                                },cancellationToken)
-                            : _thumbnailCache.CreateOrUpdate(renderPath,cacheIdentity,fileLength,
-                                modifiedUtcTicks,originalSourcePath:mediaPath,
-                                cancellationToken:cancellationToken);
+                        var thumbnail = _thumbnailCache.CreateOrUpdate(renderPath,cacheIdentity,fileLength,
+                            modifiedUtcTicks,originalSourcePath:mediaPath,
+                            cancellationToken:cancellationToken);
 
-                        if(existingFaces&&!shareFacePixels&&_thumbnailCache is IFaceImportMedia verification)
-                        {
-                            try{verifiedFacePixels=verification.ReadFacePixelFingerprint(renderPath,mediaPath,cancellationToken);}
-                            catch(OperationCanceledException){throw;}
-                            catch(Exception ex){PCasaDiagnostics.Write("Scan.FacePixelVerification",ex);}
-                        }
                         cancellationToken.ThrowIfCancellationRequested();
 
                         thumbnailMs = (imageClock?.ElapsedMilliseconds ?? 0) - imageStage;
@@ -878,10 +837,10 @@ public sealed class FolderScanner
                         tierMs = (imageClock?.ElapsedMilliseconds ?? 0) - imageStage;
                         imageStage += tierMs;
                         decodeIdentity = null;
-                        var preserveAnnotations = imageEditPublication && existing is not null;
-                        var retainCurrentTags = preserveAnnotations || (existing is not null &&
-                            fingerprint is not null &&
-                            scanSession.HasCurrentTagContent(canonicalPath, fingerprint, modifiedUtcTicks));
+                        // Import native tags only when this image has no catalog tag record.
+                        // A file revision must never overwrite established catalog assignments.
+                        var retainCurrentTags = existing is not null &&
+                            (imageEditPublication || scanSession.HasTagRecord(canonicalPath));
                         var keywords = retainCurrentTags ? null : _thumbnailCache.ReadKeywords(mediaPath);
                         var exif = exifReader.Read(mediaPath, cancellationToken);
                         if (staged is not null)
@@ -907,9 +866,7 @@ public sealed class FolderScanner
                                 folder.Id, photoFolderId, localPath, canonicalPath,
                                 file.Name, extension.ToLowerInvariant(), fileLength,
                                 modifiedUtcTicks, thumbnail.Width, thumbnail.Height,
-                                thumbnail.Path, createdUtcTicks), fingerprint, derivationMove, preserveAnnotations);
-                            if(verifiedFacePixels is not null)
-                                scanSession.PreserveIdenticalFacePixels(canonicalPath,verifiedFacePixels);
+                                thumbnail.Path, createdUtcTicks), fingerprint, derivationMove);
                             scanSession.SaveExif(canonicalPath, modifiedUtcTicks, fileLength, exif);
                             if (keywords is not null)
                                 scanSession.SaveTags(canonicalPath, modifiedUtcTicks, keywords);
@@ -920,30 +877,6 @@ public sealed class FolderScanner
                             // writes and idle cleanup later reclaims orphan bytes.
                             scanSession.FlushPending();
                             packStore.Dispose();
-                        }
-
-                        // Publication follows the ordinary catalog transaction
-                        // and stays inside the original read/source-lock lease.
-                        // If interrupted here, the durable backfill finds it.
-                        if (faceResult is not null && faceCatalog is not null)
-                        {
-                            try
-                            {
-                                if (_catalog.GetImageId(canonicalPath) is long imageId &&
-                                    faceCatalog.TryBegin(imageId) is { } ticket &&
-                                    ticket.PolicyRevision == facePolicy!.Revision &&
-                                    ticket.FileSize == fileLength &&
-                                    ticket.ModifiedUtcTicks == modifiedUtcTicks &&
-                                    ticket.SourceSha256 == (fingerprint is null ? null : Convert.ToHexString(fingerprint)) &&
-                                    string.Equals(ticket.LocalPath,localPath,StringComparison.OrdinalIgnoreCase))
-                                {
-                                    if(faceCatalog.TryComplete(ticket,faceResult.ModelKey,
-                                        faceResult.PixelFingerprint,faceResult.Observations,cancellationToken)&&faceResult.Observations.Count>0)
-                                        _facePreviews?.Invoke(imageId,cancellationToken);
-                                }
-                            }
-                            catch (OperationCanceledException) { throw; }
-                            catch (Exception ex) { PCasaDiagnostics.Write("Scan.FacePublication",ex); }
                         }
 
                         commitMs = (imageClock?.ElapsedMilliseconds ?? 0) - imageStage;
