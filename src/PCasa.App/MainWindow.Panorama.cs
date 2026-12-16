@@ -26,6 +26,7 @@ public partial class MainWindow
         public BatchResultInput[]? RawCandidate { get; set; }
         public BatchResultInput[]? DeclinedCandidate { get; set; }
         public bool RawOfferFailed { get; set; }
+        public HashSet<BatchResultInput> SkippedRawOutputs { get; } = [];
     }
     private ExternalBatchReview? _externalBatchReview;
 
@@ -168,74 +169,82 @@ public partial class MainWindow
             bool stable=review.RawCandidate is { } previous && previous.SequenceEqual(current);
             review.RawCandidate=current;
             if(!stable)return;
-            if(review.DeclinedCandidate is { } declined&&declined.SequenceEqual(current))return;
-            if(current.Length==0&&!ExternalBatchEditorHasExited())return;
-            var covered=current.Select(item=>item.SourceIndex).Distinct().Count();
-            bool complete=RawDevelopment.CoversAllSources(session,current.Select(item=>item.SourceIndex));
-            PCasaDiagnostics.WriteMessage("ExternalBatch.ExportSnapshot",
-                $"Session={session.Id}; Sources={session.Sources.Length}; Covered={covered}; Outputs={current.Length}; Complete={complete}; ProcessExited={ExternalBatchEditorHasExited()}");
-            if(current.Length==0)
+            if (RawDevelopment.IsSession(session))
             {
-                // A launcher can exit while the real editor remains alive.
-                // Even an empty workspace is abandoned only by the user.
-                if(!ExternalBatchEditorHasExited())return;
-                if(PcasaDialog.Show(this,UiLanguage.T("Keine Ergebnisse vorhanden. Bearbeitung beenden?"),
-                    UiLanguage.T("Mehrfachbearbeitung"),MessageBoxButton.YesNo,MessageBoxImage.Question,
-                    MessageBoxResult.No)==MessageBoxResult.Yes)
-                {
-                    if(await BatchSnapshotStillCurrentAsync(review))
-                        decision=ExternalEditDecision.Cancel;
-                }
-                else review.DeclinedCandidate=current;
+                review.Outputs = current.Where(item => !review.SkippedRawOutputs.Contains(item))
+                    .Select(item => new ExternalBatchOutput(item.SourceIndex, item.Path)).ToArray();
+                if (review.Outputs.Length == 0) return;
+                decision = ExternalEditDecision.SaveCopy;
             }
             else
             {
-                if(!complete)
+                if(review.DeclinedCandidate is { } declined&&declined.SequenceEqual(current))return;
+                if(current.Length==0&&!ExternalBatchEditorHasExited())return;
+                var covered=current.Select(item=>item.SourceIndex).Distinct().Count();
+                bool complete=RawDevelopment.CoversAllSources(session,current.Select(item=>item.SourceIndex));
+                PCasaDiagnostics.WriteMessage("ExternalBatch.ExportSnapshot",
+                    $"Session={session.Id}; Sources={session.Sources.Length}; Covered={covered}; Outputs={current.Length}; Complete={complete}; ProcessExited={ExternalBatchEditorHasExited()}");
+                if(current.Length==0)
                 {
-                    // A pause between exports is NOT an end-of-export event.
-                    // The user may deliberately finish with fewer pictures.
-                    var choice=PcasaDialog.Show(this,UiLanguage.Format(
-                        "{0} von {1} Ausgangsbildern haben Ergebnisse. Bearbeitung beenden und vorhandene Ergebnisse übernehmen?",
-                        covered,session.Sources.Length),UiLanguage.T("Mehrfachbearbeitung"),
-                        MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No);
-                    if(choice!=MessageBoxResult.Yes)
+                    // A launcher can exit while the real editor remains alive.
+                    // Even an empty workspace is abandoned only by the user.
+                    if(!ExternalBatchEditorHasExited())return;
+                    if(PcasaDialog.Show(this,UiLanguage.T("Keine Ergebnisse vorhanden. Bearbeitung beenden?"),
+                        UiLanguage.T("Mehrfachbearbeitung"),MessageBoxButton.YesNo,MessageBoxImage.Question,
+                        MessageBoxResult.No)==MessageBoxResult.Yes)
                     {
-                        review.DeclinedCandidate=current;
-                        review.Outputs=[];
-                        return;
+                        if(await BatchSnapshotStillCurrentAsync(review))
+                            decision=ExternalEditDecision.Cancel;
                     }
-                    if(!await BatchSnapshotStillCurrentAsync(review))return;
+                    else review.DeclinedCandidate=current;
                 }
-                review.Outputs=current.Select(item=>new ExternalBatchOutput(item.SourceIndex,item.Path)).ToArray();
-                if(RawDevelopment.IsSession(session))
-                    decision=ExternalEditDecision.SaveCopy;
                 else
                 {
-                    // Ordinary batches never open the single-photo editor.
-                    // Retain the existing Save / Save Copy semantics.
-                    var canSave=PanoramaTransaction.CanSaveMultiple(session,review.Outputs);
-                    var captions=new Dictionary<MessageBoxResult,string>
+                    if(!complete)
                     {
-                        [MessageBoxResult.Yes]=UiLanguage.T(canSave?"Speichern":"Als Kopie speichern"),
-                        [MessageBoxResult.No]=UiLanguage.T(canSave?"Als Kopie speichern":"Abbrechen"),
-                        [MessageBoxResult.Cancel]=UiLanguage.T("Abbrechen")
-                    };
-                    var choice=PcasaDialog.Show(this,UiLanguage.Format("{0} Ergebnisse übernehmen?",current.Length),
-                        UiLanguage.T("Mehrfachbearbeitung"),canSave?MessageBoxButton.YesNoCancel:MessageBoxButton.YesNo,
-                        MessageBoxImage.Question,canSave?MessageBoxResult.Cancel:MessageBoxResult.No,captions);
-                    if(choice==MessageBoxResult.Yes)decision=canSave?ExternalEditDecision.Save:ExternalEditDecision.SaveCopy;
-                    else if(canSave&&choice==MessageBoxResult.No)decision=ExternalEditDecision.SaveCopy;
-                    else
+                        // A pause between exports is NOT an end-of-export event.
+                        // The user may deliberately finish with fewer pictures.
+                        var choice=PcasaDialog.Show(this,UiLanguage.Format(
+                            "{0} von {1} Ausgangsbildern haben Ergebnisse. Bearbeitung beenden und vorhandene Ergebnisse übernehmen?",
+                            covered,session.Sources.Length),UiLanguage.T("Mehrfachbearbeitung"),
+                            MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No);
+                        if(choice!=MessageBoxResult.Yes)
+                        {
+                            review.DeclinedCandidate=current;
+                            review.Outputs=[];
+                            return;
+                        }
+                        if(!await BatchSnapshotStillCurrentAsync(review))return;
+                    }
+                    review.Outputs=current.Select(item=>new ExternalBatchOutput(item.SourceIndex,item.Path)).ToArray();
                     {
-                        review.DeclinedCandidate=current;
-                        review.Outputs=[];
+                        // Ordinary batches never open the single-photo editor.
+                        // Retain the existing Save / Save Copy semantics.
+                        var canSave=PanoramaTransaction.CanSaveMultiple(session,review.Outputs);
+                        var captions=new Dictionary<MessageBoxResult,string>
+                        {
+                            [MessageBoxResult.Yes]=UiLanguage.T(canSave?"Speichern":"Als Kopie speichern"),
+                            [MessageBoxResult.No]=UiLanguage.T(canSave?"Als Kopie speichern":"Abbrechen"),
+                            [MessageBoxResult.Cancel]=UiLanguage.T("Abbrechen")
+                        };
+                        var choice=PcasaDialog.Show(this,UiLanguage.Format("{0} Ergebnisse übernehmen?",current.Length),
+                            UiLanguage.T("Mehrfachbearbeitung"),canSave?MessageBoxButton.YesNoCancel:MessageBoxButton.YesNo,
+                            MessageBoxImage.Question,canSave?MessageBoxResult.Cancel:MessageBoxResult.No,captions);
+                        if(choice==MessageBoxResult.Yes)decision=canSave?ExternalEditDecision.Save:ExternalEditDecision.SaveCopy;
+                        else if(canSave&&choice==MessageBoxResult.No)decision=ExternalEditDecision.SaveCopy;
+                        else
+                        {
+                            review.DeclinedCandidate=current;
+                            review.Outputs=[];
+                        }
                     }
                 }
             }
         }
         finally{_panoramaImportRunning=false;_scheduler.NotifyTaskViewChanged();}
         if(decision is null||!ReferenceEquals(_panoramaSession,session))return;
-        if(!await CompleteExternalBatchReviewAsync(decision.Value)&&review.RawCandidate is not null)
+        if(!await CompleteExternalBatchReviewAsync(decision.Value,
+            keepSessionOpen: RawDevelopment.IsSession(session))&&review.RawCandidate is not null)
         {
             review.DeclinedCandidate=review.RawCandidate;
             review.Outputs=[];
@@ -704,13 +713,15 @@ public partial class MainWindow
     }
 
     private async Task<bool> CompleteExternalBatchReviewAsync(
-        ExternalEditDecision decision)
+        ExternalEditDecision decision, bool keepSessionOpen = false)
     {
         var review = _externalBatchReview;
         if (review is null || review.Busy || _panoramaImportRunning || HasPendingExternalWrites())
             return false;
         var session = review.Session;
         if (!ReferenceEquals(_panoramaSession, session)) return false;
+        if (keepSessionOpen && (!RawDevelopment.IsSession(session) || decision != ExternalEditDecision.SaveCopy))
+            return false;
         if (decision == ExternalEditDecision.Cancel && review.Followup is { } abandoned)
         {
             // Cancel the current external step, not the already-created
@@ -767,7 +778,26 @@ public partial class MainWindow
             var effectiveOutputs = review.Outputs.Select(output => session.IsPanorama
                 ? output with { Path = panoramaSteps.LastOrDefault(step => step.Kind == "external")?.ExternalPath ?? output.Path }
                 : output).ToArray();
-            if (effectiveOutputs.Any(output => RawDevelopment.RequiresOutputLocation(session, output)))
+            BatchResultInput[] skippedRawOutputs = [];
+            if (keepSessionOpen)
+            {
+                var options = RawOutputOptions.Load();
+                // Automatic publication cannot ask a collision question.
+                // Keep both files when no noninteractive policy was selected.
+                if (options.Collision == RawOutputCollision.Ask)
+                    options = options with { Collision = RawOutputCollision.Copy };
+                var plan = await Task.Run(() => RawDevelopment.Plan(session, effectiveOutputs, options));
+                if (!await BatchSnapshotStillCurrentAsync(review)) return false;
+                var acceptedIndices = plan.Select(item => item.OutputIndex).ToHashSet();
+                skippedRawOutputs = review.Outputs.Select((output, index) => (output, index))
+                    .Where(item => !acceptedIndices.Contains(item.index))
+                    .Select(item => review.RawCandidate!.Single(stamp =>
+                        stamp.SourceIndex == item.output.SourceIndex &&
+                        string.Equals(stamp.Path, item.output.Path, StringComparison.OrdinalIgnoreCase))).ToArray();
+                selectedOutputs = plan.Select(item => review.Outputs[item.OutputIndex]).ToArray();
+                rawTargets = plan.Select((item, index) => item with { OutputIndex = index }).ToArray();
+            }
+            else if (effectiveOutputs.Any(output => RawDevelopment.RequiresOutputLocation(session, output)))
             {
                 decision = ExternalEditDecision.SaveCopy;
                 var options = RawOutputOptions.Load();
@@ -822,6 +852,12 @@ public partial class MainWindow
             if(!await BatchSnapshotStillCurrentAsync(review))return false;
             if(selectedOutputs.Length==0)
             {
+                if (keepSessionOpen)
+                {
+                    review.SkippedRawOutputs.UnionWith(skippedRawOutputs);
+                    review.Outputs = [];
+                    return true;
+                }
                 // All detected results were deliberately skipped, not any
                 // outputs that might have arrived after that decision.
                 var confirmed=review.RawCandidate;
@@ -874,7 +910,8 @@ public partial class MainWindow
                     accepted=await _scheduler.AdmitDurableRecipeAsync(key, ExternalBatchCommitType,
                         System.Text.Json.JsonSerializer.Serialize(new ExternalBatchCommitRecipe(
                             session, decision, outputs, RawTargets: rawTargets, PanoramaSteps: panoramaSteps,
-                            ConfirmedOutputs:review.RawCandidate, MultiplePanoramas:multiplePanoramas)), SchedulerPriority.ManualAction);
+                            ConfirmedOutputs:review.RawCandidate, KeepSessionOpen:keepSessionOpen,
+                            MultiplePanoramas:multiplePanoramas)), SchedulerPriority.ManualAction);
                 }
                 finally
                 {
@@ -893,6 +930,16 @@ public partial class MainWindow
                     catalogWarnings.Add(UiLanguage.Format("Weitere Ergebnisse wurden gesichert: {0}",retained));
             }
             finally { EndVisibleManualOperation(key); }
+
+            if (keepSessionOpen)
+            {
+                review.SkippedRawOutputs.UnionWith(skippedRawOutputs);
+                review.RawCandidate = null;
+                review.Outputs = [];
+                StatusText.Text = UiLanguage.T("RAW-Entwicklung") + ": " +
+                    saved.Length + " " + UiLanguage.T("Bilder gespeichert");
+                return true;
+            }
 
             // Activate the new catalog identity after publication, not the
             // source identity used only to route the pending review.
