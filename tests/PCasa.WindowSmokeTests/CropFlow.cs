@@ -204,6 +204,33 @@ internal static class CropFlow
                 "-GPSLongitudeRef=E", "-Keywords=PCasaCropSmoke", path);
             var original = File.ReadAllBytes(path);
 
+            // Restoring older pixels must not restore older descriptive metadata.
+            foreach (var extension in new[] { ".jpg", ".png" })
+            {
+                var annotated = Path.Combine(root, "restore-annotations" + extension);
+                EditableImageFormats.Encode(bitmap, annotated);
+                RunExif(exif, "-overwrite_original", "-XMP-dc:Subject=archived-tag",
+                    "-EXIF:DateTimeOriginal=2024:01:02 03:04:05", annotated);
+                var annotationUndo = new UndoHistoryService(new UndoOptions
+                {
+                    DirectoryPath = Path.Combine(root, "annotation-undo-" + extension.TrimStart('.')),
+                    MaximumVersionsPerImage = 3,
+                    MaximumBytes = 1024L * 1024 * 1024
+                });
+                var archived = annotationUndo.CaptureBeforeSave(annotated, CancellationToken.None);
+                EditableImageFormats.Encode(new CroppedBitmap(bitmap,
+                    new Int32Rect(0, 0, 240, 160)), annotated);
+                RunExif(exif, "-overwrite_original", "-XMP-dc:Subject=current-tag",
+                    "-EXIF:DateTimeOriginal=2025:02:03 04:05:06", annotated);
+                Task.Run(() => annotationUndo.Restore(annotated, archived.Id,
+                    CancellationToken.None)).GetAwaiter().GetResult();
+                using var keywordReader = new ExifToolKeywordWriter.Session();
+                if (!keywordReader.Read(annotated).SequenceEqual(new[] { "current-tag" }) ||
+                    ExifDateMetadata.ReadFields(annotated).DateTimeOriginal != "2025:02:03 04:05:06" ||
+                    EditableImageFormats.Dimensions(annotated) != (480, 320))
+                    throw new Exception("Restore changed current metadata or failed to restore pixels: " + extension);
+            }
+
             // Alpha.61 regression: a COLOR-ONLY edit must save normally
             // AND as copy, with all protected EXIF/XMP/IPTC camera dates
             // intact, not just DateTimeOriginal. Exercise real ExifTool
