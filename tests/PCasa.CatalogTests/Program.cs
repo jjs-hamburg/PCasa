@@ -9893,7 +9893,12 @@ internal static class Program
             "-EXIF:ExifImageWidth=96","-EXIF:ExifImageHeight=48",
             "-XMP-tiff:ImageWidth=96","-XMP-tiff:ImageHeight=48",
             "-EXIF:DateTimeOriginal=2024:01:02 03:04:05","-EXIF:Make=PCasa Test",
-            "-EXIF:Model=Test Camera",original);
+            "-EXIF:Model=Test Camera","-XMP-dc:Subject=XMP-only "+new string('x',80),
+            "-IPTC:Keywords=IPTC-only",original);
+        using var nativeKeywords=new ExifToolKeywordWriter.Session();
+        var sourceKeywords=nativeKeywords.ReadSnapshot(original);
+        if(sourceKeywords.Xmp.Count!=1||sourceKeywords.Iptc.Count!=1)
+            throw new Exception("Test native keyword fields were not established.");
         var originalBytes=SHA256.HashData(File.ReadAllBytes(original));
         Dictionary<string,string> Geometry(string path)
         {
@@ -9924,6 +9929,8 @@ internal static class Program
                 args.Add("-IFD0:Orientation=");
                 args.Add("-XMP-tiff:Orientation=");
             }
+            args.Add("-XMP-dc:Subject=Editor-added");
+            args.Add("-IPTC:Keywords=Editor-added");
             args.Add(result);
             RunExifTool(args.ToArray());
             var expected=Geometry(result);
@@ -9936,6 +9943,9 @@ internal static class Program
             // protected-date reconciliation used by durable batch results.
             ExternalResultMetadata.CopyAll(original,result,
                 preserveProtectedDates:orientation!=1);
+            var tags=nativeKeywords.ReadSnapshot(result);
+            if(!tags.Xmp.SequenceEqual(sourceKeywords.Xmp)||!tags.Iptc.SequenceEqual(sourceKeywords.Iptc))
+                throw new Exception("External result changed native keyword fields.");
             var actual=Geometry(result);
             if(expected.Count!=actual.Count||expected.Any(pair=>
                 !actual.TryGetValue(pair.Key,out var value)||value!=pair.Value))

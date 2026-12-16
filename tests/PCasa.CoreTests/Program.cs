@@ -315,8 +315,10 @@ try
     // Failed external metadata reads must not replace the catalog revision
     // or erase existing assignments. Retry the same source successfully.
     importMedia.Keywords=null;
-    var unconfirmed=scanner.ScanFile(root,jpg);
-    if(unconfirmed.Failed!=1||tagOperations.SearchImageIds("portable tag").Contains(photoId))
+    bool readFailed=false;
+    try { scanner.ScanFile(root,jpg); }
+    catch(IOException) { readFailed=true; }
+    if(!readFailed||tagOperations.SearchImageIds("portable tag").Contains(photoId))
         throw new Exception("Failed external keyword read changed the tag projection.");
     importMedia.Keywords="portable tag\nexternal tag";
     var retried=scanner.ScanFile(root,jpg);

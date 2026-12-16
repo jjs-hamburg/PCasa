@@ -248,6 +248,7 @@ public static class JpegCropWriter
             // loosen their equality check or touch the original before the
             // candidate is fully verified.
             ExifDateMetadata.Preserve(fullPath, staged, token);
+            ExifToolKeywordWriter.PreserveImageKeywords(fullPath, staged, token);
             // Validate before the atomic original replacement. No internal
             // crop, adjustment or duplicate may rewrite camera dates.
             ExifDateMetadata.VerifyUnchanged(fullPath, staged, token);

@@ -430,6 +430,7 @@ public partial class MainWindow
                             if(session.IsPanorama)throw new IOException("Invalid panorama result format.");
                             ExternalEditTransaction.ValidateExternalRawResult(item.Staged,token);
                             ExifDateMetadata.Preserve(source,item.Staged,token);
+                            ExifToolKeywordWriter.PreserveImageKeywords(source,item.Staged,token,verifyOnly:true);
                         }
                         else
                         {

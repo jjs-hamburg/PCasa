@@ -726,18 +726,31 @@ public static class ExternalEditTransaction
             else if (!VideoFormats.IsVideo(source))
                 EditableImageFormats.ValidateStillImage(source);
 
-            // A Topaz/JPEG result may have replaced its camera timestamp.
-            // Enforce the original EXIF/IPTC/XMP date values on the PRIVATE
-            // workspace copy before any Save/SaveCopy can publish it.
-            // PSDs already undergo full native EXIF/IPTC/XMP restoration
-            // through ExternalResultMetadata.CopyAll below. Do not run
-            // JPEG-specific date rewriting over a layered Photoshop file.
-            if (!VideoFormats.IsVideo(source) &&
-                !RawImageSource.IsPsdPath(source))
-                ExifDateMetadata.Preserve(session.OriginalPath, source, token);
-
             using (SourceFileLocks.Enter(session.OriginalPath, token))
             {
+                if (!VideoFormats.IsVideo(source))
+                {
+                    // Only an unaccepted private candidate may be repaired.
+                    // Keep the accepted candidate unchanged on durable replay.
+                    if (session.Finalizing is null)
+                    {
+                        if (RawImageSource.IsPsdPath(source) ||
+                            (RawImageSource.IsRawPath(session.OriginalPath) &&
+                             !RawImageSource.IsRawPath(source)))
+                            ExternalResultMetadata.CopyAll(session.OriginalPath, source, token,
+                                preserveProtectedDates: !RawImageSource.IsPsdPath(source));
+                        else
+                        {
+                            ExifDateMetadata.Preserve(session.OriginalPath, source, token);
+                            ExifToolKeywordWriter.PreserveImageKeywords(session.OriginalPath, source, token);
+                        }
+                    }
+                    else
+                    {
+                        ExifToolKeywordWriter.PreserveImageKeywords(session.OriginalPath, source, token,
+                            verifyOnly: true);
+                    }
+                }
                 if (decision == ExternalEditDecision.Save)
                 {
                     if (RequiresNewFile(session.OriginalPath, source))
@@ -748,13 +761,6 @@ public static class ExternalEditTransaction
                         Finalizing = decision, FinalTarget = session.OriginalPath
                     };
                     if (session.Finalizing is null) WritePending(finalizing);
-                    // An external PSD editor may drop camera EXIF on re-save.
-                    // Restore capture metadata on its staged result before
-                    // changing the original layered file. RAW bytes are never
-                    // touched by PCasa's metadata writer here.
-                    if (RawImageSource.IsPsdPath(source) &&
-                        session.Finalizing is null)
-                        ExternalResultMetadata.CopyAll(session.OriginalPath, source, token);
                     // A crash after the replace but before cleanup must NOT
                     // produce a second Undo copy of the edited file.
                     beforePublish?.Invoke(session.OriginalPath, Hash(source));
@@ -778,14 +784,6 @@ public static class ExternalEditTransaction
                     return session.OriginalPath;
                 }
 
-                // Transfer the source capture date, camera settings, XMP,
-                // IPTC and GPS to the layered PSD BEFORE its atomic copy.
-                // This never re-encodes the Photoshop pixels or changes the JPEG.
-                if ((RawImageSource.IsPsdPath(source) ||
-                     (RawImageSource.IsRawPath(session.OriginalPath) &&
-                      !RawImageSource.IsRawPath(source))) &&
-                    session.Finalizing is null)
-                    ExternalResultMetadata.CopyAll(session.OriginalPath, source, token);
                 var destination = session.FinalTarget ?? chosenTarget ??
                     UniqueCopyDestination(source, session.OriginalPath);
                 if (chosenTarget is not null && (!destination.Equals(chosenTarget, StringComparison.OrdinalIgnoreCase) ||
