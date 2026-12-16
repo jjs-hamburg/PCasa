@@ -5993,6 +5993,25 @@ internal static class Program
         if (!Equals(packed,Sql("SELECT packed_revision FROM gallery_projection WHERE image_id=$id AND tier=96;")))
             throw new Exception("Tag migration changed the packed thumbnail receipt.");
 
+        // Native metadata may be missing while a valid catalog tag remains.
+        // Subsequent independent tag actions must not lose that assignment.
+        var tags = new ImageTagRepository(db);
+        if (tags.QueueTagEdit(new[]{id}, "additional-tag", false)!=1)
+            throw new Exception("Could not stage an independent tag.");
+        using (var writer = new ExifToolKeywordWriter.Session())
+        {
+            tags.ApplyPendingImageEdits(id,tags.PendingEditsForImage(id),writer,CancellationToken.None);
+            if (!writer.Read(path).ToHashSet(StringComparer.OrdinalIgnoreCase)
+                .SetEquals(new[]{"catalog-only-tag","additional-tag"}))
+                throw new Exception("Tag synchronization lost a pre-existing catalog tag.");
+        }
+        Sql("UPDATE image_tags SET keywords=keywords || char(10) || 'unwritten-tag' WHERE image_id=$id;");
+        tags.QueueTagEdit(new[]{id}, "discard-this", false);
+        if (!tags.DiscardPendingImageEdits(id,CancellationToken.None) ||
+            !(tags.GetKeywords(id) ?? "").Split('\n').ToHashSet(StringComparer.OrdinalIgnoreCase)
+                .SetEquals(new[]{"catalog-only-tag","additional-tag","unwritten-tag"}))
+            throw new Exception("Discard removed an unrelated tag.");
+
         // Explicit removal is still respected, even by a later backfill.
         Sql("UPDATE image_tags SET keywords='' WHERE image_id=$id;");
         new ImageTagRepository(db).IndexMissing(CancellationToken.None);
