@@ -91,20 +91,9 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
                 image_id INTEGER PRIMARY KEY REFERENCES images(id) ON DELETE CASCADE,
                 old_hash BLOB NOT NULL,new_hash BLOB NOT NULL);
             DROP TRIGGER IF EXISTS face_mark_content_change;
-            CREATE TRIGGER face_mark_content_change
-            AFTER UPDATE OF content_sha256, width, height, import_error ON images
-            WHEN ((OLD.content_sha256 IS NOT NEW.content_sha256 AND NOT EXISTS(
-                  SELECT 1 FROM metadata_hash_transition h WHERE h.image_id=NEW.id
-                    AND h.old_hash=OLD.content_sha256 AND h.new_hash=NEW.content_sha256)) OR
-                  OLD.width IS NOT NEW.width OR OLD.height IS NOT NEW.height OR
-                  OLD.import_error IS NOT NEW.import_error OR
-                  (NEW.content_sha256 IS NULL AND
-                   (OLD.file_size IS NOT NEW.file_size OR OLD.modified_utc_ticks IS NOT NEW.modified_utc_ticks)))
-              AND EXISTS(SELECT 1 FROM face_analysis WHERE image_id=NEW.id)
-            BEGIN
-                INSERT INTO face_reanalysis(image_id,revision) VALUES(NEW.id,1)
-                ON CONFLICT(image_id) DO UPDATE SET revision=revision+1;
-            END;
+            -- Recognition is manual. Historical invalidation receipts were
+            -- produced by the retired automatic content-change trigger.
+            DELETE FROM face_reanalysis;
             CREATE TABLE IF NOT EXISTS face_observations (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 image_id INTEGER NOT NULL REFERENCES face_analysis(image_id) ON DELETE CASCADE,
