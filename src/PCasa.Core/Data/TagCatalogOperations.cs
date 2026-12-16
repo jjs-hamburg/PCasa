@@ -234,20 +234,22 @@ public class TagCatalogOperations
         var before = new FileInfo(path);
         var oldSize = before.Length;
         var oldTicks = before.LastWriteTimeUtc.Ticks;
-        // Read the authoritative tags from the shared source using the SAME
-        // ExifTool session that performs the write. SQLite may be stale if
-        // another computer edited the image since our last catalog scan.
+        // Read the native tags using the same session that performs the
+        // write, without treating missing native metadata as tag removal.
         using var ownedWriter = writer is null ? new ExifToolKeywordWriter.Session() : null;
         var session = writer ?? ownedWriter!;
-        var original = session.Read(path, cancellationToken)
+        var native = session.Read(path, cancellationToken)
             .Where(value => !string.IsNullOrWhiteSpace(value))
             .Select(value => value.Trim())
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var original = native.Concat((GetKeywords(imageId) ?? "").Split(['\n','\r'],
+                StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
             .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-        var changed = remove
-            ? original.RemoveAll(value => value.Equals(tag, StringComparison.OrdinalIgnoreCase)) > 0
-            : !original.Contains(tag, StringComparer.OrdinalIgnoreCase);
-        if (!changed) return;
-        if (!remove) original.Add(tag);
+        if (remove)
+            original.RemoveAll(value => value.Equals(tag, StringComparison.OrdinalIgnoreCase));
+        else if (!original.Contains(tag, StringComparer.OrdinalIgnoreCase))
+            original.Add(tag);
+        if (native.SetEquals(original)) return;
         cancellationToken.ThrowIfCancellationRequested();
         using var ownMutation = OriginalFileMutationReceipts.Begin(path);
         session.CaptureMetadataHash=true;
