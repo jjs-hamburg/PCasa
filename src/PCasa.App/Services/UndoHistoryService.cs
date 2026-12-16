@@ -284,11 +284,11 @@ public sealed class UndoHistoryService
             try
             {
                 File.Copy(version.SnapshotPath,temp);
-                // Only JPEG is guaranteed to support the historical
-                // ExifTool current-GPS/keyword merge. Other formats restore
-                // their archived complete original byte state unchanged.
-                if (Path.GetExtension(path).ToLowerInvariant() is ".jpg" or ".jpeg")
-                    PreserveCurrentGpsAndTags(path,temp,token);
+                // Undo restores image pixels, not newer annotation edits.
+                // Compare native metadata before attempting a format-specific
+                // write; metadata-free formats need no ExifTool mutation.
+                PreserveCurrentGpsAndTags(path,temp,token);
+                ExifDateMetadata.Preserve(path,temp,token);
                 token.ThrowIfCancellationRequested();
                 beforePublish?.Invoke(temp);
                 token.ThrowIfCancellationRequested();
@@ -301,6 +301,22 @@ public sealed class UndoHistoryService
     private static void PreserveCurrentGpsAndTags(
         string source, string restoredCopy, CancellationToken token)
     {
+        using var keywords = new ExifToolKeywordWriter.Session();
+        using var exif = new ImageExifReader();
+        var current = keywords.ReadSnapshot(source, token);
+        var archived = keywords.ReadSnapshot(restoredCopy, token);
+        var currentExif = exif.Read(source, token);
+        var archivedExif = exif.Read(restoredCopy, token);
+        static bool SameKeywords(ExifToolKeywordWriter.Session.KeywordSnapshot a,
+            ExifToolKeywordWriter.Session.KeywordSnapshot b)
+            => a.Xmp.SequenceEqual(b.Xmp) && a.Iptc.SequenceEqual(b.Iptc);
+        static bool SameGps(ImageExifData a, ImageExifData b)
+            => a.GpsLatitude == b.GpsLatitude && a.GpsLongitude == b.GpsLongitude &&
+               a.GpsAltitude == b.GpsAltitude;
+        if (Path.GetExtension(source).ToLowerInvariant() is not (".jpg" or ".jpeg") &&
+            SameKeywords(current, archived) && SameGps(currentExif, archivedExif))
+            return;
+
         var exifTool = Environment.GetEnvironmentVariable("PCASA_EXIFTOOL_PATH");
         if (string.IsNullOrWhiteSpace(exifTool))
             exifTool = Path.Combine(AppContext.BaseDirectory,"exiftool","exiftool.exe");
@@ -314,9 +330,11 @@ public sealed class UndoHistoryService
         };
         // Clear archived GPS/keywords before copying the CURRENT values.
         foreach (var arg in new[] { "-overwrite_original", "-P",
-                     "-GPS:all=", "-IPTC:Keywords=", "-XMP:Subject=",
+                     "-GPS:all=", "-XMP-exif:GPSLatitude=", "-XMP-exif:GPSLongitude=",
+                     "-IPTC:Keywords=", "-XMP:Subject=",
                      "-XMP:HierarchicalSubject=", "-TagsFromFile", source,
-                     "-GPS:all", "-IPTC:Keywords", "-XMP:Subject",
+                     "-GPS:all", "-XMP-exif:GPSLatitude", "-XMP-exif:GPSLongitude",
+                     "-IPTC:Keywords", "-XMP:Subject",
                      "-XMP:HierarchicalSubject", restoredCopy })
             start.ArgumentList.Add(arg);
         using var child = ExifToolProcessRegistry.Start(start);
@@ -327,7 +345,19 @@ public sealed class UndoHistoryService
                 try { if (!child.HasExited) child.Kill(entireProcessTree:true); }
                 catch (InvalidOperationException) { }
             });
-            if (!child.WaitForExit(120000) || child.ExitCode != 0)
+            var output = child.StandardOutput.ReadToEndAsync();
+            var errors = child.StandardError.ReadToEndAsync();
+            if (!child.WaitForExit(120000))
+            {
+                try { child.Kill(entireProcessTree:true); } catch (InvalidOperationException) { }
+                throw new IOException(UiLanguage.T("ExifTool konnte GPS und Tags nicht erhalten."));
+            }
+            token.ThrowIfCancellationRequested();
+            _ = output.GetAwaiter().GetResult();
+            _ = errors.GetAwaiter().GetResult();
+            if (child.ExitCode != 0 ||
+                !SameKeywords(current, keywords.ReadSnapshot(restoredCopy, token)) ||
+                !SameGps(currentExif, exif.Read(restoredCopy, token)))
                 throw new IOException(UiLanguage.T("ExifTool konnte GPS und Tags nicht erhalten."));
         }
         finally { ExifToolProcessRegistry.Retire(child); }
