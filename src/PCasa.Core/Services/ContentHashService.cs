@@ -81,10 +81,9 @@ internal static class ContentHashService
         }
         using var guard=db.CreateCommand();guard.Transaction=tx;
         guard.CommandText="""
-            INSERT INTO metadata_hash_transition(image_id,old_hash,new_hash)
-            SELECT id,$before,$after FROM images WHERE id=$id AND content_sha256=$before
-                AND file_size=$size AND modified_utc_ticks=$ticks
-            ON CONFLICT(image_id) DO UPDATE SET old_hash=excluded.old_hash,new_hash=excluded.new_hash;
+            UPDATE images SET content_sha256=$after
+            WHERE id=$id AND content_sha256=$before
+                AND file_size=$size AND modified_utc_ticks=$ticks;
             """;
         guard.Parameters.AddWithValue("$id",imageId);
         guard.Parameters.AddWithValue("$before",proof.Before);
@@ -108,11 +107,6 @@ internal static class ContentHashService
                 $"ImageId={imageId}; Reason={(indexed.StartsWith("Hash=NULL;",StringComparison.Ordinal)||indexed.StartsWith("Hash=;",StringComparison.Ordinal)?"MissingReference":"UnmatchedReference")}; Indexed=({indexed}); VerifiedBefore={Convert.ToHexString(proof.Before)}; VerifiedAfter={Convert.ToHexString(proof.After)}; Size={after.Length}; Modified={after.LastWriteTimeUtc.Ticks}; File={after.FullName}; Refused unproven transition.");
             return false;
         }
-        guard.CommandText="""
-            UPDATE images SET content_sha256=$after WHERE id=$id AND content_sha256=$before;
-            DELETE FROM metadata_hash_transition WHERE image_id=$id;
-            """;
-        guard.ExecuteNonQuery();
         return true;
     }
 

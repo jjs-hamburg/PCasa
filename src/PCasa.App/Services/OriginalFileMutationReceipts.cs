@@ -34,16 +34,6 @@ public static class OriginalFileMutationReceipts
 
     public sealed record MetadataHashProof(string Path,byte[] Before,byte[] After);
 
-    internal static byte[] HashFile(string path,CancellationToken token=default)
-        => ContentHashService.HashFile(path,token);
-
-    // Only a proven transition of the current catalog revision preserves
-    // pixel caches. Never bless a same-stamp external content change.
-    // Compatibility entry point; reference transitions belong to ContentHashService.
-    internal static bool RecordVerifiedHash(SqliteConnection db,SqliteTransaction tx,
-        long imageId,FileInfo after,MetadataHashProof? proof)
-        => ContentHashService.RecordVerifiedHash(db,tx,imageId,after,proof);
-
     public static void RecordConfirmed(SqliteConnection db, SqliteTransaction tx,
         long imageId, FileInfo after)
     {

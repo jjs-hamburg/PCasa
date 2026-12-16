@@ -98,14 +98,10 @@ public partial class MainWindow
     private async Task<bool> ResumeAutomaticScanAsync(string key)
     {
         if (!TryInitialTaskId(key, out var folderId)) return false;
-        var restored = await _scheduler.RunAsync(
-            $"taskmanager:first-import-resume:{Guid.NewGuid():N}",
-            SchedulerPriority.UserAction,
-            token =>
-            {
-                token.ThrowIfCancellationRequested();
-                return _folderRepository.SetPendingFirstImportPaused(folderId, false);
-            }, workKind: SchedulerWorkKind.CatalogRead);
+        // Resume, like pause, commits a control-plane decision through
+        // the existing manual write gate, not a catalog-read recipe.
+        var restored = await Task.Run(() =>
+            _folderRepository.SetPendingFirstImportPaused(folderId, false));
         if (restored)
         {
             _initialScanAttempted.Remove(folderId);

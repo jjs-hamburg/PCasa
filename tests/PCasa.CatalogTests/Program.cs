@@ -9985,6 +9985,53 @@ internal static class Program
         var created = File.GetCreationTimeUtc(path);
         var (db, root, scanner) = sandbox.Prepare();
         scanner.Scan(root);
+        const string pendingKey="hash-upgrade:pending";
+        new DurablePackageJournal(db).Put(pendingKey,"tag-edit-v2","{}",
+            SchedulerPriority.ManualAction,SchedulerWorkKind.Catalog);
+        // Recreate Alpha.191's transient table with its matching v25 ready
+        // marker, then test a falsely v26-stamped catalog missing a table.
+        foreach(var marker in new[]{"catalog-schema-ready-v25:","catalog-schema-ready-v26:"})
+        {
+            using(var legacy=db.OpenConnection())using(var cmd=legacy.CreateCommand())
+            {
+                cmd.CommandText="""
+                    CREATE TABLE metadata_hash_transition(
+                        image_id INTEGER PRIMARY KEY REFERENCES images(id) ON DELETE CASCADE,
+                        old_hash BLOB NOT NULL,new_hash BLOB NOT NULL);
+                    """;
+                cmd.ExecuteNonQuery();
+                if(marker.EndsWith("v26:",StringComparison.Ordinal))
+                {
+                    cmd.CommandText="DROP TABLE metadata_hash_verification;";
+                    cmd.ExecuteNonQuery();
+                }
+                cmd.CommandText="PRAGMA schema_version;";
+                var cookie=Convert.ToInt64(cmd.ExecuteScalar());
+                cmd.CommandText="INSERT OR REPLACE INTO catalog_migrations(migration_key) VALUES($key);";
+                cmd.Parameters.AddWithValue("$key",marker+cookie);
+                cmd.ExecuteNonQuery();
+            }
+            db=new LocalDatabase(db.DatabasePath);
+            db.Initialize();
+            db.Initialize();
+            using(var verified=db.OpenConnection())using(var cmd=verified.CreateCommand())
+            {
+                cmd.CommandText="""
+                    SELECT COUNT(*) FROM sqlite_master WHERE type='table'
+                        AND name='metadata_hash_transition';
+                    """;
+                if(Convert.ToInt32(cmd.ExecuteScalar())!=0)
+                    throw new Exception("Retired hash transition table survived upgrade.");
+                cmd.CommandText="SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='metadata_hash_verification';";
+                if(Convert.ToInt32(cmd.ExecuteScalar())!=1)
+                    throw new Exception("Required hash verification table missing after upgrade.");
+            }
+            Require(db,2);
+            if(!new DurablePackageJournal(db).Pending().Any(row=>row.Key==pendingKey))
+                throw new Exception("Hash transition migration lost a durable job.");
+        }
+        // Real metadata publication and invalid-proof cases below exercise
+        // the new revision guard on the upgraded catalog.
         using var conn = db.OpenConnection();
         (long Id, string Thumb, string? Date, long Size) Read(string file)
         {
@@ -10038,7 +10085,7 @@ internal static class Program
         // after a verified metadata-only write with matching file stamps.
         using(var verify=db.OpenConnection())using(var tx=verify.BeginTransaction())
         {
-            if(OriginalFileMutationReceipts.RecordVerifiedHash(verify,tx,before.Id,new FileInfo(path),
+            if(ContentHashService.RecordVerifiedHash(verify,tx,before.Id,new FileInfo(path),
                 new OriginalFileMutationReceipts.MetadataHashProof(path,new byte[32],bytes)))
                 throw new Exception("Unproven metadata hash transition was accepted.");
             OriginalFileMutationReceipts.RecordConfirmed(verify,tx,before.Id,new FileInfo(path));
@@ -10059,7 +10106,7 @@ internal static class Program
         // advance a previously verified reference. Reconcile this one image.
         using(var verify=db.OpenConnection())using(var tx=verify.BeginTransaction())
         {
-            if(OriginalFileMutationReceipts.RecordVerifiedHash(verify,tx,before.Id,new FileInfo(path),null))
+            if(ContentHashService.RecordVerifiedHash(verify,tx,before.Id,new FileInfo(path),null))
                 throw new Exception("Missing hash proof was accepted.");
             tx.Commit();
         }
@@ -10075,7 +10122,7 @@ internal static class Program
             using var clear=verify.CreateCommand();clear.Transaction=tx;
             clear.CommandText="UPDATE images SET content_sha256=NULL WHERE id=$id";
             clear.Parameters.AddWithValue("$id",before.Id);clear.ExecuteNonQuery();
-            if(OriginalFileMutationReceipts.RecordVerifiedHash(verify,tx,before.Id,new FileInfo(path),
+            if(ContentHashService.RecordVerifiedHash(verify,tx,before.Id,new FileInfo(path),
                 new OriginalFileMutationReceipts.MetadataHashProof(path,bytes,bytes)))
                 throw new Exception("Missing historical baseline was guessed.");
             tx.Commit();

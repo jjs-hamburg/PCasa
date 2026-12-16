@@ -255,3 +255,9 @@ Jobbezogener Abbruch stellt ausschließlich die noch eigenen Vormerkungen aus ih
 - Vollständige Datei-Hashes in Galerie-Rotation und internem Editor verwenden `ContentHashService.HashFile` mit bestehendem Abbruchtoken. Relative Rotation, Kandidat-/Zielnachweis und vollständige Staging-Leseprüfung bleiben erhalten. Keine Änderung an Pixelprüfsummen.
 
 CI- und Praxistest ausstehend; keine Stufenfreigabe.
+
+### S1-03/S1-05 – Hashbeleg und Auftragsannahme
+
+Die Quellbauminventur umfasst 284 abgerufene C#-Produktionsdateien (38 gegenüber Alpha.186 geänderte Dateien). Alle produktiven Aufrufer der dauerhaften Auftragsannahme verwenden `AdmitDurable*Async`, `AdmitOrPromoteManualScanAsync` oder die beiden vorbereiteten Face-Annahmen. Synchron wartende Kompatibilitätsadapter werden ausschließlich in Regressionstests benutzt. Erstimport-Fortsetzen verwendet wie Pausieren die vorhandene manuelle SQLite-Schreibzulassung im Worker, ohne einen Schreibzugriff als CatalogRead-Auftrag einzureihen.
+
+Die obsolete `metadata_hash_transition` war ein ausschließlich transaktionslokaler Beleg für den entfernten Gesichtstrigger (Einfügen und Löschen in derselben Transaktion). Die verifizierte Hash-Publikation nutzt jetzt unmittelbar dieselbe atomare Bedingung auf bisherigem Hash und Dateistempeln; Nachprüfung bei fehlender/abweichender Referenz bleibt unverändert. Keine zweite Implementierung in OriginalFileMutationReceipts. Schema v26 entfernt ausschließlich die obsolete Übergangstabelle, weist falsch gestempelte Kataloge mit altem Trigger/Tabelle oder fehlender erforderlicher Tabelle zurück. Regression im Datums-Metadatentest simuliert passend gestempeltes v25 und fehlerhaft gestempeltes v26, wiederholte Initialisierung und dauerhaften Job, führt anschließend die echte Metadatenpublikation und Hash-Negativtests aus. Windows-CI/Praxistest offen. Die weiter verwendeten historischen Gesichtsschema-/Policy-Pfade sind separat zu prüfen.

@@ -291,7 +291,7 @@ public partial class MainWindow
         cmd.Parameters.AddWithValue("$old",request.SourceWriteUtc.Ticks);
         cmd.Parameters.AddWithValue("$before",proof.Before);
         if(cmd.ExecuteNonQuery()!=1||
-            !OriginalFileMutationReceipts.RecordVerifiedHash(db,tx,request.ImageId,after,proof))return false;
+            !ContentHashService.RecordVerifiedHash(db,tx,request.ImageId,after,proof))return false;
         cmd.CommandText="""
             UPDATE thumbnail_entries SET source_modified_utc_ticks=$ticks
             WHERE image_id=$id AND source_modified_utc_ticks=$old;

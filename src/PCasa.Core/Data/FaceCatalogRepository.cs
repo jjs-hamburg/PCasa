@@ -86,11 +86,10 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
             CREATE TABLE IF NOT EXISTS face_reanalysis (
                 image_id INTEGER PRIMARY KEY REFERENCES face_analysis(image_id) ON DELETE CASCADE,
                 revision INTEGER NOT NULL DEFAULT 1);
-            -- Verified metadata transitions are scoped to one transaction.
-            CREATE TABLE IF NOT EXISTS metadata_hash_transition(
-                image_id INTEGER PRIMARY KEY REFERENCES images(id) ON DELETE CASCADE,
-                old_hash BLOB NOT NULL,new_hash BLOB NOT NULL);
             DROP TRIGGER IF EXISTS face_mark_content_change;
+            -- Only the retired trigger used these transaction-local proofs.
+            -- The hash guard now updates the image revision directly.
+            DROP TABLE IF EXISTS metadata_hash_transition;
             -- Recognition is manual. Historical invalidation receipts were
             -- produced by the retired automatic content-change trigger.
             DELETE FROM face_reanalysis;
