@@ -269,32 +269,52 @@ public static class PanoramaTransaction
 
     internal static string? FindResult(PanoramaSession session, bool verifyInputs)
     {
-        if (!Directory.Exists(session.Directory)) return null;
+        var results = FindPanoramaResults(session, verifyInputs);
+        // A follow-up edits one existing panorama, not a new panorama batch.
+        if (results.Length > 1)
+            throw new InvalidDataException(
+                "Mehrere Panoramaergebnisse gefunden; keine automatische Zuordnung möglich.");
+        return results.Length == 1 ? results[0] : null;
+    }
+
+    public static string[] FindPanoramaResults(PanoramaSession session, bool verifyInputs = true)
+    {
+        if (!Directory.Exists(session.Directory)) return [];
         var inputs = session.Inputs.ToHashSet(StringComparer.OrdinalIgnoreCase);
         var exports = Directory.EnumerateFiles(session.Directory)
             .Where(path => !inputs.Contains(path) &&
                 EditableImageFormats.SupportsExternalResult(path) &&
                 new FileInfo(path).Length > 0)
+            .OrderBy(path => path, StringComparer.OrdinalIgnoreCase)
             .ToArray();
-        if (exports.Length > 1)
-            throw new InvalidDataException(
-                "Mehrere Panoramaergebnisse gefunden; keine automatische Zuordnung möglich.");
-        if (exports.Length == 1) return exports[0];
+        if (exports.Length > 0) return exports;
 
-        // An unchanged copy of every source is expected after Begin().
         // Only a hash difference makes a same-name overwritten input valid.
-        if (!verifyInputs) return null;
-        var changedInputs = Enumerable.Range(0, session.Inputs.Length)
+        if (!verifyInputs) return [];
+        return Enumerable.Range(0, session.Inputs.Length)
             .Where(index =>
                 File.Exists(session.Inputs[index]) &&
                 EditableImageFormats.SupportsExternalResult(session.Inputs[index]) &&
                 InputWasModified(session, index))
+            .Select(index => session.Inputs[index]).ToArray();
+    }
+
+    // Preserve the external editor's name. Only remove an ordinal when
+    // the prefix is demonstrably one of PCasa's staged input names.
+    public static string ResultStem(PanoramaSession session, string resultPath, int? sourceCount)
+    {
+        var stem = Path.GetFileNameWithoutExtension(resultPath);
+        var matches = session.Inputs.Select(Path.GetFileNameWithoutExtension)
+            .Where(input => input is not null && input.Length > 5 &&
+                input[4] == '-' && input.Take(4).All(char.IsDigit) &&
+                (stem.Equals(input, StringComparison.OrdinalIgnoreCase) ||
+                 new[] { "-", "_", " (", "." }.Any(separator =>
+                    stem.StartsWith(input + separator, StringComparison.OrdinalIgnoreCase))))
             .ToArray();
-        if (changedInputs.Length > 1)
-            throw new InvalidDataException(
-                "Mehrere geänderte Panorama-Arbeitsdateien; Ergebnis nicht eindeutig.");
-        return changedInputs.Length == 1
-            ? session.Inputs[changedInputs[0]] : null;
+        if (matches.Length == 1) stem = stem[5..];
+        if (stem.EndsWith("-Panorama", StringComparison.OrdinalIgnoreCase))
+            stem = stem[..^"-Panorama".Length];
+        return stem + (sourceCount is int count ? "-" + count + "px" : "") + "-Panorama";
     }
 
     private static bool InputWasModified(PanoramaSession session, int index)
