@@ -344,9 +344,14 @@ public static class PanoramaTransaction
                 (EditableImageFormats.SupportsExternalResult(path) ||
                  (!rawDevelopment && RawImageSource.IsRawPath(path))) &&
                 new FileInfo(path).Length > 0)
-            .Select(path => new ExternalBatchOutput(MatchSourceIndex(session, path), path))
+            .Select(path => new ExternalBatchOutput(
+                rawDevelopment ? FindSourceIndex(session, path) : MatchSourceIndex(session, path), path))
+            .Where(output => output.SourceIndex >= 0)
             .ToList();
 
+        // Unmapped RAW exports cannot hold up independently attributable
+        // results. They remain in the exchange directory; session retirement
+        // uses the existing late-output recovery path for unclaimed files.
         if (rawDevelopment) return exports.ToArray(); // Never import altered RAW inputs.
         for (var index = 0; index < session.Inputs.Length; index++)
         {
@@ -361,6 +366,15 @@ public static class PanoramaTransaction
     }
 
     public static int MatchSourceIndex(PanoramaSession session, string result)
+    {
+        var index = FindSourceIndex(session, result);
+        if (index >= 0) return index;
+        throw new InvalidDataException(
+            "Das externe Ergebnis kann keinem eindeutigen Ausgangsbild zugeordnet werden: " +
+            Path.GetFileName(result));
+    }
+
+    private static int FindSourceIndex(PanoramaSession session, string result)
     {
         var stem = Path.GetFileNameWithoutExtension(result);
         static bool Match(string name, string expected) =>
@@ -386,9 +400,7 @@ public static class PanoramaTransaction
             .Where(i => Match(stem, Path.GetFileNameWithoutExtension(session.Sources[i])))
             .ToArray();
         if (originals.Length == 1) return originals[0];
-        throw new InvalidDataException(
-            "Das externe Ergebnis kann keinem eindeutigen Ausgangsbild zugeordnet werden: " +
-            Path.GetFileName(result));
+        return -1;
     }
 
     // Autopano Giga and other panorama editors export to a user-selected

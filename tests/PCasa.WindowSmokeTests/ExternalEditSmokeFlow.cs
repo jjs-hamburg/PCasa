@@ -580,7 +580,12 @@ internal static class ExternalEditSmokeFlow
                 var exportPaths=multiRaw.Inputs.Select(input=>Path.ChangeExtension(input,".jpg")).ToArray();
                 WriteJpeg(exportPaths[0],81);
                 WriteJpeg(exportPaths[1],82);
+                var unmapped = Path.Combine(multiRaw.Directory, "unrelated.jpg");
+                WriteJpeg(unmapped,84);
+                var unmappedBytes = File.ReadAllBytes(unmapped);
                 var partial=RawDevelopment.ReadStableOutputSnapshot(PanoramaTransaction.FindMultipleResults(multiRaw))!;
+                if (partial.Length != 2 || partial.Any(output => output.Path == unmapped))
+                    throw new Exception("An unmapped RAW export must not block or be attributed to a known source.");
                 using (var activeWriter = File.Open(exportPaths[1], FileMode.Open, FileAccess.ReadWrite, FileShare.None))
                 {
                     var all = PanoramaTransaction.FindMultipleResults(multiRaw);
@@ -615,6 +620,7 @@ internal static class ExternalEditSmokeFlow
                     System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Static)!;
                 var recovery=cleanup.Invoke(null,[multiRaw,partial,accepted,CancellationToken.None]) as string;
                 if(recovery is null||!File.ReadAllBytes(Path.Combine(recovery,Path.GetFileName(exportPaths[2]))).SequenceEqual(lateBytes)||
+                    !File.ReadAllBytes(Path.Combine(recovery,Path.GetFileName(unmapped))).SequenceEqual(unmappedBytes)||
                     fourRaw.Any(item=>!File.ReadAllBytes(item.Path).SequenceEqual(cameraBytes)))
                     throw new Exception("Late export or RAW original was lost during batch cleanup.");
             }
