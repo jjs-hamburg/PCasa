@@ -218,8 +218,10 @@ internal static class CropFlow
                     MaximumBytes = 1024L * 1024 * 1024
                 });
                 var archived = annotationUndo.CaptureBeforeSave(annotated, CancellationToken.None);
+                var editedAnnotation = Path.Combine(root, "restore-annotations-edited" + extension);
                 EditableImageFormats.Encode(new CroppedBitmap(bitmap,
-                    new Int32Rect(0, 0, 240, 160)), annotated);
+                    new Int32Rect(0, 0, 240, 160)), editedAnnotation);
+                File.Move(editedAnnotation, annotated, overwrite: true);
                 RunExif(exif, "-overwrite_original", "-XMP-dc:Subject=current-tag",
                     "-EXIF:DateTimeOriginal=2025:02:03 04:05:06", annotated);
                 Task.Run(() => annotationUndo.Restore(annotated, archived.Id,
