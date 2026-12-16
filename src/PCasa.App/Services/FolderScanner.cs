@@ -179,7 +179,7 @@ public sealed class FolderScanner
         CancellationToken cancellationToken = default,
         bool publishCatalogChange = true,
         bool forceExifRefresh = false, bool forceContentRefresh = false,
-        IImportExifReader? sharedExifReader = null)
+        IImportExifReader? sharedExifReader = null, bool imageEditPublication = false)
     {
         if (!IsSupportedImagePath(localFile) || !File.Exists(localFile))
             return new ScanResult(0, 0, 0, 0);
@@ -188,7 +188,7 @@ public sealed class FolderScanner
             progress, cancellationToken, localFile,
             publishCatalogChange: publishCatalogChange,
             forceExifRefresh: forceExifRefresh, forceContentRefresh: forceContentRefresh,
-            sharedExifReader:sharedExifReader);
+            sharedExifReader:sharedExifReader, imageEditPublication:imageEditPublication);
     }
 
     private ScanResult ScanDirectoryLocked(
@@ -206,7 +206,8 @@ public sealed class FolderScanner
         bool preferFirstPass = false,
         bool catalogOwnedProgress = false,
         bool retryFailedFiles = false, bool forceContentRefresh = false,
-        bool prioritizeImportFrontier = false,IImportExifReader? sharedExifReader=null)
+        bool prioritizeImportFrontier = false,IImportExifReader? sharedExifReader=null,
+        bool imageEditPublication = false)
     {
         var scanRoot = CatalogPathPolicy.NormalizeSeparators(Path.GetFullPath(localDirectory));
         EnsureInsideMonitoredFolder(folder, scanRoot);
@@ -811,11 +812,11 @@ public sealed class FolderScanner
                             canonicalPath + "|sha256:" + Convert.ToHexString(fingerprint);
                         FaceInferenceResult? faceResult = null;
                         byte[]? verifiedFacePixels=null;
-                        bool existingFaces=existing is not null&&_thumbnailCache is IFaceImportMedia&&
+                        bool existingFaces=!imageEditPublication&&existing is not null&&_thumbnailCache is IFaceImportMedia&&
                             scanSession.HasFaceAnalysis(canonicalPath);
                         // First import may infer; existing images only compare
                         // their previous RGB input, never replace decisions here.
-                        var shareFacePixels = (existingFaces||(existing is null&&
+                        var shareFacePixels = !imageEditPublication && (existingFaces||(existing is null&&
                             facePolicy?.IsEnabled(photoFolderLocalPath)==true)) &&
                             _thumbnailCache is IFaceImportMedia &&
                             (extension.Equals(".jpg",StringComparison.OrdinalIgnoreCase) ||
@@ -877,7 +878,11 @@ public sealed class FolderScanner
                         tierMs = (imageClock?.ElapsedMilliseconds ?? 0) - imageStage;
                         imageStage += tierMs;
                         decodeIdentity = null;
-                        var keywords = _thumbnailCache.ReadKeywords(mediaPath);
+                        var preserveAnnotations = imageEditPublication && existing is not null;
+                        var retainCurrentTags = preserveAnnotations || (existing is not null &&
+                            fingerprint is not null &&
+                            scanSession.HasCurrentTagContent(canonicalPath, fingerprint, modifiedUtcTicks));
+                        var keywords = retainCurrentTags ? null : _thumbnailCache.ReadKeywords(mediaPath);
                         var exif = exifReader.Read(mediaPath, cancellationToken);
                         if (staged is not null)
                             exif = ImageExifReader.RebindSnapshotSource(exif, mediaPath, localPath);
@@ -902,7 +907,7 @@ public sealed class FolderScanner
                                 folder.Id, photoFolderId, localPath, canonicalPath,
                                 file.Name, extension.ToLowerInvariant(), fileLength,
                                 modifiedUtcTicks, thumbnail.Width, thumbnail.Height,
-                                thumbnail.Path, createdUtcTicks), fingerprint, derivationMove);
+                                thumbnail.Path, createdUtcTicks), fingerprint, derivationMove, preserveAnnotations);
                             if(verifiedFacePixels is not null)
                                 scanSession.PreserveIdenticalFacePixels(canonicalPath,verifiedFacePixels);
                             scanSession.SaveExif(canonicalPath, modifiedUtcTicks, fileLength, exif);
@@ -989,7 +994,7 @@ public sealed class FolderScanner
                     if (folder.IsNetwork && ex is IOException && (SourceAvailabilityGate.IsTransientNetworkError(ex) || !Directory.Exists(folder.LocalPath)))
                         throw new IOException("Network source interrupted: " + folder.LocalPath, ex);
                     failed++;
-                    if (decodeIdentity is { } identity && _thumbnailCache.IsDecodeFailure(ex))
+                    if (!imageEditPublication && decodeIdentity is { } identity && _thumbnailCache.IsDecodeFailure(ex))
                     {
                         using var sourceLock = SourceFileLocks.Enter(localPath, cancellationToken);
                         // Verify access and the same file identity again. A

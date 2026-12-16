@@ -865,10 +865,26 @@ public sealed class CatalogScanSession : IDisposable
         => Upsert(image,fingerprint,null);
 
     internal void Upsert(CatalogImageData image, byte[]? fingerprint,
-        MediaDerivationRepository.MoveCandidate? derivationMove)
+        MediaDerivationRepository.MoveCandidate? derivationMove, bool preserveAnnotations = false)
     {
         ThrowIfDisposed();
         EnsureTransaction();
+
+        // A known PCasa image edit is not a new identity. Keep the exact
+        // existing analysis revision (including an already pending analysis).
+        // The generic content-change trigger still handles external changes.
+        long? previousReanalysis = null;
+        if (preserveAnnotations)
+        {
+            using var state = _connection.CreateCommand();
+            state.Transaction = _transaction;
+            state.CommandText = """
+                SELECT r.revision FROM face_reanalysis r JOIN images i ON i.id=r.image_id
+                WHERE i.canonical_path=$path;
+                """;
+            state.Parameters.AddWithValue("$path", image.CanonicalPath);
+            previousReanalysis = state.ExecuteScalar() as long?;
+        }
 
         _upsert.Parameters["$folderId"].Value = image.FolderId;
         _upsert.Parameters["$photoFolderId"].Value = image.PhotoFolderId;
@@ -889,6 +905,28 @@ public sealed class CatalogScanSession : IDisposable
             (object?)image.ImportError ?? DBNull.Value;
         _upsert.Parameters["$contentSha256"].Value = (object?)fingerprint ?? DBNull.Value;
         _upsert.ExecuteNonQuery();
+        if (preserveAnnotations)
+        {
+            using var annotations = _connection.CreateCommand();
+            annotations.Transaction = _transaction;
+            annotations.Parameters.AddWithValue("$path", image.CanonicalPath);
+            annotations.CommandText = previousReanalysis is null
+                ? "DELETE FROM face_reanalysis WHERE image_id IN (SELECT id FROM images WHERE canonical_path=$path);"
+                : "UPDATE face_reanalysis SET revision=$revision WHERE image_id IN (SELECT id FROM images WHERE canonical_path=$path);";
+            if (previousReanalysis is long revision)
+                annotations.Parameters.AddWithValue("$revision", revision);
+            annotations.ExecuteNonQuery();
+            // The tag index still describes the same image. Advance only its
+            // source stamp; never replace the keywords or pending tag intents.
+            annotations.Parameters.Clear();
+            annotations.CommandText = """
+                UPDATE image_tags SET source_modified_utc_ticks=$ticks
+                WHERE image_id IN (SELECT id FROM images WHERE canonical_path=$path);
+                """;
+            annotations.Parameters.AddWithValue("$path", image.CanonicalPath);
+            annotations.Parameters.AddWithValue("$ticks", image.ModifiedUtcTicks);
+            annotations.ExecuteNonQuery();
+        }
         if (derivationMove is not null && fingerprint is {Length:32})
             MediaDerivationRepository.RebindImportedMove(_connection,_transaction!,derivationMove,
                 image.CanonicalPath,fingerprint);
@@ -903,6 +941,21 @@ public sealed class CatalogScanSession : IDisposable
         RegisterWrite();
     }
 
+    internal bool HasCurrentTagContent(string canonicalPath, byte[] fingerprint, long ticks)
+    {
+        using var command = _connection.CreateCommand();
+        command.Transaction = _transaction;
+        command.CommandText = """
+            SELECT EXISTS(SELECT 1 FROM images i JOIN image_tags t ON t.image_id=i.id
+              WHERE i.canonical_path=$path AND i.content_sha256=$hash
+                AND t.source_modified_utc_ticks=$ticks);
+            """;
+        command.Parameters.AddWithValue("$path", canonicalPath);
+        command.Parameters.AddWithValue("$hash", fingerprint);
+        command.Parameters.AddWithValue("$ticks", ticks);
+        return Convert.ToInt32(command.ExecuteScalar()) != 0;
+    }
+
     public void SaveTags(string canonicalPath, long modifiedUtcTicks, string keywords)
     {
         ThrowIfDisposed();
@@ -913,9 +966,11 @@ public sealed class CatalogScanSession : IDisposable
             INSERT INTO image_tags(image_id, keywords, source_modified_utc_ticks)
             SELECT id, $keywords, $ticks FROM images
             WHERE canonical_path = $path AND modified_utc_ticks = $ticks
+              AND NOT EXISTS (SELECT 1 FROM pending_tag_edits p WHERE p.image_id=images.id)
             ON CONFLICT(image_id) DO UPDATE SET
                 keywords = excluded.keywords,
-                source_modified_utc_ticks = excluded.source_modified_utc_ticks;
+                source_modified_utc_ticks = excluded.source_modified_utc_ticks
+            WHERE NOT EXISTS (SELECT 1 FROM pending_tag_edits p WHERE p.image_id=image_tags.image_id);
             """;
         command.Parameters.AddWithValue("$path", canonicalPath);
         command.Parameters.AddWithValue("$keywords", keywords);
