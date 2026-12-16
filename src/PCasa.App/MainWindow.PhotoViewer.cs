@@ -1523,7 +1523,7 @@ public partial class MainWindow
                 return;
             }
             if(RejectFaceFileOperation("ViewerDelete"))return;
-            if (_externalEditReview is not null || _externalBatchReview is not null ||
+            if (_externalEditReview is not null || HasInteractiveExternalBatch ||
                 _cropSavePending || _photoEditSession?.HasChanges == true ||
                 _cropActive || _straightenActive ||
                 _advancedToneActive || _pendingAutomaticEdit is not null)

@@ -257,7 +257,7 @@ public partial class MainWindow
         { Interval = TimeSpan.FromSeconds(2) };
         _externalResultRetryTimer.Tick += async (_, _) =>
         {
-            if (IsActive && _panoramaSession is not null)
+            if (_panoramaSession is { } batch && (IsActive || RawDevelopment.IsSession(batch)))
                 await CheckExternalBatchReturnAsync(activation: false);
             else if (IsActive && _externalEditReview is { Ready: true, Busy: false, IsVideo: false } review &&
                 !_externalEditLaunchPending && !_externalReviewRefreshing &&
@@ -296,8 +296,8 @@ public partial class MainWindow
     private async Task StartExternalEditorAsync(long id, ExternalEditorProgram? editor)
     {
         if(RejectFaceFileOperation("ExternalEditor",id.ToString()))return;
-        if (_externalEditLaunchPending) return;
-        if (_externalBatchReview is not null)
+        if (_externalEditLaunchPending || _panoramaLaunchPending) return;
+        if (HasInteractiveExternalBatch)
         {
             if (editor is not null && CanStartPanoramaFollowup(id))
                 await StartPanoramaFollowupAsync(id, editor);
@@ -306,6 +306,9 @@ public partial class MainWindow
         _externalEditLaunchPending = true;
         try
         {
+            if (!await FinishRawSessionBeforeLaunchAsync())
+                throw new InvalidOperationException(UiLanguage.T(
+                    "Bitte die laufende externe Bearbeitung zuerst abschließen."));
             var previous = _externalEditReview;
             if (previous is { Ready: true, Busy: false, ResultPath: null })
             {

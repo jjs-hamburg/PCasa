@@ -280,7 +280,7 @@ public partial class MainWindow
         CropSaveCopyButton.Click += (_, _) => SaveEdits(asCopy: true);
         CropCancelButton.Click += (_, _) =>
         {
-            var external = _externalEditReview is not null || _externalBatchReview is not null;
+            var external = _externalEditReview is not null || HasInteractiveExternalBatch;
             CancelEditSession();
             if (!external) ClosePhotoViewer();
         };

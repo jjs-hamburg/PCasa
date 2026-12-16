@@ -39,7 +39,7 @@ public partial class MainWindow
     {
         if (!_viewerOpen || !_viewerHasOriginal || _cropSavePending || _externalEditLaunchPending || _viewerImageInfo is not { } info ||
             PhotoViewerImage.Source is not BitmapSource bitmap ||
-            (_externalBatchReview is not null && !CanEditPendingPanorama(info.Id)) ||
+            (HasInteractiveExternalBatch && !CanEditPendingPanorama(info.Id)) ||
             (_externalEditReview is not null &&
              !CanEditPendingExternalResult(info.Id)) ||
             _pendingEditImageIds.Contains(info.Id))
@@ -318,7 +318,7 @@ public partial class MainWindow
                 CropRedoButton.IsEnabled = cursorReady && _photoEditSession?.CanRedo == true;
             }
         }
-        if (_externalBatchReview is { } batch)
+        if (HasInteractiveExternalBatch && _externalBatchReview is { } batch)
         {
             // The exact SAME footer that decides a single external edit
             // decides a panorama or multi-image result. No auto-import.
@@ -346,8 +346,7 @@ public partial class MainWindow
             activeSequence.At(_viewerCurrentIndex).ImageId == pendingImage.Id)
             currentFile = EffectiveViewerEditPath(pendingImage.Id, currentFile);
         var editable = currentFile is not null && EditableImageFormats.Supports(currentFile);
-        var noExternalEdit = _externalEditReview is null &&
-            _externalBatchReview is null;
+        var noExternalEdit = _externalEditReview is null && !HasInteractiveExternalBatch;
         // The user must not have to decode low-contrast disabled icons.
         // Internal tools follow the same visibility rule as configured
         // external editors: if this format/session cannot use them, they
@@ -515,7 +514,7 @@ public partial class MainWindow
 
     private void CancelEditSession()
     {
-        if (_externalBatchReview is not null)
+        if (HasInteractiveExternalBatch)
         {
             _ = CompleteExternalBatchReviewAsync(ExternalEditDecision.Cancel);
             return;
@@ -573,9 +572,9 @@ public partial class MainWindow
     private async void SaveEdits(bool asCopy = false)
     {
         if(RejectFaceFileOperation(asCopy ? "SaveCopy" : "SaveEdits"))return;
-        if (_externalBatchReview is not null)
+        if (HasInteractiveExternalBatch && _externalBatchReview is { } batch)
         {
-            await CompleteExternalBatchReviewAsync(asCopy || _externalBatchReview.Session.IsPanorama
+            await CompleteExternalBatchReviewAsync(asCopy || batch.Session.IsPanorama
                 ? ExternalEditDecision.SaveCopy : ExternalEditDecision.Save);
             return;
         }

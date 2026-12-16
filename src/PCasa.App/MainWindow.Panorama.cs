@@ -11,7 +11,7 @@ public partial class MainWindow
 {
     private PanoramaSession? _panoramaSession;
     // Batch and panorama results use the same existing viewer footer as a
-    // single external edit. No second result dialog or automatic import.
+    // single external edit. RAW development publishes without a review dialog.
     private sealed class ExternalBatchReview(PanoramaSession session)
     {
         public PanoramaSession Session { get; } = session;
@@ -29,6 +29,9 @@ public partial class MainWindow
         public HashSet<BatchResultInput> SkippedRawOutputs { get; } = [];
     }
     private ExternalBatchReview? _externalBatchReview;
+    private Task? _rawReturnTask;
+    private bool HasInteractiveExternalBatch => _externalBatchReview is { } batch &&
+        !RawDevelopment.IsSession(batch.Session);
 
     // The catalog selection is only a routing anchor. Pending panorama
     // pixels, dimensions and format belong to the uncommitted output.
@@ -95,7 +98,7 @@ public partial class MainWindow
     private async Task CheckExternalBatchReturnAsync(bool activation)
     {
         if (_panoramaSession is not { } session || _panoramaImportRunning ||
-            _panoramaLaunchPending || _externalBatchReview is not { Busy: false } review ||
+            _panoramaLaunchPending || _externalEditLaunchPending || _externalBatchReview is not { Busy: false } review ||
             HasPendingExternalWrites()) return;
         try
         {
@@ -115,7 +118,17 @@ public partial class MainWindow
                     review.RawOfferFailed = false;
                     review.DeclinedCandidate = null;
                 }
-                if (!review.RawOfferFailed) await TryReturnMultipleResultsAsync(session, review);
+                if (!review.RawOfferFailed)
+                {
+                    if (RawDevelopment.IsSession(session))
+                    {
+                        var pending = TryReturnMultipleResultsAsync(session, review);
+                        _rawReturnTask = pending;
+                        try { await pending; }
+                        finally { if (ReferenceEquals(_rawReturnTask, pending)) _rawReturnTask = null; }
+                    }
+                    else await TryReturnMultipleResultsAsync(session, review);
+                }
             }
             else if (ExternalBatchEditorHasExited() && (activation || !review.RawOfferFailed))
             {
@@ -154,14 +167,15 @@ public partial class MainWindow
 
     private async Task TryReturnMultipleResultsAsync(PanoramaSession session, ExternalBatchReview review)
     {
-        if (!IsActive || !ReferenceEquals(_externalBatchReview, review)) return;
+        var raw = RawDevelopment.IsSession(session);
+        if ((!raw && !IsActive) || !ReferenceEquals(_externalBatchReview, review)) return;
         _panoramaImportRunning=true;
         ExternalEditDecision? decision=null;
         try
         {
             var current=await ReadBatchSnapshotAsync(session);
             if(!ReferenceEquals(_panoramaSession,session)||!ReferenceEquals(_externalBatchReview,review))return;
-            if(!IsActive||current is null)
+            if((!raw&&!IsActive)||current is null)
             {
                 review.RawCandidate=null;
                 return;
@@ -169,7 +183,7 @@ public partial class MainWindow
             bool stable=review.RawCandidate is { } previous && previous.SequenceEqual(current);
             review.RawCandidate=current;
             if(!stable)return;
-            if (RawDevelopment.IsSession(session))
+            if (raw)
             {
                 review.Outputs = current.Where(item => !review.SkippedRawOutputs.Contains(item))
                     .Select(item => new ExternalBatchOutput(item.SourceIndex, item.Path)).ToArray();
@@ -244,20 +258,56 @@ public partial class MainWindow
         finally{_panoramaImportRunning=false;_scheduler.NotifyTaskViewChanged();}
         if(decision is null||!ReferenceEquals(_panoramaSession,session))return;
         if(!await CompleteExternalBatchReviewAsync(decision.Value,
-            keepSessionOpen: RawDevelopment.IsSession(session))&&review.RawCandidate is not null)
+            keepSessionOpen: raw)&&review.RawCandidate is not null)
         {
             review.DeclinedCandidate=review.RawCandidate;
+            if (raw) review.RawOfferFailed = true;
             review.Outputs=[];
             UpdateEditControls();
         }
+    }
+
+    // Called at the common new external-job boundary, not on editor exit
+    // or viewer navigation. Flush completed exports before retiring the workspace.
+    private async Task<bool> FinishRawSessionBeforeLaunchAsync()
+    {
+        if (_externalBatchReview is not { } review || !RawDevelopment.IsSession(review.Session))
+            return true;
+        var session = review.Session;
+        if (_rawReturnTask is { } running) await running;
+        if (!ReferenceEquals(_externalBatchReview, review)) return _externalBatchReview is null;
+        if (_panoramaImportRunning || review.Busy || HasPendingExternalWrites()) return false;
+        // Observe again at the actual launch boundary, including exports
+        // produced since the last background observation.
+        review.RawOfferFailed = false;
+        await TryReturnMultipleResultsAsync(session, review);
+        if (review.RawOfferFailed || HasPendingExternalWrites()) return false;
+        await TryReturnMultipleResultsAsync(session, review);
+        if (review.RawOfferFailed || HasPendingExternalWrites()) return false;
+        var remaining = await ReadBatchSnapshotAsync(session);
+        if (remaining is null || remaining.Any(item => !review.SkippedRawOutputs.Contains(item)))
+            return false;
+        var retained = await Task.Run(() => PanoramaTransaction.CleanupAcceptedBatch(session,
+            remaining.Select(item => new RawOutputSnapshot(item.SourceIndex, item.Path,
+                item.Size, item.ModifiedUtc)).ToArray(),
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase), CancellationToken.None));
+        _externalBatchReview = null;
+        _panoramaSession = null;
+        ReleasePanoramaEditorProcess();
+        ResumeSchedulerAfterExternalEdit();
+        if (retained is not null)
+            PcasaDialog.Show(this, UiLanguage.Format("Weitere Ergebnisse wurden gesichert: {0}", retained),
+                UiLanguage.T("Externe Bearbeitung"), MessageBoxButton.OK, MessageBoxImage.Warning);
+        UpdateEditControls();
+        _scheduler.NotifyTaskViewChanged();
+        return true;
     }
 
     private async Task StartPanoramaAsync(
         long[] imageIds, ExternalEditorProgram program,
         bool isPanorama = true)
     {
-        if (_panoramaLaunchPending || _panoramaSession is not null ||
-            _externalEditReview is not null || _externalEditLaunchPending || HasPendingExternalWrites())
+        if (_panoramaLaunchPending || _externalEditReview is not null || _externalEditLaunchPending)
         {
             ShowFileActionError(new InvalidOperationException(
                 "Bitte zuerst die laufende externe Bearbeitung abschließen."));
@@ -267,6 +317,13 @@ public partial class MainWindow
         bool suspended = false;
         try
         {
+            if (!await FinishRawSessionBeforeLaunchAsync() || _panoramaSession is not null ||
+                HasPendingExternalWrites())
+            {
+                ShowFileActionError(new InvalidOperationException(
+                    "Bitte zuerst die laufende externe Bearbeitung abschließen."));
+                return;
+            }
             // Snapshot every selected identity in visible gallery order.
             var launchClock = Stopwatch.StartNew();
             var sources = await SelectedGalleryImagePathsAsync(imageIds,
@@ -341,6 +398,7 @@ public partial class MainWindow
                 StatusText.Text = UiLanguage.T(isPanorama
                     ? "Panorama erstellen" : "Mehrfachbearbeitung") + " · " +
                     program.Name;
+                if (rawDevelopment) ResumeSchedulerAfterExternalEdit();
             }
             catch
             {
@@ -990,7 +1048,12 @@ public partial class MainWindow
         {
             if (_shutdownStarted || Dispatcher.HasShutdownStarted) return false;
             PCasaDiagnostics.Write("ExternalBatch.Commit", ex);
-            PcasaDialog.Show(this, ex.Message, UiLanguage.T("Externe Bearbeitung"),
+            if (keepSessionOpen)
+            {
+                review.RawOfferFailed = true;
+                StatusText.Text = UiLanguage.T("Externe Bearbeitung: ") + ex.Message;
+            }
+            else PcasaDialog.Show(this, ex.Message, UiLanguage.T("Externe Bearbeitung"),
                 MessageBoxButton.OK, MessageBoxImage.Error);
             return false;
         }
