@@ -203,7 +203,7 @@ public partial class MainWindow
         if (_shutdownStarted || _shutdownReviewOpen) return;
         // A Save click may still be resolving its exact copy destination.
         // Do not close before that admission has reached the journal.
-        if (_cropSavePending)
+        if (_cropSavePending || _rawPublicationAdmissionPending)
         {
             _closeAfterEditAdmission = true;
             return;
@@ -229,7 +229,7 @@ public partial class MainWindow
         if(_shutdownStarted)return;
         // The dispatcher remained responsive while awaiting rotation. A
         // new Save/Tag/Date admission may have started during that wait.
-        if(_cropSavePending){_closeAfterEditAdmission=true;return;}
+        if(_cropSavePending||_rawPublicationAdmissionPending){_closeAfterEditAdmission=true;return;}
         if(_tagWriteActive){_closeAfterTagAdmission=true;return;}
         if(_infoDateAdmissionPending){_closeAfterInfoDateAdmission=true;return;}
 
@@ -245,11 +245,12 @@ public partial class MainWindow
              InfoDateModified.Text != ExifDateMetadata.DisplayDate(_infoDatesOriginal.ModifyDate));
         // A detached accepted external save must not suppress the warning
         // for an unrelated, newly opened editor draft.
-        bool acceptedExternalReview=acceptedExternal&&(_externalEditReview is not null||_externalBatchReview is not null);
+        bool acceptedExternalReview=acceptedExternal&&(_externalEditReview is not null||HasInteractiveExternalBatch);
         bool unsavedImage=_viewerOpen&&!acceptedImageEdit&&!acceptedExternalReview&&
             (_photoEditSession?.HasChanges==true||GetPendingLiveEditStep() is not null);
         bool unsavedExternal=!acceptedExternal&&
-            (_externalEditReview?.ResultPath is not null||_externalBatchReview is {Outputs.Length:>0});
+            (_externalEditReview?.ResultPath is not null||
+             HasInteractiveExternalBatch&&_externalBatchReview is {Outputs.Length:>0});
         if(unsavedTags||unsavedDates||unsavedImage||unsavedExternal)
         {
             PCasaDiagnostics.WriteMessage("Shutdown.UnsavedDraft",

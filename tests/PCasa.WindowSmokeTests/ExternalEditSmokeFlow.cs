@@ -787,7 +787,7 @@ internal static class ExternalEditSmokeFlow
                 if (panoramaResults.Length != 2 || !panoramaResults.Contains(output) ||
                     !panoramaResults.Contains(competing) ||
                     PanoramaTransaction.ResultStem(panorama, output, null) != "arbitrary-output-Panorama" ||
-                    PanoramaTransaction.ResultStem(panorama, competing, null) != "second-panorama-Panorama" ||
+                    PanoramaTransaction.ResultStem(panorama, competing, null) != "second-Panorama" ||
                     PanoramaTransaction.CanEditSinglePanorama(panorama,
                         panoramaResults.Select(path => new ExternalBatchOutput(0, path)).ToArray()))
                     throw new Exception("Multiple panorama results must retain independent names and unknown source counts.");

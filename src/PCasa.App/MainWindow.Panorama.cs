@@ -30,6 +30,7 @@ public partial class MainWindow
     }
     private ExternalBatchReview? _externalBatchReview;
     private Task? _rawReturnTask;
+    private bool _rawPublicationAdmissionPending;
     private bool HasInteractiveExternalBatch => _externalBatchReview is { } batch &&
         !RawDevelopment.IsSession(batch.Session);
 
@@ -68,7 +69,8 @@ public partial class MainWindow
         var session=review.Session;
         var ready=review.Outputs.Length>0&&review.Followup is null;
         return new SchedulerTaskViewItem("external:batch-session:"+session.Id.ToString("N"),
-            UiLanguage.T(session.IsPanorama?"Panorama erstellen":"Mehrfachbearbeitung"),
+            UiLanguage.T(session.IsPanorama?"Panorama erstellen":
+                RawDevelopment.IsSession(session)?"RAW-Entwicklung":"Mehrfachbearbeitung"),
             Path.GetDirectoryName(session.Sources[0])??session.Directory,
             UiLanguage.T(ready?"Ergebnis bereit":"Warte auf Ergebnis oder Entscheidung"),
             _panoramaImportRunning?"Läuft":"Wartet",null,(int)SchedulerPriority.ManualAction,
@@ -253,26 +255,24 @@ public partial class MainWindow
                         if(!await BatchSnapshotStillCurrentAsync(review))return;
                     }
                     review.Outputs=current.Select(item=>new ExternalBatchOutput(item.SourceIndex,item.Path)).ToArray();
+                    // Ordinary batches never open the single-photo editor.
+                    // Retain the existing Save / Save Copy semantics.
+                    var canSave=PanoramaTransaction.CanSaveMultiple(session,review.Outputs);
+                    var captions=new Dictionary<MessageBoxResult,string>
                     {
-                        // Ordinary batches never open the single-photo editor.
-                        // Retain the existing Save / Save Copy semantics.
-                        var canSave=PanoramaTransaction.CanSaveMultiple(session,review.Outputs);
-                        var captions=new Dictionary<MessageBoxResult,string>
-                        {
-                            [MessageBoxResult.Yes]=UiLanguage.T(canSave?"Speichern":"Als Kopie speichern"),
-                            [MessageBoxResult.No]=UiLanguage.T(canSave?"Als Kopie speichern":"Abbrechen"),
-                            [MessageBoxResult.Cancel]=UiLanguage.T("Abbrechen")
-                        };
-                        var choice=PcasaDialog.Show(this,UiLanguage.Format("{0} Ergebnisse übernehmen?",current.Length),
-                            UiLanguage.T("Mehrfachbearbeitung"),canSave?MessageBoxButton.YesNoCancel:MessageBoxButton.YesNo,
-                            MessageBoxImage.Question,canSave?MessageBoxResult.Cancel:MessageBoxResult.No,captions);
-                        if(choice==MessageBoxResult.Yes)decision=canSave?ExternalEditDecision.Save:ExternalEditDecision.SaveCopy;
-                        else if(canSave&&choice==MessageBoxResult.No)decision=ExternalEditDecision.SaveCopy;
-                        else
-                        {
-                            review.DeclinedCandidate=current;
-                            review.Outputs=[];
-                        }
+                        [MessageBoxResult.Yes]=UiLanguage.T(canSave?"Speichern":"Als Kopie speichern"),
+                        [MessageBoxResult.No]=UiLanguage.T(canSave?"Als Kopie speichern":"Abbrechen"),
+                        [MessageBoxResult.Cancel]=UiLanguage.T("Abbrechen")
+                    };
+                    var choice=PcasaDialog.Show(this,UiLanguage.Format("{0} Ergebnisse übernehmen?",current.Length),
+                        UiLanguage.T("Mehrfachbearbeitung"),canSave?MessageBoxButton.YesNoCancel:MessageBoxButton.YesNo,
+                        MessageBoxImage.Question,canSave?MessageBoxResult.Cancel:MessageBoxResult.No,captions);
+                    if(choice==MessageBoxResult.Yes)decision=canSave?ExternalEditDecision.Save:ExternalEditDecision.SaveCopy;
+                    else if(canSave&&choice==MessageBoxResult.No)decision=ExternalEditDecision.SaveCopy;
+                    else
+                    {
+                        review.DeclinedCandidate=current;
+                        review.Outputs=[];
                     }
                 }
             }
@@ -983,20 +983,26 @@ public partial class MainWindow
                     return new BatchResultInput(output.SourceIndex, output.Path,
                         info.Length, info.LastWriteTimeUtc);
                 }).ToArray();
-                _cropSavePending=true;
+                if (_shutdownStarted || Dispatcher.HasShutdownStarted) return false;
+                if (keepSessionOpen) _rawPublicationAdmissionPending = true;
+                else _cropSavePending=true;
                 Task accepted;
                 try
                 {
                     accepted=await _scheduler.AdmitDurableRecipeAsync(key, ExternalBatchCommitType,
                         System.Text.Json.JsonSerializer.Serialize(new ExternalBatchCommitRecipe(
                             session, decision, outputs, RawTargets: rawTargets, PanoramaSteps: panoramaSteps,
-                            ConfirmedOutputs:review.RawCandidate, KeepSessionOpen:keepSessionOpen,
+                            ConfirmedOutputs:keepSessionOpen
+                                ? review.RawCandidate?.Where(stamp => review.SkippedRawOutputs.Contains(stamp) ||
+                                    skippedRawOutputs.Contains(stamp)).ToArray()
+                                : review.RawCandidate, KeepSessionOpen:keepSessionOpen,
                             MultiplePanoramas:multiplePanoramas)), SchedulerPriority.ManualAction);
                 }
                 finally
                 {
-                    _cropSavePending=false;
-                    if(_closeAfterEditAdmission)
+                    if (keepSessionOpen) _rawPublicationAdmissionPending = false;
+                    else _cropSavePending=false;
+                    if(_closeAfterEditAdmission && !_cropSavePending && !_rawPublicationAdmissionPending)
                     {
                         _closeAfterEditAdmission=false;
                         Dispatcher.BeginInvoke(new Action(Close));

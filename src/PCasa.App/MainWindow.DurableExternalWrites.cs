@@ -517,9 +517,11 @@ public partial class MainWindow
         package.AddStep(token =>
         {
             token.ThrowIfCancellationRequested();
-            // Publishing a RAW export is not the end of its external session.
-            if (request.KeepSessionOpen) return Task.CompletedTask;
-            if(request.ConfirmedOutputs is { } confirmed&&!session.IsPanorama)
+            // A live RAW session stays open after publication. A replay in
+            // another process has no live session to own that workspace.
+            if (request.KeepSessionOpen && Volatile.Read(ref _panoramaSession)?.Id == session.Id)
+                return Task.CompletedTask;
+            if(request.ConfirmedOutputs is { } confirmed)
             {
                 var retained=PanoramaTransaction.CleanupAcceptedBatch(session,
                     confirmed.Select(item=>new RawOutputSnapshot(item.SourceIndex,item.Path,item.Size,item.ModifiedUtc)).ToArray(),
