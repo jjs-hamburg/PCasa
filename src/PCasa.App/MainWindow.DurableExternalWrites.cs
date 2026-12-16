@@ -261,7 +261,7 @@ public partial class MainWindow
         BatchResultPrepared[]? Prepared = null, RawOutputTarget[]? RawTargets = null,
         PhotoEditStep[]? PanoramaSteps = null,
         BatchResultInput[]? ConfirmedOutputs = null,
-        string? RetainedDirectory = null);
+        string? RetainedDirectory = null, bool KeepSessionOpen = false);
 
     private static void VerifyBatchOutput(BatchResultInput output)
     {
@@ -276,6 +276,8 @@ public partial class MainWindow
             ?? throw new InvalidDataException("Invalid external batch recipe.");
         var session = request.Session;
         var replace = request.Decision == ExternalEditDecision.Save;
+        if (request.KeepSessionOpen && (!RawDevelopment.IsSession(session) || replace))
+            throw new InvalidDataException("Invalid continuing RAW publication.");
         var planned = request.RawTargets is not null;
         var raw = planned && request.Outputs.Any(output =>
             RawDevelopment.RequiresOutputLocation(session, new ExternalBatchOutput(output.SourceIndex,
@@ -322,7 +324,10 @@ public partial class MainWindow
                     !paths.Add(output.Path))
                     throw new IOException("Invalid external batch output path.");
                 var effectivePath=request.PanoramaSteps?.LastOrDefault(step=>step.Kind=="external")?.ExternalPath??output.Path;
-                var staged=Path.Combine(directory,"accepted-"+session.Id.ToString("N")+"-"+
+                // A continuing RAW session can admit multiple publications. Each durable
+                // recipe owns its own staging names, while existing v1 receipts retain theirs.
+                var stagingIdentity = request.KeepSessionOpen ? key[(key.LastIndexOf(':') + 1)..] : session.Id.ToString("N");
+                var staged=Path.Combine(directory,"accepted-"+stagingIdentity+"-"+
                     index+Path.GetExtension(effectivePath).ToLowerInvariant());
                 var stem=Path.GetFileNameWithoutExtension(source);
                 if(session.IsPanorama)stem+="-"+session.Inputs.Length+"px-Panorama";
@@ -502,6 +507,8 @@ public partial class MainWindow
         package.AddStep(token =>
         {
             token.ThrowIfCancellationRequested();
+            // Publishing a RAW export is not the end of its external session.
+            if (request.KeepSessionOpen) return Task.CompletedTask;
             if(request.ConfirmedOutputs is { } confirmed&&!session.IsPanorama)
             {
                 var retained=PanoramaTransaction.CleanupAcceptedBatch(session,
