@@ -1590,7 +1590,7 @@ public partial class MainWindow
             _ = ReleaseUnchangedExternalEditorAsync(unchanged, ClosePhotoViewer);
             return;
         }
-        if (_cropSavePending && _externalBatchReview is null)
+        if (_cropSavePending && !HasInteractiveExternalBatch)
         {
             _returnToGalleryAfterEditAdmission = true;
             return;

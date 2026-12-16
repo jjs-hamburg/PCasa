@@ -1002,11 +1002,7 @@ public partial class MainWindow
                 {
                     if (keepSessionOpen) _rawPublicationAdmissionPending = false;
                     else _cropSavePending=false;
-                    if(_closeAfterEditAdmission && !_cropSavePending && !_rawPublicationAdmissionPending)
-                    {
-                        _closeAfterEditAdmission=false;
-                        Dispatcher.BeginInvoke(new Action(Close));
-                    }
+                    ReplayCloseAfterEditAdmission();
                 }
                 await accepted;
                 if (_shutdownStarted || Dispatcher.HasShutdownStarted) return true;

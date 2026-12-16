@@ -186,7 +186,7 @@ public partial class MainWindow
     private bool StartDatabaseMaintenance(DatabaseMaintenance.Request request)
     {
         if (_databaseMaintenancePending || _shutdownStarted ||
-            _scheduler.HasSessionWrites||_tagWriteActive||_cropSavePending||_infoDateAdmissionPending) return false;
+            _scheduler.HasSessionWrites||_tagWriteActive||_cropSavePending||_rawPublicationAdmissionPending||_infoDateAdmissionPending) return false;
         if (_databaseBackupTask is { IsCompleted: false })
         {
             PcasaDialog.Show(this,

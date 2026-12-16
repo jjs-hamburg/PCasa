@@ -235,9 +235,15 @@ public partial class MainWindow
             }
             if (key.StartsWith("external:batch-commit:", StringComparison.Ordinal))
             {
-                _externalBatchReview = null;
-                _panoramaSession = null;
-                ReleasePanoramaEditorProcess();
+                var request = ReadWriteRecipe<ExternalBatchCommitRecipe>(key);
+                // The recovered receipt may belong to a retired session.
+                // A continuing RAW publication never owns the live session's lifetime.
+                if (!request.KeepSessionOpen && _panoramaSession?.Id == request.Session.Id)
+                {
+                    _externalBatchReview = null;
+                    _panoramaSession = null;
+                    ReleasePanoramaEditorProcess();
+                }
             }
             _viewerOriginalCache.Clear();
             await RefreshBrowseGalleryAsync(forceIndexReload: true, warmViewport: false);

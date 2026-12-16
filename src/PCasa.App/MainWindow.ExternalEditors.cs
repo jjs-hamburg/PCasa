@@ -942,11 +942,7 @@ public partial class MainWindow
                     UpdateEditControls();
                     _taskManagerWindow?.RequestRefresh();
                     ReplayGalleryReturnAfterEditAdmission();
-                    if (_closeAfterEditAdmission)
-                    {
-                        _closeAfterEditAdmission = false;
-                        Dispatcher.BeginInvoke(new Action(Close));
-                    }
+                    ReplayCloseAfterEditAdmission();
                     await accepted;
                     if (_discardingExternalSession || (!review.ViewerDetached&&!ReferenceEquals(_externalEditReview, review)))
                         return false;
@@ -1018,11 +1014,7 @@ public partial class MainWindow
             {
                 _cropSavePending = false;
                 _returnToGalleryAfterEditAdmission=false;
-                if (_closeAfterEditAdmission)
-                {
-                    _closeAfterEditAdmission = false;
-                    Dispatcher.BeginInvoke(new Action(Close));
-                }
+                ReplayCloseAfterEditAdmission();
             }
             if (!Dispatcher.HasShutdownStarted) UpdateEditControls();
         }

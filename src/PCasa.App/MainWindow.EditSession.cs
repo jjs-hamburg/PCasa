@@ -503,7 +503,8 @@ public partial class MainWindow
     private void MoveEditHistory(int direction)
     {
         if (_cropSavePending || _externalEditLaunchPending || _externalEditReview is { Busy: true } ||
-            _externalBatchReview is { Busy: true } or { Followup: not null } || _photoEditSession is null) return;
+            (HasInteractiveExternalBatch &&
+             _externalBatchReview is { Busy: true } or { Followup: not null }) || _photoEditSession is null) return;
         DiscardLiveEditTool();
         if (direction < 0) _photoEditSession.Undo();
         else _photoEditSession.Redo();
@@ -559,6 +560,13 @@ public partial class MainWindow
 
     private bool _closeAfterEditAdmission;
     private bool _returnToGalleryAfterEditAdmission;
+
+    private void ReplayCloseAfterEditAdmission()
+    {
+        if (!_closeAfterEditAdmission || _cropSavePending || _rawPublicationAdmissionPending) return;
+        _closeAfterEditAdmission = false;
+        Dispatcher.BeginInvoke(new Action(Close));
+    }
 
     // Internal and external writes cross exactly the same navigation boundary:
     // only a durably accepted recipe can release its editable draft.
@@ -668,11 +676,7 @@ public partial class MainWindow
         finally
         {
             _returnToGalleryAfterEditAdmission = false;
-            if (_closeAfterEditAdmission)
-            {
-                _closeAfterEditAdmission = false;
-                Dispatcher.BeginInvoke(new Action(Close));
-            }
+            ReplayCloseAfterEditAdmission();
         }
     }
 
