@@ -106,18 +106,16 @@ internal static class PortableNativeImagingRegression
         var faceCatalog=new FaceCatalogRepository(database);
         faceCatalog.SetFolderEnabled(root.Id,originals,true);
         var fakeFace=new EmptyDetector();
-        var scanner = new FolderScanner(catalog, media, roots, profiles,
-            facePipeline:new IntelFacePipeline(fakeFace));
+        var scanner = new FolderScanner(catalog, media, roots, profiles);
         var imported = scanner.Scan(root);
         if (imported.Updated != 3 || imported.Failed != 0)
             throw new Exception($"Native import failed: {imported}");
         var jpegId = catalog.GetImageId(jpeg) ?? throw new Exception("Native JPEG not indexed.");
-        if(fakeFace.Calls!=2 || faceCatalog.TryBegin(jpegId) is not null)
-            throw new Exception("Shared native RGB import must complete JPEG/PNG face analysis.");
         var pngId=catalog.GetImageId(png) ?? throw new Exception("PNG not indexed.");
-        if(faceCatalog.TryBegin(pngId) is not null ||
-            faceCatalog.Pending(0,64).Count!=1)
-            throw new Exception("PSD must remain for separate face backfill.");
+        var psdId=catalog.GetImageId(psd) ?? throw new Exception("PSD not indexed.");
+        var selectedIds=new[]{jpegId,pngId,psdId};
+        if(fakeFace.Calls!=0 || faceCatalog.HasRecognitionData(selectedIds))
+            throw new Exception("Ordinary native import must not analyze faces.");
         var tags = new TagCatalogOperations(database);
         if (tags.GetKeywords(jpegId)?.Contains("portable native test") != true)
             throw new Exception("Native keywords were not imported.");
@@ -144,27 +142,30 @@ internal static class PortableNativeImagingRegression
         }
 
         var unchanged = scanner.Scan(root);
-        if (unchanged.Updated != 0 || unchanged.Unchanged != 3 || unchanged.Failed != 0 || fakeFace.Calls!=2)
+        if (unchanged.Updated != 0 || unchanged.Unchanged != 3 || unchanged.Failed != 0 || fakeFace.Calls!=0)
             throw new Exception("Native import rebuilt unchanged originals.");
 
-        // Re-enable clears all receipts, then run actual libvips backfill
-        // on the same files with the production scheduler and adapter.
+        // Only an explicit selected-image request runs native inference.
+        // Use the production selected-only scheduler and adapter.
+        faceCatalog.SwitchToSelectedAnalysis();
+        var inference=new VipsFaceInference(new IntelFacePipeline(fakeFace),media);
+        RunSelected(database,faceCatalog,inference,selectedIds).GetAwaiter().GetResult();
+        if(fakeFace.Calls!=3)
+            throw new Exception("Manual native analysis did not process exactly the three selected images.");
         var originalFingerprint=ReadPixelFingerprint(database,jpegId);
         if(!VipsFaceInference.MatchesPixelFingerprint(jpeg,jpeg,originalFingerprint,CancellationToken.None))
             throw new Exception("A stored face pixel fingerprint must validate the original independently of a missing file hash.");
         var otherFingerprint=originalFingerprint.ToArray();otherFingerprint[0]^=1;
         if(VipsFaceInference.MatchesPixelFingerprint(jpeg,jpeg,otherFingerprint,CancellationToken.None))
             throw new Exception("A different analyzed image must not validate a stale face crop.");
-        faceCatalog.SetFolderEnabled(root.Id,originals,false);
-        faceCatalog.SetFolderEnabled(root.Id,originals,true);
-        var backfill=new VipsFaceInference(new IntelFacePipeline(fakeFace),media);
-        var stale=faceCatalog.TryBegin(jpegId)! with { ModifiedUtcTicks=0 };
-        if(backfill.AnalyzeAndPublish(stale,_=>throw new Exception("Stale publication"),CancellationToken.None))
-            throw new Exception("Stale backfill source accepted.");
-        RunBackfill(database,faceCatalog,backfill,originals).GetAwaiter().GetResult();
-        if(fakeFace.Calls!=5 || faceCatalog.Pending(0,64).Count!=0 ||
+        var request=DateTime.UtcNow.ToString("O");
+        var stale=faceCatalog.TryBegin(jpegId,request,allowDisabledFolder:true)! with { ModifiedUtcTicks=0 };
+        if(inference.AnalyzeAndPublish(stale,_=>throw new Exception("Stale publication"),CancellationToken.None))
+            throw new Exception("Stale explicit source accepted.");
+        RunSelected(database,faceCatalog,inference,new[]{jpegId}).GetAwaiter().GetResult();
+        if(fakeFace.Calls!=4 ||
             !ReadPixelFingerprint(database,jpegId).SequenceEqual(originalFingerprint))
-            throw new Exception("Native backfill must use the identical pixel pipeline.");
+            throw new Exception("Repeated manual analysis must use the identical pixel pipeline.");
 
         var placeholder = media.CreateImportErrorPlaceholder(
             Path.Combine(originals, "invalid.jpg"), 1, 1, CancellationToken.None);
@@ -189,13 +190,16 @@ internal static class PortableNativeImagingRegression
         return (byte[])cmd.ExecuteScalar()!;
     }
 
-    private static async Task RunBackfill(LocalDatabase database,FaceCatalogRepository faces,
-        IFaceInference inference,string directory)
+    private static async Task RunSelected(LocalDatabase database,FaceCatalogRepository faces,
+        IFaceInference inference,long[] ids)
     {
         await using var scheduler=new PCasaScheduler();
         scheduler.EnableDurablePackages(database);
-        var jobs=new FaceAnalysisScheduler(scheduler,faces,inference);
-        await jobs.EnqueueAsync(directory,true,true).WaitAsync(TimeSpan.FromSeconds(30));
+        var jobs=new FaceAnalysisScheduler(scheduler,faces,inference,selectedOnly:true);
+        var requested=DateTime.UtcNow.ToString("O");
+        await jobs.EnqueueSelectedAsync(ids,requestedUtc:requested).WaitAsync(TimeSpan.FromSeconds(30));
+        if(!faces.AllSelectedAnalysisCompleted(ids,requested))
+            throw new Exception("Manual native analysis did not publish all selected results.");
     }
 
     private sealed class EmptyDetector : IIntelFaceTensors
