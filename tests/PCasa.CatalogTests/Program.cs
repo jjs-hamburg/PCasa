@@ -193,6 +193,7 @@ internal static class Program
         Run("Repeated browse index keeps decoded thumbnail pages", IdenticalIndexRetainsPage, failures);
         Run("Manual thumbnail rebuild updates one image without evicting its neighbors", TargetedThumbnailRebuildRetainsNeighbor, failures);
         Run("New discoveries import before inventory completion; same-stamp replacement rebuilds content", ImmediateInventoryAndFingerprint, failures);
+        Run("Image edit publication preserves tags, face identity and analysis revision", ImageEditPreservesAnnotations, failures);
         Run("Unified refresh streams changed and new files at root and child scope", UnifiedDirectoryRefresh, failures);
         Run("Large unchanged directory never enters source processing", LargeUnchangedDirectoryDifference, failures);
         Run("Combined directory inventory streams files and child directories", CombinedDirectoryInventory, failures);
@@ -5897,6 +5898,84 @@ internal static class Program
         if (whole.ImageFilesSeen != 2 || whole.Updated != 1 ||
             whole.Removed != 1 || whole.Failed != 0 || catalog.CountAll() != 2)
             throw new Exception("Root refresh did not use the same reconciliation: " + whole);
+    }
+
+    private static void ImageEditPreservesAnnotations()
+    {
+        using var sandbox = new Sandbox();
+        var path = Path.Combine(sandbox.Images, "annotated.jpg");
+        WriteJpeg(path);
+        var (db, root, scanner) = sandbox.Prepare();
+        if (scanner.ScanFile(root, path).Failed != 0)
+            throw new Exception("Initial import failed.");
+        var catalog = new ImageCatalogRepository(db);
+        var id = catalog.GetImageId(path) ?? throw new Exception("Missing original.");
+        var faces = new FaceCatalogRepository(db);
+        var ticket = faces.TryBegin(id, DateTime.UtcNow.ToString("O"), true)
+            ?? throw new Exception("Cannot seed manual face analysis.");
+        var embedding = Enumerable.Repeat(1f / 16, 256).ToArray();
+        if (!faces.TryComplete(ticket, "test", new byte[32],
+            new[] { new FaceCatalogRepository.Observation(.1, .1, .5, .5, .9, embedding) }))
+            throw new Exception("Cannot seed face observation.");
+
+        object? Sql(string sql)
+        {
+            using var connection = db.OpenConnection();
+            using var cmd = connection.CreateCommand();
+            cmd.CommandText = sql;
+            cmd.Parameters.AddWithValue("$id", id);
+            return cmd.ExecuteScalar();
+        }
+        Sql("""
+            INSERT INTO image_tags(image_id,keywords,source_modified_utc_ticks)
+            SELECT id,'catalog-only-tag',modified_utc_ticks FROM images WHERE id=$id
+            ON CONFLICT(image_id) DO UPDATE SET keywords=excluded.keywords,
+              source_modified_utc_ticks=excluded.source_modified_utc_ticks;
+            """);
+        var face = Sql("SELECT id || ':' || COALESCE(person_id,-1) || ':' || assignment_state || ':' || hex(embedding) FROM face_observations WHERE image_id=$id;");
+        var analysis = Sql("SELECT model_key || ':' || hex(pixel_fingerprint) || ':' || completed_utc FROM face_analysis WHERE image_id=$id;");
+        if (face is null || analysis is null)
+            throw new Exception("Missing seeded annotation.");
+
+        void WriteVariant(int size, byte value)
+        {
+            var pixels = Enumerable.Repeat(value, size * size * 3).ToArray();
+            var bitmap = BitmapSource.Create(size, size, 96, 96, PixelFormats.Bgr24, null, pixels, size * 3);
+            var encoder = new JpegBitmapEncoder();
+            encoder.Frames.Add(BitmapFrame.Create(bitmap));
+            using (var stream = File.Create(path)) encoder.Save(stream);
+            File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddSeconds(-size));
+        }
+        void AssertPreserved(long expectedRevision)
+        {
+            if (catalog.GetImageId(path) != id ||
+                !Equals(Sql("SELECT keywords FROM image_tags WHERE image_id=$id;"), "catalog-only-tag") ||
+                Convert.ToInt64(Sql("SELECT COUNT(*) FROM image_tags t JOIN images i ON i.id=t.image_id WHERE i.id=$id AND t.source_modified_utc_ticks=i.modified_utc_ticks;")) != 1 ||
+                !Equals(face, Sql("SELECT id || ':' || COALESCE(person_id,-1) || ':' || assignment_state || ':' || hex(embedding) FROM face_observations WHERE image_id=$id;")) ||
+                !Equals(analysis, Sql("SELECT model_key || ':' || hex(pixel_fingerprint) || ':' || completed_utc FROM face_analysis WHERE image_id=$id;")) ||
+                Convert.ToInt64(Sql("SELECT COALESCE((SELECT revision FROM face_reanalysis WHERE image_id=$id),0);")) != expectedRevision ||
+                !Equals(Sql("SELECT hex(content_sha256) FROM images WHERE id=$id;"), Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path)))))
+                throw new Exception("Image edit lost tags, analysis identity, revision or updated content hash.");
+        }
+        WriteVariant(48, 110);
+        var edit = scanner.ScanFile(root, path, forceExifRefresh: true,
+            forceContentRefresh: true, imageEditPublication: true);
+        if (edit.Failed != 0 || edit.Updated != 1)
+            throw new Exception("Image edit reconciliation failed.");
+        AssertPreserved(0);
+
+        // A later generic forced rescan of the same revision must not undo the protection.
+        if (scanner.ScanFile(root, path, forceExifRefresh: true, forceContentRefresh: true).Failed != 0)
+            throw new Exception("Repeated scan failed.");
+        AssertPreserved(0);
+
+        // An existing explicit reanalysis revision must not disappear or be advanced.
+        Sql("INSERT INTO face_reanalysis(image_id,revision) VALUES($id,7);");
+        WriteVariant(56, 160);
+        if (scanner.ScanFile(root, path, forceExifRefresh: true, forceContentRefresh: true,
+            imageEditPublication: true).Failed != 0)
+            throw new Exception("Second edit reconciliation failed.");
+        AssertPreserved(7);
     }
 
     private static void ImmediateInventoryAndFingerprint()
