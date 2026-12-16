@@ -582,18 +582,24 @@ public class TagCatalogOperations
             // Coalesce all current tags for this image into ONE native write.
             var currentEdits =
                 new List<(long Id, long ImageId, string Tag, bool Present, long Revision)>();
-            using (var check = db.CreateCommand())
+            string? catalogKeywords;
+            using (var readTx = db.BeginTransaction(deferred:true))
             {
+                using var check = db.CreateCommand();
+                check.Transaction = readTx;
                 check.CommandText = """
                     SELECT rowid,image_id,tag,desired_present,revision
                     FROM pending_tag_edits WHERE image_id=$id
                     ORDER BY updated_utc;
                     """;
                 check.Parameters.AddWithValue("$id", imageId);
-                using var row = check.ExecuteReader();
-                while (row.Read())
-                    currentEdits.Add((row.GetInt64(0), row.GetInt64(1),
-                        row.GetString(2), row.GetInt64(3) != 0, row.GetInt64(4)));
+                using (var row = check.ExecuteReader())
+                    while (row.Read())
+                        currentEdits.Add((row.GetInt64(0), row.GetInt64(1),
+                            row.GetString(2), row.GetInt64(3) != 0, row.GetInt64(4)));
+                check.CommandText = "SELECT keywords FROM image_tags WHERE image_id=$id;";
+                catalogKeywords = check.ExecuteScalar() as string;
+                readTx.Commit();
             }
             if (currentEdits.Count == 0) return;
             token.ThrowIfCancellationRequested();
@@ -601,8 +607,15 @@ public class TagCatalogOperations
             var oldSize = before.Length;
             var oldTicks = before.LastWriteTimeUtc.Ticks;
             var sourceKeywords = writer.ReadSnapshot(path, token);
-            var tags = sourceKeywords.Combined.ToList();
-            var changed = false;
+            // An earlier image edit may have removed native metadata without
+            // removing the catalog assignment. A later tag write must not
+            // discard those unrelated tags. Keep native additions as well,
+            // then apply the explicit current removals/additions.
+            var tags = sourceKeywords.Combined.Concat(
+                    (catalogKeywords ?? "").Split(['\n','\r'],
+                        StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+                .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            var changed = !sourceKeywords.Combined.ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(tags);
             foreach (var edit in currentEdits)
             {
                 if (edit.Present)
@@ -773,8 +786,7 @@ public class TagCatalogOperations
             token.ThrowIfCancellationRequested();
             using var writer = new ExifToolKeywordWriter.Session();
             var snapshot = writer.ReadSnapshot(path, token);
-            var originalKeywords = string.Join("\n",
-                snapshot.Combined.Distinct(StringComparer.OrdinalIgnoreCase));
+            var original = snapshot.Combined.ToHashSet(StringComparer.OrdinalIgnoreCase);
             using var admission=_database.EnterCatalogWrite(manual:true,token:token);
             using var tx = db.BeginTransaction();
             var current = new List<(string Tag,long Revision)>();
@@ -791,6 +803,20 @@ public class TagCatalogOperations
                 prior.Where((edit, i) =>
                     edit.Tag != current[i].Tag || edit.Revision != current[i].Revision).Any())
                 throw new IOException("Neuere Tag-Änderungen sind eingetroffen; Verwerfen erneut bestätigen.");
+            // Discard only the pending decisions, not unrelated assignments.
+            using (var read = db.CreateCommand())
+            {
+                read.Transaction = tx;
+                read.CommandText = "SELECT keywords FROM image_tags WHERE image_id=$id;";
+                read.Parameters.AddWithValue("$id", imageId);
+                var catalogWords = read.ExecuteScalar() as string ?? "";
+                original.UnionWith(catalogWords.Split(['\n','\r'],
+                    StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries));
+            }
+            var native = snapshot.Combined.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            foreach (var edit in prior)
+                if (!native.Contains(edit.Tag)) original.Remove(edit.Tag);
+            var originalKeywords = string.Join("\n", original);
             using (var update = db.CreateCommand())
             {
                 update.Transaction = tx;
