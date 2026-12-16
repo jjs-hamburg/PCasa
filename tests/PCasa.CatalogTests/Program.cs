@@ -5946,14 +5946,16 @@ internal static class Program
             using (var stream = File.Create(path)) encoder.Save(stream);
             File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddSeconds(-size));
         }
-        void AssertPreserved(long expectedRevision)
+        var cache = new BrowseCacheRepository(db);
+        void AssertPreserved()
         {
             if (catalog.GetImageId(path) != id ||
                 !Equals(Sql("SELECT keywords FROM image_tags WHERE image_id=$id;"), "catalog-only-tag") ||
-                Convert.ToInt64(Sql("SELECT COUNT(*) FROM image_tags t JOIN images i ON i.id=t.image_id WHERE i.id=$id AND t.source_modified_utc_ticks=i.modified_utc_ticks;")) != 1 ||
+                !cache.GetGalleryIndex(96).Single(x=>x.ImageId==id).HasTags ||
+                !cache.GetGalleryProjection(96).Single(x=>x.ImageId==id).HasTags ||
                 !Equals(face, Sql("SELECT id || ':' || COALESCE(person_id,-1) || ':' || assignment_state || ':' || hex(embedding) FROM face_observations WHERE image_id=$id;")) ||
                 !Equals(analysis, Sql("SELECT model_key || ':' || hex(pixel_fingerprint) || ':' || completed_utc FROM face_analysis WHERE image_id=$id;")) ||
-                Convert.ToInt64(Sql("SELECT COALESCE((SELECT revision FROM face_reanalysis WHERE image_id=$id),0);")) != expectedRevision ||
+                Convert.ToInt64(Sql("SELECT COUNT(*) FROM face_reanalysis WHERE image_id=$id;")) != 0 ||
                 !Equals(Sql("SELECT hex(content_sha256) FROM images WHERE id=$id;"), Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path)))))
                 throw new Exception("Image edit lost tags, analysis identity, revision or updated content hash.");
         }
@@ -5962,20 +5964,41 @@ internal static class Program
             forceContentRefresh: true, imageEditPublication: true);
         if (edit.Failed != 0 || edit.Updated != 1)
             throw new Exception("Image edit reconciliation failed.");
-        AssertPreserved(0);
+        AssertPreserved();
 
-        // A later generic forced rescan of the same revision must not undo the protection.
+        // A generic scan of a genuinely changed revision (not just the same
+        // hash) must preserve the same tags and face identities.
+        WriteVariant(56, 160);
         if (scanner.ScanFile(root, path, forceExifRefresh: true, forceContentRefresh: true).Failed != 0)
             throw new Exception("Repeated scan failed.");
-        AssertPreserved(0);
+        AssertPreserved();
+        Sql("UPDATE image_tags SET source_modified_utc_ticks=0 WHERE image_id=$id;");
+        AssertPreserved();
+        new ImageTagRepository(db).IndexMissing(CancellationToken.None);
+        AssertPreserved();
 
-        // An existing explicit reanalysis revision must not disappear or be advanced.
-        Sql("INSERT INTO face_reanalysis(image_id,revision) VALUES($id,7);");
-        WriteVariant(56, 160);
-        if (scanner.ScanFile(root, path, forceExifRefresh: true, forceContentRefresh: true,
-            imageEditPublication: true).Failed != 0)
-            throw new Exception("Second edit reconciliation failed.");
-        AssertPreserved(7);
+        // Simulate the old persisted projection and upgrade without touching
+        // original files or packed thumbnail receipts.
+        var view = (string)Sql("SELECT sql FROM sqlite_master WHERE type='view' AND name='gallery_projection_source';")!;
+        var legacyView = view.Replace("LEFT JOIN image_tags t ON t.image_id=i.id",
+            "LEFT JOIN image_tags t ON t.image_id=i.id AND t.source_modified_utc_ticks=i.modified_utc_ticks",
+            StringComparison.Ordinal);
+        if (legacyView==view) throw new Exception("Could not construct legacy projection.");
+        Sql("DROP VIEW gallery_projection_source; "+legacyView+
+            "; UPDATE gallery_projection SET has_tags=0 WHERE image_id=$id; "+
+            "DELETE FROM catalog_migrations WHERE migration_key='gallery-tag-identity-v1';");
+        var packed = Sql("SELECT packed_revision FROM gallery_projection WHERE image_id=$id AND tier=96;");
+        db.Initialize();
+        AssertPreserved();
+        if (!Equals(packed,Sql("SELECT packed_revision FROM gallery_projection WHERE image_id=$id AND tier=96;")))
+            throw new Exception("Tag migration changed the packed thumbnail receipt.");
+
+        // Explicit removal is still respected, even by a later backfill.
+        Sql("UPDATE image_tags SET keywords='' WHERE image_id=$id;");
+        new ImageTagRepository(db).IndexMissing(CancellationToken.None);
+        if (cache.GetGalleryIndex(96).Single(x=>x.ImageId==id).HasTags ||
+            cache.GetGalleryProjection(96).Single(x=>x.ImageId==id).HasTags)
+            throw new Exception("An empty established tag record was not respected.");
     }
 
     private static void ImmediateInventoryAndFingerprint()
