@@ -889,8 +889,8 @@ public class TagCatalogOperations
     }
 
     /// <summary>
-    /// Backfill existing images, resumable by the database itself. The scanner
-    /// updates the same rows whenever the source timestamp changes.
+    /// Backfill only missing tag records, resumable by the database itself.
+    /// Existing catalog assignments are independent of file revisions.
     /// No thumbnail or browse pack is rebuilt.
     /// </summary>
     public void IndexMissing(CancellationToken cancellationToken,
@@ -911,8 +911,7 @@ public class TagCatalogOperations
                     LEFT JOIN image_tags t ON t.image_id = i.id
                     WHERE i.id > $after
                       AND NOT EXISTS (SELECT 1 FROM pending_tag_edits p WHERE p.image_id=i.id)
-                      AND (t.image_id IS NULL OR
-                           t.source_modified_utc_ticks != i.modified_utc_ticks)
+                      AND t.image_id IS NULL
                     ORDER BY i.id LIMIT 32;
                     """;
                 cmd.Parameters.AddWithValue("$after", afterId);
@@ -964,11 +963,7 @@ public class TagCatalogOperations
                     SELECT id, $words, $ticks FROM images
                     WHERE id = $id AND modified_utc_ticks = $ticks
                       AND NOT EXISTS (SELECT 1 FROM pending_tag_edits p WHERE p.image_id=images.id)
-                    ON CONFLICT(image_id) DO UPDATE SET
-                        keywords = excluded.keywords,
-                        source_modified_utc_ticks = excluded.source_modified_utc_ticks
-                    WHERE image_tags.source_modified_utc_ticks != excluded.source_modified_utc_ticks
-                      AND NOT EXISTS (SELECT 1 FROM pending_tag_edits p WHERE p.image_id=image_tags.image_id);
+                    ON CONFLICT(image_id) DO NOTHING;
                     """;
                 cmd.Parameters.Add("$id", SqliteType.Integer);
                 cmd.Parameters.Add("$words", SqliteType.Text);
