@@ -13,7 +13,8 @@ internal sealed class RawOutputWindow : Window
     public RawOutputOptions? Selection { get; private set; }
 
     public RawOutputWindow(RawOutputOptions previous, bool settings = false, string? exampleSource = null,
-        string? exampleOutput = null, bool panorama = false, int panoramaCount = 5)
+        string? exampleOutput = null, bool panorama = false, int panoramaCount = 5,
+        string? panoramaStem = null)
     {
         Title = UiLanguage.T("RAW / Panorama");
         Width = 600;
@@ -120,7 +121,7 @@ internal sealed class RawOutputWindow : Window
                 var source = exampleSource ?? @"G:\2026\Portugal\DSC01234.ARW";
                 var output = exampleOutput ?? "result.jpg";
                 var raw = RawDevelopment.DestinationCore(source,output,options,"",false);
-                var pan = RawDevelopment.DestinationCore(source,output,options,"-"+panoramaCount+"px-Panorama",true);
+                var pan = RawDevelopment.DestinationCore(source,output,options,"-"+panoramaCount+"px-Panorama",true,panoramaStem);
                 preview.Text = settings ? "RAW: " + raw + Environment.NewLine + "PAN: " + pan
                     : panorama ? pan : raw;
                 ok.IsEnabled = true;

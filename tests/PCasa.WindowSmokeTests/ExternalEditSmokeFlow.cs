@@ -620,7 +620,7 @@ internal static class ExternalEditSmokeFlow
                 if(!RawDevelopment.RequiresOutputLocation(rawPanorama,output) ||
                     RawDevelopment.RequiresOutputLocation(rawPanorama,output with {Path=Path.ChangeExtension(output.Path,".arw")}) ||
                     RawDevelopment.Destination(rawPanorama,output,new RawOutputOptions(RawOutputLocation.Parallel)) !=
-                        Path.Combine(root,"Portugal.Panorama","DSC1234-2px-Panorama.TIF"))
+                        Path.Combine(root,"Portugal.Panorama","result-2px-Panorama.TIF"))
                     throw new Exception("Mixed RAW panorama output format or destination policy is incorrect.");
             }
             finally { PanoramaTransaction.Cleanup(rawPanorama); }

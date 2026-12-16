@@ -261,7 +261,7 @@ public partial class MainWindow
         BatchResultPrepared[]? Prepared = null, RawOutputTarget[]? RawTargets = null,
         PhotoEditStep[]? PanoramaSteps = null,
         BatchResultInput[]? ConfirmedOutputs = null,
-        string? RetainedDirectory = null, bool KeepSessionOpen = false);
+        string? RetainedDirectory = null, bool KeepSessionOpen = false, bool MultiplePanoramas = false);
 
     private static void VerifyBatchOutput(BatchResultInput output)
     {
@@ -285,11 +285,11 @@ public partial class MainWindow
         if (planned && (replace || request.RawTargets!.Length != request.Outputs.Length ||
             request.RawTargets.Where((target, index) => target.OutputIndex != index).Any()))
             throw new InvalidDataException("Invalid RAW output plan.");
-        if (request.Outputs.Length == 0 || session.IsPanorama && (request.Outputs.Length != 1 || replace) ||
+        if (request.Outputs.Length == 0 || session.IsPanorama && replace ||
             replace && !PanoramaTransaction.CanSaveMultiple(session,
                 request.Outputs.Select(item => new ExternalBatchOutput(item.SourceIndex, item.Path)).ToArray()))
             throw new InvalidDataException("Invalid external batch result mapping.");
-        if (request.PanoramaSteps is { Length: > 0 } && (!session.IsPanorama || replace ||
+        if (request.PanoramaSteps is { Length: > 0 } && (!session.IsPanorama || request.Outputs.Length != 1 || request.MultiplePanoramas || replace ||
             request.PanoramaSteps.Any(step => step.Kind == "external" &&
                 (step.ExternalPath is not { } path ||
                  !FolderExclusionRules.IsAtOrBelow(path, PanoramaTransaction.ResultHistoryDirectory(session)) ||
@@ -330,7 +330,8 @@ public partial class MainWindow
                 var staged=Path.Combine(directory,"accepted-"+stagingIdentity+"-"+
                     index+Path.GetExtension(effectivePath).ToLowerInvariant());
                 var stem=Path.GetFileNameWithoutExtension(source);
-                if(session.IsPanorama)stem+="-"+session.Inputs.Length+"px-Panorama";
+                if(session.IsPanorama)stem=PanoramaTransaction.ResultStem(session,output.Path,
+                    request.MultiplePanoramas || request.Outputs.Length > 1 ? null : session.Inputs.Length);
                 var desired=Path.Combine(Path.GetDirectoryName(source)!,stem+Path.GetExtension(staged));
                 var rawTarget=planned?request.RawTargets![index]:null;
                 var target=rawTarget?.Target??(replace?source:ExternalCopyNames.NextAvailable(desired,reserved));
@@ -396,8 +397,14 @@ public partial class MainWindow
                     // plan still owns this exact private path. Never delete
                     // the sole accepted result in order to recreate it.
                     claimMs=clock.ElapsedMilliseconds;
-                    var createdUtc=File.GetCreationTimeUtc(source);
-                    using(SourceFileLocks.Enter(source,token))
+                    // Multiple output files do not establish which originals formed each panorama.
+                    // Preserve their own metadata instead of attributing the first source or batch GPS.
+                    var unknownPanoramaSources = session.IsPanorama &&
+                        (request.MultiplePanoramas || request.Outputs.Length > 1);
+                    var createdUtc=File.GetCreationTimeUtc(unknownPanoramaSources ? item.Staged : source);
+                    if (unknownPanoramaSources)
+                        EditableImageFormats.ValidateStillImage(item.Staged);
+                    else using(SourceFileLocks.Enter(source,token))
                     {
                         if(RawImageSource.IsRawPath(item.Staged))
                         {
@@ -474,12 +481,15 @@ public partial class MainWindow
                 var relationStart=clock.ElapsedMilliseconds;
                 long[] derivationSources=[];
                 // Only an accepted non-RAW publication creates provenance.
-                // Panoramas use every input, never a RAW development edge.
+                // The single-panorama workflow retains its selected group. Multiple
+                // panoramas have no proven source groups; still mark each output as a panorama.
                 if (!RawImageSource.IsRawPath(item.Target) && (session.IsPanorama ||
                     RawDevelopment.RequiresOutputLocation(session,
                         new ExternalBatchOutput(request.Outputs[i].SourceIndex,item.Target))))
                 {
-                    var indices=session.IsPanorama ? Enumerable.Range(0,session.ImageIds.Length).ToArray()
+                    var indices=session.IsPanorama
+                        ? request.MultiplePanoramas || request.Outputs.Length > 1
+                            ? Array.Empty<int>() : Enumerable.Range(0,session.ImageIds.Length).ToArray()
                         : new[]{request.Outputs[i].SourceIndex};
                     derivationSources=indices.Select(index=>session.ImageIds[index]).ToArray();
                     var hashes=indices.Select(index=>session.InputHashes is { } sourceHashes &&

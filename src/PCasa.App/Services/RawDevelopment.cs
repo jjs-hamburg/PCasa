@@ -85,13 +85,15 @@ public static class RawDevelopment
             output.SourceIndex >= 0 && output.SourceIndex < session.Sources.Length &&
             RawImageSource.IsRawPath(session.Sources[output.SourceIndex]));
 
-    public static string Destination(PanoramaSession session, ExternalBatchOutput output, RawOutputOptions options)
+    public static string Destination(PanoramaSession session, ExternalBatchOutput output, RawOutputOptions options,
+        string? originalPanoramaPath = null, bool multiplePanoramas = false)
     {
         if (!RequiresOutputLocation(session, output))
             throw new InvalidDataException("Ungültiges RAW-Entwicklungsergebnis.");
         var source = session.Sources[session.IsPanorama ? 0 : output.SourceIndex];
-        var suffix = session.IsPanorama ? "-" + session.Inputs.Length + "px-Panorama" : "";
-        return DestinationCore(source, output.Path, options, suffix, session.IsPanorama);
+        var stem = session.IsPanorama ? PanoramaTransaction.ResultStem(session,
+            originalPanoramaPath ?? output.Path, multiplePanoramas ? null : session.Inputs.Length) : null;
+        return DestinationCore(source, output.Path, options, "", session.IsPanorama, stem);
     }
 
     public static string Destination(string source, string output, RawOutputOptions options)
@@ -103,7 +105,7 @@ public static class RawDevelopment
     }
 
     public static string DestinationCore(string source, string output, RawOutputOptions options,
-        string suffix, bool panorama)
+        string suffix, bool panorama, string? outputStem = null)
     {
         var extension = Path.GetExtension(output).ToUpperInvariant();
         var folder = Path.GetDirectoryName(Path.GetFullPath(source))!;
@@ -129,7 +131,7 @@ public static class RawDevelopment
                 Path.IsPathFullyQualified(options.CustomDirectory) => Path.GetFullPath(options.CustomDirectory),
             _ => throw new InvalidDataException("Ungültiges Ausgabeverzeichnis.")
         };
-        return Path.Combine(directory, Path.GetFileNameWithoutExtension(source) + suffix + extension);
+        return Path.Combine(directory, (outputStem ?? Path.GetFileNameWithoutExtension(source) + suffix) + extension);
     }
 
     public static bool ValidDirectoryExtension(string? value) =>

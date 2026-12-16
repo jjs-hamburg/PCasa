@@ -135,7 +135,9 @@ public partial class MainWindow
 
     private async Task<BatchResultInput[]?> ReadBatchSnapshotAsync(PanoramaSession session)
         => await Task.Run(() => RawDevelopment.ReadStableOutputSnapshot(
-            PanoramaTransaction.FindMultipleResults(session))?.Select(item =>
+            session.IsPanorama
+                ? PanoramaTransaction.FindPanoramaResults(session).Select(path => new ExternalBatchOutput(0, path))
+                : PanoramaTransaction.FindMultipleResults(session))?.Select(item =>
                 new BatchResultInput(item.SourceIndex,item.Path,item.Size,item.ModifiedUtc)).ToArray());
 
     private async Task<bool> BatchSnapshotStillCurrentAsync(ExternalBatchReview review)
@@ -671,19 +673,26 @@ public partial class MainWindow
         try
         {
             var clock = Stopwatch.StartNew();
-            var resultPath = await Task.Run(() => PanoramaTransaction.FindResult(session));
+            var results = await Task.Run(() => PanoramaTransaction.FindPanoramaResults(session));
             PCasaDiagnostics.WriteMessage("ExternalBatch.Return",
-                $"Session={session.Id}; ResultSearchMs={clock.ElapsedMilliseconds}; Found={resultPath is not null}");
+                $"Session={session.Id}; ResultSearchMs={clock.ElapsedMilliseconds}; Found={results.Length}");
             if (!ReferenceEquals(_panoramaSession, session)) return;
-            if (resultPath is null)
+            if (results.Length == 0)
             {
                 // An unchanged exchange folder is a normal editor exit.
                 // No native Windows picker or confirmation is permissible.
                 CompleteUnchangedExternalBatch(session);
                 return;
             }
-            await PresentExternalBatchReviewAsync(session,
-                [new ExternalBatchOutput(0, resultPath)]);
+            var outputs = results.Select(path => new ExternalBatchOutput(0, path)).ToArray();
+            if (outputs.Length > 1 && _externalBatchReview is { } review)
+            {
+                var snapshot = await Task.Run(() => RawDevelopment.ReadStableOutputSnapshot(outputs));
+                if (snapshot is null || !ReferenceEquals(_externalBatchReview, review)) return;
+                review.RawCandidate = snapshot.Select(item => new BatchResultInput(item.SourceIndex,
+                    item.Path, item.Size, item.ModifiedUtc)).ToArray();
+            }
+            await PresentExternalBatchReviewAsync(session, outputs);
             PCasaDiagnostics.WriteMessage("ExternalBatch.Return",
                 $"Session={session.Id}; PreviewMs={clock.ElapsedMilliseconds}; Ready={_externalBatchReview?.PreviewReady}");
         }
@@ -754,6 +763,7 @@ public partial class MainWindow
 
             RawOutputTarget[]? rawTargets = null;
             var selectedOutputs = review.Outputs;
+            var multiplePanoramas = session.IsPanorama && review.Outputs.Length > 1;
             var effectiveOutputs = review.Outputs.Select(output => session.IsPanorama
                 ? output with { Path = panoramaSteps.LastOrDefault(step => step.Kind == "external")?.ExternalPath ?? output.Path }
                 : output).ToArray();
@@ -763,16 +773,18 @@ public partial class MainWindow
                 var options = RawOutputOptions.Load();
                 var dialog = options.AskLocation ? new RawOutputWindow(options,
                     exampleSource: session.Sources[session.IsPanorama ? 0 : effectiveOutputs[0].SourceIndex],
-                    exampleOutput: effectiveOutputs[0].Path, panorama: session.IsPanorama, panoramaCount: session.Inputs.Length) { Owner = this } : null;
+                    exampleOutput: effectiveOutputs[0].Path, panorama: session.IsPanorama, panoramaCount: session.Inputs.Length,
+                    panoramaStem: session.IsPanorama ? PanoramaTransaction.ResultStem(session, review.Outputs[0].Path,
+                        multiplePanoramas ? null : session.Inputs.Length) : null) { Owner = this } : null;
                 // Closing a destination dialog is not permission to erase
                 // potentially unfinished exports. Leave the session intact.
                 if (dialog is not null && (dialog.ShowDialog() != true || dialog.Selection is null))
                     return false;
                 if (dialog?.Selection is { } chosen) options = chosen;
                 if(!await BatchSnapshotStillCurrentAsync(review))return false;
-                var desired = effectiveOutputs.Select(output =>
+                var desired = effectiveOutputs.Select((output, index) =>
                     RawDevelopment.RequiresOutputLocation(session, output)
-                        ? RawDevelopment.Destination(session, output, options)
+                        ? RawDevelopment.Destination(session, output, options, review.Outputs[index].Path, multiplePanoramas)
                         : Path.Combine(Path.GetDirectoryName(session.Sources[output.SourceIndex])!,
                             Path.GetFileNameWithoutExtension(session.Sources[output.SourceIndex]) +
                             Path.GetExtension(output.Path))).ToArray();
@@ -792,7 +804,8 @@ public partial class MainWindow
                 {
                     var source = session.Sources[session.IsPanorama ? 0 : output.SourceIndex];
                     var stem = Path.GetFileNameWithoutExtension(source);
-                    if (session.IsPanorama) stem += "-" + session.Inputs.Length + "px-Panorama";
+                    if (session.IsPanorama) stem = PanoramaTransaction.ResultStem(session, output.Path,
+                        multiplePanoramas ? null : session.Inputs.Length);
                     var effectivePath = session.IsPanorama
                         ? panoramaSteps.LastOrDefault(step => step.Kind == "external")?.ExternalPath ?? output.Path
                         : output.Path;
@@ -861,7 +874,7 @@ public partial class MainWindow
                     accepted=await _scheduler.AdmitDurableRecipeAsync(key, ExternalBatchCommitType,
                         System.Text.Json.JsonSerializer.Serialize(new ExternalBatchCommitRecipe(
                             session, decision, outputs, RawTargets: rawTargets, PanoramaSteps: panoramaSteps,
-                            ConfirmedOutputs:review.RawCandidate)), SchedulerPriority.ManualAction);
+                            ConfirmedOutputs:review.RawCandidate, MultiplePanoramas:multiplePanoramas)), SchedulerPriority.ManualAction);
                 }
                 finally
                 {
@@ -883,7 +896,7 @@ public partial class MainWindow
 
             // Activate the new catalog identity after publication, not the
             // source identity used only to route the pending review.
-            if ((session.IsPanorama || RawDevelopment.IsSession(session) && session.ImageIds.Length == 1) && saved.Length == 1)
+            if ((session.IsPanorama && !multiplePanoramas || RawDevelopment.IsSession(session) && session.ImageIds.Length == 1) && saved.Length == 1)
             {
                 try
                 {
