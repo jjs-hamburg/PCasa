@@ -711,7 +711,7 @@ public sealed class DurablePackageJournal
             job.Parameters.AddWithValue("$now", DateTime.UtcNow.ToString("O"));
             if (job.ExecuteNonQuery() != 1) return false;
         }
-        var edits = new List<(long Id, string Tag, bool BasePresent)>();
+        var edits = new List<(long Id, string Tag, bool? BasePresent)>();
         using (var read = db.CreateCommand())
         {
             read.Transaction = tx;
@@ -722,13 +722,8 @@ public sealed class DurablePackageJournal
             read.Parameters.AddWithValue("$key", key);
             using var rows = read.ExecuteReader();
             while (rows.Read())
-            {
-                if (rows.IsDBNull(2))
-                    throw new InvalidOperationException(
-                        "Dieser Tag-Auftrag enthält bereits vorgemerkte Änderungen. " +
-                        "Er darf erst nach deren sicherem Abgleich oder Verwerfen gelöscht werden.");
-                edits.Add((rows.GetInt64(0), rows.GetString(1), rows.GetBoolean(2)));
-            }
+                edits.Add((rows.GetInt64(0), rows.GetString(1),
+                    rows.IsDBNull(2) ? null : rows.GetBoolean(2)));
         }
         foreach (var image in edits.GroupBy(edit => edit.Id))
         {
@@ -740,19 +735,13 @@ public sealed class DurablePackageJournal
                 read.Parameters.AddWithValue("$id", image.Key);
                 words = read.ExecuteScalar() as string;
             }
-            var tags = new HashSet<string>((words ?? string.Empty).Split('\n',
-                StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
-                StringComparer.OrdinalIgnoreCase);
-            foreach (var edit in image)
-            {
-                if (edit.BasePresent) tags.Add(edit.Tag);
-                else tags.Remove(edit.Tag);
-            }
+            var restored = TagCatalogOperations.RestoreTagProjection(words,
+                image.Select(edit => (edit.Tag, edit.BasePresent)));
             using (var update = db.CreateCommand())
             {
                 update.Transaction = tx;
                 update.CommandText = "UPDATE image_tags SET keywords=$words WHERE image_id=$id;";
-                update.Parameters.AddWithValue("$words", string.Join("\n", tags));
+                update.Parameters.AddWithValue("$words", restored);
                 update.Parameters.AddWithValue("$id", image.Key);
                 update.ExecuteNonQuery();
             }

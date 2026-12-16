@@ -6007,10 +6007,28 @@ internal static class Program
         }
         Sql("UPDATE image_tags SET keywords=keywords || char(10) || 'unwritten-tag' WHERE image_id=$id;");
         tags.QueueTagEdit(new[]{id}, "discard-this", false);
+        tags.QueueTagEdit(new[]{id}, "unwritten-tag", true);
         if (!tags.DiscardPendingImageEdits(id,CancellationToken.None) ||
+            tags.PendingEditsForImage(id).Count != 0 ||
             !(tags.GetKeywords(id) ?? "").Split('\n').ToHashSet(StringComparer.OrdinalIgnoreCase)
                 .SetEquals(new[]{"catalog-only-tag","additional-tag","unwritten-tag"}))
-            throw new Exception("Discard removed an unrelated tag.");
+            throw new Exception("Discard failed to restore the catalog baseline of an unwritten tag.");
+
+        // Simulate an interrupted native write: only unknown baselines use
+        // physical evidence. The unrelated catalog-only tag still survives.
+        tags.QueueTagEdit(new[]{id}, "confirmed-native", false);
+        tags.QueueTagEdit(new[]{id}, "not-written", false);
+        tags.QueueTagEdit(new[]{id}, "additional-tag", true);
+        Sql("UPDATE pending_tag_edits SET base_present=NULL WHERE image_id=$id;");
+        using (var writer = new ExifToolKeywordWriter.Session())
+            writer.Write(path,new[]{"catalog-only-tag","confirmed-native","external-tag"});
+        var bytesBeforeDiscard = File.ReadAllBytes(path);
+        if (!tags.DiscardPendingImageEdits(id,CancellationToken.None) ||
+            tags.PendingEditsForImage(id).Count != 0 ||
+            !(tags.GetKeywords(id) ?? "").Split('\n').ToHashSet(StringComparer.OrdinalIgnoreCase)
+                .SetEquals(new[]{"catalog-only-tag","unwritten-tag","confirmed-native","external-tag"}) ||
+            !bytesBeforeDiscard.SequenceEqual(File.ReadAllBytes(path)))
+            throw new Exception("Uncertain tag discard did not reconcile the native receipt read-only.");
 
         // Explicit removal is still respected, even by a later backfill.
         Sql("UPDATE image_tags SET keywords='' WHERE image_id=$id;");

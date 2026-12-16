@@ -761,12 +761,37 @@ public class TagCatalogOperations
         }
     }
 
+    // Shared rollback rule for the two cancellation scopes. A recorded
+    // catalog baseline is authoritative for a known, unconfirmed intent.
+    // Only an uncertain native write may fall back to a read of the source.
+    // A job cancellation does not read originals and must refuse uncertainty.
+    internal static string RestoreTagProjection(string? catalogWords,
+        IEnumerable<(string Tag, bool? BasePresent)> edits,
+        IReadOnlySet<string>? nativeKeywords = null)
+    {
+        var tags = (catalogWords ?? "").Split(['\n','\r'],
+            StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (nativeKeywords is not null) tags.UnionWith(nativeKeywords);
+        foreach (var (tag, baseline) in edits)
+        {
+            var present = baseline ?? (nativeKeywords is not null
+                ? nativeKeywords.Contains(tag)
+                : throw new InvalidOperationException(
+                    "Dieser Tag-Auftrag enthält bereits vorgemerkte Änderungen. " +
+                    "Er darf erst nach deren sicherem Abgleich oder Verwerfen gelöscht werden."));
+            if (present) tags.Add(tag);
+            else tags.Remove(tag);
+        }
+        return string.Join("\n", tags);
+    }
+
     /// <summary>
-    /// Explicitly abandon pending tag writes. Because tag drafts already
-    /// update the gallery projection, restore it from the authoritative
-    /// ORIGINAL (read-only) before deleting any pending revisions. If the
-    /// source cannot be read or a newer revision appears, keep both intents
-    /// and error visible in the review dialog.
+    /// Explicitly abandon all pending tag writes for one image. Preserve
+    /// recorded catalog baselines; reconcile uncertain native writes from
+    /// a read-only source snapshot. Keep unrelated catalog/native tags.
+    /// If the source cannot be read or a newer revision appears, retain
+    /// the pending intents and the error for review.
     /// </summary>
     public bool DiscardPendingImageEdits(long imageId, CancellationToken token)
     {
@@ -790,37 +815,44 @@ public class TagCatalogOperations
             token.ThrowIfCancellationRequested();
             using var writer = new ExifToolKeywordWriter.Session();
             var snapshot = writer.ReadSnapshot(path, token);
-            var original = snapshot.Combined.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var nativeKeywords = snapshot.Combined.ToHashSet(StringComparer.OrdinalIgnoreCase);
             using var admission=_database.EnterCatalogWrite(manual:true,token:token);
             using var tx = db.BeginTransaction();
-            var current = new List<(string Tag,long Revision)>();
+            var current = new List<(string Tag,long Revision,bool? BasePresent)>();
             using (var cmd = db.CreateCommand())
             {
                 cmd.Transaction = tx;
                 cmd.CommandText =
-                    "SELECT tag,revision FROM pending_tag_edits WHERE image_id=$id ORDER BY updated_utc;";
+                    "SELECT tag,revision,base_present FROM pending_tag_edits WHERE image_id=$id ORDER BY updated_utc;";
                 cmd.Parameters.AddWithValue("$id", imageId);
                 using var rows = cmd.ExecuteReader();
-                while (rows.Read()) current.Add((rows.GetString(0),rows.GetInt64(1)));
+                while (rows.Read()) current.Add((rows.GetString(0),rows.GetInt64(1),
+                    rows.IsDBNull(2) ? null : rows.GetBoolean(2)));
             }
+            var priorRevisions = prior.ToDictionary(edit => edit.Tag, edit => edit.Revision,
+                StringComparer.Ordinal);
             if (current.Count != prior.Count ||
-                prior.Where((edit, i) =>
-                    edit.Tag != current[i].Tag || edit.Revision != current[i].Revision).Any())
+                current.Any(edit => !priorRevisions.TryGetValue(edit.Tag, out var revision) ||
+                    revision != edit.Revision))
                 throw new IOException("Neuere Tag-Änderungen sind eingetroffen; Verwerfen erneut bestätigen.");
-            // Discard only the pending decisions, not unrelated assignments.
+            string? catalogWords;
             using (var read = db.CreateCommand())
             {
                 read.Transaction = tx;
-                read.CommandText = "SELECT keywords FROM image_tags WHERE image_id=$id;";
+                read.CommandText = """
+                    SELECT t.keywords FROM images i LEFT JOIN image_tags t ON t.image_id=i.id
+                    WHERE i.id=$id AND i.local_path=$path AND i.modified_utc_ticks=$ticks;
+                    """;
                 read.Parameters.AddWithValue("$id", imageId);
-                var catalogWords = read.ExecuteScalar() as string ?? "";
-                original.UnionWith(catalogWords.Split(['\n','\r'],
-                    StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries));
+                read.Parameters.AddWithValue("$path", path);
+                read.Parameters.AddWithValue("$ticks", indexedTicks);
+                using var row = read.ExecuteReader();
+                if (!row.Read())
+                    throw new IOException("Neuere Tag-Änderungen sind eingetroffen; Verwerfen erneut bestätigen.");
+                catalogWords = row.IsDBNull(0) ? null : row.GetString(0);
             }
-            var native = snapshot.Combined.ToHashSet(StringComparer.OrdinalIgnoreCase);
-            foreach (var edit in prior)
-                if (!native.Contains(edit.Tag)) original.Remove(edit.Tag);
-            var originalKeywords = string.Join("\n", original);
+            var originalKeywords = RestoreTagProjection(catalogWords,
+                current.Select(edit => (edit.Tag, edit.BasePresent)), nativeKeywords);
             using (var update = db.CreateCommand())
             {
                 update.Transaction = tx;
