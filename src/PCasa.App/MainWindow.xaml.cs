@@ -131,8 +131,7 @@ public partial class MainWindow : Window
             new PCasaFaceRuntimeInference(_faceRuntimeAvailable,
                 new VipsFaceInference(facePipeline, thumbnailMedia)),PrepareFacePreviews,selectedOnly:true,finishSelected:FinishExplicitFaceWork);
         _faceJobs.RetireDirectoryRecipes(_database);
-        _folderScanner = new FolderScanner(_imageCatalog, thumbnailMedia, _folderRepository,
-            facePipeline:null);
+        _folderScanner = new FolderScanner(_imageCatalog, thumbnailMedia, _folderRepository);
         InitializeAppearance();
         // CardDAV is independent of the local first gallery frame.
         // Start it after that frame, not during the initial SQLite projection.
