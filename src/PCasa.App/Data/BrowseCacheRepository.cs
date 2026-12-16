@@ -309,7 +309,6 @@ public sealed class BrowseCacheRepository
                 AND x.source_modified_utc_ticks = i.modified_utc_ticks
                 AND x.source_file_size = i.file_size
             LEFT JOIN image_tags t ON t.image_id = i.id
-                AND t.source_modified_utc_ticks = i.modified_utc_ticks
             LEFT JOIN image_derivation_status d ON d.image_id=i.id
             WHERE i.photo_folder_id IS NOT NULL
             """ + (imageId is long ? " AND i.id = $imageId " : " ")
