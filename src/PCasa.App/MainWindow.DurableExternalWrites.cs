@@ -30,6 +30,7 @@ public partial class MainWindow
                     JsonSerializer.Deserialize<ExternalCommitRecipe>(row.Payload)?.Snapshot.Id == sessionId)
                 .ToArray());
             var affectedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var publishedCandidates = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             foreach (var row in owned)
             {
                 // Pause awaits the complete worker lifetime including the
@@ -38,7 +39,11 @@ public partial class MainWindow
                     await _scheduler.PauseDurableTaskAsync(row.Key);
                 var recipe = ReadWriteRecipe<ExternalCommitRecipe>(row.Key);
                 affectedPaths.Add(recipe.Snapshot.OriginalPath);
-                if (recipe.Target is string target) affectedPaths.Add(target);
+                if (recipe.Target is string target)
+                {
+                    affectedPaths.Add(target);
+                    if (recipe.CandidateHash is string hash) publishedCandidates[target] = hash;
+                }
                 await _scheduler.DeleteDurableTaskAsync(row.Key);
             }
             if (journal.Pending().Any(row => row.Type == ExternalCommitType &&
@@ -85,7 +90,15 @@ public partial class MainWindow
                     {
                         var root = FolderExclusionRules.FindOwner(path, _folderRepository.GetAll());
                         if (root is not null && SourceFilePresence.Probe(path) == FilePresence.Present)
-                            _folderScanner.ScanFile(root, path, cancellationToken: token);
+                        {
+                            // A canceled writer may already have published its verified result.
+                            // Reconcile that revision as an edit, not an external replacement.
+                            bool publishedEdit = publishedCandidates.TryGetValue(path, out var hash) &&
+                                WriteHash(path) == hash;
+                            _folderScanner.ScanFile(root, path, cancellationToken: token,
+                                forceExifRefresh: publishedEdit, forceContentRefresh: publishedEdit,
+                                imageEditPublication: publishedEdit);
+                        }
                         return true;
                     }, workKind: SchedulerWorkKind.Catalog);
             await RefreshBrowseGalleryAsync(forceIndexReload: true, warmViewport: false);
