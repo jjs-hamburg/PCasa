@@ -5204,7 +5204,18 @@ internal static class Program
         scanner.Scan(root);
         Require(db, 1);
         new FolderRepository(db).SetExcluded(root.Id, child, true);
-        var removed = new CatalogRemovalService(db).RemovePath(root.Id, child);
+        bool notified=false, notifiedUnderCacheLock=false;
+        void Observe(long folderId)
+        {
+            notified=true;
+            notifiedUnderCacheLock|=Monitor.IsEntered(CatalogRemovalService.CacheLock);
+        }
+        int removed;
+        CatalogChanges.PhotoFolderChanged+=Observe;
+        try { removed = new CatalogRemovalService(db).RemovePath(root.Id, child); }
+        finally { CatalogChanges.PhotoFolderChanged-=Observe; }
+        if (!notified||notifiedUnderCacheLock)
+            throw new Exception("Committed subtree removal notified while holding the cache lock.");
         if (removed != 1) throw new Exception($"Expected to remove one image; removed {removed}.");
         Require(db, 0);
         if (new BrowseCacheRepository(db).GetIndex(96).Count != 0)

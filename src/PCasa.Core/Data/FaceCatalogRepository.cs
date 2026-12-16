@@ -517,6 +517,9 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
 
     internal static void FolderPathsChanged(SqliteConnection db, SqliteTransaction tx)
     {
+        // Explicit selected analysis has no folder-policy dependency.
+        // Tickets still fence actual source identity and explicit resets.
+        if (SelectedOnly(db,tx)) return;
         using var cmd = db.CreateCommand();
         cmd.Transaction = tx;
         cmd.CommandText = "UPDATE face_policy_state SET revision=revision+1 WHERE id=1";

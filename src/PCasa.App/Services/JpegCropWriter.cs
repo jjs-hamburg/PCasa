@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.IO;
-using System.Security.Cryptography;
 using System.Windows;
 using System.Windows.Media.Imaging;
 
@@ -256,8 +255,7 @@ public static class JpegCropWriter
             if (savedDimensions.Width != width || savedDimensions.Height != height)
                 throw new InvalidDataException(
                     UiLanguage.T("Die bearbeitete Bilddatei ist nicht vollständig."));
-            using (var verify = File.OpenRead(staged))
-                _ = SHA256.HashData(verify);
+            _ = ContentHashService.HashFile(staged,token);
             token.ThrowIfCancellationRequested();
             if (destination is not null)
             {
@@ -269,9 +267,8 @@ public static class JpegCropWriter
                 {
                     if (existingCopyHash is not null)
                     {
-                        using (var existing = File.OpenRead(destination))
-                            if (Convert.ToHexString(SHA256.HashData(existing)) != existingCopyHash)
-                                throw new IOException("Die Zieldatei wurde verändert.");
+                        if (Convert.ToHexString(ContentHashService.HashFile(destination,token)) != existingCopyHash)
+                            throw new IOException("Die Zieldatei wurde verändert.");
                         new UndoHistoryService(UndoOptions.Load()).CaptureBeforeSave(destination, token);
                     }
                     File.Move(staged, destination, overwrite: existingCopyHash is not null);

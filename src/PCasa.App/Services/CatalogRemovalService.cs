@@ -403,305 +403,315 @@ public sealed class CatalogRemovalService
             }
         }
 
-        lock (CacheLock)
+        var changedFolders = new List<long>();
+        bool publishRemoval = false;
+        try
         {
-            // Source generation is checked in the same transaction as the
-            // catalog deletion even if user actions ran during preparation.
-            cancellationToken.ThrowIfCancellationRequested();
-            progress?.Report("Bildkatalog bereinigen …");
-            var legacyPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var changedFolders = new List<long>();
-            int removed;
-            using (var admission = _database.EnterCatalogWrite(manual:removeRoot || requireExcludedPath is not null || physicalDeletion, token:cancellationToken))
-            using (var transaction = reconciliationConnection.BeginTransaction())
+            lock (CacheLock)
             {
-                var connection = reconciliationConnection;
-                // Re-inclusion can overtake an already queued exclusion cleanup.
-                // Check the current desired state inside the same SQLite write
-                // transaction as the DELETE, not before acquiring CacheLock.
-                if (sourceCanonicalPath is not null)
+                // Source generation is checked in the same transaction as the
+                // catalog deletion even if user actions ran during preparation.
+                cancellationToken.ThrowIfCancellationRequested();
+                progress?.Report("Bildkatalog bereinigen …");
+                var legacyPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                int removed;
+                using (var admission = _database.EnterCatalogWrite(manual:removeRoot || requireExcludedPath is not null || physicalDeletion, token:cancellationToken))
+                using (var transaction = reconciliationConnection.BeginTransaction())
                 {
-                    if (expectedGeneration is null)
-                        throw new ArgumentException("Missing source generation.");
-                    using var guard = connection.CreateCommand();
-                    guard.Transaction = transaction;
-                    guard.CommandText = """
-                        SELECT EXISTS(
-                            SELECT 1 FROM scheduler_sources s
-                            JOIN monitored_folders m ON m.canonical_path = s.canonical_path
-                            WHERE m.id = $folderId AND s.canonical_path = $path
-                              AND s.generation = $generation AND s.desired_present = 1);
-                        """;
-                    guard.Parameters.AddWithValue("$folderId", folderId);
-                    guard.Parameters.AddWithValue("$path", sourceCanonicalPath);
-                    guard.Parameters.AddWithValue("$generation", expectedGeneration.Value);
-                    if (Convert.ToInt32(guard.ExecuteScalar()) != 1)
-                        throw new OperationCanceledException("Old scan may not prune catalog.");
-                    if (expectedScanEpoch is long epoch)
+                    var connection = reconciliationConnection;
+                    // Re-inclusion can overtake an already queued exclusion cleanup.
+                    // Check the current desired state inside the same SQLite write
+                    // transaction as the DELETE, not before acquiring CacheLock.
+                    if (sourceCanonicalPath is not null)
                     {
-                        // A newer scan may have started during a paused old scan.
-                        // Its catalogue is safe; the old inventory no longer
-                        // has permission to DELETE, but may finish normally.
-                        // The check and DELETE share this write transaction.
-                        using var epochGuard = connection.CreateCommand();
-                        epochGuard.Transaction = transaction;
-                        epochGuard.CommandText = "SELECT scan_epoch FROM scheduler_sources WHERE canonical_path = $path;";
-                        epochGuard.Parameters.AddWithValue("$path", sourceCanonicalPath);
-                        if (Convert.ToInt64(epochGuard.ExecuteScalar()) != epoch)
+                        if (expectedGeneration is null)
+                            throw new ArgumentException("Missing source generation.");
+                        using var guard = connection.CreateCommand();
+                        guard.Transaction = transaction;
+                        guard.CommandText = """
+                            SELECT EXISTS(
+                                SELECT 1 FROM scheduler_sources s
+                                JOIN monitored_folders m ON m.canonical_path = s.canonical_path
+                                WHERE m.id = $folderId AND s.canonical_path = $path
+                                  AND s.generation = $generation AND s.desired_present = 1);
+                            """;
+                        guard.Parameters.AddWithValue("$folderId", folderId);
+                        guard.Parameters.AddWithValue("$path", sourceCanonicalPath);
+                        guard.Parameters.AddWithValue("$generation", expectedGeneration.Value);
+                        if (Convert.ToInt32(guard.ExecuteScalar()) != 1)
+                            throw new OperationCanceledException("Old scan may not prune catalog.");
+                        if (expectedScanEpoch is long epoch)
+                        {
+                            // A newer scan may have started during a paused old scan.
+                            // Its catalogue is safe; the old inventory no longer
+                            // has permission to DELETE, but may finish normally.
+                            // The check and DELETE share this write transaction.
+                            using var epochGuard = connection.CreateCommand();
+                            epochGuard.Transaction = transaction;
+                            epochGuard.CommandText = "SELECT scan_epoch FROM scheduler_sources WHERE canonical_path = $path;";
+                            epochGuard.Parameters.AddWithValue("$path", sourceCanonicalPath);
+                            if (Convert.ToInt64(epochGuard.ExecuteScalar()) != epoch)
+                                return 0;
+                        }
+                    }
+                    if (requireExcludedPath is not null)
+                    {
+                        using var guard = connection.CreateCommand();
+                        guard.Transaction = transaction;
+                        guard.CommandText = """
+                            SELECT EXISTS(
+                                SELECT 1 FROM excluded_folders
+                                WHERE monitored_folder_id = $folderId
+                                  AND local_path = $path COLLATE NOCASE);
+                            """;
+                        guard.Parameters.AddWithValue("$folderId", folderId);
+                        guard.Parameters.AddWithValue("$path", requireExcludedPath);
+                        if (Convert.ToInt64(guard.ExecuteScalar()) == 0)
                             return 0;
                     }
-                }
-                if (requireExcludedPath is not null)
-                {
-                    using var guard = connection.CreateCommand();
-                    guard.Transaction = transaction;
-                    guard.CommandText = """
-                        SELECT EXISTS(
-                            SELECT 1 FROM excluded_folders
+
+                    if(physicalDeletion)
+                    {
+                        using var owner=connection.CreateCommand();
+                        owner.Transaction=transaction;
+                        owner.CommandText="SELECT local_path,canonical_path FROM monitored_folders WHERE id=$folderId;";
+                        owner.Parameters.AddWithValue("$folderId",folderId);
+                        string rootPath,canonical;
+                        using(var row=owner.ExecuteReader())
+                        {
+                            if(!row.Read())throw new OperationCanceledException("Überwachungsordner wurde entfernt.");
+                            rootPath=row.GetString(0);canonical=row.GetString(1);
+                        }
+                        if(!FolderExclusionRules.IsAtOrBelow(path,rootPath)||
+                            string.Equals(FolderExclusionRules.Normalize(rootPath),path,StringComparison.OrdinalIgnoreCase))
+                            throw new IOException("Ungültiger physischer Löschbereich: "+path);
+                        using(var nested=connection.CreateCommand())
+                        {
+                            nested.Transaction=transaction;
+                            nested.CommandText="""
+                                SELECT EXISTS(SELECT 1 FROM monitored_folders WHERE id<>$folderId AND
+                                  (local_path=$path COLLATE NOCASE OR substr(local_path,1,length($prefix))=$prefix COLLATE NOCASE));
+                                """;
+                            Bind(nested,folderId,path,prefix);
+                            if(Convert.ToInt32(nested.ExecuteScalar())!=0)
+                                throw new IOException("Weiterer Überwachungsordner im Löschbereich: "+path);
+                        }
+                        if(legacyDeletionOnly)
+                        {
+                            // A completed physical delete explicitly retired this
+                            // exact subtree. A later rule decision wins, even if
+                            // the old receipt remains in the scheduler history.
+                            using var proof=connection.CreateCommand();
+                            proof.Transaction=transaction;
+                            proof.CommandText="""
+                                SELECT MAX(updated_utc) FROM scheduler_packages
+                                WHERE package_type='folder-filesystem-delete-v1' AND state='completed'
+                                  AND json_extract(payload_json,'$.FolderId')=$folderId
+                                  AND json_extract(payload_json,'$.Path')=$path COLLATE NOCASE
+                                  AND json_extract(payload_json,'$.RemoveRoot')=0
+                                  AND json_extract(payload_json,'$.CreationTicks') IS NOT NULL;
+                                """;
+                            proof.Parameters.AddWithValue("$folderId",folderId);
+                            proof.Parameters.AddWithValue("$path",path);
+                            if(proof.ExecuteScalar() is not string completed)return -1;
+                            using var rules=connection.CreateCommand();
+                            rules.Transaction=transaction;
+                            rules.CommandText="""
+                                SELECT EXISTS(SELECT 1 FROM excluded_folders
+                                  WHERE monitored_folder_id=$folderId AND local_path=$path COLLATE NOCASE
+                                    AND created_utc<=$completed)
+                                AND NOT EXISTS(
+                                  SELECT 1 FROM excluded_folders WHERE monitored_folder_id=$folderId AND
+                                    (local_path=$path COLLATE NOCASE OR substr(local_path,1,length($prefix))=$prefix COLLATE NOCASE)
+                                    AND created_utc>$completed
+                                  UNION ALL SELECT 1 FROM included_folders WHERE monitored_folder_id=$folderId AND
+                                    (local_path=$path COLLATE NOCASE OR substr(local_path,1,length($prefix))=$prefix COLLATE NOCASE)
+                                    AND created_utc>$completed);
+                                """;
+                            Bind(rules,folderId,path,prefix);
+                            rules.Parameters.AddWithValue("$completed",completed);
+                            if(Convert.ToInt32(rules.ExecuteScalar())!=1)return -1;
+                        }
+                        using(var fence=connection.CreateCommand())
+                        {
+                            fence.Transaction=transaction;
+                            fence.CommandText="""
+                                UPDATE scheduler_sources SET generation=generation+1,scan_epoch=scan_epoch+1,updated_utc=$now
+                                WHERE canonical_path=$canonical AND desired_present=1;
+                                """;
+                            fence.Parameters.AddWithValue("$canonical",canonical);
+                            fence.Parameters.AddWithValue("$now",DateTime.UtcNow.ToString("O"));
+                            if(fence.ExecuteNonQuery()!=1)throw new OperationCanceledException("Überwachungsordner wurde entfernt.");
+                        }
+                        // Path-bound rows describe a deleted directory, not the
+                        // next directory that happens to receive the same name.
+                        // Ancestor and sibling rules are deliberately untouched.
+                        bool faceRulesChanged=false;
+                        foreach(var (table,column) in new[]{
+                            ("created_photo_directories","local_path"),("excluded_folders","local_path"),
+                            ("included_folders","local_path"),("face_folder_rules","local_path"),
+                            ("initial_scan_directories","local_path"),("initial_scan_file_cursors","local_directory"),
+                            ("scan_directory_first_pass","local_directory"),("scan_directory_verified","local_directory"),
+                            ("scan_import_frontier","scan_root"),("scan_resume_jobs","scan_root"),
+                            ("automatic_change_jobs","local_path"),("automatic_file_package_progress","directory")})
+                        {
+                            cancellationToken.ThrowIfCancellationRequested();
+                            using var clear=connection.CreateCommand();
+                            clear.Transaction=transaction;
+                            clear.CommandText=$"DELETE FROM {table} WHERE monitored_folder_id=$folderId AND ({column}=$path COLLATE NOCASE OR substr({column},1,length($prefix))=$prefix COLLATE NOCASE);";
+                            Bind(clear,folderId,path,prefix);
+                            int changed=clear.ExecuteNonQuery();
+                            if(table=="face_folder_rules"&&changed>0)faceRulesChanged=true;
+                        }
+                        using var resume=connection.CreateCommand();
+                        resume.Transaction=transaction;
+                        resume.CommandText="""
+                            DELETE FROM scan_resume_directories WHERE scan_key IN
+                              (SELECT scan_key FROM scan_resume_jobs WHERE monitored_folder_id=$folderId)
+                              AND (local_directory=$path COLLATE NOCASE OR substr(local_directory,1,length($prefix))=$prefix COLLATE NOCASE);
+                            """;
+                        Bind(resume,folderId,path,prefix);resume.ExecuteNonQuery();
+                        if(faceRulesChanged)FaceCatalogRepository.FolderPathsChanged(connection,transaction);
+                    }
+
+                    var predicate = removeRoot
+                        ? "folder_id = $folderId"
+                        : @"folder_id = $folderId AND
+                             (local_path = $path COLLATE NOCASE OR
+                              substr(local_path, 1, length($prefix)) = $prefix COLLATE NOCASE)";
+                    if (currentPaths is not null)
+                    {
+                        predicate += pathsAreMissing
+                            ? " AND EXISTS (SELECT 1 FROM scan_seen_paths s WHERE s.path = images.local_path)"
+                            : " AND NOT EXISTS (SELECT 1 FROM scan_seen_paths s WHERE s.path = images.local_path)";
+                        // A non-recursive enumeration did not inspect child folders.
+                        // Restrict its reconciliation to files directly in scanRoot.
+                        if (!recursive)
+                            predicate += " AND instr(substr(local_path, length($prefix) + 1), char(92)) = 0";
+                    }
+
+                    if (!deferCleanup)
+                    {
+                        using var collect = connection.CreateCommand();
+                        collect.Transaction = transaction;
+                        collect.CommandText = $"SELECT thumbnail_path FROM images WHERE {predicate};";
+                        Bind(collect, folderId, path, prefix);
+                        using var reader = collect.ExecuteReader();
+                        while (reader.Read())
+                        {
+                            cancellationToken.ThrowIfCancellationRequested();
+                            if (!reader.IsDBNull(0))
+                                legacyPaths.Add(reader.GetString(0));
+                        }
+                    }
+
+                    cancellationToken.ThrowIfCancellationRequested();
+                    using(var lookup=connection.CreateCommand())
+                    {
+                        lookup.Transaction=transaction;
+                        lookup.CommandText=$"SELECT DISTINCT photo_folder_id FROM images WHERE {predicate} AND photo_folder_id IS NOT NULL;";
+                        Bind(lookup,folderId,path,prefix);
+                        using var rows=lookup.ExecuteReader();
+                        while(rows.Read())
+                        {
+                            cancellationToken.ThrowIfCancellationRequested();
+                            changedFolders.Add(rows.GetInt64(0));
+                        }
+                    }
+                    if (physicalDeletion && moveOperationId is null && !legacyDeletionOnly)
+                    {
+                        using var forget = connection.CreateCommand();
+                        forget.Transaction = transaction;
+                        forget.CommandText = $"DELETE FROM derivation_assets WHERE image_id IN (SELECT id FROM images WHERE {predicate});";
+                        Bind(forget, folderId, path, prefix);
+                        forget.ExecuteNonQuery();
+                    }
+                    using (var delete = connection.CreateCommand())
+                    {
+                        delete.Transaction = transaction;
+                        delete.CommandText = $"DELETE FROM images WHERE {predicate};";
+                        Bind(delete, folderId, path, prefix);
+                        removed = delete.ExecuteNonQuery();
+                    }
+
+                    using (var folders = connection.CreateCommand())
+                    {
+                        folders.Transaction = transaction;
+                        folders.CommandText = @"DELETE FROM photo_folders
                             WHERE monitored_folder_id = $folderId
-                              AND local_path = $path COLLATE NOCASE);
+                              AND NOT EXISTS (SELECT 1 FROM images i
+                                              WHERE i.photo_folder_id = photo_folders.id);";
+                        folders.Parameters.AddWithValue("$folderId", folderId);
+                        folders.ExecuteNonQuery();
+                    }
+
+                    if (deferCleanup && removed > 0)
+                    {
+                        // The user action ends with this SQLite transaction.
+                        // Cache compaction is not part of interactive removal.
+                        using var schedule = connection.CreateCommand();
+                        schedule.Transaction = transaction;
+                        schedule.CommandText =
+                            "UPDATE cache_maintenance SET cleanup_pending = 1, request_generation = request_generation + 1 WHERE id = 1;";
+                        schedule.ExecuteNonQuery();
+                    }
+
+                    // If cancellation arrives during the DELETE statements, the
+                    // uncommitted transaction must roll back instead of pruning
+                    // a catalog after its scan was interrupted.
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if(moveOperationId is not null)CatalogRenameService.MarkMoveApplied(connection,transaction,moveOperationId,path);
+                    transaction.Commit();
+                    publishRemoval = removed > 0;
+                }
+
+                if (removed == 0)
+                    return 0;
+
+                if (deferCleanup)
+                {
+                    progress?.Report($"{removed:N0} Bildeinträge entfernt · Cache wird im Leerlauf bereinigt");
+                    return removed;
+                }
+
+                progress?.Report($"{removed:N0} Bildeinträge entfernt · Einzel-Thumbnails löschen …");
+                // Never delete an individual thumbnail still referenced by another image.
+                using (var connection = _database.OpenConnection())
+                using (var exists = connection.CreateCommand())
+                {
+                    exists.CommandText = "SELECT COUNT(*) FROM images WHERE thumbnail_path = $path;";
+                    var parameter = exists.Parameters.Add("$path", SqliteType.Text);
+                    var cacheRoot = Path.Combine(_cacheBaseDirectory, "thumbnails");
+                    foreach (var thumbnail in legacyPaths)
+                    {
+                        if (!IsInside(thumbnail, cacheRoot)) continue;
+                        parameter.Value = thumbnail;
+                        if (Convert.ToInt64(exists.ExecuteScalar()) != 0) continue;
+                        TryDelete(thumbnail);
+                    }
+                }
+
+                // Never compact multi-megabyte pack files while holding CacheLock.
+                using (var admission = _database.EnterCatalogWrite())
+                using (var db = _database.OpenConnection())
+                using (var schedule = db.CreateCommand())
+                {
+                    schedule.CommandText = """
+                        UPDATE cache_maintenance
+                        SET cleanup_pending = 1, request_generation = request_generation + 1
+                        WHERE id = 1;
                         """;
-                    guard.Parameters.AddWithValue("$folderId", folderId);
-                    guard.Parameters.AddWithValue("$path", requireExcludedPath);
-                    if (Convert.ToInt64(guard.ExecuteScalar()) == 0)
-                        return 0;
-                }
-
-                if(physicalDeletion)
-                {
-                    using var owner=connection.CreateCommand();
-                    owner.Transaction=transaction;
-                    owner.CommandText="SELECT local_path,canonical_path FROM monitored_folders WHERE id=$folderId;";
-                    owner.Parameters.AddWithValue("$folderId",folderId);
-                    string rootPath,canonical;
-                    using(var row=owner.ExecuteReader())
-                    {
-                        if(!row.Read())throw new OperationCanceledException("Überwachungsordner wurde entfernt.");
-                        rootPath=row.GetString(0);canonical=row.GetString(1);
-                    }
-                    if(!FolderExclusionRules.IsAtOrBelow(path,rootPath)||
-                        string.Equals(FolderExclusionRules.Normalize(rootPath),path,StringComparison.OrdinalIgnoreCase))
-                        throw new IOException("Ungültiger physischer Löschbereich: "+path);
-                    using(var nested=connection.CreateCommand())
-                    {
-                        nested.Transaction=transaction;
-                        nested.CommandText="""
-                            SELECT EXISTS(SELECT 1 FROM monitored_folders WHERE id<>$folderId AND
-                              (local_path=$path COLLATE NOCASE OR substr(local_path,1,length($prefix))=$prefix COLLATE NOCASE));
-                            """;
-                        Bind(nested,folderId,path,prefix);
-                        if(Convert.ToInt32(nested.ExecuteScalar())!=0)
-                            throw new IOException("Weiterer Überwachungsordner im Löschbereich: "+path);
-                    }
-                    if(legacyDeletionOnly)
-                    {
-                        // A completed physical delete explicitly retired this
-                        // exact subtree. A later rule decision wins, even if
-                        // the old receipt remains in the scheduler history.
-                        using var proof=connection.CreateCommand();
-                        proof.Transaction=transaction;
-                        proof.CommandText="""
-                            SELECT MAX(updated_utc) FROM scheduler_packages
-                            WHERE package_type='folder-filesystem-delete-v1' AND state='completed'
-                              AND json_extract(payload_json,'$.FolderId')=$folderId
-                              AND json_extract(payload_json,'$.Path')=$path COLLATE NOCASE
-                              AND json_extract(payload_json,'$.RemoveRoot')=0
-                              AND json_extract(payload_json,'$.CreationTicks') IS NOT NULL;
-                            """;
-                        proof.Parameters.AddWithValue("$folderId",folderId);
-                        proof.Parameters.AddWithValue("$path",path);
-                        if(proof.ExecuteScalar() is not string completed)return -1;
-                        using var rules=connection.CreateCommand();
-                        rules.Transaction=transaction;
-                        rules.CommandText="""
-                            SELECT EXISTS(SELECT 1 FROM excluded_folders
-                              WHERE monitored_folder_id=$folderId AND local_path=$path COLLATE NOCASE
-                                AND created_utc<=$completed)
-                            AND NOT EXISTS(
-                              SELECT 1 FROM excluded_folders WHERE monitored_folder_id=$folderId AND
-                                (local_path=$path COLLATE NOCASE OR substr(local_path,1,length($prefix))=$prefix COLLATE NOCASE)
-                                AND created_utc>$completed
-                              UNION ALL SELECT 1 FROM included_folders WHERE monitored_folder_id=$folderId AND
-                                (local_path=$path COLLATE NOCASE OR substr(local_path,1,length($prefix))=$prefix COLLATE NOCASE)
-                                AND created_utc>$completed);
-                            """;
-                        Bind(rules,folderId,path,prefix);
-                        rules.Parameters.AddWithValue("$completed",completed);
-                        if(Convert.ToInt32(rules.ExecuteScalar())!=1)return -1;
-                    }
-                    using(var fence=connection.CreateCommand())
-                    {
-                        fence.Transaction=transaction;
-                        fence.CommandText="""
-                            UPDATE scheduler_sources SET generation=generation+1,scan_epoch=scan_epoch+1,updated_utc=$now
-                            WHERE canonical_path=$canonical AND desired_present=1;
-                            """;
-                        fence.Parameters.AddWithValue("$canonical",canonical);
-                        fence.Parameters.AddWithValue("$now",DateTime.UtcNow.ToString("O"));
-                        if(fence.ExecuteNonQuery()!=1)throw new OperationCanceledException("Überwachungsordner wurde entfernt.");
-                    }
-                    // Path-bound rows describe a deleted directory, not the
-                    // next directory that happens to receive the same name.
-                    // Ancestor and sibling rules are deliberately untouched.
-                    bool faceRulesChanged=false;
-                    foreach(var (table,column) in new[]{
-                        ("created_photo_directories","local_path"),("excluded_folders","local_path"),
-                        ("included_folders","local_path"),("face_folder_rules","local_path"),
-                        ("initial_scan_directories","local_path"),("initial_scan_file_cursors","local_directory"),
-                        ("scan_directory_first_pass","local_directory"),("scan_directory_verified","local_directory"),
-                        ("scan_import_frontier","scan_root"),("scan_resume_jobs","scan_root"),
-                        ("automatic_change_jobs","local_path"),("automatic_file_package_progress","directory")})
-                    {
-                        cancellationToken.ThrowIfCancellationRequested();
-                        using var clear=connection.CreateCommand();
-                        clear.Transaction=transaction;
-                        clear.CommandText=$"DELETE FROM {table} WHERE monitored_folder_id=$folderId AND ({column}=$path COLLATE NOCASE OR substr({column},1,length($prefix))=$prefix COLLATE NOCASE);";
-                        Bind(clear,folderId,path,prefix);
-                        int changed=clear.ExecuteNonQuery();
-                        if(table=="face_folder_rules"&&changed>0)faceRulesChanged=true;
-                    }
-                    using var resume=connection.CreateCommand();
-                    resume.Transaction=transaction;
-                    resume.CommandText="""
-                        DELETE FROM scan_resume_directories WHERE scan_key IN
-                          (SELECT scan_key FROM scan_resume_jobs WHERE monitored_folder_id=$folderId)
-                          AND (local_directory=$path COLLATE NOCASE OR substr(local_directory,1,length($prefix))=$prefix COLLATE NOCASE);
-                        """;
-                    Bind(resume,folderId,path,prefix);resume.ExecuteNonQuery();
-                    if(faceRulesChanged)FaceCatalogRepository.FolderPathsChanged(connection,transaction);
-                }
-
-                var predicate = removeRoot
-                    ? "folder_id = $folderId"
-                    : @"folder_id = $folderId AND
-                         (local_path = $path COLLATE NOCASE OR
-                          substr(local_path, 1, length($prefix)) = $prefix COLLATE NOCASE)";
-                if (currentPaths is not null)
-                {
-                    predicate += pathsAreMissing
-                        ? " AND EXISTS (SELECT 1 FROM scan_seen_paths s WHERE s.path = images.local_path)"
-                        : " AND NOT EXISTS (SELECT 1 FROM scan_seen_paths s WHERE s.path = images.local_path)";
-                    // A non-recursive enumeration did not inspect child folders.
-                    // Restrict its reconciliation to files directly in scanRoot.
-                    if (!recursive)
-                        predicate += " AND instr(substr(local_path, length($prefix) + 1), char(92)) = 0";
-                }
-
-                if (!deferCleanup)
-                {
-                    using var collect = connection.CreateCommand();
-                    collect.Transaction = transaction;
-                    collect.CommandText = $"SELECT thumbnail_path FROM images WHERE {predicate};";
-                    Bind(collect, folderId, path, prefix);
-                    using var reader = collect.ExecuteReader();
-                    while (reader.Read())
-                    {
-                        cancellationToken.ThrowIfCancellationRequested();
-                        if (!reader.IsDBNull(0))
-                            legacyPaths.Add(reader.GetString(0));
-                    }
-                }
-
-                cancellationToken.ThrowIfCancellationRequested();
-                using(var lookup=connection.CreateCommand())
-                {
-                    lookup.Transaction=transaction;
-                    lookup.CommandText=$"SELECT DISTINCT photo_folder_id FROM images WHERE {predicate} AND photo_folder_id IS NOT NULL;";
-                    Bind(lookup,folderId,path,prefix);
-                    using var rows=lookup.ExecuteReader();
-                    while(rows.Read())
-                    {
-                        cancellationToken.ThrowIfCancellationRequested();
-                        changedFolders.Add(rows.GetInt64(0));
-                    }
-                }
-                if (physicalDeletion && moveOperationId is null && !legacyDeletionOnly)
-                {
-                    using var forget = connection.CreateCommand();
-                    forget.Transaction = transaction;
-                    forget.CommandText = $"DELETE FROM derivation_assets WHERE image_id IN (SELECT id FROM images WHERE {predicate});";
-                    Bind(forget, folderId, path, prefix);
-                    forget.ExecuteNonQuery();
-                }
-                using (var delete = connection.CreateCommand())
-                {
-                    delete.Transaction = transaction;
-                    delete.CommandText = $"DELETE FROM images WHERE {predicate};";
-                    Bind(delete, folderId, path, prefix);
-                    removed = delete.ExecuteNonQuery();
-                }
-
-                using (var folders = connection.CreateCommand())
-                {
-                    folders.Transaction = transaction;
-                    folders.CommandText = @"DELETE FROM photo_folders
-                        WHERE monitored_folder_id = $folderId
-                          AND NOT EXISTS (SELECT 1 FROM images i
-                                          WHERE i.photo_folder_id = photo_folders.id);";
-                    folders.Parameters.AddWithValue("$folderId", folderId);
-                    folders.ExecuteNonQuery();
-                }
-
-                if (deferCleanup && removed > 0)
-                {
-                    // The user action ends with this SQLite transaction.
-                    // Cache compaction is not part of interactive removal.
-                    using var schedule = connection.CreateCommand();
-                    schedule.Transaction = transaction;
-                    schedule.CommandText =
-                        "UPDATE cache_maintenance SET cleanup_pending = 1, request_generation = request_generation + 1 WHERE id = 1;";
                     schedule.ExecuteNonQuery();
                 }
-
-                // If cancellation arrives during the DELETE statements, the
-                // uncommitted transaction must roll back instead of pruning
-                // a catalog after its scan was interrupted.
-                cancellationToken.ThrowIfCancellationRequested();
-                if(moveOperationId is not null)CatalogRenameService.MarkMoveApplied(connection,transaction,moveOperationId,path);
-                transaction.Commit();
-            }
-
-            if (removed == 0)
-                return 0;
-
-            foreach(var id in changedFolders)CatalogChanges.PublishPhotoFolderChanged(id);
-            if (deferCleanup)
-            {
-                progress?.Report($"{removed:N0} Bildeinträge entfernt · Cache wird im Leerlauf bereinigt");
+                progress?.Report($"Katalog bereinigt · {removed:N0} Bilder entfernt; physische Bereinigung im Leerlauf");
                 return removed;
             }
-
-            progress?.Report($"{removed:N0} Bildeinträge entfernt · Einzel-Thumbnails löschen …");
-            // Never delete an individual thumbnail still referenced by another image.
-            using (var connection = _database.OpenConnection())
-            using (var exists = connection.CreateCommand())
-            {
-                exists.CommandText = "SELECT COUNT(*) FROM images WHERE thumbnail_path = $path;";
-                var parameter = exists.Parameters.Add("$path", SqliteType.Text);
-                var cacheRoot = Path.Combine(_cacheBaseDirectory, "thumbnails");
-                foreach (var thumbnail in legacyPaths)
-                {
-                    if (!IsInside(thumbnail, cacheRoot)) continue;
-                    parameter.Value = thumbnail;
-                    if (Convert.ToInt64(exists.ExecuteScalar()) != 0) continue;
-                    TryDelete(thumbnail);
-                }
-            }
-
-            // Never compact multi-megabyte pack files while holding CacheLock.
-            using (var admission = _database.EnterCatalogWrite())
-            using (var db = _database.OpenConnection())
-            using (var schedule = db.CreateCommand())
-            {
-                schedule.CommandText = """
-                    UPDATE cache_maintenance
-                    SET cleanup_pending = 1, request_generation = request_generation + 1
-                    WHERE id = 1;
-                    """;
-                schedule.ExecuteNonQuery();
-            }
-            progress?.Report($"Katalog bereinigt · {removed:N0} Bilder entfernt; physische Bereinigung im Leerlauf");
-            return removed;
+        }
+        finally
+        {
+            // The committed membership change survives optional cache cleanup
+            // errors. Notify only after the cache lock and write admission exit.
+            if (publishRemoval) CatalogChanges.PublishPhotoFoldersChanged(changedFolders);
         }
     }
 

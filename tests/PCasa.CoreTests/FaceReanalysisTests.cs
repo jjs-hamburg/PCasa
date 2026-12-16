@@ -1,4 +1,5 @@
 using PCasa.App.Data;
+using PCasa.App.Services;
 
 internal static class FaceReanalysisTests
 {
@@ -73,6 +74,52 @@ internal static class FaceReanalysisTests
         Check(Scalar("SELECT COUNT(*) FROM face_reanalysis")==0&&Scalar("SELECT COUNT(*) FROM face_vector_buckets")==0,
               "Explicit disable retains its existing cleanup contract");
         ExplicitReset(parent);
+        SelectedDirectoryRebase(parent);
+    }
+
+    private static void SelectedDirectoryRebase(string parent)
+    {
+        var db=new LocalDatabase(Path.Combine(parent,"face-rebase.db"));
+        db.Initialize();
+        var root=Path.Combine(parent,"face-rebase");
+        var a=Path.Combine(root,"A");
+        var b=Path.Combine(root,"B");
+        var target=Path.Combine(root,"B-renamed");
+        Directory.CreateDirectory(a);
+        Directory.CreateDirectory(b);
+        var folders=new FolderRepository(db);
+        folders.Add(root);
+        var owner=folders.GetAll().Single().Id;
+        var catalog=new FaceCatalogRepository(db);
+        catalog.SwitchToSelectedAnalysis();
+        using(var c=db.OpenConnection())
+        using(var cmd=c.CreateCommand())
+        {
+            cmd.CommandText="""
+                INSERT INTO images(id,folder_id,local_path,canonical_path,file_name,extension,
+                    file_size,modified_utc_ticks,width,height,thumbnail_path,indexed_utc)
+                VALUES(1,$owner,$a,$a,'a.jpg','.jpg',1,1,100,100,'','now'),
+                      (2,$owner,$b,$b,'b.jpg','.jpg',1,1,100,100,'','now');
+                """;
+            cmd.Parameters.AddWithValue("$owner",owner);
+            cmd.Parameters.AddWithValue("$a",Path.Combine(a,"a.jpg"));
+            cmd.Parameters.AddWithValue("$b",Path.Combine(b,"b.jpg"));
+            cmd.ExecuteNonQuery();
+        }
+        var request=DateTime.UtcNow.ToString("O");
+        var unaffected=catalog.TryBegin(1,request,true)!;
+        var moved=catalog.TryBegin(2,request,true)!;
+        Directory.Move(b,target);
+        new CatalogRenameService(db).RebaseDirectory(b,target,b,target);
+        var noFaces=Array.Empty<FaceCatalogRepository.Observation>();
+        Check(catalog.TryComplete(unaffected,"test",new byte[32],noFaces),
+            "An unrelated directory move must not invalidate a selected analysis");
+        Check(!catalog.TryComplete(moved,"test",new byte[32],noFaces),
+            "A moved source must reject its stale path-bound ticket");
+        var fresh=catalog.TryBegin(2,request,true)!;
+        Check(fresh.LocalPath==Path.Combine(target,"b.jpg")&&
+            catalog.TryComplete(fresh,"test",new byte[32],noFaces),
+            "The same selected request can complete for its current source");
     }
 
     private static void ExplicitReset(string parent)

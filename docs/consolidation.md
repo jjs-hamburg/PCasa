@@ -247,3 +247,11 @@ Offene Prüfumfänge: vollständige Aufrufer- und SQL-Inventur seit Alpha.187, k
 ### S1-01 – Tag-Verwerfen: gemeinsamer Wiederherstellungsvertrag
 
 Jobbezogener Abbruch stellt ausschließlich die noch eigenen Vormerkungen aus ihrer gespeicherten Katalogbasis wieder her und lehnt ungewisse native Schreibzustände ab. Bildbezogenes Verwerfen aller Vormerkungen benutzt dieselbe Regel; nur bei unbekannter Basis ist der gelesene Originalzustand entscheidend. Unbeteiligte Katalog-Tags und beim bildbezogenen Verwerfen zusätzlich gelesene native Tags bleiben erhalten. Die Quellidentität und offenen Revisionen werden vor Commit erneut geprüft. Jobgrenze, unveränderte Originale beim Verwerfen und jeweilige Transaktionsgrenzen bleiben erhalten. Regression `ImageEditPreservesAnnotations` erweitert um verworfene Löschung eines ausschließlich katalogisierten Tags und Auflösung ungewisser nativer Schreibzustände; bestehende Regression für eigentümergebundenen Abbruch bleibt. Kein Schemawechsel. CI/Praxis offen. S1-02 (explizite externe Tag-Synchronisation) bleibt davon unberührt.
+
+### S1-04 und Nachinventur SQLite/Hash
+
+- Im produktiven ausschließlich manuellen Gesichtsmodus bleibt der Policy-Reset-Zähler bei Ordnerpfadänderungen unverändert. Tatsächlich verschobene Quellen bleiben durch das pfadgebundene Ticket geschützt; eine ausdrückliche Löschung der Erkennungsdaten erhöht weiterhin die Revision. Regression verwendet den produktiven `CatalogRenameService.RebaseDirectory` mit betroffener und unbeteiligter Bild-ID; historische Ordnerpolicy-Tests unverändert.
+- Der gemeinsame Remove-Pfad publiziert bestätigte Ordneränderungen erst nach Freigabe von CacheLock und Schreibzulassung, auch bei Fehlern optionaler Cachebereinigung. Keine Änderung der Löschtransaktion oder Cache-Referenzprüfung. Regression prüft die tatsächliche Benachrichtigung ohne CacheLock.
+- Vollständige Datei-Hashes in Galerie-Rotation und internem Editor verwenden `ContentHashService.HashFile` mit bestehendem Abbruchtoken. Relative Rotation, Kandidat-/Zielnachweis und vollständige Staging-Leseprüfung bleiben erhalten. Keine Änderung an Pixelprüfsummen.
+
+CI- und Praxistest ausstehend; keine Stufenfreigabe.
