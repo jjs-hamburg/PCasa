@@ -136,6 +136,11 @@ public static class ExifToolKeywordWriter
             process.StandardInput.WriteLine("-execute" + request);
             process.StandardInput.Flush();
             var response = ReadResponseOrReset(process, request, cancellationToken);
+            if(!ImageExifReader.SourceFileMatches(response,imagePath,requireSource:true))
+            {
+                ResetFailedProcess(process);
+                throw new IOException("ExifTool lieferte keine lesbaren Metadaten.");
+            }
             using var document = System.Text.Json.JsonDocument.Parse(response);
             var entry = document.RootElement.EnumerateArray().FirstOrDefault();
             if (entry.ValueKind != System.Text.Json.JsonValueKind.Object)

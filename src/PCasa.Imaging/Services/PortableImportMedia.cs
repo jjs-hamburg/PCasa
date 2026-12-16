@@ -34,22 +34,8 @@ public sealed class PortableImportMedia : VipsThumbnailCache, IFolderImportMedia
 
     public IImportThumbnailStore CreatePackStore() => new PackedThumbnailStore(_packRoot);
 
-    public string? ReadKeywords(string path)
-    {
-        lock (SourceFileLocks.ForPath(path))
-        {
-            try
-            {
-                using var session = new ExifToolKeywordWriter.Session();
-                return string.Join("\n", session.Read(path));
-            }
-            catch (IOException) { return null; }
-            catch (UnauthorizedAccessException) { return null; }
-            catch (System.Text.Json.JsonException) { return null; }
-            catch (System.ComponentModel.Win32Exception) { return null; }
-            catch (NotSupportedException) { return string.Empty; }
-        }
-    }
+    public string? ReadKeywords(string path,ExifToolKeywordWriter.Session reader,CancellationToken token)
+        => PCasa.App.Data.TagCatalogOperations.ReadNativeKeywords(path,reader,token);
 
     public bool IsDecodeFailure(Exception exception) => exception is VipsException or NotSupportedException;
 }

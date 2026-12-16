@@ -194,6 +194,7 @@ internal static class Program
         Run("Manual thumbnail rebuild updates one image without evicting its neighbors", TargetedThumbnailRebuildRetainsNeighbor, failures);
         Run("New discoveries import before inventory completion; same-stamp replacement rebuilds content", ImmediateInventoryAndFingerprint, failures);
         Run("Image edit publication preserves tags, face identity and analysis revision", ImageEditPreservesAnnotations, failures);
+        Run("External tag discovery is additive and isolated from image publication", ExternalTagsAreAdditive, failures);
         Run("Unified refresh streams changed and new files at root and child scope", UnifiedDirectoryRefresh, failures);
         Run("Large unchanged directory never enters source processing", LargeUnchangedDirectoryDifference, failures);
         Run("Combined directory inventory streams files and child directories", CombinedDirectoryInventory, failures);
@@ -5909,6 +5910,61 @@ internal static class Program
         if (whole.ImageFilesSeen != 2 || whole.Updated != 1 ||
             whole.Removed != 1 || whole.Failed != 0 || catalog.CountAll() != 2)
             throw new Exception("Root refresh did not use the same reconciliation: " + whole);
+    }
+
+    private static void ExternalTagsAreAdditive()
+    {
+        using var sandbox=new Sandbox();
+        var path=Path.Combine(sandbox.Images,"external-tags.jpg");
+        WriteJpeg(path);
+        RunExifTool("-overwrite_original","-IPTC:Keywords=original IPTC",
+            "-XMP-dc:Subject=original XMP",path);
+        var (db,root,scanner)=sandbox.Prepare();
+        if(scanner.ScanFile(root,path).Failed!=0)throw new Exception("Initial tag import failed.");
+        var id=new ImageCatalogRepository(db).GetImageId(path)!.Value;
+        var tags=new ImageTagRepository(db);
+        void AssertTags(params string[] expected)
+        {
+            if(!(tags.GetKeywords(id)??"").Split('\n',StringSplitOptions.RemoveEmptyEntries)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(expected))
+                throw new Exception("Unexpected external tag projection.");
+        }
+        AssertTags("original IPTC","original XMP");
+
+        // A genuine external replacement removes both source keywords and
+        // adds distinct new fields. Catalog membership may only expand.
+        RunExifTool("-overwrite_original","-IPTC:Keywords=new IPTC",
+            "-XMP-dc:Subject=new XMP",path);
+        if(scanner.ScanFile(root,path,forceContentRefresh:true).Failed!=0)
+            throw new Exception("External tag import failed.");
+        AssertTags("original IPTC","original XMP","new IPTC","new XMP");
+
+        // An external image editor invoked through PCasa must not introduce
+        // new associations when its result is reconciled.
+        RunExifTool("-overwrite_original","-IPTC:Keywords=",
+            "-XMP-dc:Subject=editor-only",path);
+        if(scanner.ScanFile(root,path,forceContentRefresh:true,imageEditPublication:true).Failed!=0)
+            throw new Exception("Protected image publication failed.");
+        AssertTags("original IPTC","original XMP","new IPTC","new XMP");
+        if(scanner.ScanFile(root,path,forceContentRefresh:true).Failed!=0)
+            throw new Exception("Same-content cache repair failed.");
+        AssertTags("original IPTC","original XMP","new IPTC","new XMP");
+
+        // A pending local removal remains authoritative even if the native
+        // photo still contains its keyword. Other external additions survive.
+        tags.QueueTagEdit(new[]{id},"new XMP",true);
+        RunExifTool("-overwrite_original","-IPTC:Keywords=another external",
+            "-XMP-dc:Subject=new XMP",path);
+        if(scanner.ScanFile(root,path,forceContentRefresh:true).Failed!=0)
+            throw new Exception("External scan with pending tag intent failed.");
+        AssertTags("original IPTC","original XMP","new IPTC","another external");
+        if(tags.PendingEditsForImage(id).Count!=1)
+            throw new Exception("External scan changed the local tag intent.");
+        using var writer=new ExifToolKeywordWriter.Session();
+        tags.ApplyPendingImageEdits(id,tags.PendingEditsForImage(id),writer,CancellationToken.None);
+        if(writer.Read(path).Contains("new XMP",StringComparer.OrdinalIgnoreCase))
+            throw new Exception("Explicit PCasa removal was not honored.");
+        AssertTags("original IPTC","original XMP","new IPTC","another external");
     }
 
     private static void ImageEditPreservesAnnotations()

@@ -437,8 +437,7 @@ public sealed class CatalogScanSession : IDisposable
                         AND x.source_file_size = i.file_size),
                    i.import_error,
                    EXISTS(SELECT 1 FROM metadata_hash_verification v WHERE v.image_id=i.id),
-                   CASE WHEN EXISTS(SELECT 1 FROM metadata_hash_verification v WHERE v.image_id=i.id)
-                        THEN i.content_sha256 ELSE NULL END
+                   i.content_sha256
             FROM images i WHERE i.canonical_path = $canonicalPath;
             """;
         _selectState.Parameters.Add("$canonicalPath", SqliteType.Text);
@@ -597,7 +596,8 @@ public sealed class CatalogScanSession : IDisposable
             reader.IsDBNull(8) ? null : reader.GetString(8))
         {
             NeedsHashVerification=reader.GetBoolean(9),
-            VerificationReferenceHash=reader.IsDBNull(10)?null:(byte[])reader.GetValue(10)
+            VerificationReferenceHash=reader.GetBoolean(9)&&!reader.IsDBNull(10)?(byte[])reader.GetValue(10):null,
+            ContentSha256=reader.IsDBNull(10)?null:(byte[])reader.GetValue(10)
         };
     }
 
@@ -889,23 +889,19 @@ public sealed class CatalogScanSession : IDisposable
         return Convert.ToInt32(command.ExecuteScalar()) != 0;
     }
 
-    public void SaveTags(string canonicalPath, long modifiedUtcTicks, string keywords)
+    public void SaveTags(string canonicalPath,long modifiedUtcTicks,string keywords,
+        bool mergeExisting=false)
     {
         ThrowIfDisposed();
         EnsureTransaction();
-        using var command = _connection.CreateCommand();
-        command.Transaction = _transaction;
-        command.CommandText = """
-            INSERT INTO image_tags(image_id, keywords, source_modified_utc_ticks)
-            SELECT id, $keywords, $ticks FROM images
-            WHERE canonical_path = $path AND modified_utc_ticks = $ticks
-              AND NOT EXISTS (SELECT 1 FROM pending_tag_edits p WHERE p.image_id=images.id)
-            ON CONFLICT(image_id) DO NOTHING;
-            """;
-        command.Parameters.AddWithValue("$path", canonicalPath);
-        command.Parameters.AddWithValue("$keywords", keywords);
-        command.Parameters.AddWithValue("$ticks", modifiedUtcTicks);
-        command.ExecuteNonQuery();
+        using var command=_connection.CreateCommand();
+        command.Transaction=_transaction;
+        command.CommandText="SELECT id FROM images WHERE canonical_path=$path AND modified_utc_ticks=$ticks;";
+        command.Parameters.AddWithValue("$path",canonicalPath);
+        command.Parameters.AddWithValue("$ticks",modifiedUtcTicks);
+        if(command.ExecuteScalar() is long imageId)
+            TagCatalogOperations.PublishImportedTags(_connection,_transaction!,imageId,
+                modifiedUtcTicks,keywords,mergeExisting);
         RegisterWrite();
     }
 
