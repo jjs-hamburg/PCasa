@@ -242,11 +242,11 @@ public partial class MainWindow
                     {
                         // A pause between exports is NOT an end-of-export event.
                         // The user may deliberately finish with fewer pictures.
-                        var choice=PcasaDialog.Show(this,UiLanguage.Format(
+                        var partialChoice=PcasaDialog.Show(this,UiLanguage.Format(
                             "{0} von {1} Ausgangsbildern haben Ergebnisse. Bearbeitung beenden und vorhandene Ergebnisse übernehmen?",
                             covered,session.Sources.Length),UiLanguage.T("Mehrfachbearbeitung"),
                             MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No);
-                        if(choice!=MessageBoxResult.Yes)
+                        if(partialChoice!=MessageBoxResult.Yes)
                         {
                             review.DeclinedCandidate=current;
                             review.Outputs=[];
