@@ -112,6 +112,24 @@ internal static class MediaDerivationFlow
         File.Move(outside,later);
         var lid=Import(later);
         Require(relations.Related(lid).Any(x=>x.ImageId==bid),"later import binds unique verified output");
+        // Multiple panorama exports without a proven source grouping are
+        // panorama results, not evidence that any selected input was used.
+        var unknownSource=Import(FileAt("unassigned.arw",10));
+        var firstPanorama=FileAt("group-one.jpg",11);
+        var secondPanorama=FileAt("group-two.jpg",12);
+        var firstId=Import(firstPanorama);
+        var secondId=Import(secondPanorama);
+        relations.RecordPublication("multi-pan:0",[],[],firstId,Hash(firstPanorama),MediaDerivationKind.Panorama);
+        relations.RecordPublication("multi-pan:1",[],[],secondId,Hash(secondPanorama),MediaDerivationKind.Panorama);
+        relations.RecordPublication("multi-pan:0",[],[],firstId,Hash(firstPanorama),MediaDerivationKind.Panorama);
+        Require(relations.Related(firstId).Count==0 && relations.Related(secondId).Count==0 &&
+            relations.Related(unknownSource).Count==0,"no invented panorama source relations");
+        foreach(var index in new[]{browse.GetGalleryProjection(192),browse.GetGalleryIndex(192)})
+        {
+            var entries=index.ToDictionary(x=>x.ImageId);
+            Require(entries[firstId].IsPanoramaResult && entries[secondId].IsPanoramaResult &&
+                !entries[unknownSource].IsPanoramaSource,"independent flags for unassigned panoramas");
+        }
         Console.WriteLine("Media derivation regression checks passed.");
     }
 }
