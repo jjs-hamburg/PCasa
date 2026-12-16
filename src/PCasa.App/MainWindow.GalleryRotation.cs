@@ -201,12 +201,7 @@ public partial class MainWindow
                 }
                 // Reconcile even after a crash between replacement and the
                 // package checkpoint. Never repeat a relative rotation.
-                new BrowseCacheRepository(_database).InvalidateImage(id);
-                var root = _folderRepository.GetAll().First(f => f.Id == folderId);
-                var result = _folderScanner.ScanFile(root, path,
-                    publishCatalogChange: false, forceExifRefresh: true);
-                if (result.Failed > 0 || result.ImageFilesSeen == 0)
-                    throw new IOException("Image catalog reconciliation failed: " + path);
+                ReindexDurableImage(id, folderId, path, token);
                 _scheduler.ReportProgress(key, title, index+1, recipe.ImageIds.Length, path);
                 return Task.CompletedTask;
             });

@@ -40,7 +40,7 @@ public sealed class ImageTagRepository : TagCatalogOperations
         }
         catch (IOException) { return null; }
         catch (UnauthorizedAccessException) { return null; }
-        catch (Exception) { return string.Empty; } // Unsupported image metadata.
+        catch (Exception) { return null; } // Failed read is not proof of absent keywords.
     }
 
 }

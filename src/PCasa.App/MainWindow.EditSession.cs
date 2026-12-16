@@ -706,7 +706,7 @@ public partial class MainWindow
                         JpegCropWriter.Save(request.Path, request.Steps, token, beforePublish);
                 }, token, request.ExistingCopyHash);
             if (request.CopyPath is null)
-                ReindexDurableImage(request.ImageId, request.FolderId, request.Path);
+                ReindexDurableImage(request.ImageId, request.FolderId, request.Path, token);
             _scheduler.ReportProgress(key, request.CopyPath is null
                     ? UiLanguage.T("Bildbearbeitung speichern")
                     : UiLanguage.T("Kopie katalogisieren"),
@@ -727,7 +727,7 @@ public partial class MainWindow
                         "Der Überwachungsordner der Bildkopie fehlt.");
                 var result = _folderScanner.ScanFile(root, copy,
                     cancellationToken: token, publishCatalogChange: false,
-                    forceExifRefresh: true);
+                    forceExifRefresh: true, forceContentRefresh: true, imageEditPublication: true);
                 // ScanResult reports the number of files inspected, not
                 // an Added property. Zero means the saved copy was not
                 // available/eligible for catalog import.

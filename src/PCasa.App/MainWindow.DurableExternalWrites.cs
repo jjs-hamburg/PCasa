@@ -210,7 +210,7 @@ public partial class MainWindow
         // Never invalidate and then decode/pack the same image a second time.
         var result = _folderScanner.ScanFile(root, path,
             cancellationToken: token, publishCatalogChange: false, forceExifRefresh: true,
-            forceContentRefresh:true);
+            forceContentRefresh:true, imageEditPublication:true);
         if (result.Failed > 0 || result.ImageFilesSeen == 0 ||
             CatalogImageIdAtPath(path) is not long imageId)
             throw new IOException("Gespeichert, aber Katalogisierung fehlgeschlagen: " + path);

@@ -967,7 +967,8 @@ public class TagCatalogOperations
                     ON CONFLICT(image_id) DO UPDATE SET
                         keywords = excluded.keywords,
                         source_modified_utc_ticks = excluded.source_modified_utc_ticks
-                    WHERE NOT EXISTS (SELECT 1 FROM pending_tag_edits p WHERE p.image_id=image_tags.image_id);
+                    WHERE image_tags.source_modified_utc_ticks != excluded.source_modified_utc_ticks
+                      AND NOT EXISTS (SELECT 1 FROM pending_tag_edits p WHERE p.image_id=image_tags.image_id);
                     """;
                 cmd.Parameters.Add("$id", SqliteType.Integer);
                 cmd.Parameters.Add("$words", SqliteType.Text);

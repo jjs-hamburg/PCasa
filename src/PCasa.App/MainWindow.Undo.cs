@@ -120,7 +120,7 @@ public partial class MainWindow
                 },
                 beforePublish => new UndoHistoryService(UndoOptions.Load()).Restore(
                     request.Path, request.VersionId, token, beforePublish), token);
-            ReindexDurableImage(request.ImageId, request.MonitoredFolderId, request.Path);
+            ReindexDurableImage(request.ImageId, request.MonitoredFolderId, request.Path, token);
             _scheduler.ReportProgress(key,UiLanguage.T("Bild wiederherstellen"),1,1,request.Path);
             return Task.CompletedTask;
         });
