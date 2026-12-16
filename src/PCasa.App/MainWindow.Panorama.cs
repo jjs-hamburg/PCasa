@@ -143,22 +143,40 @@ public partial class MainWindow
             // needs correction in the external editor.
             review.RawOfferFailed = true;
             if (!Dispatcher.HasShutdownStarted)
-                ShowFileActionError(ex);
+            {
+                if (RawDevelopment.IsSession(session))
+                    StatusText.Text = UiLanguage.T("Externe Bearbeitung: ") + ex.Message;
+                else ShowFileActionError(ex);
+            }
         }
     }
 
-    private async Task<BatchResultInput[]?> ReadBatchSnapshotAsync(PanoramaSession session)
+    private async Task<BatchResultInput[]?> ReadBatchSnapshotAsync(PanoramaSession session,
+        bool requireCompleteSnapshot = false)
         => await Task.Run(() => RawDevelopment.ReadStableOutputSnapshot(
             session.IsPanorama
                 ? PanoramaTransaction.FindPanoramaResults(session).Select(path => new ExternalBatchOutput(0, path))
-                : PanoramaTransaction.FindMultipleResults(session))?.Select(item =>
+                : PanoramaTransaction.FindMultipleResults(session),
+            allowPartial: RawDevelopment.IsSession(session) && !requireCompleteSnapshot)?.Select(item =>
                 new BatchResultInput(item.SourceIndex,item.Path,item.Size,item.ModifiedUtc)).ToArray());
 
     private async Task<bool> BatchSnapshotStillCurrentAsync(ExternalBatchReview review)
     {
         if(review.RawCandidate is not { } expected)return true; // panorama preview has its own stamp
         var current=await ReadBatchSnapshotAsync(review.Session);
-        if(current is not null&&expected.SequenceEqual(current))return true;
+        if (current is not null)
+        {
+            if (RawDevelopment.IsSession(review.Session))
+            {
+                // A new export must not invalidate an already accepted stable
+                // subset. Recheck exactly the files about to be claimed.
+                var selected = review.Outputs.Select(output => expected.Single(stamp =>
+                    stamp.SourceIndex == output.SourceIndex &&
+                    string.Equals(stamp.Path, output.Path, StringComparison.OrdinalIgnoreCase)));
+                if (selected.All(stamp => current.Contains(stamp))) return true;
+            }
+            else if (expected.SequenceEqual(current)) return true;
+        }
         review.RawCandidate=null;
         review.Outputs=[];
         review.DeclinedCandidate=null;
@@ -180,18 +198,22 @@ public partial class MainWindow
                 review.RawCandidate=null;
                 return;
             }
-            bool stable=review.RawCandidate is { } previous && previous.SequenceEqual(current);
+            var previous = review.RawCandidate;
             review.RawCandidate=current;
-            if(!stable)return;
             if (raw)
             {
-                review.Outputs = current.Where(item => !review.SkippedRawOutputs.Contains(item))
+                // A file must be independently stable across observations;
+                // another writer or a newly arriving export cannot block it.
+                if (previous is null) return;
+                var stable = previous.ToHashSet();
+                review.Outputs = current.Where(item => stable.Contains(item) && !review.SkippedRawOutputs.Contains(item))
                     .Select(item => new ExternalBatchOutput(item.SourceIndex, item.Path)).ToArray();
                 if (review.Outputs.Length == 0) return;
                 decision = ExternalEditDecision.SaveCopy;
             }
             else
             {
+                if (previous is null || !previous.SequenceEqual(current)) return;
                 if(review.DeclinedCandidate is { } declined&&declined.SequenceEqual(current))return;
                 if(current.Length==0&&!ExternalBatchEditorHasExited())return;
                 var covered=current.Select(item=>item.SourceIndex).Distinct().Count();
@@ -284,7 +306,7 @@ public partial class MainWindow
         if (review.RawOfferFailed || HasPendingExternalWrites()) return false;
         await TryReturnMultipleResultsAsync(session, review);
         if (review.RawOfferFailed || HasPendingExternalWrites()) return false;
-        var remaining = await ReadBatchSnapshotAsync(session);
+        var remaining = await ReadBatchSnapshotAsync(session, requireCompleteSnapshot: true);
         if (remaining is null || remaining.Any(item => !review.SkippedRawOutputs.Contains(item)))
             return false;
         var retained = await Task.Run(() => PanoramaTransaction.CleanupAcceptedBatch(session,

@@ -46,23 +46,30 @@ public static class RawDevelopment
 {
     // Two identical observations in the UI are required; opening without
     // write sharing also excludes exports currently held open by a writer.
-    public static RawOutputSnapshot[]? ReadStableOutputSnapshot(IEnumerable<ExternalBatchOutput> outputs)
+    public static RawOutputSnapshot[]? ReadStableOutputSnapshot(IEnumerable<ExternalBatchOutput> outputs,
+        bool allowPartial = false)
     {
-        try
+        var snapshot = new List<RawOutputSnapshot>();
+        foreach (var output in outputs.OrderBy(o => o.Path, StringComparer.OrdinalIgnoreCase))
         {
-            var snapshot = new List<RawOutputSnapshot>();
-            foreach (var output in outputs.OrderBy(o => o.Path, StringComparer.OrdinalIgnoreCase))
+            try
             {
                 using var stream = File.Open(output.Path, FileMode.Open, FileAccess.Read, FileShare.Read);
                 var info = new FileInfo(output.Path);
-                if (stream.Length <= 0 || stream.Length != info.Length) return null;
+                if (stream.Length <= 0 || stream.Length != info.Length)
+                {
+                    if (allowPartial) continue;
+                    return null;
+                }
                 snapshot.Add(new RawOutputSnapshot(output.SourceIndex, output.Path,
                     info.Length, info.LastWriteTimeUtc));
             }
-            return snapshot.ToArray();
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                if (!allowPartial) return null;
+            }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        { return null; }
+        return snapshot.ToArray();
     }
 
     // A stable subset is not proof of completion. Count DISTINCT valid

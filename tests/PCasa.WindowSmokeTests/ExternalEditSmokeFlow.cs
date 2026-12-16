@@ -581,6 +581,14 @@ internal static class ExternalEditSmokeFlow
                 WriteJpeg(exportPaths[0],81);
                 WriteJpeg(exportPaths[1],82);
                 var partial=RawDevelopment.ReadStableOutputSnapshot(PanoramaTransaction.FindMultipleResults(multiRaw))!;
+                using (var activeWriter = File.Open(exportPaths[1], FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                {
+                    var all = PanoramaTransaction.FindMultipleResults(multiRaw);
+                    var ready = RawDevelopment.ReadStableOutputSnapshot(all, allowPartial: true);
+                    if (RawDevelopment.ReadStableOutputSnapshot(all) is not null ||
+                        ready is null || ready.Length != 1 || ready[0].SourceIndex != 0)
+                        throw new Exception("An active RAW export must not block an independently completed file.");
+                }
                 if(partial.Length!=2||RawDevelopment.CoversAllSources(multiRaw,partial.Select(x=>x.SourceIndex))||
                     RawDevelopment.CoversAllSources(multiRaw,new[]{0,0,1,1})||
                     RawDevelopment.CoversAllSources(multiRaw,new[]{0,1,2,4})||
@@ -775,6 +783,15 @@ internal static class ExternalEditSmokeFlow
                 var competing = Path.Combine(panorama.Directory,
                     "second-panorama.jpg");
                 WriteJpeg(competing, 177);
+                var panoramaResults = PanoramaTransaction.FindPanoramaResults(panorama);
+                if (panoramaResults.Length != 2 || !panoramaResults.Contains(output) ||
+                    !panoramaResults.Contains(competing) ||
+                    PanoramaTransaction.ResultStem(panorama, output, null) != "arbitrary-output-Panorama" ||
+                    PanoramaTransaction.ResultStem(panorama, competing, null) != "second-panorama-Panorama" ||
+                    PanoramaTransaction.CanEditSinglePanorama(panorama,
+                        panoramaResults.Select(path => new ExternalBatchOutput(0, path)).ToArray()))
+                    throw new Exception("Multiple panorama results must retain independent names and unknown source counts.");
+                // The follow-up editor still requires a single unambiguous result.
                 try
                 {
                     PanoramaTransaction.FindResult(panorama);
