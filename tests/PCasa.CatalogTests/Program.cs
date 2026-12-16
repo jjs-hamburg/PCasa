@@ -9311,6 +9311,11 @@ internal static class Program
         using var sandbox = new Sandbox();
         var path = Path.Combine(sandbox.Images, "gps-edit.jpg");
         WriteJpeg(path);
+        RunExifTool("-overwrite_original","-EXIF:DateTimeOriginal=2024:07:06 05:04:03",
+            "-XMP-dc:Subject=Keep-GPS-Tag","-IPTC:Keywords=Keep-IPTC-Tag",path);
+        using var nativeKeywords=new ExifToolKeywordWriter.Session();
+        var originalKeywords=nativeKeywords.ReadSnapshot(path);
+        var originalDates=ExifDateMetadata.ReadFields(path);
         var pixels = PixelHash(path);
         var originalTime = File.GetLastWriteTimeUtc(path);
         var (db, root, scanner) = sandbox.Prepare();
@@ -9347,6 +9352,11 @@ internal static class Program
             if (row.GetInt64(2) != row.GetInt64(3) ||
                 row.GetInt64(4) != row.GetInt64(5))
                 throw new Exception("GPS EXIF index provenance became stale.");
+            var keywords=nativeKeywords.ReadSnapshot(path);
+            if(!keywords.Xmp.SequenceEqual(originalKeywords.Xmp)||
+                !keywords.Iptc.SequenceEqual(originalKeywords.Iptc)||
+                ExifDateMetadata.ReadFields(path)!=originalDates)
+                throw new Exception("GPS modification changed native keywords or capture dates.");
             if (File.GetLastWriteTimeUtc(path) != originalTime ||
                 !pixels.SequenceEqual(PixelHash(path)))
                 throw new Exception("GPS modification changed pixels or source timestamp.");
@@ -10270,9 +10280,13 @@ internal static class Program
         WriteJpeg(path);
         RunExifTool("-overwrite_original",
             "-EXIF:DateTimeOriginal=2018:07:06 05:04:03",
-            "-EXIF:Artist=Original Photographer", path);
+            "-EXIF:Artist=Original Photographer",
+            "-EXIF:GPSLatitude=53.5","-EXIF:GPSLatitudeRef=N",
+            "-EXIF:GPSLongitude=10.25","-EXIF:GPSLongitudeRef=E",path);
         var dateBefore = RunExifTool("-s3", "-EXIF:DateTimeOriginal", path).Trim();
         var artistBefore = RunExifTool("-s3", "-EXIF:Artist", path).Trim();
+        using var gpsReader=new ImageExifReader();
+        var gpsBefore=gpsReader.Read(path);
         if (dateBefore != "2018:07:06 05:04:03" ||
             artistBefore != "Original Photographer")
             throw new Exception("EXIF metadata setup failed.");
@@ -10290,8 +10304,10 @@ internal static class Program
 
         var dateAfter = RunExifTool("-s3", "-EXIF:DateTimeOriginal", path).Trim();
         var artistAfter = RunExifTool("-s3", "-EXIF:Artist", path).Trim();
-        if (dateAfter != dateBefore || artistAfter != artistBefore)
-            throw new Exception("EXIF metadata was changed by adding or removing keywords.");
+        var gpsAfter=gpsReader.Read(path);
+        if (dateAfter != dateBefore || artistAfter != artistBefore ||
+            gpsBefore.GpsLatitude!=gpsAfter.GpsLatitude||gpsBefore.GpsLongitude!=gpsAfter.GpsLongitude)
+            throw new Exception("EXIF metadata or GPS was changed by adding or removing keywords.");
         if (!pixelsBefore.SequenceEqual(PixelHash(path)))
             throw new Exception("Decoded pixels changed during metadata editing.");
         if ((ImageTagRepository.ReadKeywords(path) ?? "").Contains("TemporaryTag"))

@@ -18,6 +18,7 @@ internal static class RenameFlow
         {
             var database = new LocalDatabase(Path.Combine(sandbox, "test.db"));
             database.Initialize();
+            new FaceCatalogRepository(database).SwitchToSelectedAnalysis();
             var roots = new FolderRepository(database);
             roots.Add(pictures);
             var root = roots.GetAll().Single();
@@ -44,6 +45,13 @@ internal static class RenameFlow
                         192,$pack,0,9,32,24,13579);
                     INSERT INTO image_tags(image_id,keywords,source_modified_utc_ticks)
                     VALUES ((SELECT id FROM images WHERE canonical_path=$image),'retain-me',13579);
+                    INSERT INTO image_exif(image_id,source_modified_utc_ticks,source_file_size,exif_json,gps_latitude,gps_longitude)
+                    VALUES ((SELECT id FROM images WHERE canonical_path=$image),13579,4,'{}',53.5,10.25);
+                    INSERT INTO face_people(id,tag_key,tag) VALUES(99,'RETAIN PERSON','Retain person');
+                    INSERT INTO face_analysis(image_id,model_key,pixel_fingerprint,completed_utc)
+                    VALUES ((SELECT id FROM images WHERE canonical_path=$image),'retain-model',zeroblob(32),$now);
+                    INSERT INTO face_observations(id,image_id,person_id,x,y,width,height,detection_score,embedding,assignment_state)
+                    VALUES(99,(SELECT id FROM images WHERE canonical_path=$image),99,.1,.1,.2,.2,.9,zeroblob(1024),1);
                     INSERT INTO created_photo_directories(monitored_folder_id,local_path,created_utc)
                     VALUES($root,$albums,$now);
                     """;
@@ -292,10 +300,14 @@ internal static class RenameFlow
         using var c = db.CreateCommand();
         c.CommandText = """
             SELECT i.id, i.local_path, i.thumbnail_path, i.file_size, i.modified_utc_ticks,
-                   t.pack_file, tg.keywords
+                   t.pack_file, tg.keywords, x.gps_latitude,x.gps_longitude,
+                   f.id,f.person_id,f.assignment_state,a.model_key,hex(a.pixel_fingerprint)
             FROM images i
             JOIN thumbnail_entries t ON t.image_id=i.id AND t.tier=192
             JOIN image_tags tg ON tg.image_id=i.id
+            JOIN image_exif x ON x.image_id=i.id
+            JOIN face_analysis a ON a.image_id=i.id
+            JOIN face_observations f ON f.image_id=i.id
             WHERE i.id=$id;
             """;
         c.Parameters.AddWithValue("$id", id);
@@ -305,7 +317,10 @@ internal static class RenameFlow
                 StringComparison.OrdinalIgnoreCase) ||
             r.GetString(2) != thumb || r.GetInt64(3) != 4 ||
             r.GetInt64(4) != 13579 || r.GetString(5) != pack ||
-            r.GetString(6) != "retain-me" || !File.Exists(expectedPath))
-            throw new Exception("Rename replaced the image identity or its cached content.");
+            r.GetString(6) != "retain-me" || r.GetDouble(7)!=53.5 || r.GetDouble(8)!=10.25 ||
+            r.GetInt64(9)!=99 || r.GetInt64(10)!=99 || r.GetInt64(11)!=1 ||
+            r.GetString(12)!="retain-model" || r.GetString(13)!=new string('0',64) ||
+            !File.Exists(expectedPath))
+            throw new Exception("Rename/Move replaced the image identity, annotations or cached content.");
     }
 }
