@@ -6022,7 +6022,7 @@ internal static class Program
                 !cache.GetGalleryProjection(96).Single(x=>x.ImageId==id).HasTags ||
                 !Equals(face, Sql("SELECT id || ':' || COALESCE(person_id,-1) || ':' || assignment_state || ':' || hex(embedding) FROM face_observations WHERE image_id=$id;")) ||
                 !Equals(analysis, Sql("SELECT model_key || ':' || hex(pixel_fingerprint) || ':' || completed_utc FROM face_analysis WHERE image_id=$id;")) ||
-                Convert.ToInt64(Sql("SELECT COUNT(*) FROM face_reanalysis WHERE image_id=$id;")) != 0 ||
+                Convert.ToInt64(Sql("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='face_reanalysis';")) != 0 ||
                 !Equals(Sql("SELECT hex(content_sha256) FROM images WHERE id=$id;"), Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path)))))
                 throw new Exception("Image edit lost tags, analysis identity, revision or updated content hash.");
         }
@@ -10055,8 +10055,8 @@ internal static class Program
         new DurablePackageJournal(db).Put(pendingKey,"tag-edit-v2","{}",
             SchedulerPriority.ManualAction,SchedulerWorkKind.Catalog);
         // Recreate Alpha.191's transient table with its matching v25 ready
-        // marker, then test a falsely v26-stamped catalog missing a table.
-        foreach(var marker in new[]{"catalog-schema-ready-v25:","catalog-schema-ready-v26:"})
+        // marker, then test a falsely v27-stamped catalog missing a table.
+        foreach(var marker in new[]{"catalog-schema-ready-v25:","catalog-schema-ready-v27:"})
         {
             using(var legacy=db.OpenConnection())using(var cmd=legacy.CreateCommand())
             {
@@ -10066,7 +10066,7 @@ internal static class Program
                         old_hash BLOB NOT NULL,new_hash BLOB NOT NULL);
                     """;
                 cmd.ExecuteNonQuery();
-                if(marker.EndsWith("v26:",StringComparison.Ordinal))
+                if(marker.EndsWith("v27:",StringComparison.Ordinal))
                 {
                     cmd.CommandText="DROP TABLE metadata_hash_verification;";
                     cmd.ExecuteNonQuery();

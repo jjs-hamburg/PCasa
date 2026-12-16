@@ -123,7 +123,6 @@ public sealed class FaceRegrouping(LocalDatabase database)
                     SELECT 1 FROM face_people candidate WHERE candidate.id=f.person_id AND candidate.tag_key IS NULL)))
               AND f.image_id!=r.image_id AND fa.model_key=ra.model_key
               AND NOT EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=p.id)
-              AND NOT EXISTS(SELECT 1 FROM face_reanalysis z WHERE z.image_id=r.image_id)
             ORDER BY d.reference_face_id,d.face_id LIMIT $limit
             """,("$limit",compareBudget)))
         using(var rows=read.ExecuteReader())
@@ -165,7 +164,6 @@ public sealed class FaceRegrouping(LocalDatabase database)
                 WHERE p.tag_key IS NOT NULL AND r.assignment_state IN(1,2)
                     AND COALESCE(c.last_face_id,0)<$upper
                     AND NOT EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=p.id)
-                    AND NOT EXISTS(SELECT 1 FROM face_reanalysis z WHERE z.image_id=r.image_id)
                 ORDER BY r.id LIMIT $limit
                 """,("$upper",upper),("$limit",referenceBudget)))
             using(var rows=next.ExecuteReader())
@@ -234,7 +232,6 @@ public sealed class FaceRegrouping(LocalDatabase database)
                 SELECT f.id,f.image_id,f.person_id FROM face_observations f JOIN face_people p ON p.id=f.person_id
                 WHERE f.id>$cursor AND f.id<=$upper AND f.assignment_state IN(0,2) AND p.tag_key IS NULL
                     AND NOT EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=p.id)
-                    AND NOT EXISTS(SELECT 1 FROM face_reanalysis z WHERE z.image_id=f.image_id)
                     AND EXISTS(SELECT 1 FROM face_named_similarity s WHERE s.face_id=f.id AND s.score>=$minimum)
                 ORDER BY f.id LIMIT $limit
                 """,("$cursor",cursor),("$upper",upper),("$minimum",FaceVectorGrouping.MinimumCosine),("$limit",resolveBudget)))
@@ -249,7 +246,6 @@ public sealed class FaceRegrouping(LocalDatabase database)
                     JOIN face_observations r ON r.id=s.reference_face_id JOIN face_people p ON p.id=r.person_id
                     WHERE s.face_id=$id AND r.assignment_state IN(1,2) AND p.tag_key IS NOT NULL
                         AND r.image_id!=$image
-                        AND NOT EXISTS(SELECT 1 FROM face_reanalysis z WHERE z.image_id=r.image_id)
                         AND NOT EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=r.person_id)
                         AND NOT EXISTS(SELECT 1 FROM face_rejected_assignments z WHERE z.face_id=$id AND z.person_id=r.person_id)
                         AND NOT EXISTS(SELECT 1 FROM face_observations same WHERE same.image_id=$image
@@ -336,7 +332,6 @@ public sealed class FaceRegrouping(LocalDatabase database)
               FROM face_observations f JOIN face_analysis a ON a.image_id=f.image_id
               LEFT JOIN face_people p ON p.id=f.person_id
              WHERE f.assignment_state=0
-               AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=f.image_id)
                AND NOT EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=f.person_id)
              ORDER BY f.id
             """;

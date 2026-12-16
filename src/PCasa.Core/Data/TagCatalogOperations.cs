@@ -980,7 +980,7 @@ public class TagCatalogOperations
         cmd.CommandText="""
             SELECT DISTINCT p.tag FROM face_observations f JOIN face_people p ON p.id=f.person_id
             WHERE f.image_id IN (SELECT value FROM json_each($ids)) AND f.assignment_state IN(1,2)
-              AND p.tag IS NOT NULL AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=f.image_id)
+              AND p.tag IS NOT NULL
             """;
         cmd.Parameters.AddWithValue("$ids",System.Text.Json.JsonSerializer.Serialize(ids));
         var result=new HashSet<string>(StringComparer.OrdinalIgnoreCase);

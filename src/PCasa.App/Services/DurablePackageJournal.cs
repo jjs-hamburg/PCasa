@@ -505,7 +505,6 @@ public sealed class DurablePackageJournal
                 SELECT a.image_id,o.package_key FROM scope s JOIN face_analysis a ON a.image_id=s.image_id
                 LEFT JOIN face_analysis_request o ON o.image_id=a.image_id
                 WHERE (o.package_key=$key OR (s.exact=0 AND o.image_id IS NULL AND a.completed_utc>=s.requested))
-                  AND NOT EXISTS(SELECT 1 FROM face_reanalysis rr WHERE rr.image_id=a.image_id)
             )
             SELECT (SELECT COUNT(*) FROM scope),
                    (SELECT COUNT(*) FROM scope s JOIN images i ON i.id=s.image_id
@@ -554,8 +553,7 @@ public sealed class DurablePackageJournal
                     (COALESCE(json_extract(q.payload_json,'$.OwnedResults'),0)=0 AND o.image_id IS NULL
                      AND a.completed_utc>=json_extract(q.payload_json,'$.RequestedUtc')))
                   AND f.assignment_state!=3 AND (f.assignment_state=0 OR (p.id IS NOT NULL AND p.tag_key IS NULL))
-                  AND NOT EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=f.person_id)
-                  AND NOT EXISTS(SELECT 1 FROM face_reanalysis rr WHERE rr.image_id=f.image_id))
+                  AND NOT EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=f.person_id))
             ORDER BY CASE WHEN state='completed' THEN 1 ELSE 0 END,
                      CASE WHEN state='completed' THEN -sequence ELSE COALESCE(queue_order,-sequence) END,sequence;
             """;

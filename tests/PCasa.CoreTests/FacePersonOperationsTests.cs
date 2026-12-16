@@ -350,11 +350,11 @@ internal static class FacePersonOperationsTests
             "Last former assignment removes old tag");
         using(var c=db.OpenConnection())using(var cmd=c.CreateCommand())
         {
-            cmd.CommandText="INSERT INTO face_reanalysis(image_id,revision) VALUES(4,1)";
+            cmd.CommandText="UPDATE images SET content_sha256=X'0102',indexed_utc='edited' WHERE id=4";
             cmd.ExecuteNonQuery();
             Check(reopened.SelectedFaces(new[]{4L},new[]{named},pendingOnly:true,reviewOnly:true,allPhotoFaces:true).Count==2,
-                "Photo correction displays stored faces even during pending reanalysis");
-            cmd.CommandText="DELETE FROM face_reanalysis WHERE image_id=4; DELETE FROM face_observations WHERE id=$id";
+                "Photo correction displays stored faces after an image change");
+            cmd.CommandText="DELETE FROM face_observations WHERE id=$id";
             cmd.Parameters.AddWithValue("$id",additional);cmd.ExecuteNonQuery();
         }
         fresh.Assign(new[]{Sel(fresh.ImageFaces(4).Single())},named);

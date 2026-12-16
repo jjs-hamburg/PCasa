@@ -126,7 +126,6 @@ public sealed class PersonRegister(LocalDatabase database)
             LEFT JOIN face_observations f ON f.id=(
                 SELECT x.id FROM face_observations x WHERE x.person_id=$id AND x.image_id=j.value
                 AND x.assignment_state IN(1,2)
-                AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=x.image_id)
                 ORDER BY x.detection_score DESC,x.id LIMIT 1)
             ORDER BY CAST(j.value AS INTEGER)
             """;
@@ -159,7 +158,6 @@ public sealed class PersonRegister(LocalDatabase database)
         cmd.CommandText="""
             SELECT f.image_id FROM face_observations f JOIN json_each($images) j ON f.image_id=j.value
             WHERE f.person_id=$id AND f.assignment_state IN(1,2)
-            AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=f.image_id)
             ORDER BY f.detection_score DESC,f.id LIMIT 1
             """;
         cmd.Parameters.AddWithValue("$images",System.Text.Json.JsonSerializer.Serialize(ids));
@@ -247,11 +245,9 @@ public sealed class PersonRegister(LocalDatabase database)
         cmd.CommandText="""
             SELECT p.tag,p.given_name,p.family_name,
                 (SELECT COUNT(DISTINCT image_id) FROM face_observations f
-                    WHERE f.person_id=p.id AND f.assignment_state IN(1,2) AND NOT EXISTS(
-                        SELECT 1 FROM face_reanalysis r WHERE r.image_id=f.image_id)),
+                    WHERE f.person_id=p.id AND f.assignment_state IN(1,2)),
                 (SELECT COUNT(DISTINCT image_id) FROM face_observations f
-                    WHERE f.person_id=p.id AND f.assignment_state IN(1,2) AND NOT EXISTS(
-                        SELECT 1 FROM face_reanalysis r WHERE r.image_id=f.image_id))
+                    WHERE f.person_id=p.id AND f.assignment_state IN(1,2))
             FROM face_people p WHERE p.id=$id AND p.tag_key IS NOT NULL AND NOT EXISTS(
                 SELECT 1 FROM face_person_tag_opt_out o WHERE o.person_id=p.id)
             """;
