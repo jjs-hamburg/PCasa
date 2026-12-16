@@ -838,11 +838,11 @@ internal static class CropFlow
             var windowType = typeof(PCasa.App.MainWindow);
             var fingerprintType = windowType.GetNestedType("WriteFingerprint",
                 System.Reflection.BindingFlags.NonPublic)!;
-            var replay = windowType.GetMethod("PublishDurableImage",
+            var publishReplayMethod = windowType.GetMethod("PublishDurableImage",
                 System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!;
             var fingerprint = Activator.CreateInstance(fingerprintType,
                 new object?[] { originalHash, candidateHash })!;
-            replay.Invoke(null, new object?[] { path, path, fingerprint, null, null,
+            publishReplayMethod.Invoke(null, new object?[] { path, path, fingerprint, null, null,
                 CancellationToken.None, null });
             if (PublicationHash(path) != candidateHash)
                 throw new Exception("A recovered image edit modified its committed result.");
