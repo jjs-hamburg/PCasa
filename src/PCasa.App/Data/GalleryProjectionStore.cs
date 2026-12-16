@@ -31,6 +31,38 @@ internal static class GalleryProjectionStore
         WHERE gp.tier=$tier AND gp.photo_folder_id IN (SELECT value FROM json_each($folders));
         """;
 
+    private const string CreateSourceViewSql = """
+            CREATE VIEW gallery_projection_source AS
+            SELECT p.tier AS tier, i.id AS image_id, i.photo_folder_id AS photo_folder_id,
+                COALESCE(te.pixel_width,i.width) AS pixel_width,
+                COALESCE(te.pixel_height,i.height) AS pixel_height,
+                i.file_name AS file_name,
+                CASE WHEN x.gps_latitude IS NOT NULL AND x.gps_longitude IS NOT NULL THEN 1 ELSE 0 END AS has_gps,
+                CASE WHEN t.keywords IS NOT NULL AND LENGTH(TRIM(t.keywords)) > 0 THEN 1 ELSE 0 END AS has_tags,
+                CASE WHEN LOWER(i.extension) IN ('.arw','.nef','.nrw','.cr2','.cr3','.dng',
+                     '.raf','.rw2','.orf','.pef','.srw','.crw') THEN 1 ELSE 0 END AS is_raw,
+                i.file_size AS file_size, i.modified_utc_ticks AS modified_ticks,
+                i.created_utc_ticks AS created_ticks,
+                COALESCE(NULLIF(TRIM(x.date_time_original),''), CASE WHEN json_valid(x.exif_json) THEN
+                    COALESCE(json_extract(x.exif_json,'$."ExifIFD:DateTimeOriginal"'),
+                             json_extract(x.exif_json,'$."EXIF:DateTimeOriginal"'),
+                             json_extract(x.exif_json,'$.DateTimeOriginal')) END) AS capture_date,
+                i.width AS original_width, i.height AS original_height,
+                CASE WHEN i.import_error IS NOT NULL THEN 1 ELSE 0 END AS has_import_error,
+                CASE WHEN te.image_id IS NULL THEN 0
+                    WHEN te.cache_revision=0 THEN -te.rowid ELSE te.cache_revision END AS packed_revision
+            FROM gallery_projection_tiers p
+            CROSS JOIN images i
+            CROSS JOIN photo_folders pf ON pf.id=i.photo_folder_id
+            LEFT JOIN thumbnail_entries te ON te.image_id=i.id
+                AND te.tier=p.tier AND te.source_modified_utc_ticks=i.modified_utc_ticks
+            LEFT JOIN image_exif x ON x.image_id=i.id
+                AND x.source_modified_utc_ticks=i.modified_utc_ticks
+                AND x.source_file_size=i.file_size
+            LEFT JOIN image_tags t ON t.image_id=i.id
+            WHERE i.photo_folder_id IS NOT NULL;
+        """;
+
     internal static void Initialize(SqliteConnection connection)
     {
         using var check = connection.CreateCommand();
@@ -38,7 +70,30 @@ internal static class GalleryProjectionStore
             SELECT EXISTS(SELECT 1 FROM catalog_migrations
                 WHERE migration_key='gallery-projection-v3');
             """;
-        if (Convert.ToInt32(check.ExecuteScalar()) != 0) return;
+        if (Convert.ToInt32(check.ExecuteScalar()) != 0)
+        {
+            // Existing compact rows and pack receipts stay intact. Change only
+            // the view and tag flags; no thumbnail or filesystem rebuild.
+            check.CommandText = "SELECT EXISTS(SELECT 1 FROM catalog_migrations WHERE migration_key='gallery-tag-identity-v1');";
+            if (Convert.ToInt32(check.ExecuteScalar()) != 0) return;
+            using var upgrade = connection.BeginTransaction();
+            using var patch = connection.CreateCommand();
+            patch.Transaction = upgrade;
+            patch.CommandText = "DROP VIEW gallery_projection_source;" + CreateSourceViewSql;
+            patch.ExecuteNonQuery();
+            patch.CommandText = """
+                UPDATE gallery_projection SET has_tags=CASE WHEN EXISTS(
+                    SELECT 1 FROM image_tags t WHERE t.image_id=gallery_projection.image_id
+                      AND LENGTH(TRIM(t.keywords))>0) THEN 1 ELSE 0 END
+                WHERE has_tags <> CASE WHEN EXISTS(
+                    SELECT 1 FROM image_tags t WHERE t.image_id=gallery_projection.image_id
+                      AND LENGTH(TRIM(t.keywords))>0) THEN 1 ELSE 0 END;
+                INSERT INTO catalog_migrations(migration_key) VALUES('gallery-tag-identity-v1');
+                """;
+            patch.ExecuteNonQuery();
+            upgrade.Commit();
+            return;
+        }
 
         using var tx = connection.BeginTransaction();
         using var cmd = connection.CreateCommand();
@@ -104,37 +159,10 @@ internal static class GalleryProjectionStore
             CREATE INDEX idx_gallery_projection_image ON gallery_projection(image_id);
             CREATE INDEX idx_gallery_projection_folder ON gallery_projection(photo_folder_id);
 
-            CREATE VIEW gallery_projection_source AS
-            SELECT p.tier AS tier, i.id AS image_id, i.photo_folder_id AS photo_folder_id,
-                COALESCE(te.pixel_width,i.width) AS pixel_width,
-                COALESCE(te.pixel_height,i.height) AS pixel_height,
-                i.file_name AS file_name,
-                CASE WHEN x.gps_latitude IS NOT NULL AND x.gps_longitude IS NOT NULL THEN 1 ELSE 0 END AS has_gps,
-                CASE WHEN t.keywords IS NOT NULL AND LENGTH(TRIM(t.keywords)) > 0 THEN 1 ELSE 0 END AS has_tags,
-                CASE WHEN LOWER(i.extension) IN ('.arw','.nef','.nrw','.cr2','.cr3','.dng',
-                     '.raf','.rw2','.orf','.pef','.srw','.crw') THEN 1 ELSE 0 END AS is_raw,
-                i.file_size AS file_size, i.modified_utc_ticks AS modified_ticks,
-                i.created_utc_ticks AS created_ticks,
-                COALESCE(NULLIF(TRIM(x.date_time_original),''), CASE WHEN json_valid(x.exif_json) THEN
-                    COALESCE(json_extract(x.exif_json,'$."ExifIFD:DateTimeOriginal"'),
-                             json_extract(x.exif_json,'$."EXIF:DateTimeOriginal"'),
-                             json_extract(x.exif_json,'$.DateTimeOriginal')) END) AS capture_date,
-                i.width AS original_width, i.height AS original_height,
-                CASE WHEN i.import_error IS NOT NULL THEN 1 ELSE 0 END AS has_import_error,
-                CASE WHEN te.image_id IS NULL THEN 0
-                    WHEN te.cache_revision=0 THEN -te.rowid ELSE te.cache_revision END AS packed_revision
-            FROM gallery_projection_tiers p
-            CROSS JOIN images i
-            CROSS JOIN photo_folders pf ON pf.id=i.photo_folder_id
-            LEFT JOIN thumbnail_entries te ON te.image_id=i.id
-                AND te.tier=p.tier AND te.source_modified_utc_ticks=i.modified_utc_ticks
-            LEFT JOIN image_exif x ON x.image_id=i.id
-                AND x.source_modified_utc_ticks=i.modified_utc_ticks
-                AND x.source_file_size=i.file_size
-            LEFT JOIN image_tags t ON t.image_id=i.id
-                AND t.source_modified_utc_ticks=i.modified_utc_ticks
-            WHERE i.photo_folder_id IS NOT NULL;
             """;
+        cmd.ExecuteNonQuery();
+
+        cmd.CommandText = CreateSourceViewSql;
         cmd.ExecuteNonQuery();
 
         // Delete/insert, rather than INSERT OR REPLACE, so the outer
@@ -158,7 +186,7 @@ internal static class GalleryProjectionStore
             Trigger("gp_" + table + "_insert", "INSERT", table, Refresh("image_id=NEW.image_id"));
             var columns = table == "image_exif"
                 ? "image_id,source_modified_utc_ticks,source_file_size,exif_json,date_time_original,gps_latitude,gps_longitude"
-                : "image_id,keywords,source_modified_utc_ticks";
+                : "image_id,keywords";
             Trigger("gp_" + table + "_update", "UPDATE OF " + columns, table,
                 Refresh("image_id IN (OLD.image_id,NEW.image_id)"));
             Trigger("gp_" + table + "_delete", "DELETE", table, Refresh("image_id=OLD.image_id"));
@@ -195,6 +223,7 @@ internal static class GalleryProjectionStore
         SynchronizeTiers(connection, tx, tiers);
         cmd.CommandText = """
             INSERT INTO catalog_migrations(migration_key) VALUES('gallery-projection-v3');
+            INSERT OR IGNORE INTO catalog_migrations(migration_key) VALUES('gallery-tag-identity-v1');
             """;
         cmd.ExecuteNonQuery();
         tx.Commit();
