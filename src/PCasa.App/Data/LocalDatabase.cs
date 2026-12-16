@@ -1005,7 +1005,7 @@ public sealed class LocalDatabase
     {
         using var cmd = connection.CreateCommand();
         cmd.CommandText = "PRAGMA schema_version;";
-        return "catalog-schema-ready-v24:" + Convert.ToInt64(cmd.ExecuteScalar());
+        return "catalog-schema-ready-v25:" + Convert.ToInt64(cmd.ExecuteScalar());
     }
 
     private static bool HasCurrentSchema(SqliteConnection connection)
@@ -1042,6 +1042,7 @@ public sealed class LocalDatabase
                AND EXISTS(SELECT 1 FROM scan_review_cycle WHERE id=1)
                AND EXISTS(SELECT 1 FROM catalog_check_sequence WHERE id=1)
                AND EXISTS(SELECT 1 FROM catalog_migrations WHERE migration_key='gallery-projection-v3')
+               AND EXISTS(SELECT 1 FROM catalog_migrations WHERE migration_key='gallery-tag-identity-v1')
                AND EXISTS(SELECT 1 FROM catalog_migrations WHERE migration_key='alpha64-task-reset')
                AND EXISTS(SELECT 1 FROM catalog_migrations WHERE migration_key='inventory-attribute-policy-alpha142')
                AND EXISTS(SELECT 1 FROM catalog_migrations WHERE migration_key='alpha152-legacy-exif-audit')
