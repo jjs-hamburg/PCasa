@@ -121,8 +121,7 @@ public sealed class FolderScanner
         IFolderImportMedia thumbnailCache,
         FolderRepository? folderRepository = null,
         BrowseThumbnailProfileRepository? profileRepository = null,
-        Func<IImportExifReader>? exifReaderFactory = null,
-        IntelFacePipeline? facePipeline = null,Action<long,CancellationToken>? facePreviews=null)
+        Func<IImportExifReader>? exifReaderFactory = null)
     {
         _browseProfile = profileRepository ?? new BrowseThumbnailProfileRepository(new LocalDatabase());
         _catalog = catalog;
@@ -839,8 +838,7 @@ public sealed class FolderScanner
                         decodeIdentity = null;
                         // Import native tags only when this image has no catalog tag record.
                         // A file revision must never overwrite established catalog assignments.
-                        var retainCurrentTags = existing is not null &&
-                            (imageEditPublication || scanSession.HasTagRecord(canonicalPath));
+                        var retainCurrentTags = existing is not null && scanSession.HasTagRecord(canonicalPath);
                         var keywords = retainCurrentTags ? null : _thumbnailCache.ReadKeywords(mediaPath);
                         var exif = exifReader.Read(mediaPath, cancellationToken);
                         if (staged is not null)
