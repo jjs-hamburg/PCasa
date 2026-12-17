@@ -63,11 +63,19 @@ internal static class GlobalTaskOrderFlow
             var promoted = scheduler.ChangeTaskIntent(() =>
                 folderRepo.RequestRootReviewNow(monitored.Id));
             priorityWatch.Stop();
-            if (!promoted || priorityWatch.Elapsed > TimeSpan.FromMilliseconds(500) ||
-                !folderRepo.GetUrgentRootReviewIds().Contains(monitored.Id) ||
-                blocker.IsCompleted)
-                throw new Exception(
-                    "P4 promotion was blocked by the busy P0 worker.");
+            var urgent = folderRepo.GetUrgentRootReviewIds().Contains(monitored.Id);
+            var blockerCompleted = blocker.IsCompleted;
+            Console.WriteLine($"P4 promotion: accepted={promoted}, urgent={urgent}, " +
+                $"P0 status={blocker.Status}, elapsed={priorityWatch.Elapsed.TotalMilliseconds:F1} ms");
+            if (!promoted)
+                throw new Exception("P4 promotion did not accept the reviewed source.");
+            if (!urgent)
+                throw new Exception("P4 promotion was not persisted as urgent.");
+            if (blockerCompleted)
+                throw new Exception("P0 test worker completed before it was released.");
+            if (priorityWatch.Elapsed > TimeSpan.FromMilliseconds(500))
+                throw new Exception($"P4 promotion exceeded the 500 ms latency budget: " +
+                    $"{priorityWatch.Elapsed.TotalMilliseconds:F1} ms while P0 remained blocked.");
 
             var factoryEntered = new TaskCompletionSource(
                 TaskCreationOptions.RunContinuationsAsynchronously);
