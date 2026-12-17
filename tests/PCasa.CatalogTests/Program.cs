@@ -394,6 +394,12 @@ internal static class Program
                     VALUES((SELECT id FROM images),'unfinished',1,1,'2026-11-04T00:00:00Z');
                     INSERT INTO original_write_failures(kind,image_id,package_key,file_path,attempts,last_error,last_attempt_utc)
                     VALUES('tags',(SELECT id FROM images),'old-job',$image,1,'offline','2026-11-04T00:00:00Z');
+                    INSERT INTO image_tags(image_id,keywords,source_modified_utc_ticks)
+                    SELECT id,'KeepMe',12345 FROM images;
+                    INSERT INTO face_analysis(image_id,model_key,pixel_fingerprint,completed_utc)
+                    SELECT id,'test',X'010203','2026-11-04T00:00:00Z' FROM images;
+                    INSERT INTO thumbnail_entries(image_id,tier,pack_file,byte_offset,byte_length,pixel_width,pixel_height,source_modified_utc_ticks)
+                    SELECT id,128,'pack.bin',0,4,1,1,12345 FROM images;
                     """;
                 cmd.Parameters.AddWithValue("$root", a.Id);
                 cmd.Parameters.AddWithValue("$local", first);
@@ -436,6 +442,7 @@ internal static class Program
                 !progressEvents.Any(x => x.Phase == "SQLite-Sicherung erstellen") ||
                 !progressEvents.Any(x => x.Phase == "Datenbank archivieren") ||
                 !progressEvents.Any(x => x.Phase == "Vorschaudaten archivieren") ||
+                !progressEvents.Any(x => x.Phase == "Sicherungsarchiv prüfen") ||
                 progressEvents[^1].Phase != "Sicherung abgeschlossen" ||
                 progressEvents[^1].TotalBytes <= 0 ||
                 progressEvents[^1].ProcessedBytes != progressEvents[^1].TotalBytes)
@@ -502,6 +509,63 @@ internal static class Program
                     .SequenceEqual(new byte[] { 5, 4, 3, 2 }) ||
                 !File.ReadAllBytes(original).SequenceEqual(new byte[] { 1, 3, 5, 7 }))
                 throw new Exception("Restore changed original image or damaged cached bytes.");
+
+            // Change the central-directory CRC without changing compressed
+            // data. .NET 10's default extractor would accept those bytes.
+            var damagedCache = Path.Combine(folder, "damaged-cache.pcasa.zip");
+            var damagedCatalog = Path.Combine(folder, "damaged-catalog.pcasa.zip");
+            var unsupportedCache = Path.Combine(folder, "unsupported-cache.pcasa.zip");
+            void DamageEntry(string target, string name, bool unsupported = false)
+            {
+                var bytes = File.ReadAllBytes(archive);
+                for (int i = 0; i + 46 < bytes.Length; i++)
+                {
+                    if (bytes[i] != 0x50 || bytes[i + 1] != 0x4b ||
+                        bytes[i + 2] != 1 || bytes[i + 3] != 2) continue;
+                    int nameLength = bytes[i + 28] | bytes[i + 29] << 8;
+                    if (i + 46 + nameLength > bytes.Length ||
+                        System.Text.Encoding.UTF8.GetString(bytes, i + 46, nameLength) != name)
+                        continue;
+                    if (unsupported)
+                    {
+                        bytes[i + 10] = 99;
+                        bytes[i + 11] = 0;
+                    }
+                    else bytes[i + 16] ^= 0x80;
+                    File.WriteAllBytes(target, bytes);
+                    return;
+                }
+                throw new Exception("Test ZIP entry not found: " + name);
+            }
+            DamageEntry(damagedCache, "browse-cache/pack.bin");
+            DamageEntry(unsupportedCache, "browse-cache/pack.bin", unsupported: true);
+            DamageEntry(damagedCatalog, "pcasa.db");
+            foreach (var corrupt in new[] { damagedCache, unsupportedCache, damagedCatalog })
+            {
+                var entryName = corrupt == damagedCatalog ? "pcasa.db" : "browse-cache/pack.bin";
+                var rejectedEntry = false;
+                try { work.Restore(corrupt, choices, rebuildDamagedPreviews: corrupt == damagedCatalog); }
+                catch (InvalidDataException ex) { rejectedEntry = ex.Message.Contains(entryName); }
+                if (!rejectedEntry || work.ReadSummary().Images != 1 ||
+                    !File.Exists(restoredThumb) || !File.Exists(Path.Combine(packs, "pack.bin")))
+                    throw new Exception("Corrupt ZIP entry modified live catalog or lacked diagnostics.");
+            }
+            if (!work.Restore(unsupportedCache, choices, rebuildDamagedPreviews: true))
+                throw new Exception("Approved cache-only rescue was not reported.");
+            using (var rescued = catalog.OpenConnection())
+            using (var query = rescued.CreateCommand())
+            {
+                query.CommandText = """
+                    SELECT (SELECT COUNT(*) FROM image_tags WHERE keywords='KeepMe')
+                        + (SELECT COUNT(*) FROM face_analysis)
+                        + (SELECT COUNT(*) FROM images WHERE thumbnail_path='')
+                        - (SELECT COUNT(*) FROM thumbnail_entries);
+                    """;
+                if (Convert.ToInt64(query.ExecuteScalar()) != 3 ||
+                    work.ReadSummary().CacheBytes != 0 ||
+                    !File.ReadAllBytes(original).SequenceEqual(new byte[] { 1, 3, 5, 7 }))
+                    throw new Exception("Preview rescue lost catalog metadata or retained invalid cache.");
+            }
 
             var optimizeProgress = new List<DatabaseMaintenanceOperationProgress>();
             work.Optimize(new InlineProgress<DatabaseMaintenanceOperationProgress>(

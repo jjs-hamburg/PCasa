@@ -229,7 +229,8 @@ public sealed class DatabaseManagementWindow : Window
                 {
                     _busy = false;
                     Begin(new DatabaseMaintenance.Request(
-                        "restore", picker.FileName, pending, 0));
+                        "restore", picker.FileName, pending, 0,
+                        select.RebuildDamagedPreviews));
                     return;
                 }
             }
@@ -285,6 +286,8 @@ public sealed class DatabaseRestoreFoldersWindow : Window
     }
 
     private readonly List<Entry> _entries;
+    private readonly CheckBox _rebuildDamagedPreviews;
+    public bool RebuildDamagedPreviews => _rebuildDamagedPreviews.IsChecked == true;
     public DatabaseMaintenance.FolderChoice[] Selections =>
         _entries.Select(e => new DatabaseMaintenance.FolderChoice(
             e.Folder.Id, e.Folder.LocalPath, e.Folder.CanonicalPath,
@@ -299,7 +302,7 @@ public sealed class DatabaseRestoreFoldersWindow : Window
         // A single restored folder should not occupy a full-size list dialog.
         // Keep the large, scrollable workspace only for substantial backups.
         Height = Math.Min(SystemParameters.WorkArea.Height - 70,
-            Math.Clamp(185 + folders.Count * 86, 310, 630));
+            Math.Clamp(215 + folders.Count * 86, 340, 660));
         MinWidth = 740;
         MinHeight = 300;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
@@ -345,6 +348,14 @@ public sealed class DatabaseRestoreFoldersWindow : Window
         bottom.Children.Add(accept);
         DockPanel.SetDock(bottom, Dock.Bottom);
         body.Children.Add(bottom);
+        _rebuildDamagedPreviews = new CheckBox
+        {
+            Content = UiLanguage.T("Bei beschädigten Vorschaudaten nur den Katalog retten und Vorschauen neu aufbauen"),
+            Margin = new Thickness(4, 8, 4, 0),
+            IsChecked = false
+        };
+        DockPanel.SetDock(_rebuildDamagedPreviews, Dock.Bottom);
+        body.Children.Add(_rebuildDamagedPreviews);
         var scroller = new ScrollViewer {
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled

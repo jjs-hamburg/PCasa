@@ -29,7 +29,7 @@ public sealed class DatabaseMaintenance
         string OriginalCanonicalPath, string TargetPath, bool Include);
 
     public sealed record Request(string Operation, string? Archive,
-        FolderChoice[] Folders, int ParentProcessId);
+        FolderChoice[] Folders, int ParentProcessId, bool RebuildDamagedPreviews = false);
 
     public sealed record FolderInfo(long Id, string LocalPath, string CanonicalPath);
     public sealed record Summary(string Path, long Images, long Roots,
@@ -74,7 +74,7 @@ public sealed class DatabaseMaintenance
         try
         {
             var dbPath = Path.Combine(temp, CatalogName);
-            zip.GetEntry(CatalogName)!.ExtractToFile(dbPath);
+            ExtractVerifiedEntry(zip.GetEntry(CatalogName)!, dbPath);
             using var db = OpenReadOnly(dbPath);
             VerifyIntegrity(db);
             using var command = db.CreateCommand();
@@ -171,8 +171,11 @@ public sealed class DatabaseMaintenance
             case "restore":
                 if (string.IsNullOrWhiteSpace(request.Archive))
                     throw new InvalidDataException("Sicherung fehlt.");
-                maintenance.Restore(request.Archive, request.Folders, progress);
-                return "Die PCasa-Datenbank wurde wiederhergestellt. Neue Bestandsprüfungen können beginnen.";
+                var rebuildPreviews = maintenance.Restore(request.Archive, request.Folders,
+                    progress, request.RebuildDamagedPreviews);
+                return rebuildPreviews
+                    ? "Die PCasa-Datenbank wurde wiederhergestellt. Beschädigte Vorschaudaten werden neu aufgebaut."
+                    : "Die PCasa-Datenbank wurde wiederhergestellt. Neue Bestandsprüfungen können beginnen.";
             case "optimize":
                 maintenance.Optimize(progress);
                 return "Die PCasa-Datenbank wurde optimiert.";
@@ -283,8 +286,8 @@ public sealed class DatabaseMaintenance
                         )))
                     .ToArray();
                 var cacheBytes = cacheFiles.Sum(file => file.Bytes);
-                bytesTotal = new FileInfo(snapshot).Length + cacheBytes * 2;
-                filesTotal = 1 + cacheFiles.Length * 2;
+                bytesTotal = new FileInfo(snapshot).Length * 2 + cacheBytes * 3;
+                filesTotal = 2 + cacheFiles.Length * 3;
                 // Fail BEFORE committing a backup when the staging volume
                 // cannot accommodate an uncompressed cache snapshot.
                 var localRoot = Path.GetPathRoot(work);
@@ -324,6 +327,26 @@ public sealed class DatabaseMaintenance
                     Archive(zip, file.Snapshot, file.Entry,
                         "Vorschaudaten archivieren");
             }
+            // A successful ZIP write is not evidence that the archived bytes
+            // can be read back. Verify every entry before replacing a backup.
+            Report("Sicherungsarchiv prüfen", force: true);
+            using (var zip = ZipFile.OpenRead(temporaryArchive))
+            {
+                VerifyArchive(zip);
+                foreach (var entry in zip.Entries)
+                {
+                    if (entry.FullName == ArchiveManifest) continue;
+                    ReadVerifiedEntry(entry, Stream.Null, cancellationToken, read =>
+                    {
+                        bytesProcessed += read;
+                        Report("Sicherungsarchiv prüfen", entry.FullName);
+                    });
+                    filesProcessed++;
+                    Report("Sicherungsarchiv prüfen", entry.FullName, force: true);
+                }
+            }
+            if (bytesProcessed != bytesTotal || filesProcessed != filesTotal)
+                throw new InvalidDataException("Sicherungsarchiv unvollständig.");
             cancellationToken.ThrowIfCancellationRequested();
             Report("Sicherung abschließen", force: true);
             File.Move(temporaryArchive, fullDestination, overwrite: true);
@@ -338,11 +361,13 @@ public sealed class DatabaseMaintenance
         }
     }
 
-    public void Restore(string archivePath, IReadOnlyList<FolderChoice> choices,
-        IProgress<DatabaseMaintenanceOperationProgress>? progress = null)
+    public bool Restore(string archivePath, IReadOnlyList<FolderChoice> choices,
+        IProgress<DatabaseMaintenanceOperationProgress>? progress = null,
+        bool rebuildDamagedPreviews = false)
     {
         progress?.Report(new("Sicherungsarchiv öffnen und prüfen"));
         var work = CreateWorkDir();
+        var previewsDamaged = false;
         try
         {
             using (var zip = ZipFile.OpenRead(archivePath))
@@ -355,7 +380,7 @@ public sealed class DatabaseMaintenance
                 long lastProgressTick = 0;
                 progress?.Report(new("Datenbank und Vorschaudaten entpacken",
                     null, processedFiles, totalFiles));
-                foreach (var entry in zip.Entries)
+                foreach (var entry in zip.Entries.OrderBy(entry => entry.FullName == CatalogName ? 0 : 1))
                 {
                     var name = entry.FullName.Replace('\\', '/');
                     if (name == ArchiveManifest || name.EndsWith("/", StringComparison.Ordinal))
@@ -368,8 +393,18 @@ public sealed class DatabaseMaintenance
                         name.Replace('/', Path.DirectorySeparatorChar)));
                     if (!PathIsUnder(target, work))
                         throw new InvalidDataException("Ungültiger Sicherungspfad.");
-                    Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-                    entry.ExtractToFile(target);
+                    // Only derived previews can be discarded, and only after
+                    // explicit consent. Filesystem failures still abort.
+                    if (!previewsDamaged || name == CatalogName)
+                    {
+                        Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                        try { ExtractVerifiedEntry(entry, target); }
+                        catch (InvalidDataException ex) when (name != CatalogName && rebuildDamagedPreviews)
+                        {
+                            PCasaDiagnostics.Write("Database.RestorePreview", ex);
+                            previewsDamaged = true;
+                        }
+                    }
                     processedFiles++;
                     var now = Environment.TickCount64;
                     if (processedFiles == totalFiles || now - lastProgressTick >= 150)
@@ -385,12 +420,25 @@ public sealed class DatabaseMaintenance
             using (var check = OpenReadOnly(restored)) VerifyIntegrity(check);
             var db = new LocalDatabase(restored);
             db.Initialize(); // additive migrations on the staged DB, not the live catalog
+            if (previewsDamaged)
+            {
+                progress?.Report(new("Beschädigte Vorschaudaten neu aufbauen"));
+                // Do not publish a mixture of partial files and packed index
+                // locations. The original catalogue remains untouched until
+                // the fresh staged database and derived cache are consistent.
+                foreach (var name in new[] { "thumbnails", "browse-cache" })
+                {
+                    var directory = Path.Combine(work, name);
+                    if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
+                }
+            }
             progress?.Report(new("Ordnerzuordnung und Katalog vorbereiten"));
-            PrepareRestoredDatabase(restored, choices);
+            PrepareRestoredDatabase(restored, choices, previewsDamaged);
             SqliteConnection.ClearAllPools();
             progress?.Report(new("Datenbank und Cache sicher austauschen"));
             Publish(work, replaceCache: true);
             progress?.Report(new("Wiederherstellung abgeschlossen"));
+            return previewsDamaged;
         }
         finally { DeleteWorkDir(work); }
     }
@@ -441,7 +489,8 @@ public sealed class DatabaseMaintenance
         finally { DeleteWorkDir(work); }
     }
 
-    private void PrepareRestoredDatabase(string path, IReadOnlyList<FolderChoice> choices)
+    private void PrepareRestoredDatabase(string path, IReadOnlyList<FolderChoice> choices,
+        bool rebuildPreviews)
     {
         using var connection = new SqliteConnection(
             new SqliteConnectionStringBuilder {
@@ -612,10 +661,21 @@ public sealed class DatabaseMaintenance
         // layout. Rehome the relative suffix, NOT just the final filename:
         // flattening it makes folder-tree previews disappear after restore.
         // Preserve ordinary flat legacy thumbnails as well.
-        var localCache = Path.Combine(_directory, "thumbnails");
-        connection.CreateFunction<string, string>("pcasa_thumb", value =>
-            RehomeThumbnailPath(value, localCache));
-        Sql(connection, "UPDATE images SET thumbnail_path=pcasa_thumb(thumbnail_path) WHERE thumbnail_path IS NOT NULL;", tx);
+        if (rebuildPreviews)
+        {
+            // Missing tiers are discovered by the normal cache builder;
+            // the initial root scan repairs legacy folder thumbnails.
+            // Keep photos, face identities, tags, GPS and source stamps.
+            Sql(connection, "DELETE FROM thumbnail_entries;", tx);
+            Sql(connection, "UPDATE images SET thumbnail_path='';", tx);
+        }
+        else
+        {
+            var localCache = Path.Combine(_directory, "thumbnails");
+            connection.CreateFunction<string, string>("pcasa_thumb", value =>
+                RehomeThumbnailPath(value, localCache));
+            Sql(connection, "UPDATE images SET thumbnail_path=pcasa_thumb(thumbnail_path) WHERE thumbnail_path<>'';", tx);
+        }
         // The next fresh root scan checks every file, but unchanged images
         // retain their existing thumbnails and EXIF. Unfinished metadata
         // edits were selectively invalidated above instead.
@@ -749,25 +809,70 @@ public sealed class DatabaseMaintenance
         else if (Directory.Exists(from)) Directory.Move(from, to);
     }
 
-    private void AddFolder(ZipArchive archive, string name)
+    private static readonly uint[] ZipCrcTable = CreateZipCrcTable();
+
+    private static uint[] CreateZipCrcTable()
     {
-        var path = Path.Combine(_directory, name);
-        if (!Directory.Exists(path)) return;
-        foreach (var file in Directory.EnumerateFiles(path, "*",
-                     SearchOption.AllDirectories))
+        var table = new uint[256];
+        for (uint index = 0; index < table.Length; index++)
         {
-            var entry = name + "/" + Path.GetRelativePath(path, file)
-                .Replace('\\', '/');
-            archive.CreateEntryFromFile(file, entry, CompressionLevel.Fastest);
+            uint crc = index;
+            for (int bit = 0; bit < 8; bit++)
+                crc = (crc & 1) != 0 ? 0xedb88320u ^ (crc >> 1) : crc >> 1;
+            table[index] = crc;
         }
+        return table;
+    }
+
+    // .NET 10 does not validate entry CRCs during extraction. Use the same
+    // streaming verifier for backup readback, inspection and restoration.
+    private static void ReadVerifiedEntry(ZipArchiveEntry entry, Stream destination,
+        CancellationToken token = default, Action<int>? onRead = null)
+    {
+        var buffer = ArrayPool<byte>.Shared.Rent(1024 * 1024);
+        try
+        {
+            using var input = entry.Open();
+            long length = 0;
+            uint crc = uint.MaxValue;
+            while (true)
+            {
+                token.ThrowIfCancellationRequested();
+                int read = input.Read(buffer, 0, buffer.Length);
+                if (read == 0) break;
+                length += read;
+                if (length > entry.Length)
+                    throw new InvalidDataException("Ungültige Eintragslänge.");
+                for (int i = 0; i < read; i++)
+                    crc = ZipCrcTable[(byte)(crc ^ buffer[i])] ^ (crc >> 8);
+                destination.Write(buffer, 0, read);
+                onRead?.Invoke(read);
+            }
+            if (length != entry.Length || ~crc != entry.Crc32)
+                throw new InvalidDataException("Längen- oder CRC-Prüfung fehlgeschlagen.");
+        }
+        catch (InvalidDataException ex)
+        {
+            throw new InvalidDataException(
+                $"Sicherungseintrag '{entry.FullName}': {ex.Message}", ex);
+        }
+        finally { ArrayPool<byte>.Shared.Return(buffer); }
+    }
+
+    private static void ExtractVerifiedEntry(ZipArchiveEntry entry, string target)
+    {
+        using var output = new FileStream(target, FileMode.CreateNew, FileAccess.Write);
+        ReadVerifiedEntry(entry, output);
     }
 
     private static void VerifyArchive(ZipArchive zip)
     {
         var manifest = zip.GetEntry(ArchiveManifest)
             ?? throw new InvalidDataException("Dies ist keine PCasa-Datenbanksicherung.");
-        using var reader = new StreamReader(manifest.Open());
-        using var json = JsonDocument.Parse(reader.ReadToEnd());
+        using var manifestData = new MemoryStream();
+        ReadVerifiedEntry(manifest, manifestData);
+        manifestData.Position = 0;
+        using var json = JsonDocument.Parse(manifestData);
         if (!json.RootElement.TryGetProperty("Format", out var format) ||
             format.GetString() != "PCasa-local-backup" ||
             !json.RootElement.TryGetProperty("Version", out var version) ||
