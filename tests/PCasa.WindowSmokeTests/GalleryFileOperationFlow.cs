@@ -1088,17 +1088,16 @@ internal static class GalleryFileOperationFlow
             progressWindow.Show();
             try
             {
-                double ExpectedLeft() => Math.Clamp(
-                    Math.Min(window.Left + window.ActualWidth, progressWorkArea.Right) -
-                    progressWindow.ActualWidth - 12, progressWorkArea.Left,
-                    Math.Max(progressWorkArea.Left, progressWorkArea.Right - progressWindow.ActualWidth));
+                double ExpectedLeft() => ProgressPlacementContract.ExpectedLeft(window, progressWindow);
                 Until(window, () => Math.Abs(progressWindow.Left - ExpectedLeft()) < 3,
-                    "Progress window did not align to PCasa's right edge.");
+                    "Progress window did not align clear of the scrollbar.");
+                ProgressPlacementContract.Check(window, progressWindow);
                 var originalProgressLeft = progressWindow.Left;
                 window.Width += 110;
                 Until(window, () => Math.Abs(progressWindow.Left - ExpectedLeft()) < 3 &&
                     Math.Abs(progressWindow.Left - originalProgressLeft) > 5,
                     "Progress window did not follow the resized owner.");
+                ProgressPlacementContract.Check(window, progressWindow);
             }
             finally
             {

@@ -4144,14 +4144,28 @@ internal static class Program
             {
                 progressWindow.Show();
                 Flush(progressWindow);
-                var workArea = SystemParameters.WorkArea;
-                var rightGap = Math.Min(window.Left + window.ActualWidth, workArea.Right) -
-                    (progressWindow.Left + progressWindow.ActualWidth);
-                if (progressWindow.ActualHeight > 78 ||
-                    rightGap < -1 || rightGap > 20)
-                    throw new Exception(
-                        $"Progress dialog bounds: height={progressWindow.ActualHeight:F1}, " +
-                        $"right gap={rightGap:F1}.");
+                if (progressWindow.ActualHeight > 78)
+                    throw new Exception("Progress dialog is no longer compact.");
+                ProgressPlacementContract.Check(window, progressWindow);
+
+                // Moving the gallery's right divider must re-anchor the
+                // dialog even when the owner window itself does not resize.
+                var progressInfoColumn = (ColumnDefinition)window.FindName("InfoSidebarColumn");
+                var originalInfoWidth = progressInfoColumn.Width;
+                try
+                {
+                    progressInfoColumn.Width = new GridLength(progressInfoColumn.ActualWidth + 120);
+                    Flush(window);
+                    Flush(progressWindow);
+                    ProgressPlacementContract.Check(window, progressWindow);
+                }
+                finally
+                {
+                    progressInfoColumn.Width = originalInfoWidth;
+                    Flush(window);
+                    Flush(progressWindow);
+                }
+                ProgressPlacementContract.Check(window, progressWindow);
                 var originalLeft = progressWindow.Left;
                 var originalTop = progressWindow.Top;
                 // Exercise the actual vertical-drag positioning method with
@@ -4184,10 +4198,7 @@ internal static class Program
                     window.Left = ownerLeft + 28;
                     Flush(window);
                     Flush(progressWindow);
-                    var expectedLeft = Math.Clamp(
-                        Math.Min(window.Left + window.ActualWidth, workArea.Right) -
-                        progressWindow.ActualWidth - 12, workArea.Left,
-                        Math.Max(workArea.Left, workArea.Right - progressWindow.ActualWidth));
+                    var expectedLeft = ProgressPlacementContract.ExpectedLeft(window, progressWindow);
                     if (Math.Abs(progressWindow.Left - expectedLeft) > 3 ||
                         Math.Abs(progressWindow.Left - originalLeft) < 5 ||
                         Math.Abs(progressWindow.Top - (originalTop + 24)) > 1)
@@ -4200,8 +4211,9 @@ internal static class Program
                     window.Left = ownerLeft;
                     Flush(window);
                 }
+                ProgressPlacementContract.Check(window, progressWindow);
                 Console.WriteLine(
-                    $"PASS: Compact progress stays right-anchored and moves vertically only (gap {rightGap:F1} px).");
+                    "PASS: Compact progress follows owner/divider and leaves the scrollbar clear.");
 
                 // Real taskbar transition of an owned, borderless WPF
                 // progress window. Previous behavior reanchored only when
@@ -4224,11 +4236,7 @@ internal static class Program
                         displayedPhase.Text != expectedPhase)
                         throw new Exception(
                             "Restoring PCasa did not restore the entire progress window.");
-                    var restoredGap = Math.Min(window.Left + window.ActualWidth, SystemParameters.WorkArea.Right) -
-                        (progressWindow.Left + progressWindow.ActualWidth);
-                    if (restoredGap < -1 || restoredGap > 20)
-                        throw new Exception(
-                            "Restored progress window has invalid desktop placement.");
+                    ProgressPlacementContract.Check(window, progressWindow);
 
                     var hide = progressType.GetMethod("Hide_Click",
                         System.Reflection.BindingFlags.NonPublic |
@@ -4289,16 +4297,42 @@ internal static class Program
                 Flush(window);
             }
 
-            // A pristine catalog starts with no monitored or suggested drives.
+            // A pristine catalog starts with no monitored paths, but
+            // Windows user folders and drives remain directly selectable.
             var emptyManager = new PCasa.App.FolderManagerWindow(
                 Array.Empty<(MonitoredFolder Folder, IReadOnlyList<string> ExcludedPaths)>(),
                 new ForegroundReadService(), serverDatabaseConfigured: false);
             try
             {
-                if (((TreeView)emptyManager.FindName("FolderManagerTree")).Items.Count != 0 ||
+                var emptyTree = (TreeView)emptyManager.FindName("FolderManagerTree");
+                var offered = emptyTree.Items.OfType<TreeViewItem>().ToArray();
+                string? OfferedPath(TreeViewItem item) => item.Tag?.GetType()
+                    .GetProperty("LocalPath")?.GetValue(item.Tag) as string;
+                var expectedPaths = DriveInfo.GetDrives().Select(drive => drive.Name)
+                    .Concat(new[] { Environment.SpecialFolder.DesktopDirectory,
+                        Environment.SpecialFolder.MyPictures, Environment.SpecialFolder.MyDocuments }
+                        .Select(Environment.GetFolderPath))
+                    .Where(path => !string.IsNullOrWhiteSpace(path))
+                    .Select(Path.TrimEndingDirectorySeparator)
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var actualPaths = offered.Select(OfferedPath)
+                    .Where(path => !string.IsNullOrWhiteSpace(path))
+                    .Select(path => Path.TrimEndingDirectorySeparator(path!))
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                if (!expectedPaths.IsSubsetOf(actualPaths) ||
+                    offered.Any(item => item.Header is not CheckBox
+                        { IsChecked: false, IsEnabled: true }) ||
                     ((Panel)emptyManager.FindName("MonitoredRootsList")).Children.Count != 0 ||
                     emptyManager.SelectedConfiguration.Roots.Any())
-                    throw new Exception("Fresh folder manager lists unconfigured paths.");
+                    throw new Exception("Fresh folder manager lost its browse tree or preselected paths.");
+                var selectable = offered.First(item => item.Header is CheckBox);
+                var chosenPath = OfferedPath(selectable);
+                ((CheckBox)selectable.Header).IsChecked = true;
+                var staged = emptyManager.SelectedConfiguration.Roots.Single();
+                if (!string.Equals(Path.TrimEndingDirectorySeparator(staged.LocalPath),
+                    Path.TrimEndingDirectorySeparator(chosenPath!), StringComparison.OrdinalIgnoreCase))
+                    throw new Exception("Fresh manager cannot stage a folder directly from its tree.");
+                Console.WriteLine("PASS: Fresh folder manager lists unselected drives and user folders.");
             }
             finally { emptyManager.Close(); }
 
