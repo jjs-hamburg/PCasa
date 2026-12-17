@@ -1082,8 +1082,8 @@ internal static class GalleryFileOperationFlow
             var progressBounds = window.RestoreBounds;
             var progressState = window.WindowState;
             window.WindowState = WindowState.Normal;
-            window.Left = progressWorkArea.Left + 8;
             window.Width = Math.Max(window.MinWidth, Math.Min(1000, progressWorkArea.Width - 135));
+            window.Left = progressWorkArea.Right - window.Width - 130;
             var progressWindow = new PCasa.App.BrowseCacheProgressWindow { Owner = window };
             progressWindow.Show();
             try
@@ -1094,8 +1094,10 @@ internal static class GalleryFileOperationFlow
                     Math.Max(progressWorkArea.Left, progressWorkArea.Right - progressWindow.ActualWidth));
                 Until(window, () => Math.Abs(progressWindow.Left - ExpectedLeft()) < 3,
                     "Progress window did not align to PCasa's right edge.");
+                var originalProgressLeft = progressWindow.Left;
                 window.Width += 110;
-                Until(window, () => Math.Abs(progressWindow.Left - ExpectedLeft()) < 3,
+                Until(window, () => Math.Abs(progressWindow.Left - ExpectedLeft()) < 3 &&
+                    Math.Abs(progressWindow.Left - originalProgressLeft) > 5,
                     "Progress window did not follow the resized owner.");
             }
             finally

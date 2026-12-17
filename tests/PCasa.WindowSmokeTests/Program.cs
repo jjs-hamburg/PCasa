@@ -4135,7 +4135,9 @@ internal static class Program
             var progressWorkArea = SystemParameters.WorkArea;
             window.WindowState = WindowState.Normal;
             window.Width = Math.Max(window.MinWidth, Math.Min(1100, progressWorkArea.Width - 100));
-            window.Left = progressWorkArea.Left + 20;
+            // Even the runner's 1024px desktop can be narrower than
+            // PCasa's minimum width. Leave actual room to move its right edge.
+            window.Left = progressWorkArea.Right - window.Width - 80;
             Flush(window);
             var progressWindow = new PCasa.App.BrowseCacheProgressWindow { Owner = window };
             try
@@ -4182,9 +4184,16 @@ internal static class Program
                     window.Left = ownerLeft + 28;
                     Flush(window);
                     Flush(progressWindow);
-                    if (Math.Abs(progressWindow.Left - (originalLeft + 28)) > 3 ||
+                    var expectedLeft = Math.Clamp(
+                        Math.Min(window.Left + window.ActualWidth, workArea.Right) -
+                        progressWindow.ActualWidth - 12, workArea.Left,
+                        Math.Max(workArea.Left, workArea.Right - progressWindow.ActualWidth));
+                    if (Math.Abs(progressWindow.Left - expectedLeft) > 3 ||
+                        Math.Abs(progressWindow.Left - originalLeft) < 5 ||
                         Math.Abs(progressWindow.Top - (originalTop + 24)) > 1)
-                        throw new Exception("Progress did not follow PCasa while preserving its vertical offset.");
+                        throw new Exception($"Progress did not follow PCasa while preserving its vertical offset: " +
+                            $"initial={originalLeft}, expected={expectedLeft}, actual={progressWindow.Left}, " +
+                            $"top={progressWindow.Top}, expected top={originalTop + 24}.");
                 }
                 finally
                 {
@@ -4287,6 +4296,7 @@ internal static class Program
             try
             {
                 if (((TreeView)emptyManager.FindName("FolderManagerTree")).Items.Count != 0 ||
+                    ((Panel)emptyManager.FindName("MonitoredRootsList")).Children.Count != 0 ||
                     emptyManager.SelectedConfiguration.Roots.Any())
                     throw new Exception("Fresh folder manager lists unconfigured paths.");
             }
