@@ -132,7 +132,7 @@ public partial class MainWindow
         var sidebarFraction = sidebarOpen
             ? expanded
                 ? WorkspaceFraction(_appearance.ExpandedGpsFraction, 0.55, 0.30, 0.78)
-                : WorkspaceFraction(_appearance.SidebarFraction, 0.25, 0.17, 0.48)
+                : WorkspaceFraction(_appearance.SidebarFraction ?? 0.25, 0.25, 0.01, 0.48)
             : 0;
         // Keep a usable gallery even after a user drags both dividers.
         sidebarFraction = Math.Min(sidebarFraction, 0.78 - folderFraction);
@@ -148,7 +148,10 @@ public partial class MainWindow
         GalleryWorkspaceColumn.Width = new GridLength(galleryFraction, GridUnitType.Star);
         InfoSidebarColumn.MinWidth = gps ? 420 : sidebarOpen ? 170 : 0;
         InfoSidebarColumn.Width = sidebarOpen
-            ? new GridLength(sidebarFraction, GridUnitType.Star) : new GridLength(0);
+            ? !expanded && !fullscreen && _appearance.SidebarFraction is null
+                ? new GridLength(InfoSidebarColumn.MinWidth)
+                : new GridLength(sidebarFraction, GridUnitType.Star)
+            : new GridLength(0);
         InfoSidebarDividerColumn.Width =
             new GridLength(sidebarOpen && !fullscreen ? 5 : 0);
         InfoSidebarSplitter.Visibility = sidebarOpen && !fullscreen
@@ -168,8 +171,10 @@ public partial class MainWindow
         // captions stay visible; the map alone uses the expanded area.
         if (gps && (expanded || fullscreen))
         {
-            var fallback = Math.Max(400, BrowseWorkspaceGrid.ActualWidth *
-                WorkspaceFraction(_appearance.SidebarFraction, 0.25, 0.17, 0.48) - 20);
+            var fallback = _appearance.SidebarFraction is double savedFraction
+                ? Math.Max(400, BrowseWorkspaceGrid.ActualWidth *
+                    WorkspaceFraction(savedFraction, 0.25, 0.01, 0.48) - 20)
+                : 400;
             GpsControlsFrame.Width = _gpsNormalControlWidth >= 360
                 ? _gpsNormalControlWidth : fallback;
             InfoSidebarHeader.Width = _gpsNormalHeaderWidth >= 350
@@ -354,7 +359,7 @@ public partial class MainWindow
                 if (_sidebarMode == "GPS" && _gpsExpanded)
                     _appearance.ExpandedGpsFraction = Math.Clamp(widthFraction, 0.30, 0.78);
                 else
-                    _appearance.SidebarFraction = Math.Clamp(widthFraction, 0.17, 0.48);
+                    _appearance.SidebarFraction = Math.Clamp(widthFraction, 0.01, 0.48);
             }
             SaveAppearance();
         }

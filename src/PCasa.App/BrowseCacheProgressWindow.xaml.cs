@@ -32,8 +32,22 @@ public partial class BrowseCacheProgressWindow : Window
         public uint Flags;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativePoint
+    {
+        public int X;
+        public int Y;
+    }
+
     [DllImport("user32.dll")]
     private static extern IntPtr MonitorFromWindow(IntPtr handle, uint flags);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr MonitorFromPoint(NativePoint point, uint flags);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetWindowRect(IntPtr handle, out NativeRect rect);
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -99,7 +113,6 @@ public partial class BrowseCacheProgressWindow : Window
     private bool _hiddenByUser;
     private bool _ownerWasMinimized;
     private bool _restoreAfterOwnerMinimize;
-    private IntPtr _anchoredMonitor;
     private bool _hasScreenPlacement;
     private bool _placingWindow;
     private bool _anchorScheduled;
@@ -124,18 +137,22 @@ public partial class BrowseCacheProgressWindow : Window
         };
     }
 
-    private void PositionOnOwnerMonitor(bool force = false)
+    private void PositionOnOwnerMonitor()
     {
-        if (Owner is null || !IsLoaded) return;
+        if (Owner is null || !IsLoaded || Owner.WindowState == WindowState.Minimized) return;
 
-        // Follow the screen containing PCasa, never PCasa's window edge.
-        // Resizing/moving PCasa within a screen leaves this position alone.
+        // The owner can span multiple monitors. Select the screen containing
+        // its right edge, not the screen containing most of its area.
         var handle = new WindowInteropHelper(Owner).Handle;
-        var monitor = MonitorFromWindow(handle, 2); // MONITOR_DEFAULTTONEAREST
-        if (!force && _hasScreenPlacement && monitor == _anchoredMonitor) return;
+        var hasBounds = GetWindowRect(handle, out var ownerBounds);
+        var monitor = hasBounds
+            ? MonitorFromPoint(new NativePoint {
+                X = ownerBounds.Right - 1,
+                Y = ownerBounds.Top + (ownerBounds.Bottom - ownerBounds.Top) / 2
+            }, 2)
+            : MonitorFromWindow(handle, 2);
 
-        // Preserve a manually selected vertical position on monitor changes.
-        // X is ALWAYS computed from the monitor's work-area right edge.
+        // Preserve the manually chosen vertical offset on monitor changes.
         var previousVerticalOffset = Top - _monitorTop;
         var retainManualTop = _hasScreenPlacement && _verticalPositionAdjusted;
 
@@ -149,8 +166,11 @@ public partial class BrowseCacheProgressWindow : Window
             var workTopLeft = toDip.Transform(new Point(info.Work.Left, info.Work.Top));
             var workBottomRight = toDip.Transform(new Point(info.Work.Right, info.Work.Bottom));
 
-            // Retain the agreed bottom-quarter height; respect the taskbar
-            // and leave 12 DIP to the right work-area boundary.
+            // Retain the bottom-quarter height and stay on-screen.
+            var ownerRight = hasBounds
+                ? toDip.Transform(new Point(ownerBounds.Right, ownerBounds.Top)).X
+                : Owner.Left + Owner.ActualWidth;
+            if (!double.IsFinite(ownerRight)) ownerRight = workBottomRight.X;
             _monitorTop = monitorTop.Y;
             _workTop = workTopLeft.Y;
             _workBottom = workBottomRight.Y;
@@ -159,7 +179,7 @@ public partial class BrowseCacheProgressWindow : Window
                 : monitorTop.Y + (monitorBottom.Y - monitorTop.Y) * 0.75;
             Top = Math.Clamp(targetTop, _workTop,
                 Math.Max(_workTop, _workBottom - Height));
-            Left = Math.Clamp(workBottomRight.X - Width - 12,
+            Left = Math.Clamp(Math.Min(ownerRight, workBottomRight.X) - Width - 12,
                 workTopLeft.X, Math.Max(workTopLeft.X, workBottomRight.X - Width));
         }
         else
@@ -171,11 +191,12 @@ public partial class BrowseCacheProgressWindow : Window
             Top = Math.Clamp(retainManualTop ? work.Top + previousVerticalOffset
                     : work.Top + 0.75 * work.Height,
                 work.Top, Math.Max(work.Top, work.Bottom - Height));
-            Left = Math.Clamp(work.Right - Width - 12, work.Left,
+            var ownerRight = Owner.Left + Owner.ActualWidth;
+            if (!double.IsFinite(ownerRight)) ownerRight = work.Right;
+            Left = Math.Clamp(Math.Min(ownerRight, work.Right) - Width - 12, work.Left,
                 Math.Max(work.Left, work.Right - Width));
         }
 
-        _anchoredMonitor = monitor;
         _hasScreenPlacement = true;
     }
 
@@ -223,7 +244,7 @@ public partial class BrowseCacheProgressWindow : Window
                 return;
             if (IsVisible) Hide();
             Show();
-            PositionOnOwnerMonitor(force: true);
+            PositionOnOwnerMonitor();
             InvalidateMeasure();
             InvalidateVisual();
             UpdateLayout();

@@ -87,7 +87,7 @@ public partial class MainWindow
         public bool ViewerEditingSidebarVisible { get; set; } = true;
         public double ViewerEditingSidebarFraction { get; set; } = 0.22;
         public double? ViewerEditingSidebarWidth { get; set; }
-        public double SidebarFraction { get; set; } = 0.25;
+        public double? SidebarFraction { get; set; }
         public double ExpandedGpsFraction { get; set; } = 0.55;
         public bool GpsExpanded { get; set; }
         public bool ShowGpsFilmstrip { get; set; }
@@ -116,6 +116,8 @@ public partial class MainWindow
             if (File.Exists(_appearanceFile))
                 _appearance = JsonSerializer.Deserialize<AppearanceState>(
                     File.ReadAllText(_appearanceFile)) ?? new AppearanceState();
+            else
+                _appearance.FolderSidebarWidth = 250;
         }
         catch (Exception ex) { PCasaDiagnostics.Write("Appearance.Load", ex); }
         // Explicit installer language has priority once, without resetting appearance.
