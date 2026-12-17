@@ -12,7 +12,7 @@ namespace PCasa.App.Data;
 public class TagCatalogOperations
 {
     private readonly LocalDatabase _database;
-    private readonly Func<string, string?> _readKeywords;
+    private readonly Func<string, string?>? _readKeywords;
     private readonly Func<string, IReadOnlyList<string>, ExifToolKeywordWriter.Session,
         CancellationToken, bool>? _optimizedWrite;
 
@@ -24,25 +24,115 @@ public class TagCatalogOperations
             CancellationToken, bool>? optimizedWrite = null)
     {
         _database = database;
-        _readKeywords = readKeywords ?? ReadNativeKeywords;
+        _readKeywords = readKeywords;
         _optimizedWrite = optimizedWrite;
     }
 
-    private static string? ReadNativeKeywords(string path)
+    internal static string? ReadNativeKeywords(string path)
     {
-        lock (SourceFileLocks.ForPath(path))
+        using var reader = new ExifToolKeywordWriter.Session();
+        return ReadNativeKeywords(path,reader,CancellationToken.None);
+    }
+
+    // One verified IPTC/XMP reader for all hosts. Null is a failed read,
+    // never a statement about the absence of tags.
+    internal static string? ReadNativeKeywords(string path,
+        ExifToolKeywordWriter.Session reader,CancellationToken token)
+    {
+        using (SourceFileLocks.Enter(path,token))
         {
-            try
-            {
-                using var reader = new ExifToolKeywordWriter.Session();
-                return string.Join("\n", reader.Read(path));
-            }
+            try { return string.Join("\n",reader.Read(path,token)); }
             catch (IOException) { return null; }
             catch (UnauthorizedAccessException) { return null; }
             catch (System.Text.Json.JsonException) { return null; }
             catch (System.ComponentModel.Win32Exception) { return null; }
-            catch (NotSupportedException) { return string.Empty; }
+            catch (NotSupportedException) { return null; }
+            catch (TimeoutException) { return null; }
         }
+    }
+
+    // The scanner and the initial backfill share one revision-bound tag
+    // projection. Ordinary external revisions may only ADD assignments.
+    // Backfill never changes an established record. A pending explicit
+    // removal wins over native metadata that has not yet been rewritten.
+    internal static void PublishImportedTags(SqliteConnection db,SqliteTransaction tx,
+        long imageId,long ticks,string words,bool mergeExisting,string? expectedLocalPath=null)
+    {
+        if(!mergeExisting)
+        {
+            // The common initial/backfill path remains a single short
+            // conditional insert, without any extra per-image queries.
+            using var insert=db.CreateCommand();
+            insert.Transaction=tx;
+            insert.CommandText="""
+                INSERT INTO image_tags(image_id,keywords,source_modified_utc_ticks)
+                SELECT id,$words,$ticks FROM images
+                WHERE id=$id AND modified_utc_ticks=$ticks
+                  AND ($path IS NULL OR local_path=$path COLLATE NOCASE)
+                  AND NOT EXISTS(SELECT 1 FROM pending_tag_edits p WHERE p.image_id=images.id)
+                ON CONFLICT(image_id) DO NOTHING;
+                """;
+            insert.Parameters.AddWithValue("$id",imageId);
+            insert.Parameters.AddWithValue("$words",words);
+            insert.Parameters.AddWithValue("$ticks",ticks);
+            insert.Parameters.AddWithValue("$path",(object?)expectedLocalPath??DBNull.Value);
+            insert.ExecuteNonQuery();
+            return;
+        }
+        string? existing;
+        long? tagTicks;
+        using (var read=db.CreateCommand())
+        {
+            read.Transaction=tx;
+            read.CommandText="""
+                SELECT t.keywords,t.source_modified_utc_ticks,i.local_path
+                FROM images i LEFT JOIN image_tags t ON t.image_id=i.id
+                WHERE i.id=$id AND i.modified_utc_ticks=$ticks;
+                """;
+            read.Parameters.AddWithValue("$id",imageId);
+            read.Parameters.AddWithValue("$ticks",ticks);
+            using var row=read.ExecuteReader();
+            if(!row.Read()||(expectedLocalPath is not null&&
+                !string.Equals(row.GetString(2),expectedLocalPath,StringComparison.OrdinalIgnoreCase)))return;
+            existing=row.IsDBNull(0)?null:row.GetString(0);
+            tagTicks=row.IsDBNull(1)?null:row.GetInt64(1);
+        }
+        var pendingRemovals=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        using (var pending=db.CreateCommand())
+        {
+            pending.Transaction=tx;
+            pending.CommandText="SELECT tag,desired_present FROM pending_tag_edits WHERE image_id=$id;";
+            pending.Parameters.AddWithValue("$id",imageId);
+            using var rows=pending.ExecuteReader();
+            while(rows.Read())
+            {
+                if(existing is null)return; // preserve the existing intake/backfill fence
+                if(!rows.GetBoolean(1))pendingRemovals.Add(rows.GetString(0));
+            }
+        }
+        // Keep existing spelling and order; case-only differences do not
+        // create duplicate assignments. No native absence can remove a tag.
+        var tags=(existing??"").Split(['\n','\r'],
+            StringSplitOptions.RemoveEmptyEntries|StringSplitOptions.TrimEntries)
+            .ToList();
+        var seen=tags.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach(var tag in words.Split(['\n','\r'],
+            StringSplitOptions.RemoveEmptyEntries|StringSplitOptions.TrimEntries))
+            if(!pendingRemovals.Contains(tag)&&seen.Add(tag))tags.Add(tag);
+        var merged=string.Join("\n",tags);
+        if(existing==merged&&tagTicks==ticks)return;
+        using var write=db.CreateCommand();
+        write.Transaction=tx;
+        write.CommandText="""
+            INSERT INTO image_tags(image_id,keywords,source_modified_utc_ticks)
+            VALUES($id,$words,$ticks)
+            ON CONFLICT(image_id) DO UPDATE SET
+                keywords=excluded.keywords,source_modified_utc_ticks=excluded.source_modified_utc_ticks;
+            """;
+        write.Parameters.AddWithValue("$id",imageId);
+        write.Parameters.AddWithValue("$words",merged);
+        write.Parameters.AddWithValue("$ticks",ticks);
+        write.ExecuteNonQuery();
     }
 
     // Suggestions are derived from the existing SQLite keyword index; no
@@ -761,12 +851,37 @@ public class TagCatalogOperations
         }
     }
 
+    // Shared rollback rule for the two cancellation scopes. A recorded
+    // catalog baseline is authoritative for a known, unconfirmed intent.
+    // Only an uncertain native write may fall back to a read of the source.
+    // A job cancellation does not read originals and must refuse uncertainty.
+    internal static string RestoreTagProjection(string? catalogWords,
+        IEnumerable<(string Tag, bool? BasePresent)> edits,
+        IReadOnlySet<string>? nativeKeywords = null)
+    {
+        var tags = (catalogWords ?? "").Split(['\n','\r'],
+            StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (nativeKeywords is not null) tags.UnionWith(nativeKeywords);
+        foreach (var (tag, baseline) in edits)
+        {
+            var present = baseline ?? (nativeKeywords is not null
+                ? nativeKeywords.Contains(tag)
+                : throw new InvalidOperationException(
+                    "Dieser Tag-Auftrag enthält bereits vorgemerkte Änderungen. " +
+                    "Er darf erst nach deren sicherem Abgleich oder Verwerfen gelöscht werden."));
+            if (present) tags.Add(tag);
+            else tags.Remove(tag);
+        }
+        return string.Join("\n", tags);
+    }
+
     /// <summary>
-    /// Explicitly abandon pending tag writes. Because tag drafts already
-    /// update the gallery projection, restore it from the authoritative
-    /// ORIGINAL (read-only) before deleting any pending revisions. If the
-    /// source cannot be read or a newer revision appears, keep both intents
-    /// and error visible in the review dialog.
+    /// Explicitly abandon all pending tag writes for one image. Preserve
+    /// recorded catalog baselines; reconcile uncertain native writes from
+    /// a read-only source snapshot. Keep unrelated catalog/native tags.
+    /// If the source cannot be read or a newer revision appears, retain
+    /// the pending intents and the error for review.
     /// </summary>
     public bool DiscardPendingImageEdits(long imageId, CancellationToken token)
     {
@@ -790,37 +905,44 @@ public class TagCatalogOperations
             token.ThrowIfCancellationRequested();
             using var writer = new ExifToolKeywordWriter.Session();
             var snapshot = writer.ReadSnapshot(path, token);
-            var original = snapshot.Combined.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var nativeKeywords = snapshot.Combined.ToHashSet(StringComparer.OrdinalIgnoreCase);
             using var admission=_database.EnterCatalogWrite(manual:true,token:token);
             using var tx = db.BeginTransaction();
-            var current = new List<(string Tag,long Revision)>();
+            var current = new List<(string Tag,long Revision,bool? BasePresent)>();
             using (var cmd = db.CreateCommand())
             {
                 cmd.Transaction = tx;
                 cmd.CommandText =
-                    "SELECT tag,revision FROM pending_tag_edits WHERE image_id=$id ORDER BY updated_utc;";
+                    "SELECT tag,revision,base_present FROM pending_tag_edits WHERE image_id=$id ORDER BY updated_utc;";
                 cmd.Parameters.AddWithValue("$id", imageId);
                 using var rows = cmd.ExecuteReader();
-                while (rows.Read()) current.Add((rows.GetString(0),rows.GetInt64(1)));
+                while (rows.Read()) current.Add((rows.GetString(0),rows.GetInt64(1),
+                    rows.IsDBNull(2) ? null : rows.GetBoolean(2)));
             }
+            var priorRevisions = prior.ToDictionary(edit => edit.Tag, edit => edit.Revision,
+                StringComparer.Ordinal);
             if (current.Count != prior.Count ||
-                prior.Where((edit, i) =>
-                    edit.Tag != current[i].Tag || edit.Revision != current[i].Revision).Any())
+                current.Any(edit => !priorRevisions.TryGetValue(edit.Tag, out var revision) ||
+                    revision != edit.Revision))
                 throw new IOException("Neuere Tag-Änderungen sind eingetroffen; Verwerfen erneut bestätigen.");
-            // Discard only the pending decisions, not unrelated assignments.
+            string? catalogWords;
             using (var read = db.CreateCommand())
             {
                 read.Transaction = tx;
-                read.CommandText = "SELECT keywords FROM image_tags WHERE image_id=$id;";
+                read.CommandText = """
+                    SELECT t.keywords FROM images i LEFT JOIN image_tags t ON t.image_id=i.id
+                    WHERE i.id=$id AND i.local_path=$path AND i.modified_utc_ticks=$ticks;
+                    """;
                 read.Parameters.AddWithValue("$id", imageId);
-                var catalogWords = read.ExecuteScalar() as string ?? "";
-                original.UnionWith(catalogWords.Split(['\n','\r'],
-                    StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries));
+                read.Parameters.AddWithValue("$path", path);
+                read.Parameters.AddWithValue("$ticks", indexedTicks);
+                using var row = read.ExecuteReader();
+                if (!row.Read())
+                    throw new IOException("Neuere Tag-Änderungen sind eingetroffen; Verwerfen erneut bestätigen.");
+                catalogWords = row.IsDBNull(0) ? null : row.GetString(0);
             }
-            var native = snapshot.Combined.ToHashSet(StringComparer.OrdinalIgnoreCase);
-            foreach (var edit in prior)
-                if (!native.Contains(edit.Tag)) original.Remove(edit.Tag);
-            var originalKeywords = string.Join("\n", original);
+            var originalKeywords = RestoreTagProjection(catalogWords,
+                current.Select(edit => (edit.Tag, edit.BasePresent)), nativeKeywords);
             using (var update = db.CreateCommand())
             {
                 update.Transaction = tx;
@@ -858,7 +980,7 @@ public class TagCatalogOperations
         cmd.CommandText="""
             SELECT DISTINCT p.tag FROM face_observations f JOIN face_people p ON p.id=f.person_id
             WHERE f.image_id IN (SELECT value FROM json_each($ids)) AND f.assignment_state IN(1,2)
-              AND p.tag IS NOT NULL AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=f.image_id)
+              AND p.tag IS NOT NULL
             """;
         cmd.Parameters.AddWithValue("$ids",System.Text.Json.JsonSerializer.Serialize(ids));
         var result=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -928,6 +1050,7 @@ public class TagCatalogOperations
     {
         long afterId = 0;
         var processed = 0;
+        using var nativeReader=new ExifToolKeywordWriter.Session();
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -956,7 +1079,9 @@ public class TagCatalogOperations
             foreach (var image in batch)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var words = _readKeywords(image.Path);
+                var words = _readKeywords is null
+                    ? ReadNativeKeywords(image.Path,nativeReader,cancellationToken)
+                    : _readKeywords(image.Path);
                 if (words is not null)
                     found.Add((image.Id, image.Path, words, image.Ticks));
             }
@@ -986,25 +1111,11 @@ public class TagCatalogOperations
                 using var admission=_database.EnterCatalogWrite(token:cancellationToken);
                 using var db = _database.OpenConnection();
                 using var tx = db.BeginTransaction();
-                using var cmd = db.CreateCommand();
-                cmd.Transaction = tx;
-                cmd.CommandText = """
-                    INSERT INTO image_tags(image_id, keywords, source_modified_utc_ticks)
-                    SELECT id, $words, $ticks FROM images
-                    WHERE id = $id AND modified_utc_ticks = $ticks
-                      AND NOT EXISTS (SELECT 1 FROM pending_tag_edits p WHERE p.image_id=images.id)
-                    ON CONFLICT(image_id) DO NOTHING;
-                    """;
-                cmd.Parameters.Add("$id", SqliteType.Integer);
-                cmd.Parameters.Add("$words", SqliteType.Text);
-                cmd.Parameters.Add("$ticks", SqliteType.Integer);
                 foreach (var image in verified)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    cmd.Parameters["$id"].Value = image.Id;
-                    cmd.Parameters["$words"].Value = image.Keywords;
-                    cmd.Parameters["$ticks"].Value = image.Ticks;
-                    cmd.ExecuteNonQuery();
+                    PublishImportedTags(db,tx,image.Id,image.Ticks,image.Keywords,
+                        mergeExisting:false,expectedLocalPath:image.Path);
                 }
                 tx.Commit();
                 }

@@ -4129,15 +4129,23 @@ internal static class Program
             Console.WriteLine(
                 $"PASS: Folder tree status sits next to scrollbar (gap {unusedWidth:F1} px).");
 
-            // The compact dialog belongs to the screen's right edge,
-            // independently of the owner position on that same screen.
+            // A compact progress dialog follows PCasa's right edge.
+            var progressOwnerBounds = window.RestoreBounds;
+            var progressOwnerState = window.WindowState;
+            var progressWorkArea = SystemParameters.WorkArea;
+            window.WindowState = WindowState.Normal;
+            window.Width = Math.Max(window.MinWidth, Math.Min(1100, progressWorkArea.Width - 100));
+            // Even the runner's 1024px desktop can be narrower than
+            // PCasa's minimum width. Leave actual room to move its right edge.
+            window.Left = progressWorkArea.Right - window.Width - 80;
+            Flush(window);
             var progressWindow = new PCasa.App.BrowseCacheProgressWindow { Owner = window };
             try
             {
                 progressWindow.Show();
                 Flush(progressWindow);
                 var workArea = SystemParameters.WorkArea;
-                var rightGap = workArea.Right -
+                var rightGap = Math.Min(window.Left + window.ActualWidth, workArea.Right) -
                     (progressWindow.Left + progressWindow.ActualWidth);
                 if (progressWindow.ActualHeight > 78 ||
                     rightGap < -1 || rightGap > 20)
@@ -4176,9 +4184,16 @@ internal static class Program
                     window.Left = ownerLeft + 28;
                     Flush(window);
                     Flush(progressWindow);
-                    if (Math.Abs(progressWindow.Left - originalLeft) > 1 ||
+                    var expectedLeft = Math.Clamp(
+                        Math.Min(window.Left + window.ActualWidth, workArea.Right) -
+                        progressWindow.ActualWidth - 12, workArea.Left,
+                        Math.Max(workArea.Left, workArea.Right - progressWindow.ActualWidth));
+                    if (Math.Abs(progressWindow.Left - expectedLeft) > 3 ||
+                        Math.Abs(progressWindow.Left - originalLeft) < 5 ||
                         Math.Abs(progressWindow.Top - (originalTop + 24)) > 1)
-                        throw new Exception("PCasa movement reset screen-anchored progress position.");
+                        throw new Exception($"Progress did not follow PCasa while preserving its vertical offset: " +
+                            $"initial={originalLeft}, expected={expectedLeft}, actual={progressWindow.Left}, " +
+                            $"top={progressWindow.Top}, expected top={originalTop + 24}.");
                 }
                 finally
                 {
@@ -4209,7 +4224,7 @@ internal static class Program
                         displayedPhase.Text != expectedPhase)
                         throw new Exception(
                             "Restoring PCasa did not restore the entire progress window.");
-                    var restoredGap = SystemParameters.WorkArea.Right -
+                    var restoredGap = Math.Min(window.Left + window.ActualWidth, SystemParameters.WorkArea.Right) -
                         (progressWindow.Left + progressWindow.ActualWidth);
                     if (restoredGap < -1 || restoredGap > 20)
                         throw new Exception(
@@ -4266,7 +4281,26 @@ internal static class Program
             finally
             {
                 progressWindow.Finish();
+                window.Left = progressOwnerBounds.Left;
+                window.Top = progressOwnerBounds.Top;
+                window.Width = progressOwnerBounds.Width;
+                window.Height = progressOwnerBounds.Height;
+                window.WindowState = progressOwnerState;
+                Flush(window);
             }
+
+            // A pristine catalog starts with no monitored or suggested drives.
+            var emptyManager = new PCasa.App.FolderManagerWindow(
+                Array.Empty<(MonitoredFolder Folder, IReadOnlyList<string> ExcludedPaths)>(),
+                new ForegroundReadService(), serverDatabaseConfigured: false);
+            try
+            {
+                if (((TreeView)emptyManager.FindName("FolderManagerTree")).Items.Count != 0 ||
+                    ((Panel)emptyManager.FindName("MonitoredRootsList")).Children.Count != 0 ||
+                    emptyManager.SelectedConfiguration.Roots.Any())
+                    throw new Exception("Fresh folder manager lists unconfigured paths.");
+            }
+            finally { emptyManager.Close(); }
 
             // Manager shows the full physical tree on demand, including
             // non-indexed directories, without reading the entire NAS at launch.

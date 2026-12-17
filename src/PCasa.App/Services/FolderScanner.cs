@@ -470,6 +470,7 @@ public sealed class FolderScanner
         // ExifTool is reused throughout this scan, not restarted per file.
         using var ownedExifReader=sharedExifReader is null?_exifReaderFactory():null;
         var exifReader=sharedExifReader??ownedExifReader!;
+        using var keywordReader=new ExifToolKeywordWriter.Session();
         // A first-import frontier is a preferred starting scope, never a
         // filter on an explicit refresh. Revisit the rest of the selected
         // tree after the outstanding directories, without visiting any twice.
@@ -836,10 +837,25 @@ public sealed class FolderScanner
                         tierMs = (imageClock?.ElapsedMilliseconds ?? 0) - imageStage;
                         imageStage += tierMs;
                         decodeIdentity = null;
-                        // Import native tags only when this image has no catalog tag record.
-                        // A file revision must never overwrite established catalog assignments.
-                        var retainCurrentTags = existing is not null && scanSession.HasTagRecord(canonicalPath);
-                        var keywords = retainCurrentTags ? null : _thumbnailCache.ReadKeywords(mediaPath);
+                        // New imports and genuine external revisions may add tags.
+                        // A PCasa edit publication never changes existing associations.
+                        var hasTagRecord=existing is not null&&scanSession.HasTagRecord(canonicalPath);
+                        bool changedSource=existing is not null&&
+                            (existing.ContentSha256 is {Length:32} previous&&fingerprint is {Length:32}
+                                ? !previous.SequenceEqual(fingerprint)
+                                : !SourceRevisionPolicy.Matches(folder.IsNetwork,existing.FileSize,
+                                    existing.ModifiedUtcTicks,existing.CreatedUtcTicks,
+                                    fileLength,modifiedUtcTicks,createdUtcTicks));
+                        bool mergeExternalTags=!imageEditPublication&&hasTagRecord&&changedSource;
+                        bool initialTags=existing is null||!imageEditPublication&&!hasTagRecord;
+                        var keywords=initialTags||mergeExternalTags
+                            ? _thumbnailCache.ReadKeywords(mediaPath,keywordReader,cancellationToken)
+                            : null;
+                        // Do not advance the old image revision on a failed
+                        // external keyword read: existing inventory/retry
+                        // can inspect this changed source again. No tag is lost.
+                        if(mergeExternalTags&&keywords is null)
+                            throw new IOException("ExifTool lieferte keine lesbaren Metadaten.");
                         var exif = exifReader.Read(mediaPath, cancellationToken);
                         if (staged is not null)
                             exif = ImageExifReader.RebindSnapshotSource(exif, mediaPath, localPath);
@@ -867,7 +883,7 @@ public sealed class FolderScanner
                                 thumbnail.Path, createdUtcTicks), fingerprint, derivationMove);
                             scanSession.SaveExif(canonicalPath, modifiedUtcTicks, fileLength, exif);
                             if (keywords is not null)
-                                scanSession.SaveTags(canonicalPath, modifiedUtcTicks, keywords);
+                                scanSession.SaveTags(canonicalPath, modifiedUtcTicks, keywords, mergeExternalTags);
                             scanSession.SaveBrowseLocations(
                                 canonicalPath, modifiedUtcTicks, locations, profile.Tiers.Count);
                             // The lock covers durable SQLite commit as well as

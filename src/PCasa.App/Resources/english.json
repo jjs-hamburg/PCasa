@@ -1374,5 +1374,8 @@
   "Verknüpfte Bilder": "Related images",
   "RAW-Original": "RAW original",
   "Entwicklungsergebnisse": "Developed results",
-  "Ungültige Verzeichnis-Endung.": "Invalid directory extension."
+  "Ungültige Verzeichnis-Endung.": "Invalid directory extension.",
+  "Sicherungsarchiv prüfen": "Verifying backup archive",
+  "Beschädigte Vorschaudaten neu aufbauen": "Preparing to rebuild damaged thumbnails",
+  "Bei beschädigten Vorschaudaten nur den Katalog retten und Vorschauen neu aufbauen": "If thumbnails are damaged, recover the catalog and rebuild thumbnails"
 }

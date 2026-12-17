@@ -106,5 +106,6 @@ public static class ExternalResultMetadata
             throw new InvalidDataException("GPS-Koordinaten wurden nicht übertragen.");
         if(preserveProtectedDates)
             ExifDateMetadata.PreserveReadMetadata(before,after,result,reader,token);
+        ExifToolKeywordWriter.PreserveImageKeywords(original, result, token);
     }
 }

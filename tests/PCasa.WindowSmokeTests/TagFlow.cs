@@ -1891,11 +1891,44 @@ internal static class TagFlow
             // A previous run may have saved GPS in expanded mode.
             if (Equals(gpsExpand.Tag, "expanded")) Click(gpsExpand);
             window.UpdateLayout();
-            if (gpsColumn.Width.GridUnitType != GridUnitType.Star ||
-                galleryColumn.Width.GridUnitType != GridUnitType.Star ||
+            // Fresh profiles deliberately start at the GPS minimum, while
+            // existing user-selected proportional widths remain valid.
+            var appearance = typeof(MainWindow).GetField("_appearance",
+                System.Reflection.BindingFlags.NonPublic |
+                System.Reflection.BindingFlags.Instance)!.GetValue(window)!;
+            var sidebarFraction = appearance.GetType().GetProperty("SidebarFraction")!;
+            var applyWorkspace = typeof(MainWindow).GetMethod("ApplyWorkspaceLayout",
+                System.Reflection.BindingFlags.NonPublic |
+                System.Reflection.BindingFlags.Instance)!;
+            var savedSidebarFraction = sidebarFraction.GetValue(appearance);
+            try
+            {
+                sidebarFraction.SetValue(appearance, null);
+                applyWorkspace.Invoke(window, null);
+                window.UpdateLayout();
+                if (!gpsColumn.Width.IsAbsolute ||
+                    Math.Abs(gpsColumn.Width.Value - 420) > 0.1 ||
+                    Math.Abs(gpsColumn.ActualWidth - 420) > 1)
+                    throw new Exception("Fresh GPS sidebar does not start at its minimum width.");
+                sidebarFraction.SetValue(appearance, 0.36d);
+                applyWorkspace.Invoke(window, null);
+                window.UpdateLayout();
+                if (!gpsColumn.Width.IsStar)
+                    throw new Exception("An existing proportional GPS sidebar preference was lost.");
+            }
+            finally
+            {
+                sidebarFraction.SetValue(appearance, savedSidebarFraction);
+                applyWorkspace.Invoke(window, null);
+                window.UpdateLayout();
+            }
+            if ((savedSidebarFraction is null
+                    ? !gpsColumn.Width.IsAbsolute : !gpsColumn.Width.IsStar) ||
+                !galleryColumn.Width.IsStar ||
                 gpsExpand.Visibility != Visibility.Visible ||
                 !folderPane.IsVisible)
-                throw new Exception("GPS normal layout is not relative with folders visible.");
+                throw new Exception("GPS normal layout did not restore the chosen sidebar preference.");
+            Console.WriteLine("PASS: Fresh GPS sidebar uses minimum width; existing preference remains relative.");
             var normalGpsWidth = gpsColumn.ActualWidth;
             var gpsControls = (Grid?)window.FindName("GpsControlsPanel")
                 ?? throw new Exception("GPS controls grid missing.");

@@ -823,7 +823,7 @@ public partial class MainWindow
                         if(!sources.TryGetValue(f.ImageId,out var source))continue;
                         // The immutable pixel fingerprint is the cache
                         // identity; never reuse an old crop after reanalysis.
-                        string stamp=source.Stale||source.Pixels is null?"":Convert.ToHexString(source.Pixels)+":"+source.ResetGeneration;
+                        string stamp=source.Pixels is null?"":Convert.ToHexString(source.Pixels)+":"+source.ResetGeneration;
                         BitmapSource? bitmap=null;
                         if(stamp.Length>0&&memory.TryGetValue(f.Id,out var cached)&&cached.Face.ImageId==f.ImageId&&cached.Face.X==f.X&&cached.Face.Y==f.Y&&cached.Face.Width==f.Width&&cached.Face.Height==f.Height&&cached.Stamp==stamp)
                             bitmap=cached.Bitmap;

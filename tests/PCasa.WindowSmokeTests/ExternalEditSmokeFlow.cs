@@ -921,6 +921,8 @@ internal static class ExternalEditSmokeFlow
                     });
             if (ExifDateMetadata.ReadFields(datedPhoto) != trueDates)
                 throw new Exception("EXIF capture timestamp test image is invalid.");
+            using var imageEditKeywords = new ExifToolKeywordWriter.Session();
+            imageEditKeywords.Write(datedPhoto, ["Original-PCasa-Tag"]);
             var datedOriginalBytes = File.ReadAllBytes(datedPhoto);
             var topazCopy = ExternalEditTransaction.Begin(datedPhoto);
             WriteJpeg(topazCopy.BackupPath, 181, 64);
@@ -932,12 +934,14 @@ internal static class ExternalEditSmokeFlow
                         ["EXIF:CreateDate"] = fakeDates.CreateDate,
                         ["EXIF:ModifyDate"] = fakeDates.ModifyDate
                     });
+            imageEditKeywords.Write(topazCopy.BackupPath, ["Editor-only-Tag"]);
             var datedCopy = ExternalEditTransaction.Commit(
                 topazCopy, topazCopy.BackupPath,
                 ExternalEditDecision.SaveCopy, undoOptions: undoOptions)!;
             if (ExifDateMetadata.ReadFields(datedCopy) != trueDates ||
                 ExifDateMetadata.ReadFields(datedPhoto) != trueDates ||
-                !File.ReadAllBytes(datedPhoto).SequenceEqual(datedOriginalBytes))
+                !File.ReadAllBytes(datedPhoto).SequenceEqual(datedOriginalBytes) ||
+                !imageEditKeywords.Read(datedCopy).SequenceEqual(new[] { "Original-PCasa-Tag" }))
                 throw new Exception(
                     "Topaz SaveCopy changed original capture/digitization EXIF.");
             var topazSave = ExternalEditTransaction.Begin(datedPhoto);
@@ -952,9 +956,9 @@ internal static class ExternalEditSmokeFlow
                     });
             ExternalEditTransaction.Commit(topazSave, topazSave.BackupPath,
                 ExternalEditDecision.Save, undoOptions: undoOptions);
-            if (ExifDateMetadata.ReadFields(datedPhoto) != trueDates)
-                throw new Exception(
-                    "Topaz Save changed the original EXIF photo timestamp.");
+            if (ExifDateMetadata.ReadFields(datedPhoto) != trueDates ||
+                !imageEditKeywords.Read(datedPhoto).SequenceEqual(new[] { "Original-PCasa-Tag" }))
+                throw new Exception("Topaz Save changed protected photo metadata.");
             var corrected = trueDates with
             {
                 DateTimeOriginal = "2026:11:19 14:01:05"
@@ -977,10 +981,12 @@ internal static class ExternalEditSmokeFlow
                     {
                         ["EXIF:DateTimeOriginal"] = fakeDates.DateTimeOriginal
                     });
+            imageEditKeywords.Write(noDateSession.BackupPath, ["Editor-only-Tag"]);
             var noDateCopy = ExternalEditTransaction.Commit(noDateSession,
                 noDateSession.BackupPath, ExternalEditDecision.SaveCopy,
                 undoOptions: undoOptions)!;
-            if (ExifDateMetadata.ReadFields(noDateCopy).DateTimeOriginal is not null)
+            if (ExifDateMetadata.ReadFields(noDateCopy).DateTimeOriginal is not null ||
+                imageEditKeywords.Read(noDateCopy).Count != 0)
                 throw new Exception(
                     "External edit invented an EXIF capture date for a dateless photo.");
             var filenameCases = new[]

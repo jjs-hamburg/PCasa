@@ -58,14 +58,13 @@ public sealed class FacePersonFilter(LocalDatabase database)
     }
 
     private const string VisibleFace = """
-        f.assignment_state!=3 AND NOT EXISTS(
-            SELECT 1 FROM face_reanalysis r WHERE r.image_id=f.image_id)
+        f.assignment_state!=3
         """;
     private const string VisiblePerson = """
         EXISTS(SELECT 1 FROM face_observations f WHERE f.person_id=p.id AND
         """+" "+VisibleFace+" AND (p.tag_key IS NULL OR $pending=1 OR f.assignment_state IN(1,2)))";
 
-    private const string PendingPerson = "p.tag_key IS NOT NULL AND EXISTS(SELECT 1 FROM face_observations f WHERE f.person_id=p.id AND f.assignment_state=0 AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=f.image_id))";
+    private const string PendingPerson = "p.tag_key IS NOT NULL AND EXISTS(SELECT 1 FROM face_observations f WHERE f.person_id=p.id AND f.assignment_state=0)";
     private const string ClassifiedTag = "p.tag_key IS NOT NULL AND NOT EXISTS(SELECT 1 FROM face_person_tag_opt_out o WHERE o.person_id=p.id)";
     private const string RegisterPerson = "(p.tag_key IS NULL OR NOT EXISTS(SELECT 1 FROM face_person_tag_opt_out o WHERE o.person_id=p.id))";
 
@@ -123,7 +122,7 @@ public sealed class FacePersonFilter(LocalDatabase database)
             
                 AND (($registry=0 AND $include=0) OR $ignored=1 OR (p.tag_key IS NULL OR NOT EXISTS(
                     SELECT 1 FROM face_person_tag_opt_out o WHERE o.person_id=p.id)))
-                AND ($pending=0 OR (p.tag_key IS NOT NULL AND EXISTS(SELECT 1 FROM face_observations f WHERE f.person_id=p.id AND f.assignment_state=0 AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=f.image_id))))
+                AND ($pending=0 OR (p.tag_key IS NOT NULL AND EXISTS(SELECT 1 FROM face_observations f WHERE f.person_id=p.id AND f.assignment_state=0)))
                 AND ($ignored=EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=p.id) OR ($include=1 AND $ignored=0 AND $pending=0 AND p.tag_key IS NOT NULL AND NOT EXISTS(SELECT 1 FROM face_person_tag_opt_out o WHERE o.person_id=p.id)))
                 ORDER BY display COLLATE face_filter_order,p.id
                 LIMIT $limit OFFSET $offset
@@ -131,8 +130,7 @@ public sealed class FacePersonFilter(LocalDatabase database)
             SELECT p.id,p.tag,p.display,COALESCE(f.image_id,0),COALESCE(f.x,0),COALESCE(f.y,0),
                 COALESCE(f.width,0),COALESCE(f.height,0),
                    (SELECT COUNT(DISTINCT g.image_id) FROM face_observations g
-                    WHERE g.person_id=p.id AND g.assignment_state!=3 AND (($pending=1 AND g.assignment_state=0) OR ($pending=0 AND (p.tag IS NULL OR g.assignment_state IN(1,2)))) AND NOT EXISTS(
-                        SELECT 1 FROM face_reanalysis r WHERE r.image_id=g.image_id)),
+                    WHERE g.person_id=p.id AND g.assignment_state!=3 AND (($pending=1 AND g.assignment_state=0) OR ($pending=0 AND (p.tag IS NULL OR g.assignment_state IN(1,2))))),
                 COALESCE(f.id,0),COALESCE(f.assignment_state,0),
                 (SELECT hex(a.pixel_fingerprint) FROM face_analysis a WHERE a.image_id=f.image_id)
             FROM page p LEFT JOIN face_observations f ON f.id=(
@@ -277,12 +275,11 @@ public sealed class FacePersonFilter(LocalDatabase database)
     {
         const string notIgnored="NOT EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=f.person_id)";
         const string named="EXISTS(SELECT 1 FROM face_people p WHERE p.id=f.person_id AND p.tag_key IS NOT NULL)";
-        const string current="NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=f.image_id)";
         return filter switch
         {
             "FacesUnknown"=>VisibleFace+" AND "+notIgnored+" AND NOT "+named,
             "FacesPending"=>VisibleFace+" AND "+notIgnored+" AND f.assignment_state=0 AND "+named,
-            "FacesIgnored"=>current+" AND (f.assignment_state=3 OR NOT "+notIgnored+")",
+            "FacesIgnored"=>"(f.assignment_state=3 OR NOT "+notIgnored+")",
             "Faces"=>VisibleFace+" AND "+notIgnored,
             _=>throw new ArgumentOutOfRangeException(nameof(filter))
         };
@@ -300,7 +297,7 @@ public sealed class FacePersonFilter(LocalDatabase database)
     public HashSet<long> AnalyzedImages(CancellationToken token=default)
     {
         using var db=database.OpenConnection();using var cmd=db.CreateCommand();
-        cmd.CommandText="SELECT a.image_id FROM face_analysis a WHERE NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=a.image_id)";
+        cmd.CommandText="SELECT a.image_id FROM face_analysis a";
         using var rows=cmd.ExecuteReader();var ids=new HashSet<long>();
         while(rows.Read()){token.ThrowIfCancellationRequested();ids.Add(rows.GetInt64(0));}
         return ids;

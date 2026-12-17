@@ -83,17 +83,13 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
                 indexed_utc TEXT NOT NULL,
                 reanalysis_revision INTEGER NOT NULL,
                 message TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS face_reanalysis (
-                image_id INTEGER PRIMARY KEY REFERENCES face_analysis(image_id) ON DELETE CASCADE,
-                revision INTEGER NOT NULL DEFAULT 1);
-            -- Verified metadata transitions are scoped to one transaction.
-            CREATE TABLE IF NOT EXISTS metadata_hash_transition(
-                image_id INTEGER PRIMARY KEY REFERENCES images(id) ON DELETE CASCADE,
-                old_hash BLOB NOT NULL,new_hash BLOB NOT NULL);
             DROP TRIGGER IF EXISTS face_mark_content_change;
+            -- Only the retired trigger used these transaction-local proofs.
+            -- The hash guard now updates the image revision directly.
+            DROP TABLE IF EXISTS metadata_hash_transition;
             -- Recognition is manual. Historical invalidation receipts were
             -- produced by the retired automatic content-change trigger.
-            DELETE FROM face_reanalysis;
+            DROP TABLE IF EXISTS face_reanalysis;
             CREATE TABLE IF NOT EXISTS face_observations (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 image_id INTEGER NOT NULL REFERENCES face_analysis(image_id) ON DELETE CASCADE,
@@ -517,6 +513,9 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
 
     internal static void FolderPathsChanged(SqliteConnection db, SqliteTransaction tx)
     {
+        // Explicit selected analysis has no folder-policy dependency.
+        // Tickets still fence actual source identity and explicit resets.
+        if (SelectedOnly(db,tx)) return;
         using var cmd = db.CreateCommand();
         cmd.Transaction = tx;
         cmd.CommandText = "UPDATE face_policy_state SET revision=revision+1 WHERE id=1";
@@ -549,7 +548,6 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
         // A confirmed metadata-only write may preserve the timestamp and
         // leave the old full-file SHA in the catalog. It is not pixel identity.
         public bool HasMetadataWriteReceipt { get; init; }
-        public long ReanalysisRevision { get; init; }
         // A selected manual job is fenced by its admission time. A receipt
         // committed after admission is sufficient to resume without repeats.
         public string? ManualRequestedUtc {get;init;}
@@ -561,8 +559,7 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
     private static AnalysisTicket ReadTicket(SqliteDataReader row, long revision)
         => new(row.GetInt64(0),row.GetString(1),row.GetInt64(2),row.GetInt64(3),
             row.GetString(4),revision,row.IsDBNull(5) ? null : row.GetString(5))
-        { HasMetadataWriteReceipt = row.GetInt64(6)!=0,
-          ReanalysisRevision = row.GetInt64(7) };
+        { HasMetadataWriteReceipt = row.GetInt64(6)!=0 };
 
     // Keyset paging, not one scheduler job per image. Empty policy returns
     // before touching the image table. A completed zero-face receipt counts.
@@ -592,18 +589,15 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
                    EXISTS(SELECT 1 FROM metadata_write_receipts m
                           WHERE m.image_id=i.id AND m.file_size=i.file_size
                             AND m.modified_utc_ticks=i.modified_utc_ticks
-                            AND m.created_utc_ticks=i.created_utc_ticks),
-                   COALESCE((SELECT revision FROM face_reanalysis r WHERE r.image_id=i.id),0)
+                            AND m.created_utc_ticks=i.created_utc_ticks)
             FROM images i
             WHERE i.id>$after AND i.import_error IS NULL
-              AND (NOT EXISTS(SELECT 1 FROM face_analysis a WHERE a.image_id=i.id)
-                   OR EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=i.id))
+              AND NOT EXISTS(SELECT 1 FROM face_analysis a WHERE a.image_id=i.id)
               AND lower(i.extension) IN ('.jpg','.jpeg','.png','.tif','.tiff','.bmp','.webp','.arw','.psd')
               AND ($includeFailed=1 OR NOT EXISTS(
                   SELECT 1 FROM face_source_failures f WHERE f.image_id=i.id
                     AND f.file_size=i.file_size AND f.modified_utc_ticks=i.modified_utc_ticks
-                    AND f.indexed_utc=i.indexed_utc AND f.reanalysis_revision=
-                      COALESCE((SELECT revision FROM face_reanalysis r WHERE r.image_id=i.id),0)))
+                    AND f.indexed_utc=i.indexed_utc AND f.reanalysis_revision=0))
               AND face_pending_enabled(i.local_path)=1
             ORDER BY i.id LIMIT $limit;
             """;
@@ -636,7 +630,8 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
         cmd.Parameters.AddWithValue("$size",ticket.FileSize);
         cmd.Parameters.AddWithValue("$ticks",ticket.ModifiedUtcTicks);
         cmd.Parameters.AddWithValue("$indexed",ticket.IndexedUtc);
-        cmd.Parameters.AddWithValue("$revision",ticket.ReanalysisRevision);
+        // The column remains in old failure records; no automatic revision exists.
+        cmd.Parameters.AddWithValue("$revision",0);
         cmd.Parameters.AddWithValue("$message",message);
         cmd.ExecuteNonQuery();tx.Commit();return true;
     }
@@ -720,14 +715,12 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
                    EXISTS(SELECT 1 FROM metadata_write_receipts m
                           WHERE m.image_id=i.id AND m.file_size=i.file_size
                             AND m.modified_utc_ticks=i.modified_utc_ticks
-                            AND m.created_utc_ticks=i.created_utc_ticks),
-                   COALESCE((SELECT revision FROM face_reanalysis r WHERE r.image_id=i.id),0)
+                            AND m.created_utc_ticks=i.created_utc_ticks)
             FROM images i WHERE i.id=$id AND i.import_error IS NULL
               AND NOT EXISTS(SELECT 1 FROM face_manual_removals removed
                     WHERE removed.image_id=i.id AND ($request IS NULL OR removed.removed_utc >= $request))
               AND lower(i.extension) IN ('.jpg','.jpeg','.png','.tif','.tiff','.bmp','.webp','.arw','.psd')
-              AND (($request IS NULL AND (NOT EXISTS(SELECT 1 FROM face_analysis a WHERE a.image_id=i.id)
-                   OR EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=i.id)))
+              AND (($request IS NULL AND NOT EXISTS(SELECT 1 FROM face_analysis a WHERE a.image_id=i.id))
                 OR ($request IS NOT NULL AND NOT EXISTS(SELECT 1 FROM face_analysis a
                     WHERE a.image_id=i.id AND COALESCE((SELECT requested_utc FROM face_analysis_request o
                         WHERE o.image_id=a.image_id),a.completed_utc) >= $request)));
@@ -741,7 +734,7 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
         return directory is not null && (policy.IsEnabled(directory)||ticket.AllowDisabledFolder) ? ticket : null;
     }
 
-    // Initial publication or explicitly marked reanalysis. Duplicate or
+    // Initial publication or explicitly requested manual reset. Duplicate or
     // stale tickets cannot modify existing observations.
     // A successful scheduler task may contain a failed or skipped source.
     // The per-image analysis receipt, not its progress counter, proves that
@@ -755,8 +748,7 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
             SELECT NOT EXISTS(SELECT 1 FROM json_each($ids) selected
                 WHERE NOT EXISTS(SELECT 1 FROM face_analysis a
                     WHERE a.image_id=selected.value AND COALESCE((SELECT requested_utc FROM face_analysis_request o
-                        WHERE o.image_id=a.image_id),a.completed_utc) >= $request
-                    AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=a.image_id)));
+                        WHERE o.image_id=a.image_id),a.completed_utc) >= $request));
             """;
         cmd.Parameters.AddWithValue("$ids",System.Text.Json.JsonSerializer.Serialize(ids));
         cmd.Parameters.AddWithValue("$request",requestedUtc);
@@ -803,15 +795,7 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
             using var rows=people.ExecuteReader();
             while(rows.Read())affectedPeople.Add(rows.GetInt64(0));
         }
-        var preserved = new Dictionary<int,long>();
         bool manual=ticket.ManualRequestedUtc is not null;
-        bool existing;
-        using(var check=db.CreateCommand())
-        {
-            check.Transaction=tx;check.CommandText="SELECT EXISTS(SELECT 1 FROM face_analysis WHERE image_id=$id)";
-            check.Parameters.AddWithValue("$id",ticket.ImageId);
-            existing=Convert.ToInt32(check.ExecuteScalar())!=0;
-        }
         int removedFaces=0;
         if(manual)
         {
@@ -826,37 +810,6 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
             reset.Parameters.AddWithValue("$id",ticket.ImageId);
             removedFaces=reset.ExecuteNonQuery();
             // Keep exclusive/manual provenance for the later explicit decision.
-        }
-        else if(existing&&ticket.ReanalysisRevision!=0)
-        {
-            ReadPeople(); // previously assigned people may lose this image
-            using var old=db.CreateCommand();
-            old.Transaction=tx;
-            old.CommandText="SELECT model_key,pixel_fingerprint FROM face_analysis WHERE image_id=$id";
-            old.Parameters.AddWithValue("$id",ticket.ImageId);
-            string previousModel;
-            byte[] previousPixels;
-            using(var row=old.ExecuteReader())
-            {
-                if(!row.Read())return false;
-                previousModel=row.GetString(0);
-                previousPixels=(byte[])row.GetValue(1);
-            }
-            if(previousModel==modelKey&&previousPixels.SequenceEqual(pixelFingerprint))
-            {
-                // Metadata-only or byte-level rewrite with identical pixels:
-                // retain every existing face ID, correction and rejection.
-                old.CommandText="DELETE FROM face_reanalysis WHERE image_id=$id";
-                old.ExecuteNonQuery();
-                FaceRegrouping.InvalidateSuggestions(db,tx);
-                token.ThrowIfCancellationRequested();
-                tx.Commit();
-                admission.Dispose();
-                database.NotifyFaceMembershipCommitted(affectedPeople.ToArray());
-                return true;
-            }
-            preserved=FaceReconciliation.Prepare(db,tx,ticket.ImageId,
-                previousModel==modelKey,observations,token);
         }
         cmd.CommandText="""
             INSERT INTO face_analysis VALUES($id,$model,$pixels,$now)
@@ -897,13 +850,6 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
                     owner.ExecuteNonQuery();
                 }
             }
-            else
-            {
-                // Pixel-changing automatic reconciliation is not owned by
-                // the previous manual job. Identical pixels returned earlier.
-                owner.CommandText="DELETE FROM face_analysis_request WHERE image_id=$id";
-                owner.Parameters.AddWithValue("$id",ticket.ImageId);owner.ExecuteNonQuery();
-            }
         }
         if(manual)
         {
@@ -932,11 +878,6 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
             for(var n=0;n<face.Embedding.Count;n++)
                 System.Buffers.Binary.BinaryPrimitives.WriteSingleLittleEndian(bytes.AsSpan(n*4,4),face.Embedding[n]);
             cmd.Parameters.Clear();
-            if(preserved.TryGetValue(index,out long existingFace))
-            {
-                FaceReconciliation.Refresh(db,tx,existingFace,modelKey,face,bytes);
-                continue;
-            }
             var personId=FaceVectorGrouping.ChooseOrCreate(db,tx,modelKey,ticket.ImageId,
                 face.Embedding,token,resetScopeJson:manual?resetScopeJson:null,
                 resetRequestedUtc:ticket.ManualRequestedUtc);
@@ -959,10 +900,6 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
                 FaceVectorGrouping.Index(db,tx,faceId,modelKey,face.Embedding);
             }
         }
-        cmd.Parameters.Clear();
-        cmd.CommandText="DELETE FROM face_reanalysis WHERE image_id=$id";
-        cmd.Parameters.AddWithValue("$id",ticket.ImageId);
-        cmd.ExecuteNonQuery();
         FaceRegrouping.InvalidateSuggestions(db,tx);
         token.ThrowIfCancellationRequested();
         tx.Commit();

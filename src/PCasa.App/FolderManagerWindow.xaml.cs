@@ -123,6 +123,15 @@ public partial class FolderManagerWindow : Window
         // staging a new selection. No filesystem/SMB enumeration required.
         var allRoots = _monitoredRoots.Concat(
             _uncheckedRoots.Values.Select(entry => entry.Root)).ToArray();
+        if (allRoots.Length == 0)
+        {
+            // A new catalog has no configured paths. Add folder is the
+            // explicit entry point; do not list unselected drives as roots.
+            _enumeratedPaths.Clear();
+            RefreshMonitoredRootsList();
+            UpdateLoadedCheckboxes();
+            return;
+        }
         var rootsByPath = allRoots.ToDictionary(
             root => FolderExclusionRules.Normalize(root.LocalPath),
             StringComparer.OrdinalIgnoreCase);

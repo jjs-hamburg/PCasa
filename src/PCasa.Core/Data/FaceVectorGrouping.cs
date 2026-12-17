@@ -88,7 +88,6 @@ internal static class FaceVectorGrouping
         bool exact=namedOnly||Convert.ToInt64(cmd.ExecuteScalar())<=ExactSearchLibraryLimit;
         string referencePredicate="""
             f.image_id!=$image AND f.assignment_state!=3
-            AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=f.image_id)
             AND (f.assignment_state IN (1,2) OR p.tag_key IS NULL)
             AND NOT EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=p.id)
             AND NOT EXISTS(SELECT 1 FROM face_observations same

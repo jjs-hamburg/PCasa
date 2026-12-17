@@ -958,7 +958,6 @@ public partial class MainWindow
             try
             {
                 await RefreshExternalEditCatalogAsync(review, committed,
-                    alreadyIndexed: decision != ExternalEditDecision.Cancel,
                     allowViewerActivation: !review.ViewerDetached);
             }
             catch (Exception ex)
@@ -1021,7 +1020,7 @@ public partial class MainWindow
     }
 
     private async Task RefreshExternalEditCatalogAsync(
-        ExternalEditReview review, string? committed, bool alreadyIndexed = false,
+        ExternalEditReview review, string? committed,
         bool allowViewerActivation = true)
     {
         var original = review.Snapshot.OriginalPath;
@@ -1044,61 +1043,6 @@ public partial class MainWindow
             return command.ExecuteScalar() is { } v
                 ? Convert.ToInt64(v) : 0L;
         });
-        if (!alreadyIndexed)
-        {
-        var label = UiLanguage.T("Externe Bearbeitung katalogisieren");
-        var key = "external:catalog:" + Guid.NewGuid().ToString("N");
-        BeginVisibleManualOperation(key, label, committed is not null &&
-            !committed.Equals(original, StringComparison.OrdinalIgnoreCase) ? 2 : 1);
-        try
-        {
-            await _scheduler.EnqueueAsync(key, SchedulerPriority.ManualAction,
-                token =>
-                {
-                    var root = _folderRepository.GetAll().FirstOrDefault(
-                        f => f.Id == folderId)
-                        ?? throw new IOException(
-                            UiLanguage.T("Der Katalogordner der externen Bearbeitung fehlt."));
-                    var isCopy = committed is { } output &&
-                        !output.Equals(original, StringComparison.OrdinalIgnoreCase);
-                    if (!isCopy)
-                    {
-                        new BrowseCacheRepository(_database).InvalidateImage(review.ImageId);
-                        var res = _folderScanner.ScanFile(root, original,
-                            cancellationToken: token,
-                            publishCatalogChange: false, forceExifRefresh: true);
-                        if (res.Failed > 0)
-                            throw new IOException(UiLanguage.T(
-                                "Original konnte nicht katalogisiert werden."));
-                    }
-                    if (isCopy && committed is { } copy)
-                    {
-                        var result = _folderScanner.ScanFile(root, copy,
-                            cancellationToken: token,
-                            publishCatalogChange: false, forceExifRefresh: true);
-                        if (result.Failed > 0 || result.ImageFilesSeen == 0)
-                            throw new IOException(UiLanguage.T("Kopie konnte nicht katalogisiert werden."));
-                        // The viewer can activate the copy only after the
-                        // gallery index has real packed thumbnail tiers.
-                        using var lookup = _database.OpenConnection();
-                        using var command = lookup.CreateCommand();
-                        command.CommandText =
-                            "SELECT id FROM images WHERE local_path=$path COLLATE NOCASE LIMIT 1;";
-                        command.Parameters.AddWithValue("$path", copy);
-                        if (command.ExecuteScalar() is not { } found)
-                            throw new IOException(
-                                "Die gespeicherte Kopie fehlt im Katalog.");
-                        new BrowseCacheBuilder(
-                            new BrowseCacheRepository(_database),
-                            new BrowseThumbnailProfileRepository(_database))
-                            .RebuildSingleImage(Convert.ToInt64(found), token);
-                    }
-                    return Task.CompletedTask;
-                });
-        }
-        finally { EndVisibleManualOperation(key); }
-        }
-
         _viewerOriginalCache.Remove(review.ImageId);
         _ = RefreshRestoreBadgesAsync();
         if (committed is not null &&

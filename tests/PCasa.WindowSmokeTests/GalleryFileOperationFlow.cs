@@ -1077,26 +1077,39 @@ internal static class GalleryFileOperationFlow
 
 
 
-            // The progress window is now screen-anchored, intentionally
-            // independent of the PCasa window's size on that monitor.
+            // The progress window follows PCasa's right edge on resize.
+            var progressWorkArea = SystemParameters.WorkArea;
+            var progressBounds = window.RestoreBounds;
+            var progressState = window.WindowState;
+            window.WindowState = WindowState.Normal;
+            window.Width = Math.Max(window.MinWidth, Math.Min(1000, progressWorkArea.Width - 135));
+            window.Left = progressWorkArea.Right - window.Width - 130;
             var progressWindow = new PCasa.App.BrowseCacheProgressWindow { Owner = window };
             progressWindow.Show();
             try
             {
-                var right = SystemParameters.WorkArea.Right;
-                Until(window, () => Math.Abs(
-                        right - (progressWindow.Left + progressWindow.ActualWidth) - 12) < 3,
-                    "Progress window did not align to monitor work-area right edge.");
-                var anchoredLeft = progressWindow.Left;
+                double ExpectedLeft() => Math.Clamp(
+                    Math.Min(window.Left + window.ActualWidth, progressWorkArea.Right) -
+                    progressWindow.ActualWidth - 12, progressWorkArea.Left,
+                    Math.Max(progressWorkArea.Left, progressWorkArea.Right - progressWindow.ActualWidth));
+                Until(window, () => Math.Abs(progressWindow.Left - ExpectedLeft()) < 3,
+                    "Progress window did not align to PCasa's right edge.");
+                var originalProgressLeft = progressWindow.Left;
                 window.Width += 110;
-                Until(window, () => Math.Abs(progressWindow.Left - anchoredLeft) < 3,
-                    "Progress window shifted when the owner was resized on one monitor.");
+                Until(window, () => Math.Abs(progressWindow.Left - ExpectedLeft()) < 3 &&
+                    Math.Abs(progressWindow.Left - originalProgressLeft) > 5,
+                    "Progress window did not follow the resized owner.");
             }
             finally
             {
                 progressWindow.Finish();
+                window.Left = progressBounds.Left;
+                window.Top = progressBounds.Top;
+                window.Width = progressBounds.Width;
+                window.Height = progressBounds.Height;
+                window.WindowState = progressState;
             }
-            Console.WriteLine("PASS: Progress dialog stays screen-anchored when PCasa resizes.");
+            Console.WriteLine("PASS: Progress dialog follows PCasa's right edge when resized.");
 
             // Two user operations may overlap in separate scheduler lanes.
             // Finishing an older operation must not close the current

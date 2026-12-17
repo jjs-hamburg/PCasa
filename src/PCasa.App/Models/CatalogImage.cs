@@ -14,6 +14,7 @@ public sealed record CatalogImageState(
     // Only populated for a pending verification. A legacy null is not
     // evidence of equality and must never become a guessed baseline.
     public byte[]? VerificationReferenceHash {get;init;}
+    public byte[]? ContentSha256 {get;init;}
 }
 
 public sealed record CatalogImageData(

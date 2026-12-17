@@ -370,6 +370,8 @@ public partial class MainWindow
         BrowseSurface.SetFaceReviewBounds(reviewBounds);
         BrowseSurface.SetEmptyNavigationFolder(null);
         BrowseSurface.SetFilteredCounts(manualReview is not null||_peopleWorkspace||query.Length>0||AttributeFilterActive||DateFilterActive||_gpsAreaFilterIds is not null);
+        EmptyFolderManagerLink.Visibility = _lastCatalogImageCount == 0
+            ? Visibility.Visible : Visibility.Collapsed;
         if(preserveFaceAnchor&&!projectionChanged)
         {
             EmptyPanel.Visibility=manualReview is null&&!_viewerOpen&&!_peopleWorkspace&&!EmptyFaceReview&&desired.Count==0&&BrowseSurface.EmptyNavigationFolderId is null
@@ -410,9 +412,11 @@ public partial class MainWindow
         EmptyPanelDescription.Text = _personFilterIds.Count > 0 && query.Length == 0
             ? string.Empty
             : query.Length == 0
-            ? UiLanguage.T("Ordner im Menü einlesen, um die Galerie zu füllen.")
+            ? string.Empty
             : _searchFileNames ? UiLanguage.T("Gesucht wird in den katalogisierten Dateinamen.")
                 : UiLanguage.T("Gesucht wird im lokalen Tag-Index. Bei der ersten Nutzung werden Tags noch im Hintergrund erfasst.");
+        EmptyPanelDescription.Visibility = EmptyPanelDescription.Text.Length == 0
+            ? Visibility.Collapsed : Visibility.Visible;
         var searchStatus = manualReview is not null?UiLanguage.Format("{0:N0} Bilder",desired.Count):query.Length > 0
             ? UiLanguage.Format("{0:N0} Bilder {1} {2}: {3}", desired.Count, _invertFilterResults ? UiLanguage.T("ohne") : UiLanguage.T("mit"), _searchFileNames ? UiLanguage.T("Dateiname") : UiLanguage.T("Tags"), query)
             : _peopleWorkspace || AttributeFilterActive || DateFilterActive ? UiLanguage.Format("{0:N0} Bilder", desired.Count)

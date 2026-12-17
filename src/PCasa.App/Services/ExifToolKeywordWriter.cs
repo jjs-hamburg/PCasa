@@ -42,6 +42,18 @@ public static class ExifToolKeywordWriter
         session.Write(imagePath, keywords);
     }
 
+    // Image-only operations may never import keywords from an editor result.
+    // Reconcile on the private candidate, before durable publication.
+    public static void PreserveImageKeywords(string source, string candidate,
+        CancellationToken token = default, bool verifyOnly = false)
+    {
+        if (Path.GetFullPath(source).Equals(Path.GetFullPath(candidate),
+                StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("Keyword preservation requires a private candidate.");
+        using var session = new Session();
+        session.PreserveImageKeywords(source, candidate, token, verifyOnly);
+    }
+
     // Drain continuously, not at session disposal: stay-open processes
     // otherwise hide the actual native failure behind the stdout summary.
     internal static async Task DrainDiagnosticsAsync(Process process, Func<string, bool>? capture = null)
@@ -136,6 +148,11 @@ public static class ExifToolKeywordWriter
             process.StandardInput.WriteLine("-execute" + request);
             process.StandardInput.Flush();
             var response = ReadResponseOrReset(process, request, cancellationToken);
+            if(!ImageExifReader.SourceFileMatches(response,imagePath,requireSource:true))
+            {
+                ResetFailedProcess(process);
+                throw new IOException("ExifTool lieferte keine lesbaren Metadaten.");
+            }
             using var document = System.Text.Json.JsonDocument.Parse(response);
             var entry = document.RootElement.EnumerateArray().FirstOrDefault();
             if (entry.ValueKind != System.Text.Json.JsonValueKind.Object)
@@ -233,33 +250,69 @@ public static class ExifToolKeywordWriter
         private void WriteCore(string imagePath, IReadOnlyList<string> keywords,
             CancellationToken cancellationToken, long? knownSourceLengthBytes)
         {
-            // Videos are cataloged and played, never modified.
+            var xmpOnly = Path.GetExtension(imagePath).ToLowerInvariant() is ".arw" or ".png" or ".gif";
+            WriteKeywordFields(imagePath, keywords, xmpOnly ? null : keywords,
+                cancellationToken, knownSourceLengthBytes);
+        }
+
+        // Separate native fields are essential: XMP-only source keywords can
+        // exceed IPTC's limit and an editor must not invent a second field.
+        private void WriteKeywordFields(string imagePath, IReadOnlyList<string> xmp,
+            IReadOnlyList<string>? iptc, CancellationToken token,
+            long? knownSourceLengthBytes = null)
+        {
             if (VideoFormats.IsVideo(imagePath))
                 throw new NotSupportedException("Videodateien werden in PCasa nicht bearbeitet.");
-            foreach (var keyword in keywords)
-                if (keyword.Contains('\r') || keyword.Contains('\n'))
-                    throw new ArgumentException("Ein Tag darf keine Zeilenumbrüche enthalten.");
-            var xmpOnly = Path.GetExtension(imagePath).ToLowerInvariant() is ".arw" or ".png" or ".gif";
             var commands = new List<string>();
-            if (keywords.Count == 0)
+            void Add(string tag, IReadOnlyList<string> values, bool isIptc)
             {
-                commands.Add("-XMP-dc:Subject=");
-                if (!xmpOnly) commands.Add("-IPTC:Keywords=");
-            }
-            else
-            {
-                foreach (var keyword in keywords)
+                if (values.Count == 0) commands.Add(tag + "=");
+                foreach (var keyword in values)
                 {
-                    if (!xmpOnly && Encoding.UTF8.GetByteCount(keyword) > 64)
+                    if (keyword.Contains('\r') || keyword.Contains('\n'))
+                        throw new ArgumentException("Ein Tag darf keine Zeilenumbrüche enthalten.");
+                    if (isIptc && Encoding.UTF8.GetByteCount(keyword) > 64)
                         throw new InvalidDataException(
                             "IPTC-Schlagwort überschreitet 64 UTF-8-Bytes: " + keyword);
-                    commands.Add("-XMP-dc:Subject=" + keyword);
-                    if (!xmpOnly) commands.Add("-IPTC:Keywords=" + keyword);
+                    commands.Add(tag + "=" + keyword);
                 }
-                if (!xmpOnly) commands.Add("-IPTC:CodedCharacterSet=UTF8");
             }
-            ExecuteMetadataEdit(imagePath, commands, cancellationToken,
-                knownSourceLengthBytes);
+            Add("-XMP-dc:Subject", xmp, false);
+            if (iptc is not null)
+            {
+                Add("-IPTC:Keywords", iptc, true);
+                if (iptc.Count > 0) commands.Add("-IPTC:CodedCharacterSet=UTF8");
+            }
+            ExecuteMetadataEdit(imagePath, commands, token, knownSourceLengthBytes);
+        }
+
+        internal void PreserveImageKeywords(string source, string candidate,
+            CancellationToken token, bool verifyOnly)
+        {
+            lock (_operationGate)
+            {
+                var original = ReadSnapshotCore(source, token);
+                var actual = ReadSnapshotCore(candidate, token);
+                static bool Same(IReadOnlyList<string> a, IReadOnlyList<string> b) =>
+                    a.ToHashSet(StringComparer.Ordinal).SetEquals(b);
+                static bool Equivalent(KeywordSnapshot a, KeywordSnapshot b) =>
+                    Same(a.Xmp, b.Xmp) && Same(a.Iptc, b.Iptc);
+                if (Equivalent(original, actual)) return;
+                // PNG/GIF writes use XMP, not legacy IPTC chunks.
+                var expected = MetadataFileWriter.ImageContainer(candidate) is ".png" or ".gif"
+                    ? new KeywordSnapshot(original.Combined, Array.Empty<string>())
+                    : original;
+                if (Equivalent(expected, actual)) return;
+                // Never alter RAW candidates or a candidate whose publication
+                // has already been accepted by the durable journal.
+                if (verifyOnly || CatalogMediaFormats.IsRawPath(candidate))
+                    throw new InvalidDataException("Die ursprünglichen Tags fehlen im Bildergebnis.");
+                Interlocked.Increment(ref _activeWrites);
+                try { WriteKeywordFields(candidate, expected.Xmp, expected.Iptc, token); }
+                finally { Interlocked.Decrement(ref _activeWrites); }
+                if (!Equivalent(expected, ReadSnapshotCore(candidate, token)))
+                    throw new InvalidDataException("Die ursprünglichen Tags konnten nicht erhalten werden.");
+            }
         }
 
         // GPS shares the EXACT same ExifTool session, source lock (in the

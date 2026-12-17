@@ -194,6 +194,7 @@ internal static class Program
         Run("Manual thumbnail rebuild updates one image without evicting its neighbors", TargetedThumbnailRebuildRetainsNeighbor, failures);
         Run("New discoveries import before inventory completion; same-stamp replacement rebuilds content", ImmediateInventoryAndFingerprint, failures);
         Run("Image edit publication preserves tags, face identity and analysis revision", ImageEditPreservesAnnotations, failures);
+        Run("External tag discovery is additive and isolated from image publication", ExternalTagsAreAdditive, failures);
         Run("Unified refresh streams changed and new files at root and child scope", UnifiedDirectoryRefresh, failures);
         Run("Large unchanged directory never enters source processing", LargeUnchangedDirectoryDifference, failures);
         Run("Combined directory inventory streams files and child directories", CombinedDirectoryInventory, failures);
@@ -393,6 +394,12 @@ internal static class Program
                     VALUES((SELECT id FROM images),'unfinished',1,1,'2026-11-04T00:00:00Z');
                     INSERT INTO original_write_failures(kind,image_id,package_key,file_path,attempts,last_error,last_attempt_utc)
                     VALUES('tags',(SELECT id FROM images),'old-job',$image,1,'offline','2026-11-04T00:00:00Z');
+                    INSERT INTO image_tags(image_id,keywords,source_modified_utc_ticks)
+                    SELECT id,'KeepMe',12345 FROM images;
+                    INSERT INTO face_analysis(image_id,model_key,pixel_fingerprint,completed_utc)
+                    SELECT id,'test',X'010203','2026-11-04T00:00:00Z' FROM images;
+                    INSERT INTO thumbnail_entries(image_id,tier,pack_file,byte_offset,byte_length,pixel_width,pixel_height,source_modified_utc_ticks)
+                    SELECT id,128,'pack.bin',0,4,1,1,12345 FROM images;
                     """;
                 cmd.Parameters.AddWithValue("$root", a.Id);
                 cmd.Parameters.AddWithValue("$local", first);
@@ -435,6 +442,7 @@ internal static class Program
                 !progressEvents.Any(x => x.Phase == "SQLite-Sicherung erstellen") ||
                 !progressEvents.Any(x => x.Phase == "Datenbank archivieren") ||
                 !progressEvents.Any(x => x.Phase == "Vorschaudaten archivieren") ||
+                !progressEvents.Any(x => x.Phase == "Sicherungsarchiv prüfen") ||
                 progressEvents[^1].Phase != "Sicherung abgeschlossen" ||
                 progressEvents[^1].TotalBytes <= 0 ||
                 progressEvents[^1].ProcessedBytes != progressEvents[^1].TotalBytes)
@@ -501,6 +509,63 @@ internal static class Program
                     .SequenceEqual(new byte[] { 5, 4, 3, 2 }) ||
                 !File.ReadAllBytes(original).SequenceEqual(new byte[] { 1, 3, 5, 7 }))
                 throw new Exception("Restore changed original image or damaged cached bytes.");
+
+            // Change the central-directory CRC without changing compressed
+            // data. .NET 10's default extractor would accept those bytes.
+            var damagedCache = Path.Combine(folder, "damaged-cache.pcasa.zip");
+            var damagedCatalog = Path.Combine(folder, "damaged-catalog.pcasa.zip");
+            var unsupportedCache = Path.Combine(folder, "unsupported-cache.pcasa.zip");
+            void DamageEntry(string target, string name, bool unsupported = false)
+            {
+                var bytes = File.ReadAllBytes(archive);
+                for (int i = 0; i + 46 < bytes.Length; i++)
+                {
+                    if (bytes[i] != 0x50 || bytes[i + 1] != 0x4b ||
+                        bytes[i + 2] != 1 || bytes[i + 3] != 2) continue;
+                    int nameLength = bytes[i + 28] | bytes[i + 29] << 8;
+                    if (i + 46 + nameLength > bytes.Length ||
+                        System.Text.Encoding.UTF8.GetString(bytes, i + 46, nameLength) != name)
+                        continue;
+                    if (unsupported)
+                    {
+                        bytes[i + 10] = 99;
+                        bytes[i + 11] = 0;
+                    }
+                    else bytes[i + 16] ^= 0x80;
+                    File.WriteAllBytes(target, bytes);
+                    return;
+                }
+                throw new Exception("Test ZIP entry not found: " + name);
+            }
+            DamageEntry(damagedCache, "browse-cache/pack.bin");
+            DamageEntry(unsupportedCache, "browse-cache/pack.bin", unsupported: true);
+            DamageEntry(damagedCatalog, "pcasa.db");
+            foreach (var corrupt in new[] { damagedCache, unsupportedCache, damagedCatalog })
+            {
+                var entryName = corrupt == damagedCatalog ? "pcasa.db" : "browse-cache/pack.bin";
+                var rejectedEntry = false;
+                try { work.Restore(corrupt, choices, rebuildDamagedPreviews: corrupt == damagedCatalog); }
+                catch (InvalidDataException ex) { rejectedEntry = ex.Message.Contains(entryName); }
+                if (!rejectedEntry || work.ReadSummary().Images != 1 ||
+                    !File.Exists(restoredThumb) || !File.Exists(Path.Combine(packs, "pack.bin")))
+                    throw new Exception("Corrupt ZIP entry modified live catalog or lacked diagnostics.");
+            }
+            if (!work.Restore(unsupportedCache, choices, rebuildDamagedPreviews: true))
+                throw new Exception("Approved cache-only rescue was not reported.");
+            using (var rescued = catalog.OpenConnection())
+            using (var query = rescued.CreateCommand())
+            {
+                query.CommandText = """
+                    SELECT (SELECT COUNT(*) FROM image_tags WHERE keywords='KeepMe')
+                        + (SELECT COUNT(*) FROM face_analysis)
+                        + (SELECT COUNT(*) FROM images WHERE thumbnail_path='')
+                        - (SELECT COUNT(*) FROM thumbnail_entries);
+                    """;
+                if (Convert.ToInt64(query.ExecuteScalar()) != 3 ||
+                    work.ReadSummary().CacheBytes != 0 ||
+                    !File.ReadAllBytes(original).SequenceEqual(new byte[] { 1, 3, 5, 7 }))
+                    throw new Exception("Preview rescue lost catalog metadata or retained invalid cache.");
+            }
 
             var optimizeProgress = new List<DatabaseMaintenanceOperationProgress>();
             work.Optimize(new InlineProgress<DatabaseMaintenanceOperationProgress>(
@@ -5204,7 +5269,18 @@ internal static class Program
         scanner.Scan(root);
         Require(db, 1);
         new FolderRepository(db).SetExcluded(root.Id, child, true);
-        var removed = new CatalogRemovalService(db).RemovePath(root.Id, child);
+        bool notified=false, notifiedUnderCacheLock=false;
+        void Observe(long folderId)
+        {
+            notified=true;
+            notifiedUnderCacheLock|=Monitor.IsEntered(CatalogRemovalService.CacheLock);
+        }
+        int removed;
+        CatalogChanges.PhotoFolderChanged+=Observe;
+        try { removed = new CatalogRemovalService(db).RemovePath(root.Id, child); }
+        finally { CatalogChanges.PhotoFolderChanged-=Observe; }
+        if (!notified||notifiedUnderCacheLock)
+            throw new Exception("Committed subtree removal notified while holding the cache lock.");
         if (removed != 1) throw new Exception($"Expected to remove one image; removed {removed}.");
         Require(db, 0);
         if (new BrowseCacheRepository(db).GetIndex(96).Count != 0)
@@ -5900,6 +5976,61 @@ internal static class Program
             throw new Exception("Root refresh did not use the same reconciliation: " + whole);
     }
 
+    private static void ExternalTagsAreAdditive()
+    {
+        using var sandbox=new Sandbox();
+        var path=Path.Combine(sandbox.Images,"external-tags.jpg");
+        WriteJpeg(path);
+        RunExifTool("-overwrite_original","-IPTC:Keywords=original IPTC",
+            "-XMP-dc:Subject=original XMP",path);
+        var (db,root,scanner)=sandbox.Prepare();
+        if(scanner.ScanFile(root,path).Failed!=0)throw new Exception("Initial tag import failed.");
+        var id=new ImageCatalogRepository(db).GetImageId(path)!.Value;
+        var tags=new ImageTagRepository(db);
+        void AssertTags(params string[] expected)
+        {
+            if(!(tags.GetKeywords(id)??"").Split('\n',StringSplitOptions.RemoveEmptyEntries)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(expected))
+                throw new Exception("Unexpected external tag projection.");
+        }
+        AssertTags("original IPTC","original XMP");
+
+        // A genuine external replacement removes both source keywords and
+        // adds distinct new fields. Catalog membership may only expand.
+        RunExifTool("-overwrite_original","-IPTC:Keywords=new IPTC",
+            "-XMP-dc:Subject=new XMP",path);
+        if(scanner.ScanFile(root,path,forceContentRefresh:true).Failed!=0)
+            throw new Exception("External tag import failed.");
+        AssertTags("original IPTC","original XMP","new IPTC","new XMP");
+
+        // An external image editor invoked through PCasa must not introduce
+        // new associations when its result is reconciled.
+        RunExifTool("-overwrite_original","-IPTC:Keywords=",
+            "-XMP-dc:Subject=editor-only",path);
+        if(scanner.ScanFile(root,path,forceContentRefresh:true,imageEditPublication:true).Failed!=0)
+            throw new Exception("Protected image publication failed.");
+        AssertTags("original IPTC","original XMP","new IPTC","new XMP");
+        if(scanner.ScanFile(root,path,forceContentRefresh:true).Failed!=0)
+            throw new Exception("Same-content cache repair failed.");
+        AssertTags("original IPTC","original XMP","new IPTC","new XMP");
+
+        // A pending local removal remains authoritative even if the native
+        // photo still contains its keyword. Other external additions survive.
+        tags.QueueTagEdit(new[]{id},"new XMP",true);
+        RunExifTool("-overwrite_original","-IPTC:Keywords=another external",
+            "-XMP-dc:Subject=new XMP",path);
+        if(scanner.ScanFile(root,path,forceContentRefresh:true).Failed!=0)
+            throw new Exception("External scan with pending tag intent failed.");
+        AssertTags("original IPTC","original XMP","new IPTC","another external");
+        if(tags.PendingEditsForImage(id).Count!=1)
+            throw new Exception("External scan changed the local tag intent.");
+        using var writer=new ExifToolKeywordWriter.Session();
+        tags.ApplyPendingImageEdits(id,tags.PendingEditsForImage(id),writer,CancellationToken.None);
+        if(writer.Read(path).Contains("new XMP",StringComparer.OrdinalIgnoreCase))
+            throw new Exception("Explicit PCasa removal was not honored.");
+        AssertTags("original IPTC","original XMP","new IPTC","another external");
+    }
+
     private static void ImageEditPreservesAnnotations()
     {
         using var sandbox = new Sandbox();
@@ -5955,7 +6086,7 @@ internal static class Program
                 !cache.GetGalleryProjection(96).Single(x=>x.ImageId==id).HasTags ||
                 !Equals(face, Sql("SELECT id || ':' || COALESCE(person_id,-1) || ':' || assignment_state || ':' || hex(embedding) FROM face_observations WHERE image_id=$id;")) ||
                 !Equals(analysis, Sql("SELECT model_key || ':' || hex(pixel_fingerprint) || ':' || completed_utc FROM face_analysis WHERE image_id=$id;")) ||
-                Convert.ToInt64(Sql("SELECT COUNT(*) FROM face_reanalysis WHERE image_id=$id;")) != 0 ||
+                Convert.ToInt64(Sql("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='face_reanalysis';")) != 0 ||
                 !Equals(Sql("SELECT hex(content_sha256) FROM images WHERE id=$id;"), Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path)))))
                 throw new Exception("Image edit lost tags, analysis identity, revision or updated content hash.");
         }
@@ -6007,10 +6138,28 @@ internal static class Program
         }
         Sql("UPDATE image_tags SET keywords=keywords || char(10) || 'unwritten-tag' WHERE image_id=$id;");
         tags.QueueTagEdit(new[]{id}, "discard-this", false);
+        tags.QueueTagEdit(new[]{id}, "unwritten-tag", true);
         if (!tags.DiscardPendingImageEdits(id,CancellationToken.None) ||
+            tags.PendingEditsForImage(id).Count != 0 ||
             !(tags.GetKeywords(id) ?? "").Split('\n').ToHashSet(StringComparer.OrdinalIgnoreCase)
                 .SetEquals(new[]{"catalog-only-tag","additional-tag","unwritten-tag"}))
-            throw new Exception("Discard removed an unrelated tag.");
+            throw new Exception("Discard failed to restore the catalog baseline of an unwritten tag.");
+
+        // Simulate an interrupted native write: only unknown baselines use
+        // physical evidence. The unrelated catalog-only tag still survives.
+        tags.QueueTagEdit(new[]{id}, "confirmed-native", false);
+        tags.QueueTagEdit(new[]{id}, "not-written", false);
+        tags.QueueTagEdit(new[]{id}, "additional-tag", true);
+        Sql("UPDATE pending_tag_edits SET base_present=NULL WHERE image_id=$id;");
+        using (var writer = new ExifToolKeywordWriter.Session())
+            writer.Write(path,new[]{"catalog-only-tag","confirmed-native","external-tag"});
+        var bytesBeforeDiscard = File.ReadAllBytes(path);
+        if (!tags.DiscardPendingImageEdits(id,CancellationToken.None) ||
+            tags.PendingEditsForImage(id).Count != 0 ||
+            !(tags.GetKeywords(id) ?? "").Split('\n').ToHashSet(StringComparer.OrdinalIgnoreCase)
+                .SetEquals(new[]{"catalog-only-tag","unwritten-tag","confirmed-native","external-tag"}) ||
+            !bytesBeforeDiscard.SequenceEqual(File.ReadAllBytes(path)))
+            throw new Exception("Uncertain tag discard did not reconcile the native receipt read-only.");
 
         // Explicit removal is still respected, even by a later backfill.
         Sql("UPDATE image_tags SET keywords='' WHERE image_id=$id;");
@@ -9226,6 +9375,11 @@ internal static class Program
         using var sandbox = new Sandbox();
         var path = Path.Combine(sandbox.Images, "gps-edit.jpg");
         WriteJpeg(path);
+        RunExifTool("-overwrite_original","-EXIF:DateTimeOriginal=2024:07:06 05:04:03",
+            "-XMP-dc:Subject=Keep-GPS-Tag","-IPTC:Keywords=Keep-IPTC-Tag",path);
+        using var nativeKeywords=new ExifToolKeywordWriter.Session();
+        var originalKeywords=nativeKeywords.ReadSnapshot(path);
+        var originalDates=ExifDateMetadata.ReadFields(path);
         var pixels = PixelHash(path);
         var originalTime = File.GetLastWriteTimeUtc(path);
         var (db, root, scanner) = sandbox.Prepare();
@@ -9262,6 +9416,11 @@ internal static class Program
             if (row.GetInt64(2) != row.GetInt64(3) ||
                 row.GetInt64(4) != row.GetInt64(5))
                 throw new Exception("GPS EXIF index provenance became stale.");
+            var keywords=nativeKeywords.ReadSnapshot(path);
+            if(!keywords.Xmp.SequenceEqual(originalKeywords.Xmp)||
+                !keywords.Iptc.SequenceEqual(originalKeywords.Iptc)||
+                ExifDateMetadata.ReadFields(path)!=originalDates)
+                throw new Exception("GPS modification changed native keywords or capture dates.");
             if (File.GetLastWriteTimeUtc(path) != originalTime ||
                 !pixels.SequenceEqual(PixelHash(path)))
                 throw new Exception("GPS modification changed pixels or source timestamp.");
@@ -9808,7 +9967,12 @@ internal static class Program
             "-EXIF:ExifImageWidth=96","-EXIF:ExifImageHeight=48",
             "-XMP-tiff:ImageWidth=96","-XMP-tiff:ImageHeight=48",
             "-EXIF:DateTimeOriginal=2024:01:02 03:04:05","-EXIF:Make=PCasa Test",
-            "-EXIF:Model=Test Camera",original);
+            "-EXIF:Model=Test Camera","-XMP-dc:Subject=XMP-only "+new string('x',80),
+            "-IPTC:Keywords=IPTC-only",original);
+        using var nativeKeywords=new ExifToolKeywordWriter.Session();
+        var sourceKeywords=nativeKeywords.ReadSnapshot(original);
+        if(sourceKeywords.Xmp.Count!=1||sourceKeywords.Iptc.Count!=1)
+            throw new Exception("Test native keyword fields were not established.");
         var originalBytes=SHA256.HashData(File.ReadAllBytes(original));
         Dictionary<string,string> Geometry(string path)
         {
@@ -9839,6 +10003,8 @@ internal static class Program
                 args.Add("-IFD0:Orientation=");
                 args.Add("-XMP-tiff:Orientation=");
             }
+            args.Add("-XMP-dc:Subject=Editor-added");
+            args.Add("-IPTC:Keywords=Editor-added");
             args.Add(result);
             RunExifTool(args.ToArray());
             var expected=Geometry(result);
@@ -9851,6 +10017,9 @@ internal static class Program
             // protected-date reconciliation used by durable batch results.
             ExternalResultMetadata.CopyAll(original,result,
                 preserveProtectedDates:orientation!=1);
+            var tags=nativeKeywords.ReadSnapshot(result);
+            if(!tags.Xmp.SequenceEqual(sourceKeywords.Xmp)||!tags.Iptc.SequenceEqual(sourceKeywords.Iptc))
+                throw new Exception("External result changed native keyword fields.");
             var actual=Geometry(result);
             if(expected.Count!=actual.Count||expected.Any(pair=>
                 !actual.TryGetValue(pair.Key,out var value)||value!=pair.Value))
@@ -9956,6 +10125,53 @@ internal static class Program
         var created = File.GetCreationTimeUtc(path);
         var (db, root, scanner) = sandbox.Prepare();
         scanner.Scan(root);
+        const string pendingKey="hash-upgrade:pending";
+        new DurablePackageJournal(db).Put(pendingKey,"tag-edit-v2","{}",
+            SchedulerPriority.ManualAction,SchedulerWorkKind.Catalog);
+        // Recreate Alpha.191's transient table with its matching v25 ready
+        // marker, then test a falsely v27-stamped catalog missing a table.
+        foreach(var marker in new[]{"catalog-schema-ready-v25:","catalog-schema-ready-v27:"})
+        {
+            using(var legacy=db.OpenConnection())using(var cmd=legacy.CreateCommand())
+            {
+                cmd.CommandText="""
+                    CREATE TABLE metadata_hash_transition(
+                        image_id INTEGER PRIMARY KEY REFERENCES images(id) ON DELETE CASCADE,
+                        old_hash BLOB NOT NULL,new_hash BLOB NOT NULL);
+                    """;
+                cmd.ExecuteNonQuery();
+                if(marker.EndsWith("v27:",StringComparison.Ordinal))
+                {
+                    cmd.CommandText="DROP TABLE metadata_hash_verification;";
+                    cmd.ExecuteNonQuery();
+                }
+                cmd.CommandText="PRAGMA schema_version;";
+                var cookie=Convert.ToInt64(cmd.ExecuteScalar());
+                cmd.CommandText="INSERT OR REPLACE INTO catalog_migrations(migration_key) VALUES($key);";
+                cmd.Parameters.AddWithValue("$key",marker+cookie);
+                cmd.ExecuteNonQuery();
+            }
+            db=new LocalDatabase(db.DatabasePath);
+            db.Initialize();
+            db.Initialize();
+            using(var verified=db.OpenConnection())using(var cmd=verified.CreateCommand())
+            {
+                cmd.CommandText="""
+                    SELECT COUNT(*) FROM sqlite_master WHERE type='table'
+                        AND name='metadata_hash_transition';
+                    """;
+                if(Convert.ToInt32(cmd.ExecuteScalar())!=0)
+                    throw new Exception("Retired hash transition table survived upgrade.");
+                cmd.CommandText="SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='metadata_hash_verification';";
+                if(Convert.ToInt32(cmd.ExecuteScalar())!=1)
+                    throw new Exception("Required hash verification table missing after upgrade.");
+            }
+            Require(db,2);
+            if(!new DurablePackageJournal(db).Pending().Any(row=>row.Key==pendingKey))
+                throw new Exception("Hash transition migration lost a durable job.");
+        }
+        // Real metadata publication and invalid-proof cases below exercise
+        // the new revision guard on the upgraded catalog.
         using var conn = db.OpenConnection();
         (long Id, string Thumb, string? Date, long Size) Read(string file)
         {
@@ -10009,7 +10225,7 @@ internal static class Program
         // after a verified metadata-only write with matching file stamps.
         using(var verify=db.OpenConnection())using(var tx=verify.BeginTransaction())
         {
-            if(OriginalFileMutationReceipts.RecordVerifiedHash(verify,tx,before.Id,new FileInfo(path),
+            if(ContentHashService.RecordVerifiedHash(verify,tx,before.Id,new FileInfo(path),
                 new OriginalFileMutationReceipts.MetadataHashProof(path,new byte[32],bytes)))
                 throw new Exception("Unproven metadata hash transition was accepted.");
             OriginalFileMutationReceipts.RecordConfirmed(verify,tx,before.Id,new FileInfo(path));
@@ -10030,7 +10246,7 @@ internal static class Program
         // advance a previously verified reference. Reconcile this one image.
         using(var verify=db.OpenConnection())using(var tx=verify.BeginTransaction())
         {
-            if(OriginalFileMutationReceipts.RecordVerifiedHash(verify,tx,before.Id,new FileInfo(path),null))
+            if(ContentHashService.RecordVerifiedHash(verify,tx,before.Id,new FileInfo(path),null))
                 throw new Exception("Missing hash proof was accepted.");
             tx.Commit();
         }
@@ -10046,7 +10262,7 @@ internal static class Program
             using var clear=verify.CreateCommand();clear.Transaction=tx;
             clear.CommandText="UPDATE images SET content_sha256=NULL WHERE id=$id";
             clear.Parameters.AddWithValue("$id",before.Id);clear.ExecuteNonQuery();
-            if(OriginalFileMutationReceipts.RecordVerifiedHash(verify,tx,before.Id,new FileInfo(path),
+            if(ContentHashService.RecordVerifiedHash(verify,tx,before.Id,new FileInfo(path),
                 new OriginalFileMutationReceipts.MetadataHashProof(path,bytes,bytes)))
                 throw new Exception("Missing historical baseline was guessed.");
             tx.Commit();
@@ -10128,9 +10344,13 @@ internal static class Program
         WriteJpeg(path);
         RunExifTool("-overwrite_original",
             "-EXIF:DateTimeOriginal=2018:07:06 05:04:03",
-            "-EXIF:Artist=Original Photographer", path);
+            "-EXIF:Artist=Original Photographer",
+            "-EXIF:GPSLatitude=53.5","-EXIF:GPSLatitudeRef=N",
+            "-EXIF:GPSLongitude=10.25","-EXIF:GPSLongitudeRef=E",path);
         var dateBefore = RunExifTool("-s3", "-EXIF:DateTimeOriginal", path).Trim();
         var artistBefore = RunExifTool("-s3", "-EXIF:Artist", path).Trim();
+        using var gpsReader=new ImageExifReader();
+        var gpsBefore=gpsReader.Read(path);
         if (dateBefore != "2018:07:06 05:04:03" ||
             artistBefore != "Original Photographer")
             throw new Exception("EXIF metadata setup failed.");
@@ -10148,8 +10368,10 @@ internal static class Program
 
         var dateAfter = RunExifTool("-s3", "-EXIF:DateTimeOriginal", path).Trim();
         var artistAfter = RunExifTool("-s3", "-EXIF:Artist", path).Trim();
-        if (dateAfter != dateBefore || artistAfter != artistBefore)
-            throw new Exception("EXIF metadata was changed by adding or removing keywords.");
+        var gpsAfter=gpsReader.Read(path);
+        if (dateAfter != dateBefore || artistAfter != artistBefore ||
+            gpsBefore.GpsLatitude!=gpsAfter.GpsLatitude||gpsBefore.GpsLongitude!=gpsAfter.GpsLongitude)
+            throw new Exception("EXIF metadata or GPS was changed by adding or removing keywords.");
         if (!pixelsBefore.SequenceEqual(PixelHash(path)))
             throw new Exception("Decoded pixels changed during metadata editing.");
         if ((ImageTagRepository.ReadKeywords(path) ?? "").Contains("TemporaryTag"))

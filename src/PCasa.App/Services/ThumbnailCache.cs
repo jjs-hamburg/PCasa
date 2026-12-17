@@ -17,8 +17,8 @@ public sealed class ThumbnailCache : VipsThumbnailCache, IFolderImportMedia
 
     IImportThumbnailStore IFolderImportMedia.CreatePackStore() => new PackedThumbnailStore();
 
-    string? IFolderImportMedia.ReadKeywords(string path)
-        => PCasa.App.Data.ImageTagRepository.ReadKeywords(path);
+    string? IFolderImportMedia.ReadKeywords(string path,ExifToolKeywordWriter.Session reader,CancellationToken token)
+        => PCasa.App.Data.TagCatalogOperations.ReadNativeKeywords(path,reader,token);
 
     bool IFolderImportMedia.IsDecodeFailure(Exception exception)
         => exception is VipsException or NotSupportedException or FileFormatException

@@ -932,6 +932,9 @@ public partial class MainWindow
             UpdateGalleryInformation();
             UpdateComparisonButtons();
             _ = UpdateSidebarContentAsync();
+            EmptyPanelHeading.Text = UiLanguage.T("Noch keine Bilder im Katalog");
+            EmptyPanelDescription.Visibility = Visibility.Collapsed;
+            EmptyFolderManagerLink.Visibility = Visibility.Visible;
             EmptyPanel.Visibility = _viewerOpen || _peopleWorkspace ? Visibility.Collapsed : Visibility.Visible;
             PublishPassiveStatus(UiLanguage.T("0 Bilder"));
             RestorePendingGalleryAnchor();

@@ -252,6 +252,8 @@ internal static class CropFlow
                 "-IPTC:DateCreated=2026:11:21",
                 "-IPTC:TimeCreated=10:11:12+01:00",
                 datedSource);
+            using var protectedKeywords = new ExifToolKeywordWriter.Session();
+            protectedKeywords.Write(datedSource, ["Original-PCasa-Tag"]);
             var reference = Path.Combine(root, "dates-reference.jpg");
             File.Copy(datedSource, reference);
             var referenceDates = ExifDateMetadata.ReadFields(reference);
@@ -286,13 +288,15 @@ internal static class CropFlow
             Task.Run(() => JpegCropWriter.SaveAsCopy(datedSource, datedCopy,
                 colorSteps, CancellationToken.None)).GetAwaiter().GetResult();
             ExifDateMetadata.VerifyUnchanged(reference, datedCopy);
-            if (!File.ReadAllBytes(datedSource).SequenceEqual(datedOriginalBytes))
-                throw new Exception("Color SaveCopy changed source bytes.");
+            if (!File.ReadAllBytes(datedSource).SequenceEqual(datedOriginalBytes) ||
+                !protectedKeywords.Read(datedCopy).SequenceEqual(new[] { "Original-PCasa-Tag" }))
+                throw new Exception("Color SaveCopy changed protected metadata or source bytes.");
 
             Task.Run(() => JpegCropWriter.Save(datedSource, colorSteps,
                 CancellationToken.None)).GetAwaiter().GetResult();
             ExifDateMetadata.VerifyUnchanged(reference, datedSource);
-            if (ExifDateMetadata.ReadFields(datedSource) != referenceDates)
+            if (ExifDateMetadata.ReadFields(datedSource) != referenceDates ||
+                !protectedKeywords.Read(datedSource).SequenceEqual(new[] { "Original-PCasa-Tag" }))
                 throw new Exception("Color Save changed EXIF photo dates.");
             if (Directory.GetFiles(root, ".pcasa-edit-*").Length != 0)
                 throw new Exception("Date-preserving color save left staged files.");

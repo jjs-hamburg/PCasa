@@ -312,7 +312,21 @@ try
     File.AppendAllText(jpg, "external change");
     if (OriginalFileMutationReceipts.IsConfirmedNotification(reopened, jpg))
         throw new Exception("Metadata receipt hid a subsequent external modification.");
-    scanner.ScanFile(root, jpg);
+    // Failed external metadata reads must not replace the catalog revision
+    // or erase existing assignments. Retry the same source successfully.
+    importMedia.Keywords=null;
+    bool readFailed=false;
+    try { scanner.ScanFile(root,jpg); }
+    catch(IOException) { readFailed=true; }
+    if(!readFailed||tagOperations.SearchImageIds("portable tag").Contains(photoId))
+        throw new Exception("Failed external keyword read changed the tag projection.");
+    importMedia.Keywords="portable tag\nexternal tag";
+    var retried=scanner.ScanFile(root,jpg);
+    if(retried.Updated!=1||retried.Failed!=0||
+        !tagOperations.SearchImageIds("external tag").Contains(photoId)||
+        tagOperations.SearchImageIds("portable tag").Contains(photoId))
+        throw new Exception("External retry did not retain the pending removal or add the new keyword.");
+    importMedia.Keywords="";
     if (catalog.CountIndexedImages(root.Id, media, true) != 2)
         throw new Exception("Import progress did not count committed catalog images.");
 
@@ -560,7 +574,9 @@ sealed class TestImportMedia(string directory) : IFolderImportMedia
         long fileSize, long modifiedUtcTicks, CancellationToken token)
         => throw new NotSupportedException();
     public IImportThumbnailStore CreatePackStore() => new TestImportPack();
-    public string? ReadKeywords(string path) => null;
+    public string? Keywords { get; set; } = "";
+    public string? ReadKeywords(string path,ExifToolKeywordWriter.Session reader,CancellationToken token)
+        => Keywords;
     public bool IsDecodeFailure(Exception exception) => false;
 }
 

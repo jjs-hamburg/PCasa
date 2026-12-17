@@ -1,6 +1,5 @@
 using System.IO;
 using System.Text.Json;
-using System.Security.Cryptography;
 using System.Windows;
 using System.Windows.Threading;
 using PCasa.App.Data;
@@ -163,11 +162,7 @@ public partial class MainWindow
                 bool jpeg = Path.GetExtension(path).ToLowerInvariant() is ".jpg" or ".jpeg";
                 using var reader = new ImageExifReader();
                 ImageExifData? current = jpeg ? reader.Read(path, token) : null;
-                string Hash(string file)
-                {
-                    using var stream = File.OpenRead(file);
-                    return Convert.ToHexString(SHA256.HashData(stream));
-                }
+                string Hash(string file) => Convert.ToHexString(ContentHashService.HashFile(file,token));
                 void Persist(RotationPreparation prepared)
                 {
                     recipe.Prepared[index] = prepared;

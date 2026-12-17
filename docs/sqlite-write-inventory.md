@@ -27,7 +27,7 @@ Die führende Schreibzulassung ist LocalDatabase.EnterCatalogWrite: ein Gate je 
 | GpsCatalogOperations / FilenameCaptureDateWriter / explizite Datumsfelder | Finale revisionsgeschützte Metadatenpublikation zugelassen; native Bearbeitung davor. |
 | PersonContactStore / PersonRegister / PersonTagOperations | Kurze Katalogmutationen zugelassen; Benachrichtigung nach Transaktionsabschluss. |
 | FaceCatalogRepository / FacePersonOperations / FaceRegrouping | Bereits vorhandene Schreibzulassung und Vergleichslogik erhalten. |
-| MetadataCatalogRevision / ContentHashService / OriginalFileMutationReceipts / FaceReconciliation / FaceVectorGrouping / GalleryProjectionStore | Transaktionsinterne Helfer: kein zweiter Gate-Erwerb. |
+| MetadataCatalogRevision / ContentHashService / OriginalFileMutationReceipts / FaceVectorGrouping / GalleryProjectionStore | Transaktionsinterne Helfer: kein zweiter Gate-Erwerb. |
 | WPF-Bildpublikation / Rotation | Gemeinsamer Rezept-Publikationspfad statt doppelter SQL-Updates. |
 | DatabaseMaintenance / LocalDatabase.Initialize | Sonderlebenszyklus (Start, exklusive Wartung, Wiederherstellung): nicht blind durch zusätzliche Transaktionsleases über Datei-I/O sperren. |
 

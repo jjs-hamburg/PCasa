@@ -28,7 +28,7 @@ internal sealed class FacePreviewReader : IDisposable
     }
     private static string CropDirectory=>Path.Combine(PcasaDataPaths.SharedDataRoot,"FacePreviews-v3");
     private static string LegacyDirectory=>Path.Combine(PcasaDataPaths.SharedDataRoot,"FacePreviews-v2");
-    internal sealed record Source(PhotoViewerImageInfo Info,byte[]? Pixels,bool Stale,string? ResetGeneration=null);
+    internal sealed record Source(PhotoViewerImageInfo Info,byte[]? Pixels,string? ResetGeneration=null);
     public FacePreviewReader(LocalDatabase database)=>_database=database;
 
     // A single SQLite read for the entire viewport. The face analysis pixel
@@ -39,7 +39,7 @@ internal sealed class FacePreviewReader : IDisposable
         using var db=_database.OpenConnection();using var cmd=db.CreateCommand();
         cmd.CommandText="""
             SELECT i.id,i.local_path,i.file_name,i.width,i.height,i.content_sha256,
-                a.pixel_fingerprint,EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=i.id),g.generation
+                a.pixel_fingerprint,g.generation
             FROM json_each($ids) j JOIN images i ON i.id=j.value
             LEFT JOIN face_analysis a ON a.image_id=i.id
             LEFT JOIN face_explicit_reset_generation g ON g.image_id=i.id
@@ -51,7 +51,7 @@ internal sealed class FacePreviewReader : IDisposable
             token.ThrowIfCancellationRequested();
             var info=new PhotoViewerImageInfo(rows.GetInt64(0),rows.GetString(1),rows.GetString(2),rows.GetInt32(3),rows.GetInt32(4),
                 rows.IsDBNull(5)?null:(byte[])rows.GetValue(5));
-            result[info.Id]=new(info,rows.IsDBNull(6)?null:(byte[])rows.GetValue(6),rows.GetInt64(7)!=0,rows.IsDBNull(8)?null:rows.GetString(8));
+            result[info.Id]=new(info,rows.IsDBNull(6)?null:(byte[])rows.GetValue(6),rows.IsDBNull(7)?null:rows.GetString(7));
         }
         return result;
     }
@@ -64,7 +64,7 @@ internal sealed class FacePreviewReader : IDisposable
     }
 
     private static string? CachePath(Source source,double x,double y,double w,double h)
-        => !source.Stale&&source.Pixels is {Length:32} fingerprint
+        => source.Pixels is {Length:32} fingerprint
             ?KeyPath(CropDirectory,source.Info.Id,fingerprint,x,y,w,h,source.ResetGeneration):null;
 
     private static string? LegacyPath(Source source,double x,double y,double w,double h)
@@ -162,7 +162,7 @@ internal sealed class FacePreviewReader : IDisposable
     internal BitmapSource? LoadCached(Source source,double x,double y,double w,double h,CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        if(source.Stale||source.Pixels is null)return null;
+        if(source.Pixels is null)return null;
         return ReadCache(CachePath(source,x,y,w,h))??ReadCache(LegacyPath(source,x,y,w,h));
     }
 
@@ -178,7 +178,7 @@ internal sealed class FacePreviewReader : IDisposable
             FROM face_observations f JOIN images i ON i.id=f.image_id
             JOIN face_analysis a ON a.image_id=f.image_id
             LEFT JOIN face_explicit_reset_generation g ON g.image_id=f.image_id
-            WHERE f.assignment_state!=3 AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=f.image_id)
+            WHERE f.assignment_state!=3
             ORDER BY f.image_id
             """;
         var cached=Directory.Exists(CropDirectory)
@@ -239,7 +239,7 @@ internal sealed class FacePreviewReader : IDisposable
         var hash=snapshot?.Fingerprint??SHA256.HashDataAsync(original,token).GetAwaiter().GetResult();
         var path=snapshot?.Path??info.LocalPath;
         bool verified=info.ContentFingerprint is {Length:32} known&&known.AsSpan().SequenceEqual(hash);
-        if(!verified&&!source.Stale&&source.Pixels is {Length:32} expected)
+        if(!verified&&source.Pixels is {Length:32} expected)
         {
             var rendered=RawImageSource.Resolve(path,token);
             verified=VipsFaceInference.MatchesPixelFingerprint(rendered,path,expected,token);
@@ -260,14 +260,14 @@ internal sealed class FacePreviewReader : IDisposable
         var generation=Interlocked.Read(ref CacheGeneration);
         var clock=System.Diagnostics.Stopwatch.StartNew();
         token.ThrowIfCancellationRequested();
-        if(!ReadSources(new[]{imageId},token).TryGetValue(imageId,out var source)||source.Stale||source.Pixels is not {Length:32})return false;
+        if(!ReadSources(new[]{imageId},token).TryGetValue(imageId,out var source)||source.Pixels is not {Length:32})return false;
         var currentFaces=new FacePersonOperations(_database).ImageFaces(imageId).Where(f=>includeIgnored||f.State!=FaceAssignmentState.Ignored).ToArray();
         if(currentFaces.Length==0)return false;
         if(currentFaces.All(f=>ReadCache(CachePath(source,f.X,f.Y,f.Width,f.Height)) is not null))return true;
         using var lease=SourceFileLocks.Enter(source.Info.LocalPath,token);
         // Re-read after acquiring the lease so a completed analysis or
         // metadata write cannot leave the preview keyed to an old revision.
-        if(!ReadSources(new[]{imageId},token).TryGetValue(imageId,out source)||source.Stale||source.Pixels is not {Length:32})return false;
+        if(!ReadSources(new[]{imageId},token).TryGetValue(imageId,out source)||source.Pixels is not {Length:32})return false;
         var faces=new FacePersonOperations(_database).ImageFaces(imageId).Where(f=>includeIgnored||f.State!=FaceAssignmentState.Ignored).ToArray();
         var missing=new List<(FacePersonOperations.Face Face,string Path)>();
         int migrated=0;
@@ -367,7 +367,7 @@ internal sealed class FacePreviewReader : IDisposable
             if(!ReadSources(new[]{imageId},token).TryGetValue(imageId,out var source)||source.Pixels is null)return null;
             var cached=LoadCached(source,x,y,width,height,token);
             if(cached is not null)return cached;
-            var matching=!source.Stale&&source.Pixels is {Length:32}
+            var matching=source.Pixels is {Length:32}
                 ?new FacePersonOperations(_database).ImageFaces(imageId).FirstOrDefault(f=>f.X==x&&f.Y==y&&f.Width==width&&f.Height==height):null;
             if(matching is not null)
             {
@@ -378,7 +378,7 @@ internal sealed class FacePreviewReader : IDisposable
             var bitmap=ReadVerifiedOriginal(source,token);
             if(bitmap is null)return null;
             var preview=MakeCrop(bitmap,x,y,width,height);
-            var path=source.Stale?null:CachePath(source,x,y,width,height)??LegacyPath(source,x,y,width,height);
+            var path=CachePath(source,x,y,width,height)??LegacyPath(source,x,y,width,height);
             if(path is not null)SaveCache(path,preview,token,generation);
             return preview;
         }

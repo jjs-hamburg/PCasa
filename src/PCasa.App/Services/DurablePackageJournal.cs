@@ -505,7 +505,6 @@ public sealed class DurablePackageJournal
                 SELECT a.image_id,o.package_key FROM scope s JOIN face_analysis a ON a.image_id=s.image_id
                 LEFT JOIN face_analysis_request o ON o.image_id=a.image_id
                 WHERE (o.package_key=$key OR (s.exact=0 AND o.image_id IS NULL AND a.completed_utc>=s.requested))
-                  AND NOT EXISTS(SELECT 1 FROM face_reanalysis rr WHERE rr.image_id=a.image_id)
             )
             SELECT (SELECT COUNT(*) FROM scope),
                    (SELECT COUNT(*) FROM scope s JOIN images i ON i.id=s.image_id
@@ -554,8 +553,7 @@ public sealed class DurablePackageJournal
                     (COALESCE(json_extract(q.payload_json,'$.OwnedResults'),0)=0 AND o.image_id IS NULL
                      AND a.completed_utc>=json_extract(q.payload_json,'$.RequestedUtc')))
                   AND f.assignment_state!=3 AND (f.assignment_state=0 OR (p.id IS NOT NULL AND p.tag_key IS NULL))
-                  AND NOT EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=f.person_id)
-                  AND NOT EXISTS(SELECT 1 FROM face_reanalysis rr WHERE rr.image_id=f.image_id))
+                  AND NOT EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=f.person_id))
             ORDER BY CASE WHEN state='completed' THEN 1 ELSE 0 END,
                      CASE WHEN state='completed' THEN -sequence ELSE COALESCE(queue_order,-sequence) END,sequence;
             """;
@@ -711,7 +709,7 @@ public sealed class DurablePackageJournal
             job.Parameters.AddWithValue("$now", DateTime.UtcNow.ToString("O"));
             if (job.ExecuteNonQuery() != 1) return false;
         }
-        var edits = new List<(long Id, string Tag, bool BasePresent)>();
+        var edits = new List<(long Id, string Tag, bool? BasePresent)>();
         using (var read = db.CreateCommand())
         {
             read.Transaction = tx;
@@ -722,13 +720,8 @@ public sealed class DurablePackageJournal
             read.Parameters.AddWithValue("$key", key);
             using var rows = read.ExecuteReader();
             while (rows.Read())
-            {
-                if (rows.IsDBNull(2))
-                    throw new InvalidOperationException(
-                        "Dieser Tag-Auftrag enthält bereits vorgemerkte Änderungen. " +
-                        "Er darf erst nach deren sicherem Abgleich oder Verwerfen gelöscht werden.");
-                edits.Add((rows.GetInt64(0), rows.GetString(1), rows.GetBoolean(2)));
-            }
+                edits.Add((rows.GetInt64(0), rows.GetString(1),
+                    rows.IsDBNull(2) ? null : rows.GetBoolean(2)));
         }
         foreach (var image in edits.GroupBy(edit => edit.Id))
         {
@@ -740,19 +733,13 @@ public sealed class DurablePackageJournal
                 read.Parameters.AddWithValue("$id", image.Key);
                 words = read.ExecuteScalar() as string;
             }
-            var tags = new HashSet<string>((words ?? string.Empty).Split('\n',
-                StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
-                StringComparer.OrdinalIgnoreCase);
-            foreach (var edit in image)
-            {
-                if (edit.BasePresent) tags.Add(edit.Tag);
-                else tags.Remove(edit.Tag);
-            }
+            var restored = TagCatalogOperations.RestoreTagProjection(words,
+                image.Select(edit => (edit.Tag, edit.BasePresent)));
             using (var update = db.CreateCommand())
             {
                 update.Transaction = tx;
                 update.CommandText = "UPDATE image_tags SET keywords=$words WHERE image_id=$id;";
-                update.Parameters.AddWithValue("$words", string.Join("\n", tags));
+                update.Parameters.AddWithValue("$words", restored);
                 update.Parameters.AddWithValue("$id", image.Key);
                 update.ExecuteNonQuery();
             }

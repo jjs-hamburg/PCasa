@@ -51,7 +51,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
         var personId=Convert.ToInt64(result);
         if(tagConfirmed&&unknownGroupId is not null)
         {
-            using var confirm=Command(db,tx,"UPDATE face_observations SET assignment_state=1 WHERE person_id=$id AND assignment_state=0 AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=face_observations.image_id)",("$id",personId));
+            using var confirm=Command(db,tx,"UPDATE face_observations SET assignment_state=1 WHERE person_id=$id AND assignment_state=0",("$id",personId));
             confirm.ExecuteNonQuery();
             QueueConfirmedTags(db,tx,personId,null);
             FaceRegrouping.InvalidateSuggestions(db,tx);
@@ -204,9 +204,9 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
         using var cmd=db.CreateCommand();
         cmd.CommandText="""
             SELECT p.id,p.tag,p.given_name,p.family_name,
-                   (SELECT COUNT(*) FROM face_observations f WHERE f.person_id=p.id AND f.assignment_state!=3 AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=f.image_id)),
-                   (SELECT COUNT(DISTINCT image_id) FROM face_observations f WHERE f.person_id=p.id AND f.assignment_state!=3 AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=f.image_id)),
-                   (SELECT f.id FROM face_observations f WHERE f.person_id=p.id AND f.assignment_state!=3 AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=f.image_id)
+                   (SELECT COUNT(*) FROM face_observations f WHERE f.person_id=p.id AND f.assignment_state!=3),
+                   (SELECT COUNT(DISTINCT image_id) FROM face_observations f WHERE f.person_id=p.id AND f.assignment_state!=3),
+                   (SELECT f.id FROM face_observations f WHERE f.person_id=p.id AND f.assignment_state!=3
                     ORDER BY (f.assignment_state IN (1,2)) DESC,f.detection_score DESC,f.id LIMIT 1)
             FROM face_people p WHERE p.id>$after AND
                 ($known IS NULL OR (p.tag_key IS NOT NULL)=$known)
@@ -231,7 +231,6 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
         cmd.CommandText="""
             SELECT id,image_id,person_id,assignment_state,x,y,width,height
             FROM face_observations WHERE person_id=$id AND id>$after AND assignment_state!=3
-              AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=face_observations.image_id)
             ORDER BY id LIMIT $limit
             """;
         cmd.Parameters.AddWithValue("$id",personId);
@@ -249,8 +248,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
         using var cmd=db.CreateCommand();
         cmd.CommandText="""
             SELECT id,image_id,person_id,assignment_state,x,y,width,height
-            FROM face_observations WHERE image_id=$id
-              AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=$id) ORDER BY id
+            FROM face_observations WHERE image_id=$id ORDER BY id
             """;
         cmd.Parameters.AddWithValue("$id",imageId);
         var result=new List<Face>();
@@ -267,7 +265,6 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
         cmd.CommandText="""
             SELECT DISTINCT image_id FROM face_observations
             WHERE person_id=$id AND image_id>$after AND assignment_state!=3
-              AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=face_observations.image_id)
             ORDER BY image_id LIMIT $limit
             """;
         cmd.Parameters.AddWithValue("$id",personId);
@@ -305,8 +302,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
                 AND NOT EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=f.person_id)
                 AND (($ignored=1 AND f.assignment_state=3) OR
                      ($ignored=0 AND f.assignment_state!=3 AND ($all=1 OR f.person_id IN
-                      (SELECT value FROM json_each($people)))))
-                AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=f.image_id)))
+                      (SELECT value FROM json_each($people)))))))
             ORDER BY f.id LIMIT $limit
             """:"""
             SELECT f.id,f.image_id,f.person_id,f.assignment_state,f.x,f.y,f.width,f.height
@@ -402,7 +398,6 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
             JOIN json_each($people) j ON j.value=p.id
             JOIN json_each($images) i ON i.value=f.image_id
             WHERE f.assignment_state!=3 AND (p.tag_key IS NULL OR f.assignment_state=0)
-                AND NOT EXISTS(SELECT 1 FROM face_reanalysis z WHERE z.image_id=f.image_id)
                 AND NOT EXISTS(SELECT 1 FROM face_ignored_people z WHERE z.person_id=p.id)
             """,("$people",System.Text.Json.JsonSerializer.Serialize(people)),
             ("$images",System.Text.Json.JsonSerializer.Serialize(images)));
@@ -460,7 +455,6 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
             JOIN json_each($sources) s ON s.value=p.id
             WHERE f.assignment_state!=3
                 AND (p.tag_key IS NULL OR f.assignment_state=0)
-                AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=f.image_id)
                 AND NOT EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=p.id)
             """,("$sources",System.Text.Json.JsonSerializer.Serialize(sources)),("$images",System.Text.Json.JsonSerializer.Serialize(images)));
         var faces=new List<(long Id,long Source,long Image)>();
@@ -579,7 +573,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
         {
             token.ThrowIfCancellationRequested();
             using var read=Command(db,tx,
-                "SELECT person_id,assignment_state FROM face_observations WHERE id=$id AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=face_observations.image_id)",("$id",item.FaceId));
+                "SELECT person_id,assignment_state FROM face_observations WHERE id=$id",("$id",item.FaceId));
             using(var row=read.ExecuteReader())
             {
                 if(!row.Read()||(row.IsDBNull(0)?(long?)null:row.GetInt64(0))!=item.ExpectedPersonId||
@@ -726,7 +720,6 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
             SELECT DISTINCT f.image_id,p.tag FROM face_observations f JOIN face_people p ON p.id=f.person_id
             WHERE f.assignment_state IN(1,2) AND p.tag_key IS NOT NULL
               AND NOT EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=p.id)
-              AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=f.image_id)
               AND (($person IS NOT NULL AND f.person_id=$person) OR f.id IN (SELECT value FROM json_each($faces)))
             """,("$person",(object?)personId??DBNull.Value),("$faces",System.Text.Json.JsonSerializer.Serialize(faceIds??Array.Empty<long>())));
         var edits=new Dictionary<long,List<(string Tag,bool Remove)>>();
@@ -770,7 +763,6 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
             using var find=Command(db,tx,"""
                 SELECT g.tag_key,g.tag FROM face_generated_tags g WHERE g.image_id=$id
                   AND EXISTS(SELECT 1 FROM face_explicit_reset_generation e WHERE e.image_id=g.image_id)
-                  AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=g.image_id)
                   AND NOT EXISTS(SELECT 1 FROM face_manual_tags m
                       WHERE m.image_id=g.image_id AND m.tag_key=g.tag_key)
                   AND NOT EXISTS(SELECT 1 FROM face_observations f
@@ -799,7 +791,6 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
         using var find=Command(db,tx,"""
             SELECT g.image_id,g.tag_key,g.tag FROM face_generated_tags g
             WHERE g.image_id IN (SELECT image_id FROM face_observations WHERE id IN (SELECT value FROM json_each($faces)))
-              AND NOT EXISTS(SELECT 1 FROM face_reanalysis r WHERE r.image_id=g.image_id)
               AND NOT EXISTS(SELECT 1 FROM face_explicit_reset_generation e WHERE e.image_id=g.image_id)
               AND NOT EXISTS(SELECT 1 FROM face_observations f JOIN face_people p ON p.id=f.person_id
                   WHERE f.image_id=g.image_id AND p.tag_key=g.tag_key AND f.assignment_state IN(1,2))
@@ -812,7 +803,6 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
                 SELECT EXISTS(SELECT 1 FROM face_manual_tags WHERE image_id=$id AND tag_key=$key)
                     OR EXISTS(SELECT 1 FROM face_observations f JOIN face_people p ON p.id=f.person_id
                       WHERE f.image_id=$id AND p.tag_key=$key AND f.assignment_state IN(1,2))
-                    OR EXISTS(SELECT 1 FROM face_reanalysis WHERE image_id=$id)
                     OR EXISTS(SELECT 1 FROM face_explicit_reset_generation WHERE image_id=$id)
                 """,("$id",image),("$key",key));
             if(Convert.ToInt32(keep.ExecuteScalar())!=0)continue;

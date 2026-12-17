@@ -19,7 +19,7 @@ public interface IFolderImportMedia
     ThumbnailResult CreateImportErrorPlaceholder(string canonicalPath,
         long fileSize, long modifiedUtcTicks, CancellationToken token);
     IImportThumbnailStore CreatePackStore();
-    string? ReadKeywords(string path);
+    string? ReadKeywords(string path,ExifToolKeywordWriter.Session reader,CancellationToken token);
     bool IsDecodeFailure(Exception exception);
 }
 
