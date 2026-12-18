@@ -86,11 +86,12 @@ foreach ($path in @(
     'Licenses/MIT-Microsoft.txt',
     'Licenses/MIT-NetVips.txt',
     'Licenses/THIRD-PARTY-NOTICES.md',
-    'Licenses/MapLibre-LICENSE.txt'
+    'Licenses/MapLibre-LICENSE.txt',
+    'Licenses/ReadexPro-OFL.txt'
 )) {
     if (-not (Test-Path (Join-Path $PublishDir $path))) {
         throw "Required release license/binary file missing: $path"
     }
 }
 Write-Host "Copied license files from $($rows.Count) resolved NuGet packages."
-Write-Host "Validated PCasa GPL, notices, MapLibre, ExifTool and Strawberry Perl archive."
+Write-Host "Validated PCasa GPL, notices, MapLibre, Readex Pro, ExifTool and Strawberry Perl archive."

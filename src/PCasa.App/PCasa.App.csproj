@@ -28,6 +28,13 @@
   <ItemGroup Condition="Exists('Assets/PCasa.ico')">
     <Resource Include="Assets/PCasa.ico" />
   </ItemGroup>
+  <!-- Static instances of Readex Pro: no machine-wide font installation or
+       variable-font support is needed. The OFL travels in every payload. -->
+  <ItemGroup>
+    <Resource Include="Assets/Fonts/ReadexPro-Regular.ttf;Assets/Fonts/ReadexPro-SemiBold.ttf;Assets/Fonts/ReadexPro-Bold.ttf" />
+    <Content Include="Assets/Fonts/ReadexPro-OFL.txt" Link="Licenses/ReadexPro-OFL.txt"
+             CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
   <!-- Single embedded translation catalog; no external deployment dependency. -->
   <ItemGroup>
     <EmbeddedResource Include="Resources/gps-map.html" LogicalName="PCasa.App.Resources.gps-map.html" />

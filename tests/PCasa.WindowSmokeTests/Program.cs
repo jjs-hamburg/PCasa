@@ -154,6 +154,7 @@ internal static class Program
             window = new PCasa.App.MainWindow();
             window.Show();
             VerifyDialogInteraction(app);
+            TypographyContract.Check(window);
             // Only global export settings remain. The native Windows
             // share adapter must be built and shipped with the app.
             {

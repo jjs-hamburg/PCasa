@@ -27,6 +27,7 @@ CEF/Chromium: Lizenzdateien unter Packages/ sowie Chromium-interne
 Lizenz- und Copyright-Hinweise (about:license bzw. about:credits).
 libvips: LGPL-3.0.txt, die Hinweise unter Packages/ und die Quellcode-
 und Build-Verweise in THIRD-PARTY-NOTICES.md.
+Readex Pro (eingebettete Schrift): ReadexPro-OFL.txt (SIL OFL 1.1).
 ExifTool und das mitgelieferte Strawberry Perl:
 ../exiftool/exiftool_files/LICENSE und
 ../exiftool/exiftool_files/Licenses_Strawberry_Perl.zip.

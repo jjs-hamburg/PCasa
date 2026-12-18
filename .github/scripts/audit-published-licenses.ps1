@@ -163,6 +163,7 @@ $requiredFiles = @(
     'Licenses/MIT-Microsoft.txt',
     'Licenses/MIT-NetVips.txt',
     'Licenses/MapLibre-LICENSE.txt',
+    'Licenses/ReadexPro-OFL.txt',
     'Licenses/THIRD-PARTY-NOTICES.md',
     'Licenses/NuGet-license-inventory.csv',
     'Licenses/CEF-LIBVIPS-GUIDE.txt',
