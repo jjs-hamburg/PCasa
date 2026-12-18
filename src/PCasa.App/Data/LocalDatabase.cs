@@ -909,7 +909,19 @@ public sealed class LocalDatabase
         {
             profileCommand.CommandText =
                 "SELECT tiers_csv FROM browse_cache_settings WHERE id = 1;";
-            var csv = (string?)profileCommand.ExecuteScalar() ?? "384";
+            var storedCsv = (string?)profileCommand.ExecuteScalar() ?? "384";
+            // The persistent profile always describes exactly one active tier.
+            // No upgrade-time deletion or inspection of old cache packs.
+            var profile = BrowseThumbnailProfile.LargestOnly(storedCsv
+                .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Select(text => int.TryParse(text, out var tier) ? tier : 0));
+            var csv = string.Join(',', profile.Tiers);
+            if (!string.Equals(storedCsv, csv, StringComparison.Ordinal))
+            {
+                profileCommand.CommandText = "UPDATE browse_cache_settings SET tiers_csv=$csv WHERE id=1;";
+                profileCommand.Parameters.AddWithValue("$csv", csv);
+                profileCommand.ExecuteNonQuery();
+            }
             using var previousCommand = connection.CreateCommand();
             previousCommand.CommandText =
                 "SELECT tiers_csv FROM browse_cache_tracking WHERE id = 1;";
@@ -973,7 +985,15 @@ public sealed class LocalDatabase
         EnsureColumn(connection,"thumbnail_entries","cache_revision","INTEGER NOT NULL DEFAULT 0");
         MediaDerivationRepository.Initialize(connection);
         GalleryProjectionStore.Initialize(connection);
-        BrowseThumbnailProfileRepository.UpgradeLargestTier(connection, DatabasePath);
+        using (var profileTx = connection.BeginTransaction())
+        using (var profileRead = connection.CreateCommand())
+        {
+            profileRead.Transaction = profileTx;
+            profileRead.CommandText = "SELECT tiers_csv FROM browse_cache_settings WHERE id=1;";
+            var tier = int.Parse((string)profileRead.ExecuteScalar()!);
+            GalleryProjectionStore.SynchronizeTiers(connection, profileTx, new[] { tier });
+            profileTx.Commit();
+        }
         FaceCatalogRepository.Initialize(connection);
         using(var review=connection.CreateCommand())
         {
@@ -1050,7 +1070,6 @@ public sealed class LocalDatabase
             SELECT EXISTS(SELECT 1 FROM browse_cache_settings WHERE id=1 AND instr(tiers_csv,',')=0
                     AND CAST(tiers_csv AS INTEGER) BETWEEN 48 AND 2048
                     AND tiers_csv=CAST(CAST(tiers_csv AS INTEGER) AS TEXT))
-               AND EXISTS(SELECT 1 FROM preview_cache_migrations WHERE name='largest-browse-tier-v1')
                AND (SELECT COUNT(*) FROM gallery_projection_tiers)=1
                AND EXISTS(SELECT 1 FROM gallery_projection_tiers p JOIN browse_cache_settings s
                     ON s.id=1 AND s.tiers_csv=CAST(p.tier AS TEXT))
