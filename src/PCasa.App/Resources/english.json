@@ -1377,5 +1377,6 @@
   "Ungültige Verzeichnis-Endung.": "Invalid directory extension.",
   "Sicherungsarchiv prüfen": "Verifying backup archive",
   "Beschädigte Vorschaudaten neu aufbauen": "Preparing to rebuild damaged thumbnails",
-  "Bei beschädigten Vorschaudaten nur den Katalog retten und Vorschauen neu aufbauen": "If thumbnails are damaged, recover the catalog and rebuild thumbnails"
+  "Bei beschädigten Vorschaudaten nur den Katalog retten und Vorschauen neu aufbauen": "If thumbnails are damaged, recover the catalog and rebuild thumbnails",
+  "Nur größte Thumbnails laden (Test)": "Load largest thumbnails only (test)"
 }

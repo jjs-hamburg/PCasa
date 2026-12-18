@@ -47,6 +47,7 @@ public partial class MainWindow
         public bool TooltipsEnabled { get; set; } = true;
         public double ThumbnailSpacing { get; set; } = 10;
         public double ThumbnailWidth { get; set; } = 190;
+        public bool LargestThumbnailOnly { get; set; } = true;
         public bool GedcomFitToScreen { get; set; }
         public double GedcomZoom { get; set; } = 75;
         public double GedcomSpacing { get; set; } = 12;
@@ -626,7 +627,8 @@ public partial class MainWindow
             _viewerSettings.SequenceScope.ToString(),
             _appearance.ThumbnailFilenameFontSize is 10 or 12 or 14
                 ? _appearance.ThumbnailFilenameFontSize : 10,
-            _appearance.ShowThumbnailShadows == true ? _appearance.ThumbnailShadowStrength : "Aus");
+            _appearance.ShowThumbnailShadows == true ? _appearance.ThumbnailShadowStrength : "Aus",
+            _appearance.LargestThumbnailOnly);
         var dialog = new AppearanceSettingsWindow(current)
         {
             Owner = this
@@ -646,6 +648,7 @@ public partial class MainWindow
                 candidate.ShadowStrength!=_appearance.ThumbnailShadowStrength;
             bool layoutChanged=themeChanged||geometryChanged;
             bool tooltipsChanged=candidate.Tooltips!=_appearance.TooltipsEnabled;
+            bool tierChanged=candidate.LargestThumbnailOnly!=_appearance.LargestThumbnailOnly;
             var visibilityChanged = candidate.HideCollapsed != _appearance.HideCollapsedFolders;
             var flatVisibilityChanged = _appearance.FlatFolderView &&
                 candidate.HideCollapsedInFlat != _appearance.HideCollapsedInFlatView;
@@ -668,6 +671,8 @@ public partial class MainWindow
             _appearance.ThumbnailShadowStrength = candidate.ShadowStrength;
             _appearance.TooltipsEnabled = candidate.Tooltips;
             _appearance.ThumbnailFilenameFontSize = candidate.CaptionSize;
+            _appearance.LargestThumbnailOnly = candidate.LargestThumbnailOnly;
+            if (tierChanged) ScheduleThumbnailTierRefresh();
             if(themeChanged||backgroundChanged||galleryOptionsChanged)
                 ApplyAppearanceCore(themeChanged,galleryOptionsChanged,
                     backgroundChanged||themeChanged&&candidate.Background=="Auto");

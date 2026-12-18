@@ -23,6 +23,13 @@ try
     await FaceFolderPolicyTests.Run(directory);
     IntelFacePipelineTests.Run();
     PhotoShareSettingsTests.Run(directory);
+    var thumbnailProfile = BrowseThumbnailProfile.Default;
+    if (new[] { 48, 96, 190, 384, 540 }.Any(width =>
+        thumbnailProfile.ChooseForDisplayWidth(width, largestOnly: true) != 384) ||
+        thumbnailProfile.ChooseForDisplayWidth(48) != 96 ||
+        thumbnailProfile.ChooseForDisplayWidth(190) != 192 ||
+        !thumbnailProfile.Tiers.SequenceEqual(new[] { 96, 192, 384 }))
+        throw new Exception("Largest-thumbnail experiment changed the stored profile or its reversible selection.");
     MediaDerivationFlow.Run(directory);
     FaceGroupingTests.Run(directory);
     FacePersonOperationsTests.Run(directory);

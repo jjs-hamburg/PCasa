@@ -540,7 +540,7 @@ public partial class MainWindow
         // built. Sorting and publication still use the final actual tree.
         if(initialProjectionOnly&&!_startupGalleryPublished&&_startupIndexRead is null)
         {
-            var startupTier=_browseProfileRepository.Get().ChooseForDisplayWidth(_appearance.ThumbnailWidth);
+            var startupTier=_browseProfileRepository.Get().ChooseForDisplayWidth(_appearance.ThumbnailWidth, _appearance.LargestThumbnailOnly);
             _startupIndexRead=ReadStartupIndexAsync(startupTier,_liveFolderCountSerial);
         }
         await _galleryCatalogReader.ReadAsync(
@@ -943,7 +943,7 @@ public partial class MainWindow
         }
 
         var profile = _browseProfileRepository.Get();
-        var tier = profile.ChooseForDisplayWidth(_appearance.ThumbnailWidth);
+        var tier = profile.ChooseForDisplayWidth(_appearance.ThumbnailWidth, _appearance.LargestThumbnailOnly);
         IReadOnlyList<BrowseThumbnailIndexEntry>? nextIndex = null;
 
         // Capture tree order on the dispatcher; SQLite materialization and
@@ -2259,7 +2259,7 @@ public partial class MainWindow
 
             if (cancellation.IsCancellationRequested || _thumbnailSizePreviewActive)
                 return;
-            var nextTier = profile.ChooseForDisplayWidth(_appearance.ThumbnailWidth);
+            var nextTier = profile.ChooseForDisplayWidth(_appearance.ThumbnailWidth, _appearance.LargestThumbnailOnly);
             if (_activeBrowseTier != nextTier)
                 await RefreshBrowseGalleryAsync(forceIndexReload: true, warmViewport: false);
         }

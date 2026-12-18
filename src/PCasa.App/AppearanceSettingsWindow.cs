@@ -16,7 +16,7 @@ public sealed record AppearanceDialogValues(
     string Theme, string Background, string? Texture,
     string FolderStatus, bool RestorePosition, bool HideCollapsed,
     bool HideCollapsedInFlat, bool FileNames, bool BoldFileNames, bool Icons, bool Shadows,
-    bool Tooltips, string SequenceScope, int CaptionSize, string ShadowStrength = "Aus");
+    bool Tooltips, string SequenceScope, int CaptionSize, string ShadowStrength = "Aus", bool LargestThumbnailOnly = true);
 
 public sealed class AppearanceSettingsWindow : Window
 {
@@ -36,6 +36,7 @@ public sealed class AppearanceSettingsWindow : Window
     public event Action<AppearanceDialogValues>? PreviewChanged;
     public event Action<AppearanceDialogValues>? ApplyRequested;
     public CheckBox TooltipsCheck { get; } = new();
+    public CheckBox LargestThumbnailOnlyCheck { get; } = new();
     public Button ConfirmButton { get; } = new();
     public Button CancelButton { get; } = new();
 
@@ -197,6 +198,7 @@ public sealed class AppearanceSettingsWindow : Window
         options.Children.Add(shadows);
         AddCheck(options, IconsCheck, "GPS-, Tag- und RAW-Symbole", values.Icons);
         AddCheck(options, TooltipsCheck, "Tooltips", values.Tooltips);
+        AddCheck(options, LargestThumbnailOnlyCheck, "Nur größte Thumbnails laden (Test)", values.LargestThumbnailOnly);
 
         var sequence = Section(right, "Bildfolge (Betrachter / Slideshow)");
         var seqRow = new StackPanel { Orientation = Orientation.Horizontal };
@@ -448,6 +450,7 @@ public sealed class AppearanceSettingsWindow : Window
         IconsCheck.IsChecked = true;
         _choices["shadow:Aus"].IsChecked = true;
         TooltipsCheck.IsChecked = true;
+        LargestThumbnailOnlyCheck.IsChecked = true;
     }
 
     private void Accept()
@@ -497,6 +500,7 @@ public sealed class AppearanceSettingsWindow : Window
             TooltipsCheck.IsChecked == true,
             Choice("sequence", "CurrentFolder", "Gallery"),
             int.Parse(Choice("caption", "10", "12", "14")),
-            Choice("shadow", "Aus", "Dezent", "Normal", "Stark"));
+            Choice("shadow", "Aus", "Dezent", "Normal", "Stark"),
+            LargestThumbnailOnlyCheck.IsChecked == true);
     }
 }

@@ -44,9 +44,8 @@ public sealed class BrowseGallerySurface : FrameworkElement
         _showPanoramaSources = panorama;
         InvalidateVisual();
     }
-    private static readonly Typeface RegularFilenameTypeface = new("Segoe UI");
-    private static readonly Typeface BoldFilenameTypeface =
-        new(new FontFamily("Segoe UI"), FontStyles.Normal, FontWeights.Bold, FontStretches.Normal);
+    private static readonly Typeface RegularFilenameTypeface = PcasaTypography.Regular;
+    private static readonly Typeface BoldFilenameTypeface = PcasaTypography.Bold;
 
     private Brush _headerBrush =
         new SolidColorBrush(Color.FromRgb(231, 231, 231));
@@ -1028,7 +1027,7 @@ public sealed class BrowseGallerySurface : FrameworkElement
             section.Folder.DisplayName,
             CultureInfo.CurrentUICulture,
             FlowDirection.LeftToRight,
-            new Typeface("Segoe UI Semibold"),
+            PcasaTypography.SemiBold,
             15,
             _headerBrush,
             pixelsPerDip);
@@ -1038,7 +1037,7 @@ public sealed class BrowseGallerySurface : FrameworkElement
             UiLanguage.Format("{0:N0} Bilder",_filteredCounts?section.ImageCount:section.Folder.ImageCount),
             CultureInfo.CurrentUICulture,
             FlowDirection.LeftToRight,
-            new Typeface("Segoe UI"),
+            PcasaTypography.Regular,
             11,
             _mutedBrush,
             pixelsPerDip);
@@ -1059,7 +1058,7 @@ public sealed class BrowseGallerySurface : FrameworkElement
                 UiLanguage.T("Keine Bilder mit diesen Eigenschaften gefunden"),
                 CultureInfo.CurrentUICulture,
                 FlowDirection.LeftToRight,
-                new Typeface("Segoe UI"),
+                PcasaTypography.Regular,
                 12, _mutedBrush,
                 VisualTreeHelper.GetDpi(this).PixelsPerDip);
             drawingContext.DrawText(message,

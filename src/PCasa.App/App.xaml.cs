@@ -38,6 +38,10 @@ public partial class App : Application
         EventManager.RegisterClassHandler(typeof(FrameworkContentElement),
             ToolTipService.ToolTipOpeningEvent,
             new RoutedEventHandler(GlobalToolTipOpening), true);
+        // One application font for main windows, detached dialogs and popup roots.
+        foreach (var type in new[] { typeof(Window), typeof(ContextMenu), typeof(ToolTip) })
+            EventManager.RegisterClassHandler(type, FrameworkElement.LoadedEvent,
+                new RoutedEventHandler(PcasaTypography.Apply));
         // All owned WPF windows use the same keyboard and close policy.
         EventManager.RegisterClassHandler(typeof(Window),FrameworkElement.LoadedEvent,
             new RoutedEventHandler(DialogInteraction.WindowLoaded));
