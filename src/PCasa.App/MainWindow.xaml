@@ -2318,7 +2318,7 @@
                                            Text="{loc:Tr Key='EXIF-Datumsfelder'}"
                                            Margin="0,0,0,7"/>
                                 <TextBlock Text="{loc:Tr Key='Aufnahmedatum'}" FontSize="12"/>
-                                <TextBox x:Name="InfoDateOriginal" FontSize="12"
+                                <TextBox x:Name="InfoDateOriginal" FontSize="12" TextChanged="InfoDates_TextChanged"
                                          IsReadOnly="True" Margin="0,2,0,4"
                                          ToolTip="{loc:Tr Key='Datum und Uhrzeit: TT.MM.JJJJ HH:MM:SS'}"/>
                                 <Button x:Name="InfoDateFromName" Visibility="Collapsed"
@@ -2326,17 +2326,19 @@
                                         HorizontalAlignment="Left" Margin="0,0,0,9"
                                         Padding="8,4" Click="InfoDateFromFilename_Click"/>
                                 <TextBlock Text="{loc:Tr Key='Digitalisierungsdatum'}" FontSize="12"/>
-                                <TextBox x:Name="InfoDateCreated" FontSize="12"
+                                <TextBox x:Name="InfoDateCreated" FontSize="12" TextChanged="InfoDates_TextChanged"
                                          IsReadOnly="True" Margin="0,2,0,9"
                                          ToolTip="{loc:Tr Key='Datum und Uhrzeit: TT.MM.JJJJ HH:MM:SS'}"/>
                                 <TextBlock Text="{loc:Tr Key='EXIF-Änderungsdatum'}" FontSize="12"/>
-                                <TextBox x:Name="InfoDateModified" FontSize="12"
+                                <TextBox x:Name="InfoDateModified" FontSize="12" TextChanged="InfoDates_TextChanged"
                                          IsReadOnly="True" Margin="0,2,0,9"
                                          ToolTip="{loc:Tr Key='Datum und Uhrzeit: TT.MM.JJJJ HH:MM:SS'}"/>
-                                <Button x:Name="InfoDatesEdit" Padding="7,4"
-                                        Content="{loc:Tr Key='Bearbeiten'}"
-                                        HorizontalAlignment="Left"
-                                        Click="InfoDatesEdit_Click"/>
+                                <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
+                                    <Button x:Name="InfoDatesCopy" Padding="7,4" Margin="0,0,7,0"
+                                            Content="{loc:Tr Key='Kopieren'}" Click="InfoDatesCopy_Click"/>
+                                    <Button x:Name="InfoDatesPaste" Padding="7,4"
+                                            Content="{loc:Tr Key='Einfügen'}" Click="InfoDatesPaste_Click"/>
+                                </StackPanel>
                                 <StackPanel x:Name="InfoDatesActions"
                                             Orientation="Horizontal"
                                             Visibility="Collapsed">

@@ -1951,6 +1951,36 @@ internal static class TagFlow
                 CheckNormalWidth(target);
                 Click(gpsToggle);
                 CheckNormalWidth(target);
+
+                // Direct EXIF fields: copy/paste only the three dates, keep
+                // the draft on refresh, and cancel without writing a file.
+                selected.Clear();
+                selected.Add(gpsA);
+                Click(infoModeButton);
+                var bindDates = typeof(MainWindow).GetMethod("UpdateInfoDateEditor",
+                    System.Reflection.BindingFlags.NonPublic |
+                    System.Reflection.BindingFlags.Instance)!;
+                var sourceDate = new ExifDateMetadata.Fields("2023:06:18 13:21:11", null, null);
+                bindDates.Invoke(window, [gpsA, Path.Combine(albumA,"a-00-topaz.jpg"),
+                    "a-00-topaz.jpg", DateTime.UtcNow, sourceDate]);
+                var dateField = (TextBox)window.FindName("InfoDateOriginal")!;
+                var dateActions = (FrameworkElement)window.FindName("InfoDatesActions")!;
+                if (dateField.IsReadOnly || dateActions.Visibility != Visibility.Collapsed)
+                    throw new Exception("EXIF dates are not directly editable.");
+                dateField.Text = "19.06.2023 13:21:11";
+                if (dateActions.Visibility != Visibility.Visible)
+                    throw new Exception("Changed EXIF date did not expose Save/Cancel.");
+                bindDates.Invoke(window, [gpsA, Path.Combine(albumA,"a-00-topaz.jpg"),
+                    "a-00-topaz.jpg", DateTime.UtcNow, sourceDate]);
+                if (dateField.Text != "19.06.2023 13:21:11")
+                    throw new Exception("Info refresh discarded the date draft.");
+                Click((Button)window.FindName("InfoDatesCancel")!);
+                if (dateActions.Visibility != Visibility.Collapsed ||
+                    dateField.Text != ExifDateMetadata.DisplayDate(sourceDate.DateTimeOriginal,UiLanguage.Current.Code))
+                    throw new Exception("EXIF cancel did not restore the original dates.");
+                selected.Clear();
+                foreach (var id in selectionBeforeLayout) selected.Add(id);
+                Click(gpsToggle);
                 // An expanded GPS view must not replace the normal preference.
                 Click(gpsExpand);
                 Click(gpsExpand);

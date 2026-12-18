@@ -244,10 +244,7 @@ public partial class MainWindow
         // A map pin is a prospective destination, not an edit. Accepted
         // metadata and image writes are owned by the durable journal.
         bool unsavedTags=_tagDraft.HasChanges;
-        bool unsavedDates=_infoDatesEditing&&!_infoDatesSaving&&
-            (InfoDateOriginal.Text != ExifDateMetadata.DisplayDate(_infoDatesOriginal.DateTimeOriginal) ||
-             InfoDateCreated.Text != ExifDateMetadata.DisplayDate(_infoDatesOriginal.CreateDate) ||
-             InfoDateModified.Text != ExifDateMetadata.DisplayDate(_infoDatesOriginal.ModifyDate));
+        bool unsavedDates=_infoDatesEditing&&!_infoDatesSaving;
         // A detached accepted external save must not suppress the warning
         // for an unrelated, newly opened editor draft.
         bool acceptedExternalReview=acceptedExternal&&(_externalEditReview is not null||HasInteractiveExternalBatch);
@@ -968,6 +965,7 @@ public partial class MainWindow
         _sidebarInfoRequests.Invalidate();
         if(_sidebarMode=="Tags")InvalidateTagSidebarSelection();
         _sidebarMode = null;
+        UpdateInfoDateEditor(null, null, null, null, null);
         _gpsFullscreen = false;
         if(!_manualReviewLayoutActive)_appearance.ActiveSidebarMode = null;
         UpdateWorkspaceLayoutPreservingGallery();
@@ -1019,7 +1017,8 @@ public partial class MainWindow
         var request = _sidebarInfoRequests.Begin(mode, _selectedImageIds);
         _infoCopyGpsCoordinates = null;
         InfoCopyGpsButton.Visibility = Visibility.Collapsed;
-        UpdateInfoDateEditor(null, null, null, null, null);
+        if (mode != "Info" || request.ImageId != _infoDatesImageId)
+            UpdateInfoDateEditor(null, null, null, null, null);
         if (mode == "Tags")
         {
             await RefreshTagSidebarAsync();
