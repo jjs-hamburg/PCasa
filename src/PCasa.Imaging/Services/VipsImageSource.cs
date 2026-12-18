@@ -145,12 +145,7 @@ public static class VipsImageSource
         {
             var orientation=GetRawOrientation(originalPath,token);
             using var pixels=Image.Thumbnail(path,width,height:height,size:Enums.Size.Down,noRotate:true);
-            pixels.SetProgress(new Progress<int>(_=>{}),token);
-            using var oriented=ApplyOrientation(pixels,orientation);
-            oriented.SetProgress(new Progress<int>(_=>{}),token);
-            var resident=oriented.CopyMemory();
-            if(token.IsCancellationRequested){resident.Dispose();token.ThrowIfCancellationRequested();}
-            return resident;
+            return FinishRawDisplayPixels(pixels, orientation, token);
         }
         try{return DecodeRaw(renderedPath);}
         catch(VipsException) when(string.Equals(renderedPath,originalPath,StringComparison.OrdinalIgnoreCase))
@@ -158,6 +153,20 @@ public static class VipsImageSource
             token.ThrowIfCancellationRequested();
             return DecodeRaw(ExtractEmbeddedPreview(originalPath,token));
         }
+    }
+
+    private static Image FinishRawDisplayPixels(Image pixels, int orientation, CancellationToken token)
+    {
+        pixels.SetProgress(new Progress<int>(_ => { }), token);
+        using var oriented = ApplyOrientation(pixels, orientation);
+        oriented.SetProgress(new Progress<int>(_ => { }), token);
+        var resident = oriented.CopyMemory();
+        if (token.IsCancellationRequested)
+        {
+            resident.Dispose();
+            token.ThrowIfCancellationRequested();
+        }
+        return resident;
     }
 
     // The viewer must not promote a TIFF-derived container's reduced IFD
@@ -235,12 +244,58 @@ public static class VipsImageSource
             token.ThrowIfCancellationRequested();
             if (process.ExitCode != 0 || !File.Exists(temporary))
                 throw new IOException("RAW decode failed: " + errors.GetAwaiter().GetResult().Trim());
-            return LoadDisplayThumbnail(temporary, path, width, height, token);
+            return LoadDecodedRawPixels(temporary, path, width, height, token);
         }
         finally
         {
             if (File.Exists(temporary)) File.Delete(temporary);
         }
+    }
+
+    // The bridge writes a fixed P6 header and packed 8-bit RGB pixels.
+    // The shipped libvips web build has no PPM loader; create an image
+    // directly from the validated pixel buffer instead of codec discovery.
+    private static Image LoadDecodedRawPixels(string temporary, string originalPath,
+        int width, int height, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        NativeImageCachePolicy.EnsureConfigured();
+        using var input = File.OpenRead(temporary);
+        string ReadHeaderLine()
+        {
+            var line = new StringBuilder();
+            while (line.Length < 64)
+            {
+                int value = input.ReadByte();
+                if (value == '\n') return line.ToString();
+                if (value < 32 || value > 126) break;
+                line.Append((char)value);
+            }
+            throw new InvalidDataException("Invalid RAW decoder header.");
+        }
+
+        if (ReadHeaderLine() != "P6")
+            throw new InvalidDataException("Invalid RAW decoder pixel format.");
+        var dimensions = ReadHeaderLine().Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (dimensions.Length != 2 ||
+            !ushort.TryParse(dimensions[0], out ushort sourceWidth) ||
+            !ushort.TryParse(dimensions[1], out ushort sourceHeight) ||
+            sourceWidth == 0 || sourceHeight == 0 || ReadHeaderLine() != "255")
+            throw new InvalidDataException("Invalid RAW decoder dimensions.");
+        long length = (long)sourceWidth * sourceHeight * 3;
+        if (length > Array.MaxLength || input.Length - input.Position != length)
+            throw new InvalidDataException("Invalid RAW decoder pixel length.");
+
+        var bytes = new byte[(int)length];
+        input.ReadExactly(bytes);
+        token.ThrowIfCancellationRequested();
+        using var pixels = Image.NewFromMemory(bytes, sourceWidth, sourceHeight, 3,
+            Enums.BandFormat.Uchar);
+        using var rgb = pixels.Copy(interpretation: Enums.Interpretation.Srgb);
+        double scale = Math.Min(1.0, Math.Min(width / (double)sourceWidth,
+            height / (double)sourceHeight));
+        using var scaled = scale < 1.0 ? rgb.Resize(scale) : rgb.Copy();
+        return FinishRawDisplayPixels(scaled, GetRawOrientation(originalPath, token), token);
     }
 
     public static int GetRawOrientation(string path,
