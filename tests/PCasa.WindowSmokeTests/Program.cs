@@ -4153,9 +4153,12 @@ internal static class Program
                 // dialog even when the owner window itself does not resize.
                 var progressInfoColumn = (ColumnDefinition)window.FindName("InfoSidebarColumn");
                 var originalInfoWidth = progressInfoColumn.Width;
+                var progressSidebar = (FrameworkElement)window.FindName("InfoSidebarPanel");
+                var originalSidebarVisibility = progressSidebar.Visibility;
                 try
                 {
-                    progressInfoColumn.Width = new GridLength(progressInfoColumn.ActualWidth + 120);
+                    progressSidebar.Visibility = Visibility.Visible;
+                    progressInfoColumn.Width = new GridLength(420);
                     Flush(window);
                     Flush(progressWindow);
                     ProgressPlacementContract.Check(window, progressWindow);
@@ -4163,6 +4166,7 @@ internal static class Program
                 finally
                 {
                     progressInfoColumn.Width = originalInfoWidth;
+                    progressSidebar.Visibility = originalSidebarVisibility;
                     Flush(window);
                     Flush(progressWindow);
                 }
@@ -4187,6 +4191,10 @@ internal static class Program
                     ?? throw new Exception("Vertical-only drag implementation missing.");
                 dragTop.SetValue(progressWindow, originalTop);
                 dragY.SetValue(progressWindow, 100.0);
+                applyDrag.Invoke(progressWindow, [10000.0]);
+                ProgressPlacementContract.Check(window, progressWindow);
+                applyDrag.Invoke(progressWindow, [-10000.0]);
+                ProgressPlacementContract.Check(window, progressWindow);
                 applyDrag.Invoke(progressWindow, [124.0]);
                 Flush(progressWindow);
                 if (Math.Abs(progressWindow.Top - (originalTop + 24)) > 1 ||
