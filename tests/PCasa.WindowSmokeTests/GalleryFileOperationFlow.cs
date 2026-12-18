@@ -1411,14 +1411,14 @@ internal static class GalleryFileOperationFlow
                 CommitInline().GetAwaiter().GetResult();
                 if(!Directory.Exists(sourceAlbum)||!inlineGrid.Children.Contains(editor))
                     throw new Exception("Empty folder name was accepted.");
-                var duplicate=Directory.CreateDirectory(Path.Combine(root,"inline-duplicate")).FullName;
-                editor.Text=Path.GetFileName(duplicate);
+                var inlineDuplicatePath=Directory.CreateDirectory(Path.Combine(root,"inline-duplicate")).FullName;
+                editor.Text=Path.GetFileName(inlineDuplicatePath);
                 var duplicateCommit=CommitInline();
                 Until(window,()=>duplicateCommit.IsCompleted,"Inline duplicate validation never completed.");
                 duplicateCommit.GetAwaiter().GetResult();
-                if(!Directory.Exists(sourceAlbum)||!Directory.Exists(duplicate)||!inlineGrid.Children.Contains(editor))
+                if(!Directory.Exists(sourceAlbum)||!Directory.Exists(inlineDuplicatePath)||!inlineGrid.Children.Contains(editor))
                     throw new Exception("Existing target was accepted by inline rename.");
-                Directory.Delete(duplicate);
+                Directory.Delete(inlineDuplicatePath);
                 editor.Text="registered-inline-renamed";
                 var inlineCommit=CommitInline();
                 Until(window,()=>inlineCommit.IsCompleted,"Inline folder rename never completed.");
