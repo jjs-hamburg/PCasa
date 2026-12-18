@@ -118,6 +118,9 @@ internal static class Program
             var decoded = PhotoViewerImageLoader.Load(info, 160, CancellationToken.None);
             if (decoded.PixelWidth < 780 || decoded.PixelHeight < 580)
                 throw new Exception($"RAW viewer returned the reduced IFD: {decoded.PixelWidth}x{decoded.PixelHeight}.");
+            using var scaled = RawImageSource.LoadViewerThumbnail(path, 320, 320, CancellationToken.None);
+            if (Math.Abs(scaled.Width - 320) > 1 || scaled.Height < 230 || scaled.Height > 250)
+                throw new Exception($"RAW RGB output was not correctly downscaled: {scaled.Width}x{scaled.Height}.");
             if (!hash.AsSpan().SequenceEqual(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(path))))
                 throw new Exception("RAW viewer modified the source.");
             Console.WriteLine("PASS: RAW viewer resolves actual sensor pixels despite stale catalog dimensions.");
