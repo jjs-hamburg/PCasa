@@ -45,7 +45,7 @@ internal static class MediaDerivationFlow
         relations.RecordPublication("pan-1",[aid,bid],[Hash(a),Hash(b)],pid,Hash(panorama),MediaDerivationKind.Panorama);
         Require(relations.Related(aid).Count==2 && relations.Related(pid).Count==2,"typed, idempotent bidirectional links");
         var browse=new BrowseCacheRepository(db);
-        foreach(var index in new[]{browse.GetGalleryProjection(192),browse.GetGalleryIndex(192)})
+        foreach(var index in new[]{browse.GetGalleryProjection(384),browse.GetGalleryIndex(384)})
         {
             var entries=index.ToDictionary(x=>x.ImageId);
             Require(entries[aid].IsRawDeveloped && entries[aid].IsPanoramaSource &&
@@ -103,7 +103,7 @@ internal static class MediaDerivationFlow
         File.Delete(movedAgain);
         Require(new CatalogRemovalService(db).DetachImage(mid2,movedAgain,forgetDerivation:true),"explicit removal");
         Require(relations.Related(aid).Count==1 &&
-            browse.GetGalleryProjection(192).Single(x=>x.ImageId==aid).IsRawDeveloped,"delete link, retain historic status");
+            browse.GetGalleryProjection(384).Single(x=>x.ImageId==aid).IsRawDeveloped,"delete link, retain historic status");
         var outside=Path.Combine(workspace,"outside.jpg");
         File.WriteAllBytes(outside,new byte[]{5,2,3});
         relations.RecordPublication("raw-outside",[bid],[Hash(b)],null,Hash(outside),MediaDerivationKind.Raw);
@@ -124,7 +124,7 @@ internal static class MediaDerivationFlow
         relations.RecordPublication("multi-pan:0",[],[],firstId,Hash(firstPanorama),MediaDerivationKind.Panorama);
         Require(relations.Related(firstId).Count==0 && relations.Related(secondId).Count==0 &&
             relations.Related(unknownSource).Count==0,"no invented panorama source relations");
-        foreach(var index in new[]{browse.GetGalleryProjection(192),browse.GetGalleryIndex(192)})
+        foreach(var index in new[]{browse.GetGalleryProjection(384),browse.GetGalleryIndex(384)})
         {
             var entries=index.ToDictionary(x=>x.ImageId);
             Require(entries[firstId].IsPanoramaResult && entries[secondId].IsPanoramaResult &&

@@ -23,9 +23,7 @@ public sealed class CatalogRemovalService
         _beforePackCopy = beforePackCopy;
         // Explicit root allows tests to prove cleanup without touching any
         // user's PCasa image/cache folders.
-        _cacheBaseDirectory = cacheBaseDirectory ?? Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "PCasa");
+        _cacheBaseDirectory = cacheBaseDirectory ?? PcasaDataPaths.SharedDataRoot;
     }
 
     public int RemovePath(long monitoredFolderId, string localPath,

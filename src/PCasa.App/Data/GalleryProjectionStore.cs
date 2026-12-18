@@ -68,7 +68,10 @@ internal static class GalleryProjectionStore
         using var check = connection.CreateCommand();
         check.CommandText = """
             SELECT EXISTS(SELECT 1 FROM catalog_migrations
-                WHERE migration_key='gallery-projection-v3');
+                WHERE migration_key='gallery-projection-v3')
+            AND EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='gallery_projection')
+            AND EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='gallery_projection_tiers')
+            AND EXISTS(SELECT 1 FROM sqlite_master WHERE type='view' AND name='gallery_projection_source');
             """;
         if (Convert.ToInt32(check.ExecuteScalar()) != 0)
         {
@@ -217,12 +220,12 @@ internal static class GalleryProjectionStore
 
         cmd.CommandText = "SELECT tiers_csv FROM browse_cache_settings WHERE id=1;";
         var csv = cmd.ExecuteScalar() as string;
-        var tiers = BrowseThumbnailProfile.Normalize((csv ?? "96,192,384")
+        var tiers = BrowseThumbnailProfile.Normalize((csv ?? "384")
             .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .Select(s => int.TryParse(s, out var tier) ? tier : 0)).Tiers;
         SynchronizeTiers(connection, tx, tiers);
         cmd.CommandText = """
-            INSERT INTO catalog_migrations(migration_key) VALUES('gallery-projection-v3');
+            INSERT OR IGNORE INTO catalog_migrations(migration_key) VALUES('gallery-projection-v3');
             INSERT OR IGNORE INTO catalog_migrations(migration_key) VALUES('gallery-tag-identity-v1');
             """;
         cmd.ExecuteNonQuery();

@@ -315,7 +315,7 @@ internal sealed class FacePreviewReader : IDisposable
         var profile=new BrowseThumbnailProfileRepository(_database).Get();
         var pending=ids.ToHashSet();
         using var packed=new PackedThumbnailReader(repo);
-        foreach(var tier in new[]{profile.ChooseForDisplayWidth(192)}.Concat(profile.Tiers.OrderByDescending(x=>x)).Distinct())
+        foreach(var tier in profile.Tiers)
         {
             foreach(var entry in repo.GetPresentationEntries(tier,pending.ToArray(),token))
             {

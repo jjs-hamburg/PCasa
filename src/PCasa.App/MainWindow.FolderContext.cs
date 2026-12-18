@@ -534,10 +534,11 @@ public partial class MainWindow
         }
     }
 
-    private async void FolderContext_Rename_Click(object sender, RoutedEventArgs e)
+    private void FolderContext_Rename_Click(object sender, RoutedEventArgs e)
     {
-        if (ContextFolder() is not { } folder) return;
-        await RenameFolderAsync(folder.FullPath);
+        if (FoldersTree.SelectedItem is TreeViewItem item &&
+            FindFolderRenameLabel(item) is { } label)
+            BeginFolderInlineRename(item, label);
     }
 
     private async Task EnableFolderRenameIfAvailableAsync(

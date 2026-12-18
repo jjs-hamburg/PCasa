@@ -51,7 +51,7 @@ internal static class PsdPreviewCacheRegression
                         $jpeg,$jpeg,'landscape.jpg','.jpg',100,777,48,24,$jpeg,$now);
                     INSERT INTO thumbnail_entries(image_id,tier,pack_file,byte_offset,
                         byte_length,pixel_width,pixel_height,source_modified_utc_ticks)
-                    SELECT id,192,$pack,0,9,
+                    SELECT id,384,$pack,0,9,
                            CASE extension WHEN '.psd' THEN 48 ELSE 48 END,
                            CASE extension WHEN '.psd' THEN 24 ELSE 24 END,777
                     FROM images;
@@ -107,7 +107,7 @@ internal static class PsdPreviewCacheRegression
 
             // Until rebuilt, never display the embedded wrong JPEG from the
             // legacy source. The gallery is allowed a placeholder instead.
-            var index = new BrowseCacheRepository(db).GetGalleryIndex(192);
+            var index = new BrowseCacheRepository(db).GetGalleryIndex(384);
             var missingPsd = index.Single(entry => entry.FileName == "portrait.psd");
             if (missingPsd.LegacyThumbnailPath is not null)
                 throw new Exception("Gallery still exposes the wrong PSD JPEG fallback.");
@@ -119,7 +119,7 @@ internal static class PsdPreviewCacheRegression
                 new BrowseThumbnailProfileRepository(db)).BuildMissing();
             if (result.FailedImages != 0)
                 throw new Exception("PSD composite preview rebuild failed.");
-            var rebuilt = new BrowseCacheRepository(db).GetIndex(192)
+            var rebuilt = new BrowseCacheRepository(db).GetIndex(384)
                 .Single(entry => entry.FileName == "portrait.psd");
             if (rebuilt.PixelWidth >= rebuilt.PixelHeight)
                 throw new Exception("New PSD thumbnail retained the landscape legacy orientation.");

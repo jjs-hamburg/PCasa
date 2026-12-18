@@ -682,7 +682,7 @@ public sealed class DatabaseMaintenance
             if (HasTable(connection, table, tx))
                 Sql(connection, "DELETE FROM " + table + ";", tx);
         Sql(connection,
-            "UPDATE cache_maintenance SET cleanup_pending=0 WHERE id=1;", tx);
+            "UPDATE cache_maintenance SET cleanup_pending=1, request_generation=request_generation+1 WHERE id=1;", tx);
         Sql(connection,
             "UPDATE scan_review_cycle SET current_cycle=1, started_utc=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=1;", tx);
 

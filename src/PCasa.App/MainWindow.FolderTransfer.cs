@@ -43,7 +43,10 @@ public partial class MainWindow
     }
 
     private void FolderTransfer_PreviewMouseLeftButtonUp(object sender,MouseButtonEventArgs e)
-        =>_folderDragSource=null;
+    {
+        _folderDragSource=null;
+        FinishFolderRenamePress(sender, e);
+    }
     private void FolderTransfer_MouseLeave(object sender,MouseEventArgs e)
     {
         if(!_folderDragActive)_folderDragSource=null;
@@ -56,6 +59,7 @@ public partial class MainWindow
         var point=e.GetPosition(FoldersTree);
         if(Math.Abs(point.X-_folderDragStart.X)<Math.Max(20,SystemParameters.MinimumHorizontalDragDistance)&&
            Math.Abs(point.Y-_folderDragStart.Y)<Math.Max(20,SystemParameters.MinimumVerticalDragDistance))return;
+        ResetFolderRenameGesture();
         _folderDragSource=null;_folderDragActive=true;
         _folderDropHighlightTimer?.Stop();
         using var interaction=_scheduler.BeginNativeDragInteraction();

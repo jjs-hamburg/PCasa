@@ -24,13 +24,10 @@ try
     IntelFacePipelineTests.Run();
     PhotoShareSettingsTests.Run(directory);
     await DatabaseBackupSettingsTests.Run(directory);
-    var thumbnailProfile = BrowseThumbnailProfile.Default;
-    if (new[] { 48, 96, 190, 384, 540 }.Any(width =>
-        thumbnailProfile.ChooseForDisplayWidth(width, largestOnly: true) != 384) ||
-        thumbnailProfile.ChooseForDisplayWidth(48) != 96 ||
-        thumbnailProfile.ChooseForDisplayWidth(190) != 192 ||
-        !thumbnailProfile.Tiers.SequenceEqual(new[] { 96, 192, 384 }))
-        throw new Exception("Largest-thumbnail experiment changed the stored profile or its reversible selection.");
+    if (!BrowseThumbnailProfile.Default.Tiers.SequenceEqual(new[] { 384 }) ||
+        !BrowseThumbnailProfile.LargestOnly(new[] { 96, 192, 384 }).Tiers.SequenceEqual(new[] { 384 }))
+        throw new Exception("Largest-thumbnail profile regression.");
+    LargestThumbnailMigrationTests.Run(directory);
     MediaDerivationFlow.Run(directory);
     FaceGroupingTests.Run(directory);
     FacePersonOperationsTests.Run(directory);

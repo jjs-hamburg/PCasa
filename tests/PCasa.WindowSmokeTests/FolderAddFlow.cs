@@ -235,7 +235,7 @@ internal static class FolderAddFlow
             var localIndexReader = new BrowseCacheRepository(db);
             var targeted = localIndexReader.GetGalleryFolderIndex(192, later.Id);
             var other = localIndexReader.GetGalleryFolderIndex(192, firstFolder.Id);
-            var full = localIndexReader.GetGalleryIndex(192);
+            var full = localIndexReader.GetGalleryIndex(384);
             if (targeted.Count != 1 || other.Count != 1 ||
                 full.Count != targeted.Count + other.Count ||
                 targeted.Any(image => image.PhotoFolderId != later.Id) ||

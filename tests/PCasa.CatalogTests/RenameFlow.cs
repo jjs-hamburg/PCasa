@@ -303,7 +303,7 @@ internal static class RenameFlow
                    t.pack_file, tg.keywords, x.gps_latitude,x.gps_longitude,
                    f.id,f.person_id,f.assignment_state,a.model_key,hex(a.pixel_fingerprint)
             FROM images i
-            JOIN thumbnail_entries t ON t.image_id=i.id AND t.tier=192
+            JOIN thumbnail_entries t ON t.image_id=i.id AND t.tier=384
             JOIN image_tags tg ON tg.image_id=i.id
             JOIN image_exif x ON x.image_id=i.id
             JOIN face_analysis a ON a.image_id=i.id

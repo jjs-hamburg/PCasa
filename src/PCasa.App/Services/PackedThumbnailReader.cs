@@ -29,32 +29,54 @@ public sealed class PackedThumbnailReader : IDisposable
             entry = resolved;
         }
 
-        // The gallery catalog includes every committed photo, even if its
-        // packed browse tier is still awaiting background conversion.
-        // Read the existing local legacy thumbnail for that image instead.
-        // Never synchronously fetch a NAS original on the WPF dispatcher.
-        if (entry.ByteLength <= 0 || string.IsNullOrWhiteSpace(entry.PackFile))
+        // Fast path: exactly one active packed size. A missing active row
+        // can still have a local legacy JPEG or a retained older packed row.
+        // These are fallback previews, never new tier generation.
+        try
         {
-            if (string.IsNullOrWhiteSpace(entry.LegacyThumbnailPath) ||
-                !File.Exists(entry.LegacyThumbnailPath))
-                return null;
-            using var fallback = new FileStream(entry.LegacyThumbnailPath,
-                FileMode.Open, FileAccess.Read,
-                FileShare.ReadWrite | FileShare.Delete);
-            cancellationToken.ThrowIfCancellationRequested();
-            var legacy = new BitmapImage();
-            legacy.BeginInit();
-            legacy.CacheOption = BitmapCacheOption.OnLoad;
-            legacy.DecodePixelWidth = Math.Max(48, entry.Tier);
-            legacy.StreamSource = fallback;
-            legacy.EndInit();
-            legacy.Freeze();
-            return legacy;
+            if (entry.ByteLength > 0 && !string.IsNullOrWhiteSpace(entry.PackFile))
+            {
+                if (LoadPacked(entry, cancellationToken) is { } bitmap) return bitmap;
+            }
+            else if (!string.IsNullOrWhiteSpace(entry.LegacyThumbnailPath) &&
+                File.Exists(entry.LegacyThumbnailPath))
+            {
+                using var fallback = new FileStream(entry.LegacyThumbnailPath,
+                    FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                cancellationToken.ThrowIfCancellationRequested();
+                var legacy = new BitmapImage();
+                legacy.BeginInit();
+                legacy.CacheOption = BitmapCacheOption.OnLoad;
+                legacy.DecodePixelWidth = Math.Max(48, entry.Tier);
+                legacy.StreamSource = fallback;
+                legacy.EndInit();
+                legacy.Freeze();
+                return legacy;
+            }
         }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex) when (_locations is not null &&
+            ex is (IOException or NotSupportedException or FileFormatException or System.Runtime.InteropServices.COMException))
+        { PCasaDiagnostics.Write("Gallery.ActivePreview", ex); }
 
-        var bytes = _packed.Load(entry, cancellationToken);
+        if (_locations is null) return null;
+        foreach (var fallback in _locations.GetInactiveFallbacks(entry, cancellationToken))
+        {
+            try
+            {
+                if (LoadPacked(fallback, cancellationToken) is { } bitmap) return bitmap;
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception ex) when (ex is IOException or NotSupportedException or FileFormatException or System.Runtime.InteropServices.COMException)
+            { PCasaDiagnostics.Write("Gallery.InactivePreview", ex); }
+        }
+        return null;
+    }
+
+    private BitmapSource? LoadPacked(BrowseThumbnailIndexEntry entry, CancellationToken token)
+    {
+        var bytes = _packed.Load(entry, token);
         if (bytes is null) return null;
-
         using var stream = new MemoryStream(bytes, writable: false);
         var bitmap = new BitmapImage();
         bitmap.BeginInit();

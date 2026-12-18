@@ -227,6 +227,47 @@ public sealed class BrowseCacheRepository
         return result;
     }
 
+    // Only used when the active preview is missing or unreadable.
+    // Old smaller bytes survive until a current active preview commits;
+    // never fall back to another source revision or read an original.
+    public IReadOnlyList<BrowseThumbnailIndexEntry> GetInactiveFallbacks(
+        BrowseThumbnailIndexEntry requested, CancellationToken token = default)
+    {
+        token.ThrowIfCancellationRequested();
+        using var connection = _database.OpenConnection();
+        using var cmd = connection.CreateCommand();
+        cmd.CommandText = """
+            SELECT te.tier,te.pack_file,te.byte_offset,te.byte_length,te.pixel_width,te.pixel_height
+            FROM thumbnail_entries te JOIN images i ON i.id=te.image_id
+            WHERE i.id=$id AND i.modified_utc_ticks=$ticks
+              AND te.source_modified_utc_ticks=$ticks AND te.tier<>$tier
+              AND te.byte_length>0 AND te.byte_offset>=0
+              AND (i.file_size=$bytes OR EXISTS(SELECT 1 FROM metadata_write_receipts m
+                WHERE m.image_id=i.id AND m.file_size=i.file_size
+                  AND m.modified_utc_ticks=i.modified_utc_ticks
+                  AND m.created_utc_ticks=i.created_utc_ticks))
+            ORDER BY te.tier DESC;
+            """;
+        cmd.Parameters.AddWithValue("$id", requested.ImageId);
+        cmd.Parameters.AddWithValue("$ticks", requested.ModifiedUtcTicks);
+        cmd.Parameters.AddWithValue("$tier", requested.Tier);
+        cmd.Parameters.AddWithValue("$bytes", requested.FileSize);
+        var result = new List<BrowseThumbnailIndexEntry>();
+        using var read = cmd.ExecuteReader();
+        while (read.Read())
+        {
+            token.ThrowIfCancellationRequested();
+            result.Add(requested with
+            {
+                Tier=read.GetInt32(0), PackFile=read.GetString(1),
+                ByteOffset=read.GetInt64(2), ByteLength=read.GetInt32(3),
+                PixelWidth=read.GetInt32(4), PixelHeight=read.GetInt32(5),
+                LegacyThumbnailPath=null, DeferredLocationSnapshot=0
+            });
+        }
+        return result;
+    }
+
     // A clicked folder that was indexed AFTER the last gallery publication
     // must not await another 500k-image materialization. Read only this
     // folder's locally committed images using idx_images_photo_folder_name.
@@ -589,6 +630,9 @@ public sealed class BrowseCacheWriteSession : IDisposable
         complete.Parameters.AddWithValue("$id", imageId);
         complete.Parameters.AddWithValue("$ticks", sourceModifiedUtcTicks);
         complete.ExecuteNonQuery();
+        if (profile.Tiers.Count == 1)
+            BrowseThumbnailProfileRepository.RetireInactiveTiers(_connection, _transaction,
+                imageId, sourceModifiedUtcTicks, profile.LargestTier);
     }
 
     public void Commit()

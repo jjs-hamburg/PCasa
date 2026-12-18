@@ -14,13 +14,13 @@ public partial class MainWindow
         text.IndexOfAny(Path.GetInvalidFileNameChars()) < 0 &&
         !text.EndsWith(' ') && !text.EndsWith('.');
 
-    private string? AskRename(string original, string extension, bool folder)
+    private string? AskImageRename(string original, string extension)
     {
         var dialog = new Window {
             Owner = this, Width = 460, Height = 182,
             MinWidth = 380, ResizeMode = ResizeMode.NoResize,
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
-            Title = UiLanguage.T(folder ? "Ordner umbenennen" : "Bild umbenennen")
+            Title = UiLanguage.T("Bild umbenennen")
         };
         dialog.SetResourceReference(BackgroundProperty, "PcasaPanelBrush");
         dialog.SetResourceReference(ForegroundProperty, "PcasaTextBrush");
@@ -30,8 +30,7 @@ public partial class MainWindow
         });
         var text = new TextBox { Text = original, MinHeight = 28 };
         root.Children.Add(text);
-        if (!folder)
-            root.Children.Add(new TextBlock {
+        root.Children.Add(new TextBlock {
                 Text = UiLanguage.T("Dateiendung bleibt unverändert: ") + extension,
                 FontSize = 11, Margin = new Thickness(0,5,0,0)
             });
@@ -106,7 +105,7 @@ public partial class MainWindow
         catch (Exception ex) { ShowFileActionError(ex); return; }
         var ext = Path.GetExtension(source);
         var currentName = Path.GetFileNameWithoutExtension(source);
-        var name = AskRename(currentName, ext, folder: false);
+        var name = AskImageRename(currentName, ext);
         if (name is null || name == currentName) return;
         var target = Path.Combine(Path.GetDirectoryName(source)!, name + ext);
         if (string.Equals(source, target, StringComparison.OrdinalIgnoreCase))
@@ -207,27 +206,20 @@ public partial class MainWindow
         return package;
     }
 
-    private async Task RenameFolderAsync(string source)
-    {
-        if(RejectFaceFileOperation("RenameFolder",source))return;
-        if (Path.GetPathRoot(source)?.TrimEnd('\\') ==
-            source.TrimEnd('\\')) return;
-        var initialName = Path.GetFileName(Path.TrimEndingDirectorySeparator(source));
-        var newName = AskRename(initialName, string.Empty, folder: true);
-        if (newName is null || newName == initialName) return;
-        var destination = Path.Combine(Path.GetDirectoryName(
-            Path.TrimEndingDirectorySeparator(source))!, newName);
-        if (string.Equals(source, destination, StringComparison.OrdinalIgnoreCase))
-            return;
-
-        await MoveCatalogFolderAsync(source,destination,transfer:false);
-    }
-
     private Task<bool> MoveCatalogFolderAsync(string source,string destination,bool transfer)
         =>MoveCatalogFolderCoreAsync(source,destination,transfer,FolderCopyMonitoringRequested(source));
 
-    private async Task<bool> MoveCatalogFolderCoreAsync(string source,string destination,bool transfer,bool monitorTarget)
+    private Task<bool> MoveCatalogFolderCoreAsync(string source,string destination,bool transfer,bool monitorTarget)
+        => MoveCatalogFolderCoreWithErrorAsync(source,destination,transfer,monitorTarget,null);
+
+    private async Task<bool> MoveCatalogFolderCoreWithErrorAsync(string source,string destination,bool transfer,bool monitorTarget,
+        Action<Exception>? reportError)
     {
+        void ReportError(Exception ex)
+        {
+            if (reportError is null) ShowFileActionError(ex);
+            else reportError(ex);
+        }
         if(RejectFaceFileOperation("RenameFolderAfterDialog",source))return false;
         string title=transfer?"Ordner verschieben":"Ordner umbenennen";
         // Stop stale producer callbacks; the source-generation fence below
@@ -278,7 +270,7 @@ public partial class MainWindow
                     return true;
                 }
             }
-            catch(Exception ex){ShowFileActionError(ex);return false;}
+            catch(Exception ex){ReportError(ex);return false;}
         }
         // New physical renames and all moves use the same persistent move
         // strategy. Legacy monitored renames retain their recovery protocol.
@@ -299,7 +291,7 @@ public partial class MainWindow
                     return false;
                 }
             }
-            catch(Exception ex){ShowFileActionError(ex);return false;}
+            catch(Exception ex){ReportError(ex);return false;}
         }
         var key = (useMove?"folder:move:":"folder:rename:") + Guid.NewGuid().ToString("N");
         BeginVisibleManualOperationForDirectory(key, UiLanguage.T(title), 0,destination);
@@ -341,7 +333,7 @@ public partial class MainWindow
             return true;
         }
         catch (OperationCanceledException) { return false; }
-        catch (Exception ex) { ShowFileActionError(ex);return false; }
+        catch (Exception ex) { ReportError(ex);return false; }
         finally
         {
             EndVisibleManualOperation(key);
