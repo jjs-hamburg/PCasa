@@ -707,7 +707,7 @@
                                 </Border>
                             </Grid>
 
-                            <TextBlock Grid.Column="1"
+                            <TextBlock x:Name="FolderNameText" Grid.Column="1"
                                        FontSize="12.5"
                                        VerticalAlignment="Center"
                                        Foreground="{DynamicResource PcasaTextBrush}"

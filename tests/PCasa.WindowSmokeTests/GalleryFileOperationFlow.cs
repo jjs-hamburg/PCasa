@@ -202,7 +202,7 @@ internal static class GalleryFileOperationFlow
                 throw new Exception("Move lost original EXIF or tag references.");
             if (new BrowseCacheRepository(db).CountEntries() != originalIndexCount)
                 throw new Exception("Move scheduled a duplicate thumbnail import.");
-            var cachedTarget = new BrowseCacheRepository(db).GetIndex(96)
+            var cachedTarget = new BrowseCacheRepository(db).GetIndex(384)
                 .FirstOrDefault(entry => entry.ImageId == preservedId);
             if (cachedTarget is null ||
                 !string.Equals(cachedTarget.FileName, "test.jpg",
@@ -331,7 +331,7 @@ internal static class GalleryFileOperationFlow
                 Until(window, () => !CatalogContains(db, old) && CatalogContains(db, renamed),
                     "Manual user scan did not replace renamed catalog row.");
                 Until(window, () => CountInRoot(db, root) == 3 &&
-                    new BrowseCacheRepository(db).GetIndex(96).Any(entry =>
+                    new BrowseCacheRepository(db).GetIndex(384).Any(entry =>
                         string.Equals(entry.FileName, "renamed-manually.jpg", StringComparison.OrdinalIgnoreCase)),
                     "Manual scan did not reload renamed image in thumbnail index.");
             }
@@ -344,7 +344,7 @@ internal static class GalleryFileOperationFlow
                 var jobs = state?.Snapshot()
                     .Where(job => job.Key.Contains("complete-scan", StringComparison.Ordinal))
                     .Select(job => $"{job.State}/{job.Error}").ToArray();
-                throw new Exception($"Manual scan diagnostic: selected={(tree.SelectedItem is TreeViewItem selected ? selected.Header : null)}; status={status}; catalogOld={CatalogContains(db, old)}; catalogNew={CatalogContains(db, renamed)}; index={new BrowseCacheRepository(db).GetIndex(96).Count}; jobs={string.Join(", ", jobs ?? [])}", ex);
+                throw new Exception($"Manual scan diagnostic: selected={(tree.SelectedItem is TreeViewItem selected ? selected.Header : null)}; status={status}; catalogOld={CatalogContains(db, old)}; catalogNew={CatalogContains(db, renamed)}; index={new BrowseCacheRepository(db).GetIndex(384).Count}; jobs={string.Join(", ", jobs ?? [])}", ex);
             }
             Console.WriteLine("PASS: Context-menu manual scan bypasses busy background state, reconciles renamed file and reloads browse index.");
 
@@ -1388,7 +1388,48 @@ internal static class GalleryFileOperationFlow
                     folderRepo,new BrowseThumbnailProfileRepository(db)).ScanFile(sourceOwner,sourceAlbumFile);
                 if(sourceResult.Failed>0)throw new Exception("Monitored move fixture could not be indexed.");
                 var sourceAlbumId=CatalogIdAt(db,sourceAlbumFile);
-                var targetAlbum=Path.Combine(outside,"registered-move-test");
+                // Exercise the real inline editor and existing durable rename
+                // against an indexed folder, then move that same identity.
+                var slow=mainType.GetMethod("IsSlowFolderRenameClick",BindingFlags.Static|BindingFlags.NonPublic)!;
+                bool Slow(double elapsed,int count)=>(bool)slow.Invoke(null,[elapsed,500u,count])!;
+                if(Slow(200,2)||Slow(500,1)||!Slow(800,1)||Slow(2200,1))
+                    throw new Exception("Slow rename gesture did not distinguish a normal double-click.");
+                var tag=mainType.GetMethod("CreateFolderTreeTag",privateInstance)!.Invoke(window,[sourceAlbum,null]);
+                var label=new TextBlock { Name="FolderNameText",Text=Path.GetFileName(sourceAlbum) };
+                var inlineGrid=new Grid();
+                inlineGrid.Children.Add(label);
+                var inlineItem=new TreeViewItem { Tag=tag,Header=inlineGrid };
+                var beginInline=mainType.GetMethod("BeginFolderInlineRename",privateInstance)!;
+                var commitInline=mainType.GetMethod("CommitFolderInlineRenameAsync",privateInstance)!;
+                beginInline.Invoke(window,[inlineItem,label]);
+                var editor=inlineGrid.Children.OfType<TextBox>().Single();
+                if(editor.Text!=Path.GetFileName(sourceAlbum)||editor.SelectionLength!=editor.Text.Length||
+                    label.Visibility!=Visibility.Hidden||editor.ContextMenu?.Items.Count!=4)
+                    throw new Exception("Inline folder editor did not select the original name or expose text commands.");
+                Task CommitInline()=>(Task)commitInline.Invoke(window,null)!;
+                editor.Text="";
+                CommitInline().GetAwaiter().GetResult();
+                if(!Directory.Exists(sourceAlbum)||!inlineGrid.Children.Contains(editor))
+                    throw new Exception("Empty folder name was accepted.");
+                var inlineDuplicatePath=Directory.CreateDirectory(Path.Combine(root,"inline-duplicate")).FullName;
+                editor.Text=Path.GetFileName(inlineDuplicatePath);
+                var duplicateCommit=CommitInline();
+                Until(window,()=>duplicateCommit.IsCompleted,"Inline duplicate validation never completed.");
+                duplicateCommit.GetAwaiter().GetResult();
+                if(!Directory.Exists(sourceAlbum)||!Directory.Exists(inlineDuplicatePath)||!inlineGrid.Children.Contains(editor))
+                    throw new Exception("Existing target was accepted by inline rename.");
+                Directory.Delete(inlineDuplicatePath);
+                editor.Text="registered-inline-renamed";
+                var inlineCommit=CommitInline();
+                Until(window,()=>inlineCommit.IsCompleted,"Inline folder rename never completed.");
+                inlineCommit.GetAwaiter().GetResult();
+                var renamedAlbum=Path.Combine(root,"registered-inline-renamed");
+                if(Directory.Exists(sourceAlbum)||CatalogIdAt(db,Path.Combine(renamedAlbum,"preserve.jpg"))!=sourceAlbumId||
+                    inlineGrid.Children.Contains(editor)||label.Visibility!=Visibility.Visible)
+                    throw new Exception("Inline rename lost its catalog identity or did not close the editor.");
+                sourceAlbum=renamedAlbum;
+                Console.WriteLine("PASS: Inline folder rename preserves the original catalog identity and rejects invalid targets.");
+                var targetAlbum=Path.Combine(outside,"registered-inline-renamed");
                 try
                 {
                     var albumMove=(Task<bool>)core.Invoke(window,[sourceAlbum,outside,true,true])!;

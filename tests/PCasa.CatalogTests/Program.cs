@@ -4979,7 +4979,7 @@ internal static class Program
             cmd.CommandText = """
                 UPDATE thumbnail_entries SET pack_file = 'old-pack.pack',
                     byte_offset = 0, byte_length = 3
-                WHERE image_id = $id AND tier = 96;
+                WHERE image_id = $id AND tier = 384;
                 UPDATE cache_maintenance
                 SET cleanup_pending = 1, request_generation = request_generation + 1
                 WHERE id = 1;
@@ -5008,7 +5008,7 @@ internal static class Program
             write.CommandText = """
                 UPDATE thumbnail_entries SET pack_file = 'old-pack.pack',
                     byte_offset = 4, byte_length = 3
-                WHERE image_id = $id AND tier = 96;
+                WHERE image_id = $id AND tier = 384;
                 """;
             write.Parameters.AddWithValue("$id", second);
             if (write.ExecuteNonQuery() != 1)
@@ -5020,7 +5020,7 @@ internal static class Program
             throw new Exception("Compaction did not finish.");
         if (!File.Exists(oldPack))
             throw new Exception("Pack containing a concurrent append was deleted.");
-        var index = new BrowseCacheRepository(db).GetIndex(96);
+        var index = new BrowseCacheRepository(db).GetIndex(384);
         if (index.Count != 2 ||
             !index.Any(entry => entry.ImageId == first &&
                  entry.PackFile.StartsWith("compact-", StringComparison.Ordinal)) ||
@@ -5037,7 +5037,7 @@ internal static class Program
             retry.RunPendingMaintenance();
         if (retry.HasPendingMaintenance() || File.Exists(oldPack))
             throw new Exception("Compaction failed to converge after a concurrent append.");
-        if (new BrowseCacheRepository(db).GetIndex(96).Count != 2)
+        if (new BrowseCacheRepository(db).GetIndex(384).Count != 2)
             throw new Exception("Pack compaction retry changed the valid gallery image count.");
     }
 
@@ -5066,7 +5066,7 @@ internal static class Program
             command.CommandText = """
                 UPDATE thumbnail_entries
                 SET pack_file = 'test-old.pack', byte_offset = 0, byte_length = 3
-                WHERE image_id = $id AND tier = 96;
+                WHERE image_id = $id AND tier = 384;
                 UPDATE cache_maintenance
                 SET cleanup_pending = 1, request_generation = request_generation + 1
                 WHERE id = 1;
@@ -5173,7 +5173,7 @@ internal static class Program
         Require(db, 0);
         if (!maintenance.HasPendingMaintenance())
             throw new Exception("Scan reconciliation ran synchronous cleanup instead of scheduling idle maintenance.");
-        if (new BrowseCacheRepository(db).GetIndex(96).Count != 0)
+        if (new BrowseCacheRepository(db).GetIndex(384).Count != 0)
             throw new Exception("Deferred physical cleanup left a deleted image visible in the gallery.");
     }
 
@@ -5225,13 +5225,13 @@ internal static class Program
         if (!string.Equals(query.ExecuteScalar() as string, retained,
             StringComparison.OrdinalIgnoreCase))
             throw new Exception("Old name survived despite complete directory inventory.");
-        if (new BrowseCacheRepository(db).GetIndex(96).Any(entry =>
+        if (new BrowseCacheRepository(db).GetIndex(384).Any(entry =>
             string.Equals(entry.FileName, "renamed-original.jpg", StringComparison.OrdinalIgnoreCase)))
             throw new Exception("Old name survived in browse index.");
         query.CommandText = "SELECT thumbnail_path FROM images WHERE import_error IS NOT NULL";
         if (query.ExecuteScalar() is not string placeholder || !File.Exists(placeholder))
             throw new Exception("Failed file has no durable placeholder.");
-        var errorEntries = new BrowseCacheRepository(db).GetGalleryIndex(96)
+        var errorEntries = new BrowseCacheRepository(db).GetGalleryIndex(384)
             .Where(entry => entry.HasImportError).ToArray();
         if (errorEntries.Length != 1 || errorEntries[0].FileName != "broken.jpg")
             throw new Exception("Gallery did not project the persistent import error.");
@@ -5255,7 +5255,7 @@ internal static class Program
         query.CommandText = "SELECT COUNT(*) FROM images WHERE import_error IS NOT NULL";
         if (repaired.Updated != 1 || Convert.ToInt32(query.ExecuteScalar()) != 0)
             throw new Exception("Successful reread did not clear persistent import error.");
-        if (new BrowseCacheRepository(db).GetGalleryIndex(96).Any(entry => entry.HasImportError))
+        if (new BrowseCacheRepository(db).GetGalleryIndex(384).Any(entry => entry.HasImportError))
             throw new Exception("Repaired image remained in the error projection.");
     }
 
@@ -5283,7 +5283,7 @@ internal static class Program
             throw new Exception("Committed subtree removal notified while holding the cache lock.");
         if (removed != 1) throw new Exception($"Expected to remove one image; removed {removed}.");
         Require(db, 0);
-        if (new BrowseCacheRepository(db).GetIndex(96).Count != 0)
+        if (new BrowseCacheRepository(db).GetIndex(384).Count != 0)
             throw new Exception("Excluded image remains in gallery index.");
     }
 
@@ -5344,7 +5344,7 @@ internal static class Program
         File.Delete(file);
         scanner.Scan(root);
         Require(db, 0);
-        if (new BrowseCacheRepository(db).GetIndex(96).Count != 0)
+        if (new BrowseCacheRepository(db).GetIndex(384).Count != 0)
             throw new Exception("Deleted original remains visible in the gallery index.");
     }
 
@@ -5429,7 +5429,7 @@ internal static class Program
             !empty.CatalogChanged)
             throw new Exception("Completely empty folder lost its deletion event.");
         Require(db, 0);
-        if (new BrowseCacheRepository(db).GetIndex(96).Count != 0)
+        if (new BrowseCacheRepository(db).GetIndex(384).Count != 0)
             throw new Exception("Deleted images remain in browse thumbnail index.");
 
         var after = scanner.Scan(root);
@@ -5696,11 +5696,11 @@ internal static class Program
         if (summaries.Count != 2 || summaries.Sum(folder => folder.ImageCount) != 2 ||
             summaries.Any(folder => catalog.GetPhotoFolderSummary(folder.Id) != folder))
             throw new Exception("Grouped folder counts differ from individual folder summaries.");
-        var ordered = cache.GetGalleryIndex(96).OrderBy(image => image.ImageId);
-        var unordered = cache.GetGalleryIndex(96, orderByPath: false).OrderBy(image => image.ImageId);
+        var ordered = cache.GetGalleryIndex(384).OrderBy(image => image.ImageId);
+        var unordered = cache.GetGalleryIndex(384, orderByPath: false).OrderBy(image => image.ImageId);
         if (ordered.Count() != 2 || !ordered.SequenceEqual(unordered))
             throw new Exception("Sequential gallery read changed the catalog projection.");
-        var projection = cache.GetGalleryProjection(96);
+        var projection = cache.GetGalleryProjection(384);
         if (projection.Count != 2 || projection.Any(entry => entry.DeferredLocationSnapshot == 0 ||
             entry.PackFile.Length != 0 || entry.ByteLength != 0 || entry.LegacyThumbnailPath is not null))
             throw new Exception("Gallery projection eagerly read thumbnail locations.");
@@ -5774,10 +5774,10 @@ internal static class Program
         }
         var originalName = projection[0].FileName;
         Mutate("UPDATE images SET file_name='projection-test.jpg' WHERE id=$id;");
-        CompareProjection(96);
+        CompareProjection(384);
         CompareProjection(192);
         Mutate("UPDATE image_exif SET date_time_original='2024:05:25 10:20:30',gps_latitude=48.5,gps_longitude=9.2 WHERE image_id=$id;");
-        CompareProjection(96);
+        CompareProjection(384);
         // Normal wall-clock timestamps are materialized as integer ticks;
         // offsets, fractional seconds and invalid calendar dates must still
         // match the original parser precisely, without UTC conversion.
@@ -5787,13 +5787,13 @@ internal static class Program
                      "2024:05:25 24:00:00", "invalid-date" })
         {
             Mutate("UPDATE image_exif SET date_time_original='" + value + "' WHERE image_id=$id;");
-            CompareProjection(96);
+            CompareProjection(384);
         }
         Mutate("UPDATE image_exif SET date_time_original='2024:05:25 10:20:30' WHERE image_id=$id;");
         using (var conn = db.OpenConnection())
         using (var cmd = conn.CreateCommand())
         {
-            cmd.CommandText = "SELECT capture_ticks FROM gallery_projection WHERE image_id=$id AND tier=96;";
+            cmd.CommandText = "SELECT capture_ticks FROM gallery_projection WHERE image_id=$id AND tier=384;";
             cmd.Parameters.AddWithValue("$id", changedId);
             if (cmd.ExecuteScalar() is not long ticks ||
                 ticks != new DateTime(2024,5,25,10,20,30).Ticks)
@@ -5811,7 +5811,7 @@ internal static class Program
             cmd.ExecuteNonQuery();
             tx.Rollback();
         }
-        CompareProjection(96);
+        CompareProjection(384);
         // Restore the original fixture before the existing cancellation
         // assertions; exercise a distinct independent profile transaction.
         using (var conn = db.OpenConnection())
@@ -5822,7 +5822,7 @@ internal static class Program
             cmd.Parameters.AddWithValue("$id", changedId);
             cmd.ExecuteNonQuery();
         }
-        new BrowseThumbnailProfileRepository(db).Save(new[] { 96, 256, 384 });
+        new BrowseThumbnailProfileRepository(db).Save(new[] { 256 });
         CompareProjection(256);
         CompareProjection(192); // Unregistered tier uses the exact old query.
         db.Initialize();
@@ -5837,12 +5837,12 @@ internal static class Program
             if (Convert.ToInt64(cmd.ExecuteScalar()) != before)
                 throw new Exception("A current schema was written again on restart.");
         }
-        ordered = cache.GetGalleryIndex(96).OrderBy(image => image.ImageId);
+        ordered = cache.GetGalleryIndex(384).OrderBy(image => image.ImageId);
         // A superseded request must never return even a partial index.
         var checks = 0;
         try
         {
-            cache.GetGalleryIndex(96, orderByPath: false,
+            cache.GetGalleryIndex(384, orderByPath: false,
                 isCurrent: () => ++checks < 2);
             throw new Exception("Superseded full gallery read was not canceled.");
         }
@@ -5851,11 +5851,11 @@ internal static class Program
         canceled.Cancel();
         try
         {
-            cache.GetGalleryIndex(96, cancellationToken: canceled.Token);
+            cache.GetGalleryIndex(384, cancellationToken: canceled.Token);
             throw new Exception("Canceled gallery read entered SQLite.");
         }
         catch (OperationCanceledException) { }
-        if (!cache.GetGalleryIndex(96).OrderBy(image => image.ImageId).SequenceEqual(ordered))
+        if (!cache.GetGalleryIndex(384).OrderBy(image => image.ImageId).SequenceEqual(ordered))
             throw new Exception("Canceled gallery read changed the durable catalog.");
     }
 
@@ -6082,8 +6082,8 @@ internal static class Program
         {
             if (catalog.GetImageId(path) != id ||
                 !Equals(Sql("SELECT keywords FROM image_tags WHERE image_id=$id;"), "catalog-only-tag") ||
-                !cache.GetGalleryIndex(96).Single(x=>x.ImageId==id).HasTags ||
-                !cache.GetGalleryProjection(96).Single(x=>x.ImageId==id).HasTags ||
+                !cache.GetGalleryIndex(384).Single(x=>x.ImageId==id).HasTags ||
+                !cache.GetGalleryProjection(384).Single(x=>x.ImageId==id).HasTags ||
                 !Equals(face, Sql("SELECT id || ':' || COALESCE(person_id,-1) || ':' || assignment_state || ':' || hex(embedding) FROM face_observations WHERE image_id=$id;")) ||
                 !Equals(analysis, Sql("SELECT model_key || ':' || hex(pixel_fingerprint) || ':' || completed_utc FROM face_analysis WHERE image_id=$id;")) ||
                 Convert.ToInt64(Sql("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='face_reanalysis';")) != 0 ||
@@ -6118,10 +6118,10 @@ internal static class Program
         Sql("DROP VIEW gallery_projection_source; "+legacyView+
             "; UPDATE gallery_projection SET has_tags=0 WHERE image_id=$id; "+
             "DELETE FROM catalog_migrations WHERE migration_key='gallery-tag-identity-v1';");
-        var packed = Sql("SELECT packed_revision FROM gallery_projection WHERE image_id=$id AND tier=96;");
+        var packed = Sql("SELECT packed_revision FROM gallery_projection WHERE image_id=$id AND tier=384;");
         db.Initialize();
         AssertPreserved();
-        if (!Equals(packed,Sql("SELECT packed_revision FROM gallery_projection WHERE image_id=$id AND tier=96;")))
+        if (!Equals(packed,Sql("SELECT packed_revision FROM gallery_projection WHERE image_id=$id AND tier=384;")))
             throw new Exception("Tag migration changed the packed thumbnail receipt.");
 
         // Native metadata may be missing while a valid catalog tag remains.
@@ -6164,8 +6164,8 @@ internal static class Program
         // Explicit removal is still respected, even by a later backfill.
         Sql("UPDATE image_tags SET keywords='' WHERE image_id=$id;");
         new ImageTagRepository(db).IndexMissing(CancellationToken.None);
-        if (cache.GetGalleryIndex(96).Single(x=>x.ImageId==id).HasTags ||
-            cache.GetGalleryProjection(96).Single(x=>x.ImageId==id).HasTags)
+        if (cache.GetGalleryIndex(384).Single(x=>x.ImageId==id).HasTags ||
+            cache.GetGalleryProjection(384).Single(x=>x.ImageId==id).HasTags)
             throw new Exception("An empty established tag record was not respected.");
     }
 
@@ -10415,7 +10415,7 @@ internal static class Program
                 row.IsDBNull(6) ? null : row.GetDouble(6));
         }
         var before = Read(conn);
-        var browseIndex = new BrowseCacheRepository(db).GetIndex(192);
+        var browseIndex = new BrowseCacheRepository(db).GetIndex(384);
         var indexed = browseIndex.FirstOrDefault(image => image.ImageId == before.Id)
             ?? throw new Exception("Imported image not in thumbnail catalog.");
         if (!indexed.HasGps || indexed.HasTags || indexed.IsRaw ||

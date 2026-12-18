@@ -23,8 +23,9 @@ public sealed class BrowseThumbnailPageCache : IDisposable
     {
         _scheduler = scheduler;
         _locations = locations;
+        _reader = new PackedThumbnailReader(locations);
     }
-    private readonly PackedThumbnailReader _reader = new();
+    private readonly PackedThumbnailReader _reader;
     private readonly SemaphoreSlim _pageLoadGate =
         new(PageLoadConcurrency, PageLoadConcurrency);
     private readonly Dictionary<int, PageState> _pages = new();

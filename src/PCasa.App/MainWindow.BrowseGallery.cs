@@ -23,7 +23,6 @@ public partial class MainWindow
     private IReadOnlyList<BrowseThumbnailIndexEntry> _browseIndex =
         Array.Empty<BrowseThumbnailIndexEntry>();
     private CancellationTokenSource? _browseCacheCancellation;
-    private CancellationTokenSource? _thumbnailSizeCancellation;
     private int? _activeBrowseTier;
     private readonly LatestViewRequest _browseRefreshRequests = new();
     private bool _browseInitialized;
@@ -540,7 +539,7 @@ public partial class MainWindow
         // built. Sorting and publication still use the final actual tree.
         if(initialProjectionOnly&&!_startupGalleryPublished&&_startupIndexRead is null)
         {
-            var startupTier=_browseProfileRepository.Get().ChooseForDisplayWidth(_appearance.ThumbnailWidth, _appearance.LargestThumbnailOnly);
+            var startupTier=_browseProfileRepository.Get().LargestTier;
             _startupIndexRead=ReadStartupIndexAsync(startupTier,_liveFolderCountSerial);
         }
         await _galleryCatalogReader.ReadAsync(
@@ -943,7 +942,7 @@ public partial class MainWindow
         }
 
         var profile = _browseProfileRepository.Get();
-        var tier = profile.ChooseForDisplayWidth(_appearance.ThumbnailWidth, _appearance.LargestThumbnailOnly);
+        var tier = profile.LargestTier;
         IReadOnlyList<BrowseThumbnailIndexEntry>? nextIndex = null;
 
         // Capture tree order on the dispatcher; SQLite materialization and
@@ -1864,21 +1863,25 @@ public partial class MainWindow
     private void FoldersTree_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
         _folderDragSource=null;
-        if (_syncingFolderSelection || _rebuildingFolderTree) return;
+        if (e.OriginalSource is DependencyObject editSource &&
+            FindInlineRenameAncestor<TextBox>(editSource) is not null) return;
+        if (_inlineFolderRename is not null) EndFolderInlineRename(focusItem: false);
+        if (_syncingFolderSelection || _rebuildingFolderTree) { ResetFolderRenameGesture(); return; }
         var source = e.OriginalSource as DependencyObject;
         if (source is null) return;
         if (ReferenceEquals(sender, FoldersTree) &&
             TryToggleMagneticTreeExpander(source, e))
-            return;
-        if (FindAncestor<System.Windows.Controls.Primitives.ToggleButton>(source) is not null)
-            return;
-        var item = FindAncestor<TreeViewItem>(source);
+        { ResetFolderRenameGesture(); return; }
+        if (FindInlineRenameAncestor<System.Windows.Controls.Primitives.ToggleButton>(source) is not null)
+        { ResetFolderRenameGesture(); return; }
+        var item = FindInlineRenameAncestor<TreeViewItem>(source);
+        bool possibleRename = TrackFolderRenamePress(sender, item, source, e);
         if(ReferenceEquals(sender,FoldersTree)&&item?.Tag is FolderTreeTag dragTag&&
            !FaceFileOperationsBlocked&&FolderTransferSourceAllowed(dragTag.FullPath))
         {
             _folderDragSource=dragTag.FullPath;_folderDragStart=e.GetPosition(FoldersTree);
         }
-        if (item?.IsSelected == true && item.Tag is FolderTreeTag tag &&
+        if (!possibleRename && item?.IsSelected == true && item.Tag is FolderTreeTag tag &&
             ResolveTreePhotoFolder(tag) is long folderId)
         {
             MarkExplicitGalleryNavigation(folderId);
@@ -1892,7 +1895,7 @@ public partial class MainWindow
     private bool TryToggleMagneticTreeExpander(DependencyObject source,
         MouseButtonEventArgs e)
     {
-        var item = FindAncestor<TreeViewItem>(source);
+        var item = FindInlineRenameAncestor<TreeViewItem>(source);
         if (item is null || item.Items.Count == 0 || item.Tag is not FolderTreeTag)
             return false;
         var expander = item.Template?.FindName("Expander", item)
@@ -2191,7 +2194,6 @@ public partial class MainWindow
     {
         if (!_browseInitialized || _thumbnailSizePreviewActive||_gedcomToolbar) return;
         _thumbnailSizePreviewActive = true;
-        _thumbnailSizeCancellation?.Cancel();
     }
 
     private void ThumbnailSizeThumb_DragCompleted(object sender, System.Windows.Controls.Primitives.DragCompletedEventArgs e)
@@ -2202,7 +2204,6 @@ public partial class MainWindow
             _thumbnailSizePreviewActive = false;
         }
         SaveFooterSettingsNow();
-        ScheduleThumbnailTierRefresh();
     }
 
     private void BrowseThumbnailSizeSlider_ValueChanged(
@@ -2231,40 +2232,6 @@ public partial class MainWindow
                     BrowseSurface.SetThumbnailWidth(_appearance.ThumbnailWidth));
             }), DispatcherPriority.Render);
         }
-        if (!_thumbnailSizePreviewActive) ScheduleThumbnailTierRefresh();
-    }
-
-    private void ScheduleThumbnailTierRefresh()
-    {
-        _thumbnailSizeCancellation?.Cancel();
-        _thumbnailSizeCancellation?.Dispose();
-        _thumbnailSizeCancellation = new CancellationTokenSource();
-        if (_thumbnailSizePreviewActive || _browseCacheBuilding) return;
-        _ = RefreshThumbnailTierAfterIdleAsync(_thumbnailSizeCancellation.Token);
-    }
-
-    private async Task RefreshThumbnailTierAfterIdleAsync(CancellationToken cancellation)
-    {
-        try
-        {
-            await Task.Delay(260, cancellation);
-            if (cancellation.IsCancellationRequested || _thumbnailSizePreviewActive ||
-                !_browseInitialized || _browseCacheBuilding ||
-                _browseProfileRepository is null)
-                return;
-
-            var profile = await _galleryCatalogReader.ReadAsync(
-                token => { token.ThrowIfCancellationRequested(); return _browseProfileRepository.Get(); },
-                cancellationToken: cancellation);
-
-            if (cancellation.IsCancellationRequested || _thumbnailSizePreviewActive)
-                return;
-            var nextTier = profile.ChooseForDisplayWidth(_appearance.ThumbnailWidth, _appearance.LargestThumbnailOnly);
-            if (_activeBrowseTier != nextTier)
-                await RefreshBrowseGalleryAsync(forceIndexReload: true, warmViewport: false);
-        }
-        catch (OperationCanceledException) { }
-        catch (Exception ex) { PCasaDiagnostics.Write("Gallery.ThumbnailTierAfterIdle", ex); }
     }
 
     private void BrowseGalleryViewport_SizeChanged(object sender, SizeChangedEventArgs e)
@@ -2396,8 +2363,6 @@ public partial class MainWindow
         _catalogPublicationTimer?.Stop();
         _browseProgressWindow?.Finish();
         _browseProgressWindow = null;
-        _thumbnailSizeCancellation?.Cancel();
-        _thumbnailSizeCancellation?.Dispose();
         _browseRefreshRequests.Invalidate();
         _startupIndexCancellation.Cancel();
         _startupIndexCancellation.Dispose();

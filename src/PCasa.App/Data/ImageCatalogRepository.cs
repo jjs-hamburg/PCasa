@@ -954,6 +954,9 @@ public sealed class CatalogScanSession : IDisposable
             complete.CommandText = "DELETE FROM browse_cache_jobs WHERE image_id = $id;";
             complete.Parameters.AddWithValue("$id", imageId);
             complete.ExecuteNonQuery();
+            if (requiredTierCount == 1)
+                BrowseThumbnailProfileRepository.RetireInactiveTiers(_connection, _transaction,
+                    imageId, modifiedUtcTicks, locations[0].Tier);
         }
         RegisterWrite();
     }

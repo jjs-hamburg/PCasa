@@ -3,28 +3,15 @@ namespace PCasa.App.Models;
 public sealed record BrowseThumbnailProfile(IReadOnlyList<int> Tiers)
 {
     public static BrowseThumbnailProfile Default { get; } =
-        new(new[] { 96, 192, 384 });
+        new(new[] { 384 });
 
-    public int ChooseForDisplayWidth(double displayWidth, bool largestOnly = false)
-    {
-        if (Tiers.Count == 0)
-        {
-            throw new InvalidOperationException("Der Browse-Thumbnail-Cache enthält keine Größenstufen.");
-        }
+    public int LargestTier => Tiers.Count != 0 ? Tiers[^1]
+        : throw new InvalidOperationException("Der Browse-Thumbnail-Cache enthält keine Größenstufen.");
 
-        // Presentation experiment only: never change the persisted tier profile.
-        if (largestOnly) return Tiers[^1];
-        var requested = Math.Max(1d, displayWidth);
-        foreach (var tier in Tiers)
-        {
-            if (tier >= requested)
-            {
-                return tier;
-            }
-        }
-
-        return Tiers[^1];
-    }
+    // Keep normalization for legacy profiles and explicit low-level test
+    // fixtures, but the catalog always uses one active presentation tier.
+    public static BrowseThumbnailProfile LargestOnly(IEnumerable<int> tiers)
+        => new(new[] { Normalize(tiers).LargestTier });
 
     public static BrowseThumbnailProfile Normalize(IEnumerable<int> tiers)
     {

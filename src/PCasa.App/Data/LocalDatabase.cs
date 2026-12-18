@@ -263,7 +263,7 @@ public sealed class LocalDatabase
                 );
 
                 INSERT INTO browse_cache_settings (id, tiers_csv, updated_utc)
-                VALUES (1, '96,192,384', strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+                VALUES (1, '384', strftime('%Y-%m-%dT%H:%M:%fZ','now'))
                 ON CONFLICT(id) DO NOTHING;
                 """;
             command.ExecuteNonQuery();
@@ -909,7 +909,7 @@ public sealed class LocalDatabase
         {
             profileCommand.CommandText =
                 "SELECT tiers_csv FROM browse_cache_settings WHERE id = 1;";
-            var csv = (string?)profileCommand.ExecuteScalar() ?? "96,192,384";
+            var csv = (string?)profileCommand.ExecuteScalar() ?? "384";
             using var previousCommand = connection.CreateCommand();
             previousCommand.CommandText =
                 "SELECT tiers_csv FROM browse_cache_tracking WHERE id = 1;";
@@ -973,6 +973,7 @@ public sealed class LocalDatabase
         EnsureColumn(connection,"thumbnail_entries","cache_revision","INTEGER NOT NULL DEFAULT 0");
         MediaDerivationRepository.Initialize(connection);
         GalleryProjectionStore.Initialize(connection);
+        BrowseThumbnailProfileRepository.UpgradeLargestTier(connection, DatabasePath);
         FaceCatalogRepository.Initialize(connection);
         using(var review=connection.CreateCommand())
         {
@@ -1005,7 +1006,7 @@ public sealed class LocalDatabase
     {
         using var cmd = connection.CreateCommand();
         cmd.CommandText = "PRAGMA schema_version;";
-        return "catalog-schema-ready-v27:" + Convert.ToInt64(cmd.ExecuteScalar());
+        return "catalog-schema-ready-v28:" + Convert.ToInt64(cmd.ExecuteScalar());
     }
 
     private static bool HasCurrentSchema(SqliteConnection connection)
@@ -1039,11 +1040,20 @@ public sealed class LocalDatabase
         cmd.CommandText = "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_face_analysis_request_key' AND tbl_name='face_analysis_request');";
         if(Convert.ToInt32(cmd.ExecuteScalar())==0)return false;
 
+        cmd.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE (type='table' AND name IN ('gallery_projection','gallery_projection_tiers')) OR (type='view' AND name='gallery_projection_source');";
+        if(Convert.ToInt32(cmd.ExecuteScalar())!=3)return false;
+
         // These are the few non-schema invariants previously reseeded on
         // every launch. A restored/partially repaired catalog still gets
         // the complete initialization if any of them is missing.
         cmd.CommandText = """
-            SELECT EXISTS(SELECT 1 FROM browse_cache_settings WHERE id=1)
+            SELECT EXISTS(SELECT 1 FROM browse_cache_settings WHERE id=1 AND instr(tiers_csv,',')=0
+                    AND CAST(tiers_csv AS INTEGER) BETWEEN 48 AND 2048
+                    AND tiers_csv=CAST(CAST(tiers_csv AS INTEGER) AS TEXT))
+               AND EXISTS(SELECT 1 FROM preview_cache_migrations WHERE name='largest-browse-tier-v1')
+               AND (SELECT COUNT(*) FROM gallery_projection_tiers)=1
+               AND EXISTS(SELECT 1 FROM gallery_projection_tiers p JOIN browse_cache_settings s
+                    ON s.id=1 AND s.tiers_csv=CAST(p.tier AS TEXT))
                AND EXISTS(SELECT 1 FROM cache_maintenance WHERE id=1)
                AND EXISTS(SELECT 1 FROM scan_review_cycle WHERE id=1)
                AND EXISTS(SELECT 1 FROM catalog_check_sequence WHERE id=1)

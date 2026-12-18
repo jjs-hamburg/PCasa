@@ -16,6 +16,10 @@ public partial class MainWindow
 
     private void FoldersTree_PreviewMouseRightButtonDown(object sender, MouseButtonEventArgs e)
     {
+        ResetFolderRenameGesture();
+        if (e.OriginalSource is DependencyObject source &&
+            FindInlineRenameAncestor<TextBox>(source) is not null) return;
+        if (_inlineFolderRename is not null) EndFolderInlineRename(focusItem: false);
         var current = e.OriginalSource as DependencyObject;
         while (current is not null && current is not TreeViewItem)
         {

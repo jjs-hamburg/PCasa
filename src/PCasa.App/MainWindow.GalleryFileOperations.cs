@@ -593,12 +593,12 @@ public partial class MainWindow
                     // progress blank when the legacy LOCAL cache already exists.
                     var repository = new BrowseCacheRepository(_database);
                     var tiers = _browseProfileRepository.Get().Tiers;
-                    using (var packedReader = new PackedThumbnailReader())
+                    using (var packedReader = new PackedThumbnailReader(repository))
                     {
                         foreach (var tier in tiers)
                         {
                             token.ThrowIfCancellationRequested();
-                            var entry = repository.GetIndexEntry(tier, imageId);
+                            var entry = repository.GetPresentationEntries(tier, new[] { imageId }, token).FirstOrDefault();
                             if (entry is null) continue;
                             try
                             {

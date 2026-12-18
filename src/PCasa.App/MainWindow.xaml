@@ -1117,6 +1117,7 @@
                               Margin="7,0,7,8" Padding="0,0,12,0"
                               SelectedItemChanged="BrowseFoldersTree_SelectedItemChanged"
                               PreviewMouseLeftButtonDown="FoldersTree_PreviewMouseLeftButtonDown"
+                              PreviewMouseLeftButtonUp="FolderTransfer_PreviewMouseLeftButtonUp"
                               AllowDrop="True"
                               PreviewDragOver="FolderTreeFiles_DragOver"
                               PreviewDragLeave="DragTarget_Leave"
