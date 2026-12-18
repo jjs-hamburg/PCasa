@@ -317,8 +317,7 @@ internal static class GlobalTaskOrderFlow
             if (row.Title != "Datenbanksicherung" || row.Directory != destination ||
                 !row.Deletable || row.WorkKind != SchedulerWorkKind.DatabaseBackup)
                 throw new Exception("Taskmanager backup has incorrect title, location or cancellation capability.");
-            if (!manager.FontFamily.Source.Contains("Segoe UI Light", StringComparison.Ordinal))
-                throw new Exception("Detached Taskmanager did not receive the common light font.");
+            TypographyContract.CheckWindowFamily(manager);
             // Invoke the real row deletion route after the confirmation
             // boundary, not a second backup-specific cancellation mechanism.
             var delete = typeof(PCasa.App.TaskManagerWindow).GetMethod("DeleteSelectedRowAsync",
@@ -333,7 +332,15 @@ internal static class GlobalTaskOrderFlow
         finally
         {
             if (!execution.IsCompleted)
-                scheduler.CancelActiveTaskAsync(key).GetAwaiter().GetResult();
+            {
+                // Cancellation awaits worker completion on this STA context.
+                // Keep pumping the dispatcher even on an earlier assertion
+                // failure instead of hiding it in a synchronous deadlock.
+                var cancellation = scheduler.CancelActiveTaskAsync(key);
+                AwaitWithPump(() => cancellation.IsCompleted && execution.IsCompleted,
+                    "Backup regression cleanup did not settle the worker.");
+                cancellation.GetAwaiter().GetResult();
+            }
         }
         Console.WriteLine("PASS: Database backup has one live Taskmanager row and is cancelable.");
     }

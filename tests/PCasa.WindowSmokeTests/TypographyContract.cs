@@ -7,11 +7,21 @@ using PCasa.App;
 
 internal static class TypographyContract
 {
+    private static FontFamily CommonFamily
+        => (FontFamily)typeof(MainWindow).Assembly.GetType("PCasa.App.Services.PcasaTypography")!
+            .GetField("Family", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
+
+    internal static void CheckWindowFamily(Window window)
+    {
+        if (window.FontFamily.Source != CommonFamily.Source)
+            throw new Exception("Detached window did not receive the common Readex Pro font.");
+    }
+
     internal static void Check(Window owner)
     {
         var type = typeof(MainWindow).Assembly.GetType("PCasa.App.Services.PcasaTypography")!;
         var flags = BindingFlags.Static | BindingFlags.NonPublic;
-        var family = (FontFamily)type.GetField("Family", flags)!.GetValue(null)!;
+        var family = CommonFamily;
         foreach (var (field, file, weight) in new[]
         {
             ("Regular", "ReadexPro-Regular.ttf", FontWeights.Normal),
