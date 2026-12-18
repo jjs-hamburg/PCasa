@@ -149,9 +149,14 @@ public static class PhotoViewerImageLoader
 
         // NetVips fallback for HEIC/AVIF/JXL/WebP and WIC-incompatible variants.
         // PNG is only an in-memory, LOSSLESS transfer to WPF, not a saved cache tier.
-        var displayPath = RawImageSource.Resolve(info.LocalPath, cancellationToken);
-        using var thumbnail = RawImageSource.LoadDisplayThumbnail(
-            displayPath, info.LocalPath, size, size, cancellationToken);
+        // A RAW catalog may contain only the reduced IFD dimensions. If
+        // that reported original size is reached, resolve the actual output
+        // at full resolution rather than trusting that potentially stale cap.
+        if (RawImageSource.IsRawPath(info.LocalPath) &&
+            size >= Math.Max(info.Width, info.Height))
+            size = 32768;
+        using var thumbnail = RawImageSource.LoadViewerThumbnail(
+            info.LocalPath, size, size, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         // Preserve transparency in modern still formats. The editor must
         // preview the SAME alpha-bearing pixels its writer will transform;

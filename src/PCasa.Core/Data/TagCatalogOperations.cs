@@ -989,15 +989,75 @@ public class TagCatalogOperations
         return result;
     }
 
+    private readonly record struct TagQueryTerm(string Text, bool Exact)
+    {
+        public bool Matches(string tag) => Exact
+            ? string.Equals(tag, Text, StringComparison.OrdinalIgnoreCase)
+            : tag.Contains(Text, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static TagQueryTerm[] ParseTagQuery(string text)
+    {
+        var result = new List<TagQueryTerm>();
+        int position = 0;
+        while (position < text.Length)
+        {
+            while (position < text.Length &&
+                (char.IsWhiteSpace(text[position]) || text[position] is ',' or ';'))
+                position++;
+            if (position == text.Length) break;
+
+            bool exact = text[position] == '"';
+            string value;
+            if (exact)
+            {
+                position++;
+                var quoted = new System.Text.StringBuilder();
+                bool closed = false;
+                while (position < text.Length)
+                {
+                    char ch = text[position++];
+                    if (ch != '"') { quoted.Append(ch); continue; }
+                    if (position < text.Length && text[position] == '"')
+                    {
+                        quoted.Append('"');
+                        position++;
+                        continue;
+                    }
+                    closed = true;
+                    break;
+                }
+                // During live typing an unfinished quote is not a broad
+                // substring query. Never return unintended matches.
+                if (!closed) return [];
+                value = quoted.ToString().Trim();
+                while (position < text.Length && char.IsWhiteSpace(text[position]))
+                    position++;
+                if (position < text.Length && text[position] is not (',' or ';'))
+                    return [];
+                if (value.Length == 0) return [];
+            }
+            else
+            {
+                int start = position;
+                while (position < text.Length && text[position] is not (',' or ';'))
+                    position++;
+                value = text[start..position].Trim();
+            }
+            if (value.Length > 0 && !result.Any(term => term.Exact == exact &&
+                    string.Equals(term.Text, value, StringComparison.OrdinalIgnoreCase)))
+                result.Add(new TagQueryTerm(value, exact));
+        }
+        return result.ToArray();
+    }
+
     public HashSet<long> SearchImageIds(string text)
         => SearchImageIdsCancelable(text, CancellationToken.None);
 
     public HashSet<long> SearchImageIdsCancelable(string text, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        var parts = text.Split([',', ';'],
-                StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var parts = ParseTagQuery(text);
         var matches = new HashSet<long>();
         if (parts.Length == 0) return matches;
         using var db = _database.OpenConnection();
@@ -1011,7 +1071,7 @@ public class TagCatalogOperations
                 StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             if (parts.Length == 1)
             {
-                if (stored.Any(tag => tag.Contains(parts[0], StringComparison.OrdinalIgnoreCase)))
+                if (stored.Any(parts[0].Matches))
                     matches.Add(reader.GetInt64(0));
                 continue;
             }
@@ -1023,7 +1083,7 @@ public class TagCatalogOperations
             {
                 for (int i = 0; i < stored.Length; i++)
                 {
-                    if (visited[i] || !stored[i].Contains(parts[part], StringComparison.OrdinalIgnoreCase))
+                    if (visited[i] || !parts[part].Matches(stored[i]))
                         continue;
                     visited[i] = true;
                     if (assigned[i] >= 0 && !Assign(assigned[i], visited)) continue;

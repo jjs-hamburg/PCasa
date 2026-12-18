@@ -1,8 +1,6 @@
 using System.ComponentModel;
 using System.IO;
-using System.Runtime.InteropServices;
 using System.Windows;
-using System.Windows.Interop;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
@@ -12,47 +10,6 @@ namespace PCasa.App;
 
 public partial class BrowseCacheProgressWindow : Window
 {
-    // Windows reports screen coordinates in physical pixels. Convert them
-    // to WPF device-independent units, including mixed-DPI multimonitor setups.
-    [StructLayout(LayoutKind.Sequential)]
-    private struct NativeRect
-    {
-        public int Left;
-        public int Top;
-        public int Right;
-        public int Bottom;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct MonitorInfo
-    {
-        public uint Size;
-        public NativeRect Monitor;
-        public NativeRect Work;
-        public uint Flags;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct NativePoint
-    {
-        public int X;
-        public int Y;
-    }
-
-    [DllImport("user32.dll")]
-    private static extern IntPtr MonitorFromWindow(IntPtr handle, uint flags);
-
-    [DllImport("user32.dll")]
-    private static extern IntPtr MonitorFromPoint(NativePoint point, uint flags);
-
-    [DllImport("user32.dll")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool GetWindowRect(IntPtr handle, out NativeRect rect);
-
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool GetMonitorInfo(IntPtr monitor, ref MonitorInfo info);
-
     private readonly ThumbnailImageLoader _loader = new();
     private readonly CancellationTokenSource _previewLifetime = new();
     private DateTime _lastPreviewUpdate = DateTime.MinValue;
@@ -120,11 +77,14 @@ public partial class BrowseCacheProgressWindow : Window
     private bool _verticalPositionAdjusted;
     private double _dragStartPointerY;
     private double _dragStartTop;
-    private double _monitorTop;
     private double _workTop;
     private double _workBottom;
     private FrameworkElement? _galleryScrollbar;
+    private FrameworkElement? _workspace;
+    private FrameworkElement? _rightSidebar;
     private Rect _lastScrollbarBounds = Rect.Empty;
+    private Rect _lastWorkspaceBounds = Rect.Empty;
+    private bool _lastSidebarVisible;
     private const double WindowRightGap = 12;
     private const double ScrollbarGap = 4;
 
@@ -139,7 +99,8 @@ public partial class BrowseCacheProgressWindow : Window
         if (Owner is null) return;
         Loaded -= ProgressWindow_Loaded;
         _galleryScrollbar = Owner.FindName("PicasaGalleryScrollBar") as FrameworkElement;
-        _lastScrollbarBounds = GetScrollbarBounds();
+        _workspace = Owner.FindName("BrowseWorkspaceGrid") as FrameworkElement;
+        _rightSidebar = Owner.FindName("InfoSidebarPanel") as FrameworkElement;
         PositionOnOwnerMonitor();
         Owner.LocationChanged += Owner_LocationChanged;
         Owner.SizeChanged += Owner_SizeChanged;
@@ -150,109 +111,50 @@ public partial class BrowseCacheProgressWindow : Window
     private void PositionOnOwnerMonitor()
     {
         if (Owner is null || !IsLoaded || Owner.WindowState == WindowState.Minimized) return;
+        var bounds = GetOwnerBounds(_workspace);
+        if (bounds.IsEmpty) return; // wait for the first measured workspace
+        var toDip = PresentationSource.FromVisual(Owner)?
+            .CompositionTarget?.TransformFromDevice ?? Matrix.Identity;
+        var topLeft = toDip.Transform(Owner.PointToScreen(bounds.TopLeft));
+        var bottomRight = toDip.Transform(Owner.PointToScreen(bounds.BottomRight));
 
-        // The owner can span multiple monitors. Select the screen containing
-        // its right edge, not the screen containing most of its area.
-        var handle = new WindowInteropHelper(Owner).Handle;
-        var hasBounds = GetWindowRect(handle, out var ownerBounds);
-        var monitor = hasBounds
-            ? MonitorFromPoint(new NativePoint {
-                X = ownerBounds.Right - 1,
-                Y = ownerBounds.Top + (ownerBounds.Bottom - ownerBounds.Top) / 2
-            }, 2)
-            : MonitorFromWindow(handle, 2);
-
-        // Preserve the manually chosen vertical offset on monitor changes.
-        var previousVerticalOffset = Top - _monitorTop;
+        var previousVerticalOffset = Top - _workTop;
         var retainManualTop = _hasScreenPlacement && _verticalPositionAdjusted;
+        _workTop = topLeft.Y;
+        _workBottom = bottomRight.Y;
+        Top = Math.Clamp(retainManualTop ? _workTop + previousVerticalOffset
+                : _workTop + 0.75 * Math.Max(0, _workBottom - _workTop - Height),
+            _workTop, Math.Max(_workTop, _workBottom - Height));
 
-        var info = new MonitorInfo { Size = (uint)Marshal.SizeOf<MonitorInfo>() };
-        if (monitor != IntPtr.Zero && GetMonitorInfo(monitor, ref info))
-        {
-            var toDip = PresentationSource.FromVisual(Owner)?
-                .CompositionTarget?.TransformFromDevice ?? Matrix.Identity;
-            var monitorTop = toDip.Transform(new Point(info.Monitor.Left, info.Monitor.Top));
-            var monitorBottom = toDip.Transform(new Point(info.Monitor.Right, info.Monitor.Bottom));
-            var workTopLeft = toDip.Transform(new Point(info.Work.Left, info.Work.Top));
-            var workBottomRight = toDip.Transform(new Point(info.Work.Right, info.Work.Bottom));
+        var bar = GetOwnerBounds(_galleryScrollbar);
+        var sidebarVisible = _rightSidebar?.IsVisible == true;
+        var right = bottomRight.X - WindowRightGap;
+        if (!sidebarVisible && !bar.IsEmpty)
+            right = Math.Min(right, toDip.Transform(Owner.PointToScreen(bar.TopLeft)).X - ScrollbarGap);
+        Left = Math.Max(topLeft.X, right - Width);
 
-            // Retain the bottom-quarter height and stay on-screen.
-            var ownerRight = hasBounds
-                ? toDip.Transform(new Point(ownerBounds.Right, ownerBounds.Top)).X
-                : Owner.Left + Owner.ActualWidth;
-            if (!double.IsFinite(ownerRight)) ownerRight = workBottomRight.X;
-            _monitorTop = monitorTop.Y;
-            _workTop = workTopLeft.Y;
-            _workBottom = workBottomRight.Y;
-            var targetTop = retainManualTop
-                ? _monitorTop + previousVerticalOffset
-                : monitorTop.Y + (monitorBottom.Y - monitorTop.Y) * 0.75;
-            Top = Math.Clamp(targetTop, _workTop,
-                Math.Max(_workTop, _workBottom - Height));
-            Left = AnchoredLeft(ownerRight, workTopLeft.X, workBottomRight.X, toDip);
-        }
-        else
-        {
-            var work = SystemParameters.WorkArea;
-            _monitorTop = work.Top;
-            _workTop = work.Top;
-            _workBottom = work.Bottom;
-            Top = Math.Clamp(retainManualTop ? work.Top + previousVerticalOffset
-                    : work.Top + 0.75 * work.Height,
-                work.Top, Math.Max(work.Top, work.Bottom - Height));
-            var ownerRight = Owner.Left + Owner.ActualWidth;
-            if (!double.IsFinite(ownerRight)) ownerRight = work.Right;
-            var toDip = PresentationSource.FromVisual(Owner)?
-                .CompositionTarget?.TransformFromDevice ?? Matrix.Identity;
-            Left = AnchoredLeft(ownerRight, work.Left, work.Right, toDip);
-        }
-
+        _lastWorkspaceBounds = bounds;
+        _lastScrollbarBounds = bar;
+        _lastSidebarVisible = sidebarVisible;
         _hasScreenPlacement = true;
     }
 
-    private Rect GetScrollbarBounds()
+    private Rect GetOwnerBounds(FrameworkElement? element)
     {
-        if (Owner is null || _galleryScrollbar is not { IsLoaded: true, IsVisible: true } bar ||
-            bar.ActualWidth <= 0 || bar.ActualHeight <= 0 || !bar.IsDescendantOf(Owner))
+        if (Owner is null || element is not { IsLoaded: true, IsVisible: true } ||
+            element.ActualWidth <= 0 || element.ActualHeight <= 0 || !element.IsDescendantOf(Owner))
             return Rect.Empty;
-        return bar.TransformToAncestor(Owner).TransformBounds(
-            new Rect(0, 0, bar.ActualWidth, bar.ActualHeight));
-    }
-
-    private double AnchoredLeft(double ownerRight, double workLeft, double workRight,
-        Matrix toDip)
-    {
-        var maxLeft = Math.Max(workLeft, workRight - Width);
-        var left = Math.Clamp(Math.Min(ownerRight, workRight) - Width - WindowRightGap,
-            workLeft, maxLeft);
-        var bounds = GetScrollbarBounds();
-        _lastScrollbarBounds = bounds;
-        if (bounds.IsEmpty || Owner is null) return left;
-
-        // A visible gallery scrollbar may be at the window edge or between
-        // the gallery and a right sidebar. Protect its actual screen bounds,
-        // not an assumed scrollbar width. Preserve vertical-only dragging.
-        var barLeft = toDip.Transform(Owner.PointToScreen(bounds.TopLeft)).X;
-        var barRight = toDip.Transform(Owner.PointToScreen(bounds.TopRight)).X;
-        if (left + Width <= barLeft - ScrollbarGap ||
-            left >= barRight + ScrollbarGap) return left;
-
-        var before = barLeft - Width - ScrollbarGap;
-        if (before >= workLeft) return Math.Min(before, maxLeft);
-        var after = barRight + ScrollbarGap;
-        if (after <= maxLeft) return after;
-        // A very narrow monitor may not fit the dialog on either side.
-        // In that case retain the existing on-screen placement constraint.
-        return Math.Clamp(before, workLeft, maxLeft);
+        return element.TransformToAncestor(Owner).TransformBounds(
+            new Rect(0, 0, element.ActualWidth, element.ActualHeight));
     }
 
     private void Owner_LayoutUpdated(object? sender, EventArgs e)
     {
-        // Sidebar toggles/divider changes can move the scrollbar without
-        // changing the outer window dimensions. Ignore unrelated layouts.
         if (_placingWindow || _verticalDragActive || _finished ||
             Owner?.WindowState == WindowState.Minimized) return;
-        if (!_lastScrollbarBounds.Equals(GetScrollbarBounds()))
+        if (!_lastWorkspaceBounds.Equals(GetOwnerBounds(_workspace)) ||
+            !_lastScrollbarBounds.Equals(GetOwnerBounds(_galleryScrollbar)) ||
+            _lastSidebarVisible != (_rightSidebar?.IsVisible == true))
             ScheduleOwnerReanchor();
     }
 

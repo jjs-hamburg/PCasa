@@ -27,8 +27,7 @@ internal static class LargestThumbnailMigrationTests
         var cache=new BrowseCacheRepository(db);
         if (cache.GetIndex(384).Count!=2)
             throw new Exception("Largest-thumbnail fixture did not import both previews.");
-        foreach (var name in new[]{"test.pack","small-first96.pack","small-first192.pack",
-                                  "small-second96.pack","small-second192.pack"})
+        foreach (var name in new[]{"test.pack","small-second96.pack","small-second192.pack"})
             File.WriteAllBytes(Path.Combine(pack,name),new byte[]{1});
 
         void Sql(string sql)
@@ -46,45 +45,35 @@ internal static class LargestThumbnailMigrationTests
             return Convert.ToInt64(command.ExecuteScalar());
         }
 
-        // Recreate the previous profile and a partially populated cache.
-        // Each old row points at a real local pack; the second image has no
-        // largest preview, so neither of its smaller fallbacks may be lost.
+        // Alpha.196 already removed obsolete rows for completed images.
+        // A missing active preview may still have usable fallback rows.
+        // Alpha.197 must not run a permanent migration or delete these.
         Sql($"""
-            UPDATE browse_cache_settings SET tiers_csv='96,192,384';
-            UPDATE browse_cache_tracking SET tiers_csv='96,192,384';
-            DELETE FROM preview_cache_migrations WHERE name='largest-browse-tier-v1';
             DELETE FROM catalog_migrations WHERE migration_key LIKE 'catalog-schema-ready-v%:%';
-            INSERT INTO gallery_projection_tiers(tier) VALUES(96),(192);
             INSERT INTO thumbnail_entries(image_id,tier,pack_file,byte_offset,byte_length,pixel_width,pixel_height,source_modified_utc_ticks)
-                SELECT image_id,96,CASE WHEN image_id={a} THEN 'small-first96.pack' ELSE 'small-second96.pack' END,
-                       0,1,32,24,source_modified_utc_ticks FROM thumbnail_entries WHERE tier=384;
+                SELECT image_id,96,'small-second96.pack',
+                       0,1,32,24,source_modified_utc_ticks FROM thumbnail_entries WHERE tier=384 AND image_id={b};
             INSERT INTO thumbnail_entries(image_id,tier,pack_file,byte_offset,byte_length,pixel_width,pixel_height,source_modified_utc_ticks)
-                SELECT image_id,192,CASE WHEN image_id={a} THEN 'small-first192.pack' ELSE 'small-second192.pack' END,
-                       0,1,32,24,source_modified_utc_ticks FROM thumbnail_entries WHERE tier=384;
+                SELECT image_id,192,'small-second192.pack',
+                       0,1,32,24,source_modified_utc_ticks FROM thumbnail_entries WHERE tier=384 AND image_id={b};
             DELETE FROM thumbnail_entries WHERE image_id={b} AND tier=384;
             """);
+        var before = Scalar("SELECT request_generation FROM cache_maintenance WHERE id=1;");
         db.Initialize();
         if (!profiles.Get().Tiers.SequenceEqual(new[]{384}) ||
             Scalar("SELECT COUNT(*) FROM gallery_projection_tiers;")!=1 ||
-            Scalar($"SELECT COUNT(*) FROM thumbnail_entries WHERE image_id={a} AND tier<>384;")!=0 ||
             Scalar($"SELECT COUNT(*) FROM thumbnail_entries WHERE image_id={b} AND tier<>384;")!=2 ||
-            Scalar("SELECT cleanup_pending FROM cache_maintenance WHERE id=1;")!=1)
-            throw new Exception("Largest-thumbnail migration retired the wrong cache rows.");
+            Scalar("SELECT COUNT(*) FROM preview_cache_migrations WHERE name='largest-browse-tier-v1';")!=0 ||
+            Scalar("SELECT request_generation FROM cache_maintenance WHERE id=1;")!=before)
+            throw new Exception("Retired Alpha.196 migration ran again.");
         var missing=cache.GetGalleryIndex(384).Single(entry=>entry.ImageId==b);
         if (cache.GetInactiveFallbacks(missing).Count!=2)
             throw new Exception("Incomplete largest preview lost its fallback.");
         if (catalog.GetImageId(first)!=a || catalog.GetImageId(second)!=b ||
             Scalar($"SELECT COUNT(*) FROM image_tags WHERE image_id IN ({a},{b}) AND keywords='MigrationTest';")!=2 ||
             File.ReadAllText(first)!="first" || File.ReadAllText(second)!="second" || media.Decodes!=2)
-            throw new Exception("Cache migration changed the source or catalog identity.");
-
+            throw new Exception("Initialization changed the source or catalog identity.");
         var cleanup=new CatalogRemovalService(db,root);
-        cleanup.RunPendingMaintenance();
-        if (File.Exists(Path.Combine(pack,"small-first96.pack")) ||
-            File.Exists(Path.Combine(pack,"small-first192.pack")) ||
-            !File.Exists(Path.Combine(pack,"small-second96.pack")) ||
-            !File.Exists(Path.Combine(pack,"small-second192.pack")))
-            throw new Exception("Existing maintenance removed the wrong packs.");
 
         File.WriteAllBytes(Path.Combine(pack,"replacement.pack"),new byte[]{2});
         using (var write=cache.CreateWriteSession())
@@ -102,6 +91,6 @@ internal static class LargestThumbnailMigrationTests
         db.Initialize();
         if (Scalar("SELECT request_generation FROM cache_maintenance WHERE id=1;")!=generation ||
             cache.GetIndex(384).Count!=2)
-            throw new Exception("One-time thumbnail migration repeated.");
+            throw new Exception("Initialization unexpectedly requested cache cleanup.");
     }
 }

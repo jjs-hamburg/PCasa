@@ -62,6 +62,12 @@ public static class RawImageSource
         int width, int height, CancellationToken token = default)
         => VipsImageSource.LoadDisplayThumbnail(renderedPath, originalPath, width, height, token);
 
+    public static Image LoadViewerThumbnail(string originalPath, int width, int height,
+        CancellationToken token = default)
+        => IsRawPath(originalPath)
+            ? VipsImageSource.LoadViewerThumbnail(originalPath, width, height, token)
+            : LoadDisplayThumbnail(Resolve(originalPath, token), originalPath, width, height, token);
+
     public static int GetRawOrientation(string path, CancellationToken token = default)
         => VipsImageSource.GetRawOrientation(path, token);
 

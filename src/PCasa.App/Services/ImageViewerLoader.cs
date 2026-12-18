@@ -17,9 +17,8 @@ public sealed class ImageViewerLoader
         var width = Math.Max(1, maxPixelWidth);
         var height = Math.Max(1, maxPixelHeight);
 
-        var displayPath = RawImageSource.Resolve(sourcePath, cancellationToken);
-        using var thumbnail = RawImageSource.LoadDisplayThumbnail(
-            displayPath, sourcePath, width, height, cancellationToken);
+        using var thumbnail = RawImageSource.LoadViewerThumbnail(
+            sourcePath, width, height, cancellationToken);
 
         cancellationToken.ThrowIfCancellationRequested();
 

@@ -23,9 +23,27 @@ public partial class MainWindow
         Path.GetExtension(path).ToLowerInvariant() is
             ".jpg" or ".jpeg" or ".tif" or ".tiff" or ".png";
 
+    private bool _infoDatesUpdating;
+    private const string InfoDateClipboardFormat = "PCasa.ExifDates.v1";
+
+    private bool CanEditInfoDates() =>
+        _sidebarMode == "Info" && _infoDatesPath is { } path &&
+        CanManuallyEditExifDates(path) && _infoDatesImageId is long id &&
+        _selectedImageIds.Count == 1 && _selectedImageIds.Contains(id);
+
+    private string DisplayInfoDate(string? value) =>
+        ExifDateMetadata.DisplayDate(value, UiLanguage.Current.Code);
+
     private void UpdateInfoDateEditor(long? imageId, string? path,
         string? filename, DateTime? sourceWriteUtc, ExifDateMetadata.Fields? dates)
     {
+        // Refreshes of the same selected image must not destroy a draft
+        // or silently change its source revision before explicit saving.
+        if (imageId is not null && imageId == _infoDatesImageId &&
+            string.Equals(path, _infoDatesPath, StringComparison.OrdinalIgnoreCase) &&
+            (_infoDatesEditing || _infoDatesSaving))
+            return;
+
         _infoDatesImageId = imageId;
         _infoDatesPath = path;
         _infoDatesFilename = filename;
@@ -34,58 +52,97 @@ public partial class MainWindow
         InfoDatesPanel.Visibility = _sidebarMode == "Info" &&
             imageId is not null && path is not null
             ? Visibility.Visible : Visibility.Collapsed;
-        InfoDateOriginal.Text =
-            ExifDateMetadata.DisplayDate(_infoDatesOriginal.DateTimeOriginal,UiLanguage.Current.Code);
-        InfoDateCreated.Text =
-            ExifDateMetadata.DisplayDate(_infoDatesOriginal.CreateDate,UiLanguage.Current.Code);
-        InfoDateModified.Text =
-            ExifDateMetadata.DisplayDate(_infoDatesOriginal.ModifyDate,UiLanguage.Current.Code);
-        SetInfoDateEditing(false);
-        InfoDatesEdit.Visibility = path is not null && CanManuallyEditExifDates(path) &&
-            imageId is long id && _selectedImageIds.Count == 1 &&
-            _selectedImageIds.Contains(id)
-            ? Visibility.Visible : Visibility.Collapsed;
+        ShowInfoDateValues(_infoDatesOriginal);
     }
 
-    private void SetInfoDateEditing(bool value)
+    private void ShowInfoDateValues(ExifDateMetadata.Fields values)
     {
-        _infoDatesEditing = value;
-        InfoDateOriginal.IsReadOnly = !value;
-        InfoDateCreated.IsReadOnly = !value;
-        InfoDateModified.IsReadOnly = !value;
-        InfoDatesActions.Visibility = value
-            ? Visibility.Visible : Visibility.Collapsed;
-        var videoFromName = !value && _infoDatesPath is { } videoPath &&
+        _infoDatesUpdating = true;
+        try
+        {
+            InfoDateOriginal.Text = DisplayInfoDate(values.DateTimeOriginal);
+            InfoDateCreated.Text = DisplayInfoDate(values.CreateDate);
+            InfoDateModified.Text = DisplayInfoDate(values.ModifyDate);
+        }
+        finally { _infoDatesUpdating = false; }
+        RefreshInfoDateControls();
+    }
+
+    private void RefreshInfoDateControls()
+    {
+        if (_infoDatesUpdating || InfoDatesActions is null || InfoDatesSave is null ||
+            InfoDatesCancel is null || InfoDatesCopy is null || InfoDatesPaste is null) return;
+        var editable = CanEditInfoDates();
+        _infoDatesEditing = editable &&
+            (InfoDateOriginal.Text != DisplayInfoDate(_infoDatesOriginal.DateTimeOriginal) ||
+             InfoDateCreated.Text != DisplayInfoDate(_infoDatesOriginal.CreateDate) ||
+             InfoDateModified.Text != DisplayInfoDate(_infoDatesOriginal.ModifyDate));
+        InfoDateOriginal.IsReadOnly = InfoDateCreated.IsReadOnly =
+            InfoDateModified.IsReadOnly = !editable || _infoDatesSaving;
+        InfoDatesActions.Visibility = _infoDatesEditing ? Visibility.Visible : Visibility.Collapsed;
+        var videoFromName = _infoDatesPath is { } videoPath &&
             FilenameCaptureDateWriter.IsMp4(videoPath) && _infoDatesImageId is long videoId &&
             _selectedImageIds.Count == 1 && _selectedImageIds.Contains(videoId);
-        InfoDateFromName.Visibility = value || videoFromName
+        InfoDateFromName.Visibility = editable || videoFromName
             ? Visibility.Visible : Visibility.Collapsed;
-        InfoDatesEdit.Visibility = !value && _infoDatesPath is { } path &&
-            _infoDatesImageId is long id && _selectedImageIds.Count == 1 &&
-            _selectedImageIds.Contains(id) && CanManuallyEditExifDates(path)
-            ? Visibility.Visible : Visibility.Collapsed;
+        InfoDateFromName.IsEnabled = !_infoDatesSaving;
+        InfoDatesCopy.IsEnabled = _infoDatesImageId is not null && !_infoDatesSaving;
+        InfoDatesPaste.IsEnabled = editable && !_infoDatesSaving;
+        InfoDatesSave.IsEnabled = InfoDatesCancel.IsEnabled = !_infoDatesSaving;
     }
 
-    private void InfoDatesEdit_Click(object sender, RoutedEventArgs e)
+    private void InfoDates_TextChanged(object sender, System.Windows.Controls.TextChangedEventArgs e)
+        => RefreshInfoDateControls();
+
+    private ExifDateMetadata.Fields ReadInfoDateValues() => new(
+        ExifDateMetadata.ParseEditableDate(InfoDateOriginal.Text),
+        ExifDateMetadata.ParseEditableDate(InfoDateCreated.Text),
+        ExifDateMetadata.ParseEditableDate(InfoDateModified.Text));
+
+    private void InfoDatesCopy_Click(object sender, RoutedEventArgs e)
     {
-        if (_infoDatesSaving || _infoDatesImageId is null ||
-            _infoDatesPath is not { } path || !CanManuallyEditExifDates(path) ||
-            _selectedImageIds.Count != 1 ||
-            !_selectedImageIds.Contains(_infoDatesImageId.Value))
-            return;
-        SetInfoDateEditing(true);
+        if (_sidebarMode != "Info" || _infoDatesImageId is null || _infoDatesSaving) return;
+        try
+        {
+            var values = ReadInfoDateValues();
+            var data = new System.Windows.DataObject();
+            data.SetData(InfoDateClipboardFormat, JsonSerializer.Serialize(values));
+            data.SetText(string.Join(Environment.NewLine, InfoDateOriginal.Text,
+                InfoDateCreated.Text, InfoDateModified.Text));
+            Clipboard.SetDataObject(data, true);
+        }
+        catch (FormatException ex)
+        {
+            MessageBox.Show(this, UiLanguage.T(ex.Message), UiLanguage.T("Bildinformationen"),
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        catch (System.Runtime.InteropServices.ExternalException ex)
+        { PCasaDiagnostics.Write("ImageInfo.ExifDates.Copy", ex); }
+    }
+
+    private void InfoDatesPaste_Click(object sender, RoutedEventArgs e)
+    {
+        if (!CanEditInfoDates() || _infoDatesSaving) return;
+        try
+        {
+            if (Clipboard.GetData(InfoDateClipboardFormat) is not string json) return;
+            var values = JsonSerializer.Deserialize<ExifDateMetadata.Fields>(json);
+            if (values is not null) ShowInfoDateValues(values);
+        }
+        catch (Exception ex) when (ex is JsonException or System.Runtime.InteropServices.ExternalException)
+        { PCasaDiagnostics.Write("ImageInfo.ExifDates.Paste", ex); }
     }
 
     private void InfoDateFromFilename_Click(object sender, RoutedEventArgs e)
     {
-        if (!_infoDatesEditing && _infoDatesPath is { } videoPath &&
+        if (_infoDatesPath is { } videoPath &&
             FilenameCaptureDateWriter.IsMp4(videoPath) && _infoDatesImageId is long videoId &&
             _selectedImageIds.Count == 1 && _selectedImageIds.Contains(videoId))
         {
             _ = EditCaptureDatesFromNamesAsync([videoId]);
             return;
         }
-        if (!_infoDatesEditing || _infoDatesFilename is null) return;
+        if (!CanEditInfoDates() || _infoDatesSaving || _infoDatesFilename is null) return;
         var found = PhotoDateFromFilename.Recognize(_infoDatesFilename);
         if (found is null)
         {
@@ -114,13 +171,7 @@ public partial class MainWindow
     private void InfoDatesCancel_Click(object sender, RoutedEventArgs e)
     {
         if (_infoDatesSaving) return;
-        InfoDateOriginal.Text = ExifDateMetadata.DisplayDate(
-            _infoDatesOriginal.DateTimeOriginal,UiLanguage.Current.Code);
-        InfoDateCreated.Text = ExifDateMetadata.DisplayDate(
-            _infoDatesOriginal.CreateDate,UiLanguage.Current.Code);
-        InfoDateModified.Text = ExifDateMetadata.DisplayDate(
-            _infoDatesOriginal.ModifyDate,UiLanguage.Current.Code);
-        SetInfoDateEditing(false);
+        ShowInfoDateValues(_infoDatesOriginal);
     }
 
     private bool _infoDateAdmissionPending;
@@ -138,10 +189,7 @@ public partial class MainWindow
         ExifDateMetadata.Fields newValues;
         try
         {
-            newValues = new ExifDateMetadata.Fields(
-                ExifDateMetadata.ParseEditableDate(InfoDateOriginal.Text),
-                ExifDateMetadata.ParseEditableDate(InfoDateCreated.Text),
-                ExifDateMetadata.ParseEditableDate(InfoDateModified.Text));
+            newValues = ReadInfoDateValues();
         }
         catch (FormatException ex)
         {
@@ -153,14 +201,13 @@ public partial class MainWindow
 
         if (newValues == _infoDatesOriginal)
         {
-            SetInfoDateEditing(false);
+            ShowInfoDateValues(_infoDatesOriginal);
             return;
         }
         var key = "info:exif-dates:" + Guid.NewGuid().ToString("N");
         var request = new ExplicitExifDateRecipe(imageId, path, stamp, newValues);
         _infoDatesSaving = true;
-        InfoDatesSave.IsEnabled = false;
-        InfoDatesCancel.IsEnabled = false;
+        RefreshInfoDateControls();
         BeginVisibleManualOperation(key, UiLanguage.T("EXIF-Datumsfelder speichern"), 1);
         try
         {
@@ -170,7 +217,6 @@ public partial class MainWindow
             {
                 task=await _scheduler.AdmitDurableRecipeAsync(key,"explicit-exif-dates-v1",
                     JsonSerializer.Serialize(request),SchedulerPriority.ManualAction);
-                SetInfoDateEditing(false);
             }
             finally
             {
@@ -184,7 +230,11 @@ public partial class MainWindow
             await task;
             if (_shutdownStarted || Dispatcher.HasShutdownStarted) return;
             _viewerOriginalCache.Remove(imageId);
-            SetInfoDateEditing(false);
+            if (_infoDatesImageId == imageId)
+            {
+                _infoDatesEditing = false;
+                UpdateInfoDateEditor(null, null, null, null, null);
+            }
             await UpdateSidebarContentAsync();
             await RefreshBrowseGalleryAsync(forceIndexReload: true,
                 warmViewport: false);
@@ -203,8 +253,7 @@ public partial class MainWindow
         {
             EndVisibleManualOperation(key);
             _infoDatesSaving = false;
-            InfoDatesSave.IsEnabled = true;
-            InfoDatesCancel.IsEnabled = true;
+            RefreshInfoDateControls();
         }
     }
 

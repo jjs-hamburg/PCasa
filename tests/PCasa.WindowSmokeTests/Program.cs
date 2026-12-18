@@ -109,6 +109,24 @@ internal static class Program
         SynchronizationContext.SetSynchronizationContext(
             new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
 
+        if (args.Length == 2 && args[0] == "--raw-viewer-smoke")
+        {
+            var path = args[1];
+            var hash = System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(path));
+            // The older catalog only knows IFD0 (the 160x120 preview).
+            var info = new PhotoViewerImageInfo(1, path, Path.GetFileName(path), 160, 120);
+            var decoded = PhotoViewerImageLoader.Load(info, 160, CancellationToken.None);
+            if (decoded.PixelWidth < 780 || decoded.PixelHeight < 580)
+                throw new Exception($"RAW viewer returned the reduced IFD: {decoded.PixelWidth}x{decoded.PixelHeight}.");
+            using var scaled = RawImageSource.LoadViewerThumbnail(path, 320, 320, CancellationToken.None);
+            if (Math.Abs(scaled.Width - 320) > 1 || scaled.Height < 230 || scaled.Height > 250)
+                throw new Exception($"RAW RGB output was not correctly downscaled: {scaled.Width}x{scaled.Height}.");
+            if (!hash.AsSpan().SequenceEqual(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(path))))
+                throw new Exception("RAW viewer modified the source.");
+            Console.WriteLine("PASS: RAW viewer resolves actual sensor pixels despite stale catalog dimensions.");
+            return 0;
+        }
+
         if (args.Length == 2 &&
             string.Equals(args[0], "--chromium-credits", StringComparison.OrdinalIgnoreCase))
             return ChromiumCreditsFlow.Run(args[1]);
@@ -4153,9 +4171,12 @@ internal static class Program
                 // dialog even when the owner window itself does not resize.
                 var progressInfoColumn = (ColumnDefinition)window.FindName("InfoSidebarColumn");
                 var originalInfoWidth = progressInfoColumn.Width;
+                var progressSidebar = (FrameworkElement)window.FindName("InfoSidebarPanel");
+                var originalSidebarVisibility = progressSidebar.Visibility;
                 try
                 {
-                    progressInfoColumn.Width = new GridLength(progressInfoColumn.ActualWidth + 120);
+                    progressSidebar.Visibility = Visibility.Visible;
+                    progressInfoColumn.Width = new GridLength(420);
                     Flush(window);
                     Flush(progressWindow);
                     ProgressPlacementContract.Check(window, progressWindow);
@@ -4163,6 +4184,7 @@ internal static class Program
                 finally
                 {
                     progressInfoColumn.Width = originalInfoWidth;
+                    progressSidebar.Visibility = originalSidebarVisibility;
                     Flush(window);
                     Flush(progressWindow);
                 }
@@ -4187,6 +4209,10 @@ internal static class Program
                     ?? throw new Exception("Vertical-only drag implementation missing.");
                 dragTop.SetValue(progressWindow, originalTop);
                 dragY.SetValue(progressWindow, 100.0);
+                applyDrag.Invoke(progressWindow, [10000.0]);
+                ProgressPlacementContract.Check(window, progressWindow);
+                applyDrag.Invoke(progressWindow, [-10000.0]);
+                ProgressPlacementContract.Check(window, progressWindow);
                 applyDrag.Invoke(progressWindow, [124.0]);
                 Flush(progressWindow);
                 if (Math.Abs(progressWindow.Top - (originalTop + 24)) > 1 ||

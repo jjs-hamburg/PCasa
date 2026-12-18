@@ -384,6 +384,16 @@ public partial class MainWindow
             _viewerImageInfo = info with { Width = info.Height, Height = info.Width };
             ApplyViewerImageLayout();
         }
+        // A full RAW decode can correct an old catalog that only knew the
+        // reduced TIFF preview. Keep this local to the viewer; no rescan.
+        var rawDimensionsCorrected = false;
+        if (_viewerHasOriginal && bitmap is { PixelWidth: > 0, PixelHeight: > 0 } &&
+            _viewerImageInfo is { } rawInfo && RawImageSource.IsRawPath(rawInfo.LocalPath) &&
+            Math.Max(bitmap.PixelWidth, bitmap.PixelHeight) > Math.Max(rawInfo.Width, rawInfo.Height))
+        {
+            _viewerImageInfo = rawInfo with { Width = bitmap.PixelWidth, Height = bitmap.PixelHeight };
+            rawDimensionsCorrected = true;
+        }
         PhotoViewerImage.Source = bitmap;
         if (_viewerFullscreenImage is not null)
             _viewerFullscreenImage.Source = bitmap;
@@ -393,8 +403,8 @@ public partial class MainWindow
         if (bitmap is { PixelWidth: > 0, PixelHeight: > 0 } &&
             _photoEditSession is null &&
             _viewerImageInfo is { Width: > 0, Height: > 0 } current &&
-            ViewerImageGeometry.NeedsAspectCorrection(current.Width,
-                current.Height, bitmap.PixelWidth, bitmap.PixelHeight))
+            (rawDimensionsCorrected || ViewerImageGeometry.NeedsAspectCorrection(current.Width,
+                current.Height, bitmap.PixelWidth, bitmap.PixelHeight)))
             ApplyViewerImageLayout();
         UpdateViewerHistogram(bitmap);
         UpdateViewerNavigator();
@@ -493,7 +503,9 @@ public partial class MainWindow
                 _externalEditReview is not { PreviewReady: true, ResultPath: not null })
             {
                 _viewerHasOriginal = true;
-                CacheViewerOriginal(imageId, requiredSize, bitmap);
+                CacheViewerOriginal(imageId, RawImageSource.IsRawPath(info.LocalPath)
+                    ? Math.Max(requiredSize, Math.Max(bitmap.PixelWidth, bitmap.PixelHeight))
+                    : requiredSize, bitmap);
                 if (_photoEditSession?.ImageId != imageId)
                     SetViewerBitmap(bitmap);
                 SetViewerQualityMessage(null);
@@ -548,7 +560,9 @@ public partial class MainWindow
             var verified=await _foregroundReadService.ReadViewerAsync(info.LocalPath,
                 ct=>PhotoViewerImageLoader.LoadVerified(info,size,ct),token);
             if(IsCurrentViewerRequest(version,token)&&info.ContentFingerprint.AsSpan().SequenceEqual(verified.Hash))
-                CacheViewerOriginal(entry.ImageId,size,verified.Bitmap);
+                CacheViewerOriginal(entry.ImageId, RawImageSource.IsRawPath(info.LocalPath)
+                    ? Math.Max(size, Math.Max(verified.Bitmap.PixelWidth, verified.Bitmap.PixelHeight))
+                    : size, verified.Bitmap);
         }
         catch(OperationCanceledException){}
         catch(Exception ex){PCasaDiagnostics.Write("Viewer.Prefetch",ex);}

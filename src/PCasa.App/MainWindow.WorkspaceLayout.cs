@@ -13,6 +13,7 @@ public partial class MainWindow
     private bool _gpsExpanded;
     private bool _gpsFullscreen;
     private bool _workspaceLayoutReady;
+    private const double NormalRightSidebarMinWidth = 420;
 
     private static double WorkspaceFraction(double value, double fallback,
         double minimum, double maximum)
@@ -100,11 +101,47 @@ public partial class MainWindow
             width=Math.Max(170,(total-5)*fallbackFraction);
             StoreLeftWidth(_viewerOpen,width);
         }
-        // Keep the requested width for future restores even if a temporarily
-        // tiny window cannot fit it. Right-panel visibility never affects it.
+        // Preserve the requested width even when a smaller window temporarily
+        // needs to reserve room for the gallery and the normal right sidebar.
+        var reserved = _sidebarMode is not null &&
+            !(_sidebarMode == "GPS" && (_gpsExpanded || _gpsFullscreen))
+            ? 250 + NormalRightSidebarMinWidth : 250;
         var max=BrowseWorkspaceGrid.ActualWidth>0
-            ? Math.Max(170,BrowseWorkspaceGrid.ActualWidth-250):width;
+            ? Math.Max(170,BrowseWorkspaceGrid.ActualWidth-reserved):width;
         FolderSidebarColumn.Width=new GridLength(Math.Min(width,max));
+    }
+
+    private double PreferredNormalRightWidth()
+    {
+        if (_appearance.RightSidebarWidth is double saved &&
+            double.IsFinite(saved) && saved >= NormalRightSidebarMinWidth)
+            return saved;
+
+        // Convert the previous saved drag proportion once, after WPF has
+        // measured the workspace. An untouched profile starts at the minimum.
+        var total = BrowseWorkspaceGrid.ActualWidth;
+        var width = NormalRightSidebarMinWidth;
+        if (_appearance.SidebarFraction is double legacy && double.IsFinite(legacy))
+        {
+            if (total <= 0) return width;
+            var dividers = FolderSidebarPanel.Visibility == Visibility.Visible ? 10 : 5;
+            width = Math.Max(width, (total - dividers) *
+                WorkspaceFraction(legacy, 0.25, 0.01, 0.48));
+        }
+        _appearance.RightSidebarWidth = width;
+        return width;
+    }
+
+    private void ApplyFixedRightWidth(bool showFolder)
+    {
+        var preferred = PreferredNormalRightWidth();
+        var total = BrowseWorkspaceGrid.ActualWidth;
+        var left = showFolder ? (FolderSidebarColumn.Width.IsAbsolute
+            ? FolderSidebarColumn.Width.Value : FolderSidebarColumn.ActualWidth) + 5 : 0;
+        var max = total > 0
+            ? Math.Max(NormalRightSidebarMinWidth, total - left - 5 - 240)
+            : preferred;
+        InfoSidebarColumn.Width = new GridLength(Math.Min(preferred, max));
     }
 
     private void ApplyWorkspaceLayout()
@@ -129,13 +166,10 @@ public partial class MainWindow
                 ? WorkspaceFraction(_appearance.ViewerEditingSidebarFraction, 0.22, 0.12, 0.42)
                 : WorkspaceFraction(_appearance.FolderSidebarFraction, 0.22, 0.12, 0.42)
             : 0;
-        var sidebarFraction = sidebarOpen
-            ? expanded
-                ? WorkspaceFraction(_appearance.ExpandedGpsFraction, 0.55, 0.30, 0.78)
-                : WorkspaceFraction(_appearance.SidebarFraction ?? 0.25, 0.25, 0.01, 0.48)
+        // Only expanded GPS retains an independent proportional width.
+        var sidebarFraction = expanded
+            ? WorkspaceFraction(_appearance.ExpandedGpsFraction, 0.55, 0.30, 0.78)
             : 0;
-        // Keep a usable gallery even after a user drags both dividers.
-        sidebarFraction = Math.Min(sidebarFraction, 0.78 - folderFraction);
         var galleryFraction = 1 - folderFraction - sidebarFraction;
 
         ApplyFixedLeftWidth(showFolder,folderFraction);
@@ -146,12 +180,13 @@ public partial class MainWindow
 
         GalleryWorkspaceColumn.MinWidth = 240;
         GalleryWorkspaceColumn.Width = new GridLength(galleryFraction, GridUnitType.Star);
-        InfoSidebarColumn.MinWidth = gps ? 420 : sidebarOpen ? 170 : 0;
-        InfoSidebarColumn.Width = sidebarOpen
-            ? !expanded && !fullscreen && _appearance.SidebarFraction is null
-                ? new GridLength(InfoSidebarColumn.MinWidth)
-                : new GridLength(sidebarFraction, GridUnitType.Star)
-            : new GridLength(0);
+        InfoSidebarColumn.MinWidth = sidebarOpen ? NormalRightSidebarMinWidth : 0;
+        if (!sidebarOpen)
+            InfoSidebarColumn.Width = new GridLength(0);
+        else if (expanded)
+            InfoSidebarColumn.Width = new GridLength(sidebarFraction, GridUnitType.Star);
+        else
+            ApplyFixedRightWidth(showFolder);
         InfoSidebarDividerColumn.Width =
             new GridLength(sidebarOpen && !fullscreen ? 5 : 0);
         InfoSidebarSplitter.Visibility = sidebarOpen && !fullscreen
@@ -171,10 +206,7 @@ public partial class MainWindow
         // captions stay visible; the map alone uses the expanded area.
         if (gps && (expanded || fullscreen))
         {
-            var fallback = _appearance.SidebarFraction is double savedFraction
-                ? Math.Max(400, BrowseWorkspaceGrid.ActualWidth *
-                    WorkspaceFraction(savedFraction, 0.25, 0.01, 0.48) - 20)
-                : 400;
+            var fallback = Math.Max(400, PreferredNormalRightWidth() - 20);
             GpsControlsFrame.Width = _gpsNormalControlWidth >= 360
                 ? _gpsNormalControlWidth : fallback;
             InfoSidebarHeader.Width = _gpsNormalHeaderWidth >= 350
@@ -279,6 +311,9 @@ public partial class MainWindow
                 : WorkspaceFraction(_appearance.FolderSidebarFraction,0.22,0.12,0.42);
             ApplyFixedLeftWidth(true,fraction);
         }
+        if (_workspaceLayoutReady && _sidebarMode is not null &&
+            !(_sidebarMode == "GPS" && _gpsExpanded))
+            ApplyFixedRightWidth(FolderSidebarPanel.Visibility == Visibility.Visible);
         UpdateSearchFolderToolbarWidth();
         if (_gpsFullscreen && _sidebarMode == "GPS")
             UpdateGpsPhotoOverlayPlacement();
@@ -352,6 +387,8 @@ public partial class MainWindow
                     _appearance.ViewerEditingSidebarFraction = widthFraction;
                 else
                     _appearance.FolderSidebarFraction = widthFraction;
+                if (_sidebarMode is not null && !(_sidebarMode == "GPS" && _gpsExpanded))
+                    ApplyFixedRightWidth(true);
             }
             if (ReferenceEquals(sender,InfoSidebarSplitter)&&_sidebarMode is not null)
             {
@@ -359,7 +396,8 @@ public partial class MainWindow
                 if (_sidebarMode == "GPS" && _gpsExpanded)
                     _appearance.ExpandedGpsFraction = Math.Clamp(widthFraction, 0.30, 0.78);
                 else
-                    _appearance.SidebarFraction = Math.Clamp(widthFraction, 0.01, 0.48);
+                    _appearance.RightSidebarWidth = Math.Max(NormalRightSidebarMinWidth,
+                        InfoSidebarColumn.ActualWidth);
             }
             SaveAppearance();
         }

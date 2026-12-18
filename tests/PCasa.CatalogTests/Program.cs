@@ -11352,6 +11352,19 @@ internal static class Program
             !tags.SearchImageIds("Jan; Schäfer").SetEquals(new[] { ids[2] }) ||
             !tags.SearchImageIds("ummer Tr").SetEquals(new[] { ids[0],ids[1] }))
             throw new Exception("Literal tag substring search lost matches or accepted unrelated words.");
+        tags.ChangeKeywords(ids[0], "Jürgen Schäfer", remove: false);
+        tags.ChangeKeywords(ids[1], "Jens-Jürgen Schäfer", remove: false);
+        tags.ChangeKeywords(ids[2], "Jürgen Schäfer", remove: false);
+        tags.ChangeKeywords(ids[2], "Jens-Jürgen Schäfer", remove: false);
+        if (!tags.SearchImageIds("Jürgen Schäfer").SetEquals(new[] { ids[0],ids[1],ids[2] }) ||
+            !tags.SearchImageIds("\"Jürgen Schäfer\"").SetEquals(new[] { ids[0],ids[2] }) ||
+            !tags.SearchImageIds("\"JENS-JÜRGEN SCHÄFER\"").SetEquals(new[] { ids[1],ids[2] }) ||
+            !tags.SearchImageIds("\"Jürgen Schäfer\"; Summer").SetEquals(new[] { ids[0] }) ||
+            !tags.SearchImageIds("\"Jürgen Schäfer\", \"Jens-Jürgen Schäfer\"").SetEquals(new[] { ids[2] }) ||
+            !tags.SearchImageIds("\"Jürgen Schäfer\", \"JÜRGEN SCHÄFER\"").SetEquals(new[] { ids[0],ids[2] }) ||
+            tags.SearchImageIds("\"Jürgen Schäfer").Count != 0 ||
+            tags.SearchImageIds("\"Jürgen Schäfer\" extra").Count != 0)
+            throw new Exception("Quoted tag search did not preserve complete keyword identity.");
         using var canceled = new CancellationTokenSource();
         canceled.Cancel();
         try
