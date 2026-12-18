@@ -17,6 +17,7 @@ relicense those components.
 | Vortice.Mathematics 2.1.0 | MIT; separate core math dependency | https://github.com/amerkoleci/Vortice.Mathematics |
 | SharpGen.Runtime and SharpGen.Runtime.COM 2.4.2-beta | MIT; transitive COM bindings dependencies; copyright Alexandre Mutel, Jeremy Koritzinsky, Amer Koleci and contributors | https://github.com/SharpGenTools/SharpGenTools |
 | libvips Windows dynamic web distribution 8.18.7 | LGPL-3.0-or-later for libvips; 38 separate native DLLs with individual licenses | https://github.com/libvips/build-win64-mxe/releases/tag/v8.18.7 |
+| LibRaw 0.22.3 | LGPL-2.1; replaceable Windows DLL built from pinned unmodified source; corresponding archive, LGPL text, PCasa bridge source and build instructions in `Licenses/Native/libraw-0.22.3/` | https://www.libraw.org/download |
 | MapLibre GL JS 5.9.0 | BSD-3-Clause; detailed attributions in `Licenses/MapLibre-LICENSE.txt` | https://github.com/maplibre/maplibre-gl-js |
 | Readex Pro (static 400/600/700 instances) | SIL OFL 1.1; bundled original copyright and license in `Licenses/ReadexPro-OFL.txt` | https://github.com/google/fonts/tree/main/ofl/readexpro |
 | ExifTool 13.59 | ExifTool's GPL/Artistic dual-licensing; Windows binary includes Perl and its additional third-party terms | https://exiftool.org/ |

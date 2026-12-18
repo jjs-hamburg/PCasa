@@ -70,7 +70,8 @@ public partial class MainWindow
 
     private void RefreshInfoDateControls()
     {
-        if (_infoDatesUpdating || InfoDatesActions is null) return;
+        if (_infoDatesUpdating || InfoDatesActions is null || InfoDatesSave is null ||
+            InfoDatesCancel is null || InfoDatesCopy is null || InfoDatesPaste is null) return;
         var editable = CanEditInfoDates();
         _infoDatesEditing = editable &&
             (InfoDateOriginal.Text != DisplayInfoDate(_infoDatesOriginal.DateTimeOriginal) ||

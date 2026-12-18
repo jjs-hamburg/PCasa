@@ -22,6 +22,9 @@ on:
       - 'tools/Test-PCasaReleaseVersion.ps1'
       - 'tools/Build-PCasaInstaller.ps1'
       - 'tools/prepare-dynamic-libvips.ps1'
+      - 'tools/Package-PCasaRawDecoder.ps1'
+      - 'tools/generate-raw-viewer-fixture.py'
+      - 'src/PCasa.App/Native/RawDecode.cpp'
       - 'tools/audit-exiftool-perl-native.ps1'
       - '.github/scripts/install-exiftool.ps1'
       - '.github/scripts/install-maplibre.ps1'
@@ -73,6 +76,10 @@ jobs:
           if ($actual -ne '4d3a83e136eb6f63fa8f4062e8343f87bfdc65afaab2eb30175d9ac844b88555') {
             throw 'Old static native DLL remains in published PCasa'
           }
+      - name: Build and verify pinned LibRaw viewer decoder
+        shell: pwsh
+        run: ./tools/Package-PCasaRawDecoder.ps1 -PublishDir publish/PCasa
+
       - name: Package verified OpenVINO CPU runtime and Intel face models
         shell: pwsh
         run: ./tools/Package-PCasaFaceRuntime.ps1 -PublishDir publish/PCasa

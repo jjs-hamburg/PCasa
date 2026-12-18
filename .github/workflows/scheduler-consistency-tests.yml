@@ -227,6 +227,10 @@ jobs:
       - name: Supply hash-pinned dynamic libvips DLLs for actual release
         shell: pwsh
         run: ./tools/prepare-dynamic-libvips.ps1 -PublishDir publish/PCasa -EvidenceDir license-audit/dynamic-libvips
+      - name: Build and verify pinned LibRaw viewer decoder
+        shell: pwsh
+        run: ./tools/Package-PCasaRawDecoder.ps1 -PublishDir publish/PCasa
+
       - name: Package verified OpenVINO CPU runtime and Intel face models
         shell: pwsh
         run: ./tools/Package-PCasaFaceRuntime.ps1 -PublishDir publish/PCasa
