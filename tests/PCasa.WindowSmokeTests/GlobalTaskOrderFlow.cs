@@ -257,6 +257,7 @@ internal static class GlobalTaskOrderFlow
                 group["c"].PriorityOverride!=SchedulerPriority.ManualAction||
                 group["d"].PriorityOverride!=SchedulerPriority.ManualAction)
                 throw new Exception("Multi-task order lost relative ordering or priority.");
+            AssertBackupTaskIsVisibleAndCancelable(scheduler, manager, grid, root);
             AssertDefaultP0AndBackgroundSafety(root);
             AssertNewImageScanPrecedesGpsWrite(root);
             AssertOwnedMetadataChangeStaysInItsPackage(root);
@@ -293,6 +294,48 @@ internal static class GlobalTaskOrderFlow
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
         }
+    }
+
+    private static void AssertBackupTaskIsVisibleAndCancelable(
+        PCasaScheduler scheduler, PCasa.App.TaskManagerWindow manager, DataGrid grid, string root)
+    {
+        const string key = "database:backup:taskmanager-test";
+        var destination = Path.Combine(root, "backup.pcasa.zip");
+        var admitted = scheduler.AdmitDatabaseBackupAsync(key, destination, async token =>
+        {
+            scheduler.ReportProgress(key, "Sicherungsarchiv prüfen", 2, 4, destination);
+            await Task.Delay(Timeout.Infinite, token);
+        });
+        AwaitWithPump(() => admitted.IsCompleted, "Backup task was not admitted.");
+        var execution = admitted.GetAwaiter().GetResult();
+        try
+        {
+            AwaitWithPump(() => grid.Items.Cast<object>().Any(item =>
+                RowKey(item) == key && item is SchedulerTaskViewItem { Status: "Läuft" }),
+                "Active backup missing from the actual Taskmanager.");
+            var row = grid.Items.Cast<SchedulerTaskViewItem>().Single(item => item.Key == key);
+            if (row.Title != "Datenbanksicherung" || row.Directory != destination ||
+                !row.Deletable || row.WorkKind != SchedulerWorkKind.DatabaseBackup)
+                throw new Exception("Taskmanager backup has incorrect title, location or cancellation capability.");
+            if (!manager.FontFamily.Source.Contains("Segoe UI Light", StringComparison.Ordinal))
+                throw new Exception("Detached Taskmanager did not receive the common light font.");
+            // Invoke the real row deletion route after the confirmation
+            // boundary, not a second backup-specific cancellation mechanism.
+            var delete = typeof(PCasa.App.TaskManagerWindow).GetMethod("DeleteSelectedRowAsync",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+                ?? throw new Exception("Taskmanager deletion route missing.");
+            var confirmedDelete = (Task<bool>)delete.Invoke(manager, new object[] { row })!;
+            AwaitWithPump(() => confirmedDelete.IsCompleted && execution.IsCompleted,
+                "Deleting a backup row did not settle the real worker.");
+            if (!confirmedDelete.GetAwaiter().GetResult() || !execution.IsCanceled)
+                throw new Exception("Taskmanager did not cancel its backup worker.");
+        }
+        finally
+        {
+            if (!execution.IsCompleted)
+                scheduler.CancelActiveTaskAsync(key).GetAwaiter().GetResult();
+        }
+        Console.WriteLine("PASS: Database backup has one live Taskmanager row and is cancelable.");
     }
 
     // Exercise ORIGINAL scheduler behavior on an isolated new instance.

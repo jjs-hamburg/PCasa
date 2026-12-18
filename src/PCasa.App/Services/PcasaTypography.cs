@@ -18,7 +18,17 @@ internal static class PcasaTypography
 
     internal static void Apply(object sender, RoutedEventArgs e)
     {
-        if (sender is Control control && ReferenceEquals(sender, e.Source))
-            control.SetCurrentValue(Control.FontFamilyProperty, Family);
+        if (!ReferenceEquals(sender, e.Source) || sender is not FrameworkElement element)
+            return;
+        var property = sender is TextBlock ? TextBlock.FontFamilyProperty : Control.FontFamilyProperty;
+        // Keep explicitly assigned symbol families and bindings. Most
+        // controls inherit the already-applied family without any write.
+        var current = element.GetValue(property) as FontFamily;
+        if (current?.Source == Family.Source ||
+            current?.Source is "Segoe UI Symbol" or "Cambria Math" or "Segoe Fluent Icons" or "Segoe MDL2 Assets")
+            return;
+        if (DependencyPropertyHelper.GetValueSource(element, property).BaseValueSource == BaseValueSource.Local)
+            return;
+        element.SetCurrentValue(property, Family);
     }
 }

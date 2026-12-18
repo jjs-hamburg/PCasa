@@ -19,10 +19,9 @@ public partial class MainWindow
         dialog.ShowDialog();
     }
 
-    private bool StartDatabaseBackup(string destination)
+    private bool StartDatabaseBackup(string destination, DatabaseMaintenance.SettingsSelection settings)
     {
-        if (_shutdownStarted || _databaseMaintenancePending ||
-            _scheduler.HasSessionWrites) return false;
+        if (_shutdownStarted || _databaseMaintenancePending) return false;
         if (_databaseBackupTask is { IsCompleted: false })
         {
             PcasaDialog.Show(this, UiLanguage.T("Eine Datenbanksicherung läuft bereits."),
@@ -43,7 +42,7 @@ public partial class MainWindow
         {
             // Admission and execution belong to the same scheduler identity.
             // The backup work kind already excludes other catalog mutations.
-            var execution = RunDatabaseBackupAsync(key, destination, progress);
+            var execution = RunDatabaseBackupAsync(key, destination, progress, settings);
             _databaseBackupTask = execution;
             _taskManagerWindow?.RequestRefresh();
             _ = CompleteDatabaseBackupAsync(
@@ -67,7 +66,7 @@ public partial class MainWindow
     }
 
     private async Task RunDatabaseBackupAsync(string key, string destination,
-        IProgress<DatabaseBackupProgress> progress)
+        IProgress<DatabaseBackupProgress> progress, DatabaseMaintenance.SettingsSelection settings)
     {
         var completion = await _scheduler.AdmitDatabaseBackupAsync(key, destination, token =>
         {
@@ -77,7 +76,7 @@ public partial class MainWindow
                     value.TotalFiles, destination);
                 progress.Report(value);
             });
-            new DatabaseMaintenance().Backup(destination, report, token);
+            new DatabaseMaintenance().Backup(destination, report, token, settings);
             return Task.CompletedTask;
         });
         await completion;
@@ -193,7 +192,7 @@ public partial class MainWindow
     private bool StartDatabaseMaintenance(DatabaseMaintenance.Request request)
     {
         if (_databaseMaintenancePending || _shutdownStarted ||
-            _scheduler.HasSessionWrites||_tagWriteActive||_cropSavePending||_rawPublicationAdmissionPending||_infoDateAdmissionPending) return false;
+            _tagWriteActive||_cropSavePending||_rawPublicationAdmissionPending||_infoDateAdmissionPending) return false;
         if (_databaseBackupTask is { IsCompleted: false })
         {
             PcasaDialog.Show(this,
@@ -201,6 +200,7 @@ public partial class MainWindow
                 "PCasa", MessageBoxButton.OK, MessageBoxImage.Information);
             return false;
         }
+        if (_scheduler.HasSessionWrites) return false;
         // The existing close workflow also protects drafts. Ask before
         // launching a child process that will be waiting for us to exit.
         if (_tagDraft.HasChanges)

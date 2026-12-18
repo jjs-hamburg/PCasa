@@ -23,6 +23,7 @@ try
     await FaceFolderPolicyTests.Run(directory);
     IntelFacePipelineTests.Run();
     PhotoShareSettingsTests.Run(directory);
+    await DatabaseBackupSettingsTests.Run(directory);
     var thumbnailProfile = BrowseThumbnailProfile.Default;
     if (new[] { 48, 96, 190, 384, 540 }.Any(width =>
         thumbnailProfile.ChooseForDisplayWidth(width, largestOnly: true) != 384) ||

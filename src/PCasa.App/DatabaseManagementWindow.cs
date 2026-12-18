@@ -14,7 +14,15 @@ public sealed class DatabaseManagementWindow : Window
 {
     private readonly DatabaseMaintenance _maintenance;
     private readonly Func<DatabaseMaintenance.Request, bool> _startMaintenance;
-    private readonly Func<string,bool>? _startBackup;
+    private readonly Func<string,DatabaseMaintenance.SettingsSelection,bool>? _startBackup;
+    private readonly CheckBox _backupProgramSettings = new() {
+        Content = UiLanguage.T("Programmeinstellungen (ohne CardDAV)"), IsChecked = true,
+        Margin = new Thickness(0, 0, 0, 6)
+    };
+    private readonly CheckBox _backupExternalPrograms = new() {
+        Content = UiLanguage.T("Externe Programme"), IsChecked = true,
+        Margin = new Thickness(0, 0, 0, 6)
+    };
     private readonly TextBlock _status;
     private bool _busy;
     private bool _backupBusy;
@@ -22,7 +30,7 @@ public sealed class DatabaseManagementWindow : Window
 
     public DatabaseManagementWindow(DatabaseMaintenance maintenance,
         Func<DatabaseMaintenance.Request, bool> startMaintenance,
-        Func<string,bool>? startBackup = null)
+        Func<string,DatabaseMaintenance.SettingsSelection,bool>? startBackup = null)
     {
         _maintenance = maintenance;
         _startMaintenance = startMaintenance;
@@ -65,6 +73,14 @@ public sealed class DatabaseManagementWindow : Window
         Add(right, "Datenbank wiederherstellen …", Restore);
         Add(left, "Datenbank optimieren", Optimize);
         Add(right, "Datenbank zurücksetzen …", Reset);
+        var backupChoices = new StackPanel { Margin = new Thickness(0, 3, 0, 0) };
+        backupChoices.Children.Add(new TextBlock
+        {
+            Text = UiLanguage.T("Zusätzlich sichern"), Margin = new Thickness(0, 0, 0, 6)
+        });
+        backupChoices.Children.Add(_backupProgramSettings);
+        backupChoices.Children.Add(_backupExternalPrograms);
+        root.Children.Add(backupChoices);
         var footer = new DockPanel { Margin = new Thickness(0, 14, 0, 0) };
         var explanation = new TextBlock
         {
@@ -159,12 +175,15 @@ public sealed class DatabaseManagementWindow : Window
     internal async Task BackupToAsync(string destination)
     {
         if (_busy) return;
+        var settings = new DatabaseMaintenance.SettingsSelection(
+            _backupProgramSettings.IsChecked == true,
+            _backupExternalPrograms.IsChecked == true);
         if (_startBackup is not null)
         {
             // The owner registers the job in the ONE scheduler, then this
             // dialog closes. The existing shared progress presenter remains
             // visible (or user-hidden) for the entire backup lifetime.
-            if (_startBackup(destination)) Close();
+            if (_startBackup(destination, settings)) Close();
             return;
         }
         // Keep the standalone fallback for callers without a MainWindow.
@@ -174,7 +193,7 @@ public sealed class DatabaseManagementWindow : Window
             "Sicherung läuft: Datenbank und Vorschaudaten werden konsistent gespeichert …");
         try
         {
-            await Task.Run(() => _maintenance.Backup(destination));
+            await Task.Run(() => _maintenance.Backup(destination, settings: settings));
             _status.Text = UiLanguage.T("Sicherung erfolgreich erstellt: ") + destination;
             PcasaDialog.Show(this, UiLanguage.T("Sicherung erfolgreich erstellt.") +
                 Environment.NewLine + destination,
@@ -209,8 +228,8 @@ public sealed class DatabaseManagementWindow : Window
         _status.Text = UiLanguage.T("Sicherung wird geprüft …");
         try
         {
-            var folders = await Task.Run(() => _maintenance.InspectBackup(picker.FileName));
-            var select = new DatabaseRestoreFoldersWindow(folders) { Owner = this };
+            var backup = await Task.Run(() => _maintenance.InspectBackupDetails(picker.FileName));
+            var select = new DatabaseRestoreFoldersWindow(backup.Folders, backup.AvailableSettings) { Owner = this };
             if (select.ShowDialog() == true)
             {
                 var pending = select.Selections;
@@ -230,7 +249,7 @@ public sealed class DatabaseManagementWindow : Window
                     _busy = false;
                     Begin(new DatabaseMaintenance.Request(
                         "restore", picker.FileName, pending, 0,
-                        select.RebuildDamagedPreviews));
+                        select.RebuildDamagedPreviews, select.Settings));
                     return;
                 }
             }
@@ -287,6 +306,11 @@ public sealed class DatabaseRestoreFoldersWindow : Window
 
     private readonly List<Entry> _entries;
     private readonly CheckBox _rebuildDamagedPreviews;
+    private readonly CheckBox _restoreProgramSettings;
+    private readonly CheckBox _restoreExternalPrograms;
+    public DatabaseMaintenance.SettingsSelection Settings => new(
+        _restoreProgramSettings.IsEnabled && _restoreProgramSettings.IsChecked == true,
+        _restoreExternalPrograms.IsEnabled && _restoreExternalPrograms.IsChecked == true);
     public bool RebuildDamagedPreviews => _rebuildDamagedPreviews.IsChecked == true;
     public DatabaseMaintenance.FolderChoice[] Selections =>
         _entries.Select(e => new DatabaseMaintenance.FolderChoice(
@@ -294,7 +318,8 @@ public sealed class DatabaseRestoreFoldersWindow : Window
             e.Target, e.Include)).ToArray();
 
     public DatabaseRestoreFoldersWindow(
-        IReadOnlyList<DatabaseMaintenance.FolderInfo> folders)
+        IReadOnlyList<DatabaseMaintenance.FolderInfo> folders,
+        DatabaseMaintenance.SettingsSelection availableSettings = default)
     {
         _entries = folders.Select(f => new Entry(f)).ToList();
         Title = "PCasa – " + UiLanguage.T("Verzeichnisse wiederherstellen");
@@ -302,9 +327,9 @@ public sealed class DatabaseRestoreFoldersWindow : Window
         // A single restored folder should not occupy a full-size list dialog.
         // Keep the large, scrollable workspace only for substantial backups.
         Height = Math.Min(SystemParameters.WorkArea.Height - 70,
-            Math.Clamp(215 + folders.Count * 86, 340, 660));
+            Math.Clamp(276 + folders.Count * 86, 400, 720));
         MinWidth = 740;
-        MinHeight = 300;
+        MinHeight = 365;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         ShowInTaskbar = false;
         SetResourceReference(BackgroundProperty, "PcasaPanelBrush");
@@ -334,7 +359,7 @@ public sealed class DatabaseRestoreFoldersWindow : Window
             IsDefault = true };
         accept.Click += (_, _) =>
         {
-            if (!Selections.Any(x => x.Include))
+            if (_entries.Count > 0 && !Selections.Any(x => x.Include))
             {
                 PcasaDialog.Show(this,
                     UiLanguage.T("Bitte mindestens ein Verzeichnis auswählen."),
@@ -348,6 +373,23 @@ public sealed class DatabaseRestoreFoldersWindow : Window
         bottom.Children.Add(accept);
         DockPanel.SetDock(bottom, Dock.Bottom);
         body.Children.Add(bottom);
+        var restoreChoices = new StackPanel { Margin = new Thickness(4, 8, 4, 0) };
+        _restoreProgramSettings = new CheckBox
+        {
+            Content = UiLanguage.T("Programmeinstellungen (ohne CardDAV)"),
+            IsEnabled = availableSettings.ProgramSettings,
+            IsChecked = availableSettings.ProgramSettings, Margin = new Thickness(0, 0, 0, 6)
+        };
+        _restoreExternalPrograms = new CheckBox
+        {
+            Content = UiLanguage.T("Externe Programme"),
+            IsEnabled = availableSettings.ExternalPrograms,
+            IsChecked = availableSettings.ExternalPrograms
+        };
+        restoreChoices.Children.Add(_restoreProgramSettings);
+        restoreChoices.Children.Add(_restoreExternalPrograms);
+        DockPanel.SetDock(restoreChoices, Dock.Bottom);
+        body.Children.Add(restoreChoices);
         _rebuildDamagedPreviews = new CheckBox
         {
             Content = UiLanguage.T("Bei beschädigten Vorschaudaten nur den Katalog retten und Vorschauen neu aufbauen"),
