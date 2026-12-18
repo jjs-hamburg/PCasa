@@ -42,7 +42,7 @@ internal static class RenameFlow
                     INSERT INTO thumbnail_entries (image_id,tier,pack_file,byte_offset,
                         byte_length,pixel_width,pixel_height,source_modified_utc_ticks)
                     VALUES ((SELECT id FROM images WHERE canonical_path=$image),
-                        192,$pack,0,9,32,24,13579);
+                        384,$pack,0,9,32,24,13579);
                     INSERT INTO image_tags(image_id,keywords,source_modified_utc_ticks)
                     VALUES ((SELECT id FROM images WHERE canonical_path=$image),'retain-me',13579);
                     INSERT INTO image_exif(image_id,source_modified_utc_ticks,source_file_size,exif_json,gps_latitude,gps_longitude)

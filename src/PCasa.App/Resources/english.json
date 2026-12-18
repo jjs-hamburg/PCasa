@@ -1383,5 +1383,8 @@
   "Programmeinstellungen (ohne CardDAV)": "Program settings (excluding CardDAV)",
   "Zusätzlich sichern": "Also back up",
   "Einstellungen archivieren": "Archiving settings",
-  "Datenbanksicherung": "Database backup"
+  "Datenbanksicherung": "Database backup",
+  "Der Zielname ist bereits vorhanden: ": "The destination name already exists: ",
+  "Ordner ist nicht verfügbar.": "Folder is unavailable.",
+  "Alles auswählen": "Select all"
 }
