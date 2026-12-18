@@ -1,5 +1,6 @@
 using System.IO;
 using Microsoft.Data.Sqlite;
+using PCasa.App.Models;
 
 namespace PCasa.App.Data;
 

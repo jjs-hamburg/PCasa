@@ -176,11 +176,21 @@ $requiredFiles = @(
     'libcef.dll',
     'libvips-42.dll',
     'PCasa.WindowsShare.dll',
+    'raw-decoder/PCasa.RawDecode.exe',
+    'raw-decoder/libraw.dll',
+    'Licenses/Native/libraw-0.22.3/LICENSE.LGPL',
+    'Licenses/Native/libraw-0.22.3/LibRaw-0.22.3.tar.gz',
+    'Licenses/Native/libraw-0.22.3/RawDecode.cpp',
+    'Licenses/Native/libraw-0.22.3/README.txt',
     'exiftool/exiftool.exe',
     'exiftool/exiftool_files/LICENSE',
     'exiftool/exiftool_files/Licenses_Strawberry_Perl.zip'
 )
 foreach ($file in $requiredFiles) { Assert-PublishedFile $file }
+$rawSource = Join-Path $publishPath 'Licenses/Native/libraw-0.22.3/LibRaw-0.22.3.tar.gz'
+if ((Get-FileHash -LiteralPath $rawSource -Algorithm SHA256).Hash.ToLowerInvariant() -ne '789f3c33466210a1a0907f747a97c715d21bbf4af712f257fcbbd90111b227e4') {
+    throw 'Shipped LibRaw corresponding source differs from the pinned archive.'
+}
 
 # Version-specific face recognition baseline; no unreviewed native payload.
 & (Join-Path $PSScriptRoot '../../tools/Test-PCasaFacePayload.ps1') -PublishDir $publishPath

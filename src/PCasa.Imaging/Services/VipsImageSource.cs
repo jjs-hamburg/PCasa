@@ -160,6 +160,89 @@ public static class VipsImageSource
         }
     }
 
+    // The viewer must not promote a TIFF-derived container's reduced IFD
+    // to "original loaded". Preserve the existing fast gallery pipeline.
+    public static Image LoadViewerThumbnail(string originalPath, int width, int height,
+        CancellationToken token = default)
+    {
+        if (!IsRawPath(originalPath))
+            return LoadDisplayThumbnail(Resolve(originalPath, token), originalPath, width, height, token);
+
+        bool Enough(Image image) =>
+            image.Width >= width - 1 || image.Height >= height - 1;
+
+        try
+        {
+            using var initial = LoadDisplayThumbnail(Resolve(originalPath, token),
+                originalPath, width, height, token);
+            if (Enough(initial)) return initial.CopyMemory();
+        }
+        catch (Exception ex) when (ex is VipsException or IOException or NotSupportedException)
+        { token.ThrowIfCancellationRequested(); }
+
+        // A camera's full-size JPEG is sufficient for a screen-sized view.
+        // Never mistake its thumbnail for a full-resolution sensor decode.
+        try
+        {
+            using var preview = LoadDisplayThumbnail(ExtractEmbeddedPreview(originalPath, token),
+                originalPath, width, height, token);
+            if (Enough(preview)) return preview.CopyMemory();
+        }
+        catch (Exception ex) when (ex is VipsException or IOException or NotSupportedException)
+        { token.ThrowIfCancellationRequested(); }
+
+        // LibRaw handles the actual sensor data even for DNG containers with
+        // no JPEG preview. Output is temporary, local, and unrotated so the
+        // existing RAW orientation contract still applies exactly once.
+        return DecodeRawViewer(originalPath, width, height, token);
+    }
+
+    private static Image DecodeRawViewer(string path, int width, int height, CancellationToken token)
+    {
+        var executable = Environment.GetEnvironmentVariable("PCASA_RAW_DECODER_PATH");
+        if (string.IsNullOrWhiteSpace(executable))
+            executable = Path.Combine(AppContext.BaseDirectory, "raw-decoder", "PCasa.RawDecode.exe");
+        if (!File.Exists(executable))
+            throw new FileNotFoundException("RAW decoder is not installed.", executable);
+
+        var temporary = Path.Combine(Path.GetTempPath(), "PCasa-Raw-" +
+            Guid.NewGuid().ToString("N") + ".ppm");
+        try
+        {
+            var start = new ProcessStartInfo(executable)
+            {
+                UseShellExecute = false, CreateNoWindow = true,
+                RedirectStandardError = true
+            };
+            start.ArgumentList.Add(path);
+            start.ArgumentList.Add(temporary);
+            token.ThrowIfCancellationRequested();
+            using var process = Process.Start(start) ?? throw new IOException("RAW decoder could not start.");
+            void Stop()
+            {
+                try { if (!process.HasExited) process.Kill(entireProcessTree: true); }
+                catch (InvalidOperationException) { }
+                catch (System.ComponentModel.Win32Exception) { }
+            }
+            using var cancellation = token.Register(Stop);
+            var errors = process.StandardError.ReadToEndAsync();
+            if (!process.WaitForExit(120000))
+            {
+                Stop();
+                process.WaitForExit();
+                throw new TimeoutException("RAW decoding timed out.");
+            }
+            token.ThrowIfCancellationRequested();
+            if (process.ExitCode != 0 || !File.Exists(temporary))
+                throw new IOException("RAW decode failed: " + errors.GetAwaiter().GetResult().Trim());
+            return LoadDisplayThumbnail(temporary, path, width, height, token);
+        }
+        finally
+        {
+            if (File.Exists(temporary)) File.Delete(temporary);
+        }
+    }
+
     public static int GetRawOrientation(string path,
         CancellationToken token = default)
     {

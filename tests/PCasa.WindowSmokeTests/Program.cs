@@ -109,6 +109,21 @@ internal static class Program
         SynchronizationContext.SetSynchronizationContext(
             new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
 
+        if (args.Length == 2 && args[0] == "--raw-viewer-smoke")
+        {
+            var path = args[1];
+            var hash = System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(path));
+            // The older catalog only knows IFD0 (the 160x120 preview).
+            var info = new PhotoViewerImageInfo(1, path, Path.GetFileName(path), 160, 120);
+            var decoded = PhotoViewerImageLoader.Load(info, 160, CancellationToken.None);
+            if (decoded.PixelWidth < 780 || decoded.PixelHeight < 580)
+                throw new Exception($"RAW viewer returned the reduced IFD: {decoded.PixelWidth}x{decoded.PixelHeight}.");
+            if (!hash.AsSpan().SequenceEqual(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(path))))
+                throw new Exception("RAW viewer modified the source.");
+            Console.WriteLine("PASS: RAW viewer resolves actual sensor pixels despite stale catalog dimensions.");
+            return 0;
+        }
+
         if (args.Length == 2 &&
             string.Equals(args[0], "--chromium-credits", StringComparison.OrdinalIgnoreCase))
             return ChromiumCreditsFlow.Run(args[1]);
