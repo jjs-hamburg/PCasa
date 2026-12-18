@@ -87,6 +87,9 @@ public partial class MainWindow
         public bool ViewerEditingSidebarVisible { get; set; } = true;
         public double ViewerEditingSidebarFraction { get; set; } = 0.22;
         public double? ViewerEditingSidebarWidth { get; set; }
+        // Shared normal GPS/Tags/Info width; the old fraction is read only
+        // to migrate profiles from previous releases.
+        public double? RightSidebarWidth { get; set; }
         public double? SidebarFraction { get; set; }
         public double ExpandedGpsFraction { get; set; } = 0.55;
         public bool GpsExpanded { get; set; }
