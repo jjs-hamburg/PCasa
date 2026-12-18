@@ -1378,5 +1378,6 @@
   "Sicherungsarchiv prüfen": "Verifying backup archive",
   "Beschädigte Vorschaudaten neu aufbauen": "Preparing to rebuild damaged thumbnails",
   "Bei beschädigten Vorschaudaten nur den Katalog retten und Vorschauen neu aufbauen": "If thumbnails are damaged, recover the catalog and rebuild thumbnails",
-  "Nur größte Thumbnails laden (Test)": "Load largest thumbnails only (test)"
+  "Nur größte Thumbnails laden (Test)": "Load largest thumbnails only (test)",
+  "Datenbanksicherung abbrechen? Die unvollständige Sicherung wird entfernt.": "Cancel database backup? The incomplete backup will be removed."
 }

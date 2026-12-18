@@ -329,10 +329,13 @@ public sealed class SchedulerTaskView
                         SchedulerJobState.Completed => "Abgeschlossen",
                         _ => job.Paused ? "Angehalten" : "Wartet"
                     };
+                    var backup = job.WorkKind == SchedulerWorkKind.DatabaseBackup;
+                    var counts = job.Total > 0 ? $"{job.Processed:N0}/{job.Total:N0}" : "–";
                     rows.Add(new SchedulerTaskViewItem(job.Key,
-                        UiLanguage.T(job.Phase ?? "Dateiaktion"),
-                        CurrentDirectory(job.CurrentPath),
-                        job.Total > 0 ? $"{job.Processed:N0}/{job.Total:N0}" : "–",
+                        UiLanguage.T(backup ? "Datenbanksicherung" : job.Phase ?? "Dateiaktion"),
+                        backup ? job.CurrentPath ?? "–" : CurrentDirectory(job.CurrentPath),
+                        backup && job.Phase is { Length: > 0 } phase
+                            ? UiLanguage.T(phase) + " · " + counts : counts,
                         status, job.Error, (int)job.Priority, job.QueueOrder,
                         false, true, false, job.State is SchedulerJobState.Queued or
                             SchedulerJobState.Running or SchedulerJobState.YieldRequested or SchedulerJobState.Failed, job.WorkKind));

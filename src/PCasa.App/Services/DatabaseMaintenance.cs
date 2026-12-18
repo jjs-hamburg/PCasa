@@ -219,8 +219,11 @@ public sealed class DatabaseMaintenance
             try
             {
                 int read;
-                while ((read = input.Read(buffer, 0, buffer.Length)) > 0)
+                while (true)
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    read = input.Read(buffer, 0, buffer.Length);
+                    if (read == 0) break;
                     cancellationToken.ThrowIfCancellationRequested();
                     output.Write(buffer, 0, read);
                     bytesProcessed += read;
@@ -349,15 +352,22 @@ public sealed class DatabaseMaintenance
                 throw new InvalidDataException("Sicherungsarchiv unvollständig.");
             cancellationToken.ThrowIfCancellationRequested();
             Report("Sicherung abschließen", force: true);
+            cancellationToken.ThrowIfCancellationRequested();
             File.Move(temporaryArchive, fullDestination, overwrite: true);
             bytesProcessed = bytesTotal;
             Report("Sicherung abgeschlossen", force: true);
         }
         finally
         {
-            if (File.Exists(temporaryArchive)) File.Delete(temporaryArchive);
-            SqliteConnection.ClearAllPools();
-            DeleteWorkDir(work);
+            // Both artifacts belong only to this attempt. Preserve the final
+            // destination (including a previous verified archive) on abort.
+            // Never report successful cancellation if cleanup itself failed.
+            try { if (File.Exists(temporaryArchive)) File.Delete(temporaryArchive); }
+            finally
+            {
+                SqliteConnection.ClearAllPools();
+                if (Directory.Exists(work)) Directory.Delete(work, recursive: true);
+            }
         }
     }
 

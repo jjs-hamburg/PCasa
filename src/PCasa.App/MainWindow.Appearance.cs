@@ -286,7 +286,6 @@ public partial class MainWindow
         StopCardDavSchedule();
         // Freeze new dispatch synchronously. The writer currently inside its
         // original-file transaction will finish and checkpoint, then yield.
-        _databaseBackupCancellation?.Cancel();
         _scheduler.BeginGracefulShutdown();
         // Stop producers immediately. BackgroundScan_WindowClosed runs only
         // AFTER disposal and is too late to stop startup probes/inventories.
@@ -377,14 +376,6 @@ public partial class MainWindow
             // must finish before the database/scheduler are disposed.
             await _automaticAdmissionGate.WaitAsync();
             _automaticAdmissionGate.Release();
-            // A backup is outside scheduler lifetime management. Cancel it
-            // and wait for its temporary archive/snapshot cleanup explicitly.
-            if (_databaseBackupTask is { } backup)
-            {
-                try { await backup; }
-                catch (OperationCanceledException) { }
-                catch (Exception ex) { PCasaDiagnostics.Write("Shutdown.Backup", ex); }
-            }
             await Task.Run(async () =>
             {
                 var stage=System.Diagnostics.Stopwatch.StartNew();
@@ -394,6 +385,8 @@ public partial class MainWindow
                 // the application open just to wait for that read.
                 // Active manual mutations / native metadata writers DO require
                 // the normal full drain, to protect originals and package steps.
+                // The backup is a session operation. The same drain cancels
+                // queued work and waits for active backup cleanup.
                 await _scheduler.PrepareGracefulShutdownAsync();
                 PCasaDiagnostics.WriteMessage("Shutdown.Drain",$"Scheduler drain: {stage.ElapsedMilliseconds} ms.");
                 stage.Restart();
