@@ -47,6 +47,7 @@ public partial class MainWindow
         public bool TooltipsEnabled { get; set; } = true;
         public double ThumbnailSpacing { get; set; } = 10;
         public double ThumbnailWidth { get; set; } = 190;
+        public bool LargestThumbnailOnly { get; set; } = true;
         public bool GedcomFitToScreen { get; set; }
         public double GedcomZoom { get; set; } = 75;
         public double GedcomSpacing { get; set; } = 12;
@@ -285,7 +286,6 @@ public partial class MainWindow
         StopCardDavSchedule();
         // Freeze new dispatch synchronously. The writer currently inside its
         // original-file transaction will finish and checkpoint, then yield.
-        _databaseBackupCancellation?.Cancel();
         _scheduler.BeginGracefulShutdown();
         // Stop producers immediately. BackgroundScan_WindowClosed runs only
         // AFTER disposal and is too late to stop startup probes/inventories.
@@ -376,14 +376,6 @@ public partial class MainWindow
             // must finish before the database/scheduler are disposed.
             await _automaticAdmissionGate.WaitAsync();
             _automaticAdmissionGate.Release();
-            // A backup is outside scheduler lifetime management. Cancel it
-            // and wait for its temporary archive/snapshot cleanup explicitly.
-            if (_databaseBackupTask is { } backup)
-            {
-                try { await backup; }
-                catch (OperationCanceledException) { }
-                catch (Exception ex) { PCasaDiagnostics.Write("Shutdown.Backup", ex); }
-            }
             await Task.Run(async () =>
             {
                 var stage=System.Diagnostics.Stopwatch.StartNew();
@@ -393,6 +385,8 @@ public partial class MainWindow
                 // the application open just to wait for that read.
                 // Active manual mutations / native metadata writers DO require
                 // the normal full drain, to protect originals and package steps.
+                // The backup is a session operation. The same drain cancels
+                // queued work and waits for active backup cleanup.
                 await _scheduler.PrepareGracefulShutdownAsync();
                 PCasaDiagnostics.WriteMessage("Shutdown.Drain",$"Scheduler drain: {stage.ElapsedMilliseconds} ms.");
                 stage.Restart();
@@ -626,7 +620,8 @@ public partial class MainWindow
             _viewerSettings.SequenceScope.ToString(),
             _appearance.ThumbnailFilenameFontSize is 10 or 12 or 14
                 ? _appearance.ThumbnailFilenameFontSize : 10,
-            _appearance.ShowThumbnailShadows == true ? _appearance.ThumbnailShadowStrength : "Aus");
+            _appearance.ShowThumbnailShadows == true ? _appearance.ThumbnailShadowStrength : "Aus",
+            _appearance.LargestThumbnailOnly);
         var dialog = new AppearanceSettingsWindow(current)
         {
             Owner = this
@@ -646,6 +641,7 @@ public partial class MainWindow
                 candidate.ShadowStrength!=_appearance.ThumbnailShadowStrength;
             bool layoutChanged=themeChanged||geometryChanged;
             bool tooltipsChanged=candidate.Tooltips!=_appearance.TooltipsEnabled;
+            bool tierChanged=candidate.LargestThumbnailOnly!=_appearance.LargestThumbnailOnly;
             var visibilityChanged = candidate.HideCollapsed != _appearance.HideCollapsedFolders;
             var flatVisibilityChanged = _appearance.FlatFolderView &&
                 candidate.HideCollapsedInFlat != _appearance.HideCollapsedInFlatView;
@@ -668,6 +664,8 @@ public partial class MainWindow
             _appearance.ThumbnailShadowStrength = candidate.ShadowStrength;
             _appearance.TooltipsEnabled = candidate.Tooltips;
             _appearance.ThumbnailFilenameFontSize = candidate.CaptionSize;
+            _appearance.LargestThumbnailOnly = candidate.LargestThumbnailOnly;
+            if (tierChanged) ScheduleThumbnailTierRefresh();
             if(themeChanged||backgroundChanged||galleryOptionsChanged)
                 ApplyAppearanceCore(themeChanged,galleryOptionsChanged,
                     backgroundChanged||themeChanged&&candidate.Background=="Auto");

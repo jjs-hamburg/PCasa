@@ -28,10 +28,14 @@ public sealed class DatabaseMaintenance
     public sealed record FolderChoice(long Id, string OriginalPath,
         string OriginalCanonicalPath, string TargetPath, bool Include);
 
+    public readonly record struct SettingsSelection(bool ProgramSettings, bool ExternalPrograms);
+
     public sealed record Request(string Operation, string? Archive,
-        FolderChoice[] Folders, int ParentProcessId, bool RebuildDamagedPreviews = false);
+        FolderChoice[] Folders, int ParentProcessId, bool RebuildDamagedPreviews = false,
+        SettingsSelection Settings = default);
 
     public sealed record FolderInfo(long Id, string LocalPath, string CanonicalPath);
+    public sealed record BackupInfo(IReadOnlyList<FolderInfo> Folders, SettingsSelection AvailableSettings);
     public sealed record Summary(string Path, long Images, long Roots,
         long OpenWrites, long OpenTasks, long DatabaseBytes, long CacheBytes);
 
@@ -39,11 +43,52 @@ public sealed class DatabaseMaintenance
     private const string ArchiveManifest = "manifest.json";
     private readonly string _directory;
     private readonly string _databasePath;
+    private readonly string _profileDirectory;
+    private readonly string _workRoot;
 
-    public DatabaseMaintenance(string? directory = null)
+    // Explicit allowlist of persisted preferences. Never enumerate the
+    // profile directory: sessions, logs, recent targets, caches and CardDAV
+    // (including its Windows-bound password) do not belong in this archive.
+    private sealed record SettingFile(string Name, bool External = false, bool Shared = false)
+    {
+        public string Entry => "settings/" + (External ? "external/" : "program/") + Name;
+        public bool Selected(SettingsSelection selection) => External
+            ? selection.ExternalPrograms : selection.ProgramSettings;
+    }
+
+    private static readonly SettingFile[] SettingFiles =
+    [
+        new("appearance.json"), new("ui-settings.json"),
+        new("folder-tree.json"), new("viewer-settings.json"),
+        new("slideshow-settings.json"), new("scan-settings.json"),
+        new("gedcom.json"), new("gpx-options.json"), new("photo-share.json"),
+        new("undo-options.json", Shared: true),
+        new("external-editors.json", External: true),
+        new("raw-output.json", External: true)
+    ];
+
+    public DatabaseMaintenance(string? directory = null,
+        string? profileDirectory = null, string? workRoot = null)
     {
         _directory = directory ?? PcasaDataPaths.SharedDataRoot;
         _databasePath = Path.Combine(_directory, CatalogName);
+        _profileDirectory = profileDirectory ?? Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PCasa");
+        _workRoot = workRoot ?? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+    }
+
+    private string SettingsTarget(SettingFile file) =>
+        Path.Combine(file.Shared ? _directory : _profileDirectory, file.Name);
+
+    private static SettingFile? FindSetting(string entry) =>
+        SettingFiles.FirstOrDefault(file => string.Equals(file.Entry, entry, StringComparison.Ordinal));
+
+    private static void VerifySettingsJson(string path)
+    {
+        using var stream = File.OpenRead(path);
+        using var json = JsonDocument.Parse(stream);
+        if (json.RootElement.ValueKind != JsonValueKind.Object)
+            throw new InvalidDataException("Ungültige PCasa-Einstellungsdatei: " + Path.GetFileName(path));
     }
 
     public Summary ReadSummary()
@@ -67,6 +112,9 @@ public sealed class DatabaseMaintenance
     }
 
     public IReadOnlyList<FolderInfo> InspectBackup(string archivePath)
+        => InspectBackupDetails(archivePath).Folders;
+
+    public BackupInfo InspectBackupDetails(string archivePath)
     {
         using var zip = ZipFile.OpenRead(archivePath);
         VerifyArchive(zip);
@@ -85,7 +133,9 @@ public sealed class DatabaseMaintenance
             while (reader.Read())
                 folders.Add(new FolderInfo(reader.GetInt64(0), reader.GetString(1),
                     reader.GetString(2)));
-            return folders;
+            return new BackupInfo(folders, new SettingsSelection(
+                SettingFiles.Any(file => !file.External && zip.GetEntry(file.Entry) is not null),
+                SettingFiles.Any(file => file.External && zip.GetEntry(file.Entry) is not null)));
         }
         finally
         {
@@ -166,13 +216,13 @@ public sealed class DatabaseMaintenance
             case "backup":
                 if (string.IsNullOrWhiteSpace(request.Archive))
                     throw new InvalidDataException("Sicherungsziel fehlt.");
-                maintenance.Backup(request.Archive);
+                maintenance.Backup(request.Archive, settings: request.Settings);
                 return "Die PCasa-Sicherung wurde erfolgreich erstellt.";
             case "restore":
                 if (string.IsNullOrWhiteSpace(request.Archive))
                     throw new InvalidDataException("Sicherung fehlt.");
                 var rebuildPreviews = maintenance.Restore(request.Archive, request.Folders,
-                    progress, request.RebuildDamagedPreviews);
+                    progress, request.RebuildDamagedPreviews, request.Settings);
                 return rebuildPreviews
                     ? "Die PCasa-Datenbank wurde wiederhergestellt. Beschädigte Vorschaudaten werden neu aufgebaut."
                     : "Die PCasa-Datenbank wurde wiederhergestellt. Neue Bestandsprüfungen können beginnen.";
@@ -191,11 +241,12 @@ public sealed class DatabaseMaintenance
 
     public void Backup(string destination,
         IProgress<DatabaseBackupProgress>? progress = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        SettingsSelection settings = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var fullDestination = Path.GetFullPath(destination);
-        if (PathIsUnder(fullDestination, _directory))
+        if (PathIsUnder(fullDestination, _directory) || PathIsUnder(fullDestination, _profileDirectory))
             throw new InvalidOperationException(
                 "Eine Sicherung darf nicht im aktiven PCasa-Datenverzeichnis liegen.");
         Directory.CreateDirectory(Path.GetDirectoryName(fullDestination)!);
@@ -219,8 +270,11 @@ public sealed class DatabaseMaintenance
             try
             {
                 int read;
-                while ((read = input.Read(buffer, 0, buffer.Length)) > 0)
+                while (true)
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    read = input.Read(buffer, 0, buffer.Length);
+                    if (read == 0) break;
                     cancellationToken.ThrowIfCancellationRequested();
                     output.Write(buffer, 0, read);
                     bytesProcessed += read;
@@ -246,6 +300,35 @@ public sealed class DatabaseMaintenance
         try
         {
             Report("SQLite-Sicherung erstellen", force: true);
+            // The selected settings have a fixed entry name and a frozen
+            // copy. No package/profile file can be changed while it is read.
+            var settingsFiles = new List<(string Snapshot, string Entry, long Bytes)>();
+            foreach (var file in SettingFiles.Where(file => file.Selected(settings)))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var sourcePath = SettingsTarget(file);
+                if (!File.Exists(sourcePath)) continue;
+                var staged = Path.Combine(work, file.Entry.Replace('/', Path.DirectorySeparatorChar));
+                Directory.CreateDirectory(Path.GetDirectoryName(staged)!);
+                using (var input = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                using (var output = new FileStream(staged, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    var buffer = ArrayPool<byte>.Shared.Rent(65536);
+                    try
+                    {
+                        while (true)
+                        {
+                            cancellationToken.ThrowIfCancellationRequested();
+                            var read = input.Read(buffer, 0, buffer.Length);
+                            if (read == 0) break;
+                            output.Write(buffer, 0, read);
+                        }
+                    }
+                    finally { ArrayPool<byte>.Shared.Return(buffer); }
+                }
+                VerifySettingsJson(staged);
+                settingsFiles.Add((staged, file.Entry, new FileInfo(staged).Length));
+            }
             var snapshot = Path.Combine(work, CatalogName);
             (string Source, string Snapshot, string Entry, long Bytes)[] cacheFiles;
             // Protect pack/index identity ONLY while creating the frozen
@@ -286,8 +369,9 @@ public sealed class DatabaseMaintenance
                         )))
                     .ToArray();
                 var cacheBytes = cacheFiles.Sum(file => file.Bytes);
-                bytesTotal = new FileInfo(snapshot).Length * 2 + cacheBytes * 3;
-                filesTotal = 2 + cacheFiles.Length * 3;
+                bytesTotal = new FileInfo(snapshot).Length * 2 + cacheBytes * 3 +
+                    settingsFiles.Sum(file => file.Bytes) * 2;
+                filesTotal = 2 + cacheFiles.Length * 3 + settingsFiles.Count * 2;
                 // Fail BEFORE committing a backup when the staging volume
                 // cannot accommodate an uncompressed cache snapshot.
                 var localRoot = Path.GetPathRoot(work);
@@ -320,12 +404,14 @@ public sealed class DatabaseMaintenance
                 var info = zip.CreateEntry(ArchiveManifest, CompressionLevel.Fastest);
                 using (var writer = new StreamWriter(info.Open()))
                     writer.Write(JsonSerializer.Serialize(new {
-                        Format = "PCasa-local-backup", Version = 1,
+                        Format = "PCasa-local-backup", Version = settingsFiles.Count > 0 ? 2 : 1,
                         CreatedUtc = DateTimeOffset.UtcNow
                     }));
                 foreach (var file in cacheFiles)
                     Archive(zip, file.Snapshot, file.Entry,
                         "Vorschaudaten archivieren");
+                foreach (var file in settingsFiles)
+                    Archive(zip, file.Snapshot, file.Entry, "Einstellungen archivieren");
             }
             // A successful ZIP write is not evidence that the archived bytes
             // can be read back. Verify every entry before replacing a backup.
@@ -349,21 +435,28 @@ public sealed class DatabaseMaintenance
                 throw new InvalidDataException("Sicherungsarchiv unvollständig.");
             cancellationToken.ThrowIfCancellationRequested();
             Report("Sicherung abschließen", force: true);
+            cancellationToken.ThrowIfCancellationRequested();
             File.Move(temporaryArchive, fullDestination, overwrite: true);
             bytesProcessed = bytesTotal;
             Report("Sicherung abgeschlossen", force: true);
         }
         finally
         {
-            if (File.Exists(temporaryArchive)) File.Delete(temporaryArchive);
-            SqliteConnection.ClearAllPools();
-            DeleteWorkDir(work);
+            // Both artifacts belong only to this attempt. Preserve the final
+            // destination (including a previous verified archive) on abort.
+            // Never report successful cancellation if cleanup itself failed.
+            try { if (File.Exists(temporaryArchive)) File.Delete(temporaryArchive); }
+            finally
+            {
+                SqliteConnection.ClearAllPools();
+                if (Directory.Exists(work)) Directory.Delete(work, recursive: true);
+            }
         }
     }
 
     public bool Restore(string archivePath, IReadOnlyList<FolderChoice> choices,
         IProgress<DatabaseMaintenanceOperationProgress>? progress = null,
-        bool rebuildDamagedPreviews = false)
+        bool rebuildDamagedPreviews = false, SettingsSelection settings = default)
     {
         progress?.Report(new("Sicherungsarchiv öffnen und prüfen"));
         var work = CreateWorkDir();
@@ -385,9 +478,10 @@ public sealed class DatabaseMaintenance
                     var name = entry.FullName.Replace('\\', '/');
                     if (name == ArchiveManifest || name.EndsWith("/", StringComparison.Ordinal))
                         continue;
-                    if (name != CatalogName &&
-                        !name.StartsWith("thumbnails/", StringComparison.Ordinal) &&
-                        !name.StartsWith("browse-cache/", StringComparison.Ordinal))
+                    var setting = FindSetting(name);
+                    var preview = name.StartsWith("thumbnails/", StringComparison.Ordinal) ||
+                                  name.StartsWith("browse-cache/", StringComparison.Ordinal);
+                    if (name != CatalogName && !preview && setting is null)
                         throw new InvalidDataException("Fremde Datei in PCasa-Sicherung: " + name);
                     var target = Path.GetFullPath(Path.Combine(work,
                         name.Replace('/', Path.DirectorySeparatorChar)));
@@ -395,11 +489,22 @@ public sealed class DatabaseMaintenance
                         throw new InvalidDataException("Ungültiger Sicherungspfad.");
                     // Only derived previews can be discarded, and only after
                     // explicit consent. Filesystem failures still abort.
-                    if (!previewsDamaged || name == CatalogName)
+                    if (setting is not null)
+                    {
+                        if (setting.Selected(settings))
+                        {
+                            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                            ExtractVerifiedEntry(entry, target);
+                            // Selected settings must pass verification even
+                            // if derived previews are intentionally rebuilt.
+                            VerifySettingsJson(target);
+                        }
+                    }
+                    else if (!preview || !previewsDamaged)
                     {
                         Directory.CreateDirectory(Path.GetDirectoryName(target)!);
                         try { ExtractVerifiedEntry(entry, target); }
-                        catch (InvalidDataException ex) when (name != CatalogName && rebuildDamagedPreviews)
+                        catch (InvalidDataException ex) when (preview && rebuildDamagedPreviews)
                         {
                             PCasaDiagnostics.Write("Database.RestorePreview", ex);
                             previewsDamaged = true;
@@ -436,7 +541,7 @@ public sealed class DatabaseMaintenance
             PrepareRestoredDatabase(restored, choices, previewsDamaged);
             SqliteConnection.ClearAllPools();
             progress?.Report(new("Datenbank und Cache sicher austauschen"));
-            Publish(work, replaceCache: true);
+            Publish(work, replaceCache: true, settings: settings);
             progress?.Report(new("Wiederherstellung abgeschlossen"));
             return previewsDamaged;
         }
@@ -536,7 +641,7 @@ public sealed class DatabaseMaintenance
                 return new Mapping(f.Id, f.LocalPath, f.CanonicalPath,
                     target, canonical, network);
             }).ToArray();
-        if (included.Length == 0)
+        if (included.Length == 0 && original.Count > 0)
             throw new InvalidDataException(
                 "Mindestens ein Verzeichnis muss übernommen werden.");
         for (var i = 0; i < included.Length; i++)
@@ -749,56 +854,76 @@ public sealed class DatabaseMaintenance
         VerifyIntegrity(connection);
     }
 
-    private void Publish(string preparedDir, bool replaceCache)
+    private void Publish(string preparedDir, bool replaceCache, SettingsSelection settings = default)
     {
         Directory.CreateDirectory(_directory);
+        foreach (var setting in SettingFiles.Where(file => file.Selected(settings)))
+        {
+            var prepared = Path.Combine(preparedDir, setting.Entry.Replace('/', Path.DirectorySeparatorChar));
+            if (File.Exists(prepared) && Directory.Exists(SettingsTarget(setting)))
+                throw new IOException("Einstellungsdatei ist ein Verzeichnis: " + setting.Name);
+        }
         var rollback = CreateWorkDir();
         var names = replaceCache
             ? new[] { CatalogName, CatalogName + "-wal", CatalogName + "-shm",
                 "thumbnails", "browse-cache" }
             : new[] { CatalogName, CatalogName + "-wal", CatalogName + "-shm" };
+        var files = names.Select(name => (
+            Prepared: Path.Combine(preparedDir, name),
+            Target: Path.Combine(_directory, name),
+            Saved: Path.Combine(rollback, name),
+            Install: !name.EndsWith("-wal", StringComparison.Ordinal) &&
+                     !name.EndsWith("-shm", StringComparison.Ordinal))).ToList();
+
+        // Missing files, old archives and unchecked settings never reset
+        // local preferences. Settings that are present join the very same
+        // publication/rollback operation as the restored SQLite catalog.
+        foreach (var setting in SettingFiles.Where(file => file.Selected(settings)))
+        {
+            var prepared = Path.Combine(preparedDir, setting.Entry.Replace('/', Path.DirectorySeparatorChar));
+            if (File.Exists(prepared))
+                files.Add((prepared, SettingsTarget(setting),
+                    Path.Combine(rollback, setting.Entry.Replace('/', Path.DirectorySeparatorChar)), true));
+        }
+
         var installed = new List<string>();
-        var moved = new List<string>();
+        var moved = new List<(string Target, string Saved)>();
         var complete = false;
         try
         {
-            foreach (var name in names)
+            foreach (var file in files)
             {
-                var original = Path.Combine(_directory, name);
-                if (!File.Exists(original) && !Directory.Exists(original)) continue;
-                var safe = Path.Combine(rollback, name);
-                Move(original, safe);
-                moved.Add(name);
+                if (!File.Exists(file.Target) && !Directory.Exists(file.Target)) continue;
+                Directory.CreateDirectory(Path.GetDirectoryName(file.Saved)!);
+                Move(file.Target, file.Saved);
+                moved.Add((file.Target, file.Saved));
             }
-            foreach (var name in names.Where(x => !x.EndsWith("-wal", StringComparison.Ordinal) &&
-                                                   !x.EndsWith("-shm", StringComparison.Ordinal)))
+            foreach (var file in files.Where(file => file.Install))
             {
-                var prepared = Path.Combine(preparedDir, name);
-                if (!File.Exists(prepared) && !Directory.Exists(prepared)) continue;
-                Move(prepared, Path.Combine(_directory, name));
-                installed.Add(name);
+                if (!File.Exists(file.Prepared) && !Directory.Exists(file.Prepared)) continue;
+                Directory.CreateDirectory(Path.GetDirectoryName(file.Target)!);
+                Move(file.Prepared, file.Target);
+                installed.Add(file.Target);
             }
             complete = true;
         }
         catch
         {
-            foreach (var name in installed.AsEnumerable().Reverse())
+            foreach (var target in installed.AsEnumerable().Reverse())
             {
-                var target = Path.Combine(_directory, name);
                 if (File.Exists(target)) File.Delete(target);
                 if (Directory.Exists(target)) Directory.Delete(target, true);
             }
-            foreach (var name in moved.AsEnumerable().Reverse())
-                Move(Path.Combine(rollback, name), Path.Combine(_directory, name));
+            foreach (var file in moved.AsEnumerable().Reverse())
+                Move(file.Saved, file.Target);
             throw;
         }
         finally
         {
             // On a failed rollback retain the moved-aside original directory
             // instead of ever deleting the last surviving copy.
-            if (complete || moved.All(name =>
-                !File.Exists(Path.Combine(rollback, name)) &&
-                !Directory.Exists(Path.Combine(rollback, name))))
+            if (complete || moved.All(file =>
+                !File.Exists(file.Saved) && !Directory.Exists(file.Saved)))
                 DeleteWorkDir(rollback);
         }
     }
@@ -876,7 +1001,7 @@ public sealed class DatabaseMaintenance
         if (!json.RootElement.TryGetProperty("Format", out var format) ||
             format.GetString() != "PCasa-local-backup" ||
             !json.RootElement.TryGetProperty("Version", out var version) ||
-            version.GetInt32() != 1 ||
+            version.GetInt32() is not (1 or 2) ||
             zip.GetEntry(CatalogName) is null)
             throw new InvalidDataException("Nicht unterstütztes PCasa-Sicherungsformat.");
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -890,7 +1015,8 @@ public sealed class DatabaseMaintenance
                 name.Contains(':', StringComparison.Ordinal) ||
                 (name != CatalogName && name != ArchiveManifest &&
                  !name.StartsWith("thumbnails/", StringComparison.Ordinal) &&
-                 !name.StartsWith("browse-cache/", StringComparison.Ordinal)))
+                 !name.StartsWith("browse-cache/", StringComparison.Ordinal) &&
+                 !(version.GetInt32() == 2 && entry.FullName == name && FindSetting(name) is not null)))
                 throw new InvalidDataException("Ungültiger Sicherungseintrag: " + name);
         }
     }
@@ -964,10 +1090,9 @@ public sealed class DatabaseMaintenance
                 StringComparison.OrdinalIgnoreCase);
     }
 
-    private static string CreateWorkDir()
+    private string CreateWorkDir()
     {
-        var folder = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        var folder = Path.Combine(_workRoot,
             "PCasa-maintenance-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
         return folder;

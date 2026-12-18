@@ -9,7 +9,6 @@ public partial class MainWindow
 {
     private bool _databaseMaintenancePending;
     private Task? _databaseBackupTask;
-    private CancellationTokenSource? _databaseBackupCancellation;
 
     private void DatabaseManagementMenu_Click(object sender, RoutedEventArgs e)
     {
@@ -20,19 +19,17 @@ public partial class MainWindow
         dialog.ShowDialog();
     }
 
-    private bool StartDatabaseBackup(string destination)
+    private bool StartDatabaseBackup(string destination, DatabaseMaintenance.SettingsSelection settings)
     {
-        if (_shutdownStarted || _databaseMaintenancePending ||
-            _scheduler.HasSessionWrites) return false;
+        if (_shutdownStarted || _databaseMaintenancePending) return false;
         if (_databaseBackupTask is { IsCompleted: false })
         {
             PcasaDialog.Show(this, UiLanguage.T("Eine Datenbanksicherung läuft bereits."),
                 "PCasa", MessageBoxButton.OK, MessageBoxImage.Information);
             return false;
         }
-        var cancellation = new CancellationTokenSource();
+        var key = "database:backup:" + Guid.NewGuid().ToString("N");
         var owner = new object();
-        _databaseBackupCancellation = cancellation;
         var presenter = AcquireProgressPresenter(owner);
         presenter.BeginDatabaseBackup(owner);
 
@@ -43,39 +40,50 @@ public partial class MainWindow
         });
         try
         {
-            // Maintenance runs outside the scheduler queue. Its lease
-            // drains current mutations before the consistent snapshot.
-            var execution = RunDatabaseBackupAsync(destination, progress,
-                cancellation.Token);
+            // Admission and execution belong to the same scheduler identity.
+            // The backup work kind already excludes other catalog mutations.
+            var execution = RunDatabaseBackupAsync(key, destination, progress, settings);
             _databaseBackupTask = execution;
             _taskManagerWindow?.RequestRefresh();
             _ = CompleteDatabaseBackupAsync(
-                execution, owner, presenter, destination, cancellation);
+                execution, owner, presenter, destination);
             return true;
         }
         catch (Exception ex)
         {
             presenter.EndDatabaseBackup(owner);
             ReleaseProgressPresenter(owner);
-            _databaseBackupCancellation = null;
-            cancellation.Dispose();
             PcasaDialog.Show(this, ex.Message, "PCasa",
                 MessageBoxButton.OK, MessageBoxImage.Error);
             return false;
         }
     }
 
-    private async Task RunDatabaseBackupAsync(string destination,
-        IProgress<DatabaseBackupProgress> progress, CancellationToken token)
+    private sealed class BackupProgress(Action<DatabaseBackupProgress> report)
+        : IProgress<DatabaseBackupProgress>
     {
-        using var pause = await _scheduler.AcquireMaintenancePauseAsync(token);
-        await Task.Run(() => new DatabaseMaintenance().Backup(destination,
-            progress, token), token);
+        public void Report(DatabaseBackupProgress value) => report(value);
+    }
+
+    private async Task RunDatabaseBackupAsync(string key, string destination,
+        IProgress<DatabaseBackupProgress> progress, DatabaseMaintenance.SettingsSelection settings)
+    {
+        var completion = await _scheduler.AdmitDatabaseBackupAsync(key, destination, token =>
+        {
+            var report = new BackupProgress(value =>
+            {
+                _scheduler.ReportProgress(key, value.Phase, value.ProcessedFiles,
+                    value.TotalFiles, destination);
+                progress.Report(value);
+            });
+            new DatabaseMaintenance().Backup(destination, report, token, settings);
+            return Task.CompletedTask;
+        });
+        await completion;
     }
 
     private async Task CompleteDatabaseBackupAsync(Task execution, object owner,
-        BrowseCacheProgressWindow presenter, string destination,
-        CancellationTokenSource cancellation)
+        BrowseCacheProgressWindow presenter, string destination)
     {
         try
         {
@@ -112,7 +120,6 @@ public partial class MainWindow
         }
         finally
         {
-            _databaseBackupCancellation = null;
             _databaseBackupTask = null;
             if (!_shutdownStarted && !Dispatcher.HasShutdownStarted)
             {
@@ -120,7 +127,6 @@ public partial class MainWindow
                 ReleaseProgressPresenter(owner);
                 _taskManagerWindow?.RequestRefresh();
             }
-            cancellation.Dispose();
         }
     }
 
@@ -186,7 +192,7 @@ public partial class MainWindow
     private bool StartDatabaseMaintenance(DatabaseMaintenance.Request request)
     {
         if (_databaseMaintenancePending || _shutdownStarted ||
-            _scheduler.HasSessionWrites||_tagWriteActive||_cropSavePending||_rawPublicationAdmissionPending||_infoDateAdmissionPending) return false;
+            _tagWriteActive||_cropSavePending||_rawPublicationAdmissionPending||_infoDateAdmissionPending) return false;
         if (_databaseBackupTask is { IsCompleted: false })
         {
             PcasaDialog.Show(this,
@@ -194,6 +200,7 @@ public partial class MainWindow
                 "PCasa", MessageBoxButton.OK, MessageBoxImage.Information);
             return false;
         }
+        if (_scheduler.HasSessionWrites) return false;
         // The existing close workflow also protects drafts. Ask before
         // launching a child process that will be waiting for us to exit.
         if (_tagDraft.HasChanges)

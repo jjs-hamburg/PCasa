@@ -38,6 +38,11 @@ public partial class App : Application
         EventManager.RegisterClassHandler(typeof(FrameworkContentElement),
             ToolTipService.ToolTipOpeningEvent,
             new RoutedEventHandler(GlobalToolTipOpening), true);
+        // One application font, including popup roots and controls whose
+        // Fluent templates set a non-inherited default font.
+        foreach (var type in new[] { typeof(Control), typeof(TextBlock) })
+            EventManager.RegisterClassHandler(type, FrameworkElement.LoadedEvent,
+                new RoutedEventHandler(PcasaTypography.Apply));
         // All owned WPF windows use the same keyboard and close policy.
         EventManager.RegisterClassHandler(typeof(Window),FrameworkElement.LoadedEvent,
             new RoutedEventHandler(DialogInteraction.WindowLoaded));

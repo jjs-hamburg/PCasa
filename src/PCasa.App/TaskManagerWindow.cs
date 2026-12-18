@@ -775,7 +775,9 @@ public sealed class TaskManagerWindow : Window
         var rows=SelectedRows();
         if(_deleteBatchActive||rows.Length==0||rows.Any(row=>!row.Deletable||_deleting.Contains(row.Key)))return;
         var row=rows[0];
-        var prompt=rows.Length>1?UiLanguage.Format(
+        var prompt=rows.Length == 1 && row.WorkKind == SchedulerWorkKind.DatabaseBackup
+            ? UiLanguage.T("Datenbanksicherung abbrechen? Die unvollständige Sicherung wird entfernt.")
+            : rows.Length>1?UiLanguage.Format(
             "{0} ausgewählte Aufträge wirklich löschen? Bereits eingelesene Fotos und erfolgreich geschriebene Dateien bleiben erhalten.",rows.Length):
             IsInitialImport(row.Key)?UiLanguage.Format(
                 "Scanauftrag '{0}' aus der Warteschlange löschen? Bereits eingelesene Fotos, Katalogeinträge und bestätigte Scanpositionen bleiben erhalten.",row.Title):
@@ -790,6 +792,8 @@ public sealed class TaskManagerWindow : Window
 
     private async Task<bool> DeleteSelectedRowAsync(TaskRow selected)
     {
+        if (selected.WorkKind == SchedulerWorkKind.DatabaseBackup)
+            return await _scheduler.CancelActiveTaskAsync(selected.Key);
         if(_failedRows.TryGetValue(selected.Key,out var failedFiles))
         {
             foreach(var file in failedFiles)await _discardFailedFile!(file);

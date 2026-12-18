@@ -123,18 +123,28 @@ public partial class BrowseCacheProgressWindow : Window
     private double _monitorTop;
     private double _workTop;
     private double _workBottom;
+    private FrameworkElement? _galleryScrollbar;
+    private Rect _lastScrollbarBounds = Rect.Empty;
+    private const double WindowRightGap = 12;
+    private const double ScrollbarGap = 4;
 
     public BrowseCacheProgressWindow()
     {
         InitializeComponent();
-        Loaded += (_, _) =>
-        {
-            PositionOnOwnerMonitor();
-            if (Owner is null) return;
-            Owner.LocationChanged += Owner_LocationChanged;
-            Owner.SizeChanged += Owner_SizeChanged;
-            Owner.StateChanged += Owner_StateChanged;
-        };
+        Loaded += ProgressWindow_Loaded;
+    }
+
+    private void ProgressWindow_Loaded(object sender, RoutedEventArgs e)
+    {
+        if (Owner is null) return;
+        Loaded -= ProgressWindow_Loaded;
+        _galleryScrollbar = Owner.FindName("PicasaGalleryScrollBar") as FrameworkElement;
+        _lastScrollbarBounds = GetScrollbarBounds();
+        PositionOnOwnerMonitor();
+        Owner.LocationChanged += Owner_LocationChanged;
+        Owner.SizeChanged += Owner_SizeChanged;
+        Owner.StateChanged += Owner_StateChanged;
+        Owner.LayoutUpdated += Owner_LayoutUpdated;
     }
 
     private void PositionOnOwnerMonitor()
@@ -179,8 +189,7 @@ public partial class BrowseCacheProgressWindow : Window
                 : monitorTop.Y + (monitorBottom.Y - monitorTop.Y) * 0.75;
             Top = Math.Clamp(targetTop, _workTop,
                 Math.Max(_workTop, _workBottom - Height));
-            Left = Math.Clamp(Math.Min(ownerRight, workBottomRight.X) - Width - 12,
-                workTopLeft.X, Math.Max(workTopLeft.X, workBottomRight.X - Width));
+            Left = AnchoredLeft(ownerRight, workTopLeft.X, workBottomRight.X, toDip);
         }
         else
         {
@@ -193,11 +202,58 @@ public partial class BrowseCacheProgressWindow : Window
                 work.Top, Math.Max(work.Top, work.Bottom - Height));
             var ownerRight = Owner.Left + Owner.ActualWidth;
             if (!double.IsFinite(ownerRight)) ownerRight = work.Right;
-            Left = Math.Clamp(Math.Min(ownerRight, work.Right) - Width - 12, work.Left,
-                Math.Max(work.Left, work.Right - Width));
+            var toDip = PresentationSource.FromVisual(Owner)?
+                .CompositionTarget?.TransformFromDevice ?? Matrix.Identity;
+            Left = AnchoredLeft(ownerRight, work.Left, work.Right, toDip);
         }
 
         _hasScreenPlacement = true;
+    }
+
+    private Rect GetScrollbarBounds()
+    {
+        if (Owner is null || _galleryScrollbar is not { IsLoaded: true, IsVisible: true } bar ||
+            bar.ActualWidth <= 0 || bar.ActualHeight <= 0 || !bar.IsDescendantOf(Owner))
+            return Rect.Empty;
+        return bar.TransformToAncestor(Owner).TransformBounds(
+            new Rect(0, 0, bar.ActualWidth, bar.ActualHeight));
+    }
+
+    private double AnchoredLeft(double ownerRight, double workLeft, double workRight,
+        Matrix toDip)
+    {
+        var maxLeft = Math.Max(workLeft, workRight - Width);
+        var left = Math.Clamp(Math.Min(ownerRight, workRight) - Width - WindowRightGap,
+            workLeft, maxLeft);
+        var bounds = GetScrollbarBounds();
+        _lastScrollbarBounds = bounds;
+        if (bounds.IsEmpty || Owner is null) return left;
+
+        // A visible gallery scrollbar may be at the window edge or between
+        // the gallery and a right sidebar. Protect its actual screen bounds,
+        // not an assumed scrollbar width. Preserve vertical-only dragging.
+        var barLeft = toDip.Transform(Owner.PointToScreen(bounds.TopLeft)).X;
+        var barRight = toDip.Transform(Owner.PointToScreen(bounds.TopRight)).X;
+        if (left + Width <= barLeft - ScrollbarGap ||
+            left >= barRight + ScrollbarGap) return left;
+
+        var before = barLeft - Width - ScrollbarGap;
+        if (before >= workLeft) return Math.Min(before, maxLeft);
+        var after = barRight + ScrollbarGap;
+        if (after <= maxLeft) return after;
+        // A very narrow monitor may not fit the dialog on either side.
+        // In that case retain the existing on-screen placement constraint.
+        return Math.Clamp(before, workLeft, maxLeft);
+    }
+
+    private void Owner_LayoutUpdated(object? sender, EventArgs e)
+    {
+        // Sidebar toggles/divider changes can move the scrollbar without
+        // changing the outer window dimensions. Ignore unrelated layouts.
+        if (_placingWindow || _verticalDragActive || _finished ||
+            Owner?.WindowState == WindowState.Minimized) return;
+        if (!_lastScrollbarBounds.Equals(GetScrollbarBounds()))
+            ScheduleOwnerReanchor();
     }
 
     private void Owner_LocationChanged(object? sender, EventArgs e)
@@ -885,13 +941,17 @@ public partial class BrowseCacheProgressWindow : Window
     }
 
     private void DialogDrag_LostMouseCapture(object sender, MouseEventArgs e)
-        => _verticalDragActive = false;
+    {
+        _verticalDragActive = false;
+        ScheduleOwnerReanchor();
+    }
 
     private void EndVerticalDrag(object sender)
     {
         _verticalDragActive = false;
         if (sender is UIElement element && element.IsMouseCaptured)
             element.ReleaseMouseCapture();
+        ScheduleOwnerReanchor();
     }
 
     private double ScreenPointerY(MouseEventArgs e)
@@ -959,6 +1019,7 @@ public partial class BrowseCacheProgressWindow : Window
             Owner.LocationChanged -= Owner_LocationChanged;
             Owner.SizeChanged -= Owner_SizeChanged;
             Owner.StateChanged -= Owner_StateChanged;
+            Owner.LayoutUpdated -= Owner_LayoutUpdated;
         }
 
         _finished = true;

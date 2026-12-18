@@ -5,13 +5,15 @@ public sealed record BrowseThumbnailProfile(IReadOnlyList<int> Tiers)
     public static BrowseThumbnailProfile Default { get; } =
         new(new[] { 96, 192, 384 });
 
-    public int ChooseForDisplayWidth(double displayWidth)
+    public int ChooseForDisplayWidth(double displayWidth, bool largestOnly = false)
     {
         if (Tiers.Count == 0)
         {
             throw new InvalidOperationException("Der Browse-Thumbnail-Cache enthält keine Größenstufen.");
         }
 
+        // Presentation experiment only: never change the persisted tier profile.
+        if (largestOnly) return Tiers[^1];
         var requested = Math.Max(1d, displayWidth);
         foreach (var tier in Tiers)
         {

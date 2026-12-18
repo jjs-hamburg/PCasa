@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Windows;
 using System.Windows.Media;
+using PCasa.App.Services;
 
 namespace PCasa.App.Controls;
 
@@ -69,7 +70,7 @@ internal static class ThumbnailStatusIconRenderer
         void Badge(string text, bool completed)
         {
             var label = new FormattedText(text, CultureInfo.InvariantCulture,
-                FlowDirection.LeftToRight, new Typeface("Segoe UI Semibold"),
+                FlowDirection.LeftToRight, PcasaTypography.SemiBold,
                 8, Brushes.White, dpi);
             var width = label.Width + 4;
             context.DrawRoundedRectangle(completed ? CompletedIconBrush : RawIconBrush, null,

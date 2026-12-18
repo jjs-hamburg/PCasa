@@ -141,7 +141,15 @@ public sealed class PCasaScheduler : IAsyncDisposable
     // chain as durable jobs. Their execution/lifetime semantics are unchanged.
     public Task<Task> AdmitSessionWriteAsync(string key,Func<CancellationToken,Task> operation,
         string? title=null,string? path=null,int total=0,bool resumable=false,bool localFaceDecision=false)
-        =>AdmitDurableAsync(()=>AcceptSessionWrite(key,operation,title,path,total,resumable,localFaceDecision));
+        =>AdmitDurableAsync(()=>AcceptSessionWrite(key,operation,title,path,total,resumable,
+            localFaceDecision ? SchedulerWorkKind.LocalFaceDecision : SchedulerWorkKind.Catalog));
+
+    // An online backup owns the existing exclusive catalog executor.
+    // It is a non-resumable session operation, never a durable replay recipe.
+    public Task<Task> AdmitDatabaseBackupAsync(string key, string destination,
+        Func<CancellationToken,Task> operation)
+        => AdmitDurableAsync(() => AcceptSessionWrite(key, operation,
+            "Datenbanksicherung", destination, 0, false, SchedulerWorkKind.DatabaseBackup));
 
     public async Task<T> RunSessionWriteAsync<T>(string key,Func<CancellationToken,T> operation,
         string? title=null,string? path=null,int total=0)
@@ -162,7 +170,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
         => AdmitSessionWriteAsync(key,operation,title,path,total,resumable,localFaceDecision).GetAwaiter().GetResult();
 
     private Task AcceptSessionWrite(string key, Func<CancellationToken,Task> operation,
-        string? title,string? path,int total,bool resumable,bool localFaceDecision)
+        string? title,string? path,int total,bool resumable,SchedulerWorkKind workKind)
     {
         // Share the acceptance sequence with durable jobs and first imports.
         // A session write is not intrinsically ahead of every durable recipe:
@@ -179,7 +187,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
             tx.Commit();
         }
         return EnqueueAsync(key, SchedulerPriority.ManualAction, operation,
-            workKind: localFaceDecision ? SchedulerWorkKind.LocalFaceDecision : SchedulerWorkKind.Catalog, queueOrder: order,
+            workKind: workKind, queueOrder: order,
             sessionWrite: true, sessionTitle: title, sessionPath: path, sessionTotal: total,
             resumableSession: resumable);
     }
@@ -2415,7 +2423,11 @@ public sealed class PCasaScheduler : IAsyncDisposable
                 _currentPackage.Value = item;
                 try { await item.Operation(linked.Token); }
                 finally { _currentPackage.Value = previousPackage; }
-                linked.Token.ThrowIfCancellationRequested();
+                // A backup that returned successfully has already atomically
+                // published its verified archive. A late cancellation must not
+                // report it as aborted or delete an earlier valid backup.
+                if (item.Kind != SchedulerWorkKind.DatabaseBackup)
+                    linked.Token.ThrowIfCancellationRequested();
                 if (item.IsCurrent is not null && !item.IsCurrent())
                     throw new OperationCanceledException();
                 SetState(item, SchedulerJobState.Completed);

@@ -102,7 +102,8 @@ public partial class FolderManagerWindow : Window
     // image folders under them. An S:\ root must display its catalogued
     // descendants even when none are separate monitoring roots. Source
     // membership and thumbnail identities never change in this projection.
-    // All folder selection and filesystem browsing remain in Add folder.
+    // Windows folders and drives are always available for explicit selection.
+    // Add folder is an additional entry point, not a requirement.
     private void Reload(string? expandSystemFolder = null)
     {
         // Rebuilding the projection must not recursively expand every
@@ -123,15 +124,8 @@ public partial class FolderManagerWindow : Window
         // staging a new selection. No filesystem/SMB enumeration required.
         var allRoots = _monitoredRoots.Concat(
             _uncheckedRoots.Values.Select(entry => entry.Root)).ToArray();
-        if (allRoots.Length == 0)
-        {
-            // A new catalog has no configured paths. Add folder is the
-            // explicit entry point; do not list unselected drives as roots.
-            _enumeratedPaths.Clear();
-            RefreshMonitoredRootsList();
-            UpdateLoadedCheckboxes();
-            return;
-        }
+        // Browsable Windows folders/drives are not monitored roots.
+        // A fresh catalog shows the same tree with every checkbox unchecked.
         var rootsByPath = allRoots.ToDictionary(
             root => FolderExclusionRules.Normalize(root.LocalPath),
             StringComparer.OrdinalIgnoreCase);

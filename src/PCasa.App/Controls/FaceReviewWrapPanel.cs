@@ -184,7 +184,7 @@ public sealed class FaceReviewWrapPanel : VirtualizingPanel, IScrollInfo
             dc.DrawRoundedRectangle(GroupHeaderBrush,null,new Rect(left+2,top+1,width-4,HeaderHeight-1),3,3);
             var label=UiLanguage.Format("{0} ({1:N0})",g.Name,g.End-g.Start);
             var ft=new FormattedText(label,CultureInfo.CurrentUICulture,FlowDirection.LeftToRight,
-                new Typeface("Segoe UI"),12,textBrush,VisualTreeHelper.GetDpi(this).PixelsPerDip)
+                PcasaTypography.Regular,12,textBrush,VisualTreeHelper.GetDpi(this).PixelsPerDip)
                 {MaxTextWidth=Math.Max(1,width-34),MaxLineCount=1,Trimming=TextTrimming.CharacterEllipsis};
             dc.DrawText(ft,new Point(left+27,top+(HeaderHeight-ft.Height)/2));
             selectedItems??=list.SelectedItems.Cast<object>().ToHashSet();
@@ -196,7 +196,7 @@ public sealed class FaceReviewWrapPanel : VirtualizingPanel, IScrollInfo
             if(selected>0)
             {
                 var mark=new FormattedText(selected==g.End-g.Start?"✓":"–",CultureInfo.CurrentUICulture,
-                    FlowDirection.LeftToRight,new Typeface("Segoe UI"),12,textBrush,VisualTreeHelper.GetDpi(this).PixelsPerDip);
+                    FlowDirection.LeftToRight,PcasaTypography.Regular,12,textBrush,VisualTreeHelper.GetDpi(this).PixelsPerDip);
                 dc.DrawText(mark,new Point(check.X+(check.Width-mark.Width)/2,check.Y+(check.Height-mark.Height)/2));
             }
         }
