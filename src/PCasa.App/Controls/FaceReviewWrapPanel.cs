@@ -119,7 +119,7 @@ public sealed class FaceReviewWrapPanel : VirtualizingPanel, IScrollInfo
         if(!grouped){_groupIndex=null;_groups=[];return;}
         var rows=owner.Items.Cast<MainWindow.ManualFaceReviewRow>().ToArray();
         _groups=BuildGroupedLayout(rows.Select(r=>r.DisplayGroupId).ToArray(),_columns)
-            .Select(g=>g with {Name=rows[g.Start].Name}).ToArray();
+            .Select(g=>g with {Name=rows[g.Start].DisplayGroupName}).ToArray();
         _groupIndex=new int[count];
         for(int group=0;group<_groups.Length;group++)
             for(int i=_groups[group].Start;i<_groups[group].End;i++)_groupIndex[i]=group;
@@ -204,6 +204,15 @@ public sealed class FaceReviewWrapPanel : VirtualizingPanel, IScrollInfo
             dc.DrawRectangle(null,new Pen(GroupTextBrush,1),new Rect(ItemLeft(index)+1,ItemTop(index)-_offset+1,
                 Math.Max(0,_cellWidth-2),Math.Max(0,_cellHeight-2)));
         dc.Pop();
+    }
+
+    internal int GroupHeaderAt(Point point)
+    {
+        double y=point.Y+_offset;
+        foreach(var g in _groups)
+            if(y>=GroupTop(g)&&y<GroupTop(g)+HeaderHeight&&point.X>=GroupLeft(g)&&point.X<GroupLeft(g)+GroupWidth(g))
+                return g.Start;
+        return -1;
     }
 
     protected override void OnPreviewMouseLeftButtonDown(MouseButtonEventArgs e)
@@ -384,6 +393,13 @@ public sealed class FaceReviewListBox : ListBox
             return null;
         }
         return Find(this);
+    }
+    internal object? FaceGroupAt(Point point)
+    {
+        var panel=FacePanel();
+        if(panel is null)return null;
+        int index=panel.GroupHeaderAt(TranslatePoint(point,panel));
+        return index>=0&&index<Items.Count?Items[index]:null;
     }
     public void RefreshFaceGeometry()=>FacePanel()?.RefreshGeometry();
     public (object Item,double RelativeY)? CaptureReviewAnchor()=>FacePanel()?.CaptureAnchor();
