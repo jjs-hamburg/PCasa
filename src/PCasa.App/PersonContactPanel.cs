@@ -44,7 +44,8 @@ internal sealed class PersonContactPanel : UserControl
         _given=parts.Given;_family=parts.Family;
         _nameResolved=PersonName.Consistent(person.Tag,person.GivenName,person.FamilyName)||
             string.IsNullOrWhiteSpace(person.GivenName)&&string.IsNullOrWhiteSpace(person.FamilyName);
-        Content=_root;HorizontalAlignment=HorizontalAlignment.Stretch;HorizontalContentAlignment=HorizontalAlignment.Stretch;
+        Content=_root;HorizontalAlignment=HorizontalAlignment.Left;HorizontalContentAlignment=HorizontalAlignment.Stretch;
+        MaxWidth=_showContact?920:460;
         _saveButton.Content=UiLanguage.T("Speichern");_cancelButton.Content=UiLanguage.T("Abbrechen");
         _saveButton.Click+=async (_,_)=>await SaveAsync();
         _cancelButton.Click+=(_,_)=>{if(!_saving)_cancel();};
@@ -72,7 +73,7 @@ internal sealed class PersonContactPanel : UserControl
     private void FieldRow(string label,TextBox box,Panel? parent=null)
     {
         var row=new Grid{Margin=new Thickness(0,1,0,1)};
-        row.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});
+        row.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star),MaxWidth=145});
         row.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(2,GridUnitType.Star)});
         var caption=Caption(label);caption.TextWrapping=TextWrapping.Wrap;caption.VerticalAlignment=VerticalAlignment.Center;caption.Margin=new Thickness(0,0,8,0);
         row.Children.Add(caption);Grid.SetColumn(box,1);row.Children.Add(box);(parent??_section).Children.Add(row);
@@ -153,8 +154,8 @@ internal sealed class PersonContactPanel : UserControl
             var columns=new Grid();
             columns.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});
             columns.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});
-            var left=new StackPanel{Margin=new Thickness(0,0,12,0)};
-            var right=new StackPanel{Margin=new Thickness(12,0,0,0)};
+            var left=new StackPanel{Margin=new Thickness(0,0,7,0)};
+            var right=new StackPanel{Margin=new Thickness(7,0,0,0)};
             Grid.SetColumn(right,1);columns.Children.Add(left);columns.Children.Add(right);_root.Children.Add(columns);
             _section=left;
             var given=Input(_given);FieldRow("Vorname",given);
