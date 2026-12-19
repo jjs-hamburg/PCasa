@@ -1952,16 +1952,16 @@
                                 <DockPanel DockPanel.Dock="Bottom" Margin="0,4,0,0">
                                     <Button x:Name="ManualFaceCloseButton" DockPanel.Dock="Right" Content="{loc:Tr Key='Schließen'}" MinWidth="76" Height="26" Click="CloseManualFaceReview_Click"/>
                                      <WrapPanel x:Name="ManualFaceActions" DockPanel.Dock="Left">
-                                        <Button x:Name="ManualFaceConfirmButton" Content="{loc:Tr Key='Bestätigen', GermanText='Übernehmen'}" Click="ManualFaceConfirm_Click" Margin="3,0" Padding="8,3"/>
-                                        <Button x:Name="ManualFaceAssignButton" Content="{loc:Tr Key='Zuordnen'}" Click="ManualFaceAssign_Click" Margin="3,0" Padding="8,3"/>
-                                        <Button x:Name="ManualFaceRejectButton" Content="{loc:Tr Key='Zuordnung entfernen'}" Click="ManualFaceReject_Click" Margin="3,0" Padding="8,3"/>
-                                        <Button x:Name="ManualFaceIgnoreButton" AllowDrop="True" PreviewDragOver="ManualFaceDragOver" PreviewDrop="ManualFaceIgnoreDrop" Content="{loc:Tr Key='Ignorieren'}" Click="ManualFaceIgnore_Click" Margin="3,0" Padding="8,3"/>
-                                        <Button x:Name="ManualFaceDeleteButton" Content="{loc:Tr Key='Kein Gesicht'}" Click="ManualFaceDelete_Click" Margin="3,0" Padding="8,3"/>
+                                        <Button x:Name="ManualFaceConfirmButton" AllowDrop="True" PreviewDragOver="ManualFaceDragOver" PreviewDrop="ManualFaceActionDrop" Content="{loc:Tr Key='Bestätigen', GermanText='Übernehmen'}" Click="ManualFaceConfirm_Click" Margin="3,0" Padding="8,3"/>
+                                        <Button x:Name="ManualFaceAssignButton" AllowDrop="True" PreviewDragOver="ManualFaceDragOver" PreviewDrop="ManualFaceActionDrop" Content="{loc:Tr Key='Zuordnen'}" Click="ManualFaceAssign_Click" Margin="3,0" Padding="8,3"/>
+                                        <Button x:Name="ManualFaceRejectButton" AllowDrop="True" PreviewDragOver="ManualFaceDragOver" PreviewDrop="ManualFaceActionDrop" Content="{loc:Tr Key='Zuordnung entfernen'}" Click="ManualFaceReject_Click" Margin="3,0" Padding="8,3"/>
+                                        <Button x:Name="ManualFaceIgnoreButton" AllowDrop="True" PreviewDragOver="ManualFaceDragOver" PreviewDrop="ManualFaceActionDrop" Content="{loc:Tr Key='Ignorieren'}" Click="ManualFaceIgnore_Click" Margin="3,0" Padding="8,3"/>
+                                        <Button x:Name="ManualFaceDeleteButton" AllowDrop="True" PreviewDragOver="ManualFaceDragOver" PreviewDrop="ManualFaceActionDrop" Content="{loc:Tr Key='Kein Gesicht'}" Click="ManualFaceDelete_Click" Margin="3,0" Padding="8,3"/>
                                         <Button x:Name="ManualFaceIgnoreAllButton" Content="{loc:Tr Key='Alle Gesichter ignorieren'}" Visibility="Collapsed" Click="ManualFaceIgnoreAll_Click" Margin="10,0,3,0" Padding="8,3"/>
                                     </WrapPanel>
                                     <TextBlock x:Name="ManualFaceSelectionCount" VerticalAlignment="Center" HorizontalAlignment="Right" Margin="8,0"/>
                                 </DockPanel>
-                                <controls:FaceReviewListBox x:Name="ManualFaceReviewList" AllowDrop="True" PreviewDragOver="ManualFaceDragOver" PreviewDrop="ManualFaceGroupDrop" PreviewKeyDown="ManualFaceGroupingKeyDown" SelectionMode="Extended" Tag="{Binding Value, ElementName=ManualFaceSizeSlider}"
+                                <controls:FaceReviewListBox x:Name="ManualFaceReviewList" AllowDrop="True" PreviewDragOver="ManualFaceDragOver" PreviewDrop="ManualFaceGroupDrop" PreviewDragLeave="ManualFaceDragLeave" PreviewKeyDown="ManualFaceGroupingKeyDown" SelectionMode="Extended" Tag="{Binding Value, ElementName=ManualFaceSizeSlider}"
                                          SelectionChanged="ManualFaceReviewList_SelectionChanged"
                                          ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Auto"
                                          ScrollViewer.CanContentScroll="True" VirtualizingPanel.IsVirtualizing="True"
