@@ -1184,7 +1184,7 @@ public sealed class FolderRepository
     // the parent's package. Descendants keep their exact-directory scope.
     public static string FilePackageDirectory(BackgroundFolderChange change)
         => change.Kind == BackgroundFolderChangeKind.ScanDirectory
-            ? change.Path : Path.GetDirectoryName(change.Path)!;
+            ? change.Path : Path.GetDirectoryName(change.Path) ?? change.Path;
 
     public static bool IsFilePackageKey(string key)
     {
@@ -1208,6 +1208,7 @@ public sealed class FolderRepository
         cmd.Parameters.AddWithValue("$kind",(int)BackgroundFolderChangeKind.ScanFile);
         cmd.Parameters.AddWithValue("$remove",(int)BackgroundFolderChangeKind.RemovePath);
         cmd.Parameters.AddWithValue("$directoryKind",(int)BackgroundFolderChangeKind.ScanDirectory);
+        cmd.Parameters.AddWithValue("$volumeRoot",Path.GetDirectoryName(directory) is null?1:0);
         cmd.Parameters.AddWithValue("$prefix",prefix);
         cmd.Parameters.AddWithValue("$sep",Path.DirectorySeparatorChar.ToString());
         cmd.Parameters.AddWithValue("$pattern",prefix.Replace("!","!!").Replace("%","!%").Replace("_","!_")+"%");
@@ -1215,6 +1216,7 @@ public sealed class FolderRepository
     private const string ExactFilePackageScope="""
         monitored_folder_id=$root AND (
             (kind=$directoryKind AND local_path=$dir COLLATE NOCASE)
+            OR ($volumeRoot=1 AND kind IN ($kind,$remove) AND local_path=$dir COLLATE NOCASE)
             OR (kind IN ($kind,$remove)
                 AND local_path LIKE $pattern ESCAPE '!'
                 AND substr(local_path,1,length($prefix))=$prefix COLLATE NOCASE
