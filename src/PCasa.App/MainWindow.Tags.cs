@@ -737,7 +737,19 @@ public partial class MainWindow
     // pending_tag_edits. If a NAS image is unavailable, a later replay starts
     // from that authoritative backlog without revisiting confirmed writes.
     // A failed image never becomes a completed scheduler step.
-    private SchedulerTaskPackage BuildTagRecoveryPackageV2(string key, string payload)
+    private SchedulerTaskPackage BuildTagRecoveryPackageV2(string key,string payload)
+        =>BuildPendingTagWritePackage(key,payload,null);
+
+    private SchedulerTaskPackage BuildManualFaceTagWritePackage(string key,string payload)
+    {
+        if(!key.StartsWith(FaceDecisionCommitter.TagWriteKeyPrefix,StringComparison.Ordinal))
+            throw new InvalidDataException("Ungültiger Personen-Tag-Auftrag.");
+        return BuildPendingTagWritePackage(key,payload,key);
+    }
+
+    // One writer, two admission scopes: manual face intents have their own
+    // immutable P0 receipt; automatic recovery never reserves those jobs.
+    private SchedulerTaskPackage BuildPendingTagWritePackage(string key,string payload,string? ownerKey)
     {
         if (payload != "{}")
             throw new InvalidDataException("Ungültiger Tag-Wiederherstellungsauftrag.");
@@ -753,7 +765,7 @@ public partial class MainWindow
             var parked = errorStore.Unresolved()
                 .Where(error => error.Kind == OriginalWriteFailureRepository.Tags)
                 .Select(error => error.ImageId).ToHashSet();
-            var images = repo.PendingImagePaths()
+            var images = repo.PendingImagePaths(ownerKey,excludeActiveFaceWrites:ownerKey is null)
                 .Where(image => !parked.Contains(image.ImageId)).ToArray();
             var failures = new List<string>();
             var unreachableRoots = new HashSet<string>(
@@ -830,7 +842,7 @@ public partial class MainWindow
             var parkedAfter = errorStore.Unresolved()
                 .Where(error => error.Kind == OriginalWriteFailureRepository.Tags)
                 .Select(error => error.ImageId).ToHashSet();
-            var remaining = repo.PendingImagePaths()
+            var remaining = repo.PendingImagePaths(ownerKey,excludeActiveFaceWrites:ownerKey is null)
                 .Any(pending => !parkedAfter.Contains(pending.ImageId));
             if (remaining)
             {
@@ -864,7 +876,7 @@ public partial class MainWindow
         var pending = new DurablePackageJournal(_database).Pending()
             .Where(p => p.State != "deferred" &&
                 (p.Type is "tag-edit-v1" or "tag-edit-v2" or
-                    "tag-recovery-v1" or "tag-recovery-v2") &&
+                    "tag-recovery-v1" or "tag-recovery-v2" or FaceDecisionCommitter.TagWriteRecipeType) &&
                 (onlyKey is null || p.Key == onlyKey))
             .ToArray();
         if (pending.Length == 0) return;
@@ -873,8 +885,8 @@ public partial class MainWindow
         // "50,000 writes"). A package's immutable recipe, NOT the global
         // pending table, defines that package's file-write steps.
         // Two genuinely separate packages for one image count twice.
-        var pendingImageCount = new ImageTagRepository(_database)
-            .PendingEdits(int.MaxValue).Select(p => p.ImageId).Distinct().Count();
+        var repo=new ImageTagRepository(_database);
+        var pendingImageCount=repo.PendingImagePaths(excludeActiveFaceWrites:true).Count;
         foreach (var record in pending)
         {
             int total;
@@ -899,7 +911,8 @@ public partial class MainWindow
                 }
                 else
                 {
-                    total = pendingImageCount;
+                    total = record.Type==FaceDecisionCommitter.TagWriteRecipeType
+                        ?repo.PendingImagePaths(record.Key).Count:pendingImageCount;
                     confirmed = 0;
                 }
             }
@@ -998,8 +1011,8 @@ public partial class MainWindow
                     var parked=_originalWriteFailures.Unresolved()
                         .Where(error=>error.Kind==OriginalWriteFailureRepository.Tags)
                         .Select(error=>error.ImageId).ToHashSet();
-                    return new ImageTagRepository(_database).PendingEdits(int.MaxValue)
-                        .Select(edit=>edit.ImageId).Distinct().Where(id=>!parked.Contains(id)).ToArray();
+                    return new ImageTagRepository(_database).PendingImagePaths(excludeActiveFaceWrites:true)
+                        .Select(edit=>edit.ImageId).Where(id=>!parked.Contains(id)).ToArray();
                 });
                 if(!CanStartPendingTagDrain())return;
                 if(imageIds.Length==0)
