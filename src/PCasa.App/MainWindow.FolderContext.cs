@@ -391,7 +391,7 @@ public partial class MainWindow
         _createdEmptyFolderPaths.UnionWith(current);
     }
 
-    private async Task RefreshFolderMutationProjectionAsync(bool refreshMonitor = true)
+    private async Task RefreshFolderMutationProjectionAsync(bool refreshMonitor = true, string? copiedTarget = null)
     {
         if (_shutdownStarted || Dispatcher.HasShutdownStarted) return;
         var watch=Stopwatch.StartNew();
@@ -401,7 +401,8 @@ public partial class MainWindow
         if (_shutdownStarted || Dispatcher.HasShutdownStarted) return;
         _dragTargetValidity.Clear();
         long configurationMs=watch.ElapsedMilliseconds;
-        await RefreshBrowseGalleryAsync(forceIndexReload: true, warmViewport: false);
+        if (copiedTarget is null || ShouldPublishFolderCopyGallery(copiedTarget))
+            await RefreshBrowseGalleryAsync(forceIndexReload: true, warmViewport: false);
         long galleryMs=watch.ElapsedMilliseconds-configurationMs;
         if (_shutdownStarted || Dispatcher.HasShutdownStarted) return;
         long treeStart=watch.ElapsedMilliseconds;

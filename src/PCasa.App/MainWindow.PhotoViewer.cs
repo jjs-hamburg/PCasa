@@ -177,6 +177,8 @@ public partial class MainWindow
                 ViewerToolbarTitleColumn.Width = GridLength.Auto;
             if (Grid.GetColumn(ViewerToolbarImageTitle) != 3)
                 Grid.SetColumn(ViewerToolbarImageTitle, 3);
+            if (ViewerToolbarRightGap.Width.Value!=0)
+                ViewerToolbarRightGap.Width=new GridLength(0);
             return;
         }
         if (Grid.GetColumn(ViewerToolbarImageTitle) != 1)
@@ -185,8 +187,19 @@ public partial class MainWindow
             new Point(PhotoViewerPanel.ActualWidth / 2, 0), ViewerToolbar).X;
         var backWidth = ViewerBackButton.ActualWidth + ViewerBackButton.Margin.Left + ViewerBackButton.Margin.Right;
         var navWidth = ViewerNavigationToolbar.ActualWidth;
-        var available = Math.Max(0, ViewerToolbar.ActualWidth - backWidth - navWidth - PhotoZoomToolbar.ActualWidth);
+        var compareWidth = ViewerEditComparisonToolbar.ActualWidth;
+        var available = Math.Max(0, ViewerToolbar.ActualWidth - backWidth - navWidth -
+            PhotoZoomToolbar.ActualWidth - compareWidth);
         var width = Math.Clamp(center - backWidth - navWidth / 2, 0, available);
+        // Keep the pair centered first. Right-align comparison controls to
+        // the photo workspace whenever the remaining toolbar space permits.
+        var right = PhotoViewerPanel.TranslatePoint(
+            new Point(PhotoViewerPanel.ActualWidth,0),ViewerToolbar).X;
+        var gap = compareWidth > 0
+            ? Math.Clamp(ViewerToolbar.ActualWidth - right,0,Math.Max(0,available-width))
+            : 0;
+        if (Math.Abs(ViewerToolbarRightGap.Width.Value-gap)>0.5)
+            ViewerToolbarRightGap.Width=new GridLength(gap);
         if (!ViewerToolbarTitleColumn.Width.IsAbsolute ||
             Math.Abs(ViewerToolbarTitleColumn.Width.Value - width) > 0.5)
             ViewerToolbarTitleColumn.Width = new GridLength(width);

@@ -379,7 +379,7 @@ public partial class MainWindow
             if(committed is null)return false;
             if(!_shutdownStarted&&!Dispatcher.HasShutdownStarted)
             {
-                if(newRegistration)await RefreshFolderMutationProjectionAsync();
+                if(newRegistration)await RefreshFolderMutationProjectionAsync(copiedTarget:target);
                 else await RefreshProgressiveFolderCopyProjectionAsync(target);
             }
             completed=true;
@@ -929,8 +929,16 @@ public partial class MainWindow
                 {
                     var scanResult=ScanTransferredFile(owner,destination,token);
                     if(scanResult.Failed>0)throw new IOException("Copy catalog reconciliation failed: "+destination);
-                    if(CatalogImageIdAtPath(destination) is long imageId)
-                        PublishCommittedGalleryImage(_activeBrowseTier,imageId,null);
+                    if(CatalogImageIdAtPath(destination) is long imageId &&
+                        _imageCatalog.GetImagePhotoFolderId(imageId) is long photoFolderId)
+                    {
+                        // A folder copy inserts photos without removing anything
+                        // from the user's current view. Use the same admission
+                        // gate as scanner insertions BEFORE reading/publishing
+                        // a full gallery projection. Tree counters remain live.
+                        OnCatalogImageIndexed(
+                            FolderScanner.ResolveCanonicalFullPath(owner,destination),photoFolderId);
+                    }
                 }
                 journal.Advance(key,ordinal,"materialized","indexed");
                 if(!entry.Directory)
@@ -1129,11 +1137,12 @@ public partial class MainWindow
     private async Task RefreshProgressiveFolderCopyProjectionAsync(string target)
     {
         // Copying a child does not change the monitored-root configuration.
-        // The incremental publisher has already inserted the target and
-        // each photo-folder summary. Avoid rebuilding the entire tree again
-        // unless its target was not actually presented (e.g. hidden tree).
+        // The independent count publisher has already discovered the new
+        // folders. A completed copy must not disturb an unrelated viewport
+        // either; explicit folder navigation loads its current SQLite rows.
         var clock=System.Diagnostics.Stopwatch.StartNew();
-        await RefreshBrowseGalleryAsync(forceIndexReload:true,warmViewport:false);
+        if (ShouldPublishFolderCopyGallery(target))
+            await RefreshBrowseGalleryAsync(forceIndexReload:true,warmViewport:false);
         if(_shutdownStarted||Dispatcher.HasShutdownStarted)return;
         long galleryMs=clock.ElapsedMilliseconds;
         bool rebuilt=FindFolderTreeItemByPath(FoldersTree,target) is null;

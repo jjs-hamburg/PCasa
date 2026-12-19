@@ -965,6 +965,8 @@ public partial class MainWindow
         _sidebarInfoRequests.Invalidate();
         if(_sidebarMode=="Tags")InvalidateTagSidebarSelection();
         _sidebarMode = null;
+        _gpsExpanded = false;
+        _appearance.GpsExpanded = false;
         UpdateInfoDateEditor(null, null, null, null, null);
         _gpsFullscreen = false;
         if(!_manualReviewLayoutActive)_appearance.ActiveSidebarMode = null;
@@ -986,6 +988,10 @@ public partial class MainWindow
         _sidebarInfoRequests.Invalidate();
         if(_sidebarMode=="Tags")InvalidateTagSidebarSelection();
         _sidebarMode = mode;
+        // Switching modes always opens the shared normal sidebar width.
+        // Explicit GPS expand/fullscreen remains available within GPS.
+        _gpsExpanded = false;
+        if (!_manualReviewLayoutActive) _appearance.GpsExpanded = false;
         _gpsFullscreen = false;
         if(!_manualReviewLayoutActive)_appearance.ActiveSidebarMode = mode;
         UpdateWorkspaceLayoutPreservingGallery();

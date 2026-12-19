@@ -25,6 +25,9 @@ public sealed class ExternalEditorsWindow : Window
     private Button? _saveButton, _applyButton;
     private bool _saving;
     private readonly WrapPanel _formats = new();
+    private readonly StackPanel _formatPanel = new();
+    private readonly CheckBox _photoFormats = new() { Margin = new Thickness(0,3,14,3) };
+    private readonly CheckBox _videoFormats = new() { Margin = new Thickness(0,3,0,3) };
     private readonly Dictionary<string, CheckBox> _formatChoices = new(StringComparer.OrdinalIgnoreCase);
     private string _originalFormats = "";
     private HashSet<string> _originalFormatSelection = new(StringComparer.OrdinalIgnoreCase);
@@ -43,7 +46,7 @@ public sealed class ExternalEditorsWindow : Window
     {
         Title = UiLanguage.T("Externe Programme verwalten");
         Width = 840;
-        Height = 680;
+        Height = 570;
         MinWidth = 680;
         MinHeight = 450;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
@@ -93,7 +96,7 @@ public sealed class ExternalEditorsWindow : Window
         AddField(right, "Name im Menü", _name);
         AddField(right, "Programmdatei (*.exe)", MakeBrowseRow());
         right.Children.Add(MakeProgramDropZone());
-        AddField(right, "Dateiformate", _formats);
+        AddField(right, "Dateiformate", MakeFormatSelector());
         var exchangeHeader = new StackPanel { Orientation = Orientation.Horizontal,
             Margin = new Thickness(0, 8, 0, 4) };
         exchangeHeader.Children.Add(new TextBlock {
@@ -372,6 +375,45 @@ public sealed class ExternalEditorsWindow : Window
         return button;
     }
 
+    private UIElement MakeFormatSelector()
+    {
+        var groups = new StackPanel { Orientation = Orientation.Horizontal };
+        _photoFormats.Content = UiLanguage.T("Foto");
+        _videoFormats.Content = UiLanguage.T("Video");
+        _photoFormats.Click += (_,_) => SelectFormatGroup(false,_photoFormats.IsChecked==true);
+        _videoFormats.Click += (_,_) => SelectFormatGroup(true,_videoFormats.IsChecked==true);
+        groups.Children.Add(_photoFormats);
+        groups.Children.Add(_videoFormats);
+        _formatPanel.Children.Add(groups);
+        _formatPanel.Children.Add(new Expander
+        {
+            Header = UiLanguage.T("Details"), Content = _formats, IsExpanded = false,
+            Margin = new Thickness(0,3,0,0)
+        });
+        return _formatPanel;
+    }
+
+    private void SelectFormatGroup(bool video,bool selected)
+    {
+        foreach (var (ext,box) in _formatChoices)
+            if (VideoFormats.IsVideo("file"+ext)==video) box.IsChecked=selected;
+        UpdateFormatGroups();
+    }
+
+    private void UpdateFormatGroups()
+    {
+        bool? State(bool video)
+        {
+            var choices = _formatChoices.Where(pair=>VideoFormats.IsVideo("file"+pair.Key)==video)
+                .Select(pair=>pair.Value.IsChecked==true).ToArray();
+            if (choices.Length==0 || !choices.Any(value=>value)) return false;
+            return choices.All(value=>value) ? true : null;
+        }
+        // Indeterminate means a category has individual exclusions.
+        _photoFormats.IsChecked=State(false);
+        _videoFormats.IsChecked=State(true);
+    }
+
     // RAW and PSD keep their existing separate capability switches. All
     // other catalog-supported extensions are selectable individually.
     private void LoadFormatChoices(string formats)
@@ -404,10 +446,12 @@ public sealed class ExternalEditorsWindow : Window
         {
             var box = new CheckBox { Content = ext, IsChecked = selected.Contains(ext),
                 MinWidth = 72, Margin = new Thickness(0, 3, 5, 3) };
+            box.Click += (_,_) => UpdateFormatGroups();
             _formatChoices.Add(ext, box);
             _formats.Children.Add(box);
         }
         _originalFormatSelection = selected;
+        UpdateFormatGroups();
     }
 
     private string SelectedFormats()
@@ -459,7 +503,7 @@ public sealed class ExternalEditorsWindow : Window
         _psd.IsChecked = entry.Psd;
         _raw.IsChecked = entry.Raw;
         _multi.IsChecked = entry.MultiEdit;
-        _name.IsEnabled = _exe.IsEnabled = _formats.IsEnabled =
+        _name.IsEnabled = _exe.IsEnabled = _formatPanel.IsEnabled =
             _exchange.IsEnabled =
             _panorama.IsEnabled = _psd.IsEnabled = _raw.IsEnabled =
             _multi.IsEnabled = _standardExchange.IsEnabled = index >= 0;

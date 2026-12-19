@@ -1732,10 +1732,17 @@ internal static class GalleryFileOperationFlow
         cache.SetIndex(index);
         var surface=new BrowseGallerySurface();
         surface.DeferViewportPageRequests(true);
-        surface.SetData(index,[new PhotoFolderSummary(1,1,"test","test","test",index.Length)],cache);
+        var folder=Path.Combine(Path.GetTempPath(),"pcasa-gallery-test","visible");
+        surface.SetData(index,[new PhotoFolderSummary(1,1,folder,folder,"test",index.Length)],cache);
         surface.Measure(new Size(650,300));
         surface.Arrange(new Rect(0,0,650,surface.DesiredSize.Height));
         surface.SetViewport(0,220);
+        var intersects=typeof(BrowseGallerySurface).GetMethod("ViewportIntersectsFolder",
+            BindingFlags.Instance|BindingFlags.NonPublic)!;
+        if(!(bool)intersects.Invoke(surface,[folder])! ||
+            !(bool)intersects.Invoke(surface,[Path.GetDirectoryName(folder)!])! ||
+            (bool)intersects.Invoke(surface,[Path.Combine(Path.GetDirectoryName(folder)!,"unrelated")])!)
+            throw new Exception("Folder copy viewport check includes unrelated folders or misses visible ones.");
         var pixels=BitmapSource.Create(1,1,96,96,PixelFormats.Bgra32,null,new byte[]{1,2,3,255},4);
         pixels.Freeze();
         cache.ShowEditedImage(1,pixels);

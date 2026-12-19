@@ -168,6 +168,20 @@ internal static class ExternalEditorConfigurationFlow
                         .Where(ext=>!CatalogMediaFormats.IsRawPath("file"+ext)&&ext!=".psd")
                         .All(choices.ContainsKey))
                     throw new Exception("Format checkboxes do not reflect the supported media and legacy photo filter.");
+                var panel=(StackPanel)typeof(ExternalEditorsWindow).GetField("_formatPanel",flags)!.GetValue(formatDialog)!;
+                var photo=(CheckBox)typeof(ExternalEditorsWindow).GetField("_photoFormats",flags)!.GetValue(formatDialog)!;
+                var video=(CheckBox)typeof(ExternalEditorsWindow).GetField("_videoFormats",flags)!.GetValue(formatDialog)!;
+                if(panel.Children.OfType<Expander>().Single().IsExpanded ||
+                    photo.IsChecked!=true || video.IsChecked!=false)
+                    throw new Exception("Photo/video groups or collapsed format details are incorrect.");
+                video.IsChecked=true;
+                video.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
+                if(choices[".mp4"].IsChecked!=true || choices[".jpg"].IsChecked!=true)
+                    throw new Exception("Video group did not preserve the photo group.");
+                choices[".png"].IsChecked=false;
+                choices[".png"].RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
+                if(photo.IsChecked is not null)
+                    throw new Exception("Partial photo selections are not reflected in the group.");
                 foreach (var choice in choices)
                     choice.Value.IsChecked=choice.Key is ".jpg" or ".mp4";
                 var apply=(Button)typeof(ExternalEditorsWindow).GetField("_applyButton",flags)!.GetValue(formatDialog)!;
@@ -197,6 +211,12 @@ internal static class ExternalEditorConfigurationFlow
             finally { formatDialog.Close(); }
             if(ExternalEditorSettings.Load().Programs[0].Matches("file.png"))
                 throw new Exception("Unsaved format changes leaked after Apply.");
+            var panorama=new ExternalEditorProgram("Panorama","editor.exe",Panorama:true,MultiEdit:true);
+            var panoramaSettings=new ExternalEditorSettings { Programs=[panorama] };
+            if(panoramaSettings.ForFile("file.jpg").Count!=0 ||
+                panoramaSettings.ForMultiple(["a.jpg","b.jpg"]).Count!=1 ||
+                panoramaSettings.ForPanorama().Count!=1)
+                throw new Exception("Panorama editor leaked into the single-image workflow or lost batch support.");
             var emptyDialog=new ExternalEditorsWindow(new ExternalEditorSettings());
             try
             {
