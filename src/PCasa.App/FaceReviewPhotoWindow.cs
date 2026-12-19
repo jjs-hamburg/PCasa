@@ -76,7 +76,7 @@ internal static class FaceReviewPhotoWindow
         }
         void Move(object sender,MouseEventArgs args)
         {
-            if(held)return;
+            if(held&&drag is null)return;
             var p=args.GetPosition(capture);
             if(Math.Abs(p.X-start.X)>SystemParameters.MinimumHorizontalDragDistance||
                Math.Abs(p.Y-start.Y)>SystemParameters.MinimumVerticalDragDistance)
