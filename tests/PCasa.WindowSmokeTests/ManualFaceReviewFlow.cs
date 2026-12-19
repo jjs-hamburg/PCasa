@@ -234,10 +234,12 @@ internal static class ManualFaceReviewFlow
             var firstIdentity=rows[0].Face.PersonId;
             var otherIdentity=rows[1].Face.PersonId;
             if(moveGroup.Invoke(main,new object?[]{new[]{rows[1].Face.Id},rows[0],true}) is not true||
-                rows[0].DisplayGroupId is not <0||rows[0].DisplayGroupId!=rows[1].DisplayGroupId||
+                rows[0].DisplayGroupId!=firstIdentity||rows[0].DisplayGroupId!=rows[1].DisplayGroupId||
                 rows[0].DisplayGroupId!=rows[2].DisplayGroupId||
                 rows[0].Face.PersonId!=firstIdentity||rows[1].Face.PersonId!=otherIdentity||
-                !rows[0].DisplayGroupName.Contains(rows[0].Name)||!rows[0].DisplayGroupName.Contains(rows[1].Name))
+                rows[0].DisplayGroupName!=rows[0].Name||rows[1].Name!="Bob"||
+                type.GetMethod("CanConfirmManualRows",flags)!.Invoke(main,new object[]{new[]{rows[0],rows[1]}}) is not true||
+                !Equals(type.GetMethod("ManualFaceConfirmTarget",flags)!.Invoke(main,new object[]{rows[1],false}),firstIdentity))
                 throw new Exception("Manual grouping must preserve proposals and original person identities.");
             if(moveGroup.Invoke(main,new object?[]{new[]{rows[1].Face.Id},null,false}) is not true||
                 rows[1].DisplayGroupId is not null)

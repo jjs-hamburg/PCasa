@@ -7,6 +7,10 @@ namespace PCasa.App.Services;
 // priority. Once committed, do not replay the decision on a later P0 yield.
 public static class FaceDecisionCommitter
 {
+    public const string TagWriteRecipeType="face-tag-write-v1";
+    public const string TagWriteKeyPrefix="tags:face:";
+    public const string TagWriteRecipePayload="{}";
+
     public static Task CommitAsync(PCasaScheduler scheduler,LocalDatabase database,
         Action<FacePersonOperations,CancellationToken> mutation,Action<CancellationToken>? followUp=null)
         =>CommitCoreAsync(scheduler,database,mutation,followUp,null);
@@ -34,7 +38,10 @@ public static class FaceDecisionCommitter
         Action<FacePersonOperations,CancellationToken> mutation,Action<CancellationToken>? followUp,
         TaskCompletionSource<bool>? receipt)
     {
-        var key="face:decision:"+Guid.NewGuid().ToString("N");
+        var identity=Guid.NewGuid().ToString("N");
+        var key="face:decision:"+identity;
+        var tagKey=TagWriteKeyPrefix+identity;
+        var ownsTagWrite=scheduler.HasRegisteredDurablePackageType(TagWriteRecipeType);
         int committed=0;
         var clock=System.Diagnostics.Stopwatch.StartNew();
         PCasaDiagnostics.WriteMessage("Face.Decision",$"{key}: accepted");
@@ -44,8 +51,31 @@ public static class FaceDecisionCommitter
             if(Volatile.Read(ref committed)==0)
             {
                 PCasaDiagnostics.WriteMessage("Face.Decision",$"{key}: executing after {clock.ElapsedMilliseconds} ms");
-                mutation(new FacePersonOperations(database,tagConfirmed:true),token);
+                bool tagWriteRecorded=false;
+                mutation(new FacePersonOperations(database,tagConfirmed:true,
+                    tagOwnerKey:ownsTagWrite?tagKey:null,
+                    beforeCommit:ownsTagWrite?(db,tx)=>
+                    {
+                        using var query=db.CreateCommand();query.Transaction=tx;
+                        query.CommandText="SELECT EXISTS(SELECT 1 FROM pending_tag_edits WHERE owner_key=$key)";
+                        query.Parameters.AddWithValue("$key",tagKey);
+                        if(Convert.ToInt32(query.ExecuteScalar())==0)return;
+                        DurablePackageJournal.PutInTransaction(db,tx,tagKey,TagWriteRecipeType,
+                            TagWriteRecipePayload,SchedulerPriority.ManualAction,SchedulerWorkKind.Catalog);
+                        tagWriteRecorded=true;
+                    }:null),token);
                 Interlocked.Exchange(ref committed,1);
+                if(tagWriteRecorded)
+                {
+                    // Independent original-file phase; never inherit the
+                    // LocalFaceDecision owner's permission to overlap I/O.
+                    Task Queue()=>scheduler.ActivateCommittedDurableRecipeAsync(
+                        tagKey,TagWriteRecipeType,TagWriteRecipePayload).Unwrap();
+                    Task write;
+                    if(ExecutionContext.IsFlowSuppressed())write=Queue();
+                    else {using(ExecutionContext.SuppressFlow())write=Queue();}
+                    _=ObserveFollowUpAsync(write);
+                }
                 receipt?.TrySetResult(true);
                 PCasaDiagnostics.WriteMessage("Face.Decision",$"{key}: catalog committed after {clock.ElapsedMilliseconds} ms");
             }

@@ -7,7 +7,8 @@ public enum FaceAssignmentState { Automatic=0, Confirmed=1, Corrected=2, Ignored
 // All manual decisions operate on face IDs, never entire photos, and are
 // catalog transactions. The regular tag service remains the sole writer of
 // image tags. A registered person may exist without a single detected face.
-public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirmed=false)
+public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirmed=false,
+    string? tagOwnerKey=null,Action<SqliteConnection,SqliteTransaction>? beforeCommit=null)
 {
     public sealed record Person(long Id,string? Tag,string? GivenName,string? FamilyName,
         long FaceCount,long ImageCount,long? RepresentativeFaceId);
@@ -36,7 +37,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
             if(unknownGroupId is not null&&unknownGroupId!=id)
                 throw new InvalidOperationException("Person already exists; use explicit merge.");
             PersonTagOperations.Set(db,tx,tag,true);
-            tx.Commit();return id;
+            beforeCommit?.Invoke(db,tx);tx.Commit();return id;
         }
         cmd.Parameters.Clear();
         cmd.CommandText=unknownGroupId is null
@@ -56,7 +57,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
             QueueConfirmedTags(db,tx,personId,null);
             FaceRegrouping.InvalidateSuggestions(db,tx);
         }
-        tx.Commit();return personId;
+        beforeCommit?.Invoke(db,tx);tx.Commit();return personId;
     }
 
     public bool SetNameParts(long personId,string? givenName,string? familyName)
@@ -73,13 +74,13 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
         token.ThrowIfCancellationRequested();
         using var admission=database.EnterCatalogWrite(manual:true,token:token);
         using var db=database.OpenConnection();using var tx=db.BeginTransaction();
-        RenameInTransaction(db,tx,personId,tag,given,family,token);
-        token.ThrowIfCancellationRequested();tx.Commit();
+        RenameInTransaction(db,tx,personId,tag,given,family,token,tagOwnerKey);
+        token.ThrowIfCancellationRequested();beforeCommit?.Invoke(db,tx);tx.Commit();
         admission.Dispose();
         database.NotifyFaceMembershipCommitted(new[]{personId});
     }
 
-    internal static void RenameInTransaction(SqliteConnection db,SqliteTransaction tx,long personId,string tag,string? given,string? family,CancellationToken token)
+    internal static void RenameInTransaction(SqliteConnection db,SqliteTransaction tx,long personId,string tag,string? given,string? family,CancellationToken token,string? tagOwnerKey=null)
     {
         var canonical=PersonName.Validate(tag,given,family);
         tag=canonical.Tag;given=canonical.Given;family=canonical.Family;
@@ -90,7 +91,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
         if(Convert.ToInt64(exists.ExecuteScalar())!=0)
             throw new InvalidOperationException("Eine Person mit diesem Namen existiert bereits.");
         if(previous is not null&&!string.Equals(previous,tag,StringComparison.Ordinal))
-            ReplacePersonTags(db,tx,previous,tag,token);
+            ReplacePersonTags(db,tx,previous,tag,token,tagOwnerKey);
         using var update=Command(db,tx,"UPDATE face_people SET tag_key=$key,tag=$tag,given_name=$given,family_name=$family WHERE id=$id",
             ("$key",tag.ToUpperInvariant()),("$tag",tag),("$given",Clean(given)),("$family",Clean(family)),("$id",personId));
         update.ExecuteNonQuery();
@@ -120,7 +121,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
                 """,("$source",source),("$target",target)))
                 if(Convert.ToInt64(conflict.ExecuteScalar())!=0)
                     throw new InvalidOperationException("Personen haben unterschiedliche Kontaktdaten oder Verknüpfungen.");
-            if(previous is not null)ReplacePersonTags(db,tx,previous,tag,token);
+            if(previous is not null)ReplacePersonTags(db,tx,previous,tag,token,tagOwnerKey);
             using var move=Command(db,tx,"""
                 UPDATE person_contact_data SET person_id=$target WHERE person_id=$source AND
                     NOT EXISTS(SELECT 1 FROM person_contact_data WHERE person_id=$target);
@@ -141,12 +142,12 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
         }
         if(tagConfirmed)QueueConfirmedTags(db,tx,target,null);
         FaceRegrouping.InvalidateSuggestions(db,tx);
-        token.ThrowIfCancellationRequested();tx.Commit();
+        token.ThrowIfCancellationRequested();beforeCommit?.Invoke(db,tx);tx.Commit();
         admission.Dispose();
         database.NotifyFaceMembershipCommitted(sources.Append(target).Distinct().ToArray());
     }
 
-    private static void ReplacePersonTags(SqliteConnection db,SqliteTransaction tx,string previous,string tag,CancellationToken token)
+    private static void ReplacePersonTags(SqliteConnection db,SqliteTransaction tx,string previous,string tag,CancellationToken token,string? tagOwnerKey=null)
     {
         using var read=Command(db,tx,"SELECT t.image_id,t.keywords,i.extension FROM image_tags t JOIN images i ON i.id=t.image_id WHERE t.keywords<>''");
         var edits=new List<(long ImageId,IReadOnlyList<(string Tag,bool Remove)> Edits)>();
@@ -192,7 +193,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
                     ("$id",image),("$old",oldKey));remove.ExecuteNonQuery();
             }
         }
-        TagCatalogOperations.QueueTagEdits(db,tx,edits);
+        TagCatalogOperations.QueueTagEdits(db,tx,edits,ownerKey:tagOwnerKey);
     }
 
     // Pages for the gallery person filter. No embeddings or original images
@@ -370,9 +371,16 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
             cmd.ExecuteNonQuery();
         }
         FaceRegrouping.InvalidateSuggestions(db,tx);
-        token.ThrowIfCancellationRequested();tx.Commit();
+        token.ThrowIfCancellationRequested();beforeCommit?.Invoke(db,tx);tx.Commit();
         admission.Dispose();
         database.NotifyFaceMembershipCommitted(ids);
+    }
+
+    public int ConfirmAs(IReadOnlyCollection<Selection> selection,IReadOnlyDictionary<long,long> targets,CancellationToken token=default)
+    {
+        if(targets.Count!=selection.Count||selection.Any(x=>!targets.ContainsKey(x.FaceId)))
+            throw new ArgumentException("Confirmation targets do not match selection.",nameof(targets));
+        return Change(selection,Mode.Confirm,null,token,confirmTargets:targets);
     }
 
     public int Confirm(IReadOnlyCollection<Selection> selection,CancellationToken token=default)
@@ -418,7 +426,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
         }
         foreach(var person in people.Distinct())DeleteEmptyUnknown(db,tx,person);
         if(rows.Count>0)FaceRegrouping.InvalidateSuggestions(db,tx);
-        token.ThrowIfCancellationRequested();tx.Commit();
+        token.ThrowIfCancellationRequested();beforeCommit?.Invoke(db,tx);tx.Commit();
         admission.Dispose();
         if(changed.Count>0)database.NotifyFaceMembershipCommitted(changed.ToArray());
         return rows.Count;
@@ -486,7 +494,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
         foreach(var source in sources.Distinct())
             if(source!=target)DeleteEmptyUnknown(db,tx,source);
         FaceRegrouping.InvalidateSuggestions(db,tx);
-        token.ThrowIfCancellationRequested();tx.Commit();
+        token.ThrowIfCancellationRequested();beforeCommit?.Invoke(db,tx);tx.Commit();
         admission.Dispose();
         database.NotifyFaceMembershipCommitted(sources.Append(target).Distinct().ToArray());
         return target;
@@ -518,7 +526,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
 
     private enum Mode { Confirm,Assign,Reject,Ignore,Restore,Delete }
     private int Change(IReadOnlyCollection<Selection> selection,Mode mode,long? target,
-        CancellationToken token,string? tag=null,string? given=null,string? family=null,bool ignoreOthers=false)
+        CancellationToken token,string? tag=null,string? given=null,string? family=null,bool ignoreOthers=false,IReadOnlyDictionary<long,long>? confirmTargets=null)
     {
         token.ThrowIfCancellationRequested();
         if(selection.Count==0)return 0;
@@ -527,6 +535,12 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
         using var admission=database.EnterCatalogWrite(manual:true,token:token);
         using var db=database.OpenConnection();
         using var tx=db.BeginTransaction();
+        if(confirmTargets is not null)
+            foreach(var id in confirmTargets.Values.Distinct())
+            {
+                using var registered=Command(db,tx,"SELECT 1 FROM face_people WHERE id=$id AND tag_key IS NOT NULL",("$id",id));
+                if(registered.ExecuteScalar() is null)throw new InvalidOperationException("Confirmation target is no longer registered.");
+            }
         if(tag is not null)
         {
             var canonical=PersonName.Validate(tag,given,family);
@@ -558,7 +572,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
             using var rows=images.ExecuteReader();
             while(rows.Read())decisionImages.Add(rows.GetInt64(0));
         }
-        if(tagConfirmed&&mode is Mode.Assign or Mode.Reject or Mode.Ignore or Mode.Delete)
+        if(tagConfirmed&&(confirmTargets is not null||mode is Mode.Assign or Mode.Reject or Mode.Ignore or Mode.Delete))
         {
             using var old=Command(db,tx,"""
                 SELECT DISTINCT f.image_id,p.tag_key,p.tag FROM face_observations f
@@ -592,9 +606,9 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
             switch(mode)
             {
                 case Mode.Confirm:
-                    if(item.ExpectedPersonId is null||item.ExpectedState==FaceAssignmentState.Ignored)
+                    if((confirmTargets is null&&item.ExpectedPersonId is null)||item.ExpectedState==FaceAssignmentState.Ignored)
                         throw new InvalidOperationException("No assigned face to confirm.");
-                    next=item.ExpectedPersonId;
+                    next=confirmTargets is null?item.ExpectedPersonId:confirmTargets[item.FaceId];
                     using(var restore=Command(db,tx,"DELETE FROM face_ignored_people WHERE person_id=$id",("$id",next.Value)))restore.ExecuteNonQuery();
                     state=FaceAssignmentState.Confirmed;
                     break;
@@ -651,10 +665,10 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
         // Ignoring a confirmed reference can also change the margin.
         FaceRegrouping.InvalidateSuggestions(db,tx);
         token.ThrowIfCancellationRequested();
-        tx.Commit();
+        beforeCommit?.Invoke(db,tx);tx.Commit();
         admission.Dispose();
         database.NotifyFaceMembershipCommitted(selection.Where(x=>x.ExpectedPersonId.HasValue)
-            .Select(x=>x.ExpectedPersonId!.Value).Concat(target is long id?new[]{id}:Array.Empty<long>()).Distinct().ToArray());
+            .Select(x=>x.ExpectedPersonId!.Value).Concat(target is long id?new[]{id}:Array.Empty<long>()).Concat(confirmTargets?.Values??Array.Empty<long>()).Distinct().ToArray());
         return selection.Count;
     }
 
@@ -707,14 +721,14 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
             if(tagConfirmed)QueueConfirmedTags(db,tx,null,movedFaces.ToArray());
             FaceRegrouping.InvalidateSuggestions(db,tx);
             token.ThrowIfCancellationRequested();
-            tx.Commit();return count;
+            beforeCommit?.Invoke(db,tx);tx.Commit();return count;
         }
     }
 
     // The face decision and existing durable metadata intent commit together.
     // Record ownership only for a newly inserted keyword. A pre-existing
     // keyword is independent of the face assignment and is never claimed.
-    private static void QueueConfirmedTags(SqliteConnection db,SqliteTransaction tx,long? personId,long[]? faceIds)
+    private void QueueConfirmedTags(SqliteConnection db,SqliteTransaction tx,long? personId,long[]? faceIds)
     {
         using var cmd=Command(db,tx,"""
             SELECT DISTINCT f.image_id,p.tag FROM face_observations f JOIN face_people p ON p.id=f.person_id
@@ -733,7 +747,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
         foreach(var (tag,_) in list)
         {
             var present=KeywordPresent(db,tx,image,tag);
-            if(TagCatalogOperations.QueueTagEdits(db,tx,new[]{(ImageId:image,Edits:(IReadOnlyList<(string Tag,bool Remove)>)new[]{(tag,false)})})>0&&!present)
+            if(TagCatalogOperations.QueueTagEdits(db,tx,new[]{(ImageId:image,Edits:(IReadOnlyList<(string Tag,bool Remove)>)new[]{(tag,false)})},ownerKey:tagOwnerKey)>0&&!present)
             {
                 using var owner=Command(db,tx,"INSERT OR IGNORE INTO face_generated_tags(image_id,tag_key,tag) VALUES($id,$key,$tag)",
                     ("$id",image),("$key",tag.ToUpperInvariant()),("$tag",tag));
@@ -755,7 +769,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
     // Wait for ALL faces on the image to be resolved, not merely the
     // selected face. In particular a rejected/unnamed face is unresolved.
     // Zero-face inference alone never authorizes keyword removal.
-    private static void ReconcileReviewedResetImages(SqliteConnection db,
+    private void ReconcileReviewedResetImages(SqliteConnection db,
         SqliteTransaction tx,IEnumerable<long> images)
     {
         foreach(var image in images.Distinct())
@@ -776,7 +790,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
             using(var rows=find.ExecuteReader())while(rows.Read())obsolete.Add((rows.GetString(0),rows.GetString(1)));
             if(obsolete.Count==0)continue;
             TagCatalogOperations.QueueTagEdits(db,tx,new[]{(ImageId:image,
-                Edits:(IReadOnlyList<(string Tag,bool Remove)>)obsolete.Select(x=>(x.Tag,true)).ToArray())});
+                Edits:(IReadOnlyList<(string Tag,bool Remove)>)obsolete.Select(x=>(x.Tag,true)).ToArray())},ownerKey:tagOwnerKey);
             foreach(var (key,_) in obsolete)
             {
                 using var remove=Command(db,tx,"DELETE FROM face_generated_tags WHERE image_id=$id AND tag_key=$key",
@@ -785,7 +799,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
         }
     }
 
-    private static void ReconcileGeneratedTags(SqliteConnection db,SqliteTransaction tx,long[] faceIds,
+    private void ReconcileGeneratedTags(SqliteConnection db,SqliteTransaction tx,long[] faceIds,
         IEnumerable<(long Image,string Key,string Tag)> previousTags)
     {
         using var find=Command(db,tx,"""
@@ -806,7 +820,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
                     OR EXISTS(SELECT 1 FROM face_explicit_reset_generation WHERE image_id=$id)
                 """,("$id",image),("$key",key));
             if(Convert.ToInt32(keep.ExecuteScalar())!=0)continue;
-            TagCatalogOperations.QueueTagEdits(db,tx,new[]{(ImageId:image,Edits:(IReadOnlyList<(string Tag,bool Remove)>)new[]{(tag,true)})});
+            TagCatalogOperations.QueueTagEdits(db,tx,new[]{(ImageId:image,Edits:(IReadOnlyList<(string Tag,bool Remove)>)new[]{(tag,true)})},ownerKey:tagOwnerKey);
             using var remove=Command(db,tx,"DELETE FROM face_generated_tags WHERE image_id=$id AND tag_key=$key",("$id",image),("$key",key));
             remove.ExecuteNonQuery();
         }
