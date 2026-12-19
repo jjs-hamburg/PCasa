@@ -70,11 +70,11 @@ public partial class MainWindow
             var higher = await Task.Run(() =>
             {
                 var current = _scheduler.EffectiveTaskPlacement(key,
-                    SchedulerPriority.ManualAction, order);
+                    SchedulerPriority.UserAction, order);
                 return _folderRepository.GetPendingFirstImportQueue()
                     .Where(row => !row.Paused && !attempted.Contains(row.FolderId))
                     .Select(row => _scheduler.EffectiveTaskPlacement(
-                        $"initial:{row.FolderId}", SchedulerPriority.ManualAction, row.QueueOrder))
+                        $"initial:{row.FolderId}", SchedulerPriority.UserAction, row.QueueOrder))
                     .Any(place => place.Priority < current.Priority ||
                         (place.Priority == current.Priority &&
                          place.QueueOrder < current.QueueOrder));
@@ -98,8 +98,8 @@ public partial class MainWindow
             while (!_shutdownStarted && !_updateDownloadActive && !Dispatcher.HasShutdownStarted && !_folderRemovalPending &&
                    !_externalEditPauseActive && !_folderManagerOpen && !_manualFileTransferActive)
             {
-                // Existing manual scans are scheduler owners, not an
-                // admission barrier. The scheduler decides which P0 wins.
+                // First imports are discovery work; direct manual changes
+                // take precedence at the scheduler's safe boundary.
 
                 // A pending initial import is a durable catalog decision.
                 // Read it through the scheduler, never synchronously on the
@@ -124,7 +124,7 @@ public partial class MainWindow
                                 row.QueueOrder,
                                 Place = _scheduler.EffectiveTaskPlacement(
                                     $"initial:{row.FolderId}",
-                                    SchedulerPriority.ManualAction, row.QueueOrder)
+                                    SchedulerPriority.UserAction, row.QueueOrder)
                             })
                             .OrderBy(x => x.Place.Priority)
                             .ThenBy(x => x.Place.QueueOrder)
@@ -255,7 +255,7 @@ public partial class MainWindow
             PCasaDiagnostics.WriteMessage("Scan.InitialImport",
                 $"Resume pending first-import for monitored folder: {folder.LocalPath}");
             var result = await ScheduleCompleteFolderScanAsync(
-                folder.LocalPath, SchedulerPriority.ManualAction,
+                folder.LocalPath, SchedulerPriority.UserAction,
                 progress, cancellation.Token, folder.Id,
                 requirePendingInitialImport: true, operationKey: scanKey,
                 queueOrder: queueOrder);
