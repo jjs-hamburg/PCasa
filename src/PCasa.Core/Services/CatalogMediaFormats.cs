@@ -23,6 +23,8 @@ public static class CatalogMediaFormats
 
     static CatalogMediaFormats() => SupportedExtensions.UnionWith(VideoFormats.SupportedExtensions);
 
+    public static IReadOnlyCollection<string> KnownExtensions => SupportedExtensions.OrderBy(ext => ext, StringComparer.OrdinalIgnoreCase).ToArray();
+
     // Exact reserved GUID-bearing metadata and image-edit stages.
     // Shared exclusion for watcher, inventory and ingestion.
     public static bool IsInternalMetadataStagingPath(string path)
