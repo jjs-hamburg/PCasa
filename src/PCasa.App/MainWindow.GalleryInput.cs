@@ -9,6 +9,22 @@ namespace PCasa.App;
 
 public partial class MainWindow
 {
+    private bool TryFolderRenameShortcut(Key key,ModifierKeys modifiers,bool repeat,DependencyObject? focus)
+    {
+        if (key!=Key.F2 || modifiers!=ModifierKeys.None || focus is null ||
+            FindInlineRenameAncestor<TextBoxBase>(focus) is not null ||
+            FindInlineRenameAncestor<TreeView>(focus) is not TreeView tree ||
+            (!ReferenceEquals(tree,FoldersTree)&&!ReferenceEquals(tree,FlatFoldersTree)))
+            return false;
+        if (!repeat && tree.SelectedItem is TreeViewItem item &&
+            FindFolderRenameLabel(item) is { } label)
+        {
+            ResetFolderRenameGesture();
+            BeginFolderInlineRename(item,label);
+        }
+        return true;
+    }
+
     private void GalleryWindow_PreviewKeyDown(object sender, KeyEventArgs e)
     {
         if (_viewerOpen || !_browseInitialized || e.Handled) return;
@@ -27,6 +43,12 @@ public partial class MainWindow
              FindAncestor<Controls.BrowseGallerySurface>(selectionFocus) is not null);
         var treeHasFocus = Keyboard.FocusedElement is DependencyObject treeFocus &&
             FindAncestor<TreeView>(treeFocus) is not null;
+        if (TryFolderRenameShortcut(e.Key,Keyboard.Modifiers,e.IsRepeat,
+            Keyboard.FocusedElement as DependencyObject))
+        {
+            e.Handled=true;
+            return;
+        }
         if(ctrl&&treeHasFocus&&(e.Key is Key.C or Key.X or Key.V)&&
            Keyboard.FocusedElement is DependencyObject folderFocus&&
            FindAncestor<TreeView>(folderFocus)==FoldersTree)
@@ -68,6 +90,13 @@ public partial class MainWindow
             }
             else if(!(ctrl&&e.Key is Key.C or Key.X or Key.V or Key.I)&&e.Key!=Key.Delete&&e.Key!=Key.F5)return;
             e.Handled=true;return;
+        }
+        if (e.Key==Key.F2 && Keyboard.Modifiers==ModifierKeys.None)
+        {
+            e.Handled=true;
+            if (!e.IsRepeat && galleryHasFocus && _selectedImageIds.Count==1 && !FaceFileOperationsBlocked)
+                _=RenameImageAsync(_selectedImageIds.Single());
+            return;
         }
         if (ctrl && e.Key == Key.I)
         {

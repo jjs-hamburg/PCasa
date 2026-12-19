@@ -98,7 +98,8 @@ public sealed class PicasaGalleryScrollBar : UserControl
         depth.SetValue(Border.CornerRadiusProperty, new CornerRadius(3));
         depth.SetValue(UIElement.IsHitTestVisibleProperty, false);
         depth.SetResourceReference(Border.BackgroundProperty, "PcasaButtonDepthBrush");
-        symbols.AppendChild(depth);
+        border.AppendChild(depth);
+        symbols.SetValue(FrameworkElement.MarginProperty,new Thickness(1));
         var up = new FrameworkElementFactory(typeof(System.Windows.Shapes.Path));
         up.SetValue(System.Windows.Shapes.Path.DataProperty,
             Geometry.Parse("M 6,0 L 0,9 H 12 Z"));
@@ -125,8 +126,10 @@ public sealed class PicasaGalleryScrollBar : UserControl
         down.SetValue(UIElement.OpacityProperty, 0.72d);
         down.SetResourceReference(System.Windows.Shapes.Path.FillProperty, "PcasaMutedTextBrush");
         symbols.AppendChild(down);
-        border.AppendChild(symbols);
-        gripTemplate.VisualTree = border;
+        var gripRoot=new FrameworkElementFactory(typeof(Grid));
+        gripRoot.AppendChild(border);
+        gripRoot.AppendChild(symbols);
+        gripTemplate.VisualTree = gripRoot;
         _grip.Template = gripTemplate;
         _grip.DragStarted += Grip_DragStarted;
         _grip.DragDelta += Grip_DragDelta;

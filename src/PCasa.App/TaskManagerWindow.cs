@@ -365,17 +365,18 @@ public sealed class TaskManagerWindow : Window
               <Setter Property="Template">
                 <Setter.Value>
                   <ControlTemplate TargetType="{x:Type DataGridRow}">
-                    <Border x:Name="Tile" Margin="2,2,2,2"
-                            CornerRadius="5" BorderThickness="1"
-                            BorderBrush="{DynamicResource PcasaDividerBrush}"
-                            Background="{DynamicResource PcasaPanelAltBrush}"
-                            Effect="{DynamicResource PcasaButtonShadow}">
-                      <Grid>
+                    <Grid Margin="2,2,2,2">
+                      <Border x:Name="Tile" CornerRadius="5" BorderThickness="1"
+                              BorderBrush="{DynamicResource PcasaDividerBrush}"
+                              Background="{DynamicResource PcasaPanelAltBrush}"
+                              Effect="{DynamicResource PcasaButtonShadow}">
                         <Border Background="{DynamicResource PcasaButtonDepthBrush}"
                                 CornerRadius="4" IsHitTestVisible="False"/>
+                      </Border>
+                      <Border BorderThickness="1">
                         <DataGridCellsPresenter/>
-                      </Grid>
-                    </Border>
+                      </Border>
+                    </Grid>
                     <ControlTemplate.Triggers>
                       <Trigger Property="IsMouseOver" Value="True">
                         <Setter TargetName="Tile" Property="BorderBrush"

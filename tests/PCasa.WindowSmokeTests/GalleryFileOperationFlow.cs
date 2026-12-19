@@ -303,6 +303,28 @@ internal static class GalleryFileOperationFlow
                 !ReferenceEquals(oldSelection, tree.SelectedItem))
                 throw new Exception("Target outline changed folder selection or survived drag.");
             Console.WriteLine("PASS: Tree target highlights during drop without losing source selection.");
+            // F2 goes through the same inline rename editor as the slow click.
+            var shortcut=typeof(MainWindow).GetMethod("TryFolderRenameShortcut",
+                BindingFlags.NonPublic|BindingFlags.Instance)!;
+            var inlineRenameField=typeof(MainWindow).GetField("_inlineFolderRename",
+                BindingFlags.NonPublic|BindingFlags.Instance)!;
+            var endRename=typeof(MainWindow).GetMethod("EndFolderInlineRename",
+                BindingFlags.NonPublic|BindingFlags.Instance)!;
+            nested.IsSelected=true;
+            nested.BringIntoView();
+            window.UpdateLayout();
+            try
+            {
+                if(!(bool)shortcut.Invoke(window,[Key.F2,ModifierKeys.None,false,nested])! ||
+                    inlineRenameField.GetValue(window) is null)
+                    throw new Exception("F2 did not open the selected folder name for editing.");
+            }
+            finally
+            {
+                endRename.Invoke(window,[false]);
+                if(oldSelection is TreeViewItem previous) previous.IsSelected=true;
+            }
+            Console.WriteLine("PASS: F2 opens the existing inline folder rename editor.");
 
             // An explicit user scan must work even if a prior background or
             // startup import has marked the global scanning state as busy.
@@ -1188,9 +1210,33 @@ internal static class GalleryFileOperationFlow
                 var center=photoPanel.TranslatePoint(new Point(photoPanel.ActualWidth/2,0),toolbar).X;
                 var actual=nav.TranslatePoint(new Point(nav.ActualWidth/2,0),toolbar).X;
                 var left=back.ActualWidth+back.Margin.Left+back.Margin.Right+nav.ActualWidth/2;
-                var right=Math.Max(left,toolbar.ActualWidth-zoom.ActualWidth-nav.ActualWidth/2);
+                var comparison=(FrameworkElement)window.FindName("ViewerEditComparisonToolbar")!;
+                var right=Math.Max(left,toolbar.ActualWidth-zoom.ActualWidth-comparison.ActualWidth-nav.ActualWidth/2);
                 return nav.ActualWidth>0 && Math.Abs(actual-Math.Clamp(center,left,right))<2;
             }, "Viewer navigation is not centered over the photo workspace within available space.");
+            var compareBar=(FrameworkElement)window.FindName("ViewerEditComparisonToolbar")!;
+            var compareButtons=new[]{"EditCompareSingleButton","EditCompareSideButton","EditCompareSplitButton"}
+                .Select(name=>(Button)window.FindName(name)!).ToArray();
+            var compareVisibility=compareButtons.Select(btn=>btn.Visibility).ToArray();
+            try
+            {
+                foreach(var btn in compareButtons) btn.Visibility=Visibility.Visible;
+                Until(window,()=>
+                {
+                    var zoomLeft=zoom.TranslatePoint(new Point(0,0),toolbar).X;
+                    var zoomRight=zoom.TranslatePoint(new Point(zoom.ActualWidth,0),toolbar).X;
+                    var compareRight=compareBar.TranslatePoint(new Point(compareBar.ActualWidth,0),toolbar).X;
+                    var navRight=nav.TranslatePoint(new Point(nav.ActualWidth,0),toolbar).X;
+                    var imageRight=photoPanel.TranslatePoint(new Point(photoPanel.ActualWidth,0),toolbar).X;
+                    var earliest=Math.Min(zoomLeft,navRight+compareBar.ActualWidth);
+                    return compareBar.ActualWidth>0 && Math.Abs(zoomRight-toolbar.ActualWidth)<2 &&
+                        Math.Abs(compareRight-Math.Clamp(imageRight,earliest,Math.Max(earliest,zoomLeft-10)))<2;
+                },"Edit comparison must be left of fixed zoom controls and align to the photo if space permits.");
+            }
+            finally
+            {
+                for(int i=0;i<compareButtons.Length;i++) compareButtons[i].Visibility=compareVisibility[i];
+            }
             var editSessionField = typeof(PCasa.App.MainWindow).GetField(
                 "_photoEditSession", BindingFlags.Instance | BindingFlags.NonPublic)!;
             var editSession = new PhotoEditSession(editorImageId,

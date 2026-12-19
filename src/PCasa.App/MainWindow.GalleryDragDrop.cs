@@ -475,26 +475,12 @@ public partial class MainWindow
         if(RejectFaceFileOperation("RightDropChoice",destination))return;
         files=FilesOutsideDropDestination(files,destination);
         if(files.Length==0)return;
-        var menu = new ContextMenu
-        {
-            PlacementTarget = targetElement,
-            // The target may be a large gallery surface; the choice belongs
-            // at the DROP POINTER, not at the bottom of that surface.
-            Placement = System.Windows.Controls.Primitives.PlacementMode.MousePoint,
-        };
-        menu.SetResourceReference(Control.BackgroundProperty, "PcasaPanelBrush");
-        var copy = new MenuItem { Header = UiLanguage.T("Kopieren") };
-        var move = new MenuItem { Header = UiLanguage.T("Verschieben") };
-        var cancel = new MenuItem { Header = UiLanguage.T("Abbrechen") };
-        copy.Click += (_, _) => _ = TransferGalleryFilesFromAsync(
-            files, destination, false,"RightDropMenuCopy");
-        move.Click += (_, _) => _ = TransferGalleryFilesFromAsync(
-            files, destination, true,"RightDropMenuMove");
-        cancel.Click += (_, _) => menu.IsOpen = false;
-        menu.Items.Add(copy);
-        menu.Items.Add(move);
-        menu.Items.Add(new Separator());
-        menu.Items.Add(cancel);
-        menu.IsOpen = true;
+        var menu=CreateTransferDropChoiceMenu(DragDropEffects.Copy|DragDropEffects.Move,
+            move=>_=TransferGalleryFilesFromAsync(files,destination,move,
+                move?"RightDropMenuMove":"RightDropMenuCopy"));
+        menu.PlacementTarget=targetElement;
+        // The target may be a large gallery surface; show at the drop pointer.
+        menu.Placement=System.Windows.Controls.Primitives.PlacementMode.MousePoint;
+        menu.IsOpen=true;
     }
 }

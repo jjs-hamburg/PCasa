@@ -1756,6 +1756,35 @@ internal static class Program
             if (app.Resources["PcasaButtonDepthBrush"] is not LinearGradientBrush ||
                 app.Resources["PcasaButtonShadow"] is not System.Windows.Media.Effects.DropShadowEffect)
                 throw new Exception("Global 3D button surfaces are missing.");
+            // The effect must decorate the background, never the text/icon
+            // visual or any of its ancestors. Verify each shared template.
+            foreach (var (probe,borderName) in new (ButtonBase,string)[]
+            {
+                (new Button { Content="Probe",Style=(Style)app.FindResource("PcasaStatusButtonStyle") },"ButtonBorder"),
+                (new ToggleButton { Content="Probe",Style=(Style)app.FindResource(typeof(ToggleButton)) },"ToggleBorder"),
+                (new RepeatButton { Content="Probe",Style=(Style)app.FindResource("PcasaGalleryArrowStyle") },"ArrowBorder")
+            })
+            {
+                probe.ApplyTemplate();
+                static ContentPresenter? FindPresenter(DependencyObject node)
+                {
+                    if (node is ContentPresenter presenter) return presenter;
+                    for (int i=0;i<VisualTreeHelper.GetChildrenCount(node);i++)
+                        if (FindPresenter(VisualTreeHelper.GetChild(node,i)) is { } child) return child;
+                    return null;
+                }
+                if (probe.Template.FindName(borderName,probe) is not Border { Effect: System.Windows.Media.Effects.DropShadowEffect } ||
+                    FindPresenter(probe) is not {} contentPresenter)
+                    throw new Exception("Button background or text presenter is missing.");
+                for (DependencyObject? node=contentPresenter; node is not null; node=VisualTreeHelper.GetParent(node))
+                {
+                    if (node is UIElement { Effect: not null })
+                        throw new Exception("Button text or icon is inside a shadow effect.");
+                    if (ReferenceEquals(node,probe)) break;
+                }
+            }
+            if (window.FindName("SearchGroupFrame") is not Border { Effect:null })
+                throw new Exception("Search group shadow still includes its text.");
             var explorerButton = (Button)window.FindName("ShowAllFilesystemFoldersButton")!;
             var explorerField = typeof(PCasa.App.MainWindow).GetField(
                 "_explorerModeActive",
@@ -3006,6 +3035,33 @@ internal static class Program
                Effect(@"C:\Album",@"S:\Other",DragDropKeyStates.ControlKey|DragDropKeyStates.ShiftKey)!=DragDropEffects.None)
                 throw new Exception("Folder drop effect does not follow Explorer modifier and volume rules.");
             Console.WriteLine("PASS: Folder drop effect uses Explorer volume/modifier rules; links are not offered.");
+            var dropMenuFactory=typeof(MainWindow).GetMethod("CreateTransferDropChoiceMenu",
+                System.Reflection.BindingFlags.Static|System.Reflection.BindingFlags.NonPublic)!;
+            var rightDragFeedback=typeof(MainWindow).GetMethod("FolderRightDragFeedback",
+                System.Reflection.BindingFlags.Static|System.Reflection.BindingFlags.NonPublic)!;
+            if((DragDropEffects)rightDragFeedback.Invoke(null,[DragDropEffects.Copy|DragDropEffects.Move])! != DragDropEffects.Copy ||
+               (DragDropEffects)rightDragFeedback.Invoke(null,[DragDropEffects.Move])! != DragDropEffects.Move ||
+               (DragDropEffects)rightDragFeedback.Invoke(null,[DragDropEffects.None])! != DragDropEffects.None)
+                throw new Exception("Right-drag feedback did not honor available operations.");
+            var chosenOperations=new List<bool>();
+            ContextMenu BuildDropMenu(DragDropEffects choices)=>(ContextMenu)dropMenuFactory.Invoke(null,
+                [choices,(Action<bool>)(move=>chosenOperations.Add(move))])!;
+            var dropMenu=BuildDropMenu(DragDropEffects.Copy|DragDropEffects.Move);
+            var menuCopy=(MenuItem)dropMenu.Items[0];
+            var menuMove=(MenuItem)dropMenu.Items[1];
+            if (!menuCopy.IsEnabled||!menuMove.IsEnabled||chosenOperations.Count!=0)
+                throw new Exception("Right drag chose an operation before the user selected it.");
+            ((MenuItem)dropMenu.Items[3]).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            if(chosenOperations.Count!=0) throw new Exception("Cancel started a folder transfer.");
+            menuCopy.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            menuMove.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            if(!chosenOperations.SequenceEqual(new[]{false,true}))
+                throw new Exception("Right-drop menu used the wrong operations.");
+            var copyOnly=BuildDropMenu(DragDropEffects.Copy);
+            ((MenuItem)copyOnly.Items[1]).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            if(((MenuItem)copyOnly.Items[1]).IsEnabled||chosenOperations.Count!=2)
+                throw new Exception("Forbidden folder move was exposed or executed.");
+            Console.WriteLine("PASS: Right folder drag chooses exactly one allowed operation only on explicit selection.");
 
             // Alpha.56: a large S: library may contain thousands of closed
             // parents. The visibility mask must inspect only each candidate's
