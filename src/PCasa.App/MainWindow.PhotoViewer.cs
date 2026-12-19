@@ -161,6 +161,37 @@ public partial class MainWindow
         UpdateViewerSequenceTitle();
     }
 
+    // Align the navigation pair with the center of the image workspace,
+    // not the window (the editor and information sidebars can differ).
+    // The title can trim on narrow windows; never overlap the zoom controls.
+    private void ViewerToolbar_LayoutUpdated(object? sender, EventArgs e)
+    {
+        if (ViewerToolbar is null || PhotoViewerPanel is null ||
+            ViewerToolbar.Visibility != Visibility.Visible ||
+            PhotoViewerPanel.Visibility != Visibility.Visible || ViewerToolbar.ActualWidth <= 0)
+            return;
+        if (ViewerNavigationToolbar.Visibility != Visibility.Visible)
+        {
+            // Comparison retains its original left-aligned controls/title.
+            if (ViewerToolbarTitleColumn.Width != GridLength.Auto)
+                ViewerToolbarTitleColumn.Width = GridLength.Auto;
+            if (Grid.GetColumn(ViewerToolbarImageTitle) != 3)
+                Grid.SetColumn(ViewerToolbarImageTitle, 3);
+            return;
+        }
+        if (Grid.GetColumn(ViewerToolbarImageTitle) != 1)
+            Grid.SetColumn(ViewerToolbarImageTitle, 1);
+        var center = PhotoViewerPanel.TranslatePoint(
+            new Point(PhotoViewerPanel.ActualWidth / 2, 0), ViewerToolbar).X;
+        var backWidth = ViewerBackButton.ActualWidth + ViewerBackButton.Margin.Left + ViewerBackButton.Margin.Right;
+        var navWidth = ViewerNavigationToolbar.ActualWidth;
+        var available = Math.Max(0, ViewerToolbar.ActualWidth - backWidth - navWidth - PhotoZoomToolbar.ActualWidth);
+        var width = Math.Clamp(center - backWidth - navWidth / 2, 0, available);
+        if (!ViewerToolbarTitleColumn.Width.IsAbsolute ||
+            Math.Abs(ViewerToolbarTitleColumn.Width.Value - width) > 0.5)
+            ViewerToolbarTitleColumn.Width = new GridLength(width);
+    }
+
     private void UpdateViewerSequenceTitle()
     {
         if (_viewerSequence is null || _viewerCurrentIndex < 0 ||
