@@ -1,5 +1,7 @@
 using System.IO;
 using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Windows;
 using System.Windows.Controls;
 using PCasa.App;
 using PCasa.App.Services;
@@ -66,6 +68,77 @@ internal static class ExternalEditorConfigurationFlow
             {
                 // Missing-file error belongs solely to the requested editor.
             }
+
+            // Use a real Windows .lnk (created but never launched). The
+            // shortcut's arguments must not be copied into the program path.
+            var droppedExe=Path.Combine(root,"dropped program.exe");
+            File.Copy(Environment.ProcessPath!,droppedExe);
+            var invalidFile=Path.Combine(root,"not a program.txt");
+            File.WriteAllText(invalidFile,"not executable");
+            string linkPath=Path.Combine(root,"program shortcut.lnk");
+            string invalidLink=Path.Combine(root,"invalid shortcut.lnk");
+            var shellType=Type.GetTypeFromProgID("WScript.Shell",throwOnError:true)!;
+            object shell=Activator.CreateInstance(shellType)!;
+            try
+            {
+                void CreateLink(string link,string target)
+                {
+                    object shortcut=((dynamic)shell).CreateShortcut(link);
+                    try
+                    {
+                        ((dynamic)shortcut).TargetPath=target;
+                        ((dynamic)shortcut).Arguments="--not-part-of-the-program-path";
+                        ((dynamic)shortcut).Save();
+                    }
+                    finally { Marshal.FinalReleaseComObject(shortcut); }
+                }
+                CreateLink(linkPath,droppedExe);
+                CreateLink(invalidLink,invalidFile);
+            }
+            finally { Marshal.FinalReleaseComObject(shell); }
+
+            var resolve=typeof(ExternalEditorsWindow).GetMethod("ResolveDroppedProgram",
+                BindingFlags.Static|BindingFlags.NonPublic)!;
+            string? Resolve(string path)=>(string?)resolve.Invoke(null,[path]);
+            // Same worker/apartment as a real program drop.
+            if(Task.Run(()=>Resolve(droppedExe)).GetAwaiter().GetResult()!=droppedExe||
+                Task.Run(()=>Resolve(linkPath)).GetAwaiter().GetResult()!=droppedExe||
+                Task.Run(()=>Resolve(invalidLink)).GetAwaiter().GetResult() is not null||
+                Resolve(invalidFile) is not null||Resolve(newLit) is not null)
+                throw new Exception("Program drop did not resolve a real executable/shortcut or reject an invalid target.");
+
+            var extract=typeof(ExternalEditorsWindow).GetMethod("DroppedProgramFile",
+                BindingFlags.Static|BindingFlags.NonPublic)!;
+            var drag=new DataObject(DataFormats.FileDrop,new[]{linkPath});
+            var multiple=new DataObject(DataFormats.FileDrop,new[]{linkPath,droppedExe});
+            if((string?)extract.Invoke(null,[drag])!=linkPath||extract.Invoke(null,[multiple]) is not null)
+                throw new Exception("Program drop did not accept exactly one shortcut.");
+            var dropDialog=new ExternalEditorsWindow(second);
+            try
+            {
+                var dropZone=(Border)typeof(ExternalEditorsWindow).GetField("_programDropZone",flags)!.GetValue(dropDialog)!;
+                if(!dropZone.AllowDrop||dropZone.MinHeight<=0||dropZone.Child is not Grid)
+                    throw new Exception("External program drop area is not present.");
+                var list=(ListBox)typeof(ExternalEditorsWindow).GetField("_list",flags)!.GetValue(dropDialog)!;
+                list.SelectedIndex=1;
+                typeof(ExternalEditorsWindow).GetMethod("ApplyDroppedProgram",flags)!.Invoke(dropDialog,[droppedExe]);
+                var configured=(ExternalEditorSettings)typeof(ExternalEditorsWindow)
+                    .GetMethod("SaveConfiguration",flags)!.Invoke(dropDialog,null)!;
+                if(configured.Programs[0]!=second.Programs[0]||
+                    configured.Programs[1]!=(second.Programs[1] with {ExecutablePath=droppedExe}))
+                    throw new Exception("Dropping an executable changed other program settings.");
+            }
+            finally { dropDialog.Close(); }
+            var emptyDialog=new ExternalEditorsWindow(new ExternalEditorSettings());
+            try
+            {
+                typeof(ExternalEditorsWindow).GetMethod("ApplyDroppedProgram",flags)!.Invoke(emptyDialog,[droppedExe]);
+                var field=(TextBox)typeof(ExternalEditorsWindow).GetField("_exe",flags)!.GetValue(emptyDialog)!;
+                var list=(ListBox)typeof(ExternalEditorsWindow).GetField("_list",flags)!.GetValue(emptyDialog)!;
+                if(field.Text!=droppedExe||list.Items.Count!=1)
+                    throw new Exception("Empty program list cannot accept its first executable.");
+            }
+            finally { emptyDialog.Close(); }
         }
         finally
         {
@@ -73,6 +146,6 @@ internal static class ExternalEditorConfigurationFlow
             else File.WriteAllBytes(config,previous);
             Directory.Delete(root,true);
         }
-        Console.WriteLine("PASS: independent external editor updates save unavailable executables and exchange paths; launch reports the selected executable.");
+        Console.WriteLine("PASS: independent program settings, EXE and real Windows shortcut drops; invalid targets rejected.");
     }
 }

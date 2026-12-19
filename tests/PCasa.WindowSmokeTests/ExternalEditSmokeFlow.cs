@@ -190,8 +190,8 @@ internal static class ExternalEditSmokeFlow
                 throw new Exception("Save as Copy did not import a unique output and preserve original.");
             VerifyDates(copy, originalCreation, externalEditTime);
 
-            // Format changes use the original stem, without a suffix when
-            // free; only an actual collision triggers gallery '-Kopie'.
+            // Explicit Save Copy always adds a suffix, even when the
+            // changed output extension would have left the original stem free.
             var changedFormat = ExternalEditTransaction.Begin(photo);
             var png = Path.Combine(changedFormat.DirectoryPath, "photo.png");
             WritePng(png, 92);
@@ -208,9 +208,10 @@ internal static class ExternalEditSmokeFlow
             var firstPng = ExternalEditTransaction.Commit(changedFormat, png,
                 ExternalEditDecision.SaveCopy, undoOptions: undoOptions);
             if (firstPng is null ||
-                !firstPng.EndsWith("test-photo.png", StringComparison.OrdinalIgnoreCase))
-                throw new Exception("Format change incorrectly added a copy suffix.");
+                !firstPng.EndsWith("test-photo-Kopie.png", StringComparison.OrdinalIgnoreCase))
+                throw new Exception("Explicit Save Copy did not add its copy suffix after a format change.");
             VerifyDates(firstPng, originalCreation, externalEditTime);
+            var firstPngBytes = File.ReadAllBytes(firstPng);
 
             var collision = ExternalEditTransaction.Begin(photo);
             var pngAgain = Path.Combine(collision.DirectoryPath, "second.png");
@@ -219,9 +220,12 @@ internal static class ExternalEditSmokeFlow
             var secondPng = ExternalEditTransaction.Commit(collision, pngAgain,
                 ExternalEditDecision.SaveCopy, undoOptions: undoOptions);
             if (secondPng is null ||
-                !secondPng.EndsWith("test-photo-Kopie.png",
+                !secondPng.EndsWith("test-photo-Kopie-2.png",
                     StringComparison.OrdinalIgnoreCase))
                 throw new Exception("Format collision did not use gallery copy naming.");
+            if (!File.ReadAllBytes(firstPng).SequenceEqual(firstPngBytes) ||
+                !File.ReadAllBytes(photo).SequenceEqual(original))
+                throw new Exception("Explicit Save Copy overwrote a previous copy or the original.");
             VerifyDates(secondPng, originalCreation, externalEditTime);
 
             var save = ExternalEditTransaction.Begin(photo);
@@ -752,6 +756,17 @@ internal static class ExternalEditSmokeFlow
                 if (ExternalCopyNames.NextAvailable(intended) !=
                     Path.Combine(root, "collision-Kopie-2.jpg"))
                     throw new Exception("Second collision did not allocate -Kopie-2.");
+                var free = Path.Combine(root, "free-name.png");
+                var firstCopy=ExternalCopyNames.NextAvailable(free,requireCopySuffix:true);
+                var reserved=new HashSet<string>(StringComparer.OrdinalIgnoreCase){firstCopy};
+                if(firstCopy!=Path.Combine(root,"free-name-Kopie.png")||
+                    ExternalCopyNames.NextAvailable(free,reserved,requireCopySuffix:true)!=
+                        Path.Combine(root,"free-name-Kopie-2.png"))
+                    throw new Exception("Explicit batch copy failed to reserve unique suffixed names.");
+                Directory.CreateDirectory(firstCopy);
+                if(ExternalCopyNames.NextAvailable(free,requireCopySuffix:true)!=
+                    Path.Combine(root,"free-name-Kopie-2.png"))
+                    throw new Exception("Explicit copy did not skip a directory occupying its name.");
             }
             finally { PanoramaTransaction.Cleanup(batch); }
 

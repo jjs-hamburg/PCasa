@@ -950,6 +950,8 @@
   "Programme werden nur auf ausdrücklichen Befehl gestartet.": "Applications start only when you explicitly select them.",
   "Bitte einen Programmnamen eingeben.": "Please enter an application name.",
   "Programmdatei auswählen": "Select application executable",
+  "Programm oder Verknüpfung hierher ziehen": "Drag your program or shortcut here",
+  "Keine gültige Programmdatei (*.exe) oder Windows-Verknüpfung.": "Not a valid application executable (*.exe) or Windows shortcut.",
   "Neues Programm": "New application",
   "Hinzufügen": "Add",
   "PCasa hat eine lokale Arbeitskopie geöffnet. Das Original bleibt unverändert.": "PCasa opened a local working copy. Your original is unchanged.",
