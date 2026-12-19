@@ -163,8 +163,8 @@ public partial class MainWindow
                 long? displayId=group.Key;
                 if(group.Key is long id)
                 {
-                    if(_manualGroupProposals.TryGetValue(id,out var anchor))
-                        label=anchor; // named drop target overrides competing tile suggestions
+                    if(_manualGroupProposals.TryGetValue(id,out var namedProposal))
+                        label=namedProposal; // named drop target overrides competing tile suggestions
                     else if(names.Length==1)label=names[0];
                     else if(names.Length>1)label=string.Join(" / ",names.OrderBy(n=>n,StringComparer.CurrentCultureIgnoreCase));
                     if((names.Length==1||_manualGroupProposals.ContainsKey(id))&&
