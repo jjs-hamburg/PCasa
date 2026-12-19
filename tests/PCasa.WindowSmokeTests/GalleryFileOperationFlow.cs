@@ -304,11 +304,11 @@ internal static class GalleryFileOperationFlow
                 throw new Exception("Target outline changed folder selection or survived drag.");
             Console.WriteLine("PASS: Tree target highlights during drop without losing source selection.");
             // F2 goes through the same inline rename editor as the slow click.
-            var shortcut=typeof(MainWindow).GetMethod("TryFolderRenameShortcut",
+            var shortcut=typeof(PCasa.App.MainWindow).GetMethod("TryFolderRenameShortcut",
                 BindingFlags.NonPublic|BindingFlags.Instance)!;
-            var inlineRenameField=typeof(MainWindow).GetField("_inlineFolderRename",
+            var inlineRenameField=typeof(PCasa.App.MainWindow).GetField("_inlineFolderRename",
                 BindingFlags.NonPublic|BindingFlags.Instance)!;
-            var endRename=typeof(MainWindow).GetMethod("EndFolderInlineRename",
+            var endRename=typeof(PCasa.App.MainWindow).GetMethod("EndFolderInlineRename",
                 BindingFlags.NonPublic|BindingFlags.Instance)!;
             nested.IsSelected=true;
             nested.BringIntoView();
