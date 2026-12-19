@@ -144,6 +144,7 @@ public static class FolderTreeCopyService
             if((attributes&FileAttributes.ReparsePoint)!=0||IsStagingPath(entry)||
                 string.Equals(name,markerName,StringComparison.OrdinalIgnoreCase))
                 throw new IOException("Linked or reserved source entry: "+entry);
+            if(IsThumbnailCache(entry,attributes))continue;
             var destination=Path.Combine(target,name);
             if((attributes&FileAttributes.Directory)!=0)
             {
@@ -253,6 +254,14 @@ public static class FolderTreeCopyService
     }
 
     public sealed record CopyEntry(string RelativePath,bool Directory);
+    public static bool IsThumbnailCache(CopyEntry entry)
+        => !entry.Directory&&string.Equals(Path.GetFileName(entry.RelativePath),"Thumbs.db",StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsThumbnailCache(string path,FileAttributes attributes)
+        => (attributes&(FileAttributes.Directory|FileAttributes.ReparsePoint))==0&&
+           string.Equals(Path.GetFileName(path),"Thumbs.db",StringComparison.OrdinalIgnoreCase);
+
+    public sealed record CacheCleanupDirectory(string Path,long CreationTicks);
 
     public static CopyEntry[] PlanProgressiveCopy(string source,string key,CancellationToken token)
     {
@@ -270,7 +279,9 @@ public static class FolderTreeCopyService
                     string.Equals(Path.GetFileName(path),marker,StringComparison.OrdinalIgnoreCase))
                     throw new IOException("Linked or reserved source entry: "+path);
                 bool isDirectory=(attributes&FileAttributes.Directory)!=0;
-                entries.Add(new CopyEntry(Path.GetRelativePath(source,path),isDirectory));
+                var entry=new CopyEntry(Path.GetRelativePath(source,path),isDirectory);
+                if(IsThumbnailCache(entry))continue;
+                entries.Add(entry);
                 if(isDirectory)Visit(path);
             }
         }
@@ -464,10 +475,23 @@ public static class FolderTreeCopyService
     }
 
     public static void VerifyTrees(string source,string target,CancellationToken token)
+        => VerifyTreeContents(source,target,token,false);
+
+    public static bool VerifyTreesIgnoringThumbnailCache(string source,string target,CancellationToken token)
+        => VerifyTreeContents(source,target,token,true);
+
+    private static bool VerifyTreeContents(string source,string target,CancellationToken token,bool skipCache)
     {
         RejectLinkedAncestors(source);RejectLinkedAncestors(target);
-        var left=Directory.EnumerateFileSystemEntries(source).ToDictionary(p=>Path.GetFileName(p)!,StringComparer.OrdinalIgnoreCase);
-        var right=Directory.EnumerateFileSystemEntries(target).ToDictionary(p=>Path.GetFileName(p)!,StringComparer.OrdinalIgnoreCase);
+        bool hasSourceCache=false;
+        var left=Directory.EnumerateFileSystemEntries(source).Where(p=>
+        {
+            if(!skipCache||!IsThumbnailCache(p,File.GetAttributes(p)))return true;
+            hasSourceCache=true;return false;
+        }).ToDictionary(p=>Path.GetFileName(p)!,StringComparer.OrdinalIgnoreCase);
+        var right=Directory.EnumerateFileSystemEntries(target)
+            .Where(p=>!skipCache||!IsThumbnailCache(p,File.GetAttributes(p)))
+            .ToDictionary(p=>Path.GetFileName(p)!,StringComparer.OrdinalIgnoreCase);
         if(!left.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(right.Keys))
             throw new IOException("Folder contents changed during transfer: "+source);
         foreach(var (name,path) in left)
@@ -477,9 +501,10 @@ public static class FolderTreeCopyService
             var a=File.GetAttributes(path);var b=File.GetAttributes(other);
             if(((a|b)&FileAttributes.ReparsePoint)!=0||(a&FileAttributes.Directory)!=(b&FileAttributes.Directory))
                 throw new IOException("Folder transfer contains changed or linked entry: "+path);
-            if((a&FileAttributes.Directory)!=0)VerifyTrees(path,other,token);
+            if((a&FileAttributes.Directory)!=0)hasSourceCache|=VerifyTreeContents(path,other,token,skipCache);
             else VerifyFile(path,other,token,delete:false);
         }
+        return hasSourceCache;
     }
 
     internal static void RemoveVerifiedFileSource(string source,string target,CancellationToken token)
@@ -523,6 +548,111 @@ public static class FolderTreeCopyService
         if((File.GetAttributes(source)&FileAttributes.ReadOnly)!=0)
             File.SetAttributes(source,File.GetAttributes(source)&~FileAttributes.ReadOnly);
         Directory.Delete(source,false);
+    }
+
+    // Only the Windows-generated cache is exempt from byte-for-byte target
+    // verification. Every ordinary source file still uses the original
+    // verified deletion path. Return only leftover directory identities,
+    // deepest first, for durable retry after the move has been published.
+    public static CacheCleanupDirectory[] RemoveVerifiedSourceIgnoringThumbnailCache(
+        string source,string target,CancellationToken token)
+    {
+        var pending=new List<CacheCleanupDirectory>();
+        void Visit(string directory,string destination)
+        {
+            RejectLinkedAncestors(directory);RejectLinkedAncestors(destination);
+            var identity=new CacheCleanupDirectory(directory,Directory.GetCreationTimeUtc(directory).Ticks);
+            foreach(var path in Directory.EnumerateFileSystemEntries(directory))
+            {
+                token.ThrowIfCancellationRequested();
+                var a=File.GetAttributes(path);
+                if(IsThumbnailCache(path,a))
+                {
+                    TryDeleteCache(path);
+                    continue;
+                }
+                var other=Path.Combine(destination,Path.GetFileName(path));
+                var b=File.GetAttributes(other);
+                if(((a|b)&FileAttributes.ReparsePoint)!=0||(a&FileAttributes.Directory)!=(b&FileAttributes.Directory))
+                    throw new IOException("Unverified cleanup entry: "+path);
+                if((a&FileAttributes.Directory)!=0)Visit(path,other);
+                else VerifyFile(path,other,token,delete:true);
+            }
+            token.ThrowIfCancellationRequested();
+            // The only permitted remainders are known caches and child
+            // directories that themselves could not yet be removed.
+            var known=pending.Select(d=>d.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            foreach(var remainder in Directory.EnumerateFileSystemEntries(directory))
+                if(!known.Contains(remainder)&&!IsThumbnailCache(remainder,File.GetAttributes(remainder)))
+                    throw new IOException("Unverified cleanup entry: "+remainder);
+            if(!TryDeleteEmptyDirectory(directory))pending.Add(identity);
+        }
+        Visit(source,target);
+        return pending.ToArray();
+    }
+
+    private static void TryDeleteCache(string path)
+    {
+        try
+        {
+            var a=File.GetAttributes(path);
+            if(!IsThumbnailCache(path,a))return;
+            if((a&FileAttributes.ReadOnly)!=0)File.SetAttributes(path,a&~FileAttributes.ReadOnly);
+            File.Delete(path);
+        }
+        catch(FileNotFoundException){}
+        catch(DirectoryNotFoundException){}
+        catch(Exception ex) when(ex is IOException or UnauthorizedAccessException)
+        {PCasaDiagnostics.Write("Folder.ThumbnailCacheDeferred",ex);}
+    }
+
+    private static bool TryDeleteEmptyDirectory(string directory)
+    {
+        if(Directory.EnumerateFileSystemEntries(directory).Any())return false;
+        try
+        {
+            var a=File.GetAttributes(directory);
+            if((a&FileAttributes.ReparsePoint)!=0)return false;
+            if((a&FileAttributes.ReadOnly)!=0)File.SetAttributes(directory,a&~FileAttributes.ReadOnly);
+            Directory.Delete(directory,false);
+            return true;
+        }
+        catch(DirectoryNotFoundException){return true;}
+        catch(Exception ex) when(ex is IOException or UnauthorizedAccessException)
+        {PCasaDiagnostics.Write("Folder.CacheDirectoryDeferred",ex);return false;}
+    }
+
+    // Retry never consults the target: all user files were already moved.
+    // Unknown files or replaced directories are never removed, including
+    // directories recreated by another application after this transfer.
+    public static CacheCleanupDirectory[] RetryThumbnailCacheCleanup(
+        CacheCleanupDirectory[] directories,CancellationToken token)
+    {
+        var pending=new List<CacheCleanupDirectory>();
+        foreach(var identity in directories)
+        {
+            token.ThrowIfCancellationRequested();
+            var directory=identity.Path;
+            var presence=SourceFilePresence.Probe(directory);
+            if(presence==FilePresence.ConfirmedMissing)continue;
+            if(presence==FilePresence.Unknown){pending.Add(identity);continue;}
+            try
+            {
+                RejectLinkedAncestors(directory);
+                if(!Directory.Exists(directory)||Directory.GetCreationTimeUtc(directory).Ticks!=identity.CreationTicks)
+                    continue;
+                var known=pending.Select(d=>d.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var children=Directory.EnumerateFileSystemEntries(directory).ToArray();
+                if(children.Any(path=>!known.Contains(path)&&!IsThumbnailCache(path,File.GetAttributes(path))))
+                    continue; // new user content: leave the directory alone
+                foreach(var path in children)
+                    if(!known.Contains(path))TryDeleteCache(path);
+                if(!TryDeleteEmptyDirectory(directory))pending.Add(identity);
+            }
+            catch(Exception ex) when(ex is IOException or UnauthorizedAccessException)
+            {PCasaDiagnostics.Write("Folder.CacheCleanupRetry",ex);pending.Add(identity);}
+        }
+        return pending.ToArray();
     }
 
     private static void DeleteOwnedStage(string root)
