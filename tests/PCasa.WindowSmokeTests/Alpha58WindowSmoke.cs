@@ -88,6 +88,17 @@ internal static class Alpha58WindowSmoke
         Console.WriteLine(
             "PASS: Alpha.60 folder wheel scrolls 22px per notch and clamps boundaries.");
 
+        var dragScroll=typeof(MainWindow).GetMethod("FolderDragScrollDelta",
+            System.Reflection.BindingFlags.Static|System.Reflection.BindingFlags.NonPublic)!;
+        double DragSpeed(double y,double height)=>(double)dragScroll.Invoke(null,[y,height])!;
+        if(DragSpeed(200,400)!=0||DragSpeed(-1,400)!=0||DragSpeed(401,400)!=0||
+            !(DragSpeed(0,400)<DragSpeed(48,400)&&DragSpeed(48,400)<DragSpeed(90,400)&&DragSpeed(90,400)<0)||
+            !(DragSpeed(400,400)>DragSpeed(352,400)&&DragSpeed(352,400)>DragSpeed(310,400)&&DragSpeed(310,400)>0)||
+            Math.Abs(DragSpeed(0,400)+DragSpeed(400,400))>.001||
+            DragSpeed(40,80)!=0)
+            throw new Exception("Folder-drag scroll does not accelerate symmetrically at the view edges.");
+        Console.WriteLine("PASS: Folder-drag edge scroll accelerates and stops outside its edge zones.");
+
         var slider = window.FindName("StraightenAngleSlider") as Slider;
         var viewer = window.FindName("PhotoViewerPanel") as Grid;
         if (slider is null || viewer is null ||
