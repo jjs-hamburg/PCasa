@@ -2219,8 +2219,8 @@ internal static class Program
                     workKind: SchedulerWorkKind.CatalogScan);
                 release.TrySetResult();
                 await Task.WhenAll(tag, scan).WaitAsync(TimeSpan.FromSeconds(15));
-                if (!order.SequenceEqual(new[]{"intent","new","original"}))
-                    throw new Exception("New images did not outrank original metadata propagation.");
+                if (!order.SequenceEqual(new[]{"intent","original","new"}))
+                    throw new Exception("Manual original metadata propagation did not outrank automatic image discovery.");
             }
             finally { release.TrySetResult(); }
 
