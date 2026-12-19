@@ -17,7 +17,7 @@ public partial class MainWindow
     private string? AskImageRename(string original, string extension)
     {
         var dialog = new Window {
-            Owner = this, Width = 460, Height = 182,
+            Owner = _viewerFullscreenWindow ?? this, Width = 460, Height = 182,
             MinWidth = 380, ResizeMode = ResizeMode.NoResize,
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
             Title = UiLanguage.T("Bild umbenennen")
@@ -92,7 +92,17 @@ public partial class MainWindow
 
     private readonly HashSet<string> _renameAdmissions=new(StringComparer.OrdinalIgnoreCase);
 
+    private bool _imageRenameInProgress;
+
     private async Task RenameImageAsync(long imageId)
+    {
+        if (_imageRenameInProgress || RejectFaceFileOperation("RenameImage",imageId.ToString())) return;
+        _imageRenameInProgress=true;
+        try { await RenameImageCoreAsync(imageId); }
+        finally { _imageRenameInProgress=false; }
+    }
+
+    private async Task RenameImageCoreAsync(long imageId)
     {
         if(RejectFaceFileOperation("RenameImage",imageId.ToString()))return;
         string source;
@@ -101,6 +111,7 @@ public partial class MainWindow
             var paths = await SelectedGalleryPathsAsync([imageId]);
             if (paths.Length != 1) return;
             source = paths[0];
+            if (!await Task.Run(()=>File.Exists(source))) return;
         }
         catch (Exception ex) { ShowFileActionError(ex); return; }
         var ext = Path.GetExtension(source);
@@ -137,6 +148,14 @@ public partial class MainWindow
                 JsonSerializer.Serialize(request), SchedulerPriority.ManualAction);
             await completion;
             if (_shutdownStarted || Dispatcher.HasShutdownStarted) return;
+            if (_viewerOpen && _viewerImageInfo is { } current && current.Id==imageId)
+            {
+                // Renaming does not change the image or its edit history.
+                // Keep the loaded pixels and use the newly committed path.
+                _viewerImageInfo=current with { LocalPath=target,FileName=Path.GetFileName(target) };
+                UpdateViewerSequenceTitle();
+                _=UpdateSidebarContentAsync();
+            }
             await RefreshBrowseGalleryAsync(forceIndexReload: true,
                 warmViewport: false);
             _ = RefreshRestoreBadgesAsync();
