@@ -118,7 +118,7 @@ internal static class GlobalTaskOrderFlow
                 acceptedSignals != 1)
                 throw new Exception("GPS registration waited for validation or file preparation.");
             AwaitWithPump(() => factoryEntered.Task.IsCompleted,
-                "Background GPS factory did not begin.");
+                "Manual GPS factory did not begin.");
             if (gps.IsCompleted)
                 throw new Exception("Blocked GPS factory should not have completed yet.");
 
@@ -259,14 +259,14 @@ internal static class GlobalTaskOrderFlow
                 throw new Exception("Multi-task order lost relative ordering or priority.");
             AssertBackupTaskIsVisibleAndCancelable(scheduler, manager, grid, root);
             AssertDefaultP0AndBackgroundSafety(root);
-            AssertNewImageScanPrecedesGpsWrite(root);
+            AssertManualWritesPrecedeNewImageScan(root);
             AssertOwnedMetadataChangeStaysInItsPackage(root);
             AssertCopyOwnsRegistrationImport(root);
             AssertManualScanDuringExternalEdit();
             AssertReorderNeverWaitsForNetworkCancellation();
             Console.WriteLine("PASS: GPS accepted before eligibility, visible in TM; " +
                 "free cross-priority up/down and real persisted execution order.");
-            Console.WriteLine("PASS: Default P0 LIFO, new-image priority over GPS and background isolation.");
+            Console.WriteLine("PASS: Default P0 LIFO, manual metadata priority and background isolation.");
             return 0;
         }
         catch (Exception ex)
@@ -412,10 +412,10 @@ internal static class GlobalTaskOrderFlow
         }
     }
 
-    // Alpha.177: accepting a GPS intent must remain nonblocking, but its
-    // original-file write is background work. New-image discovery must
-    // keep its higher rank and exclusive ownership until its safe boundary.
-    private static void AssertNewImageScanPrecedesGpsWrite(string parent)
+    // Manual GPS and original tag writes outrank automatic discovery.
+    // Local tag intent may commit even while discovery is stuck in SMB;
+    // original writes wait for the safe boundary, then win over the scan.
+    private static void AssertManualWritesPrecedeNewImageScan(string parent)
     {
         var database = new LocalDatabase(Path.Combine(parent, "blocked-manual-scan.db"));
         database.Initialize();
@@ -427,6 +427,9 @@ internal static class GlobalTaskOrderFlow
             TaskCreationOptions.RunContinuationsAsynchronously);
         var gpsStarted = new TaskCompletionSource(
             TaskCreationOptions.RunContinuationsAsynchronously);
+        var localTagCommitted=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var originalTagStarted=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int scanAttempts=0;
         try
         {
             engine.RegisterDurablePackageType("test-manual-nas-scan-v1",
@@ -435,11 +438,15 @@ internal static class GlobalTaskOrderFlow
                     var pkg = new SchedulerTaskPackage(key);
                     pkg.AddStep(async token =>
                     {
-                        scanEntered.TrySetResult();
-                        // Simulates one uninterruptible synchronous SMB call.
-                        await releaseScan.Task;
-                        if (token.IsCancellationRequested)
-                            throw new Exception("Background GPS incorrectly preempted the new-image scan.");
+                        if(Interlocked.Increment(ref scanAttempts)==1)
+                        {
+                            scanEntered.TrySetResult();
+                            // Simulates one uninterruptible synchronous SMB call.
+                            await releaseScan.Task;
+                            token.ThrowIfCancellationRequested();
+                        }
+                        if(!gpsStarted.Task.IsCompleted||!originalTagStarted.Task.IsCompleted)
+                            throw new Exception("Scan resumed ahead of manual metadata writes.");
                     });
                     return pkg;
                 });
@@ -471,18 +478,31 @@ internal static class GlobalTaskOrderFlow
                 x.Key == "gps:edit:regression-blocked-nas");
             var scanSnapshot = engine.Snapshot().Single(x =>
                 x.Key == "catalog:scan:regression-blocked-manual-nas");
-            if (gpsSnapshot.Priority != SchedulerPriority.Background ||
-                scanSnapshot.Priority != SchedulerPriority.UserAction ||
-                scanSnapshot.State != SchedulerJobState.Running)
-                throw new Exception("New-image scan must outrank background GPS propagation.");
+            if (gpsSnapshot.Priority != SchedulerPriority.ManualAction ||
+                scanSnapshot.Priority != SchedulerPriority.UserAction)
+                throw new Exception("Manual GPS must retain priority over automatic discovery.");
+            engine.RegisterDurablePackageType("tag-edit-v2",(key,payload) =>
+            {
+                var pkg=new SchedulerTaskPackage(key);
+                pkg.AddStep(_=>{localTagCommitted.TrySetResult();return Task.CompletedTask;});
+                pkg.AddStep(_=>{originalTagStarted.TrySetResult();return Task.CompletedTask;});
+                return pkg;
+            });
+            var tag=engine.EnqueueDurableRecipeAsync("tags:package:blocked-scan","tag-edit-v2","{}",SchedulerPriority.ManualAction);
+            AwaitWithPump(()=>localTagCommitted.Task.IsCompleted,
+                "Local tag commit waited behind an unrelated blocked scan.");
+            if(originalTagStarted.Task.IsCompleted)
+                throw new Exception("Original tag write bypassed the scan's safe boundary.");
+            AwaitWithPump(()=>engine.Snapshot().Any(x=>x.Key=="catalog:scan:regression-blocked-manual-nas"&&x.State==SchedulerJobState.YieldRequested),
+                "Manual metadata did not request a scan yield.");
             if (gpsStarted.Task.IsCompleted || scan.IsCompleted)
                 throw new Exception("Two durable jobs executed before the scan released its safe boundary.");
             releaseScan.TrySetResult();
-            AwaitWithPump(() => Task.WhenAll(scan, gps).IsCompleted,
-                "New-image NAS scan and background GPS did not finish after release.");
-            Task.WhenAll(scan, gps).GetAwaiter().GetResult();
-            if (!gpsStarted.Task.IsCompleted)
-                throw new Exception("GPS did not run after the scan reached its safe boundary.");
+            AwaitWithPump(() => Task.WhenAll(scan,gps,tag).IsCompleted,
+                "Manual metadata and resumed scan did not finish after release.");
+            Task.WhenAll(scan,gps,tag).GetAwaiter().GetResult();
+            if (!gpsStarted.Task.IsCompleted||!originalTagStarted.Task.IsCompleted||scanAttempts!=2)
+                throw new Exception("Manual writes did not complete before resumed discovery.");
         }
         finally
         {

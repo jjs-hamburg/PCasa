@@ -1445,8 +1445,10 @@ public sealed class PCasaScheduler : IAsyncDisposable
             // Change rank only AFTER the local intent and cursor are durable.
             // Yield the SAME owner at this exact boundary.
             var rank = DurablePackageRecord.PriorityAt(record.Type, record.Priority, step);
-            if (rank != DurablePackageRecord.PriorityAt(record.Type, record.Priority, step - 1) &&
-                ChangePhasePriorityAtCheckpoint(record.Key, rank))
+            var kind = DurablePackageRecord.WorkKindAt(record.Type, record.WorkKind, step);
+            if ((rank != DurablePackageRecord.PriorityAt(record.Type, record.Priority, step - 1) ||
+                 kind != DurablePackageRecord.WorkKindAt(record.Type, record.WorkKind, step - 1)) &&
+                ChangePhaseAtCheckpoint(record.Key, rank, kind))
                 throw new OperationCanceledException("Scheduler phase checkpoint");
         };
         package.ShouldYieldAfterStep = () => _gracefulShutdownRequested;
@@ -1460,7 +1462,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
             // Durable identity/priority come only from the journal; never
             // substitute a default background priority on restart.
             await EnqueuePackageAsync(package, record.ExecutionPriority,
-                cancellationToken, workKind: record.WorkKind,
+                cancellationToken, workKind: record.ExecutionWorkKind,
                 queueOrder: record.QueueOrder,
                 isCurrent: () => journal.Pending().Any(item =>
                     item.Key == record.Key &&
@@ -1539,15 +1541,17 @@ public sealed class PCasaScheduler : IAsyncDisposable
         }
     }
 
-    private bool ChangePhasePriorityAtCheckpoint(string key, SchedulerPriority rank)
+    private bool ChangePhaseAtCheckpoint(string key, SchedulerPriority rank, SchedulerWorkKind kind)
     {
         lock (_gate)
         {
             var item = _runningWork.FirstOrDefault(work => work.Key == key);
-            if (item is null || _userPriorityOverrides.ContainsKey(key) ||
-                item.Priority == rank || item.UserCancellation.IsCancellationRequested)
+            if (item is null || item.UserCancellation.IsCancellationRequested)
                 return false;
-            item.Priority = rank;
+            var nextRank=_userPriorityOverrides.GetValueOrDefault(key,rank);
+            if(item.Priority==nextRank&&item.Kind==kind)return false;
+            item.Priority = nextRank;
+            item.Kind = kind;
             item.YieldRequested = true;
             SetStateUnsafe(item, SchedulerJobState.YieldRequested);
             SignalController();
@@ -2564,7 +2568,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
         var now = DateTimeOffset.UtcNow;
         _history[index] = _history[index] with
         {
-            State = state, Priority = item.Priority, Error = error, QueueOrder = item.QueueOrder,
+            State = state, Priority = item.Priority, WorkKind = item.Kind, Error = error, QueueOrder = item.QueueOrder,
             Paused = item.Paused,
             StartedAt = state == SchedulerJobState.Running
                 ? _history[index].StartedAt ?? now : _history[index].StartedAt,
@@ -2667,7 +2671,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
         public bool Paused { get; set; }
         public CancellationTokenSource UserCancellation { get; } = new();
         public SchedulerPriority Priority { get; set; } = priority;
-        public SchedulerWorkKind Kind { get; } = kind;
+        public SchedulerWorkKind Kind { get; set; } = kind;
         // Assignment metadata belongs to this running item, not a second
         // lane-indexed registry of logical jobs. Access under _gate.
         public int ExecutionClass { get; set; } = -1;

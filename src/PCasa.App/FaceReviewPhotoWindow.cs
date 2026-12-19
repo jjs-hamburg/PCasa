@@ -32,7 +32,7 @@ internal static class FaceReviewPhotoWindow
     // originating control retains capture and a short click is committed only on release.
     internal static void BeginHold(FrameworkElement element,MouseButtonEventArgs e,Window owner,
         LocalDatabase database,long imageId,double x,double y,double w,double h,Action<ModifierKeys> shortClick,
-        Func<bool>? stillCurrent=null,FrameworkElement? captureHost=null,Grid? inlineHost=null,HoldPhotoCache? photoCache=null,bool showBounds=true,Action<bool>? gestureState=null)
+        Func<bool>? stillCurrent=null,FrameworkElement? captureHost=null,Grid? inlineHost=null,HoldPhotoCache? photoCache=null,bool showBounds=true,Action<bool>? gestureState=null,Action<ModifierKeys>? drag=null)
     {
         if(e.LeftButton!=MouseButtonState.Pressed)return;
         var modifiers=Keyboard.Modifiers;
@@ -79,7 +79,12 @@ internal static class FaceReviewPhotoWindow
             if(held)return;
             var p=args.GetPosition(capture);
             if(Math.Abs(p.X-start.X)>SystemParameters.MinimumHorizontalDragDistance||
-               Math.Abs(p.Y-start.Y)>SystemParameters.MinimumVerticalDragDistance)InvalidateTile();
+               Math.Abs(p.Y-start.Y)>SystemParameters.MinimumVerticalDragDistance)
+            {
+                if(drag is not null&&(stillCurrent?.Invoke()??true)&&element.IsLoaded)
+                {Finish(false);args.Handled=true;drag(modifiers);}
+                else InvalidateTile();
+            }
         }
         void Lost(object sender,MouseEventArgs args)
         {
