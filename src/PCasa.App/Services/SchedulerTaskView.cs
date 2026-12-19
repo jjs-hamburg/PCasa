@@ -135,6 +135,7 @@ public sealed class SchedulerTaskView
                     // Legacy recovery recipes have no exclusive ownership.
                     var deletable = status != "Pause angefordert" &&
                         record.State is "queued" or "deferred" or "running" or "paused" &&
+                        record.Type!=FaceDecisionCommitter.TagWriteRecipeType &&
                         !(record.Type != "tag-edit-v2" &&
                             record.Type.StartsWith("tag-", StringComparison.Ordinal) &&
                             (record.CompletedSteps > 0 || record.State == "running" ||
@@ -576,7 +577,7 @@ public sealed class SchedulerTaskView
         {
             "gps-edit-v1" or "gps-edit-v2" => item.Payload.Contains("\"Mode\":2", StringComparison.Ordinal)
                 ? UiLanguage.T("GPS entfernen") : UiLanguage.T("GPS schreiben"),
-            "tag-edit-v1" or "tag-edit-v2" => UiLanguage.T("Tags schreiben"),
+            "tag-edit-v1" or "tag-edit-v2" or FaceDecisionCommitter.TagWriteRecipeType => UiLanguage.T("Tags schreiben"),
             "capture-date-from-name-v1" => UiLanguage.T("Aufnahmedatum aus Dateinamen übernehmen"),
             "explicit-exif-dates-v1" => UiLanguage.T("EXIF-Datumsfelder speichern"),
             "gallery-rotation-v1" => GalleryRotationCaption,
