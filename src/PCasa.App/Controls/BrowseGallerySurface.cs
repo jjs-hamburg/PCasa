@@ -42,7 +42,7 @@ public sealed class BrowseGallerySurface : FrameworkElement
         if (_showDevelopedRaw == raw && _showPanoramaSources == panorama) return;
         _showDevelopedRaw = raw;
         _showPanoramaSources = panorama;
-        InvalidateVisual();
+        InvalidateContent();
     }
     private static readonly Typeface RegularFilenameTypeface = PcasaTypography.Regular;
     private static readonly Typeface BoldFilenameTypeface = PcasaTypography.Bold;
@@ -67,7 +67,8 @@ public sealed class BrowseGallerySurface : FrameworkElement
     private IReadOnlySet<long> _selectedReviewFaces=new HashSet<long>();
     internal void SetSelectedReviewFaces(IReadOnlySet<long> ids)
     {
-        _selectedReviewFaces=ids;InvalidateVisual();
+        if (_selectedReviewFaces.SetEquals(ids)) return;
+        _selectedReviewFaces=ids;InvalidateContent();
     }
     internal IReadOnlySet<long> CaptureSelectedReviewFaces()=>_selectedReviewFaces;
     private static readonly Pen SelectedFaceOutlineDark=new(Brushes.Black,4);
@@ -78,18 +79,19 @@ public sealed class BrowseGallerySurface : FrameworkElement
     internal void SetFaceReviewBoundsVisible(bool visible)
     {
         if(_showFaceReviewBounds==visible)return;
-        _showFaceReviewBounds=visible;InvalidateVisual();
+        _showFaceReviewBounds=visible;InvalidateContent();
     }
 
     internal void SetFaceAnalysisIds(IReadOnlySet<long> ids)
     {
-        _analyzedFaceImages=ids;InvalidateVisual();
+        if (_analyzedFaceImages.SetEquals(ids)) return;
+        _analyzedFaceImages=ids;InvalidateContent();
     }
 
     internal void SetFaceReviewBounds(IReadOnlyDictionary<long,FacePersonFilter.Bounds[]> bounds)
     {
         if(ReferenceEquals(_faceReviewBounds,bounds)||(_faceReviewBounds.Count==0&&bounds.Count==0))return;
-        _faceReviewBounds=bounds;InvalidateVisual();
+        _faceReviewBounds=bounds;InvalidateContent();
     }
 
     internal IReadOnlyDictionary<long,FacePersonFilter.Bounds[]> CaptureReviewBounds()=>_faceReviewBounds;
@@ -162,7 +164,7 @@ public sealed class BrowseGallerySurface : FrameworkElement
     public void SetPreviewRotations(IReadOnlyDictionary<long, int> rotations)
     {
         _previewRotations = new Dictionary<long, int>(rotations);
-        InvalidateVisual();
+        InvalidateContent();
     }
 
     private IReadOnlySet<long> _selectedImageIds = new HashSet<long>();
@@ -236,7 +238,7 @@ public sealed class BrowseGallerySurface : FrameworkElement
         else if (_showStatusIcons != statusIcons)
         {
             _showStatusIcons = statusIcons;
-            InvalidateVisual();
+            InvalidateContent();
         }
     }
 
@@ -253,13 +255,13 @@ public sealed class BrowseGallerySurface : FrameworkElement
     {
         if (_boldFileNames == bold) return;
         _boldFileNames = bold;
-        InvalidateVisual();
+        InvalidateContent();
     }
 
     public void SetGalleryBackground(Brush background)
     {
         _galleryBackground = background;
-        InvalidateVisual();
+        InvalidateContent();
     }
 
     public void SetLightTheme(bool light)
@@ -267,7 +269,7 @@ public sealed class BrowseGallerySurface : FrameworkElement
         _lightTheme = light;
         _headerBrush = new SolidColorBrush(light ? Color.FromRgb(38, 38, 38) : Color.FromRgb(231, 231, 231));
         _mutedBrush = new SolidColorBrush(light ? Color.FromRgb(93, 93, 93) : Color.FromRgb(169, 170, 172));
-        InvalidateVisual();
+        InvalidateContent();
     }
 
     private string? _singleSectionName;
@@ -281,7 +283,7 @@ public sealed class BrowseGallerySurface : FrameworkElement
     public void SetFilteredCounts(bool filtered)
     {
         if(_filteredCounts==filtered)return;
-        _filteredCounts=filtered;InvalidateVisual();
+        _filteredCounts=filtered;InvalidateContent();
     }
 
     public void SetData(IReadOnlyList<BrowseThumbnailIndexEntry> index,
@@ -338,7 +340,8 @@ public sealed class BrowseGallerySurface : FrameworkElement
                     if(summaries.TryGetValue(_sections[i].Folder.Id,out var folder))
                         _sections[i]=_sections[i] with {Folder=folder};
             }
-            if(!sameIndex||!sameFolders||!sameCache)InvalidateVisual();
+            if(!sameIndex||!sameCache)InvalidateContent();
+            else if(!sameFolders)base.InvalidateVisual();
         }
     }
 
@@ -353,13 +356,14 @@ public sealed class BrowseGallerySurface : FrameworkElement
             _index, replacements);
         _index = ThumbnailRefreshProjection.Replace(_index, replacements);
         if (changedGeometry) InvalidateLayout();
-        else InvalidateVisual();
+        else InvalidateContent();
     }
 
     public void SetSelection(IReadOnlySet<long> selectedImageIds)
     {
-        _selectedImageIds = selectedImageIds ?? new HashSet<long>();
-        InvalidateVisual();
+        if (selectedImageIds is not null && _selectedImageIds.SetEquals(selectedImageIds)) return;
+        _selectedImageIds = selectedImageIds is null ? new HashSet<long>() : new HashSet<long>(selectedImageIds);
+        InvalidateContent();
     }
 
     public void SetThumbnailWidth(double width)
@@ -434,7 +438,7 @@ public sealed class BrowseGallerySurface : FrameworkElement
         if (_shadowStrength == strength) return;
         _shadowStrength = strength;
         _showShadows = strength != "Aus";
-        InvalidateVisual();
+        InvalidateContent();
     }
 
     // Startup is allowed to lay out the virtual gallery, but must not issue
@@ -452,9 +456,16 @@ public sealed class BrowseGallerySurface : FrameworkElement
 
     public void SetViewport(double verticalOffset, double viewportHeight)
     {
-        _lastViewportTop = _viewportTop;
-        _viewportTop = Math.Max(0, verticalOffset);
+        var top = Math.Max(0, verticalOffset);
         var height = Math.Max(1, viewportHeight);
+        if (top == _viewportTop && height == _viewportHeight)
+        {
+            // Extent-only notifications can still require newly indexed pages.
+            QueueViewportPages();
+            return;
+        }
+        _lastViewportTop = _viewportTop;
+        _viewportTop = top;
         // Only the empty-filter navigation section depends on viewport height.
         // Normal photo geometry is independent of scroll/viewport changes.
         if (_emptyNavigationFolderId.HasValue && Math.Abs(height - _viewportHeight) >= 0.5)
@@ -470,8 +481,13 @@ public sealed class BrowseGallerySurface : FrameworkElement
             _scrollDirection = -1;
         }
 
-        // Coalesce cache requests within a dispatcher turn. Scrolling and
-        // rendering need not wait for each individual viewport request.
+        QueueViewportPages();
+        base.InvalidateVisual();
+    }
+
+    private void QueueViewportPages()
+    {
+        // Coalesce cache requests within a dispatcher turn.
         if(!_viewportRequestPending)
         {
             _viewportRequestPending=true;
@@ -480,7 +496,6 @@ public sealed class BrowseGallerySurface : FrameworkElement
                 RequestViewportPages();
             }),System.Windows.Threading.DispatcherPriority.Background);
         }
-        InvalidateVisual();
     }
 
     private bool _viewportRequestPending;
@@ -823,11 +838,20 @@ public sealed class BrowseGallerySurface : FrameworkElement
         var viewportBottom = _viewportTop + _viewportHeight + (_thumbnailHeight + _rowGap);
         var pixelsPerDip = VisualTreeHelper.GetDpi(this).PixelsPerDip;
 
+        var style = (pixelsPerDip, CultureInfo.CurrentUICulture.Name);
+        if (_rowDrawingStyle != style)
+        {
+            _rowDrawings.Clear();
+            _rowDrawingStyle = style;
+        }
+        _renderedRows.Clear();
         foreach (var section in SectionsIntersecting(viewportTop, viewportBottom))
         {
             DrawSectionHeader(drawingContext, section, pixelsPerDip);
             DrawSectionImages(drawingContext, section, viewportTop, viewportBottom);
         }
+        foreach (var key in _rowDrawings.Keys.Where(key => !_renderedRows.Contains(key)).ToArray())
+            _rowDrawings.Remove(key);
         // Expanded filename is rendered in the gallery itself, never as a
         // transient WPF tooltip. Draw it over adjacent cells.
         DrawHoveredFilenameOverlay(drawingContext, pixelsPerDip);
@@ -923,7 +947,7 @@ public sealed class BrowseGallerySurface : FrameworkElement
         if (_hoveredImageIndex != hovered)
         {
             _hoveredImageIndex = hovered;
-            InvalidateVisual();
+            base.InvalidateVisual();
         }
         var now = e.GetPosition(this);
         var restoreIndex = _showStatusIcons ? HitTestImageIndex(now) : null;
@@ -975,7 +999,7 @@ public sealed class BrowseGallerySurface : FrameworkElement
         if (_hoveredImageIndex is not null)
         {
             _hoveredImageIndex = null;
-            InvalidateVisual();
+            base.InvalidateVisual();
         }
     }
 
@@ -1072,7 +1096,31 @@ public sealed class BrowseGallerySurface : FrameworkElement
         var pixelsPerDip = VisualTreeHelper.GetDpi(this).PixelsPerDip;
         for (var row = firstRow; row <= lastRow; row++)
         {
-            for (var column = 0; column < section.ColumnCount; column++)
+            var firstIndex = section.StartImageIndex + row * section.ColumnCount;
+            var count = Math.Min(section.ColumnCount, section.ImageCount - row * section.ColumnCount);
+            if (count <= 0) continue;
+            _renderedRows.Add(firstIndex);
+            if (_rowDrawings.TryGetValue(firstIndex, out var cached) &&
+                RowPixelsUnchanged(firstIndex, cached))
+            {
+                drawingContext.DrawDrawing(cached.Drawing);
+                continue;
+            }
+            var pixels = new System.Windows.Media.Imaging.BitmapSource?[count];
+            for (int i = 0; i < count; i++)
+                if (_pageCache is not null) _pageCache.TryGet(firstIndex + i, out pixels[i]);
+            var drawing = new DrawingGroup();
+            using (var rowContext = drawing.Open())
+                DrawImageRow(rowContext, section, row, pixels, pixelsPerDip);
+            _rowDrawings[firstIndex] = new RowDrawing(drawing, pixels);
+            drawingContext.DrawDrawing(drawing);
+        }
+    }
+
+    private void DrawImageRow(DrawingContext drawingContext, SectionLayout section, int row,
+        System.Windows.Media.Imaging.BitmapSource?[] pixels, double pixelsPerDip)
+    {
+            for (var column = 0; column < pixels.Length; column++)
             {
                 var relativeIndex = (row * section.ColumnCount) + column;
                 if (relativeIndex >= section.ImageCount)
@@ -1093,9 +1141,7 @@ public sealed class BrowseGallerySurface : FrameworkElement
                 // individual caption follows its OWN photo lower edge.
                 // Metadata supplies stable geometry before thumbnails load.
                 var imageRect = FitInto(box, entry.PixelWidth, entry.PixelHeight);
-                if (_pageCache is not null &&
-                    _pageCache.TryGet(imageIndex, out var bitmap) &&
-                    bitmap is not null)
+                if (pixels[column] is { } bitmap)
                 {
                     if (_previewRotations.TryGetValue(entry.ImageId, out var turns) && turns != 0)
                     {
@@ -1156,7 +1202,32 @@ public sealed class BrowseGallerySurface : FrameworkElement
                                   CaptionTop(imageRect)));
                 }
             }
+    }
+
+    private sealed record RowDrawing(DrawingGroup Drawing,
+        System.Windows.Media.Imaging.BitmapSource?[] Pixels);
+    private readonly Dictionary<int, RowDrawing> _rowDrawings = new();
+    private readonly HashSet<int> _renderedRows = new();
+    private (double Dpi, string Culture)? _rowDrawingStyle;
+
+    private bool RowPixelsUnchanged(int first, RowDrawing row)
+    {
+        if (_pageCache is null) return false;
+        for (int i = 0; i < row.Pixels.Length; i++)
+        {
+            _pageCache.TryGet(first + i, out var current);
+            if (!ReferenceEquals(current, row.Pixels[i])) return false;
         }
+        return true;
+    }
+
+    // Public invalidation is also used by the owner after explicit model edits.
+    public new void InvalidateVisual() => InvalidateContent();
+
+    private void InvalidateContent()
+    {
+        _rowDrawings.Clear();
+        base.InvalidateVisual();
     }
 
     private readonly Dictionary<string,FormattedText> _filenameCaptions=new(StringComparer.Ordinal);
@@ -1466,6 +1537,7 @@ public sealed class BrowseGallerySurface : FrameworkElement
 
     private void BuildLayout(double width)
     {
+        _rowDrawings.Clear();
         var layoutWatch=System.Diagnostics.Stopwatch.StartNew();
         _layoutWidth = Math.Max(1, width);
         _thumbnailHeight = Math.Max(72, _thumbnailWidth * 0.72);
@@ -1581,7 +1653,13 @@ public sealed class BrowseGallerySurface : FrameworkElement
         _sections.Clear();
         _layoutWidth = 0;
         InvalidateMeasure();
-        InvalidateVisual();
+        InvalidateContent();
+    }
+
+    internal void RefreshDecodedRows()
+    {
+        if (_rowDrawings.Any(row => !RowPixelsUnchanged(row.Key, row.Value)))
+            base.InvalidateVisual();
     }
 
     private int _pageRenderPending;
@@ -1592,7 +1670,9 @@ public sealed class BrowseGallerySurface : FrameworkElement
         // normal-priority Dispatcher callback per completed page.
         _=Dispatcher.BeginInvoke(new Action(()=>{
             Interlocked.Exchange(ref _pageRenderPending,0);
-            InvalidateVisual();
+            // Prefetch completion does not redraw a fully painted viewport.
+            // Compare actual pixel identities, not merely the page number.
+            RefreshDecodedRows();
         }),System.Windows.Threading.DispatcherPriority.Render);
     }
 
