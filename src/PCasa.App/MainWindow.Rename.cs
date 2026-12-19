@@ -306,29 +306,10 @@ public partial class MainWindow
             await completion;
             if(await Task.Run(()=>DurablePackageJournal.OpenExisting(_database).CompletedPayload(key)) is null)return false;
             if (_shutdownStarted || Dispatcher.HasShutdownStarted) return true;
-            // The current WPF nodes still carry OLD paths. The new tree must
-            // use the just-rebased persisted expansion set rather than taking
-            // an obsolete snapshot of those old UI node identities.
-            if (FoldersTree.SelectedItem is TreeViewItem selected &&
-                selected.Tag is FolderTreeTag selectedTag &&
-                FolderExclusionRules.IsAtOrBelow(selectedTag.FullPath, source))
-                selected.Tag = CreateFolderTreeTag(
-                    destination + selectedTag.FullPath[source.Length..],
-                    selectedTag.PhotoFolderId);
-            _folderTreeInitialized = false;
-            _dropTargetProjection = await _scheduler.RunAsync(
-                "folder:rename:configuration:" + Guid.NewGuid().ToString("N"),
-                SchedulerPriority.Interactive,
-                token => ReadFolderTreeConfigurationSnapshot(),
-                workKind: SchedulerWorkKind.CatalogRead);
-            await RefreshCreatedFolderProjectionAsync();
-            await RefreshBrowseGalleryAsync(forceIndexReload: true,
-                warmViewport: false);
-            if(_shutdownStarted||Dispatcher.HasShutdownStarted)return true;
-            await RefreshFolderTreeAfterMutationAsync();
+            // The durable package has already published the new tree and
+            // gallery. Only independent housekeeping runs after completion.
             RefreshBackgroundMonitor();
             _ = RefreshRestoreBadgesAsync();
-            if(_explorerModeActive)PublishPhysicalCopyRoot(destination);
             completed=true;
             return true;
         }
@@ -427,7 +408,49 @@ public partial class MainWindow
             _scheduler.ReportProgress(key, UiLanguage.T(request.Transfer?"Ordner verschieben":"Ordner umbenennen"), 2, 2, request.Destination);
             return Task.CompletedTask;
         });
+        AddFolderMutationPublication(package, key, request.Path, request.Destination);
         return package;
+    }
+
+    // One publication step for both rename and move, also on restart. The
+    // scheduler retains P0 until the catalog-backed tree/gallery are current.
+    private void AddFolderMutationPublication(SchedulerTaskPackage package,
+        string key, string source, string destination)
+    {
+        package.AddStep(async token =>
+        {
+            token.ThrowIfCancellationRequested();
+            _scheduler.RefreshRebasedAutomaticPlacements(source, destination);
+            await Dispatcher.InvokeAsync(async () =>
+            {
+                if (_shutdownStarted || Dispatcher.HasShutdownStarted) return;
+                await _scheduler.ExecuteDependentStepAsync(key, async () =>
+                {
+                    if (FoldersTree.SelectedItem is TreeViewItem selected &&
+                        selected.Tag is FolderTreeTag selectedTag &&
+                        FolderExclusionRules.IsAtOrBelow(selectedTag.FullPath, source))
+                        selected.Tag = CreateFolderTreeTag(
+                            destination + selectedTag.FullPath[source.Length..],
+                            selectedTag.PhotoFolderId);
+                    // The old visual expansion set must not override the
+                    // preferences already rebased by the committed operation.
+                    // Only retire stale UI projections; durable receipts at
+                    // either name are reconstructed from the committed queue.
+                    foreach (var pending in _backgroundPending.Values.Where(item =>
+                        item.Kind == BackgroundFolderChangeKind.ScanFilePackage &&
+                        FolderExclusionRules.IsAtOrBelow(item.Path, source)).ToArray())
+                    {
+                        var oldKey = AutomaticTaskKey(pending);
+                        _backgroundPending.Remove(oldKey);
+                        _filePackageReadVersions.Remove(oldKey);
+                        _automaticRetry.Clear(oldKey);
+                    }
+                    _folderTreeInitialized = false;
+                    await RefreshFolderMutationProjectionAsync(refreshMonitor: false);
+                    if (_explorerModeActive) PublishPhysicalCopyRoot(destination);
+                });
+            }).Task.Unwrap();
+        });
     }
 
     private async Task ObserveRecoveredFolderMutationAsync(Task completion, string key)
@@ -440,7 +463,10 @@ public partial class MainWindow
             if(payload is null)return;
             if (!_shutdownStarted && !Dispatcher.HasShutdownStarted)
             {
-                await RefreshFolderMutationProjectionAsync();
+                bool publishedByPackage = key.StartsWith("folder:move:",StringComparison.Ordinal) ||
+                    key.StartsWith("folder:rename:",StringComparison.Ordinal);
+                if (publishedByPackage) RefreshBackgroundMonitor();
+                else await RefreshFolderMutationProjectionAsync();
                 if(key.StartsWith("folder:copy:",StringComparison.Ordinal)||
                    key.StartsWith("folder:move:",StringComparison.Ordinal))
                 {
@@ -450,7 +476,7 @@ public partial class MainWindow
                         bool renameOnly=document.RootElement.TryGetProperty("RenameOnly",out var flag)&&flag.ValueKind==JsonValueKind.True;
                         status=UiLanguage.T(key.StartsWith("folder:copy:",StringComparison.Ordinal)
                             ?"Ordner kopiert: ":renameOnly?"Ordner umbenannt: ":"Ordner verschoben: ")+path;
-                        if(_explorerModeActive)PublishPhysicalCopyRoot(path);
+                        if(_explorerModeActive&&!publishedByPackage)PublishPhysicalCopyRoot(path);
                     }
                 }
                 else if(key.StartsWith("folder:filesystem-delete:",StringComparison.Ordinal))
