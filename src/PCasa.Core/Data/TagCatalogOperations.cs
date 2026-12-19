@@ -481,7 +481,29 @@ public class TagCatalogOperations
             var changed = remove
                 ? tags.RemoveAll(t => t.Equals(tag, StringComparison.OrdinalIgnoreCase)) > 0
                 : !tags.Contains(tag, StringComparer.OrdinalIgnoreCase);
-            if (!changed) continue;
+            if (!changed)
+            {
+                // A manual face confirmation may refer to a keyword already
+                // projected in SQLite, but not yet written into its original.
+                // Transfer only a matching outstanding intent, not provenance
+                // or an unrelated pending deletion.
+                if(ownerKey?.StartsWith("tags:face:",StringComparison.Ordinal)==true)
+                {
+                    using var promote=db.CreateCommand();promote.Transaction=tx;
+                    promote.CommandText="""
+                        UPDATE pending_tag_edits SET owner_key=$owner,revision=revision+1,updated_utc=$now
+                        WHERE image_id=$id AND tag=$tag COLLATE NOCASE AND desired_present=$present
+                          AND (owner_key IS NULL OR owner_key<>$owner);
+                        """;
+                    promote.Parameters.AddWithValue("$id",id);
+                    promote.Parameters.AddWithValue("$tag",tag);
+                    promote.Parameters.AddWithValue("$owner",ownerKey);
+                    promote.Parameters.AddWithValue("$present",remove?0:1);
+                    promote.Parameters.AddWithValue("$now",DateTime.UtcNow.ToString("O"));
+                    promote.ExecuteNonQuery();
+                }
+                continue;
+            }
             if (!remove) tags.Add(tag);
             using var upsert = db.CreateCommand();
             upsert.Transaction = tx;
@@ -600,7 +622,8 @@ public class TagCatalogOperations
     // immutable list from an earlier software version. Include source paths
     // so one offline volume can be skipped for this attempt while reachable
     // images on other volumes continue to be written.
-    public IReadOnlyList<(long ImageId, string Path)> PendingImagePaths()
+    public IReadOnlyList<(long ImageId, string Path)> PendingImagePaths(
+        string? ownerKey=null,bool excludeActiveFaceWrites=false)
     {
         using var db = _database.OpenConnection();
         using var cmd = db.CreateCommand();
@@ -608,6 +631,18 @@ public class TagCatalogOperations
             SELECT p.image_id,i.local_path
             FROM pending_tag_edits p
             JOIN images i ON i.id=p.image_id
+            WHERE ($owner IS NULL OR p.owner_key=$owner)
+            """;
+        cmd.Parameters.AddWithValue("$owner",(object?)ownerKey??DBNull.Value);
+        if(excludeActiveFaceWrites)
+            cmd.CommandText+="""
+                
+                AND NOT EXISTS(SELECT 1 FROM scheduler_packages j
+                    WHERE j.package_key=p.owner_key AND j.package_type='face-tag-write-v1'
+                      AND j.state IN ('queued','running','paused','deferred'))
+                """;
+        cmd.CommandText+="""
+            
             GROUP BY p.image_id
             ORDER BY MIN(p.updated_utc),p.image_id;
             """;
