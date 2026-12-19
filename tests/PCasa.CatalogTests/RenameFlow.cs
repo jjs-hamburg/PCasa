@@ -319,6 +319,7 @@ internal static class RenameFlow
             if(Directory.Exists(held)||Directory.Exists(moveTarget)||!Directory.Exists(crossTarget))
                 throw new Exception("Cross-owner cleanup did not complete.");
             VerifySameImage(database,id,destination,thumbnail,pack);
+            AssertThumbnailCacheCleanup(sandbox);
             Console.WriteLine(
                 "PASS: Folder moves preserve identity across owners; staged copy, interrupted transfer, and verified cleanup retain data.");
         }
@@ -327,6 +328,48 @@ internal static class RenameFlow
             try { Directory.Delete(sandbox, true); }
             catch (IOException) { }
         }
+    }
+
+    private static void AssertThumbnailCacheCleanup(string sandbox)
+    {
+        if(!OperatingSystem.IsWindows())return;
+        var source=Path.Combine(sandbox,"cache-cleanup-source");
+        var target=Path.Combine(sandbox,"cache-cleanup-target");
+        var child=Path.Combine(source,"nested");
+        Directory.CreateDirectory(child);
+        var cache=Path.Combine(child,"Thumbs.db");
+        var photo=Path.Combine(child,"photo.jpg");
+        File.WriteAllBytes(cache,[1,2,3]);
+        File.WriteAllBytes(photo,[4,5,6]);
+        string key="folder:move:"+Guid.NewGuid().ToString("N");
+        FolderTreeCopyService.CacheCleanupDirectory[] pending;
+        using(var locked=new FileStream(cache,FileMode.Open,FileAccess.Read,FileShare.Read))
+        {
+            var entries=FolderTreeCopyService.PlanProgressiveCopy(source,key,default);
+            if(entries.Any(FolderTreeCopyService.IsThumbnailCache))
+                throw new Exception("Cache appeared in the copy manifest.");
+            FolderTreeCopyService.Materialize(source,target,key,false,()=>{},default);
+            if(File.Exists(Path.Combine(target,"nested","Thumbs.db"))||
+                !FolderTreeCopyService.VerifyTreesIgnoringThumbnailCache(source,target,default))
+                throw new Exception("Cache affected verified copy.");
+            pending=FolderTreeCopyService.RemoveVerifiedSourceIgnoringThumbnailCache(source,target,default);
+            if(pending.Length!=2||File.Exists(photo)||!File.Exists(cache)||
+                !File.ReadAllBytes(Path.Combine(target,"nested","photo.jpg")).SequenceEqual(new byte[]{4,5,6}))
+                throw new Exception("Locked cache blocked verified source cleanup or lost data.");
+            pending=FolderTreeCopyService.RetryThumbnailCacheCleanup(pending,default);
+            if(pending.Length!=2)throw new Exception("Locked cache cleanup was forgotten.");
+        }
+        // Reload the exact serialized identities, just as a durable recipe
+        // does after process restart.
+        pending=System.Text.Json.JsonSerializer.Deserialize<FolderTreeCopyService.CacheCleanupDirectory[]>(
+            System.Text.Json.JsonSerializer.Serialize(pending))!;
+        if(FolderTreeCopyService.RetryThumbnailCacheCleanup(pending,default).Length!=0||Directory.Exists(source))
+            throw new Exception("Released cache and empty parent folders were not removed.");
+        Directory.CreateDirectory(child);
+        File.WriteAllText(Path.Combine(child,"new.txt"),"new user data");
+        FolderTreeCopyService.RetryThumbnailCacheCleanup(pending,default);
+        if(!File.Exists(Path.Combine(child,"new.txt")))
+            throw new Exception("Cache retry deleted unrelated user data.");
     }
 
     private static void VerifySameImage(LocalDatabase database, long id,
