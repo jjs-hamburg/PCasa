@@ -28,6 +28,11 @@ public partial class MainWindow
     private readonly Dictionary<long,int> _manualPhotoOrder=new();
     private object? _manualPhotoOrderSource;
     private readonly List<long?> _manualGroupOrder=new();
+    private readonly Dictionary<long,long?> _manualGroupOverrides=new();
+    private readonly Stack<Dictionary<long,long?>> _manualGroupingUndo=new();
+    private long _manualSyntheticGroup;
+    private long[]? _manualDragFaces;
+    private const string ManualFaceDragFormat="PCasa.ManualFaceReview";
     private readonly FaceReviewPhotoWindow.HoldPhotoCache _manualFullPhotoCache=new();
     private bool _manualGroupIdentityWarning;
     private bool _manualProjectionGrouped;
@@ -74,6 +79,7 @@ public partial class MainWindow
         // Presentation only; face identity and action selection are unchanged.
         public bool Grouped {get;set;}
         public long? DisplayGroupId {get;set;}
+        public string DisplayGroupName {get;set;}=name;
     }
 
     private void PublishManualFaceRows(ManualFaceReviewRow[] rows,bool resetSelection=false)
@@ -137,6 +143,7 @@ public partial class MainWindow
             {
                 var displayId=row.Name!="?"||row.Face.PersonId is long id&&repeatedUnknown.Contains(id)
                     ?row.Face.PersonId:null;
+                if(_manualGroupOverrides.TryGetValue(row.Face.Id,out var manualId))displayId=manualId;
                 geometryChanged|=row.Grouped!=grouped||row.DisplayGroupId!=displayId;
                 row.Grouped=grouped;row.DisplayGroupId=displayId;
             }
@@ -144,6 +151,16 @@ public partial class MainWindow
             if(grouped)
             {
                 var groups=rows.GroupBy(r=>r.DisplayGroupId).ToArray();
+                foreach(var group in groups)
+                {
+                    var names=group.Select(r=>r.Name).Where(n=>n!="?").Distinct(StringComparer.CurrentCultureIgnoreCase).ToArray();
+                    var label=group.Key is null?"?":names.Length==0?"?":string.Join(" / ",names);
+                    foreach(var row in group)
+                    {
+                        geometryChanged|=row.DisplayGroupName!=label;
+                        row.DisplayGroupName=label;
+                    }
+                }
                 var order=_manualGroupOrder.Select((id,i)=>(id,i)).Where(x=>x.id.HasValue)
                     .ToDictionary(x=>x.id!.Value,x=>x.i);
                 int Category(IGrouping<long?,ManualFaceReviewRow> g)=>g.Key is null?2:g.First().Name=="?"?1:0;
@@ -155,7 +172,7 @@ public partial class MainWindow
                 displayed=ordered.SelectMany(g=>g).ToArray();
                 // Do not merge unrelated identities merely because the display
                 // names are equal. Record the invariant violation for diagnosis.
-                var duplicate=ordered.Where(g=>g.Key.HasValue&&g.First().Name!="?")
+                var duplicate=ordered.Where(g=>g.Key is >0&&g.First().Name!="?")
                     .GroupBy(g=>g.First().Name.Trim().Normalize(System.Text.NormalizationForm.FormC),StringComparer.OrdinalIgnoreCase)
                     .FirstOrDefault(g=>g.Count()>1);
                 if(duplicate is not null&&!_manualGroupIdentityWarning)
@@ -287,7 +304,7 @@ public partial class MainWindow
         ManualFaceIgnoreAllButton.IsEnabled=ManualFaceIgnoreAllButton.Visibility==Visibility.Visible&&
             !_manualFaceMutating&&ManualUnconfirmedPhotoFaces().Any();
         ManualFaceRejectButton.Visibility=_manualReviewCorrection&&!ignored?Visibility.Visible:Visibility.Collapsed;
-        ManualFaceConfirmButton.IsEnabled=available&&rows.All(r=>r.CanConfirm);
+        ManualFaceConfirmButton.IsEnabled=available&&CanConfirmManualRows(rows);
         ManualFaceAssignButton.IsEnabled=available;
         ManualFaceRejectButton.IsEnabled=available&&rows.All(r=>r.CanReject);
         ManualFaceIgnoreButton.IsEnabled=ManualFaceDeleteButton.IsEnabled=available;
@@ -477,6 +494,7 @@ public partial class MainWindow
         _manualReviewCorrection=correction;
         _manualReviewAllowed=allowed;
         _manualReviewDone.Clear();
+        _manualGroupOverrides.Clear();_manualGroupingUndo.Clear();_manualSyntheticGroup=0;
         _manualReviewGalleryPublished=false;
         _manualReviewLastReadStatus=null;
         _manualGroupOrder.Clear();_manualPhotoOrder.Clear();_manualPhotoOrderSource=null;_manualGroupIdentityWarning=false;
@@ -732,6 +750,7 @@ public partial class MainWindow
         _manualReviewLoad?.Cancel();_manualPreviewLoad?.Cancel();
         _manualPreviewPending.Clear();_manualPreviewVisible.Clear();_manualPreviewMissing.Clear();_manualPreviewMemory.Clear();
         _manualFaceRows=Array.Empty<ManualFaceReviewRow>();
+        _manualGroupOverrides.Clear();_manualGroupingUndo.Clear();
         _manualRowsByPhoto.Clear();_manualAllBounds=new Dictionary<long,FacePersonFilter.Bounds[]>();
         _manualFullPhotoCache.Clear();
         _manualDisplayedFaces.Clear();
@@ -945,7 +964,98 @@ public partial class MainWindow
             },()=>ReferenceEquals(scope,_manualFaceReviewImages)&&ReferenceEquals(tile.DataContext,row)&&!_manualFaceMutating,
             captureHost:ManualFaceReviewList,inlineHost:MainLayout,photoCache:_manualFullPhotoCache,
             showBounds:ManualFaceBoundsToggle.IsChecked==true,
-            gestureState:SetManualFaceHoldActive);
+            gestureState:SetManualFaceHoldActive,
+            drag:ManualFaceGroupToggle.IsChecked==true&&!row.Ignored?modifiers=>BeginManualFaceDrag(row,modifiers):null);
+    }
+
+    private bool CanConfirmManualRows(ManualFaceReviewRow[] rows)
+    {
+        if(!rows.All(r=>r.CanConfirm))return false;
+        // A provisional group must never confirm conflicting original suggestions.
+        return rows.All(row=>!_manualGroupOverrides.ContainsKey(row.Face.Id) ||
+            row.DisplayGroupId is null ||
+            _manualFaceRows.Where(r=>_manualGroupOverrides.TryGetValue(r.Face.Id,out var id)&&id==row.DisplayGroupId)
+                .All(r=>r.Face.PersonId==row.Face.PersonId));
+    }
+
+    private void BeginManualFaceDrag(ManualFaceReviewRow row,ModifierKeys modifiers)
+    {
+        if(_manualFaceReviewImages is null||_manualFaceMutating||!ManualFaceReviewList.Items.Contains(row))return;
+        if(!ManualFaceReviewList.SelectedItems.Contains(row))SelectManualReviewCrop(row,modifiers);
+        _manualDragFaces=SelectedManualFaceRows().Where(r=>!r.Ignored).Select(r=>r.Face.Id).ToArray();
+        if(_manualDragFaces.Length==0){_manualDragFaces=null;return;}
+        SetManualFaceHoldActive(true);
+        try{DragDrop.DoDragDrop(ManualFaceReviewList,new DataObject(ManualFaceDragFormat,true),DragDropEffects.Move);}
+        finally{_manualDragFaces=null;SetManualFaceHoldActive(false);}
+    }
+
+    private bool AcceptManualFaceDrag(DragEventArgs e)
+        =>_manualDragFaces is { Length:>0 }&&e.Data.GetDataPresent(ManualFaceDragFormat)&&
+          _manualFaceReviewImages is not null&&!_manualFaceMutating&&ManualFaceGroupToggle.IsChecked==true;
+
+    private void ManualFaceDragOver(object sender,DragEventArgs e)
+    {
+        e.Effects=AcceptManualFaceDrag(e)?DragDropEffects.Move:DragDropEffects.None;
+        e.Handled=true;
+    }
+
+    private void ManualFaceGroupDrop(object sender,DragEventArgs e)
+    {
+        e.Handled=true;
+        if(!AcceptManualFaceDrag(e))return;
+        var source=e.OriginalSource as DependencyObject;
+        var tile=source is null?null:ItemsControl.ContainerFromElement(ManualFaceReviewList,source) as ListBoxItem;
+        var target=tile?.DataContext as ManualFaceReviewRow;
+        if(target is null)target=ManualFaceReviewList.FaceGroupAt(e.GetPosition(ManualFaceReviewList)) as ManualFaceReviewRow;
+        if(MoveManualFaceGroup(_manualDragFaces!,target,tile is not null))e.Effects=DragDropEffects.Move;
+    }
+
+    private bool MoveManualFaceGroup(long[] ids,ManualFaceReviewRow? target,bool targetIsTile)
+    {
+        if(target?.Ignored==true||ids.Length==0||target is not null&&ids.Contains(target.Face.Id))return false;
+        _manualGroupingUndo.Push(new(_manualGroupOverrides));
+        long? group=target?.DisplayGroupId;
+        if(target is not null&&group is null&&targetIsTile)
+        {
+            group=--_manualSyntheticGroup;
+            _manualGroupOverrides[target.Face.Id]=group;
+        }
+        else if(group is >0)
+        {
+            // Freeze the target's existing members, not its mutable AI identity.
+            var former=group.Value;
+            group=--_manualSyntheticGroup;
+            foreach(var member in _manualFaceRows.Where(r=>
+                _manualGroupOverrides.TryGetValue(r.Face.Id,out var id)?id==former:r.Face.PersonId==former))
+                _manualGroupOverrides[member.Face.Id]=group;
+        }
+        foreach(var id in ids)_manualGroupOverrides[id]=group;
+        PublishManualFaceProjection();
+        return true;
+    }
+
+    private async void ManualFaceIgnoreDrop(object sender,DragEventArgs e)
+    {
+        e.Handled=true;
+        if(!AcceptManualFaceDrag(e))return;
+        var ids=_manualDragFaces!.ToHashSet();
+        e.Effects=DragDropEffects.Move;
+        await ApplyManualFaceDecisionAsync(_manualFaceRows.Where(r=>ids.Contains(r.Face.Id)&&!r.Ignored).ToArray(),true);
+    }
+
+    private void ManualFaceGroupingKeyDown(object sender,KeyEventArgs e)
+    {
+        if(e.Key==Key.Z&&Keyboard.Modifiers==ModifierKeys.Control&&!_manualFaceMutating&&UndoManualFaceGrouping())e.Handled=true;
+    }
+
+    private bool UndoManualFaceGrouping()
+    {
+        if(_manualGroupingUndo.Count==0)return false;
+        var previous=_manualGroupingUndo.Pop();
+        _manualGroupOverrides.Clear();
+        foreach(var pair in previous)_manualGroupOverrides.Add(pair.Key,pair.Value);
+        PublishManualFaceProjection();
+        return true;
     }
 
     private void SetManualFaceHoldActive(bool active)
@@ -964,7 +1074,7 @@ public partial class MainWindow
     private async void ManualFaceConfirm_Click(object sender,RoutedEventArgs e)
     {
         var rows=DecisionRows(sender);
-        if(rows.Length>0&&rows.All(r=>r.CanConfirm))await ApplyManualFaceDecisionAsync(rows,false,true);
+        if(rows.Length>0&&CanConfirmManualRows(rows))await ApplyManualFaceDecisionAsync(rows,false,true);
     }
     private async void ManualFaceAssign_Click(object sender,RoutedEventArgs e)
         =>await ApplyManualFaceDecisionAsync(DecisionRows(sender),false);
@@ -1022,7 +1132,7 @@ public partial class MainWindow
             string? name=null,given=null,family=null;
             if(!ignore&&!confirm&&!reject&&!delete)
             {
-                var proposal=rows.Select(r=>r.Name).Distinct().ToArray();
+                var proposal=rows.Select(r=>r.Name).Where(candidateName=>candidateName!="?").Distinct().ToArray();
                 var picker=new FaceGroupNameWindow(_database,proposal.Length==1&&proposal[0]!="?"?proposal[0]:null,
                     allowIgnoreOthers:false){Owner=_viewerFullscreenWindow??this};
                 if(picker.ShowDialog()!=true)return;
@@ -1051,6 +1161,8 @@ public partial class MainWindow
                 // Invalidate any snapshot started before the decision committed.
                 _manualReviewLoad?.Cancel();
                 var decided=rows.Select(r=>r.Face.Id).ToHashSet();
+                foreach(var id in decided)_manualGroupOverrides.Remove(id);
+                _manualGroupingUndo.Clear();
                 var before=ManualFaceReviewList.Items.Cast<ManualFaceReviewRow>().ToArray();
                 int last=Array.FindLastIndex(before,r=>decided.Contains(r.Face.Id));
                 int first=Array.FindIndex(before,r=>decided.Contains(r.Face.Id));
