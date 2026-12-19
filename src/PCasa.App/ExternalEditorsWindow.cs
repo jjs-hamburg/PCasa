@@ -1,4 +1,7 @@
 using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Windows.Media;
 using System.Windows;
 using System.Windows.Controls;
 using Microsoft.Win32;
@@ -15,6 +18,11 @@ public sealed class ExternalEditorsWindow : Window
     private readonly ListBox _list = new() { DisplayMemberPath = nameof(ExternalEditorProgram.Name) };
     private readonly TextBox _name = new();
     private readonly TextBox _exe = new();
+    private readonly Border _programDropZone = new() { AllowDrop = true };
+    private int _fieldsRevision;
+    private bool _resolvingProgramDrop;
+    private bool _windowClosed;
+    private Button? _saveButton;
     private readonly TextBox _formats = new();
     private readonly TextBox _exchange = new();
     private readonly CheckBox _standardExchange = new()
@@ -31,7 +39,7 @@ public sealed class ExternalEditorsWindow : Window
     {
         Title = UiLanguage.T("Externe Programme verwalten");
         Width = 840;
-        Height = 520;
+        Height = 570;
         MinWidth = 680;
         MinHeight = 450;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
@@ -71,10 +79,16 @@ public sealed class ExternalEditorsWindow : Window
         left.Children.Add(_list);
 
         var right = new StackPanel { Margin = new Thickness(0, 0, 0, 0) };
-        Grid.SetColumn(right, 2);
-        root.Children.Add(right);
+        var rightScroll = new ScrollViewer
+        {
+            Content = right, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+        };
+        Grid.SetColumn(rightScroll, 2);
+        root.Children.Add(rightScroll);
         AddField(right, "Name im Menü", _name);
         AddField(right, "Programmdatei (*.exe)", MakeBrowseRow());
+        right.Children.Add(MakeProgramDropZone());
         AddField(right, "Dateiformate", _formats);
         var exchangeHeader = new StackPanel { Orientation = Orientation.Horizontal,
             Margin = new Thickness(0, 8, 0, 4) };
@@ -104,8 +118,175 @@ public sealed class ExternalEditorsWindow : Window
         Grid.SetColumnSpan(footer, 3);
         root.Children.Add(footer);
         AddButton(footer, "Abbrechen", () => { DialogResult = false; Close(); }, 90).IsCancel=true;
-        AddButton(footer, "Speichern", Save, 90).IsDefault=true;
+        _saveButton = AddButton(footer, "Speichern", Save, 90);
+        _saveButton.IsDefault = true;
+        Closed += (_, _) => _windowClosed = true;
         RefreshList(0);
+    }
+
+    private UIElement MakeProgramDropZone()
+    {
+        _programDropZone.MinHeight = 58;
+        _programDropZone.Margin = new Thickness(0, 4, 6, 0);
+        _programDropZone.BorderThickness = new Thickness(1);
+        _programDropZone.CornerRadius = new CornerRadius(3);
+        _programDropZone.SetResourceReference(Border.BorderBrushProperty, "PcasaDividerBrush");
+        _programDropZone.SetResourceReference(Border.BackgroundProperty, "PcasaPanelAltBrush");
+        var stroke = TryFindResource("PcasaDividerBrush") as Brush ?? Brushes.Gray;
+        var hatch = new DrawingBrush(new GeometryDrawing(null, new Pen(stroke, 0.8),
+            Geometry.Parse("M0,10 L10,0")))
+        {
+            TileMode = TileMode.Tile, ViewportUnits = BrushMappingMode.Absolute,
+            ViewboxUnits = BrushMappingMode.Absolute,
+            Viewport = new Rect(0, 0, 10, 10), Viewbox = new Rect(0, 0, 10, 10),
+            Stretch = Stretch.Fill, Opacity = 0.48
+        };
+        var surface = new Grid { IsHitTestVisible = false };
+        surface.Children.Add(new System.Windows.Shapes.Rectangle { Fill = hatch });
+        var caption = new TextBlock
+        {
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            TextAlignment = TextAlignment.Center, TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(8, 4, 8, 4)
+        };
+        caption.SetBinding(TextBlock.TextProperty,
+            UiLanguage.BindingFor("Programm oder Verknüpfung hierher ziehen"));
+        caption.SetResourceReference(TextBlock.ForegroundProperty, "PcasaTextBrush");
+        caption.SetResourceReference(TextBlock.BackgroundProperty, "PcasaPanelAltBrush");
+        surface.Children.Add(caption);
+        _programDropZone.Child = surface;
+        _programDropZone.PreviewDragOver += ProgramDragOver;
+        _programDropZone.PreviewDrop += ProgramDrop;
+        return _programDropZone;
+    }
+
+    private static string? DroppedProgramFile(IDataObject data)
+    {
+        try
+        {
+            if (!data.GetDataPresent(DataFormats.FileDrop, false) ||
+                data.GetData(DataFormats.FileDrop, false) is not string[] { Length: 1 } files)
+                return null;
+            var extension = Path.GetExtension(files[0]);
+            return string.Equals(extension, ".exe", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(extension, ".lnk", StringComparison.OrdinalIgnoreCase) ? files[0] : null;
+        }
+        catch (Exception ex) when (ex is COMException or InvalidOperationException or ArgumentException)
+        { return null; }
+    }
+
+    private DragDropEffects ProgramDropEffect(DragEventArgs e)
+    {
+        if (_resolvingProgramDrop || DroppedProgramFile(e.Data) is null)
+            return DragDropEffects.None;
+        // A drop configures a path; it never moves/executes the source file.
+        return (e.AllowedEffects & DragDropEffects.Copy) != 0 ? DragDropEffects.Copy :
+            (e.AllowedEffects & DragDropEffects.Link) != 0 ? DragDropEffects.Link :
+            DragDropEffects.None;
+    }
+
+    private void ProgramDragOver(object sender, DragEventArgs e)
+    {
+        e.Effects = ProgramDropEffect(e);
+        e.Handled = true;
+    }
+
+    private async void ProgramDrop(object sender, DragEventArgs e)
+    {
+        e.Effects = ProgramDropEffect(e);
+        e.Handled = true;
+        if (e.Effects == DragDropEffects.None || DroppedProgramFile(e.Data) is not string path)
+            return;
+        int revision = _fieldsRevision;
+        string originalText = _exe.Text;
+        _resolvingProgramDrop = true;
+        if (_saveButton is not null) _saveButton.IsEnabled = false;
+        try
+        {
+            var resolved = await Task.Run(() => ResolveDroppedProgram(path));
+            if (_windowClosed || revision != _fieldsRevision || originalText != _exe.Text)
+                return;
+            if (resolved is null)
+            {
+                MessageBox.Show(this, UiLanguage.T("Keine gültige Programmdatei (*.exe) oder Windows-Verknüpfung."),
+                    UiLanguage.T("Externe Programme verwalten"), MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+            ApplyDroppedProgram(resolved);
+        }
+        catch (Exception ex)
+        {
+            PCasaDiagnostics.Write("ExternalEditor.ProgramDrop", ex);
+            if (!_windowClosed && revision == _fieldsRevision)
+                MessageBox.Show(this, UiLanguage.T("Keine gültige Programmdatei (*.exe) oder Windows-Verknüpfung."),
+                    UiLanguage.T("Externe Programme verwalten"), MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        finally
+        {
+            _resolvingProgramDrop = false;
+            if (!_windowClosed && _saveButton is not null) _saveButton.IsEnabled = true;
+        }
+    }
+
+    private void ApplyDroppedProgram(string executable)
+    {
+        // Empty installations can drop their first executable directly; a
+        // selected definition retains every field except the executable path.
+        if (_editingIndex < 0) AddProgram();
+        _exe.Text = executable;
+    }
+
+    // Shell link metadata only: no ShellExecute, Resolve search, link
+    // arguments, working directory or shortcut modification.
+    [ComImport, Guid("000214F9-0000-0000-C000-000000000046"),
+        InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IShellLinkPath
+    {
+        [PreserveSig]
+        int GetPath([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder path,
+            int capacity, IntPtr findData, uint flags);
+    }
+
+    internal static string? ResolveDroppedProgram(string file)
+    {
+        try
+        {
+            if (!Path.IsPathFullyQualified(file) || !File.Exists(file)) return null;
+            var target = Path.GetFullPath(file);
+            if (Path.GetExtension(target).Equals(".lnk", StringComparison.OrdinalIgnoreCase))
+            {
+                var shellLinkType = Type.GetTypeFromCLSID(
+                    new Guid("00021401-0000-0000-C000-000000000046"), throwOnError: true)!;
+                var shellLink = Activator.CreateInstance(shellLinkType)!;
+                try
+                {
+                    ((System.Runtime.InteropServices.ComTypes.IPersistFile)shellLink).Load(target, 0); // STGM_READ
+                    var buffer = new StringBuilder(32768);
+                    var link = (IShellLinkPath)shellLink;
+                    Marshal.ThrowExceptionForHR(link.GetPath(buffer, buffer.Capacity, IntPtr.Zero, 0));
+                    target = buffer.ToString();
+                    if (string.IsNullOrWhiteSpace(target) || !Path.IsPathFullyQualified(target))
+                    {
+                        buffer.Clear();
+                        const uint rawPath = 4;
+                        Marshal.ThrowExceptionForHR(link.GetPath(buffer, buffer.Capacity, IntPtr.Zero, rawPath));
+                        target = Environment.ExpandEnvironmentVariables(buffer.ToString());
+                    }
+                }
+                finally { Marshal.FinalReleaseComObject(shellLink); }
+            }
+            if (!Path.IsPathFullyQualified(target) ||
+                !Path.GetExtension(target).Equals(".exe", StringComparison.OrdinalIgnoreCase) ||
+                !File.Exists(target)) return null;
+            return Path.GetFullPath(target);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or
+            ArgumentException or NotSupportedException or COMException or InvalidCastException)
+        {
+            PCasaDiagnostics.Write("ExternalEditor.ResolveDrop", ex);
+            return null;
+        }
     }
 
     private UIElement MakeBrowseRow()
@@ -198,6 +379,7 @@ public sealed class ExternalEditorsWindow : Window
 
     private void LoadFields(int index)
     {
+        _fieldsRevision++;
         _editingIndex = index;
         var entry = index is >= 0 && index < _programs.Count
             ? _programs[index] : new ExternalEditorProgram("", "", "photo");
@@ -311,6 +493,7 @@ public sealed class ExternalEditorsWindow : Window
 
     private async void Save()
     {
+        if (_resolvingProgramDrop) return;
         try
         {
             var settings=SaveConfiguration();
