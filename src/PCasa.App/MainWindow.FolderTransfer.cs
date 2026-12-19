@@ -17,6 +17,90 @@ public partial class MainWindow
     private Point _folderDragStart;
     private bool _folderDragActive;
     private DispatcherTimer? _folderDropHighlightTimer;
+    private DispatcherTimer? _folderDragScrollTimer;
+    private ScrollViewer? _folderDragScroller;
+    private string? _folderDragScrollSource;
+    private DragDropKeyStates _folderDragScrollKeys;
+    private DragDropEffects _folderDragScrollAllowed;
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct FolderDragCursorPoint { public int X; public int Y; }
+    [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint="GetCursorPos")]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool GetFolderDragCursorPos(out FolderDragCursorPoint point);
+
+    private static Point? FolderDragCursorRelativeTo(FrameworkElement element)
+        => GetFolderDragCursorPos(out var point) && PresentationSource.FromVisual(element) is not null
+            ? element.PointFromScreen(new Point(point.X, point.Y)) : null;
+
+    // Real folder rows use pixel scrolling. At the inner edge the movement
+    // is gentle; it accelerates continuously toward the physical view edge.
+    // The timer, not the frequency of mouse messages, determines the speed.
+    internal static double FolderDragScrollDelta(double y, double height)
+    {
+        if (height <= 0 || y < 0 || y > height) return 0;
+        double edge = Math.Min(96, height / 4);
+        double depth = y < edge ? (edge - y) / edge :
+            y > height - edge ? (y - height + edge) / edge : 0;
+        if (depth <= 0) return 0;
+        return (y < edge ? -1 : 1) * (2 + 94 * depth * depth);
+    }
+
+    private void UpdateFolderDragAutoScroll(ScrollViewer scroller, Point pointer, string source, DragDropKeyStates keys, DragDropEffects allowed)
+    {
+        if (pointer.X < 0 || pointer.X > scroller.ActualWidth ||
+            FolderDragScrollDelta(pointer.Y, scroller.ViewportHeight) == 0)
+        {
+            StopFolderDragAutoScroll();
+            return;
+        }
+        _folderDragScroller = scroller;
+        _folderDragScrollSource = source;
+        _folderDragScrollKeys = keys;
+        _folderDragScrollAllowed = allowed;
+        if (_folderDragScrollTimer is null)
+        {
+            _folderDragScrollTimer = new DispatcherTimer(DispatcherPriority.Background)
+                { Interval = TimeSpan.FromMilliseconds(30) };
+            _folderDragScrollTimer.Tick += FolderDragAutoScrollTick;
+        }
+        _folderDragScrollTimer.Start();
+    }
+
+    private void StopFolderDragAutoScroll()
+    {
+        _folderDragScrollTimer?.Stop();
+        _folderDragScroller = null;
+        _folderDragScrollSource = null;
+    }
+
+    private void FolderDragAutoScrollTick(object? sender, EventArgs e)
+    {
+        if (!_folderDragActive || _shutdownStarted ||
+            _folderDragScroller is not { IsVisible: true } scroller ||
+            _folderDragScrollSource is not string source ||
+            FolderDragCursorRelativeTo(scroller) is not Point pointer)
+        {
+            StopFolderDragAutoScroll();
+            return;
+        }
+        double delta = FolderDragScrollDelta(pointer.Y, scroller.ViewportHeight);
+        if (delta == 0 || pointer.X < 0 || pointer.X > scroller.ActualWidth)
+        {
+            StopFolderDragAutoScroll();
+            return;
+        }
+        double next = Math.Clamp(scroller.VerticalOffset + delta, 0, scroller.ScrollableHeight);
+        if (next != scroller.VerticalOffset)
+        {
+            scroller.ScrollToVerticalOffset(next);
+        }
+        // At a stationary pointer the row can still change as the list
+        // scrolls. Hit-test the current view; the drop also hit-tests again.
+        if (FolderDragCursorRelativeTo(FoldersTree) is Point treePointer)
+            ResolveFolderTransferDropTarget(treePointer, source,
+                _folderDragScrollKeys, _folderDragScrollAllowed);
+    }
 
     private static bool FolderTransferSourceAllowed(string path)
         => !string.IsNullOrEmpty(Path.GetFileName(Path.TrimEndingDirectorySeparator(path))) &&
@@ -74,6 +158,7 @@ public partial class MainWindow
         finally
         {
             _folderDragActive=false;
+            StopFolderDragAutoScroll();
             if(_folderDropHighlightTimer?.IsEnabled!=true)HighlightDropFolder(null);
         }
         e.Handled=true;
@@ -85,24 +170,34 @@ public partial class MainWindow
         e.Handled=true;e.Effects=DragDropEffects.None;
         if(sender!=FoldersTree||!_folderDragActive||
            e.Data.GetData(FolderTransferFormat,false) is not string source)
-        {HighlightDropFolder(null);return true;}
+        {StopFolderDragAutoScroll();HighlightDropFolder(null);return true;}
         if(FindTreeScrollViewer(FoldersTree) is { } scroller)
-            AutoScrollOnDrag(scroller,e.GetPosition(scroller));
-        var item=TreeDropItem(e,requireMonitored:false);
+            UpdateFolderDragAutoScroll(scroller,e.GetPosition(scroller),source,e.KeyStates,e.AllowedEffects);
+        else StopFolderDragAutoScroll();
+        e.Effects=ResolveFolderTransferDropTarget(e.GetPosition(FoldersTree),source,e.KeyStates,e.AllowedEffects);
+        return true;
+    }
+
+    private DragDropEffects ResolveFolderTransferDropTarget(Point pointer,string source,
+        DragDropKeyStates keys,DragDropEffects allowed)
+    {
+        var item=TreeDropItemAt(pointer,requireMonitored:false);
         if(item?.Tag is FolderTreeTag tag)
         {
-            var effect=FolderDropEffect(source,tag.FullPath,e.KeyStates);
-            if(effect!=DragDropEffects.None&&(e.AllowedEffects&effect)!=0&&
+            var effect=FolderDropEffect(source,tag.FullPath,keys);
+            if(effect!=DragDropEffects.None&&(allowed&effect)!=0&&
                FolderTransferTargetAllowed(source,tag.FullPath,effect==DragDropEffects.Move))
-            {e.Effects=effect;HighlightDropFolder(item);return true;}
+            {HighlightDropFolder(item);return effect;}
         }
-        HighlightDropFolder(null);return true;
+        HighlightDropFolder(null);
+        return DragDropEffects.None;
     }
 
     private bool TryFolderTransferDrop(object sender,DragEventArgs e)
     {
         if(!e.Data.GetDataPresent(FolderTransferFormat,false))return false;
         TryFolderTransferDragOver(sender,e);
+        StopFolderDragAutoScroll();
         if(e.Effects==DragDropEffects.None||_highlightedDropFolder?.Tag is not FolderTreeTag target||
            e.Data.GetData(FolderTransferFormat,false) is not string source)return true;
         bool move=e.Effects==DragDropEffects.Move;
@@ -649,6 +744,7 @@ public partial class MainWindow
             }
             _scheduler.ReportProgress(key,"Ordner verschieben",MoveTotal(),MoveTotal(),target);
         });
+        AddFolderMutationPublication(package, key, source, target);
         return package;
     }
 
