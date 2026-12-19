@@ -437,6 +437,34 @@ internal static class FaceSchedulerAdmissionTests
         finally{release.TrySetResult();sourceRelease.TrySetResult();}
         try{await blockedSource.WaitAsync(TimeSpan.FromSeconds(15));}catch(OperationCanceledException){}
 
+        // Group confirmation uses the selected registered identity rather than
+        // requiring the face's old automatic suggestion to match that identity.
+        var registered=ops.Register("Manual Target");
+        var restored=ops.ImageFaces(1).Single();
+        var enteredWrite=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        scheduler.RegisterDurablePackageType(FaceDecisionCommitter.TagWriteRecipeType,(key,payload)=>
+        {
+            var package=new SchedulerTaskPackage(key);
+            package.AddStep(token=>
+            {
+                var owned=journal.Pending().Single(r=>r.Key==key);
+                Check(owned.Priority==SchedulerPriority.ManualAction,"Manual tag receipt must remain P0");
+                Check(new TagCatalogOperations(db).PendingImagePaths(key).Single().ImageId==1,
+                    "Original write must own the face tag revision");
+                Check(new TagCatalogOperations(db).PendingImagePaths(excludeActiveFaceWrites:true).Count==0,
+                    "Background recovery must not capture active face tag revisions");
+                enteredWrite.TrySetResult();
+                return Task.CompletedTask;
+            });
+            return package;
+        });
+        await FaceDecisionCommitter.CommitForReviewAsync(scheduler,db,(writer,token)=>
+            writer.ConfirmAs(new[]{new FacePersonOperations.Selection(restored.Id,restored.PersonId,restored.State)},
+                new Dictionary<long,long>{{restored.Id,registered}},token)).WaitAsync(TimeSpan.FromSeconds(15));
+        await enteredWrite.Task.WaitAsync(TimeSpan.FromSeconds(15));
+        Check(ops.ImageFaces(1).Single().PersonId==registered&&ops.ImageFaces(1).Single().State==FaceAssignmentState.Confirmed,
+            "Group confirmation must persist the proposed name");
+
         var followUpDb=new LocalDatabase(Path.Combine(parent,"face-matching-followup.db"));
         followUpDb.Initialize();
         var matching=new FaceRegrouping(followUpDb);
