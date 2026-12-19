@@ -353,7 +353,10 @@ public partial class MainWindow
                     request.MultiplePanoramas || request.Outputs.Length > 1 ? null : session.Inputs.Length);
                 var desired=Path.Combine(Path.GetDirectoryName(source)!,stem+Path.GetExtension(staged));
                 var rawTarget=planned?request.RawTargets![index]:null;
-                var target=rawTarget?.Target??(replace?source:ExternalCopyNames.NextAvailable(desired,reserved));
+                bool explicitCopySuffix = !session.IsPanorama &&
+                    !RawDevelopment.RequiresOutputLocation(session,new ExternalBatchOutput(output.SourceIndex,effectivePath));
+                var target=rawTarget?.Target??(replace?source:
+                    ExternalCopyNames.NextAvailable(desired,reserved,requireCopySuffix:explicitCopySuffix));
                 if(planned&&((session.IsPanorama&&!Path.GetExtension(target).Equals(Path.GetExtension(staged),StringComparison.OrdinalIgnoreCase))||
                     (RawDevelopment.RequiresOutputLocation(session,new ExternalBatchOutput(output.SourceIndex,effectivePath))&&
                      (RawImageSource.IsRawPath(target)||RawImageSource.IsRawPath(staged)))||
