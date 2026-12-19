@@ -147,9 +147,9 @@ public partial class MainWindow
 
         // An indexed image may have been fetched BEFORE scrolling began.
         // Guard the actual UI publication as well as the initial notification.
-        // Only background scanner publications are deferred. Manual P0
-        // copies/moves must publish each committed step immediately, even
-        // while the user is viewing the middle of an unrelated folder.
+        // Scanner and progressive folder-copy insertions share the same
+        // live-edge admission. Manual destructive moves/replacements still
+        // publish immediately: their old images cannot remain actionable.
         if (change.FromScanner &&
             DeferScanGalleryPublication(change.Image.PhotoFolderId)) return;
         var liveEdge = change.FromScanner
