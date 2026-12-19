@@ -621,15 +621,24 @@ internal static class Program
                     "Auto-sharpen and radius/detail controls are missing from the tonal editor.");
             // Alpha.31: four truly readable tabs; unfinished masks removed.
             var editPanel = (Grid)window.FindName("ViewerEditingPanel")!;
-            static bool HasEditorScroll(DependencyObject node)
+            // Only the external program list can scroll. All internal
+            // editor controls, tabs and decision buttons stay fixed.
+            var externalScroll = (ScrollViewer)window.FindName("ExternalEditorToolsScroll")!;
+            static IEnumerable<ScrollViewer> EditorScrolls(DependencyObject node)
             {
                 foreach (var child in LogicalTreeHelper.GetChildren(node)
                              .OfType<DependencyObject>())
-                    if (child is ScrollViewer || HasEditorScroll(child)) return true;
-                return false;
+                {
+                    if (child is ScrollViewer scroll) yield return scroll;
+                    foreach (var nested in EditorScrolls(child)) yield return nested;
+                }
             }
-            if (HasEditorScroll(editPanel))
-                throw new Exception("Editor tools gained a scrollbar.");
+            if (!EditorScrolls(editPanel).SequenceEqual(new[] { externalScroll }) ||
+                externalScroll is null ||
+                !ReferenceEquals(externalScroll.Content, window.FindName("ExternalEditorToolsList")) ||
+                externalScroll.VerticalScrollBarVisibility != ScrollBarVisibility.Auto ||
+                externalScroll.HorizontalScrollBarVisibility != ScrollBarVisibility.Disabled)
+                throw new Exception("Only external program cards should have an automatic vertical scrollbar.");
             if (window.FindName("EditorTabMasks") is not null ||
                 window.FindName("ViewerPanelMasks") is not null ||
                 window.FindName("ViewerMaskPaintOverlay") is not null ||
