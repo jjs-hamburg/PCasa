@@ -17,13 +17,20 @@ public sealed record DurablePackageRecord(
 
     public SchedulerPriority ExecutionPriority => PriorityAt(Type, Priority, CompletedSteps);
 
-    // Keep immutable acceptance rank/identity and exact journal cursor.
-    // The local tag intent is foreground; original-file propagation is not.
+    // Manual edits retain their acceptance rank through original-file
+    // publication. Only automatic recovery/propagation remains background.
     public static SchedulerPriority PriorityAt(string type, SchedulerPriority accepted, int completed)
         => accepted == SchedulerPriority.ManualAction &&
-           ((type is "tag-edit-v1" or "tag-edit-v2") && completed > 0 ||
-            type is "tag-recovery-v1" or "tag-recovery-v2" or "gps-edit-v1" or "gps-edit-v2" or "gpx-write-v1")
+           (type is "tag-recovery-v1" or "tag-recovery-v2")
             ? SchedulerPriority.Background : accepted;
+
+    // Tag edit step zero is a short revision-checked local transaction.
+    // The existing local-decision admission is safe here; original writes
+    // MUST return to the exclusive catalog lane at the durable checkpoint.
+    public SchedulerWorkKind ExecutionWorkKind => WorkKindAt(Type, WorkKind, CompletedSteps);
+    public static SchedulerWorkKind WorkKindAt(string type, SchedulerWorkKind accepted, int completed)
+        => (type is "tag-edit-v1" or "tag-edit-v2") && completed==0
+            ? SchedulerWorkKind.LocalFaceDecision : accepted;
 }
 
 // GUIDs identify accepted lifetimes, not the semantic scope of a scan.
