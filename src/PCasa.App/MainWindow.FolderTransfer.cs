@@ -16,6 +16,9 @@ public partial class MainWindow
     private string? _folderDragSource;
     private Point _folderDragStart;
     private bool _folderDragActive;
+    private bool _folderDragRight;
+    private (string Source,string Target,DragDropEffects Choices,bool Monitor)? _folderRightDrop;
+    private ContextMenu? _folderRightDropMenu;
     private DispatcherTimer? _folderDropHighlightTimer;
     private DispatcherTimer? _folderDragScrollTimer;
     private ScrollViewer? _folderDragScroller;
@@ -128,9 +131,30 @@ public partial class MainWindow
 
     private void FolderTransfer_PreviewMouseLeftButtonUp(object sender,MouseButtonEventArgs e)
     {
-        _folderDragSource=null;
+        if (!_folderDragRight) _folderDragSource=null;
         FinishFolderRenamePress(sender, e);
     }
+    private void FolderTransfer_PreviewMouseRightButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        if (_folderDragRight && !_folderDragActive) _folderDragSource=null;
+    }
+
+    private void FolderTransfer_ContextMenuOpening(object sender, ContextMenuEventArgs e)
+    {
+        if (_folderDragActive || _folderRightDrop is not null || _folderRightDropMenu is not null)
+            e.Handled=true;
+    }
+
+    private void FolderTransfer_QueryContinueDrag(object sender, QueryContinueDragEventArgs e)
+    {
+        if (!_folderDragActive || !_folderDragRight) return;
+        e.Action = e.EscapePressed || (e.KeyStates&DragDropKeyStates.LeftMouseButton)!=0
+            ? DragAction.Cancel
+            : (e.KeyStates&DragDropKeyStates.RightMouseButton)==0
+                ? DragAction.Drop : DragAction.Continue;
+        e.Handled=true;
+    }
+
     private void FolderTransfer_MouseLeave(object sender,MouseEventArgs e)
     {
         if(!_folderDragActive)_folderDragSource=null;
@@ -138,13 +162,15 @@ public partial class MainWindow
 
     private void FolderTransfer_PreviewMouseMove(object sender,MouseEventArgs e)
     {
-        if(e.LeftButton!=MouseButtonState.Pressed){_folderDragSource=null;return;}
+        if ((_folderDragRight ? e.RightButton : e.LeftButton)!=MouseButtonState.Pressed)
+        { _folderDragSource=null;return; }
         if(_folderDragSource is not string source||_folderDragActive||FaceFileOperationsBlocked)return;
         var point=e.GetPosition(FoldersTree);
         if(Math.Abs(point.X-_folderDragStart.X)<Math.Max(20,SystemParameters.MinimumHorizontalDragDistance)&&
            Math.Abs(point.Y-_folderDragStart.Y)<Math.Max(20,SystemParameters.MinimumVerticalDragDistance))return;
         ResetFolderRenameGesture();
         _folderDragSource=null;_folderDragActive=true;
+        _folderRightDrop=null;
         _folderDropHighlightTimer?.Stop();
         using var interaction=_scheduler.BeginNativeDragInteraction();
         try
@@ -154,12 +180,23 @@ public partial class MainWindow
             var data=new DataObject(FolderTransferFormat,source);
             DragDrop.DoDragDrop(FoldersTree,data,DragDropEffects.Copy|DragDropEffects.Move);
         }
-        catch(Exception ex){PCasaDiagnostics.Write("Folder.TransferDrag",ex);}
+        catch(Exception ex){_folderRightDrop=null;PCasaDiagnostics.Write("Folder.TransferDrag",ex);}
         finally
         {
             _folderDragActive=false;
+            _folderDragRight=false;
             StopFolderDragAutoScroll();
             if(_folderDropHighlightTimer?.IsEnabled!=true)HighlightDropFolder(null);
+        }
+        // Open the choice menu only after the nested native drag loop ends.
+        // Neither the native drop effect nor dismissing the menu moves files.
+        if (_folderRightDrop is { } choice)
+        {
+            _=Dispatcher.BeginInvoke(new Action(()=>
+            {
+                _folderRightDrop=null;
+                ShowFolderRightDropMenu(choice.Source,choice.Target,choice.Choices,choice.Monitor);
+            }),DispatcherPriority.Input);
         }
         e.Handled=true;
     }
@@ -184,7 +221,9 @@ public partial class MainWindow
         var item=TreeDropItemAt(pointer,requireMonitored:false);
         if(item?.Tag is FolderTreeTag tag)
         {
-            var effect=FolderDropEffect(source,tag.FullPath,keys);
+            var effect=_folderDragRight
+                ? FolderRightDragFeedback(FolderDropOperations(source,tag.FullPath,allowed))
+                : FolderDropEffect(source,tag.FullPath,keys);
             if(effect!=DragDropEffects.None&&(allowed&effect)!=0&&
                FolderTransferTargetAllowed(source,tag.FullPath,effect==DragDropEffects.Move))
             {HighlightDropFolder(item);return effect;}
@@ -201,6 +240,13 @@ public partial class MainWindow
         if(e.Effects==DragDropEffects.None||_highlightedDropFolder?.Tag is not FolderTreeTag target||
            e.Data.GetData(FolderTransferFormat,false) is not string source)return true;
         bool move=e.Effects==DragDropEffects.Move;
+        if (_folderDragRight)
+        {
+            var choices=FolderDropOperations(source,target.FullPath,e.AllowedEffects);
+            if (choices!=DragDropEffects.None)
+                _folderRightDrop=(source,target.FullPath,choices,FolderCopyMonitoringRequested(source));
+            return true;
+        }
         _folderDropHighlightTimer??=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(650)};
         _folderDropHighlightTimer.Stop();
         _folderDropHighlightTimer.Tick-=ClearFolderDropHighlight;
@@ -208,6 +254,58 @@ public partial class MainWindow
         _folderDropHighlightTimer.Start();
         _=Dispatcher.BeginInvoke(new Action(()=>_=TransferFolderAsync(source,target.FullPath,move)),DispatcherPriority.Background);
         return true;
+    }
+
+    private DragDropEffects FolderDropOperations(string source,string target,DragDropEffects allowed)
+    {
+        var choices=DragDropEffects.None;
+        if ((allowed&DragDropEffects.Copy)!=0&&FolderTransferTargetAllowed(source,target,false))
+            choices|=DragDropEffects.Copy;
+        if ((allowed&DragDropEffects.Move)!=0&&FolderTransferTargetAllowed(source,target,true))
+            choices|=DragDropEffects.Move;
+        return choices;
+    }
+
+    // Right-drag feedback is provisional; the menu alone selects the operation.
+    private static DragDropEffects FolderRightDragFeedback(DragDropEffects choices)
+        => (choices&DragDropEffects.Copy)!=0 ? DragDropEffects.Copy :
+           (choices&DragDropEffects.Move)!=0 ? DragDropEffects.Move : DragDropEffects.None;
+
+    private static ContextMenu CreateTransferDropChoiceMenu(DragDropEffects choices,Action<bool> execute)
+    {
+        var menu=new ContextMenu();
+        menu.SetResourceReference(Control.BackgroundProperty,"PcasaPanelBrush");
+        foreach (var (title,effect) in new[]
+        {
+            ("Kopieren",DragDropEffects.Copy),("Verschieben",DragDropEffects.Move)
+        })
+        {
+            var item=new MenuItem{Header=UiLanguage.T(title),IsEnabled=(choices&effect)!=0};
+            item.Click+=(_,_)=> { if (item.IsEnabled) execute(effect==DragDropEffects.Move); };
+            menu.Items.Add(item);
+        }
+        menu.Items.Add(new Separator());
+        var cancel=new MenuItem{Header=UiLanguage.T("Abbrechen")};
+        cancel.Click+=(_,_)=>menu.IsOpen=false;
+        menu.Items.Add(cancel);
+        return menu;
+    }
+
+    private void ShowFolderRightDropMenu(string source,string target,DragDropEffects choices,bool monitor)
+    {
+        if (_shutdownStarted || Dispatcher.HasShutdownStarted) return;
+        var menu=CreateTransferDropChoiceMenu(choices,move=>
+        {
+            // Revalidate after the user has spent time in the menu.
+            if (FolderTransferTargetAllowed(source,target,move))
+                _=Dispatcher.BeginInvoke(new Action(()=>_=TransferFolderCoreAsync(source,target,move,monitor)),
+                    DispatcherPriority.Background);
+        });
+        _folderRightDropMenu=menu;
+        menu.PlacementTarget=FoldersTree;
+        menu.Placement=System.Windows.Controls.Primitives.PlacementMode.MousePoint;
+        menu.Closed+=(_,_)=> { if (ReferenceEquals(_folderRightDropMenu,menu)) _folderRightDropMenu=null; };
+        menu.IsOpen=true;
     }
 
     private void ClearFolderDropHighlight(object? sender,EventArgs e)
