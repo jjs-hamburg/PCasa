@@ -199,6 +199,15 @@ public partial class MainWindow
         return true;
     }
 
+    private bool ShouldPublishFolderCopyGallery(string target)
+    {
+        if (!BrowseSurface.HasVisiblePhotoSections ||
+            BrowseSurface.ViewportIntersectsFolder(target))
+            return true;
+        _scanGalleryPublicationDeferred = true;
+        return false;
+    }
+
     private void PublishDeferredScanGallery()
     {
         if (!_scanGalleryPublicationDeferred || !_browseInitialized ||
