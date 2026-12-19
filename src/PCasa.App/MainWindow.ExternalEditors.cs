@@ -155,8 +155,10 @@ public partial class MainWindow
     private void ConfigureExternalEditors()
     {
         var dialog = new ExternalEditorsWindow(_externalEditors) { Owner = this };
-        if (dialog.ShowDialog() == true &&
-            dialog.SavedSettings is { } saved)
+        dialog.ShowDialog();
+        // Apply is durable immediately, including when a later Cancel
+        // discards other unsaved changes in this same dialog.
+        if (dialog.SavedSettings is { } saved)
         {
             _externalEditors = saved;
             _externalEditorIconCache.Clear();
