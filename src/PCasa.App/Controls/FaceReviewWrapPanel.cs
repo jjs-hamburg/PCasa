@@ -41,6 +41,9 @@ public sealed class FaceReviewWrapPanel : VirtualizingPanel, IScrollInfo
     // the whole shelf width. Item tops remain monotonic in ListBox order.
     private sealed record GroupSpan(int Start,int End,int Column,int Columns,int Row,int Shelf,int Rows,string Name="");
     private GroupSpan[] _groups=[];
+    private int _dropGroupStart=-1;
+    internal void SetDropGroup(int start)
+    {if(_dropGroupStart==start)return;_dropGroupStart=start;InvalidateVisual();}
     private const double HeaderHeight=28,GroupGap=6;
     private FaceReviewListBox? _selectionOwner;
 
@@ -179,12 +182,16 @@ public sealed class FaceReviewWrapPanel : VirtualizingPanel, IScrollInfo
             if(top>_viewport)break;
             double left=GroupLeft(g),width=GroupWidth(g);
             if(width<12)continue;
-            dc.DrawRoundedRectangle(Brushes.Transparent,outline,new Rect(left+1,top,width-2,bottom-top),4,4);
+            bool dropTarget=g.Start==_dropGroupStart;
+            var headerText=dropTarget?SystemColors.HighlightTextBrush:textBrush;
+            dc.DrawRoundedRectangle(Brushes.Transparent,dropTarget?new Pen(SystemColors.HighlightBrush,3):outline,
+                new Rect(left+1,top,width-2,bottom-top),4,4);
             if(top+HeaderHeight<0)continue;
-            dc.DrawRoundedRectangle(GroupHeaderBrush,null,new Rect(left+2,top+1,width-4,HeaderHeight-1),3,3);
+            dc.DrawRoundedRectangle(dropTarget?SystemColors.HighlightBrush:GroupHeaderBrush,null,
+                new Rect(left+2,top+1,width-4,HeaderHeight-1),3,3);
             var label=UiLanguage.Format("{0} ({1:N0})",g.Name,g.End-g.Start);
             var ft=new FormattedText(label,CultureInfo.CurrentUICulture,FlowDirection.LeftToRight,
-                PcasaTypography.Regular,12,textBrush,VisualTreeHelper.GetDpi(this).PixelsPerDip)
+                PcasaTypography.Regular,12,headerText,VisualTreeHelper.GetDpi(this).PixelsPerDip)
                 {MaxTextWidth=Math.Max(1,width-34),MaxLineCount=1,Trimming=TextTrimming.CharacterEllipsis};
             dc.DrawText(ft,new Point(left+27,top+(HeaderHeight-ft.Height)/2));
             selectedItems??=list.SelectedItems.Cast<object>().ToHashSet();
@@ -192,11 +199,11 @@ public sealed class FaceReviewWrapPanel : VirtualizingPanel, IScrollInfo
             if(selectedItems.Count>0)
                 for(int i=g.Start;i<g.End;i++)if(selectedItems.Contains(list.Items[i]))selected++;
             var check=new Rect(left+7,top+(HeaderHeight-14)/2,14,14);
-            dc.DrawRectangle(null,new Pen(textBrush,1),check);
+            dc.DrawRectangle(null,new Pen(headerText,1),check);
             if(selected>0)
             {
                 var mark=new FormattedText(selected==g.End-g.Start?"✓":"–",CultureInfo.CurrentUICulture,
-                    FlowDirection.LeftToRight,PcasaTypography.Regular,12,textBrush,VisualTreeHelper.GetDpi(this).PixelsPerDip);
+                    FlowDirection.LeftToRight,PcasaTypography.Regular,12,headerText,VisualTreeHelper.GetDpi(this).PixelsPerDip);
                 dc.DrawText(mark,new Point(check.X+(check.Width-mark.Width)/2,check.Y+(check.Height-mark.Height)/2));
             }
         }
@@ -204,6 +211,32 @@ public sealed class FaceReviewWrapPanel : VirtualizingPanel, IScrollInfo
             dc.DrawRectangle(null,new Pen(GroupTextBrush,1),new Rect(ItemLeft(index)+1,ItemTop(index)-_offset+1,
                 Math.Max(0,_cellWidth-2),Math.Max(0,_cellHeight-2)));
         dc.Pop();
+    }
+
+    // Hit the complete group rectangle, including unused slots and margins.
+    // The panel's geometry is the authority for both feedback and Drop;
+    // WPF's recycled tile/OriginalSource is not a reliable drop target.
+    internal (bool Inside,int GroupStart,int TileIndex) GroupDropHit(Point point)
+    {
+        if(point.X<0||point.X>=_width||point.Y<0||point.Y>=_viewport)
+            return (false,-1,-1);
+        double y=point.Y+_offset;
+        for(int i=FirstGroupAtHeight(y);i<_groups.Length;i++)
+        {
+            var g=_groups[i];double top=GroupTop(g),left=GroupLeft(g);
+            if(y<top)break;
+            if(y>=GroupBottom(g)||point.X<left||point.X>=left+GroupWidth(g))continue;
+            int tile=-1;
+            if(y>=top+HeaderHeight)
+            {
+                int row=(int)((y-top-HeaderHeight)/_cellHeight);
+                int column=(int)((point.X-left)/_cellWidth);
+                int index=g.Start+row*g.Columns+column;
+                if(index>=g.Start&&index<g.End)tile=index;
+            }
+            return (true,g.Start,tile);
+        }
+        return (true,-1,-1);
     }
 
     internal int GroupHeaderAt(Point point)
@@ -394,13 +427,15 @@ public sealed class FaceReviewListBox : ListBox
         }
         return Find(this);
     }
-    internal object? FaceGroupAt(Point point)
+    internal (bool Inside,int GroupStart,object? Target,bool IsTile) FaceGroupDropAt(Point point)
     {
         var panel=FacePanel();
-        if(panel is null)return null;
-        int index=panel.GroupHeaderAt(TranslatePoint(point,panel));
-        return index>=0&&index<Items.Count?Items[index]:null;
+        if(panel is null)return (false,-1,null,false);
+        var hit=panel.GroupDropHit(TranslatePoint(point,panel));
+        int index=hit.TileIndex>=0?hit.TileIndex:hit.GroupStart;
+        return (hit.Inside,hit.GroupStart,index>=0&&index<Items.Count?Items[index]:null,hit.TileIndex>=0);
     }
+    internal void HighlightFaceDropGroup(int index)=>FacePanel()?.SetDropGroup(index);
     public void RefreshFaceGeometry()=>FacePanel()?.RefreshGeometry();
     public (object Item,double RelativeY)? CaptureReviewAnchor()=>FacePanel()?.CaptureAnchor();
     public void RestoreReviewAnchor((object Item,double RelativeY) anchor)
