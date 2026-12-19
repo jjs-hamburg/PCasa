@@ -1863,6 +1863,7 @@ public partial class MainWindow
     private void FoldersTree_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
         _folderDragSource=null;
+        _folderDragRight=false;
         if (e.OriginalSource is DependencyObject editSource &&
             FindInlineRenameAncestor<TextBox>(editSource) is not null) return;
         if (_inlineFolderRename is not null) EndFolderInlineRename(focusItem: false);
