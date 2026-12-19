@@ -1190,7 +1190,7 @@ public partial class MainWindow
             }
             if (!_browseRefreshRequests.IsCurrent(refresh))
                 return;
-            BrowseSurface.InvalidateVisual();
+            BrowseSurface.RefreshDecodedRows();
         }
 
         PublishStartupGalleryOnce();
