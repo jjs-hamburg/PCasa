@@ -208,6 +208,16 @@ public sealed class DurablePackageJournal
         using var admission=_database.EnterCatalogWrite(manual:priority==SchedulerPriority.ManualAction);
         using var db = _database.OpenConnection();
         using var tx = db.BeginTransaction();
+        var result=PutInTransaction(db,tx,key,type,payload,priority,workKind);
+        tx.Commit();
+        return result;
+    }
+
+    // Register the exact same durable recipe in the face/tag transaction.
+    // A restart between local commit and live scheduler admission can replay it.
+    internal static DurablePackageRecord PutInTransaction(SqliteConnection db,SqliteTransaction tx,
+        string key,string type,string payload,SchedulerPriority priority,SchedulerWorkKind workKind)
+    {
         using var cmd = db.CreateCommand();
         cmd.Transaction = tx;
         cmd.CommandText = """
@@ -264,7 +274,6 @@ public sealed class DurablePackageJournal
             reader.IsDBNull(5) ? null : reader.GetString(5))
         { QueueOrder = reader.GetInt64(8) };
         reader.Close();
-        tx.Commit();
         return result;
     }
 
