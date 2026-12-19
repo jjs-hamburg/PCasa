@@ -14,11 +14,12 @@ public sealed record ExternalEditorProgram(
     bool Panorama = false, bool Psd = false, bool Raw = false,
     bool MultiEdit = false, string? ExchangeDirectory = null)
 {
-    public bool Matches(string sourcePath)
+    // Panorama programs never appear in the single-image workflow, even
+    // when they also support ordinary multiple-image editing.
+    public bool Matches(string sourcePath) => !Panorama && MatchesFormat(sourcePath);
+
+    private bool MatchesFormat(string sourcePath)
     {
-        // Panorama and multi-selection are independent capabilities.
-        // A panorama-only program is hidden for ordinary single edits.
-        if (Panorama && !MultiEdit) return false;
         if (RawImageSource.IsRawPath(sourcePath))
             return Raw && !string.IsNullOrWhiteSpace(Name) &&
                    !string.IsNullOrWhiteSpace(ExecutablePath);
@@ -47,7 +48,7 @@ public sealed record ExternalEditorProgram(
 
     public bool MatchesMultiple(IReadOnlyList<string> sourcePaths)
         => MultiEdit && sourcePaths.Count >= 2 &&
-           sourcePaths.All(Matches);
+           sourcePaths.All(MatchesFormat);
 }
 
 public sealed class ExternalEditorSettings
