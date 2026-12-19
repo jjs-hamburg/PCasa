@@ -568,6 +568,50 @@ public sealed class PCasaScheduler : IAsyncDisposable
         NotifyTaskViewChanged();
     }
 
+    // Folder path rebasing commits the existing automatic placement ledger
+    // inside the same catalog transaction. Refresh its live representation
+    // before allowing lower-priority source work to resume.
+    internal void RefreshRebasedAutomaticPlacements(string source, string target)
+    {
+        var store = _taskOrderStore;
+        if (store is null) return;
+        static bool Automatic(string key) => key.StartsWith("automatic:", StringComparison.Ordinal);
+        using (var admission = _sessionAcceptanceDatabase!.EnterCatalogWrite(manual:true))
+        {
+            var placements = store.ReadAll();
+            var paused = store.ReadPaused();
+            var promoted = store.ReadPromoted();
+            lock (_gate)
+            {
+                foreach (var key in _userDispatchOrder.Keys.Where(Automatic).ToArray())
+                    _userDispatchOrder.Remove(key);
+                foreach (var key in _userPriorityOverrides.Keys.Where(Automatic).ToArray())
+                    _userPriorityOverrides.Remove(key);
+                _pausedExternalTasks.RemoveWhere(Automatic);
+                _promotedTasks.RemoveWhere(Automatic);
+                foreach (var (key, placement) in placements)
+                {
+                    if (!Automatic(key)) continue;
+                    if (placement.Order != long.MaxValue) _userDispatchOrder[key] = placement.Order;
+                    if (placement.PriorityOverride is SchedulerPriority priority)
+                        _userPriorityOverrides[key] = priority;
+                }
+                _pausedExternalTasks.UnionWith(paused.Where(Automatic));
+                _promotedTasks.UnionWith(promoted.Where(Automatic));
+                if (!string.Equals(source,target,StringComparison.OrdinalIgnoreCase))
+                    _releasedStartupExternalTasks.RemoveWhere(key =>
+                    {
+                        var parts=key.Split(':',4);
+                        return Automatic(key)&&parts.Length==4&&
+                            FolderExclusionRules.IsAtOrBelow(parts[3],source);
+                    });
+                WakePendingWorkersUnsafe();
+                SignalController();
+            }
+        }
+        NotifyTaskViewChanged();
+    }
+
     public bool IsExternalTaskPaused(string key)
     {
         lock (_gate) return _pausedExternalTasks.Contains(key);
