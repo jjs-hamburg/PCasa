@@ -144,7 +144,7 @@ public sealed class SchedulerTaskView
                     rows.Add(new SchedulerTaskViewItem(record.Key, work, path, progress,
                         status, record.Error ?? snapshot?.Error,
                         (int)record.ExecutionPriority, record.QueueOrder, true,
-                        movable, retryable, deletable, record.WorkKind));
+                        movable, retryable, deletable, record.ExecutionWorkKind));
                 }
                 // Automatic discoveries and full-root reviews are REAL
                 // scanner requests, not transient maintenance probes.
@@ -167,7 +167,7 @@ public sealed class SchedulerTaskView
                                 ? UiLanguage.Format("{0:N0} Bilder",
                                     scanProgress.CountCataloguedInDirectory(directory))
                                 : scan.Progress, scan.Status,
-                        null, first is not null ? (int)SchedulerPriority.ManualAction : scan.Priority,
+                        null, first is not null ? (int)SchedulerPriority.UserAction : scan.Priority,
                         first?.QueueOrder ?? scan.Order,
                         false, _canMoveAutomatic &&
                             ((first is not null) ||
@@ -191,7 +191,7 @@ public sealed class SchedulerTaskView
                     rows.Add(new SchedulerTaskViewItem(key, UiLanguage.T("Bilder einlesen"),
                         first.Directory, UiLanguage.Format("{0:N0} Bilder", first.CataloguedCount),
                         first.Paused ? "Angehalten" : "Wartet",
-                        null, (int)SchedulerPriority.ManualAction, first.QueueOrder,
+                        null, (int)SchedulerPriority.UserAction, first.QueueOrder,
                         false, _canMoveAutomatic,
                         first.Paused && _canResumeAutomatic,
                         _canStopAutomatic));
