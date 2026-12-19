@@ -11,3 +11,9 @@ For every change to a table, column, index, trigger or other persistent schema o
 5. Review the migration, fast-path guard, upgrade test and release identity together before publishing. A fresh-catalog test alone is insufficient.
 
 This rule is required after the recurring missing-table upgrade errors, including Alpha.146 (`face_analysis_request`).
+
+## Mandatory typography and shadow rule
+
+- Never apply drop shadows, bitmap effects or any shadow-bearing ancestor effect to text or icons. This applies to every UI surface, including buttons, toolbars, menus and Scheduler rows.
+- Shadows may decorate background or frame visuals only. Render text and icon content separately as unaffected siblings, not descendants of the shadowed visual. Preserve native text rendering and legibility.
+- Verify new or modified templates against this rule and keep regression tests for shadow isolation. Do not trade text sharpness for decorative depth.
