@@ -1204,6 +1204,9 @@ internal static class GalleryFileOperationFlow
             // merely finishing the save quickly.
             var externalOriginal=expectedEditCopy;
             var externalOriginalBytes=File.ReadAllBytes(externalOriginal);
+            var occupiedCopy=ExternalCopyNames.Candidate(externalOriginal,1);
+            WriteJpeg(occupiedCopy);
+            var occupiedCopyBytes=File.ReadAllBytes(occupiedCopy);
             var externalId=CatalogIdAt(db,externalOriginal);
             var externalSnapshot=ExternalEditTransaction.Begin(externalOriginal);
             var externalResult=Path.Combine(externalSnapshot.DirectoryPath,"regression-export.jpg");
@@ -1231,11 +1234,9 @@ internal static class GalleryFileOperationFlow
                 }
                 scheduler.ProgressChanged+=BlockExternal;
                 Task<bool>? save=null;
-                // Save Copy to the same extension deliberately encounters
-                // the original's occupied filename. Exercise the real
-                // conflict dialog, choosing Keep Both exactly as a user
-                // would. Never leave a modal dialog waiting in headless CI.
-                bool conflictAnswered=false;
+                // Explicit Save Copy has an occupied original and first
+                // copy. No conflict dialog is permitted. Close any unexpected
+                // modal window to fail the test rather than hang headless CI.
                 string? unexpectedDialog=null;
                 var dialogDriver=new DispatcherTimer(DispatcherPriority.Input,window.Dispatcher)
                 {Interval=TimeSpan.FromMilliseconds(50)};
@@ -1246,20 +1247,6 @@ internal static class GalleryFileOperationFlow
                         !ReferenceEquals(w,window)&&w.IsVisible&&w.IsActive&&
                         w is not PCasa.App.BrowseCacheProgressWindow);
                     if(dialog is null)return;
-                    if(!conflictAnswered&&dialog.Title==UiLanguage.T("Datei bereits vorhanden")&&
-                        dialog.Content is StackPanel panel)
-                    {
-                        var button=panel.Children.OfType<WrapPanel>()
-                            .SelectMany(p=>p.Children.OfType<Button>())
-                            .SingleOrDefault(b=>Equals(b.Content,UiLanguage.T("Kopie erstellen")));
-                        if(button is {IsEnabled:true})
-                        {
-                            conflictAnswered=true;
-                            Console.WriteLine("ACTION: Keep Both in external Save Copy conflict dialog.");
-                            button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                            return;
-                        }
-                    }
                     unexpectedDialog=dialog.Title;
                     Console.Error.WriteLine("FAIL: Unexpected modal dialog in external save: "+dialog.Title);
                     dialog.Close();
@@ -1274,19 +1261,20 @@ internal static class GalleryFileOperationFlow
                     Until(window,()=>unexpectedDialog is not null||save.IsCompleted||
                         enteredExternal.IsSet&&(bool)reviewType.GetProperty("SaveAccepted")!.GetValue(review)!,
                         "External save did not reach its durable acceptance boundary.");
-                    if(unexpectedDialog is not null||!conflictAnswered||save.IsCompleted||
+                    if(unexpectedDialog is not null||save.IsCompleted||
                         !enteredExternal.IsSet||!(bool)reviewType.GetProperty("SaveAccepted")!.GetValue(review)!)
-                        throw new Exception("External save did not cross the real Keep Both/acceptance boundary: "+unexpectedDialog);
+                        throw new Exception("External save copy did not reach acceptance without a conflict dialog: "+unexpectedDialog);
                     mainType.GetMethod("ClosePhotoViewer",privateInstance)!.Invoke(window,null);
                     if((bool)viewerOpenField.GetValue(window)!||save.IsCompleted)
                         throw new Exception("External save prevented gallery return while executor was blocked.");
                     releaseExternal.Set();
                     Until(window,()=>save.IsCompleted,"Detached external save never completed.");
-                    var externalCopy=ExternalCopyNames.Candidate(externalOriginal,1);
+                    var externalCopy=ExternalCopyNames.Candidate(externalOriginal,2);
                     if(unexpectedDialog is not null||!save.GetAwaiter().GetResult()||(bool)viewerOpenField.GetValue(window)!||
                         !File.Exists(externalCopy)||!CatalogContains(db,externalCopy)||
-                        !File.ReadAllBytes(externalOriginal).SequenceEqual(externalOriginalBytes))
-                        throw new Exception("Detached external save lost the copy, changed the source or reopened viewer.");
+                        !File.ReadAllBytes(externalOriginal).SequenceEqual(externalOriginalBytes)||
+                        !File.ReadAllBytes(occupiedCopy).SequenceEqual(occupiedCopyBytes))
+                        throw new Exception("Detached external save lost the copy, changed an existing file or reopened viewer.");
                 }
                 finally
                 {
