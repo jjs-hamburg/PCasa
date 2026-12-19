@@ -579,7 +579,8 @@ public partial class MainWindow
         bool TargetWasMonitored=false,
         bool RegistrationStarted=false,long? RegisteredTargetId=null,
         long? RegisteredTargetGeneration=null,bool AcknowledgeRegistrationImport=false,
-        bool Prepared=false,FolderTreeCopyService.CopyEntry[]? Entries=null);
+        bool Prepared=false,FolderTreeCopyService.CopyEntry[]? Entries=null,
+        bool InPlaceCacheCleanup=false,FolderTreeCopyService.CacheCleanupDirectory[]? CacheCleanup=null);
 
     private SchedulerTaskPackage BuildFolderMovePackage(string key,string payload)
     {
@@ -589,7 +590,7 @@ public partial class MainWindow
         string source=request.Source,target=request.Target;
         string quarantine=FolderTreeCopyService.QuarantinePath(source,key);
         int MoveTotal()=>request.AutoMonitorTarget.HasValue?
-            (request.Entries?.Count(entry=>!entry.Directory)??0)+3:2;
+            (request.Entries?.Count(entry=>!entry.Directory&&!FolderTreeCopyService.IsThumbnailCache(entry))??0)+3:2;
         package.AddStep(token=>
         {
             token.ThrowIfCancellationRequested();
@@ -691,6 +692,9 @@ public partial class MainWindow
                             {
                                 token.ThrowIfCancellationRequested();
                                 var entry=request.Entries[ordinal];
+                                // A pre-upgrade manifest can already contain the cache.
+                                // Retain every original ordinal; never replay a cache copy.
+                                if(FolderTreeCopyService.IsThumbnailCache(entry))continue;
                                 var item=MaterializeProgressiveEntry(key,ordinal,source,target,entry,request.ToRoot??0,token);
                                 // Here "indexed" means the durable physical
                                 // child is complete; catalog rebase is atomic
@@ -714,34 +718,65 @@ public partial class MainWindow
                     // Replay finalizes the stage marker if publication was
                     // persisted immediately before a process interruption.
                     if(!extended)FolderTreeCopyService.Materialize(source,target,key,true,()=>{},token);
-                    if(SourceFilePresence.Probe(source)==FilePresence.Present&&
+                    if(!request.InPlaceCacheCleanup&&SourceFilePresence.Probe(source)==FilePresence.Present&&
                        SourceFilePresence.Probe(quarantine)==FilePresence.ConfirmedMissing)
                     {
                         if(request.SourceCreationTicks is long originalCreation&&
                             Directory.GetCreationTimeUtc(source).Ticks!=originalCreation)
                             throw new IOException("Move source was replaced.");
-                        FolderTreeCopyService.VerifyTrees(source,target,token);
+                        bool hasCache=FolderTreeCopyService.VerifyTreesIgnoringThumbnailCache(source,target,token);
                         token.ThrowIfCancellationRequested();
-                        Directory.Move(source,quarantine);
+                        try { Directory.Move(source,quarantine); }
+                        catch(Exception ex) when(hasCache&&request.SourceCreationTicks.HasValue&&
+                            (SourceAvailabilityGate.IsTemporaryFileLock(ex)||ex is UnauthorizedAccessException||
+                             ex is IOException&&(uint)ex.HResult==0x80070005u))
+                        {
+                            // A directory rename can be denied while Explorer
+                            // holds a cache. Do not infer success from the error.
+                            // The verified copy plus durable intent authorize
+                            // per-file source cleanup at the original location.
+                            if(SourceFilePresence.Probe(source)!=FilePresence.Present||
+                                SourceFilePresence.Probe(quarantine)!=FilePresence.ConfirmedMissing||
+                                SourceFilePresence.Probe(target)!=FilePresence.Present)
+                                throw;
+                            FolderTreeCopyService.VerifyTreesIgnoringThumbnailCache(source,target,token);
+                            request=request with {InPlaceCacheCleanup=true};PersistWriteRecipe(key,request);
+                        }
                     }
-                    if(SourceFilePresence.Probe(source)!=FilePresence.ConfirmedMissing||
-                       SourceFilePresence.Probe(quarantine)!=FilePresence.Present||
-                       SourceFilePresence.Probe(target)!=FilePresence.Present)
-                        throw new IOException("Cannot verify the quarantined source and destination.");
-                    if(request.SourceCreationTicks is long quarantineCreation&&Directory.GetCreationTimeUtc(quarantine).Ticks!=quarantineCreation)
-                        throw new IOException("Quarantined directory identity cannot be verified.");
-                    // Revalidate after the atomic source rename. If another
-                    // application changed a file, keep both trees and defer.
-                    try { FolderTreeCopyService.VerifyTrees(quarantine,target,token); }
-                    catch
+                    if(request.InPlaceCacheCleanup)
                     {
-                        // Before the catalog commit a safe atomic rename back
-                        // restores the original path. Never remove the target.
-                        // If rollback is blocked, the durable receipt remains.
-                        if(SourceFilePresence.Probe(source)==FilePresence.ConfirmedMissing&&
-                           SourceFilePresence.Probe(quarantine)==FilePresence.Present)
-                            Directory.Move(quarantine,source);
-                        throw;
+                        if(SourceFilePresence.Probe(target)!=FilePresence.Present||
+                            SourceFilePresence.Probe(quarantine)!=FilePresence.ConfirmedMissing)
+                            throw new IOException("Cannot verify move destination.");
+                        var presence=SourceFilePresence.Probe(source);
+                        if(presence==FilePresence.Unknown)
+                            throw new DurablePackageRetryException("Move source is temporarily unavailable.");
+                        if(presence==FilePresence.Present)
+                        {
+                            if(Directory.GetCreationTimeUtc(source).Ticks!=request.SourceCreationTicks)
+                                throw new IOException("Move source was replaced.");
+                            var remainder=FolderTreeCopyService.RemoveVerifiedSourceIgnoringThumbnailCache(source,target,token);
+                            request=request with {CacheCleanup=remainder};PersistWriteRecipe(key,request);
+                        }
+                    }
+                    else
+                    {
+                        if(SourceFilePresence.Probe(source)!=FilePresence.ConfirmedMissing||
+                           SourceFilePresence.Probe(quarantine)!=FilePresence.Present||
+                           SourceFilePresence.Probe(target)!=FilePresence.Present)
+                            throw new IOException("Cannot verify the quarantined source and destination.");
+                        if(request.SourceCreationTicks is long quarantineCreation&&Directory.GetCreationTimeUtc(quarantine).Ticks!=quarantineCreation)
+                            throw new IOException("Quarantined directory identity cannot be verified.");
+                        // Revalidate after the atomic source rename. Never
+                        // remove the target if the ordinary files differ.
+                        try { FolderTreeCopyService.VerifyTreesIgnoringThumbnailCache(quarantine,target,token); }
+                        catch
+                        {
+                            if(SourceFilePresence.Probe(source)==FilePresence.ConfirmedMissing&&
+                               SourceFilePresence.Probe(quarantine)==FilePresence.Present)
+                                Directory.Move(quarantine,source);
+                            throw;
+                        }
                     }
                 }
                 else
@@ -803,13 +838,18 @@ public partial class MainWindow
             var receipt=rename.PendingRenames().FirstOrDefault(row=>row.Id==key);
             if(receipt is null)return Task.CompletedTask; // finalized before last cursor commit
             if(!receipt.CatalogApplied)throw new IOException("Folder catalog move is incomplete.");
-            if(request.CrossVolume)
+            if(request.CrossVolume&&!request.InPlaceCacheCleanup)
             {
                 var presence=SourceFilePresence.Probe(quarantine);
                 if(presence==FilePresence.Unknown)
                     throw new DurablePackageRetryException("Quarantined source is not reachable.");
                 if(presence==FilePresence.Present)
-                    FolderTreeCopyService.RemoveVerifiedSource(quarantine,target,token);
+                {
+                    if(request.SourceCreationTicks is long creation&&Directory.GetCreationTimeUtc(quarantine).Ticks!=creation)
+                        throw new IOException("Quarantined directory identity cannot be verified.");
+                    var remainder=FolderTreeCopyService.RemoveVerifiedSourceIgnoringThumbnailCache(quarantine,target,token);
+                    request=request with {CacheCleanup=remainder};PersistWriteRecipe(key,request);
+                }
             }
             new UndoHistoryService(UndoOptions.Load()).RebaseSourcePaths(source,target,subtree:true);
             Dispatcher.Invoke(()=>RebaseRenamedTreePreferences(source,target,receipt.CanonicalSource,receipt.CanonicalTarget));
@@ -843,6 +883,18 @@ public partial class MainWindow
             _scheduler.ReportProgress(key,"Ordner verschieben",MoveTotal(),MoveTotal(),target);
         });
         AddFolderMutationPublication(package, key, source, target);
+        // Keep the original move identity and existing durable retry timer.
+        // This step runs only after catalog and gallery publication; a held
+        // cache releases the scheduler instead of waiting for Explorer.
+        package.AddStep(token=>
+        {
+            if(request.CacheCleanup is not {Length:>0} remainder)return Task.CompletedTask;
+            var pending=FolderTreeCopyService.RetryThumbnailCacheCleanup(remainder,token);
+            request=request with {CacheCleanup=pending};PersistWriteRecipe(key,request);
+            if(pending.Length>0)
+                throw new DurablePackageRetryException("Thumbs.db: Quellordnerbereinigung wird erneut versucht.");
+            return Task.CompletedTask;
+        });
         return package;
     }
 
@@ -975,7 +1027,7 @@ public partial class MainWindow
             Measure("ManifestAndProjection");
             var createdRoot=new DirectoryInfo(request.Target);
             ownRoot.ConfirmDirectory(createdRoot.CreationTimeUtc.Ticks,createdRoot.LastWriteTimeUtc.Ticks);
-            _scheduler.ReportProgress(key,"Ordner kopieren",0,request.Entries.Count(entry=>!entry.Directory),request.Target);
+            _scheduler.ReportProgress(key,"Ordner kopieren",0,request.Entries.Count(entry=>!entry.Directory&&!FolderTreeCopyService.IsThumbnailCache(entry)),request.Target);
             return Task.CompletedTask;
         });
 
@@ -991,7 +1043,7 @@ public partial class MainWindow
             FolderTreeCopyService.VerifyProgressiveTarget(request.Target,key,false);
             var receiptOwner=request.OwnerId??throw new InvalidDataException("Copy receipt owner missing.");
             var entries=request.Entries??throw new InvalidDataException("Folder copy manifest missing.");
-            var total=entries.Count(entry=>!entry.Directory);
+            var total=entries.Count(entry=>!entry.Directory&&!FolderTreeCopyService.IsThumbnailCache(entry));
             // Catalog changes run at a scheduler boundary. Re-read the
             // projection on each execution/resume, not once per copied file.
             var currentRoots=_folderRepository.GetAll();
@@ -1007,6 +1059,7 @@ public partial class MainWindow
             {
                 token.ThrowIfCancellationRequested();
                 var entry=entries[ordinal];
+                if(FolderTreeCopyService.IsThumbnailCache(entry))continue;
                 if(!entry.Directory)
                     _scheduler.ReportProgress(key,"Ordner kopieren",copied,total,Path.Combine(request.Source,entry.RelativePath));
                 var targetPath=Path.Combine(request.Target,entry.RelativePath);
