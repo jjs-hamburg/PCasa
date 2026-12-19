@@ -229,6 +229,22 @@ internal static class ManualFaceReviewFlow
             if(list.SelectedItems.Count!=3)throw new Exception("Select all must include all faces.");
             if(!fileSelection.SetEquals(new[]{42L}))
                 throw new Exception("Group selection changed the file-operation selection.");
+            var moveGroup=type.GetMethod("MoveManualFaceGroup",flags)!;
+            var undoGroup=type.GetMethod("UndoManualFaceGrouping",flags)!;
+            var firstIdentity=rows[0].Face.PersonId;
+            var otherIdentity=rows[1].Face.PersonId;
+            if(moveGroup.Invoke(main,new object?[]{new[]{rows[1].Face.Id},rows[0],true}) is not true||
+                rows[0].DisplayGroupId is not <0||rows[0].DisplayGroupId!=rows[1].DisplayGroupId||
+                rows[0].DisplayGroupId!=rows[2].DisplayGroupId||
+                rows[0].Face.PersonId!=firstIdentity||rows[1].Face.PersonId!=otherIdentity||
+                !rows[0].DisplayGroupName.Contains(rows[0].Name)||!rows[0].DisplayGroupName.Contains(rows[1].Name))
+                throw new Exception("Manual grouping must preserve proposals and original person identities.");
+            if(moveGroup.Invoke(main,new object?[]{new[]{rows[1].Face.Id},null,false}) is not true||
+                rows[1].DisplayGroupId is not null)
+                throw new Exception("Dragging into empty space must detach the face.");
+            if(undoGroup.Invoke(main,null) is not true||rows[1].DisplayGroupId!=rows[0].DisplayGroupId||
+                undoGroup.Invoke(main,null) is not true||rows[1].DisplayGroupId==rows[0].DisplayGroupId)
+                throw new Exception("Undo did not restore the previous face grouping.");
             toggle.IsChecked=false;Pump(main);
             if(list.Items.Cast<MainWindow.ManualFaceReviewRow>().Any(row=>row.Grouped)||
                 list.SelectedItems.Count!=3)
