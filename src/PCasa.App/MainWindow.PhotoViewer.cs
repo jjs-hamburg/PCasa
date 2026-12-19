@@ -177,8 +177,8 @@ public partial class MainWindow
                 ViewerToolbarTitleColumn.Width = GridLength.Auto;
             if (Grid.GetColumn(ViewerToolbarImageTitle) != 3)
                 Grid.SetColumn(ViewerToolbarImageTitle, 3);
-            if (ViewerToolbarRightGap.Width.Value!=0)
-                ViewerToolbarRightGap.Width=new GridLength(0);
+            if (ViewerToolbarComparisonGap.Width.Value!=0)
+                ViewerToolbarComparisonGap.Width=new GridLength(0);
             return;
         }
         if (Grid.GetColumn(ViewerToolbarImageTitle) != 1)
@@ -195,11 +195,14 @@ public partial class MainWindow
         // the photo workspace whenever the remaining toolbar space permits.
         var right = PhotoViewerPanel.TranslatePoint(
             new Point(PhotoViewerPanel.ActualWidth,0),ViewerToolbar).X;
+        // Zoom stays at the original right edge. Its full width is reserved
+        // before inserting a gap between the comparison group and zoom.
         var gap = compareWidth > 0
-            ? Math.Clamp(ViewerToolbar.ActualWidth - right,0,Math.Max(0,available-width))
+            ? Math.Clamp(Math.Max(10,ViewerToolbar.ActualWidth - PhotoZoomToolbar.ActualWidth - right),
+                0,Math.Max(0,available-width))
             : 0;
-        if (Math.Abs(ViewerToolbarRightGap.Width.Value-gap)>0.5)
-            ViewerToolbarRightGap.Width=new GridLength(gap);
+        if (Math.Abs(ViewerToolbarComparisonGap.Width.Value-gap)>0.5)
+            ViewerToolbarComparisonGap.Width=new GridLength(gap);
         if (!ViewerToolbarTitleColumn.Width.IsAbsolute ||
             Math.Abs(ViewerToolbarTitleColumn.Width.Value - width) > 0.5)
             ViewerToolbarTitleColumn.Width = new GridLength(width);
@@ -1566,6 +1569,20 @@ public partial class MainWindow
                  _externalBatchReview is { PreviewReady: true, Busy: false, Followup: null }))
                 SaveEdits(asCopy:
                     (Keyboard.Modifiers & ModifierKeys.Shift) != 0);
+            return;
+        }
+
+        if (e.Key==Key.F2 && Keyboard.Modifiers==ModifierKeys.None)
+        {
+            e.Handled=true;
+            if (e.IsRepeat || _comparisonActive || ReviewGalleryReadOnly ||
+                FaceFileOperationsBlocked || _externalEditReview is not null ||
+                HasInteractiveExternalBatch || _cropSavePending ||
+                _photoEditSession?.HasChanges==true || _cropActive || _straightenActive ||
+                _advancedToneActive || _pendingAutomaticEdit is not null ||
+                !_viewerHasOriginal || _viewerImageInfo is not { } renameImage)
+                return;
+            _=RenameImageAsync(renameImage.Id);
             return;
         }
 
