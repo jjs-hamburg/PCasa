@@ -601,7 +601,7 @@ public static class ExternalEditTransaction
     {
         var desired = Path.Combine(Path.GetDirectoryName(original)!,
             Path.GetFileNameWithoutExtension(original) + Path.GetExtension(source));
-        return ExternalCopyNames.NextAvailable(desired);
+        return ExternalCopyNames.NextAvailable(desired, requireCopySuffix: true);
     }
 
     internal static void CopyAtomic(string source, string target,
