@@ -333,6 +333,22 @@ public partial class MainWindow
             return true;
         }
         catch (OperationCanceledException) { return false; }
+        catch (DurablePackageRetryException ex) when(useMove)
+        {
+            // Only a published move with a persisted cache remainder counts
+            // as successful. Earlier copy/verification failures still report.
+            var cleanup=await Task.Run(()=>DurablePackageJournal.OpenExisting(_database).Pending()
+                .FirstOrDefault(row=>row.Key==key&&row.CompletedSteps>=4&&row.State=="deferred"));
+            if(cleanup is null||JsonSerializer.Deserialize<FolderMoveRecipe>(cleanup.Payload)?.CacheCleanup is not {Length:>0})
+            {ReportError(ex);return false;}
+            completed=true;
+            if(!_shutdownStarted&&!Dispatcher.HasShutdownStarted)
+            {
+                RefreshBackgroundMonitor();
+                _=RefreshRestoreBadgesAsync();
+            }
+            return true;
+        }
         catch (Exception ex) { ReportError(ex);return false; }
         finally
         {
