@@ -16,20 +16,25 @@ public partial class MainWindow
 
     private void FoldersTree_PreviewMouseRightButtonDown(object sender, MouseButtonEventArgs e)
     {
+        _folderDragSource=null;
+        _folderDragRight=false;
         ResetFolderRenameGesture();
         if (e.OriginalSource is DependencyObject source &&
             FindInlineRenameAncestor<TextBox>(source) is not null) return;
         if (_inlineFolderRename is not null) EndFolderInlineRename(focusItem: false);
-        var current = e.OriginalSource as DependencyObject;
-        while (current is not null && current is not TreeViewItem)
-        {
-            current = VisualTreeHelper.GetParent(current);
-        }
-
-        if (current is TreeViewItem item)
+        if (FindInlineRenameAncestor<TreeViewItem>(e.OriginalSource as DependencyObject) is { } item)
         {
             item.IsSelected = true;
             item.Focus();
+            if (ReferenceEquals(sender,FoldersTree) && item.Tag is FolderTreeTag tag &&
+                !FaceFileOperationsBlocked && FolderTransferSourceAllowed(tag.FullPath) &&
+                FindInlineRenameAncestor<System.Windows.Controls.Primitives.ToggleButton>(
+                    e.OriginalSource as DependencyObject) is null)
+            {
+                _folderDragRight=true;
+                _folderDragSource=tag.FullPath;
+                _folderDragStart=e.GetPosition(FoldersTree);
+            }
         }
     }
 
