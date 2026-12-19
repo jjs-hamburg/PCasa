@@ -807,6 +807,26 @@ public sealed class PCasaScheduler : IAsyncDisposable
         => _durableJournal?.Pending().Any(p =>
             p.Type == type && p.Payload == payload) == true;
 
+    internal bool HasRegisteredDurablePackageType(string type)
+        =>_durableJournal is not null&&_packageFactories.ContainsKey(type);
+
+    // The local face transaction already inserted this immutable recipe.
+    // The live executor adopts the SAME key and persisted acceptance rank.
+    // Serialize its activation with ordinary durable admissions.
+    internal Task<Task> ActivateCommittedDurableRecipeAsync(string key,string type,string payload)
+        =>AdmitDurableAsync(()=>
+        {
+            lock(_gate)
+                if(_durableActiveTasks.TryGetValue(key,out var existing))return existing;
+            var record=_durableJournal?.Pending().FirstOrDefault(row=>row.Key==key);
+            if(record is null||record.Type!=type||record.Payload!=payload||
+                record.State is not ("queued" or "running"))return Task.CompletedTask;
+            var completion=AcceptDurableRecipe(key,type,payload,record.Priority,record.WorkKind,default);
+            try{_durableRestoreObserver?.Invoke(key,completion);}
+            catch(Exception ex){PCasaDiagnostics.Write("Scheduler.CommittedRecipePresentation",ex);}
+            return completion;
+        });
+
     public void RegisterDurablePackageType(string type,
         Func<string, string, SchedulerTaskPackage> factory)
     {
@@ -2001,7 +2021,8 @@ public sealed class PCasaScheduler : IAsyncDisposable
         // Silently canceling them after the first SQLite step would leave
         // pending_tag_edits and wrong keywords. The existing error/discard
         // path must first reconcile those originals, including offline NAS.
-        if (record.Type.StartsWith("tag-", StringComparison.Ordinal) &&
+        if (record.Type == FaceDecisionCommitter.TagWriteRecipeType ||
+            record.Type.StartsWith("tag-", StringComparison.Ordinal) &&
             (record.CompletedSteps > 0 || record.State == "running" ||
              record.Type.StartsWith("tag-recovery-", StringComparison.Ordinal)))
             throw new InvalidOperationException(
