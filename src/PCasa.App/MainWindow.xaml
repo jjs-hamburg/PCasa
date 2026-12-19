@@ -1163,13 +1163,12 @@
                         <TextBlock Text="{loc:Tr Key='Bearbeiten'}" FontSize="15" FontWeight="SemiBold"
                                    VerticalAlignment="Center"/>
                     </DockPanel>
-                    <!-- Only the active tools scroll if they exceed the
-                         available height; the save footer remains fixed. -->
-                    <ScrollViewer Grid.Row="1" x:Name="ViewerToolsScroll"
-                                  VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-                    <Grid Margin="7,4,7,4" ClipToBounds="True" VerticalAlignment="Top">
-                        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-                        <StackPanel x:Name="ViewerToolsOverview">
+                    <!-- Only external program cards may scroll. Keep internal
+                         tools, tabs, decisions and the save footer stationary. -->
+                    <Grid Grid.Row="1" Margin="7,4,7,4" ClipToBounds="True" VerticalAlignment="Top">
+                        <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                        <Grid x:Name="ViewerToolsOverview" VerticalAlignment="Top">
+                            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
                             <TabControl x:Name="EditorToolTabs" Height="42"
                                         Background="Transparent" BorderThickness="0"
                                         FontSize="12" Padding="0"
@@ -1235,19 +1234,29 @@
                                 <TabItem x:Name="EditorTabColor" Header="{loc:Tr Key='Farbe'}" Tag="Color"/>
                                 <TabItem x:Name="EditorTabDetail" Header="{loc:Tr Key='Details'}" Tag="Detail"/>
                             </TabControl>
-                            <Border BorderBrush="{DynamicResource PcasaDividerBrush}" BorderThickness="1,0,1,1"
+                            <Border Grid.Row="1" BorderBrush="{DynamicResource PcasaDividerBrush}" BorderThickness="1,0,1,1"
                                     CornerRadius="0,0,5,5" Background="{DynamicResource PcasaPanelBrush}"
-                                    Padding="5,2,5,7">
-                                <StackPanel>
-                            <StackPanel x:Name="ViewerPanelQuick" Margin="0,4,0,0">
+                                    Padding="5,2,5,7" VerticalAlignment="Top">
+                                <Grid>
+                            <Grid x:Name="ViewerPanelQuick" Margin="0,4,0,0" VerticalAlignment="Top">
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="*"/>
+                                </Grid.RowDefinitions>
                                 <WrapPanel x:Name="ViewerToolsList" HorizontalAlignment="Left"/>
-                                <StackPanel x:Name="ViewerAutoToolsList"
+                                <StackPanel x:Name="ViewerAutoToolsList" Grid.Row="1"
                                             Orientation="Horizontal" HorizontalAlignment="Left"/>
                                 <!-- The configured editors use the same icon/card geometry
                                      as Crop and Straighten. No generic launch dropdown. -->
-                                <WrapPanel x:Name="ExternalEditorToolsList"
-                                           HorizontalAlignment="Left" Margin="0,9,0,0"/>
-                            </StackPanel>
+                                <ScrollViewer x:Name="ExternalEditorToolsScroll" Grid.Row="2"
+                                              VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                                              VerticalAlignment="Top"
+                                              Visibility="{Binding Visibility, ElementName=ExternalEditorToolsList}">
+                                    <WrapPanel x:Name="ExternalEditorToolsList"
+                                               HorizontalAlignment="Left" Margin="0,9,0,0"/>
+                                </ScrollViewer>
+                            </Grid>
                             <StackPanel x:Name="ViewerPanelLight" Visibility="Collapsed" Margin="1,6,0,0">
 <Grid x:Name="ViewerBrightnessOptions" Margin="0,5,0,6">
                                 <Grid.ColumnDefinitions>
@@ -1599,9 +1608,9 @@
                                         </Grid>
                                     </StackPanel>
                             </StackPanel>
-                                </StackPanel>
+                                </Grid>
                             </Border>
-                        </StackPanel>
+                        </Grid>
                         <Border x:Name="ViewerOnImageToolsBar" Visibility="Collapsed"
                               HorizontalAlignment="Stretch" VerticalAlignment="Top"
                               Margin="2" Padding="6,5"
@@ -1683,7 +1692,6 @@
                                     Content="{loc:Tr Key='Übernehmen'}"/>
                         </StackPanel>
                     </Grid>
-                    </ScrollViewer>
                     <Border Grid.Row="3" Padding="9,7" BorderThickness="0,1,0,1"
                             BorderBrush="{DynamicResource PcasaDividerBrush}">
                         <StackPanel>

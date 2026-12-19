@@ -32,7 +32,7 @@ public partial class MainWindow
 
     private void SwitchEditorPanel(string panel)
     {
-        foreach (var (key, tab, section) in new[]
+        foreach (var (key, tab, section) in new (string, TabItem, FrameworkElement)[]
         {
             ("Quick", EditorTabQuick, ViewerPanelQuick),
             ("Light", EditorTabLight, ViewerPanelLight),
