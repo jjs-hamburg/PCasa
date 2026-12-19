@@ -891,6 +891,8 @@
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition x:Name="ViewerToolbarRightGap" Width="0" />
                     </Grid.ColumnDefinitions>
 
                     <Button x:Name="ViewerBackButton" Grid.Column="0" Content="{loc:Tr Key='← Zur Galerie'}"
@@ -916,13 +918,13 @@
                                VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
                                Foreground="{DynamicResource PcasaMutedTextBrush}" />
 
-                    <StackPanel x:Name="PhotoZoomToolbar" Grid.Column="4"
+                    <StackPanel x:Name="ViewerEditComparisonToolbar" Grid.Column="5"
                                 Orientation="Horizontal" VerticalAlignment="Center"
-                                Visibility="Collapsed">
+                                Visibility="{Binding Visibility, ElementName=PhotoZoomToolbar}">
                         <!-- Topaz-style single, side-by-side and split glyphs.
                              All paths stay inside their 24x20 canvases. -->
                         <Button x:Name="EditCompareSingleButton" Width="34" Height="30"
-                                Padding="0" Margin="0,0,3,0" Click="EditCompareSingle_Click"
+                                Padding="0" Margin="6,0,3,0" Click="EditCompareSingle_Click"
                                 ToolTip="{loc:Tr Key='Einzelansicht · kurzer Klick: Galerie · halten: Original'}"
                                 AutomationProperties.Name="{loc:Tr Key='Einzelansicht'}">
                             <Canvas Width="24" Height="20" ClipToBounds="False">
@@ -942,7 +944,7 @@
                             </Canvas>
                         </Button>
                         <Button x:Name="EditCompareSplitButton" Width="34" Height="30"
-                                Padding="0" Margin="0,0,10,0" Click="EditCompareSplit_Click"
+                                Padding="0" Margin="0,0,0,0" Click="EditCompareSplit_Click"
                                 ToolTip="{loc:Tr Key='Original und Bearbeitung mit Schieber'}"
                                 AutomationProperties.Name="{loc:Tr Key='Original und Bearbeitung mit Schieber'}">
                             <Canvas Width="24" Height="20" ClipToBounds="False">
@@ -952,6 +954,10 @@
                                       StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
                             </Canvas>
                         </Button>
+                    </StackPanel>
+                    <StackPanel x:Name="PhotoZoomToolbar" Grid.Column="4"
+                                Orientation="Horizontal" VerticalAlignment="Center"
+                                Visibility="Collapsed">
                         <Button Content="{loc:Tr Key='An Fenster anpassen'}" MinWidth="103" Height="30"
                                 Margin="0,0,6,0" Click="PhotoViewerFit_Click" />
                         <Button Content="100 %" MinWidth="58" Height="30"
@@ -1157,9 +1163,11 @@
                         <TextBlock Text="{loc:Tr Key='Bearbeiten'}" FontSize="15" FontWeight="SemiBold"
                                    VerticalAlignment="Center"/>
                     </DockPanel>
-                    <!-- Four non-scrolling tool groups. Only the selected
-                         panel exists in the layout: no vertical scrollbar. -->
-                    <Grid Grid.Row="1" Margin="7,4,7,4" ClipToBounds="True" VerticalAlignment="Top">
+                    <!-- Only the active tools scroll if they exceed the
+                         available height; the save footer remains fixed. -->
+                    <ScrollViewer Grid.Row="1" x:Name="ViewerToolsScroll"
+                                  VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                    <Grid Margin="7,4,7,4" ClipToBounds="True" VerticalAlignment="Top">
                         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                         <StackPanel x:Name="ViewerToolsOverview">
                             <TabControl x:Name="EditorToolTabs" Height="42"
@@ -1675,6 +1683,7 @@
                                     Content="{loc:Tr Key='Übernehmen'}"/>
                         </StackPanel>
                     </Grid>
+                    </ScrollViewer>
                     <Border Grid.Row="3" Padding="9,7" BorderThickness="0,1,0,1"
                             BorderBrush="{DynamicResource PcasaDividerBrush}">
                         <StackPanel>
