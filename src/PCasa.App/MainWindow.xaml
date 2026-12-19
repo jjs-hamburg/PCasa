@@ -190,20 +190,22 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
-                        <Border x:Name="StateBorder" CornerRadius="4"
+                        <Grid>
+                            <Border x:Name="StateBorder" CornerRadius="4"
                                 Background="{TemplateBinding Background}"
                                 BorderBrush="{TemplateBinding BorderBrush}"
                                 BorderThickness="{TemplateBinding BorderThickness}"
                                 Effect="{StaticResource PcasaButtonShadow}">
-                            <Grid>
                                 <Border x:Name="StateDepth" CornerRadius="3"
                                         Background="{StaticResource PcasaButtonDepthBrush}"
                                         IsHitTestVisible="False"/>
+                            </Border>
+                            <Border BorderThickness="{Binding BorderThickness, ElementName=StateBorder}">
                                 <ContentPresenter HorizontalAlignment="Center"
                                                   VerticalAlignment="Center"
                                                   Margin="{TemplateBinding Padding}"/>
-                            </Grid>
-                        </Border>
+                            </Border>
+                        </Grid>
                         <ControlTemplate.Triggers>
                             <Trigger Property="BorderThickness" Value="2">
                                 <Setter TargetName="StateDepth" Property="Opacity" Value="0.12"/>
@@ -226,19 +228,21 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
-                        <Border x:Name="Outline" CornerRadius="4"
+                        <Grid>
+                            <Border x:Name="Outline" CornerRadius="4"
                                 BorderThickness="1"
                                 Background="{TemplateBinding Background}"
                                 BorderBrush="{TemplateBinding BorderBrush}"
                                 Effect="{StaticResource PcasaButtonShadow}">
-                            <Grid>
                                 <Border x:Name="FolderButtonDepth" IsHitTestVisible="False"
                                         CornerRadius="3" Background="{StaticResource PcasaButtonDepthBrush}"/>
+                            </Border>
+                            <Border BorderThickness="{Binding BorderThickness, ElementName=Outline}">
                                 <ContentPresenter HorizontalAlignment="Center"
                                                   VerticalAlignment="Center"
                                                   Margin="{TemplateBinding Padding}"/>
-                            </Grid>
-                        </Border>
+                            </Border>
+                        </Grid>
                         <ControlTemplate.Triggers>
                             <Trigger Property="Tag" Value="Active">
                                 <Setter TargetName="Outline" Property="Background" Value="{DynamicResource PcasaSearchActiveBrush}"/>
@@ -274,11 +278,8 @@
             <Setter Property="VerticalAlignment" Value="Center"/>
             <Setter Property="BorderBrush" Value="{DynamicResource PcasaToolbarFrameBrush}"/>
             <Setter Property="Background" Value="{DynamicResource PcasaPanelBrush}"/>
-            <Setter Property="Effect">
-                <Setter.Value>
-                    <DropShadowEffect BlurRadius="7" ShadowDepth="2" Opacity="0.27" Color="#000000"/>
-                </Setter.Value>
-            </Setter>
+            <!-- A group frame contains text and buttons: do not rasterize
+                 its entire subtree into a shadow texture. -->
         </Style>
         <!-- Exclusive search groups and NOT use the same blue active frame.
              The redundant check marks are intentionally omitted. -->
@@ -409,17 +410,19 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
-                        <Border x:Name="SortSelectorBorder" CornerRadius="4" BorderThickness="1"
+                        <Grid>
+                            <Border x:Name="SortSelectorBorder" CornerRadius="4" BorderThickness="1"
                                 BorderBrush="{TemplateBinding BorderBrush}"
                                 Background="{TemplateBinding Background}"
                                 Padding="{TemplateBinding Padding}"
                                 Effect="{StaticResource PcasaButtonShadow}">
-                            <Grid>
                                 <Border x:Name="SortSelectorDepth" CornerRadius="3" IsHitTestVisible="False"
                                         Background="{StaticResource PcasaButtonDepthBrush}"/>
+                            </Border>
+                            <Border BorderThickness="{Binding BorderThickness, ElementName=SortSelectorBorder}" Padding="{TemplateBinding Padding}">
                                 <ContentPresenter HorizontalAlignment="Left" VerticalAlignment="Center"/>
-                            </Grid>
-                        </Border>
+                            </Border>
+                        </Grid>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter TargetName="SortSelectorBorder" Property="Background"
@@ -818,9 +821,10 @@
           Margin="3,0,6,0" CornerRadius="4" BorderThickness="1"
           BorderBrush="{DynamicResource PcasaToolbarFrameBrush}"
           Background="{DynamicResource PcasaPanelAltBrush}"
-          Effect="{StaticResource PcasaButtonShadow}" IsHitTestVisible="False">
+          IsHitTestVisible="False">
    <Grid>
-    <Border CornerRadius="3" Background="{StaticResource PcasaButtonDepthBrush}" IsHitTestVisible="False"/>
+    <Border CornerRadius="3" Background="{StaticResource PcasaButtonDepthBrush}" IsHitTestVisible="False"
+            Effect="{StaticResource PcasaButtonShadow}"/>
     <ContentControl Template="{StaticResource PcasaSearchMagnifierTemplate}"
                     Width="17" Height="17" HorizontalAlignment="Center" VerticalAlignment="Center"/>
    </Grid>
@@ -891,8 +895,8 @@
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition x:Name="ViewerToolbarComparisonGap" Width="0" />
                         <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition x:Name="ViewerToolbarRightGap" Width="0" />
                     </Grid.ColumnDefinitions>
 
                     <Button x:Name="ViewerBackButton" Grid.Column="0" Content="{loc:Tr Key='← Zur Galerie'}"
@@ -918,13 +922,13 @@
                                VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
                                Foreground="{DynamicResource PcasaMutedTextBrush}" />
 
-                    <StackPanel x:Name="ViewerEditComparisonToolbar" Grid.Column="5"
+                    <StackPanel x:Name="ViewerEditComparisonToolbar" Grid.Column="4"
                                 Orientation="Horizontal" VerticalAlignment="Center"
                                 Visibility="{Binding Visibility, ElementName=PhotoZoomToolbar}">
                         <!-- Topaz-style single, side-by-side and split glyphs.
                              All paths stay inside their 24x20 canvases. -->
                         <Button x:Name="EditCompareSingleButton" Width="34" Height="30"
-                                Padding="0" Margin="6,0,3,0" Click="EditCompareSingle_Click"
+                                Padding="0" Margin="0,0,3,0" Click="EditCompareSingle_Click"
                                 ToolTip="{loc:Tr Key='Einzelansicht · kurzer Klick: Galerie · halten: Original'}"
                                 AutomationProperties.Name="{loc:Tr Key='Einzelansicht'}">
                             <Canvas Width="24" Height="20" ClipToBounds="False">
@@ -955,7 +959,7 @@
                             </Canvas>
                         </Button>
                     </StackPanel>
-                    <StackPanel x:Name="PhotoZoomToolbar" Grid.Column="4"
+                    <StackPanel x:Name="PhotoZoomToolbar" Grid.Column="6"
                                 Orientation="Horizontal" VerticalAlignment="Center"
                                 Visibility="Collapsed">
                         <Button Content="{loc:Tr Key='An Fenster anpassen'}" MinWidth="103" Height="30"
@@ -1071,6 +1075,9 @@
                               Margin="7,0,7,8"
                               Padding="0,0,12,0"
                               PreviewMouseRightButtonDown="FoldersTree_PreviewMouseRightButtonDown"
+                              PreviewMouseRightButtonUp="FolderTransfer_PreviewMouseRightButtonUp"
+                              PreviewQueryContinueDrag="FolderTransfer_QueryContinueDrag"
+                              ContextMenuOpening="FolderTransfer_ContextMenuOpening"
                               SelectedItemChanged="BrowseFoldersTree_SelectedItemChanged"
                               PreviewMouseLeftButtonDown="FoldersTree_PreviewMouseLeftButtonDown"
                               PreviewMouseMove="FolderTransfer_PreviewMouseMove"
@@ -1093,6 +1100,7 @@
                                           Click="FolderContext_Info_Click" />
                                 <MenuItem x:Name="ContextRenameFolderMenuItem"
                                           Header="{loc:Tr Key='Umbenennen'}"
+                                          InputGestureText="F2"
                                           IsEnabled="False"
                                           Click="FolderContext_Rename_Click" />
                                 <Separator/>
