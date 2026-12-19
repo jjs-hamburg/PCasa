@@ -270,10 +270,17 @@ internal static class TagFlow
                     throw new Exception("Picasa arrow lacks PCasa 3D depth overlay.");
             }
             grip.ApplyTemplate();
+            // The shadow belongs exclusively to the grip background.
+            // Its two arrow glyphs must be rendered in an unaffected sibling.
             if (VisualTreeHelper.GetChildrenCount(grip) == 0 ||
-                VisualTreeHelper.GetChild(grip, 0) is not Border gripFace ||
-                gripFace.Effect is null)
-                throw new Exception("Picasa joystick lacks PCasa 3D shadow.");
+                VisualTreeHelper.GetChild(grip, 0) is not Grid gripRoot ||
+                gripRoot.Effect is not null || gripRoot.Children.Count != 2 ||
+                gripRoot.Children[0] is not Border { Effect: System.Windows.Media.Effects.DropShadowEffect } ||
+                gripRoot.Children[1] is not Grid gripSymbols || gripSymbols.Effect is not null ||
+                gripSymbols.Children.Count != 2 ||
+                gripSymbols.Children.Cast<UIElement>().Any(symbol =>
+                    symbol is not System.Windows.Shapes.Path || symbol.Effect is not null))
+                throw new Exception("Picasa joystick must have a shadowed background and two unshadowed arrow glyphs.");
 
             // Wait for the startup viewport and queued WPF scroll commands
             // before generating artificial input. ScrollToVerticalOffset
