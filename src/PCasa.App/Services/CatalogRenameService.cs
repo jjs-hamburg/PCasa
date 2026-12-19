@@ -326,45 +326,11 @@ public sealed class CatalogRenameService(LocalDatabase database)
             stale.Parameters.AddWithValue("$sep",Path.DirectorySeparatorChar.ToString());
             stale.ExecuteNonQuery();
 
-            // Accepted watcher revisions keep their order and meaning; a
-            // stale in-flight callback cannot acknowledge the new key.
-            var changes=new List<(string Key,long Root,string Path,int Kind)>();
-            using(var read=db.CreateCommand())
-            {
-                read.Transaction=tx;
-                read.CommandText="SELECT task_key,monitored_folder_id,local_path,kind FROM automatic_change_jobs WHERE local_path=$old COLLATE NOCASE OR substr(local_path,1,length($prefix))=$prefix COLLATE NOCASE";
-                read.Parameters.AddWithValue("$old",sourcePath);
-                read.Parameters.AddWithValue("$prefix",sourcePath+Path.DirectorySeparatorChar);
-                using var rows=read.ExecuteReader();
-                while(rows.Read())changes.Add((rows.GetString(0),rows.GetInt64(1),rows.GetString(2),rows.GetInt32(3)));
-            }
-            foreach(var change in changes)
-            {
-                string path=targetPath+change.Path[sourcePath.Length..];
-                string key=$"automatic:{newOwner}:{(BackgroundFolderChangeKind)change.Kind}:{path}";
-                using var update=db.CreateCommand();update.Transaction=tx;
-                update.CommandText="""
-                    UPDATE automatic_change_jobs SET monitored_folder_id=$owner,local_path=$path,task_key=$key,revision=$revision
-                    WHERE task_key=$old;
-                    UPDATE OR IGNORE scheduler_task_order SET task_key=$key WHERE task_key=$old;
-                    """;
-                update.Parameters.AddWithValue("$owner",newOwner);update.Parameters.AddWithValue("$path",path);
-                update.Parameters.AddWithValue("$key",key);update.Parameters.AddWithValue("$old",change.Key);
-                update.Parameters.AddWithValue("$revision",Guid.NewGuid().ToString("N"));
-                update.ExecuteNonQuery();
-            }
-            using(var progress=db.CreateCommand())
-            {
-                progress.Transaction=tx;
-                progress.CommandText="""
-                    UPDATE automatic_file_package_progress SET monitored_folder_id=$owner,directory=$new||substr(directory,length($old)+1)
-                    WHERE directory=$old COLLATE NOCASE OR substr(directory,1,length($prefix))=$prefix COLLATE NOCASE;
-                    """;
-                progress.Parameters.AddWithValue("$owner",newOwner);progress.Parameters.AddWithValue("$new",targetPath);
-                progress.Parameters.AddWithValue("$old",sourcePath);progress.Parameters.AddWithValue("$prefix",sourcePath+Path.DirectorySeparatorChar);
-                progress.ExecuteNonQuery();
-            }
         }
+        // A same-owner rename changes paths just as a move does. Keep the
+        // accepted revisions and exact-directory packages in the same commit
+        // as the image and folder rows, even when ownership stays unchanged.
+        RebaseAutomaticWork(db,tx,sourcePath,targetPath,targetRootId);
         if(movedRootIsNetwork is bool network)
         {
             using var location=db.CreateCommand();location.Transaction=tx;
@@ -392,6 +358,149 @@ public sealed class CatalogRenameService(LocalDatabase database)
         // Reuse the same primary keys. Neither image_tags, image_exif,
         // raw_gps_overrides, image thumbnails nor packs need touching.
         tx.Commit();
+    }
+
+    private static void RebaseAutomaticWork(SqliteConnection db, SqliteTransaction tx,
+        string source, string target, long? targetOwner)
+    {
+        var prefix=source+Path.DirectorySeparatorChar;
+        var changes=new List<(string Key,long Root,string Path,int Kind,long Order,int Recursive,int Force,int Origins)>();
+        using(var read=db.CreateCommand())
+        {
+            read.Transaction=tx;
+            read.CommandText="""
+                SELECT task_key,monitored_folder_id,local_path,kind,queue_order,
+                    recursive,force_exif_refresh,origin_mask
+                FROM automatic_change_jobs WHERE local_path=$old COLLATE NOCASE
+                    OR substr(local_path,1,length($prefix))=$prefix COLLATE NOCASE
+                """;
+            read.Parameters.AddWithValue("$old",source);
+            read.Parameters.AddWithValue("$prefix",prefix);
+            using var rows=read.ExecuteReader();
+            while(rows.Read())changes.Add((rows.GetString(0),rows.GetInt64(1),rows.GetString(2),
+                rows.GetInt32(3),rows.GetInt64(4),rows.GetInt32(5),rows.GetInt32(6),rows.GetInt32(7)));
+        }
+        bool hasControls;
+        using(var check=db.CreateCommand())
+        {
+            check.Transaction=tx;
+            check.CommandText="SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='scheduler_task_order')";
+            hasControls=Convert.ToInt32(check.ExecuteScalar())!=0;
+        }
+        foreach(var change in changes)
+        {
+            long owner=targetOwner??change.Root;
+            string path=target+change.Path[source.Length..];
+            string key=$"automatic:{owner}:{(BackgroundFolderChangeKind)change.Kind}:{path}";
+            using var update=db.CreateCommand();update.Transaction=tx;
+            update.Parameters.AddWithValue("$owner",owner);
+            update.Parameters.AddWithValue("$path",path);
+            update.Parameters.AddWithValue("$key",key);
+            update.Parameters.AddWithValue("$old",change.Key);
+            update.Parameters.AddWithValue("$revision",Guid.NewGuid().ToString("N"));
+            update.Parameters.AddWithValue("$order",change.Order);
+            update.Parameters.AddWithValue("$recursive",change.Recursive);
+            update.Parameters.AddWithValue("$force",change.Force);
+            update.Parameters.AddWithValue("$origins",change.Origins);
+            // A watcher may already have accepted the same destination.
+            // Merge its flags and oldest order; invalidate BOTH old revisions.
+            update.CommandText="""
+                UPDATE automatic_change_jobs SET recursive=MAX(recursive,$recursive),
+                    force_exif_refresh=MAX(force_exif_refresh,$force),
+                    origin_mask=origin_mask|$origins,revision=$revision
+                WHERE task_key=$key AND task_key<>$old COLLATE NOCASE
+                """;
+            if(update.ExecuteNonQuery()>0)
+            {
+                update.CommandText="""
+                    DELETE FROM automatic_change_jobs WHERE task_key=$old;
+                    UPDATE automatic_change_jobs SET queue_order=MIN(queue_order,$order)
+                    WHERE task_key=$key;
+                    """;
+            }
+            else update.CommandText="""
+                UPDATE automatic_change_jobs SET monitored_folder_id=$owner,local_path=$path,
+                    task_key=$key,revision=$revision WHERE task_key=$old
+                """;
+            update.ExecuteNonQuery();
+            if(hasControls) RebaseAutomaticControl(db,tx,change.Key,key);
+        }
+
+        // Preserve the durable package cursor even when source and target
+        // have independently accepted members. They represent completed
+        // revisions, not a count of the filesystem's current images.
+        var progressRows=new List<(long Root,string Directory,int Completed,long Order)>();
+        using(var read=db.CreateCommand())
+        {
+            read.Transaction=tx;
+            read.CommandText="""
+                SELECT monitored_folder_id,directory,completed,queue_order
+                FROM automatic_file_package_progress WHERE directory=$old COLLATE NOCASE
+                    OR substr(directory,1,length($prefix))=$prefix COLLATE NOCASE
+                """;
+            read.Parameters.AddWithValue("$old",source);
+            read.Parameters.AddWithValue("$prefix",prefix);
+            using var rows=read.ExecuteReader();
+            while(rows.Read())progressRows.Add((rows.GetInt64(0),rows.GetString(1),rows.GetInt32(2),rows.GetInt64(3)));
+        }
+        foreach(var row in progressRows)
+        {
+            using var progress=db.CreateCommand();progress.Transaction=tx;
+            progress.CommandText="""
+                DELETE FROM automatic_file_package_progress WHERE monitored_folder_id=$from AND directory=$old COLLATE NOCASE;
+                INSERT INTO automatic_file_package_progress(monitored_folder_id,directory,completed,queue_order)
+                VALUES($owner,$new,$completed,$order)
+                ON CONFLICT(monitored_folder_id,directory) DO UPDATE SET
+                    completed=completed+excluded.completed,queue_order=MIN(queue_order,excluded.queue_order);
+                """;
+            progress.Parameters.AddWithValue("$from",row.Root);
+            progress.Parameters.AddWithValue("$old",row.Directory);
+            progress.Parameters.AddWithValue("$owner",targetOwner??row.Root);
+            progress.Parameters.AddWithValue("$new",target+row.Directory[source.Length..]);
+            progress.Parameters.AddWithValue("$completed",row.Completed);
+            progress.Parameters.AddWithValue("$order",row.Order);
+            progress.ExecuteNonQuery();
+        }
+
+        if(!hasControls)return;
+        // Scheduler controls are stored under the directory package key,
+        // not the child receipt. Do not migrate a parent package outside the
+        // moved subtree, which may contain unrelated files.
+        var packageKeys=new List<string>();
+        using(var read=db.CreateCommand())
+        {
+            read.Transaction=tx;
+            read.CommandText="SELECT task_key FROM scheduler_task_order WHERE task_key GLOB 'automatic:*:ScanFilePackage:*'";
+            using var rows=read.ExecuteReader();
+            while(rows.Read())packageKeys.Add(rows.GetString(0));
+        }
+        foreach(var old in packageKeys)
+        {
+            var parts=old.Split(':',4);
+            if(parts.Length!=4||!long.TryParse(parts[1],out var owner)||!Under(parts[3],source))continue;
+            var key=FolderRepository.FilePackageKey(targetOwner??owner,target+parts[3][source.Length..]);
+            RebaseAutomaticControl(db,tx,old,key);
+        }
+    }
+
+    private static void RebaseAutomaticControl(SqliteConnection db,SqliteTransaction tx,string old,string key)
+    {
+        if(string.Equals(old,key,StringComparison.Ordinal))return;
+        using var move=db.CreateCommand();move.Transaction=tx;
+        // Same collision policy as the legacy file-package migration:
+        // keep the existing destination placement, and keep either hold.
+        move.CommandText="""
+            UPDATE scheduler_task_order SET paused=MAX(paused,
+                COALESCE((SELECT paused FROM scheduler_task_order WHERE task_key=$old),0))
+                WHERE task_key=$new;
+            UPDATE scheduler_task_order SET task_key=$new
+                WHERE task_key=$old AND NOT EXISTS(
+                    SELECT 1 FROM scheduler_task_order WHERE task_key=$new);
+            DELETE FROM scheduler_task_order WHERE task_key=$old;
+            """;
+        move.Parameters.AddWithValue("$old",old);
+        move.Parameters.AddWithValue("$new",key);
+        move.ExecuteNonQuery();
     }
 
     internal static void MarkMoveApplied(SqliteConnection db,SqliteTransaction tx,string key,string source)
