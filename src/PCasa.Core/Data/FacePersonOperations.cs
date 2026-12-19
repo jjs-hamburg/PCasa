@@ -536,9 +536,9 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
         using var db=database.OpenConnection();
         using var tx=db.BeginTransaction();
         if(confirmTargets is not null)
-            foreach(var id in confirmTargets.Values.Distinct())
+            foreach(var confirmationPersonId in confirmTargets.Values.Distinct())
             {
-                using var registered=Command(db,tx,"SELECT 1 FROM face_people WHERE id=$id AND tag_key IS NOT NULL",("$id",id));
+                using var registered=Command(db,tx,"SELECT 1 FROM face_people WHERE id=$id AND tag_key IS NOT NULL",("$id",confirmationPersonId));
                 if(registered.ExecuteScalar() is null)throw new InvalidOperationException("Confirmation target is no longer registered.");
             }
         if(tag is not null)
