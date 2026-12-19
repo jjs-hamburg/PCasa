@@ -3,6 +3,7 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Threading;
 using PCasa.App;
 using PCasa.App.Services;
 
@@ -113,6 +114,30 @@ internal static class ExternalEditorConfigurationFlow
             var multiple=new DataObject(DataFormats.FileDrop,new[]{linkPath,droppedExe});
             if((string?)extract.Invoke(null,[drag])!=linkPath||extract.Invoke(null,[multiple]) is not null)
                 throw new Exception("Program drop did not accept exactly one shortcut.");
+            // Shell (Start menu) drag: real native absolute shortcut PIDL
+            // encoded as a child of the desktop, then the virtual file format.
+            var shellDrop=typeof(ExternalEditorsWindow).Assembly.GetType("PCasa.App.Services.ExternalProgramShellDrop")!;
+            var shellFlags=BindingFlags.Static|BindingFlags.NonPublic;
+            var shellResolve=shellDrop.GetMethod("ResolveIdList",shellFlags)!;
+            var shellData=MakeShellIdList(linkPath);
+            var shellPath=(string?)shellResolve.Invoke(null,[shellData]);
+            if (shellPath is null || Resolve(shellPath)!=droppedExe)
+                throw new Exception("Shell IDList shortcut was not resolved to its EXE.");
+            var invalid=(byte[])shellData.Clone();
+            BitConverter.GetBytes(int.MaxValue).CopyTo(invalid,8);
+            if(shellResolve.Invoke(null,[invalid]) is not null)
+                throw new Exception("Invalid Shell IDList offset was accepted.");
+            var virtualDescriptor=new byte[596];
+            BitConverter.GetBytes(1).CopyTo(virtualDescriptor,0);
+            System.Text.Encoding.Unicode.GetBytes("virtual.lnk").CopyTo(virtualDescriptor,76);
+            var virtualDrag=new DataObject();
+            virtualDrag.SetData("FileGroupDescriptorW",new MemoryStream(virtualDescriptor));
+            virtualDrag.SetData("FileContents",new MemoryStream(File.ReadAllBytes(linkPath)));
+            var payload=shellDrop.GetMethod("Capture",shellFlags)!.Invoke(null,[virtualDrag]);
+            var virtualExe=(string?)shellDrop.GetMethod("Resolve",shellFlags)!
+                .Invoke(null,[payload,new Func<string,string?>(Resolve)]);
+            if(virtualExe!=droppedExe)
+                throw new Exception("Virtual shortcut content did not resolve to its EXE.");
             var dropDialog=new ExternalEditorsWindow(second);
             try
             {
@@ -129,6 +154,49 @@ internal static class ExternalEditorConfigurationFlow
                     throw new Exception("Dropping an executable changed other program settings.");
             }
             finally { dropDialog.Close(); }
+            // Individual format checkboxes preserve legacy aliases until
+            // explicitly changed, then store exactly the selected extensions.
+            var formatDialog=new ExternalEditorsWindow(second);
+            try
+            {
+                var choices=(Dictionary<string,CheckBox>)typeof(ExternalEditorsWindow)
+                    .GetField("_formatChoices",flags)!.GetValue(formatDialog)!;
+                if(!choices[".jpg"].IsChecked.GetValueOrDefault() ||
+                    choices[".mp4"].IsChecked.GetValueOrDefault() ||
+                    choices.ContainsKey(".arw") || choices.ContainsKey(".psd") ||
+                    !CatalogMediaFormats.KnownExtensions
+                        .Where(ext=>!CatalogMediaFormats.IsRawPath("file"+ext)&&ext!=".psd")
+                        .All(choices.ContainsKey))
+                    throw new Exception("Format checkboxes do not reflect the supported media and legacy photo filter.");
+                foreach (var choice in choices)
+                    choice.Value.IsChecked=choice.Key is ".jpg" or ".mp4";
+                var apply=(Button)typeof(ExternalEditorsWindow).GetField("_applyButton",flags)!.GetValue(formatDialog)!;
+                var saving=typeof(ExternalEditorsWindow).GetField("_saving",flags)!;
+                formatDialog.Show();
+                var oldContext=SynchronizationContext.Current;
+                SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(formatDialog.Dispatcher));
+                try { apply.RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); }
+                finally { SynchronizationContext.SetSynchronizationContext(oldContext); }
+                var deadline=DateTime.UtcNow.AddSeconds(15);
+                while((bool)saving.GetValue(formatDialog)! && DateTime.UtcNow<deadline)
+                {
+                    var frame=new DispatcherFrame();
+                    formatDialog.Dispatcher.BeginInvoke(DispatcherPriority.ContextIdle,
+                        new Action(()=>frame.Continue=false));
+                    Dispatcher.PushFrame(frame);
+                    Thread.Sleep(10);
+                }
+                var applied=ExternalEditorSettings.Load().Programs[0];
+                if((bool)saving.GetValue(formatDialog)! || !formatDialog.IsVisible ||
+                    formatDialog.SavedSettings is null ||
+                    !applied.Matches("file.jpg") || !applied.Matches("file.mp4") ||
+                    applied.Matches("file.png") || applied.Matches("file.arw"))
+                    throw new Exception("Apply did not keep the dialog open and persist exactly the selected formats.");
+                choices[".png"].IsChecked=true; // close without saving this change
+            }
+            finally { formatDialog.Close(); }
+            if(ExternalEditorSettings.Load().Programs[0].Matches("file.png"))
+                throw new Exception("Unsaved format changes leaked after Apply.");
             var emptyDialog=new ExternalEditorsWindow(new ExternalEditorSettings());
             try
             {
@@ -146,6 +214,27 @@ internal static class ExternalEditorConfigurationFlow
             else File.WriteAllBytes(config,previous);
             Directory.Delete(root,true);
         }
-        Console.WriteLine("PASS: independent program settings, EXE and real Windows shortcut drops; invalid targets rejected.");
+        Console.WriteLine("PASS: independent program settings, EXE and real Windows shortcut/Shell drops, format checkboxes and Apply.");
+    }
+
+    [DllImport("shell32.dll",CharSet=CharSet.Unicode,ExactSpelling=true)]
+    private static extern int SHParseDisplayName(string name,IntPtr binding,out IntPtr pidl,uint mask,out uint attributes);
+    [DllImport("shell32.dll")]
+    private static extern uint ILGetSize(IntPtr pidl);
+    private static byte[] MakeShellIdList(string file)
+    {
+        Marshal.ThrowExceptionForHR(SHParseDisplayName(file,IntPtr.Zero,out var pidl,0,out _));
+        try
+        {
+            int length=checked((int)ILGetSize(pidl));
+            var bytes=new byte[14+length];
+            BitConverter.GetBytes(1).CopyTo(bytes,0);
+            BitConverter.GetBytes(12).CopyTo(bytes,4);
+            BitConverter.GetBytes(14).CopyTo(bytes,8);
+            // Empty absolute desktop parent at offset 12, absolute item PIDL at 14.
+            Marshal.Copy(pidl,bytes,14,length);
+            return bytes;
+        }
+        finally { Marshal.FreeCoTaskMem(pidl); }
     }
 }

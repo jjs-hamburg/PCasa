@@ -22,8 +22,12 @@ public sealed class ExternalEditorsWindow : Window
     private int _fieldsRevision;
     private bool _resolvingProgramDrop;
     private bool _windowClosed;
-    private Button? _saveButton;
-    private readonly TextBox _formats = new();
+    private Button? _saveButton, _applyButton;
+    private bool _saving;
+    private readonly WrapPanel _formats = new();
+    private readonly Dictionary<string, CheckBox> _formatChoices = new(StringComparer.OrdinalIgnoreCase);
+    private string _originalFormats = "";
+    private HashSet<string> _originalFormatSelection = new(StringComparer.OrdinalIgnoreCase);
     private readonly TextBox _exchange = new();
     private readonly CheckBox _standardExchange = new()
     { Margin = new Thickness(12, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
@@ -39,7 +43,7 @@ public sealed class ExternalEditorsWindow : Window
     {
         Title = UiLanguage.T("Externe Programme verwalten");
         Width = 840;
-        Height = 570;
+        Height = 680;
         MinWidth = 680;
         MinHeight = 450;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
@@ -118,8 +122,10 @@ public sealed class ExternalEditorsWindow : Window
         Grid.SetColumnSpan(footer, 3);
         root.Children.Add(footer);
         AddButton(footer, "Abbrechen", () => { DialogResult = false; Close(); }, 90).IsCancel=true;
-        _saveButton = AddButton(footer, "Speichern", Save, 90);
+        _applyButton = AddButton(footer, "Übernehmen", () => Save(false), 90);
+        _saveButton = AddButton(footer, "Speichern", () => Save(true), 90);
         _saveButton.IsDefault = true;
+        Closing += (_, e) => { if (_saving) e.Cancel = true; };
         Closed += (_, _) => _windowClosed = true;
         RefreshList(0);
     }
@@ -178,8 +184,13 @@ public sealed class ExternalEditorsWindow : Window
 
     private DragDropEffects ProgramDropEffect(DragEventArgs e)
     {
-        if (_resolvingProgramDrop || DroppedProgramFile(e.Data) is null)
-            return DragDropEffects.None;
+        if (_resolvingProgramDrop || _saving) return DragDropEffects.None;
+        try
+        {
+            if (DroppedProgramFile(e.Data) is null && !ExternalProgramShellDrop.HasShellData(e.Data))
+                return DragDropEffects.None;
+        }
+        catch (COMException) { return DragDropEffects.None; }
         // A drop configures a path; it never moves/executes the source file.
         return (e.AllowedEffects & DragDropEffects.Copy) != 0 ? DragDropEffects.Copy :
             (e.AllowedEffects & DragDropEffects.Link) != 0 ? DragDropEffects.Link :
@@ -196,15 +207,20 @@ public sealed class ExternalEditorsWindow : Window
     {
         e.Effects = ProgramDropEffect(e);
         e.Handled = true;
-        if (e.Effects == DragDropEffects.None || DroppedProgramFile(e.Data) is not string path)
-            return;
+        if (e.Effects == DragDropEffects.None) return;
         int revision = _fieldsRevision;
         string originalText = _exe.Text;
         _resolvingProgramDrop = true;
         if (_saveButton is not null) _saveButton.IsEnabled = false;
+        if (_applyButton is not null) _applyButton.IsEnabled = false;
         try
         {
-            var resolved = await Task.Run(() => ResolveDroppedProgram(path));
+            var path = DroppedProgramFile(e.Data);
+            // Capture the data object before returning to the drag source.
+            var payload = path is null ? ExternalProgramShellDrop.Capture(e.Data) : null;
+            var resolved = await Task.Run(() => path is not null
+                ? ResolveDroppedProgram(path)
+                : ExternalProgramShellDrop.Resolve(payload!, ResolveDroppedProgram));
             if (_windowClosed || revision != _fieldsRevision || originalText != _exe.Text)
                 return;
             if (resolved is null)
@@ -226,6 +242,7 @@ public sealed class ExternalEditorsWindow : Window
         {
             _resolvingProgramDrop = false;
             if (!_windowClosed && _saveButton is not null) _saveButton.IsEnabled = true;
+            if (!_windowClosed && _applyButton is not null) _applyButton.IsEnabled = true;
         }
     }
 
@@ -355,11 +372,59 @@ public sealed class ExternalEditorsWindow : Window
         return button;
     }
 
+    // RAW and PSD keep their existing separate capability switches. All
+    // other catalog-supported extensions are selectable individually.
+    private void LoadFormatChoices(string formats)
+    {
+        _originalFormats = formats;
+        _formats.Children.Clear();
+        _formatChoices.Clear();
+        var known = CatalogMediaFormats.KnownExtensions
+            .Where(ext => !CatalogMediaFormats.IsRawPath("file" + ext) && ext != ".psd")
+            .ToArray();
+        var pretend = new ExternalEditorProgram("format", "format.exe", formats);
+        var selected = known.Where(ext => pretend.Matches("file" + ext))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var choices = known.ToList();
+        // Preserve previously configured explicit legacy formats, even
+        // if no longer cataloged. Never silently discard a user's filter.
+        foreach (var filter in formats.Split([',', ';', ' ', '\t', '\n'],
+                     StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            if (filter == "*" || filter.Equals("all", StringComparison.OrdinalIgnoreCase) ||
+                filter.Equals("photo", StringComparison.OrdinalIgnoreCase) ||
+                filter.Equals("video", StringComparison.OrdinalIgnoreCase)) continue;
+            var ext = filter.StartsWith("*.") ? filter[1..] :
+                filter.StartsWith('.') ? filter : "." + filter;
+            if (CatalogMediaFormats.IsRawPath("file" + ext) || ext.Equals(".psd", StringComparison.OrdinalIgnoreCase)) continue;
+            if (!choices.Contains(ext, StringComparer.OrdinalIgnoreCase)) choices.Add(ext);
+            selected.Add(ext);
+        }
+        foreach (var ext in choices)
+        {
+            var box = new CheckBox { Content = ext, IsChecked = selected.Contains(ext),
+                MinWidth = 72, Margin = new Thickness(0, 3, 5, 3) };
+            _formatChoices.Add(ext, box);
+            _formats.Children.Add(box);
+        }
+        _originalFormatSelection = selected;
+    }
+
+    private string SelectedFormats()
+    {
+        var selected = _formatChoices.Where(pair => pair.Value.IsChecked == true)
+            .Select(pair => pair.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        // Keep legacy group aliases and original serialized string if no
+        // checkbox was changed. A user edit stores explicit extensions.
+        return selected.SetEquals(_originalFormatSelection) ? _originalFormats :
+            string.Join(";", _formatChoices.Keys.Where(selected.Contains));
+    }
+
     private void CommitFields()
     {
         if (_changing || _editingIndex < 0 || _editingIndex >= _programs.Count) return;
         _programs[_editingIndex] = new ExternalEditorProgram(
-            _name.Text.Trim(), _exe.Text.Trim().Trim('"'), _formats.Text.Trim(),
+            _name.Text.Trim(), _exe.Text.Trim().Trim('"'), SelectedFormats(),
             _panorama.IsChecked == true, _psd.IsChecked == true,
             _raw.IsChecked == true, _multi.IsChecked == true,
             _standardExchange.IsChecked == true ? null
@@ -386,7 +451,7 @@ public sealed class ExternalEditorsWindow : Window
         _changing = true;
         _name.Text = entry.Name;
         _exe.Text = entry.ExecutablePath;
-        _formats.Text = entry.Formats;
+        LoadFormatChoices(entry.Formats);
         _exchange.Text = entry.ExchangeDirectory ??
             ExternalEditTransaction.DirectoryPath;
         _standardExchange.IsChecked = entry.ExchangeDirectory is null;
@@ -491,12 +556,16 @@ public sealed class ExternalEditorsWindow : Window
         return settings;
     }
 
-    private async void Save()
+    private async void Save(bool close)
     {
-        if (_resolvingProgramDrop) return;
+        if (_resolvingProgramDrop || _saving) return;
+        var root = (UIElement)Content;
+        _saving = true;
+        root.IsEnabled = false;
         try
         {
             var settings=SaveConfiguration();
+            SavedSettings = settings;
             // EXE icon extraction occurs ONLY when editor definitions are
             // explicitly saved. Viewer/card opening never extracts them.
             // Unchanged programs need no new icon extraction on save.
@@ -515,15 +584,24 @@ public sealed class ExternalEditorsWindow : Window
                 catch (Exception ex)
                 { PCasaDiagnostics.Write("ExternalEditor.PruneIconCache", ex); }
             });
-            SavedSettings = settings;
-            DialogResult = true;
-            Close();
+            _originalExecutablePaths.Clear();
+            _originalExecutablePaths.UnionWith(settings.Programs.Select(p => p.ExecutablePath));
+            if (close)
+            {
+                _saving = false;
+                DialogResult = true;
+            }
         }
         catch (Exception ex)
         {
             MessageBox.Show(this, ex.Message,
                 UiLanguage.T("Externe Programme verwalten"),
                 MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        finally
+        {
+            _saving = false;
+            if (!_windowClosed) root.IsEnabled = true;
         }
     }
 }

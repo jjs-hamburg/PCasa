@@ -54,6 +54,7 @@ public sealed class BrowseThumbnailPageCache : IDisposable
     private IReadOnlyList<BrowseThumbnailIndexEntry> _index =
         Array.Empty<BrowseThumbnailIndexEntry>();
     private long _decodedBytes;
+    private HashSet<int> _visiblePages = new();
     private int _generation;
     private bool _disposed;
 
@@ -86,6 +87,7 @@ public sealed class BrowseThumbnailPageCache : IDisposable
                 (!knownDifferent&&_index.Count == index.Count && _index.SequenceEqual(index)))
                 return;
             _generation++;
+            _visiblePages.Clear();
 
             // The old index may have shifted because a single picture moved.
             // Keep ONLY unchanged, already-decoded image identities available
@@ -323,9 +325,13 @@ public sealed class BrowseThumbnailPageCache : IDisposable
             if (pageNumbers.Count == 0) return;
 
             visiblePages = pageNumbers.ToList();
+            _visiblePages = pageNumbers.ToHashSet();
             var maximumPage = (_index.Count - 1) / PageSize;
-            var behind = scrollDirection >= 0 ? 2 : 6;
-            var ahead = scrollDirection >= 0 ? 6 : 2;
+            // At least the previous six pages, up to one more visible
+            // screen of pages on dense/wide galleries. Cache remains bounded.
+            var forward = Math.Clamp(visiblePages.Count, 6, 12);
+            var behind = scrollDirection >= 0 ? 2 : forward;
+            var ahead = scrollDirection >= 0 ? forward : 2;
             prefetchPages = new List<int>();
 
             for (var page = Math.Max(0, pageNumbers.Min - behind);
@@ -349,9 +355,11 @@ public sealed class BrowseThumbnailPageCache : IDisposable
                      ? visiblePages : visiblePages.AsEnumerable().Reverse())
             RequestPage(page);
 
-        foreach (var page in scrollDirection >= 0
-                     ? prefetchPages.OrderBy(page => page)
-                     : prefetchPages.OrderByDescending(page => page))
+        // Nearest forward pages first; only then warm the reverse direction.
+        foreach (var page in prefetchPages.OrderBy(page =>
+                     scrollDirection >= 0 ? (page > visiblePages[^1] ? 0 : 1)
+                                          : (page < visiblePages[0] ? 0 : 1))
+                 .ThenBy(page => page < visiblePages[0] ? visiblePages[0] - page : page - visiblePages[^1]))
             RequestPage(page);
     }
 
@@ -638,13 +646,19 @@ public sealed class BrowseThumbnailPageCache : IDisposable
         }
         while (_decodedBytes > MaximumDecodedBytes && _lru.Last is { } last)
         {
+            // Speculative loads must not displace currently visible pages
+            // while any non-visible page (including the speculative one) exists.
+            LinkedListNode<int>? candidate = last;
+            while (candidate is not null && _visiblePages.Contains(candidate.Value))
+                candidate = candidate.Previous;
+            last = candidate ?? last;
             var pageNumber = last.Value;
             if (pageNumber == protectedPage && _lru.Count == 1)
             {
                 break;
             }
 
-            _lru.RemoveLast();
+            _lru.Remove(last);
             if (!_pages.TryGetValue(pageNumber, out var page) || page.Bitmaps is null)
             {
                 continue;
