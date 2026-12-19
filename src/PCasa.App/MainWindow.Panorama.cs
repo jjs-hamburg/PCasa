@@ -908,24 +908,10 @@ public partial class MainWindow
                 rawTargets = plan.Select((item, index) => item with { OutputIndex = index }).ToArray();
             }
 
-            else if (decision == ExternalEditDecision.SaveCopy)
-            {
-                var desired = review.Outputs.Select(output =>
-                {
-                    var source = session.Sources[session.IsPanorama ? 0 : output.SourceIndex];
-                    var stem = Path.GetFileNameWithoutExtension(source);
-                    if (session.IsPanorama) stem = PanoramaTransaction.ResultStem(session, output.Path,
-                        multiplePanoramas ? null : session.Inputs.Length);
-                    var effectivePath = session.IsPanorama
-                        ? panoramaSteps.LastOrDefault(step => step.Kind == "external")?.ExternalPath ?? output.Path
-                        : output.Path;
-                    return Path.Combine(Path.GetDirectoryName(source)!, stem + Path.GetExtension(effectivePath));
-                }).ToArray();
-                var plan = await ChooseSaveTargetsAsync(desired, session.Sources);
-                if (plan is null) return false;
-                selectedOutputs=plan.Select(item=>review.Outputs[item.OutputIndex]).ToArray();
-                rawTargets=plan.Select((item,index)=>item with { OutputIndex=index }).ToArray();
-            }
+            // Non-RAW explicit Save Copy needs no collision dialog. The
+            // existing durable batch writer reserves unique -Kopie targets
+            // for all results in one plan. RAW output options above are
+            // independent and retain their configured collision policy.
 
             // Revalidate after ALL destination/collision questions, before
             // freezing the durable recipe. Do not silently adopt new stamps.
