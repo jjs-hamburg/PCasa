@@ -1430,10 +1430,27 @@ internal static class GalleryFileOperationFlow
                 sourceAlbum=renamedAlbum;
                 Console.WriteLine("PASS: Inline folder rename preserves the original catalog identity and rejects invalid targets.");
                 var targetAlbum=Path.Combine(outside,"registered-inline-renamed");
+                var projectionAtCompletion = new TaskCompletionSource<bool>(
+                    TaskCreationOptions.RunContinuationsAsynchronously);
+                var publishedFolders=mainType.GetField("_photoFolders",privateInstance)!;
+                void ObserveMoveCompletion(SchedulerJobSnapshot state)
+                {
+                    if(!state.Key.StartsWith("folder:move:",StringComparison.Ordinal)||
+                       state.State!=SchedulerJobState.Completed) return;
+                    var folders=(IReadOnlyList<PCasa.App.Models.PhotoFolderSummary>)publishedFolders.GetValue(window)!;
+                    projectionAtCompletion.TrySetResult(
+                        state.Priority==SchedulerPriority.ManualAction&&
+                        folders.Any(f=>string.Equals(f.LocalPath,targetAlbum,StringComparison.OrdinalIgnoreCase))&&
+                        !folders.Any(f=>string.Equals(f.LocalPath,sourceAlbum,StringComparison.OrdinalIgnoreCase)));
+                }
+                scheduler.ProgressChanged+=ObserveMoveCompletion;
                 try
                 {
                     var albumMove=(Task<bool>)core.Invoke(window,[sourceAlbum,outside,true,true])!;
-                    Until(window,()=>albumMove.IsCompleted,"Monitored move to a new root never completed.");
+                    Until(window,()=>albumMove.IsCompleted&&projectionAtCompletion.Task.IsCompleted,
+                        "Monitored move or its publication never completed.");
+                    if(!projectionAtCompletion.Task.GetAwaiter().GetResult())
+                        throw new Exception("Folder move ended P0 before publishing its new folder projection.");
                     var targetAlbumFile=Path.Combine(targetAlbum,"preserve.jpg");
                     if(!albumMove.GetAwaiter().GetResult()||Directory.Exists(sourceAlbum)||
                         CatalogIdAt(db,targetAlbumFile)!=sourceAlbumId||
@@ -1442,6 +1459,7 @@ internal static class GalleryFileOperationFlow
                 }
                 finally
                 {
+                    scheduler.ProgressChanged-=ObserveMoveCompletion;
                     foreach(var monitored in folderRepo.GetAll().Where(item=>
                         string.Equals(item.LocalPath,targetAlbum,StringComparison.OrdinalIgnoreCase)).ToArray())
                         folderRepo.Remove(monitored.Id);
