@@ -8,6 +8,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using PCasa.App.Controls;
 using PCasa.App.Data;
+using PCasa.App.Models;
 using PCasa.App.Services;
 
 internal static class GalleryFileOperationFlow
@@ -69,6 +70,7 @@ internal static class GalleryFileOperationFlow
                     $"Root={root}, Files={string.Join(",", Directory.GetFiles(root, "*", SearchOption.AllDirectories))}");
             var app = new PCasa.App.App();
             app.InitializeComponent();
+            VerifyRowDrawingReuse();
             Console.WriteLine("START: Construct WPF gallery window.");
             window = new PCasa.App.MainWindow { Width = 1100, Height = 700 };
             window.Show();
@@ -1176,6 +1178,19 @@ internal static class GalleryFileOperationFlow
                 loaded.Id == editorImageId &&
                 viewerImage.Source is BitmapSource,
                 "Save-as-copy test source did not open in real viewer.");
+            var nav=(FrameworkElement)window.FindName("ViewerNavigationToolbar")!;
+            var toolbar=(FrameworkElement)window.FindName("ViewerToolbar")!;
+            var photoPanel=(FrameworkElement)window.FindName("PhotoViewerPanel")!;
+            var back=(FrameworkElement)window.FindName("ViewerBackButton")!;
+            var zoom=(FrameworkElement)window.FindName("PhotoZoomToolbar")!;
+            Until(window, () =>
+            {
+                var center=photoPanel.TranslatePoint(new Point(photoPanel.ActualWidth/2,0),toolbar).X;
+                var actual=nav.TranslatePoint(new Point(nav.ActualWidth/2,0),toolbar).X;
+                var left=back.ActualWidth+back.Margin.Left+back.Margin.Right+nav.ActualWidth/2;
+                var right=Math.Max(left,toolbar.ActualWidth-zoom.ActualWidth-nav.ActualWidth/2);
+                return nav.ActualWidth>0 && Math.Abs(actual-Math.Clamp(center,left,right))<2;
+            }, "Viewer navigation is not centered over the photo workspace within available space.");
             var editSessionField = typeof(PCasa.App.MainWindow).GetField(
                 "_photoEditSession", BindingFlags.Instance | BindingFlags.NonPublic)!;
             var editSession = new PhotoEditSession(editorImageId,
@@ -1707,6 +1722,50 @@ internal static class GalleryFileOperationFlow
         var task = StartTransfer(window, paths, target, move);
         Until(window, () => task.IsCompleted, "File transfer never completed.");
         task.GetAwaiter().GetResult();
+    }
+
+    private static void VerifyRowDrawingReuse()
+    {
+        using var cache=new BrowseThumbnailPageCache();
+        var index=Enumerable.Range(1,96).Select(i=>new BrowseThumbnailIndexEntry(
+            i,1,192,"unused.pack",0,1,180,120,$"photo-{i}.jpg")).ToArray();
+        cache.SetIndex(index);
+        var surface=new BrowseGallerySurface();
+        surface.DeferViewportPageRequests(true);
+        surface.SetData(index,[new PhotoFolderSummary(1,1,"test","test","test",index.Length)],cache);
+        surface.Measure(new Size(650,300));
+        surface.Arrange(new Rect(0,0,650,surface.DesiredSize.Height));
+        surface.SetViewport(0,220);
+        var pixels=BitmapSource.Create(1,1,96,96,PixelFormats.Bgra32,null,new byte[]{1,2,3,255},4);
+        pixels.Freeze();
+        cache.ShowEditedImage(1,pixels);
+        var flags=BindingFlags.Instance|BindingFlags.NonPublic;
+        var rows=(System.Collections.IDictionary)typeof(BrowseGallerySurface).GetField("_rowDrawings",flags)!.GetValue(surface)!;
+        var draw=typeof(BrowseGallerySurface).GetMethod("OnRender",flags)!;
+        void Render()
+        {
+            var group=new DrawingGroup();
+            using var context=group.Open();
+            draw.Invoke(surface,[context]);
+        }
+        Render();
+        var first=rows[0]??throw new Exception("Gallery row drawing fixture did not render.");
+        surface.SetViewport(10,220);
+        Render();
+        if(!ReferenceEquals(first,rows[0]))
+            throw new Exception("Scrolling rebuilt an unchanged gallery row.");
+        cache.ShowEditedImage(96,pixels);
+        surface.SetViewport(10,220);
+        Render();
+        if(!ReferenceEquals(first,rows[0]))
+            throw new Exception("Offscreen page completion rebuilt an unchanged gallery row.");
+        var replacement=BitmapSource.Create(1,1,96,96,PixelFormats.Bgra32,null,new byte[]{4,5,6,255},4);
+        replacement.Freeze();
+        cache.ShowEditedImage(1,replacement);
+        Render();
+        if(ReferenceEquals(first,rows[0]))
+            throw new Exception("Changed visible pixels did not update the row drawing.");
+        Console.WriteLine("PASS: gallery reuses unchanged rows during scroll and offscreen progress; visible changes repaint.");
     }
 
     private static void Until(Window window, Func<bool> ready, string message)
