@@ -82,8 +82,19 @@ public partial class MainWindow
     private void DragTarget_Leave(object sender, DragEventArgs e)
     {
         _dragTargetValidity.Clear();
-        if (ReferenceEquals(sender, FoldersTree)&&_folderDropHighlightTimer?.IsEnabled!=true)
-            HighlightDropFolder(null);
+        if (ReferenceEquals(sender, FoldersTree))
+        {
+            // Routed DragLeave can come from a child row changing under
+            // the pointer. Keep the timer until the actual pointer leaves
+            // the edge (validated again at each tick).
+            if (_folderDragScroller is not { } scroller ||
+                FolderDragCursorRelativeTo(scroller) is not Point pointer ||
+                pointer.X < 0 || pointer.X > scroller.ActualWidth ||
+                FolderDragScrollDelta(pointer.Y,scroller.ViewportHeight)==0)
+                StopFolderDragAutoScroll();
+            if (_folderDropHighlightTimer?.IsEnabled != true)
+                HighlightDropFolder(null);
+        }
     }
 
     private bool CanCopyManualReviewPhotos=>_manualFaceReviewImages is not null&&!_manualFaceMutating&&!_viewerOpen&&!_shutdownStarted;
@@ -383,11 +394,13 @@ public partial class MainWindow
     }
 
     private TreeViewItem? TreeDropItem(DragEventArgs e,bool requireMonitored=true)
+        => TreeDropItemAt(e.GetPosition(FoldersTree),requireMonitored);
+
+    private TreeViewItem? TreeDropItemAt(Point pointer,bool requireMonitored=true)
     {
         if(FaceFileOperationsBlocked)return null;
         // Use the innermost tree item directly under the pointer.
-        var hit = FoldersTree.InputHitTest(e.GetPosition(FoldersTree))
-            as DependencyObject;
+        var hit = FoldersTree.InputHitTest(pointer) as DependencyObject;
         var item = FindAncestor<TreeViewItem>(hit);
         if (item?.Tag is not FolderTreeTag tag ||
             !ReferenceEquals(FindAncestor<TreeView>(item), FoldersTree) ||
