@@ -76,6 +76,31 @@ internal static class RenameFlow
             // SQLite catalog rebase: the new startup recovery must finish
             // exactly that interrupted transaction without reimporting files.
             var renamedAlbums = Path.Combine(pictures, "Renamed");
+            var renamedChild = Path.Combine(renamedAlbums, "2018");
+            var renamedPendingPath = Path.Combine(renamedChild, "old.jpg");
+            var taskOrder = new SchedulerTaskOrderStore(database);
+            var prior = roots.AcceptAutomaticChange($"automatic:{root.Id}:ScanFile:{photo}",
+                new BackgroundFolderChange(root.Id, photo, BackgroundFolderChangeKind.ScanFile, false, true)
+                { Origins = AutomaticChangeOrigin.ExifSource });
+            // A destination watcher receipt can race with the rename. Both
+            // observations must survive as one fresh revision at the new path.
+            var duplicate = roots.AcceptAutomaticChange($"automatic:{root.Id}:ScanFile:{renamedPendingPath}",
+                new BackgroundFolderChange(root.Id, renamedPendingPath, BackgroundFolderChangeKind.ScanFile, false)
+                { Origins = AutomaticChangeOrigin.WatcherCreated });
+            string oldPackage = FolderRepository.FilePackageKey(root.Id, child);
+            string newPackage = FolderRepository.FilePackageKey(root.Id, renamedChild);
+            taskOrder.SetPaused(oldPackage, true);
+
+            // A legacy removal receipt for a drive/share root has no parent.
+            // It must group, load and acknowledge without crashing the monitor.
+            string volume = Path.GetPathRoot(pictures)!;
+            var volumeNotice = roots.AcceptAutomaticChange($"automatic:{root.Id}:RemovePath:{volume}",
+                new BackgroundFolderChange(root.Id, volume, BackgroundFolderChangeKind.RemovePath, false));
+            if (!string.Equals(FolderRepository.FilePackageDirectory(volumeNotice.Change),volume,StringComparison.OrdinalIgnoreCase) ||
+                !roots.ReadFilePackage(root.Id,volume).Files.Any(row=>row.Key==volumeNotice.Key) ||
+                !roots.CompleteFilePackageMember(root.Id,volume,volumeNotice))
+                throw new Exception("A root removal receipt could not be grouped and acknowledged.");
+
             var rename = new CatalogRenameService(database);
             var firstIntent = Guid.NewGuid().ToString("N");
             rename.PrepareDirectoryRename(firstIntent, albums, renamedAlbums,
@@ -91,6 +116,17 @@ internal static class RenameFlow
             rename.CompleteDirectoryRename(firstIntent);
             var renamedImage = Path.Combine(renamedAlbums, "2018", "old.jpg");
             VerifySameImage(database, id, renamedImage, thumbnail, pack);
+            var relocatedJob = roots.ReadFilePackage(root.Id,renamedChild).Files.Single();
+            if(relocatedJob.Change.Path!=renamedPendingPath||relocatedJob.Order!=prior.Order||
+                relocatedJob.Revision==prior.Revision||relocatedJob.Revision==duplicate.Revision||
+                !relocatedJob.Change.ForceExifRefresh||
+                !relocatedJob.Change.Origins.HasFlag(AutomaticChangeOrigin.ExifSource)||
+                !relocatedJob.Change.Origins.HasFlag(AutomaticChangeOrigin.WatcherCreated)||
+                roots.ReadFilePackage(root.Id,child).Files.Count!=0||
+                !taskOrder.ReadPaused().Contains(newPackage)||taskOrder.ReadPaused().Contains(oldPackage)||
+                !roots.CompleteFilePackageMember(root.Id,renamedChild,relocatedJob))
+                throw new Exception("Same-owner rename lost or left stale automatic work / pause.");
+            taskOrder.SetPaused(newPackage,false);
             using (var db = database.OpenConnection())
             using (var q = db.CreateCommand())
             {
