@@ -689,6 +689,15 @@ public sealed class BrowseGallerySurface : FrameworkElement
         return null;
     }
 
+    // Actual painted viewport, not every uncollapsed section in the index.
+    internal bool ViewportIntersectsFolder(string directory)
+    {
+        EnsureLayout();
+        return SectionsIntersecting(Math.Max(0,_viewportTop),
+                Math.Max(0,_viewportTop)+Math.Max(1,_viewportHeight))
+            .Any(section=>FolderExclusionRules.IsAtOrBelow(section.Folder.LocalPath,directory));
+    }
+
     public List<long> GetVisibleFolderIds()
     {
         EnsureLayout();
