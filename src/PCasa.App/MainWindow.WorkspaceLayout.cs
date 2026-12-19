@@ -371,6 +371,7 @@ public partial class MainWindow
 
     private void WorkspaceSplitter_DragCompleted(object sender, DragCompletedEventArgs e)
     {
+        if (e.Canceled) { RestoreAnchorAfterSidebarLayout(); return; }
         CaptureGpsControlPlacement();
         // Each divider owns only its adjacent sidebar preference. In
         // particular a right-side drag must never save a new left width.
@@ -396,8 +397,16 @@ public partial class MainWindow
                 if (_sidebarMode == "GPS" && _gpsExpanded)
                     _appearance.ExpandedGpsFraction = Math.Clamp(widthFraction, 0.30, 0.78);
                 else
-                    _appearance.RightSidebarWidth = Math.Max(NormalRightSidebarMinWidth,
-                        InfoSidebarColumn.ActualWidth);
+                {
+                    // ShowsPreview commits the new absolute GridLength in
+                    // the splitter's class handler; ActualWidth can still
+                    // reflect the PRE-drag arrange at this routed event.
+                    // Persist the committed width, not that stale measure.
+                    var committed = InfoSidebarColumn.Width.IsAbsolute
+                        ? InfoSidebarColumn.Width.Value : InfoSidebarColumn.ActualWidth;
+                    _appearance.RightSidebarWidth = Math.Max(NormalRightSidebarMinWidth, committed);
+                    _appearance.SidebarFraction = null;
+                }
             }
             SaveAppearance();
         }
