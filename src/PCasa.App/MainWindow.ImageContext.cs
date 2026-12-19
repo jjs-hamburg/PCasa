@@ -195,7 +195,7 @@ public partial class MainWindow
         if (thumbnailIds.Length == 1)
         {
             var rename = new MenuItem {
-                Header = UiLanguage.T("Umbenennen"), IsEnabled = false };
+                Header = UiLanguage.T("Umbenennen"), InputGestureText="F2", IsEnabled = false };
             rename.Click += (_, _) => _ = RenameImageAsync(id);
             menu.Items.Add(rename);
             _ = EnableImageRenameIfAvailableAsync(menu, rename, id);
