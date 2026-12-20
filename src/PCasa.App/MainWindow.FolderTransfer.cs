@@ -1292,8 +1292,7 @@ public partial class MainWindow
         // folders. A completed copy must not disturb an unrelated viewport
         // either; explicit folder navigation loads its current SQLite rows.
         var clock=System.Diagnostics.Stopwatch.StartNew();
-        if (ShouldPublishFolderCopyGallery(target))
-            await RefreshBrowseGalleryAsync(forceIndexReload:true,warmViewport:false);
+        await RefreshBrowseGalleryAsync(forceIndexReload:true,warmViewport:false,fromScanner:true);
         if(_shutdownStarted||Dispatcher.HasShutdownStarted)return;
         long galleryMs=clock.ElapsedMilliseconds;
         bool rebuilt=FindFolderTreeItemByPath(FoldersTree,target) is null;

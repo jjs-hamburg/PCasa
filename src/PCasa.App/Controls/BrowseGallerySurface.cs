@@ -659,6 +659,14 @@ public sealed class BrowseGallerySurface : FrameworkElement
     public (long FolderId, bool AtStart, bool AtEnd,
         double StartScreenY, double EndScreenY)? GetLiveFolderEdge(
         double verticalOffset, double viewportHeight, long? photoFolderId = null)
+        =>FindLiveFolderEdge(verticalOffset,viewportHeight,photoFolderId,null);
+
+    public (long FolderId,bool AtStart,bool AtEnd,double StartScreenY,double EndScreenY)? GetLiveFolderEdgeForFolders(
+        double verticalOffset,double viewportHeight,IReadOnlySet<long> changedFolders)
+        =>FindLiveFolderEdge(verticalOffset,viewportHeight,null,changedFolders);
+
+    private (long FolderId,bool AtStart,bool AtEnd,double StartScreenY,double EndScreenY)? FindLiveFolderEdge(
+        double verticalOffset,double viewportHeight,long? photoFolderId,IReadOnlySet<long>? changedFolders)
     {
         EnsureLayout();
         var top = Math.Max(0, verticalOffset);
@@ -667,7 +675,8 @@ public sealed class BrowseGallerySurface : FrameworkElement
 
         foreach (var section in SectionsIntersecting(top, bottom))
         {
-            if (photoFolderId is long target && section.Folder.Id != target)
+            if (photoFolderId is long target && section.Folder.Id != target||
+                changedFolders is not null&&!changedFolders.Contains(section.Folder.Id))
                 continue;
             // Only first and last IMAGE rows count, not arbitrary interior
             // images or the absolute start/end of the ScrollViewer.

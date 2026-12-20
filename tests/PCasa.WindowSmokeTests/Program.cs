@@ -3581,6 +3581,8 @@ internal static class Program
                 "DeferScanGalleryPublication", scrollFlags)!;
             var scanDirtyField = scrollType.GetField(
                 "_scanGalleryPublicationDeferred", scrollFlags)!;
+            var dirtyScanFolders=(HashSet<long>)scrollType.GetField("_scanGalleryDirtyFolders",scrollFlags)!.GetValue(window)!;
+            dirtyScanFolders.Clear();
             var scannerNotification = scrollType.GetMethod(
                 "OnCatalogImageIndexed", scrollFlags)!;
             var folderBeforeScroll = scrollType.GetField(
@@ -3654,7 +3656,7 @@ internal static class Program
                 // deferred full refresh. Clear it before navigating, or the
                 // test harness would replace its own synthetic index with
                 // the (empty) real test catalog on reaching this live edge.
-                scanDirtyField.SetValue(window, false);
+                scanDirtyField.SetValue(window, false);dirtyScanFolders.Clear();
                 // The preceding twelve fake scanner notifications schedule
                 // the REAL 750ms catalog-publication timer. Its SQLite
                 // catalog is empty and must not overwrite this synthetic
@@ -3756,7 +3758,7 @@ internal static class Program
                 fixtureCatalogTimer?.Stop();
                 scrollType.GetField("_catalogPublicationPending", scrollFlags)!
                     .SetValue(window, 0);
-                scanDirtyField.SetValue(window, false);
+                scanDirtyField.SetValue(window, false);dirtyScanFolders.Clear();
                 pages.SetIndex(synthetic);
                 surface.SetData(synthetic, groups, pages);
                 Flush(window);
@@ -3782,7 +3784,7 @@ internal static class Program
                 // Top and bottom remain live. Do not flush the synthetic
                 // index into the actual empty runner database during this
                 // policy test; only evaluate the publication gate.
-                scanDirtyField.SetValue(window, false);
+                scanDirtyField.SetValue(window, false);dirtyScanFolders.Clear();
                 scroller.ScrollToTop();
                 Flush(window);
                 if ((bool)scrollDefer.Invoke(window, new object?[] { 100L })!)
@@ -3803,7 +3805,7 @@ internal static class Program
                 foreach (var atStart in new[] { true, false })
                 {
                     catalogPending.SetValue(window, 0);
-                    scanDirtyField.SetValue(window, false);
+                    scanDirtyField.SetValue(window, false);dirtyScanFolders.Clear();
                     if (atStart) scroller.ScrollToTop();
                     else scroller.ScrollToBottom();
                     Flush(window);
@@ -3811,6 +3813,8 @@ internal static class Program
                         scroller.VerticalOffset, scroller.ViewportHeight)
                         ?? throw new Exception("Global edge has no source folder.");
                     var incomingOtherFolder = edge.FolderId == 100L ? 200L : 100L;
+                    if (!(bool)scrollDefer.Invoke(window,new object?[]{null})!)
+                        throw new Exception("An unspecified scanner refresh was admitted at an unrelated edge.");
                     if ((bool)scrollDefer.Invoke(window,
                             new object?[] { edge.FolderId })!)
                         throw new Exception("Current folder's own edge was frozen.");
@@ -3850,7 +3854,7 @@ internal static class Program
             }
             finally
             {
-                scanDirtyField.SetValue(window, false);
+                scanDirtyField.SetValue(window, false);dirtyScanFolders.Clear();
                 folderBeforeScroll.SetValue(window, activeFolderBeforeScroll);
                 tierForScanner.SetValue(window, previousTierForScanner);
                 scroller.ScrollToVerticalOffset(2800);

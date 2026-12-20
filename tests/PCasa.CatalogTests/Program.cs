@@ -73,6 +73,7 @@ internal static class Program
         Run("Scheduler prioritizes queued user work", SchedulerPriorityOrdering, failures);
         Run("Metadata phase priority and isolated remote write ownership", MetadataPhaseAndRemoteIsolation, failures);
         Run("Directory discovery joins exact file package", DirectoryDiscoveryJoinsFilePackage, failures);
+        Run("Recursive watcher package ownership and Alpha.207 upgrade", RecursiveWatcherPackageOwnership, failures);
         Run("Durable scheduler journal preserves original priority and LIFO order", DurableSchedulerPrioritySurvivesRestart, failures);
         Run("Durable package resumes saved step after process restart", DurableSchedulerCursorSurvivesRestart, failures);
         Run("Durable gallery transfer receipt survives restart and rejects changed identity", DurableGalleryTransferReceiptSurvivesRestart, failures);
@@ -2287,6 +2288,79 @@ internal static class Program
             folders.ReadFilePackage(root.Id,directory).Files.Count != 0 ||
             folders.GetPendingAutomaticChange(nested.Key) is null)
             throw new Exception("Directory completion lost independent nested work.");
+    }
+
+    private static void RecursiveWatcherPackageOwnership()
+    {
+        using var sandbox=new Sandbox();
+        var (db,root,scanner)=sandbox.Prepare();
+        var existingPhoto=Path.Combine(sandbox.Images,"existing.jpg");
+        WriteJpeg(existingPhoto);scanner.ScanFile(root,existingPhoto);
+        var existingId=new ImageCatalogRepository(db).GetImageId(existingPhoto);
+        const string durableKey="207-upgrade-preserve";
+        new DurablePackageJournal(db).Put(durableKey,"tag-edit-v2","{}",
+            SchedulerPriority.ManualAction,SchedulerWorkKind.Catalog);
+        var repo=new FolderRepository(db);
+        var parent=Path.Combine(sandbox.Images,"new");
+        var child=Path.Combine(parent,"child");
+        var other=Path.Combine(sandbox.Images,"new-other");
+        Directory.CreateDirectory(child);Directory.CreateDirectory(other);
+        BackgroundFolderChange DirectoryNotice(string path)=>new(root.Id,path,
+            BackgroundFolderChangeKind.ScanDirectory,true){Origins=AutomaticChangeOrigin.WatcherCreated};
+        BackgroundFolderChange FileNotice(string path)=>new(root.Id,path,
+            BackgroundFolderChangeKind.ScanFile,false,true){Origins=AutomaticChangeOrigin.WatcherChanged};
+        // Actual watcher events may arrive child first, then recursive parent.
+        var first=repo.AcceptAutomaticChange("207-child-file",FileNotice(Path.Combine(child,"a.jpg")));
+        var nested=repo.AcceptAutomaticChange("207-child-dir",DirectoryNotice(child));
+        var unrelated=repo.AcceptAutomaticChange("207-unrelated",FileNotice(Path.Combine(other,"b.jpg")));
+        var ancestor=repo.AcceptAutomaticChange("207-parent",DirectoryNotice(parent));
+        void AssertTree(FolderRepository current)
+        {
+            var members=current.ReadFilePackage(root.Id,parent).Files;
+            if(members.Count!=3||members.Any(m=>FolderRepository.FilePackageDirectory(m.Change)!=parent)||
+                current.ReadFilePackage(root.Id,child).Files.Count!=0||
+                current.ReadFilePackage(root.Id,other).Files.Single().Revision!=unrelated.Revision||
+                !members.Any(m=>m.Key==first.Key&&m.Revision==first.Revision&&m.Change.ForceExifRefresh)||
+                !members.Any(m=>m.Key==nested.Key&&m.Revision==nested.Revision)||
+                !members.Any(m=>m.Key==ancestor.Key&&m.Revision==ancestor.Revision))
+                throw new Exception("Recursive ownership discarded, duplicated or changed durable receipts.");
+        }
+        AssertTree(repo);
+        // Model the exact previous schema with its matching ready marker;
+        // also test a falsely current ready marker without the owner column.
+        foreach(var marker in new[]{"catalog-schema-ready-v28:","catalog-schema-ready-v29:"})
+        {
+            using(var sql=db.OpenConnection())using(var cmd=sql.CreateCommand())
+            {
+                cmd.CommandText="DROP INDEX idx_automatic_change_package; ALTER TABLE automatic_change_jobs DROP COLUMN package_directory;";
+                cmd.ExecuteNonQuery();
+                cmd.CommandText="PRAGMA schema_version;";
+                var cookie=Convert.ToInt64(cmd.ExecuteScalar());
+                cmd.CommandText="INSERT OR REPLACE INTO catalog_migrations(migration_key) VALUES($marker);";
+                cmd.Parameters.AddWithValue("$marker",marker+cookie);cmd.ExecuteNonQuery();
+            }
+            db=new LocalDatabase(db.DatabasePath);
+            db.Initialize();db.Initialize();
+            repo=new FolderRepository(db);AssertTree(repo);
+            if(existingId is null||new ImageCatalogRepository(db).GetImageId(existingPhoto)!=existingId||
+               !new DurablePackageJournal(db).Pending().Any(row=>row.Key==durableKey))
+                throw new Exception("Package ownership upgrade changed an existing image or durable job.");
+        }
+        var parentReceipt=repo.GetPendingAutomaticChange(ancestor.Key)!;
+        if(!repo.CompleteFilePackageMember(root.Id,parent,parentReceipt))
+            throw new Exception("Parent receipt did not acknowledge.");
+        var late=repo.AcceptAutomaticChange("207-late",FileNotice(Path.Combine(child,"late.jpg")));
+        if(FolderRepository.FilePackageDirectory(late.Change)!=parent)
+            throw new Exception("A later file did not join the remaining persistent tree owner.");
+        var replacement=repo.AcceptAutomaticChange(first.Key,first.Change);
+        var old=repo.ReadFilePackage(root.Id,parent).Files.Single(r=>r.Key==first.Key);
+        if(repo.CompleteFilePackageMember(root.Id,parent,first with {Change=old.Change})||
+           !repo.CompleteFilePackageMember(root.Id,parent,replacement)||
+           repo.ReadFilePackage(root.Id,parent).Files.Count!=2)
+            throw new Exception("Recursive owner lost revision fencing or remaining receipts.");
+        if(repo.DiscardFilePackages(new[]{(root.Id,parent)})!=2||
+           repo.ReadFilePackage(root.Id,other).Files.Single().Revision!=unrelated.Revision)
+            throw new Exception("Tree package discard affected an unrelated sibling.");
     }
 
     private static void SchedulerPriorityOrdering()

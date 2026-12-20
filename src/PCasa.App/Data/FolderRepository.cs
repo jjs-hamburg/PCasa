@@ -654,7 +654,7 @@ public sealed class FolderRepository
                 reuse.CommandText="""
                     UPDATE automatic_change_jobs SET origin_mask=origin_mask|$origin
                     WHERE task_key=$key AND force_exif_refresh=1
-                    RETURNING queue_order,revision,recursive,origin_mask;
+                    RETURNING queue_order,revision,recursive,origin_mask,package_directory;
                     """;
                 reuse.Parameters.AddWithValue("$key",key);
                 reuse.Parameters.AddWithValue("$origin",(int)normalized.EffectiveOrigins);
@@ -662,7 +662,7 @@ public sealed class FolderRepository
                 if(row.Read())
                 {
                     accepted.Add(new(key,row.GetInt64(0),row.GetString(1),
-                        normalized with {Recursive=row.GetBoolean(2),Origins=(AutomaticChangeOrigin)row.GetInt32(3)}));
+                        normalized with {Recursive=row.GetBoolean(2),Origins=(AutomaticChangeOrigin)row.GetInt32(3),PackageDirectory=row.IsDBNull(4)?null:row.GetString(4)}));
                     continue;
                 }
             }
@@ -1001,13 +1001,15 @@ public sealed class FolderRepository
         // database write gate as face decisions and matching.
         using var admission=_database.EnterCatalogWrite();
         using var db = _database.OpenConnection();
-        return AcceptAutomaticChange(db, null, key, change);
+        using var tx=db.BeginTransaction();
+        var accepted=AcceptAutomaticChange(db,tx,key,change);
+        tx.Commit();return accepted;
     }
 
     // Watcher callbacks can outlive their monitoring root, or its old
     // path after a move. Check the current owner inside the SAME catalog
     // admission transaction as the queue insert, not against a UI snapshot.
-    public AutomaticChangeJob? TryAcceptWatcherChange(string key,BackgroundFolderChange change)
+    public AutomaticChangeJob? TryAcceptWatcherChange(string key,BackgroundFolderChange change,string? activePackageKey=null)
     {
         if(CatalogMediaFormats.IsInternalMetadataStagingPath(change.Path)||
             FolderTreeCopyService.IsStagingPath(change.Path))return null;
@@ -1031,7 +1033,7 @@ public sealed class FolderRepository
                 return null;
             }
         }
-        var accepted=AcceptAutomaticChange(db,tx,key,change);
+        var accepted=AcceptAutomaticChange(db,tx,key,change,activePackageKey);
         tx.Commit();
         return accepted;
     }
@@ -1044,10 +1046,121 @@ public sealed class FolderRepository
         return Convert.ToInt32(cmd.ExecuteScalar())!=0;
     }
 
+    // The durable receipt retains its real path/revision; only its
+    // scheduler owner changes. A recursive watcher discovery owns the
+    // whole tree until its last outstanding receipt is acknowledged.
+    private static string? ResolveWatcherTreeOwner(SqliteConnection db,SqliteTransaction? tx,
+        BackgroundFolderChange change,string? activePackageKey)
+    {
+        var directory=Path.TrimEndingDirectorySeparator(CatalogPathPolicy.NormalizeSeparators(
+            FilePackageDirectory(change with {PackageDirectory=null})));
+        using var cmd=db.CreateCommand();cmd.Transaction=tx;
+        cmd.CommandText="""
+            SELECT DISTINCT package_directory FROM automatic_change_jobs
+            WHERE monitored_folder_id=$root AND package_directory IS NOT NULL AND
+                (package_directory=$dir COLLATE NOCASE OR
+                 substr($dir,1,length(package_directory)+CASE WHEN substr(package_directory,-1)=$sep THEN 0 ELSE 1 END)
+                 = (package_directory||CASE WHEN substr(package_directory,-1)=$sep THEN '' ELSE $sep END) COLLATE NOCASE)
+            ORDER BY length(package_directory),package_directory LIMIT 1;
+            """;
+        cmd.Parameters.AddWithValue("$root",change.MonitoredFolderId);
+        cmd.Parameters.AddWithValue("$dir",directory);
+        cmd.Parameters.AddWithValue("$sep",Path.DirectorySeparatorChar.ToString());
+        var owner=cmd.ExecuteScalar() as string;
+        bool discovery=change.Kind==BackgroundFolderChangeKind.ScanDirectory&&change.Recursive&&
+            (change.EffectiveOrigins&(AutomaticChangeOrigin.WatcherCreated|AutomaticChangeOrigin.WatcherRenamed))!=0;
+        if(owner is null&&!discovery)return null;
+        owner??=directory;
+
+        // Explicit taskmanager placement and a running/partially completed
+        // package retain their existing identities, even if a parent notice
+        // arrives later. Never move an executing receipt to a second owner.
+        var protectedKeys=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if(activePackageKey is not null)protectedKeys.Add(activePackageKey);
+        cmd.Parameters.Clear();
+        cmd.CommandText="SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='scheduler_task_order');";
+        if(Convert.ToInt32(cmd.ExecuteScalar())!=0)
+        {
+            cmd.CommandText="SELECT task_key FROM scheduler_task_order WHERE task_key LIKE 'automatic:%';";
+            using var placements=cmd.ExecuteReader();
+            while(placements.Read())protectedKeys.Add(placements.GetString(0));
+        }
+        cmd.CommandText="SELECT directory FROM automatic_file_package_progress WHERE monitored_folder_id=$root;";
+        cmd.Parameters.AddWithValue("$root",change.MonitoredFolderId);
+        using(var progress=cmd.ExecuteReader())
+            while(progress.Read())protectedKeys.Add(FilePackageKey(change.MonitoredFolderId,progress.GetString(0)));
+        if(!string.Equals(owner,directory,StringComparison.OrdinalIgnoreCase)&&
+           protectedKeys.Contains(FilePackageKey(change.MonitoredFolderId,directory)))return null;
+
+        if(discovery)
+        {
+            // Child observations can arrive BEFORE their parent notification.
+            // Reparent only unstarted/unplaced receipts, preserving the
+            // original accepted order, path, revision and force flags.
+            var prefix=Path.EndsInDirectorySeparator(owner)?owner:owner+Path.DirectorySeparatorChar;
+            cmd.CommandText="""
+                SELECT task_key,local_path,kind,package_directory FROM automatic_change_jobs
+                 WHERE monitored_folder_id=$root AND
+                 (local_path=$owner COLLATE NOCASE OR substr(local_path,1,length($prefix))=$prefix COLLATE NOCASE);
+                """;
+            cmd.Parameters.AddWithValue("$owner",owner);
+            cmd.Parameters.AddWithValue("$prefix",prefix);
+            var adopt=new List<string>();
+            using(var rows=cmd.ExecuteReader())
+                while(rows.Read())
+                {
+                    var existingKind=(BackgroundFolderChangeKind)rows.GetInt32(2);
+                    if(!IsFilePackageMember(existingKind))continue;
+                    var oldDirectory=rows.IsDBNull(3)?
+                        FilePackageDirectory(new BackgroundFolderChange(change.MonitoredFolderId,rows.GetString(1),existingKind,false)):
+                        rows.GetString(3);
+                    if(!string.Equals(oldDirectory,owner,StringComparison.OrdinalIgnoreCase)&&
+                        !protectedKeys.Contains(FilePackageKey(change.MonitoredFolderId,oldDirectory))&&
+                        !protectedKeys.Contains(rows.GetString(0)))adopt.Add(rows.GetString(0));
+                }
+            cmd.CommandText="UPDATE automatic_change_jobs SET package_directory=$owner WHERE task_key=$member;";
+            var member=cmd.Parameters.Add("$member",SqliteType.Text);
+            foreach(var key in adopt){member.Value=key;cmd.ExecuteNonQuery();}
+        }
+        return owner;
+    }
+
+    // Upgrade queued watcher discoveries without replacing their accepted
+    // revisions or queue order. Exact packages with explicit placement or
+    // recorded progress stay independent.
+    internal static void RecoverWatcherTreeOwners(SqliteConnection db)
+    {
+        using var tx=db.BeginTransaction();
+        using var cmd=db.CreateCommand();cmd.Transaction=tx;
+        cmd.CommandText="""
+            SELECT task_key,monitored_folder_id,local_path,origin_mask
+              FROM automatic_change_jobs WHERE kind=$kind AND recursive=1 AND package_directory IS NULL
+              AND (origin_mask & $watcher)<>0 ORDER BY length(local_path),queue_order;
+            """;
+        cmd.Parameters.AddWithValue("$kind",(int)BackgroundFolderChangeKind.ScanDirectory);
+        cmd.Parameters.AddWithValue("$watcher",(int)(AutomaticChangeOrigin.WatcherCreated|AutomaticChangeOrigin.WatcherRenamed));
+        var pending=new List<(string Key,BackgroundFolderChange Change)>();
+        using(var rows=cmd.ExecuteReader())
+            while(rows.Read())pending.Add((rows.GetString(0),new BackgroundFolderChange(rows.GetInt64(1),rows.GetString(2),
+                BackgroundFolderChangeKind.ScanDirectory,true){Origins=(AutomaticChangeOrigin)rows.GetInt32(3)}));
+        cmd.Parameters.Clear();
+        cmd.CommandText="UPDATE automatic_change_jobs SET package_directory=$owner WHERE task_key=$key AND package_directory IS NULL;";
+        var key=cmd.Parameters.Add("$key",SqliteType.Text);var owner=cmd.Parameters.Add("$owner",SqliteType.Text);
+        foreach(var entry in pending)
+        {
+            var directory=ResolveWatcherTreeOwner(db,tx,entry.Change,null);
+            if(directory is null)continue;
+            key.Value=entry.Key;owner.Value=directory;cmd.ExecuteNonQuery();
+        }
+        tx.Commit();
+    }
+
     private static AutomaticChangeJob AcceptAutomaticChange(
         SqliteConnection db, SqliteTransaction? tx, string key,
-        BackgroundFolderChange change)
+        BackgroundFolderChange change,string? activePackageKey=null)
     {
+        if(IsFilePackageMember(change.Kind))
+            change=change with {PackageDirectory=ResolveWatcherTreeOwner(db,tx,change,activePackageKey)};
         using var cmd = db.CreateCommand();
         cmd.Transaction = tx;
         bool alreadyPending=false;
@@ -1061,15 +1174,16 @@ public sealed class FolderRepository
         cmd.CommandText = """
             INSERT INTO automatic_change_jobs
                 (task_key,monitored_folder_id,local_path,kind,recursive,
-                 force_exif_refresh,revision,origin_mask)
-            VALUES ($key,$id,$path,$kind,$recursive,$force,$revision,$origin)
+                 force_exif_refresh,revision,origin_mask,package_directory)
+            VALUES ($key,$id,$path,$kind,$recursive,$force,$revision,$origin,$package)
             ON CONFLICT(task_key) DO UPDATE SET
                 recursive=MAX(automatic_change_jobs.recursive,excluded.recursive),
                 force_exif_refresh=MAX(automatic_change_jobs.force_exif_refresh,
                     excluded.force_exif_refresh),
                 origin_mask=automatic_change_jobs.origin_mask|excluded.origin_mask,
+                package_directory=COALESCE(automatic_change_jobs.package_directory,excluded.package_directory),
                 revision=excluded.revision
-            RETURNING queue_order,revision,recursive,force_exif_refresh,origin_mask;
+            RETURNING queue_order,revision,recursive,force_exif_refresh,origin_mask,package_directory;
             """;
         cmd.Parameters.AddWithValue("$key", key);
         cmd.Parameters.AddWithValue("$id", change.MonitoredFolderId);
@@ -1079,10 +1193,12 @@ public sealed class FolderRepository
         cmd.Parameters.AddWithValue("$force", change.ForceExifRefresh ? 1 : 0);
         cmd.Parameters.AddWithValue("$revision", Guid.NewGuid().ToString("N"));
         cmd.Parameters.AddWithValue("$origin",(int)change.EffectiveOrigins);
+        cmd.Parameters.AddWithValue("$package",(object?)change.PackageDirectory??DBNull.Value);
         using var row = cmd.ExecuteReader();
         if (!row.Read()) throw new InvalidOperationException("Automatic request was not stored.");
         var accepted=new AutomaticChangeJob(key,row.GetInt64(0),row.GetString(1),
-            change with { Recursive=row.GetBoolean(2),ForceExifRefresh=row.GetBoolean(3),Origins=(AutomaticChangeOrigin)row.GetInt32(4) });
+            change with { Recursive=row.GetBoolean(2),ForceExifRefresh=row.GetBoolean(3),Origins=(AutomaticChangeOrigin)row.GetInt32(4),
+                PackageDirectory=row.IsDBNull(5)?null:row.GetString(5) });
         if(change.Kind==BackgroundFolderChangeKind.ScanFile)
             PCasaDiagnostics.WriteMessage("Automatic.FileAccepted",
                 $"Origin={change.DiagnosticReason??"unspecified"}; Coalesced={alreadyPending}; ForceExif={accepted.Change.ForceExifRefresh}; File={change.Path}");
@@ -1095,7 +1211,7 @@ public sealed class FolderRepository
         using var cmd = db.CreateCommand();
         cmd.CommandText = """
             SELECT task_key,queue_order,revision,monitored_folder_id,local_path,
-                   kind,recursive,force_exif_refresh,origin_mask
+                   kind,recursive,force_exif_refresh,origin_mask,package_directory
             FROM automatic_change_jobs ORDER BY queue_order;
             """;
         using var row = cmd.ExecuteReader();
@@ -1104,7 +1220,7 @@ public sealed class FolderRepository
             result.Add(new AutomaticChangeJob(row.GetString(0), row.GetInt64(1),
                 row.GetString(2), new BackgroundFolderChange(row.GetInt64(3),
                     row.GetString(4), (BackgroundFolderChangeKind)row.GetInt32(5),
-                    row.GetBoolean(6), row.GetBoolean(7)){Origins=(AutomaticChangeOrigin)row.GetInt32(8)}));
+                    row.GetBoolean(6), row.GetBoolean(7)){Origins=(AutomaticChangeOrigin)row.GetInt32(8),PackageDirectory=row.IsDBNull(9)?null:row.GetString(9)}));
         return result;
     }
 
@@ -1146,7 +1262,7 @@ public sealed class FolderRepository
         using var cmd = db.CreateCommand();
         cmd.CommandText = """
             SELECT task_key,queue_order,revision,monitored_folder_id,local_path,
-                   kind,recursive,force_exif_refresh,origin_mask
+                   kind,recursive,force_exif_refresh,origin_mask,package_directory
               FROM automatic_change_jobs WHERE task_key=$key;
             """;
         cmd.Parameters.AddWithValue("$key", key);
@@ -1155,7 +1271,7 @@ public sealed class FolderRepository
             row.GetInt64(1), row.GetString(2), new BackgroundFolderChange(
                 row.GetInt64(3), row.GetString(4),
                 (BackgroundFolderChangeKind)row.GetInt32(5),
-                row.GetBoolean(6), row.GetBoolean(7)){Origins=(AutomaticChangeOrigin)row.GetInt32(8)}) : null;
+                row.GetBoolean(6), row.GetBoolean(7)){Origins=(AutomaticChangeOrigin)row.GetInt32(8),PackageDirectory=row.IsDBNull(9)?null:row.GetString(9)}) : null;
     }
 
     public bool RetireAutomaticChange(string key, string? revision = null)
@@ -1183,8 +1299,8 @@ public sealed class FolderRepository
     // A directory discovery is a receipt inside its OWN package, not in
     // the parent's package. Descendants keep their exact-directory scope.
     public static string FilePackageDirectory(BackgroundFolderChange change)
-        => change.Kind == BackgroundFolderChangeKind.ScanDirectory
-            ? change.Path : Path.GetDirectoryName(change.Path) ?? change.Path;
+        => change.PackageDirectory??(change.Kind == BackgroundFolderChangeKind.ScanDirectory
+            ? change.Path : Path.GetDirectoryName(change.Path) ?? change.Path);
 
     public static bool IsFilePackageKey(string key)
     {
@@ -1215,13 +1331,14 @@ public sealed class FolderRepository
     }
     private const string ExactFilePackageScope="""
         monitored_folder_id=$root AND (
+            package_directory=$dir COLLATE NOCASE OR (package_directory IS NULL AND (
             (kind=$directoryKind AND local_path=$dir COLLATE NOCASE)
             OR ($volumeRoot=1 AND kind IN ($kind,$remove) AND local_path=$dir COLLATE NOCASE)
             OR (kind IN ($kind,$remove)
                 AND local_path LIKE $pattern ESCAPE '!'
                 AND substr(local_path,1,length($prefix))=$prefix COLLATE NOCASE
                 AND instr(substr(local_path,length($prefix)+1),$sep)=0)
-        )
+        )))
         """;
 
     public FilePackage ReadFilePackage(long rootId,string directory)
@@ -1234,30 +1351,32 @@ public sealed class FolderRepository
         using(var progress=cmd.ExecuteReader())
             if(progress.Read()){completed=progress.GetInt32(0);order=progress.GetInt64(1);}
         cmd.CommandText="""
-            SELECT task_key,queue_order,revision,local_path,force_exif_refresh,origin_mask,kind,recursive FROM automatic_change_jobs WHERE
+            SELECT task_key,queue_order,revision,local_path,force_exif_refresh,origin_mask,kind,recursive,package_directory FROM automatic_change_jobs WHERE
             """+" "+ExactFilePackageScope+" ORDER BY queue_order";
         var files=new List<AutomaticChangeJob>();
         using(var rows=cmd.ExecuteReader())
             while(rows.Read())files.Add(new(rows.GetString(0),rows.GetInt64(1),rows.GetString(2),
                 new BackgroundFolderChange(rootId,rows.GetString(3),(BackgroundFolderChangeKind)rows.GetInt32(6),rows.GetBoolean(7),rows.GetBoolean(4)){Origins=(AutomaticChangeOrigin)rows.GetInt32(5)|
                     ((BackgroundFolderChangeKind)rows.GetInt32(6)==BackgroundFolderChangeKind.RemovePath
-                        ?AutomaticChangeOrigin.RemovalNotice:AutomaticChangeOrigin.None)}));
+                        ?AutomaticChangeOrigin.RemovalNotice:AutomaticChangeOrigin.None),
+                    PackageDirectory=rows.IsDBNull(8)?null:rows.GetString(8)}));
         tx.Commit();
         return new(files.Count==0?0:completed,files.Count==0?long.MaxValue:Math.Min(order,files.Min(f=>f.Order)),files);
     }
 
     // One bounded catalog read, used before/after a successful directory
     // import to acknowledge only newly catalogued file receipts it covered.
-    public HashSet<string> CataloguedPackagePaths(long rootId,string directory)
+    public HashSet<string> CataloguedPackagePaths(long rootId,string directory,bool recursive=false)
     {
         using var db=_database.OpenConnection();
         using var cmd=db.CreateCommand();
         BindFilePackage(cmd,rootId,directory);
+        cmd.Parameters.AddWithValue("$recursive",recursive?1:0);
         cmd.CommandText="""
             SELECT local_path FROM images WHERE folder_id=$root
               AND local_path LIKE $pattern ESCAPE '!'
               AND substr(local_path,1,length($prefix))=$prefix COLLATE NOCASE
-              AND instr(substr(local_path,length($prefix)+1),$sep)=0;
+              AND ($recursive=1 OR instr(substr(local_path,length($prefix)+1),$sep)=0);
             """;
         var paths=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         using var row=cmd.ExecuteReader();
@@ -1292,7 +1411,7 @@ public sealed class FolderRepository
             var acknowledged=cmd.ExecuteNonQuery();
             completed+=acknowledged;
             if(acknowledged!=0&&file.Change.Kind==BackgroundFolderChangeKind.ScanDirectory)
-                DeleteAutomaticDirectoryInventory(db,tx,rootId,directory);
+                DeleteAutomaticDirectoryInventory(db,tx,rootId,file.Change.Path);
         }
         if(completed==0)return 0;
         cmd.Parameters.AddWithValue("$order",Convert.ToInt64(firstOrder));
@@ -1322,9 +1441,12 @@ public sealed class FolderRepository
         int removed=0;
         if(discard)
         {
+            cmd.CommandText="SELECT local_path FROM automatic_change_jobs WHERE kind=$directoryKind AND "+ExactFilePackageScope;
+            var inventories=new List<string>();
+            using(var rows=cmd.ExecuteReader())while(rows.Read())inventories.Add(rows.GetString(0));
             cmd.CommandText="DELETE FROM automatic_change_jobs WHERE "+ExactFilePackageScope;
             removed=cmd.ExecuteNonQuery();
-            DeleteAutomaticDirectoryInventory(db,tx,rootId,directory);
+            foreach(var inventory in inventories)DeleteAutomaticDirectoryInventory(db,tx,rootId,inventory);
         }
         cmd.CommandText="DELETE FROM automatic_file_package_progress WHERE monitored_folder_id=$root AND directory=$dir AND NOT EXISTS(SELECT 1 FROM automatic_change_jobs WHERE "+ExactFilePackageScope+")";
         cmd.ExecuteNonQuery();

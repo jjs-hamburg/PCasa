@@ -1352,6 +1352,21 @@ internal static class FolderAddFlow
                     $"Foreign-folder scan moved the current gallery focus: " +
                     $"Before={stableAnchor}, After={liveSurface.CaptureImageAnchor(liveScroller.VerticalOffset)}, " +
                     $"Offset={liveScroller.VerticalOffset:F2}, Expected={beforeCommitOffset:F2}");
+            // Wait past the existing 750ms scanner coalescing interval.
+            // Not just the anchor but the foreign index itself must stay
+            // unchanged until its own edge or explicit user navigation.
+            var foreignId=new ImageCatalogRepository(db).GetImageId(foreignPhoto)!.Value;
+            var observeUntil=DateTime.UtcNow.AddMilliseconds(1200);
+            while(DateTime.UtcNow<observeUntil)
+            {
+                window.Dispatcher.Invoke(()=>{},DispatcherPriority.ContextIdle);
+                Thread.Sleep(20);
+                if(((IReadOnlyList<PCasa.App.Models.BrowseThumbnailIndexEntry>)liveIndexField.GetValue(window)!)
+                    .Any(entry=>entry.ImageId==foreignId))
+                    throw new Exception("A foreign folder was published while another folder's edge was visible.");
+                if(liveSurface.CaptureImageAnchor(liveScroller.VerticalOffset)!=stableAnchor)
+                    throw new Exception("A deferred foreign scanner publication moved the viewport.");
+            }
             Console.WriteLine("PASS: Foreign-folder scan preserves the current folder anchor.");
 
             // Grow the middle folder beyond a viewport to test the REAL

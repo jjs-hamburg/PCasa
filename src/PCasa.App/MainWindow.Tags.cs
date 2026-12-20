@@ -182,14 +182,15 @@ public partial class MainWindow
     // The count-only consumer uses exactly the normal filter pipeline, but
     // projects only changed folders and never mutates the visible gallery.
     private async Task<bool> ApplyTagFilterCoreAsync(bool scrollToTop,CancellationToken cancellationToken,
-        bool preserveFaceAnchor,double? fixedReviewOffset,LiveGalleryCountRequest? countOnly)
+        bool preserveFaceAnchor,double? fixedReviewOffset,LiveGalleryCountRequest? countOnly,
+        ScanFolderPublication? scan=null)
     {
         if (_browsePageCache is null||_faceCorrectionDepth>0) return false;
         if(countOnly is not null && (countOnly.FilterVersion!=_tagSearchVersion ||
             !ReferenceEquals(countOnly.Baseline,_displayedBrowseIndex) ||
             _filterNavigationPublications>0 || _switchingWorkspaceMode ||
             !string.Equals(TagSearchBox.Text.Trim(),_lastAppliedTagQuery,StringComparison.Ordinal)))return false;
-        var version = countOnly?.FilterVersion ?? ++_tagSearchVersion;
+        var version = countOnly?.FilterVersion ?? (scan is null?++_tagSearchVersion:_tagSearchVersion);
         if(countOnly is null)Volatile.Write(ref _observedFaceFilterPeople,_personFilterIds.ToArray());
         var query = TagSearchBox.Text.Trim();
         var manualReview=_manualFaceReviewImages;
@@ -277,9 +278,9 @@ public partial class MainWindow
         // Filtering, inversion and equality comparison are pure projection
         // work over immutable catalog data, not Dispatcher work.
         var publishedIndex=_browseIndex;
-        var indexSnapshot=countOnly?.Entries??publishedIndex;
+        var indexSnapshot=countOnly?.Entries??scan?.Index??publishedIndex;
         var oldProjection=_displayedBrowseIndex;
-        var folderSnapshot=countOnly?.Folders??_photoFolders;
+        var folderSnapshot=countOnly?.Folders??scan?.Folders??_photoFolders;
         var withinTree=_searchWithinTree;
         var onlyCurrentFolder=_searchCurrentFolderOnly;
         var rootPath=_searchRootPath;
@@ -361,6 +362,23 @@ public partial class MainWindow
         var desired=computed.desired;
         if(countOnly is not null)
             return await PublishLiveGalleryCountsAsync(countOnly,desired,cancellationToken);
+        // Keep the scanner snapshot private through all asynchronous
+        // filtering. Recheck the changed folder's own edge on Dispatcher
+        // immediately before publishing either the index or the surface.
+        var liveEdge=scan is null?null:CurrentGalleryLiveEdge(scan.FolderId);
+        if(scan is not null)
+        {
+            if(scan.NavigationVersion!=_explicitGalleryNavigationVersion||
+               DeferScanGalleryPublication(scan.FolderId)||liveEdge is null||
+               scan.Sort!=CurrentGallerySort||
+               !ReferenceEquals(scan.Baseline,publishedIndex))return false;
+            _browseRefreshRequests.Invalidate();
+            _browseIndex=scan.Index;_photoFolders=scan.Folders;
+            _publishedGallerySort=scan.Sort;
+            RebuildDragPublishedIndex();
+            _dragPublishedFolders=scan.Folders.ToDictionary(folder=>folder.Id,folder=>folder.LocalPath);
+            _dragSelectionPathCache.Clear();
+        }
         // Rebase the lightweight count projection if a normal filter or
         // actual gallery index was republished while imports were deferred.
         RequestLiveGalleryCountRefresh();
@@ -449,8 +467,16 @@ public partial class MainWindow
         else if(faceAnchor is { } anchor &&
             BrowseSurface.GetImageAnchorOffset(anchor.ImageId,anchor.RelativeY) is double top)
             BrowseScrollViewer.ScrollToVerticalOffset(Math.Clamp(top,0,BrowseScrollViewer.ScrollableHeight));
-        BrowseSurface.SetViewport(BrowseScrollViewer.VerticalOffset,
-            Math.Max(1, BrowseScrollViewer.ViewportHeight));
+        if(scan is not null&&liveEdge is { } edge&&
+           scan.NavigationVersion==_explicitGalleryNavigationVersion)
+        {
+            _pendingGalleryAnchor=null;_restoringGalleryLayoutAnchor=false;_galleryLayoutRestoreRevision++;
+            FollowGalleryFolderEdge(scan.FolderId,edge.AtStart,
+                edge.AtStart?edge.StartScreenY:edge.EndScreenY);
+        }
+        else
+            BrowseSurface.SetViewport(BrowseScrollViewer.VerticalOffset,
+                Math.Max(1, BrowseScrollViewer.ViewportHeight));
         return true;
         }
         finally{if(explicitFilterNavigation)_filterNavigationPublications--;}

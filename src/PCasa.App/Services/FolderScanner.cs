@@ -40,6 +40,7 @@ public sealed record ScanResult(
     // Number of files actually admitted to source processing, distinct from
     // directory entries compared using already supplied metadata.
     public int SourceProcessingCount { get; init; }
+    public IReadOnlySet<string> VerifiedDirectories {get;init;}=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 }
 
 public sealed class FolderScanner
@@ -1235,7 +1236,8 @@ public sealed class FolderScanner
             $"Unchanged={unchanged}; Added={added}; Changed={changed}; Removed={removed}; MetadataUpdated={metadataUpdated}; Failed={failed}");
         return new ScanResult(imageFilesSeen, updated, unchanged, failed, removed, metadataUpdated)
         {
-            SourceProcessingCount = sourceProcessingCount
+            SourceProcessingCount = sourceProcessingCount,
+            VerifiedDirectories=verifiedDirectories
         };
 
         void ReportProgress(string? currentFile, bool force = false,

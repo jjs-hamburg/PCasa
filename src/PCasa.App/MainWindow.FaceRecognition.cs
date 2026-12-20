@@ -359,6 +359,9 @@ public partial class MainWindow
     {
         _faceMatchingRequested=false;
         _faceMatchingCancellation?.Cancel();
+        // Canceling the token does not retire an idle item that has not
+        // been dispatched. It must not wait behind the import/analysis lane.
+        _scheduler.CancelPending(FaceRegrouping.FollowUpKey,SchedulerWorkKind.Catalog);
         if(_faceMatchingTask is { } task)await task;
     }
 

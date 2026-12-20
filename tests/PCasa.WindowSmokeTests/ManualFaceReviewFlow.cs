@@ -60,6 +60,54 @@ internal static class ManualFaceReviewFlow
         var blocked=type.GetProperty("FaceFileOperationsBlocked",flags)!;
         var surface=(BrowseGallerySurface)main.FindName("BrowseSurface")!;
         var scheduler=(PCasaScheduler)type.GetField("_scheduler",flags)!.GetValue(main)!;
+        // Alpha.207: an idle follow-up queued behind an import must be
+        // retired immediately, not awaited until the catalog lane is free.
+        var stopMatching=type.GetMethod("StopFaceMatchingFollowUpAsync",flags)!;
+        var matchingTaskField=type.GetField("_faceMatchingTask",flags)!;
+        var matchingCancellationField=type.GetField("_faceMatchingCancellation",flags)!;
+        var openingField=type.GetField("_openingManualFaceReview",flags)!;
+        bool previousOpening=(bool)openingField.GetValue(main)!;
+        openingField.SetValue(main,true);
+        void WaitFor(Task task,string message)
+        {
+            var until=DateTime.UtcNow.AddSeconds(5);
+            while(!task.IsCompleted&&DateTime.UtcNow<until){Pump(main);Thread.Sleep(10);}
+            if(!task.IsCompleted)throw new Exception(message);
+            task.GetAwaiter().GetResult();
+        }
+        var started=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseImport=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task? blocker=null;
+        using(var cancelMatching=new CancellationTokenSource())
+        {
+            try
+            {
+                WaitFor((Task)stopMatching.Invoke(main,null)!,"Previous matching did not stop.");
+                blocker=scheduler.EnqueueAsync("test:207:import",SchedulerPriority.ManualAction,async token=>
+                {
+                    started.TrySetResult();
+                    await releaseImport.Task.WaitAsync(token);
+                },workKind:SchedulerWorkKind.Catalog);
+                WaitFor(started.Task,"Import fixture did not occupy the catalog lane.");
+                bool matchingRan=false;
+                var queued=scheduler.EnqueueAsync(FaceRegrouping.FollowUpKey,SchedulerPriority.Idle,token=>
+                { matchingRan=true;return Task.CompletedTask; },cancellationToken:cancelMatching.Token,
+                    workKind:SchedulerWorkKind.Catalog);
+                async Task ObserveMatching(){try{await queued;}catch(OperationCanceledException){}}
+                matchingCancellationField.SetValue(main,cancelMatching);
+                matchingTaskField.SetValue(main,ObserveMatching());
+                WaitFor((Task)stopMatching.Invoke(main,null)!,"Opening a face review waited behind the import.");
+                if(!queued.IsCanceled||matchingRan||blocker.IsCompleted)
+                    throw new Exception("Idle regrouping was not retired while the catalog lane remained busy.");
+            }
+            finally
+            {
+                matchingTaskField.SetValue(main,null);matchingCancellationField.SetValue(main,null);
+                openingField.SetValue(main,previousOpening);
+                releaseImport.TrySetResult();
+                if(blocker is not null)WaitFor(blocker,"Import fixture did not finish.");
+            }
+        }
         var transfer=type.GetMethod("TransferGalleryFilesAsync",flags)!;
         var core=type.GetMethod("TransferGalleryFilesCoreAsync",flags)!;
         var folder=Path.Combine(Path.GetTempPath(),"PCasa-FaceTransfer-"+Guid.NewGuid().ToString("N"));

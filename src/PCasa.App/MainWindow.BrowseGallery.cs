@@ -742,7 +742,13 @@ public partial class MainWindow
         bool fromScanner = false)
     {
         if (fromScanner && DeferScanGalleryPublication())
+        {
+            // Final scanner/cache callbacks carry no folder identity. They
+            // may request only the pending scoped publisher, never a global
+            // reload over some unrelated visible folder edge.
+            PublishDeferredScanGallery();
             return Task.CompletedTask;
+        }
         var owner = fromScanner ? null : _scheduler.CurrentPackageKey;
         Task completion;
         lock (_galleryRefreshGate)
@@ -923,6 +929,7 @@ public partial class MainWindow
 
         if (imageCount == 0 && countReadSerial == _liveFolderCountSerial)
         {
+            if(fromScanner&&DeferScanGalleryPublication())return;
             ResetLiveGalleryCounts();
             PublishPhotoFolderSnapshot(nextFolders, imageCount, countReadSerial);
             System.Threading.Volatile.Write(ref _galleryHasIndexedImages, 0);
@@ -1308,7 +1315,6 @@ public partial class MainWindow
     private async void CatalogPublicationTimer_Tick(object? sender, EventArgs e)
     {
         _catalogPublicationTimer?.Stop();
-        if (DeferScanGalleryPublication()) return;
         if (_catalogPublicationBusy)
         {
             _catalogPublicationTimer?.Start();
@@ -1318,12 +1324,19 @@ public partial class MainWindow
             ref _catalogPublicationPending, 0) == 0) return;
 
         _catalogPublicationBusy = true;
+        bool published=false;
         try
         {
             if (_browseInitialized && !_folderManagerOpen &&
                 !_folderRemovalPending && !Dispatcher.HasShutdownStarted)
-                await RefreshBrowseGalleryAsync(
-                    forceIndexReload: true, warmViewport: false, fromScanner: true);
+            {
+                if(!DeferScanGalleryPublication())
+                {
+                    await RefreshBrowseGalleryAsync(forceIndexReload:true,fromScanner:true);
+                    published=true;
+                }
+                else published=await PublishPendingScanFolderAsync();
+            }
         }
         catch (Exception ex)
         {
@@ -1335,6 +1348,9 @@ public partial class MainWindow
             if (System.Threading.Volatile.Read(ref _catalogPublicationPending) != 0 &&
                 !Dispatcher.HasShutdownStarted)
                 _catalogPublicationTimer?.Start();
+            else if(published&&PendingGalleryEdgeFolder() is not null&&
+                    ScanGalleryMayPublish)
+                ScheduleCatalogGalleryPublication();
         }
     }
 
@@ -1968,8 +1984,7 @@ public partial class MainWindow
             // Do not immediately start a full index refresh after a
             // successful cached click. It previously reflowed S:\\ folders
             // back to their OLD viewport and made the selection look dead.
-            // The existing live-edge publisher will reconcile scanner work
-            // when the user reaches an actual gallery edge.
+            PublishDeferredScanGallery();
             return;
         }
 
@@ -2033,6 +2048,70 @@ public partial class MainWindow
         return true;
     }
 
+    private sealed record ScanFolderPublication(long FolderId,long NavigationVersion,
+        IReadOnlyList<BrowseThumbnailIndexEntry> Baseline,IReadOnlyList<BrowseThumbnailIndexEntry> Index,
+        IReadOnlyList<PhotoFolderSummary> Folders,GallerySortOptions Sort);
+
+    private async Task<bool> PublishPendingScanFolderAsync()
+    {
+        if(_activeBrowseTier is not int tier||_browseCacheRepository is not { } repository)return false;
+        if(PendingGalleryEdgeFolder() is not long id||DeferScanGalleryPublication(id))return false;
+        _scanGalleryDirtyFolders.Remove(id);
+        bool applied=false;
+        var navigationVersion=_explicitGalleryNavigationVersion;
+        var baseline=_browseIndex;
+        try
+        {
+            var snapshot=await _galleryCatalogReader.ReadAsync(token=>
+                (Images:repository.GetGalleryProjectionForFolders(tier,new[]{id},token),
+                 Folder:_imageCatalog.GetPhotoFolderSummary(id)));
+            if(_shutdownStarted||_activeBrowseTier!=tier||navigationVersion!=_explicitGalleryNavigationVersion||
+               !ReferenceEquals(baseline,_browseIndex)||DeferScanGalleryPublication(id))return false;
+            var order=CaptureGalleryFolderOrder();
+            var sort=CurrentGallerySort;
+            // An external move can expose a destination before the old
+            // section is refreshed. Never duplicate the ID or mutate that
+            // other section as a side effect of this folder publication.
+            var incomingIds=snapshot.Images.Select(image=>image.ImageId).ToHashSet();
+            if(baseline.Any(image=>image.PhotoFolderId!=id&&incomingIds.Contains(image.ImageId)))return false;
+            var index=ReplaceFolderIndex(baseline,id,snapshot.Images,order,sort,_publishedGallerySort);
+            var folders=_photoFolders.Where(folder=>folder.Id!=id)
+                .Concat(snapshot.Folder is { } updatedFolder?new[]{updatedFolder}:Array.Empty<PhotoFolderSummary>())
+                .OrderBy(folder=>folder.CanonicalPath,StringComparer.OrdinalIgnoreCase).ToArray();
+            if(baseline.SequenceEqual(index)&&_photoFolders.SequenceEqual(folders))
+            {applied=true;return true;}
+            var stage=new ScanFolderPublication(id,navigationVersion,baseline,index,folders,sort);
+            applied=await ApplyTagFilterCoreAsync(false,default,false,null,null,stage);
+        }
+        catch(OperationCanceledException){}
+        catch(Exception ex){PCasaDiagnostics.Write("Gallery.ScopedScanPublication",ex);}
+        finally
+        {
+            if(!applied)_scanGalleryDirtyFolders.Add(id);
+            _scanGalleryPublicationDeferred=_scanGalleryDirtyFolders.Count>0;
+        }
+        return applied;
+    }
+
+    private static IReadOnlyList<BrowseThumbnailIndexEntry> ReplaceFolderIndex(
+        IReadOnlyList<BrowseThumbnailIndexEntry> baseline,long folderId,
+        IReadOnlyList<BrowseThumbnailIndexEntry> incoming,IReadOnlyDictionary<long,int> order,
+        GallerySortOptions options,GallerySortOptions publishedSort)
+    {
+        var retained=baseline.Where(image=>image.PhotoFolderId!=folderId).ToArray();
+        if(publishedSort!=options)retained=GalleryFolderOrdering.Order(retained,order,options).ToArray();
+        var added=GalleryFolderOrdering.Order(incoming,order,options);
+        if(added.Count==0)return retained;
+        var comparer=GalleryFolderOrdering.CreateComparer(order,options);
+        var insert=Array.BinarySearch(retained,added[0],comparer);
+        if(insert<0)insert=~insert;
+        var result=new BrowseThumbnailIndexEntry[retained.Length+added.Count];
+        Array.Copy(retained,0,result,0,insert);
+        for(int i=0;i<added.Count;i++)result[insert+i]=added[i];
+        Array.Copy(retained,insert,result,insert+added.Count,retained.Length-insert);
+        return result;
+    }
+
     private async Task<bool> PublishSelectedFolderIndexAsync(
         long photoFolderId, long navigationVersion)
     {
@@ -2068,23 +2147,8 @@ public partial class MainWindow
             var folder = snapshot.Folder;
             var order = CaptureGalleryFolderOrder();
             var options = CurrentGallerySort;
-            var comparer = GalleryFolderOrdering.CreateComparer(order, options);
-            var added = GalleryFolderOrdering.Order(snapshot.Images, order, options);
-            var retained = _browseIndex
-                .Where(image => image.PhotoFolderId != photoFolderId)
-                .ToArray();
-            if (_publishedGallerySort != options)
-                retained = GalleryFolderOrdering.Order(retained, order, options)
-                    .ToArray();
-            var insert = Array.BinarySearch(retained, added[0], comparer);
-            if (insert < 0) insert = ~insert;
-            var result = new BrowseThumbnailIndexEntry[
-                retained.Length + added.Count];
-            Array.Copy(retained, 0, result, 0, insert);
-            for (var i = 0; i < added.Count; i++)
-                result[insert + i] = added[i];
-            Array.Copy(retained, insert, result, insert + added.Count,
-                retained.Length - insert);
+            var result=ReplaceFolderIndex(_browseIndex,photoFolderId,snapshot.Images,
+                order,options,_publishedGallerySort);
 
             // Fence an older in-flight full-index projection. It must never
             // overwrite this explicit S: click with its stale folder set.

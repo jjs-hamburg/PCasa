@@ -139,12 +139,10 @@ public partial class MainWindow
         }, DispatcherPriority.ContextIdle);
     }
 
-    // The catalog can change indefinitely while the user is looking at
-    // the middle of the gallery. Never publish those changes just because
-    // scrolling stopped: that is exactly when the user needs a stable view.
-    // The already-published projection is the virtual view until the user
-    // deliberately navigates or follows a live list edge.
+    // The scanner's pending set holds folder identities, not a second gallery.
+    // Only the changed folder's own first/last row may admit publication.
     private bool _scanGalleryPublicationDeferred;
+    private readonly HashSet<long> _scanGalleryDirtyFolders=new();
 
     private (long FolderId, bool AtStart, bool AtEnd,
         double StartScreenY, double EndScreenY)? CurrentGalleryLiveEdge(
@@ -153,15 +151,13 @@ public partial class MainWindow
             BrowseScrollViewer.VerticalOffset,
             Math.Max(1, BrowseScrollViewer.ViewportHeight), photoFolderId);
 
-    private bool GalleryAtLiveEdge()
-        => !BrowseSurface.HasVisiblePhotoSections ||
-           CurrentGalleryLiveEdge() is not null;
+    private long? PendingGalleryEdgeFolder()=>BrowseSurface.GetLiveFolderEdgeForFolders(
+        BrowseScrollViewer.VerticalOffset,Math.Max(1,BrowseScrollViewer.ViewportHeight),
+        _scanGalleryDirtyFolders)?.FolderId;
 
-    // Following a folder edge must not jump to the beginning/end of the
-    // entire gallery (which could be tens of thousands of photos away).
-    // Retain the boundary's screen coordinate. A visible first row need
-    // not be at viewport Y=0, and a visible last row need not be at the
-    // bottom of the global gallery.
+    private bool GalleryAtLiveEdge()
+        => !BrowseSurface.HasVisiblePhotoSections || PendingGalleryEdgeFolder() is not null;
+
     private void FollowGalleryFolderEdge(long folderId, bool atStart,
         double previousBoundaryScreenY)
     {
@@ -178,34 +174,25 @@ public partial class MainWindow
 
     private void RegisterGalleryUserScroll()
     {
-        // The user's scroll/navigation invalidates stale automatic anchors.
         MarkExplicitGalleryNavigation();
-        // Only a live edge (or explicit folder/search navigation) publishes
-        // the accumulated scanner changes. An idle timer must NEVER do so.
-        if (GalleryAtLiveEdge())
-            PublishDeferredScanGallery();
+        PublishDeferredScanGallery();
     }
+
+    private bool ScanGalleryMayPublish=>!_manualReviewLayoutActive&&_manualFaceReviewImages is null&&
+        !_openingManualFaceReview&&!_closingManualFaceReview&&!_peopleWorkspace&&!_viewerOpen&&
+        !_switchingWorkspaceMode&&!_folderManagerOpen&&!_folderRemovalPending&&!_shutdownStarted&&
+        !PublishingFilterNavigation&&!_explicitGalleryFolderNavigationPending;
 
     private bool DeferScanGalleryPublication(long? changedFolderId = null)
     {
-        // A truly empty gallery must display the first JPEG immediately.
-        // The interior of an existing folder also has no live edge, but
-        // must remain frozen rather than being mistaken for an empty view.
-        if (!BrowseSurface.HasVisiblePhotoSections) return false;
-        var edge = CurrentGalleryLiveEdge(changedFolderId);
-        if (edge is { } visible && (visible.AtStart || visible.AtEnd))
+        // Only a genuinely empty initial gallery admits an unidentified
+        // full scanner refresh. An arbitrary visible edge must never admit
+        // a full-index publication.
+        if(ScanGalleryMayPublish&&(!BrowseSurface.HasVisiblePhotoSections&&_browseIndex.Count==0||
+           changedFolderId is long folder&&CurrentGalleryLiveEdge(folder) is not null))
             return false;
-        _scanGalleryPublicationDeferred = true;
+        _scanGalleryPublicationDeferred=true;
         return true;
-    }
-
-    private bool ShouldPublishFolderCopyGallery(string target)
-    {
-        if (!BrowseSurface.HasVisiblePhotoSections ||
-            BrowseSurface.ViewportIntersectsFolder(target))
-            return true;
-        _scanGalleryPublicationDeferred = true;
-        return false;
     }
 
     private void PublishDeferredScanGallery()
@@ -213,13 +200,8 @@ public partial class MainWindow
         if (!_scanGalleryPublicationDeferred || !_browseInitialized ||
             Dispatcher.HasShutdownStarted || _shutdownStarted)
             return;
-        _scanGalleryPublicationDeferred = false;
-        // The existing catalog refresh owns publication, sorting, filtering
-        // and page cache. No parallel UI list, no extra scheduler or replay.
-        System.Threading.Interlocked.Exchange(ref _catalogPublicationPending, 0);
-        _catalogPublicationTimer?.Stop();
-        _ = RefreshBrowseGalleryAsync(forceIndexReload: true,
-            warmViewport: false, fromScanner: true);
+        if(!ScanGalleryMayPublish||!GalleryAtLiveEdge())return;
+        ScheduleCatalogGalleryPublication();
     }
 
     private void MarkExplicitGalleryNavigation(long? folderId = null)

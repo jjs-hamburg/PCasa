@@ -1014,6 +1014,13 @@ public sealed class LocalDatabase
         }
         UpgradeInventoryAttributePolicy(connection);
         UpgradeAutomaticOrigins(connection);
+        EnsureColumn(connection,"automatic_change_jobs","package_directory","TEXT COLLATE NOCASE");
+        using(var packages=connection.CreateCommand())
+        {
+            packages.CommandText="CREATE INDEX IF NOT EXISTS idx_automatic_change_package ON automatic_change_jobs(monitored_folder_id,package_directory COLLATE NOCASE);";
+            packages.ExecuteNonQuery();
+        }
+        FolderRepository.RecoverWatcherTreeOwners(connection);
         // Only a fully completed initialization may publish this marker.
         // A changed schema cookie (including a future migration or an
         // externally altered schema) forces the ordinary idempotent path.
@@ -1027,7 +1034,7 @@ public sealed class LocalDatabase
     {
         using var cmd = connection.CreateCommand();
         cmd.CommandText = "PRAGMA schema_version;";
-        return "catalog-schema-ready-v28:" + Convert.ToInt64(cmd.ExecuteScalar());
+        return "catalog-schema-ready-v29:" + Convert.ToInt64(cmd.ExecuteScalar());
     }
 
     private static bool HasCurrentSchema(SqliteConnection connection)
@@ -1063,6 +1070,9 @@ public sealed class LocalDatabase
 
         cmd.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE (type='table' AND name IN ('gallery_projection','gallery_projection_tiers')) OR (type='view' AND name='gallery_projection_source');";
         if(Convert.ToInt32(cmd.ExecuteScalar())!=3)return false;
+
+        cmd.CommandText="SELECT EXISTS(SELECT 1 FROM pragma_table_info('automatic_change_jobs') WHERE name='package_directory') AND EXISTS(SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_automatic_change_package' AND tbl_name='automatic_change_jobs');";
+        if(Convert.ToInt32(cmd.ExecuteScalar())==0)return false;
 
         // These are the few non-schema invariants previously reseeded on
         // every launch. A restored/partially repaired catalog still gets

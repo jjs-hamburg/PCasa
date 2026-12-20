@@ -84,7 +84,12 @@ public partial class MainWindow
             if (!_browseInitialized || _shutdownStarted) return;
             foreach (var id in _incomingFolderCountIds.Keys)
                 if (_incomingFolderCountIds.TryRemove(id, out _))
+                {
                     _pendingFolderCountIds.Add(id);
+                    _scanGalleryDirtyFolders.Add(id);
+                    _scanGalleryPublicationDeferred=true;
+                }
+            PublishDeferredScanGallery();
             if (_pendingFolderCountIds.Count == 0) return;
             _folderCountRefreshTimer ??= CreateFolderCountRefreshTimer();
             if (!_folderCountRefreshTimer.IsEnabled)

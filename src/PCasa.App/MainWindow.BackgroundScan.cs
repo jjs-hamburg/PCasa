@@ -961,7 +961,11 @@ public partial class MainWindow
             // A non-interruptible SMB operation may continue briefly after
             // Stop was requested. Keep that live task visible until it
             // actually exits, rather than recreating the empty-manager bug.
-            if ((stopping && !current) || !keys.Add(key)) return;
+            if (stopping && !current) return;
+            if(key!=_backgroundLiveTaskKey&&task.Kind==BackgroundFolderChangeKind.ScanFilePackage&&
+               task.FileKeys is {Count:>0} members&&_backgroundPending.Any(pair=>pair.Key!=key&&
+                pair.Value.FileKeys is { } owner&&members.IsSubsetOf(owner)))return;
+            if(!keys.Add(key))return;
             var path = task.Kind == BackgroundFolderChangeKind.ScanFile
                 ? Path.GetDirectoryName(task.Path) ?? task.Path : task.Path;
             var paused = _scheduler.IsExternalTaskPaused(key);
@@ -1387,10 +1391,11 @@ public partial class MainWindow
                         return;
                     }
                 }
+                var activePackageKey=_backgroundLiveTaskKey;
                 persisted=await ReadOrAcceptAutomaticAsync(()=>
                     Volatile.Read(ref _backgroundMonitorClosing)?null:
                     oldReceipt is null
-                        ?_folderRepository.TryAcceptWatcherChange(key,change with {Path=normalized})
+                        ?_folderRepository.TryAcceptWatcherChange(key,change with {Path=normalized},activePackageKey)
                         :_folderRepository.GetPendingAutomaticChange(key));
             }
             catch(Exception ex)
@@ -1433,7 +1438,8 @@ public partial class MainWindow
             interruptedCursor?.Dispose();
             var directory=FolderRepository.FilePackageDirectory(change with { Path=normalized });
             var packageKey=FolderRepository.FilePackageKey(change.MonitoredFolderId,directory);
-            if(_backgroundPending.TryGetValue(packageKey,out var package)&&package.FileKeys is not null)
+            if(change.Kind!=BackgroundFolderChangeKind.ScanDirectory&&
+               _backgroundPending.TryGetValue(packageKey,out var package)&&package.FileKeys is not null)
             {
                 _filePackageReadVersions.Remove(packageKey);
                 package.FileKeys.Add(persisted!.Key);
@@ -1539,9 +1545,25 @@ public partial class MainWindow
             // Do not write to SQLite just to publish an empty package.
             return;
         }
+        var memberKeys=saved.Files.Select(f=>f.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        // A child snapshot may have started before ownership changed, even
+        // if its old UI row has not yet been published.
+        foreach(var old in saved.Files.Select(f=>FolderRepository.FilePackageKey(rootId,
+            FolderRepository.FilePackageDirectory(f.Change with {PackageDirectory=null})))
+            .Distinct(StringComparer.OrdinalIgnoreCase))
+            if(!string.Equals(old,key,StringComparison.OrdinalIgnoreCase))_filePackageReadVersions.Remove(old);
+        // Out-of-order child notices have been adopted by this recursive
+        // owner. Remove only fully covered obsolete presentation rows.
+        foreach(var old in _backgroundPending.Where(pair=>pair.Key!=key&&
+            pair.Value.Kind==BackgroundFolderChangeKind.ScanFilePackage&&
+            pair.Value.MonitoredFolderId==rootId&&pair.Value.FileKeys is {Count:>0} child&&
+            child.IsSubsetOf(memberKeys)).Select(pair=>pair.Key).ToArray())
+        {
+            _backgroundPending.Remove(old);_filePackageReadVersions.Remove(old);_automaticRetry.Clear(old);
+        }
         _backgroundPending[key]=new PendingBackgroundScan(rootId,directory,BackgroundFolderChangeKind.ScanFilePackage,false,
             QueueOrder:saved.Order,FileCompleted:saved.Completed,
-            FileKeys:saved.Files.Select(f=>f.Key).ToHashSet(StringComparer.OrdinalIgnoreCase),
+            FileKeys:memberKeys,
             Origins:saved.Files.Aggregate(AutomaticChangeOrigin.None,(mask,file)=>mask|file.Change.EffectiveOrigins));
     }
 
@@ -1552,6 +1574,10 @@ public partial class MainWindow
         var source=await ReadOrAcceptAutomaticAsync(()=>_folderRepository.GetSourceState(folder.CanonicalPath));
         if(source is not {DesiredPresent:true}||_shutdownStarted||_backgroundMonitorClosing||
             _backgroundSuppressed.Contains(key)||_filePackagesBeingDiscarded.Contains(key))return false;
+        // A late parent discovery can have adopted every receipt of a
+        // previously staged child. Do not admit an empty scheduler task.
+        if((await ReadOrAcceptAutomaticAsync(()=>_folderRepository.ReadFilePackage(folder.Id,request.Path))).Files.Count==0)
+            return false;
         var generation=source.Value.Generation;
         bool changed=false,unavailable=false,failed=false;
         using var cancel=CancellationTokenSource.CreateLinkedTokenSource(_backgroundLifetime!.Token);
@@ -1578,6 +1604,7 @@ public partial class MainWindow
                 // Handle real changes before historical repair members.
                 foreach(var group in saved.Files.GroupBy(f=>f.Change.Path,StringComparer.OrdinalIgnoreCase)
                     .OrderBy(g=>g.Any(f=>f.Change.Kind==BackgroundFolderChangeKind.ScanDirectory)?0:1)
+                    .ThenBy(g=>g.Any(f=>f.Change.Kind==BackgroundFolderChangeKind.ScanDirectory)?g.Key.Length:0)
                     .ThenBy(g=>AutomaticChangeAdmission.IsMaintenanceOnly(
                         g.Aggregate(AutomaticChangeOrigin.None,(mask,f)=>mask|f.Change.EffectiveOrigins))?1:0))
                 {
@@ -1611,7 +1638,8 @@ public partial class MainWindow
                             }
                             else
                             {
-                                var before=_folderRepository.CataloguedPackagePaths(folder.Id,request.Path);
+                                var recursive=directoryReceipt.Change.Recursive;
+                                var before=_folderRepository.CataloguedPackagePaths(folder.Id,path,recursive);
                                 // Retain every existing-file, repair and deletion receipt.
                                 // Only an actual first import can satisfy a captured
                                 // Created/Changed notice, never a later revision.
@@ -1620,16 +1648,24 @@ public partial class MainWindow
                                 var captured=saved.Files.Where(f=>f.Change.Kind==BackgroundFolderChangeKind.ScanFile&&
                                     (f.Change.EffectiveOrigins&(AutomaticChangeOrigin.WatcherCreated|AutomaticChangeOrigin.InventoryNew))!=0&&
                                     (f.Change.EffectiveOrigins&~discovery)==0&&
+                                    (recursive?FolderExclusionRules.IsAtOrBelow(f.Change.Path,path):
+                                        string.Equals(Path.GetDirectoryName(f.Change.Path),path,StringComparison.OrdinalIgnoreCase))&&
                                     !before.Contains(f.Change.Path)).ToArray();
+                                var coveredDirectories=recursive?saved.Files.Where(f=>
+                                    f.Key!=directoryReceipt.Key&&f.Change.Kind==BackgroundFolderChangeKind.ScanDirectory&&
+                                    (f.Change.EffectiveOrigins&~(AutomaticChangeOrigin.WatcherCreated|AutomaticChangeOrigin.WatcherRenamed))==0&&
+                                    FolderExclusionRules.IsAtOrBelow(f.Change.Path,path)).ToArray():Array.Empty<FolderRepository.AutomaticChangeJob>();
                                 var inventoryKey=$"background:inventory:{folder.Id}:{generation}:ScanDirectory:{directoryReceipt.Change.Recursive}:{path}";
                                 var result=_folderScanner.ScanDirectory(folder,path,directoryReceipt.Change.Recursive,
                                     cancellationToken:token,durableScanKey:inventoryKey,catalogOwnedProgress:true);
                                 changed|=result.CatalogChanged;
                                 failed|=result.Failed>0;
-                                if(result.Failed==0&&captured.Length>0)
+                                if(result.Failed==0)
                                 {
-                                    var after=_folderRepository.CataloguedPackagePaths(folder.Id,request.Path);
-                                    var covered=captured.Where(f=>after.Contains(f.Change.Path)).ToArray();
+                                    var after=captured.Length>0?_folderRepository.CataloguedPackagePaths(folder.Id,path,recursive):null;
+                                    var covered=captured.Where(f=>after?.Contains(f.Change.Path)==true)
+                                        .Concat(coveredDirectories.Where(f=>result.VerifiedDirectories.Contains(
+                                            FolderExclusionRules.Normalize(f.Change.Path)))).ToArray();
                                     done+=_folderRepository.CompleteFilePackageMembers(folder.Id,request.Path,covered);
                                 }
                             }

@@ -33,6 +33,8 @@ public sealed record BackgroundFolderChange(
     bool ForceExifRefresh = false)
 {
     public string? DiagnosticReason {get;init;}
+    // Persisted recursive watcher package owner; null retains exact-directory scope.
+    public string? PackageDirectory {get;init;}
     public AutomaticChangeOrigin Origins {get;init;}
     public AutomaticChangeOrigin EffectiveOrigins
     {
