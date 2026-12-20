@@ -146,6 +146,8 @@ public partial class MainWindow
                 }
                 _liveGalleryDirtyFolders.UnionWith(ids);
                 ApplyLiveFolderCounts(result.Folders, result.Total);
+                // The count snapshot establishes whether a dirty ID is a new section.
+                PublishDeferredScanGallery();
             }
             await RefreshLiveGalleryInformationAsync(ids);
         }

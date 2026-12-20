@@ -178,6 +178,12 @@ internal static class FolderAddFlow
             }
             finally { taskManager.Close(); }
 
+            var initialIndexField=typeof(PCasa.App.MainWindow).GetField("_browseIndex",
+                BindingFlags.NonPublic|BindingFlags.Instance)!;
+            var firstPublishedEntries=((IReadOnlyList<PCasa.App.Models.BrowseThumbnailIndexEntry>)
+                initialIndexField.GetValue(window)!).Where(entry=>entry.PhotoFolderId==firstFolder.Id).ToArray();
+            if(firstPublishedEntries.Length!=1)
+                throw new Exception("Initial folder must contain exactly one published image before new section insertion.");
             releaseDelayedPhoto.Set();
             blockedFile.GetAwaiter().GetResult();
             Until(window, () =>
@@ -189,7 +195,11 @@ internal static class FolderAddFlow
             Until(window, () => surface.GetFolderOffset(later.Id).HasValue &&
                     (initialTreeRoot.Header as string)?.Contains("(2)") == true,
                 "Completed scan did not expose its second JPEG and updated folder count.");
-            Console.WriteLine("PASS: Full catalog/gallery and parent count complete without background monitoring.");
+            if(!firstPublishedEntries.SequenceEqual(
+                ((IReadOnlyList<PCasa.App.Models.BrowseThumbnailIndexEntry>)initialIndexField.GetValue(window)!)
+                .Where(entry=>entry.PhotoFolderId==firstFolder.Id)))
+                throw new Exception("New folder insertion replaced entries of the existing folder.");
+            Console.WriteLine("PASS: Full catalog/gallery and parent count complete without background monitoring; existing folder entries preserved.");
 
             // Alpha.59: the tree is its OWN persistent WPF instance. A
             // populated catalog must never be rebuilt, expanded or scrolled

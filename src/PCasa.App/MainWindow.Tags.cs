@@ -366,10 +366,12 @@ public partial class MainWindow
         // filtering. Recheck the changed folder's own edge on Dispatcher
         // immediately before publishing either the index or the surface.
         var liveEdge=scan is null?null:CurrentGalleryLiveEdge(scan.FolderId);
+        var insertedFolderAnchor=scan is not null&&liveEdge is null
+            ? CaptureGalleryAnchor():null;
         if(scan is not null)
         {
             if(scan.NavigationVersion!=_explicitGalleryNavigationVersion||
-               DeferScanGalleryPublication(scan.FolderId)||liveEdge is null||
+               DeferScanGalleryPublication(scan.FolderId)||
                scan.Sort!=CurrentGallerySort||
                !ReferenceEquals(scan.Baseline,publishedIndex))return false;
             _browseRefreshRequests.Invalidate();
@@ -475,8 +477,20 @@ public partial class MainWindow
                 edge.AtStart?edge.StartScreenY:edge.EndScreenY);
         }
         else
+        {
+            // New sections can be inserted before the current viewport.
+            // Keep the existing image stationary instead of following the
+            // unrelated new section or restoring a stale queued anchor.
+            if(scan is not null)
+            {
+                _pendingGalleryAnchor=null;_restoringGalleryLayoutAnchor=false;_galleryLayoutRestoreRevision++;
+                if(insertedFolderAnchor is { } insertedAnchor&&
+                   BrowseSurface.GetImageAnchorOffset(insertedAnchor.ImageId,insertedAnchor.RelativeY) is double insertedTop)
+                    BrowseScrollViewer.ScrollToVerticalOffset(Math.Clamp(insertedTop,0,BrowseScrollViewer.ScrollableHeight));
+            }
             BrowseSurface.SetViewport(BrowseScrollViewer.VerticalOffset,
                 Math.Max(1, BrowseScrollViewer.ViewportHeight));
+        }
         return true;
         }
         finally{if(explicitFilterNavigation)_filterNavigationPublications--;}

@@ -151,12 +151,24 @@ public partial class MainWindow
             BrowseScrollViewer.VerticalOffset,
             Math.Max(1, BrowseScrollViewer.ViewportHeight), photoFolderId);
 
-    private long? PendingGalleryEdgeFolder()=>BrowseSurface.GetLiveFolderEdgeForFolders(
-        BrowseScrollViewer.VerticalOffset,Math.Max(1,BrowseScrollViewer.ViewportHeight),
-        _scanGalleryDirtyFolders)?.FolderId;
+    // A folder's first publication has no existing rows or edge. It is
+    // an insertion, not a refresh of any already published folder.
+    private bool IsNewScanGalleryFolder(long id)
+        => _liveFolderCountSummaries.TryGetValue(id,out var summary)&&summary is { ImageCount: > 0 }&&
+           !_photoFolders.Any(folder=>folder.Id==id);
+
+    private long? PendingScanGalleryFolder()
+    {
+        if(BrowseSurface.GetLiveFolderEdgeForFolders(
+            BrowseScrollViewer.VerticalOffset,Math.Max(1,BrowseScrollViewer.ViewportHeight),
+            _scanGalleryDirtyFolders) is { } edge)return edge.FolderId;
+        foreach(var id in _scanGalleryDirtyFolders)
+            if(IsNewScanGalleryFolder(id))return id;
+        return null;
+    }
 
     private bool GalleryAtLiveEdge()
-        => !BrowseSurface.HasVisiblePhotoSections || PendingGalleryEdgeFolder() is not null;
+        => !BrowseSurface.HasVisiblePhotoSections || PendingScanGalleryFolder() is not null;
 
     private void FollowGalleryFolderEdge(long folderId, bool atStart,
         double previousBoundaryScreenY)
@@ -189,7 +201,7 @@ public partial class MainWindow
         // full scanner refresh. An arbitrary visible edge must never admit
         // a full-index publication.
         if(ScanGalleryMayPublish&&(!BrowseSurface.HasVisiblePhotoSections&&_browseIndex.Count==0||
-           changedFolderId is long folder&&CurrentGalleryLiveEdge(folder) is not null))
+           changedFolderId is long folder&&(CurrentGalleryLiveEdge(folder) is not null||IsNewScanGalleryFolder(folder))))
             return false;
         _scanGalleryPublicationDeferred=true;
         return true;

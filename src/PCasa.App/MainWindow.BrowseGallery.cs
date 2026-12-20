@@ -1348,7 +1348,7 @@ public partial class MainWindow
             if (System.Threading.Volatile.Read(ref _catalogPublicationPending) != 0 &&
                 !Dispatcher.HasShutdownStarted)
                 _catalogPublicationTimer?.Start();
-            else if(published&&PendingGalleryEdgeFolder() is not null&&
+            else if(published&&PendingScanGalleryFolder() is not null&&
                     ScanGalleryMayPublish)
                 ScheduleCatalogGalleryPublication();
         }
@@ -2055,7 +2055,7 @@ public partial class MainWindow
     private async Task<bool> PublishPendingScanFolderAsync()
     {
         if(_activeBrowseTier is not int tier||_browseCacheRepository is not { } repository)return false;
-        if(PendingGalleryEdgeFolder() is not long id||DeferScanGalleryPublication(id))return false;
+        if(PendingScanGalleryFolder() is not long id||DeferScanGalleryPublication(id))return false;
         _scanGalleryDirtyFolders.Remove(id);
         bool applied=false;
         var navigationVersion=_explicitGalleryNavigationVersion;
