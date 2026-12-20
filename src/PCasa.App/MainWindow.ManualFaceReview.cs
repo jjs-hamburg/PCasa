@@ -209,9 +209,12 @@ public partial class MainWindow
     private void MergeManualFaceReviewResults(ManualFaceReviewRow[] incoming)
     {
         var latest=incoming.Where(r=>!_manualReviewDone.Contains(r.Face.Id)).ToDictionary(r=>r.Face.Id);
-        var merged=_manualFaceRows.Where(r=>!_manualReviewDone.Contains(r.Face.Id))
-            .Select(r=>latest.Remove(r.Face.Id,out var update)?update:r)
-            .Concat(latest.Values).ToArray();
+        // Finish consuming existing IDs before enumerating the remaining
+        // dictionary values. Concat may otherwise size its array before
+        // Select removes entries from the dictionary.
+        var retained=_manualFaceRows.Where(r=>!_manualReviewDone.Contains(r.Face.Id))
+            .Select(r=>latest.Remove(r.Face.Id,out var update)?update:r).ToArray();
+        var merged=retained.Concat(latest.Values).ToArray();
         if(!_manualFaceRows.Select(r=>(r.Face,r.Name,r.Ignored,r.Correction))
             .SequenceEqual(merged.Select(r=>(r.Face,r.Name,r.Ignored,r.Correction))))
             PublishManualFaceRows(merged);
