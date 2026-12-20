@@ -1390,5 +1390,9 @@
   "Datenbanksicherung": "Database backup",
   "Der Zielname ist bereits vorhanden: ": "The destination name already exists: ",
   "Ordner ist nicht verfügbar.": "Folder is unavailable.",
-  "Alles auswählen": "Select all"
+  "Alles auswählen": "Select all",
+  "Gruppen zusammenführen": "Merge groups",
+  "Quellgruppe": "Source group",
+  "Zielgruppe": "Target group",
+  "Welchen Namen soll die zusammengeführte Gruppe behalten?\n\nQuellgruppe: {0}\nZielgruppe: {1}": "Which name should the merged group keep?\n\nSource group: {0}\nTarget group: {1}"
 }
