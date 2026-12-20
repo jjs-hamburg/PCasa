@@ -1333,52 +1333,6 @@ internal static class FolderAddFlow
                 throw new Exception("Live scan moved the visible start boundary of its own folder.");
             Console.WriteLine("PASS: Real scan publishes new JPG at non-global folder start.");
 
-            // Finish the previous scan's queued WPF layout/anchor restoration
-            // before taking an independent baseline for a foreign-folder scan.
-            Until(window, () => liveSurface.GetLiveFolderEdge(
-                    liveScroller.VerticalOffset, liveScroller.ViewportHeight, later.Id)
-                    is { AtStart: true },
-                "First live JPEG did not leave its folder start visible.");
-            window.Dispatcher.Invoke(() => { }, DispatcherPriority.ContextIdle);
-            // A committed photo in a DIFFERENT folder must not make this
-            // folder move, even if the foreign photo sorts before/after it.
-            var foreignPhoto = Path.Combine(afterRestart, "000-foreign-no-jump.jpg");
-            var stableAnchor = liveSurface.CaptureImageAnchor(
-                liveScroller.VerticalOffset);
-            WriteJpeg(foreignPhoto);
-            var foreignScan = Task.Run(() => liveScanner.ScanFile(liveEndRoot, foreignPhoto));
-            Until(window, () => foreignScan.IsCompleted,
-                "Real foreign-folder scanner could not commit a JPEG.");
-            foreignScan.GetAwaiter().GetResult();
-            // Pump the real WPF dispatcher rather than just testing the event
-            // dispatch (a previous regression test made precisely that error).
-            Until(window, () => new ImageCatalogRepository(db).GetImageId(
-                    foreignPhoto) is long,
-                "Foreign photo did not enter the catalog.");
-            if (liveSurface.CaptureImageAnchor(liveScroller.VerticalOffset)
-                    != stableAnchor ||
-                Math.Abs(liveScroller.VerticalOffset - beforeCommitOffset) > 3)
-                throw new Exception(
-                    $"Foreign-folder scan moved the current gallery focus: " +
-                    $"Before={stableAnchor}, After={liveSurface.CaptureImageAnchor(liveScroller.VerticalOffset)}, " +
-                    $"Offset={liveScroller.VerticalOffset:F2}, Expected={beforeCommitOffset:F2}");
-            // Wait past the existing 750ms scanner coalescing interval.
-            // Not just the anchor but the foreign index itself must stay
-            // unchanged until its own edge or explicit user navigation.
-            var foreignId=new ImageCatalogRepository(db).GetImageId(foreignPhoto)!.Value;
-            var observeUntil=DateTime.UtcNow.AddMilliseconds(1200);
-            while(DateTime.UtcNow<observeUntil)
-            {
-                window.Dispatcher.Invoke(()=>{},DispatcherPriority.ContextIdle);
-                Thread.Sleep(20);
-                if(((IReadOnlyList<PCasa.App.Models.BrowseThumbnailIndexEntry>)liveIndexField.GetValue(window)!)
-                    .Any(entry=>entry.ImageId==foreignId))
-                    throw new Exception("A foreign folder was published while another folder's edge was visible.");
-                if(liveSurface.CaptureImageAnchor(liveScroller.VerticalOffset)!=stableAnchor)
-                    throw new Exception("A deferred foreign scanner publication moved the viewport.");
-            }
-            Console.WriteLine("PASS: Foreign-folder scan preserves the current folder anchor.");
-
             // Grow the middle folder beyond a viewport to test the REAL
             // trailing boundary (not just a short section visible all at once).
             var moreMiddle = Enumerable.Range(0, 12).Select(i =>
@@ -1407,6 +1361,67 @@ internal static class FolderAddFlow
                 "Middle-folder live publications did not complete while its start remained visible.");
             window.Dispatcher.Invoke(() => { }, DispatcherPriority.ContextIdle);
             window.UpdateLayout();
+            // Finish the previous scan's queued WPF layout/anchor restoration
+            // before taking an independent baseline for a foreign-folder scan.
+            Until(window, () => liveSurface.GetLiveFolderEdge(
+                    liveScroller.VerticalOffset, liveScroller.ViewportHeight, later.Id)
+                    is { AtStart: true },
+                "First live JPEG did not leave its folder start visible.");
+            window.Dispatcher.Invoke(() => { }, DispatcherPriority.ContextIdle);
+            // The adjacent target must have NO visible first or last image
+            // row. Short sections can legitimately share one viewport.
+            var foreignFolderId=new ImageCatalogRepository(db).GetPhotoFolders()
+                .Single(folder=>SamePath(folder.LocalPath,afterRestart)).Id;
+            var foreignEdge=liveSurface.GetLiveFolderEdge(liveScroller.VerticalOffset,
+                liveScroller.ViewportHeight,foreignFolderId);
+            if(foreignEdge is not null)
+                throw new Exception($"Foreign-folder test geometry invalid: target edge is visible: {foreignEdge}; " +
+                    $"offset={liveScroller.VerticalOffset:F2}; viewport={liveScroller.ViewportHeight:F2}");
+            var foreignBaselineOffset=liveScroller.VerticalOffset;
+            Console.WriteLine($"TRACE: Foreign folder has no visible edge at offset={foreignBaselineOffset:F2}; " +
+                $"viewport={liveScroller.ViewportHeight:F2}; target top={liveSurface.GetFolderOffset(foreignFolderId):F2}.");
+            // A committed photo in a DIFFERENT folder must not make this
+            // folder move, even if the foreign photo sorts before/after it.
+            var foreignPhoto = Path.Combine(afterRestart, "000-foreign-no-jump.jpg");
+            var stableAnchor = liveSurface.CaptureImageAnchor(
+                liveScroller.VerticalOffset);
+            WriteJpeg(foreignPhoto);
+            var foreignScan = Task.Run(() => liveScanner.ScanFile(liveEndRoot, foreignPhoto));
+            Until(window, () => foreignScan.IsCompleted,
+                "Real foreign-folder scanner could not commit a JPEG.");
+            foreignScan.GetAwaiter().GetResult();
+            // Pump the real WPF dispatcher rather than just testing the event
+            // dispatch (a previous regression test made precisely that error).
+            Until(window, () => new ImageCatalogRepository(db).GetImageId(
+                    foreignPhoto) is long,
+                "Foreign photo did not enter the catalog.");
+            if (liveSurface.CaptureImageAnchor(liveScroller.VerticalOffset)
+                    != stableAnchor ||
+                Math.Abs(liveScroller.VerticalOffset - foreignBaselineOffset) > 3)
+                throw new Exception(
+                    $"Foreign-folder scan moved the current gallery focus: " +
+                    $"Before={stableAnchor}, After={liveSurface.CaptureImageAnchor(liveScroller.VerticalOffset)}, " +
+                    $"Offset={liveScroller.VerticalOffset:F2}, Expected={foreignBaselineOffset:F2}");
+            // Wait past the existing 750ms scanner coalescing interval.
+            // Not just the anchor but the foreign index itself must stay
+            // unchanged until its own edge or explicit user navigation.
+            var foreignId=new ImageCatalogRepository(db).GetImageId(foreignPhoto)!.Value;
+            var observeUntil=DateTime.UtcNow.AddMilliseconds(1200);
+            while(DateTime.UtcNow<observeUntil)
+            {
+                window.Dispatcher.Invoke(()=>{},DispatcherPriority.ContextIdle);
+                Thread.Sleep(20);
+                if(liveSurface.GetLiveFolderEdge(liveScroller.VerticalOffset,
+                    liveScroller.ViewportHeight,foreignFolderId) is not null)
+                    throw new Exception("Foreign target edge entered the viewport during the observation.");
+                if(((IReadOnlyList<PCasa.App.Models.BrowseThumbnailIndexEntry>)liveIndexField.GetValue(window)!)
+                    .Any(entry=>entry.ImageId==foreignId))
+                    throw new Exception("A foreign folder was published while another folder's edge was visible.");
+                if(liveSurface.CaptureImageAnchor(liveScroller.VerticalOffset)!=stableAnchor)
+                    throw new Exception("A deferred foreign scanner publication moved the viewport.");
+            }
+            Console.WriteLine("PASS: Foreign-folder scan preserves the current folder anchor.");
+
             var middleStartOffset = liveSurface.GetFolderOffset(later.Id)!.Value;
             var middleEndOffset = liveSurface.GetFolderTrailingOffset(
                 later.Id, liveScroller.ViewportHeight)!.Value;
