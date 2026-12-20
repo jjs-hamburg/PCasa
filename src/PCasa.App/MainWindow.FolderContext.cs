@@ -418,8 +418,8 @@ public partial class MainWindow
         if (_shutdownStarted || Dispatcher.HasShutdownStarted) return;
         _dragTargetValidity.Clear();
         long configurationMs=watch.ElapsedMilliseconds;
-        if (copiedTarget is null || ShouldPublishFolderCopyGallery(copiedTarget))
-            await RefreshBrowseGalleryAsync(forceIndexReload: true, warmViewport: false);
+        await RefreshBrowseGalleryAsync(forceIndexReload: true, warmViewport: false,
+            fromScanner: copiedTarget is not null);
         long galleryMs=watch.ElapsedMilliseconds-configurationMs;
         if (_shutdownStarted || Dispatcher.HasShutdownStarted) return;
         long treeStart=watch.ElapsedMilliseconds;
