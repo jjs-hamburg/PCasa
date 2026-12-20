@@ -458,6 +458,17 @@ internal static class FolderAddFlow
                     "Incremental scanner discovery reopened or lost a collapsed branch.");
 
             var firstWindow = window;
+            // Deterministically delay the real folder UI completion until
+            // AFTER its owner has closed. The actual durable creation above
+            // remains untouched; this fixture controls only its UI callback.
+            var lateCreateCompletion=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var lateCreateCancellation=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var finishCreate=typeof(PCasa.App.MainWindow).GetMethod("CompleteGallerySubfolderAsync",
+                BindingFlags.Instance|BindingFlags.NonPublic)!;
+            var lateCreateUi=(Task)finishCreate.Invoke(firstWindow,
+                [lateCreateCompletion.Task,newFolderPath,"test:late-folder-create-ui",true,true])!;
+            var canceledCreateUi=(Task)finishCreate.Invoke(firstWindow,
+                [lateCreateCancellation.Task,newFolderPath,"test:late-folder-create-cancel",true,true])!;
             Console.WriteLine("DIAG: Closing first WPF window for restart regression.");
             firstWindow.Close();
             Console.WriteLine("DIAG: First WPF window Close returned.");
@@ -465,6 +476,15 @@ internal static class FolderAddFlow
                 "The first window's asynchronous scheduler/ExifTool shutdown did not finish.");
             window = null;
             Console.WriteLine("DIAG: First WPF window fully closed.");
+            lateCreateCompletion.SetException(new IOException("Test fixture: delayed folder completion error."));
+            lateCreateCancellation.SetCanceled();
+            Until(firstWindow,()=>lateCreateUi.IsCompleted&&canceledCreateUi.IsCompleted,
+                "Late folder completions never retired after shutdown.");
+            lateCreateUi.GetAwaiter().GetResult();
+            canceledCreateUi.GetAwaiter().GetResult();
+            if(!Directory.Exists(newFolderPath)||!roots.GetCreatedDirectories().Any(path=>SamePath(path,newFolderPath)))
+                throw new Exception("Retired folder callback damaged the accepted directory.");
+            Console.WriteLine("PASS: Late folder completion retires without opening a dialog on the closed owner.");
 
             // Monitoring is mandatory (BackgroundScanSettings.Load ignores
             // the obsolete disabled preference). Create the missed photo only

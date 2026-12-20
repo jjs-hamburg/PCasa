@@ -680,7 +680,7 @@ public partial class MainWindow
         // the UI-owned job dictionary on a background thread.
         _ = Dispatcher.BeginInvoke(new Action(() =>
         {
-            if (!_visibleManualOperations.ContainsKey(status.Key)) return;
+            if (_shutdownStarted||Dispatcher.HasShutdownStarted||!_visibleManualOperations.ContainsKey(status.Key)) return;
             // Status notifications originate on worker threads. A queued
             // BeginInvoke callback may arrive after a newer Running/Queued
             // transition. Render the CURRENT scheduler snapshot, exactly as
@@ -734,6 +734,20 @@ public partial class MainWindow
     private void EndVisibleManualOperation(string key)
     {
         if (!_visibleManualOperations.Remove(key)) return;
+        if(_shutdownStarted||Dispatcher.HasShutdownStarted)
+        {
+            // Retire bookkeeping without acquiring or updating a presenter
+            // owned by a window which is closing (or already closed).
+            _visibleManualOrder.Remove(key);
+            _visibleTagSeries.Remove(key);
+            if(_visibleManualOperations.Count==0)
+            {
+                _scheduler.ProgressChanged-=VisibleManualProgressChanged;
+                _visibleManualActiveKey=null;
+                _visibleManualWindow=null;
+            }
+            return;
+        }
         if (IsTagSeriesKey(key) &&
             _visibleTagSeries.TryGetValue(key, out var last))
         {

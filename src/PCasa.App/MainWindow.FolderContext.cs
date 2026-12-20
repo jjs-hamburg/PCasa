@@ -32,7 +32,7 @@ public partial class MainWindow
 
     private async void FolderContext_CreateDirectory_Click(object sender, RoutedEventArgs e)
     {
-        if(RejectFaceFileOperation("CreateFolder"))return;
+        if(_shutdownStarted||Dispatcher.HasShutdownStarted||RejectFaceFileOperation("CreateFolder"))return;
         var selected = FoldersTree.SelectedItem as TreeViewItem;
         if (selected?.Tag is not FolderTreeTag tag) return;
         if (FolderTreeCopyService.IsStagingPath(tag.FullPath)) return;
@@ -54,7 +54,7 @@ public partial class MainWindow
         dialog.Content = panel;
         accept.Click += (_, _) => dialog.DialogResult = true;
         nameField.Loaded += (_, _) => { nameField.SelectAll(); nameField.Focus(); };
-        if (dialog.ShowDialog() != true) return;
+        if (dialog.ShowDialog() != true||_shutdownStarted||Dispatcher.HasShutdownStarted) return;
         var name = nameField.Text.Trim();
         if (string.IsNullOrWhiteSpace(name) || name is "." or ".." ||
             name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
@@ -88,16 +88,34 @@ public partial class MainWindow
         }
         StatusText.Text = UiLanguage.T("Ordner anlegen … ") + name;
         BeginVisibleManualOperation(key, UiLanguage.T("Ordner anlegen"), 1);
+        await CompleteGallerySubfolderAsync(CreateGallerySubfolderAsync(destination,key),
+            destination,key,monitored,pendingAdded);
+    }
+
+    private async Task CompleteGallerySubfolderAsync(Task completion,string destination,string key,bool monitored,bool pendingAdded)
+    {
         bool completed=false;
         try
         {
-            await CreateGallerySubfolderAsync(destination, key);
+            await completion;
+            // Durable recipe ownership remains with the scheduler. The UI
+            // continuation must not read or publish against a retired window.
+            if(_shutdownStarted||Dispatcher.HasShutdownStarted)return;
             if(await Task.Run(()=>DurablePackageJournal.OpenExisting(_database).CompletedPayload(key)) is null)return;
+            if(_shutdownStarted||Dispatcher.HasShutdownStarted)return;
             if(!monitored)PublishPhysicalCopyRoot(destination);
             completed=true;
         }
+        catch (OperationCanceledException) when (_shutdownStarted||Dispatcher.HasShutdownStarted)
+        {
+            // Shutdown parks accepted durable work for restart; no rollback.
+        }
         catch (Exception ex)
         {
+            PCasaDiagnostics.Write("FolderContext.Create", ex);
+            // A late worker failure is diagnostic information, not a reason
+            // to reopen an old window or undo its optimistic tree projection.
+            if(_shutdownStarted||Dispatcher.HasShutdownStarted)return;
             if (pendingAdded || !monitored)
             {
                 _createdEmptyFolderPaths.Remove(destination);
@@ -106,7 +124,6 @@ public partial class MainWindow
                 // reads on the dispatcher; rollback the optimistic node.
                 RefreshFolderTree(preserveGalleryAnchor: true);
             }
-            PCasaDiagnostics.Write("FolderContext.Create", ex);
             PcasaDialog.Show(this, ex.Message, UiLanguage.T("Ordner anlegen"),
                 MessageBoxButton.OK, MessageBoxImage.Error);
         }
