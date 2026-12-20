@@ -274,19 +274,19 @@ internal static class ManualFaceReviewFlow
                 type.GetMethod("CanConfirmManualRows",flags)!.Invoke(main,new object[]{new[]{rows[0]}}) is not false)
                 throw new Exception("New manual group must not inherit the rejected original name.");
             var mergeResults=type.GetMethod("MergeManualFaceReviewResults",flags)!;
-            var changed=new MainWindow.ManualFaceReviewRow(rows[0].Face with {PersonId=124},"Bob");
+            var changedRow=new MainWindow.ManualFaceReviewRow(rows[0].Face with {PersonId=124},"Bob");
             var newcomer=new MainWindow.ManualFaceReviewRow(new FacePersonOperations.Face(107,rows[0].Face.ImageId,122,
                 FaceAssignmentState.Automatic,.1,.1,.5,.5),"Anna");
             // Latest raw identity changed, one old row is temporarily absent,
             // and a lower-numbered person with the same name arrives.
-            mergeResults.Invoke(main,new object[]{new[]{changed,rows[1],newcomer}});
-            if(changed.DisplayGroupId!=manualGroup||rows[2].DisplayGroupId!=manualGroup||
-                changed.DisplayGroupName!="?"||newcomer.DisplayGroupId!=123||
+            mergeResults.Invoke(main,new object[]{new[]{changedRow,rows[1],newcomer}});
+            if(changedRow.DisplayGroupId!=manualGroup||rows[2].DisplayGroupId!=manualGroup||
+                changedRow.DisplayGroupName!="?"||newcomer.DisplayGroupId!=123||
                 list.Items.Count!=4||!list.Items.Contains(rows[2]))
                 throw new Exception("An incremental result moved or removed an existing review face.");
-            if(undoGroup.Invoke(main,null) is not true||changed.DisplayGroupId is not null||
+            if(undoGroup.Invoke(main,null) is not true||changedRow.DisplayGroupId is not null||
                 rows[2].DisplayGroupId is not null||newcomer.DisplayGroupId!=123||
-                undoGroup.Invoke(main,null) is not true||changed.DisplayGroupId!=123||
+                undoGroup.Invoke(main,null) is not true||changedRow.DisplayGroupId!=123||
                 rows[2].DisplayGroupId!=123||newcomer.DisplayGroupId!=123)
                 throw new Exception("Undo must affect only manual movement, not later recognition results.");
             publish.Invoke(main,new object[]{rows,false});
