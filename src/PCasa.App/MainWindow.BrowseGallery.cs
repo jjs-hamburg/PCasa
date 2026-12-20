@@ -12,6 +12,13 @@ namespace PCasa.App;
 
 public partial class MainWindow
 {
+    // A user-scoped face review can be empty until the first detection.
+    // Every gallery publisher must respect the current workspace, including
+    // callbacks that started before the review was opened.
+    private void UpdateEmptyCatalogPanel(bool empty)
+        =>EmptyPanel.Visibility=empty&&_manualFaceReviewImages is null&&!_viewerOpen&&!_peopleWorkspace&&
+            !EmptyFaceReview&&BrowseSurface.EmptyNavigationFolderId is null?Visibility.Visible:Visibility.Collapsed;
+
     private BrowseThumbnailProfileRepository? _browseProfileRepository;
     private BrowseCacheRepository? _browseCacheRepository;
     private BrowseCacheBuilder? _browseCacheBuilder;
@@ -605,7 +612,7 @@ public partial class MainWindow
             _ = RefreshPendingTagDotsAsync();
         _lastCatalogImageCount = imageCount;
         UpdateFolderImageTotal();
-        EmptyPanel.Visibility = !_viewerOpen && !_peopleWorkspace && imageCount == 0 ? Visibility.Visible : Visibility.Collapsed;
+        UpdateEmptyCatalogPanel(imageCount==0);
         // Publish the committed catalog BEFORE scheduling cache repair.
         // A P3/P4 missing-thumbnail rebuild can be held by a running NAS
         // scan indefinitely. Neither the folder tree nor the initial image
@@ -934,7 +941,7 @@ public partial class MainWindow
             EmptyPanelHeading.Text = UiLanguage.T("Noch keine Bilder im Katalog");
             EmptyPanelDescription.Visibility = Visibility.Collapsed;
             EmptyFolderManagerLink.Visibility = Visibility.Visible;
-            EmptyPanel.Visibility = _viewerOpen || _peopleWorkspace ? Visibility.Collapsed : Visibility.Visible;
+            UpdateEmptyCatalogPanel(true);
             PublishPassiveStatus(UiLanguage.T("0 Bilder"));
             RestorePendingGalleryAnchor();
             PublishStartupGalleryOnce();
@@ -1120,7 +1127,7 @@ public partial class MainWindow
 
         BrowseSurface.SetThumbnailWidth(_appearance.ThumbnailWidth);
         BrowseSurface.SetSelection(_manualFaceReviewImages is not null?ManualReviewPhotoHighlights():_selectedImageIds);
-        EmptyPanel.Visibility = !_viewerOpen && !_peopleWorkspace && !EmptyFaceReview && _displayedBrowseIndex.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        UpdateEmptyCatalogPanel(_displayedBrowseIndex.Count==0);
 
         await Dispatcher.InvokeAsync(
             () =>
@@ -1930,8 +1937,7 @@ public partial class MainWindow
             previous != photoFolderId)
         {
             BrowseSurface.SetEmptyNavigationFolder(null);
-            EmptyPanel.Visibility = !_viewerOpen && !_peopleWorkspace && !EmptyFaceReview && _displayedBrowseIndex.Count == 0
-                ? Visibility.Visible : Visibility.Collapsed;
+            UpdateEmptyCatalogPanel(_displayedBrowseIndex.Count==0);
         }
 
         // Clicking an already collapsed ancestor must not reopen it in
@@ -2015,8 +2021,7 @@ public partial class MainWindow
         // non-matching folder must not manufacture a full-height section,
         // hide matches elsewhere or trigger a new index read.
         BrowseSurface.SetEmptyNavigationFolder(null);
-        EmptyPanel.Visibility = !_viewerOpen && !_peopleWorkspace && !EmptyFaceReview && _displayedBrowseIndex.Count == 0
-            ? Visibility.Visible : Visibility.Collapsed;
+        UpdateEmptyCatalogPanel(_displayedBrowseIndex.Count==0);
         _activePhotoFolderId=photoFolderId;
         if(_explicitGalleryFolderTargetId==photoFolderId&&_explicitGalleryFolderNavigationPending)
         {

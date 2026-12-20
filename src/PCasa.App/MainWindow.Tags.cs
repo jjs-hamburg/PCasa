@@ -374,8 +374,7 @@ public partial class MainWindow
             ? Visibility.Visible : Visibility.Collapsed;
         if(preserveFaceAnchor&&!projectionChanged)
         {
-            EmptyPanel.Visibility=manualReview is null&&!_viewerOpen&&!_peopleWorkspace&&!EmptyFaceReview&&desired.Count==0&&BrowseSurface.EmptyNavigationFolderId is null
-                ?Visibility.Visible:Visibility.Collapsed;
+            UpdateEmptyCatalogPanel(manualReview is null&&desired.Count==0);
             // The same image IDs can be displayed in normal filtering and
             // face review. Refresh the visibility mask even in that case.
             UpdateGalleryFolderVisibility();
@@ -401,9 +400,7 @@ public partial class MainWindow
         BrowseSurface.SetSelection(manualReview is not null
             ? ManualReviewPhotoHighlights():_selectedImageIds);
         UpdateGalleryInformation();
-        EmptyPanel.Visibility = manualReview is null && !_viewerOpen && !_peopleWorkspace && !EmptyFaceReview && desired.Count == 0 &&
-            BrowseSurface.EmptyNavigationFolderId is null
-                ? Visibility.Visible : Visibility.Collapsed;
+        UpdateEmptyCatalogPanel(manualReview is null&&desired.Count==0);
         EmptyPanelHeading.Text = query.Length == 0 && !AttributeFilterActive && !DateFilterActive
             ? UiLanguage.T("Noch keine Bilder im Katalog") :
                 query.Length == 0 ? UiLanguage.T("Keine Bilder mit diesen Eigenschaften gefunden") :

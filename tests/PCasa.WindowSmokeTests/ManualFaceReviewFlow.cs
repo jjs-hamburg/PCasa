@@ -70,6 +70,10 @@ internal static class ManualFaceReviewFlow
         {
             scope.SetValue(main,new HashSet<long>(rows.Select(r=>r.Face.ImageId)));
             type.GetMethod("EnterManualFaceLayout",flags)!.Invoke(main,null);
+            var emptyPanel=(FrameworkElement)main.FindName("EmptyPanel")!;
+            type.GetMethod("UpdateEmptyCatalogPanel",flags)!.Invoke(main,new object[]{true});
+            if(emptyPanel.Visibility!=Visibility.Collapsed)
+                throw new Exception("Empty-catalog notice must stay hidden before the first recognized face.");
             toggle.IsChecked=true;
             if(grouping.GetValue(appearance) is not true)
                 throw new Exception("Grouping toggle did not persist its enabled state.");
@@ -239,7 +243,7 @@ internal static class ManualFaceReviewFlow
                 rows[0].Face.PersonId!=firstIdentity||rows[1].Face.PersonId!=otherIdentity||
                 rows[0].DisplayGroupName!=rows[0].Name||rows[1].Name!="Bob"||
                 type.GetMethod("CanConfirmManualRows",flags)!.Invoke(main,new object[]{new[]{rows[0],rows[1]}}) is not true||
-                !Equals(type.GetMethod("ManualFaceConfirmTarget",flags)!.Invoke(main,new object[]{rows[1],false}),firstIdentity))
+                !Equals(type.GetMethod("ManualFaceConfirmTarget",flags)!.Invoke(main,new object[]{rows[1]}),firstIdentity))
                 throw new Exception("Manual grouping must preserve proposals and original person identities.");
             if(moveGroup.Invoke(main,new object?[]{new[]{rows[1].Face.Id},null,false}) is not true||
                 rows[1].DisplayGroupId is not null)
@@ -258,9 +262,36 @@ internal static class ManualFaceReviewFlow
                 throw new Exception("Merging whole groups with the source name must be atomic and undoable.");
             if(mergeGroups.Invoke(main,new object[]{123L,124L,124L}) is not true||
                 rows.Any(r=>r.DisplayGroupId!=124||r.DisplayGroupName!="Bob")||
-                !Equals(type.GetMethod("ManualFaceConfirmTarget",flags)!.Invoke(main,new object[]{rows[0],false}),124L)||
+                !Equals(type.GetMethod("ManualFaceConfirmTarget",flags)!.Invoke(main,new object[]{rows[0]}),124L)||
                 undoGroup.Invoke(main,null) is not true||rows[0].DisplayGroupId!=123)
                 throw new Exception("Merging whole groups with the target name must preserve confirmation and undo.");
+            // Reproduce the reported failure: two rejected named suggestions
+            // from the SAME original group form a new unnamed group.
+            if(moveGroup.Invoke(main,new object?[]{new[]{rows[0].Face.Id,rows[2].Face.Id},null,false}) is not true||
+                moveGroup.Invoke(main,new object?[]{new[]{rows[0].Face.Id},rows[2],true}) is not true||
+                rows[0].DisplayGroupId is not long manualGroup||rows[2].DisplayGroupId!=manualGroup||
+                rows[0].DisplayGroupName!="?"||rows[2].DisplayGroupName!="?"||
+                type.GetMethod("CanConfirmManualRows",flags)!.Invoke(main,new object[]{new[]{rows[0]}}) is not false)
+                throw new Exception("New manual group must not inherit the rejected original name.");
+            var mergeResults=type.GetMethod("MergeManualFaceReviewResults",flags)!;
+            var changed=new MainWindow.ManualFaceReviewRow(rows[0].Face with {PersonId=124},"Bob");
+            var newcomer=new MainWindow.ManualFaceReviewRow(new FacePersonOperations.Face(107,rows[0].Face.ImageId,122,
+                FaceAssignmentState.Automatic,.1,.1,.5,.5),"Anna");
+            // Latest raw identity changed, one old row is temporarily absent,
+            // and a lower-numbered person with the same name arrives.
+            mergeResults.Invoke(main,new object[]{new[]{changed,rows[1],newcomer}});
+            if(changed.DisplayGroupId!=manualGroup||rows[2].DisplayGroupId!=manualGroup||
+                changed.DisplayGroupName!="?"||newcomer.DisplayGroupId!=123||
+                list.Items.Count!=4||!list.Items.Contains(rows[2]))
+                throw new Exception("An incremental result moved or removed an existing review face.");
+            if(undoGroup.Invoke(main,null) is not true||changed.DisplayGroupId is not null||
+                rows[2].DisplayGroupId is not null||newcomer.DisplayGroupId!=123||
+                undoGroup.Invoke(main,null) is not true||changed.DisplayGroupId!=123||
+                rows[2].DisplayGroupId!=123||newcomer.DisplayGroupId!=123)
+                throw new Exception("Undo must affect only manual movement, not later recognition results.");
+            publish.Invoke(main,new object[]{rows,false});
+            if(type.GetProperty("FaceMatchingMayRun",flags)!.GetValue(main) is not false)
+                throw new Exception("Idle regrouping must be fenced throughout a manual review.");
             toggle.IsChecked=false;Pump(main);
             if(list.Items.Cast<MainWindow.ManualFaceReviewRow>().Any(row=>row.Grouped)||
                 list.SelectedItems.Count!=3)
@@ -516,6 +547,11 @@ internal static class ManualFaceReviewFlow
                 var wrap=Descendants<FaceReviewWrapPanel>(list).Single();
                 var scroll=Descendants<ScrollViewer>(list).First();
                 bool Same(Brush brush,int i)=>brush is SolidColorBrush solid&&solid.Color==colors[i];
+                var cardFill=(SolidColorBrush)typeof(FaceReviewWrapPanel).GetMethod("GroupCardFill",BindingFlags.Static|BindingFlags.NonPublic)!
+                    .Invoke(null,new object[]{wrap.GroupHeaderBrush})!;
+                if(cardFill.Color.R>=colors[2].R||cardFill.Color.G>=colors[2].G||
+                   cardFill.Color.B>=colors[2].B||colors[2].R-cardFill.Color.R>10)
+                    throw new Exception("Face group card must be subtly darker without changing the shared palette.");
                 if(!Same(list.Background,0)||!Same(scroll.Background,0)||!Same(wrap.Background,0)||
                     !Same(wrap.GroupTextBrush,1)||!Same(wrap.GroupHeaderBrush,2)||!Same(wrap.GroupDividerBrush,3))
                     throw new Exception("Face viewport and group drawing must follow live PCasa palette replacements.");

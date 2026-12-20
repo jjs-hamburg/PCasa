@@ -28,10 +28,7 @@ public partial class MainWindow
     private readonly Dictionary<long,int> _manualPhotoOrder=new();
     private object? _manualPhotoOrderSource;
     private readonly List<long?> _manualGroupOrder=new();
-    private readonly Dictionary<long,long?> _manualGroupOverrides=new();
-    private readonly Dictionary<long,string> _manualGroupProposals=new();
-    private readonly Stack<Dictionary<long,long?>> _manualGroupingUndo=new();
-    private long _manualSyntheticGroup;
+    private ManualReviewGroups _manualGroups=new();
     private long[]? _manualDragFaces;
     private long? _manualDraggedGroup;
     private const string ManualFaceDragFormat="PCasa.ManualFaceReview";
@@ -76,7 +73,7 @@ public partial class MainWindow
         public bool Correction {get;}=correction;
         public bool CanConfirm=>!Ignored&&Face.PersonId.HasValue&&(Correction||Face.State==FaceAssignmentState.Automatic)&&Name!="?";
         public bool CanReject=>Correction&&!Ignored&&Face.PersonId.HasValue&&Name!="?";
-        public string Label=>Name;
+        public string Label=>DisplayGroupName;
         // Presentation only; face identity and action selection are unchanged.
         private bool _grouped;
         private long? _displayGroupId;
@@ -103,8 +100,121 @@ public partial class MainWindow
             }
         }
         public bool HasDisplayGroup=>Grouped&&DisplayGroupId.HasValue;
-        public string DisplayGroupName {get;set;}=name;
+        private string _displayGroupName=name;
+        public string DisplayGroupName
+        {
+            get=>_displayGroupName;
+            set
+            {
+                if(_displayGroupName==value)return;
+                _displayGroupName=value;
+                PropertyChanged?.Invoke(this,new PropertyChangedEventArgs(nameof(Label)));
+            }
+        }
         public long? DisplayGroupPersonId {get;set;}
+    }
+
+    // Review-local membership is assigned ONCE when an observation first
+    // arrives. Catalog suggestions are input for new faces only. Existing
+    // placement and proposal can change solely through a manual gesture.
+    private sealed class ManualReviewGroups
+    {
+        private readonly Dictionary<long,long?> _members=new();
+        private readonly Dictionary<(long Person,bool Named),long> _automatic=new();
+        private readonly Dictionary<long,(string Name,long Person)> _proposals=new();
+        private readonly HashSet<long> _established=new();
+        private readonly Stack<Dictionary<long,long?>> _undo=new();
+        private long _synthetic;
+
+        private static string NameKey(string name)=>name.Trim().Normalize(System.Text.NormalizationForm.FormC);
+
+        public long NewUnnamedGroup()
+        {
+            var id=--_synthetic;
+            _established.Add(id);
+            return id;
+        }
+
+        public void Reconcile(ManualFaceReviewRow[] rows)
+        {
+            var live=rows.Select(r=>r.Face.Id).ToHashSet();
+            foreach(var id in _members.Keys.Where(id=>!live.Contains(id)).ToArray())_members.Remove(id);
+            var named=_proposals.ToDictionary(p=>NameKey(p.Value.Name),p=>p.Key,StringComparer.OrdinalIgnoreCase);
+            var allocated=_automatic.Values.ToHashSet();
+            foreach(var row in rows)
+            {
+                if(_members.ContainsKey(row.Face.Id))continue;
+                if(row.Face.PersonId is not long person){_members.Add(row.Face.Id,null);continue;}
+                bool isNamed=row.Name!="?";
+                var key=(person,isNamed);
+                if(!_automatic.TryGetValue(key,out var group))
+                {
+                    if(isNamed&&named.TryGetValue(NameKey(row.Name),out var canonical))
+                        group=canonical;
+                    else
+                    {
+                        group=allocated.Contains(person)?--_synthetic:person;
+                        if(isNamed)
+                        {
+                            _proposals.Add(group,(row.Name,person));
+                            named.Add(NameKey(row.Name),group);
+                            _established.Add(group);
+                        }
+                    }
+                    _automatic.Add(key,group);allocated.Add(group);
+                }
+                _members.Add(row.Face.Id,group);
+            }
+            EstablishGroups();
+        }
+
+        private void EstablishGroups()
+        {
+            foreach(var group in _members.Values.Where(id=>id.HasValue).GroupBy(id=>id!.Value))
+                if(group.Count()>1)_established.Add(group.Key);
+        }
+
+        public (long? Id,string Name,long? Person) Placement(long face)
+        {
+            if(!_members.TryGetValue(face,out var membership)||membership is not long group||
+                !_established.Contains(group))return(null,"?",null);
+            return _proposals.TryGetValue(group,out var proposal)
+                ?(group,proposal.Name,proposal.Person):(group,"?",null);
+        }
+
+        public void Move(IEnumerable<long> faces,long? group)
+        {
+            var before=faces.Distinct().Where(_members.ContainsKey).ToDictionary(id=>id,id=>_members[id]);
+            if(before.Count==0)return;
+            _undo.Push(before);
+            foreach(var id in before.Keys)_members[id]=group;
+            EstablishGroups();
+        }
+
+        public bool Undo()
+        {
+            if(_undo.Count==0)return false;
+            foreach(var pair in _undo.Pop())
+                if(_members.ContainsKey(pair.Key))_members[pair.Key]=pair.Value;
+            EstablishGroups();
+            return true;
+        }
+
+        public void ClearUndo()=>_undo.Clear();
+    }
+
+    // Only explicit decisions/removal paths replace review membership.
+    // Background snapshots refresh observation tokens for optimistic writes
+    // and append new faces; omissions never silently remove a reviewed face.
+    private void MergeManualFaceReviewResults(ManualFaceReviewRow[] incoming)
+    {
+        var latest=incoming.Where(r=>!_manualReviewDone.Contains(r.Face.Id)).ToDictionary(r=>r.Face.Id);
+        var merged=_manualFaceRows.Where(r=>!_manualReviewDone.Contains(r.Face.Id))
+            .Select(r=>latest.Remove(r.Face.Id,out var update)?update:r)
+            .Concat(latest.Values).ToArray();
+        if(!_manualFaceRows.Select(r=>(r.Face,r.Name,r.Ignored,r.Correction))
+            .SequenceEqual(merged.Select(r=>(r.Face,r.Name,r.Ignored,r.Correction))))
+            PublishManualFaceRows(merged);
     }
 
     private void PublishManualFaceRows(ManualFaceReviewRow[] rows,bool resetSelection=false)
@@ -113,6 +223,7 @@ public partial class MainWindow
         var old=_manualFaceRows.ToDictionary(r=>r.Face.Id);
         _manualFaceRows=rows.Select(r=>old.TryGetValue(r.Face.Id,out var prior)&&
             prior.Face==r.Face&&prior.Name==r.Name&&prior.Ignored==r.Ignored&&prior.Correction==r.Correction?prior:r).ToArray();
+        _manualGroups.Reconcile(_manualFaceRows);
         _manualRowsByPhoto=_manualFaceRows.GroupBy(r=>r.Face.ImageId).ToDictionary(g=>g.Key,g=>g.ToArray());
         _manualAllBounds=BoundsForRows(_manualFaceRows);
         // Keep still-displayed photos selected across incremental results.
@@ -150,61 +261,19 @@ public partial class MainWindow
             .ToArray();
         bool grouped=ManualFaceGroupToggle.IsChecked==true;
         bool geometryChanged=grouped!=_manualProjectionGrouped;
-        if(resetSelection||geometryChanged)_manualGroupOrder.Clear();
         _manualProjectionGrouped=grouped;
         bool collectionChanged=false;
         ManualFaceReviewRow? nextSelection=null;
         _manualReviewPublishing=true;
         try
         {
-            // Stable identity ordering within each category. A formerly
-            // repeated unknown remains a group until its last item is done.
             var existingGroups=_manualGroupOrder.ToHashSet();
-            // The complete review, not its currently visible photo subset,
-            // owns group identity. New AI results join the same named group.
             foreach(var row in _manualFaceRows)
-                if(row.Face.PersonId is long person&&row.Name!="?")
-                    _manualGroupProposals[person]=row.Name;
-            string NameKey(string name)=>name.Trim().Normalize(System.Text.NormalizationForm.FormC);
-            var canonicalNames=_manualGroupProposals.GroupBy(p=>NameKey(p.Value),StringComparer.OrdinalIgnoreCase)
-                .ToDictionary(g=>g.Key,g=>g.Min(p=>p.Key),StringComparer.OrdinalIgnoreCase);
-            var repeatedUnknown=grouped?_manualFaceRows.Where(r=>r.Name=="?"&&r.Face.PersonId.HasValue)
-                .GroupBy(r=>r.Face.PersonId!.Value)
-                .Where(g=>g.Count()>1||existingGroups.Contains(g.Key))
-                .Select(g=>g.Key).ToHashSet():new HashSet<long>();
-            long? RawGroup(ManualFaceReviewRow row)
             {
-                if(_manualGroupOverrides.TryGetValue(row.Face.Id,out var manualId))return manualId;
-                return row.Name!="?"||row.Face.PersonId is long id&&repeatedUnknown.Contains(id)
-                    ?row.Face.PersonId:null;
-            }
-            foreach(var group in _manualFaceRows.GroupBy(RawGroup))
-            {
-                var names=group.Select(r=>r.Name).Where(n=>n!="?")
-                    .Distinct(StringComparer.CurrentCultureIgnoreCase).ToArray();
-                string label="?";
-                long? proposal=null;
-                long? displayId=group.Key;
-                if(group.Key is long id)
-                {
-                    if(_manualGroupProposals.TryGetValue(id,out var namedProposal))
-                        label=namedProposal; // named drop target overrides competing tile suggestions
-                    else if(names.Length==1)label=names[0];
-                    else if(names.Length>1)label=string.Join(" / ",names.OrderBy(n=>n,StringComparer.CurrentCultureIgnoreCase));
-                    if((names.Length==1||_manualGroupProposals.ContainsKey(id))&&
-                        canonicalNames.TryGetValue(NameKey(label),out var canonical))
-                    {
-                        proposal=canonical;displayId=canonical;label=_manualGroupProposals[canonical];
-                        if(id!=canonical&&!_manualGroupProposals.ContainsKey(id))
-                            foreach(var member in group)_manualGroupOverrides[member.Face.Id]=canonical;
-                    }
-                }
-                foreach(var row in group)
-                {
-                    geometryChanged|=row.Grouped!=grouped||row.DisplayGroupId!=displayId||row.DisplayGroupName!=label;
-                    row.Grouped=grouped;row.DisplayGroupId=displayId;row.DisplayGroupName=label;
-                    row.DisplayGroupPersonId=proposal;
-                }
+                var placement=_manualGroups.Placement(row.Face.Id);
+                geometryChanged|=row.Grouped!=grouped||row.DisplayGroupId!=placement.Id||row.DisplayGroupName!=placement.Name;
+                row.Grouped=grouped;row.DisplayGroupId=placement.Id;
+                row.DisplayGroupName=placement.Name;row.DisplayGroupPersonId=placement.Person;
             }
             var displayed=rows;
             if(grouped)
@@ -213,14 +282,13 @@ public partial class MainWindow
                 var order=_manualGroupOrder.Select((id,i)=>(id,i)).Where(x=>x.id.HasValue)
                     .ToDictionary(x=>x.id!.Value,x=>x.i);
                 int Category(IGrouping<long?,ManualFaceReviewRow> g)=>g.Key is null?2:g.First().DisplayGroupPersonId.HasValue?0:1;
-                var ordered=groups.OrderBy(Category)
+                var ordered=groups.OrderBy(g=>g.Key is null?2:g.Key is long id&&order.ContainsKey(id)?0:1)
                     .ThenBy(g=>g.Key is long id&&order.TryGetValue(id,out var rank)?rank:int.MaxValue)
-                    .ThenByDescending(g=>g.Count())
+                    .ThenBy(Category).ThenByDescending(g=>g.Count())
                     .ThenBy(g=>g.First().Name,StringComparer.CurrentCultureIgnoreCase)
                     .ThenBy(g=>g.Key).ToArray();
                 displayed=ordered.SelectMany(g=>g).ToArray();
-                // Equal named display proposals are coalesced above; their
-                // original face identities remain untouched until confirmation.
+                // Append new groups without reordering established groups.
                 foreach(var group in ordered)
                     if(existingGroups.Add(group.Key))_manualGroupOrder.Add(group.Key);
             }
@@ -363,6 +431,7 @@ public partial class MainWindow
 
     private void EnterManualFaceLayout()
     {
+        UpdateEmptyCatalogPanel(false);
         if(!_manualReviewLayoutActive)
         {
             _manualReviewPreviousSidebar=_sidebarMode;
@@ -519,9 +588,15 @@ public partial class MainWindow
                 await SwitchWorkspaceAsync(false);
                 _manualReviewReturnToPeople=true;
             }
+            await StopFaceMatchingFollowUpAsync();
+            if(_shutdownStarted||!FaceRecognitionEnabled)return;
             await BeginManualFaceReviewAsync(images,filter,correction,allowed,minimumCompletedUtc,analysisCompletion,confirmedPersonId);
         }
-        finally{_openingManualFaceReview=false;}
+        finally
+        {
+            _openingManualFaceReview=false;
+            if(_manualFaceReviewImages is null&&!_shutdownStarted)_=ResumeFaceMatchingFollowUpAsync();
+        }
     }
 
     private async Task BeginManualFaceReviewAsync(HashSet<long> images,string? filter=null,bool correction=false,HashSet<long>? allowed=null,string? minimumCompletedUtc=null,Task? analysisCompletion=null,long? confirmedPersonId=null)
@@ -534,7 +609,7 @@ public partial class MainWindow
         _manualReviewCorrection=correction;
         _manualReviewAllowed=allowed;
         _manualReviewDone.Clear();
-        _manualGroupOverrides.Clear();_manualGroupProposals.Clear();_manualGroupingUndo.Clear();_manualSyntheticGroup=0;
+        _manualGroups=new ManualReviewGroups();
         _manualReviewGalleryPublished=false;
         _manualReviewLastReadStatus=null;
         _manualGroupOrder.Clear();_manualPhotoOrder.Clear();_manualPhotoOrderSource=null;
@@ -561,6 +636,7 @@ public partial class MainWindow
         {
             _manualReviewDone.UnionWith(bookmark.Done);
             _manualGroupOrder.AddRange(bookmark.GroupOrder);
+            _manualGroups=bookmark.Groups;
             _manualPhotoSelection.UnionWith(bookmark.Photos);
             _manualPhotoSelectionModel.RestoreScopeMode(bookmark.FollowsScope);
         }
@@ -693,8 +769,7 @@ public partial class MainWindow
             }
             else if(result.RequestState is "failed" or "canceled")
                 _manualProgressTimer?.Stop();
-            var rows=result.Rows;
-            if(!_manualFaceRows.Select(r=>(r.Face,r.Name,r.Ignored,r.Correction)).SequenceEqual(rows.Select(r=>(r.Face,r.Name,r.Ignored,r.Correction))))PublishManualFaceRows(rows);
+            MergeManualFaceReviewResults(result.Rows);
 
             bool freshFinalRead=result.AllAnalyzed&&!token.IsCancellationRequested&&!_manualFaceMutating&&
                 ReferenceEquals(scope,_manualFaceReviewImages)&&_manualReviewMinimumCompletedUtc==minimumCompletedUtc&&
@@ -776,7 +851,7 @@ public partial class MainWindow
         if(FaceRecognitionEnabled&&!_shutdownStarted&&_manualReviewMinimumCompletedUtc is { } request)
             _manualReviewBookmarks[request]=new ManualReviewBookmark(_manualPhotoSelection.ToArray(),
                 _manualPhotoSelectionModel.FollowsScope,SelectedManualFaceRows().Select(r=>r.Face.Id).ToArray(),_manualReviewDone.ToArray(),
-                _manualGroupOrder.ToArray(),ManualFaceReviewList.CaptureReviewOffset(),CaptureGalleryAnchor());
+                _manualGroupOrder.ToArray(),ManualFaceReviewList.CaptureReviewOffset(),CaptureGalleryAnchor(),_manualGroups);
         _manualAnalysisScope=null;_manualAnalysisKey=null;_manualProjectionVersion++;
         _manualReviewAnalysisFinished=false;_manualReviewLastReadStatus=null;_manualReviewGalleryPublished=false;
         Volatile.Write(ref _manualFaceReviewImages,null);
@@ -790,7 +865,7 @@ public partial class MainWindow
         _manualReviewLoad?.Cancel();_manualPreviewLoad?.Cancel();
         _manualPreviewPending.Clear();_manualPreviewVisible.Clear();_manualPreviewMissing.Clear();_manualPreviewMemory.Clear();
         _manualFaceRows=Array.Empty<ManualFaceReviewRow>();
-        _manualGroupOverrides.Clear();_manualGroupProposals.Clear();_manualGroupingUndo.Clear();
+        _manualGroups=new ManualReviewGroups();
         _manualRowsByPhoto.Clear();_manualAllBounds=new Dictionary<long,FacePersonFilter.Bounds[]>();
         _manualFullPhotoCache.Clear();
         _manualDisplayedFaces.Clear();
@@ -818,6 +893,7 @@ public partial class MainWindow
         {
             BrowseSurface.ResetFileGesture();
             _closingManualFaceReview=false;
+            if(!_openingManualFaceReview&&!_shutdownStarted)_=ResumeFaceMatchingFollowUpAsync();
         }
     }
 
@@ -1008,19 +1084,16 @@ public partial class MainWindow
             drag:modifiers=>BeginManualFaceDrag(row,modifiers));
     }
 
-    private long? ManualFaceConfirmTarget(ManualFaceReviewRow row,bool single)
+    private long? ManualFaceConfirmTarget(ManualFaceReviewRow row)
     {
         if(row.Ignored)return null;
-        if(row.Grouped&&row.DisplayGroupId.HasValue)
-        {
-            if(row.DisplayGroupPersonId is long person)return person;
-            if(!single)return null; // ambiguous group: use Zuordnen
-        }
-        return row.CanConfirm?row.Face.PersonId:null;
+        // A detached or newly created nameless group must never confirm
+        // the rejected original suggestion, even in the flat view.
+        return row.DisplayGroupPersonId;
     }
 
     private bool CanConfirmManualRows(ManualFaceReviewRow[] rows)
-        =>rows.Length>0&&rows.All(r=>ManualFaceConfirmTarget(r,rows.Length==1).HasValue);
+        =>rows.Length>0&&rows.All(r=>ManualFaceConfirmTarget(r).HasValue);
 
     private void BeginManualFaceDrag(ManualFaceReviewRow row,ModifierKeys modifiers)
     {
@@ -1211,7 +1284,7 @@ public partial class MainWindow
         long? group=target?.DisplayGroupId;
         if(target is not null&&group is null&&targetIsTile)
         {
-            group=--_manualSyntheticGroup;
+            group=_manualGroups.NewUnnamedGroup();
             ids=ids.Append(target.Face.Id).ToArray();
         }
         ApplyManualGrouping(ids,group);
@@ -1220,10 +1293,9 @@ public partial class MainWindow
 
     private void ApplyManualGrouping(IEnumerable<long> ids,long? group)
     {
-        _manualGroupingUndo.Push(new(_manualGroupOverrides));
-        // No face assignment changes until an existing decision action is
-        // committed. Undo restores the previous projection in one step.
-        foreach(var id in ids)_manualGroupOverrides[id]=group;
+        // Undo records only the affected observations, so later arrivals
+        // retain their own membership even when the gesture is undone.
+        _manualGroups.Move(ids,group);
         PublishManualFaceProjection();
     }
 
@@ -1256,10 +1328,7 @@ public partial class MainWindow
 
     private bool UndoManualFaceGrouping()
     {
-        if(_manualGroupingUndo.Count==0)return false;
-        var previous=_manualGroupingUndo.Pop();
-        _manualGroupOverrides.Clear();
-        foreach(var pair in previous)_manualGroupOverrides.Add(pair.Key,pair.Value);
+        if(!_manualGroups.Undo())return false;
         PublishManualFaceProjection();
         return true;
     }
@@ -1325,7 +1394,7 @@ public partial class MainWindow
     {
         if(!FaceRecognitionEnabled||_manualFaceMutating||rows.Length==0||_manualFaceReviewImages is null||_shutdownStarted)return;
         var scope=_manualFaceReviewImages;
-        var confirmTargets=confirm?rows.ToDictionary(r=>r.Face.Id,r=>ManualFaceConfirmTarget(r,rows.Length==1)):null;
+        var confirmTargets=confirm?rows.ToDictionary(r=>r.Face.Id,r=>ManualFaceConfirmTarget(r)):null;
         if(confirmTargets is not null&&confirmTargets.Values.Any(id=>!id.HasValue))return;
         _manualFaceMutating=true;
         _manualReviewLoad?.Cancel();
@@ -1340,7 +1409,7 @@ public partial class MainWindow
             string? name=null,given=null,family=null;
             if(!ignore&&!confirm&&!reject&&!delete)
             {
-                var proposal=rows.Select(r=>r.HasDisplayGroup&&r.DisplayGroupPersonId.HasValue?r.DisplayGroupName:r.Name)
+                var proposal=rows.Select(r=>r.DisplayGroupName)
                     .Where(candidateName=>candidateName!="?").Distinct().ToArray();
                 var picker=new FaceGroupNameWindow(_database,proposal.Length==1&&proposal[0]!="?"?proposal[0]:null,
                     allowIgnoreOthers:false){Owner=_viewerFullscreenWindow??this};
@@ -1370,8 +1439,7 @@ public partial class MainWindow
                 // Invalidate any snapshot started before the decision committed.
                 _manualReviewLoad?.Cancel();
                 var decided=rows.Select(r=>r.Face.Id).ToHashSet();
-                foreach(var id in decided)_manualGroupOverrides.Remove(id);
-                _manualGroupingUndo.Clear();
+                _manualGroups.ClearUndo();
                 var before=ManualFaceReviewList.Items.Cast<ManualFaceReviewRow>().ToArray();
                 int last=Array.FindLastIndex(before,r=>decided.Contains(r.Face.Id));
                 int first=Array.FindIndex(before,r=>decided.Contains(r.Face.Id));

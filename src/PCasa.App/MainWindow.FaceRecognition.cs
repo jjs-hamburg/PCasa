@@ -282,20 +282,25 @@ public partial class MainWindow
         else {using(ExecutionContext.SuppressFlow())Post();}
     }
 
+    private bool FaceMatchingMayRun=>FaceRecognitionEnabled&&!_shutdownStarted&&
+        !_openingManualFaceReview&&!_closingManualFaceReview&&_manualFaceReviewImages is null;
+
     private async Task ResumeFaceMatchingFollowUpAsync()
     {
-        if(!FaceRecognitionEnabled||_shutdownStarted)return;
+        if(!FaceMatchingMayRun)return;
         try
         {
             if(await Task.Run(()=>new FaceRegrouping(_database).FollowUpPending())&&
-               FaceRecognitionEnabled&&!_shutdownStarted)ScheduleFaceMatchingFollowUp();
+               FaceMatchingMayRun)ScheduleFaceMatchingFollowUp();
         }
         catch(Exception ex){PCasaDiagnostics.Write("Face.MatchingRecovery",ex);}
     }
 
     private void ScheduleFaceMatchingFollowUp()
     {
-        if(!FaceRecognitionEnabled||_shutdownStarted)return;
+        // RequestFollowUp already persisted the intent. Keep it parked while
+        // a manual review is visible; closing the review resumes this lane.
+        if(!FaceMatchingMayRun)return;
         _faceMatchingRequested=true;
         if(_faceMatchingTask is not null)return;
         var cancellation=new CancellationTokenSource();
@@ -309,7 +314,7 @@ public partial class MainWindow
         try
         {
             while(_faceMatchingRequested&&!cancellation.IsCancellationRequested&&
-                  FaceRecognitionEnabled&&!_shutdownStarted)
+                  FaceMatchingMayRun)
             {
                 _faceMatchingRequested=false;
                 await _scheduler.EnqueueAsync(FaceRegrouping.FollowUpKey,SchedulerPriority.Idle,token=>

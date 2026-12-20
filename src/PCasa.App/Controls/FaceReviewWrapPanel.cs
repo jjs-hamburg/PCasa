@@ -174,6 +174,15 @@ public sealed class FaceReviewWrapPanel : VirtualizingPanel, IScrollInfo
         return lo;
     }
 
+    private static Brush GroupCardFill(Brush source)
+    {
+        if(source is not SolidColorBrush solid)return source;
+        var c=solid.Color;
+        byte Darken(byte channel)=>(byte)Math.Max(0,channel-Math.Max(2,(int)Math.Round(channel*.03)));
+        var brush=new SolidColorBrush(Color.FromArgb(c.A,Darken(c.R),Darken(c.G),Darken(c.B)));
+        brush.Freeze();return brush;
+    }
+
     protected override void OnRender(DrawingContext dc)
     {
         base.OnRender(dc);
@@ -182,6 +191,7 @@ public sealed class FaceReviewWrapPanel : VirtualizingPanel, IScrollInfo
         // ListBox items or off-screen WPF containers are created.
         var textBrush=GroupTextBrush;
         var divider=GroupDividerBrush;
+        var groupFill=GroupCardFill(GroupHeaderBrush);
         var outline=new Pen(divider,1);
         dc.PushClip(new RectangleGeometry(new Rect(0,0,_width,_viewport)));
         HashSet<object>? selectedItems=null;
@@ -197,7 +207,7 @@ public sealed class FaceReviewWrapPanel : VirtualizingPanel, IScrollInfo
             var headerText=dropTarget?SystemColors.HighlightTextBrush:textBrush;
             var card=GroupCardRect(g);card.Offset(0,-_offset);
             BrowseGallerySurface.DrawThumbnailShadow(dc,card,ShadowStrength,GroupRadius);
-            dc.DrawRoundedRectangle(GroupHeaderBrush,dropTarget?new Pen(SystemColors.HighlightBrush,3):outline,card,GroupRadius,GroupRadius);
+            dc.DrawRoundedRectangle(groupFill,dropTarget?new Pen(SystemColors.HighlightBrush,3):outline,card,GroupRadius,GroupRadius);
             if(top+HeaderHeight<0)continue;
             if(dropTarget)dc.DrawRoundedRectangle(SystemColors.HighlightBrush,null,
                 new Rect(left+2,top+1,Math.Max(1,width-18),HeaderHeight-1),GroupRadius,GroupRadius);

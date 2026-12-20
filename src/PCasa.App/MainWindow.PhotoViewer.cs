@@ -116,7 +116,7 @@ public partial class MainWindow
         _viewerCurrentIndex = index;
         _viewerOpen = true;
         _=RefreshPersonViewAsync();
-        EmptyPanel.Visibility=Visibility.Collapsed;
+        UpdateEmptyCatalogPanel(false);
         if (!_viewerNavigatorWired)
         {
             PhotoViewerNavigator.CenterRequested += ViewerNavigator_CenterRequested;
@@ -1771,7 +1771,7 @@ public partial class MainWindow
         _peopleSelectionBeforeViewer=null;
         if(!_peopleWorkspace)_=RefreshPersonViewAsync();
         else if(_peopleRegister is not null)_=RestorePersonTabsAfterViewerAsync(_peopleSelectionTask,_peopleSelectionVersion);
-        EmptyPanel.Visibility=!_peopleWorkspace&&_displayedBrowseIndex.Count==0&&BrowseSurface.EmptyNavigationFolderId is null?Visibility.Visible:Visibility.Collapsed;
+        UpdateEmptyCatalogPanel(_displayedBrowseIndex.Count==0);
 
         // The return location and focus belong to IMAGE IDs, not to the
         // ordinal/pixel position they had before new scan results arrived.
@@ -1857,8 +1857,7 @@ public partial class MainWindow
             var valid=_displayedBrowseIndex.Select(x=>x.ImageId).ToHashSet();
             _selectedImageIds.Clear();_selectedImageIds.UnionWith(selection.Where(valid.Contains));
             ApplyGallerySelection();
-            EmptyPanel.Visibility=!_peopleWorkspace&&_displayedBrowseIndex.Count==0&&BrowseSurface.EmptyNavigationFolderId is null
-                ?Visibility.Visible:Visibility.Collapsed;
+            UpdateEmptyCatalogPanel(_displayedBrowseIndex.Count==0);
         }
         catch(OperationCanceledException){}
         catch(Exception ex){PCasaDiagnostics.Write("Gallery.PeopleViewerReturn",ex);}

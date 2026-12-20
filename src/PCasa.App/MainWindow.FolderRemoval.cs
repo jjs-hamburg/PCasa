@@ -166,8 +166,7 @@ public partial class MainWindow
                 _browsePageCache);
             BrowseSurface.SetSelection(_selectedImageIds);
         }
-        EmptyPanel.Visibility = _displayedBrowseIndex.Count == 0
-            ? Visibility.Visible : Visibility.Collapsed;
+        UpdateEmptyCatalogPanel(_displayedBrowseIndex.Count==0);
         SelectionText.Text = UiLanguage.Format("Auswahl: {0:N0}", _selectedImageIds.Count);
         UpdateComparisonButtons();
 

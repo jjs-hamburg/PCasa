@@ -12,7 +12,7 @@ public partial class MainWindow
     // These are view bookmarks only. The scheduler journal contains the
     // durable immutable image scope and its request identity.
     private sealed record ManualReviewBookmark(long[] Photos,bool FollowsScope,long[] Faces,long[] Done,
-        long?[] GroupOrder,double LowerOffset,(long ImageId,double RelativeY)? UpperAnchor);
+        long?[] GroupOrder,double LowerOffset,(long ImageId,double RelativeY)? UpperAnchor,ManualReviewGroups Groups);
     private readonly Dictionary<string,ManualReviewBookmark> _manualReviewBookmarks=new(StringComparer.Ordinal);
     private readonly Dictionary<string,string> _manualRequestKeys=new(StringComparer.Ordinal);
     private long _faceWorkMenuVersion;
