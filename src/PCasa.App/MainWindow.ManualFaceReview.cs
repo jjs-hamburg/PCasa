@@ -33,6 +33,7 @@ public partial class MainWindow
     private readonly Stack<Dictionary<long,long?>> _manualGroupingUndo=new();
     private long _manualSyntheticGroup;
     private long[]? _manualDragFaces;
+    private long? _manualDraggedGroup;
     private const string ManualFaceDragFormat="PCasa.ManualFaceReview";
     private readonly FaceReviewPhotoWindow.HoldPhotoCache _manualFullPhotoCache=new();
     private bool _manualProjectionGrouped;
@@ -67,7 +68,7 @@ public partial class MainWindow
     private string? _manualAnalysisKey;
     private int _manualAnalysisProcessed;
 
-    public sealed class ManualFaceReviewRow(FacePersonOperations.Face face,string name,bool ignored=false,bool correction=false)
+    public sealed class ManualFaceReviewRow(FacePersonOperations.Face face,string name,bool ignored=false,bool correction=false) : INotifyPropertyChanged
     {
         public FacePersonOperations.Face Face {get;}=face;
         public string Name {get;}=name;
@@ -77,8 +78,31 @@ public partial class MainWindow
         public bool CanReject=>Correction&&!Ignored&&Face.PersonId.HasValue&&Name!="?";
         public string Label=>Name;
         // Presentation only; face identity and action selection are unchanged.
-        public bool Grouped {get;set;}
-        public long? DisplayGroupId {get;set;}
+        private bool _grouped;
+        private long? _displayGroupId;
+        public event PropertyChangedEventHandler? PropertyChanged;
+        public bool Grouped
+        {
+            get=>_grouped;
+            set
+            {
+                if(_grouped==value)return;
+                _grouped=value;
+                PropertyChanged?.Invoke(this,new PropertyChangedEventArgs(nameof(Grouped)));
+                PropertyChanged?.Invoke(this,new PropertyChangedEventArgs(nameof(HasDisplayGroup)));
+            }
+        }
+        public long? DisplayGroupId
+        {
+            get=>_displayGroupId;
+            set
+            {
+                if(_displayGroupId==value)return;
+                _displayGroupId=value;
+                PropertyChanged?.Invoke(this,new PropertyChangedEventArgs(nameof(HasDisplayGroup)));
+            }
+        }
+        public bool HasDisplayGroup=>Grouped&&DisplayGroupId.HasValue;
         public string DisplayGroupName {get;set;}=name;
         public long? DisplayGroupPersonId {get;set;}
     }
@@ -309,7 +333,7 @@ public partial class MainWindow
     private void UpdateManualFaceActionState()
     {
         if(ManualFaceActions is null)return;
-        var rows=SelectedManualFaceRows();
+        var rows=_manualDraggedGroup.HasValue?ManualDragRows():SelectedManualFaceRows();
         bool available=!_manualFaceMutating&&rows.Length>0;
         bool ignored=_manualReviewFaceFilter=="FacesIgnored";
         ManualFaceSelectionCount.Text=UiLanguage.Format("{0:N0} Gesichter ausgewählt",rows.Length);
@@ -1002,11 +1026,39 @@ public partial class MainWindow
     {
         if(_manualFaceReviewImages is null||_manualFaceMutating||!ManualFaceReviewList.Items.Contains(row))return;
         if(!ManualFaceReviewList.SelectedItems.Contains(row))SelectManualReviewCrop(row,modifiers);
-        _manualDragFaces=SelectedManualFaceRows().Select(r=>r.Face.Id).ToArray();
-        if(_manualDragFaces.Length==0){_manualDragFaces=null;return;}
+        RunManualFaceDrag(SelectedManualFaceRows(),null);
+    }
+
+    private ManualFaceReviewRow[] ManualGroupRows(long group)
+        =>_manualFaceRows.Where(r=>r.Grouped&&r.DisplayGroupId==group).ToArray();
+
+    private void BeginManualGroupDrag(ManualFaceReviewRow row)
+    {
+        if(_manualFaceReviewImages is null||_manualFaceMutating||!ManualFaceReviewList.Items.Contains(row)||
+           !row.HasDisplayGroup||row.DisplayGroupId is not long group)return;
+        // A header represents its entire identity throughout the current
+        // review, including members outside the visible photo projection.
+        var rows=ManualGroupRows(group);
+        ManualFaceReviewList.RestoreFaceSelection(ManualFaceReviewList.Items.Cast<ManualFaceReviewRow>()
+            .Where(r=>r.DisplayGroupId==group));
+        RunManualFaceDrag(rows,group);
+    }
+
+    private void RunManualFaceDrag(ManualFaceReviewRow[] rows,long? group)
+    {
+        if(rows.Length==0)return;
+        _manualDragFaces=rows.Select(r=>r.Face.Id).ToArray();
+        _manualDraggedGroup=group;
+        UpdateManualFaceActionState();
         SetManualFaceHoldActive(true);
         try{DragDrop.DoDragDrop(ManualFaceReviewList,new DataObject(ManualFaceDragFormat,true),DragDropEffects.Move);}
-        finally{_manualDragFaces=null;ManualFaceReviewList.HighlightFaceDropGroup(-1);SetManualFaceHoldActive(false);}
+        finally
+        {
+            _manualDragFaces=null;_manualDraggedGroup=null;
+            ManualFaceReviewList.HighlightFaceDropGroup(-1);
+            SetManualFaceHoldActive(false);
+            UpdateManualFaceActionState();
+        }
     }
 
     private bool AcceptManualFaceDrag(DragEventArgs e)
@@ -1033,15 +1085,16 @@ public partial class MainWindow
     private bool CanMoveManualFaceGroup(long[] ids,ManualFaceReviewRow? target,bool targetIsTile)
     {
         if(target?.Ignored==true||ids.Length==0)return false;
-        var rows=ManualDragRows();
-        // Direct calls from the grouping/undo path use the same face IDs.
-        if(rows.Length==0)rows=_manualFaceRows.Where(r=>ids.Contains(r.Face.Id)).ToArray();
+        var selected=ids.ToHashSet();
+        var rows=_manualFaceRows.Where(r=>selected.Contains(r.Face.Id)).ToArray();
         if(rows.Length!=ids.Length||rows.Any(r=>r.Ignored))return false;
+        if(_manualDraggedGroup.HasValue&&target is null)return false;
         if(target?.DisplayGroupId is long group)
-            return rows.Any(r=>r.DisplayGroupId!=group);
+            return rows.Any(r=>r.DisplayGroupId!=group)&&
+                (!_manualDraggedGroup.HasValue||ManualGroupRows(group).All(r=>!r.Ignored));
         if(target is not null&&targetIsTile)
             return !ids.Contains(target.Face.Id);
-        // Empty viewport area or the unknown-group header detaches only.
+        // Empty viewport area detaches individual faces only.
         return rows.Any(r=>r.DisplayGroupId.HasValue);
     }
 
@@ -1075,25 +1128,103 @@ public partial class MainWindow
         ManualFaceReviewList.HighlightFaceDropGroup(-1);
         if(!AcceptManualFaceDrag(e)||ManualFaceGroupToggle.IsChecked!=true)return;
         var hit=ManualFaceReviewList.FaceGroupDropAt(e.GetPosition(ManualFaceReviewList));
-        if(hit.Inside&&MoveManualFaceGroup(_manualDragFaces!,hit.Target as ManualFaceReviewRow,hit.IsTile))
+        var target=hit.Target as ManualFaceReviewRow;
+        if(!hit.Inside||!CanMoveManualFaceGroup(_manualDragFaces!,target,hit.IsTile))return;
+        if(_manualDraggedGroup is long sourceGroup&&target is not null)
+        {
+            if(target.DisplayGroupId is long targetGroup)
+            {
+                var scope=_manualFaceReviewImages;
+                e.Effects=DragDropEffects.Move;
+                // Modal selection must happen outside the native drag loop.
+                _=Dispatcher.BeginInvoke(new Action(()=>
+                {
+                    if(!ReferenceEquals(scope,_manualFaceReviewImages)||_manualFaceMutating)return;
+                    SetManualFaceHoldActive(true);
+                    try{ChooseManualFaceGroupName(sourceGroup,targetGroup);}
+                    finally{SetManualFaceHoldActive(false);}
+                }),DispatcherPriority.Input);
+            }
+            else
+            {
+                // Dropping a whole group on a loose face extends that group,
+                // rather than discarding its name in a new synthetic group.
+                ApplyManualGrouping(_manualDragFaces!.Append(target.Face.Id),sourceGroup);
+                e.Effects=DragDropEffects.Move;
+            }
+        }
+        else if(MoveManualFaceGroup(_manualDragFaces!,target,hit.IsTile))
             e.Effects=DragDropEffects.Move;
+    }
+
+    // Only canonical named proposals count as names, not an ambiguous list
+    // of underlying observations. Different named identities require choice.
+    private static long? PreferredManualMergeGroup(ManualFaceReviewRow source,ManualFaceReviewRow target)
+    {
+        if(source.DisplayGroupPersonId.HasValue&&target.DisplayGroupPersonId.HasValue&&
+           source.DisplayGroupPersonId!=target.DisplayGroupPersonId)return null;
+        return source.DisplayGroupPersonId.HasValue?source.DisplayGroupId:target.DisplayGroupId;
+    }
+
+    private void ChooseManualFaceGroupName(long sourceGroup,long targetGroup)
+    {
+        var source=ManualGroupRows(sourceGroup).FirstOrDefault();
+        var target=ManualGroupRows(targetGroup).FirstOrDefault();
+        if(source is null||target is null||sourceGroup==targetGroup)return;
+        var chosen=PreferredManualMergeGroup(source,target);
+        if(chosen is null)
+        {
+            var answer=PcasaDialog.Show(_viewerFullscreenWindow??this,
+                UiLanguage.Format("Welchen Namen soll die zusammengeführte Gruppe behalten?\n\nQuellgruppe: {0}\nZielgruppe: {1}",
+                    source.DisplayGroupName,target.DisplayGroupName),
+                UiLanguage.T("Gruppen zusammenführen"),MessageBoxButton.YesNoCancel,MessageBoxImage.Question,
+                MessageBoxResult.Cancel,new Dictionary<MessageBoxResult,string>
+                {
+                    [MessageBoxResult.Yes]=UiLanguage.T("Quellgruppe"),
+                    [MessageBoxResult.No]=UiLanguage.T("Zielgruppe")
+                });
+            chosen=answer switch
+            {
+                MessageBoxResult.Yes=>sourceGroup,
+                MessageBoxResult.No=>targetGroup,
+                _=>(long?)null
+            };
+        }
+        if(chosen.HasValue)MergeManualFaceGroups(sourceGroup,targetGroup,chosen.Value);
+    }
+
+    private bool MergeManualFaceGroups(long sourceGroup,long targetGroup,long chosenGroup)
+    {
+        if(sourceGroup==targetGroup||(chosenGroup!=sourceGroup&&chosenGroup!=targetGroup))return false;
+        var source=ManualGroupRows(sourceGroup);
+        var target=ManualGroupRows(targetGroup);
+        if(source.Length==0||target.Length==0||source.Concat(target).Any(r=>r.Ignored))return false;
+        var preferred=PreferredManualMergeGroup(source[0],target[0]);
+        if(preferred.HasValue&&preferred!=chosenGroup)return false;
+        ApplyManualGrouping(source.Concat(target).Select(r=>r.Face.Id),chosenGroup);
+        return true;
     }
 
     private bool MoveManualFaceGroup(long[] ids,ManualFaceReviewRow? target,bool targetIsTile)
     {
         if(!CanMoveManualFaceGroup(ids,target,targetIsTile))return false;
-        _manualGroupingUndo.Push(new(_manualGroupOverrides));
         long? group=target?.DisplayGroupId;
         if(target is not null&&group is null&&targetIsTile)
         {
             group=--_manualSyntheticGroup;
-            _manualGroupOverrides[target.Face.Id]=group;
+            ids=ids.Append(target.Face.Id).ToArray();
         }
-        // Real named groups keep their positive ID. New recognition
-        // results and subsequent drags must never produce a second group.
+        ApplyManualGrouping(ids,group);
+        return true;
+    }
+
+    private void ApplyManualGrouping(IEnumerable<long> ids,long? group)
+    {
+        _manualGroupingUndo.Push(new(_manualGroupOverrides));
+        // No face assignment changes until an existing decision action is
+        // committed. Undo restores the previous projection in one step.
         foreach(var id in ids)_manualGroupOverrides[id]=group;
         PublishManualFaceProjection();
-        return true;
     }
 
     private void ManualFaceActionDrop(object sender,DragEventArgs e)
@@ -1209,7 +1340,8 @@ public partial class MainWindow
             string? name=null,given=null,family=null;
             if(!ignore&&!confirm&&!reject&&!delete)
             {
-                var proposal=rows.Select(r=>r.Name).Where(candidateName=>candidateName!="?").Distinct().ToArray();
+                var proposal=rows.Select(r=>r.HasDisplayGroup&&r.DisplayGroupPersonId.HasValue?r.DisplayGroupName:r.Name)
+                    .Where(candidateName=>candidateName!="?").Distinct().ToArray();
                 var picker=new FaceGroupNameWindow(_database,proposal.Length==1&&proposal[0]!="?"?proposal[0]:null,
                     allowIgnoreOthers:false){Owner=_viewerFullscreenWindow??this};
                 if(picker.ShowDialog()!=true)return;

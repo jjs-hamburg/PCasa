@@ -204,7 +204,7 @@ internal static class ManualFaceReviewFlow
             int G(int i,string property)=>(int)layout.GetValue(i)!.GetType().GetProperty(property)!.GetValue(layout.GetValue(i))!;
             if(layout.Length!=4||G(0,"Column")!=0||G(0,"Columns")!=2||
                 G(1,"Column")!=2||G(1,"Shelf")!=G(0,"Shelf")||
-                G(2,"Row")!=1||G(3,"Columns")!=4||G(3,"Rows")!=2||G(3,"Row")!=2||
+                G(2,"Row")!=1||!Equals(layout.GetValue(2)!.GetType().GetProperty("IsGroup")!.GetValue(layout.GetValue(2)),false)||G(3,"Columns")!=4||G(3,"Rows")!=2||G(3,"Row")!=2||
                 list.Items.Cast<MainWindow.ManualFaceReviewRow>().Any(row=>!row.Grouped))
                 throw new Exception("Grouped face layout does not separate identities.");
             if(!list.Items.Cast<object>().SequenceEqual(new object[]{rows[0],rows[2],rows[1]})||
@@ -247,6 +247,20 @@ internal static class ManualFaceReviewFlow
             if(undoGroup.Invoke(main,null) is not true||rows[1].DisplayGroupId!=rows[0].DisplayGroupId||
                 undoGroup.Invoke(main,null) is not true||rows[1].DisplayGroupId==rows[0].DisplayGroupId)
                 throw new Exception("Undo did not restore the previous face grouping.");
+            var preferredMerge=type.GetMethod("PreferredManualMergeGroup",BindingFlags.Static|BindingFlags.NonPublic)!;
+            var mergeGroups=type.GetMethod("MergeManualFaceGroups",flags)!;
+            if(preferredMerge.Invoke(null,new object[]{rows[0],rows[1]}) is not null)
+                throw new Exception("Different named groups must request a name choice.");
+            if(mergeGroups.Invoke(main,new object[]{123L,124L,123L}) is not true||
+                rows.Any(r=>r.DisplayGroupId!=123||r.DisplayGroupName!="Anna")||
+                rows[1].Face.PersonId!=124||
+                undoGroup.Invoke(main,null) is not true||rows[1].DisplayGroupId!=124)
+                throw new Exception("Merging whole groups with the source name must be atomic and undoable.");
+            if(mergeGroups.Invoke(main,new object[]{123L,124L,124L}) is not true||
+                rows.Any(r=>r.DisplayGroupId!=124||r.DisplayGroupName!="Bob")||
+                !Equals(type.GetMethod("ManualFaceConfirmTarget",flags)!.Invoke(main,new object[]{rows[0],false}),124L)||
+                undoGroup.Invoke(main,null) is not true||rows[0].DisplayGroupId!=123)
+                throw new Exception("Merging whole groups with the target name must preserve confirmation and undo.");
             toggle.IsChecked=false;Pump(main);
             if(list.Items.Cast<MainWindow.ManualFaceReviewRow>().Any(row=>row.Grouped)||
                 list.SelectedItems.Count!=3)
@@ -287,12 +301,56 @@ internal static class ManualFaceReviewFlow
             toggle.IsChecked=true;
             if(u1.DisplayGroupId is not null||u2.DisplayGroupId is not null||c1.DisplayGroupId!=203||c2.DisplayGroupId!=203)
                 throw new Exception("Singleton unknown faces need one shared display group, distinct from real clusters.");
+            if(u1.HasDisplayGroup||u2.HasDisplayGroup||!c1.HasDisplayGroup||!c2.HasDisplayGroup)
+                throw new Exception("Only real groups may have a card; loose faces must remain separate.");
+            if(!Equals(preferredMerge.Invoke(null,new object[]{rows[0],c1}),123L)||
+               !Equals(preferredMerge.Invoke(null,new object[]{c1,rows[0]}),123L)||
+                mergeGroups.Invoke(main,new object[]{123L,203L,203L}) is not false||
+                mergeGroups.Invoke(main,new object[]{203L,123L,123L}) is not true||
+                c1.DisplayGroupId!=123||c2.DisplayGroupId!=123||c1.DisplayGroupName!="Anna"||
+                undoGroup.Invoke(main,null) is not true||c1.DisplayGroupId!=203)
+                throw new Exception("A single named group must retain its name in either drag direction.");
+            if(mergeGroups.Invoke(main,new object[]{123L,124L,999L}) is not false||
+                rows[0].DisplayGroupId!=123||rows[1].DisplayGroupId!=124)
+                throw new Exception("An invalid or cancelled merge must leave groups unchanged.");
+            // Two unnamed groups: create the second by grouping two loose faces.
+            if(moveGroup.Invoke(main,new object?[]{new[]{u1.Face.Id},u2,true}) is not true||
+               u1.DisplayGroupId is not long synthetic||u2.DisplayGroupId!=synthetic||
+               !Equals(preferredMerge.Invoke(null,new object[]{u1,c1}),203L)||
+                mergeGroups.Invoke(main,new object[]{synthetic,203L,203L}) is not true||
+                new[]{u1,u2,c1,c2}.Any(r=>r.DisplayGroupId!=203||r.DisplayGroupName!="?")||
+                undoGroup.Invoke(main,null) is not true||undoGroup.Invoke(main,null) is not true||
+                u1.HasDisplayGroup||u2.HasDisplayGroup)
+                throw new Exception("Two unnamed groups must merge without acquiring a name.");
             photoSelection.Add(rows[0].Face.ImageId);
             projection.Invoke(main,new object[]{false});
             if(!list.Items.Cast<MainWindow.ManualFaceReviewRow>().ToHashSet().SetEquals(new[]{rows[0],confirmed,u1})||
                 ignoreAll.Visibility!=Visibility.Visible||!ignoreAll.IsEnabled||
                 !fileSelection.SetEquals(new[]{42L}))
                 throw new Exception("Photo selection must project only its faces without selecting files.");
+            // Header drag uses full identity membership and the same action
+            // predicates as individual drops, even with a photo projection.
+            var groupRows=(MainWindow.ManualFaceReviewRow[])type.GetMethod("ManualGroupRows",flags)!
+                .Invoke(main,new object[]{123L})!;
+            if(groupRows.Length!=2||!groupRows.Contains(rows[2]))
+                throw new Exception("Whole-group drag lost non-visible members.");
+            var draggedGroup=type.GetField("_manualDraggedGroup",flags)!;
+            var draggedFaces=type.GetField("_manualDragFaces",flags)!;
+            try
+            {
+                draggedGroup.SetValue(main,123L);
+                draggedFaces.SetValue(main,groupRows.Select(r=>r.Face.Id).ToArray());
+                type.GetMethod("UpdateManualFaceActionState",flags)!.Invoke(main,null);
+                var canDrop=type.GetMethod("CanDropOnFaceAction",flags)!;
+                foreach(var name in new[]{"ManualFaceConfirmButton","ManualFaceAssignButton","ManualFaceIgnoreButton","ManualFaceDeleteButton"})
+                    if(canDrop.Invoke(main,new object[]{main.FindName(name)!,groupRows}) is not true)
+                        throw new Exception("Whole-group drag cannot use the existing action "+name);
+            }
+            finally
+            {
+                draggedGroup.SetValue(main,null);draggedFaces.SetValue(main,null);
+                type.GetMethod("UpdateManualFaceActionState",flags)!.Invoke(main,null);
+            }
             var candidates=(MainWindow.ManualFaceReviewRow[])type.GetMethod("ManualIgnoreAllCandidates",flags)!.Invoke(main,null)!;
             if(!candidates.ToHashSet().SetEquals(new[]{rows[0],u1}))
                 throw new Exception("Bulk ignore included confirmed or unrelated faces.");
@@ -427,6 +485,23 @@ internal static class ManualFaceReviewFlow
                 foreach(var nested in Descendants<T>(child))yield return nested;
             }
         }
+        var faceList=(FaceReviewListBox)list;
+        var previousShadow=faceList.ShadowStrength;
+        try
+        {
+            foreach(var strength in new[]{"Aus","Dezent","Normal","Stark"})
+            {
+                faceList.ShadowStrength=strength;Pump(main);
+                var wrap=Descendants<FaceReviewWrapPanel>(list).Single();
+                var images=Descendants<FaceReviewShadowImage>(list).ToArray();
+                if(wrap.ShadowStrength!=strength||images.Length==0||
+                   images.Any(i=>i.ShadowStrength!=strength||i.Effect is not null||
+                       i.DataContext is MainWindow.ManualFaceReviewRow row&&i.HasGroup!=row.HasDisplayGroup)||
+                   wrap.Effect is not null)
+                    throw new Exception("Face image and group shadows must follow shared settings without ancestor effects.");
+            }
+        }
+        finally{faceList.ShadowStrength=previousShadow;Pump(main);}
         var resources=Application.Current.Resources;
         var keys=new[]{"PcasaPanelBrush","PcasaTextBrush","PcasaPanelAltBrush","PcasaToolbarFrameBrush"};
         var old=keys.Select(k=>resources[k]).ToArray();

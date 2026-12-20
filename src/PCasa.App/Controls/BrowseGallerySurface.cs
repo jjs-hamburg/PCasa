@@ -1316,7 +1316,7 @@ public sealed class BrowseGallerySurface : FrameworkElement
     private void DrawEdgeShadow(DrawingContext drawingContext, Rect imageRect)
         => DrawThumbnailShadow(drawingContext, imageRect, _shadowStrength);
 
-    internal static void DrawThumbnailShadow(DrawingContext drawingContext, Rect imageRect, string strength)
+    internal static void DrawThumbnailShadow(DrawingContext drawingContext, Rect imageRect, string strength,double radius=0)
     {
         if (strength == "Aus") return;
         // Same upper-left light direction for every strength. Each step
@@ -1334,8 +1334,8 @@ public sealed class BrowseGallerySurface : FrameworkElement
                 imageRect.Width, imageRect.Height);
             var alpha = factor > 1.4 ? (byte)(outerAlpha / 2)
                 : factor > 1 ? outerAlpha : coreAlpha;
-            drawingContext.DrawRectangle(
-                ShadowBrushes[alpha], null, rect);
+            if(radius>0)drawingContext.DrawRoundedRectangle(ShadowBrushes[alpha],null,rect,radius,radius);
+            else drawingContext.DrawRectangle(ShadowBrushes[alpha],null,rect);
         }
     }
 

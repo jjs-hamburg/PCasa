@@ -39,12 +39,18 @@ public sealed class FaceReviewWrapPanel : VirtualizingPanel, IScrollInfo
     private int[]? _groupIndex;
     // One shelf may hold several small groups; a multi-row group occupies
     // the whole shelf width. Item tops remain monotonic in ListBox order.
-    private sealed record GroupSpan(int Start,int End,int Column,int Columns,int Row,int Shelf,int Rows,string Name="");
+    private sealed record GroupSpan(int Start,int End,int Column,int Columns,int Row,int Shelf,int Rows,bool IsGroup,bool HeaderSpace,string Name="");
     private GroupSpan[] _groups=[];
     private int _dropGroupStart=-1;
     internal void SetDropGroup(int start)
     {if(_dropGroupStart==start)return;_dropGroupStart=start;InvalidateVisual();}
-    private const double HeaderHeight=28,GroupGap=6;
+    private const double HeaderHeight=28,GroupGap=16,GroupRadius=12;
+    private Point _headerPress;
+    private MainWindow.ManualFaceReviewRow? _headerDragRow;
+    public static readonly DependencyProperty ShadowStrengthProperty=DependencyProperty.Register(
+        nameof(ShadowStrength),typeof(string),typeof(FaceReviewWrapPanel),
+        new FrameworkPropertyMetadata("Aus",FrameworkPropertyMetadataOptions.AffectsRender));
+    public string ShadowStrength {get=>(string)GetValue(ShadowStrengthProperty);set=>SetValue(ShadowStrengthProperty,value);}
     private FaceReviewListBox? _selectionOwner;
 
     public FaceReviewWrapPanel()
@@ -103,16 +109,17 @@ public sealed class FaceReviewWrapPanel : VirtualizingPanel, IScrollInfo
         for(int start=0;start<identities.Length;)
         {
             int end=start+1;
-            // Null now denotes the shared singleton-unknown display group.
+            // Null is a layout run of loose faces, never a visual group.
             while(end<identities.Length&&identities[end]==identities[start])end++;
             int size=end-start,width=Math.Min(columns,size),height=(size+width-1)/width;
             if(col+width>columns){row++;shelf++;col=0;}
-            groups.Add(new GroupSpan(start,end,col,width,row,shelf,height));
+            groups.Add(new GroupSpan(start,end,col,width,row,shelf,height,identities[start].HasValue,identities[start].HasValue));
             col+=width;
             if(col==columns){row+=height;shelf++;col=0;}
             start=end;
         }
-        return groups.ToArray();
+        var headerShelves=groups.Where(g=>g.IsGroup).Select(g=>g.Shelf).ToHashSet();
+        return groups.Select(g=>g with {HeaderSpace=headerShelves.Contains(g.Shelf)}).ToArray();
     }
     private void EnsureGroupSlots(ItemsControl owner,int count)
     {
@@ -137,12 +144,15 @@ public sealed class FaceReviewWrapPanel : VirtualizingPanel, IScrollInfo
     {
         if(_groupIndex is null)return index/_columns*_cellHeight;
         var g=_groups[_groupIndex[index]];
-        return GroupTop(g)+HeaderHeight+(index-g.Start)/g.Columns*_cellHeight;
+        return GroupTop(g)+GroupHeaderSpace(g)+(index-g.Start)/g.Columns*_cellHeight;
     }
     private double GroupTop(GroupSpan g)=>g.Row*_cellHeight+g.Shelf*(HeaderHeight+GroupGap);
-    private double GroupBottom(GroupSpan g)=>GroupTop(g)+HeaderHeight+g.Rows*_cellHeight;
+    private static double GroupHeaderSpace(GroupSpan g)=>g.HeaderSpace?HeaderHeight:0;
+    private double GroupBottom(GroupSpan g)=>GroupTop(g)+GroupHeaderSpace(g)+g.Rows*_cellHeight;
     private double GroupLeft(GroupSpan g)=>g.Column*_cellWidth;
     private double GroupWidth(GroupSpan g)=>g.Columns*_cellWidth;
+    private Rect GroupCardRect(GroupSpan g)=>new(GroupLeft(g)+1,GroupTop(g)+1,
+        Math.Max(1,GroupWidth(g)-16),Math.Max(1,GroupBottom(g)-GroupTop(g)-10));
     private int FirstGroupAtHeight(double height)
     {
         int lo=0,hi=_groups.Length;
@@ -178,21 +188,23 @@ public sealed class FaceReviewWrapPanel : VirtualizingPanel, IScrollInfo
         for(int gi=FirstGroupAtHeight(_offset);gi<_groups.Length;gi++)
         {
             var g=_groups[gi];
-            double top=GroupTop(g)-_offset,bottom=GroupBottom(g)-_offset;
+            double top=GroupTop(g)-_offset;
             if(top>_viewport)break;
+            if(!g.IsGroup)continue;
             double left=GroupLeft(g),width=GroupWidth(g);
             if(width<12)continue;
             bool dropTarget=g.Start==_dropGroupStart;
             var headerText=dropTarget?SystemColors.HighlightTextBrush:textBrush;
-            dc.DrawRoundedRectangle(Brushes.Transparent,dropTarget?new Pen(SystemColors.HighlightBrush,3):outline,
-                new Rect(left+1,top,width-2,bottom-top),4,4);
+            var card=GroupCardRect(g);card.Offset(0,-_offset);
+            BrowseGallerySurface.DrawThumbnailShadow(dc,card,ShadowStrength,GroupRadius);
+            dc.DrawRoundedRectangle(GroupHeaderBrush,dropTarget?new Pen(SystemColors.HighlightBrush,3):outline,card,GroupRadius,GroupRadius);
             if(top+HeaderHeight<0)continue;
-            dc.DrawRoundedRectangle(dropTarget?SystemColors.HighlightBrush:GroupHeaderBrush,null,
-                new Rect(left+2,top+1,width-4,HeaderHeight-1),3,3);
+            if(dropTarget)dc.DrawRoundedRectangle(SystemColors.HighlightBrush,null,
+                new Rect(left+2,top+1,Math.Max(1,width-18),HeaderHeight-1),GroupRadius,GroupRadius);
             var label=UiLanguage.Format("{0} ({1:N0})",g.Name,g.End-g.Start);
             var ft=new FormattedText(label,CultureInfo.CurrentUICulture,FlowDirection.LeftToRight,
                 PcasaTypography.Regular,12,headerText,VisualTreeHelper.GetDpi(this).PixelsPerDip)
-                {MaxTextWidth=Math.Max(1,width-34),MaxLineCount=1,Trimming=TextTrimming.CharacterEllipsis};
+                {MaxTextWidth=Math.Max(1,width-48),MaxLineCount=1,Trimming=TextTrimming.CharacterEllipsis};
             dc.DrawText(ft,new Point(left+27,top+(HeaderHeight-ft.Height)/2));
             selectedItems??=list.SelectedItems.Cast<object>().ToHashSet();
             int selected=0;
@@ -209,7 +221,7 @@ public sealed class FaceReviewWrapPanel : VirtualizingPanel, IScrollInfo
         }
         if(list.KeyboardItem is { } focused&&list.Items.IndexOf(focused) is int index&&index>=0&&index<_layoutCount)
             dc.DrawRectangle(null,new Pen(GroupTextBrush,1),new Rect(ItemLeft(index)+1,ItemTop(index)-_offset+1,
-                Math.Max(0,_cellWidth-2),Math.Max(0,_cellHeight-2)));
+                Math.Max(0,_cellWidth-18),Math.Max(0,_cellHeight-14)));
         dc.Pop();
     }
 
@@ -226,15 +238,18 @@ public sealed class FaceReviewWrapPanel : VirtualizingPanel, IScrollInfo
             var g=_groups[i];double top=GroupTop(g),left=GroupLeft(g);
             if(y<top)break;
             if(y>=GroupBottom(g)||point.X<left||point.X>=left+GroupWidth(g))continue;
+            if(g.IsGroup&&!GroupCardRect(g).Contains(new Point(point.X,y)))continue;
             int tile=-1;
-            if(y>=top+HeaderHeight)
+            var header=GroupHeaderSpace(g);
+            if(y>=top+header)
             {
-                int row=(int)((y-top-HeaderHeight)/_cellHeight);
+                int row=(int)((y-top-header)/_cellHeight);
                 int column=(int)((point.X-left)/_cellWidth);
                 int index=g.Start+row*g.Columns+column;
-                if(index>=g.Start&&index<g.End)tile=index;
+                if(index>=g.Start&&index<g.End&&
+                   (g.IsGroup||new Rect(ItemLeft(index),ItemTop(index),Math.Max(1,_cellWidth-16),_cellHeight-12).Contains(new Point(point.X,y))))tile=index;
             }
-            return (true,g.Start,tile);
+            return (true,g.IsGroup?g.Start:-1,tile);
         }
         return (true,-1,-1);
     }
@@ -242,9 +257,12 @@ public sealed class FaceReviewWrapPanel : VirtualizingPanel, IScrollInfo
     internal int GroupHeaderAt(Point point)
     {
         double y=point.Y+_offset;
-        foreach(var g in _groups)
-            if(y>=GroupTop(g)&&y<GroupTop(g)+HeaderHeight&&point.X>=GroupLeft(g)&&point.X<GroupLeft(g)+GroupWidth(g))
-                return g.Start;
+        for(int i=FirstGroupAtHeight(y);i<_groups.Length;i++)
+        {
+            var g=_groups[i];double top=GroupTop(g);
+            if(y<top)break;
+            if(g.IsGroup&&y<top+HeaderHeight&&GroupCardRect(g).Contains(new Point(point.X,y)))return g.Start;
+        }
         return -1;
     }
 
@@ -253,16 +271,15 @@ public sealed class FaceReviewWrapPanel : VirtualizingPanel, IScrollInfo
         if(_selectionOwner is { } list&&_groups.Length>0)
         {
             var point=e.GetPosition(this);
-            double y=point.Y+_offset;
-            for(int gi=FirstGroupAtHeight(y);gi<_groups.Length;gi++)
+            int start=GroupHeaderAt(point);
+            if(start>=0&&list.Items[start] is MainWindow.ManualFaceReviewRow row)
             {
-                var g=_groups[gi];
-                double top=GroupTop(g);
-                if(y<top)break;
-                if(y>=top+HeaderHeight||point.X<GroupLeft(g)||point.X>=GroupLeft(g)+GroupWidth(g))continue;
+                var g=_groups[_groupIndex![start]];
                 list.SelectFaceGroup(g.Start,g.End-g.Start,
                     (Keyboard.Modifiers&ModifierKeys.Control)!=0,
                     (Keyboard.Modifiers&ModifierKeys.Shift)!=0);
+                _headerPress=point;
+                if(CaptureMouse())_headerDragRow=row;
                 e.Handled=true;
                 return;
             }
@@ -273,6 +290,33 @@ public sealed class FaceReviewWrapPanel : VirtualizingPanel, IScrollInfo
             owner.ClearFaceSelection();e.Handled=true;return;
         }
         base.OnPreviewMouseLeftButtonDown(e);
+    }
+    protected override void OnPreviewMouseMove(MouseEventArgs e)
+    {
+        base.OnPreviewMouseMove(e);
+        if(_headerDragRow is not { } row)return;
+        if(e.LeftButton!=MouseButtonState.Pressed){EndHeaderGesture();return;}
+        var p=e.GetPosition(this);
+        if(Math.Abs(p.X-_headerPress.X)<SystemParameters.MinimumHorizontalDragDistance&&
+           Math.Abs(p.Y-_headerPress.Y)<SystemParameters.MinimumVerticalDragDistance)return;
+        EndHeaderGesture();
+        e.Handled=true;
+        _selectionOwner?.RequestGroupDrag(row);
+    }
+    protected override void OnPreviewMouseLeftButtonUp(MouseButtonEventArgs e)
+    {
+        if(_headerDragRow is not null){EndHeaderGesture();e.Handled=true;}
+        base.OnPreviewMouseLeftButtonUp(e);
+    }
+    protected override void OnLostMouseCapture(MouseEventArgs e)
+    {
+        _headerDragRow=null;
+        base.OnLostMouseCapture(e);
+    }
+    private void EndHeaderGesture()
+    {
+        _headerDragRow=null;
+        if(IsMouseCaptured)ReleaseMouseCapture();
     }
     public bool CanVerticallyScroll {get;set;}=true;
     public bool CanHorizontallyScroll {get;set;}
@@ -291,7 +335,7 @@ public sealed class FaceReviewWrapPanel : VirtualizingPanel, IScrollInfo
         var width=double.IsFinite(availableSize.Width)?Math.Max(1,availableSize.Width):Math.Max(1,ActualWidth);
         var height=double.IsFinite(availableSize.Height)?Math.Max(0,availableSize.Height):Math.Max(0,ActualHeight);
         var cell=Math.Clamp(double.IsFinite(TileSize)?TileSize:132,64,300);
-        _cellWidth=Math.Min(width,cell+12);_cellHeight=cell+34;
+        _cellWidth=Math.Min(width,cell+28);_cellHeight=cell+46;
         _columns=Math.Max(1,(int)Math.Floor(width/_cellWidth));
         ObserveSelection(owner as FaceReviewListBox);
         EnsureGroupSlots(owner,count);
@@ -332,7 +376,7 @@ public sealed class FaceReviewWrapPanel : VirtualizingPanel, IScrollInfo
                         else InsertInternalChild(childIndex,child);
                         gen.PrepareItemContainer(child);
                     }
-                    child.Measure(new Size(_cellWidth,_cellHeight));
+                    child.Measure(new Size(Math.Max(1,_cellWidth-16),_cellHeight-12));
                 }
             }
         }
@@ -348,7 +392,7 @@ public sealed class FaceReviewWrapPanel : VirtualizingPanel, IScrollInfo
             int index=gen.IndexFromGeneratorPosition(new GeneratorPosition(i,0));
             if(index<0)continue;
             children[i].Arrange(new Rect(ItemLeft(index),
-                ItemTop(index)-_offset,_cellWidth,_cellHeight));
+                ItemTop(index)-_offset,Math.Max(1,_cellWidth-16),_cellHeight-12));
         }
         return finalSize;
     }
@@ -416,6 +460,11 @@ public sealed class FaceReviewWrapPanel : VirtualizingPanel, IScrollInfo
 public sealed class FaceReviewListBox : ListBox
 {
     private object? _gestureAnchor,_keyboardItem;
+    public static readonly DependencyProperty ShadowStrengthProperty=DependencyProperty.Register(
+        nameof(ShadowStrength),typeof(string),typeof(FaceReviewListBox),new PropertyMetadata("Aus"));
+    public string ShadowStrength {get=>(string)GetValue(ShadowStrengthProperty);set=>SetValue(ShadowStrengthProperty,value);}
+    internal Action<MainWindow.ManualFaceReviewRow>? GroupDragRequested {get;set;}
+    internal void RequestGroupDrag(MainWindow.ManualFaceReviewRow row)=>GroupDragRequested?.Invoke(row);
     private FaceReviewWrapPanel? FacePanel()
     {
         FaceReviewWrapPanel? Find(DependencyObject node)
@@ -528,4 +577,24 @@ public sealed class FaceReviewListBox : ListBox
         FacePanel()?.InvalidateVisual();
     }
     internal object? KeyboardItem=>IsKeyboardFocusWithin?_keyboardItem:null;
+}
+
+// The shadow is drawn before the image itself. No effect is applied to
+// the image container, selection icon, or caption.
+public sealed class FaceReviewShadowImage : Image
+{
+    public static readonly DependencyProperty ShadowStrengthProperty=DependencyProperty.Register(
+        nameof(ShadowStrength),typeof(string),typeof(FaceReviewShadowImage),
+        new FrameworkPropertyMetadata("Aus",FrameworkPropertyMetadataOptions.AffectsRender));
+    public string ShadowStrength {get=>(string)GetValue(ShadowStrengthProperty);set=>SetValue(ShadowStrengthProperty,value);}
+    public static readonly DependencyProperty HasGroupProperty=DependencyProperty.Register(
+        nameof(HasGroup),typeof(bool),typeof(FaceReviewShadowImage),
+        new FrameworkPropertyMetadata(false,FrameworkPropertyMetadataOptions.AffectsRender));
+    public bool HasGroup {get=>(bool)GetValue(HasGroupProperty);set=>SetValue(HasGroupProperty,value);}
+    protected override void OnRender(DrawingContext dc)
+    {
+        if(!HasGroup&&Source is not null&&RenderSize.Width>0&&RenderSize.Height>0)
+            BrowseGallerySurface.DrawThumbnailShadow(dc,new Rect(RenderSize),ShadowStrength);
+        base.OnRender(dc);
+    }
 }

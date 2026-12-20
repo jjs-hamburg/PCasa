@@ -739,8 +739,10 @@ public partial class MainWindow
             item.ShowIcons = _appearance.ShowThumbnailIcons;
         BrowseSurface.SetFilenameBold(_appearance.BoldThumbnailFileNames);
         BrowseSurface.SetFilenameFontSize(_appearance.ThumbnailFilenameFontSize);
-        BrowseSurface.SetShadowStrength(_appearance.ShowThumbnailShadows == true
-            ? _appearance.ThumbnailShadowStrength : "Aus");
+        var thumbnailShadowStrength=_appearance.ShowThumbnailShadows == true
+            ? _appearance.ThumbnailShadowStrength : "Aus";
+        BrowseSurface.SetShadowStrength(thumbnailShadowStrength);
+        ManualFaceReviewList.ShadowStrength=thumbnailShadowStrength;
         if(_appliedFolderStatusMode!=_appearance.FolderStatusMode)
         {
             ApplyFolderStatusMode();
