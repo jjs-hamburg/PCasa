@@ -1033,7 +1033,13 @@ public sealed class PCasaScheduler : IAsyncDisposable
                               IsBlockedByInteraction(running) ||
                               (IsCatalogMutation(running) &&
                                preparing.Any(row => AcceptedPrecedes(row, running))) ||
-                              (highest is not null && Precedes(highest, running)) ||
+                              // Local face decisions already have overlap
+                              // admission below. ML inference and its read
+                              // snapshot need not be discarded to run them.
+                              (highest is not null && Precedes(highest, running) &&
+                               !(highest.Kind==SchedulerWorkKind.LocalFaceDecision &&
+                                 running.Kind==SchedulerWorkKind.CatalogScan &&
+                                 RankOwner(running).Key.StartsWith(FaceAnalysisScheduler.KeyPrefix,StringComparison.Ordinal))) ||
                               (running.RemoteOriginalStep &&
                                Environment.TickCount64 - running.RemoteStepStarted >= 2000 &&
                                _pending.Any(p => p.FixedLocalOnly && !p.Paused &&

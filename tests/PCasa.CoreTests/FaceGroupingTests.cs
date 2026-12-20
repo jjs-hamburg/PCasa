@@ -116,6 +116,142 @@ internal static class FaceGroupingTests
             Count("SELECT COUNT(*) FROM face_people")!=1)
             throw new Exception("Disable did not purge index and unknowns.");
         NamedSuggestions(parent);
+        ConcurrentPublicationAndUpgrade(parent).GetAwaiter().GetResult();
+    }
+
+    private sealed class BlockingVector(float[] values,ManualResetEventSlim entered,ManualResetEventSlim release)
+        : IReadOnlyList<float>
+    {
+        private int _blocked;
+        public int Count=>values.Length;
+        public float this[int index]
+        {
+            get
+            {
+                if(Interlocked.Exchange(ref _blocked,1)==0)
+                {
+                    entered.Set();
+                    if(!release.Wait(TimeSpan.FromSeconds(30)))throw new TimeoutException("Face comparison gate was not released.");
+                }
+                return values[index];
+            }
+        }
+        // Observation validation enumerates before the read phase. Block
+        // only the indexed cosine/bucket calculation in the real matcher.
+        public IEnumerator<float> GetEnumerator()=>((IEnumerable<float>)values).GetEnumerator();
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator()=>GetEnumerator();
+    }
+
+    private static async Task ConcurrentPublicationAndUpgrade(string parent)
+    {
+        var path=Path.Combine(parent,"face-concurrent-publication.db");
+        var db=new LocalDatabase(path);db.Initialize();
+        var root=Path.Combine(parent,"face-concurrent-publication");Directory.CreateDirectory(root);
+        var folders=new FolderRepository(db);folders.Add(root);
+        var owner=folders.GetAll().Single().Id;
+        var catalog=new FaceCatalogRepository(db);catalog.SetFolderEnabled(owner,root,true);
+        void Exec(string sql)
+        {
+            using var c=db.OpenConnection();using var cmd=c.CreateCommand();
+            cmd.CommandText=sql;cmd.ExecuteNonQuery();
+        }
+        long Scalar(string sql)
+        {
+            using var c=db.OpenConnection();using var cmd=c.CreateCommand();
+            cmd.CommandText=sql;return Convert.ToInt64(cmd.ExecuteScalar());
+        }
+        for(int i=1;i<=3;i++)
+        {
+            using var c=db.OpenConnection();using var cmd=c.CreateCommand();
+            cmd.CommandText="""
+                INSERT INTO images(id,folder_id,local_path,canonical_path,file_name,extension,
+                    file_size,modified_utc_ticks,width,height,thumbnail_path,indexed_utc)
+                VALUES($id,$owner,$path,$path,$name,'.jpg',1,1,100,100,'','now')
+                """;
+            cmd.Parameters.AddWithValue("$id",i);cmd.Parameters.AddWithValue("$owner",owner);
+            cmd.Parameters.AddWithValue("$path",Path.Combine(root,i+".jpg"));
+            cmd.Parameters.AddWithValue("$name",i+".jpg");cmd.ExecuteNonQuery();
+        }
+        const string model="concurrent-model";
+        var pixels=new byte[32];var vector=Enumerable.Repeat(1f/16,256).ToArray();
+        FaceCatalogRepository.Observation Obs(IReadOnlyList<float> v)=>new(.1,.1,.3,.3,.9,v);
+        if(!catalog.TryComplete(catalog.TryBegin(1)!,model,pixels,new[]{Obs(vector)}))
+            throw new Exception("Seed recognition failed.");
+        var ops=new FacePersonOperations(db);
+        var face=ops.ImageFaces(1).Single();
+        var named=ops.Register("Manual Reference",unknownGroupId:face.PersonId);
+        face=ops.ImageFaces(1).Single();
+        ops.Confirm(new[]{new FacePersonOperations.Selection(face.Id,face.PersonId,face.State)});
+        face=ops.ImageFaces(1).Single();
+        if(face.State!=FaceAssignmentState.Confirmed)throw new Exception("Reference not confirmed.");
+        const string key="208-migration-durable";
+        new DurablePackageJournal(db).Put(key,"test-face","{}",SchedulerPriority.ManualAction,SchedulerWorkKind.Catalog);
+        // Existing v29 catalog, then a falsely stamped v30 with one
+        // required trigger missing. Both must recover additively.
+        for(int attempt=0;attempt<2;attempt++)
+        {
+            var triggers=new List<string>();
+            using(var c=db.OpenConnection())using(var cmd=c.CreateCommand())
+            {
+                cmd.CommandText="SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'face_grouping_revision_%' ORDER BY name";
+                using var rows=cmd.ExecuteReader();while(rows.Read())triggers.Add(rows.GetString(0));
+            }
+            if(triggers.Count==0)throw new Exception("No reference-version triggers.");
+            foreach(var trigger in attempt==0?triggers:triggers.Take(1))Exec($"DROP TRIGGER {trigger}");
+            if(attempt==0)Exec("DROP TABLE face_grouping_revision");
+            var schema=Scalar("PRAGMA schema_version");
+            Exec($"INSERT OR REPLACE INTO catalog_migrations(migration_key) VALUES('catalog-schema-ready-v{(attempt==0?29:30)}:{schema}')");
+            db=new LocalDatabase(path);db.Initialize();db.Initialize();
+            if(Scalar("SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name LIKE 'face_grouping_revision_%'")!=triggers.Count||
+                Scalar("SELECT COUNT(*) FROM face_grouping_revision WHERE id=1")!=1||
+                new FacePersonOperations(db).ImageFaces(1).Single().Id!=face.Id||
+                !new DurablePackageJournal(db).Pending().Any(row=>row.Key==key))
+                throw new Exception("Face revision migration lost a reference, trigger or job identity.");
+        }
+        catalog=new FaceCatalogRepository(db);ops=new FacePersonOperations(db);
+        await using var scheduler=new PCasaScheduler();
+        using var entered=new ManualResetEventSlim();
+        using var release=new ManualResetEventSlim();
+        var ticket=catalog.TryBegin(2)!;
+        var blocking=new BlockingVector(vector,entered,release);
+        bool committed=false;
+        int executions=0;
+        var scan=scheduler.EnqueueAsync("face:analysis:208-concurrent",SchedulerPriority.ManualAction,token=>
+        {
+            Interlocked.Increment(ref executions);
+            committed=catalog.TryComplete(ticket,model,pixels,new[]{Obs(blocking)},token);
+            return Task.CompletedTask;
+        },workKind:SchedulerWorkKind.CatalogScan);
+        try
+        {
+            if(!entered.Wait(TimeSpan.FromSeconds(10)))throw new Exception("Real face comparison was not reached.");
+            var revision=Scalar("SELECT revision FROM face_grouping_revision WHERE id=1");
+            // A real UI-style scheduler decision has to commit while the
+            // reference comparison is still blocked inside its WAL snapshot.
+            await FaceDecisionCommitter.CommitForReviewAsync(scheduler,db,(writer,token)=>
+                writer.Ignore(new[]{new FacePersonOperations.Selection(face.Id,face.PersonId,face.State)},token))
+                .WaitAsync(TimeSpan.FromSeconds(5));
+            if(scan.IsCompleted||ops.ImageFaces(1).Single().State!=FaceAssignmentState.Ignored||
+                Scalar("SELECT revision FROM face_grouping_revision WHERE id=1")<=revision)
+                throw new Exception("Manual decision did not commit during comparison.");
+        }
+        finally{release.Set();}
+        await scan.WaitAsync(TimeSpan.FromSeconds(15));
+        if(!committed||executions!=1)
+            throw new Exception("Recognition did not retry only its stale match plan without replaying inference.");
+        if(ops.ImageFaces(1).Single().State!=FaceAssignmentState.Ignored||
+            ops.ImageFaces(2).Single().PersonId==named)
+            throw new Exception("Obsolete match overwrote or reused the ignored manual reference.");
+        var group=ops.ImageFaces(2).Single().PersonId;
+        var before=Scalar("SELECT revision FROM face_grouping_revision WHERE id=1");
+        Exec("INSERT OR IGNORE INTO catalog_migrations(migration_key) VALUES('208-unrelated-write')");
+        if(Scalar("SELECT revision FROM face_grouping_revision WHERE id=1")!=before)
+            throw new Exception("Unrelated catalog write invalidated face comparison.");
+        if(!catalog.TryComplete(catalog.TryBegin(3)!,model,pixels,new[]{Obs(vector),new FaceCatalogRepository.Observation(.6,.1,.3,.3,.9,vector)})||
+            ops.ImageFaces(3).Single(f=>f.X==.1).PersonId!=group||
+            ops.ImageFaces(3).Select(f=>f.PersonId).Distinct().Count()!=2)
+            throw new Exception("New faces did not join the current group or violated same-image separation.");
+        Console.WriteLine("PASS: Face comparison releases all write admission; manual decision wins, stale plans retry, migration preserves IDs.");
     }
 
     private static void NamedSuggestions(string parent)

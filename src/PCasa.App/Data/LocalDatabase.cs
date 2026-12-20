@@ -1034,7 +1034,7 @@ public sealed class LocalDatabase
     {
         using var cmd = connection.CreateCommand();
         cmd.CommandText = "PRAGMA schema_version;";
-        return "catalog-schema-ready-v29:" + Convert.ToInt64(cmd.ExecuteScalar());
+        return "catalog-schema-ready-v30:" + Convert.ToInt64(cmd.ExecuteScalar());
     }
 
     private static bool HasCurrentSchema(SqliteConnection connection)
@@ -1059,6 +1059,7 @@ public sealed class LocalDatabase
             """;
         cmd.Parameters.Clear();
         if(Convert.ToInt32(cmd.ExecuteScalar())!=29)return false;
+        if(!FaceVectorGrouping.RevisionSchemaReady(connection))return false;
         cmd.CommandText = """
             SELECT NOT EXISTS(SELECT 1 FROM sqlite_master WHERE
                 (type='table' AND name IN ('metadata_hash_transition','face_reanalysis'))

@@ -70,40 +70,124 @@ internal static class FaceVectorGrouping
         }
     }
 
+    internal readonly record struct Choice(long? PersonId,bool CreatePerson=false);
+
+    // Every reference-changing transaction advances the same revision,
+    // including cascades and edits made by other repository instances.
+    // Unrelated catalog writes do not invalidate a face matching plan.
+    private static readonly string[] RevisionTables =
+        ["face_people","face_observations","face_analysis","face_analysis_request",
+         "face_ignored_people","face_rejected_assignments","face_vector_buckets"];
+    private static readonly string[] RevisionEvents=["INSERT","UPDATE","DELETE"];
+    private static string RevisionTrigger(string table,string operation)
+        => $"face_grouping_revision_{table}_{operation.ToLowerInvariant()}";
+
+    internal static void InitializeRevision(SqliteConnection db,SqliteTransaction tx)
+    {
+        using var cmd=db.CreateCommand();cmd.Transaction=tx;
+        cmd.CommandText="""
+            CREATE TABLE IF NOT EXISTS face_grouping_revision(
+                id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL);
+            INSERT OR IGNORE INTO face_grouping_revision VALUES(1,0);
+            """;
+        cmd.ExecuteNonQuery();
+        foreach(var table in RevisionTables)
+        foreach(var operation in RevisionEvents)
+        {
+            cmd.CommandText=$"""
+                CREATE TRIGGER IF NOT EXISTS {RevisionTrigger(table,operation)}
+                AFTER {operation} ON {table}
+                BEGIN UPDATE face_grouping_revision SET revision=revision+1 WHERE id=1; END;
+                """;
+            cmd.ExecuteNonQuery();
+        }
+    }
+
+    internal static bool RevisionSchemaReady(SqliteConnection db)
+    {
+        using var cmd=db.CreateCommand();
+        cmd.CommandText="SELECT COUNT(*) FROM pragma_table_info('face_grouping_revision') WHERE name IN ('id','revision')";
+        if(Convert.ToInt32(cmd.ExecuteScalar())!=2)return false;
+        cmd.CommandText="SELECT COUNT(*) FROM face_grouping_revision WHERE id=1";
+        if(Convert.ToInt32(cmd.ExecuteScalar())!=1)return false;
+        cmd.CommandText="SELECT name,tbl_name FROM sqlite_master WHERE type='trigger' AND name LIKE 'face_grouping_revision_%'";
+        var actual=new HashSet<(string,string)>();
+        using(var reader=cmd.ExecuteReader())
+            while(reader.Read())actual.Add((reader.GetString(0),reader.GetString(1)));
+        return RevisionTables.All(table=>RevisionEvents.All(operation=>actual.Contains((RevisionTrigger(table,operation),table))));
+    }
+
+    internal static long ReadRevision(SqliteConnection db,SqliteTransaction tx)
+    {
+        using var cmd=db.CreateCommand();cmd.Transaction=tx;
+        cmd.CommandText="SELECT revision FROM face_grouping_revision WHERE id=1";
+        return (long)(cmd.ExecuteScalar()??throw new InvalidDataException("Missing face grouping revision."));
+    }
+
+    internal static long? MaterializeChoice(SqliteConnection db,SqliteTransaction tx,Choice choice)
+    {
+        if(!choice.CreatePerson)return choice.PersonId;
+        using var cmd=db.CreateCommand();cmd.Transaction=tx;
+        cmd.CommandText="INSERT INTO face_people(tag_key,tag) VALUES(NULL,NULL) RETURNING id";
+        return Convert.ToInt64(cmd.ExecuteScalar());
+    }
+
     internal static long? ChooseOrCreate(SqliteConnection db,SqliteTransaction tx,
         string model,long imageId,IReadOnlyList<float> vector,CancellationToken token,long? existingFaceId=null,bool namedOnly=false,
         string? resetScopeJson=null,string? resetRequestedUtc=null)
+        =>MaterializeChoice(db,tx,Choose(db,tx,model,imageId,vector,token,existingFaceId,namedOnly,resetScopeJson,resetRequestedUtc));
+
+    // Pure read. During an explicit reset the old observations of this
+    // image will be deleted; reserved people represent the choices already
+    // made for earlier faces of THIS image, not old assignments.
+    internal static Choice Choose(SqliteConnection db,SqliteTransaction tx,
+        string model,long imageId,IReadOnlyList<float> vector,CancellationToken token,long? existingFaceId=null,
+        bool namedOnly=false,string? resetScopeJson=null,string? resetRequestedUtc=null,
+        string? reservedPeopleJson=null,bool replacingImage=false,int observationCountDelta=0)
     {
-        // A confirmed name is evaluated against other confirmed names,
-        // never against a competing unnamed cluster of the same person.
-        if(!namedOnly&&ChooseOrCreate(db,tx,model,imageId,vector,token,existingFaceId,namedOnly:true,resetScopeJson:resetScopeJson,resetRequestedUtc:resetRequestedUtc) is long known)
-            return known;
+        // A confirmed name is evaluated against other confirmed names.
+        if(!namedOnly&&Choose(db,tx,model,imageId,vector,token,existingFaceId,true,
+            resetScopeJson,resetRequestedUtc,reservedPeopleJson,replacingImage,observationCountDelta).PersonId is long known)
+            return new Choice(known);
         var buckets=namedOnly?null:Buckets(vector);
-        if(vector.Count!=Dimensions||(!namedOnly&&buckets is null))return null;
+        if(vector.Count!=Dimensions||(!namedOnly&&buckets is null))return default;
         using var cmd=db.CreateCommand();
         cmd.Transaction=tx;
         // Exact search for small/medium libraries. For bigger catalogs the
         // bucket index narrows candidates, but final ranking is exact.
-        cmd.CommandText=$"SELECT COUNT(*) FROM (SELECT id FROM face_observations LIMIT {ExactSearchLibraryLimit+1})";
-        bool exact=namedOnly||Convert.ToInt64(cmd.ExecuteScalar())<=ExactSearchLibraryLimit;
+        cmd.CommandText=$"SELECT COUNT(*) FROM (SELECT id FROM face_observations LIMIT {ExactSearchLibraryLimit+1+Math.Max(0,-observationCountDelta)})";
+        bool exact=namedOnly||Convert.ToInt64(cmd.ExecuteScalar())+observationCountDelta<=ExactSearchLibraryLimit;
         string referencePredicate="""
             f.image_id!=$image AND f.assignment_state!=3
             AND (f.assignment_state IN (1,2) OR p.tag_key IS NULL)
             AND NOT EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=p.id)
-            AND NOT EXISTS(SELECT 1 FROM face_observations same
-                WHERE same.image_id=$image AND same.person_id=f.person_id AND same.assignment_state!=3)
             AND NOT EXISTS(SELECT 1 FROM face_rejected_assignments rejected
                 WHERE rejected.face_id=$existing AND rejected.person_id=f.person_id)
             """;
+        if(!replacingImage)referencePredicate+="""
+            AND NOT EXISTS(SELECT 1 FROM face_observations same
+                WHERE same.image_id=$image AND same.person_id=f.person_id AND same.assignment_state!=3)
+            """;
+        if(reservedPeopleJson is not null)referencePredicate+="""
+            AND f.person_id NOT IN (SELECT value FROM json_each($reservedPeople))
+            """;
         // Other images already reset by this request are fresh references.
         // Old observations of the rest of the selected batch are not.
+        string excluded="";
         if(resetScopeJson is not null&&resetRequestedUtc is not null)
-            referencePredicate+="""
-                 AND NOT EXISTS(SELECT 1 FROM face_analysis pending
-                    JOIN json_each($resetScope) selected ON selected.value=pending.image_id
-                    WHERE pending.image_id=f.image_id AND COALESCE((SELECT requested_utc FROM face_analysis_request o
-                         WHERE o.image_id=pending.image_id),pending.completed_utc)<$resetRequested)
+        {
+            // Materialize the selected batch's pending IDs once per query,
+            // not a correlated scan of JSON and analysis rows per reference.
+            excluded="""
+                excluded AS MATERIALIZED (
+                    SELECT pending.image_id FROM json_each($resetScope) selected
+                    JOIN face_analysis pending ON pending.image_id=selected.value
+                    LEFT JOIN face_analysis_request o ON o.image_id=pending.image_id
+                    WHERE COALESCE(o.requested_utc,pending.completed_utc)<$resetRequested
+                )
                 """;
+            referencePredicate+=" AND f.image_id NOT IN (SELECT image_id FROM excluded)";
+        }
         referencePredicate+=namedOnly?" AND p.tag_key IS NOT NULL AND f.assignment_state IN (1,2)":" AND p.tag_key IS NULL";
         var values=new List<string>();
         if(!exact)for(int i=0;i<Bands;i++)
@@ -115,12 +199,13 @@ internal static class FaceVectorGrouping
             }
         }
         cmd.CommandText=exact?$"""
+            {(excluded.Length==0?"":"WITH "+excluded)}
             SELECT f.person_id,f.embedding FROM face_people p
             CROSS JOIN face_observations f ON p.id=f.person_id
             JOIN face_analysis a ON a.image_id=f.image_id
             WHERE a.model_key=$model AND {referencePredicate}
             """:$"""
-            WITH probes(band,bucket) AS (VALUES {string.Join(",",values)}),
+            WITH {(excluded.Length==0?"":excluded+",")} probes(band,bucket) AS (VALUES {string.Join(",",values)}),
             candidates AS (
                 SELECT b.face_id,COUNT(*) AS hits
                   FROM probes q JOIN face_vector_buckets b
@@ -138,6 +223,7 @@ internal static class FaceVectorGrouping
         cmd.Parameters.AddWithValue("$image",imageId);
         cmd.Parameters.AddWithValue("$existing",(object?)existingFaceId??DBNull.Value);
         if(!exact)cmd.Parameters.AddWithValue("$limit",CandidateLimit+1);
+        if(reservedPeopleJson is not null)cmd.Parameters.AddWithValue("$reservedPeople",reservedPeopleJson);
         if(resetScopeJson is not null&&resetRequestedUtc is not null)
         {
             cmd.Parameters.AddWithValue("$resetScope",resetScopeJson);
@@ -174,15 +260,12 @@ internal static class FaceVectorGrouping
             if(best.Value>=MinimumCosine&&
                 (ordered.Length==1||best.Value-ordered[1].Value>=MinimumMargin))
             {
-                Diagnose(namedOnly?"named-suggestion":"matched");return best.Key;
+                Diagnose(namedOnly?"named-suggestion":"matched");return new Choice(best.Key);
             }
         }
         Diagnose(!exact&&count>CandidateLimit?"candidate-limit":ranked.Length==0?"no-candidate":ranked[0].Value<MinimumCosine?"low-similarity":"ambiguous-or-duplicate");
-        if(namedOnly)return null;
         token.ThrowIfCancellationRequested();
-        cmd.Parameters.Clear();
-        cmd.CommandText="INSERT INTO face_people(tag_key,tag) VALUES(NULL,NULL) RETURNING id";
-        return Convert.ToInt64(cmd.ExecuteScalar());
+        return namedOnly?default:new Choice(null,true);
     }
 
     internal static double Cosine(IReadOnlyList<float> query,byte[] stored)

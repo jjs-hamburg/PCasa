@@ -2328,7 +2328,7 @@ internal static class Program
         AssertTree(repo);
         // Model the exact previous schema with its matching ready marker;
         // also test a falsely current ready marker without the owner column.
-        foreach(var marker in new[]{"catalog-schema-ready-v28:","catalog-schema-ready-v29:"})
+        foreach(var marker in new[]{"catalog-schema-ready-v28:","catalog-schema-ready-v30:"})
         {
             using(var sql=db.OpenConnection())using(var cmd=sql.CreateCommand())
             {

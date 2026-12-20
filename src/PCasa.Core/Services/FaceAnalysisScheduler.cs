@@ -31,6 +31,7 @@ public interface IFaceInference
 public sealed class FaceAnalysisScheduler
 {
     public const string RecipeType = "face-analysis-v1";
+    internal const string KeyPrefix="face:analysis:";
     private const int PageSize = 64;
     private readonly PCasaScheduler _scheduler;
     private readonly FaceCatalogRepository _catalog;
@@ -78,7 +79,7 @@ public sealed class FaceAnalysisScheduler
             // probe. Manual admission can explicitly retry failed sources.
             if(_catalog.Pending(0,1,recipe.Directory,recipe.Recursive,
                 includeFailed:manual).Count==0)return null;
-            var key = "face:analysis:" + Guid.NewGuid().ToString("N");
+            var key = KeyPrefix + Guid.NewGuid().ToString("N");
             return new PCasaScheduler.PreparedDurableRecipe(key,RecipeType,payload,
                 manual ? SchedulerPriority.ManualAction : SchedulerPriority.Idle,
                 SchedulerWorkKind.CatalogScan);
@@ -100,7 +101,7 @@ public sealed class FaceAnalysisScheduler
             if((!allowDisabledFolder&&!policy.HasEnabledRules)||ids.Length==0)return null;
             if(!_catalog.HasEligibleSelection(ids,token,allowDisabledFolder))return null;
             var recipe=new Recipe(null,false,policy.Revision,true,ids,requested,allowDisabledFolder,OwnedResults:true);
-            var key="face:analysis:"+Guid.NewGuid().ToString("N");
+            var key=KeyPrefix+Guid.NewGuid().ToString("N");
             return new PCasaScheduler.PreparedDurableRecipe(key,RecipeType,JsonSerializer.Serialize(recipe),
                 SchedulerPriority.ManualAction,SchedulerWorkKind.CatalogScan);
         },accepted,token);

@@ -192,6 +192,7 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
             END;
             """;
         cmd.ExecuteNonQuery();
+        FaceVectorGrouping.InitializeRevision(connection,tx);
         tx.Commit();
     }
 
@@ -771,12 +772,72 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
                 face.Embedding.Count==0||face.Embedding.Any(x=>!float.IsFinite(x)))
                 throw new ArgumentException("Invalid face observation.",nameof(observations));
         }
+        while(true)
+        {
+            token.ThrowIfCancellationRequested();
+            var plan=PrepareGrouping(ticket,modelKey,observations,token,resetScopeJson);
+            if(plan is null)return false;
+            var outcome=PublishGrouping(ticket,modelKey,pixelFingerprint,observations,plan,token,requestKey);
+            if(outcome!=GroupingPublication.Retry)return outcome==GroupingPublication.Committed;
+            // Another face operation changed the reference snapshot. Keep
+            // inference, discard only the obsolete read-only match plan.
+            PCasaDiagnostics.WriteMessage("Face.GroupingRetry",$"ImageId={ticket.ImageId}; references changed before publication.");
+        }
+    }
+
+    private sealed record GroupingPlan(long Revision,FaceVectorGrouping.Choice[] Choices);
+    private enum GroupingPublication { StaleTicket,Retry,Committed }
+
+    private GroupingPlan? PrepareGrouping(AnalysisTicket ticket,string modelKey,
+        IReadOnlyList<Observation> observations,CancellationToken token=default,string? resetScopeJson=null)
+    {
+        token.ThrowIfCancellationRequested();
+        using var db=database.OpenConnection();
+        // WAL read snapshot: no CatalogWriteGate, no writer reservation.
+        using var tx=db.BeginTransaction(deferred:true);
+        var revision=FaceVectorGrouping.ReadRevision(db,tx);
+        if(ticket!=ReadCurrentTicket(db,tx,ticket.ImageId,ReadPolicy(db,tx),
+            ticket.ManualRequestedUtc,ticket.AllowDisabledFolder))return null;
+        bool replacing=ticket.ManualRequestedUtc is not null;
+        int removed=0;
+        if(replacing)
+        {
+            using var count=db.CreateCommand();count.Transaction=tx;
+            count.CommandText="SELECT COUNT(*) FROM face_observations WHERE image_id=$id";
+            count.Parameters.AddWithValue("$id",ticket.ImageId);
+            removed=Convert.ToInt32(count.ExecuteScalar());
+        }
+        var reserved=new HashSet<long>();
+        var choices=new FaceVectorGrouping.Choice[observations.Count];
+        for(int i=0;i<observations.Count;i++)
+        {
+            token.ThrowIfCancellationRequested();
+            var choice=FaceVectorGrouping.Choose(db,tx,modelKey,ticket.ImageId,
+                observations[i].Embedding,token,
+                resetScopeJson:replacing?resetScopeJson:null,resetRequestedUtc:ticket.ManualRequestedUtc,
+                reservedPeopleJson:reserved.Count==0?null:System.Text.Json.JsonSerializer.Serialize(reserved),
+                replacingImage:replacing,observationCountDelta:i-removed);
+            choices[i]=choice;
+            if(choice.PersonId is long person)reserved.Add(person);
+        }
+        return new GroupingPlan(revision,choices);
+    }
+
+    // No vector search is allowed in this short write phase. The revision
+    // and source ticket are checked *inside* the gated transaction.
+    private GroupingPublication PublishGrouping(AnalysisTicket ticket,string modelKey,
+        byte[] pixelFingerprint,IReadOnlyList<Observation> observations,GroupingPlan plan,
+        CancellationToken token=default,string? requestKey=null)
+    {
         token.ThrowIfCancellationRequested();
         using var admission=database.EnterCatalogWrite(manual:false,token:token);
         using var db=database.OpenConnection();
         using var tx=db.BeginTransaction();
         var policy=ReadPolicy(db,tx);
-        if(ticket!=ReadCurrentTicket(db,tx,ticket.ImageId,policy,ticket.ManualRequestedUtc,ticket.AllowDisabledFolder)) return false;
+        if(ticket!=ReadCurrentTicket(db,tx,ticket.ImageId,policy,ticket.ManualRequestedUtc,ticket.AllowDisabledFolder))
+            return GroupingPublication.StaleTicket;
+        if(FaceVectorGrouping.ReadRevision(db,tx)!=plan.Revision)return GroupingPublication.Retry;
+        if(plan.Choices.Length!=observations.Count)throw new InvalidDataException("Invalid face grouping plan.");
         using var cmd=db.CreateCommand();
         cmd.Transaction=tx;
         using(var clear=db.CreateCommand())
@@ -878,9 +939,7 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
             for(var n=0;n<face.Embedding.Count;n++)
                 System.Buffers.Binary.BinaryPrimitives.WriteSingleLittleEndian(bytes.AsSpan(n*4,4),face.Embedding[n]);
             cmd.Parameters.Clear();
-            var personId=FaceVectorGrouping.ChooseOrCreate(db,tx,modelKey,ticket.ImageId,
-                face.Embedding,token,resetScopeJson:manual?resetScopeJson:null,
-                resetRequestedUtc:ticket.ManualRequestedUtc);
+            var personId=FaceVectorGrouping.MaterializeChoice(db,tx,plan.Choices[index]);
             cmd.CommandText="""
                 INSERT INTO face_observations(image_id,person_id,x,y,width,height,detection_score,embedding)
                 VALUES($id,$person,$x,$y,$w,$h,$score,$embedding) RETURNING id;
@@ -911,6 +970,6 @@ public sealed class FaceCatalogRepository(LocalDatabase database)
             database.NotifyFaceAnalysisResultCommitted(ticket.ImageId,requestKey);
         }
         database.NotifyFaceMembershipCommitted(affectedPeople.ToArray());
-        return true;
+        return GroupingPublication.Committed;
     }
 }
