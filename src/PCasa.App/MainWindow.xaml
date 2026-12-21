@@ -1838,7 +1838,13 @@
                                     VerticalAlignment="Center" Margin="0,1,9,1">
                             <!-- These NEW symbols precede the SIX unchanged approved icons. -->
                             <primitives:ToggleButton x:Name="GalleryFavoriteToggle" Width="30" Height="27" Padding="2" Margin="2,0,3,0"
-                                     ToolTip="{loc:Tr Key='Favorit'}" IsEnabled="False" Click="GalleryFavorite_Click">
+                                     ToolTip="{loc:Tr Key='Favorit'}" IsEnabled="False" Click="GalleryFavorite_Click"
+                                     ContextMenuService.ShowOnDisabled="True">
+                                <primitives:ToggleButton.ContextMenu>
+                                    <ContextMenu Opened="GalleryFavoriteMenu_Opened">
+                                        <MenuItem Header="{loc:Tr Key='Favoriten in diesem Ordner löschen'}" Click="ClearFolderFavorites_Click"/>
+                                    </ContextMenu>
+                                </primitives:ToggleButton.ContextMenu>
                                 <Viewbox Width="19" Height="19">
                                     <Path x:Name="GalleryFavoriteStar" Data="{StaticResource FavoriteStarGeometry}"
                                           Stroke="#FFC400" StrokeThickness="1.8" Fill="Transparent" StrokeLineJoin="Round"/>

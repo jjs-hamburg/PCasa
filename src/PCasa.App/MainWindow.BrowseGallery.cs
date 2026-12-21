@@ -1909,7 +1909,7 @@ public partial class MainWindow
         { ResetFolderRenameGesture(); return; }
         var item = FindInlineRenameAncestor<TreeViewItem>(source);
         if(item?.Tag is VirtualFavoriteTag){ResetFolderRenameGesture();return;}
-        bool possibleRename = TrackFolderRenamePress(sender, item, source, e);
+        bool possibleRename = TrackFolderRenamePress(sender, item, e);
         if(sender is TreeView dragTree&&item?.Tag is FolderTreeTag dragTag&&
            !FaceFileOperationsBlocked&&FolderTransferSourceAllowed(dragTag.FullPath))
         {

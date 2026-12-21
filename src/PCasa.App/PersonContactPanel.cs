@@ -51,7 +51,7 @@ internal sealed class PersonContactPanel : UserControl
         SolidColorBrush Color(byte r,byte g,byte b)=>new(System.Windows.Media.Color.FromRgb(r,g,b));
         Resources["PcasaTextBrush"]=Color(35,38,41);
         Resources["PcasaMutedTextBrush"]=Color(85,89,93);
-        Resources["PcasaPanelBrush"]=Color(235,236,237);
+        Resources["PcasaPanelBrush"]=Color(220,221,222);
         Resources["PcasaPanelAltBrush"]=Brushes.White;
         Resources["PcasaTopBrush"]=Color(225,227,229);
         Resources["PcasaDividerBrush"]=Color(166,170,174);
@@ -70,7 +70,7 @@ internal sealed class PersonContactPanel : UserControl
             Resources[type]=style;
         }
         var card=new Grid{Margin=new Thickness(0,0,shadowStrength=="Aus"?0:16,shadowStrength=="Aus"?0:16)};
-        card.Children.Add(new ContactCardBackground(shadowStrength));
+        card.Children.Add(new ContactCardBackground(shadowStrength,(Brush)Resources["PcasaPanelBrush"]));
         _root.Margin=new Thickness(16);
         card.Children.Add(_root);
         Content=card;HorizontalAlignment=HorizontalAlignment.Left;HorizontalContentAlignment=HorizontalAlignment.Stretch;
@@ -80,15 +80,14 @@ internal sealed class PersonContactPanel : UserControl
         _cancelButton.Click+=(_,_)=>{if(!_saving)_cancel();};
         Build();
     }
-    private sealed class ContactCardBackground(string shadowStrength):FrameworkElement
+    private sealed class ContactCardBackground(string shadowStrength,Brush fill):FrameworkElement
     {
         protected override void OnRender(DrawingContext dc)
         {
             if(ActualWidth<=0||ActualHeight<=0)return;
             var bounds=new Rect(RenderSize);
             Controls.BrowseGallerySurface.DrawThumbnailShadow(dc,bounds,shadowStrength,12);
-            dc.DrawRoundedRectangle(new SolidColorBrush(System.Windows.Media.Color.FromRgb(235,236,237)),
-                null,bounds,12,12);
+            dc.DrawRoundedRectangle(fill,null,bounds,12,12);
         }
     }
 

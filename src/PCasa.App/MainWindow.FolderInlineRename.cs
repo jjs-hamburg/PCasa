@@ -12,9 +12,8 @@ namespace PCasa.App;
 
 public partial class MainWindow
 {
-    private sealed record FolderRenamePress(TreeView Tree, TreeViewItem Item, TextBlock Label,
-        Point Position, long Timestamp, bool Rename);
-    private sealed record FolderRenameClick(TreeViewItem Item, long Timestamp);
+    private sealed record FolderRenamePress(TreeView Tree,string Path,Point Position,long Timestamp,bool Rename);
+    private sealed record FolderRenameClick(TreeView Tree,string Path,long Timestamp);
     private FolderRenamePress? _folderRenamePress;
     private FolderRenameClick? _folderRenameClick;
 
@@ -26,7 +25,6 @@ public partial class MainWindow
         public TextBox Editor { get; } = editor;
         public Grid Grid { get; } = grid;
         public string Source { get; } = source;
-        public bool Committing { get; set; }
     }
     private InlineFolderRename? _inlineFolderRename;
 
@@ -35,7 +33,7 @@ public partial class MainWindow
     // double-click, an expander click, drag, icon or status badge.
     internal static bool IsSlowFolderRenameClick(double elapsedMs, uint doubleClickMs, int clickCount)
         => clickCount == 1 && elapsedMs > doubleClickMs &&
-           elapsedMs <= doubleClickMs + 1500d;
+           elapsedMs <= doubleClickMs + 3000d;
 
     private void ResetFolderRenameGesture()
     {
@@ -67,20 +65,33 @@ public partial class MainWindow
         return null;
     }
 
-    private bool TrackFolderRenamePress(object sender, TreeViewItem? item,
-        DependencyObject source, MouseButtonEventArgs e)
+    // Use the rendered name rectangle rather than the event origin, which
+    // can be the row or its Grid when WPF has captured the mouse.
+    private static TextBlock? FolderRenameLabelAt(TreeView tree,TreeViewItem item,Point point)
+    {
+        if(FindFolderRenameLabel(item) is not {IsLoaded:true} label)return null;
+        try
+        {
+            var bounds=label.TransformToAncestor(tree).TransformBounds(new Rect(label.RenderSize));
+            return bounds.Contains(point)?label:null;
+        }
+        catch(InvalidOperationException){return null;}
+    }
+
+    private bool TrackFolderRenamePress(object sender, TreeViewItem? item, MouseButtonEventArgs e)
     {
         if (sender is not TreeView tree || item?.Tag is not FolderTreeTag tag ||
-            FindInlineRenameAncestor<TextBlock>(source) is not { Name: "FolderNameText" } label ||
+            FolderRenameLabelAt(tree,item,e.GetPosition(tree)) is null ||
             !FolderTransferSourceAllowed(tag.FullPath) || FaceFileOperationsBlocked ||
             Keyboard.Modifiers != ModifierKeys.None || e.ClickCount != 1)
         { ResetFolderRenameGesture(); return false; }
         var now=Stopwatch.GetTimestamp();
         bool rename=item.IsSelected && _folderRenameClick is { } previous &&
-            ReferenceEquals(previous.Item,item) &&
+            ReferenceEquals(previous.Tree,tree)&&
+            string.Equals(previous.Path,tag.FullPath,StringComparison.OrdinalIgnoreCase)&&
             IsSlowFolderRenameClick(Stopwatch.GetElapsedTime(previous.Timestamp,now).TotalMilliseconds,
                 GetDoubleClickTime(),e.ClickCount);
-        _folderRenamePress=new(tree,item,label,e.GetPosition(tree),now,rename);
+        _folderRenamePress=new(tree,tag.FullPath,e.GetPosition(tree),now,rename);
         return rename;
     }
 
@@ -88,28 +99,28 @@ public partial class MainWindow
     {
         if (_folderRenamePress is not { } press) return;
         _folderRenamePress=null;
-        if (!ReferenceEquals(sender,press.Tree) || _folderDragActive || !press.Item.IsSelected ||
-            !press.Label.IsLoaded || !ReferenceEquals(FindInlineRenameAncestor<TextBlock>(
-                e.OriginalSource as DependencyObject),press.Label))
-        { ResetFolderRenameGesture(); return; }
         var point=e.GetPosition(press.Tree);
-        if (Math.Abs(point.X-press.Position.X)>=SystemParameters.MinimumHorizontalDragDistance ||
-            Math.Abs(point.Y-press.Position.Y)>=SystemParameters.MinimumVerticalDragDistance)
-        { ResetFolderRenameGesture(); return; }
-        if (press.Rename)
+        var item=FindInlineRenameAncestor<TreeViewItem>(press.Tree.InputHitTest(point) as DependencyObject);
+        if(!ReferenceEquals(sender,press.Tree)||_folderDragActive||
+           item is not {IsSelected:true,Tag:FolderTreeTag tag}||
+           !string.Equals(tag.FullPath,press.Path,StringComparison.OrdinalIgnoreCase)||
+           FolderRenameLabelAt(press.Tree,item,point) is not { } label||
+           Math.Abs(point.X-press.Position.X)>=Math.Max(20,SystemParameters.MinimumHorizontalDragDistance)||
+           Math.Abs(point.Y-press.Position.Y)>=Math.Max(20,SystemParameters.MinimumVerticalDragDistance))
+        {ResetFolderRenameGesture();return;}
+        if(press.Rename)
         {
             ResetFolderRenameGesture();
-            BeginFolderInlineRename(press.Item,press.Label);
+            BeginFolderInlineRename(item,label);
             e.Handled=true;
         }
-        else _folderRenameClick=new(press.Item,press.Timestamp);
+        else _folderRenameClick=new(press.Tree,press.Path,press.Timestamp);
     }
 
     private void BeginFolderInlineRename(TreeViewItem item, TextBlock label)
     {
         if (item.Tag is not FolderTreeTag tag || !FolderTransferSourceAllowed(tag.FullPath) ||
             FaceFileOperationsBlocked || label.Parent is not Grid grid) return;
-        if (_inlineFolderRename is { Committing:true }) return;
         EndFolderInlineRename(focusItem:false);
         var source=Path.TrimEndingDirectorySeparator(tag.FullPath);
         var name=Path.GetFileName(source);
@@ -136,7 +147,6 @@ public partial class MainWindow
         grid.Children.Add(editor);
         var session=new InlineFolderRename(item,label,editor,grid,source);
         _inlineFolderRename=session;
-        editor.PreviewKeyDown+=FolderInlineRename_KeyDown;
         editor.Unloaded+=(_,_) =>
         {
             if (ReferenceEquals(_inlineFolderRename,session))
@@ -144,14 +154,14 @@ public partial class MainWindow
         };
         editor.TextChanged+=(_,_) =>
         {
-            if (!session.Committing) editor.ClearValue(Control.BorderBrushProperty);
+            editor.ClearValue(Control.BorderBrushProperty);
         };
         editor.Focus();
         editor.SelectAll();
         _=Dispatcher.BeginInvoke(new Action(() =>
         {
-            if (ReferenceEquals(_inlineFolderRename,session) && editor.IsLoaded)
-            { editor.Focus(); editor.SelectAll(); }
+            if (ReferenceEquals(_inlineFolderRename,session)&&editor.IsLoaded&&!editor.IsKeyboardFocusWithin)
+            {Keyboard.Focus(editor);editor.SelectAll();}
         }),DispatcherPriority.Input);
     }
 
@@ -175,19 +185,16 @@ public partial class MainWindow
             stem.StartsWith("LPT",StringComparison.Ordinal)) && "123456789¹²³".Contains(stem[3]));
     }
 
-    private void FolderInlineRename_KeyDown(object sender, KeyEventArgs e)
+    // Handle at the window's preview stage, even when the editor has
+    // temporarily lost keyboard focus during tree navigation.
+    private bool TryHandleFolderInlineRenameKey(KeyEventArgs e)
     {
-        if (_inlineFolderRename is not { } session || !ReferenceEquals(sender,session.Editor)) return;
-        if (e.Key==Key.Escape)
-        {
-            e.Handled=true;
-            if (!session.Committing) EndFolderInlineRename(focusItem:true);
-        }
-        else if (e.Key==Key.Enter)
-        {
-            e.Handled=true;
-            if (!session.Committing) _=CommitFolderInlineRenameAsync();
-        }
+        if(_inlineFolderRename is null||e.Handled||e.Key is not (Key.Enter or Key.Escape))return false;
+        e.Handled=true;
+        if(e.IsRepeat)return true;
+        if(e.Key==Key.Escape)EndFolderInlineRename(focusItem:true);
+        else _=CommitFolderInlineRenameAsync();
+        return true;
     }
 
     private void FolderInlineRenameError(InlineFolderRename session, string message)
@@ -195,14 +202,13 @@ public partial class MainWindow
         StatusText.Text=message;
         if (!ReferenceEquals(_inlineFolderRename,session)) return;
         session.Editor.SetCurrentValue(Control.BorderBrushProperty,Brushes.IndianRed);
-        session.Editor.IsReadOnly=false;
         session.Editor.Focus();
         session.Editor.SelectAll();
     }
 
     private async Task CommitFolderInlineRenameAsync()
     {
-        if (_inlineFolderRename is not { } session || session.Committing) return;
+        if (_inlineFolderRename is not { } session) return;
         var name=session.Editor.Text;
         if (!ValidInlineFolderName(name))
         { FolderInlineRenameError(session,UiLanguage.T("Ungültiger Ordnername.")); return; }
@@ -215,33 +221,26 @@ public partial class MainWindow
         // policy. Actual worker revalidates the endpoints before moving.
         if (string.Equals(session.Source,target,StringComparison.OrdinalIgnoreCase))
         { FolderInlineRenameError(session,UiLanguage.T("Der Zielname ist bereits vorhanden: ")+target); return; }
-        session.Committing=true;
-        session.Editor.IsReadOnly=true;
+        // Accept valid input immediately. Neither a slow NAS probe nor
+        // the durable scheduler may keep the inline text field open or
+        // make the accepted rename depend on the old tree row surviving.
+        EndFolderInlineRename(focusItem:true);
         try
         {
             var check=await Task.Run(() => (Source:Directory.Exists(session.Source),
                 Target:SourceFilePresence.Probe(target)));
-            if (!ReferenceEquals(_inlineFolderRename,session)) return;
-            if (!check.Source || check.Target==FilePresence.Unknown)
-            { FolderInlineRenameError(session,UiLanguage.T("Ordner ist nicht verfügbar.")); return; }
-            if (check.Target==FilePresence.Present)
-            { FolderInlineRenameError(session,UiLanguage.T("Der Zielname ist bereits vorhanden: ")+target); return; }
-            if (FaceFileOperationsBlocked) return;
-            bool ok=await MoveCatalogFolderCoreWithErrorAsync(session.Source,target,transfer:false,
-                monitorTarget:FolderCopyMonitoringRequested(session.Source),
-                reportError:ex=>FolderInlineRenameError(session,ex.Message));
-            if (ok && ReferenceEquals(_inlineFolderRename,session))
-                EndFolderInlineRename(focusItem:true);
+            if(_shutdownStarted)return;
+            if(!check.Source||check.Target==FilePresence.Unknown)
+            {ShowFileActionError(new IOException(UiLanguage.T("Ordner ist nicht verfügbar.")));return;}
+            if(check.Target==FilePresence.Present)
+            {ShowFileActionError(new IOException(UiLanguage.T("Der Zielname ist bereits vorhanden: ")+target));return;}
+            await MoveCatalogFolderCoreAsync(session.Source,target,transfer:false,
+                monitorTarget:FolderCopyMonitoringRequested(session.Source));
         }
-        catch (Exception ex)
+        catch(Exception ex)
         {
             PCasaDiagnostics.Write("Rename.InlineFolder",ex);
-            FolderInlineRenameError(session,ex.Message);
-        }
-        finally
-        {
-            session.Committing=false;
-            if (ReferenceEquals(_inlineFolderRename,session)) session.Editor.IsReadOnly=false;
+            if(!_shutdownStarted)ShowFileActionError(ex);
         }
     }
 }

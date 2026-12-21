@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using PCasa.App.Data;
@@ -48,6 +49,23 @@ public partial class MainWindow
         await ToggleFavoritesAsync(_selectedImageIds.ToArray());
     }
 
+    private void GalleryFavoriteMenu_Opened(object sender,RoutedEventArgs e)
+    {
+        if(sender is not ContextMenu menu||menu.Items.OfType<MenuItem>().FirstOrDefault() is not { } item)return;
+        // Anchor to the folder displayed in the gallery when the menu opens,
+        // not to a selection (which can span folders) or a gallery filter.
+        var folder=_virtualFavoriteFolder??_activePhotoFolderId;
+        item.Tag=folder;
+        item.IsEnabled=folder.HasValue&&!_favoriteWriteActive&&
+            !_peopleWorkspace&&_manualFaceReviewImages is null&&_favoriteIds.Count>0;
+    }
+
+    private async void ClearFolderFavorites_Click(object sender,RoutedEventArgs e)
+    {
+        if(sender is not MenuItem {Tag:long folder}||_peopleWorkspace||_manualFaceReviewImages is not null)return;
+        await ApplyFavoriteMutationAsync(store=>store.ClearFolder(folder));
+    }
+
     private async void ViewerFavorite_Click(object sender,RoutedEventArgs e)
         =>await ToggleViewerFavoriteAsync();
 
@@ -69,9 +87,12 @@ public partial class MainWindow
 
     private Task ToggleFavoritesAsync(long[] ids)=>SetFavoritesAsync(ids,!ids.All(_favoriteIds.Contains));
 
-    private async Task SetFavoritesAsync(long[] ids,bool favorite)
+    private Task SetFavoritesAsync(long[] ids,bool favorite)
+        =>ids.Length==0?Task.CompletedTask:ApplyFavoriteMutationAsync(store=>store.Set(ids,favorite));
+
+    private async Task ApplyFavoriteMutationAsync(Action<FavoriteRepository> mutate)
     {
-        if(_favoriteWriteActive||ids.Length==0)return;
+        if(_favoriteWriteActive)return;
         _favoriteWriteActive=true;
         SyncFavoriteToggle();
         try
@@ -79,7 +100,7 @@ public partial class MainWindow
             var result=await Task.Run(()=>
             {
                 var store=new FavoriteRepository(_database);
-                store.Set(ids,favorite);
+                mutate(store);
                 return store.ReadIds();
             });
             _favoriteIds=result;

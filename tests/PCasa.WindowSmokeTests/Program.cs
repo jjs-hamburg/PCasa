@@ -1029,6 +1029,9 @@ internal static class Program
             var oldFavoriteViewerOpen=viewerOpenFavoriteField.GetValue(window);
             var viewerFavorite=(System.Windows.Controls.Primitives.ToggleButton)window.FindName("ViewerFavoriteToggle")!;
             var galleryFavorite=(System.Windows.Controls.Primitives.ToggleButton)window.FindName("GalleryFavoriteToggle")!;
+            if(!ContextMenuService.GetShowOnDisabled(galleryFavorite)||galleryFavorite.ContextMenu?.Items.OfType<MenuItem>().SingleOrDefault() is not { } clearFavorite||
+               !Equals(clearFavorite.Header,"Favoriten in diesem Ordner löschen"))
+                throw new Exception("Gallery favorite context command must be available even without a selected image.");
             var zoomBar=(StackPanel)window.FindName("PhotoZoomToolbar")!;
             if(!ReferenceEquals(zoomBar.Children[0],viewerFavorite))
                 throw new Exception("Viewer favorite must sit immediately left of zoom controls.");

@@ -66,7 +66,13 @@ internal sealed class CardDavPersonWindow : Window
         _search.TextChanged+=(_,_)=>Filter();
         _list.SelectionChanged+=(_,_)=>Sync();
         Loaded+=async (_,_)=>await RunAsync(()=>LoadAsync(false));
-        _list.MouseDoubleClick+=async (_,_)=>{if(_linkButton.IsEnabled)await RunAsync(async()=>{await LinkAsync();if(!_closed)DialogResult=true;});};
+        _list.MouseDoubleClick+=async (_,e)=>
+        {
+            if(e.OriginalSource is not DependencyObject source||
+               ItemsControl.ContainerFromElement(_list,source) is not ListBoxItem {Content:Choice choice})return;
+            e.Handled=true;
+            await RunAsync(()=>LinkChoiceAsync(choice,closeAfterLink:true));
+        };
         Closed+=async (_,_)=>{_closed=true;await _lifetime.CancelAsync();};
         Sync();
     }
@@ -132,12 +138,25 @@ internal sealed class CardDavPersonWindow : Window
         Filter();
     }
 
-    private async Task LinkAsync()
+    private Task LinkAsync()=>_list.SelectedItem is Choice choice
+        ?LinkChoiceAsync(choice,closeAfterLink:false):Task.CompletedTask;
+
+    private async Task LinkChoiceAsync(Choice choice,bool closeAfterLink)
     {
-        if(_list.SelectedItem is not Choice choice)return;
-        var link=new PersonRegister.Link("carddav",_settings.SourceKey,choice.Identity);
-        await _writeLink(link,false);
-        _link=link;Sync();
+        if(_link?.ExternalId!=choice.Identity)
+        {
+            var link=new PersonRegister.Link("carddav",_settings.SourceKey,choice.Identity);
+            await _writeLink(link,false);
+            _link=link;
+        }
+        // OpenPersonSourceAsync already synchronizes after ShowDialog
+        // returns. Do not hold the modal open for remote synchronization.
+        if(closeAfterLink)
+        {
+            if(!_closed)DialogResult=true;
+            return;
+        }
+        Sync();
         if(SynchronizeAfterChange is not null)await SynchronizeAfterChange();
     }
 

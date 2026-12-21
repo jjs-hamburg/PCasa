@@ -311,6 +311,9 @@ internal static class PersonRegisterFlow
         }
         if(form.HorizontalAlignment!=HorizontalAlignment.Left)
             throw new Exception("Person entry card must be left aligned.");
+        if(form.Resources["PcasaPanelBrush"] is not System.Windows.Media.SolidColorBrush gray||
+           gray.Color!=System.Windows.Media.Color.FromRgb(220,221,222))
+            throw new Exception("Contact card must own the darker neutral background.");
         ToggleButton Both()=>Find<ToggleButton>(form).Single(b=>b.Content is string text&&
             (text=="Beide Namen beibehalten"||text=="Keep both names"));
         Both().RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));

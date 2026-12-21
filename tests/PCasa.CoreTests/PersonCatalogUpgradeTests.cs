@@ -342,6 +342,11 @@ internal static class PersonCatalogUpgradeTests
         Check(!favorite.HasFavoritesInFolder(1)&&!favorite.HasFavoritesInFolder(2),"Empty folders have no favorite command");
         favorite.Set(new[]{1L,3L},true);
         Check(favorite.HasFavoritesInFolder(1)&&favorite.HasFavoritesInFolder(2)&&!favorite.HasFavoritesInFolder(99999),"Favorite existence uses exact folder membership");
+        favorite.Set(new[]{2L},true);
+        favorite.ClearFolder(1);favorite.ClearFolder(1);
+        Check(favorite.ReadIds().SetEquals(new[]{3L})&&File.Exists(Path.Combine(source,"1.jpg"))&&File.Exists(Path.Combine(source,"2.jpg")),
+            "Clear folder removes all direct favorites idempotently; leaves other folder and original files intact");
+        favorite.Set(new[]{1L},true);
         foreach(var marker in new[]{"catalog-schema-ready-v31:","catalog-schema-ready-v33:"})
         {
             using(var c=db.OpenConnection())using(var cmd=c.CreateCommand())

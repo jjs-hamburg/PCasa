@@ -33,6 +33,18 @@ public sealed class FavoriteRepository(LocalDatabase database)
         return Convert.ToInt32(cmd.ExecuteScalar())!=0;
     }
 
+    // Clear only favorites assigned to this direct catalog folder. Never
+    // delete image rows, files, or the favorite export definition.
+    public void ClearFolder(long folderId)
+    {
+        using var gate=database.EnterCatalogWrite(manual:true);
+        using var c=database.OpenConnection();
+        using var cmd=c.CreateCommand();
+        cmd.CommandText="DELETE FROM image_favorites WHERE image_id IN (SELECT id FROM images WHERE photo_folder_id=$id)";
+        cmd.Parameters.AddWithValue("$id",folderId);
+        cmd.ExecuteNonQuery();
+    }
+
     public void Set(IEnumerable<long> ids,bool favorite)
     {
         using var gate=database.EnterCatalogWrite(manual:true);
