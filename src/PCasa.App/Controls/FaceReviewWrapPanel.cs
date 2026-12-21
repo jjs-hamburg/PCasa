@@ -494,6 +494,16 @@ public sealed class FaceReviewListBox : ListBox
         int index=hit.TileIndex>=0?hit.TileIndex:hit.GroupStart;
         return (hit.Inside,hit.GroupStart,index>=0&&index<Items.Count?Items[index]:null,hit.TileIndex>=0);
     }
+    internal bool ScrollFaceDrag(Point point)
+    {
+        if(FacePanel() is not { } panel)return false;
+        var p=TranslatePoint(point,panel);
+        if(p.X<0||p.X>panel.ActualWidth)return false;
+        double delta=MainWindow.FolderDragScrollDelta(p.Y,panel.ViewportHeight);
+        if(delta==0)return false;
+        panel.SetVerticalOffset(panel.VerticalOffset+delta);
+        return true;
+    }
     internal void HighlightFaceDropGroup(int index)=>FacePanel()?.SetDropGroup(index);
     public void RefreshFaceGeometry()=>FacePanel()?.RefreshGeometry();
     public (object Item,double RelativeY)? CaptureReviewAnchor()=>FacePanel()?.CaptureAnchor();

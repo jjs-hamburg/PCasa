@@ -1084,7 +1084,13 @@ public partial class MainWindow
             captureHost:ManualFaceReviewList,inlineHost:MainLayout,photoCache:_manualFullPhotoCache,
             showBounds:ManualFaceBoundsToggle.IsChecked==true,
             gestureState:SetManualFaceHoldActive,
-            drag:modifiers=>BeginManualFaceDrag(row,modifiers));
+            drag:modifiers=>BeginManualFaceDrag(row,modifiers),
+            heldClick:()=>
+            {
+                if(ReferenceEquals(scope,_manualFaceReviewImages)&&!_manualFaceMutating&&
+                   ManualFaceReviewList.Items.Contains(row))
+                    SelectManualReviewCrop(row,ModifierKeys.None);
+            });
     }
 
     private long? ManualFaceConfirmTarget(ManualFaceReviewRow row)
@@ -1131,6 +1137,7 @@ public partial class MainWindow
         finally
         {
             _manualDragFaces=null;_manualDraggedGroup=null;
+            StopManualFaceDragScroll();
             ManualFaceReviewList.HighlightFaceDropGroup(-1);
             SetManualFaceHoldActive(false);
             UpdateManualFaceActionState();
@@ -1174,15 +1181,43 @@ public partial class MainWindow
         return rows.Any(r=>r.DisplayGroupId.HasValue);
     }
 
+    private DispatcherTimer? _manualFaceDragScrollTimer;
+    private void StartManualFaceDragScroll()
+    {
+        if(_manualFaceDragScrollTimer is null)
+        {
+            _manualFaceDragScrollTimer=new DispatcherTimer(DispatcherPriority.Background)
+                {Interval=TimeSpan.FromMilliseconds(30)};
+            _manualFaceDragScrollTimer.Tick+=ManualFaceDragScrollTick;
+        }
+        _manualFaceDragScrollTimer.Start();
+    }
+    private void StopManualFaceDragScroll()=>_manualFaceDragScrollTimer?.Stop();
+    private void ManualFaceDragScrollTick(object? sender,EventArgs e)
+    {
+        if(_manualDragFaces is not {Length:>0}||_manualFaceMutating||
+           !ManualFaceReviewList.IsVisible||ManualFaceGroupToggle.IsChecked!=true||
+           FolderDragCursorRelativeTo(ManualFaceReviewList) is not Point pointer)
+        {StopManualFaceDragScroll();return;}
+        if(!ManualFaceReviewList.ScrollFaceDrag(pointer))
+        {StopManualFaceDragScroll();return;}
+        ManualFaceReviewList.UpdateLayout();
+        var hit=ManualFaceReviewList.FaceGroupDropAt(pointer);
+        ManualFaceReviewList.HighlightFaceDropGroup(hit.Inside&&
+            CanMoveManualFaceGroup(_manualDragFaces,hit.Target as ManualFaceReviewRow,hit.IsTile)?hit.GroupStart:-1);
+    }
+
     private void ManualFaceDragOver(object sender,DragEventArgs e)
     {
         e.Handled=true;
         e.Effects=DragDropEffects.None;
         int highlight=-1;
+        if(!ReferenceEquals(sender,ManualFaceReviewList))StopManualFaceDragScroll();
         if(AcceptManualFaceDrag(e))
         {
             if(ReferenceEquals(sender,ManualFaceReviewList)&&ManualFaceGroupToggle.IsChecked==true)
             {
+                StartManualFaceDragScroll();
                 var hit=ManualFaceReviewList.FaceGroupDropAt(e.GetPosition(ManualFaceReviewList));
                 if(hit.Inside&&CanMoveManualFaceGroup(_manualDragFaces!,hit.Target as ManualFaceReviewRow,hit.IsTile))
                 {
@@ -1196,11 +1231,15 @@ public partial class MainWindow
     }
 
     private void ManualFaceDragLeave(object sender,DragEventArgs e)
-        =>ManualFaceReviewList.HighlightFaceDropGroup(-1);
+    {
+        StopManualFaceDragScroll();
+        ManualFaceReviewList.HighlightFaceDropGroup(-1);
+    }
 
     private void ManualFaceGroupDrop(object sender,DragEventArgs e)
     {
         e.Handled=true;e.Effects=DragDropEffects.None;
+        StopManualFaceDragScroll();
         ManualFaceReviewList.HighlightFaceDropGroup(-1);
         if(!AcceptManualFaceDrag(e)||ManualFaceGroupToggle.IsChecked!=true)return;
         var hit=ManualFaceReviewList.FaceGroupDropAt(e.GetPosition(ManualFaceReviewList));

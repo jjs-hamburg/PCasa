@@ -209,7 +209,8 @@ public partial class MainWindow
                 var form=new PersonContactPanel(details,baseline,genealogy,genealogyPerson,
                     gedLink is null?"":gedLink.SourceKey+":"+gedLink.ExternalId,
                     (values,given,family,accepted,resolved)=>SavePersonContactAsync(details,baseline,values,given,family,accepted,resolved,token),
-                    ()=>{_contactPanel?.MarkSaved();_=RefreshPersonViewAsync();},showContact:cardLink is not null);
+                    ()=>{_contactPanel?.MarkSaved();_=RefreshPersonViewAsync();},showContact:cardLink is not null,
+                    shadowStrength:_appearance.ShowThumbnailShadows==true?_appearance.ThumbnailShadowStrength:"Aus");
                 _contactPanel=form;_contactPanelId=id;content.Children.Add(form);
                 form.IsEnabled=contactReady;
                 if(previewAvailable&&card is not null&&cardLink is not null&&initialSnapshot is not null)

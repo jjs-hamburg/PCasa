@@ -32,7 +32,7 @@ internal static class FaceReviewPhotoWindow
     // originating control retains capture and a short click is committed only on release.
     internal static void BeginHold(FrameworkElement element,MouseButtonEventArgs e,Window owner,
         LocalDatabase database,long imageId,double x,double y,double w,double h,Action<ModifierKeys> shortClick,
-        Func<bool>? stillCurrent=null,FrameworkElement? captureHost=null,Grid? inlineHost=null,HoldPhotoCache? photoCache=null,bool showBounds=true,Action<bool>? gestureState=null,Action<ModifierKeys>? drag=null)
+        Func<bool>? stillCurrent=null,FrameworkElement? captureHost=null,Grid? inlineHost=null,HoldPhotoCache? photoCache=null,bool showBounds=true,Action<bool>? gestureState=null,Action<ModifierKeys>? drag=null,Action? heldClick=null)
     {
         if(e.LeftButton!=MouseButtonState.Pressed)return;
         var modifiers=Keyboard.Modifiers;
@@ -47,7 +47,7 @@ internal static class FaceReviewPhotoWindow
         var token=cancellation.Token;
         Window? preview=null;
         Grid? inlinePreview=null;
-        bool held=false,finished=false;
+        bool held=false,finished=false,invalidated=false;
         void Finish(bool click)
         {
             if(finished)return;
@@ -63,20 +63,23 @@ internal static class FaceReviewPhotoWindow
             cancellation.Dispose();
             try
             {
-                if(click&&!held&&element.IsLoaded&&(stillCurrent?.Invoke()??true))shortClick(modifiers);
+                if(click&&!invalidated&&element.IsLoaded&&(stillCurrent?.Invoke()??true))
+                {
+                    if(held)heldClick?.Invoke();else shortClick(modifiers);
+                }
             }
             finally{gestureState?.Invoke(false);}
         }
         void Up(object sender,MouseButtonEventArgs args)
         {
             args.Handled=true;
-            if(held){Finish(false);return;}
+            if(held){Finish(true);return;}
             var p=args.GetPosition(element);
             Finish(p.X>=0&&p.Y>=0&&p.X<=element.ActualWidth&&p.Y<=element.ActualHeight);
         }
         void Move(object sender,MouseEventArgs args)
         {
-            if(held&&drag is null)return;
+            if(held&&(drag is null||heldClick is not null))return;
             var p=args.GetPosition(capture);
             if(Math.Abs(p.X-start.X)>SystemParameters.MinimumHorizontalDragDistance||
                Math.Abs(p.Y-start.Y)>SystemParameters.MinimumVerticalDragDistance)
@@ -99,6 +102,7 @@ internal static class FaceReviewPhotoWindow
         // reinterpret it as a click on the replacement tile.
         void InvalidateTile()
         {
+            invalidated=true;
             if(!ReferenceEquals(capture,element)&&capture.IsLoaded&&Mouse.LeftButton==MouseButtonState.Pressed)
             {
                 held=true;
@@ -114,7 +118,7 @@ internal static class FaceReviewPhotoWindow
         void OwnerClosed(object? sender,EventArgs args)=>Finish(false);
         async void Tick(object? sender,EventArgs args)
         {
-            if(Mouse.LeftButton!=MouseButtonState.Pressed){Finish(false);return;}
+            if(Mouse.LeftButton!=MouseButtonState.Pressed){Finish(held);return;}
             if(stillCurrent is not null&&!stillCurrent()){InvalidateTile();return;}
             if(held)return;
             held=true;timer.Interval=TimeSpan.FromMilliseconds(25);
@@ -151,7 +155,7 @@ internal static class FaceReviewPhotoWindow
                 }
                 else if(window is not null)
                 {
-                    window.PreviewMouseLeftButtonUp+=(_,args)=>{args.Handled=true;Finish(false);};
+                    window.PreviewMouseLeftButtonUp+=(_,args)=>{args.Handled=true;Finish(true);};
                     window.Closed+=(_,_)=>{if(ReferenceEquals(preview,window)){preview=null;Finish(false);}};
                     window.Show();
                 }

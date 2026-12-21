@@ -1,6 +1,8 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Media;
+using System.Windows.Documents;
 using PCasa.App.Data;
 using PCasa.App.Services;
 
@@ -35,7 +37,7 @@ internal sealed class PersonContactPanel : UserControl
     public bool Dirty{get;private set;}
     public PersonContactPanel(PersonRegister.Details person,PersonContactStore.State state,Dictionary<string,string> genealogy,
         GedcomDocument.Person? genealogyPerson,string genealogyIdentity,
-        Func<Dictionary<string,ContactValue[]>,string,string,Dictionary<string,string>,HashSet<string>,Task> save,Action cancel,bool showContact=true)
+        Func<Dictionary<string,ContactValue[]>,string,string,Dictionary<string,string>,HashSet<string>,Task> save,Action cancel,bool showContact=true,string shadowStrength="Aus")
     {
         _person=person;_initial=state;_genealogy=genealogy;_genealogyPerson=genealogyPerson;_genealogyIdentity=genealogyIdentity;
         _save=save;_cancel=cancel;_showContact=showContact;
@@ -44,13 +46,52 @@ internal sealed class PersonContactPanel : UserControl
         _given=parts.Given;_family=parts.Family;
         _nameResolved=PersonName.Consistent(person.Tag,person.GivenName,person.FamilyName)||
             string.IsNullOrWhiteSpace(person.GivenName)&&string.IsNullOrWhiteSpace(person.FamilyName);
-        Content=_root;HorizontalAlignment=HorizontalAlignment.Left;HorizontalContentAlignment=HorizontalAlignment.Stretch;
+        // The form owns its palette; a textured background or theme change
+        // cannot change the contrast of labels and editable values.
+        SolidColorBrush Color(byte r,byte g,byte b)=>new(System.Windows.Media.Color.FromRgb(r,g,b));
+        Resources["PcasaTextBrush"]=Color(35,38,41);
+        Resources["PcasaMutedTextBrush"]=Color(85,89,93);
+        Resources["PcasaPanelBrush"]=Color(235,236,237);
+        Resources["PcasaPanelAltBrush"]=Brushes.White;
+        Resources["PcasaTopBrush"]=Color(225,227,229);
+        Resources["PcasaDividerBrush"]=Color(166,170,174);
+        Resources["PcasaHoverBrush"]=Color(216,231,243);
+        Resources["PcasaSelectionBrush"]=Color(191,219,240);
+        TextElement.SetForeground(_root,(Brush)Resources["PcasaTextBrush"]);
+        // Buttons use the native control chrome rather than the application
+        // template's statically bound, theme-specific depth gradient.
+        foreach(var type in new[]{typeof(Button),typeof(ToggleButton)})
+        {
+            var style=new Style(type);
+            style.Setters.Add(new Setter(Control.ForegroundProperty,Resources["PcasaTextBrush"]));
+            style.Setters.Add(new Setter(Control.BackgroundProperty,Resources["PcasaTopBrush"]));
+            style.Setters.Add(new Setter(Control.BorderBrushProperty,Resources["PcasaDividerBrush"]));
+            style.Setters.Add(new Setter(Control.PaddingProperty,new Thickness(8,3,8,3)));
+            Resources[type]=style;
+        }
+        var card=new Grid{Margin=new Thickness(0,0,shadowStrength=="Aus"?0:16,shadowStrength=="Aus"?0:16)};
+        card.Children.Add(new ContactCardBackground(shadowStrength));
+        _root.Margin=new Thickness(16);
+        card.Children.Add(_root);
+        Content=card;HorizontalAlignment=HorizontalAlignment.Stretch;HorizontalContentAlignment=HorizontalAlignment.Stretch;
         MaxWidth=_showContact?920:460;
         _saveButton.Content=UiLanguage.T("Speichern");_cancelButton.Content=UiLanguage.T("Abbrechen");
         _saveButton.Click+=async (_,_)=>await SaveAsync();
         _cancelButton.Click+=(_,_)=>{if(!_saving)_cancel();};
         Build();
     }
+    private sealed class ContactCardBackground(string shadowStrength):FrameworkElement
+    {
+        protected override void OnRender(DrawingContext dc)
+        {
+            if(ActualWidth<=0||ActualHeight<=0)return;
+            var bounds=new Rect(RenderSize);
+            Controls.BrowseGallerySurface.DrawThumbnailShadow(dc,bounds,shadowStrength,12);
+            dc.DrawRoundedRectangle(new SolidColorBrush(System.Windows.Media.Color.FromRgb(235,236,237)),
+                null,bounds,12,12);
+        }
+    }
+
     public void MarkSaved(){Dirty=false;_saveButton.IsEnabled=false;_cancelButton.IsEnabled=false;}
     private void Changed()
     {
@@ -70,15 +111,15 @@ internal sealed class PersonContactPanel : UserControl
         if(multiline){box.AcceptsReturn=true;box.TextWrapping=TextWrapping.Wrap;box.MinHeight=55;box.VerticalScrollBarVisibility=ScrollBarVisibility.Auto;}
         box.TextChanged+=(_,_)=>Changed();return box;
     }
-    private void FieldRow(string label,TextBox box,Panel? parent=null)
+    private void FieldRow(string label,FrameworkElement box,Panel? parent=null,bool reserved=false)
     {
-        var row=new Grid{Margin=new Thickness(0,1,0,1)};
-        row.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star),MaxWidth=145});
+        var row=new Grid{Margin=new Thickness(0,1,reserved?0:31,1)};
+        row.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(120)});
         row.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(2,GridUnitType.Star)});
         var caption=Caption(label);caption.TextWrapping=TextWrapping.Wrap;caption.VerticalAlignment=VerticalAlignment.Center;caption.Margin=new Thickness(0,0,8,0);
         row.Children.Add(caption);Grid.SetColumn(box,1);row.Children.Add(box);(parent??_section).Children.Add(row);
     }
-    private static TextBlock Caption(string label)=>new(){Text=UiLanguage.T(label),FontWeight=FontWeights.SemiBold,Margin=new Thickness(0,4,0,1)};
+    private static TextBlock Caption(string label)=>new(){Text=UiLanguage.T(label),FontWeight=FontWeights.Normal,Margin=new Thickness(0,4,0,1)};
     private static string Display(string key,string value)=>key is "BDAY" or "DEATHDATE"
         ?(ContactProfile.IsFullCalendarDate(value)?PersonDateFormatting.CardDav(value,UiLanguage.Current.Code):PersonDateFormatting.Gedcom(value,UiLanguage.Current.Code))
         :value;
@@ -154,8 +195,8 @@ internal sealed class PersonContactPanel : UserControl
             var columns=new Grid();
             columns.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});
             columns.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});
-            var left=new StackPanel{Margin=new Thickness(0,0,7,0)};
-            var right=new StackPanel{Margin=new Thickness(7,0,0,0)};
+            var left=new StackPanel{Margin=new Thickness(0,0,12,0)};
+            var right=new StackPanel{Margin=new Thickness(12,0,0,0)};
             Grid.SetColumn(right,1);columns.Children.Add(left);columns.Children.Add(right);_root.Children.Add(columns);
             _section=left;
             var given=Input(_given);FieldRow("Vorname",given);
@@ -253,8 +294,8 @@ internal sealed class PersonContactPanel : UserControl
         var heading=new DockPanel{Margin=new Thickness(0,4,0,0)};
         var add=new Button{Content="+",Width=25,Height=23,HorizontalAlignment=HorizontalAlignment.Right};
         DockPanel.SetDock(add,Dock.Right);heading.Children.Add(add);heading.Children.Add(Caption(Label(key)));_section.Children.Add(heading);
-        var combo=new ComboBox{ItemsSource=types.Select(t=>UiLanguage.T(t.Item2)).ToArray(),SelectedIndex=Array.FindIndex(types,t=>t.Item1==active),Width=145,HorizontalAlignment=HorizontalAlignment.Left,Margin=new Thickness(0,2,0,3)};
-        _section.Children.Add(combo);
+        var combo=new ComboBox{ItemsSource=types.Select(t=>UiLanguage.T(t.Item2)).ToArray(),SelectedIndex=Array.FindIndex(types,t=>t.Item1==active),HorizontalAlignment=HorizontalAlignment.Stretch,Margin=new Thickness(0,2,0,3)};
+        FieldRow("Typ",combo);
         var rows=new StackPanel();_section.Children.Add(rows);
         var readers=new List<(int Index,Func<ContactValue?> Read)>();
         void Row(ContactValue item,int index)
@@ -268,9 +309,9 @@ internal sealed class PersonContactPanel : UserControl
             {
                 while(parts.Count<7)parts.Add("");
                 var names=new[]{"Postfach","Adresszusatz","Straße","Ort","Bundesland oder Region","Postleitzahl","Land"};
-                for(int i=0;i<7;i++){var box=Input(parts[i]);FieldRow(names[i],box,body);fields.Add(box);}
+                for(int i=0;i<7;i++){var box=Input(parts[i]);FieldRow(names[i],box,body,reserved:true);fields.Add(box);}
             }
-            else{var box=Input(parts.FirstOrDefault()??"");body.Children.Add(box);fields.Add(box);}
+            else{var box=Input(parts.FirstOrDefault()??"");FieldRow("",box,body,reserved:true);fields.Add(box);}
             bool removed=false;
             remove.Click+=(_,_)=>{removed=true;rows.Children.Remove(outer);Changed();};
             readers.Add((index,()=>

@@ -175,10 +175,11 @@ public partial class MainWindow
         using var interaction=_scheduler.BeginNativeDragInteraction();
         try
         {
-            // Private format: no external OLE target can move originals
-            // outside the catalog-owned transfer operation.
+            // Explorer receives real file paths, but only the catalog's own
+            // drop handler may perform a move. OLE is copy-only outside PCasa.
             var data=new DataObject(FolderTransferFormat,source);
-            DragDrop.DoDragDrop(FoldersTree,data,DragDropEffects.Copy|DragDropEffects.Move);
+            data.SetData(DataFormats.FileDrop,new[]{source});
+            DragDrop.DoDragDrop(FoldersTree,data,DragDropEffects.Copy);
         }
         catch(Exception ex){_folderRightDrop=null;PCasaDiagnostics.Write("Folder.TransferDrag",ex);}
         finally
@@ -209,9 +210,10 @@ public partial class MainWindow
            e.Data.GetData(FolderTransferFormat,false) is not string source)
         {StopFolderDragAutoScroll();HighlightDropFolder(null);return true;}
         if(FindTreeScrollViewer(FoldersTree) is { } scroller)
-            UpdateFolderDragAutoScroll(scroller,e.GetPosition(scroller),source,e.KeyStates,e.AllowedEffects);
+            UpdateFolderDragAutoScroll(scroller,e.GetPosition(scroller),source,e.KeyStates,DragDropEffects.Copy|DragDropEffects.Move);
         else StopFolderDragAutoScroll();
-        e.Effects=ResolveFolderTransferDropTarget(e.GetPosition(FoldersTree),source,e.KeyStates,e.AllowedEffects);
+        e.Effects=ResolveFolderTransferDropTarget(e.GetPosition(FoldersTree),source,e.KeyStates,DragDropEffects.Copy|DragDropEffects.Move)==DragDropEffects.None
+            ?DragDropEffects.None:DragDropEffects.Copy;
         return true;
     }
 
@@ -239,10 +241,10 @@ public partial class MainWindow
         StopFolderDragAutoScroll();
         if(e.Effects==DragDropEffects.None||_highlightedDropFolder?.Tag is not FolderTreeTag target||
            e.Data.GetData(FolderTransferFormat,false) is not string source)return true;
-        bool move=e.Effects==DragDropEffects.Move;
+        bool move=FolderDropEffect(source,target.FullPath,e.KeyStates)==DragDropEffects.Move;
         if (_folderDragRight)
         {
-            var choices=FolderDropOperations(source,target.FullPath,e.AllowedEffects);
+            var choices=FolderDropOperations(source,target.FullPath,DragDropEffects.Copy|DragDropEffects.Move);
             if (choices!=DragDropEffects.None)
                 _folderRightDrop=(source,target.FullPath,choices,FolderCopyMonitoringRequested(source));
             return true;
