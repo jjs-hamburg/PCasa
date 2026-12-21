@@ -1919,7 +1919,8 @@ public partial class MainWindow
             ResolveTreePhotoFolder(tag) is long folderId)
         {
             MarkExplicitGalleryNavigation(folderId);
-            _ = NavigateToPhotoFolderAsync(item, folderId);
+            if(ClearVirtualFavoriteScope())_ = NavigateFromVirtualFavoriteAsync(item,folderId);
+            else _ = NavigateToPhotoFolderAsync(item, folderId);
         }
     }
 

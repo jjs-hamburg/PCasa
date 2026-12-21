@@ -487,7 +487,7 @@ internal static class Program
                 .Select(item => item.Header?.ToString()).ToArray();
             if (!optionLabels.SequenceEqual(new[]
                 {
-                    "Ordnermanager", "Sprache", "CardDAV", "GEDCOM", "Gesichtserkennung", "Externe Bildbearbeitung", "RAW / Panorama", "Teilen",
+                    "Ordnermanager", "Sprache", "CardDAV", "GEDCOM", "Gesichtserkennung", "Externe Bildbearbeitung", "Favoritenordner", "RAW / Panorama", "Teilen",
                     "GPX Import", "Slideshow", "Taskmanager...",
                     "Datenbankverwaltung...", "Schreibfehler (GPS/Tags)"
                 }))

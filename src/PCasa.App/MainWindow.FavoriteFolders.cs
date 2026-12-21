@@ -264,6 +264,17 @@ public partial class MainWindow
         catch(Exception ex){ShowFileActionError(ex);}
     }
 
+    private async Task NavigateFromVirtualFavoriteAsync(TreeViewItem item,long folderId)
+    {
+        try
+        {
+            await ApplyTagFilterAsync(scrollToTop:true);
+            await NavigateToPhotoFolderAsync(item,folderId);
+        }
+        catch(OperationCanceledException){}
+        catch(Exception ex){ShowFileActionError(ex);}
+    }
+
     private bool ClearVirtualFavoriteScope()
     {
         if(_virtualFavoriteFolder is null)return false;

@@ -1,5 +1,6 @@
 using Microsoft.Data.Sqlite;
 using System.Security.Cryptography;
+using PCasa.App.Services;
 
 namespace PCasa.App.Data;
 
@@ -152,6 +153,15 @@ public sealed class FavoriteRepository(LocalDatabase database)
             throw new IOException("Invalid catalog file name: "+name);
         return Path.Combine(directory,name);
     }
+    private static bool Present(string path)
+    {
+        return SourceFilePresence.Probe(path) switch
+        {
+            FilePresence.Present=>true,
+            FilePresence.ConfirmedMissing=>false,
+            _=>throw new IOException("Cannot verify favorites path: "+path)
+        };
+    }
     private static string Digest(string path)
     {
         RejectFileLink(path);
@@ -197,7 +207,7 @@ public sealed class FavoriteRepository(LocalDatabase database)
         token.ThrowIfCancellationRequested();
         if(!definition.Created)
         {
-            if(Directory.Exists(target)||File.Exists(target))
+            if(Present(target))
                 throw new IOException("Favorites destination already exists: "+target);
             // A unique empty staging directory and an atomic no-overwrite rename.
             var stage=Path.Combine(parent,".pcasa-favorite-"+Guid.NewGuid().ToString("N")+".tmp");
@@ -215,7 +225,7 @@ public sealed class FavoriteRepository(LocalDatabase database)
         foreach(var pair in copies)
         {
             var path=Child(target,pair.Key);
-            if(File.Exists(path)&&!string.Equals(Digest(path),pair.Value,StringComparison.Ordinal))
+            if(Present(path)&&!string.Equals(Digest(path),pair.Value,StringComparison.Ordinal))
                 throw new IOException("A managed favorites copy was modified: "+path);
         }
         foreach(var file in snapshot.Files)
@@ -223,7 +233,7 @@ public sealed class FavoriteRepository(LocalDatabase database)
             var dest=Child(target,file.Name);
             if(!string.Equals(Path.GetFullPath(file.Path),Path.GetFullPath(Child(snapshot.SourcePath,file.Name)),StringComparison.OrdinalIgnoreCase))
                 throw new IOException("Favorite source no longer belongs to the folder: "+file.Path);
-            if(!copies.ContainsKey(file.Name)&&(File.Exists(dest)||Directory.Exists(dest)))
+            if(!copies.ContainsKey(file.Name)&&Present(dest))
                 throw new IOException("An unmanaged destination file already exists: "+dest);
         }
         int done=0,total=snapshot.Files.Length+copies.Keys.Count(name=>!wanted.ContainsKey(name));
@@ -231,7 +241,8 @@ public sealed class FavoriteRepository(LocalDatabase database)
         {
             token.ThrowIfCancellationRequested();
             var dest=Child(target,file.Name);
-            if(!File.Exists(dest))
+            using var pairLock=SourceFileLocks.EnterPair(file.Path,dest,token);
+            if(!Present(dest))
             {
                 var temp=CopyToTemporary(file,target,token);
                 try
@@ -245,13 +256,16 @@ public sealed class FavoriteRepository(LocalDatabase database)
                 }
                 finally{if(File.Exists(temp))File.Delete(temp);}
             }
+            else if(!copies.TryGetValue(file.Name,out var existingHash)||Digest(dest)!=existingHash)
+                throw new IOException("Destination ownership changed during favorites update: "+dest);
             progress?.Invoke(++done,total,dest);
         }
         foreach(var pair in copies.Where(p=>!wanted.ContainsKey(p.Key)))
         {
             token.ThrowIfCancellationRequested();
             var dest=Child(target,pair.Key);
-            if(File.Exists(dest))
+            using var destinationLock=SourceFileLocks.Enter(dest,token);
+            if(Present(dest))
             {
                 // Detach by atomic rename, then check the detached bytes again
                 // before deletion; a concurrent edit must not be destroyed.
@@ -289,6 +303,7 @@ public sealed class FavoriteRepository(LocalDatabase database)
             token.ThrowIfCancellationRequested();
             if(!string.Equals(Path.GetFullPath(file.Path),Path.GetFullPath(Child(snapshot.SourcePath,file.Name)),StringComparison.OrdinalIgnoreCase))
                 throw new IOException("Favorite source no longer belongs to the folder: "+file.Path);
+            using var sourceLock=SourceFileLocks.Enter(file.Path,token);
             var temp=CopyToTemporary(file,target,token);
             try{File.Move(temp,Child(target,file.Name),false);}
             finally{if(File.Exists(temp))File.Delete(temp);}
