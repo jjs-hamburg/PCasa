@@ -13,7 +13,8 @@ public partial class MainWindow
 
     private sealed record DurableGalleryTransferRecipe(
         string[] Sources, string Destination, bool Move, bool NeverReplace = false,
-        bool NativeShell = false,int[]? PublishedMoves=null,NameConflict? ConflictPolicy=null);
+        bool NativeShell = false,int[]? PublishedMoves=null,NameConflict? ConflictPolicy=null,
+        int[]? CatalogFailures=null, GalleryTransferOutcome? Outcome=null);
 
     // This factory is called both for new manual drops and, with exactly the
     // same fixed step layout, by the scheduler after an application restart.
@@ -56,13 +57,23 @@ public partial class MainWindow
                 _folderRepository.BeginManualScan(root.CanonicalPath);
         }
 
+        GalleryTransferOutcome ReadOutcome()=>DurableGalleryTransferJournal.ReadOutcome(
+            _database,key,recipe.CatalogFailures?.Length??0);
+        GalleryTransferOutcome? lastReportedOutcome=null;
+        void ReportTransfer(string caption,string? path=null,bool refresh=false)
+        {
+            var outcome=lastReportedOutcome=refresh||lastReportedOutcome is null
+                ?ReadOutcome():lastReportedOutcome;
+            _scheduler.ReportProgress(key,caption,outcome.Processed,recipe.Sources.Length,path,outcome);
+        }
+
         package.AddStep(token =>
         {
             token.ThrowIfCancellationRequested();
             if (!Directory.Exists(recipe.Destination))
                 throw new DurablePackageRetryException("Zielordner nicht erreichbar: " + recipe.Destination);
             _ = OwnerOf(recipe.Destination);
-            _scheduler.ReportProgress(key, phase, 0, recipe.Sources.Length);
+            ReportTransfer(phase);
             return Task.CompletedTask;
         });
 
@@ -79,8 +90,7 @@ public partial class MainWindow
                 // This becomes visible BEFORE waiting for a blocked SMB or
                 // image-path lock. The scheduler owns progress even while
                 // the physical operation has not yet started.
-                _scheduler.ReportProgress(key, phase, ordinal,
-                    recipe.Sources.Length, source);
+                ReportTransfer(phase,source);
                 var receipt = journal.Get(key, ordinal);
                 if (receipt is null)
                 {
@@ -160,8 +170,7 @@ public partial class MainWindow
 
                 if (receipt.Phase is "skipped" or "indexed" or "materialized")
                 {
-                    _scheduler.ReportProgress(key, phase, ordinal + 1,
-                        recipe.Sources.Length, receipt.Destination);
+                    ReportTransfer(phase,receipt.Destination);
                     return;
                 }
 
@@ -316,8 +325,7 @@ public partial class MainWindow
                 var confirmed=new FileInfo(receipt.Destination);
                 ownTarget.Confirm(confirmed.Length,confirmed.LastWriteTimeUtc.Ticks);
                 ownSource?.ConfirmMissing();
-                _scheduler.ReportProgress(key, phase, ordinal + 1,
-                    recipe.Sources.Length, receipt.Destination);
+                ReportTransfer(phase,receipt.Destination);
             });
 
             // Step B: catalog reconciliation; idempotent when the SQLite
@@ -327,8 +335,12 @@ public partial class MainWindow
                 token.ThrowIfCancellationRequested();
                 var receipt = journal.Get(key, ordinal) ??
                     throw new IOException("Datei-Checkpoint fehlt: " + ordinal);
-                if (receipt.Phase is "skipped" or "indexed")
+                if (receipt.Phase is "skipped" or "indexed" ||
+                    recipe.CatalogFailures?.Contains(ordinal)==true)
+                {
+                    ReportTransfer(phase,receipt.Destination,refresh:true);
                     return Task.CompletedTask;
+                }
                 if (receipt.Phase != "materialized")
                     throw new IOException(
                         "Datei wurde nicht bestätigt: " + receipt.Destination);
@@ -367,10 +379,30 @@ public partial class MainWindow
                             new CatalogRemovalService(_database)
                                 .DetachImage(oldId, receipt.Destination);
                         var scan = ScanTransferredFile(root,receipt.Destination,token);
-                        if (scan.Failed > 0)
-                            throw new IOException(
-                                "Katalogaufnahme fehlgeschlagen: " +
-                                receipt.Destination);
+                        bool knownDecodeFailure=scan.SingleFileDecodeFailure||
+                            (scan.Unchanged>0&&HasTransferredImportError(receipt.Destination));
+                        if (scan.Failed > 0||knownDecodeFailure)
+                        {
+                            // A permanent decoder failure is not a failed
+                            // physical transfer. Preserve its materialized
+                            // receipt, record the terminal outcome BEFORE
+                            // advancing the package cursor, and continue.
+                            // Editor imports and transient/catalog errors must
+                            // still fail explicitly rather than be accepted.
+                            if(recipe.NeverReplace||!knownDecodeFailure)
+                                throw new IOException("Katalogaufnahme fehlgeschlagen: "+receipt.Destination);
+                            using(var readable=File.Open(receipt.Destination,FileMode.Open,
+                                FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))
+                                _=readable.ReadByte();
+                            recipe=recipe with {CatalogFailures=(recipe.CatalogFailures??Array.Empty<int>())
+                                .Append(ordinal).Distinct().ToArray()};
+                            PersistWriteRecipe(key,recipe);
+                            PCasaDiagnostics.WriteMessage("Gallery.TransferDecodeFailure",receipt.Destination);
+                            ReportTransfer(phase,receipt.Destination,refresh:true);
+                            return Task.CompletedTask;
+                        }
+                        if(CatalogImageIdAtPath(receipt.Destination) is null)
+                            throw new DurablePackageRetryException("Katalogaufnahme nicht bestätigt: "+receipt.Destination);
                     }
                     journal.Advance(key, ordinal, "materialized", "indexed");
                 }
@@ -378,8 +410,7 @@ public partial class MainWindow
                     CatalogImageIdAtPath(receipt.Destination) is long committedId)
                     PublishCommittedGalleryImage(presentationTier, committedId,
                         previousFolderId, receipt.ReplacedImageId);
-                _scheduler.ReportProgress(key, "Bild katalogisiert",
-                    ordinal + 1, recipe.Sources.Length, receipt.Destination);
+                ReportTransfer(phase,receipt.Destination,refresh:true);
                 return Task.CompletedTask;
             });
         }
@@ -389,8 +420,13 @@ public partial class MainWindow
         package.AddStep(async token =>
         {
             token.ThrowIfCancellationRequested();
-            _scheduler.ReportProgress(key, "Galerie aktualisieren",
-                recipe.Sources.Length, recipe.Sources.Length);
+            var outcome=ReadOutcome();
+            if(outcome.Processed!=recipe.Sources.Length)
+                throw new IOException("Dateiübertragung noch nicht vollständig bestätigt.");
+            recipe=recipe with {Outcome=outcome};
+            PersistWriteRecipe(key,recipe);
+            _scheduler.ReportProgress(key,"Galerie aktualisieren",outcome.Processed,
+                recipe.Sources.Length,transferOutcome:outcome);
             await Dispatcher.InvokeAsync(async () =>
             {
                 // Both session-bound and durable transfers now have a
@@ -413,11 +449,10 @@ public partial class MainWindow
                         navigationAtStart == _explicitGalleryNavigationVersion)
                         ScrollGalleryImageIntoView(first.ImageId);
                 }
-                StatusText.Text = recipe.Sources.Length.ToString("N0") +
-                    " Datei(en) verarbeitet";
+                StatusText.Text = FormatGalleryTransferOutcome(outcome,recipe.Move);
             }).Task.Unwrap();
-            _scheduler.ReportProgress(key, "Galerie aktualisiert",
-                recipe.Sources.Length, recipe.Sources.Length);
+            _scheduler.ReportProgress(key,"Galerie aktualisiert",outcome.Processed,
+                recipe.Sources.Length,transferOutcome:outcome);
         });
         return package;
     }
@@ -446,7 +481,7 @@ public partial class MainWindow
             if(payload is not null&&JsonSerializer.Deserialize<DurableGalleryTransferRecipe>(payload) is { } recipe)
             {
                 if(await ConfirmGalleryTransferCompletionAsync(key))
-                    status=UiLanguage.T("Dateiübertragung abgeschlossen: ")+recipe.Destination;
+                    status=GalleryTransferCompletionText(recipe);
             }
         }
         catch(OperationCanceledException){}
@@ -460,6 +495,15 @@ public partial class MainWindow
             }
         }
     }
+
+    internal static string FormatGalleryTransferOutcome(GalleryTransferOutcome outcome,bool move)
+        => UiLanguage.Format(move?"{0:N0} verschoben":"{0:N0} kopiert",outcome.Succeeded)
+            +" · "+UiLanguage.Format("{0:N0} übersprungen",outcome.Skipped)
+            +(outcome.Failed>0?" · "+UiLanguage.Format("{0:N0} fehlerhaft",outcome.Failed):"");
+
+    private static string GalleryTransferCompletionText(DurableGalleryTransferRecipe recipe)
+        => UiLanguage.T("Dateiübertragung abgeschlossen: ")+recipe.Destination+
+            (recipe.Outcome is { } outcome?" · "+FormatGalleryTransferOutcome(outcome,recipe.Move):"");
 
     private const AutomaticChangeOrigin TransferWatcherOrigins=AutomaticChangeOrigin.WatcherCreated|
         AutomaticChangeOrigin.WatcherChanged|AutomaticChangeOrigin.WatcherRenamed;
@@ -484,6 +528,14 @@ public partial class MainWindow
         using var row=cmd.ExecuteReader();
         return row.Read()?new TransferNoticeProof((byte[])row.GetValue(0),row.GetInt64(1),row.GetInt64(2),
             row.GetInt64(3),DateTime.UtcNow.AddMinutes(2)):null;
+    }
+
+    private bool HasTransferredImportError(string path)
+    {
+        using var db=_database.OpenConnection();using var cmd=db.CreateCommand();
+        cmd.CommandText="SELECT EXISTS(SELECT 1 FROM images WHERE local_path=$path COLLATE NOCASE AND import_error IS NOT NULL)";
+        cmd.Parameters.AddWithValue("$path",path);
+        return Convert.ToInt64(cmd.ExecuteScalar())!=0;
     }
 
     private ScanResult ScanTransferredFile(MonitoredFolder root,string path,CancellationToken token)

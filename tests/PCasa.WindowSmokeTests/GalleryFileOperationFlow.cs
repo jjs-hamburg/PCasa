@@ -1101,6 +1101,52 @@ internal static class GalleryFileOperationFlow
 
 
 
+            // A zero-byte file is a confirmed physical copy but cannot be
+            // decoded. Start at the exact catalog-recovery boundary, then
+            // skip an existing conflict and copy a later valid image.
+            var brokenSource=Path.Combine(first,"durable-empty-restart.jpg");
+            var brokenTarget=Path.Combine(second,"durable-empty-restart.jpg");
+            var skippedSource=Path.Combine(first,"durable-skip-restart.jpg");
+            var skippedTarget=Path.Combine(second,"durable-skip-restart.jpg");
+            var afterSource=Path.Combine(first,"durable-after-empty.jpg");
+            var afterTarget=Path.Combine(second,"durable-after-empty.jpg");
+            File.WriteAllBytes(brokenSource,Array.Empty<byte>());
+            File.Copy(brokenSource,brokenTarget);
+            WriteJpeg(skippedSource);WriteJpeg(skippedTarget);WriteJpeg(afterSource);
+            var failureKey="gallery:file-transfer:"+Guid.NewGuid().ToString("N");
+            var failurePayload=System.Text.Json.JsonSerializer.Serialize(new
+            {
+                Sources=new[]{brokenSource,skippedSource,afterSource},Destination=second,Move=false,
+                ConflictPolicy=2 // persisted Skip decision
+            });
+            durableLedger.Put(failureKey,"gallery-transfer-v1",failurePayload,
+                SchedulerPriority.ManualAction,SchedulerWorkKind.Catalog);
+            durableLedger.SetState(failureKey,"running",2);
+            fileReceipts.Prepare(failureKey,0,new GalleryTransferReceipt(
+                brokenSource,brokenTarget,false,false,sourceRoot.Id,null,null,null,"materialized"));
+            var recoveredFailure=(SchedulerTaskPackage?)packageFactory.Invoke(window,[failureKey,failurePayload])
+                ??throw new Exception("Recovery factory missing.");
+            var failureReplay=scheduler.EnqueueDurablePackageAsync(recoveredFailure,
+                "gallery-transfer-v1",failurePayload,SchedulerPriority.ManualAction);
+            Until(window,()=>failureReplay.IsCompleted,"Decode failure blocked the remainder of the transfer.");
+            failureReplay.GetAwaiter().GetResult();
+            if(new FileInfo(brokenTarget).Length!=0||!File.Exists(brokenSource)||
+                !CatalogContains(db,afterTarget)||!File.Exists(skippedTarget))
+                throw new Exception("Recovered transfer did not preserve the source or continue.");
+            fileReceipts.PruneCompleted();
+            var completedFailure=new DurablePackageJournal(db).CompletedPayload(failureKey)
+                ??throw new Exception("Missing durable transfer result.");
+            using(var result=System.Text.Json.JsonDocument.Parse(completedFailure))
+            {
+                var outcome=result.RootElement.GetProperty("Outcome");
+                if(outcome.GetProperty("Succeeded").GetInt32()!=1||
+                    outcome.GetProperty("Skipped").GetInt32()!=1||
+                    outcome.GetProperty("Failed").GetInt32()!=1||
+                    result.RootElement.GetProperty("CatalogFailures")[0].GetInt32()!=0)
+                    throw new Exception("Transfer outcome did not survive receipt pruning.");
+            }
+            Console.WriteLine("PASS: Empty file recovery continues, persists exact disjoint transfer counts.");
+
             // The progress window follows PCasa's right edge on resize.
             var progressWorkArea = SystemParameters.WorkArea;
             var progressBounds = window.RestoreBounds;

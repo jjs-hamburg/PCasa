@@ -25,6 +25,13 @@ public sealed record GalleryTransferReceipt(
     long TargetRootId, long? SourceImageId, long? ReplacedImageId,
     string? RelocationId, string Phase);
 
+// Mutually exclusive terminal counts. Failed files were physically transferred,
+// but their image data could not be decoded by the catalog.
+public sealed record GalleryTransferOutcome(int Succeeded,int Skipped,int Failed)
+{
+    public int Processed => Succeeded+Skipped+Failed;
+}
+
 public sealed class DurableGalleryTransferJournal
 {
     private readonly LocalDatabase _database;
@@ -170,6 +177,28 @@ public sealed class DurableGalleryTransferJournal
             intent.ExecuteNonQuery();
         }
         tx.Commit();
+    }
+
+    // The receipts are the source of the live counters. The recipe stores
+    // only proven decode-failure ordinals and the final aggregate before pruning.
+    public static GalleryTransferOutcome ReadOutcome(LocalDatabase database,string key,
+        int catalogFailures)
+    {
+        using var db=database.OpenConnection();using var cmd=db.CreateCommand();
+        cmd.CommandText="""
+            SELECT phase,COUNT(*) FROM gallery_transfer_receipts
+            WHERE package_key=$key AND phase IN ('indexed','skipped')
+            GROUP BY phase;
+            """;
+        cmd.Parameters.AddWithValue("$key",key);
+        using var rows=cmd.ExecuteReader();
+        int succeeded=0,skipped=0;
+        while(rows.Read())
+        {
+            if(rows.GetString(0)=="indexed")succeeded=rows.GetInt32(1);
+            else skipped=rows.GetInt32(1);
+        }
+        return new GalleryTransferOutcome(succeeded,skipped,catalogFailures);
     }
 
     public HashSet<string> ReservedDestinations(string key)

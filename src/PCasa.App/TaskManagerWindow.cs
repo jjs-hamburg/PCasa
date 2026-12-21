@@ -345,9 +345,8 @@ public sealed class TaskManagerWindow : Window
             VerticalAlignment.Center));
         textStyle.Setters.Add(new Setter(TextBlock.TextTrimmingProperty,
             TextTrimming.CharacterEllipsis));
-        if (property == nameof(TaskRow.Directory))
-            textStyle.Setters.Add(new Setter(FrameworkElement.ToolTipProperty,
-                new Binding(nameof(TaskRow.Directory))));
+        if (property is nameof(TaskRow.Directory) or nameof(TaskRow.Progress))
+            textStyle.Setters.Add(new Setter(FrameworkElement.ToolTipProperty,new Binding(property)));
         column.ElementStyle = textStyle;
         _list.Columns.Add(column);
     }
@@ -659,7 +658,8 @@ public sealed class TaskManagerWindow : Window
             : row.Error is { Length: > 0 }
             ? UiLanguage.T("Fehler") + ": " + row.Error
             : row.Status == "Abgeschlossen"
-                ? UiLanguage.T("Abgeschlossen")
+                ? UiLanguage.T("Abgeschlossen")+
+                    (row.Key.StartsWith("gallery:file-transfer:",StringComparison.Ordinal)?" · "+row.Progress:"")
                 : row.Status == "Läuft"
                     ? UiLanguage.T("Läuft; Änderungen der Reihenfolge werden am nächsten sicheren Übergabepunkt wirksam.")
                     : row.Directory;

@@ -17,6 +17,39 @@ public partial class MainWindow
     private bool PublishingFilterNavigation => _filterNavigationPublications>0;
     private TreeView SelectedGalleryNavigationTree => _appearance.FlatFolderView?FlatFoldersTree:FoldersTree;
 
+    // Explicit filters/sorting prefer the selected photo, not the top
+    // viewport row. Focus is distinct from the SHIFT range anchor.
+    private long? SelectedGalleryNavigationImage()
+    {
+        if(_gallerySelection.FocusedId is long focused&&_selectedImageIds.Contains(focused))return focused;
+        if(_gallerySelection.AnchorId is long anchor&&_selectedImageIds.Contains(anchor))return anchor;
+        return _selectedImageIds.Count==1?_selectedImageIds.Single():null;
+    }
+
+    private bool RestoreSelectedGalleryNavigationImage(long? imageId,long navigationVersion)
+    {
+        if(imageId is not long id||navigationVersion!=_explicitGalleryNavigationVersion||
+           !_selectedImageIds.Contains(id)||_shutdownStarted)return false;
+        BrowseScrollViewer.UpdateLayout();
+        if(BrowseSurface.GetImageAnchorOffset(id,0) is not double row)return false;
+        _pendingGalleryAnchor=null;_galleryLayoutRestoreRevision++;_restoringGalleryLayoutAnchor=false;
+        _gallerySelection.SetFocus(id);
+        var folder=_displayedBrowseIndex.FirstOrDefault(image=>image.ImageId==id)?.PhotoFolderId;
+        if(folder is long owner)
+        {
+            // Keep the entire row visible. The same explicit scroll helper
+            // also verifies the destination after delayed WPF extent changes.
+            var viewport=Math.Max(1,BrowseScrollViewer.ViewportHeight);
+            var current=BrowseScrollViewer.VerticalOffset;
+            var target=row<current?row:row+BrowseSurface.ThumbnailRowHeight>current+viewport
+                ?Math.Max(row+BrowseSurface.ThumbnailRowHeight-viewport,0):current;
+            ScrollToExplicitGalleryFolder(owner,target);
+            UpdateActiveFolderDisplay(owner,updateTreeSelection:false);
+        }
+        else ScrollGalleryImageIntoView(id);
+        return true;
+    }
+
     private GallerySearchNavigationSession.Snapshot CaptureFilterNavigation()
         => new(CaptureGalleryAnchor(),_activePhotoFolderId,
             (SelectedGalleryNavigationTree.SelectedItem as TreeViewItem)?.Tag is FolderTreeTag selected

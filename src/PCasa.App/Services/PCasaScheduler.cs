@@ -22,6 +22,7 @@ public sealed record SchedulerJobSnapshot(
     public int Processed { get; init; }
     public int Total { get; init; }
     public string? CurrentPath { get; init; }
+    public GalleryTransferOutcome? TransferOutcome { get; init; }
     public bool SessionWrite { get; init; }
     public bool Paused { get; init; }
     public long QueueOrder { get; init; }
@@ -2126,7 +2127,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
     public event Action<SchedulerJobSnapshot>? ProgressChanged;
 
     public void ReportProgress(string key, string phase, int processed,
-        int total, string? currentPath = null)
+        int total, string? currentPath = null, GalleryTransferOutcome? transferOutcome = null)
     {
         SchedulerJobSnapshot? snapshot;
         var publish = false;
@@ -2142,7 +2143,8 @@ public sealed class PCasaScheduler : IAsyncDisposable
                 Phase = phase,
                 Processed = Math.Max(0, processed),
                 Total = Math.Max(0, total),
-                CurrentPath = currentPath
+                CurrentPath = currentPath,
+                TransferOutcome = transferOutcome ?? previous.TransferOutcome
             };
             _history[index] = snapshot;
 

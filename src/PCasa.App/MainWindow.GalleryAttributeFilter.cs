@@ -200,6 +200,7 @@ public partial class MainWindow
         // Capture BEFORE replacing the projection. Never use ScrollToTop()
         // for a property-filter change; the previous image's identity owns
         // the focal point even if the user has not selected it.
+        var selectedNavigationImage=SelectedGalleryNavigationImage();
         var filterNavigation=CaptureFilterNavigation();
         var navigationVersion=_explicitGalleryNavigationVersion;
         var before = filterNavigation.ImageAnchor;
@@ -236,6 +237,8 @@ public partial class MainWindow
                 change != _attributeFilterChangeVersion ||
                 navigationVersion!=_explicitGalleryNavigationVersion) return;
 
+            if(!_peopleWorkspace&&_manualFaceReviewImages is null&&
+                RestoreSelectedGalleryNavigationImage(selectedNavigationImage,navigationVersion))return;
             if(!_peopleWorkspace&&_manualFaceReviewImages is null&&
                 filterNavigation.SelectedTreePath is not null)
             {

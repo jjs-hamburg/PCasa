@@ -864,6 +864,7 @@ public partial class MainWindow
         _outstandingFileTransfers++;
         _backgroundDebounceTimer?.Stop();
         bool transferCompleted=false;
+        string? transferCompletionText=null;
         try
         {
             BeginVisibleManualOperationForDirectory(key,
@@ -876,6 +877,12 @@ public partial class MainWindow
             await completion;
             PCasaDiagnostics.WriteMessage("Gallery.TransferCompletion",$"Key={key}; Phase=SchedulerReturned");
             transferCompleted=await ConfirmGalleryTransferCompletionAsync(key);
+            if(transferCompleted)
+            {
+                var completedPayload=await Task.Run(()=>DurablePackageJournal.OpenExisting(_database).CompletedPayload(key));
+                if(completedPayload is not null&&System.Text.Json.JsonSerializer.Deserialize<DurableGalleryTransferRecipe>(completedPayload) is { } completed)
+                    transferCompletionText=GalleryTransferCompletionText(completed);
+            }
             if(!transferCompleted&&throwOnFailure)
                 throw new DurablePackageRetryException("File transfer is not durably completed: "+target);
         }
@@ -903,7 +910,7 @@ public partial class MainWindow
             {
                 EndVisibleManualOperation(key);
                 if(transferCompleted&&!_shutdownStarted&&!Dispatcher.HasShutdownStarted)
-                    PublishTransferCompletionStatus(UiLanguage.T("Dateiübertragung abgeschlossen: ")+target);
+                    PublishTransferCompletionStatus(transferCompletionText??UiLanguage.T("Dateiübertragung abgeschlossen: ")+target);
             }
             finally
             {

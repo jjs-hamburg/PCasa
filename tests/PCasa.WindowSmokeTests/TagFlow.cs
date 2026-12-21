@@ -620,6 +620,41 @@ internal static class TagFlow
                 "Could not restore pre-regression gallery position.");
             Console.WriteLine("PASS: Search and property filters keep the selected non-first album even with zero matches.");
 
+            // A selected image, even away from the top visible row, is the
+            // navigation anchor for both name sorting and search changes.
+            var focusSelection=(GallerySelection)typeof(MainWindow).GetField("_gallerySelection",
+                System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!.GetValue(window)!;
+            var focusIds=(HashSet<long>)typeof(MainWindow).GetField("_selectedImageIds",
+                System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!.GetValue(window)!;
+            var focusedPhoto=SortedGallery().Last(image=>image.PhotoFolderId==a.Id);
+            focusSelection.ClickKnown(focusedPhoto,System.Windows.Input.ModifierKeys.None,SortedGallery(),focusIds);
+            surface.SetSelection(focusIds);
+            bool FocusVisible()=>focusIds.SetEquals(new[]{focusedPhoto.ImageId})&&
+                focusSelection.FocusedId==focusedPhoto.ImageId&&
+                surface.GetImageAnchorOffset(focusedPhoto.ImageId,0) is double row&&
+                row>=scroller.VerticalOffset-3&&row<scroller.VerticalOffset+scroller.ViewportHeight+3;
+            sortDirectionButton.RaiseEvent(new RoutedEventArgs(
+                System.Windows.Controls.Primitives.ButtonBase.ClickEvent,sortDirectionButton));
+            Until(window,()=>sortDirection.Data?.ToString()==upArrow&&
+                SortedGallery().First(image=>image.PhotoFolderId==a.Id).ImageId==focusedPhoto.ImageId&&FocusVisible(),
+                "Sort did not keep the selected image in view.");
+            search.Text="roma";
+            Until(window,()=>status.Text.Contains("Bilder mit Tags: roma",StringComparison.OrdinalIgnoreCase)&&
+                SortedGallery().Count==12&&FocusVisible(),"Filter lost the selected image focus.");
+            search.Clear();
+            Until(window,()=>SortedGallery().Count==24&&FocusVisible(),"Clearing filter lost selected image focus.");
+            focusIds.Clear();focusSelection.Reset();surface.SetSelection(focusIds);
+            sortDirectionButton.RaiseEvent(new RoutedEventArgs(
+                System.Windows.Controls.Primitives.ButtonBase.ClickEvent,sortDirectionButton));
+            Until(window,()=>sortDirection.Data?.ToString()==downArrow&&
+                SortedGallery().Last(image=>image.PhotoFolderId==a.Id).ImageId==focusedPhoto.ImageId,
+                "Could not restore ascending sort.");
+            monitoredRootItem.IsSelected=true;
+            scroller.ScrollToVerticalOffset(restoredOffset);
+            Until(window,()=>Math.Abs(scroller.VerticalOffset-restoredOffset)<=3,
+                "Could not restore prior gallery position after focus regression.");
+            Console.WriteLine("PASS: Filter and sort retain the selected photo as the viewport anchor.");
+
             // Regression: Appearance is presentation only. Toggling caption
             // visibility changes row geometry, but must NOT move the current
             // image anchor, focused image, selection or appearanceSelected folder.

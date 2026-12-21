@@ -30,7 +30,23 @@ public partial class BrowseCacheProgressWindow : Window
     public bool IsManualPresentationActive => _manualPresentationActive;
     public string ProgressStatusText =>
         PhaseText.Text + (string.IsNullOrWhiteSpace(CountText.Text)
-            ? string.Empty : " · " + CountText.Text);
+            ? string.Empty : " · " + CountText.Text) +
+        (TransferOutcomeText.Visibility==Visibility.Visible?" · "+TransferOutcomeText.Text:"");
+
+    private void SetTransferOutcome(string? text)
+    {
+        bool show=!string.IsNullOrEmpty(text);
+        TransferOutcomeText.Text=text??string.Empty;
+        TransferOutcomeText.ToolTip=text;
+        var visibility=show?Visibility.Visible:Visibility.Collapsed;
+        if(TransferOutcomeText.Visibility==visibility)return;
+        TransferOutcomeText.Visibility=visibility;
+        // Only transfer jobs need the extra row. Other progress surfaces
+        // retain their original compact height and monitor anchoring.
+        if(show){MaxHeight=92;MinHeight=92;Height=92;}
+        else{MinHeight=76;MaxHeight=76;Height=76;}
+        if(IsLoaded&&Owner is not null)PositionOnOwnerMonitor();
+    }
 
     private void PublishProgressStatus()
         => ProgressPresentationChanged?.Invoke(this, EventArgs.Empty);
@@ -287,6 +303,7 @@ public partial class BrowseCacheProgressWindow : Window
             (_manualPresentationActive || _scanPhaseActive ||
              (_cachePhaseOwners.Count > 0 && _lastCacheProgress is not null)))
             return;
+        SetTransferOutcome(null);
         PhaseText.Text = UiLanguage.T(progress.Phase);
         Progress.IsIndeterminate = progress.TotalBytes <= 0;
         if (progress.TotalBytes > 0)
@@ -328,6 +345,7 @@ public partial class BrowseCacheProgressWindow : Window
         _lastManualConfirmedProcessed = 0;
         if (_databaseBackupRunning) return;
         // A new manual action is NOT permission to undo the user's Hide.
+        SetTransferOutcome(null);
         PhaseText.Text = UiLanguage.T(name) + " · " + UiLanguage.T("wartet");
         Progress.IsIndeterminate = true;
         CountText.Text = $"0 / {total:N0}";
@@ -357,6 +375,8 @@ public partial class BrowseCacheProgressWindow : Window
         _lastManualConfirmedProcessed = confirmedProcessed;
         if (_showingScanDuringManualWait || _databaseBackupRunning) return;
 
+        SetTransferOutcome(progress.TransferOutcome is { } outcome
+            ?MainWindow.FormatGalleryTransferOutcome(outcome,title=="Bilder verschieben"||title==UiLanguage.T("Bilder verschieben")):null);
         // YieldRequested and Queued are the SAME waiting condition once a
         // worker releases its lane. The taskmanager also calls it "Wartet".
         // Do not mislabel a restored, nonrunning scan as "paused" work.
@@ -520,6 +540,7 @@ public partial class BrowseCacheProgressWindow : Window
 
     private void ClearInactivePresentation()
     {
+        SetTransferOutcome(null);
         // A cache/scan completing during a backup restores the still-live
         // backup rather than hiding the one progress presenter.
         if (_databaseBackupProgress is not null)
@@ -593,6 +614,7 @@ public partial class BrowseCacheProgressWindow : Window
 
     private void ShowScanProgress(ScanProgress progress)
     {
+        SetTransferOutcome(null);
         // A continued initial import is not a generic file verification.
         // The scan owner supplies its real purpose, not a guessed counter.
         PhaseText.Text = _scanPhaseOverride is { Length: > 0 } phase
@@ -676,6 +698,7 @@ public partial class BrowseCacheProgressWindow : Window
 
     private void ShowCacheProgress(BrowseCacheBuildProgress progress)
     {
+        SetTransferOutcome(null);
         PhaseText.Text = UiLanguage.T("Vorschaudaten erstellen");
         CountText.ToolTip = null;
         Progress.IsIndeterminate = false;

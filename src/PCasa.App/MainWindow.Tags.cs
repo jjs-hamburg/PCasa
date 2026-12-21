@@ -271,6 +271,7 @@ public partial class MainWindow
         bool explicitFilterNavigation=countOnly is null&&manualReview is null&&!_peopleWorkspace&&!_switchingWorkspaceMode&&
             (scrollToTop||enteringSearch||leavingSearch||!string.Equals(query,_lastAppliedTagQuery,StringComparison.Ordinal));
         var filterNavigation=explicitFilterNavigation?CaptureFilterNavigation():default;
+        var selectedNavigationImage=explicitFilterNavigation?SelectedGalleryNavigationImage():null;
         var navigationVersion=_explicitGalleryNavigationVersion;
         if (countOnly is null&&enteringSearch&&!_switchingWorkspaceMode)
             _tagSearchNavigation.Begin(CaptureFilterNavigation());
@@ -461,11 +462,14 @@ public partial class MainWindow
         if (leavingSearch&&!_switchingWorkspaceMode)
         {
             var original=_tagSearchNavigation.End();
-            if(!CompletePendingGalleryFolderNavigation()&&original is { } saved)
-                RestoreTagSearchNavigation(saved);
+            if(!CompletePendingGalleryFolderNavigation()&&
+               !RestoreSelectedGalleryNavigationImage(selectedNavigationImage,navigationVersion)&&
+               original is { } saved)RestoreTagSearchNavigation(saved);
         }
         else if (CompletePendingGalleryFolderNavigation())
         { /* the latest pending explicit click owns the viewport */ }
+        else if(explicitFilterNavigation&&RestoreSelectedGalleryNavigationImage(selectedNavigationImage,navigationVersion))
+        { /* the selected photo takes precedence over the old folder/row */ }
         else if (explicitFilterNavigation&&navigationVersion==_explicitGalleryNavigationVersion&&
             RestoreSelectedFilterFolder(filterNavigation))
         { /* selection owns the destination */ }

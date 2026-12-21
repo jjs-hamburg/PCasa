@@ -128,6 +128,28 @@ public sealed class SchedulerTaskView
                                 ? $"{Math.Clamp(record.CompletedSteps - (record.Type.StartsWith("tag-edit-", StringComparison.Ordinal) ? 1 : 0), 0, total):N0}/{total:N0}"
                                 : record.CompletedSteps > 0
                                     ? record.CompletedSteps.ToString("N0") : "–";
+                    if(record.Type=="gallery-transfer-v1")
+                    try
+                    {
+                        using var recipe=JsonDocument.Parse(record.Payload);
+                        var root=recipe.RootElement;
+                        if(root.TryGetProperty("Sources",out var sources)&&sources.ValueKind==JsonValueKind.Array)
+                            total=sources.GetArrayLength();
+                        var move=root.TryGetProperty("Move",out var moving)&&moving.ValueKind==JsonValueKind.True;
+                        GalleryTransferOutcome? outcome=null;
+                        if(root.TryGetProperty("Outcome",out var result)&&result.ValueKind==JsonValueKind.Object)
+                            outcome=result.Deserialize<GalleryTransferOutcome>();
+                        if(outcome is null&&record.State!="completed")
+                        {
+                            int failures=root.TryGetProperty("CatalogFailures",out var failed)&&failed.ValueKind==JsonValueKind.Array
+                                ?failed.GetArrayLength():0;
+                            outcome=snapshot?.TransferOutcome??DurableGalleryTransferJournal.ReadOutcome(_database,record.Key,failures);
+                        }
+                        if(outcome is not null)
+                            progress=$"{outcome.Processed:N0}/{total:N0} · "+MainWindow.FormatGalleryTransferOutcome(outcome,move);
+                        else if(record.State=="completed"&&total>0)progress=$"{total:N0}/{total:N0}";
+                    }
+                    catch(JsonException){ /* old or malformed recipe; keep ordinary progress */ }
                     var isWaiting = status == "Wartet";
                     var movable = isWaiting;
                     var retryable = record.State == "deferred";

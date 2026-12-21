@@ -104,6 +104,8 @@ public partial class MainWindow
         // inputs were materialized by the existing SQLite index read; a
         // potentially huge sort must not block WPF or touch the NAS.
         var original = _browseIndex;
+        var navigationVersion=_explicitGalleryNavigationVersion;
+        var selectedNavigationImage=SelectedGalleryNavigationImage();
         var positions = CaptureGalleryFolderOrder();
         IReadOnlyList<BrowseThumbnailIndexEntry> reordered;
         try
@@ -136,7 +138,8 @@ public partial class MainWindow
         {
             // Search, inversion, selection, anchors and the page-cache must
             // all observe the ONE established projection path.
-            await ApplyTagFilterAsync();
+            if(await ApplyTagFilterAsync()&&generation==_gallerySortRequestVersion)
+                RestoreSelectedGalleryNavigationImage(selectedNavigationImage,navigationVersion);
             BrowseScrollViewer.UpdateLayout();
         }
         catch (OperationCanceledException) { }
@@ -146,7 +149,8 @@ public partial class MainWindow
         }
         finally
         {
-            RestorePendingGalleryAnchor();
+            if(navigationVersion==_explicitGalleryNavigationVersion)
+                RestorePendingGalleryAnchor();
         }
     }
 }

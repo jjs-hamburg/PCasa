@@ -44,6 +44,8 @@
                        TextTrimming="CharacterEllipsis" Margin="0,3,0,0" />
             <ProgressBar x:Name="Progress" Height="6" Minimum="0"
                          Maximum="1" Value="0" Margin="0,4,0,0" />
+            <TextBlock x:Name="TransferOutcomeText" Visibility="Collapsed"
+                       FontSize="10" Margin="0,3,0,0" TextTrimming="CharacterEllipsis" />
             <DockPanel Margin="0,3,0,0" LastChildFill="True">
                 <Button x:Name="HideButton" Content="{loc:Tr Key='Hide'}" DockPanel.Dock="Right"
                         Padding="6,1" FontSize="10"
