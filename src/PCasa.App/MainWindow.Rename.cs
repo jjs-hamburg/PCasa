@@ -177,52 +177,58 @@ public partial class MainWindow
         package.AddStep(token =>
         {
             token.ThrowIfCancellationRequested();
-            var source = request.Path;
-            var target = request.Destination;
-            RequireEarlierImageFileOperations(key,source,target);
-            _scheduler.ReportProgress(key, UiLanguage.T("Bild umbenennen"), 0, 1, source);
-            var root = _folderRepository.GetAll().Where(entry =>
-                FolderExclusionRules.IsAtOrBelow(source, entry.LocalPath))
-                .OrderByDescending(entry => entry.LocalPath.Length)
-                .FirstOrDefault() ?? throw new IOException(
-                    "Bild liegt nicht in einem überwachten Ordner.");
-            using var ownSource=OriginalFileMutationReceipts.Begin(source);
-            using var ownTarget=OriginalFileMutationReceipts.Begin(target);
-            using var guard = SourceFileLocks.EnterPair(source, target, token);
-            var sourcePresence = SourceFilePresence.Probe(source);
-            var targetPresence = SourceFilePresence.Probe(target);
-            var intent = key;
-            if (sourcePresence == FilePresence.Present &&
-                targetPresence == FilePresence.ConfirmedMissing &&
-                CatalogImageIdAtPath(source) == request.ImageId)
-            {
-                var hash = WriteHash(source);
-                if (request.OriginalHash is not null && hash != request.OriginalHash)
-                    throw new IOException("Rename source changed after preparation.");
-                request = request with { OriginalHash = hash };
-                PersistWriteRecipe(key, request);
-                if (!_imageCatalog.PendingRelocationIds().Contains(intent))
-                    _imageCatalog.BeginRelocationIntent(intent, request.ImageId, source, target, root.Id);
-                File.Move(source, target);
-            }
-            else if (sourcePresence != FilePresence.ConfirmedMissing ||
-                targetPresence != FilePresence.Present || request.OriginalHash is null ||
-                WriteHash(target) != request.OriginalHash)
-                throw new IOException("Unklarer oder inzwischen veränderter Dateizustand: " + source);
-
-            if (CatalogImageIdAtPath(target) != request.ImageId &&
-                !_imageCatalog.RelocateImage(request.ImageId, source, target, root,
-                    token, relocationIntentId: intent))
-                throw new IOException("Datei wurde umbenannt; Katalogaktualisierung ausstehend.");
-            new UndoHistoryService(UndoOptions.Load())
-                .RebaseSourcePaths(source, target, subtree: false);
-            ownSource.ConfirmMissing();
-            var renamedFile=new FileInfo(target);
-            ownTarget.Confirm(renamedFile.Length,renamedFile.LastWriteTimeUtc.Ticks);
-            _scheduler.ReportProgress(key, UiLanguage.T("Bild umbenennen"), 1, 1, target);
+            _scheduler.ReportProgress(key,UiLanguage.T("Bild umbenennen"),0,1,request.Path);
+            ApplyImageRenameStep(key,key,request,value=>{request=value;PersistWriteRecipe(key,request);},token);
+            _scheduler.ReportProgress(key,UiLanguage.T("Bild umbenennen"),1,1,request.Destination);
             return Task.CompletedTask;
         });
         return package;
+    }
+
+    private void ApplyImageRenameStep(string key,string intent,ImageRenameRecipe request,
+        Action<ImageRenameRecipe> persist,CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var source = request.Path;
+        var target = request.Destination;
+        RequireEarlierImageFileOperations(key,source,target);
+        var root = _folderRepository.GetAll().Where(entry =>
+            FolderExclusionRules.IsAtOrBelow(source, entry.LocalPath))
+            .OrderByDescending(entry => entry.LocalPath.Length)
+            .FirstOrDefault() ?? throw new IOException(
+                "Bild liegt nicht in einem überwachten Ordner.");
+        using var ownSource=OriginalFileMutationReceipts.Begin(source);
+        using var ownTarget=OriginalFileMutationReceipts.Begin(target);
+        using var guard = SourceFileLocks.EnterPair(source, target, token);
+        var sourcePresence = SourceFilePresence.Probe(source);
+        var targetPresence = SourceFilePresence.Probe(target);
+        if (sourcePresence == FilePresence.Present &&
+            targetPresence == FilePresence.ConfirmedMissing &&
+            CatalogImageIdAtPath(source) == request.ImageId)
+        {
+            var hash = WriteHash(source);
+            if (request.OriginalHash is not null && hash != request.OriginalHash)
+                throw new IOException("Rename source changed after preparation.");
+            request = request with { OriginalHash = hash };
+            persist(request);
+            if (!_imageCatalog.PendingRelocationIds().Contains(intent))
+                _imageCatalog.BeginRelocationIntent(intent, request.ImageId, source, target, root.Id);
+            File.Move(source, target);
+        }
+        else if (sourcePresence != FilePresence.ConfirmedMissing ||
+            targetPresence != FilePresence.Present || request.OriginalHash is null ||
+            WriteHash(target) != request.OriginalHash)
+            throw new IOException("Unklarer oder inzwischen veränderter Dateizustand: " + source);
+
+        if (CatalogImageIdAtPath(target) != request.ImageId &&
+            !_imageCatalog.RelocateImage(request.ImageId, source, target, root,
+                token, relocationIntentId: intent))
+            throw new IOException("Datei wurde umbenannt; Katalogaktualisierung ausstehend.");
+        new UndoHistoryService(UndoOptions.Load())
+            .RebaseSourcePaths(source, target, subtree: false);
+        ownSource.ConfirmMissing();
+        var renamedFile=new FileInfo(target);
+        ownTarget.Confirm(renamedFile.Length,renamedFile.LastWriteTimeUtc.Ticks);
     }
 
     private Task<bool> MoveCatalogFolderAsync(string source,string destination,bool transfer)

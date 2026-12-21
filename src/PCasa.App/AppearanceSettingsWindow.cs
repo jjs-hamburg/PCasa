@@ -16,7 +16,7 @@ public sealed record AppearanceDialogValues(
     string Theme, string Background, string? Texture,
     string FolderStatus, bool RestorePosition, bool HideCollapsed,
     bool HideCollapsedInFlat, bool FileNames, bool BoldFileNames, bool Icons, bool Shadows,
-    bool Tooltips, string SequenceScope, int CaptionSize, string ShadowStrength = "Aus");
+    bool Tooltips, string SequenceScope, int CaptionSize, string ShadowStrength = "Aus", bool WheelNavigates = false);
 
 public sealed class AppearanceSettingsWindow : Window
 {
@@ -197,6 +197,12 @@ public sealed class AppearanceSettingsWindow : Window
         options.Children.Add(shadows);
         AddCheck(options, IconsCheck, "GPS-, Tag- und RAW-Symbole", values.Icons);
         AddCheck(options, TooltipsCheck, "Tooltips", values.Tooltips);
+        options.Children.Add(new TextBlock{Text=UiLanguage.T("Mausrad in der Einzelbildansicht"),
+            Margin=new Thickness(0,6,0,2)});
+        Radio(options,"viewerwheel","Zoom","Bild zoomen",values.WheelNavigates?"Navigate":"Zoom");
+        Radio(options,"viewerwheel","Navigate","Zwischen Bildern wechseln",values.WheelNavigates?"Navigate":"Zoom");
+        options.Children.Add(new TextBlock{Text=UiLanguage.T("Strg + Mausrad kehrt die Funktion um."),
+            FontSize=11,TextWrapping=TextWrapping.Wrap});
 
         var sequence = Section(right, "Bildfolge (Betrachter / Slideshow)");
         var seqRow = new StackPanel { Orientation = Orientation.Horizontal };
@@ -437,7 +443,7 @@ public sealed class AppearanceSettingsWindow : Window
         {
             ("background", "Auto"), ("theme", "Dark"),
             ("caption", "10"), ("status", "Always"),
-            ("sequence", "Gallery")
+            ("sequence", "Gallery"),("viewerwheel","Zoom")
         })
             _choices[group + ":" + option].IsChecked = true;
         RestorePositionCheck.IsChecked = false;
@@ -497,6 +503,7 @@ public sealed class AppearanceSettingsWindow : Window
             TooltipsCheck.IsChecked == true,
             Choice("sequence", "CurrentFolder", "Gallery"),
             int.Parse(Choice("caption", "10", "12", "14")),
-            Choice("shadow", "Aus", "Dezent", "Normal", "Stark"));
+            Choice("shadow", "Aus", "Dezent", "Normal", "Stark"),
+            Choice("viewerwheel","Zoom","Navigate")=="Navigate");
     }
 }

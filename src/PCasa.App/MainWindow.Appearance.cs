@@ -622,7 +622,8 @@ public partial class MainWindow
             _viewerSettings.SequenceScope.ToString(),
             _appearance.ThumbnailFilenameFontSize is 10 or 12 or 14
                 ? _appearance.ThumbnailFilenameFontSize : 10,
-            _appearance.ShowThumbnailShadows == true ? _appearance.ThumbnailShadowStrength : "Aus");
+            _appearance.ShowThumbnailShadows == true ? _appearance.ThumbnailShadowStrength : "Aus",
+            _viewerSettings.WheelNavigates);
         var dialog = new AppearanceSettingsWindow(current)
         {
             Owner = this
@@ -686,7 +687,15 @@ public partial class MainWindow
                 // Preview must not persist viewer settings without acceptance.
                 if (persist) ApplyPhotoSequenceScope(sequence);
             }
-            if (persist) SaveAppearance();
+            if (persist)
+            {
+                if(_viewerSettings.WheelNavigates!=candidate.WheelNavigates)
+                {
+                    _viewerSettings.WheelNavigates=candidate.WheelNavigates;
+                    _viewerSettings.Save();
+                }
+                SaveAppearance();
+            }
         }
         dialog.PreviewChanged += candidate => Preview(candidate, false);
         dialog.ApplyRequested += candidate =>
@@ -1025,6 +1034,7 @@ public partial class MainWindow
     {
         if (_sidebarMode is null) return;
         var mode = _sidebarMode;
+        InfoBatchEditorButton.Visibility=mode=="Info"&&_selectedImageIds.Count>0?Visibility.Visible:Visibility.Collapsed;
         var request = _sidebarInfoRequests.Begin(mode, _selectedImageIds);
         _infoCopyGpsCoordinates = null;
         InfoCopyGpsButton.Visibility = Visibility.Collapsed;
@@ -1042,7 +1052,7 @@ public partial class MainWindow
         }
         if (request.ImageId is not long imageId)
         {
-            SidePanelText.Text = UiLanguage.T("Ein Bild auswählen.");
+            SidePanelText.Text = mode=="Info"&&_selectedImageIds.Count>1?UiLanguage.Format("{0:N0} Bilder ausgewählt",_selectedImageIds.Count):UiLanguage.T("Ein Bild auswählen.");
             return;
         }
         SidePanelText.Text = UiLanguage.T("Bildinformationen laden …");

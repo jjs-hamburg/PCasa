@@ -1236,6 +1236,7 @@ public partial class MainWindow
             Content = surface
         };
         window.PreviewKeyDown += ViewerFullscreen_PreviewKeyDown;
+        scroller.PreviewMouseWheel += PhotoViewerPanel_PreviewMouseWheel;
         window.Closed += ViewerFullscreen_Closed;
         scroller.SizeChanged += (_, _) =>
         {
@@ -1503,9 +1504,23 @@ public partial class MainWindow
     private void PhotoViewerPanel_PreviewKeyDown(object sender, KeyEventArgs e)
         => HandleViewerKey(e, fullscreen: false);
 
+    private int _viewerWheelNavigationDelta;
     private void PhotoViewerPanel_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
     {
         if (!_viewerOpen || e.Handled || e.Delta == 0) return;
+        if((_viewerSettings.WheelNavigates^Keyboard.Modifiers.HasFlag(ModifierKeys.Control))&&!_comparisonActive)
+        {
+            e.Handled=true;
+            _viewerWheelNavigationDelta+=e.Delta;
+            if(Math.Abs(_viewerWheelNavigationDelta)>=120)
+            {
+                int direction=_viewerWheelNavigationDelta>0?-1:1;
+                _viewerWheelNavigationDelta=0;
+                ViewerNavigate(direction);
+            }
+            return;
+        }
+        _viewerWheelNavigationDelta=0;
         // Trackpad and wheel use the existing toolbar's image zoom state.
         // Preserve center and propagate every change to comparison views.
         var currentPercent = CurrentViewerZoomPercent();

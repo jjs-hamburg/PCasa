@@ -406,7 +406,7 @@ public sealed class DurablePackageJournal
             FROM scheduler_packages p JOIN scheduler_packages self ON self.package_key=$key
             WHERE p.sequence<self.sequence
               AND p.state IN ('queued','running','deferred','paused')
-              AND p.package_type IN ('image-edit-v1','image-edit-v2','image-rename-v1','gallery-delete-v1')
+              AND p.package_type IN ('image-edit-v1','image-edit-v2','image-rename-v1','gallery-delete-v1','explicit-exif-dates-v1','info-batch-edit-v1')
             ORDER BY p.sequence;
             """;
         cmd.Parameters.AddWithValue("$key",key);
@@ -420,6 +420,12 @@ public sealed class DurablePackageJournal
             if(reader.GetString(1)=="gallery-delete-v1")
             {
                 if(json.RootElement.EnumerateArray().Skip(reader.GetInt32(3)).Any(item=>Matches(item,"Path")))
+                    return reader.GetString(0);
+            }
+            else if(reader.GetString(1)=="info-batch-edit-v1")
+            {
+                if(json.RootElement.TryGetProperty("Items",out var items)&&
+                   items.EnumerateArray().Skip(reader.GetInt32(3)).Any(item=>Matches(item,"Path")||Matches(item,"Destination")||Matches(item,"IntermediatePath")))
                     return reader.GetString(0);
             }
             else if(Matches(json.RootElement,"Path")||Matches(json.RootElement,"CopyPath")||

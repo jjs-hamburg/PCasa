@@ -136,7 +136,7 @@ public static class ExifDateMetadata
         =>SaveExplicitCore(path,updated,token,false);
 
     internal static (OriginalFileMutationReceipts.MetadataHashProof? Proof,ImageExifData? Exif)
-        SaveExplicitCore(string path,Fields updated,CancellationToken token,bool captureHash)
+        SaveExplicitCore(string path,Fields updated,CancellationToken token,bool captureHash,bool preserveWriteStamp=false)
     {
         if (RawImageSource.IsRawPath(path))
             throw new NotSupportedException(
@@ -172,7 +172,7 @@ public static class ExifDateMetadata
         // filesystem CREATION date even though this intentional edit must
         // advance its LAST MODIFIED revision.
         File.SetCreationTimeUtc(path, beforeCreatedUtc);
-        File.SetLastWriteTimeUtc(path, now > beforeModifiedUtc
+        File.SetLastWriteTimeUtc(path, preserveWriteStamp?beforeModifiedUtc:now > beforeModifiedUtc
             ? now : beforeModifiedUtc.AddMilliseconds(1));
         return (writer.LastMetadataHash,writer.LastVerifiedExif);
     }

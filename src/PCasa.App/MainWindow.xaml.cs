@@ -87,6 +87,7 @@ public partial class MainWindow : Window
         _scheduler.RegisterDurablePackageType("gps-edit-v2", BuildGpsEditPackageV2);
         _scheduler.RegisterDurablePackageType("capture-date-from-name-v1", BuildCaptureDatePackage);
         _scheduler.RegisterDurablePackageType("explicit-exif-dates-v1", BuildExplicitExifDatePackage);
+        _scheduler.RegisterDurablePackageType("info-batch-edit-v1",BuildInfoBatchEditPackage);
         _scheduler.RegisterDurablePackageType(RotationRecipeType, BuildGalleryRotationPackage);
         _scheduler.RegisterDurablePackageType("gpx-write-v1", BuildGpxWritePackage);
         _scheduler.RegisterDurablePackageType("undo-restore-v1", BuildUndoRestorePackage);

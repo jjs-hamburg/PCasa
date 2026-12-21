@@ -112,7 +112,7 @@ public sealed class SchedulerTaskView
                     if (continuingImport) continuedImports.Add(path);
                     var work = continuingImport
                         ? UiLanguage.T("Bilder einlesen") : TaskCaption(record);
-                    var total = CountRecipeImages(record.Payload);
+                    var total = CountRecipeImages(record.Payload,record.Type);
                     // One confirmed scan counter, read from the SAME durable
                     // receipt as the floating progress window. A queued job
                     // restored after restart has no in-memory snapshot yet.
@@ -574,14 +574,14 @@ public sealed class SchedulerTaskView
         return 0;
     }
 
-    private static int CountRecipeImages(string recipe)
+    private static int CountRecipeImages(string recipe,string? type=null)
     {
         try
         {
             using var json = JsonDocument.Parse(recipe);
             var root = json.RootElement;
             return root.ValueKind == JsonValueKind.Object &&
-                   root.TryGetProperty("ImageIds", out var ids) &&
+                   root.TryGetProperty(type=="info-batch-edit-v1"?"Items":"ImageIds", out var ids) &&
                    ids.ValueKind == JsonValueKind.Array
                 ? ids.GetArrayLength() : 0;
         }
@@ -602,6 +602,7 @@ public sealed class SchedulerTaskView
             "tag-edit-v1" or "tag-edit-v2" or FaceDecisionCommitter.TagWriteRecipeType => UiLanguage.T("Tags schreiben"),
             "capture-date-from-name-v1" => UiLanguage.T("Aufnahmedatum aus Dateinamen übernehmen"),
             "explicit-exif-dates-v1" => UiLanguage.T("EXIF-Datumsfelder speichern"),
+            "info-batch-edit-v1" => UiLanguage.T("Stapelbearbeitung"),
             "gallery-rotation-v1" => GalleryRotationCaption,
             "image-edit-v1" or "image-edit-v2" => UiLanguage.T("Bildbearbeitung speichern"),
             "undo-restore-v1" or "undo-restore-v2" => UiLanguage.T("Bild wiederherstellen"),

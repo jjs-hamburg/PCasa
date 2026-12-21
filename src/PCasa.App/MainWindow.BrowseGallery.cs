@@ -284,6 +284,11 @@ public partial class MainWindow
             BeginVisibleManualOperation(key, "Aufnahmedatum aus Dateinamen übernehmen", 0);
             _ = ObserveCaptureDatePackageAsync(completion, key);
         }
+        else if(key.StartsWith("info:batch:",StringComparison.Ordinal))
+        {
+            BeginVisibleManualOperation(key,"Stapelbearbeitung",0);
+            _=ObserveCaptureDatePackageAsync(completion,key);
+        }
         else if (key.StartsWith("info:exif-dates:", StringComparison.Ordinal))
         {
             BeginVisibleManualOperation(key, UiLanguage.T("EXIF-Datumsfelder speichern"), 1);

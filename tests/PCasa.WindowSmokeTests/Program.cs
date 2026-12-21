@@ -12,6 +12,27 @@ using PCasa.App.Services;
 
 internal static class Program
 {
+    private static void VerifyInfoBatchRules()
+    {
+        var transform=typeof(MainWindow).GetMethod("TransformInfoDate",
+            System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Static)!;
+        DateTime Apply(DateTime original,int mode,int?[] parts)=>
+            (DateTime)transform.Invoke(null,new object[]{original,mode,parts})!;
+        var source=new DateTime(2020,5,14,17,26,38);
+        if(Apply(source,0,[null,null,2024,null,null,null])!=new DateTime(2024,5,14,17,26,38)
+            ||Apply(source,0,[2,6,2025,null,null,null])!=new DateTime(2025,6,2,17,26,38)
+            ||Apply(source,1,[1,null,null,-2,10,null])!=source.AddDays(1).AddHours(-2).AddMinutes(10))
+            throw new Exception("Batch date components altered an unselected value.");
+        try
+        {
+            Apply(new DateTime(2020,2,29),0,[null,null,2021,null,null,null]);
+            throw new Exception("Invalid leap date was silently adjusted.");
+        }
+        catch(System.Reflection.TargetInvocationException ex) when(ex.InnerException is ArgumentOutOfRangeException){}
+        if(new PhotoViewerSettings().WheelNavigates)
+            throw new Exception("Existing mouse wheel zoom default was changed.");
+        Console.WriteLine("PASS: Batch component preservation, relative shift, invalid dates and wheel default.");
+    }
     private static void VerifyProgramPickerStart()
     {
         var resolve=typeof(MainWindow).Assembly.GetType("PCasa.App.ExternalEditorsWindow")!
@@ -153,6 +174,7 @@ internal static class Program
             ExternalEditSmokeFlow.Run();
             PsdCompositeSmokeFlow.Run();
             LocalizationFlow.Run();
+            VerifyInfoBatchRules();
             CardDavSettingsFlow.Run();
             var canDeletePermanently = typeof(PCasa.App.MainWindow).GetMethod(
                 "MayDeletePermanently",

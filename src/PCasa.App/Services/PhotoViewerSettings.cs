@@ -25,6 +25,7 @@ public sealed class PhotoViewerSettings
 
     public ViewerReturnPosition ReturnPosition { get; set; } = ViewerReturnPosition.OpeningPosition;
     public PhotoSequenceScope SequenceScope { get; set; } = PhotoSequenceScope.Gallery;
+    public bool WheelNavigates { get; set; }
 
     public static PhotoViewerSettings Load()
     {

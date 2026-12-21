@@ -2375,6 +2375,9 @@
  </StackPanel></Grid>
                     <ScrollViewer x:Name="GeneralSidebarScroll" Grid.Row="1" VerticalScrollBarVisibility="Auto">
                         <StackPanel>
+                            <Button x:Name="InfoBatchEditorButton" Visibility="Collapsed"
+                                    Content="{loc:Tr Key='Informationen und Stapelbearbeitung'}"
+                                    Click="InfoBatchEditor_Click" Margin="0,0,0,8" Padding="8,5"/>
                             <TextBlock x:Name="SidePanelText" TextWrapping="Wrap" FontSize="12"/>
                             <!-- Only visible for a selected still photo's Info sidebar.
                                  Normal image edits cannot change these fields. -->
