@@ -309,6 +309,8 @@ internal static class PersonRegisterFlow
             foreach(var child in LogicalTreeHelper.GetChildren(root).OfType<DependencyObject>())
                 foreach(var result in Find<T>(child))yield return result;
         }
+        if(form.HorizontalAlignment!=HorizontalAlignment.Left)
+            throw new Exception("Person entry card must be left aligned.");
         ToggleButton Both()=>Find<ToggleButton>(form).Single(b=>b.Content is string text&&
             (text=="Beide Namen beibehalten"||text=="Keep both names"));
         Both().RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));

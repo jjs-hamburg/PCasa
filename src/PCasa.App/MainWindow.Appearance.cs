@@ -19,6 +19,7 @@ public partial class MainWindow
         public string Theme { get; set; } = "Dark";
         public string FavoriteFolderMode { get; set; } = "Ask";
         public string FavoriteFolderSuffix { get; set; } = "-Best of";
+        public string FavoriteFolderPlacement { get; set; } = "Parallel";
         public string Language { get; set; } = "de";
         public string Background { get; set; } = "Auto";
         // Only the JPG filename, never an absolute path. The folder is beside

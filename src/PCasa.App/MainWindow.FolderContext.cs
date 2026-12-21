@@ -491,6 +491,11 @@ public partial class MainWindow
     {
         var tag = ContextFolder();
         if (tag is null) return;
+        ShowFolderContextInfo(tag);
+    }
+
+    private void ShowFolderContextInfo(FolderTreeTag tag)
+    {
         var root = DisplayedMonitoredRoot(tag.FullPath);
         var folders = _photoFolders.Where(f => IsInside(f.LocalPath, tag.FullPath)).ToArray();
         var total = folders.Sum(f => f.ImageCount);

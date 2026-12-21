@@ -27,7 +27,7 @@ internal static class PersonCatalogUpgradeTests
         }
         // Upgrade both the real prior ready receipt and a falsely-current
         // restored receipt; never let the fast path omit favorite storage.
-        foreach(var marker in new[]{"catalog-schema-ready-v30:","catalog-schema-ready-v32:"})
+        foreach(var marker in new[]{"catalog-schema-ready-v30:","catalog-schema-ready-v33:"})
         {
             using(var c=db.OpenConnection())using(var cmd=c.CreateCommand())
             {
@@ -339,7 +339,7 @@ internal static class PersonCatalogUpgradeTests
             }
         }
         var favorite=new FavoriteRepository(db);favorite.Set(new[]{1L,3L},true);
-        foreach(var marker in new[]{"catalog-schema-ready-v31:","catalog-schema-ready-v32:"})
+        foreach(var marker in new[]{"catalog-schema-ready-v31:","catalog-schema-ready-v33:"})
         {
             using(var c=db.OpenConnection())using(var cmd=c.CreateCommand())
             {
@@ -359,6 +359,29 @@ internal static class PersonCatalogUpgradeTests
         }
         var target=favorite.SynchronizePhysical(1,default);
         Check(File.Exists(Path.Combine(target,"1.jpg"))&&!File.Exists(Path.Combine(target,"2.jpg")),"Only favorites copied");
+        // Alpha.209 has the definitions and copy receipts, but no placement column.
+        // Recreate that exact schema with both its real marker and a falsely-current one.
+        new DurablePackageJournal(db).Put("test:favorite-placement","favorite-folder-sync-v1","{}",SchedulerPriority.ManualAction,SchedulerWorkKind.Catalog);
+        foreach(var marker in new[]{"catalog-schema-ready-v32:","catalog-schema-ready-v33:"})
+        {
+            using(var c=db.OpenConnection())using(var cmd=c.CreateCommand())
+            {
+                cmd.CommandText="ALTER TABLE favorite_folders DROP COLUMN placement";cmd.ExecuteNonQuery();
+                cmd.CommandText="PRAGMA schema_version";var cookie=Convert.ToInt64(cmd.ExecuteScalar());
+                cmd.CommandText="INSERT OR REPLACE INTO catalog_migrations(migration_key) VALUES($key)";
+                cmd.Parameters.AddWithValue("$key",marker+cookie);cmd.ExecuteNonQuery();
+            }
+            db=new LocalDatabase(path);db.Initialize();db.Initialize();
+            favorite=new FavoriteRepository(db);
+            Check(favorite.ReadFolders().Count==2&&favorite.ReadFolders().Values.All(f=>f.Placement=="Parallel"),
+                "Placement upgrade preserves existing parallel definitions");
+            Check(favorite.ReadIds().SetEquals(new[]{1L,3L})&&
+                new DurablePackageJournal(db).Pending().Any(job=>job.Key=="test:favorite-placement"),
+                "Placement upgrade retains favorites and durable tasks");
+            Check(favorite.SynchronizePhysical(1,default)==target,"Placement upgrade retains physical copy ownership");
+            Check(favorite.CreateFolder(1,"Physical","-New","Subdirectory").TargetPath==target,
+                "Changing global settings cannot redirect an existing folder");
+        }
         File.WriteAllText(Path.Combine(target,"unmanaged.jpg"),"unmanaged");
         favorite.Set(new[]{1L},false);favorite.Set(new[]{2L},true);
         favorite.SynchronizePhysical(1,default);
@@ -376,6 +399,22 @@ internal static class PersonCatalogUpgradeTests
         favorite.RemoveVirtualFolder(2);
         Check(!favorite.ReadFolders().ContainsKey(2)&&favorite.ReadIds().Contains(4)&&File.Exists(Path.Combine(other,"4.jpg")),
             "Removing virtual definition does not remove original or favorite");
+        var nestedVirtual=favorite.CreateFolder(2,"Virtual","-Best of","Subdirectory");
+        Check(nestedVirtual.Placement=="Subdirectory"&&nestedVirtual.TargetPath is null,
+            "Virtual subdirectory persists placement without a physical target");
+        var nestedStage=favorite.MaterializeVirtual(2,Path.Combine(root,"nested-stage"),default);
+        var nestedPath=Path.Combine(other,"virtual-Best of");
+        Check(Path.GetFileName(nestedStage)=="virtual-Best of"&&File.Exists(Path.Combine(nestedStage,"4.jpg"))&&
+            !Directory.Exists(nestedPath),"Virtual subdirectory exports copies without creating a source child");
+        favorite.RemoveVirtualFolder(2);
+        var nestedPhysical=favorite.CreateFolder(2,"Physical","-Best of","Subdirectory");
+        Check(nestedPhysical.TargetPath==nestedPath&&nestedPhysical.Placement=="Subdirectory",
+            "Physical subdirectory uses the source as parent");
+        Check(favorite.SynchronizePhysical(2,default)==nestedPath&&File.Exists(Path.Combine(nestedPath,"4.jpg")),
+            "Physical subdirectory copies favorites");
+        favorite.Set(new[]{4L},false);favorite.SynchronizePhysical(2,default);
+        Check(!File.Exists(Path.Combine(nestedPath,"4.jpg"))&&File.Exists(Path.Combine(other,"4.jpg")),
+            "Subdirectory update removes only managed copies, never the originals");
         Check(!FavoriteRepository.ValidSuffix("../invalid")&&!FavoriteRepository.ValidSuffix(" ")&&
             FavoriteRepository.ValidSuffix("-Best of"),"Favorite suffix validation");
     }

@@ -73,7 +73,7 @@ internal sealed class PersonContactPanel : UserControl
         card.Children.Add(new ContactCardBackground(shadowStrength));
         _root.Margin=new Thickness(16);
         card.Children.Add(_root);
-        Content=card;HorizontalAlignment=HorizontalAlignment.Stretch;HorizontalContentAlignment=HorizontalAlignment.Stretch;
+        Content=card;HorizontalAlignment=HorizontalAlignment.Left;HorizontalContentAlignment=HorizontalAlignment.Stretch;
         MaxWidth=_showContact?920:460;
         _saveButton.Content=UiLanguage.T("Speichern");_cancelButton.Content=UiLanguage.T("Abbrechen");
         _saveButton.Click+=async (_,_)=>await SaveAsync();

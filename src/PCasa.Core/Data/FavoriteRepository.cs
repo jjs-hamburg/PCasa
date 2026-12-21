@@ -36,7 +36,7 @@ public sealed class FavoriteRepository(LocalDatabase database)
         tx.Commit();
     }
 
-    public sealed record Folder(long SourceId,string Mode,string Suffix,string? TargetPath,bool Created);
+    public sealed record Folder(long SourceId,string Mode,string Suffix,string? TargetPath,bool Created,string Placement="Parallel");
     public sealed record Source(long Id,string Path,string Name);
     public sealed record Snapshot(string SourcePath,Source[] Files);
 
@@ -44,13 +44,13 @@ public sealed class FavoriteRepository(LocalDatabase database)
     {
         using var c=database.OpenConnection();
         using var cmd=c.CreateCommand();
-        cmd.CommandText="SELECT source_folder_id,mode,suffix,target_path,created FROM favorite_folders";
+        cmd.CommandText="SELECT source_folder_id,mode,suffix,target_path,created,placement FROM favorite_folders";
         using var r=cmd.ExecuteReader();
         var result=new Dictionary<long,Folder>();
         while(r.Read())
         {
             var row=new Folder(r.GetInt64(0),r.GetString(1),r.GetString(2),
-                r.IsDBNull(3)?null:r.GetString(3),r.GetInt32(4)!=0);
+                r.IsDBNull(3)?null:r.GetString(3),r.GetInt32(4)!=0,r.GetString(5));
             result.Add(row.SourceId,row);
         }
         return result;
@@ -81,29 +81,34 @@ public sealed class FavoriteRepository(LocalDatabase database)
           suffix.IndexOfAny(new[]{'<','>',':','"','/','\\','|','?','*'})<0&&
           !suffix.EndsWith(' ')&&!suffix.EndsWith('.')&&suffix.All(ch=>ch>=32);
 
-    public static string ParallelPath(string source,string suffix)
+    public static string ParallelPath(string source,string suffix)=>TargetPath(source,suffix,"Parallel");
+
+    public static string TargetPath(string source,string suffix,string placement)
     {
-        if(!ValidSuffix(suffix))throw new ArgumentException("Invalid favorites folder suffix.");
+        if(!ValidSuffix(suffix)||placement is not ("Parallel" or "Subdirectory"))
+            throw new ArgumentException("Invalid favorites folder definition.");
         var full=Path.TrimEndingDirectorySeparator(Path.GetFullPath(source));
-        var parent=Path.GetDirectoryName(full)??throw new IOException("A drive root has no sibling folder.");
+        var parent=placement=="Subdirectory"?full:
+            Path.GetDirectoryName(full)??throw new IOException("A drive root has no sibling folder.");
         return Path.Combine(parent,Path.GetFileName(full)+suffix);
     }
 
-    public Folder CreateFolder(long id,string mode,string suffix)
+    public Folder CreateFolder(long id,string mode,string suffix,string placement="Parallel")
     {
         if(mode is not ("Physical" or "Virtual")||!ValidSuffix(suffix))
             throw new ArgumentException("Invalid favorites folder definition.");
         var source=ReadSource(id);
-        var target=ParallelPath(source.SourcePath,suffix);
+        var target=TargetPath(source.SourcePath,suffix,placement);
         using var gate=database.EnterCatalogWrite(manual:true);
         using var c=database.OpenConnection();
         using var cmd=c.CreateCommand();
         cmd.CommandText="""
-            INSERT INTO favorite_folders(source_folder_id,mode,suffix,target_path)
-            VALUES($id,$mode,$suffix,$target) ON CONFLICT(source_folder_id) DO NOTHING
+            INSERT INTO favorite_folders(source_folder_id,mode,suffix,target_path,placement)
+            VALUES($id,$mode,$suffix,$target,$placement) ON CONFLICT(source_folder_id) DO NOTHING
             """;
         cmd.Parameters.AddWithValue("$id",id);cmd.Parameters.AddWithValue("$mode",mode);
         cmd.Parameters.AddWithValue("$suffix",suffix);
+        cmd.Parameters.AddWithValue("$placement",placement);
         cmd.Parameters.AddWithValue("$target",mode=="Physical"?target:DBNull.Value);
         cmd.ExecuteNonQuery();
         return ReadFolders()[id];
@@ -198,8 +203,8 @@ public sealed class FavoriteRepository(LocalDatabase database)
         if(definition.Mode!="Physical"||definition.TargetPath is not string target)
             throw new InvalidOperationException("Not a physical favorites folder.");
         var snapshot=ReadSource(id);
-        if(!string.Equals(target,ParallelPath(snapshot.SourcePath,definition.Suffix),StringComparison.OrdinalIgnoreCase))
-            throw new IOException("The source folder was moved; the recorded export is not its sibling anymore.");
+        if(!string.Equals(target,TargetPath(snapshot.SourcePath,definition.Suffix,definition.Placement),StringComparison.OrdinalIgnoreCase))
+            throw new IOException("The source folder was moved; the recorded export is no longer at its configured destination.");
         if(!Directory.Exists(snapshot.SourcePath))throw new IOException("Source folder is unavailable.");
         RejectLinks(snapshot.SourcePath);
         var parent=Path.GetDirectoryName(target)!;
@@ -296,7 +301,7 @@ public sealed class FavoriteRepository(LocalDatabase database)
         var definition=ReadFolders().GetValueOrDefault(id)??throw new IOException("Favorites folder removed.");
         if(definition.Mode!="Virtual")throw new InvalidOperationException("Not a virtual favorites folder.");
         var snapshot=ReadSource(id);
-        var target=Path.Combine(stagingRoot,Path.GetFileName(ParallelPath(snapshot.SourcePath,definition.Suffix)));
+        var target=Path.Combine(stagingRoot,Path.GetFileName(TargetPath(snapshot.SourcePath,definition.Suffix,definition.Placement)));
         Directory.CreateDirectory(target);
         foreach(var file in snapshot.Files)
         {

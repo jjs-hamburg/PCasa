@@ -233,6 +233,7 @@ public sealed class LocalDatabase
                     source_folder_id INTEGER PRIMARY KEY,
                     mode TEXT NOT NULL CHECK(mode IN ('Physical','Virtual')),
                     suffix TEXT NOT NULL,
+                    placement TEXT NOT NULL DEFAULT 'Parallel' CHECK(placement IN ('Parallel','Subdirectory')),
                     target_path TEXT NULL COLLATE NOCASE UNIQUE,
                     created INTEGER NOT NULL DEFAULT 0,
                     FOREIGN KEY(source_folder_id) REFERENCES photo_folders(id) ON DELETE CASCADE
@@ -295,6 +296,7 @@ public sealed class LocalDatabase
         // Additive migration: preserve old catalogs and all packed thumbnails.
         // Existing images are enriched on their next ordinary scan. Never
         // pretend that indexed_utc is the source file's creation timestamp.
+        EnsureColumn(connection, "favorite_folders", "placement", "TEXT NOT NULL DEFAULT 'Parallel' CHECK(placement IN ('Parallel','Subdirectory'))");
         EnsureColumn(connection, "images", "created_utc_ticks", "INTEGER NULL");
         EnsureColumn(connection, "images", "content_sha256", "BLOB NULL");
         EnsureColumn(connection, "images", "import_error", "TEXT NULL");
@@ -1056,7 +1058,7 @@ public sealed class LocalDatabase
     {
         using var cmd = connection.CreateCommand();
         cmd.CommandText = "PRAGMA schema_version;";
-        return "catalog-schema-ready-v32:" + Convert.ToInt64(cmd.ExecuteScalar());
+        return "catalog-schema-ready-v33:" + Convert.ToInt64(cmd.ExecuteScalar());
     }
 
     private static bool HasCurrentSchema(SqliteConnection connection)
@@ -1081,6 +1083,8 @@ public sealed class LocalDatabase
             """;
         cmd.Parameters.Clear();
         if(Convert.ToInt32(cmd.ExecuteScalar())!=32)return false;
+        cmd.CommandText="SELECT EXISTS(SELECT 1 FROM pragma_table_info('favorite_folders') WHERE name='placement');";
+        if(Convert.ToInt32(cmd.ExecuteScalar())==0)return false;
         if(!FaceVectorGrouping.RevisionSchemaReady(connection))return false;
         cmd.CommandText = """
             SELECT NOT EXISTS(SELECT 1 FROM sqlite_master WHERE

@@ -211,6 +211,8 @@ public partial class MainWindow
                     (values,given,family,accepted,resolved)=>SavePersonContactAsync(details,baseline,values,given,family,accepted,resolved,token),
                     ()=>{_contactPanel?.MarkSaved();_=RefreshPersonViewAsync();},showContact:cardLink is not null,
                     shadowStrength:_appearance.ShowThumbnailShadows==true?_appearance.ThumbnailShadowStrength:"Aus");
+                // Keep the card at its existing maximum width, but anchor it to the left.
+                form.SetBinding(FrameworkElement.WidthProperty,new System.Windows.Data.Binding(nameof(ActualWidth)){Source=content});
                 _contactPanel=form;_contactPanelId=id;content.Children.Add(form);
                 form.IsEnabled=contactReady;
                 if(previewAvailable&&card is not null&&cardLink is not null&&initialSnapshot is not null)

@@ -28,11 +28,20 @@ public partial class MainWindow
         dialog.SetResourceReference(Window.ForegroundProperty,"PcasaTextBrush");
         var panel=new StackPanel{Margin=new Thickness(16)};
         panel.Children.Add(new TextBlock{Text=UiLanguage.T("Favoritenordner"),Margin=new Thickness(0,0,0,5)});
-        var modes=new[]{"Physical","Virtual","Ask"};
-        var choices=new ComboBox{ItemsSource=new[]{UiLanguage.T("Physisch"),UiLanguage.T("Virtuell"),UiLanguage.T("Nachfragen")},
-            SelectedIndex=Math.Max(0,Array.IndexOf(modes,_appearance.FavoriteFolderMode)),Margin=new Thickness(0,0,0,12)};
-        if(!modes.Contains(_appearance.FavoriteFolderMode))choices.SelectedIndex=2;
-        panel.Children.Add(choices);
+        RadioButton[] Choices(string group,string selected,(string Value,string Label)[] items)
+        {
+            var radioButtons=items.Select(item=>new RadioButton{GroupName=group,Tag=item.Value,
+                Content=UiLanguage.T(item.Label),IsChecked=item.Value==selected,Margin=new Thickness(0,3,0,3)}).ToArray();
+            foreach(var button in radioButtons)panel.Children.Add(button);
+            if(!radioButtons.Any(button=>button.IsChecked==true))radioButtons[^1].IsChecked=true;
+            return radioButtons;
+        }
+        var modes=Choices("FavoriteMode",_appearance.FavoriteFolderMode,
+            new[]{("Physical","Physisch"),("Virtual","Virtuell"),("Ask","Nachfragen")});
+        panel.Children.Add(new TextBlock{Text=UiLanguage.T("Platzierung"),Margin=new Thickness(0,12,0,5)});
+        var placements=Choices("FavoritePlacement",_appearance.FavoriteFolderPlacement=="Subdirectory"?"Subdirectory":"Parallel",
+            new[]{("Parallel","Parallelverzeichnis"),("Subdirectory","Unterverzeichnis")});
+        panel.Children.Add(new Border{Height=12});
         panel.Children.Add(new TextBlock{Text=UiLanguage.T("Suffix des Favoritenordners"),Margin=new Thickness(0,0,0,5)});
         var suffix=new TextBox{Text=_appearance.FavoriteFolderSuffix,Margin=new Thickness(0,0,0,14)};
         panel.Children.Add(suffix);
@@ -50,7 +59,8 @@ public partial class MainWindow
             dialog.DialogResult=true;
         };
         if(dialog.ShowDialog()!=true)return;
-        _appearance.FavoriteFolderMode=modes[choices.SelectedIndex];
+        _appearance.FavoriteFolderMode=(string)modes.Single(button=>button.IsChecked==true).Tag;
+        _appearance.FavoriteFolderPlacement=(string)placements.Single(button=>button.IsChecked==true).Tag;
         _appearance.FavoriteFolderSuffix=suffix.Text;
         SaveAppearance();
     }
@@ -64,13 +74,16 @@ public partial class MainWindow
             ?"Favoritenverzeichnis aktualisieren":"Favoritenverzeichnis erstellen");
     }
 
-    private ContextMenu CreateFlatFavoriteMenu(long id)
+    private ContextMenu CreateFlatFavoriteMenu(FolderTreeTag tag)
     {
         var menu=new ContextMenu();
+        var info=new MenuItem{Header=UiLanguage.T("Ordnerinformationen")};
+        info.Click+=(_,_)=>ShowFolderContextInfo(tag);
+        menu.Items.Add(info);
         var item=new MenuItem();
         item.Click+=FavoriteFolderContext_Click;
         menu.Items.Add(item);
-        menu.Opened+=(_,_)=>ConfigureFavoriteFolderMenuItem(item,id);
+        menu.Opened+=(_,_)=>ConfigureFavoriteFolderMenuItem(item,tag.PhotoFolderId);
         return menu;
     }
 
@@ -97,7 +110,8 @@ public partial class MainWindow
                     mode=answer==MessageBoxResult.Yes?"Physical":"Virtual";
                 }
                 var suffix=_appearance.FavoriteFolderSuffix;
-                definition=await Task.Run(()=>new FavoriteRepository(_database).CreateFolder(id,mode,suffix));
+                var placement=_appearance.FavoriteFolderPlacement=="Subdirectory"?"Subdirectory":"Parallel";
+                definition=await Task.Run(()=>new FavoriteRepository(_database).CreateFolder(id,mode,suffix,placement));
                 _favoriteFolders=await Task.Run(()=>new FavoriteRepository(_database).ReadFolders());
             }
             if(definition.Mode=="Virtual")
@@ -207,7 +221,7 @@ public partial class MainWindow
         parent.Items.Add(physical);
         if(physical.Tag is not FolderTreeTag {PhotoFolderId:long id} tag||
             !_favoriteFolders.TryGetValue(id,out var definition)||definition.Mode!="Virtual")return;
-        var name=Path.GetFileName(Path.TrimEndingDirectorySeparator(tag.FullPath))+definition.Suffix;
+        var name=Path.GetFileName(FavoriteRepository.TargetPath(tag.FullPath,definition.Suffix,definition.Placement));
         var virtualTag=new VirtualFavoriteTag(id,name);
         var row=new TreeViewItem{Header=name,Tag=virtualTag,AllowDrop=false,
             HeaderTemplate=(DataTemplate)FindResource("VirtualFavoriteHeaderTemplate")};
@@ -229,7 +243,10 @@ public partial class MainWindow
             pressed=false;args.Handled=true;
             await ExportVirtualFavoriteDragAsync(row,virtualTag);
         };
-        parent.Items.Add(row);
+        // The flat view always remains flat; only the hierarchical tree nests virtual subdirectories.
+        if(definition.Placement=="Subdirectory"&&!ReferenceEquals(parent,FlatFoldersTree))
+            physical.Items.Add(row);
+        else parent.Items.Add(row);
     }
 
     private static TreeViewItem? FindVirtualFavoriteNode(ItemsControl parent,long id)

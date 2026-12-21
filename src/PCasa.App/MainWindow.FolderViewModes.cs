@@ -203,7 +203,7 @@ public partial class MainWindow
             };
             ToolTipService.SetIsEnabled(item, false);
             AddFolderWithFavorite(FlatFoldersTree,item);
-            item.ContextMenu=CreateFlatFavoriteMenu(folder.Id);
+            if(item.Tag is FolderTreeTag tag)item.ContextMenu=CreateFlatFavoriteMenu(tag);
         }
     }
 

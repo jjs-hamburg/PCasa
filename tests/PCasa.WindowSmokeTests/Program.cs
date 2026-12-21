@@ -469,6 +469,10 @@ internal static class Program
                 ScrollViewer.GetCanContentScroll(folderTreeForScroll))
                 throw new Exception("Folder tree did not enable fine pixel scrolling.");
             Console.WriteLine("PASS: Folder tree uses pixel-based scrolling.");
+            var folderMenuItems=folderTreeForScroll.ContextMenu!.Items.OfType<MenuItem>().ToArray();
+            int infoIndex=Array.FindIndex(folderMenuItems,item=>Equals(item.Header,"Ordnerinformationen"));
+            if(infoIndex<0||infoIndex+1>=folderMenuItems.Length||folderMenuItems[infoIndex+1].Name!="ContextFavoriteFolderMenuItem")
+                throw new Exception("Favorites command must immediately follow folder information.");
 
             var menu = Descendants<Menu>(window).FirstOrDefault()
                 ?? throw new Exception("Main menu was not constructed.");

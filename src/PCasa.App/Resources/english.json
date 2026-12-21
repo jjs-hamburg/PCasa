@@ -1407,5 +1407,7 @@
   "Favoritenverzeichnis entfernen": "Remove favorites folder",
   "Wie soll das Favoritenverzeichnis erstellt werden?": "How should the favorites folder be created?",
   "Keine Favoriten in diesem Ordner": "No favorites in this folder",
-  "Favoritenverzeichnis für Explorer vorbereiten": "Preparing favorites folder for Explorer"
+  "Favoritenverzeichnis für Explorer vorbereiten": "Preparing favorites folder for Explorer",
+  "Platzierung": "Placement",
+  "Unterverzeichnis": "Subdirectory"
 }

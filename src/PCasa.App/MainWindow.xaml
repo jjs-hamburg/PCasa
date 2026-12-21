@@ -1115,13 +1115,13 @@
                               TreeViewItem.Collapsed="FoldersTree_ExpansionChanged">
                         <TreeView.ContextMenu>
                             <ContextMenu Opened="FoldersTree_ContextMenuOpened">
-                                <MenuItem x:Name="ContextFavoriteFolderMenuItem" Header="{loc:Tr Key='Favoritenverzeichnis erstellen'}" Click="FavoriteFolderContext_Click"/>
                                 <MenuItem x:Name="ContextAddToPcasaMenuItem" Header="{loc:Tr Key='Zu PCasa hinzufügen'}"
                                           Click="BrowseAddFolder_Click" />
                                 <MenuItem Header="{loc:Tr Key='Aktuellen Ordner einlesen / aktualisieren'}"
                                           Click="BrowseScanCurrentFolder_Click" />
                                 <MenuItem Header="{loc:Tr Key='Ordnerinformationen'}"
                                           Click="FolderContext_Info_Click" />
+                                <MenuItem x:Name="ContextFavoriteFolderMenuItem" Header="{loc:Tr Key='Favoritenverzeichnis erstellen'}" Click="FavoriteFolderContext_Click"/>
                                 <MenuItem x:Name="ContextRenameFolderMenuItem"
                                           Header="{loc:Tr Key='Umbenennen'}"
                                           InputGestureText="F2"
