@@ -227,7 +227,9 @@ public partial class MainWindow
 
     private enum NameConflict { Replace, KeepBoth, Skip, Cancel }
 
-    private NameConflict ResolveFileConflict(string path)
+    private sealed record FileConflictChoice(NameConflict Choice,bool ApplyAll);
+
+    private FileConflictChoice ResolveFileConflict(string path,bool multiple)
     {
         // Explicit four-way choice; never silently overwrite a source photo.
         var choice = NameConflict.Cancel;
@@ -236,7 +238,7 @@ public partial class MainWindow
             Owner = this,
             Title = UiLanguage.T("Datei bereits vorhanden"),
             Width = 520,
-            Height = 184,
+            SizeToContent = SizeToContent.Height,
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
             ResizeMode = ResizeMode.NoResize,
             ShowInTaskbar = false
@@ -251,6 +253,10 @@ public partial class MainWindow
         };
         message.SetResourceReference(TextBlock.ForegroundProperty, "PcasaTextBrush");
         panel.Children.Add(message);
+        var all=new CheckBox{Content=UiLanguage.T("Für alle anwenden"),Margin=new Thickness(0,0,0,12),
+            Visibility=multiple?Visibility.Visible:Visibility.Collapsed};
+        all.SetResourceReference(Control.ForegroundProperty,"PcasaTextBrush");
+        panel.Children.Add(all);
         var buttons = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
         foreach (var (title, value) in new[]
         {
@@ -273,7 +279,7 @@ public partial class MainWindow
         panel.Children.Add(buttons);
         dialog.Content = panel;
         dialog.ShowDialog();
-        return choice;
+        return new FileConflictChoice(choice,multiple&&all.IsChecked==true&&choice!=NameConflict.Cancel);
     }
 
     // A single UI projection of the scheduler owns manual progress. It is

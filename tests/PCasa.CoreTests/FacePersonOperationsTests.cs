@@ -387,6 +387,64 @@ internal static class FacePersonOperationsTests
         Check(filter.Letters(false).Count==0&&filter.ImageIds(new[]{named}).Count==0,
             "Disabled results disappear from filter");
         Check(fresh.People().Single().Id==named&&fresh.ImageIds(named).Count==0,"Named person survives disable");
+        VerifyPersonDeletion(parent);
+    }
+
+    private static void VerifyPersonDeletion(string parent)
+    {
+        var db=new LocalDatabase(Path.Combine(parent,"face-person-delete.db"));
+        db.Initialize();
+        var root=Path.Combine(parent,"delete-person-photos");Directory.CreateDirectory(root);
+        var folders=new FolderRepository(db);folders.Add(root);
+        var owner=folders.GetAll().Single().Id;
+        var catalog=new FaceCatalogRepository(db);
+        catalog.SetFolderEnabled(owner,root,true);
+        using(var c=db.OpenConnection())using(var cmd=c.CreateCommand())
+        {
+            cmd.CommandText="""
+                INSERT INTO images(id,folder_id,local_path,canonical_path,file_name,extension,
+                    file_size,modified_utc_ticks,width,height,thumbnail_path,indexed_utc)
+                VALUES(1,$owner,$path,$path,'1.jpg','.jpg',1,1,100,100,'','now')
+                """;
+            cmd.Parameters.AddWithValue("$owner",owner);
+            cmd.Parameters.AddWithValue("$path",Path.Combine(root,"1.jpg"));
+            cmd.ExecuteNonQuery();
+        }
+        var vector=Enumerable.Repeat(1f/16,256).ToArray();
+        Check(catalog.TryComplete(catalog.TryBegin(1)!,"test",new byte[32],
+            new[]{new FaceCatalogRepository.Observation(.1,.1,.5,.5,.9,vector)}),"Deletion fixture analyzed");
+        var ops=new FacePersonOperations(db,tagConfirmed:true);
+        var face=ops.ImageFaces(1).Single();
+        var person=ops.Register("Remove me");
+        var other=ops.Register("Keep me");
+        ops.Assign(new[]{new FacePersonOperations.Selection(face.Id,face.PersonId,face.State)},person);
+        var register=new PersonRegister(db);
+        var link=new PersonRegister.Link("carddav","book","https://contacts.example/delete.vcf");
+        register.SetLink(person,link);
+        Check(register.SetPortrait(person,1),"Deletion fixture portrait");
+        Check(register.TaggedImageIds("Remove me").Contains(1),"Deletion fixture keyword");
+        ops.DeletePerson(person);
+        var retained=ops.ImageFaces(1).Single();
+        Check(ops.FindRegistered("Remove me") is null&&register.Read(person) is null&&
+            ops.FindRegistered("Keep me")==other,"Only deleted identity removed");
+        Check(retained.Id==face.Id&&retained.PersonId is long unknown&&unknown!=person&&
+            retained.State==FaceAssignmentState.Corrected&&ops.People(known:false).Any(p=>p.Id==unknown),
+            "Face observation preserved in manually corrected unknown group");
+        Check(register.TaggedImageIds("Remove me").Contains(1)&&
+            !new PersonTagOperations(db).ReadTags().Contains("Remove me"),"Keyword preserved without person classification");
+        using(var c=db.OpenConnection())using(var cmd=c.CreateCommand())
+        {
+            cmd.CommandText="SELECT (SELECT COUNT(*) FROM face_generated_tags WHERE tag_key='REMOVE ME'), (SELECT COUNT(*) FROM face_manual_tags WHERE tag_key='REMOVE ME'), (SELECT COUNT(*) FROM face_person_portraits WHERE person_id=$id)";
+            cmd.Parameters.AddWithValue("$id",person);
+            using var row=cmd.ExecuteReader();
+            Check(row.Read()&&row.GetInt64(0)==0&&row.GetInt64(1)==1&&row.GetInt64(2)==0,
+                "Generated ownership converted and local portrait removed");
+        }
+        register.SetLink(other,link);
+        Check(register.Read(other)!.Links.Single()==link,"Deleted link available for explicit reassignment");
+        ops.DeletePerson(other);
+        Check(ops.FindRegistered("Keep me") is null&&ops.ImageFaces(1).Single().Id==face.Id,
+            "Deleting a person without faces does not modify observations");
     }
     private static void Check(bool condition,string message)
     {

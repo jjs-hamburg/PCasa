@@ -21,6 +21,8 @@ public partial class MainWindow
     private ContextMenu? _folderRightDropMenu;
     private DispatcherTimer? _folderDropHighlightTimer;
     private DispatcherTimer? _folderDragScrollTimer;
+    private DispatcherTimer? _folderDragExpandTimer;
+    private string? _folderDragExpandPath;
     private ScrollViewer? _folderDragScroller;
     private string? _folderDragScrollSource;
     private DragDropKeyStates _folderDragScrollKeys;
@@ -75,6 +77,40 @@ public partial class MainWindow
         _folderDragScrollTimer?.Stop();
         _folderDragScroller = null;
         _folderDragScrollSource = null;
+    }
+
+    private void UpdateFolderDragExpansion(TreeViewItem? item)
+    {
+        if(!_folderDragActive||item is not {IsExpanded:false,HasItems:true,Tag:FolderTreeTag tag})
+        {StopFolderDragExpansion();return;}
+        if(string.Equals(_folderDragExpandPath,tag.FullPath,StringComparison.OrdinalIgnoreCase))return;
+        StopFolderDragExpansion();
+        _folderDragExpandPath=tag.FullPath;
+        if(_folderDragExpandTimer is null)
+        {
+            _folderDragExpandTimer=new DispatcherTimer(DispatcherPriority.Background){Interval=TimeSpan.FromMilliseconds(650)};
+            _folderDragExpandTimer.Tick+=FolderDragExpandTick;
+        }
+        _folderDragExpandTimer.Start();
+    }
+
+    private void StopFolderDragExpansion()
+    {
+        _folderDragExpandTimer?.Stop();
+        _folderDragExpandPath=null;
+    }
+
+    private void FolderDragExpandTick(object? sender,EventArgs e)
+    {
+        var path=_folderDragExpandPath;
+        StopFolderDragExpansion();
+        // Re-hit-test at the stationary pointer: a scroll or tree rebuild
+        // may have moved the row. Expand only the still-hovered real folder.
+        if(!_folderDragActive||path is null||_shutdownStarted||
+           FolderDragCursorRelativeTo(FoldersTree) is not Point point||
+           TreeDropItemAt(point,requireMonitored:false) is not {IsExpanded:false,HasItems:true,Tag:FolderTreeTag tag} item||
+           !string.Equals(path,tag.FullPath,StringComparison.OrdinalIgnoreCase))return;
+        item.IsExpanded=true;
     }
 
     private void FolderDragAutoScrollTick(object? sender, EventArgs e)
@@ -187,6 +223,7 @@ public partial class MainWindow
         {
             _folderDragActive=false;
             _folderDragRight=false;
+            StopFolderDragExpansion();
             StopFolderDragAutoScroll();
             if(_folderDropHighlightTimer?.IsEnabled!=true)HighlightDropFolder(null);
         }
@@ -209,7 +246,7 @@ public partial class MainWindow
         e.Handled=true;e.Effects=DragDropEffects.None;
         if(sender!=FoldersTree||!_folderDragActive||
            e.Data.GetData(FolderTransferFormat,false) is not string source)
-        {StopFolderDragAutoScroll();HighlightDropFolder(null);return true;}
+        {StopFolderDragAutoScroll();StopFolderDragExpansion();HighlightDropFolder(null);return true;}
         if(FindTreeScrollViewer(FoldersTree) is { } scroller)
             UpdateFolderDragAutoScroll(scroller,e.GetPosition(scroller),source,e.KeyStates,DragDropEffects.Copy|DragDropEffects.Move);
         else StopFolderDragAutoScroll();
@@ -224,6 +261,11 @@ public partial class MainWindow
         var item=TreeDropItemAt(pointer,requireMonitored:false);
         if(item?.Tag is FolderTreeTag tag)
         {
+            // The immediate row may reject a drop (e.g. the source's parent),
+            // while one of its children is a valid destination.
+            if(!FolderExclusionRules.IsAtOrBelow(tag.FullPath,source))
+                UpdateFolderDragExpansion(item);
+            else StopFolderDragExpansion();
             var effect=_folderDragRight
                 ? FolderRightDragFeedback(FolderDropOperations(source,tag.FullPath,allowed))
                 : FolderDropEffect(source,tag.FullPath,keys);
@@ -231,6 +273,7 @@ public partial class MainWindow
                FolderTransferTargetAllowed(source,tag.FullPath,effect==DragDropEffects.Move))
             {HighlightDropFolder(item);return effect;}
         }
+        else StopFolderDragExpansion();
         HighlightDropFolder(null);
         return DragDropEffects.None;
     }
@@ -239,6 +282,7 @@ public partial class MainWindow
     {
         if(!e.Data.GetDataPresent(FolderTransferFormat,false))return false;
         TryFolderTransferDragOver(sender,e);
+        StopFolderDragExpansion();
         StopFolderDragAutoScroll();
         if(e.Effects==DragDropEffects.None||_highlightedDropFolder?.Tag is not FolderTreeTag target||
            e.Data.GetData(FolderTransferFormat,false) is not string source)return true;

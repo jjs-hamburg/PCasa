@@ -1410,5 +1410,8 @@
   "Keine Favoriten in diesem Ordner": "No favorites in this folder",
   "Favoritenverzeichnis für Explorer vorbereiten": "Preparing favorites folder for Explorer",
   "Platzierung": "Placement",
-  "Unterverzeichnis": "Subdirectory"
+  "Unterverzeichnis": "Subdirectory",
+  "Person löschen": "Delete person",
+  "Für alle anwenden": "Apply to all",
+  "Person „{0}“ löschen? Lokale Personendaten und Verknüpfungen werden entfernt. Fotos und Stichwörter bleiben erhalten; Gesichter werden einer unbekannten Gruppe zugeordnet. Externe Kontakte bleiben unverändert.": "Delete person “{0}”? Local personal data and links will be removed. Photos and keywords will be retained; faces will be assigned to an unnamed group. External contacts remain unchanged."
 }

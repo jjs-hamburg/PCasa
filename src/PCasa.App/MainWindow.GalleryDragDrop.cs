@@ -92,6 +92,9 @@ public partial class MainWindow
                 pointer.X < 0 || pointer.X > scroller.ActualWidth ||
                 FolderDragScrollDelta(pointer.Y,scroller.ViewportHeight)==0)
                 StopFolderDragAutoScroll();
+            if(FolderDragCursorRelativeTo(FoldersTree) is not Point treePoint||
+               treePoint.X<0||treePoint.Y<0||treePoint.X>FoldersTree.ActualWidth||treePoint.Y>FoldersTree.ActualHeight)
+                StopFolderDragExpansion();
             if (_folderDropHighlightTimer?.IsEnabled != true)
                 HighlightDropFolder(null);
         }

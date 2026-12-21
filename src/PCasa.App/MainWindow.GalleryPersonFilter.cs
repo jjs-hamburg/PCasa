@@ -913,6 +913,9 @@ internal sealed class PersonRegisterPanel : UserControl
                         var merge=new MenuItem{Header=UiLanguage.T("Personen zusammenführen")};
                         merge.Click+=async (_,_)=>await MergeNamedAsync(person.PersonId);
                         menu.Items.Add(merge);
+                        var delete=new MenuItem{Header=UiLanguage.T("Person löschen")};
+                        delete.Click+=async (_,_)=>await DeleteNamedAsync(person.PersonId,person.Tag);
+                        menu.Items.Add(delete);
                     }
                     bool confirmedReview=person.Tag is not null&&!PendingOnly;
                     var reviewMenu=new MenuItem{Header=confirmedReview?UiLanguage.T("Gesichtszuordnungen überprüfen"):
@@ -992,6 +995,21 @@ internal sealed class PersonRegisterPanel : UserControl
             token.ThrowIfCancellationRequested();
             o.Register(tag,given,family,source);
         },null);
+    }
+
+    private async Task DeleteNamedAsync(long id,string tag)
+    {
+        if(_groupBusy||_groupWrite is null)return;
+        var answer=PcasaDialog.Show(_owner,UiLanguage.Format(
+            "Person „{0}“ löschen? Lokale Personendaten und Verknüpfungen werden entfernt. Fotos und Stichwörter bleiben erhalten; Gesichter werden einer unbekannten Gruppe zugeordnet. Externe Kontakte bleiben unverändert.",tag),
+            UiLanguage.T("Person löschen"),MessageBoxButton.YesNo,MessageBoxImage.Warning,MessageBoxResult.No);
+        if(answer!=MessageBoxResult.Yes)return;
+        await CommitGroupAsync((ops,token)=>ops.DeletePerson(id,token),null,afterCommit:()=>
+        {
+            _selection.Remove(id);_registerSelection.Remove(id);_reviewSelection.Remove(id);
+            if(_registerAnchor==id)_registerAnchor=null;
+            SyncCount();
+        });
     }
 
     private async Task MergeNamedAsync(long source)

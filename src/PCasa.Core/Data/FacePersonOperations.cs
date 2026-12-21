@@ -98,6 +98,43 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
         token.ThrowIfCancellationRequested();
     }
 
+    // Remove the named identity, without deleting photos or independent
+    // keywords. The observations move to a new unnamed, manually corrected
+    // group; links, local contact data and portrait cascade with the old ID.
+    public void DeletePerson(long personId,CancellationToken token=default)
+    {
+        token.ThrowIfCancellationRequested();
+        using var admission=database.EnterCatalogWrite(manual:true,token:token);
+        using var db=database.OpenConnection();using var tx=db.BeginTransaction();
+        using var read=Command(db,tx,"SELECT tag_key FROM face_people WHERE id=$id AND tag_key IS NOT NULL",("$id",personId));
+        if(read.ExecuteScalar() is not string key)throw new InvalidOperationException("Person no longer exists.");
+        long? unknown=null;
+        using(var hasFaces=Command(db,tx,"SELECT EXISTS(SELECT 1 FROM face_observations WHERE person_id=$id AND assignment_state!=3)",("$id",personId)))
+        {
+            if(Convert.ToInt32(hasFaces.ExecuteScalar())!=0)
+            {
+                using var create=Command(db,tx,"INSERT INTO face_people(tag_key,tag) VALUES(NULL,NULL) RETURNING id");
+                unknown=Convert.ToInt64(create.ExecuteScalar());
+                using var move=Command(db,tx,"UPDATE face_observations SET person_id=$new,assignment_state=2 WHERE person_id=$id AND assignment_state!=3",
+                    ("$id",personId),("$new",unknown.Value));
+                move.ExecuteNonQuery();
+            }
+        }
+        // Face-created keywords are intentionally retained as ordinary
+        // keywords. Relinquish their automatic ownership so a later face
+        // review cannot remove them as obsolete person assignments.
+        using(var delete=Command(db,tx,"""
+            INSERT OR IGNORE INTO face_manual_tags(image_id,tag_key)
+                SELECT image_id,tag_key FROM face_generated_tags WHERE tag_key=$key;
+            DELETE FROM face_generated_tags WHERE tag_key=$key;
+            DELETE FROM face_people WHERE id=$id;
+            """,("$key",key),("$id",personId)))delete.ExecuteNonQuery();
+        FaceRegrouping.InvalidateSuggestions(db,tx);
+        token.ThrowIfCancellationRequested();beforeCommit?.Invoke(db,tx);tx.Commit();
+        admission.Dispose();
+        database.NotifyFaceMembershipCommitted(unknown is long id?new[]{personId,id}:new[]{personId});
+    }
+
     public void MergePeople(IReadOnlyCollection<long> sources,long target,CancellationToken token=default)
     {
         token.ThrowIfCancellationRequested();

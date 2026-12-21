@@ -13,7 +13,7 @@ public partial class MainWindow
 
     private sealed record DurableGalleryTransferRecipe(
         string[] Sources, string Destination, bool Move, bool NeverReplace = false,
-        bool NativeShell = false,int[]? PublishedMoves=null);
+        bool NativeShell = false,int[]? PublishedMoves=null,NameConflict? ConflictPolicy=null);
 
     // This factory is called both for new manual drops and, with exactly the
     // same fixed step layout, by the scheduler after an application restart.
@@ -105,10 +105,22 @@ public partial class MainWindow
                         // External editor results are always new files.
                         // Even after durable retry, a saved RAW/JPG original
                         // must never be a replaceable conflict candidate.
-                        var choice = recipe.NeverReplace || samePath
-                            ? NameConflict.KeepBoth
-                            : await Dispatcher.InvokeAsync(
-                                () => ResolveFileConflict(proposedDestination));
+                        NameConflict choice;
+                        if(recipe.NeverReplace||samePath)choice=NameConflict.KeepBoth;
+                        else if(recipe.ConflictPolicy is NameConflict.Replace or NameConflict.KeepBoth or NameConflict.Skip)
+                            choice=recipe.ConflictPolicy.Value;
+                        else
+                        {
+                            var decision=await Dispatcher.InvokeAsync(
+                                ()=>ResolveFileConflict(proposedDestination,recipe.Sources.Length>1));
+                            token.ThrowIfCancellationRequested();
+                            choice=decision.Choice;
+                            if(decision.ApplyAll&&choice!=NameConflict.Cancel)
+                            {
+                                recipe=recipe with {ConflictPolicy=choice};
+                                PersistWriteRecipe(key,recipe);
+                            }
+                        }
                         token.ThrowIfCancellationRequested();
                         if (choice == NameConflict.Cancel)
                             throw new OperationCanceledException(
