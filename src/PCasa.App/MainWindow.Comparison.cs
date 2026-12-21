@@ -130,5 +130,6 @@ public partial class MainWindow
         ViewerNavigationToolbar.Visibility = Visibility.Visible;
         ViewerComparisonToolbar.Visibility = Visibility.Collapsed;
         if (_viewerOpen) PhotoZoomToolbar.Visibility = Visibility.Visible;
+        SyncFavoriteToggle();
     }
 }

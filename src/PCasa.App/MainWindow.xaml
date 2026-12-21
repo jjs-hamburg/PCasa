@@ -16,6 +16,7 @@
         Closed="BackgroundScan_WindowClosed"
         PreviewKeyDown="PhotoViewerWindow_PreviewKeyDown">
     <Window.Resources>
+        <Geometry x:Key="FavoriteStarGeometry">M12,1 L15.2,8 L23,9 L17.3,14.4 L18.8,22 L12,18.3 L5.2,22 L6.7,14.4 L1,9 L8.8,8 Z</Geometry>
         <!-- One continuous 35-mm-inspired perforation pattern. The strip
              background is independent of item virtualization/scrolling. -->
         <DrawingBrush x:Key="GpsFilmPerforationBrush" TileMode="Tile"
@@ -962,6 +963,13 @@
                     <StackPanel x:Name="PhotoZoomToolbar" Grid.Column="6"
                                 Orientation="Horizontal" VerticalAlignment="Center"
                                 Visibility="Collapsed">
+                        <primitives:ToggleButton x:Name="ViewerFavoriteToggle" Width="30" Height="30" Padding="2" Margin="0,0,6,0"
+                                     ToolTip="{loc:Tr Key='Favorit'}" IsEnabled="False" Click="ViewerFavorite_Click">
+                            <Viewbox Width="19" Height="19">
+                                <Path x:Name="ViewerFavoriteStar" Data="{StaticResource FavoriteStarGeometry}"
+                                      Stroke="#FFC400" StrokeThickness="1.8" Fill="Transparent" StrokeLineJoin="Round"/>
+                            </Viewbox>
+                        </primitives:ToggleButton>
                         <Button Content="{loc:Tr Key='An Fenster anpassen'}" MinWidth="103" Height="30"
                                 Margin="0,0,6,0" Click="PhotoViewerFit_Click" />
                         <Button Content="100 %" MinWidth="58" Height="30"
@@ -1814,7 +1822,7 @@
                             <primitives:ToggleButton x:Name="GalleryFavoriteToggle" Width="30" Height="27" Padding="2" Margin="2,0,3,0"
                                      ToolTip="{loc:Tr Key='Favorit'}" IsEnabled="False" Click="GalleryFavorite_Click">
                                 <Viewbox Width="19" Height="19">
-                                    <Path x:Name="GalleryFavoriteStar" Data="M12,1 L15.2,8 L23,9 L17.3,14.4 L18.8,22 L12,18.3 L5.2,22 L6.7,14.4 L1,9 L8.8,8 Z"
+                                    <Path x:Name="GalleryFavoriteStar" Data="{StaticResource FavoriteStarGeometry}"
                                           Stroke="#FFC400" StrokeThickness="1.8" Fill="Transparent" StrokeLineJoin="Round"/>
                                 </Viewbox>
                             </primitives:ToggleButton>

@@ -17,21 +17,44 @@ public partial class MainWindow
         SyncFavoriteToggle();
     }
 
+    // The viewer targets its own sequence identity, not a gallery
+    // selection that may have changed while an original is loading.
+    private long? ViewerFavoriteImageId()
+        =>_viewerOpen&&!_comparisonActive&&_viewerSequence is { } sequence&&
+          _viewerCurrentIndex>=0&&_viewerCurrentIndex<sequence.Count
+            ?sequence.At(_viewerCurrentIndex).ImageId:null;
+
     private void SyncFavoriteToggle()
     {
-        if(GalleryFavoriteToggle is null)return;
+        if(GalleryFavoriteToggle is null||ViewerFavoriteToggle is null)return;
         var count=_selectedImageIds.Count;
         bool enabled=!_favoriteWriteActive&&_manualFaceReviewImages is null&&count>0;
         bool selected=count>0&&_selectedImageIds.All(_favoriteIds.Contains);
         GalleryFavoriteToggle.IsEnabled=enabled;
         GalleryFavoriteToggle.IsChecked=selected;
         GalleryFavoriteStar.Fill=selected?Brushes.Gold:Brushes.Transparent;
+        var viewerId=ViewerFavoriteImageId();
+        bool viewerSelected=viewerId is long id&&_favoriteIds.Contains(id);
+        ViewerFavoriteToggle.IsEnabled=!_favoriteWriteActive&&viewerId.HasValue;
+        ViewerFavoriteToggle.IsChecked=viewerSelected;
+        ViewerFavoriteStar.Fill=viewerSelected?Brushes.Gold:Brushes.Transparent;
     }
 
     private async void GalleryFavorite_Click(object sender,RoutedEventArgs e)
     {
         if(_favoriteWriteActive||_manualFaceReviewImages is not null||_selectedImageIds.Count==0)return;
-        var ids=_selectedImageIds.ToArray();
+        await ToggleFavoritesAsync(_selectedImageIds.ToArray());
+    }
+
+    private async void ViewerFavorite_Click(object sender,RoutedEventArgs e)
+    {
+        if(ViewerFavoriteImageId() is long id)await ToggleFavoritesAsync(new[]{id});
+        else SyncFavoriteToggle();
+    }
+
+    private async Task ToggleFavoritesAsync(long[] ids)
+    {
+        if(_favoriteWriteActive||ids.Length==0)return;
         bool favorite=!ids.All(_favoriteIds.Contains);
         _favoriteWriteActive=true;
         SyncFavoriteToggle();

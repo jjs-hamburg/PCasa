@@ -1010,6 +1010,54 @@ internal static class Program
                 controlsMethod.Invoke(window, null);
             }
 
+            // The same database-backed favorite state is presented by both
+            // surfaces; navigation uses the viewer sequence, not gallery focus.
+            var favoriteType=typeof(PCasa.App.MainWindow);
+            const System.Reflection.BindingFlags favoriteFlags=
+                System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic;
+            var favoriteIdsField=favoriteType.GetField("_favoriteIds",favoriteFlags)!;
+            var viewerOpenFavoriteField=favoriteType.GetField("_viewerOpen",favoriteFlags)!;
+            var syncFavorite=favoriteType.GetMethod("SyncFavoriteToggle",favoriteFlags)!;
+            var oldFavorites=favoriteIdsField.GetValue(window);
+            var oldFavoriteViewerOpen=viewerOpenFavoriteField.GetValue(window);
+            var viewerFavorite=(System.Windows.Controls.Primitives.ToggleButton)window.FindName("ViewerFavoriteToggle")!;
+            var galleryFavorite=(System.Windows.Controls.Primitives.ToggleButton)window.FindName("GalleryFavoriteToggle")!;
+            var zoomBar=(StackPanel)window.FindName("PhotoZoomToolbar")!;
+            if(!ReferenceEquals(zoomBar.Children[0],viewerFavorite))
+                throw new Exception("Viewer favorite must sit immediately left of zoom controls.");
+            try
+            {
+                favoriteIdsField.SetValue(window,new HashSet<long>{12L});
+                viewerOpenFavoriteField.SetValue(window,true);
+                seqField.SetValue(window,PhotoSequence.Create(thumbEntries.Skip(2).ToArray(),
+                    new HashSet<long>(),12L,PhotoSequenceScope.Gallery));
+                indexField.SetValue(window,0);
+                syncFavorite.Invoke(window,null);
+                if(!viewerFavorite.IsEnabled||viewerFavorite.IsChecked!=true)
+                    throw new Exception("Viewer favorite did not follow marked image.");
+                indexField.SetValue(window,1);
+                syncFavorite.Invoke(window,null);
+                if(!viewerFavorite.IsEnabled||viewerFavorite.IsChecked!=false)
+                    throw new Exception("Viewer favorite retained previous image state.");
+                viewerOpenFavoriteField.SetValue(window,false);
+                syncFavorite.Invoke(window,null);
+                if(viewerFavorite.IsEnabled||viewerFavorite.IsChecked!=false)
+                    throw new Exception("Closed viewer retained a favorite target.");
+                if(galleryFavorite.Parent is not StackPanel galleryCommands||
+                   galleryCommands.Children.IndexOf(galleryFavorite)+1!=
+                   galleryCommands.Children.IndexOf((UIElement)window.FindName("GalleryRememberPositionToggle")!))
+                    throw new Exception("Gallery favorite must precede the pin.");
+            }
+            finally
+            {
+                favoriteIdsField.SetValue(window,oldFavorites);
+                viewerOpenFavoriteField.SetValue(window,oldFavoriteViewerOpen);
+                seqField.SetValue(window,oldSequence);
+                indexField.SetValue(window,oldIndex);
+                syncFavorite.Invoke(window,null);
+            }
+            Console.WriteLine("PASS: Gallery/viewer favorite placement and image-specific state across navigation.");
+
             var activeLanguage = UiLanguage.Current.Code;
             try
             {

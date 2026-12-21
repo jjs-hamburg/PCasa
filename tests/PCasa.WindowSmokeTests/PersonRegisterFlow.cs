@@ -302,7 +302,7 @@ internal static class PersonRegisterFlow
                 savedName=PersonName.Compose(given,family);savedChoices=choices;
                 return Task.CompletedTask;
             };
-        var form=(UserControl)Activator.CreateInstance(type,new object?[]{person,state,new Dictionary<string,string>(),null,"",save,(Action)(()=>{}),true})!;
+        var form=(UserControl)Activator.CreateInstance(type,new object?[]{person,state,new Dictionary<string,string>(),null,"",save,(Action)(()=>{}),true,"Normal"})!;
         IEnumerable<T> Find<T>(DependencyObject root) where T:DependencyObject
         {
             if(root is T match)yield return match;

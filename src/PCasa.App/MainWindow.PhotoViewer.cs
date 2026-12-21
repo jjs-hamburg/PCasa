@@ -210,6 +210,7 @@ public partial class MainWindow
 
     private void UpdateViewerSequenceTitle()
     {
+        SyncFavoriteToggle();
         if (_viewerSequence is null || _viewerCurrentIndex < 0 ||
             _viewerCurrentIndex >= _viewerSequence.Count) return;
         var title = $"{_viewerCurrentIndex + 1:N0} / {_viewerSequence.Count:N0}";
@@ -237,6 +238,7 @@ public partial class MainWindow
             return;
         }
 
+        SyncFavoriteToggle();
         // A viewport change, zoom or fullscreen transition during an
         // ongoing original load must NOT cancel and restart that same read.
         // Finish it first; only then request any genuinely larger resolution.
@@ -1763,6 +1765,7 @@ public partial class MainWindow
             _ = UpdateSidebarContentAsync();
         }
         _gpsSelectionBeforeViewer = null;
+        SyncFavoriteToggle();
         // Do not intersect the opening selection with an intermediate,
         // possibly empty projection. The same task fences subsequent
         // review actions, including a context menu opened immediately.
