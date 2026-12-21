@@ -2381,6 +2381,7 @@ public partial class MainWindow
 
     private void ApplyGallerySelection()
     {
+        SyncFavoriteToggle();
         BrowseSurface.SetSelection(_manualFaceReviewImages is not null
             ? ManualReviewPhotoHighlights()
             : _selectedImageIds);

@@ -24,6 +24,28 @@ internal static class PersonCatalogUpgradeTests
             cmd.Parameters.AddWithValue("$path",Path.Combine(root,i+".jpg"));
             cmd.Parameters.AddWithValue("$name",i+".jpg");cmd.ExecuteNonQuery();
         }
+        // Upgrade both the real prior ready receipt and a falsely-current
+        // restored receipt; never let the fast path omit favorite storage.
+        foreach(var marker in new[]{"catalog-schema-ready-v30:","catalog-schema-ready-v31:"})
+        {
+            using(var c=db.OpenConnection())using(var cmd=c.CreateCommand())
+            {
+                cmd.CommandText="DROP TABLE image_favorites";cmd.ExecuteNonQuery();
+                cmd.CommandText="PRAGMA schema_version";
+                var cookie=Convert.ToInt64(cmd.ExecuteScalar());
+                cmd.CommandText="INSERT OR REPLACE INTO catalog_migrations(migration_key) VALUES($key)";
+                cmd.Parameters.AddWithValue("$key",marker+cookie);cmd.ExecuteNonQuery();
+            }
+            db=new LocalDatabase(path);db.Initialize();db.Initialize();
+            var favorite=new FavoriteRepository(db);
+            Check(favorite.ReadIds().Count==0,"Favorite migration creates empty storage");
+            favorite.Set(new[]{1L,2L,999999L},true);
+            favorite.Set(new[]{1L},true);
+            Check(favorite.ReadIds().SetEquals(new[]{1L,2L}),"Favorite insert idempotent and only existing IDs");
+            favorite.Set(new[]{2L},false);
+            db.Initialize();
+            Check(new FavoriteRepository(new LocalDatabase(path)).ReadIds().SetEquals(new[]{1L}),"Favorite persists across catalog initialization");
+        }
         var v=Enumerable.Repeat(1f/16,256).ToArray();
         for(int i=1;i<=2;i++)
         {

@@ -33,6 +33,13 @@ public sealed class BrowseGallerySurface : FrameworkElement
     private const double ShadowDepth = 2;
     private double FileLabelHeight => _filenameFontSize + 8;
     private int _filenameFontSize = 10;
+    private IReadOnlySet<long> _favoriteIds=new HashSet<long>();
+    internal void SetFavoriteIds(IReadOnlySet<long> ids)
+    {
+        _favoriteIds=ids;InvalidateContent();
+    }
+    private static readonly Geometry FavoriteStar=Geometry.Parse("M6,0 L7.7,4 L12,4.6 L8.8,7.6 L9.5,12 L6,9.8 L2.5,12 L3.2,7.6 L0,4.6 L4.3,4 Z");
+    private static readonly Pen FavoriteStarOutline=new(Brushes.DarkGoldenrod,.55);
     private bool _showFileNames = true;
     private bool _boldFileNames;
     private bool _showStatusIcons = true;
@@ -1204,6 +1211,12 @@ public sealed class BrowseGallerySurface : FrameworkElement
                             _showDevelopedRaw && entry.IsRawDeveloped,
                             _showPanoramaSources && entry.IsPanoramaSource, entry.IsPanoramaResult);
 
+                }
+                if(_favoriteIds.Contains(entry.ImageId)&&imageRect.Width>=16&&imageRect.Height>=16)
+                {
+                    drawingContext.PushTransform(new TranslateTransform(imageRect.Left+2,imageRect.Bottom-14));
+                    drawingContext.DrawGeometry(Brushes.Gold,FavoriteStarOutline,FavoriteStar);
+                    drawingContext.Pop();
                 }
                 // Selection is a UI state, independent of bitmap readiness.
                 if(_selectedImageIds.Contains(entry.ImageId))

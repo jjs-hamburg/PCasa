@@ -62,6 +62,7 @@ public partial class MainWindow : Window
 
         _database = new LocalDatabase();
         _database.Initialize();
+        ReloadFavorites();
         LogStartupStage("database-initialized");
         // Directory.Move and SQLite cannot commit atomically. Reconcile any
         // interrupted rename BEFORE durable jobs, the first gallery projection

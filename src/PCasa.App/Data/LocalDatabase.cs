@@ -224,6 +224,11 @@ public sealed class LocalDatabase
                     FOREIGN KEY (folder_id) REFERENCES monitored_folders(id) ON DELETE CASCADE
                 );
 
+                CREATE TABLE IF NOT EXISTS image_favorites (
+                    image_id INTEGER PRIMARY KEY,
+                    FOREIGN KEY (image_id) REFERENCES images(id) ON DELETE CASCADE
+                );
+
                 CREATE TABLE IF NOT EXISTS excluded_folders (
                     monitored_folder_id INTEGER NOT NULL,
                     local_path TEXT NOT NULL COLLATE NOCASE,
@@ -1034,7 +1039,7 @@ public sealed class LocalDatabase
     {
         using var cmd = connection.CreateCommand();
         cmd.CommandText = "PRAGMA schema_version;";
-        return "catalog-schema-ready-v30:" + Convert.ToInt64(cmd.ExecuteScalar());
+        return "catalog-schema-ready-v31:" + Convert.ToInt64(cmd.ExecuteScalar());
     }
 
     private static bool HasCurrentSchema(SqliteConnection connection)
@@ -1055,10 +1060,10 @@ public sealed class LocalDatabase
                 'face_source_failures','face_observations',
                 'face_vector_buckets','face_rejected_assignments','face_external_links',
                 'face_named_reference_progress','face_named_similarity','scan_review_frontier','face_named_dirty_pairs','face_person_portraits','person_contact_data','automatic_file_package_progress','metadata_hash_verification','face_manual_analysis','face_explicit_reset_generation','face_manual_removals',
-                'face_analysis_request','face_request_results','legacy_exif_audit_pending','derivation_assets','media_derivations');
+                'face_analysis_request','face_request_results','legacy_exif_audit_pending','derivation_assets','media_derivations','image_favorites');
             """;
         cmd.Parameters.Clear();
-        if(Convert.ToInt32(cmd.ExecuteScalar())!=29)return false;
+        if(Convert.ToInt32(cmd.ExecuteScalar())!=30)return false;
         if(!FaceVectorGrouping.RevisionSchemaReady(connection))return false;
         cmd.CommandText = """
             SELECT NOT EXISTS(SELECT 1 FROM sqlite_master WHERE
