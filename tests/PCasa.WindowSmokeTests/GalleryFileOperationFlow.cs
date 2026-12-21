@@ -1441,8 +1441,8 @@ internal static class GalleryFileOperationFlow
                 // against an indexed folder, then move that same identity.
                 var slow=mainType.GetMethod("IsSlowFolderRenameClick",BindingFlags.Static|BindingFlags.NonPublic)!;
                 bool Slow(double elapsed,int count)=>(bool)slow.Invoke(null,[elapsed,500u,count])!;
-                if(Slow(200,2)||Slow(500,1)||!Slow(800,1)||Slow(2200,1))
-                    throw new Exception("Slow rename gesture did not distinguish a normal double-click.");
+                if(Slow(200,2)||Slow(500,1)||!Slow(800,1)||!Slow(2200,1)||!Slow(3500,1)||Slow(3501,1))
+                    throw new Exception("Slow rename gesture did not honor the expanded deliberate-click window.");
                 var tag=mainType.GetMethod("CreateFolderTreeTag",privateInstance)!.Invoke(window,[sourceAlbum,null]);
                 var label=new TextBlock { Name="FolderNameText",Text=Path.GetFileName(sourceAlbum) };
                 var inlineGrid=new Grid();
@@ -1470,6 +1470,8 @@ internal static class GalleryFileOperationFlow
                 Directory.Delete(inlineDuplicatePath);
                 editor.Text="registered-inline-renamed";
                 var inlineCommit=CommitInline();
+                Until(window,()=>!inlineGrid.Children.Contains(editor)||inlineCommit.IsCompleted,"Inline rename editor did not close after validation.");
+                if(inlineGrid.Children.Contains(editor))throw new Exception("Valid Return must close the editor without waiting for another click.");
                 Until(window,()=>inlineCommit.IsCompleted,"Inline folder rename never completed.");
                 inlineCommit.GetAwaiter().GetResult();
                 var renamedAlbum=Path.Combine(root,"registered-inline-renamed");

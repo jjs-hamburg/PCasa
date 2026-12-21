@@ -58,10 +58,6 @@ internal static class FolderPathDisplayFlow
     {
         const BindingFlags flags=BindingFlags.Instance|BindingFlags.NonPublic;
         var type=typeof(MainWindow);
-        var slow=type.GetMethod("IsSlowFolderRenameClick",BindingFlags.Static|BindingFlags.NonPublic)!;
-        bool Slow(double elapsed,int count)=>(bool)slow.Invoke(null,new object[]{elapsed,500u,count})!;
-        if(Slow(400,1)||Slow(800,2)||!Slow(800,1)||!Slow(2900,1)||Slow(4000,1))
-            throw new Exception("Slow rename must tolerate a deliberate pause but reject regular double-clicks.");
         // No filesystem mutation needed: Enter on an unchanged name must
         // close the edit even when another control owns keyboard focus.
         var field=type.GetField("_inlineFolderRename",flags)!;

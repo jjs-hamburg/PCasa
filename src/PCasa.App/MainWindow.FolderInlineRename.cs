@@ -25,6 +25,7 @@ public partial class MainWindow
         public TextBox Editor { get; } = editor;
         public Grid Grid { get; } = grid;
         public string Source { get; } = source;
+        public bool Validating { get; set; }
     }
     private InlineFolderRename? _inlineFolderRename;
 
@@ -191,7 +192,7 @@ public partial class MainWindow
     {
         if(_inlineFolderRename is null||e.Handled||e.Key is not (Key.Enter or Key.Escape))return false;
         e.Handled=true;
-        if(e.IsRepeat)return true;
+        if(e.IsRepeat||_inlineFolderRename.Validating)return true;
         if(e.Key==Key.Escape)EndFolderInlineRename(focusItem:true);
         else _=CommitFolderInlineRenameAsync();
         return true;
@@ -202,13 +203,14 @@ public partial class MainWindow
         StatusText.Text=message;
         if (!ReferenceEquals(_inlineFolderRename,session)) return;
         session.Editor.SetCurrentValue(Control.BorderBrushProperty,Brushes.IndianRed);
+        session.Editor.IsReadOnly=false;
         session.Editor.Focus();
         session.Editor.SelectAll();
     }
 
     private async Task CommitFolderInlineRenameAsync()
     {
-        if (_inlineFolderRename is not { } session) return;
+        if (_inlineFolderRename is not { } session||session.Validating) return;
         var name=session.Editor.Text;
         if (!ValidInlineFolderName(name))
         { FolderInlineRenameError(session,UiLanguage.T("Ungültiger Ordnername.")); return; }
@@ -221,26 +223,37 @@ public partial class MainWindow
         // policy. Actual worker revalidates the endpoints before moving.
         if (string.Equals(session.Source,target,StringComparison.OrdinalIgnoreCase))
         { FolderInlineRenameError(session,UiLanguage.T("Der Zielname ist bereits vorhanden: ")+target); return; }
-        // Accept valid input immediately. Neither a slow NAS probe nor
-        // the durable scheduler may keep the inline text field open or
-        // make the accepted rename depend on the old tree row surviving.
-        EndFolderInlineRename(focusItem:true);
+        // Validate the target without blocking the UI. Invalid names or
+        // existing targets retain the editor for correction. After a
+        // successful check close it BEFORE awaiting the scheduler.
+        session.Validating=true;
+        session.Editor.IsReadOnly=true;
         try
         {
             var check=await Task.Run(() => (Source:Directory.Exists(session.Source),
                 Target:SourceFilePresence.Probe(target)));
             if(_shutdownStarted)return;
             if(!check.Source||check.Target==FilePresence.Unknown)
-            {ShowFileActionError(new IOException(UiLanguage.T("Ordner ist nicht verfügbar.")));return;}
+            {FolderInlineRenameError(session,UiLanguage.T("Ordner ist nicht verfügbar."));return;}
             if(check.Target==FilePresence.Present)
-            {ShowFileActionError(new IOException(UiLanguage.T("Der Zielname ist bereits vorhanden: ")+target));return;}
+            {FolderInlineRenameError(session,UiLanguage.T("Der Zielname ist bereits vorhanden: ")+target);return;}
+            if(ReferenceEquals(_inlineFolderRename,session))EndFolderInlineRename(focusItem:true);
             await MoveCatalogFolderCoreAsync(session.Source,target,transfer:false,
                 monitorTarget:FolderCopyMonitoringRequested(session.Source));
         }
         catch(Exception ex)
         {
             PCasaDiagnostics.Write("Rename.InlineFolder",ex);
-            if(!_shutdownStarted)ShowFileActionError(ex);
+            if(!_shutdownStarted)
+            {
+                if(ReferenceEquals(_inlineFolderRename,session))FolderInlineRenameError(session,ex.Message);
+                else ShowFileActionError(ex);
+            }
+        }
+        finally
+        {
+            session.Validating=false;
+            if(ReferenceEquals(_inlineFolderRename,session))session.Editor.IsReadOnly=false;
         }
     }
 }
