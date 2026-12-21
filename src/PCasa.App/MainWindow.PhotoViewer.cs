@@ -1555,6 +1555,15 @@ public partial class MainWindow
             (FindAncestor<System.Windows.Controls.Primitives.TextBoxBase>(focused) is not null ||
              FindAncestor<ComboBox>(focused) is not null)) return;
 
+        if(e.Key==Key.Space&&
+           !(Keyboard.FocusedElement is DependencyObject menuFocus&&
+             (FindAncestor<Menu>(menuFocus) is not null||FindAncestor<MenuItem>(menuFocus) is not null))&&
+           TryViewerFavoriteShortcut(e.Key,Keyboard.Modifiers,e.IsRepeat))
+        {
+            e.Handled=true;
+            return;
+        }
+
         // A single save command for every photo editing tool, regardless of
         // keyboard focus in the viewer or in its separate fullscreen window.
         // Do not write untouched JPEGs or create a second save/backup path.

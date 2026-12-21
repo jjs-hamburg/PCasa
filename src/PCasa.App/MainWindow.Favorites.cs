@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Input;
 using System.Windows.Media;
 using PCasa.App.Data;
 using PCasa.App.Services;
@@ -48,9 +49,22 @@ public partial class MainWindow
     }
 
     private async void ViewerFavorite_Click(object sender,RoutedEventArgs e)
+        =>await ToggleViewerFavoriteAsync();
+
+    private Task ToggleViewerFavoriteAsync()
     {
-        if(ViewerFavoriteImageId() is long id)await ToggleFavoritesAsync(new[]{id});
-        else SyncFavoriteToggle();
+        if(ViewerFavoriteImageId() is long id)return ToggleFavoritesAsync(new[]{id});
+        SyncFavoriteToggle();
+        return Task.CompletedTask;
+    }
+
+    private bool TryViewerFavoriteShortcut(Key key,ModifierKeys modifiers,bool repeat)
+    {
+        if(key!=Key.Space||modifiers!=ModifierKeys.None||ViewerFavoriteImageId() is null)return false;
+        // Hold one press for exactly one toggle, including in fullscreen.
+        // Consume repeats so a focused toolbar button cannot also activate.
+        if(!repeat&&!_favoriteWriteActive)_=ToggleViewerFavoriteAsync();
+        return true;
     }
 
     private Task ToggleFavoritesAsync(long[] ids)=>SetFavoritesAsync(ids,!ids.All(_favoriteIds.Contains));

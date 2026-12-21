@@ -65,13 +65,30 @@ public partial class MainWindow
         SaveAppearance();
     }
 
-    private void ConfigureFavoriteFolderMenuItem(MenuItem item,long? id)
+    private long _favoriteFolderMenuRevision;
+
+    private async void ConfigureFavoriteFolderMenuItem(ContextMenu menu,MenuItem item,long? id)
     {
+        var revision=++_favoriteFolderMenuRevision;
         item.Tag=id;
-        item.Visibility=id.HasValue?Visibility.Visible:Visibility.Collapsed;
-        item.IsEnabled=id.HasValue&&!_favoriteFolderCommandActive&&!FaceFileOperationsBlocked;
-        item.Header=UiLanguage.T(id is long folder&&_favoriteFolders.ContainsKey(folder)
-            ?"Favoritenverzeichnis aktualisieren":"Favoritenverzeichnis erstellen");
+        // Existing physical exports must remain updatable when their last
+        // favorite is removed. New exports require at least one favorite.
+        bool exists=id is long folder&&_favoriteFolders.ContainsKey(folder);
+        item.Visibility=exists?Visibility.Visible:Visibility.Collapsed;
+        item.IsEnabled=exists&&!_favoriteFolderCommandActive&&!FaceFileOperationsBlocked;
+        item.Header=UiLanguage.T(exists?"Favoritenverzeichnis aktualisieren":"Favoritenverzeichnis erstellen");
+        if(exists||id is not long sourceId||_favoriteIds.Count==0)return;
+        try
+        {
+            bool hasFavorites=await Task.Run(()=>new FavoriteRepository(_database).HasFavoritesInFolder(sourceId));
+            // An earlier read must never alter another folder's open menu.
+            if(revision!=_favoriteFolderMenuRevision||_shutdownStarted||
+               item.Tag is not long currentId||currentId!=sourceId||
+               !menu.IsOpen||!menu.Items.Contains(item))return;
+            item.Visibility=hasFavorites?Visibility.Visible:Visibility.Collapsed;
+            item.IsEnabled=hasFavorites&&!_favoriteFolderCommandActive&&!FaceFileOperationsBlocked;
+        }
+        catch(Exception ex){if(!_shutdownStarted)PCasaDiagnostics.Write("Favorite.FolderMenu",ex);}
     }
 
     private ContextMenu CreateFlatFavoriteMenu(FolderTreeTag tag)
@@ -80,22 +97,23 @@ public partial class MainWindow
         var info=new MenuItem{Header=UiLanguage.T("Ordnerinformationen")};
         info.Click+=(_,_)=>ShowFolderContextInfo(tag);
         menu.Items.Add(info);
-        var item=new MenuItem();
+        var item=new MenuItem{Visibility=Visibility.Collapsed};
         item.Click+=FavoriteFolderContext_Click;
         menu.Items.Add(item);
-        menu.Opened+=(_,_)=>ConfigureFavoriteFolderMenuItem(item,tag.PhotoFolderId);
+        menu.Opened+=(_,_)=>ConfigureFavoriteFolderMenuItem(menu,item,tag.PhotoFolderId);
         return menu;
     }
 
     private async void FavoriteFolderContext_Click(object sender,RoutedEventArgs e)
     {
-        if(sender is not MenuItem {Tag:long id}||_favoriteFolderCommandActive||FaceFileOperationsBlocked)return;
+        if(sender is not MenuItem {Tag:long id,Visibility:Visibility.Visible}||_favoriteFolderCommandActive||FaceFileOperationsBlocked)return;
         _favoriteFolderCommandActive=true;
         try
         {
             var definition=_favoriteFolders.GetValueOrDefault(id);
             if(definition is null)
             {
+                if(!await Task.Run(()=>new FavoriteRepository(_database).HasFavoritesInFolder(id)))return;
                 var mode=_appearance.FavoriteFolderMode;
                 if(mode is not ("Physical" or "Virtual"))
                 {

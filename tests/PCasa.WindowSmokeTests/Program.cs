@@ -1022,6 +1022,9 @@ internal static class Program
             var favoriteIdsField=favoriteType.GetField("_favoriteIds",favoriteFlags)!;
             var viewerOpenFavoriteField=favoriteType.GetField("_viewerOpen",favoriteFlags)!;
             var syncFavorite=favoriteType.GetMethod("SyncFavoriteToggle",favoriteFlags)!;
+            var favoriteShortcut=favoriteType.GetMethod("TryViewerFavoriteShortcut",favoriteFlags)!;
+            bool Shortcut(System.Windows.Input.Key key,System.Windows.Input.ModifierKeys modifiers,bool repeat)
+                =>(bool)favoriteShortcut.Invoke(window,new object[]{key,modifiers,repeat})!;
             var oldFavorites=favoriteIdsField.GetValue(window);
             var oldFavoriteViewerOpen=viewerOpenFavoriteField.GetValue(window);
             var viewerFavorite=(System.Windows.Controls.Primitives.ToggleButton)window.FindName("ViewerFavoriteToggle")!;
@@ -1039,6 +1042,10 @@ internal static class Program
                 syncFavorite.Invoke(window,null);
                 if(!viewerFavorite.IsEnabled||viewerFavorite.IsChecked!=true)
                     throw new Exception("Viewer favorite did not follow marked image.");
+                if(!Shortcut(System.Windows.Input.Key.Space,System.Windows.Input.ModifierKeys.None,true)||
+                   Shortcut(System.Windows.Input.Key.Space,System.Windows.Input.ModifierKeys.Control,true)||
+                   Shortcut(System.Windows.Input.Key.Enter,System.Windows.Input.ModifierKeys.None,true)||viewerFavorite.IsChecked!=true)
+                    throw new Exception("Viewer favorite shortcut must consume repeats without changing the state or taking other keys.");
                 indexField.SetValue(window,1);
                 syncFavorite.Invoke(window,null);
                 if(!viewerFavorite.IsEnabled||viewerFavorite.IsChecked!=false)
@@ -1047,6 +1054,8 @@ internal static class Program
                 syncFavorite.Invoke(window,null);
                 if(viewerFavorite.IsEnabled||viewerFavorite.IsChecked!=false)
                     throw new Exception("Closed viewer retained a favorite target.");
+                if(Shortcut(System.Windows.Input.Key.Space,System.Windows.Input.ModifierKeys.None,true))
+                    throw new Exception("Closed viewer must not consume Space.");
                 if(galleryFavorite.Parent is not StackPanel galleryCommands||
                    galleryCommands.Children.IndexOf(galleryFavorite)+1!=
                    galleryCommands.Children.IndexOf((UIElement)window.FindName("GalleryRememberPositionToggle")!))

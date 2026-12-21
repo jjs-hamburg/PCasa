@@ -18,6 +18,21 @@ public sealed class FavoriteRepository(LocalDatabase database)
         return ids;
     }
 
+    // Direct folder membership, independent of gallery filters or a partial
+    // thumbnail projection. EXISTS stops at the first matching catalog image.
+    public bool HasFavoritesInFolder(long id)
+    {
+        using var c=database.OpenConnection();
+        using var cmd=c.CreateCommand();
+        cmd.CommandText="""
+            SELECT EXISTS(SELECT 1 FROM images i
+                JOIN image_favorites f ON f.image_id=i.id
+                WHERE i.photo_folder_id=$id)
+            """;
+        cmd.Parameters.AddWithValue("$id",id);
+        return Convert.ToInt32(cmd.ExecuteScalar())!=0;
+    }
+
     public void Set(IEnumerable<long> ids,bool favorite)
     {
         using var gate=database.EnterCatalogWrite(manual:true);

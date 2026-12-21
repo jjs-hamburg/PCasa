@@ -338,7 +338,10 @@ internal static class PersonCatalogUpgradeTests
                 cmd.ExecuteNonQuery();
             }
         }
-        var favorite=new FavoriteRepository(db);favorite.Set(new[]{1L,3L},true);
+        var favorite=new FavoriteRepository(db);
+        Check(!favorite.HasFavoritesInFolder(1)&&!favorite.HasFavoritesInFolder(2),"Empty folders have no favorite command");
+        favorite.Set(new[]{1L,3L},true);
+        Check(favorite.HasFavoritesInFolder(1)&&favorite.HasFavoritesInFolder(2)&&!favorite.HasFavoritesInFolder(99999),"Favorite existence uses exact folder membership");
         foreach(var marker in new[]{"catalog-schema-ready-v31:","catalog-schema-ready-v33:"})
         {
             using(var c=db.OpenConnection())using(var cmd=c.CreateCommand())
@@ -389,6 +392,7 @@ internal static class PersonCatalogUpgradeTests
             File.Exists(Path.Combine(target,"unmanaged.jpg"))&&File.Exists(Path.Combine(source,"1.jpg")),"Update adds/removes only owned copies");
         File.WriteAllText(Path.Combine(target,"2.jpg"),"user edited");
         favorite.Set(new[]{2L},false);
+        Check(!favorite.HasFavoritesInFolder(1)&&favorite.HasFavoritesInFolder(2),"Removing last favorite hides creation only in that folder");
         bool refused=false;try{favorite.SynchronizePhysical(1,default);}catch(IOException){refused=true;}
         Check(refused&&File.ReadAllText(Path.Combine(target,"2.jpg"))=="user edited","Never delete modified copies");
         var staged=favorite.MaterializeVirtual(2,Path.Combine(root,"stage"),default);

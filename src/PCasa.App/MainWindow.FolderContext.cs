@@ -584,7 +584,7 @@ public partial class MainWindow
         var tag = ContextFolder();
         UpdateFolderTransferMenu(tag);
         if(menu.Items.OfType<MenuItem>().FirstOrDefault(x=>x.Name=="ContextFavoriteFolderMenuItem") is { } favorite)
-            ConfigureFavoriteFolderMenuItem(favorite,tag?.PhotoFolderId);
+            ConfigureFavoriteFolderMenuItem(menu,favorite,tag?.PhotoFolderId);
 
         var add = menu.Items.OfType<MenuItem>().FirstOrDefault(item =>
             item.Name == "ContextAddToPcasaMenuItem");
