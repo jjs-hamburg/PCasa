@@ -1416,5 +1416,7 @@
   "Person „{0}“ löschen? Lokale Personendaten und Verknüpfungen werden entfernt. Fotos und Stichwörter bleiben erhalten; Gesichter werden einer unbekannten Gruppe zugeordnet. Externe Kontakte bleiben unverändert.": "Delete person “{0}”? Local personal data and links will be removed. Photos and keywords will be retained; faces will be assigned to an unnamed group. External contacts remain unchanged.",
   "{0:N0} kopiert": "{0:N0} copied",
   "{0:N0} verschoben": "{0:N0} moved",
-  "{0:N0} übersprungen": "{0:N0} skipped"
+  "{0:N0} übersprungen": "{0:N0} skipped",
+  "Bilder verschieben": "Move images",
+  "Bilder kopieren": "Copy images"
 }
