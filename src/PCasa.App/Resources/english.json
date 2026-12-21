@@ -1396,5 +1396,16 @@
   "Gruppen zusammenführen": "Merge groups",
   "Quellgruppe": "Source group",
   "Zielgruppe": "Target group",
-  "Welchen Namen soll die zusammengeführte Gruppe behalten?\n\nQuellgruppe: {0}\nZielgruppe: {1}": "Which name should the merged group keep?\n\nSource group: {0}\nTarget group: {1}"
+  "Welchen Namen soll die zusammengeführte Gruppe behalten?\n\nQuellgruppe: {0}\nZielgruppe: {1}": "Which name should the merged group keep?\n\nSource group: {0}\nTarget group: {1}",
+  "Favoritenordner": "Favorites folder",
+  "Physisch": "Physical",
+  "Virtuell": "Virtual",
+  "Suffix des Favoritenordners": "Favorites folder suffix",
+  "Favoritenverzeichnis erstellen": "Create favorites folder",
+  "Favoritenverzeichnis aktualisieren": "Update favorites folder",
+  "Favoritenverzeichnis aktualisiert": "Favorites folder updated",
+  "Favoritenverzeichnis entfernen": "Remove favorites folder",
+  "Wie soll das Favoritenverzeichnis erstellt werden?": "How should the favorites folder be created?",
+  "Keine Favoriten in diesem Ordner": "No favorites in this folder",
+  "Favoritenverzeichnis für Explorer vorbereiten": "Preparing favorites folder for Explorer"
 }

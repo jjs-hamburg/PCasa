@@ -63,6 +63,7 @@ public partial class MainWindow : Window
         _database = new LocalDatabase();
         _database.Initialize();
         ReloadFavorites();
+        _=Task.Run(()=>{try{ExpireFavoriteExports();}catch(Exception ex){PCasaDiagnostics.Write("Favorite.ExportCleanup",ex);}});
         LogStartupStage("database-initialized");
         // Directory.Move and SQLite cannot commit atomically. Reconcile any
         // interrupted rename BEFORE durable jobs, the first gallery projection
@@ -96,6 +97,7 @@ public partial class MainWindow : Window
         _scheduler.RegisterDurablePackageType("image-rename-v1", BuildImageRenamePackage);
         _scheduler.RegisterDurablePackageType("folder-rename-v1", BuildFolderRenamePackage);
         _scheduler.RegisterDurablePackageType("folder-copy-v1",BuildFolderCopyPackage);
+        _scheduler.RegisterDurablePackageType(FavoriteSyncRecipeType,BuildFavoriteSyncPackage);
         _scheduler.RegisterDurablePackageType("folder-copy-v2",BuildProgressiveFolderCopyPackage);
         _scheduler.RegisterDurablePackageType("folder-move-v1",BuildFolderMovePackage);
         _scheduler.RegisterDurablePackageType("folder-filesystem-delete-v1", BuildFolderDeletePackage);
@@ -485,7 +487,7 @@ public partial class MainWindow : Window
             {
                 // A drive/share root itself is monitored: display its entire
                 // subtree, not a duplicate root nested inside itself.
-                FoldersTree.Items.Add(CreateFolderTreeItem(root, pathsToExpand));
+                AddFolderWithFavorite(FoldersTree,CreateFolderTreeItem(root, pathsToExpand));
                 continue;
             }
 
@@ -506,14 +508,14 @@ public partial class MainWindow : Window
                 // root after a scan rebuild or PCasa restart.
                 if (useDefaultExpansion && !_appearance.FolderExpansionsSaved)
                     monitoredItem.IsExpanded = true;
-                driveItem.Items.Add(monitoredItem);
+                AddFolderWithFavorite(driveItem,monitoredItem);
             }
 
             // Same policy for the drive/share node. An explicitly collapsed
             // drive stays collapsed on every subsequent launch.
             if (useDefaultExpansion && !_appearance.FolderExpansionsSaved)
                 driveItem.IsExpanded = true;
-            FoldersTree.Items.Add(driveItem);
+            AddFolderWithFavorite(FoldersTree,driveItem);
         }
 
 
@@ -531,6 +533,8 @@ public partial class MainWindow : Window
 
         var selectedItem = selectedPath is string path
             ? FindVisibleFolderTreeItemByPath(FoldersTree, path) : null;
+        if(_virtualFavoriteFolder is long virtualId)
+            selectedItem=FindVirtualFavoriteNode(FoldersTree,virtualId)??selectedItem;
         if (selectedItem is null && _activePhotoFolderId is long activeId&&
             _photoFolders.FirstOrDefault(folder=>folder.Id==activeId) is { } activeFolder)
             selectedItem=FindVisibleFolderTreeItemByPath(FoldersTree,activeFolder.LocalPath);
@@ -912,7 +916,7 @@ public partial class MainWindow : Window
             var children = OrderedLogicalChildren(node).ToArray();
             if (item.IsExpanded)
                 foreach (var child in children)
-                    item.Items.Add(CreateFolderTreeItem(child, expandedPaths));
+                    AddFolderWithFavorite(item,CreateFolderTreeItem(child, expandedPaths));
             else if (children.Length > 0)
             {
                 _deferredFolderChildren[item] = children;
@@ -957,7 +961,7 @@ public partial class MainWindow : Window
         foreach (var child in children)
         {
             var row = CreateFolderTreeItem(child, _deferredExpansionPaths);
-            item.Items.Add(row);
+            AddFolderWithFavorite(item,row);
             SetFolderTreeAvailability(row,
                 item.Tag is FolderTreeTag parent && IsPathKnownOffline(parent.FullPath));
             RegisterMaterializedFolderCounts(row);
@@ -1109,7 +1113,7 @@ public partial class MainWindow : Window
         // Active folder is highlighted in the folder tree itself.
         // No duplicate "Galerie / Sortierung" header occupies image space.
 
-        if (_appearance.FlatFolderView || !updateTreeSelection ||
+        if (_virtualFavoriteFolder is not null || _appearance.FlatFolderView || !updateTreeSelection ||
             FindVisibleFolderTreeItemByPath(FoldersTree,folder.LocalPath) is not { } treeItem)
         {
             return;

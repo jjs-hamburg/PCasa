@@ -40,6 +40,16 @@ public sealed class BrowseGallerySurface : FrameworkElement
     }
     private static readonly Geometry FavoriteStar=Geometry.Parse("M6,0 L7.7,4 L12,4.6 L8.8,7.6 L9.5,12 L6,9.8 L2.5,12 L3.2,7.6 L0,4.6 L4.3,4 Z");
     private static readonly Pen FavoriteStarOutline=new(Brushes.DarkGoldenrod,.55);
+    private string? _virtualFavoriteSectionName;
+    private bool VirtualFavoriteNames=>_virtualFavoriteSectionName is not null;
+    private string? EffectiveSingleSectionName=>_singleSectionName??_virtualFavoriteSectionName;
+    internal void SetVirtualFavoritePresentation(string? name)
+    {
+        if(_virtualFavoriteSectionName==name)return;
+        _virtualFavoriteSectionName=name;
+        _filenameCaptions.Clear();InvalidateLayout();InvalidateContent();
+    }
+    private string DisplayFilename(string file)=>VirtualFavoriteNames?"★ "+file:file;
     private bool _showFileNames = true;
     private bool _boldFileNames;
     private bool _showStatusIcons = true;
@@ -340,7 +350,7 @@ public sealed class BrowseGallerySurface : FrameworkElement
         {
             // A folder count/name update changes the header only. Keep the
             // row geometry of hundreds of thousands of unchanged images.
-            if(!sameFolders&&_singleSectionName is null&&_sections.Count>0)
+            if(!sameFolders&&EffectiveSingleSectionName is null&&_sections.Count>0)
             {
                 var summaries=folders.ToDictionary(folder=>folder.Id);
                 for(int i=0;i<_sections.Count;i++)
@@ -1227,7 +1237,7 @@ public sealed class BrowseGallerySurface : FrameworkElement
                 }
                 if (_showFileNames && !string.IsNullOrEmpty(entry.FileName))
                 {
-                    var caption=GetFilenameCaption(entry.FileName,pixelsPerDip);
+                    var caption=GetFilenameCaption(DisplayFilename(entry.FileName),pixelsPerDip);
                     drawingContext.DrawText(caption,
                         new Point(cellX + (_thumbnailWidth - caption.Width) / 2,
                                   CaptionTop(imageRect)));
@@ -1275,6 +1285,7 @@ public sealed class BrowseGallerySurface : FrameworkElement
         var text=new FormattedText(filename,CultureInfo.CurrentUICulture,FlowDirection.LeftToRight,
             _boldFileNames?BoldFilenameTypeface:RegularFilenameTypeface,_filenameFontSize,_mutedBrush,dpi)
         {MaxTextWidth=Math.Max(1,_thumbnailWidth),MaxTextHeight=FileLabelHeight,Trimming=TextTrimming.CharacterEllipsis};
+        if(VirtualFavoriteNames&&filename.StartsWith("★ ",StringComparison.Ordinal))text.SetForegroundBrush(Brushes.Gold,0,1);
         if(_filenameCaptions.Count>=2048)_filenameCaptions.Clear();
         _filenameCaptions[filename]=text;return text;
     }
@@ -1291,9 +1302,10 @@ public sealed class BrowseGallerySurface : FrameworkElement
             index >= item.StartImageIndex &&
             index < item.StartImageIndex + item.ImageCount);
         if (section is null) return;
-        var full = new FormattedText(entry.FileName,
+        var full = new FormattedText(DisplayFilename(entry.FileName),
             CultureInfo.CurrentUICulture, FlowDirection.LeftToRight,
             _boldFileNames ? BoldFilenameTypeface : RegularFilenameTypeface, _filenameFontSize, _headerBrush, pixelsPerDip);
+        if(VirtualFavoriteNames)full.SetForegroundBrush(Brushes.Gold,0,1);
         if (full.WidthIncludingTrailingWhitespace <= _thumbnailWidth)
             return; // The caption is already fully visible.
 
@@ -1620,13 +1632,13 @@ public sealed class BrowseGallerySurface : FrameworkElement
             if (indexPosition >= _index.Count) break;
             var folderId = _index[indexPosition].PhotoFolderId;
             var start = indexPosition;
-            while (indexPosition < _index.Count && (_singleSectionName is not null || _index[indexPosition].PhotoFolderId == folderId))
+            while (indexPosition < _index.Count && (EffectiveSingleSectionName is not null || _index[indexPosition].PhotoFolderId == folderId))
             {
                 indexPosition++;
             }
 
             var imageCount = indexPosition - start;
-            if (_singleSectionName is null&&_hiddenFolderIds.Contains(folderId)) continue;
+            if (EffectiveSingleSectionName is null&&_hiddenFolderIds.Contains(folderId)) continue;
             if (!folderById.TryGetValue(folderId, out var folder))
             {
                 folder = new PhotoFolderSummary(
@@ -1638,8 +1650,8 @@ public sealed class BrowseGallerySurface : FrameworkElement
                     imageCount);
             }
 
-            if(_singleSectionName is not null)
-                folder=new PhotoFolderSummary(folderId,0,string.Empty,string.Empty,_singleSectionName,imageCount);
+            if(EffectiveSingleSectionName is string sectionName)
+                folder=new PhotoFolderSummary(folderId,0,string.Empty,string.Empty,sectionName,imageCount);
             var rows = Math.Max(1, (imageCount + columnCount - 1) / columnCount);
             // A fixed-height box leaves large blank bands below wide photos.
             // Rows use the tallest *rendered* image; for uniform landscapes,

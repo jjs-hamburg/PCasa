@@ -135,6 +135,16 @@ public partial class MainWindow
         if (_viewerOpen || RejectFaceFileOperation("NativeDrag",e.ImageId.ToString()) ||
             !_selectedImageIds.Contains(e.ImageId)) return;
         var selected = _selectedImageIds.ToArray();
+        if(_virtualFavoriteFolder is not null)
+        {
+            var paths=PreparedDragFilesOrQueueLookup(selected);
+            if(paths is {Length:>0})
+            {
+                using var interaction=_scheduler.BeginNativeDragInteraction();
+                DragDrop.DoDragDrop(BrowseSurface,new DataObject(DataFormats.FileDrop,paths),DragDropEffects.Copy);
+            }
+            return;
+        }
         // P0 file writes retain their own priority; scans and low-priority
         // source probes yield until this native Explorer gesture finishes.
         _folderDropHighlightTimer?.Stop();

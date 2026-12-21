@@ -146,6 +146,7 @@ public partial class MainWindow
 
     private async Task CopyGalleryFilesToClipboardAsync(bool cut)
     {
+        if(_virtualFavoriteFolder is not null)cut=false;
         if(RejectFaceFileOperation(cut ? "ClipboardCut" : "ClipboardCopy"))return;
         var selected = _selectedImageIds.ToArray();
         if (selected.Length == 0) return;
@@ -172,6 +173,7 @@ public partial class MainWindow
 
     private async Task PasteGalleryFilesAsync()
     {
+        if(_virtualFavoriteFolder is not null)return;
         if(RejectFaceFileOperation("ClipboardPaste"))return;
         if (!Clipboard.ContainsFileDropList()) return;
         if (SelectedGalleryDirectory() is not string target)
@@ -1019,6 +1021,8 @@ public partial class MainWindow
         // Viewer Delete always operates on the displayed photo, not on
         // a potentially stale multi-selection in the hidden gallery.
         var ids = imageIds ?? _selectedImageIds.ToArray();
+        if(_virtualFavoriteFolder is not null&&!ReviewGalleryReadOnly)
+        {await SetFavoritesAsync(ids,false);return;}
         if(ReviewGalleryReadOnly)
         {
             await RemoveReviewPhotosAsync(ids);return;

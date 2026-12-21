@@ -165,7 +165,8 @@ public partial class MainWindow
         if ((_folderDragRight ? e.RightButton : e.LeftButton)!=MouseButtonState.Pressed)
         { _folderDragSource=null;return; }
         if(_folderDragSource is not string source||_folderDragActive||FaceFileOperationsBlocked)return;
-        var point=e.GetPosition(FoldersTree);
+        var tree=sender as TreeView??FoldersTree;
+        var point=e.GetPosition(tree);
         if(Math.Abs(point.X-_folderDragStart.X)<Math.Max(20,SystemParameters.MinimumHorizontalDragDistance)&&
            Math.Abs(point.Y-_folderDragStart.Y)<Math.Max(20,SystemParameters.MinimumVerticalDragDistance))return;
         ResetFolderRenameGesture();
@@ -179,7 +180,7 @@ public partial class MainWindow
             // drop handler may perform a move. OLE is copy-only outside PCasa.
             var data=new DataObject(FolderTransferFormat,source);
             data.SetData(DataFormats.FileDrop,new[]{source});
-            DragDrop.DoDragDrop(FoldersTree,data,DragDropEffects.Copy);
+            DragDrop.DoDragDrop(tree,data,DragDropEffects.Copy);
         }
         catch(Exception ex){_folderRightDrop=null;PCasaDiagnostics.Write("Folder.TransferDrag",ex);}
         finally

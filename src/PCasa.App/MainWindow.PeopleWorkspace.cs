@@ -122,6 +122,7 @@ public partial class MainWindow
             if(_manualFaceReviewImages is not null)await CloseManualFaceReviewAsync();
             if(_peopleWorkspace)_peopleWorkspaceNavigation=CaptureWorkspaceNavigation();
             else _normalWorkspaceNavigation=CaptureWorkspaceNavigation();
+            ClearVirtualFavoriteScope();
             _peopleWorkspace=people;
             if(people)
             {

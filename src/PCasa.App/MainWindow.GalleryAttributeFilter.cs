@@ -18,7 +18,7 @@ public partial class MainWindow
         _appearance.GalleryAttributeFilter is "Gps" or "Tags" or "Raw" or "RawDeveloped" or "RawUndeveloped" or "PanoramaSource" or "PanoramaResult" or "Video" or "ImportError" or "Faces"
             ? (!FaceRecognitionEnabled&&IsFaceAttribute(_appearance.GalleryAttributeFilter)?"None":_appearance.GalleryAttributeFilter) : "None";
 
-    private bool AttributeFilterActive => _peopleWorkspace || CurrentAttributeFilter != "None";
+    private bool AttributeFilterActive => _virtualFavoriteFolder is not null || _peopleWorkspace || CurrentAttributeFilter != "None";
 
     private static bool AttributeFilterMatches(
         BrowseThumbnailIndexEntry image, string filter, bool inverted)

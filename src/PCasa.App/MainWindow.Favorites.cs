@@ -14,6 +14,7 @@ public partial class MainWindow
     {
         _favoriteIds=new FavoriteRepository(_database).ReadIds();
         BrowseSurface.SetFavoriteIds(_favoriteIds);
+        _favoriteFolders=new FavoriteRepository(_database).ReadFolders();
         SyncFavoriteToggle();
     }
 
@@ -52,10 +53,11 @@ public partial class MainWindow
         else SyncFavoriteToggle();
     }
 
-    private async Task ToggleFavoritesAsync(long[] ids)
+    private Task ToggleFavoritesAsync(long[] ids)=>SetFavoritesAsync(ids,!ids.All(_favoriteIds.Contains));
+
+    private async Task SetFavoritesAsync(long[] ids,bool favorite)
     {
         if(_favoriteWriteActive||ids.Length==0)return;
-        bool favorite=!ids.All(_favoriteIds.Contains);
         _favoriteWriteActive=true;
         SyncFavoriteToggle();
         try
@@ -68,6 +70,12 @@ public partial class MainWindow
             });
             _favoriteIds=result;
             BrowseSurface.SetFavoriteIds(result);
+            if(_virtualFavoriteFolder is not null)
+            {
+                _selectedImageIds.IntersectWith(result);
+                await ApplyTagFilterAsync();
+                ApplyGallerySelection();
+            }
         }
         catch(Exception ex)
         {

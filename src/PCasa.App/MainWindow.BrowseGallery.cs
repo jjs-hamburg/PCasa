@@ -941,6 +941,8 @@ public partial class MainWindow
             BrowseSurface.SetData(_browseIndex, _photoFolders, _browsePageCache);
             _selectedImageIds.Clear();
             _activePhotoFolderId = null;
+            ClearVirtualFavoriteScope();
+            BrowseSurface.SetVirtualFavoritePresentation(null);
             BrowseSurface.SetSelection(_selectedImageIds);
             UpdateGalleryInformation();
             UpdateComparisonButtons();
@@ -1797,12 +1799,14 @@ public partial class MainWindow
         object sender,
         RoutedPropertyChangedEventArgs<object> e)
     {
-        if (_syncingFolderSelection ||
-            e.NewValue is not TreeViewItem item ||
-            item.Tag is not FolderTreeTag tag)
+        if (_syncingFolderSelection||_rebuildingFolderTree||e.NewValue is not TreeViewItem item)return;
+        if(item.Tag is VirtualFavoriteTag favorite)
         {
+            await OpenVirtualFavoriteAsync(favorite);
             return;
         }
+        if(item.Tag is not FolderTreeTag tag)return;
+        bool leftVirtual=ClearVirtualFavoriteScope();
 
         var clickStarted = System.Diagnostics.Stopwatch.GetTimestamp();
         var destinationId = ResolveTreePhotoFolder(tag);
@@ -1879,6 +1883,11 @@ public partial class MainWindow
             return;
         }
 
+        if(leftVirtual)
+        {
+            try{await ApplyTagFilterAsync(scrollToTop:true);}
+            catch(OperationCanceledException){return;}
+        }
         if (destinationId is long photoFolderId)
             await NavigateToPhotoFolderAsync(item, photoFolderId);
     }
@@ -1899,11 +1908,12 @@ public partial class MainWindow
         if (FindInlineRenameAncestor<System.Windows.Controls.Primitives.ToggleButton>(source) is not null)
         { ResetFolderRenameGesture(); return; }
         var item = FindInlineRenameAncestor<TreeViewItem>(source);
+        if(item?.Tag is VirtualFavoriteTag){ResetFolderRenameGesture();return;}
         bool possibleRename = TrackFolderRenamePress(sender, item, source, e);
-        if(ReferenceEquals(sender,FoldersTree)&&item?.Tag is FolderTreeTag dragTag&&
+        if(sender is TreeView dragTree&&item?.Tag is FolderTreeTag dragTag&&
            !FaceFileOperationsBlocked&&FolderTransferSourceAllowed(dragTag.FullPath))
         {
-            _folderDragSource=dragTag.FullPath;_folderDragStart=e.GetPosition(FoldersTree);
+            _folderDragSource=dragTag.FullPath;_folderDragStart=e.GetPosition(dragTree);
         }
         if (!possibleRename && item?.IsSelected == true && item.Tag is FolderTreeTag tag &&
             ResolveTreePhotoFolder(tag) is long folderId)

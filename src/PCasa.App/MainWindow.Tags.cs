@@ -194,6 +194,7 @@ public partial class MainWindow
         if(countOnly is null)Volatile.Write(ref _observedFaceFilterPeople,_personFilterIds.ToArray());
         var query = TagSearchBox.Text.Trim();
         var manualReview=_manualFaceReviewImages;
+        if(manualReview is not null)ClearVirtualFavoriteScope();
         var manualRemaining=manualReview is null?null:_manualFaceRows.Select(r=>r.Face.ImageId).ToHashSet();
         var faceAttribute=CurrentAttributeFilter;
         var facesActive=!_peopleWorkspace&&IsFaceAttribute(faceAttribute);
@@ -294,6 +295,11 @@ public partial class MainWindow
         var gpsArea=_gpsAreaFilterIds;
         var searchNames=_searchFileNames;
         var invertSearch=_invertFilterResults;
+        var virtualId=manualReview is null&&!_peopleWorkspace?_virtualFavoriteFolder:null;
+        var favorites=_favoriteIds;
+        string? virtualName=virtualId is long vid&&_favoriteFolders.TryGetValue(vid,out var definition)&&
+            folderSnapshot.FirstOrDefault(folder=>folder.Id==vid) is { } sourceFolder
+                ?System.IO.Path.GetFileName(System.IO.Path.TrimEndingDirectorySeparator(sourceFolder.LocalPath))+definition.Suffix:null;
         var hiddenGalleryFolders=(query.Length>0||attribute=="People")&&GalleryViewFilterToggle.IsChecked==true
             ?GetGalleryHiddenFolderIds():null;
         // Manual review is a small explicit membership projection. Publish it
@@ -305,6 +311,8 @@ public partial class MainWindow
             IReadOnlyList<BrowseThumbnailIndexEntry> scope=indexSnapshot;
             if(manualReview is null)
             {
+            if(virtualId is long vf)
+                scope=scope.Where(image=>image.PhotoFolderId==vf&&favorites.Contains(image.ImageId)).ToArray();
             if(query.Length>0&&withinTree)
             {
                 if(rootPath is not null)
@@ -358,6 +366,7 @@ public partial class MainWindow
         }
         var computed=manualReview is not null?ComputeProjection():await Task.Run(ComputeProjection,cancellationToken);
         if(_faceCorrectionDepth>0||version!=_tagSearchVersion||!ReferenceEquals(publishedIndex,_browseIndex)||
+            (virtualId.HasValue&&!ReferenceEquals(favorites,_favoriteIds))||
             !ReferenceEquals(oldProjection,_displayedBrowseIndex))return false;
         var desired=computed.desired;
         if(countOnly is not null)
@@ -389,7 +398,8 @@ public partial class MainWindow
         RenderPeopleFolderSelection(folderPeople);
         BrowseSurface.SetFaceReviewBounds(reviewBounds);
         BrowseSurface.SetEmptyNavigationFolder(null);
-        BrowseSurface.SetFilteredCounts(manualReview is not null||_peopleWorkspace||query.Length>0||AttributeFilterActive||DateFilterActive||_gpsAreaFilterIds is not null);
+        BrowseSurface.SetVirtualFavoritePresentation(virtualName);
+        BrowseSurface.SetFilteredCounts(virtualId.HasValue||manualReview is not null||_peopleWorkspace||query.Length>0||AttributeFilterActive||DateFilterActive||_gpsAreaFilterIds is not null);
         EmptyFolderManagerLink.Visibility = _lastCatalogImageCount == 0
             ? Visibility.Visible : Visibility.Collapsed;
         if(preserveFaceAnchor&&!projectionChanged)
@@ -419,9 +429,10 @@ public partial class MainWindow
         UpdateGalleryFolderVisibility(preserveGalleryAnchor: false);
         BrowseSurface.SetSelection(manualReview is not null
             ? ManualReviewPhotoHighlights():_selectedImageIds);
+        SyncFavoriteToggle();
         UpdateGalleryInformation();
         UpdateEmptyCatalogPanel(manualReview is null&&desired.Count==0);
-        EmptyPanelHeading.Text = query.Length == 0 && !AttributeFilterActive && !DateFilterActive
+        EmptyPanelHeading.Text = virtualId.HasValue?UiLanguage.T("Keine Favoriten in diesem Ordner") : query.Length == 0 && !AttributeFilterActive && !DateFilterActive
             ? UiLanguage.T("Noch keine Bilder im Katalog") :
                 query.Length == 0 ? UiLanguage.T("Keine Bilder mit diesen Eigenschaften gefunden") :
                 _invertFilterResults ? UiLanguage.T("Keine übrigen Bilder gefunden") :
@@ -436,7 +447,7 @@ public partial class MainWindow
             ? Visibility.Collapsed : Visibility.Visible;
         var searchStatus = manualReview is not null?UiLanguage.Format("{0:N0} Bilder",desired.Count):query.Length > 0
             ? UiLanguage.Format("{0:N0} Bilder {1} {2}: {3}", desired.Count, _invertFilterResults ? UiLanguage.T("ohne") : UiLanguage.T("mit"), _searchFileNames ? UiLanguage.T("Dateiname") : UiLanguage.T("Tags"), query)
-            : _peopleWorkspace || AttributeFilterActive || DateFilterActive ? UiLanguage.Format("{0:N0} Bilder", desired.Count)
+            : virtualId.HasValue || _peopleWorkspace || AttributeFilterActive || DateFilterActive ? UiLanguage.Format("{0:N0} Bilder", desired.Count)
             : UiLanguage.Format("{0:N0} Bilder", _lastCatalogImageCount);
         // A search refresh is still allowed while Tag files are being
         // written. The manual progress presenter owns the status bar for the

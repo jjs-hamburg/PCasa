@@ -1,0 +1,350 @@
+using System.IO;
+using System.Text.Json;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using PCasa.App.Data;
+using PCasa.App.Models;
+using PCasa.App.Services;
+
+namespace PCasa.App;
+
+public partial class MainWindow
+{
+    private Dictionary<long,FavoriteRepository.Folder> _favoriteFolders=new();
+    private sealed record VirtualFavoriteTag(long SourceId,string Name);
+    private long? _virtualFavoriteFolder;
+    private const string FavoriteSyncRecipeType="favorite-folder-sync-v1";
+    private sealed record FavoriteSyncRecipe(long SourceId,string Source,string Target);
+    private bool _favoriteFolderCommandActive,_favoriteFolderExportActive;
+
+    private void FavoriteFolderOptions_Click(object sender,RoutedEventArgs e)
+    {
+        var dialog=new Window{Owner=this,Title=UiLanguage.T("Favoritenordner"),Width=420,
+            SizeToContent=SizeToContent.Height,ResizeMode=ResizeMode.NoResize,
+            WindowStartupLocation=WindowStartupLocation.CenterOwner,ShowInTaskbar=false};
+        dialog.SetResourceReference(Window.BackgroundProperty,"PcasaPanelBrush");
+        dialog.SetResourceReference(Window.ForegroundProperty,"PcasaTextBrush");
+        var panel=new StackPanel{Margin=new Thickness(16)};
+        panel.Children.Add(new TextBlock{Text=UiLanguage.T("Favoritenordner"),Margin=new Thickness(0,0,0,5)});
+        var modes=new[]{"Physical","Virtual","Ask"};
+        var choices=new ComboBox{ItemsSource=new[]{UiLanguage.T("Physisch"),UiLanguage.T("Virtuell"),UiLanguage.T("Nachfragen")},
+            SelectedIndex=Math.Max(0,Array.IndexOf(modes,_appearance.FavoriteFolderMode)),Margin=new Thickness(0,0,0,12)};
+        if(!modes.Contains(_appearance.FavoriteFolderMode))choices.SelectedIndex=2;
+        panel.Children.Add(choices);
+        panel.Children.Add(new TextBlock{Text=UiLanguage.T("Suffix des Favoritenordners"),Margin=new Thickness(0,0,0,5)});
+        var suffix=new TextBox{Text=_appearance.FavoriteFolderSuffix,Margin=new Thickness(0,0,0,14)};
+        panel.Children.Add(suffix);
+        var buttons=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right};
+        var ok=new Button{Content=UiLanguage.T("Speichern"),IsDefault=true,MinWidth=90,Margin=new Thickness(0,0,6,0)};
+        var cancel=new Button{Content=UiLanguage.T("Abbrechen"),IsCancel=true,MinWidth=90};
+        buttons.Children.Add(ok);buttons.Children.Add(cancel);panel.Children.Add(buttons);dialog.Content=panel;
+        ok.Click+=(_,_) =>
+        {
+            if(!FavoriteRepository.ValidSuffix(suffix.Text))
+            {
+                PcasaDialog.Show(dialog,UiLanguage.T("Ungültiger Ordnername."),"PCasa",MessageBoxButton.OK,MessageBoxImage.Warning);
+                return;
+            }
+            dialog.DialogResult=true;
+        };
+        if(dialog.ShowDialog()!=true)return;
+        _appearance.FavoriteFolderMode=modes[choices.SelectedIndex];
+        _appearance.FavoriteFolderSuffix=suffix.Text;
+        SaveAppearance();
+    }
+
+    private void ConfigureFavoriteFolderMenuItem(MenuItem item,long? id)
+    {
+        item.Tag=id;
+        item.Visibility=id.HasValue?Visibility.Visible:Visibility.Collapsed;
+        item.IsEnabled=id.HasValue&&!_favoriteFolderCommandActive&&!FaceFileOperationsBlocked;
+        item.Header=UiLanguage.T(id is long folder&&_favoriteFolders.ContainsKey(folder)
+            ?"Favoritenverzeichnis aktualisieren":"Favoritenverzeichnis erstellen");
+    }
+
+    private ContextMenu CreateFlatFavoriteMenu(long id)
+    {
+        var menu=new ContextMenu();
+        var item=new MenuItem();
+        item.Click+=FavoriteFolderContext_Click;
+        menu.Items.Add(item);
+        menu.Opened+=(_,_)=>ConfigureFavoriteFolderMenuItem(item,id);
+        return menu;
+    }
+
+    private async void FavoriteFolderContext_Click(object sender,RoutedEventArgs e)
+    {
+        if(sender is not MenuItem {Tag:long id}||_favoriteFolderCommandActive||FaceFileOperationsBlocked)return;
+        _favoriteFolderCommandActive=true;
+        try
+        {
+            var definition=_favoriteFolders.GetValueOrDefault(id);
+            if(definition is null)
+            {
+                var mode=_appearance.FavoriteFolderMode;
+                if(mode is not ("Physical" or "Virtual"))
+                {
+                    var answer=PcasaDialog.Show(this,UiLanguage.T("Wie soll das Favoritenverzeichnis erstellt werden?"),
+                        UiLanguage.T("Favoritenordner"),MessageBoxButton.YesNoCancel,MessageBoxImage.Question,
+                        MessageBoxResult.Cancel,new Dictionary<MessageBoxResult,string>
+                        {
+                            [MessageBoxResult.Yes]=UiLanguage.T("Physisch"),
+                            [MessageBoxResult.No]=UiLanguage.T("Virtuell")
+                        });
+                    if(answer==MessageBoxResult.Cancel)return;
+                    mode=answer==MessageBoxResult.Yes?"Physical":"Virtual";
+                }
+                var suffix=_appearance.FavoriteFolderSuffix;
+                definition=await Task.Run(()=>new FavoriteRepository(_database).CreateFolder(id,mode,suffix));
+                _favoriteFolders=await Task.Run(()=>new FavoriteRepository(_database).ReadFolders());
+            }
+            if(definition.Mode=="Virtual")
+            {
+                RefreshFolderTree(preserveGalleryAnchor:true);
+                if(_virtualFavoriteFolder==id)await ApplyTagFilterAsync();
+                StatusText.Text=UiLanguage.T("Favoritenverzeichnis aktualisiert");
+                return;
+            }
+            await AdmitFavoriteFolderSyncAsync(definition);
+        }
+        catch(OperationCanceledException){}
+        catch(Exception ex){if(!_shutdownStarted)ShowFileActionError(ex);}
+        finally{_favoriteFolderCommandActive=false;}
+    }
+
+    private async Task AdmitFavoriteFolderSyncAsync(FavoriteRepository.Folder definition)
+    {
+        var source=await Task.Run(()=>new FavoriteRepository(_database).ReadSource(definition.SourceId).SourcePath);
+        var target=definition.TargetPath??throw new IOException("Favorites destination missing.");
+        var request=new FavoriteSyncRecipe(definition.SourceId,source,target);
+        // Retry the same accepted operation rather than queue duplicates.
+        var existing=await Task.Run(()=>DurablePackageJournal.OpenExisting(_database).Pending()
+            .Where(row=>row.Type==FavoriteSyncRecipeType)
+            .FirstOrDefault(row=>JsonSerializer.Deserialize<FavoriteSyncRecipe>(row.Payload)?.SourceId==definition.SourceId));
+        if(existing is not null)
+        {
+            if(existing.State=="deferred")await Task.Run(()=>_scheduler.RetryDurableTask(existing.Key));
+            else if(existing.State=="paused")await Task.Run(()=>_scheduler.ResumeDurableTask(existing.Key));
+            _taskManagerWindow?.RequestRefresh();
+            return;
+        }
+        var key="favorite:sync:"+Guid.NewGuid().ToString("N");
+        BeginVisibleManualOperationForDirectory(key,UiLanguage.T("Favoritenverzeichnis aktualisieren"),0,target);
+        try
+        {
+            var completion=await _scheduler.AdmitDurableRecipeAsync(key,FavoriteSyncRecipeType,
+                JsonSerializer.Serialize(request),SchedulerPriority.ManualAction);
+            await completion;
+            if(!_shutdownStarted&&await Task.Run(()=>DurablePackageJournal.OpenExisting(_database).CompletedPayload(key)) is not null)
+                PublishTransferCompletionStatus(UiLanguage.T("Favoritenverzeichnis aktualisiert"));
+        }
+        finally{EndVisibleManualOperation(key);}
+    }
+
+    private SchedulerTaskPackage BuildFavoriteSyncPackage(string key,string payload)
+    {
+        var request=JsonSerializer.Deserialize<FavoriteSyncRecipe>(payload)??throw new InvalidDataException("Invalid favorites recipe.");
+        var package=new SchedulerTaskPackage(key);
+        package.AddStep(token=>
+        {
+            token.ThrowIfCancellationRequested();
+            var store=new FavoriteRepository(_database);
+            var definition=store.ReadFolders().GetValueOrDefault(request.SourceId);
+            if(definition?.TargetPath!=request.Target)throw new IOException("Favorites definition changed.");
+            using var own=OriginalFileMutationReceipts.Begin(request.Target);
+            store.SynchronizePhysical(request.SourceId,token,(done,total,path)=>
+                _scheduler.ReportProgress(key,"Favoritenverzeichnis aktualisieren",done,total,path));
+            var covering=FolderExclusionRules.FindOwner(request.Target,_folderRepository.GetAll());
+            if(covering is null&&!IsRemovableFolderTarget(request.Target))
+                new FolderManagerSelectionService(_database).EnsureMonitoredFolder(request.Target,token);
+            var owner=FavoriteTargetOwner(request.Target);
+            if(owner is not null&&!string.Equals(FolderExclusionRules.Normalize(owner.LocalPath),
+                FolderExclusionRules.Normalize(request.Target),StringComparison.OrdinalIgnoreCase))
+                _folderRepository.RegisterCreatedDirectory(owner.Id,request.Target);
+            var info=new DirectoryInfo(request.Target);
+            own.ConfirmDirectory(info.CreationTimeUtc.Ticks,info.LastWriteTimeUtc.Ticks);
+            return Task.CompletedTask;
+        });
+        package.AddStep(async token=>
+        {
+            var owner=FavoriteTargetOwner(request.Target);
+            if(owner is not null)
+            {
+                using var scan=new CompleteFolderScanStep(this,request.Target,null,expectedMonitoredFolderId:owner.Id,
+                    acknowledgeTargetedPending:string.Equals(FolderExclusionRules.Normalize(owner.LocalPath),
+                        FolderExclusionRules.Normalize(request.Target),StringComparison.OrdinalIgnoreCase),durableScanKey:key);
+                await scan.ExecuteAsync(token);
+                if(scan.Result is {Failed:>0})throw new IOException("Favorites catalog reconciliation failed.");
+            }
+            if(!Dispatcher.HasShutdownStarted)
+                _=Dispatcher.BeginInvoke(new Action(async ()=>
+                {
+                    if(_shutdownStarted)return;
+                    try
+                    {
+                        _favoriteFolders=await Task.Run(()=>new FavoriteRepository(_database).ReadFolders());
+                        await RefreshFolderMutationProjectionAsync(copiedTarget:request.Target);
+                    }
+                    catch(Exception ex){PCasaDiagnostics.Write("Favorite.FolderProjection",ex);}
+                }));
+        });
+        return package;
+    }
+
+    private MonitoredFolder? FavoriteTargetOwner(string target)
+    {
+        var owner=FolderExclusionRules.FindOwner(target,_folderRepository.GetAll());
+        return owner is not null&&!FolderExclusionRules.IsExcluded(target,
+            _folderRepository.GetExcludedPaths(owner.Id),_folderRepository.GetIncludedPaths(owner.Id))?owner:null;
+    }
+
+    // Virtual rows deliberately do not carry FolderTreeTag. Every filesystem
+    // action, rename, path resolution and scanner remains restricted to real folders.
+    private void AddFolderWithFavorite(ItemsControl parent,TreeViewItem physical)
+    {
+        parent.Items.Add(physical);
+        if(physical.Tag is not FolderTreeTag {PhotoFolderId:long id} tag||
+            !_favoriteFolders.TryGetValue(id,out var definition)||definition.Mode!="Virtual")return;
+        var name=Path.GetFileName(Path.TrimEndingDirectorySeparator(tag.FullPath))+definition.Suffix;
+        var virtualTag=new VirtualFavoriteTag(id,name);
+        var row=new TreeViewItem{Header=name,Tag=virtualTag,AllowDrop=false,
+            HeaderTemplate=(DataTemplate)FindResource("VirtualFavoriteHeaderTemplate")};
+        var menu=new ContextMenu();
+        var remove=new MenuItem{Header=UiLanguage.T("Favoritenverzeichnis entfernen")};
+        remove.Click+=async (_,_)=>await RemoveVirtualFavoriteAsync(id);
+        menu.Items.Add(remove);row.ContextMenu=menu;
+        // A virtual folder is only a leaf in the existing navigation tree.
+        // Capture the original press, not a recycled/changed selection.
+        Point start=default;bool pressed=false;
+        row.PreviewMouseLeftButtonDown+=(_,args)=>{start=args.GetPosition(row);pressed=true;};
+        row.PreviewMouseLeftButtonUp+=(_,_)=>pressed=false;
+        row.PreviewMouseMove+=async (_,args)=>
+        {
+            if(!pressed||args.LeftButton!=MouseButtonState.Pressed||_favoriteFolderExportActive)return;
+            var point=args.GetPosition(row);
+            if(Math.Abs(point.X-start.X)<SystemParameters.MinimumHorizontalDragDistance&&
+               Math.Abs(point.Y-start.Y)<SystemParameters.MinimumVerticalDragDistance)return;
+            pressed=false;args.Handled=true;
+            await ExportVirtualFavoriteDragAsync(row,virtualTag);
+        };
+        parent.Items.Add(row);
+    }
+
+    private static TreeViewItem? FindVirtualFavoriteNode(ItemsControl parent,long id)
+    {
+        foreach(var row in parent.Items.OfType<TreeViewItem>())
+        {
+            if(row.Tag is VirtualFavoriteTag tag&&tag.SourceId==id)return row;
+            if(FindVirtualFavoriteNode(row,id) is { } child)return child;
+        }
+        return null;
+    }
+
+    private async Task OpenVirtualFavoriteAsync(VirtualFavoriteTag tag)
+    {
+        if(_peopleWorkspace||_manualFaceReviewImages is not null||_viewerOpen)return;
+        _virtualFavoriteFolder=tag.SourceId;
+        MarkExplicitGalleryNavigation();
+        _activePhotoFolderId=tag.SourceId;
+        _selectedImageIds.Clear();_gallerySelection.Reset();ApplyGallerySelection();
+        _searchRootPath=_photoFolders.FirstOrDefault(folder=>folder.Id==tag.SourceId)?.LocalPath;
+        var version=_explicitGalleryNavigationVersion;
+        try
+        {
+            await ApplyTagFilterAsync(scrollToTop:true);
+            if(version==_explicitGalleryNavigationVersion&&_virtualFavoriteFolder==tag.SourceId)
+            {
+                BrowseScrollViewer.ScrollToTop();
+                BrowseSurface.SetViewport(BrowseScrollViewer.VerticalOffset,Math.Max(1,BrowseScrollViewer.ViewportHeight));
+            }
+        }
+        catch(OperationCanceledException){}
+        catch(Exception ex){ShowFileActionError(ex);}
+    }
+
+    private bool ClearVirtualFavoriteScope()
+    {
+        if(_virtualFavoriteFolder is null)return false;
+        _virtualFavoriteFolder=null;
+        return true;
+    }
+
+    private async Task RemoveVirtualFavoriteAsync(long id)
+    {
+        try
+        {
+            await Task.Run(()=>new FavoriteRepository(_database).RemoveVirtualFolder(id));
+            _favoriteFolders=await Task.Run(()=>new FavoriteRepository(_database).ReadFolders());
+            if(_virtualFavoriteFolder==id)
+            {
+                ClearVirtualFavoriteScope();
+                MarkExplicitGalleryNavigation();
+                await ApplyTagFilterAsync();
+            }
+            RefreshFolderTree(preserveGalleryAnchor:true);
+        }
+        catch(Exception ex){ShowFileActionError(ex);}
+    }
+
+    private static string FavoriteExportRoot=>Path.Combine(Path.GetTempPath(),"PCasa-FavoriteExports");
+    private static void ExpireFavoriteExports()
+    {
+        if(!Directory.Exists(FavoriteExportRoot))return;
+        foreach(var directory in Directory.EnumerateDirectories(FavoriteExportRoot))
+        {
+            if(!Guid.TryParseExact(Path.GetFileName(directory),"N",out _))continue;
+            try
+            {
+                var info=new DirectoryInfo(directory);
+                if((info.Attributes&FileAttributes.ReparsePoint)==0&&info.LastWriteTimeUtc<DateTime.UtcNow.AddDays(-1))
+                    info.Delete(true);
+            }
+            catch(IOException){}
+            catch(UnauthorizedAccessException){}
+        }
+    }
+
+    private async Task ExportVirtualFavoriteDragAsync(TreeViewItem row,VirtualFavoriteTag tag)
+    {
+        if(_favoriteFolderExportActive||FaceFileOperationsBlocked||!row.CaptureMouse())return;
+        _favoriteFolderExportActive=true;
+        string? staged=null;
+        bool keep=false;
+        var root=Path.Combine(FavoriteExportRoot,Guid.NewGuid().ToString("N"));
+        using var cancel=new CancellationTokenSource();
+        void Released(object sender,MouseButtonEventArgs e)=>cancel.Cancel();
+        row.PreviewMouseLeftButtonUp+=Released;
+        try
+        {
+            StatusText.Text=UiLanguage.T("Favoritenverzeichnis für Explorer vorbereiten");
+            staged=await Task.Run(()=>
+            {
+                ExpireFavoriteExports();
+                return new FavoriteRepository(_database).MaterializeVirtual(tag.SourceId,root,cancel.Token);
+            });
+            if(cancel.IsCancellationRequested||Mouse.LeftButton!=MouseButtonState.Pressed||_shutdownStarted)return;
+            row.PreviewMouseLeftButtonUp-=Released;
+            if(row.IsMouseCaptured)row.ReleaseMouseCapture();
+            using var interaction=_scheduler.BeginNativeDragInteraction();
+            var data=new DataObject(DataFormats.FileDrop,new[]{staged});
+            // Only independent staged copies can enter Explorer. In particular
+            // an external move cannot touch an original photo or virtual definition.
+            DragDrop.DoDragDrop(row,data,DragDropEffects.Copy);
+            // Explorer may consume the paths after OLE returns. Keep these
+            // copies for a day; a later export expires them.
+            keep=true;
+        }
+        catch(OperationCanceledException){}
+        catch(Exception ex){if(!_shutdownStarted)ShowFileActionError(ex);}
+        finally
+        {
+            row.PreviewMouseLeftButtonUp-=Released;
+            if(row.IsMouseCaptured)row.ReleaseMouseCapture();
+            _favoriteFolderExportActive=false;
+            if(!keep)
+                _=Task.Run(()=>{try{if(Directory.Exists(root))Directory.Delete(root,true);}catch(IOException){}catch(UnauthorizedAccessException){}});
+        }
+    }
+}

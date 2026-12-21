@@ -16,6 +16,20 @@
         Closed="BackgroundScan_WindowClosed"
         PreviewKeyDown="PhotoViewerWindow_PreviewKeyDown">
     <Window.Resources>
+        <DataTemplate x:Key="VirtualFavoriteHeaderTemplate">
+            <Grid Height="20">
+                <Grid.ColumnDefinitions><ColumnDefinition Width="19"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                <Grid Width="17" Height="14" VerticalAlignment="Center">
+                    <Path Fill="#B89A61" Stroke="#7F6942" StrokeThickness="0.65" Stretch="Fill"
+                          Data="M 0.5,3.5 L 5,3.5 L 6.3,1.5 L 10.2,1.5 L 11.5,3.5 L 14.5,3.5 L 14.5,12.5 L 0.5,12.5 Z"/>
+                    <Path Fill="#FFD700" Stroke="#A57300" StrokeThickness=".7" Stretch="Uniform"
+                          Width="11" Height="11" HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                          Data="M12,1 L15.2,8 L23,9 L17.3,14.4 L18.8,22 L12,18.3 L5.2,22 L6.7,14.4 L1,9 L8.8,8 Z"/>
+                </Grid>
+                <TextBlock Grid.Column="1" Text="{Binding}" FontSize="12.5" VerticalAlignment="Center"
+                           TextTrimming="CharacterEllipsis" Foreground="{DynamicResource PcasaTextBrush}"/>
+            </Grid>
+        </DataTemplate>
         <Geometry x:Key="FavoriteStarGeometry">M12,1 L15.2,8 L23,9 L17.3,14.4 L18.8,22 L12,18.3 L5.2,22 L6.7,14.4 L1,9 L8.8,8 Z</Geometry>
         <!-- One continuous 35-mm-inspired perforation pattern. The strip
              background is independent of item virtualization/scrolling. -->
@@ -596,6 +610,7 @@
                         <MenuItem x:Name="ExternalEditorsOptionsMenuItem"
                                   Header="{loc:Tr Key='Externe Bildbearbeitung'}"
                                   Click="ExternalEditorsOptions_Click"/>
+                        <MenuItem Header="{loc:Tr Key='Favoritenordner'}" Click="FavoriteFolderOptions_Click"/>
                         <MenuItem Header="{loc:Tr Key='RAW / Panorama'}" Click="RawOutputOptions_Click"/>
                         <MenuItem Header="{loc:Tr Key='Teilen'}" Click="PhotoShareOptions_Click"/>
                         <MenuItem Header="{loc:Tr Key='GPX Import'}" Click="GpxOptions_Click"/>
@@ -1100,6 +1115,7 @@
                               TreeViewItem.Collapsed="FoldersTree_ExpansionChanged">
                         <TreeView.ContextMenu>
                             <ContextMenu Opened="FoldersTree_ContextMenuOpened">
+                                <MenuItem x:Name="ContextFavoriteFolderMenuItem" Header="{loc:Tr Key='Favoritenverzeichnis erstellen'}" Click="FavoriteFolderContext_Click"/>
                                 <MenuItem x:Name="ContextAddToPcasaMenuItem" Header="{loc:Tr Key='Zu PCasa hinzufügen'}"
                                           Click="BrowseAddFolder_Click" />
                                 <MenuItem Header="{loc:Tr Key='Aktuellen Ordner einlesen / aktualisieren'}"
@@ -1141,6 +1157,8 @@
                               SelectedItemChanged="BrowseFoldersTree_SelectedItemChanged"
                               PreviewMouseLeftButtonDown="FoldersTree_PreviewMouseLeftButtonDown"
                               PreviewMouseLeftButtonUp="FolderTransfer_PreviewMouseLeftButtonUp"
+                              PreviewMouseMove="FolderTransfer_PreviewMouseMove"
+                              MouseLeave="FolderTransfer_MouseLeave"
                               AllowDrop="True"
                               PreviewDragOver="FolderTreeFiles_DragOver"
                               PreviewDragLeave="DragTarget_Leave"

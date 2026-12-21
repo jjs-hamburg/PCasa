@@ -5,6 +5,7 @@ internal static class PersonCatalogUpgradeTests
 {
     internal static void Run(string parent)
     {
+        VerifyFavoriteFolders(parent);
         var root=Path.Combine(parent,"person-upgrade");Directory.CreateDirectory(root);
         var path=Path.Combine(root,"catalog.db");
         var db=new LocalDatabase(path);db.Initialize();
@@ -26,7 +27,7 @@ internal static class PersonCatalogUpgradeTests
         }
         // Upgrade both the real prior ready receipt and a falsely-current
         // restored receipt; never let the fast path omit favorite storage.
-        foreach(var marker in new[]{"catalog-schema-ready-v30:","catalog-schema-ready-v31:"})
+        foreach(var marker in new[]{"catalog-schema-ready-v30:","catalog-schema-ready-v32:"})
         {
             using(var c=db.OpenConnection())using(var cmd=c.CreateCommand())
             {
@@ -303,6 +304,82 @@ internal static class PersonCatalogUpgradeTests
         }
         Console.WriteLine("PASS: Legacy catalog upgrade, person tags without inference, exact combined memberships and read-only journal during active writer.");
     }
+    private static void VerifyFavoriteFolders(string parent)
+    {
+        var root=Path.Combine(parent,"favorite-folders");Directory.CreateDirectory(root);
+        var source=Path.Combine(root,"physical");Directory.CreateDirectory(source);
+        var other=Path.Combine(root,"virtual");Directory.CreateDirectory(other);
+        var path=Path.Combine(root,"catalog.db");
+        var db=new LocalDatabase(path);db.Initialize();
+        var folders=new FolderRepository(db);folders.Add(root);
+        var owner=folders.GetAll().Single().Id;
+        using(var c=db.OpenConnection())using(var cmd=c.CreateCommand())
+        {
+            cmd.CommandText="""
+                INSERT INTO photo_folders(id,monitored_folder_id,local_path,canonical_path,display_name,indexed_utc)
+                VALUES(1,$owner,$a,$a,'physical','now'),(2,$owner,$b,$b,'virtual','now');
+                """;
+            cmd.Parameters.AddWithValue("$owner",owner);
+            cmd.Parameters.AddWithValue("$a",source);cmd.Parameters.AddWithValue("$b",other);
+            cmd.ExecuteNonQuery();
+            for(int id=1;id<=4;id++)
+            {
+                var name=id+".jpg";var directory=id<=2?source:other;
+                var file=Path.Combine(directory,name);File.WriteAllText(file,"photo "+id);
+                cmd.Parameters.Clear();
+                cmd.CommandText="""
+                    INSERT INTO images(id,folder_id,photo_folder_id,local_path,canonical_path,file_name,extension,file_size,
+                        modified_utc_ticks,width,height,thumbnail_path,indexed_utc)
+                    VALUES($id,$owner,$folder,$path,$path,$name,'.jpg',7,1,1,1,'','now')
+                    """;
+                cmd.Parameters.AddWithValue("$id",id);cmd.Parameters.AddWithValue("$owner",owner);
+                cmd.Parameters.AddWithValue("$folder",id<=2?1:2);
+                cmd.Parameters.AddWithValue("$path",file);cmd.Parameters.AddWithValue("$name",name);
+                cmd.ExecuteNonQuery();
+            }
+        }
+        var favorite=new FavoriteRepository(db);favorite.Set(new[]{1L,3L},true);
+        foreach(var marker in new[]{"catalog-schema-ready-v31:","catalog-schema-ready-v32:"})
+        {
+            using(var c=db.OpenConnection())using(var cmd=c.CreateCommand())
+            {
+                cmd.CommandText="DROP TABLE favorite_folder_copies; DROP TABLE favorite_folders";cmd.ExecuteNonQuery();
+                cmd.CommandText="PRAGMA schema_version";var cookie=Convert.ToInt64(cmd.ExecuteScalar());
+                cmd.CommandText="INSERT OR REPLACE INTO catalog_migrations(migration_key) VALUES($key)";
+                cmd.Parameters.AddWithValue("$key",marker+cookie);cmd.ExecuteNonQuery();
+            }
+            db=new LocalDatabase(path);db.Initialize();db.Initialize();
+            favorite=new FavoriteRepository(db);
+            Check(favorite.ReadIds().SetEquals(new[]{1L,3L})&&favorite.ReadFolders().Count==0,
+                "Favorite folder migration preserves prior favorite IDs");
+            favorite.CreateFolder(1,"Physical","-Best of");
+            favorite.CreateFolder(2,"Virtual","-Best of");
+            db.Initialize();
+            Check(new FavoriteRepository(new LocalDatabase(path)).ReadFolders().Count==2,"Favorite definitions survive reopen");
+        }
+        var target=favorite.SynchronizePhysical(1,default);
+        Check(File.Exists(Path.Combine(target,"1.jpg"))&&!File.Exists(Path.Combine(target,"2.jpg")),"Only favorites copied");
+        File.WriteAllText(Path.Combine(target,"unmanaged.jpg"),"unmanaged");
+        favorite.Set(new[]{1L},false);favorite.Set(new[]{2L},true);
+        favorite.SynchronizePhysical(1,default);
+        Check(!File.Exists(Path.Combine(target,"1.jpg"))&&File.Exists(Path.Combine(target,"2.jpg"))&&
+            File.Exists(Path.Combine(target,"unmanaged.jpg"))&&File.Exists(Path.Combine(source,"1.jpg")),"Update adds/removes only owned copies");
+        File.WriteAllText(Path.Combine(target,"2.jpg"),"user edited");
+        favorite.Set(new[]{2L},false);
+        bool refused=false;try{favorite.SynchronizePhysical(1,default);}catch(IOException){refused=true;}
+        Check(refused&&File.ReadAllText(Path.Combine(target,"2.jpg"))=="user edited","Never delete modified copies");
+        var staged=favorite.MaterializeVirtual(2,Path.Combine(root,"stage"),default);
+        Check(File.Exists(Path.Combine(staged,"3.jpg"))&&!File.Exists(Path.Combine(staged,"4.jpg"))&&
+            !Directory.Exists(other+"-Best of"),"Virtual export copies selected originals only to staging");
+        favorite.Set(new[]{3L},false);favorite.Set(new[]{4L},true);
+        Check(favorite.ReadSource(2).Files.Single().Id==4,"Virtual membership is live");
+        favorite.RemoveVirtualFolder(2);
+        Check(!favorite.ReadFolders().ContainsKey(2)&&favorite.ReadIds().Contains(4)&&File.Exists(Path.Combine(other,"4.jpg")),
+            "Removing virtual definition does not remove original or favorite");
+        Check(!FavoriteRepository.ValidSuffix("../invalid")&&!FavoriteRepository.ValidSuffix(" ")&&
+            FavoriteRepository.ValidSuffix("-Best of"),"Favorite suffix validation");
+    }
+
     private static void Check(bool value,string label)
     {if(!value)throw new Exception("Person catalog upgrade: "+label);}
 }

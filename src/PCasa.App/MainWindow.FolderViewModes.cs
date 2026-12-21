@@ -33,6 +33,11 @@ public partial class MainWindow
             RefreshFlatFolderList();
         }
         _appearance.FlatFolderView = flat;
+        if(_virtualFavoriteFolder is long virtualId&&FindVirtualFavoriteNode(flat?FlatFoldersTree:FoldersTree,virtualId) is { } favoriteRow)
+        {
+            _syncingFolderSelection=true;
+            try{favoriteRow.IsSelected=true;}finally{_syncingFolderSelection=false;}
+        }
         _flatExplicitRevealIds.Clear();
         ApplyFolderViewVisibility();
         UpdateGalleryFolderVisibility();
@@ -100,6 +105,8 @@ public partial class MainWindow
                     .FirstOrDefault(item =>
                         item.Tag is FolderTreeTag { PhotoFolderId: long folderId } &&
                         folderId == id);
+                if(_virtualFavoriteFolder is long virtualId)
+                    selection=FindVirtualFavoriteNode(FlatFoldersTree,virtualId)??selection;
                 if (selection is not null) selection.IsSelected = true;
             }
         }
@@ -195,7 +202,8 @@ public partial class MainWindow
                 AllowDrop = true
             };
             ToolTipService.SetIsEnabled(item, false);
-            FlatFoldersTree.Items.Add(item);
+            AddFolderWithFavorite(FlatFoldersTree,item);
+            item.ContextMenu=CreateFlatFavoriteMenu(folder.Id);
         }
     }
 
