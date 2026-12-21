@@ -112,7 +112,6 @@ public partial class MainWindow
 
     private AppearanceState _appearance = new();
     private string? _sidebarMode;
-    private readonly SidebarInfoRequestGate _sidebarInfoRequests = new();
     private bool _galleryPositionRestored;
 
     private void InitializeAppearance()
@@ -247,7 +246,7 @@ public partial class MainWindow
         // A map pin is a prospective destination, not an edit. Accepted
         // metadata and image writes are owned by the durable journal.
         bool unsavedTags=_tagDraft.HasChanges;
-        bool unsavedDates=_infoDatesEditing&&!_infoDatesSaving;
+        bool unsavedDates=_infoSidebarDirty&&!_infoSidebarBusy;
         // A detached accepted external save must not suppress the warning
         // for an unrelated, newly opened editor draft.
         bool acceptedExternalReview=acceptedExternal&&(_externalEditReview is not null||HasInteractiveExternalBatch);
@@ -283,6 +282,7 @@ public partial class MainWindow
         // A running import may still publish/reflow the gallery while waiting.
         SaveGalleryPosition();
         _shutdownStarted = true;
+        ClearInfoBatchSidebar();
         StopUiLatencyMonitoring();
         _faceMatchingCancellation?.Cancel();
         StopCardDavSchedule();
@@ -976,12 +976,11 @@ public partial class MainWindow
 
     private void CloseSidebar_Click(object sender, RoutedEventArgs e)
     {
-        _sidebarInfoRequests.Invalidate();
         if(_sidebarMode=="Tags")InvalidateTagSidebarSelection();
         _sidebarMode = null;
         _gpsExpanded = false;
         _appearance.GpsExpanded = false;
-        UpdateInfoDateEditor(null, null, null, null, null);
+        ClearInfoBatchSidebar();
         _gpsFullscreen = false;
         if(!_manualReviewLayoutActive)_appearance.ActiveSidebarMode = null;
         UpdateWorkspaceLayoutPreservingGallery();
@@ -999,9 +998,9 @@ public partial class MainWindow
             return;
         }
 
-        _sidebarInfoRequests.Invalidate();
         if(_sidebarMode=="Tags")InvalidateTagSidebarSelection();
         _sidebarMode = mode;
+        if(mode!="Info")ClearInfoBatchSidebar();
         // Switching modes always opens the shared normal sidebar width.
         // Explicit GPS expand/fullscreen remains available within GPS.
         _gpsExpanded = false;
@@ -1014,13 +1013,6 @@ public partial class MainWindow
         await UpdateSidebarContentAsync();
     }
 
-    // Snapshot from the SAME SQLite read that renders the Info panel.
-    // No separate metadata request and no coordinate-to-thumbnail guessing.
-    private sealed record SidebarInfoResult(string Text,
-        double? Latitude = null, double? Longitude = null,
-        string? ImagePath = null, string? FileName = null,
-        DateTime? LastWriteUtc = null,
-        ExifDateMetadata.Fields? Dates = null);
     private (double Lat, double Lon)? _infoCopyGpsCoordinates;
 
     private void InfoCopyGps_Click(object sender, RoutedEventArgs e)
@@ -1032,137 +1024,18 @@ public partial class MainWindow
 
     private async Task UpdateSidebarContentAsync()
     {
-        if (_sidebarMode is null) return;
-        var mode = _sidebarMode;
-        InfoBatchEditorButton.Visibility=mode=="Info"&&_selectedImageIds.Count>0?Visibility.Visible:Visibility.Collapsed;
-        var request = _sidebarInfoRequests.Begin(mode, _selectedImageIds);
-        _infoCopyGpsCoordinates = null;
-        InfoCopyGpsButton.Visibility = Visibility.Collapsed;
-        if (mode != "Info" || request.ImageId != _infoDatesImageId)
-            UpdateInfoDateEditor(null, null, null, null, null);
-        if (mode == "Tags")
+        if(_sidebarMode!="Info"&&_infoSidebarIds.Length>0)ClearInfoBatchSidebar();
+        if (_sidebarMode == "Tags")
         {
             await RefreshTagSidebarAsync();
             return;
         }
-        if (mode == "GPS")
+        if (_sidebarMode == "GPS")
         {
             await RefreshGpsMapAsync();
             return;
         }
-        if (request.ImageId is not long imageId)
-        {
-            SidePanelText.Text = mode=="Info"&&_selectedImageIds.Count>1?UiLanguage.Format("{0:N0} Bilder ausgewählt",_selectedImageIds.Count):UiLanguage.T("Ein Bild auswählen.");
-            return;
-        }
-        SidePanelText.Text = UiLanguage.T("Bildinformationen laden …");
-        try
-        {
-            var content = await _galleryCatalogReader.ReadAsync(
-                token => { token.ThrowIfCancellationRequested(); return ReadImageInfo(imageId, mode); },
-                () => _sidebarInfoRequests.IsCurrent(request, _sidebarMode, _selectedImageIds));
-            if (_sidebarInfoRequests.IsCurrent(request, _sidebarMode, _selectedImageIds))
-            {
-                SidePanelText.Text = content.Text;
-                if (mode == "Info")
-                    UpdateInfoDateEditor(imageId, content.ImagePath,
-                        content.FileName, content.LastWriteUtc, content.Dates);
-                if (mode == "Info" &&
-                    content.Latitude is double lat &&
-                    content.Longitude is double lon)
-                {
-                    _infoCopyGpsCoordinates = (lat, lon);
-                    InfoCopyGpsButton.Visibility = Visibility.Visible;
-                }
-            }
-        }
-        catch(OperationCanceledException) { /* Superseded selection. */ }
-        catch (Exception ex)
-        {
-            PCasaDiagnostics.Write("Sidebar.ReadInfo", ex);
-            if (_sidebarInfoRequests.IsCurrent(request, _sidebarMode, _selectedImageIds))
-                SidePanelText.Text = UiLanguage.T("Informationen konnten nicht gelesen werden.");
-        }
+        if (_sidebarMode == "Info")
+            await RefreshInfoBatchSidebarAsync();
     }
-
-    private SidebarInfoResult ReadImageInfo(long id, string mode)
-    {
-        if (mode == "Tags")
-        {
-            var keywords = new PCasa.App.Data.ImageTagRepository(_database).GetKeywords(id);
-            return new SidebarInfoResult(keywords is null
-                ? "Tags werden noch indiziert."
-                : keywords.Length == 0 ? "Keine Tags in den Bildmetadaten." : keywords);
-        }
-
-        // Read the SAME catalog imported by FolderScanner, never reopen
-        // the original photo merely to switch the Info/GPS sidebar.
-        using var connection = _database.OpenConnection();
-        using var command = connection.CreateCommand();
-        command.CommandText = """
-            SELECT i.file_name, i.local_path, i.file_size, i.width, i.height,
-                   i.modified_utc_ticks, x.camera_make, x.camera_model,
-                   x.date_time_original, x.gps_latitude, x.gps_longitude,
-                   x.gps_altitude, t.keywords, x.exif_json
-            FROM images i
-            LEFT JOIN image_exif x ON x.image_id = i.id
-                AND x.source_modified_utc_ticks = i.modified_utc_ticks
-                AND x.source_file_size = i.file_size
-            LEFT JOIN image_tags t ON t.image_id = i.id
-            WHERE i.id = $id;
-            """;
-        command.Parameters.AddWithValue("$id", id);
-        using var row = command.ExecuteReader();
-        if (!row.Read()) return new SidebarInfoResult("Bild ist nicht mehr im Katalog.");
-        string? StringAt(int col) => row.IsDBNull(col) ? null : row.GetString(col);
-        double? NumberAt(int col) => row.IsDBNull(col) ? null : row.GetDouble(col);
-
-        var lat = NumberAt(9);
-        var lon = NumberAt(10);
-        var gpsValid = lat is double latitude && lon is double longitude &&
-            double.IsFinite(latitude) && double.IsFinite(longitude) &&
-            latitude is >= -90 and <= 90 && longitude is >= -180 and <= 180;
-        if (mode == "GPS")
-            return new SidebarInfoResult(gpsValid
-                ? $"Breitengrad: {lat:F6}°\nLängengrad: {lon:F6}°" +
-                  (NumberAt(11) is double alt ? $"\nHöhe: {alt:F1} m" : "")
-                : StringAt(6) is null && StringAt(7) is null && StringAt(8) is null
-                    ? "Keine GPS-Daten im Katalog (ggf. Metadaten noch einlesen)."
-                    : "Keine GPS-Koordinaten in den Bildmetadaten.");
-
-        var path = row.GetString(1);
-        var modified = new DateTime(row.GetInt64(5), DateTimeKind.Utc).ToLocalTime();
-        var camera = string.Join(" ", new[] { StringAt(6), StringAt(7) }
-            .Where(value => !string.IsNullOrWhiteSpace(value)));
-        var infoKeywords = StringAt(12);
-        var tagLines = string.IsNullOrWhiteSpace(infoKeywords) ? "–"
-            : string.Join("\n  • ", infoKeywords.Split(
-                ['\r', '\n'], StringSplitOptions.RemoveEmptyEntries |
-                    StringSplitOptions.TrimEntries));
-        ExifDateMetadata.Fields dates = new(null, null, null);
-        if (StringAt(13) is { } exifJson)
-        {
-            try { dates = ExifDateMetadata.FieldsFromJson(exifJson); }
-            catch (System.Text.Json.JsonException ex)
-            { PCasaDiagnostics.Write("Sidebar.ExifDates", ex); }
-        }
-        if (FilenameCaptureDateWriter.IsMp4(path))
-            dates = dates with { DateTimeOriginal = StringAt(8) };
-        // The editable native EXIF field already displays its date. Show
-        // the cached fallback only for XMP-only/RAW or incomplete metadata.
-        var catalogCaptureLine = dates.DateTimeOriginal is null
-            ? $"\nAufnahme: {StringAt(8) ?? "–"}" : "";
-        var text = $"Name: {row.GetString(0)}\nOrdner: {Path.GetDirectoryName(path)}" +
-               $"\nGröße: {row.GetInt64(2) / 1024d / 1024d:N2} MB" +
-               $"\nAbmessungen: {row.GetInt32(3)} × {row.GetInt32(4)}" +
-               catalogCaptureLine +
-               $"\nKamera: {(string.IsNullOrEmpty(camera) ? "–" : camera)}" +
-               $"\nGPS: {(gpsValid ? FormatGpsCoordinates(lat!.Value, lon!.Value) : "–")}" +
-               $"\nTags: {(tagLines == "–" ? "–" : "\n  • " + tagLines)}" +
-               $"\nLetzte Änderung: {modified:g}";
-        return new SidebarInfoResult(text, gpsValid ? lat : null,
-            gpsValid ? lon : null, path, row.GetString(0),
-            new DateTime(row.GetInt64(5), DateTimeKind.Utc), dates);
-    }
-
 }

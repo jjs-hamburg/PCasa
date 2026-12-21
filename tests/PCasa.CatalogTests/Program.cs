@@ -11104,7 +11104,13 @@ internal static class Program
         if (requests.IsCurrent(initial, "Info", selected))
             throw new Exception("Old read/error may overwrite multi-selection.");
 
-        selected.Remove(202);
+        var multi=requests.Begin("Info",selected);
+        if(!requests.IsCurrent(multi,"Info",selected))
+            throw new Exception("Current multi-selection could not publish its Info result.");
+        selected.Remove(101);selected.Add(303);
+        if(requests.IsCurrent(multi,"Info",selected))
+            throw new Exception("Equal-sized replacement selection accepted outdated Info.");
+        selected.Clear();selected.Add(101);
         var newer = requests.Begin("Info", selected);
         if (requests.IsCurrent(initial, "Info", selected) ||
             !requests.IsCurrent(newer, "Info", selected))

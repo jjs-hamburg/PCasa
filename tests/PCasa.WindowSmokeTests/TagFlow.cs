@@ -1994,32 +1994,44 @@ internal static class TagFlow
                 Click(gpsToggle);
                 CheckNormalWidth(target);
 
-                // Direct EXIF fields: copy/paste only the three dates, keep
-                // the draft on refresh, and cancel without writing a file.
+                // The Info editor is now an inline, shared single/batch surface.
+                // Register switches and refreshes retain the same-selection draft.
                 selected.Clear();
                 selected.Add(gpsA);
                 Click(infoModeButton);
-                var bindDates = typeof(MainWindow).GetMethod("UpdateInfoDateEditor",
-                    System.Reflection.BindingFlags.NonPublic |
-                    System.Reflection.BindingFlags.Instance)!;
-                var sourceDate = new ExifDateMetadata.Fields("2023:06:18 13:21:11", null, null);
-                bindDates.Invoke(window, [gpsA, Path.Combine(albumA,"a-00-topaz.jpg"),
-                    "a-00-topaz.jpg", DateTime.UtcNow, sourceDate]);
-                var dateField = (TextBox)window.FindName("InfoDateOriginal")!;
-                var dateActions = (FrameworkElement)window.FindName("InfoDatesActions")!;
-                if (dateField.IsReadOnly || dateActions.Visibility != Visibility.Collapsed)
-                    throw new Exception("EXIF dates are not directly editable.");
-                dateField.Text = "19.06.2023 13:21:11";
-                if (dateActions.Visibility != Visibility.Visible)
-                    throw new Exception("Changed EXIF date did not expose Save/Cancel.");
-                bindDates.Invoke(window, [gpsA, Path.Combine(albumA,"a-00-topaz.jpg"),
-                    "a-00-topaz.jpg", DateTime.UtcNow, sourceDate]);
-                if (dateField.Text != "19.06.2023 13:21:11")
-                    throw new Exception("Info refresh discarded the date draft.");
-                Click((Button)window.FindName("InfoDatesCancel")!);
-                if (dateActions.Visibility != Visibility.Collapsed ||
-                    dateField.Text != ExifDateMetadata.DisplayDate(sourceDate.DateTimeOriginal,UiLanguage.Current.Code))
-                    throw new Exception("EXIF cancel did not restore the original dates.");
+                Until(window,()=>window.FindName("InfoBatchYear") is TextBox year&&year.IsEnabled,
+                    "Inline info editor did not load selected image.");
+                var infoTabs=(TabControl)window.FindName("InfoBatchTabs")!;
+                if(infoTabs.Items.Count!=2||window.FindName("InfoBatchEditorButton") is not null)
+                    throw new Exception("Info editor is not a two-register inline surface.");
+                var yearField=(TextBox)window.FindName("InfoBatchYear")!;
+                var infoText=(TextBlock)window.FindName("SidePanelText")!;
+                var dateApply=(Button)window.FindName("InfoBatchDateApply")!;
+                if(dateApply.IsEnabled)throw new Exception("An empty date draft enabled Apply.");
+                yearField.Text="2023";
+                infoTabs.SelectedIndex=1;
+                if(!infoText.Text.Contains("Name:",StringComparison.Ordinal)||yearField.Text!="2023")
+                    throw new Exception("Register switch hid the image information or discarded the date draft.");
+                infoTabs.SelectedIndex=0;
+                var refreshInfo=typeof(MainWindow).GetMethod("UpdateSidebarContentAsync",
+                    System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Instance)!;
+                var refreshTask=(Task)refreshInfo.Invoke(window,null)!;
+                Until(window,()=>refreshTask.IsCompleted,"Info refresh did not complete.");
+                refreshTask.GetAwaiter().GetResult();
+                if(yearField.Text!="2023")throw new Exception("Info refresh discarded the date draft.");
+                Click((Button)window.FindName("InfoBatchReset")!);
+                if(yearField.Text.Length!=0||dateApply.IsEnabled)
+                    throw new Exception("Reset did not clear the inline date draft.");
+                yearField.Text="2024";
+                selected.Clear();
+                selected.Add(gpsA);
+                foreach(var id in selectionBeforeLayout)selected.Add(id);
+                // Force a real different selection even if the snapshot was singular.
+                if(selected.Count==1)selected.Add(gpsB);
+                typeof(MainWindow).GetMethod("InvalidateInfoBatchSelection",
+                    System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Instance)!.Invoke(window,null);
+                if(dateApply.IsEnabled||yearField.Text.Length!=0)
+                    throw new Exception("Selection change retained an actionable old preview or draft.");
                 selected.Clear();
                 foreach (var id in selectionBeforeLayout) selected.Add(id);
                 Click(gpsToggle);
@@ -2677,18 +2689,17 @@ internal static class TagFlow
             // Image information reads the same catalog tags in its existing
             // SQLite query; no extra EXIF/NAS request is made.
             var infoGetter = typeof(PCasa.App.MainWindow).GetMethod(
-                "ReadImageInfo", System.Reflection.BindingFlags.Instance |
+                "LoadInfoBatchRows", System.Reflection.BindingFlags.Instance |
                     System.Reflection.BindingFlags.NonPublic)
-                ?? throw new Exception("Image info reader missing.");
-            var infoResult = infoGetter.Invoke(window, [editorIds[0], "Info"])
-                ?? throw new Exception("Image info was empty.");
-            var imageInfo = infoResult.GetType().GetProperty("Text")?.GetValue(infoResult)
-                as string ?? throw new Exception("Image info text was empty.");
-            // The result also carries optional GPS coordinates from this
-            // one catalog read; the Info pane must never fetch them twice.
-            if (infoResult.GetType().GetProperty("Latitude") is null ||
-                infoResult.GetType().GetProperty("Longitude") is null)
-                throw new Exception("Image info GPS fields missing.");
+                ?? throw new Exception("Shared image info reader missing.");
+            var infoRows = (Array)(infoGetter.Invoke(window,[new long[]{editorIds[0]},null,CancellationToken.None])
+                ?? throw new Exception("Image info was empty."));
+            var imageInfo = typeof(MainWindow).GetMethod("FormatInfoBatchSummary",
+                System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Instance)!
+                .Invoke(window,[infoRows]) as string ?? throw new Exception("Image info text was empty.");
+            var rowType=infoRows.GetType().GetElementType()!;
+            if (rowType.GetProperty("Latitude") is null||rowType.GetProperty("Longitude") is null)
+                throw new Exception("Shared image info GPS fields missing.");
             if (!imageInfo.Contains("Tags:", StringComparison.Ordinal) ||
                 !imageInfo.Contains(editableTag, StringComparison.Ordinal))
                 throw new Exception("Image information does not include stored tags.");

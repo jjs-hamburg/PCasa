@@ -1,30 +1,27 @@
 namespace PCasa.App.Services;
 
 /// <summary>
-/// One authority for deciding whether an asynchronous Info/GPS read may
-/// update the sidebar. Success and failure use the same request identity.
+/// One authority for deciding whether asynchronous Info results may update
+/// the sidebar. A request snapshots the complete selection, not just its
+/// single-photo projection. Success and failure use the same identity.
 /// </summary>
 public sealed class SidebarInfoRequestGate
 {
-    public readonly record struct Request(int Revision, string Mode, long? ImageId);
-
+    public readonly record struct Request(int Revision,string Mode,long[] ImageIds);
     private int _revision;
 
-    public Request Begin(string mode, IReadOnlyCollection<long> selectedImageIds)
+    public Request Begin(string mode,IReadOnlyCollection<long> selectedImageIds)
     {
         ArgumentNullException.ThrowIfNull(selectedImageIds);
-        var imageId = selectedImageIds.Count == 1
-            ? selectedImageIds.First() : (long?)null;
-        return new Request(++_revision, mode, imageId);
+        return new Request(++_revision,mode,selectedImageIds.ToArray());
     }
 
-    public void Invalidate() => ++_revision;
+    public void Invalidate()=>++_revision;
 
-    public bool IsCurrent(Request request, string? mode,
-        IReadOnlyCollection<long> selectedImageIds)
-        => request.Revision == _revision &&
-           string.Equals(request.Mode, mode, StringComparison.Ordinal) &&
-           request.ImageId is long imageId &&
-           selectedImageIds.Count == 1 &&
-           selectedImageIds.Contains(imageId);
+    public static bool Matches(IReadOnlyCollection<long> expected,IReadOnlyCollection<long> current)
+        =>expected.Count==current.Count&&expected.All(current.Contains);
+
+    public bool IsCurrent(Request request,string? mode,IReadOnlyCollection<long> selectedImageIds)
+        =>request.Revision==_revision&&string.Equals(request.Mode,mode,StringComparison.Ordinal)&&
+          request.ImageIds is {Length:>0}&&Matches(request.ImageIds,selectedImageIds);
 }

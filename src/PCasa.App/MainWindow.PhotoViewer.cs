@@ -1566,6 +1566,10 @@ public partial class MainWindow
     {
         if (!_viewerOpen || e.Handled)
             return;
+        // Inline information tools (including tab, checkbox, calendar and
+        // preview focus) own their keys; Space must not toggle favorites,
+        // and Delete/arrow keys must not act on the viewed original.
+        if(!fullscreen&&InfoBatchSidebarHost.IsKeyboardFocusWithin)return;
         // Text controls own all caret movement, editing and shortcuts.
         if (Keyboard.FocusedElement is DependencyObject focused &&
             (FindAncestor<System.Windows.Controls.Primitives.TextBoxBase>(focused) is not null ||

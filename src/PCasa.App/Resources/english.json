@@ -1472,5 +1472,11 @@
   "Zeichenbereich außerhalb des Namens.": "Character range outside filename.",
   "Ungültige Zahl.": "Invalid number.",
   "Umbenennung nicht vollständig bestätigt.": "Rename not fully confirmed.",
-  "Stapelauftrag wurde nicht vollständig abgeschlossen.": "Batch job did not complete successfully."
+  "Stapelauftrag wurde nicht vollständig abgeschlossen.": "Batch job did not complete successfully.",
+  "EXIF-Datumsfelder einzeln setzen": "Set EXIF date fields individually",
+  "Leere Felder bleiben unverändert.": "Empty fields remain unchanged.",
+  "Verschiebungen mit Vorzeichen eingeben.": "Enter signed offsets.",
+  "Enthält der Dateiname keine Uhrzeit, bleibt sie erhalten.": "If the filename has no time, the existing time is retained.",
+  "Nur ausgewählte EXIF-Felder werden ersetzt. Leere ausgewählte Felder werden gelöscht.": "Only selected EXIF fields are replaced. Empty selected fields are cleared.",
+  "Rückgängig": "Undo"
 }

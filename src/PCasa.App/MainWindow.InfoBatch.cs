@@ -15,49 +15,65 @@ public partial class MainWindow
 {
     private sealed record InfoBatchRow(long Id,string Path,long Size,int Width,int Height,
         DateTime WriteUtc,DateTime? CreatedUtc,ExifDateMetadata.Fields Dates,bool HasExif,
-        string? Capture,string Camera,string? ExifJson);
+        string? Capture,string Camera,string CameraMake,string? Keywords,double? Latitude,double? Longitude);
     private sealed record InfoBatchItem(long ImageId,string Path,string? Destination=null,
         ExplicitExifDateRecipe? Date=null,string? OriginalHash=null,string? IntermediatePath=null,bool StageDone=false);
     private sealed record InfoBatchRecipe(long[] ImageIds,InfoBatchItem[] Items,string? UndoOf=null);
-    private sealed record InfoBatchPreview(string File,string Result,string Status,InfoBatchItem? Item);
+    private sealed record InfoBatchPreview(string File,string Result,string Status,InfoBatchItem? Item)
+    {
+        public string Detail=>string.IsNullOrEmpty(Status)?Result:
+            string.IsNullOrEmpty(Result)?Status:Result+" · "+Status;
+    }
     private sealed record DateBatchOptions(int Mode,int?[] Parts,bool Capture,bool Digitalized,
-        bool ExifModified,bool Created,bool Modified);
+        bool ExifModified,bool Created,bool Modified,ExifDateMetadata.Fields? Exact=null);
     private sealed record RenameBatchOptions(string Pattern,string Prefix,string Suffix,string Search,
         string Replace,bool Regex,int RemoveAt,int RemoveCount,int Case,int Start,int Digits,bool Pair);
-    private bool _infoBatchWindowOpen;
     private const string InfoBatchRecipeType="info-batch-edit-v1";
 
     // Read the same revision-qualified local catalog as the compact sidebar.
     // Selected IDs are captured once, even when search inversion selected
     // hidden originals. No arbitrary replacement or second selection model.
-    private InfoBatchRow[] LoadInfoBatchRows(long[] ids,string[]? paths=null)
+    private InfoBatchRow[] LoadInfoBatchRows(long[] ids,string[]? paths=null,CancellationToken token=default)
     {
         using var db=_database.OpenConnection();
         var result=new List<InfoBatchRow>();
         var chunks=paths is null?ids.Select(id=>id.ToString(CultureInfo.InvariantCulture)).Chunk(400):
             paths.Distinct(StringComparer.OrdinalIgnoreCase).Chunk(400);
+        bool details=paths is null&&ids.Length==1;
         foreach(var chunk in chunks)
         {
+            token.ThrowIfCancellationRequested();
             using var cmd=db.CreateCommand();
             cmd.CommandText="""
                 SELECT i.id,i.local_path,i.file_size,i.width,i.height,i.modified_utc_ticks,
-                       i.created_utc_ticks,x.exif_json,x.date_time_original,x.camera_model
+                       i.created_utc_ticks,x.exif_json,x.date_time_original,x.camera_model,
+                       x.camera_make,x.gps_latitude,x.gps_longitude,
+                """+(details?"t.keywords":"NULL")+"""
+                
                 FROM images i LEFT JOIN image_exif x ON x.image_id=i.id
                   AND x.source_modified_utc_ticks=i.modified_utc_ticks AND x.source_file_size=i.file_size
-                WHERE
-                """+(paths is null?" i.id":" i.local_path COLLATE NOCASE")+" IN ("+
+                """+(details?" LEFT JOIN image_tags t ON t.image_id=i.id ":"")+" WHERE "+(paths is null?" i.id":" i.local_path COLLATE NOCASE")+" IN ("+
                 string.Join(",",chunk.Select((_,i)=>"$v"+i))+");";
             for(int i=0;i<chunk.Length;i++)cmd.Parameters.AddWithValue("$v"+i,
                 paths is null?(object)long.Parse(chunk[i],CultureInfo.InvariantCulture):chunk[i]);
             using var rows=cmd.ExecuteReader();
             while(rows.Read())
             {
+                token.ThrowIfCancellationRequested();
                 string? exif=rows.IsDBNull(7)?null:rows.GetString(7);
+                ExifDateMetadata.Fields dates=new(null,null,null);
+                if(exif is not null)
+                {
+                    try{dates=ExifDateMetadata.FieldsFromJson(exif);}
+                    catch(JsonException ex){PCasaDiagnostics.Write("Sidebar.ExifDates",ex);exif=null;}
+                }
                 result.Add(new InfoBatchRow(rows.GetInt64(0),rows.GetString(1),rows.GetInt64(2),
                     rows.IsDBNull(3)?0:rows.GetInt32(3),rows.IsDBNull(4)?0:rows.GetInt32(4),new DateTime(rows.GetInt64(5),DateTimeKind.Utc),
                     rows.IsDBNull(6)?null:new DateTime(rows.GetInt64(6),DateTimeKind.Utc),
-                    exif is null?new(null,null,null):ExifDateMetadata.FieldsFromJson(exif),exif is not null,
-                    rows.IsDBNull(8)?null:rows.GetString(8),rows.IsDBNull(9)?"":rows.GetString(9),exif));
+                    dates,exif is not null,
+                    rows.IsDBNull(8)?null:rows.GetString(8),rows.IsDBNull(9)?"":rows.GetString(9),
+                    rows.IsDBNull(10)?"":rows.GetString(10),rows.IsDBNull(13)?null:rows.GetString(13),
+                    rows.IsDBNull(11)?null:rows.GetDouble(11),rows.IsDBNull(12)?null:rows.GetDouble(12)));
             }
         }
         if(paths is not null)return result.ToArray();
@@ -112,8 +128,9 @@ public partial class MainWindow
             {
                 bool editExif=options.Capture||options.Digitalized||options.ExifModified;
                 if(!editExif&&!options.Created&&!options.Modified)throw new FormatException("Keine Datumsfelder ausgewählt.");
-                if(options.Mode!=2&&!options.Parts.Any(v=>v.HasValue))
+                if(options.Mode<2&&!options.Parts.Any(v=>v.HasValue))
                     throw new FormatException("Keine Datumskomponenten eingegeben.");
+                if(options.Mode==3&&options.Exact is null)throw new FormatException("Ungültiges Datum.");
                 if(editExif&&(!CanManuallyEditExifDates(row.Path)||!row.HasExif))
                     throw new FormatException("EXIF-Datumsbearbeitung für diese Datei nicht unterstützt.");
                 var created=row.CreatedUtc??throw new FormatException("Erstellungsdatum fehlt im Katalog.");
@@ -128,10 +145,10 @@ public partial class MainWindow
                     if(recognized.Time is null&&before is null)throw new FormatException("Der Dateiname enthält nur ein Datum. Bitte die Uhrzeit ergänzen.");
                     return recognized.Date.ToDateTime(recognized.Time??TimeOnly.FromDateTime(before!.Value));
                 }
-                string? Exif(string? before,bool selected)=>!selected?before:
-                    Apply(before is null?null:ParseBatchDate(before)).ToString("yyyy:MM:dd HH:mm:ss",CultureInfo.InvariantCulture);
-                var after=new ExifDateMetadata.Fields(Exif(old.DateTimeOriginal,options.Capture),
-                    Exif(old.CreateDate,options.Digitalized),Exif(old.ModifyDate,options.ExifModified));
+                string? Exif(string? before,bool selected,string? exact)=>!selected?before:
+                    options.Mode==3?exact:Apply(before is null?null:ParseBatchDate(before)).ToString("yyyy:MM:dd HH:mm:ss",CultureInfo.InvariantCulture);
+                var after=new ExifDateMetadata.Fields(Exif(old.DateTimeOriginal,options.Capture,options.Exact?.DateTimeOriginal),
+                    Exif(old.CreateDate,options.Digitalized,options.Exact?.CreateDate),Exif(old.ModifyDate,options.ExifModified,options.Exact?.ModifyDate));
                 var newCreated=options.Created?LocalStampToUtc(Apply(created.ToLocalTime())):created;
                 var newWrite=options.Modified?LocalStampToUtc(Apply(row.WriteUtc.ToLocalTime())):row.WriteUtc;
                 var values=new List<string>();
@@ -155,13 +172,13 @@ public partial class MainWindow
         Path.GetExtension(path).Equals(".jpg",StringComparison.OrdinalIgnoreCase)||
         Path.GetExtension(path).Equals(".jpeg",StringComparison.OrdinalIgnoreCase);
 
-    private InfoBatchRow[] AddInfoRenamePairs(InfoBatchRow[] source)
+    private InfoBatchRow[] AddInfoRenamePairs(InfoBatchRow[] source,CancellationToken token)
     {
         var extensions=CatalogMediaFormats.KnownExtensions.Where(ext=>PairImage("x"+ext)).ToArray();
         var possible=source.Where(row=>PairImage(row.Path)).SelectMany(row=>extensions.Select(ext=>
             Path.Combine(Path.GetDirectoryName(row.Path)!,Path.GetFileNameWithoutExtension(row.Path)+ext))).ToArray();
         if(possible.Length==0)return source;
-        var counterparts=LoadInfoBatchRows([],possible);
+        var counterparts=LoadInfoBatchRows([],possible,token);
         return source.Concat(counterparts).DistinctBy(row=>row.Id).ToArray();
     }
 
@@ -175,7 +192,7 @@ public partial class MainWindow
 
     private InfoBatchPreview[] PlanInfoRename(InfoBatchRow[] source,RenameBatchOptions options,CancellationToken token)
     {
-        var rows=options.Pair?AddInfoRenamePairs(source):source;
+        var rows=options.Pair?AddInfoRenamePairs(source,token):source;
         var list=new List<InfoBatchPreview>(rows.Length);
         var names=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
         int sequence=options.Start;
@@ -292,11 +309,26 @@ public partial class MainWindow
         BeginVisibleManualOperation(key,UiLanguage.T("Stapelbearbeitung"),recipe.Items.Length);
         try
         {
-            var task=await _scheduler.AdmitDurableRecipeAsync(key,InfoBatchRecipeType,
-                JsonSerializer.Serialize(recipe),SchedulerPriority.ManualAction);
+            Task task;
+            _infoDateAdmissionPending=true;
+            try
+            {
+                task=await _scheduler.AdmitDurableRecipeAsync(key,InfoBatchRecipeType,
+                    JsonSerializer.Serialize(recipe),SchedulerPriority.ManualAction);
+            }
+            finally
+            {
+                _infoDateAdmissionPending=false;
+                if(_closeAfterInfoDateAdmission)
+                {
+                    _closeAfterInfoDateAdmission=false;
+                    Dispatcher.BeginInvoke(new Action(Close));
+                }
+            }
             await task;
             if(await Task.Run(()=>DurablePackageJournal.OpenExisting(_database).CompletedPayload(key)) is null)
                 throw new IOException("Stapelauftrag wurde nicht vollständig abgeschlossen.");
+            if(_shutdownStarted||Dispatcher.HasShutdownStarted)return key;
             foreach(var item in recipe.Items)_viewerOriginalCache.Remove(item.ImageId);
             if(_viewerOpen&&_viewerImageInfo is { } viewer&&recipe.Items.FirstOrDefault(item=>item.ImageId==viewer.Id)?.Destination is string target)
             {
@@ -304,7 +336,6 @@ public partial class MainWindow
                 UpdateViewerSequenceTitle();
             }
             await RefreshBrowseGalleryAsync(forceIndexReload:true,warmViewport:false);
-            await UpdateSidebarContentAsync();
             _=RefreshRestoreBadgesAsync();
             return key;
         }
@@ -343,237 +374,533 @@ public partial class MainWindow
         return new(recipe.ImageIds,items,key);
     }
 
-    private async void InfoBatchEditor_Click(object sender,RoutedEventArgs e)
+    private readonly SidebarInfoRequestGate _sidebarInfoRequests=new();
+    private long[] _infoSidebarIds=[];
+    private CancellationTokenSource? _infoSidebarLoad;
+    private Action<bool>? _invalidateInfoBatchView;
+    private Action<InfoBatchRow[]>? _bindInfoBatchView;
+    private bool _infoSidebarDirty,_infoSidebarBusy;
+
+    private bool InfoSelectionMatches(long[] ids)=>
+        _sidebarMode=="Info"&&SidebarInfoRequestGate.Matches(ids,_selectedImageIds);
+
+    // Invalidate immediately on selection change, before the gallery's
+    // debounced catalog read. An old Apply button can never target new IDs.
+    private void InvalidateInfoBatchSelection()
     {
-        if(_infoBatchWindowOpen||_selectedImageIds.Count==0||RejectFaceFileOperation("InfoBatch"))return;
-        if(_infoDatesEditing)
-        {
-            PcasaDialog.Show(this,UiLanguage.T("Bitte die laufende Bildbearbeitung zuerst speichern oder abbrechen."),
-                UiLanguage.T("Bildinformationen"),MessageBoxButton.OK,MessageBoxImage.Information);
-            return;
-        }
-        _infoBatchWindowOpen=true;
-        var chosen=_selectedImageIds.ToHashSet();
-        var ids=_displayedBrowseIndex.Where(entry=>chosen.Remove(entry.ImageId)).Select(entry=>entry.ImageId)
-            .Concat(chosen.OrderBy(id=>id)).ToArray();
-        try
-        {
-            var rows=await Task.Run(()=>LoadInfoBatchRows(ids));
-            if(rows.Length!=ids.Length)throw new IOException("Bild ist nicht mehr im Katalog.");
-            if(!_shutdownStarted)ShowInfoBatchEditor(ids,rows);
-        }
-        catch(Exception ex){if(!_shutdownStarted)ShowFileActionError(ex);}
-        finally{_infoBatchWindowOpen=false;}
+        if(_sidebarMode!="Info"||InfoSelectionMatches(_infoSidebarIds))return;
+        ClearInfoBatchSidebar();
+        SidePanelText.Text=_selectedImageIds.Count==0?UiLanguage.T("Ein Bild auswählen."):
+            UiLanguage.T("Bildinformationen laden …");
     }
 
-    private void ShowInfoBatchEditor(long[] ids,InfoBatchRow[] initial)
+    private void ClearInfoBatchSidebar()
     {
-        var rows=initial;
-        var window=new Window{Owner=this,Title=UiLanguage.T("Bildinformationen und Stapelbearbeitung"),
-            Width=Math.Min(1180,SystemParameters.WorkArea.Width),Height=Math.Min(860,SystemParameters.WorkArea.Height),ShowInTaskbar=false,
-            WindowStartupLocation=WindowStartupLocation.CenterOwner};
-        window.SetResourceReference(Window.BackgroundProperty,"PcasaPanelBrush");
-        window.SetResourceReference(Window.ForegroundProperty,"PcasaTextBrush");
-        var root=new DockPanel{Margin=new Thickness(16)};
-        window.Content=root;
-        var footer=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right};
+        _sidebarInfoRequests.Invalidate();
+        _infoSidebarLoad?.Cancel();
+        _infoSidebarLoad=null;
+        _infoSidebarIds=[];
+        _invalidateInfoBatchView?.Invoke(true);
+        _infoCopyGpsCoordinates=null;
+        if(InfoCopyGpsButton is not null)InfoCopyGpsButton.Visibility=Visibility.Collapsed;
+        if(InfoBatchSidebarHost is not null)InfoBatchSidebarHost.Visibility=Visibility.Collapsed;
+    }
+
+    private async Task RefreshInfoBatchSidebarAsync()
+    {
+        if(_shutdownStarted||_sidebarMode!="Info")return;
+        if(_selectedImageIds.Count==0)
+        {
+            ClearInfoBatchSidebar();
+            SidePanelText.Text=UiLanguage.T("Ein Bild auswählen.");
+            return;
+        }
+        if(_bindInfoBatchView is null)CreateInfoBatchSidebar();
+        bool changed=!InfoSelectionMatches(_infoSidebarIds);
+        if(changed)
+        {
+            if(_selectedImageIds.Count==1)_infoSidebarIds=_selectedImageIds.ToArray();
+            else
+            {
+                var chosen=_selectedImageIds.ToHashSet();
+                var ordered=new List<long>(chosen.Count);
+                foreach(var entry in _displayedBrowseIndex)
+                {
+                    if(chosen.Remove(entry.ImageId))ordered.Add(entry.ImageId);
+                    if(chosen.Count==0)break;
+                }
+                ordered.AddRange(chosen.OrderBy(id=>id));
+                _infoSidebarIds=ordered.ToArray();
+            }
+            SidePanelText.Text=UiLanguage.T("Bildinformationen laden …");
+            _infoCopyGpsCoordinates=null;InfoCopyGpsButton.Visibility=Visibility.Collapsed;
+        }
+        var ids=_infoSidebarIds;
+        var request=_sidebarInfoRequests.Begin("Info",ids);
+        _invalidateInfoBatchView?.Invoke(changed);
+        InfoBatchSidebarHost.Visibility=Visibility.Visible;
+        _infoSidebarLoad?.Cancel();
+        var cancellation=new CancellationTokenSource();
+        _infoSidebarLoad=cancellation;
+        try
+        {
+            var snapshot=await _galleryCatalogReader.ReadAsync(token=>
+            {
+                var loaded=LoadInfoBatchRows(ids,token:token);
+                if(loaded.Length!=ids.Length)throw new IOException("Bild ist nicht mehr im Katalog.");
+                token.ThrowIfCancellationRequested();
+                return (Rows:loaded,Summary:FormatInfoBatchSummary(loaded));
+            },cancellationToken:cancellation.Token);
+            if(cancellation.IsCancellationRequested||!_sidebarInfoRequests.IsCurrent(request,_sidebarMode,_selectedImageIds)||_shutdownStarted)return;
+            var rows=snapshot.Rows;
+            SidePanelText.Text=snapshot.Summary;
+            _infoCopyGpsCoordinates=rows.Length==1?InfoRowGps(rows[0]):null;
+            InfoCopyGpsButton.Visibility=_infoCopyGpsCoordinates.HasValue?Visibility.Visible:Visibility.Collapsed;
+            _bindInfoBatchView?.Invoke(rows);
+        }
+        catch(OperationCanceledException){}
+        catch(Exception ex)
+        {
+            PCasaDiagnostics.Write("Sidebar.ReadInfo",ex);
+            if(!cancellation.IsCancellationRequested&&_sidebarInfoRequests.IsCurrent(request,_sidebarMode,_selectedImageIds)&&!_shutdownStarted)
+            {
+                SidePanelText.Text=UiLanguage.T("Informationen konnten nicht gelesen werden.");
+                _infoCopyGpsCoordinates=null;InfoCopyGpsButton.Visibility=Visibility.Collapsed;
+            }
+        }
+        finally
+        {
+            if(ReferenceEquals(_infoSidebarLoad,cancellation))_infoSidebarLoad=null;
+            cancellation.Dispose();
+        }
+    }
+
+    private static (double Lat,double Lon)? InfoRowGps(InfoBatchRow row)
+        =>row.Latitude is double lat&&row.Longitude is double lon&&
+           double.IsFinite(lat)&&double.IsFinite(lon)&&lat is >=-90 and <=90&&lon is >=-180 and <=180?
+           (lat,lon):null;
+
+    private string FormatInfoBatchSummary(InfoBatchRow[] rows)
+    {
+        if(rows.Length==1)
+        {
+            var r=rows[0];var gps=InfoRowGps(r);
+            var camera=string.Join(" ",new[]{r.CameraMake,r.Camera}.Where(v=>!string.IsNullOrWhiteSpace(v)));
+            var tags=string.IsNullOrWhiteSpace(r.Keywords)?"–":"\n  • "+string.Join("\n  • ",
+                r.Keywords.Split(['\r','\n'],StringSplitOptions.RemoveEmptyEntries|StringSplitOptions.TrimEntries));
+            string Date(string? value)=>string.IsNullOrEmpty(value)?"–":ExifDateMetadata.DisplayDate(value,UiLanguage.Current.Code);
+            return $"Name: {Path.GetFileName(r.Path)}\nOrdner: {Path.GetDirectoryName(r.Path)}"+
+                $"\nGröße: {r.Size/1048576d:N2} MB\nAbmessungen: {r.Width} × {r.Height}"+
+                $"\nKamera: {(camera.Length==0?"–":camera)}\nGPS: {(gps is { } g?FormatGpsCoordinates(g.Lat,g.Lon):"–")}"+
+                $"\nTags: {tags}\n{UiLanguage.T("Aufnahmedatum")}: {Date(FilenameCaptureDateWriter.IsMp4(r.Path)?r.Capture:r.Dates.DateTimeOriginal??r.Capture)}"+
+                $"\n{UiLanguage.T("Digitalisierungsdatum")}: {Date(r.Dates.CreateDate)}"+
+                $"\n{UiLanguage.T("EXIF-Änderungsdatum")}: {Date(r.Dates.ModifyDate)}"+
+                $"\n{UiLanguage.T("Erstellungsdatum")}: {r.CreatedUtc?.ToLocalTime().ToString("g")??"–"}"+
+                $"\n{UiLanguage.T("Änderungsdatum")}: {r.WriteUtc.ToLocalTime():g}";
+        }
+        var formats=string.Join(", ",rows.Select(r=>Path.GetExtension(r.Path).ToUpperInvariant()).Distinct().Take(8));
+        var dimensions=string.Join(", ",rows.Select(r=>$"{r.Width} × {r.Height}").Distinct().Take(4));
+        var cameras=string.Join(", ",rows.Select(r=>r.Camera).Where(v=>v.Length>0).Distinct().Take(4));
+        return UiLanguage.Format("{0:N0} Bilder ausgewählt",rows.Length)+" · "+formats+" · "+
+            (rows.Sum(r=>(double)r.Size)/1048576).ToString("N1")+" MB"+Environment.NewLine+dimensions+
+            (cameras.Length==0?"":Environment.NewLine+cameras);
+    }
+
+    private void CreateInfoBatchSidebar()
+    {
+        var root=new DockPanel{LastChildFill=true};
+        InfoBatchSidebarHost.Content=root;
+        var footer=new UniformGrid{Columns=2,Margin=new Thickness(0,4,0,0)};
         DockPanel.SetDock(footer,Dock.Bottom);root.Children.Add(footer);
         Button ButtonFor(string label,Panel parent)
         {
-            var b=new Button{Content=UiLanguage.T(label),Padding=new Thickness(12,5,12,5),Margin=new Thickness(4)};
+            var b=new Button{Padding=new Thickness(5,3,5,3),Margin=new Thickness(2)};
+            b.SetBinding(ContentControl.ContentProperty,UiLanguage.BindingFor(label));
             parent.Children.Add(b);return b;
         }
-        var undo=ButtonFor("Letzten Stapel rückgängig machen",footer);
-        var close=ButtonFor("Schließen",footer);close.Click+=(_,_)=>window.Close();
-        var scroll=new ScrollViewer{VerticalScrollBarVisibility=ScrollBarVisibility.Auto};
-        root.Children.Add(scroll);
-        var grid=new Grid();grid.ColumnDefinitions.Add(new ColumnDefinition());grid.ColumnDefinitions.Add(new ColumnDefinition());
-        scroll.Content=grid;
-        var left=new StackPanel{Margin=new Thickness(0,0,8,0)};
-        var right=new StackPanel{Margin=new Thickness(8,0,0,0)};
-        grid.Children.Add(left);grid.Children.Add(right);Grid.SetColumn(right,1);
-        StackPanel Card(Panel parent,string title)
+        var undo=ButtonFor("Rückgängig",footer);undo.IsEnabled=false;
+        var reset=ButtonFor("Zurücksetzen",footer);
+        var tabs=new TabControl{Padding=new Thickness(0),BorderThickness=new Thickness(0)};
+        tabs.SetResourceReference(Control.BackgroundProperty,"PcasaPanelBrush");
+        tabs.SetResourceReference(Control.ForegroundProperty,"PcasaTextBrush");
+        root.Children.Add(tabs);
+        void Register(FrameworkElement element,string name)
         {
-            var border=new Border{CornerRadius=new CornerRadius(8),Padding=new Thickness(12),Margin=new Thickness(0,0,0,8)};
-            border.SetResourceReference(Border.BackgroundProperty,"PcasaPanelAltBrush");
-            parent.Children.Add(border);
-            var panel=new StackPanel();border.Child=panel;
-            panel.Children.Add(new TextBlock{Text=UiLanguage.T(title),FontSize=17,FontWeight=FontWeights.SemiBold,Margin=new Thickness(0,0,0,8)});
-            return panel;
+            element.Name=name;
+            RegisterName(name,element);
+        }
+        Register(tabs,"InfoBatchTabs");
+        StackPanel Tab(string header)
+        {
+            var panel=new StackPanel{Margin=new Thickness(2,5,2,2)};
+            var tab=new TabItem{HorizontalContentAlignment=HorizontalAlignment.Stretch,
+                VerticalContentAlignment=VerticalAlignment.Stretch,Content=new ScrollViewer{
+                Content=panel,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled}};
+            tab.SetBinding(HeaderedContentControl.HeaderProperty,UiLanguage.BindingFor(header));
+            tab.SetResourceReference(Control.ForegroundProperty,"PcasaTextBrush");
+            tab.SetResourceReference(Control.BackgroundProperty,"PcasaPanelAltBrush");
+            tabs.Items.Add(tab);return panel;
         }
         TextBlock Line(Panel parent,string label)
         {
-            var t=new TextBlock{Text=UiLanguage.T(label),TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,3,0,3)};
+            var t=new TextBlock{TextWrapping=TextWrapping.Wrap,FontSize=12,Margin=new Thickness(0,2,0,2)};
+            if(label.Length>0)t.SetBinding(TextBlock.TextProperty,UiLanguage.BindingFor(label));
             parent.Children.Add(t);return t;
         }
         TextBox Entry(Panel parent,string label,string value="")
         {
-            Line(parent,label);var t=new TextBox{Text=value,Margin=new Thickness(0,0,0,4),MinHeight=25};
+            Line(parent,label);
+            var t=new TextBox{Text=value,Margin=new Thickness(0,0,0,3),MinHeight=23,FontSize=12};
             parent.Children.Add(t);return t;
+        }
+        (StackPanel Left,StackPanel Right) Two(Panel parent)
+        {
+            var g=new UniformGrid{Columns=2};parent.Children.Add(g);
+            var left=new StackPanel{Margin=new Thickness(0,0,4,0)};var right=new StackPanel();
+            g.Children.Add(left);g.Children.Add(right);return(left,right);
         }
         CheckBox Check(Panel parent,string label,bool value=false)
         {
-            var c=new CheckBox{Content=UiLanguage.T(label),IsChecked=value,Margin=new Thickness(0,3,0,3)};
+            var text=new TextBlock{TextWrapping=TextWrapping.Wrap};
+            text.SetBinding(TextBlock.TextProperty,UiLanguage.BindingFor(label));
+            var c=new CheckBox{Content=text,IsChecked=value,FontSize=12,Margin=new Thickness(0,2,0,2)};
             parent.Children.Add(c);return c;
         }
         ComboBox Choices(Panel parent,params string[] labels)
         {
-            var c=new ComboBox{ItemsSource=labels.Select(UiLanguage.T).ToArray(),SelectedIndex=0,Margin=new Thickness(0,3,0,5)};
-            parent.Children.Add(c);return c;
+            var c=new ComboBox{Margin=new Thickness(0,2,0,4)};
+            foreach(var label in labels)
+            {
+                var item=new ComboBoxItem();item.SetBinding(ContentControl.ContentProperty,UiLanguage.BindingFor(label));c.Items.Add(item);
+            }
+            c.SelectedIndex=0;parent.Children.Add(c);return c;
         }
         DataGrid Preview(Panel parent)
         {
-            var table=new DataGrid{IsReadOnly=true,AutoGenerateColumns=false,CanUserAddRows=false,
-                CanUserDeleteRows=false,EnableRowVirtualization=true,Height=185,Margin=new Thickness(0,6,0,4)};
-            foreach(var (label,property,width) in new[]{("Dateiname","File",1.0),("Vorschau","Result",1.5),("Status","Status",1.0)})
+            var table=new DataGrid{IsReadOnly=true,AutoGenerateColumns=false,CanUserAddRows=false,CanUserDeleteRows=false,
+                EnableRowVirtualization=true,Height=138,Visibility=Visibility.Collapsed,Margin=new Thickness(0,4,0,2)};
+            var wrap=new Style(typeof(TextBlock));
+            wrap.Setters.Add(new Setter(TextBlock.TextWrappingProperty,TextWrapping.Wrap));
+            wrap.Setters.Add(new Setter(TextBlock.MarginProperty,new Thickness(2)));
+            foreach(var (label,property,width) in new[]{("Dateiname","File",1.0),("Vorschau","Detail",1.5)})
                 table.Columns.Add(new DataGridTextColumn{Header=UiLanguage.T(label),Binding=new System.Windows.Data.Binding(property),
-                    Width=new DataGridLength(width,DataGridLengthUnitType.Star)});
+                    ElementStyle=wrap,Width=new DataGridLength(width,DataGridLengthUnitType.Star)});
             parent.Children.Add(table);return table;
         }
-        var information=Card(left,"Bildinformationen");
-        var summary=Line(information,"");
-        void Summarize()
-        {
-            var formats=string.Join(", ",rows.Select(r=>Path.GetExtension(r.Path).ToUpperInvariant()).Distinct().Take(8));
-            var dimensions=string.Join(", ",rows.Select(r=>$"{r.Width} × {r.Height}").Distinct().Take(4));
-            var cameras=string.Join(", ",rows.Select(r=>r.Camera).Where(v=>v.Length>0).Distinct().Take(4));
-            summary.Text=UiLanguage.Format("{0:N0} Bilder ausgewählt",rows.Length)+" · "+formats+" · "+
-                (rows.Sum(r=>(double)r.Size)/1048576).ToString("N1")+" MB"+Environment.NewLine+dimensions+
-                (cameras.Length==0?"":Environment.NewLine+cameras);
-        }
-        Summarize();
-        var dates=Card(left,"Datum und Uhrzeit");
-        var mode=Choices(dates,"Datum/Uhrzeit setzen","Datum/Uhrzeit verschieben","Datum aus Dateinamen");
-        Line(dates,"Leere Felder bleiben unverändert. Verschiebungen mit Vorzeichen eingeben.");
-        var partsPanel=new UniformGrid{Columns=6};dates.Children.Add(partsPanel);
+        var dates=Tab("Datum");
+        var mode=Choices(dates,"Datum/Uhrzeit setzen","Datum/Uhrzeit verschieben","Datum aus Dateinamen","EXIF-Datumsfelder einzeln setzen");
+        Register(mode,"InfoBatchDateMode");
+        var partsPanel=new UniformGrid{Columns=3};dates.Children.Add(partsPanel);
         var parts=new[]{"Tag","Monat","Jahr","Stunde","Minute","Sekunde"}.Select(label=>
-        {var p=new StackPanel{Margin=new Thickness(1)};partsPanel.Children.Add(p);return Entry(p,label);}).ToArray();
-        var calendar=new DatePicker{Margin=new Thickness(0,3,0,4)};dates.Children.Add(calendar);
-        calendar.SelectedDateChanged+=(_,_)=>{if(calendar.SelectedDate is DateTime d)
-        {parts[0].Text=d.Day.ToString();parts[1].Text=d.Month.ToString();parts[2].Text=d.Year.ToString();}};
-        var capture=Check(dates,"Aufnahmedatum",true);
-        var digit=Check(dates,"Digitalisierungsdatum");
-        var exifModified=Check(dates,"EXIF-Änderungsdatum");
-        var created=Check(dates,"Erstellungsdatum");
-        var modified=Check(dates,"Änderungsdatum");
+        {var box=new StackPanel{Margin=new Thickness(1)};partsPanel.Children.Add(box);return Entry(box,label);}).ToArray();
+        Register(parts[2],"InfoBatchYear");
+        var calendar=new DatePicker{Margin=new Thickness(0,2,0,3)};dates.Children.Add(calendar);
+        var hint=Line(dates,"Leere Felder bleiben unverändert.");
+        var checks=new UniformGrid{Columns=2};dates.Children.Add(checks);
+        var capture=Check(checks,"Aufnahmedatum",true);
+        var digit=Check(checks,"Digitalisierungsdatum");
+        var exifModified=Check(checks,"EXIF-Änderungsdatum");
+        var created=Check(checks,"Erstellungsdatum");
+        var modified=Check(checks,"Änderungsdatum");
+        var exactPanel=new StackPanel{Visibility=Visibility.Collapsed};dates.Children.Add(exactPanel);
+        var exactOriginal=Entry(exactPanel,"Aufnahmedatum");
+        var exactCreated=Entry(exactPanel,"Digitalisierungsdatum");
+        var exactModified=Entry(exactPanel,"EXIF-Änderungsdatum");
+        Register(exactOriginal,"InfoBatchExactOriginal");
+        foreach(var field in new[]{exactOriginal,exactCreated,exactModified})
+            field.SetBinding(FrameworkElement.ToolTipProperty,UiLanguage.BindingFor("Datum und Uhrzeit: TT.MM.JJJJ HH:MM:SS"));
+        var clipboard=new UniformGrid{Columns=2};dates.Children.Add(clipboard);
+        var copy=ButtonFor("Kopieren",clipboard);var paste=ButtonFor("Einfügen",clipboard);
+        var videoFromName=ButtonFor("Aus Dateinamen übernehmen",dates);
+        videoFromName.Visibility=Visibility.Collapsed;
         var dateTable=Preview(dates);var dateStatus=Line(dates,"");
-        var dateApply=ButtonFor("Datum übernehmen",dates);
-        var rename=Card(right,"Dateinamen bearbeiten");
-        var pattern=Entry(rename,"Namensmuster","{Originalname}");
+        var dateApply=ButtonFor("Datum übernehmen",dates);Register(dateApply,"InfoBatchDateApply");
+        var rename=Tab("Dateinamen");
+        var pattern=Entry(rename,"Namensmuster","{Originalname}");Register(pattern,"InfoBatchNamePattern");
         var tokens=new WrapPanel();rename.Children.Add(tokens);
         foreach(var name in new[]{"Originalname","Datum","Uhrzeit","Nummer","Ordner","Kamera"})
         {
             var token=ButtonFor(name,tokens);
             token.Click+=(_,_)=>{var at=pattern.SelectionStart;pattern.Text=pattern.Text.Remove(at,pattern.SelectionLength).Insert(at,"{"+name+"}");pattern.CaretIndex=at+name.Length+2;pattern.Focus();};
         }
-        var prefix=Entry(rename,"Präfix");var suffix=Entry(rename,"Suffix");
-        var search=Entry(rename,"Suchen");var replace=Entry(rename,"Ersetzen");
+        var affix=Two(rename);var prefix=Entry(affix.Left,"Präfix");var suffix=Entry(affix.Right,"Suffix");
+        var searchReplace=Two(rename);var search=Entry(searchReplace.Left,"Suchen");var replace=Entry(searchReplace.Right,"Ersetzen");
         var regex=Check(rename,"Regulärer Ausdruck");
-        var removeGrid=new UniformGrid{Columns=2};rename.Children.Add(removeGrid);
-        var removeLeft=new StackPanel{Margin=new Thickness(0,0,4,0)};var removeRight=new StackPanel();
-        removeGrid.Children.Add(removeLeft);removeGrid.Children.Add(removeRight);
-        var removeAt=Entry(removeLeft,"Zeichen entfernen ab Position","1");
-        var removeCount=Entry(removeRight,"Anzahl Zeichen entfernen","0");
+        var remove=Two(rename);var removeAt=Entry(remove.Left,"Zeichen entfernen ab Position","1");
+        var removeCount=Entry(remove.Right,"Anzahl Zeichen entfernen","0");
         var letterCase=Choices(rename,"Schreibweise beibehalten","GROSSBUCHSTABEN","kleinbuchstaben");
-        var numGrid=new UniformGrid{Columns=2};rename.Children.Add(numGrid);
-        var numLeft=new StackPanel{Margin=new Thickness(0,0,4,0)};var numRight=new StackPanel();
-        numGrid.Children.Add(numLeft);numGrid.Children.Add(numRight);
-        var start=Entry(numLeft,"Nummerierung ab","1");var digits=Entry(numRight,"Anzahl Stellen","3");
+        var numbers=Two(rename);var start=Entry(numbers.Left,"Nummerierung ab","1");var digits=Entry(numbers.Right,"Anzahl Stellen","3");
         var pair=Check(rename,"RAW/JPEG-Paare gemeinsam umbenennen");
         var nameTable=Preview(rename);var nameStatus=Line(rename,"");
-        var nameApply=ButtonFor("Umbenennen",rename);
-        InfoBatchPreview[] datePlan=[],namePlan=[];
+        var nameApply=ButtonFor("Umbenennen",rename);Register(nameApply,"InfoBatchNameApply");
+        Register(reset,"InfoBatchReset");
+        tabs.SelectedIndex=0;
+
+        InfoBatchRow[] rows=[];
+        InfoBatchPreview[] plan=[];
+        long version=0,undoVersion=0;
+        bool ready=false,updating=false,exactTouched=false;
+        bool? undoAvailable=null;
         CancellationTokenSource? previewCancellation=null;
-        bool busy=false,closed=false;
-        var timer=new System.Windows.Threading.DispatcherTimer{Interval=TimeSpan.FromMilliseconds(250)};
+        var timer=new System.Windows.Threading.DispatcherTimer{Interval=TimeSpan.FromMilliseconds(180)};
         static int Number(TextBox field,int minimum,int maximum)
         {
             if(!int.TryParse(field.Text,out int n)||n<minimum||n>maximum)throw new FormatException("Ungültige Zahl.");
             return n;
         }
-        DateBatchOptions DateOptions()=>new(mode.SelectedIndex,parts.Select(p=>string.IsNullOrWhiteSpace(p.Text)?(int?)null:Number(p,-999999,999999)).ToArray(),
-            capture.IsChecked==true,digit.IsChecked==true,exifModified.IsChecked==true,created.IsChecked==true,modified.IsChecked==true);
-        RenameBatchOptions NameOptions()=>new(pattern.Text,prefix.Text,suffix.Text,search.Text,replace.Text,regex.IsChecked==true,
-            Number(removeAt,1,10000),Number(removeCount,0,10000),letterCase.SelectedIndex,Number(start,0,int.MaxValue-1),Number(digits,1,10),pair.IsChecked==true);
-        bool Valid(InfoBatchPreview[] plan)=>plan.Any(p=>p.Item is not null)&&plan.All(p=>p.Item is not null||p.Status==UiLanguage.T("Unverändert"));
+        bool DateDraft()=>mode.SelectedIndex switch
+        {
+            2=>true,3=>exactTouched,_=>parts.Any(p=>!string.IsNullOrWhiteSpace(p.Text))
+        };
+        bool NameDraft()=>pattern.Text!="{Originalname}"||prefix.Text.Length>0||suffix.Text.Length>0||
+            search.Text.Length>0||replace.Text.Length>0||removeCount.Text!="0"||letterCase.SelectedIndex!=0;
+        bool Valid(InfoBatchPreview[] items)=>items.Any(p=>p.Item is not null)&&items.All(p=>p.Item is not null||p.Status==UiLanguage.T("Unverändert"));
+        void UpdateDirty()=>_infoSidebarDirty=rows.Length>0&&InfoSelectionMatches(_infoSidebarIds)&&(DateDraft()||NameDraft());
+        void ClearPreview()
+        {
+            version++;previewCancellation?.Cancel();timer.Stop();
+            plan=[];dateApply.IsEnabled=nameApply.IsEnabled=false;
+            dateTable.ItemsSource=nameTable.ItemsSource=null;
+            dateTable.Visibility=nameTable.Visibility=Visibility.Collapsed;
+            dateStatus.Text=nameStatus.Text="";
+        }
         void Schedule()
         {
-            previewCancellation?.Cancel();dateApply.IsEnabled=nameApply.IsEnabled=false;
-            timer.Stop();if(!busy&&!closed)timer.Start();
+            if(updating)return;
+            ClearPreview();UpdateDirty();
+            if(ready&&!_infoSidebarBusy&&InfoSelectionMatches(_infoSidebarIds))timer.Start();
         }
-        void Present(InfoBatchPreview[] plan,DataGrid table,TextBlock status,Button apply)
+        void ShowDateMode()
         {
-            table.ItemsSource=plan;
-            status.Text=UiLanguage.Format("{0:N0} Änderungen, {1:N0} Konflikte",plan.Count(p=>p.Item is not null),
-                plan.Count(p=>p.Item is null&&p.Status!=UiLanguage.T("Unverändert")));
-            apply.IsEnabled=!busy&&Valid(plan);
+            bool exact=mode.SelectedIndex==3;
+            partsPanel.Visibility=mode.SelectedIndex<2?Visibility.Visible:Visibility.Collapsed;
+            calendar.Visibility=mode.SelectedIndex==0?Visibility.Visible:Visibility.Collapsed;
+            exactPanel.Visibility=exact?Visibility.Visible:Visibility.Collapsed;
+            created.Visibility=modified.Visibility=exact?Visibility.Collapsed:Visibility.Visible;
+            hint.SetBinding(TextBlock.TextProperty,UiLanguage.BindingFor(exact?"Nur ausgewählte EXIF-Felder werden ersetzt. Leere ausgewählte Felder werden gelöscht.":
+                mode.SelectedIndex==1?"Verschiebungen mit Vorzeichen eingeben.":mode.SelectedIndex==2?
+                "Enthält der Dateiname keine Uhrzeit, bleibt sie erhalten.":"Leere Felder bleiben unverändert."));
+        }
+        void ExactValues(ExifDateMetadata.Fields values)
+        {
+            exactOriginal.Text=ExifDateMetadata.DisplayDate(values.DateTimeOriginal,UiLanguage.Current.Code);
+            exactCreated.Text=ExifDateMetadata.DisplayDate(values.CreateDate,UiLanguage.Current.Code);
+            exactModified.Text=ExifDateMetadata.DisplayDate(values.ModifyDate,UiLanguage.Current.Code);
+        }
+        void ResetDate()
+        {
+            mode.SelectedIndex=0;foreach(var part in parts)part.Clear();calendar.SelectedDate=null;
+            capture.IsChecked=true;digit.IsChecked=exifModified.IsChecked=created.IsChecked=modified.IsChecked=false;
+            ExactValues(new(null,null,null));exactTouched=false;ShowDateMode();
+        }
+        void ResetName()
+        {
+            pattern.Text="{Originalname}";prefix.Clear();suffix.Clear();search.Clear();replace.Clear();
+            removeAt.Text="1";removeCount.Text="0";letterCase.SelectedIndex=0;
+            start.Text="1";digits.Text="3";regex.IsChecked=pair.IsChecked=false;
+        }
+        void ResetInputs(int tab)
+        {
+            updating=true;
+            try{if(tab!=1)ResetDate();if(tab!=0)ResetName();}
+            finally{updating=false;}
+            Schedule();
+        }
+        DateBatchOptions DateOptions()
+        {
+            bool exact=mode.SelectedIndex==3;
+            var values=exact?new ExifDateMetadata.Fields(
+                capture.IsChecked==true?ExifDateMetadata.ParseEditableDate(exactOriginal.Text):null,
+                digit.IsChecked==true?ExifDateMetadata.ParseEditableDate(exactCreated.Text):null,
+                exifModified.IsChecked==true?ExifDateMetadata.ParseEditableDate(exactModified.Text):null):null;
+            return new(mode.SelectedIndex,mode.SelectedIndex<2?parts.Select(p=>string.IsNullOrWhiteSpace(p.Text)?
+                (int?)null:Number(p,-999999,999999)).ToArray():new int?[6],
+                capture.IsChecked==true,digit.IsChecked==true,exifModified.IsChecked==true,
+                !exact&&created.IsChecked==true,!exact&&modified.IsChecked==true,values);
+        }
+        RenameBatchOptions NameOptions()=>new(pattern.Text,prefix.Text,suffix.Text,search.Text,replace.Text,regex.IsChecked==true,
+            Number(removeAt,1,10000),Number(removeCount,0,10000),letterCase.SelectedIndex,Number(start,0,int.MaxValue-1),Number(digits,1,10),pair.IsChecked==true);
+        void Present(InfoBatchPreview[] items,bool date)
+        {
+            plan=items;
+            var table=date?dateTable:nameTable;var status=date?dateStatus:nameStatus;
+            var visible=items.Where(p=>p.Item is not null||p.Status!=UiLanguage.T("Unverändert")).ToArray();
+            table.ItemsSource=visible;table.Visibility=visible.Length==0?Visibility.Collapsed:Visibility.Visible;
+            status.Text=UiLanguage.Format("{0:N0} Änderungen, {1:N0} Konflikte",visible.Count(p=>p.Item is not null),visible.Count(p=>p.Item is null));
+            (date?dateApply:nameApply).IsEnabled=ready&&!_infoSidebarBusy&&Valid(items);
         }
         timer.Tick+=async (_,_)=>{
-            timer.Stop();if(busy||closed)return;
-            previewCancellation?.Cancel();
+            timer.Stop();
+            if(!ready||_infoSidebarBusy||!InfoSelectionMatches(_infoSidebarIds))return;
+            bool date=tabs.SelectedIndex==0;
+            if(date?!DateDraft():!NameDraft())return;
+            var mine=version;var snapshot=rows;
             var cancellation=new CancellationTokenSource();previewCancellation=cancellation;
-            var ct=cancellation.Token;var snapshot=rows;
-            DateBatchOptions? dateOptions=null;RenameBatchOptions? nameOptions=null;
-            try{dateOptions=DateOptions();}catch(Exception ex){dateStatus.Text=UiLanguage.T(ex.Message);dateTable.ItemsSource=null;}
-            try{nameOptions=NameOptions();}catch(Exception ex){nameStatus.Text=UiLanguage.T(ex.Message);nameTable.ItemsSource=null;}
-            async Task BuildDate()
+            var ct=cancellation.Token;
+            try
             {
-                if(dateOptions is null)return;
-                try{var plan=await Task.Run(()=>PlanInfoDates(snapshot,dateOptions,ct),ct);
-                    if(!ct.IsCancellationRequested&&!closed){datePlan=plan;Present(plan,dateTable,dateStatus,dateApply);}}
-                catch(OperationCanceledException){}
-                catch(Exception ex){if(!ct.IsCancellationRequested&&!closed){dateStatus.Text=UiLanguage.T(ex.Message);dateTable.ItemsSource=null;}}
+                InfoBatchPreview[] items;
+                if(date){var options=DateOptions();items=await Task.Run(()=>PlanInfoDates(snapshot,options,ct),ct);}
+                else{var options=NameOptions();items=await Task.Run(()=>PlanInfoRename(snapshot,options,ct),ct);}
+                if(!ct.IsCancellationRequested&&mine==version&&ready&&InfoSelectionMatches(_infoSidebarIds))Present(items,date);
             }
-            async Task BuildName()
-            {
-                if(nameOptions is null)return;
-                try{var plan=await Task.Run(()=>PlanInfoRename(snapshot,nameOptions,ct),ct);
-                    if(!ct.IsCancellationRequested&&!closed){namePlan=plan;Present(plan,nameTable,nameStatus,nameApply);}}
-                catch(OperationCanceledException){}
-                catch(Exception ex){if(!ct.IsCancellationRequested&&!closed){nameStatus.Text=UiLanguage.T(ex.Message);nameTable.ItemsSource=null;}}
-            }
-            try{await Task.WhenAll(BuildDate(),BuildName());}
+            catch(OperationCanceledException){}
+            catch(Exception ex){if(!ct.IsCancellationRequested&&mine==version)(date?dateStatus:nameStatus).Text=UiLanguage.T(ex.Message);}
             finally{if(ReferenceEquals(previewCancellation,cancellation))previewCancellation=null;cancellation.Dispose();}
         };
         foreach(var t in parts.Concat(new[]{pattern,prefix,suffix,search,replace,removeAt,removeCount,start,digits}))t.TextChanged+=(_,_)=>Schedule();
+        foreach(var t in parts.Take(3))t.TextChanged+=(_,_)=>{
+            if(updating||calendar.SelectedDate is null)return;
+            updating=true;try{calendar.SelectedDate=null;}finally{updating=false;}
+        };
+        foreach(var t in new[]{exactOriginal,exactCreated,exactModified})t.TextChanged+=(_,_)=>{if(!updating)exactTouched=true;Schedule();};
         foreach(var c in new[]{capture,digit,exifModified,created,modified,regex,pair})
-        {c.Checked+=(_,_)=>Schedule();c.Unchecked+=(_,_)=>Schedule();}
-        mode.SelectionChanged+=(_,_)=>{
-            partsPanel.Visibility=mode.SelectedIndex==2?Visibility.Collapsed:Visibility.Visible;
-            calendar.Visibility=mode.SelectedIndex==0?Visibility.Visible:Visibility.Collapsed;
-            Schedule();};
-        letterCase.SelectionChanged+=(_,_)=>Schedule();
-        async Task UpdateUndo()
         {
-            undo.IsEnabled=false;
-            try{var previous=await Task.Run(()=>LastInfoBatch(ids));if(!closed&&!busy)undo.IsEnabled=previous is not null;}
-            catch(Exception ex){PCasaDiagnostics.Write("InfoBatch.Undo",ex);}
+            void Changed(object sender,RoutedEventArgs e)
+            {
+                if(!updating&&mode.SelectedIndex==3&&(ReferenceEquals(sender,capture)||ReferenceEquals(sender,digit)||ReferenceEquals(sender,exifModified)))exactTouched=true;
+                Schedule();
+            }
+            c.Checked+=Changed;c.Unchecked+=Changed;
         }
-        async Task Run(InfoBatchRecipe recipe)
-        {
-            if(busy||closed)return;
-            if(PcasaDialog.Show(window,UiLanguage.Format("{0:N0} Dateien bearbeiten?",recipe.Items.Length),window.Title,
-                MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
-            busy=true;timer.Stop();previewCancellation?.Cancel();grid.IsEnabled=false;footer.IsEnabled=false;
+        mode.SelectionChanged+=(_,_)=>{
+            if(updating)return;
+            updating=true;
             try
             {
-                await ExecuteInfoBatchAsync(recipe);
-                rows=await Task.Run(()=>LoadInfoBatchRows(ids));Summarize();
+                foreach(var part in parts)part.Clear();
+                calendar.SelectedDate=null;
+                if(mode.SelectedIndex==3)
+                {
+                    ExactValues(rows.Length==1?rows[0].Dates:new(null,null,null));
+                    capture.IsChecked=digit.IsChecked=exifModified.IsChecked=rows.Length==1;
+                    exactTouched=false;
+                }
+                ShowDateMode();
+            }
+            finally{updating=false;}
+            Schedule();
+        };
+        calendar.SelectedDateChanged+=(_,_)=>{
+            if(updating||calendar.SelectedDate is not DateTime d)return;
+            updating=true;
+            try{parts[0].Text=d.Day.ToString();parts[1].Text=d.Month.ToString();parts[2].Text=d.Year.ToString();}
+            finally{updating=false;}
+            Schedule();
+        };
+        letterCase.SelectionChanged+=(_,_)=>Schedule();
+        tabs.SelectionChanged+=(sender,e)=>{if(ReferenceEquals(e.Source,tabs))Schedule();};
+        reset.Click+=(_,_)=>ResetInputs(tabs.SelectedIndex);
+
+        void RefreshActions()
+        {
+            root.IsEnabled=rows.Length>0&&!_infoSidebarBusy;
+            copy.IsEnabled=ready&&rows.Length==1;
+            paste.IsEnabled=ready&&rows.All(r=>CanManuallyEditExifDates(r.Path));
+            videoFromName.Visibility=ready&&rows.Length>0&&rows.All(r=>FilenameCaptureDateWriter.IsMp4(r.Path))?
+                Visibility.Visible:Visibility.Collapsed;
+        }
+        copy.Click+=(_,_)=>{
+            if(!ready||rows.Length!=1||!InfoSelectionMatches(_infoSidebarIds))return;
+            try
+            {
+                var values=mode.SelectedIndex==3&&exactTouched?new ExifDateMetadata.Fields(
+                    ExifDateMetadata.ParseEditableDate(exactOriginal.Text),ExifDateMetadata.ParseEditableDate(exactCreated.Text),
+                    ExifDateMetadata.ParseEditableDate(exactModified.Text)):rows[0].Dates;
+                if(FilenameCaptureDateWriter.IsMp4(rows[0].Path))values=values with {DateTimeOriginal=rows[0].Capture};
+                var data=new System.Windows.DataObject();
+                data.SetData(InfoDateClipboardFormat,JsonSerializer.Serialize(values));
+                data.SetText(string.Join(Environment.NewLine,new[]{values.DateTimeOriginal,values.CreateDate,values.ModifyDate}
+                    .Select(v=>ExifDateMetadata.DisplayDate(v,UiLanguage.Current.Code))));
+                Clipboard.SetDataObject(data,true);
+            }
+            catch(FormatException ex){PcasaDialog.Show(this,UiLanguage.T(ex.Message),UiLanguage.T("Bildinformationen"),MessageBoxButton.OK,MessageBoxImage.Warning);}
+            catch(System.Runtime.InteropServices.ExternalException ex){PCasaDiagnostics.Write("ImageInfo.ExifDates.Copy",ex);}
+        };
+        paste.Click+=(_,_)=>{
+            if(!ready||!InfoSelectionMatches(_infoSidebarIds))return;
+            try
+            {
+                if(Clipboard.GetData(InfoDateClipboardFormat) is not string json)return;
+                var values=JsonSerializer.Deserialize<ExifDateMetadata.Fields>(json);
+                if(values is null)return;
+                updating=true;
+                try
+                {
+                    mode.SelectedIndex=3;ShowDateMode();ExactValues(values);
+                    capture.IsChecked=digit.IsChecked=exifModified.IsChecked=true;exactTouched=true;
+                }
+                finally{updating=false;}
+                Schedule();
+            }
+            catch(Exception ex) when(ex is JsonException or System.Runtime.InteropServices.ExternalException)
+            {PCasaDiagnostics.Write("ImageInfo.ExifDates.Paste",ex);}
+        };
+        videoFromName.Click+=async (_,_)=>{
+            if(ready&&!_infoSidebarBusy&&InfoSelectionMatches(_infoSidebarIds))
+                await EditCaptureDatesFromNamesAsync(_infoSidebarIds.ToArray());
+        };
+        async Task UpdateUndo(long[] ids)
+        {
+            var mine=++undoVersion;undo.IsEnabled=false;
+            try
+            {
+                var previous=await Task.Run(()=>LastInfoBatch(ids));
+                if(mine==undoVersion&&ready&&!_infoSidebarBusy&&ReferenceEquals(ids,_infoSidebarIds)&&InfoSelectionMatches(ids))
+                {
+                    undoAvailable=previous is not null;
+                    undo.IsEnabled=undoAvailable.Value;
+                }
+            }
+            catch(Exception ex){PCasaDiagnostics.Write("InfoBatch.Undo",ex);}
+        }
+        async Task Run(InfoBatchRecipe recipe,int tab,long plannedVersion)
+        {
+            if(!ready||_infoSidebarBusy||!InfoSelectionMatches(recipe.ImageIds)||version!=plannedVersion)return;
+            if(PcasaDialog.Show(this,UiLanguage.Format("{0:N0} Dateien bearbeiten?",recipe.Items.Length),UiLanguage.T("Bildinformationen"),
+                MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
+            if(!ready||!InfoSelectionMatches(recipe.ImageIds)||version!=plannedVersion)return;
+            _infoSidebarBusy=true;ClearPreview();RefreshActions();
+            try
+            {
+                if(await ExecuteInfoBatchAsync(recipe) is not null&&InfoSelectionMatches(recipe.ImageIds))ResetInputs(tab);
             }
             catch(OperationCanceledException){}
-            catch(Exception ex){PcasaDialog.Show(window,UiLanguage.T(ex.Message),window.Title,MessageBoxButton.OK,MessageBoxImage.Error);}
-            finally{busy=false;grid.IsEnabled=true;footer.IsEnabled=true;Schedule();await UpdateUndo();}
+            catch(Exception ex){if(!_shutdownStarted)PcasaDialog.Show(this,UiLanguage.T(ex.Message),UiLanguage.T("Bildinformationen"),MessageBoxButton.OK,MessageBoxImage.Error);}
+            finally
+            {
+                _infoSidebarBusy=false;undoAvailable=null;
+                if(!_shutdownStarted&&_sidebarMode=="Info")await RefreshInfoBatchSidebarAsync();
+                else RefreshActions();
+            }
         }
-        dateApply.Click+=async (_,_)=>{if(Valid(datePlan))await Run(new(ids,datePlan.Where(p=>p.Item is not null).Select(p=>p.Item!).ToArray()));};
-        nameApply.Click+=async (_,_)=>{if(Valid(namePlan))await Run(new(ids,namePlan.Where(p=>p.Item is not null).Select(p=>p.Item!).ToArray()));};
+        dateApply.Click+=async (_,_)=>{if(Valid(plan))await Run(new(_infoSidebarIds.ToArray(),plan.Where(p=>p.Item is not null).Select(p=>p.Item!).ToArray()),0,version);};
+        nameApply.Click+=async (_,_)=>{if(Valid(plan))await Run(new(_infoSidebarIds.ToArray(),plan.Where(p=>p.Item is not null).Select(p=>p.Item!).ToArray()),1,version);};
         undo.Click+=async (_,_)=>{
-            try{var previous=await Task.Run(()=>LastInfoBatch(ids));
-                if(previous is { } p)await Run(await Task.Run(()=>ReverseInfoBatch(p.Key,p.Recipe)));}
-            catch(Exception ex){PcasaDialog.Show(window,UiLanguage.T(ex.Message),window.Title,MessageBoxButton.OK,MessageBoxImage.Error);}
+            if(!ready||_infoSidebarBusy||!InfoSelectionMatches(_infoSidebarIds))return;
+            var ids=_infoSidebarIds;var mine=version;undo.IsEnabled=false;
+            try
+            {
+                var previous=await Task.Run(()=>LastInfoBatch(ids));
+                if(previous is { } p)
+                {
+                    var inverse=await Task.Run(()=>ReverseInfoBatch(p.Key,p.Recipe));
+                    await Run(inverse,-1,mine);
+                }
+            }
+            catch(Exception ex){if(!_shutdownStarted)PcasaDialog.Show(this,UiLanguage.T(ex.Message),UiLanguage.T("Bildinformationen"),MessageBoxButton.OK,MessageBoxImage.Error);}
+            finally{if(ready&&!_infoSidebarBusy&&ReferenceEquals(ids,_infoSidebarIds))await UpdateUndo(ids);}
         };
-        window.Closing+=(_,e)=>{if(busy)e.Cancel=true;};
-        window.Closed+=(_,_)=>{closed=true;timer.Stop();previewCancellation?.Cancel();};
-        window.Loaded+=async (_,_)=>{Schedule();await UpdateUndo();};
-        window.ShowDialog();
+        _invalidateInfoBatchView=changed=>{
+            ready=false;ClearPreview();undoVersion++;undo.IsEnabled=false;
+            if(changed){rows=[];undoAvailable=null;ResetInputs(-1);_infoSidebarDirty=false;}
+            RefreshActions();
+        };
+        _bindInfoBatchView=values=>{
+            rows=values;ready=true;RefreshActions();Schedule();
+            if(undoAvailable is bool available)undo.IsEnabled=available&&!_infoSidebarBusy;
+            else _=UpdateUndo(_infoSidebarIds);
+        };
+        RefreshActions();ClearPreview();
     }
 }
