@@ -25,6 +25,7 @@ public partial class MainWindow
 
     private void UpdateGalleryRotationButtons()
     {
+        UpdateViewerRotationButtons();
         if (GalleryRotationButtons is null) return;
         GalleryRotationButtons.Visibility = !_viewerOpen && !FaceFileOperationsBlocked &&
             _selectedImageIds.Any(CanRotateGalleryImage)
@@ -41,7 +42,37 @@ public partial class MainWindow
     {
         if (_viewerOpen || _shutdownStarted || _databaseMaintenancePending ||
             RejectFaceFileOperation("RotateGallery")) return;
-        foreach (var id in _selectedImageIds.Where(CanRotateGalleryImage))
+        QueueGalleryRotation(_selectedImageIds,turns);
+    }
+
+    private bool CanRotateViewerImage()=>_viewerOpen&&!_shutdownStarted&&!_databaseMaintenancePending&&
+        !_comparisonActive&&!FaceFileOperationsBlocked&&!ReviewGalleryReadOnly&&
+        _externalEditReview is null&&!HasInteractiveExternalBatch&&!_externalEditLaunchPending&&
+        !_cropSavePending&&!_cropActive&&!_straightenActive&&!_advancedToneActive&&
+        _pendingAutomaticEdit is null&&_photoEditSession?.HasChanges!=true&&
+        _viewerHasOriginal&&_viewerImageInfo is { } info&&CanRotateGalleryImage(info.Id);
+
+    private void UpdateViewerRotationButtons()
+    {
+        if(ViewerRotationButtons is not null)
+            ViewerRotationButtons.IsEnabled=CanRotateViewerImage();
+    }
+
+    private async void ViewerRotate_Click(object sender,RoutedEventArgs e)
+    {
+        if(!CanRotateViewerImage()||_viewerImageInfo is not { } info||
+            sender is not System.Windows.Controls.Button {Tag:string direction})return;
+        if(RejectFaceFileOperation("RotateGallery"))return;
+        // A clean edit session still owns the previous original bitmap.
+        // Release it before the same durable rotation operation updates it.
+        _photoEditSession=null;
+        QueueGalleryRotation(new[]{info.Id},direction=="Left"?-1:1);
+        await FlushGalleryRotationsAsync();
+    }
+
+    private void QueueGalleryRotation(IEnumerable<long> ids,int turns)
+    {
+        foreach (var id in ids.Where(CanRotateGalleryImage))
         {
             var angle = (_galleryRotationDraft.GetValueOrDefault(id) + turns + 4) % 4;
             if (angle == 0) _galleryRotationDraft.Remove(id);
@@ -217,6 +248,7 @@ public partial class MainWindow
                 _galleryRotationWriting.Remove(id);
                 _pendingEditImageIds.Remove(id);
                 _viewerOriginalCache.Remove(id);
+                _viewerOriginalLru.Remove(id);
             }
         }
         if (_shutdownStarted || Dispatcher.HasShutdownStarted) return;
@@ -226,8 +258,12 @@ public partial class MainWindow
         await RefreshBrowseGalleryAsync(forceIndexReload: true, warmViewport: false);
         _ = RefreshRestoreBadgesAsync();
         if (_viewerOpen && _viewerImageInfo is { } info && ids.Contains(info.Id))
+        {
+            _browsePageCache?.InvalidateImage(info.Id);
             ShowViewerImage(keepCurrentAsPlaceholder: true);
+        }
         if (failure is not null && failure is not OperationCanceledException)
             PcasaDialog.Show(this, failure.Message, title, MessageBoxButton.OK, MessageBoxImage.Error);
     }
 }
+

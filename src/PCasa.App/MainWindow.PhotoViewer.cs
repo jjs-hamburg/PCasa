@@ -210,6 +210,7 @@ public partial class MainWindow
 
     private void UpdateViewerSequenceTitle()
     {
+        UpdateViewerRotationButtons();
         SyncFavoriteToggle();
         if (_viewerSequence is null || _viewerCurrentIndex < 0 ||
             _viewerCurrentIndex >= _viewerSequence.Count) return;
@@ -1896,3 +1897,4 @@ public partial class MainWindow
     }
 
 }
+

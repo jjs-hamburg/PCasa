@@ -257,7 +257,7 @@ public partial class MainWindow
     }
 
     private IReadOnlySet<long> GetEffectiveGalleryHiddenFolderIds()
-        => !string.IsNullOrWhiteSpace(TagSearchBox?.Text) || CurrentAttributeFilter=="People" ||
+        => IsDuplicateAttribute(CurrentAttributeFilter)||!string.IsNullOrWhiteSpace(TagSearchBox?.Text) || CurrentAttributeFilter=="People" ||
                 (CurrentAttributeFilter == "ImportError" && !_appearance.GalleryAttributeFilterInverted)
                 ? new HashSet<long>() : GetGalleryHiddenFolderIds();
 

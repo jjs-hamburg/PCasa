@@ -12,9 +12,18 @@ public partial class MainWindow
     // The existing gallery index already carries GPS, tag and RAW flags.
     // No second catalog query, scan, index or projection is introduced.
     private static bool IsFaceAttribute(string filter)=>filter is "Faces" or "FacesUnknown" or "FacesPending" or "FacesIgnored";
+    private readonly DuplicateGallery _duplicateGallery = new();
+    private CancellationTokenSource? _duplicateProjectionCancellation;
+    private bool _duplicateSessionActive;
+    private string? _duplicateScopePath;
+    private static bool IsDuplicateAttribute(string filter) =>
+        filter is "DuplicateFiles" or "DuplicatePixels" or "DuplicateFilesFolder" or "DuplicatePixelsFolder";
+
     private string CurrentAttributeFilter =>
         !_peopleWorkspace&&_personFilterIds.Count>0 ? "People" :
         DateFilterActive ? "Date" :
+        _duplicateSessionActive && IsDuplicateAttribute(_appearance.GalleryAttributeFilter)
+            ? _appearance.GalleryAttributeFilter :
         _appearance.GalleryAttributeFilter is "Gps" or "Tags" or "Raw" or "RawDeveloped" or "RawUndeveloped" or "PanoramaSource" or "PanoramaResult" or "Video" or "ImportError" or "Faces"
             ? (!FaceRecognitionEnabled&&IsFaceAttribute(_appearance.GalleryAttributeFilter)?"None":_appearance.GalleryAttributeFilter) : "None";
 
@@ -54,6 +63,10 @@ public partial class MainWindow
         var inverse = _appearance.GalleryAttributeFilterInverted;
         GalleryAttributeFilterLabel.Text = UiLanguage.T(filter switch
         {
+            "DuplicateFiles" => "Identische Dateien",
+            "DuplicatePixels" => "Identische Bilder",
+            "DuplicateFilesFolder" => "Identische Dateien im Ordner",
+            "DuplicatePixelsFolder" => "Identische Bilder im Ordner",
             "Date" => "Datum",
             "People" => "Personen",
             "Gps" => inverse ? "Ohne GPS" : "Mit GPS",
@@ -86,7 +99,11 @@ public partial class MainWindow
         GalleryAttributeVideoMenu.IsChecked = filter == "Video" && !inverse;
         GalleryAttributePhotosMenu.IsChecked = filter == "Video" && inverse;
         GalleryAttributeAllMediaMenu.IsChecked = filter == "None";
-        GalleryAttributeFilterInvertButton.IsEnabled = filter != "None";
+        GalleryAttributeDuplicateFilesMenu.IsChecked=filter=="DuplicateFiles";
+        GalleryAttributeDuplicatePixelsMenu.IsChecked=filter=="DuplicatePixels";
+        GalleryAttributeDuplicateFilesFolderMenu.IsChecked=filter=="DuplicateFilesFolder";
+        GalleryAttributeDuplicatePixelsFolderMenu.IsChecked=filter=="DuplicatePixelsFolder";
+        GalleryAttributeFilterInvertButton.IsEnabled = filter != "None" && !IsDuplicateAttribute(filter);
         GalleryAttributeFilterClearButton.IsEnabled = filter != "None";
         // Rotate the 24x24 CANVAS around its own center. Rotating a Path
         // with a second, absolute 12/12 center moved it outside the button.
@@ -109,6 +126,7 @@ public partial class MainWindow
         if (sender is not MenuItem { Tag: string choice }) return;
         if(choice is "FacesUnknown" or "FacesPending" or "FacesIgnored" or "ResumeFaces")return;
         if(!FaceRecognitionEnabled&&choice=="Faces")return;
+        if(IsDuplicateAttribute(choice)&&_peopleWorkspace)return;
         if (choice == "People")
         {
             if(_manualFaceMutating)return;
@@ -133,7 +151,7 @@ public partial class MainWindow
 
     private async void GalleryAttributeFilterInvert_Click(object sender, RoutedEventArgs e)
     {
-        if (CurrentAttributeFilter=="None"||_manualFaceMutating) return;
+        if (CurrentAttributeFilter=="None"||IsDuplicateAttribute(CurrentAttributeFilter)||_manualFaceMutating) return;
         if(_manualFaceReviewImages is not null)await CloseManualFaceReviewAsync();
         await ChangeGalleryAttributeFilterAsync(
             CurrentAttributeFilter, !_appearance.GalleryAttributeFilterInverted);
@@ -193,8 +211,8 @@ public partial class MainWindow
 
     private async Task ChangeGalleryAttributeFilterAsync(string next, bool inverted, bool force = false)
     {
-        if (next is not ("None" or "Gps" or "Tags" or "Faces" or "FacesUnknown" or "FacesPending" or "FacesIgnored" or "Raw" or "RawDeveloped" or "RawUndeveloped" or "PanoramaSource" or "PanoramaResult" or "Video" or "ImportError" or "Date" or "People")) return;
-        if (!force && CurrentAttributeFilter == next &&
+        if (next is not ("None" or "Gps" or "Tags" or "Faces" or "FacesUnknown" or "FacesPending" or "FacesIgnored" or "Raw" or "RawDeveloped" or "RawUndeveloped" or "PanoramaSource" or "PanoramaResult" or "Video" or "ImportError" or "Date" or "People") && !IsDuplicateAttribute(next)) return;
+        if (!force && !IsDuplicateAttribute(next) && CurrentAttributeFilter == next &&
             _appearance.GalleryAttributeFilterInverted == inverted) return;
 
         // Capture BEFORE replacing the projection. Never use ScrollToTop()
@@ -208,12 +226,30 @@ public partial class MainWindow
             BrowseScrollViewer.VerticalOffset + 4);
         var originalOffset = BrowseScrollViewer.VerticalOffset;
         var change = ++_attributeFilterChangeVersion;
+        _duplicateProjectionCancellation?.Cancel();
+        _duplicateSessionActive=IsDuplicateAttribute(next);
+        _duplicateScopePath=null;
+        if(_duplicateSessionActive)
+        {
+            inverted=false;
+            ClearVirtualFavoriteScope();
+            if(next.EndsWith("Folder",StringComparison.Ordinal))
+            {
+                if(SelectedGalleryNavigationTree?.SelectedItem is TreeViewItem item &&
+                    item.Tag is FolderTreeTag folder)
+                    _duplicateScopePath=folder.FullPath;
+                else if(_activePhotoFolderId is long folderId)
+                    _duplicateScopePath=_photoFolders.FirstOrDefault(x=>x.Id==folderId)?.LocalPath;
+            }
+        }
         if (next != "Date") _galleryDateFrom = _galleryDateUntil = null;
         if (!_peopleWorkspace && next != "People") _personFilterIds.Clear();
         _appearance.GalleryAttributeFilter = next is "Date" or "People" ? "None" : next;
         _appearance.GalleryAttributeFilterInverted = inverted;
         SyncGalleryAttributeFilterUi();
-        SaveAppearance();
+        // The costly pixel search is explicit and session-local. Do not
+        // automatically start a full original-file scan at the next launch.
+        if(!_duplicateSessionActive) SaveAppearance();
         if (!_browseInitialized || _browsePageCache is null) return;
         _filterNavigationPublications++;
         try
@@ -284,7 +320,20 @@ public partial class MainWindow
             MarkExplicitGalleryNavigation();
             // Navigate the already-published virtual gallery immediately.
             // Pending scanner edits are never a prerequisite for a user jump.
-            double? destination = null;
+            double? destination = IsDuplicateAttribute(CurrentAttributeFilter)
+                ?BrowseSurface.DuplicateNavigation(action,BrowseScrollViewer.VerticalOffset,
+                    BrowseScrollViewer.ViewportHeight):null;
+            bool groupNavigation=IsDuplicateAttribute(CurrentAttributeFilter)&&
+                action is "FolderStart" or "FolderEnd" or "PreviousFolder" or "NextFolder";
+            if(groupNavigation)
+            {
+                if(destination is double groupOffset)
+                {
+                    BrowseScrollViewer.ScrollToVerticalOffset(Math.Clamp(groupOffset,0,BrowseScrollViewer.ScrollableHeight));
+                    BrowseSurface.SetViewport(BrowseScrollViewer.VerticalOffset,Math.Max(1,BrowseScrollViewer.ViewportHeight));
+                }
+                return;
+            }
             var folderId = BrowseSurface.GetFolderIdAtOffset(
                 BrowseScrollViewer.VerticalOffset + 4);
             switch (action)
@@ -336,3 +385,4 @@ public partial class MainWindow
         catch (Exception ex) { PCasaDiagnostics.Write("Gallery.Navigate", ex); }
     }
 }
+

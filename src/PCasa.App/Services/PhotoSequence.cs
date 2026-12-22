@@ -52,9 +52,10 @@ public sealed class PhotoSequence
         ArgumentNullException.ThrowIfNull(displayedGallery);
         ArgumentNullException.ThrowIfNull(hiddenFolderIds);
 
+        bool duplicates=displayedGallery.Count>0&&displayedGallery[0].DuplicateGroupId!=0;
         var opened = displayedGallery.FirstOrDefault(entry =>
             entry.ImageId == openedImageId &&
-            !hiddenFolderIds.Contains(entry.PhotoFolderId));
+            (duplicates||!hiddenFolderIds.Contains(entry.PhotoFolderId)));
         if (opened is null)
             return new PhotoSequence(displayedGallery, []);
 
@@ -62,9 +63,10 @@ public sealed class PhotoSequence
         for (var i = 0; i < displayedGallery.Count; i++)
         {
             var image = displayedGallery[i];
-            if (hiddenFolderIds.Contains(image.PhotoFolderId)) continue;
+            if (!duplicates&&hiddenFolderIds.Contains(image.PhotoFolderId)) continue;
             if (scope == PhotoSequenceScope.CurrentFolder &&
-                image.PhotoFolderId != opened.PhotoFolderId) continue;
+                (duplicates?image.DuplicateGroupId!=opened.DuplicateGroupId:
+                image.PhotoFolderId != opened.PhotoFolderId)) continue;
             positions.Add(i);
         }
         return new PhotoSequence(displayedGallery, positions.ToArray());

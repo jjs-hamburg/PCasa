@@ -12,6 +12,67 @@ using PCasa.App.Services;
 
 internal static class Program
 {
+    private static void VerifyDuplicateRules()
+    {
+        var type=typeof(MainWindow).Assembly.GetType("PCasa.App.Services.DuplicateGallery")!;
+        var hash=type.GetMethod("PixelFingerprint",
+            System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Static)!;
+        string Digest(byte[] bytes,bool png,double dpi)
+        {
+            var source=BitmapSource.Create(2,2,dpi,dpi,PixelFormats.Bgr24,null,bytes,6);
+            BitmapEncoder encoder=png?new PngBitmapEncoder():new BmpBitmapEncoder();
+            encoder.Frames.Add(BitmapFrame.Create(source));
+            using var stream=new MemoryStream();
+            encoder.Save(stream);stream.Position=0;
+            return (string)hash.Invoke(null,new object[]{stream,CancellationToken.None})!;
+        }
+        byte[] rgb=[1,2,3,4,5,6,7,8,9,10,11,12];
+        var first=Digest(rgb,true,96);
+        if(first!=Digest(rgb,true,144)||first!=Digest(rgb,false,96))
+            throw new Exception("Pixel identity depended on container or resolution metadata.");
+        var changed=(byte[])rgb.Clone();changed[4]++;
+        if(first==Digest(changed,true,96))
+            throw new Exception("Different full-resolution pixels were classified as identical.");
+
+        BrowseThumbnailIndexEntry Entry(long id,long folder,long bytes)=>
+            new(id,folder,384,"",0,0,10,10,FileName:"photo.jpg",FileSize:bytes);
+        var groups=new List<BrowseThumbnailIndexEntry>[]
+        {
+            new(){Entry(1,10,100),Entry(2,20,110),Entry(3,30,120)},
+            new(){Entry(4,10,30)},new(){Entry(5,10,50),Entry(6,20,50)}
+        };
+        var result=type.GetMethod("Group",System.Reflection.BindingFlags.NonPublic|
+            System.Reflection.BindingFlags.Static)!.Invoke(null,new object[]{groups,2})!;
+        var entries=(IReadOnlyList<BrowseThumbnailIndexEntry>)result.GetType().GetProperty("Entries")!.GetValue(result)!;
+        if(entries.Count!=5||entries.Take(3).Any(x=>x.DuplicateGroupId!=1)||
+            entries.Skip(3).Any(x=>x.DuplicateGroupId!=5)||
+            (long)result.GetType().GetProperty("ReclaimableBytes")!.GetValue(result)!=260)
+            throw new Exception("Duplicate grouping or conservative storage total is incorrect.");
+        // Known whole-source hashes can be grouped without opening even one
+        // original; these deliberately nonexistent paths prove that contract.
+        var sourceType=type.GetNestedType("Source",System.Reflection.BindingFlags.NonPublic)!;
+        var sourceMap=(System.Collections.IDictionary)Activator.CreateInstance(
+            typeof(Dictionary<,>).MakeGenericType(typeof(long),sourceType))!;
+        foreach(var entry in groups.SelectMany(x=>x))
+        {
+            var key=entry.ImageId<=3?new string('A',64):entry.ImageId==4?new string('B',64):new string('C',64);
+            sourceMap.Add(entry.ImageId,Activator.CreateInstance(sourceType,
+                new object[]{entry.ImageId,@"Z:\nonexistent\photo.jpg",entry.FileSize,entry.ModifiedUtcTicks,key})!);
+        }
+        var service=Activator.CreateInstance(type,nonPublic:true)!;
+        var exact=type.GetMethod("Project",System.Reflection.BindingFlags.NonPublic|
+            System.Reflection.BindingFlags.Instance)!.Invoke(service,new object?[]{
+                groups.SelectMany(x=>x).ToArray(),sourceMap,false,new SourceAvailabilityGate(),
+                CancellationToken.None,null})!;
+        if((int)exact.GetType().GetProperty("Groups")!.GetValue(exact)!=2||
+           (int)exact.GetType().GetProperty("Unverified")!.GetValue(exact)!=0)
+            throw new Exception("Byte-identical catalog hashes required inaccessible originals.");
+        var sequence=PhotoSequence.Create(entries,new HashSet<long>{20,30},1,PhotoSequenceScope.CurrentFolder);
+        if(sequence.Count!=3||sequence.At(1).ImageId!=2)
+            throw new Exception("A duplicate group was split by folder or collapsed tree state.");
+        Console.WriteLine("PASS: Full-resolution exact pixels, grouped copies across folders, savings and navigation.");
+    }
+
     private static void VerifyInfoBatchRules()
     {
         var transform=typeof(MainWindow).GetMethod("TransformInfoDate",
@@ -175,6 +236,7 @@ internal static class Program
             PsdCompositeSmokeFlow.Run();
             LocalizationFlow.Run();
             VerifyInfoBatchRules();
+            VerifyDuplicateRules();
             CardDavSettingsFlow.Run();
             var canDeletePermanently = typeof(PCasa.App.MainWindow).GetMethod(
                 "MayDeletePermanently",

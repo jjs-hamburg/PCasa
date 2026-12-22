@@ -64,7 +64,9 @@ public sealed record BrowseThumbnailIndexEntry(
     long DeferredLocationSnapshot = 0,
     bool IsRawDeveloped = false,
     bool IsPanoramaSource = false,
-    bool IsPanoramaResult = false);
+    bool IsPanoramaResult = false,
+    long DuplicateGroupId = 0,
+    string? DuplicateDetail = null);
 
 public sealed record BrowseCacheCandidate(
     long ImageId,
@@ -75,3 +77,4 @@ public sealed record BrowseCacheCandidate(
     int Width,
     int Height,
     IReadOnlySet<int> ExistingTiers);
+

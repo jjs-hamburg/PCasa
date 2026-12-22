@@ -31,7 +31,9 @@ public sealed class BrowseGallerySurface : FrameworkElement
     private double _cellGap = 10;
     private double _rowGap = 8;
     private const double ShadowDepth = 2;
-    private double FileLabelHeight => _filenameFontSize + 8;
+    private bool DuplicateMode=>_index.Count>0&&_index[0].DuplicateGroupId!=0;
+    private bool ShowFileLabels=>_showFileNames||DuplicateMode;
+    private double FileLabelHeight => _filenameFontSize + 8 + (DuplicateMode?_filenameFontSize+4:0);
     private int _filenameFontSize = 10;
     private IReadOnlySet<long> _favoriteIds=new HashSet<long>();
     internal void SetFavoriteIds(IReadOnlySet<long> ids)
@@ -242,7 +244,7 @@ public sealed class BrowseGallerySurface : FrameworkElement
     }
 
     public double ThumbnailRowHeight => _thumbnailHeight +
-        (_showFileNames ? FileLabelHeight : 0) + _rowGap;
+        (ShowFileLabels ? FileLabelHeight : 0) + _rowGap;
 
     public void SetThumbnailAnnotations(bool fileNames, bool statusIcons)
     {
@@ -350,7 +352,7 @@ public sealed class BrowseGallerySurface : FrameworkElement
         {
             // A folder count/name update changes the header only. Keep the
             // row geometry of hundreds of thousands of unchanged images.
-            if(!sameFolders&&EffectiveSingleSectionName is null&&_sections.Count>0)
+            if(!sameFolders&&!DuplicateMode&&EffectiveSingleSectionName is null&&_sections.Count>0)
             {
                 var summaries=folders.ToDictionary(folder=>folder.Id);
                 for(int i=0;i<_sections.Count;i++)
@@ -592,7 +594,7 @@ public sealed class BrowseGallerySurface : FrameworkElement
             {
                 var captionBottom = section.ImagesTop +
                     section.RowOffsets[row] + section.RowImageHeights[row] +
-                    (_showFileNames ? FileLabelHeight : 0) + captionInset;
+                    (ShowFileLabels ? FileLabelHeight : 0) + captionInset;
                 if (captionBottom <= visibleBottom + epsilon)
                     continue;
                 // A partially visible bottom row becomes entirely visible;
@@ -643,23 +645,53 @@ public sealed class BrowseGallerySurface : FrameworkElement
     {
         EnsureLayout();
         if (point.Y < 0 || point.Y >= _totalHeight) return null;
+        if(DuplicateMode)
+            return HitTestImageIndex(point,includeCaption:true) is int index?_index[index].PhotoFolderId:null;
         return FindSectionAt(point.Y)?.Folder.Id;
     }
 
     public double? GetFolderOffset(long photoFolderId)
     {
         EnsureLayout();
-        var section = _sections.FirstOrDefault(candidate => candidate.Folder.Id == photoFolderId);
+        var section = _sections.FirstOrDefault(candidate => candidate.Folder.Id == photoFolderId||
+            DuplicateMode&&SectionContainsFolder(candidate,photoFolderId));
         return section?.Top;
     }
 
     // A drive or photo-less parent can contain thousands of indexed folders.
     // Find its first already-drawn child in ONE pass over local gallery
     // sections; never repeatedly scan the layout or read SQLite/NAS.
+    private bool SectionContainsFolder(SectionLayout section,long id)
+    {
+        for(int i=section.StartImageIndex;i<section.StartImageIndex+section.ImageCount;i++)
+            if(_index[i].PhotoFolderId==id)return true;
+        return false;
+    }
+
+    internal double? DuplicateNavigation(string action,double offset,double viewport)
+    {
+        if(!DuplicateMode)return null;
+        EnsureLayout();
+        var section=FindSectionAt(Math.Clamp(offset+4,0,Math.Max(0,_totalHeight-1)));
+        if(section is null)return null;
+        var index=_sections.IndexOf(section);
+        return action switch
+        {
+            "FolderStart"=>section.Top,
+            "FolderEnd"=>Math.Max(section.Top,section.Bottom-viewport),
+            "PreviousFolder" when index>0=>_sections[index-1].Top,
+            "NextFolder" when index+1<_sections.Count=>_sections[index+1].Top,
+            _=>null
+        };
+    }
+
     public long? GetFirstVisibleFolderId(IReadOnlySet<long> folderIds)
     {
         ArgumentNullException.ThrowIfNull(folderIds);
         EnsureLayout();
+        if(DuplicateMode)
+            foreach(var entry in _index)
+                if(folderIds.Contains(entry.PhotoFolderId))return entry.PhotoFolderId;
         foreach (var section in _sections)
             if (folderIds.Contains(section.Folder.Id))
                 return section.Folder.Id;
@@ -727,7 +759,8 @@ public sealed class BrowseGallerySurface : FrameworkElement
     public List<long> GetVisibleFolderIds()
     {
         EnsureLayout();
-        return _sections.Select(section => section.Folder.Id).ToList();
+        return DuplicateMode?_index.Select(x=>x.PhotoFolderId).Distinct().ToList():
+            _sections.Select(section => section.Folder.Id).ToList();
     }
 
     public double? GetFolderBottomOffset(long photoFolderId)
@@ -976,7 +1009,7 @@ public sealed class BrowseGallerySurface : FrameworkElement
     {
         base.OnMouseMove(e);
         EnsureLayout();
-        var hovered = _showFileNames
+        var hovered = ShowFileLabels
             ? HitTestImageIndex(e.GetPosition(this), includeCaption: true)
             : null;
         if (_hoveredImageIndex != hovered)
@@ -990,7 +1023,9 @@ public sealed class BrowseGallerySurface : FrameworkElement
                   badgeIndex >= 0 && badgeIndex < _index.Count &&
                   _index[badgeIndex].HasRestore &&
                   IsRestoreGlyphHit(now, badgeIndex)
-            ? UiLanguage.T("Wiederherstellbar") : null;
+            ? UiLanguage.T("Wiederherstellbar") :
+            DuplicateMode&&hovered is int duplicateIndex
+                ? $"{_index[duplicateIndex].DuplicateDetail}\n{_index[duplicateIndex].FileSize:N0} Bytes" : null;
         // Scrolling can move content beneath a stationary pointer.
         // Measure the gesture in window coordinates, not content coordinates.
         var gesturePosition=e.GetPosition(null);
@@ -1235,12 +1270,22 @@ public sealed class BrowseGallerySurface : FrameworkElement
                         Math.Max(0,imageRect.Width-2),Math.Max(0,imageRect.Height-2));
                     drawingContext.DrawRectangle(null,SelectionPen,selection);
                 }
-                if (_showFileNames && !string.IsNullOrEmpty(entry.FileName))
+                if (ShowFileLabels && !string.IsNullOrEmpty(entry.FileName))
                 {
                     var caption=GetFilenameCaption(DisplayFilename(entry.FileName),pixelsPerDip);
                     drawingContext.DrawText(caption,
                         new Point(cellX + (_thumbnailWidth - caption.Width) / 2,
                                   CaptionTop(imageRect)));
+                    if(DuplicateMode&&entry.DuplicateDetail is string path)
+                    {
+                        var details=new FormattedText(
+                            $"{entry.FileSize/1048576d:N2} MB · {System.IO.Path.GetDirectoryName(path)}",
+                            CultureInfo.CurrentUICulture,FlowDirection.LeftToRight,
+                            RegularFilenameTypeface,_filenameFontSize,_mutedBrush,pixelsPerDip)
+                        {MaxTextWidth=Math.Max(1,_thumbnailWidth),MaxLineCount=1,Trimming=TextTrimming.CharacterEllipsis};
+                        drawingContext.DrawText(details,new Point(cellX+(_thumbnailWidth-details.Width)/2,
+                            CaptionTop(imageRect)+_filenameFontSize+3));
+                    }
                 }
             }
     }
@@ -1284,7 +1329,7 @@ public sealed class BrowseGallerySurface : FrameworkElement
         if(_filenameCaptions.TryGetValue(filename,out var existing))return existing;
         var text=new FormattedText(filename,CultureInfo.CurrentUICulture,FlowDirection.LeftToRight,
             _boldFileNames?BoldFilenameTypeface:RegularFilenameTypeface,_filenameFontSize,_mutedBrush,dpi)
-        {MaxTextWidth=Math.Max(1,_thumbnailWidth),MaxTextHeight=FileLabelHeight,Trimming=TextTrimming.CharacterEllipsis};
+        {MaxTextWidth=Math.Max(1,_thumbnailWidth),MaxTextHeight=_filenameFontSize+8,Trimming=TextTrimming.CharacterEllipsis};
         if(VirtualFavoriteNames&&filename.StartsWith("★ ",StringComparison.Ordinal))text.SetForegroundBrush(Brushes.Gold,0,1);
         if(_filenameCaptions.Count>=2048)_filenameCaptions.Clear();
         _filenameCaptions[filename]=text;return text;
@@ -1293,7 +1338,7 @@ public sealed class BrowseGallerySurface : FrameworkElement
     private void DrawHoveredFilenameOverlay(DrawingContext drawingContext,
         double pixelsPerDip)
     {
-        if (!_showFileNames || _hoveredImageIndex is not int index ||
+        if (!ShowFileLabels || _hoveredImageIndex is not int index ||
             index < 0 || index >= _index.Count)
             return;
         var entry = _index[index];
@@ -1441,7 +1486,7 @@ public sealed class BrowseGallerySurface : FrameworkElement
         var yInsideRow = relativeY - section.RowOffsets[row];
         if (xInsideCell < 0 || xInsideCell > _thumbnailWidth ||
             yInsideRow < 0 || yInsideRow > section.RowImageHeights[row] +
-                (includeCaption && _showFileNames ? FileLabelHeight : 0))
+                (includeCaption && ShowFileLabels ? FileLabelHeight : 0))
         {
             return null;
         }
@@ -1587,7 +1632,7 @@ public sealed class BrowseGallerySurface : FrameworkElement
         _sections.Clear();
 
         var folderById = _folders.ToDictionary(folder => folder.Id);
-        var hasEmptyNavigation = _emptyNavigationFolderId is long emptyId &&
+        var hasEmptyNavigation = !DuplicateMode&&_emptyNavigationFolderId is long emptyId &&
             folderById.ContainsKey(emptyId) &&
             !_hiddenFolderIds.Contains(emptyId) &&
             !_index.Any(image => image.PhotoFolderId == emptyId);
@@ -1632,13 +1677,16 @@ public sealed class BrowseGallerySurface : FrameworkElement
             if (indexPosition >= _index.Count) break;
             var folderId = _index[indexPosition].PhotoFolderId;
             var start = indexPosition;
-            while (indexPosition < _index.Count && (EffectiveSingleSectionName is not null || _index[indexPosition].PhotoFolderId == folderId))
+            var duplicateGroup=_index[start].DuplicateGroupId;
+            while (indexPosition < _index.Count && (DuplicateMode
+                ?_index[indexPosition].DuplicateGroupId==duplicateGroup
+                :EffectiveSingleSectionName is not null || _index[indexPosition].PhotoFolderId == folderId))
             {
                 indexPosition++;
             }
 
             var imageCount = indexPosition - start;
-            if (EffectiveSingleSectionName is null&&_hiddenFolderIds.Contains(folderId)) continue;
+            if (!DuplicateMode&&EffectiveSingleSectionName is null&&_hiddenFolderIds.Contains(folderId)) continue;
             if (!folderById.TryGetValue(folderId, out var folder))
             {
                 folder = new PhotoFolderSummary(
@@ -1650,7 +1698,9 @@ public sealed class BrowseGallerySurface : FrameworkElement
                     imageCount);
             }
 
-            if(EffectiveSingleSectionName is string sectionName)
+            if(DuplicateMode)
+                folder=folder with {DisplayName=UiLanguage.T("Duplikate"),ImageCount=imageCount};
+            else if(EffectiveSingleSectionName is string sectionName)
                 folder=new PhotoFolderSummary(folderId,0,string.Empty,string.Empty,sectionName,imageCount);
             var rows = Math.Max(1, (imageCount + columnCount - 1) / columnCount);
             // A fixed-height box leaves large blank bands below wide photos.
@@ -1672,7 +1722,7 @@ public sealed class BrowseGallerySurface : FrameworkElement
                 }
                 rowImageHeights[row] = visibleHeight;
                 rowOffsets[row + 1] = rowOffsets[row] + visibleHeight +
-                    (_showFileNames ? FileLabelHeight : 0) + _rowGap;
+                    (ShowFileLabels ? FileLabelHeight : 0) + _rowGap;
             }
             var top = y;
             var imagesTop = top + HeaderHeight;
@@ -1754,3 +1804,4 @@ public sealed class BrowseGallerySurface : FrameworkElement
         double[] RowOffsets,
         double[] RowImageHeights);
 }
+

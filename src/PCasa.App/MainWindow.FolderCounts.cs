@@ -37,7 +37,7 @@ public partial class MainWindow
 
     private void RequestLiveGalleryCountRefresh()
     {
-        if(_liveGalleryDirtyFolders.Count==0||_shutdownStarted)return;
+        if(_liveGalleryDirtyFolders.Count==0||_shutdownStarted||IsDuplicateAttribute(CurrentAttributeFilter))return;
         _liveGalleryCountRefreshRequested=true;
         _folderCountRefreshTimer??=CreateFolderCountRefreshTimer();
         if(!_folderCountRefreshTimer.IsEnabled)_folderCountRefreshTimer.Start();
@@ -52,7 +52,7 @@ public partial class MainWindow
 
     private async Task RefreshLiveGalleryInformationAsync(IReadOnlyCollection<long> changed)
     {
-        if(_liveGalleryDirtyFolders.Count==0||_activeBrowseTier is not int tier||
+        if(IsDuplicateAttribute(CurrentAttributeFilter)||_liveGalleryDirtyFolders.Count==0||_activeBrowseTier is not int tier||
             _browseCacheRepository is not { } repository)return;
         var ids=LiveGalleryCountsCurrent && changed.Count>0
             ? changed.Where(_liveGalleryDirtyFolders.Contains).Distinct().ToArray()

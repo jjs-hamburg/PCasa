@@ -30,6 +30,10 @@
                            TextTrimming="CharacterEllipsis" Foreground="{DynamicResource PcasaTextBrush}"/>
             </Grid>
         </DataTemplate>
+        <Geometry x:Key="RotateLeftGeometry">M 3,3 V 10 H 10 M 3,10 A 9,9 0 1 1 5,19</Geometry>
+        <Geometry x:Key="RotateRightGeometry">M 21,3 V 10 H 14 M 21,10 A 9,9 0 1 0 19,19</Geometry>
+        <Geometry x:Key="ViewerPreviousGeometry">M16,4 L8,12 L16,20</Geometry>
+        <Geometry x:Key="ViewerNextGeometry">M8,4 L16,12 L8,20</Geometry>
         <Geometry x:Key="FavoriteStarGeometry">M12,1 L15.2,8 L23,9 L17.3,14.4 L18.8,22 L12,18.3 L5.2,22 L6.7,14.4 L1,9 L8.8,8 Z</Geometry>
         <!-- One continuous 35-mm-inspired perforation pattern. The strip
              background is independent of item virtualization/scrolling. -->
@@ -771,6 +775,13 @@
                                               IsCheckable="True" Click="GalleryAttributeFilterOption_Click"/>
                                     <MenuItem x:Name="GalleryAttributePanoramaResultMenu" Header="{loc:Tr Key='Panoramen'}" Tag="PanoramaResult"
                                               IsCheckable="True" Click="GalleryAttributeFilterOption_Click"/>
+                                    <MenuItem Header="{loc:Tr Key='Duplikate'}">
+                                        <MenuItem x:Name="GalleryAttributeDuplicateFilesMenu" Header="{loc:Tr Key='Identische Dateien – gesamter Katalog'}" Tag="DuplicateFiles" IsCheckable="True" Click="GalleryAttributeFilterOption_Click"/>
+                                        <MenuItem x:Name="GalleryAttributeDuplicatePixelsMenu" Header="{loc:Tr Key='Identische Bilder – gesamter Katalog'}" Tag="DuplicatePixels" IsCheckable="True" Click="GalleryAttributeFilterOption_Click"/>
+                                        <Separator/>
+                                        <MenuItem x:Name="GalleryAttributeDuplicateFilesFolderMenu" Header="{loc:Tr Key='Identische Dateien – Ordner mit Unterordnern'}" Tag="DuplicateFilesFolder" IsCheckable="True" Click="GalleryAttributeFilterOption_Click"/>
+                                        <MenuItem x:Name="GalleryAttributeDuplicatePixelsFolderMenu" Header="{loc:Tr Key='Identische Bilder – Ordner mit Unterordnern'}" Tag="DuplicatePixelsFolder" IsCheckable="True" Click="GalleryAttributeFilterOption_Click"/>
+                                    </MenuItem>
                                     <MenuItem x:Name="GalleryAttributeDateMenu" Header="{loc:Tr Key='Datum'}" Tag="Date"
                                               IsCheckable="True" Click="GalleryAttributeFilterOption_Click"/>
                                     <MenuItem x:Name="GalleryAttributePeopleMenu" Header="{loc:Tr Key='Personen'}" Tag="People"
@@ -919,12 +930,22 @@
 
                     <StackPanel x:Name="ViewerNavigationToolbar" Grid.Column="2" Orientation="Horizontal"
                                 VerticalAlignment="Center">
-                        <Button Content="‹" Width="36" Height="30"
+                        <Button Width="36" Height="30" Padding="0"
                                 ToolTip="{loc:Tr Key='Vorheriges Bild'}"
-                                Click="PhotoViewerPrev_Click" />
-                        <Button Content="›" Width="36" Height="30"
+                                AutomationProperties.Name="{loc:Tr Key='Vorheriges Bild'}"
+                                Click="PhotoViewerPrev_Click">
+                            <Canvas Width="24" Height="24"><Path Data="{StaticResource ViewerPreviousGeometry}"
+                                Stroke="{DynamicResource PcasaTextBrush}" StrokeThickness="3"
+                                StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/></Canvas>
+                        </Button>
+                        <Button Width="36" Height="30" Padding="0"
                                 Margin="4,0,0,0" ToolTip="{loc:Tr Key='Nächstes Bild'}"
-                                Click="PhotoViewerNext_Click" />
+                                AutomationProperties.Name="{loc:Tr Key='Nächstes Bild'}"
+                                Click="PhotoViewerNext_Click">
+                            <Canvas Width="24" Height="24"><Path Data="{StaticResource ViewerNextGeometry}"
+                                Stroke="{DynamicResource PcasaTextBrush}" StrokeThickness="3"
+                                StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/></Canvas>
+                        </Button>
                     </StackPanel>
 
                     <StackPanel x:Name="ViewerComparisonToolbar" Grid.Column="1" Orientation="Horizontal" Visibility="Collapsed">
@@ -976,6 +997,24 @@
                     <StackPanel x:Name="PhotoZoomToolbar" Grid.Column="6"
                                 Orientation="Horizontal" VerticalAlignment="Center"
                                 Visibility="Collapsed">
+                        <StackPanel x:Name="ViewerRotationButtons" Orientation="Horizontal" IsEnabled="False">
+                            <Button Width="30" Height="30" Padding="2" Margin="0,0,3,0"
+                                    Tag="Left" ToolTip="{loc:Tr Key='90° nach links drehen'}"
+                                    AutomationProperties.Name="{loc:Tr Key='90° nach links drehen'}" Click="ViewerRotate_Click">
+                                <Viewbox Width="21" Height="21"><Canvas Width="24" Height="24">
+                                    <Path Data="{StaticResource RotateLeftGeometry}" Stroke="{DynamicResource PcasaTextBrush}"
+                                          StrokeThickness="1.9" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                                </Canvas></Viewbox>
+                            </Button>
+                            <Button Width="30" Height="30" Padding="2" Margin="0,0,6,0"
+                                    Tag="Right" ToolTip="{loc:Tr Key='90° nach rechts drehen'}"
+                                    AutomationProperties.Name="{loc:Tr Key='90° nach rechts drehen'}" Click="ViewerRotate_Click">
+                                <Viewbox Width="21" Height="21"><Canvas Width="24" Height="24">
+                                    <Path Data="{StaticResource RotateRightGeometry}" Stroke="{DynamicResource PcasaTextBrush}"
+                                          StrokeThickness="1.9" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                                </Canvas></Viewbox>
+                            </Button>
+                        </StackPanel>
                         <primitives:ToggleButton x:Name="ViewerFavoriteToggle" Width="30" Height="30" Padding="2" Margin="0,0,6,0"
                                      ToolTip="{loc:Tr Key='Favorit'}" IsEnabled="False" Click="ViewerFavorite_Click">
                             <Viewbox Width="19" Height="19">
@@ -1757,7 +1796,7 @@
                                         Style="{StaticResource PcasaStatusButtonStyle}"
                                         Click="GalleryRotateLeft_Click">
                                     <Viewbox Width="21" Height="21"><Canvas Width="24" Height="24">
-                                        <Path Data="M 3,3 V 10 H 10 M 3,10 A 9,9 0 1 1 5,19"
+                                        <Path Data="{StaticResource RotateLeftGeometry}"
                                               Stroke="{DynamicResource PcasaTextBrush}" StrokeThickness="1.9"
                                               StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
                                     </Canvas></Viewbox>
@@ -1767,7 +1806,7 @@
                                         Style="{StaticResource PcasaStatusButtonStyle}"
                                         Click="GalleryRotateRight_Click">
                                     <Viewbox Width="21" Height="21"><Canvas Width="24" Height="24">
-                                        <Path Data="M 21,3 V 10 H 14 M 21,10 A 9,9 0 1 0 19,19"
+                                        <Path Data="{StaticResource RotateRightGeometry}"
                                               Stroke="{DynamicResource PcasaTextBrush}" StrokeThickness="1.9"
                                               StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
                                     </Canvas></Viewbox>

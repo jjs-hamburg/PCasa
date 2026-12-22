@@ -267,6 +267,7 @@ public partial class MainWindow
 
     private void UpdateEditControls()
     {
+        UpdateViewerRotationButtons();
         UpdateEditHistoryTooltips();
         ViewerOnImageToolsBar.Visibility = _cropActive || _straightenActive
             ? Visibility.Visible : Visibility.Collapsed;
