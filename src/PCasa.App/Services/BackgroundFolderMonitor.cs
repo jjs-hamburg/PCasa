@@ -108,7 +108,8 @@ public sealed class BackgroundFolderMonitor : IDisposable
             bool reachable;
             try
             {
-                var rootReady = _sources?.CanAccess(folder.LocalPath) ?? true;
+                var rootReady = PathClassifier.MatchesConfiguredNetwork(folder.LocalPath,folder.CanonicalPath,folder.IsNetwork) &&
+                    (_sources?.CanAccess(folder.LocalPath) ?? true);
                 reachable = rootReady && Directory.Exists(folder.LocalPath);
                 // A VPN may disappear AFTER a recent successful source probe.
                 // Confirm one missing monitored directory against the root;

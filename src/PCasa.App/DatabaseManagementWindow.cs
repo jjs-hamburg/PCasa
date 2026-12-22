@@ -540,7 +540,7 @@ public sealed class DatabaseRestoreFoldersWindow : Window
             if (dialog.ShowDialog(this) == true)
             {
                 entry.Target = dialog.FolderName;
-                entry.TargetIdentity = DatabaseMaintenance.ReadLocationIdentity(entry.Target);
+                entry.TargetIdentity = null;
                 ShowStatus(DatabaseMaintenance.RestoreLocation.Unknown, true);
                 entry.Include = true; check.IsChecked = true;
                 target.Text = "→  " + entry.Target;

@@ -71,8 +71,15 @@ internal static class DatabaseBackupSettingsTests
         if (DatabaseMaintenance.CompareLocation(true,"volume:A","volume:a") != DatabaseMaintenance.RestoreLocation.Matching ||
             DatabaseMaintenance.CompareLocation(true,"unc:server1","unc:server2") != DatabaseMaintenance.RestoreLocation.Different ||
             DatabaseMaintenance.CompareLocation(true,null,"volume:A") != DatabaseMaintenance.RestoreLocation.Unknown ||
-            DatabaseMaintenance.CompareLocation(false,"volume:A","volume:A") != DatabaseMaintenance.RestoreLocation.Missing)
+            DatabaseMaintenance.CompareLocation(false,"volume:A","volume:A") != DatabaseMaintenance.RestoreLocation.Matching)
             throw new Exception("Restore location identity comparison failed.");
+        // Availability and identity are UI defaults, not restore permissions.
+        // An explicitly selected missing target must pass mapping validation.
+        var offlineTarget = Path.Combine(root,"not-created-restore-target");
+        var offlineChoices = info.Folders.Select(folder => new DatabaseMaintenance.FolderChoice(
+            folder.Id, folder.LocalPath, folder.CanonicalPath, offlineTarget, true)).ToArray();
+        if(offlineChoices.Length==1)
+            DatabaseMaintenance.ValidateRestoreChoices(info.Folders,offlineChoices);
         var choices = info.Folders.Select(folder => new DatabaseMaintenance.FolderChoice(
             folder.Id, folder.LocalPath, folder.CanonicalPath, folder.LocalPath, true)).ToArray();
 

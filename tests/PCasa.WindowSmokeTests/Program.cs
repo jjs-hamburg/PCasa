@@ -182,8 +182,19 @@ internal static class Program
         if(Photo(null,"1977")!="1977"||Photo(null,"05.1977")!="1977:05"||
            Photo(null,"15.05.1977")!="1977:05:15"||
            Photo("1977","05.1977")!="1977:05"||
-           Photo("2020:05:14 17:26:38","1977")!="1977:05:14 17:26:38")
+           Photo("2020:05:14 17:26:38","1977")!="1977"||
+           Photo("2020:05:14 17:26:38","05.1977")!="1977:05"||
+           Photo("2020:05:14 17:26:38","15.05.1977")!="1977:05:15"||
+           Photo("2020:05:14 17:26:38",".11.")!="2020:11:14 17:26:38")
             throw new Exception("Capture date precision was lost or invented.");
+        var formatToken=typeof(MainWindow).GetMethod("FormatRenameDateToken",
+            System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Static)!;
+        string Token(string value,bool clock)=>(string)formatToken.Invoke(null,new object[]{value,clock})!;
+        if(Token("1977",false)!="1977"||Token("1977:05",false)!="197705"||
+           Token("2020:05:14 17:26:38",true)!="172638")
+            throw new Exception("Rename date tokens lost the chosen date precision.");
+        try{Token("1977",true);throw new Exception("Unknown clock was invented.");}
+        catch(System.Reflection.TargetInvocationException ex) when(ex.InnerException is FormatException){}
         var casing=typeof(MainWindow).GetMethod("ApplyInfoNameCase",
             System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Static)!;
         string Case(string name,int mode)=>(string)casing.Invoke(null,new object[]{name,mode})!;

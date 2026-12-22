@@ -38,16 +38,15 @@ public sealed class DatabaseMaintenance
 
     public enum RestoreLocation { Matching, Missing, Different, Unknown }
     public sealed record FolderInfo(long Id, string LocalPath, string CanonicalPath,
-        RestoreLocation Location = RestoreLocation.Unknown, string? TargetIdentity = null);
+        RestoreLocation Location = RestoreLocation.Unknown, string? TargetIdentity = null, bool IsNetwork = false);
 
     // Drive letters are aliases, not disk identities. A saved UNC root
     // remains meaningful even in old archives; local volumes need a GUID.
     public static string? ReadLocationIdentity(string path)
     {
-        if (!Directory.Exists(path)) return null;
         try
         {
-            return ReadLocationIdentity(path, PathClassifier.Classify(path));
+            return ReadLocationIdentity(path, PathClassifier.ClassifyConfigured(path));
         }
         catch (Exception ex) when (ex is IOException or ArgumentException or UnauthorizedAccessException)
         { return null; }
@@ -63,7 +62,8 @@ public sealed class DatabaseMaintenance
             if (!OperatingSystem.IsWindows()) return null;
             var mount = new StringBuilder(32768);
             var volume = new StringBuilder(1024);
-            return GetVolumePathName(path, mount, (uint)mount.Capacity) &&
+            if (!GetVolumePathName(path, mount, (uint)mount.Capacity)) { mount.Clear(); mount.Append(Path.GetPathRoot(path)); }
+            return mount.Length > 0 &&
                 GetVolumeNameForVolumeMountPoint(mount.ToString(), volume, (uint)volume.Capacity)
                 ? "volume:" + volume.ToString() : null;
         }
@@ -77,7 +77,7 @@ public sealed class DatabaseMaintenance
     private static extern bool GetVolumeNameForVolumeMountPoint(string mount, StringBuilder volume, uint size);
 
     public static RestoreLocation CompareLocation(bool exists, string? saved, string? current)
-        => !exists ? RestoreLocation.Missing : saved is null || current is null ? RestoreLocation.Unknown :
+        => saved is null || current is null ? RestoreLocation.Unknown :
             string.Equals(saved, current, StringComparison.OrdinalIgnoreCase) ? RestoreLocation.Matching : RestoreLocation.Different;
 
     private static string? SavedUnc(string canonical) => canonical.StartsWith(@"\\", StringComparison.Ordinal)
@@ -197,7 +197,7 @@ public sealed class DatabaseMaintenance
             VerifyIntegrity(db);
             using var command = db.CreateCommand();
             command.CommandText =
-                "SELECT id, local_path, canonical_path FROM monitored_folders ORDER BY local_path COLLATE NOCASE";
+                "SELECT id, local_path, canonical_path, is_network FROM monitored_folders ORDER BY local_path COLLATE NOCASE";
             using var reader = command.ExecuteReader();
             var folders = new List<FolderInfo>();
             while (reader.Read())
@@ -208,7 +208,7 @@ public sealed class DatabaseMaintenance
                 var current = ReadLocationIdentity(local);
                 var saved = identities.GetValueOrDefault(id) ?? SavedUnc(canonical);
                 folders.Add(new FolderInfo(id, local, canonical,
-                    CompareLocation(Directory.Exists(local), saved, current), current));
+                    CompareLocation(true, saved, current), current, reader.GetBoolean(3)));
             }
             return new BackupInfo(folders, new SettingsSelection(
                 SettingFiles.Any(file => !file.External && zip.GetEntry(file.Entry) is not null),
@@ -707,11 +707,10 @@ public sealed class DatabaseMaintenance
         using (var cmd = connection.CreateCommand())
         {
             cmd.CommandText =
-                "SELECT id,local_path,canonical_path FROM monitored_folders;";
+                "SELECT id,local_path,canonical_path,is_network FROM monitored_folders;";
             using var reader = cmd.ExecuteReader();
             while (reader.Read())
-                original.Add(new FolderInfo(reader.GetInt64(0), reader.GetString(1),
-                    reader.GetString(2)));
+                original.Add(new FolderInfo(reader.GetInt64(0), reader.GetString(1), reader.GetString(2), IsNetwork: reader.GetBoolean(3)));
         }
         return original;
     }
@@ -741,12 +740,10 @@ public sealed class DatabaseMaintenance
                 if (!Path.IsPathFullyQualified(choice.TargetPath))
                     throw new InvalidDataException("Ungültiger Zielpfad: " + choice.TargetPath);
                 var target = Path.TrimEndingDirectorySeparator(Path.GetFullPath(choice.TargetPath));
-                if (!Directory.Exists(target))
-                    throw new InvalidDataException("Ein ausgewähltes Zielverzeichnis ist nicht verfügbar.");
-                var classification = PathClassifier.Classify(target);
-                if (choice.TargetIdentity is not null &&
-                    !string.Equals(choice.TargetIdentity, ReadLocationIdentity(target, classification), StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidDataException("Das Zielverzeichnis hat sich seit der Auswahl geändert: " + target);
+                var samePath = string.Equals(target, Path.TrimEndingDirectorySeparator(Path.GetFullPath(f.LocalPath)), StringComparison.OrdinalIgnoreCase);
+                var classification = samePath
+                    ? new PathClassification(target, f.CanonicalPath, f.IsNetwork)
+                    : PathClassifier.ClassifyConfigured(target);
                 var canonical = classification.CanonicalPath;
                 var network = classification.IsNetwork;
                 return new Mapping(f.Id, f.LocalPath, f.CanonicalPath,

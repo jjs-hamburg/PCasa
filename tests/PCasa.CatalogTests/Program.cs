@@ -372,7 +372,7 @@ internal static class Program
             var restoredThumb = Path.Combine(bucket,
                 "812d6849ba08937c49fbb96406d00410dd465e6dc387b2bf85c01d4599abcdef.jpg");
             File.WriteAllBytes(restoredThumb, [2, 4, 6]);
-            File.WriteAllBytes(Path.Combine(packs, "pack.bin"), [5, 4, 3, 2]);
+            File.WriteAllBytes(Path.Combine(packs, "pack.bin"), [5, 4, 3, 2, 9, 8, 7]);
             File.WriteAllText(Path.Combine(data, "appearance.json"), "KEEP-SETTINGS");
 
             var catalog = new LocalDatabase(Path.Combine(data, "pcasa.db"));
@@ -428,6 +428,8 @@ internal static class Program
                         $image,$image,'excluded.jpg','.jpg',4,12345,1,1,$thumb,'2026-11-04T00:00:00Z');
                     INSERT INTO image_tags(image_id,keywords,source_modified_utc_ticks)
                     SELECT id,'ExcludedTag',12345 FROM images WHERE folder_id=$root;
+                    INSERT INTO thumbnail_entries(image_id,tier,pack_file,byte_offset,byte_length,pixel_width,pixel_height,source_modified_utc_ticks)
+                    SELECT id,128,'pack.bin',4,3,1,1,12345 FROM images WHERE folder_id=$root;
                     """;
                 cmd.Parameters.AddWithValue("$root", b.Id);
                 cmd.Parameters.AddWithValue("$local", second);
@@ -534,7 +536,8 @@ internal static class Program
             if (File.Exists(excludedThumb)) throw new Exception("Excluded root preview was restored.");
             if (!File.ReadAllBytes(restoredThumb)
                     .SequenceEqual(new byte[] { 2, 4, 6 }) ||
-                !File.ReadAllBytes(Path.Combine(packs, "pack.bin"))
+                File.Exists(Path.Combine(packs, "pack.bin")) ||
+                !File.ReadAllBytes(Directory.GetFiles(packs, "compact-*.pack").Single())
                     .SequenceEqual(new byte[] { 5, 4, 3, 2 }) ||
                 !File.ReadAllBytes(original).SequenceEqual(new byte[] { 1, 3, 5, 7 }))
                 throw new Exception("Restore changed original image or damaged cached bytes.");
@@ -576,7 +579,7 @@ internal static class Program
                 try { work.Restore(corrupt, choices, rebuildDamagedPreviews: corrupt == damagedCatalog); }
                 catch (InvalidDataException ex) { rejectedEntry = ex.Message.Contains(entryName); }
                 if (!rejectedEntry || work.ReadSummary().Images != 1 ||
-                    !File.Exists(restoredThumb) || !File.Exists(Path.Combine(packs, "pack.bin")))
+                    !File.Exists(restoredThumb) || Directory.GetFiles(packs, "compact-*.pack").Length != 1)
                     throw new Exception("Corrupt ZIP entry modified live catalog or lacked diagnostics.");
             }
             if (!work.Restore(unsupportedCache, choices, rebuildDamagedPreviews: true))

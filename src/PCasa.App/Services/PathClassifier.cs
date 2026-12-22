@@ -10,7 +10,11 @@ public static class PathClassifier
     private const int UniversalNameInfoLevel = 1;
     private const int ErrorMoreData = 234;
 
-    public static PathClassification Classify(string path)
+    public static PathClassification Classify(string path) => ClassifyCore(path, true);
+
+    public static PathClassification ClassifyConfigured(string path) => ClassifyCore(path, false);
+
+    private static PathClassification ClassifyCore(string path, bool allowUniversalName)
     {
         if (string.IsNullOrWhiteSpace(path))
         {
@@ -43,14 +47,16 @@ public static class PathClassifier
         // WNetGetUniversalName can fail for a mapped drive root even when
         // the connection itself is available. Resolve its drive mapping
         // independently, then append only the relative path.
-        var unc = type == DriveType.Network ? TryGetUniversalName(normalizedInput) : null;
+        string? unc = null;
         if (unc is not null && !unc.StartsWith(@"\\", StringComparison.Ordinal)) unc = null;
         if (unc is null && root.Length >= 2 && root[1] == ':')
         {
-            var remote = TryGetConnection(root[..2]);
+            var remote = TryGetConnection(root[..2]) ?? TryGetRememberedConnection(root[0]);
             if (remote is not null)
                 unc = CombineMappedPath(remote, normalizedInput[root.Length..]);
         }
+        if (unc is null && allowUniversalName && type == DriveType.Network)
+            unc = TryGetUniversalName(normalizedInput);
         if (unc is null && type != DriveType.Network)
             return new PathClassification(normalizedInput, normalizedInput, false);
         return new PathClassification(
@@ -58,6 +64,14 @@ public static class PathClassifier
             unc is null ? normalizedInput : NormalizeUncPath(unc),
             true);
     }
+
+    // An explicitly restored disconnected mapping must never index a
+    // different share while waiting for the intended drive assignment.
+    public static bool MatchesConfiguredNetwork(string localPath,string canonicalPath,bool isNetwork)
+        => !OperatingSystem.IsWindows() || !isNetwork ||
+            !canonicalPath.StartsWith(@"\\",StringComparison.Ordinal) ||
+            string.Equals(ClassifyConfigured(localPath).CanonicalPath.TrimEnd('\\'),
+                canonicalPath.TrimEnd('\\'),StringComparison.OrdinalIgnoreCase);
 
     private static string NormalizeLocalPath(string path)
     {
@@ -121,6 +135,18 @@ public static class PathClassifier
         }
         var remote = buffer.ToString();
         return result == 0 && remote.StartsWith(@"\\", StringComparison.Ordinal) ? remote : null;
+    }
+
+    private static string? TryGetRememberedConnection(char drive)
+    {
+        try
+        {
+            using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Network\" + drive);
+            var remote = key?.GetValue("RemotePath") as string;
+            return remote is not null && remote.StartsWith(@"\\", StringComparison.Ordinal) ? remote : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        { return null; }
     }
 
     [DllImport("mpr.dll", CharSet = CharSet.Unicode)]

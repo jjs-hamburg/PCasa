@@ -213,6 +213,9 @@ public sealed class FolderScanner
            CatalogRenameService.HasUncommittedMove(_catalog.Database,scanRoot))
             throw new DurablePackageRetryException("Pending folder transfer protects this inventory.");
 
+        if (!PathClassifier.MatchesConfiguredNetwork(folder.LocalPath,folder.CanonicalPath,folder.IsNetwork))
+            throw new DurablePackageRetryException("Network mapping does not match the catalog source: " + folder.LocalPath);
+
         if (!Directory.Exists(scanRoot))
         {
             throw new DirectoryNotFoundException(

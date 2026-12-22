@@ -767,7 +767,10 @@ public sealed class CatalogRemovalService
                 lock (CacheLock)
                 {
                     if (PackReferenceCount(connection, fileName) == 0)
-                        TryDelete(original);
+                    {
+                        if (offlineCache) File.Delete(original);
+                        else TryDelete(original);
+                    }
                     if (File.Exists(original)) complete = false;
                 }
                 continue;
@@ -871,13 +874,25 @@ public sealed class CatalogRemovalService
                 {
                     // A writer may have appended new references while copying.
                     // Leave the old pack intact until no index row references it.
-                    // Retire old, formerly indexed packs on the NEXT idle
-                    // pass, after the UI has refreshed its loaded index. A
-                    // page queued with the old index may still open the file.
-                    // The next pass sees zero references and reclaims it.
-                    complete = false;
+                    // An offline restore owns a private staging directory.
+                    // No gallery can hold an old index or open the pack.
+                    // Retire the now-unreferenced pack in this same pass.
+                    if (offlineCache && PackReferenceCount(connection, fileName) == 0)
+                    {
+                        File.Delete(original);
+                        if (File.Exists(original)) complete = false;
+                    }
+                    else
+                    {
+                        // Online caches must retain old packs until the next
+                        // idle pass, after loaded gallery indices have refreshed.
+                        complete = false;
+                    }
                     if (PackReferenceCount(connection, newName) == 0)
-                        TryDelete(newPath);
+                    {
+                        if (offlineCache) File.Delete(newPath);
+                        else TryDelete(newPath);
+                    }
                 }
             }
             catch
