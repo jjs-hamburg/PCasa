@@ -25,7 +25,7 @@ public sealed class CatalogInventoryCheck(LocalDatabase database)
         cmd.CommandText = """
             SELECT i.local_path,i.file_size,i.modified_utc_ticks,i.created_utc_ticks,
                    i.import_error IS NOT NULL AND i.import_decoder_revision<1,
-                   i.import_error IS NULL AND EXISTS(SELECT 1 FROM metadata_hash_verification v WHERE v.image_id=i.id)
+                   i.import_error IS NULL AND (COALESCE(length(i.content_sha256),0)<>32 OR EXISTS(SELECT 1 FROM metadata_hash_verification v WHERE v.image_id=i.id))
             FROM photo_folders f JOIN images i ON i.photo_folder_id=f.id
             WHERE f.monitored_folder_id=$id AND f.local_path=$path COLLATE NOCASE
               AND i.folder_id=$id;

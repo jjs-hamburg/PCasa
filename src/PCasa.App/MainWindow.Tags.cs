@@ -305,8 +305,10 @@ public partial class MainWindow
         var attribute=CurrentAttributeFilter;
         var duplicateActive=manualReview is null&&!_peopleWorkspace&&IsDuplicateAttribute(attribute);
         var duplicateFolder=_duplicateScopePath;
+        var duplicateChange=_attributeFilterChangeVersion;
         DuplicateGallery.Result? duplicateResult=null;
-        IReadOnlyDictionary<long,DuplicateGallery.Source>? duplicateSources=null;
+        bool duplicateFiles=_appearance.DuplicateFiles,duplicatePixels=_appearance.DuplicatePixels;
+        string duplicateScope=_appearance.DuplicateScope;
         using var duplicateCancellation=duplicateActive
             ?CancellationTokenSource.CreateLinkedTokenSource(cancellationToken):null;
         var projectionToken=duplicateCancellation?.Token??cancellationToken;
@@ -329,11 +331,13 @@ public partial class MainWindow
             IReadOnlyList<BrowseThumbnailIndexEntry> scope=indexSnapshot;
             if(manualReview is null)
             {
-            if(duplicateActive&&attribute.EndsWith("Folder",StringComparison.Ordinal))
+            if(duplicateActive&&(duplicateScope is "Tree" or "Folder"))
             {
                 var folders=duplicateFolder is null?new HashSet<long>():folderSnapshot
-                    .Where(f=>IsPathWithinTagSearchRoot(f.LocalPath,duplicateFolder)||
-                              IsPathWithinTagSearchRoot(f.CanonicalPath,duplicateFolder))
+                    .Where(f=>duplicateScope=="Folder"
+                        ?string.Equals(FolderExclusionRules.Normalize(f.LocalPath),FolderExclusionRules.Normalize(duplicateFolder),StringComparison.OrdinalIgnoreCase)||
+                         string.Equals(FolderExclusionRules.Normalize(f.CanonicalPath),FolderExclusionRules.Normalize(duplicateFolder),StringComparison.OrdinalIgnoreCase)
+                        :IsPathWithinTagSearchRoot(f.LocalPath,duplicateFolder)||IsPathWithinTagSearchRoot(f.CanonicalPath,duplicateFolder))
                     .Select(f=>f.Id).ToHashSet();
                 scope=scope.Where(image=>folders.Contains(image.PhotoFolderId)).ToArray();
             }
@@ -378,14 +382,15 @@ public partial class MainWindow
             cancellationToken.ThrowIfCancellationRequested();
             if(duplicateActive)
             {
-                duplicateResult=_duplicateGallery.Project(desired,duplicateSources!,
-                    attribute.StartsWith("DuplicatePixels",StringComparison.Ordinal),_scheduler.SourceAvailability,projectionToken,
-                    (done,total)=>Dispatcher.BeginInvoke(new Action(()=>
+                duplicateResult=_duplicateGallery.Project(_database,desired,duplicateFiles,duplicatePixels,
+                    _scheduler.SourceAvailability,projectionToken,
+                    (pixelPhase,done,total,groups,copies,unverified)=>Dispatcher.BeginInvoke(new Action(()=>
                     {
                         if(version==_tagSearchVersion&&IsDuplicateAttribute(CurrentAttributeFilter)&&
                             !projectionToken.IsCancellationRequested&&
                             _visibleManualWindow is not { IsManualPresentationActive:true })
-                            PublishPassiveStatus(UiLanguage.Format("Duplikate prüfen: {0:N0} / {1:N0}",done,total));
+                            PublishPassiveStatus(UiLanguage.Format("{0}: {1:N0} / {2:N0} geprüft · {3:N0} Gruppen · {4:N0} Kopien · {5:N0} ungeprüft",
+                                UiLanguage.T(pixelPhase?"Identische Bilder":"Identische Dateien"),done,total,groups,copies,unverified));
                     })));
                 desired=duplicateResult.Entries;
             }
@@ -411,9 +416,7 @@ public partial class MainWindow
                 _duplicateProjectionCancellation=duplicateCancellation;
                 if(_visibleManualWindow is not { IsManualPresentationActive:true })
                     PublishPassiveStatus(UiLanguage.T("Duplikate werden geprüft …"));
-                duplicateSources=await _galleryCatalogReader.ReadAsync(
-                    token=>DuplicateGallery.Read(_database,token),
-                    ()=>version==_tagSearchVersion,cancellationToken:projectionToken);
+
             }
             computed=manualReview is not null?ComputeProjection():await Task.Run(ComputeProjection,projectionToken);
         }
@@ -524,8 +527,14 @@ public partial class MainWindow
         // duration of that work, so a late debounced search update must not
         // silently replace its live overall count with "24 Bilder".
         if(duplicateResult is { } duplicates)
-            searchStatus=UiLanguage.Format("{0:N0} Gruppen · {1:N0} Dateien · {2} einsparbar · {3:N0} ungeprüft",
-                duplicates.Groups,duplicates.Entries.Count,GalleryInformationSize(duplicates.ReclaimableBytes),duplicates.Unverified);
+        {
+            _duplicatePublishedChange=duplicateChange;
+            searchStatus=UiLanguage.Format("{0:N0} Gruppen · {1:N0} Dateien · {2:N0} überzählige Kopien · {3} einsparbar · {4:N0} ungeprüft",
+                duplicates.Groups,duplicates.Entries.Count,duplicates.Entries.Count-duplicates.Groups,
+                GalleryInformationSize(duplicates.ReclaimableBytes),duplicates.Unverified);
+            if(duplicates.FileUnverified is int missing)
+                searchStatus+=UiLanguage.Format(" · {0:N0} Dateien ohne bestätigte Prüfsumme",missing);
+        }
         StatusText.Text = _visibleManualWindow is { IsManualPresentationActive: true } manual
             ? manual.ProgressStatusText : searchStatus;
         _lastAppliedTagQuery = query;

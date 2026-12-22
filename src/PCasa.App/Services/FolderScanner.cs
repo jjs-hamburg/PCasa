@@ -726,6 +726,22 @@ public sealed class FolderScanner
                             scanSession.UpdateCreatedUtc(canonicalPath, createdUtcTicks);
                             scanSession.FlushPending();
                         }
+                        // The existing automatic inventory submits missing hashes
+                        // through its normal HashVerification maintenance package.
+                        // Preserve the thumbnail, EXIF, tags, face IDs and revision.
+                        if(existing.ContentSha256 is not {Length:32})
+                        {
+                            scanSession.FlushPending();
+                            using var hashSource=new FileStream(localPath,FileMode.Open,FileAccess.Read,FileShare.Read,
+                                1024*1024,FileOptions.SequentialScan);
+                            var hash=ContentHashService.Hash(hashSource,cancellationToken);
+                            file.Refresh();
+                            if(hashSource.Length!=fileLength||file.Length!=fileLength||
+                               file.LastWriteTimeUtc.Ticks!=modifiedUtcTicks||
+                               (!folder.IsNetwork&&file.CreationTimeUtc.Ticks!=createdUtcTicks))
+                                throw new IOException("Source changed during hash backfill: "+localPath);
+                            scanSession.TryBackfillMissingHash(canonicalPath,hash,fileLength,modifiedUtcTicks);
+                        }
                         // Enrich old catalogs without touching their thumbnails.
                         if (forceExifRefresh || !existing.HasCurrentExif)
                         {
@@ -752,18 +768,17 @@ public sealed class FolderScanner
                         decodeIdentity = new CatalogImageData(folder.Id, photoFolderId,
                             localPath, canonicalPath, file.Name, extension.ToLowerInvariant(),
                             fileLength, modifiedUtcTicks, 256, 256, "", createdUtcTicks);
-                        // Fingerprint only actual imports/rebuilds, never unchanged inventory.
+                        // Fingerprint imports/rebuilds; unchanged legacy hashes use the metadata-only path above.
                         // Hold a read share until the pixels and metadata are committed.
                         sourcePreparationMs = imageClock?.ElapsedMilliseconds ?? 0;
                         imageStage = sourcePreparationMs;
-                        using var sourceBytes = VideoFormats.IsVideo(localPath) ? null :
-                            new FileStream(localPath, FileMode.Open, FileAccess.Read, FileShare.Read,
+                        using var sourceBytes = new FileStream(localPath, FileMode.Open, FileAccess.Read, FileShare.Read,
                                 folder.IsNetwork?1024*1024:128*1024,
                                 FileOptions.SequentialScan|(folder.IsNetwork?FileOptions.Asynchronous:FileOptions.None));
                         // Stage only network still images with a self-contained
                         // JPEG payload. Keep RAW/PSD/video decoder semantics unchanged.
                         // The source handle stays open with FileShare.Read through commit.
-                        using var staged = folder.IsNetwork && sourceBytes is not null &&
+                        using var staged = folder.IsNetwork &&
                             (extension.Equals(".jpg", StringComparison.OrdinalIgnoreCase) ||
                              extension.Equals(".jpeg", StringComparison.OrdinalIgnoreCase))
                             ? ScanSourceSnapshot.Create(sourceBytes, localPath, fileLength, cancellationToken)
@@ -771,8 +786,7 @@ public sealed class FolderScanner
                         if(staged is not null)
                             snapshotTiming=$"; SourceBytes={fileLength}; SourceReadMs={staged.ReadMilliseconds}; HashCpuMs={staged.HashMilliseconds}; SnapshotWriteMs={staged.WriteMilliseconds}";
                         var mediaPath = staged?.Path ?? localPath;
-                        byte[]? fingerprint = staged?.Fingerprint ?? (sourceBytes is null ? null :
-                            ContentHashService.Hash(sourceBytes,cancellationToken));
+                        byte[]? fingerprint = staged?.Fingerprint ?? ContentHashService.Hash(sourceBytes,cancellationToken);
                         hashMs = (imageClock?.ElapsedMilliseconds ?? 0) - imageStage;
                         imageStage += hashMs;
                         if(currentSourceIndex && !forceExifRefresh &&

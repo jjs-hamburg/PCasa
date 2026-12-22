@@ -15,12 +15,65 @@ namespace PCasa.App.Services;
 internal sealed class DuplicateGallery
 {
     internal sealed record Source(long Id,string Path,long Size,long Modified,string? Hash);
-    internal sealed record Result(IReadOnlyList<BrowseThumbnailIndexEntry> Entries,int Groups,long ReclaimableBytes,int Unverified);
+    internal sealed record Result(IReadOnlyList<BrowseThumbnailIndexEntry> Entries,int Groups,long ReclaimableBytes,int Unverified, int? FileUnverified=null);
     private readonly ConcurrentDictionary<string,string> _pixels=new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<(long,string,long,long),string> _missingHashes=new();
     private readonly SemaphoreSlim _worker=new(1,1);
 
-    internal static IReadOnlyDictionary<long,Source> Read(LocalDatabase database,CancellationToken token)
+    // One scoped SQL grouping over indexed source revisions. No original
+    // file access, SHA calculation, or per-image SQL query in this path.
+    internal static Result ReadExact(Microsoft.Data.Sqlite.SqliteConnection connection,
+        IReadOnlyList<BrowseThumbnailIndexEntry> entries,CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        using var buffer=new MemoryStream();
+        using(var json=new System.Text.Json.Utf8JsonWriter(buffer))
+        {
+            json.WriteStartArray();
+            foreach(var entry in entries)
+            {
+                token.ThrowIfCancellationRequested();
+                json.WriteStartArray();json.WriteNumberValue(entry.ImageId);
+                json.WriteNumberValue(entry.FileSize);json.WriteNumberValue(entry.ModifiedUtcTicks);
+                json.WriteEndArray();
+            }
+            json.WriteEndArray();
+        }
+        using var command=connection.CreateCommand();
+        command.CommandText="""
+            WITH valid AS MATERIALIZED(
+                SELECT i.id,i.content_sha256 AS digest
+                FROM json_each($scope) j JOIN images i ON i.id=json_extract(j.value,'$[0]')
+                WHERE i.photo_folder_id IS NOT NULL AND i.import_error IS NULL
+                AND i.file_size=json_extract(j.value,'$[1]')
+                AND i.modified_utc_ticks=json_extract(j.value,'$[2]')
+                AND length(i.content_sha256)=32
+                AND NOT EXISTS(SELECT 1 FROM metadata_hash_verification v WHERE v.image_id=i.id)
+            ), duplicates AS (
+                SELECT digest FROM valid GROUP BY digest HAVING COUNT(*)>1
+            )
+            SELECT v.id,i.local_path,hex(v.digest),0 FROM valid v
+            JOIN duplicates d ON d.digest=v.digest JOIN images i ON i.id=v.id
+            UNION ALL SELECT 0,NULL,NULL,COUNT(*) FROM valid;
+            """;
+        command.Parameters.AddWithValue("$scope",Encoding.UTF8.GetString(buffer.GetBuffer(),0,checked((int)buffer.Length)));
+        using var cancellation=token.Register(()=>command.Cancel());
+        using var reader=command.ExecuteReader();
+        var byId=entries.ToDictionary(e=>e.ImageId);
+        var groups=new Dictionary<string,List<BrowseThumbnailIndexEntry>>(StringComparer.Ordinal);
+        int verified=0;
+        while(reader.Read())
+        {
+            token.ThrowIfCancellationRequested();
+            long id=reader.GetInt64(0);
+            if(id==0){verified=reader.GetInt32(3);continue;}
+            string hash=reader.GetString(2);
+            if(!groups.TryGetValue(hash,out var list))groups.Add(hash,list=new());
+            list.Add(byId[id] with {DuplicateDetail=reader.GetString(1)});
+        }
+        return Group(groups.Values,Math.Max(0,entries.Count-verified));
+    }
+
+    private static IReadOnlyDictionary<long,Source> ReadPixels(LocalDatabase database,CancellationToken token)
     {
         using var connection=database.OpenConnection();
         using var command=connection.CreateCommand();
@@ -42,15 +95,85 @@ internal sealed class DuplicateGallery
         return result;
     }
 
-    internal Result Project(IReadOnlyList<BrowseThumbnailIndexEntry> entries,
-        IReadOnlyDictionary<long,Source> sources,bool pixels,SourceAvailabilityGate availability,CancellationToken token,
-        Action<int,int>? progress=null)
+    // One union of exact/pixel equivalence groups; overlapping copies appear
+    // only once even if they match via both criteria.
+    private sealed class Matches
     {
+        private readonly Dictionary<long,long> _parent=new();
+        private readonly Dictionary<long,BrowseThumbnailIndexEntry> _entries=new();
+        private readonly Dictionary<long,int> _sizes=new();
+        internal int Groups {get;private set;}
+        internal int Copies=>_entries.Count-Groups;
+        private long Root(long id)
+        {
+            while(_parent[id]!=id){_parent[id]=_parent[_parent[id]];id=_parent[id];}
+            return id;
+        }
+        private void Add(BrowseThumbnailIndexEntry e)
+        {
+            if(_parent.ContainsKey(e.ImageId))return;
+            _entries.Add(e.ImageId,e);_parent.Add(e.ImageId,e.ImageId);
+            _sizes.Add(e.ImageId,1);
+        }
+        internal void Link(BrowseThumbnailIndexEntry a,BrowseThumbnailIndexEntry b)
+        {
+            if(a.ImageId==b.ImageId)return;
+            Add(a);Add(b);
+            long ra=Root(a.ImageId),rb=Root(b.ImageId);
+            if(ra==rb)return;
+            int sa=_sizes[ra],sb=_sizes[rb];
+            Groups+=(sa==1?1:0)+(sb==1?1:0)-1;
+            if(sa<sb){(ra,rb)=(rb,ra);(sa,sb)=(sb,sa);}
+            _parent[rb]=ra;_sizes[ra]=sa+sb;_sizes.Remove(rb);
+        }
+        internal void AddGroups(IEnumerable<IEnumerable<BrowseThumbnailIndexEntry>> groups)
+        {
+            foreach(var group in groups)
+            {
+                BrowseThumbnailIndexEntry? first=null;
+                foreach(var e in group)
+                {
+                    if(first is null)first=e;
+                    else Link(first,e);
+                }
+            }
+        }
+        internal Result Finish(int unverified)
+        {
+            var result=new List<BrowseThumbnailIndexEntry>();
+            long bytes=0;
+            foreach(var group in _entries.Values.GroupBy(e=>Root(e.ImageId)))
+            {
+                var members=group.ToArray();
+                var key=members.Min(e=>e.ImageId);
+                bytes+=members.Sum(e=>e.FileSize)-members.Max(e=>e.FileSize);
+                foreach(var e in members)result.Add(e with{DuplicateGroupId=key});
+            }
+            return new(result,Groups,bytes,unverified);
+        }
+    }
+
+    internal Result Project(LocalDatabase database,IReadOnlyList<BrowseThumbnailIndexEntry> entries,
+        bool files,bool pixels,SourceAvailabilityGate availability,CancellationToken token,
+        Action<bool,int,int,int,int,int>? progress=null)
+    {
+        // Do not wait behind a cancelled, slow original decode just to run SQL.
+        Result? exact=null;
+        if(files)
+        {
+            using var connection=database.OpenConnection();
+            exact=ReadExact(connection,entries,token);
+            progress?.Invoke(false,entries.Count,entries.Count,exact.Groups,exact.Entries.Count-exact.Groups,exact.Unverified);
+            if(!pixels)return exact;
+        }
+        if(!pixels)return new(Array.Empty<BrowseThumbnailIndexEntry>(),0,0,0);
         _worker.Wait(token);
         try
         {
+            var sources=ReadPixels(database,token);
+            var matches=new Matches();
+            if(exact is not null)matches.AddGroups(exact.Entries.GroupBy(e=>e.DuplicateGroupId));
             var first=new Dictionary<string,BrowseThumbnailIndexEntry>(StringComparer.Ordinal);
-            var groups=new Dictionary<string,List<BrowseThumbnailIndexEntry>>(StringComparer.Ordinal);
             var watch=System.Diagnostics.Stopwatch.StartNew();
             int unverified=0,done=0;
             foreach(var entry in entries)
@@ -58,19 +181,17 @@ internal sealed class DuplicateGallery
                 token.ThrowIfCancellationRequested();
                 try
                 {
-                    if(pixels&&(entry.IsRaw||VideoFormats.IsVideo(entry.FileName)||
-                        entry.FileName.EndsWith(".psd",StringComparison.OrdinalIgnoreCase)))
+                    if(entry.IsRaw||VideoFormats.IsVideo(entry.FileName)||
+                        entry.FileName.EndsWith(".psd",StringComparison.OrdinalIgnoreCase))
                     {unverified++;continue;}
                     if(!sources.TryGetValue(entry.ImageId,out var source)||
                         source.Size!=entry.FileSize||source.Modified!=entry.ModifiedUtcTicks)
                     {unverified++;continue;}
-                    var digest=Fingerprint(source,pixels,availability,token);
+                    var digest=Fingerprint(source,availability,token);
                     if(digest is null){unverified++;continue;}
-                    if(groups.TryGetValue(digest,out var members))
-                        members.Add(entry with {DuplicateDetail=source.Path});
-                    else if(first.Remove(digest,out var prior))
-                        groups.Add(digest,new(){prior with {DuplicateDetail=sources[prior.ImageId].Path},
-                            entry with {DuplicateDetail=source.Path}});
+                    if(first.TryGetValue(digest,out var prior))
+                        matches.Link(prior with {DuplicateDetail=sources[prior.ImageId].Path},
+                            entry with {DuplicateDetail=source.Path});
                     else first.Add(digest,entry);
                 }
                 catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or NotSupportedException
@@ -80,39 +201,23 @@ internal sealed class DuplicateGallery
                 finally
                 {
                     done++;
-                    if(watch.ElapsedMilliseconds>=500){progress?.Invoke(done,entries.Count);watch.Restart();}
+                    if(watch.ElapsedMilliseconds>=500){progress?.Invoke(true,done,entries.Count,matches.Groups,matches.Copies,unverified);watch.Restart();}
                 }
             }
-            return Group(groups.Values,unverified);
+            return matches.Finish(unverified) with {FileUnverified=exact?.Unverified};
         }
         finally{_worker.Release();}
     }
 
     internal static Result Group(IEnumerable<List<BrowseThumbnailIndexEntry>> groups,int unverified)
     {
-        var result=new List<BrowseThumbnailIndexEntry>();
-        int count=0;long bytes=0;
-        foreach(var members in groups)
-        {
-            if(members.Count<2)continue;
-            count++;
-            var key=members.Min(x=>x.ImageId);
-            bytes+=members.Sum(x=>x.FileSize)-members.Max(x=>x.FileSize);
-            foreach(var member in members)result.Add(member with {DuplicateGroupId=key});
-        }
-        return new(result,count,bytes,unverified);
+        var matches=new Matches();matches.AddGroups(groups);return matches.Finish(unverified);
     }
 
-    private string? Fingerprint(Source source,bool pixels,SourceAvailabilityGate availability,CancellationToken token)
+    private string? Fingerprint(Source source,SourceAvailabilityGate availability,CancellationToken token)
     {
         var hash=source.Hash;
-        var revision=(source.Id,source.Path,source.Size,source.Modified);
-        if(hash is null)_missingHashes.TryGetValue(revision,out hash);
-        if(hash is not null)
-        {
-            if(!pixels)return hash;
-            if(_pixels.TryGetValue(hash,out var cached))return cached;
-        }
+        if(hash is not null&&_pixels.TryGetValue(hash,out var cached))return cached;
         if(!availability.CanAccess(source.Path,token))return null;
         using var lease=SourceFileLocks.Enter(source.Path,token);
         var before=new FileInfo(source.Path);
@@ -120,16 +225,12 @@ internal sealed class DuplicateGallery
         using var input=new FileStream(source.Path,FileMode.Open,FileAccess.Read,FileShare.Read);
         var actual=Convert.ToHexString(ContentHashService.Hash(input,token));
         if(hash is not null&&!string.Equals(hash,actual,StringComparison.Ordinal))return null;
-        string digest=actual;
-        if(pixels)
-        {
-            if(_pixels.TryGetValue(actual,out var cached))digest=cached;
-            else {input.Position=0;digest=PixelFingerprint(input,token);}
-        }
+        string digest;
+        if(_pixels.TryGetValue(actual,out var verified))digest=verified;
+        else {input.Position=0;digest=PixelFingerprint(input,token);}
         before.Refresh();
         if(!before.Exists||before.Length!=source.Size||before.LastWriteTimeUtc.Ticks!=source.Modified)return null;
-        if(source.Hash is null)_missingHashes.TryAdd(revision,actual);
-        if(pixels)_pixels.TryAdd(actual,digest);
+        _pixels.TryAdd(actual,digest);
         return digest;
     }
 

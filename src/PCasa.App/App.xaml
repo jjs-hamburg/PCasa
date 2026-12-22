@@ -415,10 +415,43 @@
                 </Setter.Value>
             </Setter>
         </Style>
-        <!-- Native radio/checkbox glyphs keep WPF semantics while their
-             captions use the same palette as the host window. -->
+        <!-- Consistent round radio and square checkbox glyphs; WPF controls retain keyboard and selection semantics. -->
         <Style TargetType="RadioButton">
-            <Setter Property="Foreground" Value="{DynamicResource PcasaTextBrush}" />
+            <Setter Property="Foreground" Value="{DynamicResource PcasaTextBrush}"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RadioButton">
+                        <Grid Background="Transparent" SnapsToDevicePixels="True">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <Grid Width="15" Height="15" Margin="0,0,6,0" VerticalAlignment="Center">
+                                    <Ellipse x:Name="ChoiceRing" Fill="{DynamicResource PcasaPanelAltBrush}" Stroke="{DynamicResource PcasaMutedTextBrush}" StrokeThickness="1"/>
+                                    <Ellipse x:Name="ChoiceMark" Width="7" Height="7" Fill="{DynamicResource PcasaAccentBrush}" Visibility="Collapsed"/>
+                            </Grid>
+                            <ContentPresenter Grid.Column="1" Margin="{TemplateBinding Padding}"
+                                HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                VerticalAlignment="{TemplateBinding VerticalContentAlignment}" RecognizesAccessKey="True"/>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="ChoiceMark" Property="Visibility" Value="Visible"/>
+                            </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="ChoiceRing" Property="Stroke" Value="{DynamicResource PcasaAccentBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="ChoiceRing" Property="Stroke" Value="{DynamicResource PcasaAccentBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.5"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
         </Style>
         <!-- Keep RadioButton keyboard/group semantics, but render navigation
              as connected tabs. Selected state has weight and a thick underline,
@@ -473,7 +506,45 @@
             <Setter Property="Padding" Value="8,2"/>
         </Style>
         <Style TargetType="CheckBox">
-            <Setter Property="Foreground" Value="{DynamicResource PcasaTextBrush}" />
+            <Setter Property="Foreground" Value="{DynamicResource PcasaTextBrush}"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="CheckBox">
+                        <Grid Background="Transparent" SnapsToDevicePixels="True">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <Grid Width="15" Height="15" Margin="0,0,6,0" VerticalAlignment="Center">
+                                    <Border x:Name="ChoiceBox" Background="{DynamicResource PcasaPanelAltBrush}" BorderBrush="{DynamicResource PcasaMutedTextBrush}" BorderThickness="1" CornerRadius="0"/>
+                                    <Path x:Name="ChoiceMark" Data="M 3,7 L 6,10 L 12,4" Stroke="{DynamicResource PcasaAccentBrush}" StrokeThickness="2" Visibility="Collapsed"/>
+                                    <Rectangle x:Name="ChoiceMixed" Width="9" Height="2" Fill="{DynamicResource PcasaAccentBrush}" Visibility="Collapsed"/>
+                            </Grid>
+                            <ContentPresenter Grid.Column="1" Margin="{TemplateBinding Padding}"
+                                HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                VerticalAlignment="{TemplateBinding VerticalContentAlignment}" RecognizesAccessKey="True"/>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="ChoiceMark" Property="Visibility" Value="Visible"/>
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="{x:Null}">
+                                <Setter TargetName="ChoiceMixed" Property="Visibility" Value="Visible"/>
+                            </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="ChoiceBox" Property="BorderBrush" Value="{DynamicResource PcasaAccentBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="ChoiceBox" Property="BorderBrush" Value="{DynamicResource PcasaAccentBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.5"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
         </Style>
         <Style x:Key="PcasaStatusButtonStyle" TargetType="Button">
             <Setter Property="Foreground" Value="{DynamicResource PcasaTextBrush}" />

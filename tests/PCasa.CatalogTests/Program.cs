@@ -10333,6 +10333,30 @@ internal static class Program
                 (c.Origins&AutomaticChangeOrigin.HashVerification)!=0))
             throw new Exception("Missing proof lost a previously verified baseline.");
         scanner.ScanFile(root,path);
+        // Missing SHA without a verification marker uses a metadata-only
+        // repair (no thumbnail replacement or new image identity).
+        var legacyThumb=Read(path).Thumb;
+        using(var verify=db.OpenConnection())using(var cmd=verify.CreateCommand())
+        {
+            cmd.CommandText="UPDATE images SET content_sha256=NULL WHERE id=$id";
+            cmd.Parameters.AddWithValue("$id",before.Id);cmd.ExecuteNonQuery();
+        }
+        if(!new CatalogInventoryCheck(db).Check(root,Array.Empty<string>(),Array.Empty<string>(),
+            CancellationToken.None).Changes.Any(c=>c.Path==path&&
+                (c.Origins&AutomaticChangeOrigin.HashVerification)!=0))
+            throw new Exception("Unhashed historical file was not scheduled through inventory verification.");
+        scanner.ScanFile(root,path);
+        using(var verify=db.OpenConnection())using(var cmd=verify.CreateCommand())
+        {
+            cmd.CommandText="SELECT content_sha256 FROM images WHERE id=$id";
+            cmd.Parameters.AddWithValue("$id",before.Id);
+            if(cmd.ExecuteScalar() is not byte[] reference||!reference.SequenceEqual(bytes))
+                throw new Exception("Unchanged source repair did not persist the real SHA-256.");
+        }
+        if(Read(path).Id!=before.Id||Read(path).Thumb!=legacyThumb||
+           new CatalogInventoryCheck(db).Check(root,Array.Empty<string>(),Array.Empty<string>(),
+               CancellationToken.None).Changes.Any(c=>c.Path==path))
+            throw new Exception("Hash-only repair replaced the thumbnail or generated repeated work.");
         // Missing historical reference is a separate, one-time import case,
         // never a fabricated successful hash comparison.
         using(var verify=db.OpenConnection())using(var tx=verify.BeginTransaction())

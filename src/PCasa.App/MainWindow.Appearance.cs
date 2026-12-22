@@ -31,6 +31,9 @@ public partial class MainWindow
         public bool GallerySortDescending { get; set; }
         public string GalleryAttributeFilter { get; set; } = "None";
         public bool GalleryAttributeFilterInverted { get; set; }
+        public bool DuplicateFiles { get; set; } = true;
+        public bool DuplicatePixels { get; set; }
+        public string DuplicateScope { get; set; } = "Catalog";
         public bool FaceRecognitionEnabled { get; set; } = true;
         public bool ShowFaceReviewBounds { get; set; } = true;
         public bool GroupFaceReview { get; set; }

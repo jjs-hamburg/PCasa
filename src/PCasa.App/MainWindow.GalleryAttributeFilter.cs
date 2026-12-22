@@ -17,7 +17,7 @@ public partial class MainWindow
     private bool _duplicateSessionActive;
     private string? _duplicateScopePath;
     private static bool IsDuplicateAttribute(string filter) =>
-        filter is "DuplicateFiles" or "DuplicatePixels" or "DuplicateFilesFolder" or "DuplicatePixelsFolder";
+        filter == "Duplicates";
 
     private string CurrentAttributeFilter =>
         !_peopleWorkspace&&_personFilterIds.Count>0 ? "People" :
@@ -63,10 +63,7 @@ public partial class MainWindow
         var inverse = _appearance.GalleryAttributeFilterInverted;
         GalleryAttributeFilterLabel.Text = UiLanguage.T(filter switch
         {
-            "DuplicateFiles" => "Identische Dateien",
-            "DuplicatePixels" => "Identische Bilder",
-            "DuplicateFilesFolder" => "Identische Dateien im Ordner",
-            "DuplicatePixelsFolder" => "Identische Bilder im Ordner",
+            "Duplicates" => "Duplikate",
             "Date" => "Datum",
             "People" => "Personen",
             "Gps" => inverse ? "Ohne GPS" : "Mit GPS",
@@ -99,10 +96,7 @@ public partial class MainWindow
         GalleryAttributeVideoMenu.IsChecked = filter == "Video" && !inverse;
         GalleryAttributePhotosMenu.IsChecked = filter == "Video" && inverse;
         GalleryAttributeAllMediaMenu.IsChecked = filter == "None";
-        GalleryAttributeDuplicateFilesMenu.IsChecked=filter=="DuplicateFiles";
-        GalleryAttributeDuplicatePixelsMenu.IsChecked=filter=="DuplicatePixels";
-        GalleryAttributeDuplicateFilesFolderMenu.IsChecked=filter=="DuplicateFilesFolder";
-        GalleryAttributeDuplicatePixelsFolderMenu.IsChecked=filter=="DuplicatePixelsFolder";
+        GalleryDuplicateMenu.IsEnabled=!_peopleWorkspace;
         GalleryAttributeFilterInvertButton.IsEnabled = filter != "None" && !IsDuplicateAttribute(filter);
         GalleryAttributeFilterClearButton.IsEnabled = filter != "None";
         // Rotate the 24x24 CANVAS around its own center. Rotating a Path
@@ -119,6 +113,37 @@ public partial class MainWindow
         menu.PlacementTarget = GalleryAttributeFilterSelectorButton;
         menu.Placement = PlacementMode.Bottom;
         menu.IsOpen = true;
+    }
+
+    private void GalleryDuplicateMenu_Opened(object sender,RoutedEventArgs e)
+    {
+        DuplicateFilesChoice.IsChecked=_appearance.DuplicateFiles;
+        DuplicatePixelsChoice.IsChecked=_appearance.DuplicatePixels;
+        DuplicateCatalogChoice.IsChecked=_appearance.DuplicateScope is not ("Tree" or "Folder");
+        DuplicateTreeChoice.IsChecked=_appearance.DuplicateScope=="Tree";
+        DuplicateFolderChoice.IsChecked=_appearance.DuplicateScope=="Folder";
+        GalleryDuplicateChoice_Click(sender,e);
+    }
+
+    private void GalleryDuplicateChoice_Click(object sender,RoutedEventArgs e)
+    {
+        DuplicateSearchButton.IsEnabled=DuplicateFilesChoice.IsChecked==true||DuplicatePixelsChoice.IsChecked==true;
+    }
+
+    private async void GalleryDuplicateSearch_Click(object sender,RoutedEventArgs e)
+    {
+        e.Handled=true;
+        if(_peopleWorkspace||_manualFaceMutating||
+            (DuplicateFilesChoice.IsChecked!=true&&DuplicatePixelsChoice.IsChecked!=true))return;
+        _appearance.DuplicateFiles=DuplicateFilesChoice.IsChecked==true;
+        _appearance.DuplicatePixels=DuplicatePixelsChoice.IsChecked==true;
+        _appearance.DuplicateScope=DuplicateFolderChoice.IsChecked==true?"Folder":
+            DuplicateTreeChoice.IsChecked==true?"Tree":"Catalog";
+        if(GalleryAttributeFilterSelectorButton.ContextMenu is { } menu)menu.IsOpen=false;
+        if(_manualFaceReviewImages is not null)await CloseManualFaceReviewAsync();
+        await ChangeGalleryAttributeFilterAsync("Duplicates",false);
+        // Keep choices, but not an expensive active search, across restart.
+        SaveAppearance();
     }
 
     private async void GalleryAttributeFilterOption_Click(object sender, RoutedEventArgs e)
@@ -208,6 +233,7 @@ public partial class MainWindow
     }
 
     private long _attributeFilterChangeVersion;
+    private long _duplicatePublishedChange=-1;
 
     private async Task ChangeGalleryAttributeFilterAsync(string next, bool inverted, bool force = false)
     {
@@ -233,7 +259,7 @@ public partial class MainWindow
         {
             inverted=false;
             ClearVirtualFavoriteScope();
-            if(next.EndsWith("Folder",StringComparison.Ordinal))
+            if(_appearance.DuplicateScope is "Tree" or "Folder")
             {
                 if(SelectedGalleryNavigationTree?.SelectedItem is TreeViewItem item &&
                     item.Tag is FolderTreeTag folder)
@@ -262,7 +288,8 @@ public partial class MainWindow
             }
             // A concurrent index publication can invalidate a completed
             // projection without throwing. Retry this same explicit request.
-            for(int attempt=0;attempt<4&&change==_attributeFilterChangeVersion;attempt++)
+            for(int attempt=0;attempt<4&&change==_attributeFilterChangeVersion&&
+                (!IsDuplicateAttribute(next)||_duplicatePublishedChange!=change);attempt++)
             {
                 if(await ApplyTagFilterAsync(scrollToTop:false))break;
                 if(_shutdownStarted)break;

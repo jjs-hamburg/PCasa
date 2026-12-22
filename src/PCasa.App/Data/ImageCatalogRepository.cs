@@ -800,6 +800,31 @@ public sealed class CatalogScanSession : IDisposable
         RegisterWrite();
     }
 
+    // Historical catalogs may have no whole-file fingerprint. Fill only a
+    // missing value for the same unchanged source revision, never overwrite
+    // an existing reference or acknowledge a pending metadata transition.
+    public bool TryBackfillMissingHash(string canonicalPath,byte[] fingerprint,long size,long ticks)
+    {
+        if(fingerprint.Length!=32)return false;
+        ThrowIfDisposed();
+        EnsureTransaction();
+        using var cmd=_connection.CreateCommand();
+        cmd.Transaction=_transaction;
+        cmd.CommandText="""
+            UPDATE images SET content_sha256=$hash
+            WHERE canonical_path=$path AND file_size=$size AND modified_utc_ticks=$ticks
+            AND import_error IS NULL AND COALESCE(length(content_sha256),0)<>32
+            AND NOT EXISTS(SELECT 1 FROM metadata_hash_verification v WHERE v.image_id=images.id);
+            """;
+        cmd.Parameters.AddWithValue("$path",canonicalPath);
+        cmd.Parameters.AddWithValue("$hash",fingerprint);
+        cmd.Parameters.AddWithValue("$size",size);
+        cmd.Parameters.AddWithValue("$ticks",ticks);
+        int updated=cmd.ExecuteNonQuery();
+        FlushPending();
+        return updated==1;
+    }
+
     // An old verification marker does not itself justify decoding pixels.
     // Only the exact indexed whole-file hash and revision may retire it.
     public bool TryConfirmExistingHash(string canonicalPath,byte[] fingerprint,long size,long ticks)

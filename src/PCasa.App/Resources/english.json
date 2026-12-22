@@ -1,4 +1,10 @@
 {
+  "Suchbereich": "Search scope",
+  "Gesamter Katalog": "Entire catalog",
+  "Nur aktueller Ordner": "Current folder only",
+  "{0}: {1:N0} / {2:N0} geprüft · {3:N0} Gruppen · {4:N0} Kopien · {5:N0} ungeprüft": "{0}: {1:N0} / {2:N0} checked · {3:N0} groups · {4:N0} copies · {5:N0} unverified",
+  "{0:N0} Gruppen · {1:N0} Dateien · {2:N0} überzählige Kopien · {3} einsparbar · {4:N0} ungeprüft": "{0:N0} groups · {1:N0} files · {2:N0} extra copies · {3} reclaimable · {4:N0} unverified",
+  " · {0:N0} Dateien ohne bestätigte Prüfsumme": " · {0:N0} files without verified checksum",
   "Duplikate": "Duplicates",
   "Identische Dateien": "Identical files",
   "Identische Bilder": "Identical images",

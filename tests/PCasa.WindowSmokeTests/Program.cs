@@ -50,23 +50,56 @@ internal static class Program
             throw new Exception("Duplicate grouping or conservative storage total is incorrect.");
         // Known whole-source hashes can be grouped without opening even one
         // original; these deliberately nonexistent paths prove that contract.
-        var sourceType=type.GetNestedType("Source",System.Reflection.BindingFlags.NonPublic)!;
-        var sourceMap=(System.Collections.IDictionary)Activator.CreateInstance(
-            typeof(Dictionary<,>).MakeGenericType(typeof(long),sourceType))!;
-        foreach(var entry in groups.SelectMany(x=>x))
+        using var db=new Microsoft.Data.Sqlite.SqliteConnection("Data Source=:memory:");
+        db.Open();
+        using(var setup=db.CreateCommand())
         {
-            var key=entry.ImageId<=3?new string('A',64):entry.ImageId==4?new string('B',64):new string('C',64);
-            sourceMap.Add(entry.ImageId,Activator.CreateInstance(sourceType,
-                new object[]{entry.ImageId,@"Z:\nonexistent\photo.jpg",entry.FileSize,entry.ModifiedUtcTicks,key})!);
+            setup.CommandText="""
+                CREATE TABLE images(id INTEGER PRIMARY KEY,photo_folder_id INTEGER,local_path TEXT,
+                    file_size INTEGER,modified_utc_ticks INTEGER,content_sha256 BLOB,import_error TEXT);
+                CREATE TABLE metadata_hash_verification(image_id INTEGER PRIMARY KEY);
+                """;
+            setup.ExecuteNonQuery();
         }
-        var service=Activator.CreateInstance(type,nonPublic:true)!;
-        var exact=type.GetMethod("Project",System.Reflection.BindingFlags.NonPublic|
-            System.Reflection.BindingFlags.Instance)!.Invoke(service,new object?[]{
-                groups.SelectMany(x=>x).ToArray(),sourceMap,false,new SourceAvailabilityGate(),
-                CancellationToken.None,null})!;
+        var candidates=groups.SelectMany(x=>x).Concat(new[]{Entry(7,10,50),Entry(8,10,50)}).ToArray();
+        foreach(var entry in candidates)
+        {
+            using var insert=db.CreateCommand();
+            insert.CommandText="INSERT INTO images VALUES($id,$folder,$path,$size,$ticks,$hash,NULL)";
+            insert.Parameters.AddWithValue("$id",entry.ImageId);
+            insert.Parameters.AddWithValue("$folder",entry.PhotoFolderId);
+            insert.Parameters.AddWithValue("$path",@"Z:\nonexistent\photo.jpg");
+            insert.Parameters.AddWithValue("$size",entry.FileSize);
+            insert.Parameters.AddWithValue("$ticks",entry.ModifiedUtcTicks);
+            insert.Parameters.AddWithValue("$hash",entry.ImageId==7?(object)DBNull.Value:
+                Enumerable.Repeat((byte)(entry.ImageId<=3?1:entry.ImageId==4?2:3),32).ToArray());
+            insert.ExecuteNonQuery();
+        }
+        using(var pending=db.CreateCommand())
+        {
+            pending.CommandText="INSERT INTO metadata_hash_verification VALUES(8)";
+            pending.ExecuteNonQuery();
+        }
+        var exactMethod=type.GetMethod("ReadExact",System.Reflection.BindingFlags.NonPublic|
+            System.Reflection.BindingFlags.Static)!;
+        object Exact(IReadOnlyList<BrowseThumbnailIndexEntry> scope)=>
+            exactMethod.Invoke(null,new object[]{db,scope,CancellationToken.None})!;
+        var exact=Exact(candidates);
         if((int)exact.GetType().GetProperty("Groups")!.GetValue(exact)!=2||
-           (int)exact.GetType().GetProperty("Unverified")!.GetValue(exact)!=0)
-            throw new Exception("Byte-identical catalog hashes required inaccessible originals.");
+           (int)exact.GetType().GetProperty("Unverified")!.GetValue(exact)!=2)
+            throw new Exception("Byte-identical catalog hashes depended on inaccessible originals or trusted unverified revisions.");
+        var limited=Exact(candidates.Where(x=>x.PhotoFolderId==10).ToArray());
+        if((int)limited.GetType().GetProperty("Groups")!.GetValue(limited)!=0)
+            throw new Exception("Exact SQL search included images outside the requested scope.");
+        var overlapping=new List<BrowseThumbnailIndexEntry>[]
+        {
+            new(){Entry(1,10,100),Entry(2,20,110)},new(){Entry(2,20,110),Entry(3,30,120)}
+        };
+        var union=type.GetMethod("Group",System.Reflection.BindingFlags.NonPublic|
+            System.Reflection.BindingFlags.Static)!.Invoke(null,new object[]{overlapping,0})!;
+        if((int)union.GetType().GetProperty("Groups")!.GetValue(union)!=1||
+           ((IReadOnlyList<BrowseThumbnailIndexEntry>)union.GetType().GetProperty("Entries")!.GetValue(union)!).Count!=3)
+            throw new Exception("Overlapping exact/pixel groups repeated images.");
         var sequence=PhotoSequence.Create(entries,new HashSet<long>{20,30},1,PhotoSequenceScope.CurrentFolder);
         if(sequence.Count!=3||sequence.At(1).ImageId!=2)
             throw new Exception("A duplicate group was split by folder or collapsed tree state.");
@@ -1856,9 +1889,7 @@ internal static class Program
                 ?? throw new Exception("Separate red circled clear button is missing.");
             var attributeSelector = window.FindName("GalleryAttributeFilterSelectorButton") as Button
                 ?? throw new Exception("Property filter selection is missing.");
-            // Verify the exact view-only filter layout. The duplicate filters
-            // are commands within one non-checkable submenu; all actual filter
-            // commands (including these four) retain checkable leaf states.
+            // One duplicate submenu hosts two independent modes and one exclusive scope.
             var expectedFilterLayout = new[] { "None", "VideoPhotos", "Video", "|",
                 "Gps", "Tags", "Raw", "RawDeveloped", "RawUndeveloped", "PanoramaSource", "PanoramaResult",
                 "Duplicates", "Date", "People", "|",
@@ -1869,17 +1900,28 @@ internal static class Program
                 .Select(FilterLayoutTag).ToArray() ?? Array.Empty<string?>();
             var filterItems = attributeSelector.ContextMenu?.Items.OfType<MenuItem>().ToArray() ?? Array.Empty<MenuItem>();
             var duplicatesMenu = filterItems.SingleOrDefault(item => Equals(item.Tag, "Duplicates"));
-            var expectedDuplicateLayout = new[] { "DuplicateFiles", "DuplicatePixels", "|",
-                "DuplicateFilesFolder", "DuplicatePixelsFolder" };
+            var duplicateOptions=duplicatesMenu?.Items.OfType<MenuItem>().SingleOrDefault();
+            var duplicatePanel=duplicateOptions?.Header as StackPanel;
             if (!actualFilterLayout.SequenceEqual(expectedFilterLayout) ||
                 duplicatesMenu is not { IsCheckable: false, IsChecked: false } ||
-                !duplicatesMenu.Items.Cast<object>().Select(FilterLayoutTag).SequenceEqual(expectedDuplicateLayout) ||
-                duplicatesMenu.Items.OfType<MenuItem>().Any(item => !item.IsCheckable || item.IsChecked || item.HasItems) ||
+                duplicateOptions is not { StaysOpenOnClick: true, IsCheckable: false } ||
+                duplicatePanel is null ||
+                duplicatePanel.Children.OfType<CheckBox>().Count()!=2 ||
+                duplicatePanel.Children.OfType<RadioButton>().Count()!=3 ||
+                duplicatePanel.Children.OfType<RadioButton>().Any(r=>r.GroupName!="DuplicateScope") ||
+                duplicatePanel.Children.OfType<Button>().Count()!=1 ||
                 filterItems.Any(item => !ReferenceEquals(item, duplicatesMenu) && (!item.IsCheckable || item.HasItems)) ||
                 filterItems.Single(item => Equals(item.Tag, "Faces")) is not { IsChecked: false, Visibility: Visibility.Visible } ||
                 attributeInvert.IsEnabled || attributeClear.IsEnabled ||
                 attributeLabel.Text != "Filter")
                 throw new Exception("View-only property filter layout or initial state is incorrect.");
+            var checkShape=new CheckBox { Style=(Style)Application.Current.FindResource(typeof(CheckBox)) };
+            var radioShape=new RadioButton { Style=(Style)Application.Current.FindResource(typeof(RadioButton)) };
+            checkShape.ApplyTemplate();radioShape.ApplyTemplate();
+            if(checkShape.Template.FindName("ChoiceBox",checkShape) is not Border square ||
+                square.CornerRadius!=new CornerRadius(0) ||
+                radioShape.Template.FindName("ChoiceRing",radioShape) is not System.Windows.Shapes.Ellipse)
+                throw new Exception("Selection checkbox/radio glyphs are not square/round.");
             var navigationBar = window.FindName("GalleryNavigationBar") as Border
                 ?? throw new Exception("Navigation bar must be outside the scrollable gallery.");
             var navigationNames = new[] { "FolderStart", "FolderEnd",
