@@ -960,6 +960,24 @@
                     <StackPanel x:Name="ViewerEditComparisonToolbar" Grid.Column="4"
                                 Orientation="Horizontal" VerticalAlignment="Center"
                                 Visibility="{Binding Visibility, ElementName=PhotoZoomToolbar}">
+                        <StackPanel x:Name="ViewerRotationButtons" Orientation="Horizontal" IsEnabled="False">
+                            <Button Width="30" Height="30" Padding="2" Margin="0,0,3,0"
+                                    Tag="Left" ToolTip="{loc:Tr Key='90° nach links drehen'}"
+                                    AutomationProperties.Name="{loc:Tr Key='90° nach links drehen'}" Click="ViewerRotate_Click">
+                                <Viewbox Width="21" Height="21"><Canvas Width="24" Height="24">
+                                    <Path Data="{StaticResource RotateLeftGeometry}" Stroke="{DynamicResource PcasaTextBrush}"
+                                          StrokeThickness="1.9" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                                </Canvas></Viewbox>
+                            </Button>
+                            <Button Width="30" Height="30" Padding="2" Margin="0,0,6,0"
+                                    Tag="Right" ToolTip="{loc:Tr Key='90° nach rechts drehen'}"
+                                    AutomationProperties.Name="{loc:Tr Key='90° nach rechts drehen'}" Click="ViewerRotate_Click">
+                                <Viewbox Width="21" Height="21"><Canvas Width="24" Height="24">
+                                    <Path Data="{StaticResource RotateRightGeometry}" Stroke="{DynamicResource PcasaTextBrush}"
+                                          StrokeThickness="1.9" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                                </Canvas></Viewbox>
+                            </Button>
+                        </StackPanel>
                         <!-- Topaz-style single, side-by-side and split glyphs.
                              All paths stay inside their 24x20 canvases. -->
                         <Button x:Name="EditCompareSingleButton" Width="34" Height="30"
@@ -997,24 +1015,6 @@
                     <StackPanel x:Name="PhotoZoomToolbar" Grid.Column="6"
                                 Orientation="Horizontal" VerticalAlignment="Center"
                                 Visibility="Collapsed">
-                        <StackPanel x:Name="ViewerRotationButtons" Orientation="Horizontal" IsEnabled="False">
-                            <Button Width="30" Height="30" Padding="2" Margin="0,0,3,0"
-                                    Tag="Left" ToolTip="{loc:Tr Key='90° nach links drehen'}"
-                                    AutomationProperties.Name="{loc:Tr Key='90° nach links drehen'}" Click="ViewerRotate_Click">
-                                <Viewbox Width="21" Height="21"><Canvas Width="24" Height="24">
-                                    <Path Data="{StaticResource RotateLeftGeometry}" Stroke="{DynamicResource PcasaTextBrush}"
-                                          StrokeThickness="1.9" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
-                                </Canvas></Viewbox>
-                            </Button>
-                            <Button Width="30" Height="30" Padding="2" Margin="0,0,6,0"
-                                    Tag="Right" ToolTip="{loc:Tr Key='90° nach rechts drehen'}"
-                                    AutomationProperties.Name="{loc:Tr Key='90° nach rechts drehen'}" Click="ViewerRotate_Click">
-                                <Viewbox Width="21" Height="21"><Canvas Width="24" Height="24">
-                                    <Path Data="{StaticResource RotateRightGeometry}" Stroke="{DynamicResource PcasaTextBrush}"
-                                          StrokeThickness="1.9" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
-                                </Canvas></Viewbox>
-                            </Button>
-                        </StackPanel>
                         <primitives:ToggleButton x:Name="ViewerFavoriteToggle" Width="30" Height="30" Padding="2" Margin="0,0,6,0"
                                      ToolTip="{loc:Tr Key='Favorit'}" IsEnabled="False" Click="ViewerFavorite_Click">
                             <Viewbox Width="19" Height="19">
