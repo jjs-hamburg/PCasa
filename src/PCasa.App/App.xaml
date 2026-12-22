@@ -37,7 +37,6 @@
                                                                     Value="2,2,2,0"/>
                                                             <Setter TargetName="TabCaption" Property="FontWeight" Value="Bold"/>
                                                             <Setter TargetName="TabCaption" Property="Foreground" Value="{DynamicResource PcasaTextBrush}"/>
-                                                            <Setter Property="FontWeight" Value="Bold"/>
                                                             <Setter Property="Foreground" Value="{DynamicResource PcasaTextBrush}"/>
                                                         </Trigger>
                                                         <Trigger Property="IsMouseOver" Value="True">
@@ -138,6 +137,17 @@
             </Viewbox>
         </ControlTemplate>
 
+        <!-- One copy glyph for timestamp and GPS clipboard actions. -->
+        <ControlTemplate x:Key="PcasaCopyGlyphTemplate" TargetType="{x:Type ContentControl}">
+            <Viewbox Stretch="Uniform"><Canvas Width="24" Height="24">
+                <Rectangle Canvas.Left="7" Canvas.Top="7" Width="13" Height="14"
+                           Stroke="{DynamicResource PcasaTextBrush}" StrokeThickness="1.7"/>
+                <Path Data="M4,17 V3 H17 V5" Stroke="{DynamicResource PcasaTextBrush}"
+                      StrokeThickness="1.7" Fill="Transparent"/>
+            </Canvas></Viewbox>
+        </ControlTemplate>
+        <SolidColorBrush x:Key="PcasaFaceGroupBrush" po:Freeze="False" Color="#C9CCCF"/>
+        <SolidColorBrush x:Key="PcasaFaceGroupTextBrush" po:Freeze="False" Color="#202122"/>
         <SolidColorBrush x:Key="PcasaToolbarFrameBrush" po:Freeze="False" Color="#73777B"/>
         <!-- The same passive magnifier adornment is reused across the
              global filter, GPS location search and tag suggestion entry. -->

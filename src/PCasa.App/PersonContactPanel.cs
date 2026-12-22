@@ -300,7 +300,8 @@ internal sealed class PersonContactPanel : UserControl
         void Row(ContactValue item,int index)
         {
             var outer=new DockPanel{Margin=new Thickness(0,0,0,4)};
-            var remove=new Button{Content="×",Width=25,Height=25,VerticalAlignment=VerticalAlignment.Top,Margin=new Thickness(6,2,0,0)};
+            var remove=new Button{Width=25,Height=25,VerticalAlignment=VerticalAlignment.Top,Margin=new Thickness(6,2,0,0)};
+            remove.SetResourceReference(FrameworkElement.StyleProperty,"PcasaSearchClearButtonStyle");
             DockPanel.SetDock(remove,Dock.Right);outer.Children.Add(remove);
             var body=new StackPanel();outer.Children.Add(body);rows.Children.Add(outer);
             var parts=item.Parts.ToList();var fields=new List<TextBox>();

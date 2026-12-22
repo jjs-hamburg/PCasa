@@ -736,6 +736,8 @@ public partial class MainWindow
         SetColor("PcasaPanelBrush", useLight ? "#F0F0EE" : "#252628");
         SetColor("PcasaPanelAltBrush", useLight ? "#E7E7E5" : "#2B2C2F");
         SetColor("PcasaTextBrush", useLight ? "#212121" : "#E7E7E7");
+        SetColor("PcasaFaceGroupBrush", useLight ? "#494B4E" : "#C9CCCF");
+        SetColor("PcasaFaceGroupTextBrush", useLight ? "#F3F3F3" : "#202122");
         SetColor("PcasaMutedTextBrush", useLight ? "#606064" : "#A9AAAC");
         SetColor("PcasaDeleteIconBrush", useLight ? "#BE2736" : "#DF4A54");
         SetColor("PcasaDividerBrush", useLight ? "#CFCFCD" : "#383A3D");

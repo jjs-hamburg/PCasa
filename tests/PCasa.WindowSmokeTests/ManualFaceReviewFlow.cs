@@ -582,24 +582,24 @@ internal static class ManualFaceReviewFlow
         }
         finally{faceList.ShadowStrength=previousShadow;Pump(main);}
         var resources=Application.Current.Resources;
-        var keys=new[]{"PcasaPanelBrush","PcasaTextBrush","PcasaPanelAltBrush","PcasaToolbarFrameBrush"};
+        var keys=new[]{"PcasaPanelBrush","PcasaFaceGroupTextBrush","PcasaFaceGroupBrush","PcasaToolbarFrameBrush"};
         var old=keys.Select(k=>resources[k]).ToArray();
         try
         {
             foreach(bool light in new[]{false,true})
             {
-                var colors=light?new[]{Colors.WhiteSmoke,Colors.Black,Colors.Gainsboro,Colors.Gray}
-                    :new[]{Color.FromRgb(37,38,40),Colors.WhiteSmoke,Color.FromRgb(43,44,47),Colors.LightGray};
+                var colors=light?new[]{Colors.WhiteSmoke,Colors.WhiteSmoke,Color.FromRgb(73,75,78),Colors.Gray}
+                    :new[]{Color.FromRgb(37,38,40),Color.FromRgb(32,33,34),Color.FromRgb(201,204,207),Colors.LightGray};
                 for(int i=0;i<keys.Length;i++)resources[keys[i]]=new SolidColorBrush(colors[i]);
                 Pump(main);
                 var wrap=Descendants<FaceReviewWrapPanel>(list).Single();
                 var scroll=Descendants<ScrollViewer>(list).First();
                 bool Same(Brush brush,int i)=>brush is SolidColorBrush solid&&solid.Color==colors[i];
-                var cardFill=(SolidColorBrush)typeof(FaceReviewWrapPanel).GetMethod("GroupCardFill",BindingFlags.Static|BindingFlags.NonPublic)!
-                    .Invoke(null,new object[]{wrap.GroupHeaderBrush})!;
-                if(cardFill.Color.R>=colors[2].R||cardFill.Color.G>=colors[2].G||
-                   cardFill.Color.B>=colors[2].B||colors[2].R-cardFill.Color.R>10)
-                    throw new Exception("Face group card must be subtly darker without changing the shared palette.");
+                var cardFill=(SolidColorBrush)wrap.GroupHeaderBrush;
+                var textFill=(SolidColorBrush)wrap.GroupTextBrush;
+                if(light?(cardFill.Color.R>=colors[0].R||textFill.Color.R<=cardFill.Color.R):
+                    (cardFill.Color.R<=colors[0].R||textFill.Color.R>=cardFill.Color.R))
+                    throw new Exception("Face card and caption must contrast with the surrounding theme.");
                 if(!Same(list.Background,0)||!Same(scroll.Background,0)||!Same(wrap.Background,0)||
                     !Same(wrap.GroupTextBrush,1)||!Same(wrap.GroupHeaderBrush,2)||!Same(wrap.GroupDividerBrush,3))
                     throw new Exception("Face viewport and group drawing must follow live PCasa palette replacements.");

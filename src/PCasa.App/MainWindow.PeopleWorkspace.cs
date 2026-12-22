@@ -393,7 +393,8 @@ public partial class MainWindow
         {
             var id=pair.Key;
             var row=new DockPanel{Margin=new Thickness(0,1,0,1)};
-            var remove=new Button{Content="×",Width=22,Height=22,Padding=new Thickness(0)};
+            var remove=new Button{Width=22,Height=22};
+            remove.SetResourceReference(FrameworkElement.StyleProperty,"PcasaSearchClearButtonStyle");
             remove.Click+=async (_,_)=>await RemovePersonSelectionAsync(id);
             DockPanel.SetDock(remove,Dock.Right);row.Children.Add(remove);
             row.Children.Add(new TextBlock{Text=pair.Value,TextTrimming=TextTrimming.CharacterEllipsis,

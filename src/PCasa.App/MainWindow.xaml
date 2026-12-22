@@ -631,6 +631,8 @@
                     </MenuItem>
                     <MenuItem Header="{loc:Tr Key='Hilfe'}" Margin="0,0,12,0"
                               HorizontalAlignment="Left">
+                        <MenuItem Header="{loc:Tr Key='Reguläre Ausdrücke – Hilfe und Beispiele'}" Click="HelpRegex_Click"/>
+                        <Separator/>
                         <MenuItem x:Name="CheckForUpdatesMenuItem"
                                   Header="{loc:Tr Key='Nach Updates suchen'}"
                                   Click="HelpCheckForUpdates_Click"/>
@@ -811,13 +813,7 @@
                                     Margin="4,0,0,0" Style="{StaticResource PcasaSearchSortButtonStyle}"
                                     ToolTip="{loc:Tr Key='Eigenschaftsfilter löschen'}"
                                     Click="GalleryAttributeFilterClear_Click">
-                                <Viewbox Width="18" Height="18"><Canvas Width="24" Height="24">
-                                    <Ellipse Canvas.Left="2.5" Canvas.Top="2.5" Width="19" Height="19"
-                                             Stroke="{DynamicResource PcasaDeleteIconBrush}" StrokeThickness="1.9"/>
-                                    <Path Data="M 9,9 L 15,15 M 15,9 L 9,15"
-                                          Stroke="{DynamicResource PcasaDeleteIconBrush}" StrokeThickness="2.2"
-                                          StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
-                                </Canvas></Viewbox>
+                                <ContentControl Width="18" Height="18" Template="{StaticResource PcasaDeleteGlyphTemplate}"/>
                             </Button>
                         </StackPanel>
                     </Border>
@@ -1219,7 +1215,7 @@
                             AllowDrop="True" Drop="PersonSelection_Drop">
                         <DockPanel Height="112">
                             <DockPanel DockPanel.Dock="Top">
-                                <Button DockPanel.Dock="Right" Content="×" Width="24" Height="22" Padding="0" Click="PersonSelectionClear_Click"/>
+                                <Button DockPanel.Dock="Right" Width="24" Height="22" Style="{StaticResource PcasaSearchClearButtonStyle}" Click="PersonSelectionClear_Click"/>
                                 <TextBlock Text="{loc:Tr Key='Personenauswahl'}" VerticalAlignment="Center"/>
                             </DockPanel>
                             <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
@@ -2021,9 +2017,9 @@
                                         <ItemsPanelTemplate><controls:FaceReviewWrapPanel TileSize="{Binding Tag, RelativeSource={RelativeSource AncestorType={x:Type ListBox}}, FallbackValue=132}"
                                                               Background="{DynamicResource PcasaPanelBrush}" ClipToBounds="True"
                                                               ShadowStrength="{Binding ShadowStrength, RelativeSource={RelativeSource AncestorType={x:Type controls:FaceReviewListBox}}}"
-                                                              GroupTextBrush="{DynamicResource PcasaTextBrush}"
+                                                              GroupTextBrush="{DynamicResource PcasaFaceGroupTextBrush}"
                                                               GroupDividerBrush="{DynamicResource PcasaToolbarFrameBrush}"
-                                                              GroupHeaderBrush="{DynamicResource PcasaPanelAltBrush}"/></ItemsPanelTemplate>
+                                                              GroupHeaderBrush="{DynamicResource PcasaFaceGroupBrush}"/></ItemsPanelTemplate>
                                     </ListBox.ItemsPanel>
                                     <ListBox.ItemContainerStyle>
                                         <Style TargetType="ListBoxItem">
@@ -2397,7 +2393,7 @@
  <TextBlock x:Name="GpsCoordinatesText" Visibility="Collapsed" Margin="0,0,2,0" FontSize="12" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Text="{loc:Tr Key='GPS-Positionen werden geladen'}" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
  <Button x:Name="GpsCopyButton" Grid.Column="1" Visibility="Collapsed" Height="27" Padding="3,1" Margin="2,0,3,0" IsEnabled="False" Width="30" Click="GpsCopy_Click" ToolTip="{loc:Tr Key='GPS-Koordinaten kopieren'}" ToolTipService.ShowOnDisabled="True" Style="{StaticResource PcasaStatusButtonStyle}">
  <Grid>
- <Viewbox x:Name="GpsCopyGlyph" Width="17" Height="17"><Canvas Width="24" Height="24"><Rectangle Canvas.Left="7" Canvas.Top="7" Width="13" Height="14" Stroke="{DynamicResource PcasaTextBrush}" StrokeThickness="1.7"/><Path Data="M4,17 V3 H17 V5" Stroke="{DynamicResource PcasaTextBrush}" StrokeThickness="1.7" Fill="Transparent"/></Canvas></Viewbox>
+ <ContentControl x:Name="GpsCopyGlyph" Width="17" Height="17" Template="{StaticResource PcasaCopyGlyphTemplate}"/>
  <Viewbox x:Name="GpsCopyConfirmation" Width="17" Height="17" Visibility="Collapsed"><Canvas Width="24" Height="24"><Path Data="M4,12 L9,17 L20,5" Stroke="{DynamicResource PcasaTextBrush}" StrokeThickness="2.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/></Canvas></Viewbox>
  </Grid>
  </Button>

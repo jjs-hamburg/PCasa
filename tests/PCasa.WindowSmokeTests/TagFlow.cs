@@ -2016,12 +2016,34 @@ internal static class TagFlow
                     throw new Exception("Info and editor do not use the same section tab style.");
                 var dateField=(TextBox)window.FindName("InfoBatchDateInput")!;
                 var timeField=(TextBox)window.FindName("InfoBatchTimeInput")!;
+                var dateSources=(StackPanel)window.FindName("InfoBatchDateSources")!;
+                var sourceRows=dateSources.Children.OfType<Grid>().ToArray();
+                var sharedCopy=(ControlTemplate)Application.Current.FindResource("PcasaCopyGlyphTemplate");
+                if(sourceRows.Length!=5||sourceRows.Any(row=>row.Height!=30||row.Children.Count!=3||
+                    row.Children[0] is not CheckBox||row.Children[1] is not TextBlock { TextAlignment: TextAlignment.Right }||
+                    row.Children[2] is not Button { Content: ContentControl glyph }||!ReferenceEquals(glyph.Template,sharedCopy)))
+                    throw new Exception("Date fields must form five aligned rows with the shared copy glyph.");
+                for(DependencyObject? node=dateField;node is not null;node=VisualTreeHelper.GetParent(node))
+                    if(node is UIElement { Effect: not null })
+                        throw new Exception("Info editor text has a bitmap effect ancestor.");
+                if(dateField.FontWeight!=FontWeights.Normal||timeField.FontWeight!=FontWeights.Normal)
+                    throw new Exception("Info date input inherited bold tab caption typography.");
                 var infoText=(TextBlock)window.FindName("SidePanelText")!;
                 var dateApply=(Button)window.FindName("InfoBatchDateApply")!;
                 if(dateApply.IsEnabled)throw new Exception("An empty date draft enabled Apply.");
                 dateField.Text="2023";
                 timeField.Text="14:30";
                 infoTabs.SelectedIndex=1;
+                window.UpdateLayout();
+                var presetName=(TextBox)window.FindName("InfoBatchTemplateName")!;
+                var presetList=(ComboBox)window.FindName("InfoBatchTemplateList")!;
+                if(presetName.Height!=presetList.Height||
+                   Math.Abs(presetName.TranslatePoint(new Point(),window).Y-presetList.TranslatePoint(new Point(),window).Y)>1)
+                    throw new Exception("Rename preset fields are not aligned.");
+                var pattern=(TextBox)window.FindName("InfoBatchNamePattern")!;
+                if(pattern.Parent is not Grid patternRow||patternRow.Children.OfType<Button>().SingleOrDefault() is not Button clear||
+                   !ReferenceEquals(clear.Style,Application.Current.FindResource("PcasaSearchClearButtonStyle")))
+                    throw new Exception("Name pattern lacks the shared circled clear action.");
                 if(!infoText.Text.Contains("Name:",StringComparison.Ordinal)||dateField.Text!="2023"||timeField.Text!="14:30")
                     throw new Exception("Register switch hid the image information or discarded the date draft.");
                 infoTabs.SelectedIndex=0;

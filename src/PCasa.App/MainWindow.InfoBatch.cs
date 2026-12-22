@@ -205,6 +205,15 @@ public partial class MainWindow
         return source.Concat(counterparts).DistinctBy(row=>row.Id).ToArray();
     }
 
+    internal static string ApplyInfoNameCase(string name,int mode)=>mode switch
+    {
+        1=>name.ToUpperInvariant(),
+        2=>name.ToLowerInvariant(),
+        // Keep separators, digits and punctuation untouched. Each letter-run starts a word.
+        3=>Regex.Replace(name.ToLowerInvariant(),@"(?<![\p{L}\p{M}])\p{L}",m=>m.Value.ToUpperInvariant()),
+        _=>name
+    };
+
     private static bool ValidBatchName(string value)
     {
         if(!ValidRenamePart(value)||value.Length>240)return false;
@@ -255,7 +264,7 @@ public partial class MainWindow
                         name=name.Remove(at,options.RemoveCount);
                     }
                     name=options.Prefix+name+options.Suffix;
-                    name=options.Case switch{1=>name.ToUpperInvariant(),2=>name.ToLowerInvariant(),_=>name};
+                    name=ApplyInfoNameCase(name,options.Case);
                     if(!ValidBatchName(name))throw new FormatException("Ungültiger Name.");
                     names.Add(group,name);
                     if(options.Numbering)sequence=checked(sequence+1);
@@ -521,13 +530,15 @@ public partial class MainWindow
 
     private void CreateInfoBatchSidebar()
     {
-        var root=new DockPanel{LastChildFill=true};
+        var root=new DockPanel{LastChildFill=true,UseLayoutRounding=true,SnapsToDevicePixels=true};
+        root.SetValue(System.Windows.Documents.TextElement.FontWeightProperty,FontWeights.Normal);
+        TextOptions.SetTextFormattingMode(root,TextFormattingMode.Display);
         InfoBatchSidebarHost.Content=root;
         var footer=new UniformGrid{Columns=2,Margin=new Thickness(0,4,0,0)};
         DockPanel.SetDock(footer,Dock.Bottom);root.Children.Add(footer);
         Button ButtonFor(string label,Panel parent)
         {
-            var b=new Button{Padding=new Thickness(5,3,5,3),Margin=new Thickness(2)};
+            var b=new Button{Padding=new Thickness(5,3,5,3),Margin=new Thickness(2),FontWeight=FontWeights.Normal};
             b.SetBinding(ContentControl.ContentProperty,UiLanguage.BindingFor(label));
             parent.Children.Add(b);return b;
         }
@@ -546,7 +557,8 @@ public partial class MainWindow
         Register(tabs,"InfoBatchTabs");
         StackPanel Tab(string header)
         {
-            var panel=new StackPanel{Margin=new Thickness(2,5,2,2)};
+            var panel=new StackPanel{Margin=new Thickness(3,6,3,3)};
+            panel.SetValue(System.Windows.Documents.TextElement.FontWeightProperty,FontWeights.Normal);
             var tab=new TabItem{HorizontalContentAlignment=HorizontalAlignment.Stretch,
                 VerticalContentAlignment=VerticalAlignment.Stretch,Content=new ScrollViewer{
                 Content=panel,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled}};
@@ -558,14 +570,14 @@ public partial class MainWindow
         }
         TextBlock Line(Panel parent,string label)
         {
-            var t=new TextBlock{TextWrapping=TextWrapping.Wrap,FontSize=12,Margin=new Thickness(0,2,0,2)};
+            var t=new TextBlock{TextWrapping=TextWrapping.Wrap,FontSize=13,FontWeight=FontWeights.Normal,Margin=new Thickness(0,3,0,3)};
             if(label.Length>0)t.SetBinding(TextBlock.TextProperty,UiLanguage.BindingFor(label));
             parent.Children.Add(t);return t;
         }
         TextBox Entry(Panel parent,string label,string value="")
         {
-            Line(parent,label);
-            var t=new TextBox{Text=value,Margin=new Thickness(0,0,0,3),MinHeight=23,FontSize=12};
+            if(label.Length>0)Line(parent,label);
+            var t=new TextBox{Text=value,Margin=new Thickness(0,0,0,3),MinHeight=27,FontSize=13,FontWeight=FontWeights.Normal,VerticalContentAlignment=VerticalAlignment.Center};
             parent.Children.Add(t);return t;
         }
         (StackPanel Left,StackPanel Right) Two(Panel parent)
@@ -578,7 +590,7 @@ public partial class MainWindow
         {
             var text=new TextBlock{TextWrapping=TextWrapping.Wrap};
             text.SetBinding(TextBlock.TextProperty,UiLanguage.BindingFor(label));
-            var c=new CheckBox{Content=text,IsChecked=value,FontSize=12,Margin=new Thickness(0,2,0,2)};
+            var c=new CheckBox{Content=text,IsChecked=value,FontSize=13,FontWeight=FontWeights.Normal,Margin=new Thickness(0,3,0,3),VerticalAlignment=VerticalAlignment.Center};
             parent.Children.Add(c);return c;
         }
         ComboBox Choices(Panel parent,params string[] labels)
@@ -593,10 +605,11 @@ public partial class MainWindow
         DataGrid Preview(Panel parent,bool names=false)
         {
             var table=new DataGrid{IsReadOnly=true,AutoGenerateColumns=false,CanUserAddRows=false,CanUserDeleteRows=false,
-                EnableRowVirtualization=true,Height=138,Visibility=Visibility.Collapsed,Margin=new Thickness(0,4,0,2)};
+                EnableRowVirtualization=true,FontWeight=FontWeights.Normal,Height=138,Visibility=Visibility.Collapsed,Margin=new Thickness(0,4,0,2)};
             var wrap=new Style(typeof(TextBlock));
             wrap.Setters.Add(new Setter(TextBlock.TextWrappingProperty,TextWrapping.Wrap));
             wrap.Setters.Add(new Setter(TextBlock.MarginProperty,new Thickness(2)));
+            wrap.Setters.Add(new Setter(TextBlock.FontWeightProperty,FontWeights.Normal));
             var rowStyle=new Style(typeof(DataGridRow));
             var conflict=new System.Windows.DataTrigger{Binding=new System.Windows.Data.Binding("Conflict"),Value=true};
             conflict.Setters.Add(new Setter(Control.ForegroundProperty,Brushes.IndianRed));
@@ -612,49 +625,64 @@ public partial class MainWindow
         var dates=Tab("Datum");
         var mode=Choices(dates,"Datum/Uhrzeit setzen","Datum/Uhrzeit verschieben","Datum aus Dateinamen","EXIF-Datumsfelder einzeln setzen");
         Register(mode,"InfoBatchDateMode");
-        var checks=new StackPanel();dates.Children.Add(checks);
+        var checks=new StackPanel();dates.Children.Add(checks);Register(checks,"InfoBatchDateSources");
         Line(checks,"Vorhandene Werte / zu ändernde Felder");
-        var sources=new List<(CheckBox Check,TextBlock Value,Button Copy)>();
+        var sources=new List<(Grid Row,CheckBox Check,TextBlock Value,Button Copy)>();
         CheckBox Source(string label,bool value=false)
         {
-            var row=new DockPanel{Margin=new Thickness(0,1,0,1)};
+            var row=new Grid{Height=30,Margin=new Thickness(0,1,0,1)};
+            row.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});
+            row.ColumnDefinitions.Add(new ColumnDefinition{Width=GridLength.Auto});
+            row.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(30)});
             checks.Children.Add(row);
-            var button=new Button{Content="⧉",Width=28,Margin=new Thickness(3,0,0,0),
-                ToolTip=UiLanguage.T("Datum und Uhrzeit kopieren")};
-            DockPanel.SetDock(button,Dock.Right);row.Children.Add(button);
-            var body=new StackPanel();row.Children.Add(body);
-            var check=Check(body,label,value);
-            var current=Line(body,"");current.Margin=new Thickness(20,0,0,2);
-            sources.Add((check,current,button));return check;
+            var check=Check(row,label,value);
+            if(check.Content is TextBlock caption)caption.TextWrapping=TextWrapping.NoWrap;
+            check.Margin=new Thickness(0);check.VerticalAlignment=VerticalAlignment.Center;
+            var current=new TextBlock{FontSize=14,FontWeight=FontWeights.Normal,TextAlignment=TextAlignment.Right,
+                VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(4,0,6,0)};
+            Grid.SetColumn(current,1);row.Children.Add(current);
+            var glyph=new ContentControl{Width=17,Height=17};
+            glyph.SetResourceReference(Control.TemplateProperty,"PcasaCopyGlyphTemplate");
+            var button=new Button{Content=glyph,Width=28,Height=27,Padding=new Thickness(3,1,3,1),
+                HorizontalAlignment=HorizontalAlignment.Right};
+            button.SetBinding(FrameworkElement.ToolTipProperty,UiLanguage.BindingFor("Datum und Uhrzeit kopieren"));
+            Grid.SetColumn(button,2);row.Children.Add(button);
+            sources.Add((row,check,current,button));return check;
         }
-        var capture=Source("Aufnahmedatum",true);
-        var digit=Source("Digitalisierungsdatum");
-        var exifModified=Source("EXIF-Änderungsdatum");
-        var created=Source("Erstellungsdatum");
-        var modified=Source("Änderungsdatum");
-        Line(dates,"Neue Werte");
-        var partsPanel=new UniformGrid{Columns=2};dates.Children.Add(partsPanel);
-        TextBox Clearable(string label,string help)
+        var capture=Source("Aufnahme",true);
+        var digit=Source("Digitalisierung");
+        var exifModified=Source("EXIF-Änderung");
+        var created=Source("Erstellung");
+        var modified=Source("Änderung");
+        var newValuesLabel=Line(dates,"Neue Werte");newValuesLabel.Margin=new Thickness(0,8,0,3);
+        var partsPanel=new StackPanel();dates.Children.Add(partsPanel);
+        TextBox Clearable(Panel parent,string label,string value="",string? help=null)
         {
-            var box=new StackPanel{Margin=new Thickness(1)};partsPanel.Children.Add(box);Line(box,label);
-            var row=new DockPanel();box.Children.Add(row);
-            var clear=new Button{Content="×",Foreground=Brushes.IndianRed,Padding=new Thickness(3,0,3,0),
-                ToolTip=UiLanguage.T("Eingabe leeren")};
-            DockPanel.SetDock(clear,Dock.Right);row.Children.Add(clear);
-            var field=new TextBox{MinHeight=23,FontSize=12,ToolTip=UiLanguage.T(help)};row.Children.Add(field);
-            clear.Click+=(_,_)=>field.Clear();
+            if(label.Length>0)Line(parent,label);
+            var row=new Grid{Margin=new Thickness(0,0,0,3)};parent.Children.Add(row);
+            var field=new TextBox{Text=value,MinHeight=27,FontSize=13,FontWeight=FontWeights.Normal,
+                Padding=new Thickness(4,0,29,0),VerticalContentAlignment=VerticalAlignment.Center};
+            if(help is not null)field.SetBinding(FrameworkElement.ToolTipProperty,UiLanguage.BindingFor(help));
+            row.Children.Add(field);
+            var clear=new Button{HorizontalAlignment=HorizontalAlignment.Right,VerticalAlignment=VerticalAlignment.Center,
+                Margin=new Thickness(0,0,2,0)};
+            clear.SetResourceReference(FrameworkElement.StyleProperty,"PcasaSearchClearButtonStyle");
+            clear.SetBinding(FrameworkElement.ToolTipProperty,UiLanguage.BindingFor("Eingabe leeren"));
+            clear.Click+=(_,_)=>{field.Clear();field.Focus();};
+            row.Children.Add(clear);
             return field;
         }
-        var dateInput=Clearable("Datum (TT.MM.JJJJ)","Teilwerte: 2024, .11. oder 24.11.; Verschiebung: +1..");
-        var timeInput=Clearable("Uhrzeit (HH:MM:SS)","Teilwerte: 14:30 oder :30:; Verschiebung: -2:10");
+        var dateColumns=Two(partsPanel);
+        var dateInput=Clearable(dateColumns.Left,"Datum (TT.MM.JJJJ)",help:"Teilwerte: 2024, .11. oder 24.11.; Verschiebung: +1..");
+        var timeInput=Clearable(dateColumns.Right,"Uhrzeit (HH:MM:SS)",help:"Teilwerte: 14:30 oder :30:; Verschiebung: -2:10");
         Register(dateInput,"InfoBatchDateInput");Register(timeInput,"InfoBatchTimeInput");
         var parts=new[]{dateInput,timeInput};
         var calendar=new DatePicker{Margin=new Thickness(0,2,0,3)};dates.Children.Add(calendar);
         var hint=Line(dates,"Leere Felder bleiben unverändert.");
         var exactPanel=new StackPanel{Visibility=Visibility.Collapsed};dates.Children.Add(exactPanel);
-        var exactOriginal=Entry(exactPanel,"Aufnahmedatum");
-        var exactCreated=Entry(exactPanel,"Digitalisierungsdatum");
-        var exactModified=Entry(exactPanel,"EXIF-Änderungsdatum");
+        var exactOriginal=Clearable(exactPanel,"Aufnahmedatum");
+        var exactCreated=Clearable(exactPanel,"Digitalisierungsdatum");
+        var exactModified=Clearable(exactPanel,"EXIF-Änderungsdatum");
         Register(exactOriginal,"InfoBatchExactOriginal");
         foreach(var field in new[]{exactOriginal,exactCreated,exactModified})
             field.SetBinding(FrameworkElement.ToolTipProperty,UiLanguage.BindingFor("Datum und Uhrzeit: TT.MM.JJJJ HH:MM:SS"));
@@ -666,7 +694,7 @@ public partial class MainWindow
         var dateTable=Preview(dates);var dateStatus=Line(dates,"");
         var dateApply=ButtonFor("Datum übernehmen",dates);Register(dateApply,"InfoBatchDateApply");
         var rename=Tab("Dateinamen");
-        var pattern=Entry(rename,"Namensmuster","{Originalname}");Register(pattern,"InfoBatchNamePattern");
+        var pattern=Clearable(rename,"Namensmuster","{Originalname}");Register(pattern,"InfoBatchNamePattern");
         var tokens=new WrapPanel();rename.Children.Add(tokens);
         CheckBox numbering=null!;
         foreach(var name in new[]{"Originalname","Datum","Uhrzeit","Nummer","Ordner","Kamera"})
@@ -676,33 +704,66 @@ public partial class MainWindow
         }
         var affix=Two(rename);var prefix=Entry(affix.Left,"Präfix");var suffix=Entry(affix.Right,"Suffix");
         var searchReplace=Two(rename);var search=Entry(searchReplace.Left,"Suchen");var replace=Entry(searchReplace.Right,"Ersetzen");
-        var regex=Check(rename,"Regulärer Ausdruck");
+        var regexRow=new DockPanel{Margin=new Thickness(0,4,0,5)};rename.Children.Add(regexRow);
+        var regexHelp=new Button{Content="ⓘ",FontFamily=new FontFamily("Segoe UI Symbol"),FontSize=16,Width=28,Height=26,Padding=new Thickness(2)};
+        regexHelp.SetBinding(FrameworkElement.ToolTipProperty,UiLanguage.BindingFor("Reguläre Ausdrücke – Hilfe und Beispiele"));
+        regexHelp.Click+=HelpRegex_Click;
+        DockPanel.SetDock(regexHelp,Dock.Right);regexRow.Children.Add(regexHelp);
+        var regex=Check(regexRow,"Regulärer Ausdruck");
         regex.ToolTip=UiLanguage.T("Muster statt Klartext, z. B. ^IMG_ findet IMG_ am Namensanfang.");
-        var removeEnabled=Check(rename,"Zeichen entfernen");
-        var remove=Two(rename);var removeAt=Entry(remove.Left,"Zeichen entfernen ab Position","1");
-        var removeCount=Entry(remove.Right,"Anzahl Zeichen entfernen","0");
-        Line(rename,"Schreibweise");
-        var caseRow=new UniformGrid{Columns=3};rename.Children.Add(caseRow);
-        var cases=new[]{"Unverändert","GROSS","klein"}.Select((label,index)=>{
-            var radio=new RadioButton{Content=UiLanguage.T(label),GroupName="InfoBatchCase",IsChecked=index==0,FontSize=11};
-            caseRow.Children.Add(radio);return radio;
+        (CheckBox Enabled,StackPanel Inputs,TextBox First,TextBox Second) NumericOptions(
+            string label,string firstLabel,string firstValue,double firstWidth,string secondLabel,string secondValue,double secondWidth)
+        {
+            var row=new DockPanel{Margin=new Thickness(0,5,0,5),LastChildFill=true};rename.Children.Add(row);
+            var inputs=new StackPanel{Orientation=Orientation.Horizontal,VerticalAlignment=VerticalAlignment.Center};
+            DockPanel.SetDock(inputs,Dock.Right);row.Children.Add(inputs);
+            TextBox NumberField(string caption,string value,double width)
+            {
+                var text=new TextBlock{FontSize=12,VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(5,0,3,0)};
+                text.SetBinding(TextBlock.TextProperty,caption=="Position"?TrExtension.CreateBinding("Zeichenposition","Position"):UiLanguage.BindingFor(caption));inputs.Children.Add(text);
+                var field=new TextBox{Text=value,Width=width,Height=27,FontSize=13,FontWeight=FontWeights.Normal,
+                    VerticalContentAlignment=VerticalAlignment.Center,Padding=new Thickness(3,0,3,0)};
+                inputs.Children.Add(field);return field;
+            }
+            var first=NumberField(firstLabel,firstValue,firstWidth);
+            var second=NumberField(secondLabel,secondValue,secondWidth);
+            var enabled=Check(row,label);
+            if(enabled.Content is TextBlock caption)caption.TextWrapping=TextWrapping.NoWrap;
+            return(enabled,inputs,first,second);
+        }
+        var remove=NumericOptions("Zeichen entfernen","Position","1",49,"Anzahl","0",38);
+        var removeEnabled=remove.Enabled;var removeAt=remove.First;var removeCount=remove.Second;
+        var caseRow=new DockPanel{Margin=new Thickness(0,5,0,5)};rename.Children.Add(caseRow);
+        var caseLabel=new TextBlock{FontSize=13,VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(0,0,7,0)};
+        caseLabel.SetBinding(TextBlock.TextProperty,UiLanguage.BindingFor("Schreibweise"));
+        DockPanel.SetDock(caseLabel,Dock.Left);caseRow.Children.Add(caseLabel);
+        var caseOptions=new UniformGrid{Columns=4};caseRow.Children.Add(caseOptions);
+        var cases=new[]{"Original","XXX","xxx","Xxx"}.Select((label,index)=>{
+            var radio=new RadioButton{GroupName="InfoBatchCase",IsChecked=index==0,FontSize=12,FontWeight=FontWeights.Normal,
+                VerticalAlignment=VerticalAlignment.Center};
+            radio.SetBinding(ContentControl.ContentProperty,UiLanguage.BindingFor(label));
+            radio.SetBinding(FrameworkElement.ToolTipProperty,UiLanguage.BindingFor(new[]{"Schreibweise beibehalten","GROSSBUCHSTABEN","kleinbuchstaben","Wortanfänge großschreiben"}[index]));
+            caseOptions.Children.Add(radio);return radio;
         }).ToArray();
         int CaseIndex()=>Array.FindIndex(cases,c=>c.IsChecked==true);
-        numbering=Check(rename,"Nummerieren");
-        var numbers=Two(rename);var start=Entry(numbers.Left,"Nummerierung ab","1");var digits=Entry(numbers.Right,"Anzahl Stellen","3");
-        Line(rename,"Dateipaare");
+        var numbers=NumericOptions("Nummerierung","Ab","1",49,"Stellen","3",38);
+        numbering=numbers.Enabled;var start=numbers.First;var digits=numbers.Second;
         var pair=Check(rename,"RAW/JPEG-Paare gemeinsam umbenennen");
-        Line(rename,"Namensvorlagen");
+        pair.Margin=new Thickness(0,6,0,7);
+        var nameTable=Preview(rename,true);var nameStatus=Line(rename,"");
+        var nameApply=ButtonFor("Umbenennen",rename);Register(nameApply,"InfoBatchNameApply");
+        Line(rename,"Namensvorlagen").Margin=new Thickness(0,12,0,4);
         var templateRow=Two(rename);
-        var templateName=Entry(templateRow.Left,"Vorlagenname");
-        var templateList=new ComboBox{Margin=new Thickness(0,2,0,3)};
+        var templateName=Entry(templateRow.Left,"");Register(templateName,"InfoBatchTemplateName");
+        templateName.Height=27;templateName.Margin=new Thickness(0,0,0,0);
+        templateName.SetBinding(FrameworkElement.ToolTipProperty,UiLanguage.BindingFor("Vorlagenname"));
+        var templateList=new ComboBox{Height=27,VerticalContentAlignment=VerticalAlignment.Center,Margin=new Thickness(0)};Register(templateList,"InfoBatchTemplateList");
+        templateList.SetBinding(FrameworkElement.ToolTipProperty,UiLanguage.BindingFor("Gespeicherte Namensvorlagen"));
         templateRow.Right.Children.Add(templateList);
-        var templateButtons=new UniformGrid{Columns=3};rename.Children.Add(templateButtons);
+        var templateButtons=new UniformGrid{Columns=3,Margin=new Thickness(0,4,0,0)};rename.Children.Add(templateButtons);
         var saveTemplate=ButtonFor("Speichern",templateButtons);
         var loadTemplate=ButtonFor("Laden",templateButtons);
         var deleteTemplate=ButtonFor("Löschen",templateButtons);
-        var nameTable=Preview(rename,true);var nameStatus=Line(rename,"");
-        var nameApply=ButtonFor("Umbenennen",rename);Register(nameApply,"InfoBatchNameApply");
         Register(reset,"InfoBatchReset");
         tabs.SelectedIndex=0;
 
@@ -744,10 +805,11 @@ public partial class MainWindow
         {
             bool exact=mode.SelectedIndex==3;
             partsPanel.Visibility=mode.SelectedIndex<2?Visibility.Visible:Visibility.Collapsed;
+            newValuesLabel.Visibility=mode.SelectedIndex==2?Visibility.Collapsed:Visibility.Visible;
             calendar.Visibility=mode.SelectedIndex==0?Visibility.Visible:Visibility.Collapsed;
             exactPanel.Visibility=exact?Visibility.Visible:Visibility.Collapsed;
             foreach(var source in sources.Skip(3))
-                if(source.Check.Parent is StackPanel body && body.Parent is DockPanel row)row.Visibility=exact?Visibility.Collapsed:Visibility.Visible;
+                source.Row.Visibility=exact?Visibility.Collapsed:Visibility.Visible;
             hint.SetBinding(TextBlock.TextProperty,UiLanguage.BindingFor(exact?"Nur ausgewählte EXIF-Felder werden ersetzt. Leere ausgewählte Felder werden gelöscht.":
                 mode.SelectedIndex==1?"Verschiebungen mit Vorzeichen eingeben.":mode.SelectedIndex==2?
                 "Enthält der Dateiname keine Uhrzeit, bleibt sie erhalten.":"Leere Felder bleiben unverändert."));
@@ -795,8 +857,8 @@ public partial class MainWindow
             numbering.IsChecked==true?Number(digits,1,10):3,pair.IsChecked==true,numbering.IsChecked==true);
         void EnableNameOptions()
         {
-            remove.Left.IsEnabled=remove.Right.IsEnabled=removeEnabled.IsChecked==true;
-            numbers.Left.IsEnabled=numbers.Right.IsEnabled=numbering.IsChecked==true;
+            remove.Inputs.IsEnabled=removeEnabled.IsChecked==true;
+            numbers.Inputs.IsEnabled=numbering.IsChecked==true;
         }
         void RefreshTemplates(string? selected=null)
         {
@@ -827,7 +889,7 @@ public partial class MainWindow
                     templateName.Text=name;pattern.Text=o.Pattern;prefix.Text=o.Prefix;suffix.Text=o.Suffix;
                     search.Text=o.Search;replace.Text=o.Replace;regex.IsChecked=o.Regex;
                     removeEnabled.IsChecked=o.RemoveCount>0;removeAt.Text=o.RemoveAt.ToString();removeCount.Text=o.RemoveCount.ToString();
-                    cases[Math.Clamp(o.Case,0,2)].IsChecked=true;numbering.IsChecked=o.Numbering;
+                    cases[Math.Clamp(o.Case,0,cases.Length-1)].IsChecked=true;numbering.IsChecked=o.Numbering;
                     start.Text=o.Start.ToString();digits.Text=o.Digits.ToString();pair.IsChecked=o.Pair;
                     EnableNameOptions();
                 }

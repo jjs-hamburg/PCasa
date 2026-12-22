@@ -145,6 +145,14 @@ internal static class Program
            !Parse("24.11.","14:30",0).SequenceEqual(new int?[]{24,11,null,14,30,null})||
            !Parse("+1..","-2:10",1).SequenceEqual(new int?[]{1,null,null,-2,10,null}))
             throw new Exception("Partial date/time input lost or invented components.");
+        var casing=typeof(MainWindow).GetMethod("ApplyInfoNameCase",
+            System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Static)!;
+        string Case(string name,int mode)=>(string)casing.Invoke(null,new object[]{name,mode})!;
+        if(Case("aBc_ÜbER-2026 test",0)!="aBc_ÜbER-2026 test"||
+           Case("aBc_ÜbER-2026 test",1)!="ABC_ÜBER-2026 TEST"||
+           Case("aBc_ÜbER-2026 test",2)!="abc_über-2026 test"||
+           Case("aBc_ÜbER-2026 test",3)!="Abc_Über-2026 Test")
+            throw new Exception("Batch filename casing did not preserve separators or apply word initials.");
         if(new PhotoViewerSettings().WheelNavigates)
             throw new Exception("Existing mouse wheel zoom default was changed.");
         Console.WriteLine("PASS: Batch component preservation, relative shift, invalid dates and wheel default.");

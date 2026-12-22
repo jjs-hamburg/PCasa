@@ -719,36 +719,14 @@ public partial class MainWindow
         foreach (var pair in filtered)
         {
             var row = new DockPanel { Margin = new Thickness(3, 5, 3, 5) };
-            var deleteGlyph = new ContentControl
-            {
-                Width = 20,
-                Height = 20,
-                Template = (ControlTemplate)Application.Current.FindResource(
-                    "PcasaDeleteGlyphTemplate")
-            };
             var remove = new Button
             {
-                Content = deleteGlyph,
                 ToolTip = UiLanguage.T("Tag aus allen ausgewählten Bildern entfernen"),
-                Width = 22,
-                Height = 22,
-                Background = System.Windows.Media.Brushes.Transparent,
-                BorderThickness = new Thickness(0),
-                Cursor = System.Windows.Input.Cursors.Hand,
+                Width = 22, Height = 22,
                 HorizontalAlignment = HorizontalAlignment.Right,
                 VerticalAlignment = VerticalAlignment.Center
             };
-            var template = new ControlTemplate(typeof(Button));
-            var presenter = new FrameworkElementFactory(typeof(ContentPresenter));
-            presenter.SetValue(ContentPresenter.ContentProperty,
-                new System.Windows.TemplateBindingExtension(
-                    System.Windows.Controls.ContentControl.ContentProperty));
-            presenter.SetValue(FrameworkElement.HorizontalAlignmentProperty,
-                HorizontalAlignment.Center);
-            presenter.SetValue(FrameworkElement.VerticalAlignmentProperty,
-                VerticalAlignment.Center);
-            template.VisualTree = presenter;
-            remove.Template = template;
+            remove.SetResourceReference(FrameworkElement.StyleProperty,"PcasaSearchClearButtonStyle");
             remove.Click += (_, _) => StageTagChange(pair.Key, remove: true);
             DockPanel.SetDock(remove, Dock.Right);
             row.Children.Add(remove);
