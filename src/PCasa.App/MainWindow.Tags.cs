@@ -716,6 +716,15 @@ public partial class MainWindow
             .Where(pair => !allOnly || pair.Value == selected.Length)
             .OrderBy(pair => pair.Key, StringComparer.CurrentCultureIgnoreCase)
             .ToArray();
+        // The person/tag glyph keeps its original bare content template.
+        // Removal uses the shared clear style; one template serves all person buttons.
+        var template = new ControlTemplate(typeof(Button));
+        var presenter = new FrameworkElementFactory(typeof(ContentPresenter));
+        presenter.SetValue(ContentPresenter.ContentProperty,
+            new System.Windows.TemplateBindingExtension(ContentControl.ContentProperty));
+        presenter.SetValue(FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Center);
+        presenter.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
+        template.VisualTree = presenter;
         foreach (var pair in filtered)
         {
             var row = new DockPanel { Margin = new Thickness(3, 5, 3, 5) };
