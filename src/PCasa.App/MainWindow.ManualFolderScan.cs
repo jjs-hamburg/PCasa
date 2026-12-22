@@ -125,16 +125,26 @@ public partial class MainWindow
             string.Equals(FolderExclusionRules.Normalize(accepted.Directory),
                 FolderExclusionRules.Normalize(directory),
                 StringComparison.OrdinalIgnoreCase) ? accepted : null;
-        // A scan is never a registration operation. Explorer may display
-        // unregistered paths, but only the explicit Add command activates them.
-        if (_explorerModeActive &&
-            (DisplayedMonitoredRoot(directory) is not { } registered ||
-             FolderExclusionRules.IsExcluded(directory, DisplayedExcludedPaths(registered.Id),
-                  DisplayedIncludedPaths(registered.Id))))
+        var targets = FolderExclusionRules.ManualScanTargets(directory, _dropTargetProjection);
+        if (targets.Length == 0)
         {
             StatusText.Text = UiLanguage.T("Diesen Ordner zuerst zu PCasa hinzufügen.");
             return;
         }
+
+        // Every target uses the existing durable admission/promotion path.
+        // Capture the complete scope before the first await: a changed tree
+        // selection cannot redirect later requests within this action.
+        await Task.WhenAll(targets.Reverse().Select(target =>
+            RunManualFolderScanAsync(target,
+                string.Equals(FolderExclusionRules.Normalize(directory), target,
+                    StringComparison.OrdinalIgnoreCase) ? explicitAdd : null,
+                _explorerModeActive && _explorerInsertedPaths.Contains(target))));
+    }
+
+    private async Task RunManualFolderScanAsync(string directory,
+        ExplorerRegisteredScan? explicitAdd, bool validateExplorer)
+    {
         // Manual requests form a LIFO stack. Do NOT cancel the predecessor:
         // its scanner cursor and progress remain valid for later resumption.
         _manualContextScanCount++;
@@ -183,7 +193,7 @@ public partial class MainWindow
             bool acknowledgeTargetedPending =
                 explicitAdd?.AcknowledgeTargetedPending == true;
             long? expectedRootId = explicitAdd?.RootId;
-            if (explicitAdd is not null||_explorerModeActive&&_explorerInsertedPaths.Contains(tag.FullPath))
+            if (explicitAdd is not null || validateExplorer)
             {
                 var persisted = await _scheduler.RunAsync(
                     "folder-manager:explorer-validate:" + Guid.NewGuid().ToString("N"),

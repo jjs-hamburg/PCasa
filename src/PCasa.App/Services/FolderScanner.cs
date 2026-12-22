@@ -251,8 +251,18 @@ public sealed class FolderScanner
         // Validate current exclusions before allocating a durable scan receipt.
         // A stale watcher event must not leave an orphan inventory for a
         // directory excluded since the event was queued.
-        var exclusions = _folderRepository.GetExcludedPaths(folder.Id);
-        var inclusions = _folderRepository.GetIncludedPaths(folder.Id);
+        // Independently registered inner roots own their own scan and
+        // generation. Never traverse them from an enclosing root, even
+        // when an inclusion rule inside that root would reopen the path.
+        var nestedRoots = !recursive ? Array.Empty<string>() : _folderRepository.GetAll()
+            .Where(other => other.Id != folder.Id &&
+                FolderExclusionRules.IsAtOrBelow(other.LocalPath, folder.LocalPath))
+            .Select(other => other.LocalPath).ToArray();
+        var exclusions = _folderRepository.GetExcludedPaths(folder.Id)
+            .Concat(nestedRoots).ToArray();
+        var inclusions = _folderRepository.GetIncludedPaths(folder.Id)
+            .Where(path => !nestedRoots.Any(root => FolderExclusionRules.IsAtOrBelow(path, root)))
+            .ToArray();
         if (FolderExclusionRules.IsExcluded(scanRoot, exclusions, inclusions) &&
             !FolderExclusionRules.MayContainIncludedDescendant(scanRoot, inclusions))
             return new ScanResult(0, 0, 0, 0);

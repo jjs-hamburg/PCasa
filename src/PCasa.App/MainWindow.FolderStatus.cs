@@ -161,6 +161,16 @@ public partial class MainWindow
         try { tracked = _folderScanStatuses.Get(tag.FullPath); }
         catch (ArgumentException) { tracked = null; }
         catch (NotSupportedException) { tracked = null; }
+        // Use the existing per-target receipts to aggregate structural
+        // ancestors. A green child alone is not proof of a green parent.
+        if (tracked is null)
+        {
+            var owner = DisplayedMonitoredRoot(tag.FullPath);
+            if (owner is null || FolderExclusionRules.IsExcluded(tag.FullPath,
+                DisplayedExcludedPaths(owner.Id), DisplayedIncludedPaths(owner.Id)))
+                tracked = _folderScanStatuses.GetScope(
+                    FolderExclusionRules.ManualScanTargets(tag.FullPath, _dropTargetProjection));
+        }
         var state = tracked ?? default;
         var code = state.Code ?? "Unknown";
         if (_appearance.FolderStatusMode != "Always" && code is "Ready" or "Unknown")

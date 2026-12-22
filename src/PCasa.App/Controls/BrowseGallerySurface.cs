@@ -32,6 +32,15 @@ public sealed class BrowseGallerySurface : FrameworkElement
     private double _rowGap = 8;
     private const double ShadowDepth = 2;
     private bool DuplicateMode=>_index.Count>0&&_index[0].DuplicateGroupId!=0;
+    private IReadOnlySet<long> _duplicateKept = new HashSet<long>();
+    private IReadOnlySet<long> _duplicateDelete = new HashSet<long>();
+    internal Action<long>? DuplicateKeepClicked { get; set; }
+    internal void SetDuplicateKeepMarks(IReadOnlySet<long> kept, IReadOnlySet<long> delete)
+    {
+        _duplicateKept = kept;
+        _duplicateDelete = delete;
+        InvalidateContent();
+    }
     private bool ShowFileLabels=>_showFileNames||DuplicateMode;
     private double FileLabelHeight => _filenameFontSize + 8;
     private int _filenameFontSize = 10;
@@ -971,11 +980,11 @@ public sealed class BrowseGallerySurface : FrameworkElement
         var args = new BrowseImageClickedEventArgs(
             _index[imageIndex.Value].ImageId,
             Keyboard.Modifiers);
-        if(DuplicateMode&&TryDuplicateHit(e.GetPosition(this),out _,out var checkbox)&&checkbox)
+        if(DuplicateMode&&TryDuplicateHit(e.GetPosition(this),out _,out var checkbox))
         {
             ResetFileGesture();
-            // The same selection owner as Ctrl+click; no independent deletion state.
-            if(e.ClickCount==1)ImageClicked?.Invoke(this,new BrowseImageClickedEventArgs(args.ImageId,ModifierKeys.Control));
+            if(e.ClickCount==1)DuplicateKeepClicked?.Invoke(args.ImageId);
+            else if(!checkbox)ImageOpened?.Invoke(this,args);
             e.Handled=true;return;
         }
         if (e.ClickCount >= 2 &&
@@ -1854,9 +1863,16 @@ public sealed class BrowseGallerySurface : FrameworkElement
             for(int i=first;i<card.Count&&listTop+card.Offsets[i]<=bottom;i++)
             {
                 int index=card.Start+i;double y=listTop+card.Offsets[i];
-                bool selected=_selectedImageIds.Contains(_index[index].ImageId);
+                bool selected=_duplicateKept.Contains(_index[index].ImageId);
+                bool deleting=_duplicateDelete.Contains(_index[index].ImageId);
                 var box=new Rect(card.ListLeft,y+2,14,14);
-                dc.DrawRectangle(selected?SelectionPen.Brush:null,new Pen(_mutedBrush,1),box);
+                dc.DrawRectangle(selected?Brushes.SeaGreen:deleting?Brushes.IndianRed:null,new Pen(_mutedBrush,1),box);
+                if(deleting)
+                {
+                    var cross=new Pen(Brushes.White,1.5);
+                    dc.DrawLine(cross,new Point(box.X+4,box.Y+4),new Point(box.X+10,box.Y+10));
+                    dc.DrawLine(cross,new Point(box.X+10,box.Y+4),new Point(box.X+4,box.Y+10));
+                }
                 if(selected)
                 {
                     var tick=new Pen(Brushes.White,1.8);

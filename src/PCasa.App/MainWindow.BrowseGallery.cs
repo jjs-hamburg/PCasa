@@ -158,6 +158,7 @@ public partial class MainWindow
             _browseProfileRepository);
         _browsePageCache = new BrowseThumbnailPageCache(locations: _browseCacheRepository);
         BrowseSurface.ImageClicked += BrowseSurface_ImageClicked;
+        BrowseSurface.DuplicateKeepClicked = ToggleDuplicateKeep;
         BrowseSurface.EmptyAreaClicked += BrowseSurface_EmptyAreaClicked;
         BrowseSurface.ImageOpened += BrowseSurface_ImageOpened;
         BrowseSurface.ImageContextRequested += BrowseSurface_ImageContextRequested;

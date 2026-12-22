@@ -33,6 +33,44 @@ public static class FolderExclusionRules
             .OrderByDescending(root => Normalize(root.LocalPath).Length)
             .FirstOrDefault();
 
+    // Resolve a displayed hierarchy node to the actual registered scan scopes.
+    // No registration, disk access, or traversal of unmonitored ancestors.
+    public static string[] ManualScanTargets(string path,
+        IReadOnlyList<(MonitoredFolder Folder, IReadOnlyList<string> ExcludedPaths,
+            IReadOnlyList<string> IncludedPaths)> configuration)
+    {
+        var scope = Normalize(path);
+        var roots = configuration.Select(x => x.Folder).ToArray();
+        var owner = FindOwner(scope, roots);
+        var targets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in configuration)
+        {
+            var root = entry.Folder;
+            string candidate;
+            if (IsAtOrBelow(root.LocalPath, scope)) candidate = Normalize(root.LocalPath);
+            else if (owner?.Id == root.Id) candidate = scope;
+            else continue;
+            if (!IsExcluded(candidate, entry.ExcludedPaths, entry.IncludedPaths))
+                targets.Add(candidate);
+            else
+            {
+                // A re-included subtree below an excluded structural node
+                // is a valid target, but the excluded ancestor is not.
+                foreach (var included in entry.IncludedPaths
+                    .Where(x => IsAtOrBelow(x, candidate))
+                    .OrderBy(x => Normalize(x).Length))
+                {
+                    if (FindOwner(included, roots)?.Id != root.Id ||
+                        IsExcluded(included, entry.ExcludedPaths, entry.IncludedPaths) ||
+                        targets.Any(x => IsAtOrBelow(included, x) && FindOwner(x, roots)?.Id == root.Id))
+                        continue;
+                    targets.Add(Normalize(included));
+                }
+            }
+        }
+        return targets.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToArray();
+    }
+
     // The most specific stored rule wins. This allows a child to be
     // deliberately included inside an excluded ancestor (and vice versa).
     public static bool IsExcluded(

@@ -254,6 +254,7 @@ public partial class MainWindow
         var originalOffset = BrowseScrollViewer.VerticalOffset;
         var change = ++_attributeFilterChangeVersion;
         _duplicateProjectionCancellation?.Cancel();
+        ResetDuplicateKeep();
         _duplicateSessionActive=IsDuplicateAttribute(next);
         _duplicateScopePath=null;
         if(_duplicateSessionActive)
@@ -270,7 +271,7 @@ public partial class MainWindow
                 if(_appearance.DuplicateScope=="Root"&&_duplicateScopePath is string path)
                     _duplicateScopePath=FolderExclusionRules.FindOwner(path,_dropTargetProjection.Select(x=>x.Folder))?.LocalPath;
             }
-            // Checked rows represent explicit file selections, never an automatic delete choice.
+            // New duplicate search starts with no keep marks or ordinary file selection.
             _selectedImageIds.Clear();_gallerySelection.Reset();ApplyGallerySelection();
         }
         if (next != "Date") _galleryDateFrom = _galleryDateUntil = null;

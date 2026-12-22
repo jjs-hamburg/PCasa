@@ -150,6 +150,34 @@ public sealed class FolderScanStatusTracker
         return result;
     }
 
+    // A structural node is green only if every registered scope below
+    // it has a verification receipt. Unknown siblings cannot be hidden
+    // by one successful scan.
+    public State? GetScope(IEnumerable<string> targets)
+    {
+        if (_aggregateDirty) RebuildAggregate();
+        State? result = null;
+        bool unknown = false;
+        foreach (var target in targets)
+        {
+            var path = Normalize(target);
+            State? state = _aggregate.TryGetValue(path, out var current) ? current : null;
+            if (state is null && _verifiedRecursiveRoots.TryGetValue(path, out var verified))
+                state = new State("Ready", verified, true, 0);
+            if (state is null || state.Value.Code == "Unknown")
+            {
+                unknown = true;
+                continue;
+            }
+            if (result is null || Rank(state.Value.Code) > Rank(result.Value.Code) ||
+                (Rank(state.Value.Code) == Rank(result.Value.Code) &&
+                    state.Value.UpdatedUtc < result.Value.UpdatedUtc))
+                result = state;
+        }
+        if (unknown && (result is null || result.Value.Code == "Ready")) return null;
+        return result;
+    }
+
     private void RebuildAggregate()
     {
         _aggregate.Clear();

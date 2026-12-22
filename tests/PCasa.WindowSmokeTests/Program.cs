@@ -117,7 +117,36 @@ internal static class Program
         var card=cards[0]!;var cardType=card.GetType();
         var offsets=(double[])cardType.GetProperty("Offsets")!.GetValue(card)!;
         if(offsets.Length!=4||offsets[2]<=offsets[1])throw new Exception("Copy list lost a file.");
-        Console.WriteLine("PASS: Full-resolution exact pixels, grouped copies, compact cards, savings and navigation.");
+        // Keep selection is independent of ordinary gallery selection.
+        var keeps = new DuplicateKeepSelection();
+        var versions = new[]
+        {
+            Entry(1,10,100) with { DuplicateGroupId=1, FileName="a.jpg", DuplicateDetail=@"C:\a.jpg" },
+            Entry(2,20,110) with { DuplicateGroupId=1, FileName="a - Kopie.jpg", DuplicateDetail=@"D:\a - Kopie.jpg" },
+            Entry(3,30,120) with { DuplicateGroupId=1, FileName="a (2).jpg", DuplicateDetail=@"D:\a (2).jpg" },
+            Entry(5,10,50) with { DuplicateGroupId=5, FileName="b.jpg", DuplicateDetail=@"C:\b.jpg" },
+            Entry(6,20,50) with { DuplicateGroupId=5, FileName="c.jpg", DuplicateDetail=@"D:\c.jpg" }
+        };
+        keeps.Publish(versions);
+        if(keeps.Plan().Length!=0) throw new Exception("Unmarked groups must never delete files.");
+        keeps.Toggle(2); keeps.Toggle(3);
+        keeps.SelectShortestNames();
+        if(!keeps.Kept.SetEquals(new long[]{2,3}) ||
+            keeps.Plan().Select(x=>x.Target.ImageId).Single()!=1)
+            throw new Exception("Manual marks or equal-length names were overwritten.");
+        keeps.Clear(); keeps.SelectShortestNames();
+        if(!keeps.Kept.SetEquals(new long[]{1}) ||
+            !keeps.Plan().Select(x=>x.Target.ImageId).ToHashSet().SetEquals(new long[]{2,3}))
+            throw new Exception("Unique shortest filename was not selected.");
+        keeps.Publish(versions.Where(x=>x.ImageId!=2).ToArray());
+        if(!keeps.Kept.Contains(1)||keeps.Plan().Single().Target.ImageId!=3)
+            throw new Exception("Resolved member must not erase the remaining marks.");
+        keeps.Publish(versions.Select(x=>x.ImageId==3?x with{ModifiedUtcTicks=99}:x).ToArray());
+        if(keeps.Plan().Length!=0||keeps.Kept.Count!=0)
+            throw new Exception("New or revised duplicate membership retained unsafe deletion marks.");
+        keeps.Toggle(5);keeps.Toggle(6);
+        if(keeps.Plan().Length!=0)throw new Exception("Keeping all versions must never delete a file.");
+        Console.WriteLine("PASS: Full-resolution exact pixels, grouped copies, compact cards, savings, navigation and guarded keep selection.");
     }
 
     private static void VerifyInfoBatchRules()

@@ -1928,7 +1928,26 @@
                     <!-- Gallery owns one unchanged ScrollViewer. Only its
                          vertical chrome is replaced; virtualization and
                          gallery update/anchor rules stay exactly as before. -->
-                    <Grid Grid.Row="1">
+                    <DockPanel Grid.Row="1">
+                        <Border x:Name="DuplicateKeepPanel" DockPanel.Dock="Top" Visibility="Collapsed"
+                                Background="{DynamicResource PcasaPanelBrush}"
+                                BorderBrush="{DynamicResource PcasaDividerBrush}" BorderThickness="0,0,0,1" Padding="6,3">
+                            <WrapPanel VerticalAlignment="Center">
+                                <Button x:Name="DuplicateKeepPresetButton" Content="{loc:Tr Key='Vorauswahl'}"
+                                        Margin="0,0,6,0" Padding="8,3" Click="DuplicateKeepPreset_Click">
+                                    <Button.ContextMenu><ContextMenu>
+                                        <MenuItem Header="{loc:Tr Key='Kürzesten Dateinamen behalten'}" Click="DuplicateKeepShortest_Click"/>
+                                        <MenuItem Header="{loc:Tr Key='Auswahl zurücksetzen'}" Click="DuplicateKeepReset_Click"/>
+                                    </ContextMenu></Button.ContextMenu>
+                                </Button>
+                                <Button x:Name="DuplicateKeepDeleteButton" IsEnabled="False"
+                                        Content="{loc:Tr Key='Alle nicht gewählten Versionen löschen'}"
+                                        Margin="0,0,8,0" Padding="8,3" Click="DuplicateKeepDelete_Click"/>
+                                <TextBlock x:Name="DuplicateKeepSummary" VerticalAlignment="Center"
+                                           Foreground="{DynamicResource PcasaTextBrush}"/>
+                            </WrapPanel>
+                        </Border>
+                    <Grid>
                         <Grid.RowDefinitions>
                             <RowDefinition x:Name="ManualFaceGalleryRow" Height="*" />
                             <RowDefinition Height="Auto" />
@@ -2072,6 +2091,7 @@
                             </DockPanel>
                         </Border>
                     </Grid>
+                    </DockPanel>
 
                     <Grid x:Name="PhotoViewerPanel" Grid.Row="1"
                           Visibility="Collapsed"

@@ -171,6 +171,7 @@ internal static class Program
             ManagerRootNarrowingPreservesCatalog, failures);
         Run("Changed exclusion advances source generation", ExclusionAdvancesGeneration, failures);
         Run("Nested monitored root owns exclusion decision", NestedMonitoredRootOwnsExclusion, failures);
+        Run("Structural scan resolves registered scopes and aggregates actual verification", StructuralScanScopes, failures);
         Run("Old exclusion cleanup cannot delete newer same-path exclusion", OldExclusionGenerationDoesNotPrune, failures);
         Run("Watcher delete defers cache compaction", WatcherDeletionDefersCacheMaintenance, failures);
         Run("Compacted pack file names are never reused", CompactedPackNamesAreNeverReused, failures);
@@ -7152,6 +7153,51 @@ internal static class Program
         Require(db, 1);
         if (!File.Exists(original))
             throw new Exception("The original file was unexpectedly removed.");
+    }
+
+    private static void StructuralScanScopes()
+    {
+        var scope = Path.Combine(Path.GetTempPath(), "PCasaStructuralScopes");
+        var a = Path.Combine(scope, "Desktop");
+        var b = Path.Combine(scope, "Pictures");
+        var separate = Path.Combine(scope + "-unrelated", "Pictures");
+        var excluded = Path.Combine(b, "Private");
+        var included = Path.Combine(excluded, "Public");
+        var nested = Path.Combine(b, "NestedRoot");
+        MonitoredFolder Root(long id,string path) =>
+            new() { Id=id, LocalPath=path, CanonicalPath=path };
+        var config = new (MonitoredFolder Folder, IReadOnlyList<string> ExcludedPaths,
+            IReadOnlyList<string> IncludedPaths)[]
+        {
+            (Root(1,a),Array.Empty<string>(),Array.Empty<string>()),
+            (Root(2,b),new[]{excluded},new[]{included}),
+            (Root(3,separate),Array.Empty<string>(),Array.Empty<string>()),
+            (Root(4,nested),Array.Empty<string>(),Array.Empty<string>())
+        };
+        var targets = FolderExclusionRules.ManualScanTargets(scope,config);
+        if(!targets.ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(new[]{a,b,nested}))
+            throw new Exception("Structural node did not resolve exactly its registered roots.");
+        if(!FolderExclusionRules.ManualScanTargets(excluded,config).SequenceEqual(new[]{included}) ||
+            FolderExclusionRules.ManualScanTargets(Path.Combine(scope,"Unmonitored"),config).Length!=0 ||
+            !FolderExclusionRules.ManualScanTargets(Path.Combine(a,"Child"),config)
+                .SequenceEqual(new[]{Path.Combine(a,"Child")}))
+            throw new Exception("Structural scope crossed monitoring or exclusion boundaries.");
+        var tracker = new FolderScanStatusTracker();
+        tracker.Set(a,"Ready",true);
+        if(tracker.GetScope(targets) is not null)
+            throw new Exception("One known child turned all unknown scopes green.");
+        tracker.Set(b,"Pending",true);
+        if(tracker.GetScope(targets)?.Code!="Pending")
+            throw new Exception("Pending scope was hidden by a ready sibling.");
+        tracker.Set(b,"Ready",true);
+        if(tracker.GetScope(targets) is not null)
+            throw new Exception("An outer root receipt must not verify an independent inner root.");
+        tracker.Set(nested,"Failed",true);
+        if(tracker.GetScope(targets)?.Code!="Failed")
+            throw new Exception("Failed scope was hidden.");
+        tracker.Set(nested,"Ready",true);
+        if(tracker.GetScope(targets)?.Code!="Ready")
+            throw new Exception("All verified scopes must aggregate to Ready.");
     }
 
     private static void NestedMonitoredRootOwnsExclusion()

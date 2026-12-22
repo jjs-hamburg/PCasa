@@ -927,7 +927,20 @@ public partial class MainWindow
         }
     }
 
-    private sealed record DurableDeleteItem(long Id, string Path);
+    private sealed record DuplicateDeleteRevision(long Id, string Path, long Size, long Modified);
+    private sealed record DuplicateDeleteGuard(DuplicateDeleteRevision Target, DuplicateDeleteRevision Survivor);
+    private sealed record DurableDeleteItem(long Id, string Path, DuplicateDeleteGuard? Guard = null);
+
+    private bool DuplicateRevisionStillPresent(DuplicateDeleteRevision revision)
+    {
+        if (CatalogImageIdAtPath(revision.Path) != revision.Id) return false;
+        var file = new FileInfo(revision.Path);
+        return file.Exists && file.Length == revision.Size &&
+            file.LastWriteTimeUtc.Ticks == revision.Modified;
+    }
+
+    private static DuplicateDeleteRevision DeleteRevision(BrowseThumbnailIndexEntry e)
+        => new(e.ImageId, e.DuplicateDetail!, e.FileSize, e.ModifiedUtcTicks);
 
     private SchedulerTaskPackage BuildDurableDeletePackage(string key, string payload)
         => BuildDurableDeletePackage(key, payload, null, null);
@@ -940,7 +953,7 @@ public partial class MainWindow
         var package = new SchedulerTaskPackage(key);
         for (var i = 0; i < selected.Length; i++)
         {
-            var (id, path) = selected[i];
+            var (id, path, guard) = selected[i];
             var ordinal = i + 1;
             package.AddStep(token =>
             {
@@ -956,6 +969,18 @@ public partial class MainWindow
                         var presence = SourceFilePresence.Probe(path);
                         if (currentId == id && presence == FilePresence.Present)
                         {
+                            // A duplicate result is evidence about specific file
+                            // revisions, not a permanent authorization to erase a path.
+                            // Validate both the candidate and a kept version at
+                            // execution (including after a durable restart).
+                            if (guard is not null &&
+                                (guard.Target.Id != id ||
+                                 !string.Equals(guard.Target.Path, path, StringComparison.OrdinalIgnoreCase) ||
+                                 guard.Survivor.Id == id ||
+                                 !DuplicateRevisionStillPresent(guard.Target) ||
+                                 !DuplicateRevisionStillPresent(guard.Survivor)))
+                                throw new InvalidOperationException(
+                                    "Duplikat oder beizubehaltende Version wurde verändert oder ist nicht erreichbar.");
                             if (PathClassifier.Classify(path).IsNetwork)
                                 File.Delete(path);
                             else
@@ -1029,10 +1054,16 @@ public partial class MainWindow
         }
     }
 
-    private async Task DeleteSelectedImagesAsync(long[]? imageIds = null)
+    private async Task DeleteSelectedImagesAsync(long[]? imageIds = null,
+        DuplicateKeepSelection.Deletion[]? duplicatePlan = null)
     {
         // Viewer Delete always operates on the displayed photo, not on
         // a potentially stale multi-selection in the hidden gallery.
+        if (duplicatePlan is null && IsDuplicateAttribute(CurrentAttributeFilter))
+        {
+            StatusText.Text = UiLanguage.T("Zum Löschen von Duplikaten zuerst die zu behaltenden Versionen markieren.");
+            return;
+        }
         var ids = imageIds ?? _selectedImageIds.ToArray();
         if(_virtualFavoriteFolder is not null&&!ReviewGalleryReadOnly)
         {await SetFavoritesAsync(ids,false);return;}
@@ -1065,8 +1096,9 @@ public partial class MainWindow
             // Gallery selection/paths are a published in-memory snapshot in
             // the common case. A missing tier uses a P0 catalog lookup:
             // confirmation for a MANUAL delete cannot queue behind scanning.
-            selected = await SelectedGalleryImagePathsAsync(
-                ids, SchedulerPriority.ManualAction);
+            selected = duplicatePlan is null
+                ? await SelectedGalleryImagePathsAsync(ids, SchedulerPriority.ManualAction)
+                : duplicatePlan.Select(item => (Id: item.Target.ImageId, Path: item.Target.DuplicateDetail!)).ToArray();
             if (selected.Length == 0) return;
             // No scheduler work and no network provider lookup before the
             // user's confirmation. Actual existence, identity and deletion
@@ -1082,6 +1114,10 @@ public partial class MainWindow
             : UiLanguage.Format(
                 "{0:N0} Bilddatei(en) in den Windows-Papierkorb verschieben?",
                 selected.Length);
+        if (duplicatePlan is not null)
+            prompt += "\n\n" + UiLanguage.Format("{0:N0} Duplikatgruppen · {1} Dateigröße. Markierte Versionen bleiben erhalten.",
+                duplicatePlan.Select(x => x.Target.DuplicateGroupId).Distinct().Count(),
+                GalleryInformationSize(duplicatePlan.Sum(x => x.Target.FileSize)));
         if (PcasaDialog.Show(this, prompt, UiLanguage.T("Bilder löschen"),
                 MessageBoxButton.YesNo, MessageBoxImage.Warning,
                 MessageBoxResult.No) != MessageBoxResult.Yes) return;
@@ -1095,7 +1131,11 @@ public partial class MainWindow
         {
             BeginVisibleManualOperation(key, UiLanguage.T("Bilder löschen"), selected.Length);
             var payload = System.Text.Json.JsonSerializer.Serialize(
-                selected.Select(image => new DurableDeleteItem(image.Id, image.Path)).ToArray());
+                duplicatePlan is null
+                    ? selected.Select(image => new DurableDeleteItem(image.Id, image.Path)).ToArray()
+                    : duplicatePlan.Select(item => new DurableDeleteItem(item.Target.ImageId,
+                        item.Target.DuplicateDetail!,
+                        new DuplicateDeleteGuard(DeleteRevision(item.Target), DeleteRevision(item.Survivor)))).ToArray());
             var package = BuildDurableDeletePackage(key, payload, succeeded, errors);
             var completion=await _scheduler.AdmitDurablePackageAsync(package,
                     "gallery-delete-v1", payload, SchedulerPriority.ManualAction);

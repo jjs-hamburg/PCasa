@@ -482,6 +482,7 @@ public partial class MainWindow
         }
         BrowseSurface.SetData(_displayedBrowseIndex, _photoFolders, _browsePageCache,
             computed.sameGeometry?oldProjection:null);
+        PublishDuplicateKeep(duplicateActive, desired);
         RefreshMatchingFolderProjection();
         // Ordinary search still ignores collapsed folders. The new optional
         // Galerieansicht mode limits the scope above, using the same
