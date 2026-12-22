@@ -143,13 +143,13 @@ public partial class MainWindow
         // when replacing an existing complete EXIF timestamp.
         if(mode==0&&parts[2] is int explicitYear)
         {
-            var m=parts[1];var d=parts[0];
-            if(explicitYear<1900||explicitYear>9999||m is <1 or >12||
-                d.HasValue&&(!m.HasValue||d.Value<1||d.Value>DateTime.DaysInMonth(explicitYear,m.Value)))
+            var explicitMonth=parts[1];var explicitDay=parts[0];
+            if(explicitYear<1900||explicitYear>9999||explicitMonth is <1 or >12||
+                explicitDay.HasValue&&(!explicitMonth.HasValue||explicitDay.Value<1||explicitDay.Value>DateTime.DaysInMonth(explicitYear,explicitMonth.Value)))
                 throw new FormatException("Ungültiges Datum.");
             if(parts.Skip(3).All(v=>!v.HasValue))
-                return new PartialPhotoDate(explicitYear,m,d).Canonical;
-            if(m is not int monthValue||d is not int dayValue||parts.Skip(3).Any(v=>!v.HasValue))
+                return new PartialPhotoDate(explicitYear,explicitMonth,explicitDay).Canonical;
+            if(explicitMonth is not int monthValue||explicitDay is not int dayValue||parts.Skip(3).Any(v=>!v.HasValue))
                 throw new FormatException("Für eine neue Uhrzeit sind vollständiger Tag und vollständige Uhrzeit erforderlich.");
             return new DateTime(explicitYear,monthValue,dayValue,parts[3]!.Value,parts[4]!.Value,parts[5]!.Value)
                 .ToString("yyyy:MM:dd HH:mm:ss",CultureInfo.InvariantCulture);
