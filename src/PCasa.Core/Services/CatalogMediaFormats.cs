@@ -30,7 +30,7 @@ public static class CatalogMediaFormats
     public static bool IsInternalMetadataStagingPath(string path)
     {
         var stem=Path.GetFileNameWithoutExtension(path);
-        return Matches(".pcasa-metadata-")||Matches(".pcasa-edit-");
+        return Matches(".pcasa-metadata-")||Matches(".pcasa-edit-")||Matches(".pcasa-jpeg-")||Matches(".pcasa-mpf-");
         bool Matches(string prefix)=>stem.StartsWith(prefix,StringComparison.OrdinalIgnoreCase)&&
             Guid.TryParseExact(stem[prefix.Length..],"N",out _);
     }

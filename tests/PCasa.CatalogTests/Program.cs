@@ -74,6 +74,7 @@ internal static class Program
         Run("Metadata phase priority and isolated remote write ownership", MetadataPhaseAndRemoteIsolation, failures);
         Run("Directory discovery joins exact file package", DirectoryDiscoveryJoinsFilePackage, failures);
         Run("Recursive watcher package ownership and Alpha.207 upgrade", RecursiveWatcherPackageOwnership, failures);
+        Run("Alpha.220 favorite destination migration and JPEG staging cleanup", FavoriteDestinationAndStagingUpgrade, failures);
         Run("Durable scheduler journal preserves original priority and LIFO order", DurableSchedulerPrioritySurvivesRestart, failures);
         Run("Durable package resumes saved step after process restart", DurableSchedulerCursorSurvivesRestart, failures);
         Run("Durable gallery transfer receipt survives restart and rejects changed identity", DurableGalleryTransferReceiptSurvivesRestart, failures);
@@ -8121,6 +8122,104 @@ internal static class Program
            Directory.EnumerateDirectories(sandbox.Images).Any(FolderTreeCopyService.IsStagingPath)||
            !File.Exists(first)||!File.Exists(second))
             throw new Exception("Canceled copy removed originals, leaked staging or published partial contents.");
+    }
+
+    private static void FavoriteDestinationAndStagingUpgrade()
+    {
+        using var sandbox=new Sandbox();
+        var (db,root,scanner)=sandbox.Prepare();
+        var a=Path.Combine(sandbox.Images,"A","Trips");
+        var b=Path.Combine(sandbox.Images,"B","Trips");
+        var legacy=Path.Combine(sandbox.Images,"Legacy");
+        foreach(var folder in new[]{a,b,legacy})Directory.CreateDirectory(folder);
+        var photo=Path.Combine(a,"a.jpg");var other=Path.Combine(b,"b.jpg");
+        var old=Path.Combine(legacy,"old.jpg");
+        foreach(var file in new[]{photo,other,old})WriteJpeg(file);
+        scanner.Scan(root);
+        long Id(string path)=>new ImageCatalogRepository(db).GetImageId(path)??throw new Exception("Missing fixture image.");
+        long FolderId(long imageId)
+        {
+            using var c=db.OpenConnection();using var cmd=c.CreateCommand();
+            cmd.CommandText="SELECT photo_folder_id FROM images WHERE id=$id";
+            cmd.Parameters.AddWithValue("$id",imageId);return Convert.ToInt64(cmd.ExecuteScalar());
+        }
+        var photoId=Id(photo);var otherId=Id(other);var oldId=Id(old);
+        var repo=new FavoriteRepository(db);
+        repo.Set(new[]{photoId,otherId,oldId},true);
+        var oldFolder=FolderId(oldId);
+        repo.CreateFolder(oldFolder,"Virtual","-Best","Parallel");
+        const string durableKey="220-upgrade-preserve";
+        new DurablePackageJournal(db).Put(durableKey,"tag-edit-v2","{}",
+            SchedulerPriority.ManualAction,SchedulerWorkKind.Catalog);
+        foreach(var marker in new[]{"catalog-schema-ready-v33:","catalog-schema-ready-v34:"})
+        {
+            // Simulate the old scanner having catalogued a reserved JPEG candidate.
+            var former=Path.Combine(legacy,Guid.NewGuid().ToString("N")+".jpg");
+            WriteJpeg(former);scanner.ScanFile(root,former);
+            long stageId=Id(former);
+            var stage=Path.Combine(legacy,".pcasa-jpeg-"+Guid.NewGuid().ToString("N")+".jpg");
+            File.Move(former,stage);
+            using(var c=db.OpenConnection())using(var cmd=c.CreateCommand())
+            {
+                cmd.CommandText="UPDATE images SET local_path=$path,canonical_path=$canonical,file_name=$name WHERE id=$id";
+                cmd.Parameters.AddWithValue("$path",stage);
+                cmd.Parameters.AddWithValue("$canonical",CatalogPathPolicy.ResolveCanonicalFullPath(root,stage));
+                cmd.Parameters.AddWithValue("$name",Path.GetFileName(stage));cmd.Parameters.AddWithValue("$id",stageId);
+                cmd.ExecuteNonQuery();cmd.Parameters.Clear();
+                cmd.CommandText="ALTER TABLE favorite_folders DROP COLUMN custom_root";cmd.ExecuteNonQuery();
+                cmd.CommandText="PRAGMA schema_version";var cookie=Convert.ToInt64(cmd.ExecuteScalar());
+                cmd.CommandText="INSERT OR REPLACE INTO catalog_migrations(migration_key) VALUES($marker)";
+                cmd.Parameters.AddWithValue("$marker",marker+cookie);cmd.ExecuteNonQuery();
+            }
+            db=new LocalDatabase(db.DatabasePath);db.Initialize();db.Initialize();
+            repo=new FavoriteRepository(db);
+            if(Id(photo)!=photoId||Id(other)!=otherId||Id(old)!=oldId||
+               !repo.ReadIds().Contains(photoId)||repo.ReadFolders()[oldFolder].Placement!="Parallel"||
+               new ImageCatalogRepository(db).GetImageId(stage) is not null||!File.Exists(stage)||
+               !new DurablePackageJournal(db).Pending().Any(row=>row.Key==durableKey))
+                throw new Exception("Favorite upgrade lost catalog identity/requests or retained a staging row.");
+            if(CatalogMediaFormats.IsSupported(stage)||scanner.ScanFile(root,stage).ImageFilesSeen!=0)
+                throw new Exception("Reserved candidate could be catalogued again.");
+            // A live lease protects even an old-dated candidate. After
+            // releasing it, a subsequent inventory may remove only the stage.
+            var aged=DateTime.UtcNow.AddDays(-2);
+            File.SetCreationTimeUtc(stage,aged);File.SetLastWriteTimeUtc(stage,aged);
+            var lockPath=Path.ChangeExtension(stage,".lease");
+            using(var active=new FileStream(lockPath,FileMode.CreateNew,FileAccess.ReadWrite,FileShare.None))
+            {
+                scanner.Scan(root);
+                if(!File.Exists(stage))throw new Exception("Inventory deleted a live candidate.");
+            }
+            scanner.Scan(root);
+            if(File.Exists(stage)||!File.Exists(old))throw new Exception("Orphan cleanup missed the candidate or removed an original.");
+        }
+        var custom=Path.Combine(Path.GetDirectoryName(sandbox.Images)!,"exports");
+        Directory.CreateDirectory(custom);
+        var physical=repo.CreateFolder(FolderId(photoId),"Physical","-Best","Custom",custom);
+        var target=repo.SynchronizePhysical(physical.SourceId,CancellationToken.None);
+        if(physical.CustomRoot!=custom||target!=Path.Combine(custom,"Trips-Best")||
+           !File.ReadAllBytes(Path.Combine(target,"a.jpg")).SequenceEqual(File.ReadAllBytes(photo)))
+            throw new Exception("Custom physical export did not use the free destination.");
+        try
+        {
+            repo.CreateFolder(FolderId(otherId),"Virtual","-Best","Custom",custom);
+            throw new Exception("Two same-name favorite sources claimed the same target.");
+        }
+        catch(Microsoft.Data.Sqlite.SqliteException ex) when(ex.SqliteErrorCode==19){}
+        var virtualRoot=Path.Combine(custom,"virtual");
+        var virtualFolder=repo.CreateFolder(FolderId(otherId),"Virtual","-Best","Custom",virtualRoot);
+        db.Initialize();
+        var persisted=new FavoriteRepository(db).ReadFolders()[virtualFolder.SourceId];
+        if(persisted.Placement!="Custom"||persisted.CustomRoot!=virtualRoot||Directory.Exists(virtualRoot))
+            throw new Exception("Virtual custom destination was not persisted or created physical folders.");
+        var staged=new FavoriteRepository(db).MaterializeVirtual(virtualFolder.SourceId,Path.Combine(custom,"drag"),CancellationToken.None);
+        if(!File.Exists(Path.Combine(staged,"b.jpg"))||!File.Exists(other))
+            throw new Exception("Virtual custom drag lost its independent copy or original.");
+        var mpf=Path.Combine(legacy,".pcasa-mpf-"+Guid.NewGuid().ToString("N")+".jpg");
+        WriteJpeg(mpf);scanner.ScanFile(root,mpf);
+        if(CatalogMediaFormats.IsSupported(mpf)||new ImageCatalogRepository(db).GetImageId(mpf) is not null||
+           !CatalogMediaFormats.IsSupported(Path.Combine(legacy,".pcasa-mpf-personal.jpg")))
+            throw new Exception("MPF staging exclusion is missing or overbroad.");
     }
 
     private static void AutomaticAdmissionRegression()

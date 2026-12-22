@@ -119,7 +119,8 @@ public partial class MainWindow
     {
         DuplicateFilesChoice.IsChecked=_appearance.DuplicateFiles;
         DuplicatePixelsChoice.IsChecked=_appearance.DuplicatePixels;
-        DuplicateCatalogChoice.IsChecked=_appearance.DuplicateScope is not ("Tree" or "Folder");
+        DuplicateCatalogChoice.IsChecked=_appearance.DuplicateScope is not ("Root" or "Tree" or "Folder");
+        DuplicateRootChoice.IsChecked=_appearance.DuplicateScope=="Root";
         DuplicateTreeChoice.IsChecked=_appearance.DuplicateScope=="Tree";
         DuplicateFolderChoice.IsChecked=_appearance.DuplicateScope=="Folder";
         GalleryDuplicateChoice_Click(sender,e);
@@ -138,7 +139,7 @@ public partial class MainWindow
         _appearance.DuplicateFiles=DuplicateFilesChoice.IsChecked==true;
         _appearance.DuplicatePixels=DuplicatePixelsChoice.IsChecked==true;
         _appearance.DuplicateScope=DuplicateFolderChoice.IsChecked==true?"Folder":
-            DuplicateTreeChoice.IsChecked==true?"Tree":"Catalog";
+            DuplicateTreeChoice.IsChecked==true?"Tree":DuplicateRootChoice.IsChecked==true?"Root":"Catalog";
         if(GalleryAttributeFilterSelectorButton.ContextMenu is { } menu)menu.IsOpen=false;
         if(_manualFaceReviewImages is not null)await CloseManualFaceReviewAsync();
         await ChangeGalleryAttributeFilterAsync("Duplicates",false);
@@ -259,14 +260,18 @@ public partial class MainWindow
         {
             inverted=false;
             ClearVirtualFavoriteScope();
-            if(_appearance.DuplicateScope is "Tree" or "Folder")
+            if(_appearance.DuplicateScope is "Root" or "Tree" or "Folder")
             {
                 if(SelectedGalleryNavigationTree?.SelectedItem is TreeViewItem item &&
                     item.Tag is FolderTreeTag folder)
                     _duplicateScopePath=folder.FullPath;
                 else if(_activePhotoFolderId is long folderId)
                     _duplicateScopePath=_photoFolders.FirstOrDefault(x=>x.Id==folderId)?.LocalPath;
+                if(_appearance.DuplicateScope=="Root"&&_duplicateScopePath is string path)
+                    _duplicateScopePath=FolderExclusionRules.FindOwner(path,_dropTargetProjection.Select(x=>x.Folder))?.LocalPath;
             }
+            // Checked rows represent explicit file selections, never an automatic delete choice.
+            _selectedImageIds.Clear();_gallerySelection.Reset();ApplyGallerySelection();
         }
         if (next != "Date") _galleryDateFrom = _galleryDateUntil = null;
         if (!_peopleWorkspace && next != "People") _personFilterIds.Clear();

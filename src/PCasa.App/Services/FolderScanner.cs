@@ -1426,6 +1426,8 @@ public sealed class FolderScanner
                     else if (entry is FileInfo file)
                     {
                         if (!readFiles) { yield return string.Empty; continue; }
+                        if(CatalogMediaFormats.IsInternalMetadataStagingPath(file.FullName))
+                        {JpegStagingLease.TryCleanup(file);yield return string.Empty;continue;}
                         if (sortedFiles is not null)
                         {
                             sortedFiles.Add(file);

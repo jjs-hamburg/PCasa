@@ -63,7 +63,7 @@ public sealed class FavoriteRepository(LocalDatabase database)
         tx.Commit();
     }
 
-    public sealed record Folder(long SourceId,string Mode,string Suffix,string? TargetPath,bool Created,string Placement="Parallel");
+    public sealed record Folder(long SourceId,string Mode,string Suffix,string? TargetPath,bool Created,string Placement="Parallel",string? CustomRoot=null);
     public sealed record Source(long Id,string Path,string Name);
     public sealed record Snapshot(string SourcePath,Source[] Files);
 
@@ -71,13 +71,13 @@ public sealed class FavoriteRepository(LocalDatabase database)
     {
         using var c=database.OpenConnection();
         using var cmd=c.CreateCommand();
-        cmd.CommandText="SELECT source_folder_id,mode,suffix,target_path,created,placement FROM favorite_folders";
+        cmd.CommandText="SELECT source_folder_id,mode,suffix,target_path,created,placement,custom_root FROM favorite_folders";
         using var r=cmd.ExecuteReader();
         var result=new Dictionary<long,Folder>();
         while(r.Read())
         {
             var row=new Folder(r.GetInt64(0),r.GetString(1),r.GetString(2),
-                r.IsDBNull(3)?null:r.GetString(3),r.GetInt32(4)!=0,r.GetString(5));
+                r.IsDBNull(3)?null:r.GetString(3),r.GetInt32(4)!=0,r.IsDBNull(6)?r.GetString(5):"Custom",r.IsDBNull(6)?null:r.GetString(6));
             result.Add(row.SourceId,row);
         }
         return result;
@@ -110,33 +110,43 @@ public sealed class FavoriteRepository(LocalDatabase database)
 
     public static string ParallelPath(string source,string suffix)=>TargetPath(source,suffix,"Parallel");
 
-    public static string TargetPath(string source,string suffix,string placement)
+    public static string TargetPath(string source,string suffix,string placement,string? customRoot=null)
     {
-        if(!ValidSuffix(suffix)||placement is not ("Parallel" or "Subdirectory"))
+        if(!ValidSuffix(suffix)||placement is not ("Parallel" or "Subdirectory" or "Custom"))
             throw new ArgumentException("Invalid favorites folder definition.");
         var full=Path.TrimEndingDirectorySeparator(Path.GetFullPath(source));
-        var parent=placement=="Subdirectory"?full:
+        var parent=placement=="Custom"?NormalizeCustomRoot(customRoot):
+            placement=="Subdirectory"?full:
             Path.GetDirectoryName(full)??throw new IOException("A drive root has no sibling folder.");
         return Path.Combine(parent,Path.GetFileName(full)+suffix);
     }
 
-    public Folder CreateFolder(long id,string mode,string suffix,string placement="Parallel")
+    public static string NormalizeCustomRoot(string? path)
+    {
+        if(string.IsNullOrWhiteSpace(path)||!Path.IsPathFullyQualified(path))
+            throw new ArgumentException("Favorites destination must be an absolute path.");
+        return Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+    }
+
+    public Folder CreateFolder(long id,string mode,string suffix,string placement="Parallel",string? customRoot=null)
     {
         if(mode is not ("Physical" or "Virtual")||!ValidSuffix(suffix))
             throw new ArgumentException("Invalid favorites folder definition.");
         var source=ReadSource(id);
-        var target=TargetPath(source.SourcePath,suffix,placement);
+        var root=placement=="Custom"?NormalizeCustomRoot(customRoot):null;
+        var target=TargetPath(source.SourcePath,suffix,placement,root);
         using var gate=database.EnterCatalogWrite(manual:true);
         using var c=database.OpenConnection();
         using var cmd=c.CreateCommand();
         cmd.CommandText="""
-            INSERT INTO favorite_folders(source_folder_id,mode,suffix,target_path,placement)
-            VALUES($id,$mode,$suffix,$target,$placement) ON CONFLICT(source_folder_id) DO NOTHING
+            INSERT INTO favorite_folders(source_folder_id,mode,suffix,target_path,placement,custom_root)
+            VALUES($id,$mode,$suffix,$target,$placement,$root) ON CONFLICT(source_folder_id) DO NOTHING
             """;
         cmd.Parameters.AddWithValue("$id",id);cmd.Parameters.AddWithValue("$mode",mode);
         cmd.Parameters.AddWithValue("$suffix",suffix);
-        cmd.Parameters.AddWithValue("$placement",placement);
-        cmd.Parameters.AddWithValue("$target",mode=="Physical"?target:DBNull.Value);
+        cmd.Parameters.AddWithValue("$placement",placement=="Custom"?"Parallel":placement);
+        cmd.Parameters.AddWithValue("$root",(object?)root??DBNull.Value);
+        cmd.Parameters.AddWithValue("$target",mode=="Physical"||root is not null?target:DBNull.Value);
         cmd.ExecuteNonQuery();
         return ReadFolders()[id];
     }
@@ -230,7 +240,7 @@ public sealed class FavoriteRepository(LocalDatabase database)
         if(definition.Mode!="Physical"||definition.TargetPath is not string target)
             throw new InvalidOperationException("Not a physical favorites folder.");
         var snapshot=ReadSource(id);
-        if(!string.Equals(target,TargetPath(snapshot.SourcePath,definition.Suffix,definition.Placement),StringComparison.OrdinalIgnoreCase))
+        if(!string.Equals(target,TargetPath(snapshot.SourcePath,definition.Suffix,definition.Placement,definition.CustomRoot),StringComparison.OrdinalIgnoreCase))
             throw new IOException("The source folder was moved; the recorded export is no longer at its configured destination.");
         if(!Directory.Exists(snapshot.SourcePath))throw new IOException("Source folder is unavailable.");
         RejectLinks(snapshot.SourcePath);
@@ -328,7 +338,9 @@ public sealed class FavoriteRepository(LocalDatabase database)
         var definition=ReadFolders().GetValueOrDefault(id)??throw new IOException("Favorites folder removed.");
         if(definition.Mode!="Virtual")throw new InvalidOperationException("Not a virtual favorites folder.");
         var snapshot=ReadSource(id);
-        var target=Path.Combine(stagingRoot,Path.GetFileName(TargetPath(snapshot.SourcePath,definition.Suffix,definition.Placement)));
+        var name=Path.GetFileName(definition.CustomRoot is not null?definition.TargetPath!:
+            TargetPath(snapshot.SourcePath,definition.Suffix,definition.Placement,definition.CustomRoot));
+        var target=Path.Combine(stagingRoot,name);
         Directory.CreateDirectory(target);
         foreach(var file in snapshot.Files)
         {

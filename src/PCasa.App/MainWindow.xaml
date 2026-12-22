@@ -787,6 +787,7 @@
                                                     <Border Height="1" Background="{DynamicResource PcasaDividerBrush}" Margin="0,3"/>
                                                     <TextBlock Text="{loc:Tr Key='Suchbereich'}" Margin="3,4,0,4"/>
                                                     <RadioButton x:Name="DuplicateCatalogChoice" IsChecked="True" GroupName="DuplicateScope" Content="{loc:Tr Key='Gesamter Katalog'}" Margin="3,3"/>
+                                                    <RadioButton x:Name="DuplicateRootChoice" GroupName="DuplicateScope" Content="{loc:Tr Key='Aktueller Ordnerbaum'}" Margin="3,3"/>
                                                     <RadioButton x:Name="DuplicateTreeChoice" GroupName="DuplicateScope" Content="{loc:Tr Key='Ordner mit Unterordnern'}" Margin="3,3"/>
                                                     <RadioButton x:Name="DuplicateFolderChoice" GroupName="DuplicateScope" Content="{loc:Tr Key='Nur aktueller Ordner'}" Margin="3,3"/>
                                                     <Button x:Name="DuplicateSearchButton" Content="{loc:Tr Key='Suchen'}" Margin="3,8,3,3" Click="GalleryDuplicateSearch_Click"/>

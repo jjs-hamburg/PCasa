@@ -8,7 +8,9 @@ namespace PCasa.App.Services;
 public sealed record CatalogInventoryCheckResult(
     int CheckedFiles, IReadOnlyList<BackgroundFolderChange> Changes);
 
-// Read only directory entries and catalog records. There is intentionally
+// Inventory compares directory entries and catalog records. Reserved JPEG
+// stage retirement is limited to the shared, lease-protected housekeeping helper.
+// There is intentionally
 // no dependency on an image decoder, ExifTool or either thumbnail store.
 public sealed class CatalogInventoryCheck(LocalDatabase database)
 {
@@ -334,6 +336,8 @@ public sealed class CatalogInventoryCheck(LocalDatabase database)
                             FolderExclusionRules.MayContainIncludedDescendant(child.FullName,inclusions))
                             state.Children.Add(FolderExclusionRules.Normalize(child.FullName));
                     }
+                    else if(!skipFiles&&entry is FileInfo stage&&CatalogMediaFormats.IsInternalMetadataStagingPath(stage.FullName))
+                        JpegStagingLease.TryCleanup(stage);
                     else if(!skipFiles&&entry is FileInfo file&&CatalogMediaFormats.IsSupported(file.FullName))
                     {
                         state.Checked++;

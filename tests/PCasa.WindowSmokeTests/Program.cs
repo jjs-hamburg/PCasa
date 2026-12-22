@@ -103,7 +103,21 @@ internal static class Program
         var sequence=PhotoSequence.Create(entries,new HashSet<long>{20,30},1,PhotoSequenceScope.CurrentFolder);
         if(sequence.Count!=3||sequence.At(1).ImageId!=2)
             throw new Exception("A duplicate group was split by folder or collapsed tree state.");
-        Console.WriteLine("PASS: Full-resolution exact pixels, grouped copies across folders, savings and navigation.");
+        // The layout keeps every copy addressable, but each group owns only
+        // one preview; two groups fit side-by-side on a wide gallery.
+        var surface=new BrowseGallerySurface();
+        var binding=System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Instance;
+        typeof(BrowseGallerySurface).GetField("_index",binding)!.SetValue(surface,entries.Select(e=>e with
+            {DuplicateDetail=@"C:\\photos\\a very long directory\\another directory\\photo.jpg"}).ToArray());
+        typeof(BrowseGallerySurface).GetMethod("BuildLayout",binding)!.Invoke(surface,new object[]{1600d});
+        var sections=(System.Collections.IList)typeof(BrowseGallerySurface).GetField("_sections",binding)!.GetValue(surface)!;
+        if(sections.Count!=1)throw new Exception("Duplicate cards wasted an entire row per group.");
+        var cards=(System.Collections.IList)sections[0]!.GetType().GetProperty("Cards")!.GetValue(sections[0])!;
+        if(cards.Count!=2)throw new Exception("Duplicate groups did not produce exactly one card each.");
+        var card=cards[0]!;var cardType=card.GetType();
+        var offsets=(double[])cardType.GetProperty("Offsets")!.GetValue(card)!;
+        if(offsets.Length!=4||offsets[2]<=offsets[1])throw new Exception("Copy list lost a file.");
+        Console.WriteLine("PASS: Full-resolution exact pixels, grouped copies, compact cards, savings and navigation.");
     }
 
     private static void VerifyInfoBatchRules()
@@ -1907,7 +1921,7 @@ internal static class Program
                 duplicateOptions is not { StaysOpenOnClick: true, IsCheckable: false } ||
                 duplicatePanel is null ||
                 duplicatePanel.Children.OfType<CheckBox>().Count()!=2 ||
-                duplicatePanel.Children.OfType<RadioButton>().Count()!=3 ||
+                duplicatePanel.Children.OfType<RadioButton>().Count()!=4 ||
                 duplicatePanel.Children.OfType<RadioButton>().Any(r=>r.GroupName!="DuplicateScope") ||
                 duplicatePanel.Children.OfType<Button>().Count()!=1 ||
                 filterItems.Any(item => !ReferenceEquals(item, duplicatesMenu) && (!item.IsCheckable || item.HasItems)) ||

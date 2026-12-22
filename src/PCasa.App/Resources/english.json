@@ -1,4 +1,8 @@
 {
+  "Durchsuchen": "Browse",
+  "Freier Zielpfad": "Custom destination path",
+  "Ungültiger Zielpfad.": "Invalid destination path.",
+  "Aktueller Ordnerbaum": "Current catalog root",
   "Suchbereich": "Search scope",
   "Gesamter Katalog": "Entire catalog",
   "Nur aktueller Ordner": "Current folder only",

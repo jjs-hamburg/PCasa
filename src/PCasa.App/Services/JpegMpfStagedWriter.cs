@@ -31,6 +31,7 @@ public static class JpegMpfStagedWriter
             "PCasa-mpf-" + Guid.NewGuid().ToString("N") + ".jpg");
         var remote = Path.Combine(Path.GetDirectoryName(path)!,
             ".pcasa-mpf-" + Guid.NewGuid().ToString("N") + ".jpg");
+        using var candidateLease=JpegStagingLease.Create(remote);
         var original = new FileInfo(path);
         var size = original.Length;
         var modified = original.LastWriteTimeUtc;

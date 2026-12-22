@@ -234,6 +234,7 @@ public sealed class LocalDatabase
                     mode TEXT NOT NULL CHECK(mode IN ('Physical','Virtual')),
                     suffix TEXT NOT NULL,
                     placement TEXT NOT NULL DEFAULT 'Parallel' CHECK(placement IN ('Parallel','Subdirectory')),
+                    custom_root TEXT NULL,
                     target_path TEXT NULL COLLATE NOCASE UNIQUE,
                     created INTEGER NOT NULL DEFAULT 0,
                     FOREIGN KEY(source_folder_id) REFERENCES photo_folders(id) ON DELETE CASCADE
@@ -296,6 +297,7 @@ public sealed class LocalDatabase
         // Additive migration: preserve old catalogs and all packed thumbnails.
         // Existing images are enriched on their next ordinary scan. Never
         // pretend that indexed_utc is the source file's creation timestamp.
+        EnsureColumn(connection, "favorite_folders", "custom_root", "TEXT NULL");
         EnsureColumn(connection, "favorite_folders", "placement", "TEXT NOT NULL DEFAULT 'Parallel' CHECK(placement IN ('Parallel','Subdirectory'))");
         EnsureColumn(connection, "images", "created_utc_ticks", "INTEGER NULL");
         EnsureColumn(connection, "images", "content_sha256", "BLOB NULL");
@@ -1044,6 +1046,7 @@ public sealed class LocalDatabase
             packages.CommandText="CREATE INDEX IF NOT EXISTS idx_automatic_change_package ON automatic_change_jobs(monitored_folder_id,package_directory COLLATE NOCASE);";
             packages.ExecuteNonQuery();
         }
+        RemoveLegacyInternalStagingRows(connection);
         FolderRepository.RecoverWatcherTreeOwners(connection);
         // Only a fully completed initialization may publish this marker.
         // A changed schema cookie (including a future migration or an
@@ -1054,11 +1057,38 @@ public sealed class LocalDatabase
         ready.ExecuteNonQuery();
     }
 
+    // Upgrade-only catalog correction: reserved staging names were never
+    // user photos. Remove their rows, not their source files; foreign keys
+    // and existing projection triggers maintain dependent catalog state.
+    private static void RemoveLegacyInternalStagingRows(SqliteConnection connection)
+    {
+        using var tx=connection.BeginTransaction();
+        using var cmd=connection.CreateCommand();cmd.Transaction=tx;
+        cmd.CommandText="SELECT id,local_path,photo_folder_id FROM images WHERE file_name LIKE '.pcasa-%'";
+        var rows=new List<(long Id,long? Folder)>();
+        using(var reader=cmd.ExecuteReader())
+            while(reader.Read())
+                if(PCasa.App.Services.CatalogMediaFormats.IsInternalMetadataStagingPath(reader.GetString(1)))
+                    rows.Add((reader.GetInt64(0),reader.IsDBNull(2)?null:reader.GetInt64(2)));
+        if(rows.Count>0)
+        {
+            cmd.CommandText="DELETE FROM images WHERE id=$id";
+            var id=cmd.Parameters.Add("$id",SqliteType.Integer);
+            foreach(var row in rows){id.Value=row.Id;cmd.ExecuteNonQuery();}
+            cmd.CommandText="DELETE FROM photo_folders WHERE id=$id AND NOT EXISTS(SELECT 1 FROM images WHERE photo_folder_id=$id)";
+            foreach(var folder in rows.Select(row=>row.Folder).OfType<long>().Distinct()){id.Value=folder;cmd.ExecuteNonQuery();}
+            cmd.Parameters.Clear();
+            cmd.CommandText="UPDATE cache_maintenance SET cleanup_pending=1,request_generation=request_generation+1 WHERE id=1";
+            cmd.ExecuteNonQuery();
+        }
+        tx.Commit();
+    }
+
     private static string CurrentSchemaKey(SqliteConnection connection)
     {
         using var cmd = connection.CreateCommand();
         cmd.CommandText = "PRAGMA schema_version;";
-        return "catalog-schema-ready-v33:" + Convert.ToInt64(cmd.ExecuteScalar());
+        return "catalog-schema-ready-v34:" + Convert.ToInt64(cmd.ExecuteScalar());
     }
 
     private static bool HasCurrentSchema(SqliteConnection connection)
@@ -1083,7 +1113,7 @@ public sealed class LocalDatabase
             """;
         cmd.Parameters.Clear();
         if(Convert.ToInt32(cmd.ExecuteScalar())!=32)return false;
-        cmd.CommandText="SELECT EXISTS(SELECT 1 FROM pragma_table_info('favorite_folders') WHERE name='placement');";
+        cmd.CommandText="SELECT COUNT(*)=2 FROM pragma_table_info('favorite_folders') WHERE name IN ('placement','custom_root');";
         if(Convert.ToInt32(cmd.ExecuteScalar())==0)return false;
         if(!FaceVectorGrouping.RevisionSchemaReady(connection))return false;
         cmd.CommandText = """

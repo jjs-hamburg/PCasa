@@ -520,6 +520,7 @@ public partial class MainWindow : Window
         }
 
 
+        AppendCustomVirtualFavorites(FoldersTree,false);
         if (startupTreeClock is not null)
             LogStartupStage($"folder-tree-items: {startupTreeClock.ElapsedMilliseconds} ms cumulative");
         // Flat rows have a different visual owner: rebuilding them never

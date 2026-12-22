@@ -104,6 +104,7 @@ public static class JpegMetadataOriginalWriter
         checkpointSource = clock.ElapsedMilliseconds - checkpointHeader;
         var temp = Path.Combine(Path.GetDirectoryName(path)!,
             ".pcasa-jpeg-" + Guid.NewGuid().ToString("N") + ".jpg");
+        using var candidateLease=JpegStagingLease.Create(temp);
         var created = false;
         try
         {

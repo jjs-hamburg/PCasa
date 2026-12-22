@@ -205,6 +205,7 @@ public partial class MainWindow
             AddFolderWithFavorite(FlatFoldersTree,item);
             if(item.Tag is FolderTreeTag tag)item.ContextMenu=CreateFlatFavoriteMenu(tag);
         }
+        AppendCustomVirtualFavorites(FlatFoldersTree,true);
     }
 
     private void RefreshFlatFolderCounts()

@@ -21,7 +21,7 @@ public partial class MainWindow
 
     private void FavoriteFolderOptions_Click(object sender,RoutedEventArgs e)
     {
-        var dialog=new Window{Owner=this,Title=UiLanguage.T("Favoritenordner"),Width=420,
+        var dialog=new Window{Owner=this,Title=UiLanguage.T("Favoritenordner"),Width=480,
             SizeToContent=SizeToContent.Height,ResizeMode=ResizeMode.NoResize,
             WindowStartupLocation=WindowStartupLocation.CenterOwner,ShowInTaskbar=false};
         dialog.SetResourceReference(Window.BackgroundProperty,"PcasaPanelBrush");
@@ -39,8 +39,23 @@ public partial class MainWindow
         var modes=Choices("FavoriteMode",_appearance.FavoriteFolderMode,
             new[]{("Physical","Physisch"),("Virtual","Virtuell"),("Ask","Nachfragen")});
         panel.Children.Add(new TextBlock{Text=UiLanguage.T("Platzierung"),Margin=new Thickness(0,12,0,5)});
-        var placements=Choices("FavoritePlacement",_appearance.FavoriteFolderPlacement=="Subdirectory"?"Subdirectory":"Parallel",
-            new[]{("Parallel","Parallelverzeichnis"),("Subdirectory","Unterverzeichnis")});
+        var placements=Choices("FavoritePlacement",_appearance.FavoriteFolderPlacement,
+            new[]{("Parallel","Parallelverzeichnis"),("Subdirectory","Unterverzeichnis"),("Custom","Freier Zielpfad")});
+        var pathPanel=new Grid{Margin=new Thickness(16,3,0,0)};
+        pathPanel.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});
+        pathPanel.ColumnDefinitions.Add(new ColumnDefinition{Width=GridLength.Auto});
+        var pathBox=new TextBox{Text=_appearance.FavoriteFolderCustomRoot,Margin=new Thickness(0,0,6,0)};
+        var browse=new Button{Content=UiLanguage.T("Durchsuchen"),MinWidth=90};
+        Grid.SetColumn(browse,1);pathPanel.Children.Add(pathBox);pathPanel.Children.Add(browse);
+        panel.Children.Add(pathPanel);
+        pathPanel.IsEnabled=placements[2].IsChecked==true;
+        foreach(var choice in placements)choice.Checked+=(_,_)=>pathPanel.IsEnabled=placements[2].IsChecked==true;
+        browse.Click+=(_,_) =>
+        {
+            var picker=new Microsoft.Win32.OpenFolderDialog();
+            if(Directory.Exists(pathBox.Text))picker.InitialDirectory=pathBox.Text;
+            if(picker.ShowDialog(dialog)==true)pathBox.Text=picker.FolderName;
+        };
         panel.Children.Add(new Border{Height=12});
         panel.Children.Add(new TextBlock{Text=UiLanguage.T("Suffix des Favoritenordners"),Margin=new Thickness(0,0,0,5)});
         var suffix=new TextBox{Text=_appearance.FavoriteFolderSuffix,Margin=new Thickness(0,0,0,14)};
@@ -56,12 +71,19 @@ public partial class MainWindow
                 PcasaDialog.Show(dialog,UiLanguage.T("Ungültiger Ordnername."),"PCasa",MessageBoxButton.OK,MessageBoxImage.Warning);
                 return;
             }
+            if(placements[2].IsChecked==true)
+            {
+                try{pathBox.Text=FavoriteRepository.NormalizeCustomRoot(pathBox.Text);}
+                catch(Exception ex) when(ex is ArgumentException or IOException or NotSupportedException)
+                {PcasaDialog.Show(dialog,UiLanguage.T("Ungültiger Zielpfad."),"PCasa",MessageBoxButton.OK,MessageBoxImage.Warning);return;}
+            }
             dialog.DialogResult=true;
         };
         if(dialog.ShowDialog()!=true)return;
         _appearance.FavoriteFolderMode=(string)modes.Single(button=>button.IsChecked==true).Tag;
         _appearance.FavoriteFolderPlacement=(string)placements.Single(button=>button.IsChecked==true).Tag;
         _appearance.FavoriteFolderSuffix=suffix.Text;
+        _appearance.FavoriteFolderCustomRoot=pathBox.Text;
         SaveAppearance();
     }
 
@@ -128,8 +150,9 @@ public partial class MainWindow
                     mode=answer==MessageBoxResult.Yes?"Physical":"Virtual";
                 }
                 var suffix=_appearance.FavoriteFolderSuffix;
-                var placement=_appearance.FavoriteFolderPlacement=="Subdirectory"?"Subdirectory":"Parallel";
-                definition=await Task.Run(()=>new FavoriteRepository(_database).CreateFolder(id,mode,suffix,placement));
+                var placement=_appearance.FavoriteFolderPlacement;
+                var customRoot=_appearance.FavoriteFolderCustomRoot;
+                definition=await Task.Run(()=>new FavoriteRepository(_database).CreateFolder(id,mode,suffix,placement,customRoot));
                 _favoriteFolders=await Task.Run(()=>new FavoriteRepository(_database).ReadFolders());
             }
             if(definition.Mode=="Virtual")
@@ -239,7 +262,14 @@ public partial class MainWindow
         parent.Items.Add(physical);
         if(physical.Tag is not FolderTreeTag {PhotoFolderId:long id} tag||
             !_favoriteFolders.TryGetValue(id,out var definition)||definition.Mode!="Virtual")return;
-        var name=Path.GetFileName(FavoriteRepository.TargetPath(tag.FullPath,definition.Suffix,definition.Placement));
+        if(definition.Placement=="Custom")return; // appended once at its chosen virtual destination
+        var row=CreateVirtualFavoriteRow(id,Path.GetFileName(FavoriteRepository.TargetPath(tag.FullPath,definition.Suffix,definition.Placement)));
+        if(definition.Placement=="Subdirectory"&&!ReferenceEquals(parent,FlatFoldersTree))physical.Items.Add(row);
+        else parent.Items.Add(row);
+    }
+
+    private TreeViewItem CreateVirtualFavoriteRow(long id,string name)
+    {
         var virtualTag=new VirtualFavoriteTag(id,name);
         var row=new TreeViewItem{Header=name,Tag=virtualTag,AllowDrop=false,
             HeaderTemplate=(DataTemplate)FindResource("VirtualFavoriteHeaderTemplate")};
@@ -261,10 +291,27 @@ public partial class MainWindow
             pressed=false;args.Handled=true;
             await ExportVirtualFavoriteDragAsync(row,virtualTag);
         };
-        // The flat view always remains flat; only the hierarchical tree nests virtual subdirectories.
-        if(definition.Placement=="Subdirectory"&&!ReferenceEquals(parent,FlatFoldersTree))
-            physical.Items.Add(row);
-        else parent.Items.Add(row);
+        return row;
+    }
+
+    // A custom virtual destination need not exist on disk or be monitored.
+    // Present it in its own virtual destination node, never a filesystem tag.
+    private void AppendCustomVirtualFavorites(ItemsControl tree,bool flat)
+    {
+        var folders=_photoFolders.ToDictionary(f=>f.Id);
+        foreach(var group in _favoriteFolders.Values.Where(f=>f.Mode=="Virtual"&&f.CustomRoot is not null&&folders.ContainsKey(f.SourceId))
+            .GroupBy(f=>f.CustomRoot!,StringComparer.OrdinalIgnoreCase).OrderBy(g=>g.Key,StringComparer.CurrentCultureIgnoreCase))
+        {
+            var parent=flat?tree:new TreeViewItem{Header=group.Key,IsExpanded=true,AllowDrop=false};
+            if(!flat)tree.Items.Add(parent);
+            foreach(var definition in group.OrderBy(f=>f.TargetPath,StringComparer.CurrentCultureIgnoreCase))
+            {
+                var name=Path.GetFileName(definition.TargetPath!)!;
+                var row=CreateVirtualFavoriteRow(definition.SourceId,name);
+                if(flat)row.Header=name+" — "+group.Key;
+                parent.Items.Add(row);
+            }
+        }
     }
 
     private static TreeViewItem? FindVirtualFavoriteNode(ItemsControl parent,long id)

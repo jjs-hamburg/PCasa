@@ -319,7 +319,7 @@ public partial class MainWindow
         var favorites=_favoriteIds;
         string? virtualName=virtualId is long vid&&_favoriteFolders.TryGetValue(vid,out var definition)&&
             folderSnapshot.FirstOrDefault(folder=>folder.Id==vid) is { } sourceFolder
-                ?System.IO.Path.GetFileName(System.IO.Path.TrimEndingDirectorySeparator(sourceFolder.LocalPath))+definition.Suffix:null;
+                ? (definition.CustomRoot is not null?System.IO.Path.GetFileName(definition.TargetPath!):System.IO.Path.GetFileName(System.IO.Path.TrimEndingDirectorySeparator(sourceFolder.LocalPath))+definition.Suffix):null;
         var hiddenGalleryFolders=(query.Length>0||attribute=="People")&&GalleryViewFilterToggle.IsChecked==true
             ?GetGalleryHiddenFolderIds():null;
         // Manual review is a small explicit membership projection. Publish it
@@ -331,7 +331,7 @@ public partial class MainWindow
             IReadOnlyList<BrowseThumbnailIndexEntry> scope=indexSnapshot;
             if(manualReview is null)
             {
-            if(duplicateActive&&(duplicateScope is "Tree" or "Folder"))
+            if(duplicateActive&&(duplicateScope is "Root" or "Tree" or "Folder"))
             {
                 var folders=duplicateFolder is null?new HashSet<long>():folderSnapshot
                     .Where(f=>duplicateScope=="Folder"
