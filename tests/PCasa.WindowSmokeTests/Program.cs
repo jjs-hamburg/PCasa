@@ -696,18 +696,26 @@ internal static class Program
                 quickBrush.Color != editorTextColor)
                 throw new Exception("Unselected tab caption does not follow the active theme.");
             lightTab.IsSelected = true;
-            if (window.FindName("EditUndoOptionsMenuItem") is not MenuItem ||
+            if (window.FindName("EditUndoOptionsMenuItem") is not null ||
+                window.FindName("DatabaseManagementMenuItem") is not MenuItem ||
                 window.FindName("ExternalEditorsOptionsMenuItem") is not MenuItem)
-                throw new Exception("Undo settings and external program setup missing from their main menus.");
+                throw new Exception("Storage settings must be consolidated under database management.");
             // Reuse the already-resolved top-level menus from the initial
             // smoke assertions, rather than redeclaring names in this scope.
-            if (!editMenu.Items.OfType<MenuItem>().Any(item =>
+            if (editMenu.Items.OfType<MenuItem>().Any(item =>
                     item.Name == "EditUndoOptionsMenuItem") ||
                 !optionsMenu.Items.OfType<MenuItem>().Any(item =>
                     item.Name == "ExternalEditorsOptionsMenuItem") ||
                 optionsMenu.Items.OfType<MenuItem>().Any(item =>
                     item.Header?.ToString() is "Image editing" or "Bildbearbeitung"))
                 throw new Exception("Undo or editor program configuration is in the wrong menu.");
+            var normalize=typeof(MainWindow).GetMethod("NormalizeGallerySearch",
+                System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Static)!;
+            string Query(string value,bool names)=>(string)normalize.Invoke(null,[value,names])!;
+            if(Query("_ ",true)!="_ "||Query("\"_ \"",true)!="_ "||Query(" _",true)!=" _"||
+                Query(" tag ",false)!="tag"||"IMG_001.jpg".Contains(Query("_ ",true))||
+                !"IMG_ 001.jpg".Contains(Query("_ ",true)))
+                throw new Exception("Filename search lost literal whitespace or underscore.");
             // Startup and refresh load a full local catalog index. Their potentially
             // costly folder sort runs on the foreground catalog-read
             // worker, but the publication must reject stale tree order or

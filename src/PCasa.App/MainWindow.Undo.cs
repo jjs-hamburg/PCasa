@@ -11,13 +11,6 @@ public partial class MainWindow
     private sealed record UndoRestoreRecipe(string Path, Guid VersionId,
         long ImageId, long MonitoredFolderId, WriteFingerprint? Fingerprint = null);
 
-    private void UndoOptions_Click(object sender, RoutedEventArgs e)
-    {
-        var options = UndoOptions.Load();
-        var dialog = new UndoOptionsWindow(this, options);
-        dialog.ShowDialog();
-    }
-
     private long CurrentRestoreImageId =>
         _viewerOpen && _viewerSequence is not null
             ? _viewerSequence.At(_viewerCurrentIndex).ImageId

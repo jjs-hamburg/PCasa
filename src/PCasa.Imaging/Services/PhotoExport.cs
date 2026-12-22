@@ -12,9 +12,9 @@ public static class PhotoExport
         if(maxEdge<0)throw new ArgumentOutOfRangeException(nameof(maxEdge));
         if(quality is <1 or >100)throw new ArgumentOutOfRangeException(nameof(quality));
         using var lease=SourceFileLocks.Enter(path,token);
-        var rendered=VipsImageSource.Resolve(path,token);
-        if(maxEdge==0){var size=VipsImageSource.ReadDimensions(rendered);maxEdge=Math.Max(size.Width,size.Height);}
-        using var image=VipsImageSource.LoadDisplayThumbnail(rendered,path,maxEdge,maxEdge,token);
+        using var rendered=VipsImageSource.Resolve(path,token);
+        if(maxEdge==0){var size=VipsImageSource.ReadDimensions(rendered.Path);maxEdge=Math.Max(size.Width,size.Height);}
+        using var image=VipsImageSource.LoadDisplayThumbnail(rendered.Path,path,maxEdge,maxEdge,token);
         return Encode(image,removeMetadata,token,quality);
     }
 

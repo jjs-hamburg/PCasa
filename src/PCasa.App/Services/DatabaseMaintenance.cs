@@ -36,6 +36,14 @@ public sealed class DatabaseMaintenance
 
     public sealed record FolderInfo(long Id, string LocalPath, string CanonicalPath);
     public sealed record BackupInfo(IReadOnlyList<FolderInfo> Folders, SettingsSelection AvailableSettings);
+    public sealed record OptimizationResult(long DatabaseBefore,long WalBefore,long DatabaseAfter,long WalAfter,long ElapsedTicks)
+    {
+        public long Before=>DatabaseBefore+WalBefore;
+        public long After=>DatabaseAfter+WalAfter;
+        public long Freed=>Before-After;
+        public double Percent=>Before==0?0:100d*Freed/Before;
+    }
+    public sealed record MaintenanceResult(string Message,OptimizationResult? Optimization=null);
     public sealed record Summary(string Path, long Images, long Roots,
         long OpenWrites, long OpenTasks, long DatabaseBytes, long CacheBytes);
 
@@ -62,7 +70,7 @@ public sealed class DatabaseMaintenance
         new("folder-tree.json"), new("viewer-settings.json"),
         new("slideshow-settings.json"), new("scan-settings.json"),
         new("gedcom.json"), new("gpx-options.json"), new("photo-share.json"),
-        new("undo-options.json", Shared: true),
+        new("undo-options.json", Shared: true), new("raw-preview-cache.json"),
         new("external-editors.json", External: true),
         new("raw-output.json", External: true)
     ];
@@ -169,7 +177,7 @@ public sealed class DatabaseMaintenance
         }
     }
 
-    public static string RunRequest(string requestPath, int parentProcessId,
+    public static MaintenanceResult RunRequest(string requestPath, int parentProcessId,
         IProgress<DatabaseMaintenanceOperationProgress>? progress = null)
     {
         if (parentProcessId <= 0 || !File.Exists(requestPath))
@@ -217,21 +225,20 @@ public sealed class DatabaseMaintenance
                 if (string.IsNullOrWhiteSpace(request.Archive))
                     throw new InvalidDataException("Sicherungsziel fehlt.");
                 maintenance.Backup(request.Archive, settings: request.Settings);
-                return "Die PCasa-Sicherung wurde erfolgreich erstellt.";
+                return new("Die PCasa-Sicherung wurde erfolgreich erstellt.");
             case "restore":
                 if (string.IsNullOrWhiteSpace(request.Archive))
                     throw new InvalidDataException("Sicherung fehlt.");
                 var rebuildPreviews = maintenance.Restore(request.Archive, request.Folders,
                     progress, request.RebuildDamagedPreviews, request.Settings);
-                return rebuildPreviews
+                return new(rebuildPreviews
                     ? "Die PCasa-Datenbank wurde wiederhergestellt. Beschädigte Vorschaudaten werden neu aufgebaut."
-                    : "Die PCasa-Datenbank wurde wiederhergestellt. Neue Bestandsprüfungen können beginnen.";
+                    : "Die PCasa-Datenbank wurde wiederhergestellt. Neue Bestandsprüfungen können beginnen.");
             case "optimize":
-                maintenance.Optimize(progress);
-                return "Die PCasa-Datenbank wurde optimiert.";
+                return new("Die PCasa-Datenbank wurde optimiert.",maintenance.Optimize(progress));
             case "reset":
                 maintenance.Reset(progress);
-                return "Die lokale PCasa-Datenbank wurde vollständig zurückgesetzt.";
+                return new("Die lokale PCasa-Datenbank wurde vollständig zurückgesetzt.");
                 default:
                     throw new InvalidDataException("Unbekannte Datenbankoperation.");
             }
@@ -548,31 +555,38 @@ public sealed class DatabaseMaintenance
         finally { DeleteWorkDir(work); }
     }
 
-    public void Optimize(
+    public OptimizationResult Optimize(
         IProgress<DatabaseMaintenanceOperationProgress>? progress = null)
     {
+        long Size(string path)=>File.Exists(path)?new FileInfo(path).Length:0;
+        var before=Size(_databasePath);var walBefore=Size(_databasePath+"-wal");
+        var clock=Stopwatch.StartNew();
         progress?.Report(new("Datenbank prüfen"));
-        using var db = new SqliteConnection(
-            new SqliteConnectionStringBuilder {
-                DataSource = _databasePath, Mode = SqliteOpenMode.ReadWrite
-            }.ToString());
-        db.Open();
-        VerifyIntegrity(db);
-        using (var command = db.CreateCommand())
+        using(var db=new SqliteConnection(new SqliteConnectionStringBuilder{
+            DataSource=_databasePath,Mode=SqliteOpenMode.ReadWrite,Pooling=false}.ToString()))
         {
-            progress?.Report(new("Transaktionsprotokoll konsolidieren"));
-            command.CommandText = "PRAGMA wal_checkpoint(TRUNCATE);";
-            command.ExecuteNonQuery();
+            db.Open();
+            VerifyIntegrity(db);
+            using var command=db.CreateCommand();
+            void Checkpoint()
+            {
+                command.CommandText="PRAGMA wal_checkpoint(TRUNCATE);";
+                using var checkpointResult=command.ExecuteReader();
+                if(checkpointResult.Read()&&checkpointResult.GetInt64(0)!=0)
+                    throw new IOException("Transaktionsprotokoll konnte nicht vollständig konsolidiert werden.");
+            }
+            progress?.Report(new("Transaktionsprotokoll konsolidieren"));Checkpoint();
             progress?.Report(new("Datenbank komprimieren (VACUUM)"));
-            command.CommandText = "VACUUM;";
-            command.ExecuteNonQuery();
+            command.CommandText="VACUUM;";command.ExecuteNonQuery();
             progress?.Report(new("SQLite-Statistiken optimieren"));
-            command.CommandText = "PRAGMA optimize;";
-            command.ExecuteNonQuery();
+            command.CommandText="PRAGMA optimize;";command.ExecuteNonQuery();
+            progress?.Report(new("Optimierte Datenbank verifizieren"));VerifyIntegrity(db);
+            // VACUUM/statistics may themselves write WAL pages.
+            Checkpoint();
         }
-        progress?.Report(new("Optimierte Datenbank verifizieren"));
-        VerifyIntegrity(db);
+        var result=new OptimizationResult(before,walBefore,Size(_databasePath),Size(_databasePath+"-wal"),clock.Elapsed.Ticks);
         progress?.Report(new("Optimierung abgeschlossen"));
+        return result;
     }
 
     public void Reset(

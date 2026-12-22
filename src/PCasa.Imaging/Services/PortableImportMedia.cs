@@ -21,14 +21,14 @@ public sealed class PortableImportMedia : VipsThumbnailCache, IFolderImportMedia
 
     public bool IsRawPath(string path) => CatalogMediaFormats.IsRawPath(path);
 
-    public string ResolveSource(string path, CancellationToken token)
+    public ResolvedMediaSource ResolveSource(string path, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         if (VideoFormats.IsVideo(path))
-            return _videoSource?.Invoke(path, token) ??
-                throw new NotSupportedException("Video frame decoder is not configured.");
+            return new ResolvedMediaSource(_videoSource?.Invoke(path, token) ??
+                throw new NotSupportedException("Video frame decoder is not configured."));
         return VipsImageSource.IsPsdPath(path)
-            ? PsdCompositeCache.Resolve(path, token, _psdRoot)
+            ? new ResolvedMediaSource(PsdCompositeCache.Resolve(path, token, _psdRoot))
             : VipsImageSource.Resolve(path, token);
     }
 

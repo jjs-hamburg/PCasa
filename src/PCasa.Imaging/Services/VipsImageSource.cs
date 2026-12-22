@@ -68,10 +68,10 @@ public static class VipsImageSource
     public static bool IsPsdPath(string path) =>
         Path.GetExtension(path).Equals(".psd", StringComparison.OrdinalIgnoreCase);
 
-    public static string Resolve(string path, CancellationToken cancellationToken = default)
+    public static ResolvedMediaSource Resolve(string path, CancellationToken cancellationToken = default, bool retainRawPreview=false)
     {
-        if (IsPsdPath(path)) return PsdCompositeCache.Resolve(path, cancellationToken);
-        if (!IsRawPath(path)) return path;
+        if (IsPsdPath(path)) return new(PsdCompositeCache.Resolve(path, cancellationToken));
+        if (!IsRawPath(path)) return new(path);
         cancellationToken.ThrowIfCancellationRequested();
         NativeImageCachePolicy.EnsureConfigured();
 
@@ -81,7 +81,7 @@ public static class VipsImageSource
         // independent and the original is never modified.
         if(Path.GetExtension(path).Equals(".cr2",StringComparison.OrdinalIgnoreCase))
         {
-            try{return ExtractEmbeddedPreview(path,cancellationToken);}
+            try{return ExtractEmbeddedPreview(path,cancellationToken,retainRawPreview);}
             catch(IOException){cancellationToken.ThrowIfCancellationRequested();}
         }
 
@@ -93,7 +93,7 @@ public static class VipsImageSource
         {
             using var header = Image.NewFromFile(path, access: Enums.Access.Sequential);
             if (header.Width > 0 && header.Height > 0)
-                return path;
+                return new(path);
         }
         catch (VipsException)
         {
@@ -101,7 +101,7 @@ public static class VipsImageSource
             // The contained JPEG preview is still useful for photo browsing.
         }
 
-        return ExtractEmbeddedPreview(path, cancellationToken);
+        return ExtractEmbeddedPreview(path, cancellationToken,retainRawPreview);
     }
 
     private static readonly ConcurrentDictionary<string,
@@ -115,7 +115,7 @@ public static class VipsImageSource
     /// paths keep the stable built-in libvips rotation.
     /// </summary>
     public static Image LoadDisplayThumbnail(string renderedPath, string originalPath,
-        int width, int height, CancellationToken token = default)
+        int width, int height, CancellationToken token = default,bool allowRawFallback=true)
     {
         token.ThrowIfCancellationRequested();
         NativeImageCachePolicy.EnsureConfigured();
@@ -148,10 +148,11 @@ public static class VipsImageSource
             return FinishRawDisplayPixels(pixels, orientation, token);
         }
         try{return DecodeRaw(renderedPath);}
-        catch(VipsException) when(string.Equals(renderedPath,originalPath,StringComparison.OrdinalIgnoreCase))
+        catch(VipsException) when(allowRawFallback&&string.Equals(renderedPath,originalPath,StringComparison.OrdinalIgnoreCase))
         {
             token.ThrowIfCancellationRequested();
-            return DecodeRaw(ExtractEmbeddedPreview(originalPath,token));
+            using var preview=ExtractEmbeddedPreview(originalPath,token);
+            return DecodeRaw(preview.Path);
         }
     }
 
@@ -175,30 +176,35 @@ public static class VipsImageSource
         CancellationToken token = default)
     {
         if (!IsRawPath(originalPath))
-            return LoadDisplayThumbnail(Resolve(originalPath, token), originalPath, width, height, token);
+        {
+            using var source=Resolve(originalPath,token);
+            return LoadDisplayThumbnail(source.Path,originalPath,width,height,token);
+        }
 
         bool Enough(Image image) =>
             image.Width >= width - 1 || image.Height >= height - 1;
-
+        bool embeddedTried=false;
         try
         {
-            using var initial = LoadDisplayThumbnail(Resolve(originalPath, token),
-                originalPath, width, height, token);
-            if (Enough(initial)) return initial.CopyMemory();
+            using var source=Resolve(originalPath,token,retainRawPreview:true);
+            embeddedTried=!string.Equals(source.Path,originalPath,StringComparison.OrdinalIgnoreCase);
+            using var initial=LoadDisplayThumbnail(source.Path,originalPath,width,height,token,allowRawFallback:false);
+            if(Enough(initial))return initial.CopyMemory();
         }
-        catch (Exception ex) when (ex is VipsException or IOException or NotSupportedException)
-        { token.ThrowIfCancellationRequested(); }
+        catch(Exception ex) when(ex is VipsException or IOException or NotSupportedException)
+        {token.ThrowIfCancellationRequested();}
 
-        // A camera's full-size JPEG is sufficient for a screen-sized view.
-        // Never mistake its thumbnail for a full-resolution sensor decode.
+        // Try the camera JPEG only when the first resolver did not already
+        // supply it. The optional viewer cache is independent of import.
+        if(!embeddedTried)
         try
         {
-            using var preview = LoadDisplayThumbnail(ExtractEmbeddedPreview(originalPath, token),
-                originalPath, width, height, token);
-            if (Enough(preview)) return preview.CopyMemory();
+            using var source=ExtractEmbeddedPreview(originalPath,token,true);
+            using var preview=LoadDisplayThumbnail(source.Path,originalPath,width,height,token);
+            if(Enough(preview))return preview.CopyMemory();
         }
-        catch (Exception ex) when (ex is VipsException or IOException or NotSupportedException)
-        { token.ThrowIfCancellationRequested(); }
+        catch(Exception ex) when(ex is VipsException or IOException or NotSupportedException)
+        {token.ThrowIfCancellationRequested();}
 
         // LibRaw handles the actual sensor data even for DNG containers with
         // no JPEG preview. Output is temporary, local, and unrotated so the
@@ -396,74 +402,47 @@ public static class VipsImageSource
         return rotated.Flip(direction);
     }
 
-    private static string ExtractEmbeddedPreview(string path, CancellationToken token)
+    private static ResolvedMediaSource ExtractEmbeddedPreview(string path,CancellationToken token,bool retain=false)
     {
-        var file = new FileInfo(path);
-        var identity = $"{Path.GetFullPath(path)}\n{file.Length}\n{file.LastWriteTimeUtc.Ticks}";
-        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity)))
-            .ToLowerInvariant();
-        var destination = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "PCasa", "raw-previews", hash[..2], hash + ".jpg");
-        lock (SourceFileLocks.ForPath(path))
+        var file=new FileInfo(path);
+        var identity=$"{Path.GetFullPath(path)}\n{file.Length}\n{file.LastWriteTimeUtc.Ticks}";
+        var hash=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity))).ToLowerInvariant();
+        bool ValidPreview(string candidate)
         {
-            bool ValidPreview(string candidate)
+            try
             {
-                try
-                {
-                    using var preview=Image.Thumbnail(candidate,64,height:64,size:Enums.Size.Down);
-                    preview.SetProgress(new Progress<int>(_=>{}),token);
-                    using var decoded=preview.CopyMemory();
-                    return decoded.Width>0&&decoded.Height>0;
-                }
-                catch(VipsException){token.ThrowIfCancellationRequested();return false;}
+                using var preview=Image.Thumbnail(candidate,64,height:64,size:Enums.Size.Down);
+                preview.SetProgress(new Progress<int>(_=>{}),token);
+                using var decoded=preview.CopyMemory();
+                return decoded.Width>0&&decoded.Height>0;
             }
-            if(File.Exists(destination))
-            {
-                if(ValidPreview(destination))return destination;
-                File.Delete(destination);
-            }
-
-            var executable = Environment.GetEnvironmentVariable("PCASA_EXIFTOOL_PATH");
-            if (string.IsNullOrWhiteSpace(executable))
-                executable = OperatingSystem.IsWindows()
-                ? Path.Combine(AppContext.BaseDirectory, "exiftool", "exiftool.exe")
-                : "exiftool";
-            if ((OperatingSystem.IsWindows() || Path.IsPathFullyQualified(executable)) && !File.Exists(executable))
-                throw new FileNotFoundException(
-                    "ExifTool für die eingebettete RAW-Vorschau fehlt.", executable);
-
-            Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-            var previewTags = IsPsdPath(path)
-                ? new[] { "PreviewImage", "ThumbnailImage", "PhotoshopThumbnail", "JpgFromRaw" }
-                : new[] { "JpgFromRaw", "PreviewImage", "OtherImage", "ThumbnailImage" };
-            foreach (var tag in previewTags)
+            catch(VipsException){token.ThrowIfCancellationRequested();return false;}
+        }
+        void Populate(string destination)
+        {
+            var executable=Environment.GetEnvironmentVariable("PCASA_EXIFTOOL_PATH");
+            if(string.IsNullOrWhiteSpace(executable))executable=OperatingSystem.IsWindows()?
+                Path.Combine(AppContext.BaseDirectory,"exiftool","exiftool.exe"):"exiftool";
+            if((OperatingSystem.IsWindows()||Path.IsPathFullyQualified(executable))&&!File.Exists(executable))
+                throw new FileNotFoundException("ExifTool für die eingebettete RAW-Vorschau fehlt.",executable);
+            foreach(var tag in new[]{"JpgFromRaw","PreviewImage","OtherImage","ThumbnailImage"})
             {
                 token.ThrowIfCancellationRequested();
-                var temporary = destination + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                string temporary=destination+"."+Guid.NewGuid().ToString("N")+".tmp";
                 try
                 {
-                    Extract(executable, path, tag, temporary, token);
-                    using (var input = File.OpenRead(temporary))
-                    {
-                        if (input.Length < 1024 || input.ReadByte() != 0xFF ||
-                            input.ReadByte() != 0xD8)
-                            continue;
-                    }
+                    Extract(executable,path,tag,temporary,token);
+                    using(var input=File.OpenRead(temporary))
+                        if(input.Length<1024||input.ReadByte()!=0xFF||input.ReadByte()!=0xD8)continue;
                     if(!ValidPreview(temporary))continue;
-                    File.Move(temporary, destination, overwrite: true);
-                    return destination;
+                    File.Move(temporary,destination,true);return;
                 }
-                finally
-                {
-                    if (File.Exists(temporary)) File.Delete(temporary);
-                }
+                finally{if(File.Exists(temporary))File.Delete(temporary);}
             }
+            throw new NotSupportedException("RAW lässt sich nicht decodieren und enthält keine JPEG-Vorschau: "+path);
         }
-
-        throw new NotSupportedException(
-            (IsPsdPath(path) ? "PSD" : "RAW") +
-            " lässt sich nicht decodieren und enthält keine JPEG-Vorschau: " + path);
+        lock(SourceFileLocks.ForPath(path))
+            return RawPreviewCache.Shared.Acquire(hash,retain,ValidPreview,Populate,token);
     }
 
     private static void Extract(string executable, string original, string tag,

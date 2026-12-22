@@ -1216,7 +1216,7 @@ public partial class MainWindow
 
         PublishStartupGalleryOnce();
 
-        if (string.IsNullOrWhiteSpace(TagSearchBox.Text) && !DateFilterActive && !AttributeFilterActive)
+        if (CurrentGallerySearch.Length==0 && !DateFilterActive && !AttributeFilterActive)
             if (!_isScanning && !_manualScanRunning && _visibleManualWindow is null)
             PublishPassiveStatus(UiLanguage.Format("{0:N0} Bilder", imageCount));
         UpdateGalleryInformation();

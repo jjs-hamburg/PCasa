@@ -19,6 +19,14 @@ public partial class MainWindow
     private bool _searchWithinTree;
     private bool _searchCurrentFolderOnly;
     private bool _searchFileNames;
+    internal static string NormalizeGallerySearch(string text,bool fileNames)
+    {
+        if(!fileNames)return text.Trim();
+        // Windows filenames cannot contain quotation marks. Accept a quoted
+        // literal as well as direct text, preserving every inner space.
+        return text.Length>=2&&text[0]=='"'&&text[^1]=='"'?text[1..^1]:text;
+    }
+    private string CurrentGallerySearch=>NormalizeGallerySearch(TagSearchBox?.Text??string.Empty,_searchFileNames);
     private bool _invertFilterResults;
     private string? _searchRootPath;
 
@@ -52,7 +60,7 @@ public partial class MainWindow
                         // An already visible search must pick up keywords indexed
                         // after its first query; do not wait for another keystroke.
                         if (!_browseInitialized || _browsePageCache is null ||
-                            string.IsNullOrWhiteSpace(TagSearchBox.Text)) return;
+                            CurrentGallerySearch.Length==0) return;
                         try { await ApplyTagFilterAsync(); }
                         catch (Exception ex) { PCasaDiagnostics.Write("Tags.BackfillRefresh", ex); }
                     }));
@@ -104,7 +112,7 @@ public partial class MainWindow
         if (InvertFilterToggle is null) return;
         _invertFilterResults = InvertFilterToggle.IsChecked == true;
         if(_switchingWorkspaceMode)return;
-        if (_browsePageCache is null || string.IsNullOrWhiteSpace(TagSearchBox.Text)) return;
+        if (_browsePageCache is null || CurrentGallerySearch.Length==0) return;
         try { await ApplyTagFilterAsync(true); }
         catch (OperationCanceledException) { }
         catch (Exception ex) { PCasaDiagnostics.Write("Search.InvertResults", ex); }
@@ -117,7 +125,7 @@ public partial class MainWindow
         if(_switchingWorkspaceMode)return;
         SaveAppearance();
         if (_browsePageCache is null || TagSearchBox is null ||
-            string.IsNullOrWhiteSpace(TagSearchBox.Text)) return;
+            CurrentGallerySearch.Length==0) return;
         try { await ApplyTagFilterAsync(true); }
         catch (OperationCanceledException) { }
         catch (Exception ex) { PCasaDiagnostics.Write("Search.GalleryView", ex); }
@@ -131,7 +139,7 @@ public partial class MainWindow
 
     private async void TagSearchBox_TextChanged(object sender, TextChangedEventArgs e)
     {
-        if(!string.Equals(TagSearchBox.Text.Trim(),_registryExactTagQuery,StringComparison.Ordinal))
+        if(!string.Equals(CurrentGallerySearch,_registryExactTagQuery,StringComparison.Ordinal))
             _registryExactTagQuery=null;
         // NOT is a persistent filter mode, not an action. Clearing a query
         // makes all images visible but must not silently uncheck the toggle.
@@ -189,10 +197,10 @@ public partial class MainWindow
         if(countOnly is not null && (countOnly.FilterVersion!=_tagSearchVersion ||
             !ReferenceEquals(countOnly.Baseline,_displayedBrowseIndex) ||
             _filterNavigationPublications>0 || _switchingWorkspaceMode ||
-            !string.Equals(TagSearchBox.Text.Trim(),_lastAppliedTagQuery,StringComparison.Ordinal)))return false;
+            !string.Equals(CurrentGallerySearch,_lastAppliedTagQuery,StringComparison.Ordinal)))return false;
         var version = countOnly?.FilterVersion ?? (scan is null?++_tagSearchVersion:_tagSearchVersion);
         if(countOnly is null)Volatile.Write(ref _observedFaceFilterPeople,_personFilterIds.ToArray());
-        var query = TagSearchBox.Text.Trim();
+        var query = CurrentGallerySearch;
         var manualReview=_manualFaceReviewImages;
         if(manualReview is not null)ClearVirtualFavoriteScope();
         var manualRemaining=manualReview is null?null:_manualFaceRows.Select(r=>r.Face.ImageId).ToHashSet();
@@ -253,7 +261,7 @@ public partial class MainWindow
         }
         cancellationToken.ThrowIfCancellationRequested();
         if (version != _tagSearchVersion ||
-            !string.Equals(query, TagSearchBox.Text.Trim(), StringComparison.Ordinal))
+            !string.Equals(query, CurrentGallerySearch, StringComparison.Ordinal))
             return false;
 
         if (countOnly is null && _searchWithinTree && (_searchRootPath is null ||
@@ -1368,7 +1376,7 @@ public partial class MainWindow
         StatusText.Text = UiLanguage.Format("Tag-Paket: {0} Änderungen lokal gesichert · Dateien folgen", changes);
         await RefreshTagSidebarAsync();
         if (_browseInitialized && _browsePageCache is not null &&
-            (_peopleWorkspace || _personFilterIds.Count>0 || !string.IsNullOrWhiteSpace(TagSearchBox.Text)))
+            (_peopleWorkspace || _personFilterIds.Count>0 || CurrentGallerySearch.Length!=0))
             await ApplyTagFilterAsync();
         if(_peopleWorkspace&&_peopleRegister is not null)await _peopleRegister.RefreshAsync();
         _ = RefreshPendingTagDotsAsync();

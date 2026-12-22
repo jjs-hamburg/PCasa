@@ -107,7 +107,7 @@ public partial class MainWindow
         }
         if (ctrl && e.Key == Key.A)
         {
-            if(galleryHasFocus&&(AttributeFilterActive||!string.IsNullOrWhiteSpace(_lastAppliedTagQuery)||_gpsAreaFilterIds is not null))
+            if(galleryHasFocus&&(AttributeFilterActive||_lastAppliedTagQuery.Length!=0||_gpsAreaFilterIds is not null))
             {
                 _gallerySelection.SelectAll(_displayedBrowseIndex,_selectedImageIds);
                 ApplyGallerySelection();

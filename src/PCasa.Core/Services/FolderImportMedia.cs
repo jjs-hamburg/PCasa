@@ -9,10 +9,19 @@ public sealed record ThumbnailResult(string Path, int Width, int Height);
 
 public sealed record ImportThumbnailTier(int Tier, byte[] Bytes, int Width, int Height);
 
+// The resolver may own a temporary RAW JPEG. Consumers hold this lease
+// through the final pixel evaluation; ordinary originals are never deleted.
+public sealed class ResolvedMediaSource(string path,Action? release=null) : IDisposable
+{
+    private Action? _release=release;
+    public string Path { get; }=path;
+    public void Dispose()=>Interlocked.Exchange(ref _release,null)?.Invoke();
+}
+
 public interface IFolderImportMedia
 {
     bool IsRawPath(string path);
-    string ResolveSource(string path, CancellationToken token);
+    ResolvedMediaSource ResolveSource(string path, CancellationToken token);
     ThumbnailResult CreateOrUpdate(string sourcePath, string canonicalPath,
         long fileSize, long modifiedUtcTicks, string? originalSourcePath = null,
         CancellationToken cancellationToken = default);

@@ -29,6 +29,35 @@ try
         throw new Exception("Largest-thumbnail profile regression.");
     LargestThumbnailMigrationTests.Run(directory);
     MediaDerivationFlow.Run(directory);
+    {
+        var rawCacheRoot=Path.Combine(directory,"raw-preview-test");
+        var cache=new RawPreviewCache(rawCacheRoot,12);
+        string Key(int i)=>i.ToString("x64");
+        void Populate(string path)=>File.WriteAllBytes(path,new byte[8]);
+        bool Valid(string path)=>File.Exists(path);
+        string transient;
+        using(var lease=cache.Acquire(Key(1),false,Valid,Populate))
+        {transient=lease.Path;if(!File.Exists(transient))throw new Exception("RAW temporary lease missing.");}
+        if(File.Exists(transient))throw new Exception("Import left a persistent RAW preview.");
+        string first;
+        using(var lease=cache.Acquire(Key(2),true,Valid,Populate))
+        {
+            first=lease.Path;
+            using(var next=cache.Acquire(Key(3),true,Valid,Populate))
+                if(!File.Exists(first))throw new Exception("Active RAW preview was evicted.");
+            if(cache.SetLimit(0)!=8||!File.Exists(first))throw new Exception("Limit removed an active lease.");
+        }
+        if(cache.SetLimit(0)!=0||File.Exists(first))throw new Exception("Released RAW cache did not shrink to zero.");
+        cache.SetLimit(12);
+        string old;
+        using(var lease=cache.Acquire(Key(4),true,Valid,Populate))old=lease.Path;
+        using(var lease=cache.Acquire(Key(5),true,Valid,Populate))
+            if(File.Exists(old))throw new Exception("RAW cache ignored capacity.");
+        cache.SetLimit(0);
+        using(var lease=cache.Acquire(Key(6),true,Valid,Populate))transient=lease.Path;
+        if(File.Exists(transient))throw new Exception("Zero-budget viewer retained a RAW preview.");
+        Console.WriteLine("RAW preview lease, capacity and zero-budget regression passed.");
+    }
     FaceGroupingTests.Run(directory);
     FacePersonOperationsTests.Run(directory);
     PersonCatalogUpgradeTests.Run(directory);
@@ -518,7 +547,7 @@ try
             reference.Name is "PresentationFramework" or "PresentationCore" or
                 "WindowsBase" or "PCasa.App") ||
         !VipsImageSource.IsRawPath("test.ARW") ||
-        VipsImageSource.Resolve(Path.Combine(renamed, "sample.jpg")) != Path.Combine(renamed, "sample.jpg"))
+        VipsImageSource.Resolve(Path.Combine(renamed, "sample.jpg")).Path != Path.Combine(renamed, "sample.jpg"))
         throw new Exception("Image processing still depends on the Windows host.");
 
     // These types must be delivered from the same WPF-free core assembly.
@@ -564,7 +593,7 @@ sealed class TestImportMedia(string directory) : IFolderImportMedia
 {
     public int Decodes { get; private set; }
     public bool IsRawPath(string path) => false;
-    public string ResolveSource(string path, CancellationToken token) => path;
+    public ResolvedMediaSource ResolveSource(string path, CancellationToken token) => new(path);
     public ThumbnailResult CreateOrUpdate(string sourcePath, string canonicalPath,
         long fileSize, long modifiedUtcTicks, string? originalSourcePath = null,
         CancellationToken cancellationToken = default)

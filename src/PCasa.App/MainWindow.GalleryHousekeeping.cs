@@ -191,7 +191,7 @@ public partial class MainWindow
     {
         if (_browsePageCache is null ||
             GalleryViewFilterToggle.IsChecked != true ||
-            (string.IsNullOrWhiteSpace(TagSearchBox.Text)&&CurrentAttributeFilter!="People"))
+            (CurrentGallerySearch.Length==0&&CurrentAttributeFilter!="People"))
             return;
         _ = ReapplyGalleryViewSearchAsync();
     }

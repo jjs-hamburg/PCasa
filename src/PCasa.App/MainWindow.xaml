@@ -568,9 +568,7 @@
                         <MenuItem x:Name="EditRestoreMenuItem"
                                   Header="{loc:Tr Key='Bild wiederherstellen'}"
                                   IsEnabled="False" Click="UndoRestore_Click"/>
-                        <MenuItem x:Name="EditUndoOptionsMenuItem"
-                                  Header="{loc:Tr Key='Undo-Einstellungen'}"
-                                  Click="UndoOptions_Click"/>
+
                     </MenuItem>
                     <MenuItem x:Name="AppearanceSettingsMenuItem" Header="{loc:Tr Key='Darstellung'}"
                               Margin="0,0,12,0" HorizontalAlignment="Left"
@@ -1203,70 +1201,15 @@
                         <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                         <Grid x:Name="ViewerToolsOverview" VerticalAlignment="Top">
                             <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
-                            <TabControl x:Name="EditorToolTabs" Height="42"
+                            <TabControl x:Name="EditorToolTabs" Height="42" Style="{StaticResource PcasaSectionTabsStyle}"
                                         Background="Transparent" BorderThickness="0"
                                         FontSize="12" Padding="0"
                                         SelectedIndex="0"
                                         SelectionChanged="EditorTabs_SelectionChanged">
-                                <TabControl.Resources>
-                                    <!-- Clearly connected, outlined folder-tabs.
-                                         Selection is conveyed by shape and weight,
-                                         not by color alone. -->
-                                    <Style TargetType="{x:Type TabItem}">
-                                        <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
-                                        <Setter Property="Template">
-                                            <Setter.Value>
-                                                <ControlTemplate TargetType="{x:Type TabItem}">
-                                                    <Border x:Name="TabChrome" Background="{DynamicResource PcasaPanelAltBrush}"
-                                                            CornerRadius="5,5,0,0"
-                                                            BorderBrush="{DynamicResource PcasaDividerBrush}" BorderThickness="1,1,1,1"
-                                                            Margin="1,0,1,0" Padding="11,7,11,8">
-                                                        <!-- The TabControl theme overrides the implicit
-                                                             header foreground. Make the REAL glyphs
-                                                             explicitly light in every selection state. -->
-                                                        <TextBlock x:Name="TabCaption"
-                                                                   Text="{TemplateBinding Header}"
-                                                                   Foreground="{DynamicResource PcasaTextBrush}"
-                                                                   FontWeight="SemiBold"
-                                                                   HorizontalAlignment="Center"
-                                                                   VerticalAlignment="Center"/>
-                                                    </Border>
-                                                    <ControlTemplate.Triggers>
-                                                        <Trigger Property="IsSelected" Value="True">
-                                                            <Setter TargetName="TabChrome" Property="Background"
-                                                                    Value="{DynamicResource PcasaSelectionBrush}"/>
-                                                            <Setter TargetName="TabChrome" Property="BorderBrush"
-                                                                    Value="{DynamicResource PcasaToolbarFrameBrush}"/>
-                                                            <Setter TargetName="TabChrome" Property="BorderThickness"
-                                                                    Value="2,2,2,0"/>
-                                                            <Setter TargetName="TabCaption" Property="FontWeight" Value="Bold"/>
-                                                            <Setter TargetName="TabCaption" Property="Foreground" Value="{DynamicResource PcasaTextBrush}"/>
-                                                            <Setter Property="FontWeight" Value="Bold"/>
-                                                            <Setter Property="Foreground" Value="{DynamicResource PcasaTextBrush}"/>
-                                                        </Trigger>
-                                                        <Trigger Property="IsMouseOver" Value="True">
-                                                            <Setter TargetName="TabChrome" Property="Background"
-                                                                    Value="{DynamicResource PcasaHoverBrush}"/>
-                                                        </Trigger>
-                                                        <!-- The selected tab must not look active when editing
-                                                             is disabled. Disabled appearance wins over selection. -->
-                                                        <Trigger Property="IsEnabled" Value="False">
-                                                            <Setter TargetName="TabChrome" Property="Opacity" Value="0.42"/>
-                                                            <Setter TargetName="TabChrome" Property="Background"
-                                                                    Value="{DynamicResource PcasaPanelBrush}"/>
-                                                            <Setter TargetName="TabChrome" Property="BorderThickness" Value="1"/>
-                                                            <Setter TargetName="TabCaption" Property="FontWeight" Value="Normal"/>
-                                                        </Trigger>
-                                                    </ControlTemplate.Triggers>
-                                                </ControlTemplate>
-                                            </Setter.Value>
-                                        </Setter>
-                                    </Style>
-                                </TabControl.Resources>
-                                <TabItem x:Name="EditorTabQuick" Header="{loc:Tr Key='Schnell'}" Tag="Quick"/>
-                                <TabItem x:Name="EditorTabLight" Header="{loc:Tr Key='Licht'}" Tag="Light"/>
-                                <TabItem x:Name="EditorTabColor" Header="{loc:Tr Key='Farbe'}" Tag="Color"/>
-                                <TabItem x:Name="EditorTabDetail" Header="{loc:Tr Key='Details'}" Tag="Detail"/>
+                                <TabItem x:Name="EditorTabQuick" Style="{StaticResource PcasaSectionTabItemStyle}" Header="{loc:Tr Key='Schnell'}" Tag="Quick"/>
+                                <TabItem x:Name="EditorTabLight" Style="{StaticResource PcasaSectionTabItemStyle}" Header="{loc:Tr Key='Licht'}" Tag="Light"/>
+                                <TabItem x:Name="EditorTabColor" Style="{StaticResource PcasaSectionTabItemStyle}" Header="{loc:Tr Key='Farbe'}" Tag="Color"/>
+                                <TabItem x:Name="EditorTabDetail" Style="{StaticResource PcasaSectionTabItemStyle}" Header="{loc:Tr Key='Details'}" Tag="Detail"/>
                             </TabControl>
                             <Border Grid.Row="1" BorderBrush="{DynamicResource PcasaDividerBrush}" BorderThickness="1,0,1,1"
                                     CornerRadius="0,0,5,5" Background="{DynamicResource PcasaPanelBrush}"

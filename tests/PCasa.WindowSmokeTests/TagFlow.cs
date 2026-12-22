@@ -2004,6 +2004,15 @@ internal static class TagFlow
                 var infoTabs=(TabControl)window.FindName("InfoBatchTabs")!;
                 if(infoTabs.Items.Count!=2||window.FindName("InfoBatchEditorButton") is not null)
                     throw new Exception("Info editor is not a two-register inline surface.");
+                window.UpdateLayout();
+                var tabItems=infoTabs.Items.OfType<TabItem>().ToArray();
+                if(tabItems.Length!=2||tabItems.Any(t=>t.ActualWidth<=0)||
+                   Math.Abs(tabItems[0].ActualWidth-tabItems[1].ActualWidth)>1||
+                   Math.Abs(tabItems.Sum(t=>t.ActualWidth)-infoTabs.ActualWidth)>2)
+                    throw new Exception("Info tabs do not equally fill the sidebar.");
+                var editorTabs=(TabControl)window.FindName("EditorToolTabs")!;
+                if(!ReferenceEquals(infoTabs.Style,editorTabs.Style))
+                    throw new Exception("Info and editor do not use the same section tab style.");
                 var yearField=(TextBox)window.FindName("InfoBatchYear")!;
                 var infoText=(TextBlock)window.FindName("SidePanelText")!;
                 var dateApply=(Button)window.FindName("InfoBatchDateApply")!;

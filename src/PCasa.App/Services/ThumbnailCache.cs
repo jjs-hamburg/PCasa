@@ -10,9 +10,9 @@ public sealed class ThumbnailCache : VipsThumbnailCache, IFolderImportMedia
 
     bool IFolderImportMedia.IsRawPath(string path) => RawImageSource.IsRawPath(path);
 
-    string IFolderImportMedia.ResolveSource(string path, CancellationToken token)
+    ResolvedMediaSource IFolderImportMedia.ResolveSource(string path, CancellationToken token)
         => VideoFormats.IsVideo(path)
-            ? VideoThumbnailSource.Resolve(path, token)
+            ? new ResolvedMediaSource(VideoThumbnailSource.Resolve(path, token))
             : RawImageSource.Resolve(path, token);
 
     IImportThumbnailStore IFolderImportMedia.CreatePackStore() => new PackedThumbnailStore();

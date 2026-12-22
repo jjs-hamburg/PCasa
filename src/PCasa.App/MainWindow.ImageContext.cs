@@ -286,7 +286,7 @@ public partial class MainWindow
         _browsePageCache.ReplaceThumbnailEntries(refreshed, decoded);
         BrowseSurface.ReplaceThumbnailEntries(refreshed);
         if (AttributeFilterActive || _gpsAreaFilterIds is not null ||
-            !string.IsNullOrWhiteSpace(TagSearchBox.Text))
+            CurrentGallerySearch.Length!=0)
             await ApplyTagFilterAsync();
         if (changesGeometry)
         {

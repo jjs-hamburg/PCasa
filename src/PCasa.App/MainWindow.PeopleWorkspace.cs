@@ -56,7 +56,7 @@ public partial class MainWindow
         _gpsAreaFilterIds=state?.Gps;
         TagSearchBox.Text=state?.Query??string.Empty;
         _registryExactTagQuery=state?.ExactTag;
-        _lastAppliedTagQuery=TagSearchBox.Text.Trim();
+        _lastAppliedTagQuery=CurrentGallerySearch;
         _lastAppliedGpsAreaFilter=_gpsAreaFilterIds is not null;
         _activePhotoFolderId=state?.Folder;
         _selectedImageIds.Clear();_gallerySelection.Reset();

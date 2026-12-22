@@ -1,4 +1,5 @@
 using System.IO;
+using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
 using Microsoft.Win32;
@@ -45,7 +46,7 @@ public sealed class DatabaseManagementWindow : Window
         SetResourceReference(BackgroundProperty, "PcasaPanelBrush");
         SetResourceReference(ForegroundProperty, "PcasaTextBrush");
         var root = new StackPanel { Margin = new Thickness(19, 16, 19, 17) };
-        Content = root;
+        Content = new ScrollViewer{Content=root,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};
         root.Children.Add(new TextBlock
         {
             Text = UiLanguage.T("Datenbankverwaltung"),
@@ -81,6 +82,50 @@ public sealed class DatabaseManagementWindow : Window
         backupChoices.Children.Add(_backupProgramSettings);
         backupChoices.Children.Add(_backupExternalPrograms);
         root.Children.Add(backupChoices);
+        var storage=new Grid{Margin=new Thickness(0,8,0,0)};
+        storage.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});
+        storage.ColumnDefinitions.Add(new ColumnDefinition{Width=GridLength.Auto});
+        storage.ColumnDefinitions.Add(new ColumnDefinition{Width=GridLength.Auto});
+        storage.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});
+        storage.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});
+        storage.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});
+        var rawLabel=new TextBlock{Text=UiLanguage.T("RAW-Vorschau-Cache (GB)"),VerticalAlignment=VerticalAlignment.Center};
+        storage.Children.Add(rawLabel);
+        var rawLimit=new TextBox{Width=90,Margin=new Thickness(4),Text=(RawPreviewOptions.Load().MaximumBytes/1073741824d).ToString("0.###",CultureInfo.CurrentCulture)};
+        Grid.SetColumn(rawLimit,1);storage.Children.Add(rawLimit);
+        var applyRaw=new Button{Content=UiLanguage.T("Übernehmen"),Padding=new Thickness(9,4,9,4),Margin=new Thickness(4)};
+        Grid.SetColumn(applyRaw,2);storage.Children.Add(applyRaw);
+        var cacheNote=new TextBlock{Text=UiLanguage.T("0 GB: RAW-Vorschauen nur bei Bedarf erzeugen und anschließend löschen."),
+            TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,3,0,6)};
+        Grid.SetRow(cacheNote,1);Grid.SetColumnSpan(cacheNote,3);storage.Children.Add(cacheNote);
+        var undoOptions=new Button{Content=UiLanguage.T("Undo-Einstellungen"),Height=35,Margin=new Thickness(0,3,0,3)};
+        Grid.SetRow(undoOptions,2);Grid.SetColumnSpan(undoOptions,3);storage.Children.Add(undoOptions);
+        undoOptions.Click+=(_,_)=>{if(!_busy)new UndoOptionsWindow(this,UndoOptions.Load()).ShowDialog();};
+        applyRaw.Click+=async (_,_)=>{
+            if(_busy)return;
+            if(!double.TryParse(rawLimit.Text,NumberStyles.Float,CultureInfo.CurrentCulture,out var gb)||
+                !double.IsFinite(gb)||gb<0||gb>RawPreviewOptions.MaximumAllowedBytes/1073741824d)
+            {
+                PcasaDialog.Show(this,UiLanguage.T("Ungültige Zahl."),Title,MessageBoxButton.OK,MessageBoxImage.Warning);
+                return;
+            }
+            var options=new RawPreviewOptions{MaximumBytes=(long)(gb*1073741824d)};
+            _busy=true;applyRaw.IsEnabled=undoOptions.IsEnabled=false;
+            if(_operationButtons is not null)_operationButtons.IsEnabled=false;
+            try
+            {
+                var bytes=await Task.Run(()=>{options.Save();return RawPreviewCache.Shared.SetLimit(options.MaximumBytes);});
+                cacheNote.Text=UiLanguage.Format("RAW-Vorschau-Cache: {0:N2} GB belegt.",bytes/1073741824d);
+            }
+            catch(Exception ex){PcasaDialog.Show(this,ex.Message,Title,MessageBoxButton.OK,MessageBoxImage.Error);}
+            finally
+            {
+                _busy=false;applyRaw.IsEnabled=undoOptions.IsEnabled=true;
+                if(_operationButtons is not null)_operationButtons.IsEnabled=true;
+            }
+        };
+        root.Children.Add(storage);
+
         var footer = new DockPanel { Margin = new Thickness(0, 14, 0, 0) };
         var explanation = new TextBlock
         {
@@ -104,7 +149,7 @@ public sealed class DatabaseManagementWindow : Window
         {
             // Keep the visible status window alive until the SQLite snapshot
             // and corresponding cache archive have been completely published.
-            if (_backupBusy) args.Cancel = true;
+            if (_backupBusy||_busy&& !applyRaw.IsEnabled) args.Cancel = true;
         };
     }
 

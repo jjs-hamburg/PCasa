@@ -8,7 +8,7 @@ public sealed class BrowseCacheBuilder(
     BrowseThumbnailProfileRepository profileRepository)
     : BrowseCacheBuildOperations(repository, profileRepository,
         (path, token) => VideoFormats.IsVideo(path)
-            ? VideoThumbnailSource.Resolve(path, token)
+            ? new ResolvedMediaSource(VideoThumbnailSource.Resolve(path, token))
             : RawImageSource.Resolve(path, token))
 {
 }

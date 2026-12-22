@@ -41,8 +41,8 @@ public sealed class VipsFaceInference(IntelFacePipeline pipeline,
                 StringComparison.OrdinalIgnoreCase))return false;
         }
         var mediaPath=snapshot?.Path??path;
-        var rendered=SourceStep(()=>media.ResolveSource(mediaPath,token));
-        using var resident=SourceStep(()=>VipsFacePixels.Load(rendered,mediaPath,token));
+        using var rendered=SourceStep(()=>media.ResolveSource(mediaPath,token));
+        using var resident=SourceStep(()=>VipsFacePixels.Load(rendered.Path,mediaPath,token));
         var rgb=SourceStep(()=>resident.WriteToMemory<byte>());
         var result=pipeline.Analyze(rgb,
             resident.Width,resident.Height,token,detailed:source.ManualRequestedUtc is not null);

@@ -804,7 +804,8 @@ public sealed class FolderScanner
                             PCasaDiagnostics.WriteMessage("Scan.HashVerification",
                                 $"Decision=CatalogReconcileRequired; Reason={reason}; File={localPath}");
                         }
-                        var renderPath = _thumbnailCache.ResolveSource(mediaPath, cancellationToken);
+                        using var rendered = _thumbnailCache.ResolveSource(mediaPath, cancellationToken);
+                        var renderPath=rendered.Path;
                         var cacheIdentity = fingerprint is null ? canonicalPath :
                             canonicalPath + "|sha256:" + Convert.ToHexString(fingerprint);
                         var thumbnail = _thumbnailCache.CreateOrUpdate(renderPath,cacheIdentity,fileLength,

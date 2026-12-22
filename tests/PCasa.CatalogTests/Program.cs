@@ -569,8 +569,12 @@ internal static class Program
             }
 
             var optimizeProgress = new List<DatabaseMaintenanceOperationProgress>();
-            work.Optimize(new InlineProgress<DatabaseMaintenanceOperationProgress>(
+            var optimization=work.Optimize(new InlineProgress<DatabaseMaintenanceOperationProgress>(
                 value => optimizeProgress.Add(value)));
+            if(optimization.DatabaseBefore<=0||optimization.DatabaseAfter<=0||optimization.ElapsedTicks<0||
+               optimization.After!=work.ReadSummary().DatabaseBytes||
+               optimization.Freed!=optimization.Before-optimization.After)
+                throw new Exception("Optimization did not measure actual database/WAL bytes.");
             if (!optimizeProgress.Any(x =>
                     x.Phase == "Datenbank komprimieren (VACUUM)") ||
                 optimizeProgress[^1].Phase != "Optimierung abgeschlossen")
@@ -9818,7 +9822,7 @@ internal static class Program
                 throw new Exception("Camera RAW not accepted by central scanner: " + extension);
         }
         if (RawImageSource.IsRawPath("photo.jpg") ||
-            RawImageSource.Resolve("photo.jpg") != "photo.jpg")
+            RawImageSource.Resolve("photo.jpg").Path != "photo.jpg")
             throw new Exception("RAW source handler changed JPEG code path.");
     }
 

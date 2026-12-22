@@ -241,8 +241,8 @@ internal sealed class FacePreviewReader : IDisposable
         bool verified=info.ContentFingerprint is {Length:32} known&&known.AsSpan().SequenceEqual(hash);
         if(!verified&&source.Pixels is {Length:32} expected)
         {
-            var rendered=RawImageSource.Resolve(path,token);
-            verified=VipsFaceInference.MatchesPixelFingerprint(rendered,path,expected,token);
+            using var rendered=RawImageSource.Resolve(path,token);
+            verified=VipsFaceInference.MatchesPixelFingerprint(rendered.Path,path,expected,token);
         }
         if(!verified)
         {

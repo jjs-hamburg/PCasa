@@ -54,8 +54,8 @@ public static class RawImageSource
     public static bool IsRawPath(string path) => VipsImageSource.IsRawPath(path);
     public static bool IsPsdPath(string path) => VipsImageSource.IsPsdPath(path);
 
-    public static string Resolve(string path, CancellationToken cancellationToken = default)
-        => IsPsdPath(path) ? PsdCompositePreview.Resolve(path, cancellationToken)
+    public static ResolvedMediaSource Resolve(string path, CancellationToken cancellationToken = default)
+        => IsPsdPath(path) ? new ResolvedMediaSource(PsdCompositePreview.Resolve(path, cancellationToken))
             : VipsImageSource.Resolve(path, cancellationToken);
 
     public static Image LoadDisplayThumbnail(string renderedPath, string originalPath,
@@ -64,9 +64,11 @@ public static class RawImageSource
 
     public static Image LoadViewerThumbnail(string originalPath, int width, int height,
         CancellationToken token = default)
-        => IsRawPath(originalPath)
-            ? VipsImageSource.LoadViewerThumbnail(originalPath, width, height, token)
-            : LoadDisplayThumbnail(Resolve(originalPath, token), originalPath, width, height, token);
+    {
+        if(IsRawPath(originalPath))return VipsImageSource.LoadViewerThumbnail(originalPath,width,height,token);
+        using var rendered=Resolve(originalPath,token);
+        return LoadDisplayThumbnail(rendered.Path,originalPath,width,height,token);
+    }
 
     public static int GetRawOrientation(string path, CancellationToken token = default)
         => VipsImageSource.GetRawOrientation(path, token);

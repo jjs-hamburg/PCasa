@@ -1478,5 +1478,13 @@
   "Verschiebungen mit Vorzeichen eingeben.": "Enter signed offsets.",
   "Enthält der Dateiname keine Uhrzeit, bleibt sie erhalten.": "If the filename has no time, the existing time is retained.",
   "Nur ausgewählte EXIF-Felder werden ersetzt. Leere ausgewählte Felder werden gelöscht.": "Only selected EXIF fields are replaced. Empty selected fields are cleared.",
-  "Rückgängig": "Undo"
+  "Rückgängig": "Undo",
+  "RAW-Vorschau-Cache (GB)": "RAW preview cache (GB)",
+  "0 GB: RAW-Vorschauen nur bei Bedarf erzeugen und anschließend löschen.": "0 GB: generate RAW previews only on demand and delete them after use.",
+  "RAW-Vorschau-Cache: {0:N2} GB belegt.": "RAW preview cache: {0:N2} GB used.",
+  "Datenbank: {0:N2} → {1:N2} MB\nTransaktionsprotokoll: {2:N2} → {3:N2} MB\nGesamt: {4:N2} → {5:N2} MB": "Database: {0:N2} → {1:N2} MB\nTransaction log: {2:N2} → {3:N2} MB\nTotal: {4:N2} → {5:N2} MB",
+  "Freigegebener Speicherplatz: {0:N2} MB ({1:N2} %)": "Storage reclaimed: {0:N2} MB ({1:N2} %)",
+  "Bearbeitungsdauer: {0}": "Elapsed time: {0}",
+  "Integritätsprüfung bestanden": "Integrity check passed",
+  "Speicherbedarf gestiegen: {0:N2} MB ({1:N2} %)": "Storage increased: {0:N2} MB ({1:N2} %)"
 }

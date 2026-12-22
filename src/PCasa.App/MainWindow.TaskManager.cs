@@ -251,7 +251,7 @@ public partial class MainWindow
                 {
                     await RefreshTagSidebarAsync();
                     await RefreshPendingTagDotsAsync();
-                    if (!string.IsNullOrWhiteSpace(TagSearchBox.Text))
+                    if (CurrentGallerySearch.Length!=0)
                         await ApplyTagFilterAsync();
                 }
                 return canceled;

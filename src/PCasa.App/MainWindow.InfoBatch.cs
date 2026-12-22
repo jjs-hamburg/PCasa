@@ -521,6 +521,7 @@ public partial class MainWindow
         var undo=ButtonFor("Rückgängig",footer);undo.IsEnabled=false;
         var reset=ButtonFor("Zurücksetzen",footer);
         var tabs=new TabControl{Padding=new Thickness(0),BorderThickness=new Thickness(0)};
+        tabs.SetResourceReference(FrameworkElement.StyleProperty,"PcasaSectionTabsStyle");
         tabs.SetResourceReference(Control.BackgroundProperty,"PcasaPanelBrush");
         tabs.SetResourceReference(Control.ForegroundProperty,"PcasaTextBrush");
         root.Children.Add(tabs);
@@ -536,6 +537,7 @@ public partial class MainWindow
             var tab=new TabItem{HorizontalContentAlignment=HorizontalAlignment.Stretch,
                 VerticalContentAlignment=VerticalAlignment.Stretch,Content=new ScrollViewer{
                 Content=panel,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled}};
+            tab.SetResourceReference(FrameworkElement.StyleProperty,"PcasaSectionTabItemStyle");
             tab.SetBinding(HeaderedContentControl.HeaderProperty,UiLanguage.BindingFor(header));
             tab.SetResourceReference(Control.ForegroundProperty,"PcasaTextBrush");
             tab.SetResourceReference(Control.BackgroundProperty,"PcasaPanelAltBrush");

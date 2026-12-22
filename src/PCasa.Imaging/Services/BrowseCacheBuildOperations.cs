@@ -26,14 +26,14 @@ public class BrowseCacheBuildOperations
     private readonly BrowseCacheRepository _repository;
     private readonly BrowseThumbnailProfileRepository _profileRepository;
 
-    private readonly Func<string, CancellationToken, string> _resolveSource;
+    private readonly Func<string, CancellationToken, ResolvedMediaSource> _resolveSource;
     private readonly Func<PackedThumbnailStore> _createStore;
     private readonly Action _resetPacks;
 
     public BrowseCacheBuildOperations(
         BrowseCacheRepository repository,
         BrowseThumbnailProfileRepository profileRepository,
-        Func<string, CancellationToken, string> resolveSource,
+        Func<string, CancellationToken, ResolvedMediaSource> resolveSource,
         Func<PackedThumbnailStore>? createStore = null,
         Action? resetPacks = null)
     {
@@ -166,7 +166,8 @@ public class BrowseCacheBuildOperations
                     throw new FileNotFoundException(
                         "Original für die benötigte Browse-Thumbnail-Größe ist nicht verfügbar.",
                         candidate.LocalPath);
-                var displayPath = _resolveSource(candidate.LocalPath, cancellationToken);
+                using var rendered = _resolveSource(candidate.LocalPath, cancellationToken);
+                var displayPath=rendered.Path;
                 preparedOriginal = store.PrepareTiers(displayPath,
                     new BrowseThumbnailProfile(originalTiers), cancellationToken,
                     originalSourcePath: candidate.LocalPath);

@@ -19,6 +19,7 @@ public sealed class DatabaseMaintenanceProgressWindow : Window
     private readonly Button _close;
     private bool _working = true;
     private int _parentProcessId;
+    private DatabaseMaintenance.OptimizationResult? _optimization;
 
     public DatabaseMaintenanceProgressWindow(string operation = "")
     {
@@ -156,7 +157,8 @@ public sealed class DatabaseMaintenanceProgressWindow : Window
                 DatabaseMaintenance.RunRequest(path, parentPid, report));
             succeeded = true;
             _phase.Text = UiLanguage.T(_finishedPhase);
-            _detail.Text = result;
+            _optimization=result.Optimization;
+            _detail.Text = UiLanguage.T(result.Message);
             _progress.IsIndeterminate = false;
             _progress.Value = 100;
         }
@@ -209,11 +211,13 @@ public sealed class DatabaseMaintenanceProgressWindow : Window
             }
             var executable = Environment.ProcessPath
                 ?? throw new InvalidOperationException("PCasa-Programmdatei nicht gefunden.");
-            using var process = Process.Start(new ProcessStartInfo(executable)
+            var start=new ProcessStartInfo(executable){WorkingDirectory=AppContext.BaseDirectory,UseShellExecute=true};
+            if(_optimization is { } result)
             {
-                WorkingDirectory = AppContext.BaseDirectory,
-                UseShellExecute = true
-            }) ?? throw new InvalidOperationException("PCasa konnte nicht gestartet werden.");
+                start.ArgumentList.Add("--database-optimization-result");
+                start.ArgumentList.Add(System.Text.Json.JsonSerializer.Serialize(result));
+            }
+            using var process=Process.Start(start)??throw new InvalidOperationException("PCasa konnte nicht gestartet werden.");
             Application.Current.Shutdown();
         }
         catch (Exception ex)

@@ -22,7 +22,8 @@ internal static class PsdCompositeSmokeFlow
                 var decoded = PsdCompositePreview.DecodeComposite(
                     new MemoryStream(original));
                 CheckColor(decoded, 210, 60, 30);
-                var preview = RawImageSource.Resolve(psd);
+                using var resolved = RawImageSource.Resolve(psd);
+                var preview=resolved.Path;
                 if (!preview.EndsWith(".png", StringComparison.OrdinalIgnoreCase) ||
                     !File.Exists(preview) ||
                     !File.ReadAllBytes(psd).SequenceEqual(original))

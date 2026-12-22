@@ -65,6 +65,16 @@ public partial class App : Application
             "; AppAssembly=" + assembly.Location);
     }
 
+    private static string FormatOptimizationResult(DatabaseMaintenance.OptimizationResult result)
+        {
+            double Mb(long bytes)=>bytes/1048576d;
+            return UiLanguage.Format("Datenbank: {0:N2} → {1:N2} MB\nTransaktionsprotokoll: {2:N2} → {3:N2} MB\nGesamt: {4:N2} → {5:N2} MB",
+                Mb(result.DatabaseBefore),Mb(result.DatabaseAfter),Mb(result.WalBefore),Mb(result.WalAfter),Mb(result.Before),Mb(result.After))+
+                "\n\n"+UiLanguage.Format(result.Freed>=0?"Freigegebener Speicherplatz: {0:N2} MB ({1:N2} %)":"Speicherbedarf gestiegen: {0:N2} MB ({1:N2} %)",Mb(Math.Abs(result.Freed)),Math.Abs(result.Percent))+
+                "\n"+UiLanguage.Format("Bearbeitungsdauer: {0}",TimeSpan.FromTicks(result.ElapsedTicks).ToString("g"))+
+                "\n"+UiLanguage.T("Integritätsprüfung bestanden");
+        }
+
     // An isolated user-invoked benchmark mode; it never creates the
     // ordinary MainWindow, scheduler or monitored-folder background jobs.
     protected override void OnStartup(StartupEventArgs e)
@@ -165,6 +175,35 @@ public partial class App : Application
             // valid URI here, rather than in App.xaml, keeps the isolated
             // maintenance process window-free until restore/reset finishes.
             ScanSourceSnapshot.CleanAbandoned();
+            // The single desktop instance owns the derived preview cache.
+            // Reclaim existing files off the UI thread; a decode waits on
+            // the same cache gate and can never race deletion of its lease.
+            _=Task.Run(()=>
+            {
+                try{RawPreviewCache.Shared.SetLimit(RawPreviewOptions.Load().MaximumBytes);}
+                catch(Exception ex){PCasaDiagnostics.Write("RawPreview.Maintenance",ex);}
+            });
+            if(e.Args.Length==2&&e.Args[0]=="--database-optimization-result")
+            {
+                try
+                {
+                    var result=System.Text.Json.JsonSerializer.Deserialize<DatabaseMaintenance.OptimizationResult>(e.Args[1]);
+                    if(result is not null&&result.DatabaseBefore>=0&&result.DatabaseAfter>=0&&
+                       result.WalBefore>=0&&result.WalAfter>=0&&result.ElapsedTicks>=0)
+                    {
+                        bool shown=false;
+                        EventManager.RegisterClassHandler(typeof(MainWindow),FrameworkElement.LoadedEvent,
+                            new RoutedEventHandler((sender,_)=>{
+                                if(shown||sender is not MainWindow owner)return;
+                                shown=true;
+                                owner.Dispatcher.BeginInvoke(new Action(()=>PcasaDialog.Show(owner,FormatOptimizationResult(result),
+                                    UiLanguage.T("Optimierung abgeschlossen"),MessageBoxButton.OK,MessageBoxImage.Information)),
+                                    DispatcherPriority.ApplicationIdle);
+                            }));
+                    }
+                }
+                catch(System.Text.Json.JsonException ex){PCasaDiagnostics.Write("Database.OptimizationResult",ex);}
+            }
             StartupUri = new Uri("MainWindow.xaml", UriKind.Relative);
             base.OnStartup(e);
             return;
