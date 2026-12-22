@@ -2,6 +2,7 @@ using System.IO;
 using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media;
 using Microsoft.Win32;
 using PCasa.App.Services;
 
@@ -344,7 +345,8 @@ public sealed class DatabaseRestoreFoldersWindow : Window
     private sealed class Entry(DatabaseMaintenance.FolderInfo folder)
     {
         public DatabaseMaintenance.FolderInfo Folder { get; } = folder;
-        public bool Include { get; set; } = true;
+        public bool Include { get; set; } = folder.Location == DatabaseMaintenance.RestoreLocation.Matching;
+        public string? TargetIdentity { get; set; } = folder.TargetIdentity;
         public string Target { get; set; } = folder.LocalPath;
         public TextBlock? TargetLabel { get; set; }
     }
@@ -360,7 +362,7 @@ public sealed class DatabaseRestoreFoldersWindow : Window
     public DatabaseMaintenance.FolderChoice[] Selections =>
         _entries.Select(e => new DatabaseMaintenance.FolderChoice(
             e.Folder.Id, e.Folder.LocalPath, e.Folder.CanonicalPath,
-            e.Target, e.Include)).ToArray();
+            e.Target, e.Include, e.TargetIdentity)).ToArray();
 
     public DatabaseRestoreFoldersWindow(
         IReadOnlyList<DatabaseMaintenance.FolderInfo> folders,
@@ -384,7 +386,7 @@ public sealed class DatabaseRestoreFoldersWindow : Window
         var heading = new TextBlock
         {
             Text = UiLanguage.T("Verzeichnisse aus der Sicherung auswählen. " +
-                "Für einen neuen Zielpfad auf „…“ klicken; die Pfade sind nicht editierbar."),
+                "Abgewählte Verzeichnisse werden nicht wiederhergestellt. Für einen neuen Zielpfad auf „…“ klicken."),
             TextWrapping = TextWrapping.Wrap,
             Margin = new Thickness(4, 2, 4, 15)
         };
@@ -409,6 +411,12 @@ public sealed class DatabaseRestoreFoldersWindow : Window
                 PcasaDialog.Show(this,
                     UiLanguage.T("Bitte mindestens ein Verzeichnis auswählen."),
                     "PCasa", MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
+            if (_entries.Any(e => e.Include && !Directory.Exists(e.Target)))
+            {
+                PcasaDialog.Show(this, UiLanguage.T("Ein ausgewähltes Zielverzeichnis ist nicht verfügbar."), "PCasa",
+                    MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
             }
             DialogResult = true;
@@ -469,7 +477,7 @@ public sealed class DatabaseRestoreFoldersWindow : Window
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(41) });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(83) });
         panel.Child = row;
-        var check = new CheckBox { IsChecked = true, VerticalAlignment = VerticalAlignment.Top,
+        var check = new CheckBox { IsChecked = entry.Include, VerticalAlignment = VerticalAlignment.Top,
             Margin = new Thickness(2, 5, 0, 0) };
         row.Children.Add(check);
         var pathBlock = new StackPanel();
@@ -489,6 +497,22 @@ public sealed class DatabaseRestoreFoldersWindow : Window
         };
         entry.TargetLabel = target;
         pathBlock.Children.Add(target);
+        var status = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 3, 0, 0) };
+        pathBlock.Children.Add(status);
+        void ShowStatus(DatabaseMaintenance.RestoreLocation location, bool remapped = false)
+        {
+            status.Text = UiLanguage.T(remapped ? "Neues Zielverzeichnis" : location switch
+            {
+                DatabaseMaintenance.RestoreLocation.Matching => "Laufwerk stimmt überein",
+                DatabaseMaintenance.RestoreLocation.Missing => "Verzeichnis nicht verfügbar",
+                DatabaseMaintenance.RestoreLocation.Different => "Abweichendes Laufwerk oder Netzwerkmapping",
+                _ => "Laufwerksidentität nicht nachweisbar"
+            });
+            if (remapped || location == DatabaseMaintenance.RestoreLocation.Matching)
+                status.SetResourceReference(TextBlock.ForegroundProperty, "PcasaTextBrush");
+            else status.Foreground = location == DatabaseMaintenance.RestoreLocation.Missing ? Brushes.DarkOrange : Brushes.IndianRed;
+        }
+        ShowStatus(entry.Folder.Location);
         var browse = new Button { Content = "…", Width = 35, Height = 30,
             VerticalAlignment = VerticalAlignment.Center,
             ToolTip = UiLanguage.T("Neues Zielverzeichnis mit der Maus auswählen") };
@@ -502,11 +526,11 @@ public sealed class DatabaseRestoreFoldersWindow : Window
         row.Children.Add(original);
         check.Checked += (_, _) => {
             entry.Include = true;
-            browse.IsEnabled = original.IsEnabled = true;
+
         };
         check.Unchecked += (_, _) => {
             entry.Include = false;
-            browse.IsEnabled = original.IsEnabled = false;
+
         };
         browse.Click += (_, _) =>
         {
@@ -520,6 +544,9 @@ public sealed class DatabaseRestoreFoldersWindow : Window
             if (dialog.ShowDialog(this) == true)
             {
                 entry.Target = dialog.FolderName;
+                entry.TargetIdentity = DatabaseMaintenance.ReadLocationIdentity(entry.Target);
+                ShowStatus(DatabaseMaintenance.RestoreLocation.Unknown, true);
+                entry.Include = true; check.IsChecked = true;
                 target.Text = "→  " + entry.Target;
                 target.ToolTip = entry.Target;
             }
@@ -527,8 +554,13 @@ public sealed class DatabaseRestoreFoldersWindow : Window
         original.Click += (_, _) =>
         {
             entry.Target = entry.Folder.LocalPath;
+            entry.TargetIdentity = entry.Folder.TargetIdentity;
+            ShowStatus(entry.Folder.Location);
+            entry.Include = entry.Folder.Location == DatabaseMaintenance.RestoreLocation.Matching;
+            check.IsChecked = entry.Include;
             target.Text = "→  " + entry.Target;
             target.ToolTip = entry.Target;
         };
     }
 }
+

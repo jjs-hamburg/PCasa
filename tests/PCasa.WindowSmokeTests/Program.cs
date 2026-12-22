@@ -137,6 +137,14 @@ internal static class Program
             throw new Exception("Invalid leap date was silently adjusted.");
         }
         catch(System.Reflection.TargetInvocationException ex) when(ex.InnerException is ArgumentOutOfRangeException){}
+        var parser=typeof(MainWindow).GetMethod("ParseInfoDateParts",
+            System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Static)!;
+        int?[] Parse(string date,string time,int mode)=>
+            (int?[])parser.Invoke(null,new object[]{date,time,mode})!;
+        if(!Parse("2024","",0).SequenceEqual(new int?[]{null,null,2024,null,null,null})||
+           !Parse("24.11.","14:30",0).SequenceEqual(new int?[]{24,11,null,14,30,null})||
+           !Parse("+1..","-2:10",1).SequenceEqual(new int?[]{1,null,null,-2,10,null}))
+            throw new Exception("Partial date/time input lost or invented components.");
         if(new PhotoViewerSettings().WheelNavigates)
             throw new Exception("Existing mouse wheel zoom default was changed.");
         Console.WriteLine("PASS: Batch component preservation, relative shift, invalid dates and wheel default.");
@@ -4231,10 +4239,8 @@ internal static class Program
                         " jumped to unrelated thumbnails.");
             }
             Console.WriteLine("PASS: Tag/Info/GPS sidebar modes preserve actual gallery image.");
-            var infoGpsCopy = window.FindName("InfoCopyGpsButton") as Button
-                ?? throw new Exception("Image Info GPS copy button missing.");
-            if (infoGpsCopy.Visibility != Visibility.Collapsed)
-                throw new Exception("GPS copy offered without resolved Info coordinates.");
+            if (window.FindName("InfoCopyGpsButton") is not null)
+                throw new Exception("Image info must not duplicate the map's GPS copy command.");
             var googleButton = window.FindName("GpsGoogleButton") as Button
                 ?? throw new Exception("Google Maps button missing.");
             if (googleButton.Content is not StackPanel ||

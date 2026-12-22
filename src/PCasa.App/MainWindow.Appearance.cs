@@ -17,6 +17,7 @@ public partial class MainWindow
     private sealed class AppearanceState
     {
         public string Theme { get; set; } = "Dark";
+        public Dictionary<string,string> InfoRenameTemplates { get; set; } = new();
         public string FavoriteFolderMode { get; set; } = "Ask";
         public string FavoriteFolderSuffix { get; set; } = "-Best of";
         public string FavoriteFolderPlacement { get; set; } = "Parallel";
@@ -1017,15 +1018,6 @@ public partial class MainWindow
         await UpdateSidebarContentAsync();
     }
 
-    private (double Lat, double Lon)? _infoCopyGpsCoordinates;
-
-    private void InfoCopyGps_Click(object sender, RoutedEventArgs e)
-    {
-        if (_sidebarMode != "Info" || _infoCopyGpsCoordinates is not { } gps)
-            return;
-        Clipboard.SetText(FormatGpsCoordinates(gps.Lat, gps.Lon));
-    }
-
     private async Task UpdateSidebarContentAsync()
     {
         if(_sidebarMode!="Info"&&_infoSidebarIds.Length>0)ClearInfoBatchSidebar();
@@ -1043,3 +1035,4 @@ public partial class MainWindow
             await RefreshInfoBatchSidebarAsync();
     }
 }
+

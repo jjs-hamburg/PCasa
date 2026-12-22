@@ -237,7 +237,7 @@ public sealed class CatalogRemovalService
         return Convert.ToInt32(command.ExecuteScalar()) == 1;
     }
 
-    public bool RunPendingMaintenance(CancellationToken cancellationToken = default)
+    public bool RunPendingMaintenance(CancellationToken cancellationToken = default, bool offlineCache = false)
     {
         // Slow disk traversal, pack copying and JPEG cleanup must never
         // monopolize the append/index lock or postpone a manual folder action.
@@ -255,8 +255,8 @@ public sealed class CatalogRemovalService
                 requestedGeneration = Convert.ToInt64(pending);
             }
 
-            var complete = ReclaimUnusedLegacyThumbnails(cancellationToken);
-            if (!CompactBrowsePacks(null, cancellationToken))
+            var complete = ReclaimUnusedLegacyThumbnails(cancellationToken, offlineCache);
+            if (!CompactBrowsePacks(null, cancellationToken, offlineCache))
                 complete = false;
 
             cancellationToken.ThrowIfCancellationRequested();
@@ -277,7 +277,7 @@ public sealed class CatalogRemovalService
         }
     }
 
-    private bool ReclaimUnusedLegacyThumbnails(CancellationToken cancellationToken)
+    private bool ReclaimUnusedLegacyThumbnails(CancellationToken cancellationToken, bool offlineCache)
     {
         var root = Path.Combine(_cacheBaseDirectory, "thumbnails");
         if (!Directory.Exists(root)) return true;
@@ -301,10 +301,17 @@ public sealed class CatalogRemovalService
 
         var complete = true;
         var safeBefore = DateTime.UtcNow - TimeSpan.FromMinutes(30);
-        foreach (var thumb in Directory.EnumerateFiles(root, "*.jpg", SearchOption.AllDirectories))
+        foreach (var thumb in Directory.EnumerateFiles(root, offlineCache ? "*" : "*.jpg", SearchOption.AllDirectories))
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (referenced.Contains(thumb)) continue;
+            // Staging is private to the offline restore process. There are
+            // no concurrent thumbnail publishers or readers to recheck.
+            if (offlineCache)
+            {
+                File.Delete(thumb);
+                continue;
+            }
             // .tmp.jpg is owned by a concurrent image encoder.
             if (thumb.EndsWith(".tmp.jpg", StringComparison.OrdinalIgnoreCase))
                 continue;
@@ -722,7 +729,7 @@ public sealed class CatalogRemovalService
     }
 
     private bool CompactBrowsePacks(IProgress<string>? progress,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, bool offlineCache = false)
     {
         var root = Path.Combine(_cacheBaseDirectory, "browse-cache");
         if (!Directory.Exists(root)) return true;
@@ -731,7 +738,7 @@ public sealed class CatalogRemovalService
         // every new writer uses a non-recycled filename. Build the replacement
         // OUTSIDE CacheLock. Move index entries in bounded SQLite commits.
         var complete = true;
-        var packs = Directory.EnumerateFiles(root, "*.pack").ToArray();
+        var packs = Directory.EnumerateFiles(root, offlineCache ? "*" : "*.pack").ToArray();
         var packNumber = 0;
         foreach (var original in packs)
         {
@@ -915,3 +922,4 @@ public sealed class CatalogRemovalService
         catch (UnauthorizedAccessException) { /* Keep the database consistent. */ }
     }
 }
+

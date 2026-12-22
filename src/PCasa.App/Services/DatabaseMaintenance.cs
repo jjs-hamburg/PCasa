@@ -3,6 +3,8 @@ using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
 using System.Text.Json;
+using System.Text;
+using System.Runtime.InteropServices;
 using Microsoft.Data.Sqlite;
 using PCasa.App.Data;
 
@@ -26,7 +28,7 @@ public sealed record DatabaseMaintenanceOperationProgress(
 public sealed class DatabaseMaintenance
 {
     public sealed record FolderChoice(long Id, string OriginalPath,
-        string OriginalCanonicalPath, string TargetPath, bool Include);
+        string OriginalCanonicalPath, string TargetPath, bool Include, string? TargetIdentity = null);
 
     public readonly record struct SettingsSelection(bool ProgramSettings, bool ExternalPrograms);
 
@@ -34,7 +36,58 @@ public sealed class DatabaseMaintenance
         FolderChoice[] Folders, int ParentProcessId, bool RebuildDamagedPreviews = false,
         SettingsSelection Settings = default);
 
-    public sealed record FolderInfo(long Id, string LocalPath, string CanonicalPath);
+    public enum RestoreLocation { Matching, Missing, Different, Unknown }
+    public sealed record FolderInfo(long Id, string LocalPath, string CanonicalPath,
+        RestoreLocation Location = RestoreLocation.Unknown, string? TargetIdentity = null);
+
+    // Drive letters are aliases, not disk identities. A saved UNC root
+    // remains meaningful even in old archives; local volumes need a GUID.
+    public static string? ReadLocationIdentity(string path)
+    {
+        if (!Directory.Exists(path)) return null;
+        try
+        {
+            var classification = PathClassifier.Classify(path);
+            if (classification.IsNetwork)
+                return classification.CanonicalPath.StartsWith(@"\\", StringComparison.Ordinal)
+                    ? "unc:" + classification.CanonicalPath.TrimEnd('\\') : null;
+            if (!OperatingSystem.IsWindows()) return null;
+            var mount = new StringBuilder(32768);
+            var volume = new StringBuilder(1024);
+            return GetVolumePathName(path, mount, (uint)mount.Capacity) &&
+                GetVolumeNameForVolumeMountPoint(mount.ToString(), volume, (uint)volume.Capacity)
+                ? "volume:" + volume.ToString() : null;
+        }
+        catch (Exception ex) when (ex is IOException or ArgumentException or UnauthorizedAccessException)
+        { return null; }
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool GetVolumePathName(string file, StringBuilder volumePath, uint size);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool GetVolumeNameForVolumeMountPoint(string mount, StringBuilder volume, uint size);
+
+    public static RestoreLocation CompareLocation(bool exists, string? saved, string? current)
+        => !exists ? RestoreLocation.Missing : saved is null || current is null ? RestoreLocation.Unknown :
+            string.Equals(saved, current, StringComparison.OrdinalIgnoreCase) ? RestoreLocation.Matching : RestoreLocation.Different;
+
+    private static string? SavedUnc(string canonical) => canonical.StartsWith(@"\\", StringComparison.Ordinal)
+        ? "unc:" + canonical.TrimEnd('\\') : null;
+
+    private static Dictionary<long,string> SnapshotLocationIdentities(string snapshot)
+    {
+        using var connection = OpenReadOnly(snapshot);
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT id,local_path,canonical_path FROM monitored_folders;";
+        using var reader = command.ExecuteReader();
+        var result = new Dictionary<long,string>();
+        while (reader.Read())
+        {
+            var identity = SavedUnc(reader.GetString(2)) ?? ReadLocationIdentity(reader.GetString(1));
+            if (identity is not null) result.Add(reader.GetInt64(0), identity);
+        }
+        return result;
+    }
     public sealed record BackupInfo(IReadOnlyList<FolderInfo> Folders, SettingsSelection AvailableSettings);
     public sealed record OptimizationResult(long DatabaseBefore,long WalBefore,long DatabaseAfter,long WalAfter,long ElapsedTicks)
     {
@@ -125,7 +178,7 @@ public sealed class DatabaseMaintenance
     public BackupInfo InspectBackupDetails(string archivePath)
     {
         using var zip = ZipFile.OpenRead(archivePath);
-        VerifyArchive(zip);
+        var identities = VerifyArchive(zip);
         var temp = CreateWorkDir();
         try
         {
@@ -139,8 +192,15 @@ public sealed class DatabaseMaintenance
             using var reader = command.ExecuteReader();
             var folders = new List<FolderInfo>();
             while (reader.Read())
-                folders.Add(new FolderInfo(reader.GetInt64(0), reader.GetString(1),
-                    reader.GetString(2)));
+            {
+                var id = reader.GetInt64(0);
+                var local = reader.GetString(1);
+                var canonical = reader.GetString(2);
+                var current = ReadLocationIdentity(local);
+                var saved = identities.GetValueOrDefault(id) ?? SavedUnc(canonical);
+                folders.Add(new FolderInfo(id, local, canonical,
+                    CompareLocation(Directory.Exists(local), saved, current), current));
+            }
             return new BackupInfo(folders, new SettingsSelection(
                 SettingFiles.Any(file => !file.External && zip.GetEntry(file.Entry) is not null),
                 SettingFiles.Any(file => file.External && zip.GetEntry(file.Entry) is not null)));
@@ -296,7 +356,8 @@ public sealed class DatabaseMaintenance
             string phase)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var entry = zip.CreateEntry(entryName, CompressionLevel.Fastest);
+            var entry = zip.CreateEntry(entryName, entryName == CatalogName || FindSetting(entryName) is not null
+                ? CompressionLevel.Fastest : CompressionLevel.NoCompression);
             using var input = new FileStream(source, FileMode.Open,
                 FileAccess.Read, FileShare.Read, 1024 * 1024,
                 FileOptions.SequentialScan);
@@ -411,7 +472,8 @@ public sealed class DatabaseMaintenance
                 var info = zip.CreateEntry(ArchiveManifest, CompressionLevel.Fastest);
                 using (var writer = new StreamWriter(info.Open()))
                     writer.Write(JsonSerializer.Serialize(new {
-                        Format = "PCasa-local-backup", Version = settingsFiles.Count > 0 ? 2 : 1,
+                        Format = "PCasa-local-backup", Version = 3,
+                        RootIdentities = SnapshotLocationIdentities(snapshot),
                         CreatedUtc = DateTimeOffset.UtcNow
                     }));
                 foreach (var file in cacheFiles)
@@ -545,7 +607,21 @@ public sealed class DatabaseMaintenance
                 }
             }
             progress?.Report(new("Ordnerzuordnung und Katalog vorbereiten"));
-            PrepareRestoredDatabase(restored, choices, previewsDamaged);
+            var partial = choices.Any(choice => !choice.Include);
+            PrepareRestoredDatabase(restored, choices, previewsDamaged, partial ? work : _directory);
+            if (partial && !previewsDamaged)
+            {
+                progress?.Report(new("Nicht ausgewählte Vorschaudaten entfernen"));
+                var cleanup = new CatalogRemovalService(db, work);
+                cleanup.RunPendingMaintenance(offlineCache: true);
+                if (cleanup.HasPendingMaintenance())
+                    throw new IOException("Vorschaudaten der abgewählten Verzeichnisse konnten nicht entfernt werden.");
+                using var connection = db.OpenConnection();
+                connection.CreateFunction<string,string>("pcasa_thumb", value =>
+                    RehomeThumbnailPath(value, Path.Combine(_directory, "thumbnails")));
+                Sql(connection, "UPDATE images SET thumbnail_path=pcasa_thumb(thumbnail_path) WHERE thumbnail_path<>'';");
+            }
+            if (partial) Checkpoint(restored);
             SqliteConnection.ClearAllPools();
             progress?.Report(new("Datenbank und Cache sicher austauschen"));
             Publish(work, replaceCache: true, settings: settings);
@@ -609,7 +685,7 @@ public sealed class DatabaseMaintenance
     }
 
     private void PrepareRestoredDatabase(string path, IReadOnlyList<FolderChoice> choices,
-        bool rebuildPreviews)
+        bool rebuildPreviews, string cacheDestination)
     {
         using var connection = new SqliteConnection(
             new SqliteConnectionStringBuilder {
@@ -643,15 +719,12 @@ public sealed class DatabaseMaintenance
                 var target = Path.TrimEndingDirectorySeparator(Path.GetFullPath(choice.TargetPath));
                 if (!Path.IsPathFullyQualified(target))
                     throw new InvalidDataException("Ungültiger Zielpfad: " + target);
-                // Preserve canonical UNC identity for unchanged, possibly
-                // offline network roots. Reclassify only remapped roots.
-                var canonical = string.Equals(target, f.LocalPath,
-                    StringComparison.OrdinalIgnoreCase)
-                    ? f.CanonicalPath
-                    : PathClassifier.Classify(target).CanonicalPath;
-                var network = target.StartsWith(@"\\", StringComparison.Ordinal) ||
-                    (Path.GetPathRoot(target) is string root &&
-                     new DriveInfo(root).DriveType == DriveType.Network);
+                if (choice.TargetIdentity is not null &&
+                    !string.Equals(choice.TargetIdentity, ReadLocationIdentity(target), StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("Das Zielverzeichnis hat sich seit der Auswahl geändert: " + target);
+                var classification = PathClassifier.Classify(target);
+                var canonical = classification.CanonicalPath;
+                var network = classification.IsNetwork;
                 return new Mapping(f.Id, f.LocalPath, f.CanonicalPath,
                     target, canonical, network);
             }).ToArray();
@@ -790,7 +863,7 @@ public sealed class DatabaseMaintenance
         }
         else
         {
-            var localCache = Path.Combine(_directory, "thumbnails");
+            var localCache = Path.Combine(cacheDestination, "thumbnails");
             connection.CreateFunction<string, string>("pcasa_thumb", value =>
                 RehomeThumbnailPath(value, localCache));
             Sql(connection, "UPDATE images SET thumbnail_path=pcasa_thumb(thumbnail_path) WHERE thumbnail_path<>'';", tx);
@@ -1004,7 +1077,7 @@ public sealed class DatabaseMaintenance
         ReadVerifiedEntry(entry, output);
     }
 
-    private static void VerifyArchive(ZipArchive zip)
+    private static Dictionary<long,string> VerifyArchive(ZipArchive zip)
     {
         var manifest = zip.GetEntry(ArchiveManifest)
             ?? throw new InvalidDataException("Dies ist keine PCasa-Datenbanksicherung.");
@@ -1015,7 +1088,7 @@ public sealed class DatabaseMaintenance
         if (!json.RootElement.TryGetProperty("Format", out var format) ||
             format.GetString() != "PCasa-local-backup" ||
             !json.RootElement.TryGetProperty("Version", out var version) ||
-            version.GetInt32() is not (1 or 2) ||
+            version.GetInt32() is not (1 or 2 or 3) ||
             zip.GetEntry(CatalogName) is null)
             throw new InvalidDataException("Nicht unterstütztes PCasa-Sicherungsformat.");
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -1030,9 +1103,12 @@ public sealed class DatabaseMaintenance
                 (name != CatalogName && name != ArchiveManifest &&
                  !name.StartsWith("thumbnails/", StringComparison.Ordinal) &&
                  !name.StartsWith("browse-cache/", StringComparison.Ordinal) &&
-                 !(version.GetInt32() == 2 && entry.FullName == name && FindSetting(name) is not null)))
+                 !(version.GetInt32() >= 2 && entry.FullName == name && FindSetting(name) is not null)))
                 throw new InvalidDataException("Ungültiger Sicherungseintrag: " + name);
         }
+        return json.RootElement.TryGetProperty("RootIdentities", out var identities) && version.GetInt32() == 3
+            ? identities.Deserialize<Dictionary<long,string>>() ?? throw new InvalidDataException("Ungültige Laufwerksidentitäten.")
+            : new Dictionary<long,string>();
     }
 
     private static SqliteConnection OpenReadOnly(string path)
@@ -1120,3 +1196,4 @@ public sealed class DatabaseMaintenance
         catch (UnauthorizedAccessException) { }
     }
 }
+

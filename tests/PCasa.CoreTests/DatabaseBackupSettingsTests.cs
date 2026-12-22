@@ -38,6 +38,10 @@ internal static class DatabaseBackupSettingsTests
         File.WriteAllText(Path.Combine(profile, "carddav.json"), "{\"ProtectedPassword\":\"never-export\"}");
         File.WriteAllText(Path.Combine(profile, "session.json"), "{}");
 
+        var previews = Directory.CreateDirectory(Path.Combine(data, "thumbnails")).FullName;
+        var browse = Directory.CreateDirectory(Path.Combine(data, "browse-cache")).FullName;
+        File.WriteAllBytes(Path.Combine(previews, "stored.jpg"), new byte[65536]);
+        File.WriteAllBytes(Path.Combine(browse, "stored.pack"), new byte[65536]);
         var archive = Path.Combine(root, "both.zip");
         var both = new DatabaseMaintenance.SettingsSelection(true, true);
         service.Backup(archive, settings: both);
@@ -46,6 +50,9 @@ internal static class DatabaseBackupSettingsTests
             throw new Exception("Backup settings discovery failed.");
         using (var zip = ZipFile.OpenRead(archive))
         {
+            foreach (var entry in zip.Entries.Where(e => e.FullName.StartsWith("thumbnails/") || e.FullName.StartsWith("browse-cache/")))
+                if (entry.CompressedLength != entry.Length)
+                    throw new Exception("Already encoded previews must use ZIP storage without compression.");
             var names = zip.Entries.Select(entry => entry.FullName).ToHashSet();
             if (!names.Contains("settings/program/appearance.json") ||
                 !names.Contains("settings/program/undo-options.json") ||
@@ -55,6 +62,11 @@ internal static class DatabaseBackupSettingsTests
                                   name.Contains("session.json", StringComparison.OrdinalIgnoreCase)))
                 throw new Exception("Backup violated the settings allowlist.");
         }
+        if (DatabaseMaintenance.CompareLocation(true,"volume:A","volume:a") != DatabaseMaintenance.RestoreLocation.Matching ||
+            DatabaseMaintenance.CompareLocation(true,"unc:server1","unc:server2") != DatabaseMaintenance.RestoreLocation.Different ||
+            DatabaseMaintenance.CompareLocation(true,null,"volume:A") != DatabaseMaintenance.RestoreLocation.Unknown ||
+            DatabaseMaintenance.CompareLocation(false,"volume:A","volume:A") != DatabaseMaintenance.RestoreLocation.Missing)
+            throw new Exception("Restore location identity comparison failed.");
         var choices = info.Folders.Select(folder => new DatabaseMaintenance.FolderChoice(
             folder.Id, folder.LocalPath, folder.CanonicalPath, folder.LocalPath, true)).ToArray();
 
@@ -91,7 +103,20 @@ internal static class DatabaseBackupSettingsTests
                 throw new Exception("Restore ignored settings selection or modified an excluded preference.");
         }
 
-        // Catalog-only archives retain format v1 and do not clear any
+        var excluded = Directory.CreateDirectory(Path.Combine(root,"excluded")).FullName;
+        new FolderRepository(database).Add(excluded);
+        var partialArchive = Path.Combine(root,"partial.zip");
+        service.Backup(partialArchive);
+        var partialChoices = service.InspectBackup(partialArchive).Select(f=>new DatabaseMaintenance.FolderChoice(
+            f.Id,f.LocalPath,f.CanonicalPath,f.LocalPath,f.LocalPath==original)).ToArray();
+        restored.Restore(partialArchive,partialChoices);
+        if(restored.ReadSummary().Roots!=1 ||
+            File.Exists(Path.Combine(target,"thumbnails","stored.jpg")) ||
+            File.Exists(Path.Combine(target,"browse-cache","stored.pack")) ||
+            !File.Exists(Path.Combine(previews,"stored.jpg")))
+            throw new Exception("Partial restore retained excluded cache bytes or affected the source.");
+
+        // Catalog-only archives retain no settings and do not clear any
         // destination settings even if requested by a newer client.
         var oldArchive = Path.Combine(root, "settings-False-False.zip");
         restored.Restore(oldArchive, choices, settings: both);
@@ -168,3 +193,4 @@ internal static class DatabaseBackupSettingsTests
         Console.WriteLine("PASS: optional settings round trips, no CardDAV, verified backup cancellation and cleanup.");
     }
 }
+

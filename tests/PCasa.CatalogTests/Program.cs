@@ -411,6 +411,30 @@ internal static class Program
                 cmd.ExecuteNonQuery();
             }
 
+            // Excluded roots must not leave image records or private cached bytes in the restored profile.
+            var excludedThumb = Path.Combine(cacheDir, "excluded.jpg");
+            File.WriteAllBytes(excludedThumb, [9, 8, 7, 6]);
+            using (var connection = catalog.OpenConnection())
+            using (var cmd = connection.CreateCommand())
+            {
+                cmd.CommandText = """
+                    INSERT INTO photo_folders(monitored_folder_id,local_path,canonical_path,display_name,indexed_utc)
+                    VALUES($root,$local,$canonical,'PhotosB','2026-11-04T00:00:00Z');
+                    INSERT INTO images(folder_id,photo_folder_id,local_path,canonical_path,file_name,extension,file_size,
+                        modified_utc_ticks,width,height,thumbnail_path,indexed_utc)
+                    VALUES($root,(SELECT id FROM photo_folders WHERE monitored_folder_id=$root),
+                        $image,$image,'excluded.jpg','.jpg',4,12345,1,1,$thumb,'2026-11-04T00:00:00Z');
+                    INSERT INTO image_tags(image_id,keywords,source_modified_utc_ticks)
+                    SELECT id,'ExcludedTag',12345 FROM images WHERE folder_id=$root;
+                    """;
+                cmd.Parameters.AddWithValue("$root", b.Id);
+                cmd.Parameters.AddWithValue("$local", second);
+                cmd.Parameters.AddWithValue("$canonical", b.CanonicalPath);
+                cmd.Parameters.AddWithValue("$image", Path.Combine(second, "excluded.jpg"));
+                cmd.Parameters.AddWithValue("$thumb", excludedThumb);
+                cmd.ExecuteNonQuery();
+            }
+
             // The previous restore build already stored flattened paths in
             // real user catalogs. Folder previews must recover such paths
             // immediately, without asking the user to restore again.
@@ -505,6 +529,7 @@ internal static class Program
                     !File.Exists(reader.GetString(3)))
                     throw new Exception("Path remap or deferred metadata refresh was incorrect.");
             }
+            if (File.Exists(excludedThumb)) throw new Exception("Excluded root preview was restored.");
             if (!File.ReadAllBytes(restoredThumb)
                     .SequenceEqual(new byte[] { 2, 4, 6 }) ||
                 !File.ReadAllBytes(Path.Combine(packs, "pack.bin"))
