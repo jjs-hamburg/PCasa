@@ -5945,6 +5945,9 @@ internal static class Program
         WriteJpeg(first);
         scanner.Scan(root);
         // Clone the existing catalog row and small file with matching stamps.
+        // File.Copy preserves all source bytes, so the verified seed SHA-256
+        // is valid for each clone. This fixture models fully indexed files;
+        // missing historical fingerprints are covered by the separate repair regression.
         // No hundreds of thumbnail decodes just to construct this fixture.
         using (var connection = db.OpenConnection())
         using (var tx = connection.BeginTransaction())
@@ -5959,9 +5962,9 @@ internal static class Program
                 cmd.CommandText = """
                     INSERT INTO images(folder_id,photo_folder_id,local_path,canonical_path,
                         file_name,extension,file_size,modified_utc_ticks,created_utc_ticks,
-                        width,height,thumbnail_path,indexed_utc)
+                        width,height,thumbnail_path,indexed_utc,content_sha256)
                     SELECT folder_id,photo_folder_id,$path,$canonical,$name,extension,
-                        file_size,$modified,$created,width,height,thumbnail_path,indexed_utc
+                        file_size,$modified,$created,width,height,thumbnail_path,indexed_utc,content_sha256
                     FROM images WHERE local_path=$first;
                     """;
                 cmd.Parameters.AddWithValue("$path", path);
