@@ -1999,7 +1999,8 @@ internal static class TagFlow
                 selected.Clear();
                 selected.Add(gpsA);
                 Click(infoModeButton);
-                Until(window,()=>window.FindName("InfoBatchYear") is TextBox year&&year.IsEnabled,
+                Until(window,()=>window.FindName("InfoBatchDateInput") is TextBox date&&date.IsEnabled&&
+                    window.FindName("InfoBatchTimeInput") is TextBox time&&time.IsEnabled,
                     "Inline info editor did not load selected image.");
                 var infoTabs=(TabControl)window.FindName("InfoBatchTabs")!;
                 if(infoTabs.Items.Count!=2||window.FindName("InfoBatchEditorButton") is not null)
@@ -2013,13 +2014,15 @@ internal static class TagFlow
                 var editorTabs=(TabControl)window.FindName("EditorToolTabs")!;
                 if(!ReferenceEquals(infoTabs.Style,editorTabs.Style))
                     throw new Exception("Info and editor do not use the same section tab style.");
-                var yearField=(TextBox)window.FindName("InfoBatchYear")!;
+                var dateField=(TextBox)window.FindName("InfoBatchDateInput")!;
+                var timeField=(TextBox)window.FindName("InfoBatchTimeInput")!;
                 var infoText=(TextBlock)window.FindName("SidePanelText")!;
                 var dateApply=(Button)window.FindName("InfoBatchDateApply")!;
                 if(dateApply.IsEnabled)throw new Exception("An empty date draft enabled Apply.");
-                yearField.Text="2023";
+                dateField.Text="2023";
+                timeField.Text="14:30";
                 infoTabs.SelectedIndex=1;
-                if(!infoText.Text.Contains("Name:",StringComparison.Ordinal)||yearField.Text!="2023")
+                if(!infoText.Text.Contains("Name:",StringComparison.Ordinal)||dateField.Text!="2023"||timeField.Text!="14:30")
                     throw new Exception("Register switch hid the image information or discarded the date draft.");
                 infoTabs.SelectedIndex=0;
                 var refreshInfo=typeof(MainWindow).GetMethod("UpdateSidebarContentAsync",
@@ -2027,11 +2030,12 @@ internal static class TagFlow
                 var refreshTask=(Task)refreshInfo.Invoke(window,null)!;
                 Until(window,()=>refreshTask.IsCompleted,"Info refresh did not complete.");
                 refreshTask.GetAwaiter().GetResult();
-                if(yearField.Text!="2023")throw new Exception("Info refresh discarded the date draft.");
+                if(dateField.Text!="2023"||timeField.Text!="14:30")throw new Exception("Info refresh discarded the date draft.");
                 Click((Button)window.FindName("InfoBatchReset")!);
-                if(yearField.Text.Length!=0||dateApply.IsEnabled)
+                if(dateField.Text.Length!=0||timeField.Text.Length!=0||dateApply.IsEnabled)
                     throw new Exception("Reset did not clear the inline date draft.");
-                yearField.Text="2024";
+                dateField.Text="2024";
+                timeField.Text="10:20";
                 selected.Clear();
                 selected.Add(gpsA);
                 foreach(var id in selectionBeforeLayout)selected.Add(id);
@@ -2039,7 +2043,7 @@ internal static class TagFlow
                 if(selected.Count==1)selected.Add(gpsB);
                 typeof(MainWindow).GetMethod("InvalidateInfoBatchSelection",
                     System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Instance)!.Invoke(window,null);
-                if(dateApply.IsEnabled||yearField.Text.Length!=0)
+                if(dateApply.IsEnabled||dateField.Text.Length!=0||timeField.Text.Length!=0)
                     throw new Exception("Selection change retained an actionable old preview or draft.");
                 selected.Clear();
                 foreach (var id in selectionBeforeLayout) selected.Add(id);
