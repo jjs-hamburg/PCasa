@@ -1856,18 +1856,26 @@ internal static class Program
                 ?? throw new Exception("Separate red circled clear button is missing.");
             var attributeSelector = window.FindName("GalleryAttributeFilterSelectorButton") as Button
                 ?? throw new Exception("Property filter selection is missing.");
-            // Alpha.145: verify the exact view-only filter layout. Face
-            // review commands now belong to the separate root menu.
+            // Verify the exact view-only filter layout. The duplicate filters
+            // are commands within one non-checkable submenu; all actual filter
+            // commands (including these four) retain checkable leaf states.
             var expectedFilterLayout = new[] { "None", "VideoPhotos", "Video", "|",
                 "Gps", "Tags", "Raw", "RawDeveloped", "RawUndeveloped", "PanoramaSource", "PanoramaResult",
-                "Date", "People", "|",
+                "Duplicates", "Date", "People", "|",
                 "Faces", "|", "ImportError" };
+            static string? FilterLayoutTag(object item) =>
+                item is Separator ? "|" : item is MenuItem menu ? menu.Tag as string : null;
             var actualFilterLayout = attributeSelector.ContextMenu?.Items.Cast<object>()
-                .Select(item => item is Separator ? "|" : item is MenuItem menu ? menu.Tag as string : null)
-                .ToArray() ?? Array.Empty<string?>();
+                .Select(FilterLayoutTag).ToArray() ?? Array.Empty<string?>();
             var filterItems = attributeSelector.ContextMenu?.Items.OfType<MenuItem>().ToArray() ?? Array.Empty<MenuItem>();
+            var duplicatesMenu = filterItems.SingleOrDefault(item => Equals(item.Tag, "Duplicates"));
+            var expectedDuplicateLayout = new[] { "DuplicateFiles", "DuplicatePixels", "|",
+                "DuplicateFilesFolder", "DuplicatePixelsFolder" };
             if (!actualFilterLayout.SequenceEqual(expectedFilterLayout) ||
-                filterItems.Any(item => !item.IsCheckable) ||
+                duplicatesMenu is not { IsCheckable: false, IsChecked: false } ||
+                !duplicatesMenu.Items.Cast<object>().Select(FilterLayoutTag).SequenceEqual(expectedDuplicateLayout) ||
+                duplicatesMenu.Items.OfType<MenuItem>().Any(item => !item.IsCheckable || item.IsChecked || item.HasItems) ||
+                filterItems.Any(item => !ReferenceEquals(item, duplicatesMenu) && (!item.IsCheckable || item.HasItems)) ||
                 filterItems.Single(item => Equals(item.Tag, "Faces")) is not { IsChecked: false, Visibility: Visibility.Visible } ||
                 attributeInvert.IsEnabled || attributeClear.IsEnabled ||
                 attributeLabel.Text != "Filter")

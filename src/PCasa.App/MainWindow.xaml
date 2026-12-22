@@ -775,7 +775,7 @@
                                               IsCheckable="True" Click="GalleryAttributeFilterOption_Click"/>
                                     <MenuItem x:Name="GalleryAttributePanoramaResultMenu" Header="{loc:Tr Key='Panoramen'}" Tag="PanoramaResult"
                                               IsCheckable="True" Click="GalleryAttributeFilterOption_Click"/>
-                                    <MenuItem Header="{loc:Tr Key='Duplikate'}">
+                                    <MenuItem Header="{loc:Tr Key='Duplikate'}" Tag="Duplicates">
                                         <MenuItem x:Name="GalleryAttributeDuplicateFilesMenu" Header="{loc:Tr Key='Identische Dateien – gesamter Katalog'}" Tag="DuplicateFiles" IsCheckable="True" Click="GalleryAttributeFilterOption_Click"/>
                                         <MenuItem x:Name="GalleryAttributeDuplicatePixelsMenu" Header="{loc:Tr Key='Identische Bilder – gesamter Katalog'}" Tag="DuplicatePixels" IsCheckable="True" Click="GalleryAttributeFilterOption_Click"/>
                                         <Separator/>
