@@ -135,8 +135,13 @@ public static class GalleryFolderOrdering
             return false;
         var day = nativeCapture ? new DateTime(stamp).Date
             : new DateTime(stamp, DateTimeKind.Utc).ToLocalTime().Date;
+        // A year-only image belongs to that year, not January 1st.
+        // Match only ranges covering the entire known calendar period.
+        var lastDay = nativeCapture && item.CaptureDatePrecision is 1 or 2
+            ? new PartialPhotoDate(day.Year, item.CaptureDatePrecision == 2 ? day.Month : null, null).LastDay
+            : day;
         return (!from.HasValue || day >= from.Value.Date) &&
-            (!until.HasValue || day <= until.Value.Date);
+            (!until.HasValue || lastDay <= until.Value.Date);
     }
 
     public static IReadOnlyList<BrowseThumbnailIndexEntry> FilterDateRange(

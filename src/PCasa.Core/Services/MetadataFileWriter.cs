@@ -485,7 +485,11 @@ internal static class MetadataFileWriter
                 throw new InvalidDataException("JPEG GPS verification failed.");
         }
         foreach (var (key,value) in dates)
-            if ((next.GetValueOrDefault(key) ?? "") != value)
+            if ((next.GetValueOrDefault(key) ?? "") != value &&
+                !(key.StartsWith("XMP-", StringComparison.Ordinal) &&
+                  PartialPhotoDate.TryParse(value, out var expectedPartial) &&
+                  PartialPhotoDate.TryParse(next.GetValueOrDefault(key), out var actualPartial) &&
+                  expectedPartial == actualPartial))
                 throw new InvalidDataException("Requested JPEG date not confirmed: "+key);
         // Preserve all original EXIF fields except the specific requested
         // change and structural offsets which ExifTool must relocate.

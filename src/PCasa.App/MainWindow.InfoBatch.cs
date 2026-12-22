@@ -92,6 +92,8 @@ public partial class MainWindow
             var fields=text.Trim().Split(separator);
             if(offset==0&&mode==0&&fields.Length==1&&fields[0].Length==4)
             {fields=["","",fields[0]];}
+            else if(offset==0&&mode==0&&fields.Length==2&&fields[1].Length==4)
+            {fields=["",fields[0],fields[1]];}
             if(fields.Length>3)throw new FormatException("Ungültiges Datum oder Uhrzeit.");
             for(int i=0;i<fields.Length;i++)
             {
@@ -132,6 +134,30 @@ public partial class MainWindow
         return shift;
     }
 
+    // A missing native date has no implicit month/day/clock. Store only
+    // contiguous known components in XMP, or a full EXIF date if supplied.
+    internal static string TransformPhotoDate(string? source,int mode,int?[] parts)
+    {
+        if(parts.Length!=6)throw new FormatException("Ungültiges Datum.");
+        if(source is not null&&!PartialPhotoDate.TryParse(source,out _))
+            return TransformInfoDate(ParseBatchDate(source),mode,parts)
+                .ToString("yyyy:MM:dd HH:mm:ss",CultureInfo.InvariantCulture);
+        if(mode!=0)throw new FormatException("Fehlendes Datum.");
+        PartialPhotoDate.TryParse(source,out var previous);
+        int? year=parts[2]??(previous.Year>0?(int?)previous.Year:null);
+        var month=parts[1]??previous.Month;
+        var day=parts[0]??previous.Day;
+        if(year is not int y||y<1900||y>9999||month is <1 or >12||
+            day.HasValue&&(!month.HasValue||day.Value<1||day.Value>DateTime.DaysInMonth(y,month.Value)))
+            throw new FormatException("Ungültiges Datum.");
+        if(parts.Skip(3).All(v=>!v.HasValue))
+            return new PartialPhotoDate(y,month,day).Canonical;
+        if(month is not int m||day is not int d||parts.Skip(3).Any(v=>!v.HasValue))
+            throw new FormatException("Für eine neue Uhrzeit sind vollständiger Tag und vollständige Uhrzeit erforderlich.");
+        return new DateTime(y,m,d,parts[3]!.Value,parts[4]!.Value,parts[5]!.Value)
+            .ToString("yyyy:MM:dd HH:mm:ss",CultureInfo.InvariantCulture);
+    }
+
     private static DateTime LocalStampToUtc(DateTime local)
     {
         var zone=TimeZoneInfo.Local;
@@ -169,7 +195,9 @@ public partial class MainWindow
                     return recognized.Date.ToDateTime(recognized.Time??TimeOnly.FromDateTime(before!.Value));
                 }
                 string? Exif(string? before,bool selected,string? exact)=>!selected?before:
-                    options.Mode==3?exact:Apply(before is null?null:ParseBatchDate(before)).ToString("yyyy:MM:dd HH:mm:ss",CultureInfo.InvariantCulture);
+                    options.Mode==3?exact:options.Mode==2?
+                        Apply(before is null?null:ParseBatchDate(before)).ToString("yyyy:MM:dd HH:mm:ss",CultureInfo.InvariantCulture):
+                        TransformPhotoDate(before,options.Mode,options.Parts);
                 var after=new ExifDateMetadata.Fields(Exif(old.DateTimeOriginal,options.Capture,options.Exact?.DateTimeOriginal),
                     Exif(old.CreateDate,options.Digitalized,options.Exact?.CreateDate),Exif(old.ModifyDate,options.ExifModified,options.Exact?.ModifyDate));
                 var newCreated=options.Created?LocalStampToUtc(Apply(created.ToLocalTime())):created;
@@ -673,19 +701,19 @@ public partial class MainWindow
             return field;
         }
         var dateColumns=Two(partsPanel);
-        var dateInput=Clearable(dateColumns.Left,"Datum (TT.MM.JJJJ)",help:"Teilwerte: 2024, .11. oder 24.11.; Verschiebung: +1..");
+        var dateInput=Clearable(dateColumns.Left,"Datum (auch nur Jahr)",help:"Teilwerte: 1977, 05.1977 oder 15.05.1977; Verschiebung: +1..");
         var timeInput=Clearable(dateColumns.Right,"Uhrzeit (HH:MM:SS)",help:"Teilwerte: 14:30 oder :30:; Verschiebung: -2:10");
         Register(dateInput,"InfoBatchDateInput");Register(timeInput,"InfoBatchTimeInput");
         var parts=new[]{dateInput,timeInput};
         var calendar=new DatePicker{Margin=new Thickness(0,2,0,3)};dates.Children.Add(calendar);
-        var hint=Line(dates,"Leere Felder bleiben unverändert.");
+        var hint=Line(dates,"Leere Felder bleiben unverändert. Fehlt das Aufnahmedatum, wird nur die bekannte Genauigkeit gespeichert.");
         var exactPanel=new StackPanel{Visibility=Visibility.Collapsed};dates.Children.Add(exactPanel);
         var exactOriginal=Clearable(exactPanel,"Aufnahmedatum");
         var exactCreated=Clearable(exactPanel,"Digitalisierungsdatum");
         var exactModified=Clearable(exactPanel,"EXIF-Änderungsdatum");
         Register(exactOriginal,"InfoBatchExactOriginal");
         foreach(var field in new[]{exactOriginal,exactCreated,exactModified})
-            field.SetBinding(FrameworkElement.ToolTipProperty,UiLanguage.BindingFor("Datum und Uhrzeit: TT.MM.JJJJ HH:MM:SS"));
+            field.SetBinding(FrameworkElement.ToolTipProperty,UiLanguage.BindingFor("Datum: JJJJ, MM.JJJJ oder TT.MM.JJJJ; Uhrzeit optional."));
         var clipboard=new UniformGrid{Columns=2};dates.Children.Add(clipboard);
         var paste=ButtonFor("Datum/Uhrzeit einfügen",clipboard);
         clipboard.Columns=1;
@@ -812,7 +840,7 @@ public partial class MainWindow
                 source.Row.Visibility=exact?Visibility.Collapsed:Visibility.Visible;
             hint.SetBinding(TextBlock.TextProperty,UiLanguage.BindingFor(exact?"Nur ausgewählte EXIF-Felder werden ersetzt. Leere ausgewählte Felder werden gelöscht.":
                 mode.SelectedIndex==1?"Verschiebungen mit Vorzeichen eingeben.":mode.SelectedIndex==2?
-                "Enthält der Dateiname keine Uhrzeit, bleibt sie erhalten.":"Leere Felder bleiben unverändert."));
+                "Enthält der Dateiname keine Uhrzeit, bleibt sie erhalten.":"Leere Felder bleiben unverändert. Fehlt das Aufnahmedatum, wird nur die bekannte Genauigkeit gespeichert."));
         }
         void ExactValues(ExifDateMetadata.Fields values)
         {
@@ -994,31 +1022,40 @@ public partial class MainWindow
             {
                 var source=sources[i];var values=rows.Select(r=>SourceValue(r,i)).Distinct().Take(2).ToArray();
                 var value=values.Length==1?values[0]:null;
-                source.Value.Text=values.Length>1?UiLanguage.T("Unterschiedlich"):value?.ToString("dd.MM.yyyy HH:mm:ss",CultureInfo.InvariantCulture)??"–";
-                source.Copy.IsEnabled=ready&&value.HasValue;
+                source.Value.Text=values.Length>1?UiLanguage.T("Unterschiedlich"):value is null?"–":ExifDateMetadata.DisplayDate(value,UiLanguage.Current.Code);
+                source.Copy.IsEnabled=ready&&value is not null;
             }
             videoFromName.Visibility=ready&&rows.Length>0&&rows.All(r=>FilenameCaptureDateWriter.IsMp4(r.Path))?
                 Visibility.Visible:Visibility.Collapsed;
         }
-        static DateTime? ReadDate(string? value)
+        static string? ReadDate(string? value)
         {
             if(string.IsNullOrEmpty(value))return null;
-            try{return ParseBatchDate(value);}catch(FormatException){return null;}
+            try{return ExifDateMetadata.ParseEditableDate(value);}catch(FormatException){return null;}
         }
-        static DateTime? SourceValue(InfoBatchRow row,int index)=>index switch
+        static string? SourceValue(InfoBatchRow row,int index)=>index switch
         {
             0=>ReadDate(FilenameCaptureDateWriter.IsMp4(row.Path)?row.Capture:row.Dates.DateTimeOriginal),
             1=>ReadDate(row.Dates.CreateDate),2=>ReadDate(row.Dates.ModifyDate),
-            3=>row.CreatedUtc?.ToLocalTime(),4=>row.WriteUtc.ToLocalTime(),_=>null
+            3=>row.CreatedUtc?.ToLocalTime().ToString("yyyy:MM:dd HH:mm:ss",CultureInfo.InvariantCulture),
+            4=>row.WriteUtc.ToLocalTime().ToString("yyyy:MM:dd HH:mm:ss",CultureInfo.InvariantCulture),_=>null
         };
-        void FillDate(DateTime value)
+        void FillDate(string value)
         {
             updating=true;
             try
             {
                 mode.SelectedIndex=0;ShowDateMode();calendar.SelectedDate=null;
-                dateInput.Text=value.ToString("dd.MM.yyyy",CultureInfo.InvariantCulture);
-                timeInput.Text=value.ToString("HH:mm:ss",CultureInfo.InvariantCulture);
+                if(PartialPhotoDate.TryParse(value,out var partial))
+                {
+                    dateInput.Text=partial.Display;timeInput.Clear();
+                }
+                else
+                {
+                    var date=ParseBatchDate(value);
+                    dateInput.Text=date.ToString("dd.MM.yyyy",CultureInfo.InvariantCulture);
+                    timeInput.Text=date.ToString("HH:mm:ss",CultureInfo.InvariantCulture);
+                }
             }
             finally{updating=false;}
             Schedule();
@@ -1029,16 +1066,16 @@ public partial class MainWindow
             sources[i].Copy.Click+=(_,_)=>{
                 if(!ready||!InfoSelectionMatches(_infoSidebarIds))return;
                 var values=rows.Select(r=>SourceValue(r,index)).Distinct().Take(2).ToArray();
-                if(values.Length!=1||values[0] is not DateTime value)return;
+                if(values.Length!=1||values[0] is not string value)return;
                 FillDate(value);
-                try{Clipboard.SetText(value.ToString("dd.MM.yyyy HH:mm:ss",CultureInfo.InvariantCulture));}
+                try{Clipboard.SetText(ExifDateMetadata.DisplayDate(value,UiLanguage.Current.Code));}
                 catch(System.Runtime.InteropServices.ExternalException ex){PCasaDiagnostics.Write("ImageInfo.Date.Copy",ex);}
             };
         }
         bool PasteTimestamp(string text)
         {
             if(string.IsNullOrWhiteSpace(text))return false;
-            try{FillDate(ParseBatchDate(text));return true;}catch(FormatException){return false;}
+            try{var value=ExifDateMetadata.ParseEditableDate(text);if(value is null)return false;FillDate(value);return true;}catch(FormatException){return false;}
         }
         foreach(var part in parts)
             System.Windows.DataObject.AddPastingHandler(part,(_,e)=>{

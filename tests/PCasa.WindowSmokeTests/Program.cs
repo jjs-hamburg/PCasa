@@ -171,9 +171,19 @@ internal static class Program
         int?[] Parse(string date,string time,int mode)=>
             (int?[])parser.Invoke(null,new object[]{date,time,mode})!;
         if(!Parse("2024","",0).SequenceEqual(new int?[]{null,null,2024,null,null,null})||
+           !Parse("05.1977","",0).SequenceEqual(new int?[]{null,5,1977,null,null,null})||
            !Parse("24.11.","14:30",0).SequenceEqual(new int?[]{24,11,null,14,30,null})||
            !Parse("+1..","-2:10",1).SequenceEqual(new int?[]{1,null,null,-2,10,null}))
             throw new Exception("Partial date/time input lost or invented components.");
+        var photoTransform=typeof(MainWindow).GetMethod("TransformPhotoDate",
+            System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Static)!;
+        string Photo(string? before,string date,string time="")=>
+            (string)photoTransform.Invoke(null,new object?[]{before,0,Parse(date,time,0)})!;
+        if(Photo(null,"1977")!="1977"||Photo(null,"05.1977")!="1977:05"||
+           Photo(null,"15.05.1977")!="1977:05:15"||
+           Photo("1977","05.1977")!="1977:05"||
+           Photo("2020:05:14 17:26:38","1977")!="1977:05:14 17:26:38")
+            throw new Exception("Capture date precision was lost or invented.");
         var casing=typeof(MainWindow).GetMethod("ApplyInfoNameCase",
             System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Static)!;
         string Case(string name,int mode)=>(string)casing.Invoke(null,new object[]{name,mode})!;

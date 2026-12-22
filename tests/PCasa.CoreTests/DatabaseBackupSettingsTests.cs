@@ -12,6 +12,12 @@ internal static class DatabaseBackupSettingsTests
         public void Report(DatabaseBackupProgress value) => report(value);
     }
 
+    private sealed class RestoreProgress(Action<DatabaseMaintenanceOperationProgress> report)
+        : IProgress<DatabaseMaintenanceOperationProgress>
+    {
+        public void Report(DatabaseMaintenanceOperationProgress value) => report(value);
+    }
+
     public static async Task Run(string parent)
     {
         var root = Path.Combine(parent, "backup-settings-regression");
@@ -146,6 +152,44 @@ internal static class DatabaseBackupSettingsTests
             File.ReadAllText(Path.Combine(targetProfile, "carddav.json")) != localValue)
             throw new Exception("Invalid settings changed the destination.");
         restored.Restore(malformed, choices, settings: new(false, true));
+
+        // A registered child root is a valid independent scope. Backup and
+        // restore must support the same hierarchy; newly colliding targets
+        // must fail before extracting the large preview entries.
+        var nested = Directory.CreateDirectory(Path.Combine(original, "AI")).FullName;
+        new FolderRepository(database).Add(nested);
+        var nestedArchive = Path.Combine(root, "nested.zip");
+        service.Backup(nestedArchive);
+        var nestedFolders = service.InspectBackup(nestedArchive);
+        if (nestedFolders.Count != 3)
+            throw new Exception("Nested backup lost registered roots.");
+        var nestedChoices = nestedFolders.Select(f => new DatabaseMaintenance.FolderChoice(
+            f.Id, f.LocalPath, f.CanonicalPath, f.LocalPath, true)).ToArray();
+        DatabaseMaintenance.ValidateRestoreChoices(nestedFolders, nestedChoices);
+        restored.Restore(nestedArchive, nestedChoices);
+        if (restored.ReadSummary().Roots != 3)
+            throw new Exception("Restore discarded a valid nested scan owner.");
+        var movedRoot = Directory.CreateDirectory(Path.Combine(root, "remapped")).FullName;
+        var movedChild = Directory.CreateDirectory(Path.Combine(movedRoot, "AI")).FullName;
+        var remappedHierarchy = nestedChoices.Select(c => c with {
+            TargetPath = c.OriginalPath == original ? movedRoot :
+                c.OriginalPath == nested ? movedChild : c.TargetPath }).ToArray();
+        restored.Restore(nestedArchive, remappedHierarchy);
+        if (restored.ReadSummary().Roots != 3)
+            throw new Exception("Consistent remapped hierarchy was rejected.");
+        var conflict = remappedHierarchy.Select(c => c.OriginalPath == excluded
+            ? c with { TargetPath = movedChild } : c).ToArray();
+        var phases = new List<string>();
+        try
+        {
+            restored.Restore(nestedArchive, conflict,
+                new RestoreProgress(value => phases.Add(value.Phase)));
+            throw new Exception("New collision was accepted.");
+        }
+        catch (InvalidDataException) { }
+        if (phases.Contains("Datenbank und Vorschaudaten entpacken") ||
+            restored.ReadSummary().Roots != 3)
+            throw new Exception("Invalid restore extracted previews or modified the destination.");
 
         var oldBytes = File.ReadAllBytes(archive);
         await using var scheduler = new PCasaScheduler();

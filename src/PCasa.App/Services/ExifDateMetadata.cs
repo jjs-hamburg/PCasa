@@ -24,8 +24,11 @@ public static class ExifDateMetadata
     public static Fields FieldsFromJson(string json)
     {
         var tags = ParseJson(json);
-        return new Fields(tags["EXIF:DateTimeOriginal"],
-            tags["EXIF:CreateDate"], tags["EXIF:ModifyDate"]);
+        string? Read(string exif, string xmp) => tags[exif] ??
+            (PartialPhotoDate.TryParse(tags[xmp], out var partial) ? partial.Canonical : null);
+        return new Fields(Read("EXIF:DateTimeOriginal", "XMP-exif:DateTimeOriginal"),
+            Read("EXIF:CreateDate", "XMP-exif:DateTimeDigitized"),
+            Read("EXIF:ModifyDate", "XMP-xmp:ModifyDate"));
     }
 
     public static Fields ReadFields(string file,
@@ -38,6 +41,7 @@ public static class ExifDateMetadata
     public static string? ParseEditableDate(string? value)
     {
         if (string.IsNullOrWhiteSpace(value)) return null;
+        if (PartialPhotoDate.TryParse(value, out var partial)) return partial.Canonical;
         var formats = new[]
         {
             "dd.MM.yyyy HH:mm:ss", "dd.MM.yyyy H:mm:ss",
@@ -56,6 +60,7 @@ public static class ExifDateMetadata
     public static string DisplayDate(string? date,string language)
     {
         if (string.IsNullOrWhiteSpace(date)) return "";
+        if (PartialPhotoDate.TryParse(date, out var partial)) return partial.Display;
         try
         {
             var normalized = ParseEditableDate(date);
@@ -153,12 +158,25 @@ public static class ExifDateMetadata
         using var writerLease = MetadataWriteScope.RentWriter();
         var writer = writerLease.Value;
         writer.CaptureMetadataHash=captureHash;
-        writer.WriteExactExifDates(path, new Dictionary<string, string?>
+        var changes = new Dictionary<string, string?>();
+        void Add(string exif, string xmp, string? before, string? after)
+        {
+            if (string.Equals(before, after, StringComparison.Ordinal)) return;
+            if (PartialPhotoDate.TryParse(after, out var partial))
             {
-                ["EXIF:DateTimeOriginal"] = normalized.DateTimeOriginal,
-                ["EXIF:CreateDate"] = normalized.CreateDate,
-                ["EXIF:ModifyDate"] = normalized.ModifyDate
-            }, token);
+                changes[exif] = null;
+                changes[xmp] = partial.Canonical;
+            }
+            else
+            {
+                changes[exif] = after;
+                if (PartialPhotoDate.TryParse(before, out _)) changes[xmp] = null;
+            }
+        }
+        Add("EXIF:DateTimeOriginal", "XMP-exif:DateTimeOriginal", initial.DateTimeOriginal, normalized.DateTimeOriginal);
+        Add("EXIF:CreateDate", "XMP-exif:DateTimeDigitized", initial.CreateDate, normalized.CreateDate);
+        Add("EXIF:ModifyDate", "XMP-xmp:ModifyDate", initial.ModifyDate, normalized.ModifyDate);
+        writer.WriteExactExifDates(path, changes, token);
         var verified = writer.LastVerifiedExif is { } confirmed
             ? FieldsFromJson(confirmed.Json) : ReadFields(path, CancellationToken.None);
         if (verified != normalized)
@@ -233,6 +251,9 @@ public static class ExifDateMetadata
             return true;
         if (original is null || candidate is null)
             return false;
+        if (tag.StartsWith("XMP-", StringComparison.Ordinal) &&
+            PartialPhotoDate.TryParse(original, out var a) && PartialPhotoDate.TryParse(candidate, out var b))
+            return a == b;
         return TryNormalizeProtectedDate(tag, original, out var left) &&
             TryNormalizeProtectedDate(tag, candidate, out var right) &&
             string.Equals(left, right, StringComparison.Ordinal);

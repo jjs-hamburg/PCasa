@@ -247,6 +247,7 @@ internal static class Program
         Run("Unicode JPEG keyword leaves pixels untouched", JpegUnicodeTagPreservesPixels, failures);
         Run("EXIF fields survive tag write and removal", JpegExifFieldsSurviveTags, failures);
         Run("Filename capture date changes only native metadata and retains the catalog thumbnail", CaptureDateFromFilenameRoundTrip, failures);
+        Run("Partial capture dates round trip through XMP without inventing timestamps", PartialCaptureDates, failures);
         Run("Structural ExifTool errors are not transient failures", () =>
         {
             if (!ExifToolKeywordWriter.IsStructuralFailure("Error: Truncated ExifIFD directory - file.jpg") ||
@@ -10358,6 +10359,35 @@ internal static class Program
             if (!shaBefore.SequenceEqual(SHA256.HashData(File.ReadAllBytes(path))))
                 throw new Exception("Viewing a JPEG unexpectedly changed source bytes.");
         }
+    }
+
+    private static void PartialCaptureDates()
+    {
+        using var sandbox = new Sandbox();
+        var path = Path.Combine(sandbox.Images, "historical.jpg");
+        WriteJpeg(path);
+        RunExifTool("-overwrite_original", "-EXIF:DateTimeOriginal=",
+            "-EXIF:CreateDate=2020:03:04 05:06:07", "-EXIF:Artist=Photographer", path);
+        var pixels = PixelHash(path);
+        var old = ExifDateMetadata.ReadFields(path);
+        foreach (var date in new[] { "1977", "1977:05", "1977:05:15", "1977:05:15 12:34:56" })
+        {
+            ExifDateMetadata.SaveExplicit(path, old with { DateTimeOriginal = date });
+            using var reader = new ImageExifReader();
+            if (ExifDateMetadata.ReadFields(path) != (old with { DateTimeOriginal = date }) ||
+                reader.Read(path).DateTimeOriginal != date || !pixels.SequenceEqual(PixelHash(path)))
+                throw new Exception("Partial date failed actual native metadata round trip: " + date);
+            if (date.Length < 19 && !string.IsNullOrWhiteSpace(RunExifTool("-s3", "-EXIF:DateTimeOriginal", path)))
+                throw new Exception("Partial date falsely stored a complete EXIF timestamp.");
+        }
+        if (PathClassifier.CombineMappedPath(@"\\192.168.1.2\photos\", "") != @"\\192.168.1.2\photos" ||
+            PathClassifier.CombineMappedPath(@"\\192.168.1.2\photos", @"AI\2020") != @"\\192.168.1.2\photos\AI\2020")
+            throw new Exception("Mapped drive root fallback lost its UNC path.");
+        var year = new BrowseThumbnailIndexEntry(1,1,384,"",0,0,1,1,
+            TakenUtcTicks: new DateTime(1977,1,1).Ticks, CaptureDatePrecision:1);
+        if (!GalleryFolderOrdering.MatchesCaptureDate(year,new DateTime(1977,1,1),new DateTime(1977,12,31)) ||
+            GalleryFolderOrdering.MatchesCaptureDate(year,new DateTime(1977,1,1),new DateTime(1977,1,1)))
+            throw new Exception("A year-only capture date matched an invented day.");
     }
 
     private static void CaptureDateFromFilenameRoundTrip()

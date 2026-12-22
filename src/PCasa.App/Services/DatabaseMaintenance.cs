@@ -47,7 +47,16 @@ public sealed class DatabaseMaintenance
         if (!Directory.Exists(path)) return null;
         try
         {
-            var classification = PathClassifier.Classify(path);
+            return ReadLocationIdentity(path, PathClassifier.Classify(path));
+        }
+        catch (Exception ex) when (ex is IOException or ArgumentException or UnauthorizedAccessException)
+        { return null; }
+    }
+
+    private static string? ReadLocationIdentity(string path, PathClassification classification)
+    {
+        try
+        {
             if (classification.IsNetwork)
                 return classification.CanonicalPath.StartsWith(@"\\", StringComparison.Ordinal)
                     ? "unc:" + classification.CanonicalPath.TrimEnd('\\') : null;
@@ -535,17 +544,27 @@ public sealed class DatabaseMaintenance
             using (var zip = ZipFile.OpenRead(archivePath))
             {
                 VerifyArchive(zip);
+                // Validate the selected mapping against the archived catalog
+                // BEFORE extracting potentially millions of preview files.
+                var catalogPath = Path.Combine(work, CatalogName);
+                ExtractVerifiedEntry(zip.GetEntry(CatalogName)!, catalogPath);
+                progress?.Report(new("Wiederhergestellte Datenbank prüfen"));
+                using (var check = OpenReadOnly(catalogPath))
+                {
+                    VerifyIntegrity(check);
+                    ValidateRestoreChoices(ReadRestoreFolders(check), choices);
+                }
                 var totalFiles = zip.Entries.Count(entry =>
                     entry.FullName != ArchiveManifest &&
                     !entry.FullName.EndsWith("/", StringComparison.Ordinal));
-                var processedFiles = 0;
+                var processedFiles = 1;
                 long lastProgressTick = 0;
                 progress?.Report(new("Datenbank und Vorschaudaten entpacken",
-                    null, processedFiles, totalFiles));
+                    CatalogName, processedFiles, totalFiles));
                 foreach (var entry in zip.Entries.OrderBy(entry => entry.FullName == CatalogName ? 0 : 1))
                 {
                     var name = entry.FullName.Replace('\\', '/');
-                    if (name == ArchiveManifest || name.EndsWith("/", StringComparison.Ordinal))
+                    if (name == CatalogName || name == ArchiveManifest || name.EndsWith("/", StringComparison.Ordinal))
                         continue;
                     var setting = FindSetting(name);
                     var preview = name.StartsWith("thumbnails/", StringComparison.Ordinal) ||
@@ -589,9 +608,7 @@ public sealed class DatabaseMaintenance
                     }
                 }
             }
-            progress?.Report(new("Wiederhergestellte Datenbank prüfen"));
             var restored = Path.Combine(work, CatalogName);
-            using (var check = OpenReadOnly(restored)) VerifyIntegrity(check);
             var db = new LocalDatabase(restored);
             db.Initialize(); // additive migrations on the staged DB, not the live catalog
             if (previewsDamaged)
@@ -684,15 +701,8 @@ public sealed class DatabaseMaintenance
         finally { DeleteWorkDir(work); }
     }
 
-    private void PrepareRestoredDatabase(string path, IReadOnlyList<FolderChoice> choices,
-        bool rebuildPreviews, string cacheDestination)
+    private static List<FolderInfo> ReadRestoreFolders(SqliteConnection connection)
     {
-        using var connection = new SqliteConnection(
-            new SqliteConnectionStringBuilder {
-                DataSource = path, Mode = SqliteOpenMode.ReadWrite
-            }.ToString());
-        connection.Open();
-        Sql(connection, "PRAGMA foreign_keys=ON;");
         var original = new List<FolderInfo>();
         using (var cmd = connection.CreateCommand())
         {
@@ -703,6 +713,18 @@ public sealed class DatabaseMaintenance
                 original.Add(new FolderInfo(reader.GetInt64(0), reader.GetString(1),
                     reader.GetString(2)));
         }
+        return original;
+    }
+
+    public static void ValidateRestoreChoices(IReadOnlyList<FolderInfo> original,
+        IReadOnlyList<FolderChoice> choices)
+        => _ = BuildRestoreMappings(original, choices);
+
+    private static Mapping[] BuildRestoreMappings(IReadOnlyList<FolderInfo> original,
+        IReadOnlyList<FolderChoice> choices)
+    {
+        if (choices.Select(c => c.Id).Distinct().Count() != choices.Count)
+            throw new InvalidDataException("Die Verzeichnisliste gehört nicht zu dieser Sicherung.");
         var requested = choices.ToDictionary(c => c.Id);
         if (requested.Count != choices.Count || requested.Count != original.Count ||
             original.Any(root => !requested.TryGetValue(root.Id, out var c) ||
@@ -716,13 +738,15 @@ public sealed class DatabaseMaintenance
             .Select(f =>
             {
                 var choice = requested[f.Id];
+                if (!Path.IsPathFullyQualified(choice.TargetPath))
+                    throw new InvalidDataException("Ungültiger Zielpfad: " + choice.TargetPath);
                 var target = Path.TrimEndingDirectorySeparator(Path.GetFullPath(choice.TargetPath));
-                if (!Path.IsPathFullyQualified(target))
-                    throw new InvalidDataException("Ungültiger Zielpfad: " + target);
-                if (choice.TargetIdentity is not null &&
-                    !string.Equals(choice.TargetIdentity, ReadLocationIdentity(target), StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidDataException("Das Zielverzeichnis hat sich seit der Auswahl geändert: " + target);
+                if (!Directory.Exists(target))
+                    throw new InvalidDataException("Ein ausgewähltes Zielverzeichnis ist nicht verfügbar.");
                 var classification = PathClassifier.Classify(target);
+                if (choice.TargetIdentity is not null &&
+                    !string.Equals(choice.TargetIdentity, ReadLocationIdentity(target, classification), StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("Das Zielverzeichnis hat sich seit der Auswahl geändert: " + target);
                 var canonical = classification.CanonicalPath;
                 var network = classification.IsNetwork;
                 return new Mapping(f.Id, f.LocalPath, f.CanonicalPath,
@@ -733,13 +757,49 @@ public sealed class DatabaseMaintenance
                 "Mindestens ein Verzeichnis muss übernommen werden.");
         for (var i = 0; i < included.Length; i++)
             for (var j = i + 1; j < included.Length; j++)
-                if (PathIsUnder(included[i].TargetLocal, included[j].TargetLocal) ||
-                    PathIsUnder(included[j].TargetLocal, included[i].TargetLocal) ||
-                    PathIsUnder(included[i].TargetCanonical, included[j].TargetCanonical) ||
-                    PathIsUnder(included[j].TargetCanonical, included[i].TargetCanonical))
+            {
+                var a = included[i];
+                var b = included[j];
+                if (ConflictingTargets(a, b, false) || ConflictingTargets(b, a, false) ||
+                    ConflictingTargets(a, b, true) || ConflictingTargets(b, a, true))
                     throw new InvalidDataException(
                         "Zielverzeichnisse dürfen sich nicht überlappen: " +
-                        included[i].TargetLocal + " / " + included[j].TargetLocal);
+                        a.TargetLocal + " / " + b.TargetLocal);
+            }
+        return included;
+    }
+
+    // Existing nested roots are legitimate independent scan owners. A
+    // target overlap is safe only when it preserves the same relative
+    // hierarchy, including the relative child folder name.
+    private static bool ConflictingTargets(Mapping parent, Mapping child, bool canonical)
+    {
+        var targetParent = canonical ? parent.TargetCanonical : parent.TargetLocal;
+        var targetChild = canonical ? child.TargetCanonical : child.TargetLocal;
+        if (!PathIsUnder(targetChild, targetParent)) return false;
+        static string Relative(string path, string root) =>
+            path[root.TrimEnd('\\', '/').Length..].TrimStart('\\', '/').Replace('/', '\\');
+        var targetSuffix = Relative(targetChild, targetParent);
+        if (targetSuffix.Length == 0) return true;
+        return !(
+            PathIsUnder(child.OldLocal, parent.OldLocal) &&
+            string.Equals(Relative(child.OldLocal, parent.OldLocal), targetSuffix, StringComparison.OrdinalIgnoreCase) ||
+            PathIsUnder(child.OldCanonical, parent.OldCanonical) &&
+            string.Equals(Relative(child.OldCanonical, parent.OldCanonical), targetSuffix, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private void PrepareRestoredDatabase(string path, IReadOnlyList<FolderChoice> choices,
+        bool rebuildPreviews, string cacheDestination)
+    {
+        using var connection = new SqliteConnection(
+            new SqliteConnectionStringBuilder {
+                DataSource = path, Mode = SqliteOpenMode.ReadWrite
+            }.ToString());
+        connection.Open();
+        Sql(connection, "PRAGMA foreign_keys=ON;");
+        var original = ReadRestoreFolders(connection);
+        var included = BuildRestoreMappings(original, choices);
+        var requested = choices.ToDictionary(c => c.Id);
 
         using var tx = connection.BeginTransaction();
         // Mark ONLY images with unresolved original-file edits stale before

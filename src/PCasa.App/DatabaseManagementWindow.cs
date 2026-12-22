@@ -406,17 +406,13 @@ public sealed class DatabaseRestoreFoldersWindow : Window
             IsDefault = true };
         accept.Click += (_, _) =>
         {
-            if (_entries.Count > 0 && !Selections.Any(x => x.Include))
+            try
             {
-                PcasaDialog.Show(this,
-                    UiLanguage.T("Bitte mindestens ein Verzeichnis auswählen."),
-                    "PCasa", MessageBoxButton.OK, MessageBoxImage.Information);
-                return;
+                DatabaseMaintenance.ValidateRestoreChoices(folders, Selections);
             }
-            if (_entries.Any(e => e.Include && !Directory.Exists(e.Target)))
+            catch (Exception ex) when (ex is InvalidDataException or IOException or ArgumentException or UnauthorizedAccessException)
             {
-                PcasaDialog.Show(this, UiLanguage.T("Ein ausgewähltes Zielverzeichnis ist nicht verfügbar."), "PCasa",
-                    MessageBoxButton.OK, MessageBoxImage.Warning);
+                PcasaDialog.Show(this, ex.Message, "PCasa", MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
             }
             DialogResult = true;

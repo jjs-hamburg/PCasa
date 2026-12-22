@@ -393,8 +393,11 @@ public sealed class BrowseCacheRepository
             if((result.Count&255)==0)checkCurrent();
             var flags=reader.GetInt32(5);
             var captureDate=!reader.IsDBNull(9);
+            var capturePrecision=0;
             long? captureTicks=!reader.IsDBNull(12)?reader.GetInt64(12):
                 captureDate?GalleryFolderOrdering.ParseCaptureDateTicks(reader.GetString(9)):null;
+            if(captureTicks is null&&captureDate&&PartialPhotoDate.TryParse(reader.GetString(9),out var partial))
+            {captureTicks=partial.FirstDay.Ticks;capturePrecision=partial.Precision;}
             var packedRevision=reader.GetInt64(13);
             result.Add(new BrowseThumbnailIndexEntry(
                 reader.GetInt64(0),reader.GetInt64(1),tier,"",0,0,
@@ -406,7 +409,8 @@ public sealed class BrowseCacheRepository
                 HasImportError:(flags&8)!=0,
                 HasInvalidCaptureDate:captureDate&&captureTicks is null,
                 DeferredLocationSnapshot:packedRevision!=0?packedRevision:locationSnapshot,
-                IsRawDeveloped:(flags&16)!=0, IsPanoramaSource:(flags&32)!=0, IsPanoramaResult:(flags&64)!=0));
+                IsRawDeveloped:(flags&16)!=0, IsPanoramaSource:(flags&32)!=0, IsPanoramaResult:(flags&64)!=0,
+                CaptureDatePrecision:capturePrecision));
         }
         checkCurrent();
         return result;
@@ -422,8 +426,11 @@ public sealed class BrowseCacheRepository
             // allocating and sorting every remaining catalog row.
             if ((result.Count & 255) == 0) CheckCurrent();
             var hasCaptureDate = !reader.IsDBNull(15);
+            var capturePrecision=0;
             long? captureTicks = hasCaptureDate
                 ? GalleryFolderOrdering.ParseCaptureDateTicks(reader.GetString(15)) : null;
+            if(captureTicks is null&&hasCaptureDate&&PartialPhotoDate.TryParse(reader.GetString(15),out var partial))
+            {captureTicks=partial.FirstDay.Ticks;capturePrecision=partial.Precision;}
             result.Add(new BrowseThumbnailIndexEntry(
                 reader.GetInt64(0),
                 reader.GetInt64(1),
@@ -449,7 +456,8 @@ public sealed class BrowseCacheRepository
                 DeferredLocationSnapshot:locationSnapshot,
                 IsRawDeveloped:(reader.GetInt32(20)&16)!=0,
                 IsPanoramaSource:(reader.GetInt32(20)&32)!=0,
-                IsPanoramaResult:(reader.GetInt32(20)&64)!=0));
+                IsPanoramaResult:(reader.GetInt32(20)&64)!=0,
+                CaptureDatePrecision:capturePrecision));
         }
 
         CheckCurrent();

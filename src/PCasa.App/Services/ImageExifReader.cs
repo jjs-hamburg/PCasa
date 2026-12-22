@@ -213,6 +213,8 @@ public sealed class ImageExifReader : IImportExifReader
                 !string.IsNullOrWhiteSpace(AsText(explicitCapture)))
                 capture = AsText(explicitCapture);
         }
+        if (PartialPhotoDate.TryParse(capture, out var partial))
+            capture = partial.Canonical;
         return new ImageExifData(obj.GetRawText(), TextTag(obj, "Make"),
             TextTag(obj, "Model"), capture, latitude, longitude,
             NumericTag(obj, "GPSAltitude"));

@@ -36,12 +36,23 @@ public static class PathClassifier
         }
 
         var drive = new DriveInfo(root);
-        if (drive.DriveType != DriveType.Network)
-        {
+        var type = drive.DriveType;
+        if (type != DriveType.Network && type != DriveType.Unknown && type != DriveType.NoRootDirectory)
             return new PathClassification(normalizedInput, normalizedInput, false);
-        }
 
-        var unc = TryGetUniversalName(normalizedInput);
+        // WNetGetUniversalName can fail for a mapped drive root even when
+        // the connection itself is available. Resolve its drive mapping
+        // independently, then append only the relative path.
+        var unc = type == DriveType.Network ? TryGetUniversalName(normalizedInput) : null;
+        if (unc is not null && !unc.StartsWith(@"\\", StringComparison.Ordinal)) unc = null;
+        if (unc is null && root.Length >= 2 && root[1] == ':')
+        {
+            var remote = TryGetConnection(root[..2]);
+            if (remote is not null)
+                unc = CombineMappedPath(remote, normalizedInput[root.Length..]);
+        }
+        if (unc is null && type != DriveType.Network)
+            return new PathClassification(normalizedInput, normalizedInput, false);
         return new PathClassification(
             normalizedInput,
             unc is null ? normalizedInput : NormalizeUncPath(unc),
@@ -90,6 +101,31 @@ public static class PathClassifier
             Marshal.FreeHGlobal(buffer);
         }
     }
+
+    internal static string CombineMappedPath(string remote, string relative)
+    {
+        var prefix = NormalizeUncPath(remote);
+        var tail = relative.Replace('/', '\\').TrimStart('\\');
+        return tail.Length == 0 ? prefix : prefix + "\\" + tail;
+    }
+
+    private static string? TryGetConnection(string drive)
+    {
+        var size = 1024;
+        var buffer = new System.Text.StringBuilder(size);
+        var result = WNetGetConnection(drive, buffer, ref size);
+        if (result == ErrorMoreData && size > 0)
+        {
+            buffer = new System.Text.StringBuilder(size);
+            result = WNetGetConnection(drive, buffer, ref size);
+        }
+        var remote = buffer.ToString();
+        return result == 0 && remote.StartsWith(@"\\", StringComparison.Ordinal) ? remote : null;
+    }
+
+    [DllImport("mpr.dll", CharSet = CharSet.Unicode)]
+    private static extern int WNetGetConnection(string localName,
+        System.Text.StringBuilder remoteName, ref int length);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct UniversalNameInfo
