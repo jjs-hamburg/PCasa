@@ -168,7 +168,7 @@ internal static class PersonRegisterFlow
             }
         }
         VerifyNamePicker(main,db);
-        TestGedcomRefresh(root);
+        TestGedcomRefresh(root,db,known);
         VerifyGedcomGeometry();
         VerifyGedcomTypography();
         VerifyNameConflictChoice(details);
@@ -459,7 +459,7 @@ internal static class PersonRegisterFlow
             throw new Exception("GEDCOM selection must preserve card and shadow.");
     }
 
-    private static void TestGedcomRefresh(string root)
+    private static void TestGedcomRefresh(string root,LocalDatabase db,long personId)
     {
         var folder=Path.Combine(root,"gedcom-refresh");
         Directory.CreateDirectory(folder);
@@ -509,6 +509,46 @@ internal static class PersonRegisterFlow
             var restored=Read(settings);
             if(restored.Find("uid:stable")?.Display!="Renamed Example")
                 throw new Exception("GEDCOM last-good snapshot not restored when source unavailable.");
+            var register=new PersonRegister(db);
+            register.SetLink(personId,new PersonRegister.Link("gedcom",Key(settings),"uid:stable"));
+            var oldSource=register.GedcomSources().Single(x=>x.Key==Key(settings));
+            var movedFolder=Path.Combine(root,"gedcom-relocated");
+            Directory.CreateDirectory(movedFolder);
+            var moved=Path.Combine(movedFolder,"moved.ged");
+            File.WriteAllText(moved,Fixture("1 JAN 2025","Renamed","stable"));
+            File.WriteAllText(Path.Combine(movedFolder,"newer-unrelated.ged"),Fixture("1 JAN 2026","Foreign","unrelated"));
+            var relocated=settingsType.GetMethod("ForFolder")!.Invoke(null,new[]{(object)movedFolder,moved,settings})!;
+            if(Key(relocated)!=Key(settings)||!Equals(settingsType.GetProperty("FilePath")!.GetValue(relocated),moved))
+                throw new Exception("GEDCOM relocation changed its identity or retained the old anchor.");
+            // Simulate restore onto another PC where the old profile/cache
+            // does not exist and a path change already generated a new key.
+            File.Delete(Path.Combine(cacheFolder,Key(settings)+".snapshot"));
+            Read(other);
+            var configure=cacheType.GetMethod("ConfigureAsync",staticFlags)!;
+            object Configure(string directory,string? key,object? previous,string[] ids)
+            {
+                var operation=(Task)configure.Invoke(null,new object?[]{directory,key,previous,ids,CancellationToken.None})!;
+                operation.GetAwaiter().GetResult();
+                return operation.GetType().GetProperty("Result")!.GetValue(operation)!;
+            }
+            var wrong=Activator.CreateInstance(settingsType,new object[]{moved})!;
+            if(Key(wrong)==Key(settings))throw new Exception("Test requires a replaced source key.");
+            var recovered=Configure(movedFolder,oldSource.Key,wrong,oldSource.ExternalIds);
+            if(Key(recovered)!=Key(settings)||Read(recovered).Find("uid:stable")?.Display!="Renamed Example"||
+                !Equals(cacheType.GetMethod("ActiveFile",staticFlags)!.Invoke(null,new[]{recovered}),moved)||
+                !register.LinkedPeople(Key(recovered)).TryGetValue("uid:stable",out var linked)||linked!=personId)
+                throw new Exception("Restored GEDCOM link did not reconnect to its original person and source.");
+            var foreignFolder=Path.Combine(root,"gedcom-foreign");
+            Directory.CreateDirectory(foreignFolder);
+            File.WriteAllText(Path.Combine(foreignFolder,"foreign.ged"),Fixture("1 JAN 2026","Foreign","unrelated"));
+            try
+            {
+                Configure(foreignFolder,oldSource.Key,recovered,oldSource.ExternalIds);
+                throw new Exception("Unrelated GEDCOM was accepted as the old tree.");
+            }
+            catch(InvalidDataException){}
+            if(register.Read(personId)!.Links.Single(x=>x.Provider=="gedcom").SourceKey!=oldSource.Key)
+                throw new Exception("Rejected relocation altered stored links.");
         }
         finally
         {

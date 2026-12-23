@@ -144,15 +144,6 @@ internal static class GedcomSourceCache
         if(info.Length!=stamp.Size||info.LastWriteTimeUtc!=stamp.Modified)throw new IOException("GEDCOM changed while reading.");
         return (doc,bytes);
     }
-    internal static string InitialFile(string folder,CancellationToken token)
-    {
-        foreach(var candidate in Candidates(folder,token))
-        {
-            try{ReadValidated(candidate,token);return candidate.Path;}
-            catch(Exception ex)when(ex is IOException or InvalidDataException or UnauthorizedAccessException or FormatException or ArgumentException){}
-        }
-        throw new InvalidDataException("No valid GEDCOM export.");
-    }
     internal static bool SameTree(GedcomDocument baseline,GedcomDocument candidate)
         =>baseline.IsSameTree(candidate);
 
@@ -237,6 +228,58 @@ internal static class GedcomSourceCache
         {PCasaDiagnostics.Write("GEDCOM.Refresh",new InvalidOperationException(ex.GetType().Name));}
         _nextCheck=DateTime.UtcNow.AddSeconds(5);
         return _document!;
+    }
+
+    internal static bool MatchesLinkedIdentities(GedcomDocument document,IReadOnlyList<string> ids)
+        => ids.Count>0&&ids.Count(id=>document.Find(id) is not null)>ids.Count/2;
+
+    internal static async Task<GedcomSettings> ConfigureAsync(string folder,string? sourceKey,GedcomSettings? previous,
+        IReadOnlyList<string> linkedIds,CancellationToken token)
+    {
+        await Gate.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            return await Task.Run(()=>
+            {
+                GedcomDocument? baseline=null;
+                if(sourceKey is not null)
+                {
+                    if(sourceKey.Length is not (32 or 64)||!sourceKey.All(Uri.IsHexDigit))
+                        throw new InvalidDataException("Invalid GEDCOM source identity.");
+                    var snapshot=Path.Combine(CacheDirectory,sourceKey+".snapshot");
+                    if(File.Exists(snapshot))
+                    {
+                        try{baseline=Restore(snapshot,token).Doc;}
+                        catch(Exception ex)when(ex is IOException or InvalidDataException or UnauthorizedAccessException or FormatException or ArgumentException){}
+                    }
+                    if(baseline is null&&previous is not null&&previous.SourceKey==sourceKey&&File.Exists(previous.FilePath))
+                    {
+                        try{baseline=ReadValidated(ReadStamp(new FileInfo(previous!.FilePath)),token).Doc;}
+                        catch(Exception ex)when(ex is IOException or InvalidDataException or UnauthorizedAccessException or FormatException or ArgumentException){}
+                    }
+                }
+                foreach(var candidate in Candidates(folder,token))
+                {
+                    (GedcomDocument Doc,byte[] Bytes) validated;
+                    try{validated=ReadValidated(candidate,token);}
+                    catch(Exception ex)when(ex is IOException or InvalidDataException or UnauthorizedAccessException or FormatException or ArgumentException){continue;}
+                    // Exact IDs only; a matching name or filename is never
+                    // evidence for activating historic person assignments.
+                    if((baseline is not null||linkedIds.Count>0)&&
+                        !(baseline is not null&&SameTree(baseline,validated.Doc))&&
+                        !MatchesLinkedIdentities(validated.Doc,linkedIds))continue;
+                    var identity=sourceKey is null?null:new GedcomSettings(candidate.Path){TreeId=sourceKey};
+                    var settings=GedcomSettings.ForFolder(folder,candidate.Path,identity) with {Enabled=true,TreeSelectionConfirmed=true};
+                    token.ThrowIfCancellationRequested();
+                    Persist(settings.SourceKey,candidate,validated.Bytes);
+                    _key=settings.SourceKey;_active=candidate;_document=validated.Doc;
+                    _nextCheck=DateTime.UtcNow.AddSeconds(5);
+                    return settings;
+                }
+                throw new InvalidDataException("No matching GEDCOM export.");
+            },token).ConfigureAwait(false);
+        }
+        finally{Gate.Release();}
     }
 
     internal static async Task<GedcomDocument> ReadAsync(GedcomSettings settings,bool refresh,CancellationToken token)

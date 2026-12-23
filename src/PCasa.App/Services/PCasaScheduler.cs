@@ -1512,6 +1512,9 @@ public sealed class PCasaScheduler : IAsyncDisposable
                     : (record.Type is "folder-move-v1" or "folder-copy-v2")||journal.Pending().Any(p => p.Key == record.Key && p.State == "paused")
                         ? "paused" : "canceled",
                 package.CompletedSteps);
+            if(endingSession)
+                PCasaDiagnostics.WriteMessage("Scheduler.ShutdownCheckpoint",
+                    $"Key={record.Key}; Type={record.Type}; Step={package.CompletedSteps}");
             throw;
         }
         catch (DurablePackageRetryException ex)

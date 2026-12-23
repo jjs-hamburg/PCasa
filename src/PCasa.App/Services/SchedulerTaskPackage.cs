@@ -18,6 +18,13 @@ public sealed class SchedulerTaskPackage
     // original-file step AND its journal checkpoint have completed.
     internal Func<bool>? ShouldYieldAfterStep { get; set; }
 
+    internal void YieldAtCheckpoint()
+    {
+        if (ShouldYieldAfterStep?.Invoke() == true)
+            throw new OperationCanceledException(
+                "Auftrag beim sicheren Schreib-Checkpoint für den Neustart geparkt.");
+    }
+
     internal void RestoreCursor(int step)
     {
         if (step < 0 || step > _steps.Count)
@@ -67,9 +74,7 @@ public sealed class SchedulerTaskPackage
             await _steps[_nextIndex](token);
             _nextIndex++;
             OnStepCompleted?.Invoke(_nextIndex);
-            if (_nextIndex < _steps.Count && ShouldYieldAfterStep?.Invoke() == true)
-                throw new OperationCanceledException(
-                    "Auftrag beim sicheren Schreib-Checkpoint für den Neustart geparkt.");
+            if (_nextIndex < _steps.Count) YieldAtCheckpoint();
         }
     }
 }

@@ -734,12 +734,13 @@ public partial class MainWindow
                             }
                             if(request.Entries is null)
                             {
-                                request=request with {Entries=FolderTreeCopyService.PlanProgressiveCopy(source,key,token)};
+                                request=request with {Entries=FolderTreeCopyService.PlanProgressiveCopy(source,key,token,package.YieldAtCheckpoint)};
                                 PersistWriteRecipe(key,request);
                             }
                             int copied=0,total=MoveTotal();
                             for(int ordinal=0;ordinal<request.Entries.Length;ordinal++)
                             {
+                                package.YieldAtCheckpoint();
                                 token.ThrowIfCancellationRequested();
                                 var entry=request.Entries[ordinal];
                                 // A pre-upgrade manifest can already contain the cache.
@@ -754,6 +755,7 @@ public partial class MainWindow
                                 if(!entry.Directory)
                                     _scheduler.ReportProgress(key,"Ordner verschieben",++copied,total,item.Destination);
                             }
+                            package.YieldAtCheckpoint();
                             request=request with {CopyPublished=true};PersistWriteRecipe(key,request);
                         }
                         FolderTreeCopyService.FinishProgressiveTarget(target,key);
@@ -1071,7 +1073,7 @@ public partial class MainWindow
             else if(owner is null)PublishPhysicalCopyRoot(request.Target);
             if(request.Entries is null)
             {
-                var entries=FolderTreeCopyService.PlanProgressiveCopy(request.Source,key,token);
+                var entries=FolderTreeCopyService.PlanProgressiveCopy(request.Source,key,token,package.YieldAtCheckpoint);
                 request=request with {Entries=entries};
                 PersistWriteRecipe(key,request);
             }
@@ -1109,6 +1111,7 @@ public partial class MainWindow
             var verificationFailures=new List<string>();
             for(int ordinal=0;ordinal<entries.Length;ordinal++)
             {
+                package.YieldAtCheckpoint();
                 token.ThrowIfCancellationRequested();
                 var entry=entries[ordinal];
                 if(FolderTreeCopyService.IsThumbnailCache(entry))continue;
@@ -1178,6 +1181,7 @@ public partial class MainWindow
                     ownWrite.ConfirmDirectory(createdDirectory.CreationTimeUtc.Ticks,createdDirectory.LastWriteTimeUtc.Ticks);
                 }
             }
+            package.YieldAtCheckpoint();
             if(verificationFailures.Count>0)
                 throw new IOException(UiLanguage.Format(
                     "Kopiert: {0}/{1}. Nicht verifizierte Dateien: {2}. Erneut versuchen im Taskmanager.",
@@ -1436,6 +1440,7 @@ public partial class MainWindow
             {
                 copied=count;
                 _scheduler.ReportProgress(key,"Ordner kopieren",count,0,path);
+                package.YieldAtCheckpoint();
             });
             var materializedMs=clock.ElapsedMilliseconds;
             _folderRepository.RegisterCreatedDirectory(owner.Id,request.Target);

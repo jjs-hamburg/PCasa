@@ -3,21 +3,33 @@ using System.Windows;
 using System.Windows.Controls;
 using Microsoft.Win32;
 using PCasa.App.Services;
+using PCasa.App.Data;
 
 namespace PCasa.App;
 
 public partial class MainWindow
 {
-    private void GedcomOptions_Click(object sender,RoutedEventArgs e)
+    private bool _gedcomOptionsOpen;
+    private async void GedcomOptions_Click(object sender,RoutedEventArgs e)
     {
-        if(_shutdownStarted)return;
-        try{if(new GedcomOptionsWindow(GedcomSettings.LoadConfigured()){Owner=this}.ShowDialog()==true){_contactPanel=null;_personViewLoad?.Cancel();_=RefreshPersonViewAsync();}}
+        if(_shutdownStarted||_gedcomOptionsOpen)return;
+        _gedcomOptionsOpen=true;
+        try
+        {
+            var sources=await Task.Run(()=>new PersonRegister(_database).GedcomSources());
+            if(_shutdownStarted)return;
+            if(new GedcomOptionsWindow(GedcomSettings.LoadConfigured(),sources){Owner=this}.ShowDialog()==true)
+            {
+                _contactPanel=null;_personViewLoad?.Cancel();_=RefreshPersonViewAsync();
+            }
+        }
         catch(Exception ex)
         {
             PCasaDiagnostics.Write("GEDCOM.Options",new InvalidOperationException(ex.GetType().Name));
-            PcasaDialog.Show(this,UiLanguage.T("GEDCOM-Einstellungen konnten nicht geöffnet werden."),
+            if(!_shutdownStarted)PcasaDialog.Show(this,UiLanguage.T("GEDCOM-Einstellungen konnten nicht geöffnet werden."),
                 "GEDCOM",MessageBoxButton.OK,MessageBoxImage.Error);
         }
+        finally{_gedcomOptionsOpen=false;}
     }
 }
 
@@ -28,10 +40,13 @@ internal sealed class GedcomOptionsWindow : Window
     private readonly Button _browse=new(){MinWidth=85};
     private readonly CheckBox _enabled=new(){Margin=new Thickness(0,0,0,10)};
     private readonly GedcomSettings? _previous;
+    private sealed record SourceChoice(string? Key,string Label,string[] Ids);
+    private readonly ComboBox _source=new(){DisplayMemberPath="Label",Margin=new Thickness(0,0,0,10)};
+    private readonly TextBlock _sourceHint=new(){TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,8)};
     private readonly TextBlock _active=new(){TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,10)};
     private bool _busy,_closed;
     private readonly CancellationTokenSource _lifetime=new();
-    public GedcomOptionsWindow(GedcomSettings? previous)
+    public GedcomOptionsWindow(GedcomSettings? previous,IReadOnlyList<PersonRegister.GedcomSource> sources)
     {
         _previous=previous;
         Title="GEDCOM";Width=560;SizeToContent=SizeToContent.Height;
@@ -41,18 +56,43 @@ internal sealed class GedcomOptionsWindow : Window
         var root=new StackPanel{Margin=new Thickness(14)};Content=root;
         _enabled.Content=UiLanguage.T("GEDCOM aktiviert");_enabled.IsChecked=previous?.Enabled==true;
         root.Children.Add(_enabled);
+        root.Children.Add(new TextBlock{Text=UiLanguage.T("Stammbaum"),Margin=new Thickness(0,0,0,4)});
+        var saved=sources.Where(x=>x.Key.Length is 32 or 64&&x.Key.All(Uri.IsHexDigit)).ToArray();
+        var choices=saved.Select(x=>new SourceChoice(x.Key,
+            UiLanguage.Format("Bestehender Stammbaum ({0} Zuordnungen)",x.ExternalIds.Length)+
+            (x.ExampleNames.Length>0?" – "+string.Join(", ",x.ExampleNames):"")+" ["+x.Key[..8]+"]",
+            x.ExternalIds)).ToList();
+        var configured=choices.FirstOrDefault(x=>x.Key==previous?.SourceKey);
+        if(previous is not null&&configured is null)
+        {
+            configured=new SourceChoice(previous.SourceKey,UiLanguage.T("Aktuell eingestellter Stammbaum"),Array.Empty<string>());
+            choices.Add(configured);
+        }
+        var fresh=new SourceChoice(null,UiLanguage.T("Neuer Stammbaum"),Array.Empty<string>());
+        choices.Add(fresh);_source.ItemsSource=choices;
+        // A previous erroneous path change may have selected an empty new
+        // identity. Offer the sole existing linked tree by default, but
+        // never guess between several historical trees.
+        _source.SelectedItem=configured is not null&&(configured.Ids.Length>0||previous?.TreeSelectionConfirmed==true)?configured:
+            saved.Length==1?choices.First(x=>x.Key==saved[0].Key):
+            saved.Length==0?configured??fresh:null;
+        root.Children.Add(_source);
+        _sourceHint.Text=UiLanguage.T("Für einen anderen Speicherort den bestehenden Stammbaum auswählen. Die Zuordnungen bleiben erhalten.");
+        root.Children.Add(_sourceHint);
         root.Children.Add(new TextBlock{Text=UiLanguage.T("GEDCOM-Verzeichnis"),Margin=new Thickness(0,0,0,4)});
         var row=new DockPanel{Margin=new Thickness(0,0,0,12)};
         _browse.Content=UiLanguage.T("Durchsuchen…");_browse.Margin=new Thickness(6,0,0,0);
         DockPanel.SetDock(_browse,Dock.Right);row.Children.Add(_browse);
         _path.Text=previous?.FolderPath??"";row.Children.Add(_path);root.Children.Add(row);
         root.Children.Add(_active);
-        if(previous is not null)_active.Text=UiLanguage.T("Aktuelle GEDCOM-Datei")+": "+GedcomSourceCache.ActiveFile(previous);
+        if(previous is not null&&(_source.SelectedItem as SourceChoice)?.Key==previous.SourceKey)
+            _active.Text=UiLanguage.T("Aktuelle GEDCOM-Datei")+": "+GedcomSourceCache.ActiveFile(previous);
         var actions=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right};
         actions.Children.Add(new Button{Content=UiLanguage.T("Abbrechen"),IsCancel=true,MinWidth=85,Margin=new Thickness(0,0,6,0)});
         _ok.Content=UiLanguage.T("OK");actions.Children.Add(_ok);root.Children.Add(actions);
         _enabled.Checked+=(_,_)=>Sync();_enabled.Unchecked+=(_,_)=>Sync();
         _path.TextChanged+=(_,_)=>{_active.Text="";Sync();};
+        _source.SelectionChanged+=(_,_)=>{_active.Text="";Sync();};
         _browse.Click+=(_,_)=>{
             var standard=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"PCasa","GEDCOM");
             Directory.CreateDirectory(standard);
@@ -62,11 +102,12 @@ internal sealed class GedcomOptionsWindow : Window
         };
         Loaded+=async (_,_)=>
         {
-            if(_previous?.Enabled!=true)return;
+            if(_previous?.Enabled!=true||(_source.SelectedItem as SourceChoice)?.Key!=_previous.SourceKey)return;
             try
             {
                 await GedcomSourceCache.ReadAsync(_previous,false,_lifetime.Token);
-                if(!_closed&&!_busy&&string.Equals(_path.Text,_previous.FolderPath,StringComparison.OrdinalIgnoreCase))
+                if(!_closed&&!_busy&&(_source.SelectedItem as SourceChoice)?.Key==_previous.SourceKey&&
+                    string.Equals(_path.Text,_previous.FolderPath,StringComparison.OrdinalIgnoreCase))
                     _active.Text=UiLanguage.T("Aktuelle GEDCOM-Datei")+": "+GedcomSourceCache.ActiveFile(_previous);
             }
             catch(OperationCanceledException){}
@@ -81,8 +122,8 @@ internal sealed class GedcomOptionsWindow : Window
     {
         if(_closed)return;
         bool enabled=_enabled.IsChecked==true;
-        _enabled.IsEnabled=!_busy;_path.IsEnabled=_browse.IsEnabled=enabled&&!_busy;
-        _ok.IsEnabled=!_busy&&(!enabled||_path.Text.Trim().Length>0);
+        _enabled.IsEnabled=!_busy;_path.IsEnabled=_browse.IsEnabled=_source.IsEnabled=enabled&&!_busy;
+        _ok.IsEnabled=!_busy&&(!enabled||(_path.Text.Trim().Length>0&&_source.SelectedItem is SourceChoice));
     }
 
     private async Task SaveAsync()
@@ -98,25 +139,31 @@ internal sealed class GedcomOptionsWindow : Window
             else
             {
                 var path=Path.GetFullPath(_path.Text.Trim());
-                // Validate explicitly before replacing the configured source.
                 var token=_lifetime.Token;
-                var settings=await Task.Run(()=>
+                var choice=(SourceChoice)_source.SelectedItem;
+                GedcomSettings settings;
+                if(_previous is not null&&choice.Key==_previous.SourceKey&&
+                    string.Equals(Path.GetFullPath(_previous.FolderPath),path,StringComparison.OrdinalIgnoreCase)&&
+                    !await Task.Run(()=>Directory.Exists(path),token))
                 {
-                    var same=_previous is not null&&string.Equals(Path.GetFullPath(_previous.FolderPath),path,StringComparison.OrdinalIgnoreCase);
-                    var anchor=same?_previous!.FilePath:GedcomSourceCache.InitialFile(path,token);
-                    return GedcomSettings.ForFolder(path,anchor,_previous);
-                },token).WaitAsync(token);
-                settings=settings with {Enabled=true};
-                // An unchanged source can be switched on again even when
-                // the source folder is temporarily offline.
-                if(_previous is null||settings.SourceKey!=_previous.SourceKey)
-                    await GedcomSourceCache.ReadAsync(settings,true,token).WaitAsync(token);
+                    // Enabling an unchanged source while offline retains its
+                    // identity and last-good snapshot; no path was replaced.
+                    settings=_previous with {Enabled=true,TreeSelectionConfirmed=true};
+                }
+                else
+                    settings=await GedcomSourceCache.ConfigureAsync(path,choice.Key,_previous,choice.Ids,token);
                 if(_closed)return;
                 settings.Save();
             }
             _busy=false;DialogResult=true;
         }
         catch(OperationCanceledException)when(_closed){}
+        catch(InvalidDataException ex)
+        {
+            PCasaDiagnostics.Write("GEDCOM.Options",new InvalidOperationException(ex.GetType().Name));
+            if(!_closed)PcasaDialog.Show(this,UiLanguage.T("Kein passender GEDCOM-Export gefunden. Die bestehenden Zuordnungen bleiben erhalten."),
+                "GEDCOM",MessageBoxButton.OK,MessageBoxImage.Warning);
+        }
         catch(Exception ex)
         {
             PCasaDiagnostics.Write("GEDCOM.Options",new InvalidOperationException(ex.GetType().Name));

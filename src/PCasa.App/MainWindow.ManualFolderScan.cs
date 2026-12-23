@@ -550,7 +550,8 @@ public partial class MainWindow
                     preferFirstPass: requirePendingInitialImport,
                     catalogOwnedProgress: true,
                     retryFailedFiles: false,
-                    prioritizeImportFrontier: !requirePendingInitialImport);
+                    prioritizeImportFrontier: !requirePendingInitialImport,
+                    shouldYieldAtCheckpoint: ()=>owner._scheduler.GracefulShutdownRequested);
                 owner._scheduler.SourceAvailability.ConfirmAvailable(directory);
             }
             catch (IOException ex)

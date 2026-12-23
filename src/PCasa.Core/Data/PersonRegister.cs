@@ -205,6 +205,28 @@ public sealed class PersonRegister(LocalDatabase database)
         cmd.ExecuteNonQuery();token.ThrowIfCancellationRequested();tx.Commit();return true;
     }
 
+    public sealed record GedcomSource(string Key,string[] ExternalIds,string[] ExampleNames);
+    public IReadOnlyList<GedcomSource> GedcomSources(CancellationToken token=default)
+    {
+        using var db=database.OpenConnection();using var cmd=db.CreateCommand();
+        cmd.CommandText="""
+            SELECT l.source_key,l.external_id,COALESCE(p.tag,'')
+            FROM face_external_links l JOIN face_people p ON p.id=l.person_id
+            WHERE l.provider='gedcom'
+            ORDER BY l.source_key,p.tag COLLATE NOCASE,l.person_id
+            """;
+        using var rows=cmd.ExecuteReader();
+        var links=new List<(string Key,string ExternalId,string Name)>();
+        while(rows.Read())
+        {
+            token.ThrowIfCancellationRequested();
+            links.Add((rows.GetString(0),rows.GetString(1),rows.GetString(2)));
+        }
+        return links.GroupBy(x=>x.Key,StringComparer.Ordinal).Select(group=>new GedcomSource(
+            group.Key,group.Select(x=>x.ExternalId).Distinct(StringComparer.Ordinal).ToArray(),
+            group.Select(x=>x.Name).Where(x=>x.Length>0).Distinct().Take(3).ToArray())).ToArray();
+    }
+
     public IReadOnlyDictionary<string,long> LinkedPeople(string sourceKey,CancellationToken token=default)
     {
         using var db=database.OpenConnection();using var cmd=db.CreateCommand();

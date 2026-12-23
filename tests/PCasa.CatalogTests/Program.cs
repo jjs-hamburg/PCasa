@@ -91,6 +91,7 @@ internal static class Program
         Run("Schema and transfer journal initialization share catalog write admission", InitializationWriteAdmission, failures);
         Run("Session and durable admissions share manual acceptance sequence", MixedWriteAdmission, failures);
         Run("Shutdown freezes and drains accepted journal writes", ShutdownAdmissionRegression, failures);
+        Run("Graceful shutdown parks a compound durable copy at its file receipt", ShutdownCompoundCopyRegression, failures);
         Run("Durable recipe admission is asynchronous and distinct from execution", AsyncRecipeAdmission, failures);
         Run("Created directory pruning uses shared admission and confirmed absence", CreatedDirectoryPruneAdmission, failures);
         Run("Missing child refresh prunes only its own directory registrations", ScopedCreatedDirectoryPrune, failures);
@@ -1111,6 +1112,78 @@ internal static class Program
                 await Task.WhenAll(completions).WaitAsync(TimeSpan.FromSeconds(10));
             }
             finally{release.TrySetResult();}
+        }
+        Check().GetAwaiter().GetResult();
+    }
+
+    private static void ShutdownCompoundCopyRegression()
+    {
+        static async Task Check()
+        {
+            using var sandbox=new Sandbox();
+            var (db,_,_)=sandbox.Prepare();
+            const string type="shutdown-compound-copy-test",key="shutdown:compound-copy";
+            var entered=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            int writes=0;
+            SchedulerTaskPackage Build(string id,bool block)
+            {
+                var package=new SchedulerTaskPackage(id);
+                var checkpoint=(Action)typeof(SchedulerTaskPackage).GetMethod("YieldAtCheckpoint",
+                    System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!
+                    .CreateDelegate(typeof(Action),package);
+                package.AddStep(async token=>
+                {
+                    for(int i=0;i<2;i++)
+                    {
+                        checkpoint();token.ThrowIfCancellationRequested();
+                        var receipt=Path.Combine(sandbox.Images,"copy-receipt-"+i+".bin");
+                        if(File.Exists(receipt))continue;
+                        if(i==0&&block)
+                        {
+                            entered.TrySetResult();
+                            await release.Task.WaitAsync(token);
+                        }
+                        File.WriteAllText(receipt,"verified");
+                        Interlocked.Increment(ref writes);
+                    }
+                });
+                return package;
+            }
+            var journal=new DurablePackageJournal(db);
+            await using(var first=new PCasaScheduler())
+            {
+                first.EnableDurablePackages(db);
+                first.RegisterDurablePackageType(type,(id,_)=>Build(id,true));
+                var completion=await first.AdmitDurableRecipeAsync(key,type,"{}",SchedulerPriority.ManualAction);
+                try
+                {
+                    await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+                    first.BeginGracefulShutdown();
+                    var drain=first.PrepareGracefulShutdownAsync();
+                    if(drain.IsCompleted)throw new Exception("Shutdown bypassed in-flight file.");
+                    release.TrySetResult();
+                    await drain.WaitAsync(TimeSpan.FromSeconds(10));
+                    try{await completion.WaitAsync(TimeSpan.FromSeconds(10));}
+                    catch(OperationCanceledException){}
+                    var row=journal.Pending().Single(r=>r.Key==key);
+                    if(row.State!="queued"||row.CompletedSteps!=0||writes!=1)
+                        throw new Exception("Shutdown did not park at first durable file receipt.");
+                }
+                finally{release.TrySetResult();}
+            }
+            await using(var restarted=new PCasaScheduler())
+            {
+                restarted.EnableDurablePackages(db);
+                restarted.RegisterDurablePackageType(type,(id,_)=>Build(id,false));
+                if(restarted.RecoverDurablePackages().Count!=0)
+                    throw new Exception("Compound copy could not resume.");
+                var deadline=DateTime.UtcNow.AddSeconds(10);
+                while(journal.CompletedPayload(key) is null&&DateTime.UtcNow<deadline)
+                    await Task.Delay(25);
+                if(journal.CompletedPayload(key) is null||writes!=2)
+                    throw new Exception("Recovery repeated or skipped a committed file.");
+            }
         }
         Check().GetAwaiter().GetResult();
     }

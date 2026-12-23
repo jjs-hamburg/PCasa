@@ -160,14 +160,16 @@ public sealed class FolderScanner
         bool preferFirstPass = false,
         bool catalogOwnedProgress = false,
         bool retryFailedFiles = false,
-        bool prioritizeImportFrontier = false)
+        bool prioritizeImportFrontier = false,
+        Func<bool>? shouldYieldAtCheckpoint = null)
     {
         return ScanDirectoryLocked(
             folder, localDirectory, recursive, progress, cancellationToken,
             resume: resume, durableInitialImport: durableInitialImport,
             durableScanKey: durableScanKey, preferFirstPass: preferFirstPass,
             catalogOwnedProgress: catalogOwnedProgress,
-            retryFailedFiles: retryFailedFiles, prioritizeImportFrontier: prioritizeImportFrontier);
+            retryFailedFiles: retryFailedFiles, prioritizeImportFrontier: prioritizeImportFrontier,
+            shouldYieldAtCheckpoint: shouldYieldAtCheckpoint);
     }
 
     internal IImportExifReader CreateExifReader() => _exifReaderFactory();
@@ -207,7 +209,8 @@ public sealed class FolderScanner
         bool catalogOwnedProgress = false,
         bool retryFailedFiles = false, bool forceContentRefresh = false,
         bool prioritizeImportFrontier = false,IImportExifReader? sharedExifReader=null,
-        bool imageEditPublication = false)
+        bool imageEditPublication = false,
+        Func<bool>? shouldYieldAtCheckpoint = null)
     {
         var scanRoot = CatalogPathPolicy.NormalizeSeparators(Path.GetFullPath(localDirectory));
         EnsureInsideMonitoredFolder(folder, scanRoot);
@@ -582,6 +585,11 @@ public sealed class FolderScanner
         {
             while (!enumerationComplete)
             {
+                if(shouldYieldAtCheckpoint?.Invoke()==true)
+                {
+                    scanSession.FlushPending();
+                    throw new OperationCanceledException("Directory scan parked at committed file boundary.");
+                }
                 cancellationToken.ThrowIfCancellationRequested();
                 string localPath;
                 if (resume?.CurrentFile is string pendingFile)

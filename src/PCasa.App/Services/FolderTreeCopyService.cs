@@ -266,7 +266,7 @@ public static class FolderTreeCopyService
 
     public sealed record CacheCleanupDirectory(string Path,long CreationTicks);
 
-    public static CopyEntry[] PlanProgressiveCopy(string source,string key,CancellationToken token)
+    public static CopyEntry[] PlanProgressiveCopy(string source,string key,CancellationToken token,Action? yieldAtCheckpoint=null)
     {
         RejectLinkedAncestors(source);
         var entries=new List<CopyEntry>();
@@ -276,6 +276,7 @@ public static class FolderTreeCopyService
             foreach(var path in Directory.EnumerateFileSystemEntries(directory)
                 .OrderBy(x=>x,StringComparer.OrdinalIgnoreCase))
             {
+                yieldAtCheckpoint?.Invoke();
                 token.ThrowIfCancellationRequested();
                 var attributes=File.GetAttributes(path);
                 if((attributes&FileAttributes.ReparsePoint)!=0||IsStagingPath(path)||

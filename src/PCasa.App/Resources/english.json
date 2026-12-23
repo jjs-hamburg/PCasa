@@ -1,4 +1,10 @@
 {
+  "Bestehender Stammbaum ({0} Zuordnungen)": "Existing family tree ({0} links)",
+  "Aktuell eingestellter Stammbaum": "Currently configured family tree",
+  "Neuer Stammbaum": "New family tree",
+  "Für einen anderen Speicherort den bestehenden Stammbaum auswählen. Die Zuordnungen bleiben erhalten.": "Select the existing family tree when changing its location. Existing links are preserved.",
+  "Kein passender GEDCOM-Export gefunden. Die bestehenden Zuordnungen bleiben erhalten.": "No matching GEDCOM export found. Existing links are preserved.",
+  "Stammbaum": "Family tree",
   "Durchsuchen": "Browse",
   "Freier Zielpfad": "Custom destination path",
   "Ungültiger Zielpfad.": "Invalid destination path.",

@@ -17,15 +17,20 @@ internal sealed record GedcomSettings(string FilePath)
     public bool Enabled {get;init;}=true;
     public string? DirectoryPath {get;init;}
     public string? TreeId {get;init;}
+    // Older builds never recorded an explicit source choice. Only those
+    // configurations may default to recovery of an orphaned linked tree.
+    public bool TreeSelectionConfirmed {get;init;}
     public string FolderPath=>DirectoryPath??Path.GetDirectoryName(Path.GetFullPath(FilePath))!;
     public string SourceKey=>TreeId??Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
         Path.GetFullPath(FilePath).ToUpperInvariant())));
     public static GedcomSettings ForFolder(string folder,string anchor,GedcomSettings? previous)
     {
         folder=Path.GetFullPath(folder);
-        if(previous is not null&&string.Equals(Path.GetFullPath(previous.FolderPath),folder,StringComparison.OrdinalIgnoreCase))
-            return previous with { DirectoryPath=folder, TreeId=previous.SourceKey };
-        return new GedcomSettings(anchor){DirectoryPath=folder,TreeId=Guid.NewGuid().ToString("N")};
+        return new GedcomSettings(anchor)
+        {
+            DirectoryPath=folder,TreeId=previous?.SourceKey??Guid.NewGuid().ToString("N"),
+            Enabled=previous?.Enabled??true,TreeSelectionConfirmed=previous?.TreeSelectionConfirmed??false
+        };
     }
 
     public static GedcomSettings? Load()
@@ -53,7 +58,7 @@ internal sealed record GedcomSettings(string FilePath)
         var temporary=path+"."+Guid.NewGuid().ToString("N")+".tmp";
         try
         {
-            File.WriteAllText(temporary,JsonSerializer.Serialize(new{FilePath,DirectoryPath=FolderPath,TreeId=SourceKey,Enabled}));
+            File.WriteAllText(temporary,JsonSerializer.Serialize(new{FilePath,DirectoryPath=FolderPath,TreeId=SourceKey,Enabled,TreeSelectionConfirmed}));
             File.Move(temporary,path,true);
         }
         finally{if(File.Exists(temporary))File.Delete(temporary);}
