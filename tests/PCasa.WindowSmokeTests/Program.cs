@@ -100,6 +100,15 @@ internal static class Program
         if((int)union.GetType().GetProperty("Groups")!.GetValue(union)!=1||
            ((IReadOnlyList<BrowseThumbnailIndexEntry>)union.GetType().GetProperty("Entries")!.GetValue(union)!).Count!=3)
             throw new Exception("Overlapping exact/pixel groups repeated images.");
+        var retain=type.GetMethod("RetainVerifiedResults",System.Reflection.BindingFlags.NonPublic|
+            System.Reflection.BindingFlags.Static)!;
+        var current=new[]{Entry(1,10,100),Entry(2,20,110),Entry(3,30,120) with {ModifiedUtcTicks=99},
+            Entry(5,10,50),Entry(7,20,50),Entry(8,30,50)};
+        var retained=retain.Invoke(null,new object?[]{entries,current,2,null,CancellationToken.None})!;
+        var retainedEntries=(IReadOnlyList<BrowseThumbnailIndexEntry>)retained.GetType().GetProperty("Entries")!.GetValue(retained)!;
+        if(!retainedEntries.Select(e=>e.ImageId).Order().SequenceEqual(new long[]{1,2}))
+            throw new Exception("Background reconciliation invented duplicate matches or preserved unverified revisions.");
+        Console.WriteLine("PASS: Background duplicate reconciliation only retains still-valid confirmed groups.");
         var sequence=PhotoSequence.Create(entries,new HashSet<long>{20,30},1,PhotoSequenceScope.CurrentFolder);
         if(sequence.Count!=3||sequence.At(1).ImageId!=2)
             throw new Exception("A duplicate group was split by folder or collapsed tree state.");
@@ -3669,6 +3678,32 @@ internal static class Program
                     surface.GetFolderOffset(100) is not null ||
                     emptyPanel.Visibility != Visibility.Visible)
                     throw new Exception("Entirely empty filtered gallery manufactured a section.");
+                // A deferred scanner catalog must not become a prerequisite
+                // for clearing an already visible filter.
+                var deferredField=filterType.GetField("_scanGalleryPublicationDeferred",filterFlags)!;
+                var previousDeferred=deferredField.GetValue(window);
+                var actualPageCacheField=filterType.GetField("_browsePageCache",filterFlags)!;
+                var previousPageCache=actualPageCacheField.GetValue(window);
+                try
+                {
+                    deferredField.SetValue(window,true);
+                    actualPageCacheField.SetValue(window,pages);
+                    syntheticInitializedField.SetValue(window,true);
+                    var clear=(Task)filterType.GetMethod("ChangeGalleryAttributeFilterAsync",filterFlags)!
+                        .Invoke(window,new object[]{"None",false,true})!;
+                    Until(window,()=>clear.IsCompleted,"Clearing a filter waited for an unrelated gallery publication.");
+                    clear.GetAwaiter().GetResult();
+                    if(deferredField.GetValue(window) is not true||
+                        ((IReadOnlyList<BrowseThumbnailIndexEntry>)filteredField.GetValue(window)!).Count!=synthetic.Length)
+                        throw new Exception("Clearing a filter consumed deferred scan work or lost the existing catalog.");
+                    Console.WriteLine("PASS: Filter clear uses existing catalog without consuming pending scan publication.");
+                }
+                finally
+                {
+                    syntheticInitializedField.SetValue(window,false);
+                    actualPageCacheField.SetValue(window,previousPageCache);
+                    deferredField.SetValue(window,previousDeferred);
+                }
                 Console.WriteLine("PASS: GPS filter preserves folder selection without empty gallery sections.");
             }
             finally

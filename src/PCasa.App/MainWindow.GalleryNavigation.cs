@@ -226,7 +226,7 @@ public partial class MainWindow
     private bool ScanGalleryMayPublish=>!_manualReviewLayoutActive&&_manualFaceReviewImages is null&&
         !_openingManualFaceReview&&!_closingManualFaceReview&&!_peopleWorkspace&&!_viewerOpen&&
         !_switchingWorkspaceMode&&!_folderManagerOpen&&!_folderRemovalPending&&!_shutdownStarted&&
-        !PublishingFilterNavigation&&!_explicitGalleryFolderNavigationPending&&
+        !PublishingFilterNavigation&&!_foregroundFilterRunning&&!_explicitGalleryFolderNavigationPending&&
         !_manualFileTransferActive&&!IsDuplicateAttribute(CurrentAttributeFilter);
 
     private bool DeferScanGalleryPublication(long? changedFolderId = null)

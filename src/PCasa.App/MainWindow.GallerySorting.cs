@@ -110,12 +110,7 @@ public partial class MainWindow
         IReadOnlyList<BrowseThumbnailIndexEntry> reordered;
         try
         {
-            reordered = await _galleryCatalogReader.ReadAsync(
-                token =>
-                {
-                    token.ThrowIfCancellationRequested();
-                    return GalleryFolderOrdering.Order(original, positions, requested);
-                }, () => generation == _gallerySortRequestVersion);
+            reordered = await Task.Run(()=>GalleryFolderOrdering.Order(original,positions,requested));
         }
         catch (OperationCanceledException) { return; }
         catch (Exception ex)
@@ -138,7 +133,7 @@ public partial class MainWindow
         {
             // Search, inversion, selection, anchors and the page-cache must
             // all observe the ONE established projection path.
-            if(await ApplyTagFilterAsync()&&generation==_gallerySortRequestVersion)
+            if(await ApplyBackgroundTagFilterAsync()&&generation==_gallerySortRequestVersion)
                 RestoreSelectedGalleryNavigationImage(selectedNavigationImage,navigationVersion);
             BrowseScrollViewer.UpdateLayout();
         }

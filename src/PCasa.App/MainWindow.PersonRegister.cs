@@ -124,7 +124,6 @@ public partial class MainWindow
         _registryExactTagQuery=tag;
         TagSearchBox.Text=tag;
         await ChangeGalleryAttributeFilterAsync("None",false,force:true);
-        await ApplyTagFilterAsync(scrollToTop:true);
     }
 }
 

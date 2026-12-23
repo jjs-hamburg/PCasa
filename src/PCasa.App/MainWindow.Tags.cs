@@ -61,7 +61,7 @@ public partial class MainWindow
                         // after its first query; do not wait for another keystroke.
                         if (!_browseInitialized || _browsePageCache is null ||
                             CurrentGallerySearch.Length==0) return;
-                        try { await ApplyTagFilterAsync(); }
+                        try { await ApplyBackgroundTagFilterAsync(); }
                         catch (Exception ex) { PCasaDiagnostics.Write("Tags.BackfillRefresh", ex); }
                     }));
             }
@@ -147,31 +147,18 @@ public partial class MainWindow
             ? Visibility.Collapsed : Visibility.Visible;
         if (_switchingWorkspaceMode||!_browseInitialized || _browsePageCache is null)
             return;
+        CancelGalleryFilterProjection();
         _tagSearchCancellation?.Cancel();
         _tagSearchCancellation?.Dispose();
         var cancellation = new CancellationTokenSource();
         _tagSearchCancellation = cancellation;
         try
         {
-            await Task.Delay(180, cancellation.Token);
-            if (_scanGalleryPublicationDeferred)
-            {
-                // Searching is explicit user navigation, not a scanner
-                // publication. Include all already committed photos before
-                // evaluating the query; otherwise the stable visual snapshot
-                // would hide newly imported matching files from search.
-                _scanGalleryPublicationDeferred = false;
-                await RefreshBrowseGalleryAsync(forceIndexReload: true,
-                    warmViewport: false);
-                cancellation.Token.ThrowIfCancellationRequested();
-                // Refresh already applies the shared search projection.
-                // Never overwrite its restored folder position with row zero.
-                await ApplyTagFilterAsync(true,cancellation.Token);
-            }
-            else
-            {
-                await ApplyTagFilterAsync(true, cancellation.Token);
-            }
+            // Clearing must not inherit the typing debounce or await an
+            // old projection. The existing catalog remains the source.
+            if (CurrentGallerySearch.Length>0) await Task.Delay(180,cancellation.Token);
+            await ApplyTagFilterAsync(true,cancellation.Token);
+
         }
         catch (OperationCanceledException) { }
         catch (Exception ex)
@@ -181,17 +168,102 @@ public partial class MainWindow
         }
     }
 
-    private Task<bool> ApplyTagFilterAsync(
-        bool scrollToTop = false,
+    // One foreground request owns the visible filter until publication.
+    // Technical catalog refreshes cannot cancel it or join its completion.
+    private readonly GalleryCatalogReader _filterCatalogReader = new();
+    private CancellationTokenSource? _galleryProjectionCancellation;
+    private bool _foregroundFilterRunning;
+    private bool _backgroundFilterDeferred;
+    private bool _backgroundFilterQueued;
+    private bool _duplicateResultPublished;
+    private int? _duplicateFileUnverified;
+    private int _duplicateUnverified;
+
+    private void CancelGalleryFilterProjection() => _galleryProjectionCancellation?.Cancel();
+
+    private Task<bool> ApplyTagFilterAsync(bool scrollToTop = false,
         CancellationToken cancellationToken = default,
         bool preserveFaceAnchor = false,double? fixedReviewOffset=null)
-        => ApplyTagFilterCoreAsync(scrollToTop,cancellationToken,preserveFaceAnchor,fixedReviewOffset,null);
+        => RunGalleryFilterProjectionAsync(true,scrollToTop,cancellationToken,preserveFaceAnchor,fixedReviewOffset);
+
+    private Task<bool> ApplyBackgroundTagFilterAsync(bool preserveFaceAnchor=false)
+        => RunGalleryFilterProjectionAsync(false,false,default,preserveFaceAnchor,null);
+
+    private async Task<bool> RunGalleryFilterProjectionAsync(bool foreground,bool scrollToTop,
+        CancellationToken cancellationToken,bool preserveFaceAnchor,double? fixedReviewOffset)
+    {
+        if (_shutdownStarted || Dispatcher.HasShutdownStarted || _browsePageCache is null) return false;
+        if(!foreground && (_foregroundFilterRunning || _filterNavigationPublications>0 ||
+            IsDuplicateAttribute(CurrentAttributeFilter)&&!_duplicateResultPublished))
+        {
+            _backgroundFilterDeferred=true;
+            return false;
+        }
+        // Keep the genuine startup read single-flight. If its data is not
+        // available yet, the first publication uses the current filter intent.
+        if(_activeBrowseTier is null && !_startupGalleryPublished && _browseIndex.Count==0)
+            return false;
+        using var request=CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var previous=_galleryProjectionCancellation;
+        _galleryProjectionCancellation=request;
+        _foregroundFilterRunning=foreground;
+        previous?.Cancel();
+        if(foreground) _filterNavigationPublications++;
+        var clock=System.Diagnostics.Stopwatch.StartNew();
+        try
+        {
+            if(foreground && IsDuplicateAttribute(CurrentAttributeFilter))
+            {
+                _duplicateResultPublished=false;
+                PublishPassiveStatus(UiLanguage.T("Duplikate werden geprüft …"));
+            }
+            return await ApplyTagFilterCoreAsync(scrollToTop,request.Token,preserveFaceAnchor,
+                fixedReviewOffset,null,foreground:foreground);
+        }
+        catch(OperationCanceledException) when(request.IsCancellationRequested) { return false; }
+        finally
+        {
+            if(foreground)
+            {
+                _filterNavigationPublications--;
+                PCasaDiagnostics.WriteMessage("Gallery.FilterTiming",$"ElapsedMs={clock.ElapsedMilliseconds}; Canceled={request.IsCancellationRequested}");
+            }
+            if(ReferenceEquals(_galleryProjectionCancellation,request))
+            {
+                _galleryProjectionCancellation=null;
+                _foregroundFilterRunning=false;
+                QueueDeferredFilterProjection();
+            }
+        }
+    }
+
+    private void QueueDeferredFilterProjection()
+    {
+        if(!_backgroundFilterDeferred || _backgroundFilterQueued || _shutdownStarted ||
+            Dispatcher.HasShutdownStarted || _foregroundFilterRunning ||
+            IsDuplicateAttribute(CurrentAttributeFilter)&&!_duplicateResultPublished)return;
+        _backgroundFilterQueued=true;
+        _=Dispatcher.BeginInvoke(new Action(async () =>
+        {
+            _backgroundFilterQueued=false;
+            if(_shutdownStarted||_foregroundFilterRunning||_filterNavigationPublications>0||
+                IsDuplicateAttribute(CurrentAttributeFilter)&&!_duplicateResultPublished)return;
+            _backgroundFilterDeferred=false;
+            try
+            {
+                if(await ApplyBackgroundTagFilterAsync())
+                    RestorePendingGalleryAnchor();
+            }
+            catch(OperationCanceledException) { }
+            catch(Exception ex){PCasaDiagnostics.Write("Gallery.DeferredFilterProjection",ex);}
+        }),System.Windows.Threading.DispatcherPriority.Background);
+    }
 
     // The count-only consumer uses exactly the normal filter pipeline, but
     // projects only changed folders and never mutates the visible gallery.
     private async Task<bool> ApplyTagFilterCoreAsync(bool scrollToTop,CancellationToken cancellationToken,
         bool preserveFaceAnchor,double? fixedReviewOffset,LiveGalleryCountRequest? countOnly,
-        ScanFolderPublication? scan=null)
+        ScanFolderPublication? scan=null,bool foreground=false)
     {
         if (_browsePageCache is null||_faceCorrectionDepth>0) return false;
         if(countOnly is not null && (countOnly.FilterVersion!=_tagSearchVersion ||
@@ -199,7 +271,9 @@ public partial class MainWindow
             _filterNavigationPublications>0 || _switchingWorkspaceMode ||
             !string.Equals(CurrentGallerySearch,_lastAppliedTagQuery,StringComparison.Ordinal)))return false;
         if(countOnly is not null && IsDuplicateAttribute(CurrentAttributeFilter))return false;
-        if(countOnly is null)_duplicateProjectionCancellation?.Cancel();
+        if(scan is not null && (_foregroundFilterRunning || _filterNavigationPublications>0))
+            return false;
+        var filterReader=foreground?_filterCatalogReader:_galleryCatalogReader;
         var version = countOnly?.FilterVersion ?? (scan is null?++_tagSearchVersion:_tagSearchVersion);
         if(countOnly is null)Volatile.Write(ref _observedFaceFilterPeople,_personFilterIds.ToArray());
         var query = CurrentGallerySearch;
@@ -210,14 +284,14 @@ public partial class MainWindow
         var facesActive=!_peopleWorkspace&&IsFaceAttribute(faceAttribute);
         if(countOnly is null)Volatile.Write(ref _observedFacesAttribute,facesActive?1:0);
         HashSet<long>? imagesWithFaces=manualReview is null&&facesActive
-            ?await _galleryCatalogReader.ReadAsync(t=>new FacePersonFilter(_database).ImagesWithFaces(t,faceAttribute),
+            ?await filterReader.ReadAsync(t=>new FacePersonFilter(_database).ImagesWithFaces(t,faceAttribute),
                 ()=>version==_tagSearchVersion,cancellationToken):null;
         HashSet<long>? imageIds = null;
         if (manualReview is null&&query.Length > 0 && !_searchFileNames)
         {
             var exactPersonTag = string.Equals(query,_registryExactTagQuery,StringComparison.Ordinal)
                 ? _registryExactTagQuery : null;
-            imageIds = await _galleryCatalogReader.ReadAsync(
+            imageIds = await filterReader.ReadAsync(
                 token =>
                 {
                     token.ThrowIfCancellationRequested();
@@ -248,7 +322,7 @@ public partial class MainWindow
             bool registryDirectory=_peopleWorkspace&&!review;
             bool needFolderPeople=_peopleWorkspace&&!PeopleRegisterVisible;
             bool byFamily=_peopleRegister?.ByFamilyName==true;
-            var result=await _galleryCatalogReader.ReadAsync(token=>
+            var result=await filterReader.ReadAsync(token=>
             {
                 var filter=new FacePersonFilter(_database);
                 var bounds=review?filter.ReviewBounds(people,token):new Dictionary<long,FacePersonFilter.Bounds[]>();
@@ -305,13 +379,13 @@ public partial class MainWindow
         var attribute=CurrentAttributeFilter;
         var duplicateActive=manualReview is null&&!_peopleWorkspace&&IsDuplicateAttribute(attribute);
         var duplicateFolder=_duplicateScopePath;
-        var duplicateChange=_attributeFilterChangeVersion;
         DuplicateGallery.Result? duplicateResult=null;
         bool duplicateFiles=_appearance.DuplicateFiles,duplicatePixels=_appearance.DuplicatePixels,duplicateNames=_appearance.DuplicateNames&&_appearance.DuplicateScope!="Folder";
         string duplicateScope=_appearance.DuplicateScope;
-        using var duplicateCancellation=duplicateActive
-            ?CancellationTokenSource.CreateLinkedTokenSource(cancellationToken):null;
-        var projectionToken=duplicateCancellation?.Token??cancellationToken;
+        var projectionToken=cancellationToken;
+        bool reuseDuplicates=duplicateActive&&!foreground&&_duplicateResultPublished;
+        int previousUnverified=_duplicateUnverified;
+        int? previousFileUnverified=_duplicateFileUnverified;
         var gpsArea=_gpsAreaFilterIds;
         var searchNames=_searchFileNames;
         var invertSearch=_invertFilterResults;
@@ -387,7 +461,10 @@ public partial class MainWindow
             cancellationToken.ThrowIfCancellationRequested();
             if(duplicateActive)
             {
-                duplicateResult=_duplicateGallery.Project(_database,desired,duplicateFiles,duplicatePixels,duplicateNames,
+                if(reuseDuplicates)
+                    duplicateResult=DuplicateGallery.RetainVerifiedResults(oldProjection,desired,
+                        previousUnverified,previousFileUnverified,projectionToken);
+                else duplicateResult=_duplicateGallery.Project(_database,desired,duplicateFiles,duplicatePixels,duplicateNames,
                     _scheduler.SourceAvailability,projectionToken,
                     (pixelPhase,done,total,groups,copies,unverified)=>Dispatcher.BeginInvoke(new Action(()=>
                     {
@@ -414,25 +491,20 @@ public partial class MainWindow
             return (desired,changed,sameGeometry);
         }
         (IReadOnlyList<BrowseThumbnailIndexEntry> desired,bool changed,bool sameGeometry) computed;
-        try
-        {
-            if(duplicateCancellation is not null)
-            {
-                _duplicateProjectionCancellation=duplicateCancellation;
-                if(_visibleManualWindow is not { IsManualPresentationActive:true })
-                    PublishPassiveStatus(UiLanguage.T("Duplikate werden geprüft …"));
-
-            }
-            computed=manualReview is not null?ComputeProjection():await Task.Run(ComputeProjection,projectionToken);
-        }
-        finally
-        {
-            if(ReferenceEquals(_duplicateProjectionCancellation,duplicateCancellation))
-                _duplicateProjectionCancellation=null;
-        }
-        if(_faceCorrectionDepth>0||version!=_tagSearchVersion||!ReferenceEquals(publishedIndex,_browseIndex)||
+        computed=manualReview is not null?ComputeProjection():await Task.Run(ComputeProjection,projectionToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        if(_faceCorrectionDepth>0||version!=_tagSearchVersion||
+            (!foreground&&!ReferenceEquals(publishedIndex,_browseIndex))||
             (virtualId.HasValue&&!ReferenceEquals(favorites,_favoriteIds))||
-            !ReferenceEquals(oldProjection,_displayedBrowseIndex))return false;
+            (!foreground&&!ReferenceEquals(oldProjection,_displayedBrowseIndex)))return false;
+        // A catalog commit during an explicit search must not restart it.
+        // The next incremental publication will reconcile its snapshot.
+        if(foreground&&(!ReferenceEquals(publishedIndex,_browseIndex)||
+            !ReferenceEquals(oldProjection,_displayedBrowseIndex)))
+        {
+            _backgroundFilterDeferred=true;
+            computed=(computed.desired,true,false);
+        }
         var desired=computed.desired;
         if(countOnly is not null)
             return await PublishLiveGalleryCountsAsync(countOnly,desired,cancellationToken);
@@ -487,6 +559,7 @@ public partial class MainWindow
         }
         BrowseSurface.SetData(_displayedBrowseIndex, _photoFolders, _browsePageCache,
             computed.sameGeometry?oldProjection:null);
+        if(!duplicateActive)_duplicateResultPublished=false;
         PublishDuplicateKeep(duplicateActive, desired);
         RefreshMatchingFolderProjection();
         // Ordinary search still ignores collapsed folders. The new optional
@@ -534,7 +607,9 @@ public partial class MainWindow
         // silently replace its live overall count with "24 Bilder".
         if(duplicateResult is { } duplicates)
         {
-            _duplicatePublishedChange=duplicateChange;
+            _duplicateResultPublished=true;
+            _duplicateUnverified=duplicates.Unverified;
+            _duplicateFileUnverified=duplicates.FileUnverified;
             searchStatus=UiLanguage.Format("{0:N0} Gruppen · {1:N0} Dateien · {2:N0} überzählige Kopien · {3} einsparbar · {4:N0} ungeprüft",
                 duplicates.Groups,duplicates.Entries.Count,duplicates.Entries.Count-duplicates.Groups,
                 GalleryInformationSize(duplicates.ReclaimableBytes),duplicates.Unverified);
@@ -1446,7 +1521,7 @@ public partial class MainWindow
         await RefreshTagSidebarAsync();
         if (_browseInitialized && _browsePageCache is not null &&
             (_peopleWorkspace || _personFilterIds.Count>0 || CurrentGallerySearch.Length!=0))
-            await ApplyTagFilterAsync();
+            await ApplyBackgroundTagFilterAsync();
         if(_peopleWorkspace&&_peopleRegister is not null)await _peopleRegister.RefreshAsync();
         _ = RefreshPendingTagDotsAsync();
     }
@@ -1610,6 +1685,7 @@ public partial class MainWindow
 
     private void StopTagWork()
     {
+        CancelGalleryFilterProjection();
         _tagSearchCancellation?.Cancel();
         _tagSearchCancellation?.Dispose();
         _tagSearchCancellation = null;

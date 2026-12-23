@@ -288,7 +288,7 @@ public partial class MainWindow
         BrowseSurface.ReplaceThumbnailEntries(refreshed);
         if (AttributeFilterActive || _gpsAreaFilterIds is not null ||
             CurrentGallerySearch.Length!=0)
-            await ApplyTagFilterAsync();
+            await ApplyBackgroundTagFilterAsync();
         if (changesGeometry)
         {
             BrowseSurface.SetViewport(BrowseScrollViewer.VerticalOffset,

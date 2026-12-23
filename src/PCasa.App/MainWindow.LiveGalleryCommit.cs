@@ -192,7 +192,7 @@ public partial class MainWindow
             // One established presentation path owns all search modes,
             // inversion, surface pages and folder visibility. A transfer
             // must never maintain an independent filtered-gallery state.
-            await ApplyTagFilterAsync();
+            await ApplyBackgroundTagFilterAsync();
             UpdateGalleryFolderVisibility(preserveGalleryAnchor: false);
         }
         catch (OperationCanceledException) { }

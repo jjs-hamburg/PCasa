@@ -34,6 +34,7 @@ public partial class MainWindow
     private void RestoreWorkspaceFilters(WorkspaceNavigation? state)
     {
         _tagSearchCancellation?.Cancel();
+        CancelGalleryFilterProjection();
         _tagSearchVersion++;
         _tagSearchNavigation=state?.SearchSession??new GallerySearchNavigationSession();
         SearchFileNameMode.IsChecked=state?.FileNames==true;SearchTagsMode.IsChecked=state?.FileNames!=true;
@@ -415,20 +416,8 @@ public partial class MainWindow
             _personFilterIds.Clear();_personFilterIds.UnionWith(_peopleRegister.Selection);
             _=RefreshPersonViewAsync();
             if(!preserveSelection){_selectedImageIds.Clear();_gallerySelection.Reset();ApplyGallerySelection();}
-            if(_scanGalleryPublicationDeferred&&fixedReviewOffset is null)
-            {
-                _scanGalleryPublicationDeferred=false;
-                await RefreshBrowseGalleryAsync(forceIndexReload:true,warmViewport:false);
-            }
-            // A background catalog publication can invalidate the filter
-            // computation without an exception. Retry only this same request.
-            bool projected=false;
-            for(int attempt=0;attempt<3&&version==_peopleSelectionVersion&&!selectionToken.IsCancellationRequested;attempt++)
-            {
-                try{projected=await ApplyTagFilterAsync(preserveFaceAnchor:true,cancellationToken:selectionToken,fixedReviewOffset:fixedReviewOffset);}
-                catch(OperationCanceledException)when(!selectionToken.IsCancellationRequested){projected=false;}
-                if(projected)break;
-            }
+            bool projected=await ApplyTagFilterAsync(preserveFaceAnchor:true,
+                cancellationToken:selectionToken,fixedReviewOffset:fixedReviewOffset);
             if(!projected||selectionToken.IsCancellationRequested||version!=_peopleSelectionVersion||!_peopleWorkspace)return;
             // A new review selection can replace the cache index without a
             // scroll change. Explicitly schedule its actual visible pages.

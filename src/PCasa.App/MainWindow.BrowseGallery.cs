@@ -1135,7 +1135,10 @@ public partial class MainWindow
         System.Threading.Volatile.Write(ref _galleryHasIndexedImages,
             _browseIndex.Count > 0 ? 1 : 0);
 
-        await ApplyTagFilterAsync();
+        if(!_startupGalleryPublished)
+            await ApplyTagFilterAsync();
+        else if(!await ApplyBackgroundTagFilterAsync())
+            return;
         if (!_startupGalleryPublished)
             LogStartupStage("filtered-gallery-projection-ready");
         else

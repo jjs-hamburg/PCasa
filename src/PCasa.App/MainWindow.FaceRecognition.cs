@@ -248,7 +248,7 @@ public partial class MainWindow
                 else if(_browseInitialized&&_browsePageCache is not null&&_faceCorrectionDepth==0&&
                     !_removingReviewFaces&&!(_viewerOpen&&FaceReviewActive)&&
                     (_personFilterIds.Count>0||IsFaceAttribute(CurrentAttributeFilter)))
-                    await ApplyTagFilterAsync(preserveFaceAnchor:true);
+                    await ApplyBackgroundTagFilterAsync(preserveFaceAnchor:true);
             }
             catch(OperationCanceledException){}
             catch(Exception ex){PCasaDiagnostics.Write("Face.FilterRefresh",ex);}

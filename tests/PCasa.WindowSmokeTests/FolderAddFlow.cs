@@ -501,6 +501,18 @@ internal static class FolderAddFlow
             // while NO application window/watcher is alive, not after restart.
             var missedPhoto = Path.Combine(initialRoot, "previously-unseen.jpg");
             WriteJpeg(missedPhoto);
+            // Simulate an elapsed offline interval. The root-review policy
+            // deliberately skips recently completed roots for one minute;
+            // this fixture must exercise a DUE root, not race that timer.
+            using (var offlineDb=db.OpenConnection())
+            using (var due=offlineDb.CreateCommand())
+            {
+                due.CommandText="UPDATE scan_root_review SET last_completed_utc=$past,retry_after_utc=NULL WHERE monitored_folder_id=$id;";
+                due.Parameters.AddWithValue("$past",DateTime.UtcNow.AddMinutes(-2).ToString("O"));
+                due.Parameters.AddWithValue("$id",roots.GetAll().Single(root=>SamePath(root.LocalPath,initialRoot)).Id);
+                due.ExecuteNonQuery();
+            }
+
 
             // Re-open PCasa with a second persisted, unfinished user selection.
             // No watcher event or in-memory task survives. Startup must

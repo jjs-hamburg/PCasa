@@ -41,6 +41,7 @@ public partial class MainWindow
     private CancellationTokenSource? _gpsPlaceSearchCancellation;
     private long _gpsPlaceSearchRevision;
     private long _gpsAreaRevision;
+    private CancellationTokenSource? _gpsAreaCancellation;
     private HashSet<long>? _gpsAreaFilterIds;
     private readonly HashSet<long> _gpsEditSelectionIds = new();
     private long? _gpsEditFocusedImageId;
@@ -560,10 +561,12 @@ public partial class MainWindow
         if (_sidebarMode != "GPS" || _browsePageCache is null ||
             south > north || west > east) return;
         var version = ++_gpsAreaRevision;
+        _gpsAreaCancellation?.Cancel();
+        using var request=new CancellationTokenSource();
+        _gpsAreaCancellation=request;
         try
         {
-            var ids = await _scheduler.RunAsync("gps:area:" + version,
-                SchedulerPriority.Interactive, token =>
+            var ids = await _filterCatalogReader.ReadAsync(token =>
                 {
                     var result = new HashSet<long>();
                     using var db = _database.OpenConnection();
@@ -580,6 +583,7 @@ public partial class MainWindow
                     cmd.Parameters.AddWithValue("$n", north);
                     cmd.Parameters.AddWithValue("$w", west);
                     cmd.Parameters.AddWithValue("$e", east);
+                    using var cancellation=token.Register(()=>cmd.Cancel());
                     using var rows = cmd.ExecuteReader();
                     while (rows.Read())
                     {
@@ -587,12 +591,12 @@ public partial class MainWindow
                         result.Add(rows.GetInt64(0));
                     }
                     return result;
-                }, () => version == _gpsAreaRevision,
-                workKind: SchedulerWorkKind.CatalogRead);
+                }, () => version == _gpsAreaRevision,cancellationToken:request.Token);
             if (version != _gpsAreaRevision) return;
             _gpsAreaFilterIds = ids;
             GpsClearAreaButton.IsEnabled = true;
-            await ApplyTagFilterAsync(scrollToTop: true);
+            await ApplyTagFilterAsync(scrollToTop: true,cancellationToken:request.Token);
+            if(version!=_gpsAreaRevision)return;
             await RefreshGpsMapAsync();
             // Area-mode changes must republish even when the point set is identical.
             await PublishGpsClustersAsync();
@@ -605,11 +609,13 @@ public partial class MainWindow
             PCasaDiagnostics.Write("GPS.AreaFilter", ex);
             GpsEditStatus.Text = ex.Message;
         }
+        finally { if(ReferenceEquals(_gpsAreaCancellation,request))_gpsAreaCancellation=null; }
     }
 
     private async void GpsClearArea_Click(object sender, RoutedEventArgs e)
     {
         ++_gpsAreaRevision;
+        _gpsAreaCancellation?.Cancel();
         _gpsAreaFilterIds = null;
         GpsClearAreaButton.IsEnabled = false;
         await ApplyTagFilterAsync();

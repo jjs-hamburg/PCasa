@@ -13,7 +13,6 @@ public partial class MainWindow
     // No second catalog query, scan, index or projection is introduced.
     private static bool IsFaceAttribute(string filter)=>filter is "Faces" or "FacesUnknown" or "FacesPending" or "FacesIgnored";
     private readonly DuplicateGallery _duplicateGallery = new();
-    private CancellationTokenSource? _duplicateProjectionCancellation;
     private bool _duplicateSessionActive;
     private string? _duplicateScopePath;
     private static bool IsDuplicateAttribute(string filter) =>
@@ -203,6 +202,7 @@ public partial class MainWindow
         long? sourceImageId, long? sourceFolderId)
     {
         if (visible.Count == 0) return null;
+        if(sourceImageId is long exact && visible.Any(image=>image.ImageId==exact))return exact;
         var visibleIds = visible.Select(x => x.ImageId).ToHashSet();
         var startingIndex = -1;
         if (sourceImageId is long imageId)
@@ -238,7 +238,6 @@ public partial class MainWindow
     }
 
     private long _attributeFilterChangeVersion;
-    private long _duplicatePublishedChange=-1;
 
     private async Task ChangeGalleryAttributeFilterAsync(string next, bool inverted, bool force = false)
     {
@@ -257,7 +256,8 @@ public partial class MainWindow
             BrowseScrollViewer.VerticalOffset + 4);
         var originalOffset = BrowseScrollViewer.VerticalOffset;
         var change = ++_attributeFilterChangeVersion;
-        _duplicateProjectionCancellation?.Cancel();
+        CancelGalleryFilterProjection();
+        _tagSearchCancellation?.Cancel();
         ResetDuplicateKeep();
         _duplicateSessionActive=IsDuplicateAttribute(next);
         _duplicateScopePath=null;
@@ -290,21 +290,10 @@ public partial class MainWindow
         _filterNavigationPublications++;
         try
         {
-            if (_scanGalleryPublicationDeferred)
-            {
-                _scanGalleryPublicationDeferred = false;
-                await RefreshBrowseGalleryAsync(forceIndexReload: true,
-                    warmViewport: false);
-            }
-            // A concurrent index publication can invalidate a completed
-            // projection without throwing. Retry this same explicit request.
-            for(int attempt=0;attempt<4&&change==_attributeFilterChangeVersion&&
-                (!IsDuplicateAttribute(next)||_duplicatePublishedChange!=change);attempt++)
-            {
-                if(await ApplyTagFilterAsync(scrollToTop:false))break;
-                if(_shutdownStarted)break;
-                await Dispatcher.InvokeAsync(()=>{},System.Windows.Threading.DispatcherPriority.Background);
-            }
+            // User intent projects the already available catalog. Pending
+            // scanner folders remain pending; neither activation nor clearing
+            // may turn them into a global index read.
+            if (!await ApplyTagFilterAsync(scrollToTop:false)) return;
 
             if (Dispatcher.HasShutdownStarted ||
                 change != _attributeFilterChangeVersion ||
