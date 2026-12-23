@@ -1672,7 +1672,9 @@ internal static class GalleryFileOperationFlow
                     var builder=mainType.GetMethod("BuildProgressiveFolderCopyPackage",privateInstance)!;
                     var firstStep=(SchedulerTaskPackage)builder.Invoke(window,new object[]{key,payload})!;
                     firstStep.OnStepCompleted=step=>journal.SetState(key,"running",step);
-                    firstStep.ShouldYieldAfterStep=()=>true;
+                    // This fixture targets the completed preparation step,
+                    // not the new in-step file/manifest shutdown checkpoints.
+                    firstStep.ShouldYieldAfterStep=()=>firstStep.CompletedSteps>=1;
                     var checkpoint=Task.Run(async()=>
                     {
                         try{await firstStep.ExecuteAsync(CancellationToken.None);}
