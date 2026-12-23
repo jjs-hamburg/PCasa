@@ -1837,6 +1837,11 @@ internal static class Program
                     var again=await scheduler.AdmitOrPromoteManualScanAsync(Make("test-a-duplicate"),
                         Payload(directoryA.ToLowerInvariant()+Path.DirectorySeparatorChar));
                     await again.Completion;
+                    var nested=await scheduler.AdmitOrPromoteManualScanAsync(Make("test-a-child"),
+                        Payload(Path.Combine(directoryA,"child")));
+                    await nested.Completion;
+                    if(nested.Created||nested.Key!=a)
+                        throw new Exception("Covered child scan created another durable identity.");
                     var rows=journal.Pending();
                     if(!first.Created||!second.Created||again.Created||again.Key!=a||rows.Count!=2||
                         !rows.Select(row=>row.Key).ToHashSet().SetEquals(new[]{a,b}))

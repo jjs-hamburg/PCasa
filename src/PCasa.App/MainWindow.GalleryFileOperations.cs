@@ -918,6 +918,7 @@ public partial class MainWindow
                 _outstandingFileTransfers--;
                 if (!_manualFileTransferActive)
                 {
+                    PublishDeferredScanGallery();
                     QueuePendingInitialScans();
                     if (_backgroundPending.Count > 0 &&
                         _backgroundScanSettings?.Enabled == true)
@@ -1187,3 +1188,4 @@ public partial class MainWindow
     }
 
 }
+

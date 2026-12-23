@@ -1316,27 +1316,27 @@ public sealed class PCasaScheduler : IAsyncDisposable
                 PCasaDiagnostics.WriteMessage("Scheduler.ManualScanReused",$"Key={key}; State={existing.State}; Scope={scope.Directory}");
                 return ReactivatePromotedScanAsync(key);
             }
-            // A root that still owes its first import already has a
-            // persistent scheduler identity. Promote that exact obligation
-            // rather than admit a parallel full-root scan.
-            if(scope.AcknowledgeTargetedPending)
+            // A pending first-import worker owns the entire recursive root,
+            // not just the current directory shown in Taskmanager. Promote
+            // that obligation for a covered child instead of preempting it
+            // with another scan. Exact whole-root requests also reuse a
+            // not-yet-dispatched first import.
+            var folders=new FolderRepository(_sessionAcceptanceDatabase!);
+            var first=folders.GetPendingFirstImportQueue().FirstOrDefault(row=>
+                row.FolderId==scope.RootId&&FolderExclusionRules.IsAtOrBelow(scope.Directory,row.Directory));
+            if(first is not null)
             {
-                var folders=new FolderRepository(_sessionAcceptanceDatabase!);
-                var first=folders.GetPendingFirstImportQueue().FirstOrDefault(row=>
-                    row.FolderId==scope.RootId&&string.Equals(
-                        FolderExclusionRules.Normalize(row.Directory),scope.Directory,StringComparison.OrdinalIgnoreCase));
-                if(first is not null)
+                var initialKey=$"initial:{first.FolderId}";
+                bool alreadyScheduled;
+                lock(_gate)alreadyScheduled=_pending.Concat(_runningWork).Any(item=>item.Key==initialKey);
+                var wholeRoot=scope.AcknowledgeTargetedPending&&string.Equals(
+                    FolderExclusionRules.Normalize(first.Directory),scope.Directory,StringComparison.OrdinalIgnoreCase);
+                if((wholeRoot||alreadyScheduled&&!first.Paused)&&PromoteTaskNowCore(initialKey,false,first.FolderId))
                 {
-                    var initialKey=$"initial:{first.FolderId}";
-                    if(PromoteTaskNowCore(initialKey,false,first.FolderId))
-                    {
-                        key=initialKey;
-                        if(first.Paused)folders.SetPendingFirstImportPaused(first.FolderId,false);
-                        NotifyTaskAccepted();
-                        return Task.CompletedTask;
-                    }
-                    // The initial import may have just completed. In that
-                    // case this is a genuinely new full refresh request.
+                    key=initialKey;
+                    if(first.Paused)folders.SetPendingFirstImportPaused(first.FolderId,false);
+                    NotifyTaskAccepted();
+                    return Task.CompletedTask;
                 }
             }
             created=true;
@@ -1344,6 +1344,26 @@ public sealed class PCasaScheduler : IAsyncDisposable
                 SchedulerPriority.ManualAction,SchedulerWorkKind.CatalogScan,cancellationToken);
         }).ConfigureAwait(false);
         return new(created,key,completion);
+    }
+
+    // The parent worker has completed the whole recursive scope. Only
+    // older covered scan requests can now be retired; a failed/aborted
+    // parent leaves the original child obligations and receipts intact.
+    public async Task RetireCoveredManualScansAsync(string parentKey,long rootId,string directory,bool acknowledge)
+    {
+        if(_durableJournal is not { } journal)return;
+        foreach(var key in journal.EarlierCoveredManualScans(parentKey,rootId,directory,acknowledge))
+        {
+            // The parent owns the catalog executor, so no child scan may
+            // be executing concurrently. Do not start a parallel cancel.
+            lock(_gate)if(_runningWork.Any(item=>item.Key==key))continue;
+            try
+            {
+                if(await DeleteDurableTaskAsync(key).ConfigureAwait(false))
+                    PCasaDiagnostics.WriteMessage("Scheduler.ManualScanCovered",$"Key={key}; Parent={parentKey}");
+            }
+            catch(Exception ex){PCasaDiagnostics.Write("Scheduler.ManualScanCoverage",ex);}
+        }
     }
 
     private async Task ReactivatePromotedScanAsync(string key)
@@ -2750,3 +2770,4 @@ public sealed class PCasaScheduler : IAsyncDisposable
             new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 }
+

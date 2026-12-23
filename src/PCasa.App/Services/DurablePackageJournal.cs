@@ -37,6 +37,12 @@ public sealed record DurablePackageRecord(
 internal sealed record ManualFolderScanScope(long RootId,string Directory,bool AcknowledgeTargetedPending)
 {
     internal const string RecipeType="manual-folder-scan-v1";
+    // A recursive scan only covers descendants owned by the SAME monitored
+    // root. Never subsume a nested independent root or a different ack duty.
+    internal bool Covers(ManualFolderScanScope other) =>
+        RootId==other.RootId &&
+        FolderExclusionRules.IsAtOrBelow(other.Directory,Directory) &&
+        (!other.AcknowledgeTargetedPending || AcknowledgeTargetedPending);
     internal static ManualFolderScanScope? Read(string payload)
     {
         try
@@ -277,8 +283,8 @@ public sealed class DurablePackageJournal
         return result;
     }
 
-    // Only the exact complete-scan scope is interchangeable. Watcher
-    // revisions, child scans and continuous inventory have separate duties.
+    // Reuse a current ancestor recursive scan for a covered child request.
+    // Watcher revisions and independent monitored roots retain their duties.
     internal DurablePackageRecord? FindPendingManualFolderScan(ManualFolderScanScope scope)
     {
         using var db=_database.OpenConnection();
@@ -302,13 +308,39 @@ public sealed class DurablePackageJournal
         while(rows.Read())
         {
             var payload=rows.GetString(2);
-            if(ManualFolderScanScope.Read(payload)!=scope)continue;
+            if(ManualFolderScanScope.Read(payload) is not { } candidate || !candidate.Covers(scope))continue;
             return new DurablePackageRecord(rows.GetString(0),rows.GetString(1),payload,
                 (SchedulerPriority)rows.GetInt32(3),(SchedulerWorkKind)rows.GetInt32(4),
                 rows.GetInt64(5),rows.GetInt32(6),rows.GetString(7),rows.IsDBNull(8)?null:rows.GetString(8))
             {QueueOrder=rows.GetInt64(9),RetryAfterUtc=rows.IsDBNull(10)?null:rows.GetString(10)};
         }
         return null;
+    }
+
+    internal IReadOnlyList<string> EarlierCoveredManualScans(string parentKey,long rootId,string directory,bool acknowledge)
+    {
+        var scope=new ManualFolderScanScope(rootId,FolderExclusionRules.Normalize(directory),acknowledge);
+        using var db=_database.OpenConnection();
+        using var cmd=db.CreateCommand();
+        cmd.CommandText="""
+            SELECT p.package_key,p.payload_json FROM scheduler_packages p
+            JOIN scheduler_packages parent ON parent.package_key=$parent
+            JOIN monitored_folders m ON m.id=$root
+            JOIN scheduler_sources s ON s.canonical_path=m.canonical_path AND s.desired_present=1
+            LEFT JOIN scan_resume_jobs j ON j.scan_key=p.package_key
+            WHERE p.package_type=$type AND p.sequence<parent.sequence
+              AND p.state IN ('queued','running','deferred')
+              AND (j.scan_key IS NULL OR (j.monitored_folder_id=m.id AND j.source_generation=s.generation));
+            """;
+        cmd.Parameters.AddWithValue("$parent",parentKey);
+        cmd.Parameters.AddWithValue("$root",rootId);
+        cmd.Parameters.AddWithValue("$type",ManualFolderScanScope.RecipeType);
+        var result=new List<string>();
+        using var rows=cmd.ExecuteReader();
+        while(rows.Read())
+            if(ManualFolderScanScope.Read(rows.GetString(1)) is { } candidate&&scope.Covers(candidate))
+                result.Add(rows.GetString(0));
+        return result;
     }
 
     // Startup only: no worker can own these receipts yet. Retain the
@@ -1186,3 +1218,4 @@ public sealed class DurablePackageJournal
         cmd.ExecuteNonQuery();
     }
 }
+

@@ -33,7 +33,6 @@ public partial class MainWindow
         var journal = _durableGalleryTransfers;
         var package = new SchedulerTaskPackage(key);
         var phase = recipe.Move ? "Bilder verschieben" : "Bilder kopieren";
-        var presentationTier = _activeBrowseTier;
         var navigationAtStart = _explicitGalleryNavigationVersion;
         var fencedEpochs = new Dictionary<string, long>(
             StringComparer.OrdinalIgnoreCase);
@@ -351,15 +350,12 @@ public partial class MainWindow
                     throw new DurablePackageRetryException(
                         "Zieldatei nicht sicher erreichbar: " + receipt.Destination);
 
-                long? previousFolderId = null;
                 using (SourceFileLocks.EnterPair(
                     receipt.Source, receipt.Destination, token))
                 {
                     token.ThrowIfCancellationRequested();
                     if (receipt.Move && receipt.SourceImageId is long imageId)
                     {
-                        if (CatalogImageIdAtPath(receipt.Source) == imageId)
-                            previousFolderId = _imageCatalog.GetImagePhotoFolderId(imageId);
                         if (CatalogImageIdAtPath(receipt.Destination) != imageId &&
                             !_imageCatalog.RelocateImage(imageId,
                                 receipt.Source, receipt.Destination, root,
@@ -406,10 +402,9 @@ public partial class MainWindow
                     }
                     journal.Advance(key, ordinal, "materialized", "indexed");
                 }
-                if (!recovered &&
-                    CatalogImageIdAtPath(receipt.Destination) is long committedId)
-                    PublishCommittedGalleryImage(presentationTier, committedId,
-                        previousFolderId, receipt.ReplacedImageId);
+                // RelocateImage and the scanner publish folder-count facts
+                // after commit. Do not rebuild/filter/anchor the gallery for
+                // each file; the package's final step owns publication.
                 ReportTransfer(phase,receipt.Destination,refresh:true);
                 return Task.CompletedTask;
             });
@@ -435,7 +430,7 @@ public partial class MainWindow
                 await _scheduler.ExecuteDependentStepAsync(key, () =>
                     RefreshBrowseGalleryAsync(
                         forceIndexReload: true, warmViewport: false));
-                if (!recovered)
+                if (!recovered && navigationAtStart == _explicitGalleryNavigationVersion)
                 {
                     var movedIds = journal.MovedImageIds(key);
                     _selectedImageIds.Clear();
@@ -607,3 +602,4 @@ public partial class MainWindow
     }
 
 }
+

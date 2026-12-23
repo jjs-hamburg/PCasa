@@ -1053,13 +1053,10 @@ public partial class MainWindow
                 snapshot.WorkKind == SchedulerWorkKind.InitialImport);
             var active = job?.State is SchedulerJobState.Running or SchedulerJobState.YieldRequested ||
                 (job is null && _initialScanWorkerStarted);
-            var current = job?.CurrentPath is { Length: > 0 } file
-                ? file : _initialScanTaskCurrentFile;
+            // The row identifies its entire pending root, not the last
+            // child directory reached by enumeration. Scope and progress
+            // are separate; an apparent child row is not a second owner.
             var directory = initialRoot;
-            if (!string.IsNullOrWhiteSpace(current) &&
-                !string.Equals(current, initialRoot,
-                    StringComparison.OrdinalIgnoreCase))
-                directory = Path.GetDirectoryName(current) ?? initialRoot;
             var checkedCount = Math.Max(_initialScanTaskChecked,
                 job?.Processed ?? 0);
             var stopping = _initialScanStopRequested;
@@ -2655,3 +2652,4 @@ public partial class MainWindow
         HashSet<string>? FileKeys=null,
         AutomaticChangeOrigin Origins=AutomaticChangeOrigin.None);
 }
+

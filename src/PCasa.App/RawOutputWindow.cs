@@ -14,7 +14,7 @@ internal sealed class RawOutputWindow : Window
 
     public RawOutputWindow(RawOutputOptions previous, bool settings = false, string? exampleSource = null,
         string? exampleOutput = null, bool panorama = false, int panoramaCount = 5,
-        string? panoramaStem = null, Action<string,string>? linkRawFolders = null)
+        string? panoramaStem = null, Action<string,string>? linkDevelopedFolders = null)
     {
         Title = UiLanguage.T("RAW / Panorama");
         Width = 600;
@@ -29,7 +29,7 @@ internal sealed class RawOutputWindow : Window
         { Content = UiLanguage.T(label), IsChecked = value, Margin = new Thickness(0,4,0,4) };
         void Heading(string label) => panel.Children.Add(new TextBlock
         { Text = UiLanguage.T(label), FontWeight = FontWeights.SemiBold, Margin = new Thickness(0,8,0,4) });
-        var greenRaw = Check("Entwickelte RAWs grün kennzeichnen", previous.ShowDeveloped);
+        var greenRaw = Check("Entwickelte Originale grün kennzeichnen", previous.ShowDeveloped);
         var greenPan = Check("Panorama-Ausgangsbilder grün kennzeichnen", previous.ShowPanoramaSources);
         var ask = Check("Speicherdialog anzeigen", previous.AskLocation);
         if (settings)
@@ -80,11 +80,11 @@ internal sealed class RawOutputWindow : Window
         var cancel = new Button { Content = UiLanguage.T("Abbrechen"), IsCancel = true, MinWidth = 100,
             Margin = new Thickness(8,0,0,0) };
         buttons.Children.Add(ok); buttons.Children.Add(cancel); panel.Children.Add(buttons);
-        if(settings && linkRawFolders is not null)
+        if(settings && linkDevelopedFolders is not null)
         {
-            var link=new Button { Content=UiLanguage.T("RAW-Entwicklungen verknüpfen …"),
+            var link=new Button { Content=UiLanguage.T("Bildentwicklungen verknüpfen …"),
                 HorizontalAlignment=HorizontalAlignment.Stretch,Margin=new Thickness(0,12,0,0) };
-            link.Click+=(_,_)=>ShowRawLinkDialog(this,linkRawFolders);
+            link.Click+=(_,_)=>ShowDevelopmentLinkDialog(this,linkDevelopedFolders);
             panel.Children.Add(link);
         }
         RawOutputOptions Read() => previous with
@@ -127,15 +127,15 @@ internal sealed class RawOutputWindow : Window
         ok.Click += (_,_) => { Selection = Read(); DialogResult = true; };
     }
 
-    private static void ShowRawLinkDialog(Window owner, Action<string,string> submit)
+    private static void ShowDevelopmentLinkDialog(Window owner, Action<string,string> submit)
     {
-        var dialog=new Window { Owner=owner,Title=UiLanguage.T("RAW-Entwicklungen verknüpfen …"),
+        var dialog=new Window { Owner=owner,Title=UiLanguage.T("Bildentwicklungen verknüpfen …"),
             Width=560,SizeToContent=SizeToContent.Height,ResizeMode=ResizeMode.NoResize,
             WindowStartupLocation=WindowStartupLocation.CenterOwner };
         dialog.SetResourceReference(BackgroundProperty,"PcasaPanelBrush");
         dialog.SetResourceReference(ForegroundProperty,"PcasaTextBrush");
         var panel=new StackPanel { Margin=new Thickness(16) };dialog.Content=panel;
-        var raw=FolderField(dialog,panel,"RAW-Verzeichnis",null).Field;
+        var raw=FolderField(dialog,panel,"Originalverzeichnis (RAW/JPG)",null).Field;
         var output=FolderField(dialog,panel,"Verzeichnis der entwickelten Bilder",null).Field;
         var buttons=new StackPanel { Orientation=Orientation.Horizontal,
             HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,12,0,0) };

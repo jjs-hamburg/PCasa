@@ -2707,6 +2707,7 @@
                                                         IsRaw="{Binding IsRaw}"
                                                         IsPsd="{Binding IsPsd}"
                                                         RawDeveloped="{Binding RawDeveloped}"
+                                                        OriginalJpeg="{Binding OriginalJpeg}"
                                                         PanoramaSource="{Binding PanoramaSource}"
                                                         PanoramaResult="{Binding PanoramaResult}"
                                                         HasRestore="{Binding HasRestore}"
@@ -2977,3 +2978,4 @@
         </Border>
     </Grid>
 </Window>
+

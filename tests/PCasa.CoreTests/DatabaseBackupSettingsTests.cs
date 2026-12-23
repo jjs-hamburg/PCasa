@@ -130,6 +130,11 @@ internal static class DatabaseBackupSettingsTests
         foreach(var db in new[]{sourceDb,liveDb,splitDb})db.Initialize();
         var rawId=Seed(sourceDb,raw,raw,"Photo.ARW");
         var outputId=Seed(sourceDb,jpg,jpg,"photo.jpg");
+        var cameraJpeg=Seed(sourceDb,raw,raw,"photo.jpg");
+        var jpegOriginal=Seed(sourceDb,raw,raw,"edited.jpg");
+        Seed(sourceDb,jpg,jpg,"edited.jpg");
+        var undeveloped=Seed(sourceDb,raw,raw,"untouched.jpg");
+        Seed(sourceDb,raw,Path.Combine(raw,"child"),"child.jpg");
         Seed(sourceDb,jpg,jpg,"photo.tif");
         Seed(sourceDb,jpg,jpg,"unmatched.jpg");
         Seed(sourceDb,jpg,Path.Combine(jpg,"child"),"photo.jpg");
@@ -141,23 +146,67 @@ internal static class DatabaseBackupSettingsTests
         Seed(splitDb,local,local,"Notebook.jpg");
         bool IsRaw(string name)=>Path.GetExtension(name).Equals(".arw",StringComparison.OrdinalIgnoreCase)||name.EndsWith(".cr2");
         bool IsOutput(string name)=>name.EndsWith(".jpg")||name.EndsWith(".tif");
+        // Both a real previous schema and an incorrectly stamped current schema
+        // must be upgraded without replacing catalog identities or queued requests.
+        var journal=new DurablePackageJournal(sourceDb);
+        journal.Put("schema35-preserved","tag-edit-v2","{}",SchedulerPriority.ManualAction,SchedulerWorkKind.CatalogScan);
+        foreach(var version in new[]{34,35})
+        {
+            using(var db=sourceDb.OpenConnection())
+            using(var cmd=db.CreateCommand())
+            {
+                cmd.CommandText="ALTER TABLE photo_folders DROP COLUMN is_raw_original; PRAGMA schema_version;";
+                cmd.ExecuteNonQuery();
+                cmd.CommandText="PRAGMA schema_version;";
+                var cookie=Convert.ToInt64(cmd.ExecuteScalar());
+                cmd.CommandText="INSERT OR REPLACE INTO catalog_migrations(migration_key) VALUES($key);";
+                cmd.Parameters.AddWithValue("$key",$"catalog-schema-ready-v{version}:{cookie}");
+                cmd.ExecuteNonQuery();
+            }
+            sourceDb.Initialize();
+            sourceDb.Initialize();
+            if(Image(sourceDb,Path.Combine(raw,"Photo.ARW"))!=rawId||
+                !journal.Pending().Any(row=>row.Key=="schema35-preserved"))
+                throw new Exception("Folder role migration lost catalog identity or a durable request.");
+        }
+        bool IsMarked(LocalDatabase catalog,string path)
+        {
+            using var db=catalog.OpenConnection();using var cmd=db.CreateCommand();
+            cmd.CommandText="SELECT is_raw_original FROM photo_folders WHERE local_path=$path;";
+            cmd.Parameters.AddWithValue("$path",path);
+            return Convert.ToInt32(cmd.ExecuteScalar())==1;
+        }
         var repo=new MediaDerivationRepository(sourceDb);
         using(var cancelled=new CancellationTokenSource())
         {
             try
             {
-                repo.LinkRawFolders(raw,jpg,IsRaw,IsOutput,(done,total)=>{if(done==1)cancelled.Cancel();},cancelled.Token);
+                repo.LinkDevelopedFolders(raw,jpg,IsRaw,IsOutput,(done,total)=>{if(done==1)cancelled.Cancel();},cancelled.Token);
                 throw new Exception("RAW links did not honor cancellation.");
             }
             catch(OperationCanceledException){}
-            if(repo.Related(rawId).Count!=0)throw new Exception("Cancelled RAW links leaked a partial transaction.");
+            if(repo.Related(rawId).Count!=0||IsMarked(sourceDb,raw))throw new Exception("Cancelled RAW links leaked a partial transaction.");
         }
-        var result=repo.LinkRawFolders(raw,jpg,IsRaw,IsOutput);
-        if(result.Added!=2||result.Existing!=0||result.Unmatched!=1||result.Ambiguous!=1||
-            repo.Related(rawId).Count!=2||repo.Related(outputId).Single().ImageId!=rawId)
+        var result=repo.LinkDevelopedFolders(raw,jpg,IsRaw,IsOutput);
+        if(result.Added!=3||result.Existing!=0||result.Unmatched!=1||result.Ambiguous!=1||
+            repo.Related(rawId).Count!=2||repo.Related(outputId).Single().ImageId!=rawId||
+            repo.Related(cameraJpeg).Count!=0||repo.Related(jpegOriginal).Count!=1||repo.Related(undeveloped).Count!=0||
+            !IsMarked(sourceDb,raw)||IsMarked(sourceDb,jpg)||IsMarked(sourceDb,Path.Combine(raw,"child")))
             throw new Exception("RAW folder linking failed exact-name, direct-folder or ambiguity rules.");
-        if(repo.LinkRawFolders(raw,jpg,IsRaw,IsOutput).Existing!=2)
+        if(repo.LinkDevelopedFolders(raw,jpg,IsRaw,IsOutput).Existing!=3)
             throw new Exception("Repeated RAW links were not idempotent.");
+        var cache=new BrowseCacheRepository(sourceDb);
+        foreach(var entries in new[]{cache.GetPresentationEntries(384,new[]{jpegOriginal,undeveloped,outputId,cameraJpeg}),
+            cache.GetGalleryProjection(384)})
+        {
+            var developed=entries.Single(row=>row.ImageId==jpegOriginal);
+            var plain=entries.Single(row=>row.ImageId==undeveloped);
+            if(!developed.ShowOriginalJpegBadge||!developed.IsRawDeveloped||
+                !plain.ShowOriginalJpegBadge||plain.IsRawDeveloped||
+                entries.Single(row=>row.ImageId==outputId).ShowOriginalJpegBadge||
+                entries.Single(row=>row.ImageId==cameraJpeg).IsRawDeveloped)
+                throw new Exception("JPEG badge does not match the stored original folder and development status.");
+        }
         var backup=new DatabaseMaintenance(sourceDir,sourceDir,work);
         var target=new DatabaseMaintenance(targetDir,targetDir,work);
         var split=new DatabaseMaintenance(splitDir,splitDir,work);
@@ -178,7 +227,10 @@ internal static class DatabaseBackupSettingsTests
             var r=Image(catalog,Path.Combine(raw,"Photo.ARW"));
             var j=Image(catalog,Path.Combine(jpg,"photo.jpg"));
             var links=new MediaDerivationRepository(catalog);
-            if(links.Related(r).Count!=2||links.Related(j).Single().ImageId!=r)
+            var e=Image(catalog,Path.Combine(raw,"edited.jpg"));
+            if(links.Related(r).Count!=2||links.Related(j).Single().ImageId!=r||
+                links.Related(e).Single().ImageId!=Image(catalog,Path.Combine(jpg,"edited.jpg"))||
+                !IsMarked(catalog,raw)||IsMarked(catalog,jpg)||IsMarked(catalog,Path.Combine(raw,"child")))
                 throw new Exception("Cross-root RAW relationships were not restored.");
             using var db=catalog.OpenConnection();using var cmd=db.CreateCommand();
             cmd.CommandText="SELECT flags FROM image_derivation_status WHERE image_id=$id;";
@@ -205,6 +257,12 @@ internal static class DatabaseBackupSettingsTests
             Directory.GetFiles(previous).Count(f=>Path.GetFileName(f)=="pcasa.db")!=1)
             throw new Exception("Previous database was not replaced with the immediate predecessor.");
         VerifyLinks(liveDb);
+        var moved=Path.Combine(root,"R-moved");
+        new CatalogRenameService(liveDb).RebaseDirectory(raw,moved,raw,moved);
+        if(!IsMarked(liveDb,moved)||new MediaDerivationRepository(liveDb)
+            .Related(Image(liveDb,Path.Combine(moved,"edited.jpg"))).Single().ImageId!=
+                Image(liveDb,Path.Combine(jpg,"edited.jpg")))
+            throw new Exception("Moving the original folder lost its role or JPEG development pair.");
         Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
     }
 

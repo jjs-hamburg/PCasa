@@ -217,7 +217,7 @@ public sealed class MediaDerivationRepository(LocalDatabase database)
 
     // Explicit, additive catalog-only import. The caller supplies the same
     // RAW/output format policy as regular external developments.
-    public FolderLinkResult LinkRawFolders(string rawFolder, string outputFolder,
+    public FolderLinkResult LinkDevelopedFolders(string rawFolder, string outputFolder,
         Func<string,bool> isRaw, Func<string,bool> isOutput,
         Action<int,int>? progress = null, CancellationToken token = default)
     {
@@ -244,9 +244,16 @@ public sealed class MediaDerivationRepository(LocalDatabase database)
             }
             return result;
         }
-        var raw=Read(rawFolder).Where(x=>isRaw(x.Name)).ToArray();
+        var originals=Read(rawFolder).Where(x=>isRaw(x.Name)||isOutput(x.Name)).ToArray();
+        // The folder role is independent of every individual relationship.
+        // Persist it even if no matching output exists yet.
+        cmd.Parameters.Clear();
+        cmd.Parameters.AddWithValue("$folder",Path.TrimEndingDirectorySeparator(Path.GetFullPath(rawFolder)));
+        cmd.CommandText="UPDATE photo_folders SET is_raw_original=1 WHERE local_path=$folder COLLATE NOCASE AND is_raw_original=0 RETURNING id;";
+        var markedFolders=new List<long>();
+        using(var rows=cmd.ExecuteReader())while(rows.Read())markedFolders.Add(rows.GetInt64(0));
         var outputs=Read(outputFolder).Where(x=>isOutput(x.Name)).ToArray();
-        var sources=raw.ToLookup(x=>Path.GetFileNameWithoutExtension(x.Name),StringComparer.OrdinalIgnoreCase);
+        var sources=originals.ToLookup(x=>Path.GetFileNameWithoutExtension(x.Name),StringComparer.OrdinalIgnoreCase);
         var added=0;var existing=0;var unmatched=0;var ambiguous=0;var count=0;
         var affected=new HashSet<long>();
         progress?.Invoke(0,outputs.Length);
@@ -271,7 +278,10 @@ public sealed class MediaDerivationRepository(LocalDatabase database)
         foreach(var output in outputs)
         {
             token.ThrowIfCancellationRequested();
-            var matches=sources[Path.GetFileNameWithoutExtension(output.Name)];
+            var candidates=sources[Path.GetFileNameWithoutExtension(output.Name)]
+                .Where(x=>x.Id!=output.Id).ToArray();
+            var rawMatches=candidates.Where(x=>isRaw(x.Name)).ToArray();
+            var matches=rawMatches.Length>0?rawMatches:candidates;
             if(!matches.Any())unmatched++;
             else if(matches.Count()!=1)ambiguous++;
             else
@@ -307,7 +317,7 @@ public sealed class MediaDerivationRepository(LocalDatabase database)
             progress?.Invoke(++count,outputs.Length);
         }
         token.ThrowIfCancellationRequested();
-        var changed=CatalogChanges.AffectedPhotoFolders(connection,tx,affected);
+        var changed=CatalogChanges.AffectedPhotoFolders(connection,tx,affected).Concat(markedFolders).Distinct().ToArray();
         tx.Commit();
         gate.Dispose();
         CatalogChanges.PublishPhotoFoldersChanged(changed);

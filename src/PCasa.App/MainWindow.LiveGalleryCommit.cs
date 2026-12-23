@@ -166,7 +166,8 @@ public partial class MainWindow
                 // Only the provenance flags belong to this receipt; never
                 // overwrite a concurrently updated source path or thumbnail.
                 var refreshed=old with {IsRawDeveloped=latest.IsRawDeveloped,
-                    IsPanoramaSource=latest.IsPanoramaSource,IsPanoramaResult=latest.IsPanoramaResult};
+                    IsPanoramaSource=latest.IsPanoramaSource,IsPanoramaResult=latest.IsPanoramaResult,
+                    IsOriginalFolder=latest.IsOriginalFolder};
                 updated[i]=refreshed;
                 _dragPublishedImages[old.ImageId]=refreshed;
             }
@@ -199,3 +200,4 @@ public partial class MainWindow
         }
     }
 }
+

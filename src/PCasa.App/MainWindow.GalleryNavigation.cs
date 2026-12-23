@@ -227,7 +227,7 @@ public partial class MainWindow
         !_openingManualFaceReview&&!_closingManualFaceReview&&!_peopleWorkspace&&!_viewerOpen&&
         !_switchingWorkspaceMode&&!_folderManagerOpen&&!_folderRemovalPending&&!_shutdownStarted&&
         !PublishingFilterNavigation&&!_explicitGalleryFolderNavigationPending&&
-        !IsDuplicateAttribute(CurrentAttributeFilter);
+        !_manualFileTransferActive&&!IsDuplicateAttribute(CurrentAttributeFilter);
 
     private bool DeferScanGalleryPublication(long? changedFolderId = null)
     {
@@ -449,4 +449,5 @@ public partial class MainWindow
             RestorePendingGalleryAnchor(), DispatcherPriority.Loaded);
     }
 }
+
 

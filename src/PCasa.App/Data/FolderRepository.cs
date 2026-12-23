@@ -322,7 +322,7 @@ public sealed class FolderRepository
                                 AND json_extract(p.payload_json,'$.AcknowledgeTargetedPending')=1
                                 AND COALESCE(json_extract(p.payload_json,'$.RequirePendingInitialImport'),0)=0
                                 AND rtrim(replace(json_extract(p.payload_json,'$.Directory'),char(92),'/'),'/')
-                                  =rtrim(replace(m.local_path,char(92),'/'),'/') COLLATE NOCASE
+                                    =rtrim(replace(m.local_path,char(92),'/'),'/') COLLATE NOCASE
                                 ELSE 0 END
                             AND (j.scan_key IS NULL OR (j.monitored_folder_id=m.id AND j.source_generation=s.generation))
                      )
@@ -2327,3 +2327,4 @@ public sealed class FolderRepository
         command.ExecuteNonQuery();
     }
 }
+

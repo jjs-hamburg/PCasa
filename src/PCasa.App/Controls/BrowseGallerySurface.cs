@@ -1283,7 +1283,7 @@ public sealed class BrowseGallerySurface : FrameworkElement
                             entry.FileName.EndsWith(".psd", StringComparison.OrdinalIgnoreCase),
                             _analyzedFaceImages.Contains(entry.ImageId),
                             _showDevelopedRaw && entry.IsRawDeveloped,
-                            _showPanoramaSources && entry.IsPanoramaSource, entry.IsPanoramaResult);
+                            _showPanoramaSources && entry.IsPanoramaSource, entry.IsPanoramaResult, entry.ShowOriginalJpegBadge);
 
                 }
                 if(_favoriteIds.Contains(entry.ImageId)&&imageRect.Width>=16&&imageRect.Height>=16)
@@ -1981,4 +1981,5 @@ public sealed class BrowseGallerySurface : FrameworkElement
         double[] RowOffsets,
         double[] RowImageHeights, IReadOnlyList<DuplicateCard>? Cards=null);
 }
+
 

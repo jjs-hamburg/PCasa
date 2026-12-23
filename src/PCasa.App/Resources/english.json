@@ -1389,7 +1389,7 @@
   "Kopiert: {0}/{1}. Nicht verifizierte Dateien: {2}. Erneut versuchen im Taskmanager.": "Copied: {0}/{1}. Unverified files: {2}. Retry in Task Manager.",
   "Ordner verschoben: ": "Folder moved: ",
   "RAW / Panorama": "RAW / Panorama",
-  "Entwickelte RAWs grün kennzeichnen": "Mark developed RAWs in green",
+  "Entwickelte Originale grün kennzeichnen": "Mark developed originals in green",
   "Panorama-Ausgangsbilder grün kennzeichnen": "Mark panorama source images in green",
   "Speicherdialog anzeigen": "Show save dialog",
   "Speicherart": "Save location",
@@ -1638,10 +1638,10 @@
   "Widersprüchliche Personenverknüpfungen im Zielkatalog und in der Sicherung.": "Conflicting person links in destination and backup.",
   "Widersprüchliche Bildableitungen im Zielkatalog und in der Sicherung.": "Conflicting media derivation identities in destination and backup.",
   "Wiederhergestellter Katalog enthält ungültige Verknüpfungen.": "Restored catalog contains invalid foreign keys.",
-  "RAW-Entwicklungen verknüpfen …": "Link RAW developments …",
-  "RAW-Verzeichnis": "RAW directory",
+  "Bildentwicklungen verknüpfen …": "Link image developments …",
+  "Originalverzeichnis (RAW/JPG)": "Original directory (RAW/JPG)",
   "Verzeichnis der entwickelten Bilder": "Developed images directory",
   "Verknüpfen": "Link",
-  "{0:N0} neu verknüpft, {1:N0} bereits verknüpft, {2:N0} ohne RAW, {3:N0} mehrdeutig.": "{0:N0} newly linked, {1:N0} already linked, {2:N0} without RAW, {3:N0} ambiguous.",
+  "{0:N0} neu verknüpft, {1:N0} bereits verknüpft, {2:N0} ohne Original, {3:N0} mehrdeutig.": "{0:N0} newly linked, {1:N0} already linked, {2:N0} without original, {3:N0} ambiguous.",
   "Bisherige Datenbank sichern": "Save previous database"
 }

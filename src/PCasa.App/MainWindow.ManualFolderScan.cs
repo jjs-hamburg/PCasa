@@ -575,6 +575,10 @@ public partial class MainWindow
             if (!requirePendingInitialImport)
                 PCasaDiagnostics.WriteMessage("Scan.PackageTiming",
                     $"Root={directory}; TotalMs={packageClock.ElapsedMilliseconds}");
+            if(!requirePendingInitialImport&&Result.Failed==0&&durableScanKey is { } completedKey)
+                return owner._scheduler.RetireCoveredManualScansAsync(completedKey,folder.Id,directory,
+                    acknowledgeTargetedPending||string.Equals(FolderExclusionRules.Normalize(directory),
+                        FolderExclusionRules.Normalize(folder.LocalPath),StringComparison.OrdinalIgnoreCase));
             return Task.CompletedTask;
         }
 
@@ -622,3 +626,4 @@ public partial class MainWindow
                normalizedPath.StartsWith(root + "\\", StringComparison.OrdinalIgnoreCase);
     }
 }
+

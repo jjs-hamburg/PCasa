@@ -335,7 +335,7 @@ public sealed class BrowseCacheRepository
                     (LOWER(i.extension) <> '.psd' OR i.import_error IS NOT NULL)
                      THEN i.thumbnail_path ELSE NULL END,
                 CASE WHEN i.import_error IS NOT NULL THEN 1 ELSE 0 END,
-                COALESCE(d.flags,0)
+                COALESCE(d.flags,0) | (pf.is_raw_original << 7)
             FROM images i
             """ + (!orderByPath && imageId is null && photoFolderId is null
                 // Walk the images table in row-ID order, rather than following
@@ -410,7 +410,7 @@ public sealed class BrowseCacheRepository
                 HasInvalidCaptureDate:captureDate&&captureTicks is null,
                 DeferredLocationSnapshot:packedRevision!=0?packedRevision:locationSnapshot,
                 IsRawDeveloped:(flags&16)!=0, IsPanoramaSource:(flags&32)!=0, IsPanoramaResult:(flags&64)!=0,
-                CaptureDatePrecision:capturePrecision));
+                CaptureDatePrecision:capturePrecision, IsOriginalFolder:(flags&128)!=0));
         }
         checkCurrent();
         return result;
@@ -457,7 +457,7 @@ public sealed class BrowseCacheRepository
                 IsRawDeveloped:(reader.GetInt32(20)&16)!=0,
                 IsPanoramaSource:(reader.GetInt32(20)&32)!=0,
                 IsPanoramaResult:(reader.GetInt32(20)&64)!=0,
-                CaptureDatePrecision:capturePrecision));
+                CaptureDatePrecision:capturePrecision, IsOriginalFolder:(reader.GetInt32(20)&128)!=0));
         }
 
         CheckCurrent();
@@ -710,3 +710,4 @@ public sealed class BrowseCacheWriteSession : IDisposable
         _disposed = true;
     }
 }
+
