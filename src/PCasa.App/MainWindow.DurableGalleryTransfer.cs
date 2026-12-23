@@ -33,6 +33,7 @@ public partial class MainWindow
         var journal = _durableGalleryTransfers;
         var package = new SchedulerTaskPackage(key);
         var phase = recipe.Move ? "Bilder verschieben" : "Bilder kopieren";
+        var presentationTier = _activeBrowseTier;
         var navigationAtStart = _explicitGalleryNavigationVersion;
         var fencedEpochs = new Dictionary<string, long>(
             StringComparer.OrdinalIgnoreCase);
@@ -350,12 +351,15 @@ public partial class MainWindow
                     throw new DurablePackageRetryException(
                         "Zieldatei nicht sicher erreichbar: " + receipt.Destination);
 
+                long? previousFolderId = null;
                 using (SourceFileLocks.EnterPair(
                     receipt.Source, receipt.Destination, token))
                 {
                     token.ThrowIfCancellationRequested();
                     if (receipt.Move && receipt.SourceImageId is long imageId)
                     {
+                        if (CatalogImageIdAtPath(receipt.Source) == imageId)
+                            previousFolderId = _imageCatalog.GetImagePhotoFolderId(imageId);
                         if (CatalogImageIdAtPath(receipt.Destination) != imageId &&
                             !_imageCatalog.RelocateImage(imageId,
                                 receipt.Source, receipt.Destination, root,
@@ -402,9 +406,13 @@ public partial class MainWindow
                     }
                     journal.Advance(key, ordinal, "materialized", "indexed");
                 }
-                // RelocateImage and the scanner publish folder-count facts
-                // after commit. Do not rebuild/filter/anchor the gallery for
-                // each file; the package's final step owns publication.
+                // Publish intermediate source/target changes only if the
+                // user still focuses one of those folders. The final package
+                // step reconciles all hidden or unrelated changes at once.
+                if (!recovered &&
+                    CatalogImageIdAtPath(receipt.Destination) is long committedId)
+                    PublishCommittedGalleryImage(presentationTier, committedId,
+                        previousFolderId, receipt.ReplacedImageId, onlyFocusedFolder: true);
                 ReportTransfer(phase,receipt.Destination,refresh:true);
                 return Task.CompletedTask;
             });

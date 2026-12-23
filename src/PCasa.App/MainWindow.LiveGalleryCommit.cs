@@ -19,7 +19,7 @@ public partial class MainWindow
         PhotoFolderSummary TargetFolder,
         int CatalogImageCount,
         long CountSerial,
-        IReadOnlyList<BrowseThumbnailIndexEntry> DerivationSources);
+        IReadOnlyList<BrowseThumbnailIndexEntry> DerivationSources, bool OnlyFocusedFolder);
 
     // Scanner publishes only a committed identity. The UI decides whether it
     // belongs to the currently selected photo folder; unrelated NAS progress
@@ -37,7 +37,7 @@ public partial class MainWindow
     private void PublishCommittedGalleryImage(
         int? activeTier, long imageId, long? previousFolderId,
         long? replacedImageId = null,
-        IReadOnlyList<long>? derivationSourceIds=null)
+        IReadOnlyList<long>? derivationSourceIds=null, bool onlyFocusedFolder=false)
     {
         if (activeTier is not int tier) return;
 
@@ -60,7 +60,7 @@ public partial class MainWindow
                 :Array.Empty<BrowseThumbnailIndexEntry>();
             var publication = new LiveGalleryCommit(tier, image,
                 previousFolderId, replacedImageId, source, target,
-                _imageCatalog.CountAll(),countSerial,related);
+                _imageCatalog.CountAll(),countSerial,related,onlyFocusedFolder);
             if (Dispatcher.HasShutdownStarted) return;
             _ = Dispatcher.BeginInvoke(
                 new Action(() => _ = ApplyCommittedGalleryImageAsync(publication)),
@@ -78,6 +78,14 @@ public partial class MainWindow
     {
         if (!_browseInitialized || _browsePageCache is null ||
             _activeBrowseTier != change.Tier || Dispatcher.HasShutdownStarted)
+            return;
+
+        // This is a UI-thread decision based on the CURRENT folder, not
+        // the folder selected when the job was queued. The count-only
+        // notifications still run; never rebuild the unrelated viewport.
+        if (change.OnlyFocusedFolder &&
+            (_activePhotoFolderId is not long active ||
+             (active != change.PreviousFolderId && active != change.TargetFolder.Id)))
             return;
 
         // If a complete catalog refresh was concurrently reading SQLite,

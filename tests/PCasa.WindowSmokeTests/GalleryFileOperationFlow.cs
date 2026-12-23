@@ -27,9 +27,12 @@ internal static class GalleryFileOperationFlow
             var blocked=SourceFileLocks.ForPath(Path.Combine(root,"Batch","test-Kopie.jpg"));
             var independentSource=SourceFileLocks.ForPath(Path.Combine(root,"Batch","renamed-manually.jpg"));
             var independentTarget=SourceFileLocks.ForPath(Path.Combine(root,"MidFlight","renamed-manually.jpg"));
+            var quietBlocked=SourceFileLocks.ForPath(Path.Combine(root,"MidFlight","test-Kopie.jpg"));
             var priorityBlock=SourceFileLocks.ForPath(Path.Combine(root,"Source","priority-scan-photo.jpg"));
             if(!ReferenceEquals(blocked,independentSource)&&
                !ReferenceEquals(blocked,independentTarget)&&
+               !ReferenceEquals(quietBlocked,independentTarget)&&
+               !ReferenceEquals(quietBlocked,SourceFileLocks.ForPath(Path.Combine(root,"QuietTransfer","renamed-manually.jpg")))&&
                !ReferenceEquals(priorityBlock,SourceFileLocks.ForPath(Path.Combine(root,"Source","priority-move-photo.jpg")))&&
                !ReferenceEquals(priorityBlock,SourceFileLocks.ForPath(Path.Combine(root,"Destination","priority-move-photo.jpg"))))
                 break;
@@ -650,6 +653,28 @@ internal static class GalleryFileOperationFlow
                     indexField.GetValue(window)!;
             Until(window, () => Displayed().Any(image => image.ImageId == unrelatedId),
                 "Unrelated folder was already absent before starting manual transfer.");
+            // Test the live publication while the source is actually focused.
+            var activeFolderField=typeof(PCasa.App.MainWindow).GetField("_activePhotoFolderId",
+                BindingFlags.Instance|BindingFlags.NonPublic)!;
+            void FocusFolder(string path,long id)
+            {
+                var node=FindFolderItems(tree).First(item=>
+                    item.Tag?.GetType().GetProperty("FullPath")?.GetValue(item.Tag) is string value &&
+                    string.Equals(value,path,StringComparison.OrdinalIgnoreCase));
+                FolderTreeNavigation.ExpandAncestors(node);
+                node.BringIntoView();
+                window.UpdateLayout();
+                if(node.IsSelected)node.IsSelected=false;
+                node.IsSelected=true;
+                var pendingField=typeof(PCasa.App.MainWindow).GetField("_explicitGalleryFolderNavigationPending",
+                    BindingFlags.Instance|BindingFlags.NonPublic)!;
+                Until(window,()=>Equals(activeFolderField.GetValue(window),id)&&
+                    Equals(pendingField.GetValue(window),false),
+                    "Requested folder did not receive gallery focus.");
+                var settled=DateTime.UtcNow.AddMilliseconds(500);
+                Until(window,()=>DateTime.UtcNow>=settled,"Folder navigation did not settle.");
+            }
+            FocusFolder(batch,sourceMovingFolderId);
             Task midFlightTransfer;
             lock (SourceFileLocks.ForPath(secondMidFlight))
             {
@@ -716,6 +741,34 @@ internal static class GalleryFileOperationFlow
                     "Completed manual move lost the unaffected gallery projection.");
             Console.WriteLine(
                 "PASS: Unrelated gallery stays populated throughout an interrupted 2-image move.");
+
+            // The same partial transfer with an unrelated folder focused
+            // must NOT publish a gallery projection or move its viewport.
+            var quietTarget=Directory.CreateDirectory(Path.Combine(root,"QuietTransfer")).FullName;
+            var quietFirst=Path.Combine(midFlightTarget,Path.GetFileName(firstMidFlight));
+            var quietSecond=Path.Combine(midFlightTarget,Path.GetFileName(secondMidFlight));
+            var unrelatedFolder=Displayed().Single(image=>image.ImageId==unrelatedId).PhotoFolderId;
+            FocusFolder(first,unrelatedFolder);
+            var galleryScroll=(ScrollViewer)window.FindName("BrowseScrollViewer");
+            Task quietTransfer;
+            lock(SourceFileLocks.ForPath(quietSecond))
+            {
+                var snapshot=Displayed();
+                var offset=galleryScroll.VerticalOffset;
+                quietTransfer=StartTransfer(window,[quietFirst,quietSecond],quietTarget,move:true);
+                Until(window,()=>CatalogContains(db,Path.Combine(quietTarget,Path.GetFileName(quietFirst)))&&
+                    !quietTransfer.IsCompleted,"Unrelated-focus transfer did not commit its first image.");
+                var deadline=DateTime.UtcNow.AddMilliseconds(1400);
+                Until(window,()=>DateTime.UtcNow>=deadline,"Unrelated gallery dispatcher stalled.");
+                if(!ReferenceEquals(snapshot,Displayed())||Math.Abs(galleryScroll.VerticalOffset-offset)>0.5)
+                    throw new Exception("Unrelated gallery was republished or scrolled during a partial transfer.");
+            }
+            Until(window,()=>quietTransfer.IsCompleted,"Unrelated-focus transfer did not resume.");
+            quietTransfer.GetAwaiter().GetResult();
+            if(!CatalogContains(db,Path.Combine(quietTarget,Path.GetFileName(quietSecond)))||
+                !Displayed().Any(image=>image.ImageId==unrelatedId))
+                throw new Exception("Quiet transfer lost the unaffected gallery or failed to complete.");
+            Console.WriteLine("PASS: Off-focus transfer leaves gallery projection and scroll position unchanged.");
 
             // The previous priority test only occupied a worker with Task.
             // Hold the actual FolderScanner in a source-image lock to prove
