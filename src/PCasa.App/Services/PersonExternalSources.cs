@@ -233,8 +233,16 @@ internal static class GedcomSourceCache
     internal static bool MatchesLinkedIdentities(GedcomDocument document,IReadOnlyList<string> ids)
         => ids.Count>0&&ids.Count(id=>document.Find(id) is not null)>ids.Count/2;
 
-    internal static async Task<GedcomSettings> ConfigureAsync(string folder,string? sourceKey,GedcomSettings? previous,
+    internal static Task<GedcomSettings> ConfigureAsync(string folder,string? sourceKey,GedcomSettings? previous,
         IReadOnlyList<string> linkedIds,CancellationToken token)
+        => ResolveSelectionAsync(folder,sourceKey,previous,linkedIds,token,previewOnly:false);
+
+    internal static Task<GedcomSettings> PreviewAsync(string folder,string? sourceKey,GedcomSettings? previous,
+        IReadOnlyList<string> linkedIds,CancellationToken token)
+        => ResolveSelectionAsync(folder,sourceKey,previous,linkedIds,token,previewOnly:true);
+
+    private static async Task<GedcomSettings> ResolveSelectionAsync(string folder,string? sourceKey,GedcomSettings? previous,
+        IReadOnlyList<string> linkedIds,CancellationToken token,bool previewOnly)
     {
         await Gate.WaitAsync(token).ConfigureAwait(false);
         try
@@ -271,9 +279,12 @@ internal static class GedcomSourceCache
                     var identity=sourceKey is null?null:new GedcomSettings(candidate.Path){TreeId=sourceKey};
                     var settings=GedcomSettings.ForFolder(folder,candidate.Path,identity) with {Enabled=true,TreeSelectionConfirmed=true};
                     token.ThrowIfCancellationRequested();
-                    Persist(settings.SourceKey,candidate,validated.Bytes);
-                    _key=settings.SourceKey;_active=candidate;_document=validated.Doc;
-                    _nextCheck=DateTime.UtcNow.AddSeconds(5);
+                    if(!previewOnly)
+                    {
+                        Persist(settings.SourceKey,candidate,validated.Bytes);
+                        _key=settings.SourceKey;_active=candidate;_document=validated.Doc;
+                        _nextCheck=DateTime.UtcNow.AddSeconds(5);
+                    }
                     return settings;
                 }
                 throw new InvalidDataException("No matching GEDCOM export.");

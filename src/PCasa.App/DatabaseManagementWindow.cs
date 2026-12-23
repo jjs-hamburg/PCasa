@@ -282,9 +282,7 @@ public sealed class DatabaseManagementWindow : Window
                 var included = pending.Count(choice => choice.Include);
                 var approve = PcasaDialog.Show(this,
                     UiLanguage.Format(
-                        "{0:N0} Verzeichnisse werden übernommen. Alle alten PCasa-Aufträge, " +
-                        "Scanfortschritte und noch nicht in Originaldateien geschriebene Änderungen " +
-                        "werden verworfen. Die Originaldateien bleiben unberührt.\n\n" +
+                        "{0:N0} Verzeichnisse werden übernommen. Nicht ausgewählte Bestände des Zielkatalogs bleiben erhalten. Die Originaldateien bleiben unberührt.\n\n" +
                         "PCasa wird zur Wiederherstellung neu gestartet. Fortfahren?",
                         included),
                     UiLanguage.T("Datenbank wiederherstellen"),
@@ -495,9 +493,9 @@ public sealed class DatabaseRestoreFoldersWindow : Window
         void UpdateAppearance()
         {
             var remapped = !string.Equals(entry.Target,entry.Folder.LocalPath,StringComparison.OrdinalIgnoreCase);
-            var normal = remapped || entry.Folder.Location == DatabaseMaintenance.RestoreLocation.Matching;
+            var normal = entry.Include;
             old.SetResourceReference(TextBlock.ForegroundProperty, normal ? "PcasaTextBrush" : "PcasaMutedTextBrush");
-            target.SetResourceReference(TextBlock.ForegroundProperty, "PcasaTextBrush");
+            target.SetResourceReference(TextBlock.ForegroundProperty, normal ? "PcasaTextBrush" : "PcasaMutedTextBrush");
             target.Visibility = remapped ? Visibility.Visible : Visibility.Collapsed;
         }
         UpdateAppearance();
@@ -514,11 +512,11 @@ public sealed class DatabaseRestoreFoldersWindow : Window
         row.Children.Add(original);
         check.Checked += (_, _) => {
             entry.Include = true;
-
+            UpdateAppearance();
         };
         check.Unchecked += (_, _) => {
             entry.Include = false;
-
+            UpdateAppearance();
         };
         browse.Click += (_, _) =>
         {
@@ -533,8 +531,8 @@ public sealed class DatabaseRestoreFoldersWindow : Window
             {
                 entry.Target = dialog.FolderName;
                 entry.TargetIdentity = null;
-                UpdateAppearance();
                 entry.Include = true; check.IsChecked = true;
+                UpdateAppearance();
                 target.Text = "→  " + entry.Target;
                 target.ToolTip = entry.Target;
             }
@@ -543,9 +541,9 @@ public sealed class DatabaseRestoreFoldersWindow : Window
         {
             entry.Target = entry.Folder.LocalPath;
             entry.TargetIdentity = entry.Folder.TargetIdentity;
-            UpdateAppearance();
             entry.Include = entry.Folder.Location == DatabaseMaintenance.RestoreLocation.Matching;
             check.IsChecked = entry.Include;
+            UpdateAppearance();
             target.Text = "→  " + entry.Target;
             target.ToolTip = entry.Target;
         };

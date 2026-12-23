@@ -1122,7 +1122,7 @@ public partial class MainWindow
                 GalleryTransferReceipt receipt;
                 try
                 {
-                    receipt=MaterializeProgressiveEntry(key,ordinal,request.Source,request.Target,entry,receiptOwner,token);
+                    receipt=MaterializeProgressiveEntry(key,ordinal,request.Source,request.Target,entry,receiptOwner,CancellationToken.None);
                 }
                 catch(FolderTreeCopyService.VerificationException ex) when(!entry.Directory)
                 {
@@ -1145,7 +1145,7 @@ public partial class MainWindow
                     ?FolderExclusionRules.FindOwner(destination,currentRoots):null;
                 if(owner is not null&&Catalogues(owner,destination))
                 {
-                    var scanResult=ScanTransferredFile(owner,destination,token);
+                    var scanResult=ScanTransferredFile(owner,destination,CancellationToken.None);
                     if(scanResult.HasUncataloguedFailures||CatalogImageIdAtPath(destination) is not long imageId)
                         throw new IOException("Copy catalog reconciliation failed: "+destination);
                     if(scanResult.CataloguedDecodeFailures>0||
@@ -1182,6 +1182,7 @@ public partial class MainWindow
                 }
             }
             package.YieldAtCheckpoint();
+            token.ThrowIfCancellationRequested();
             if(verificationFailures.Count>0)
                 throw new IOException(UiLanguage.Format(
                     "Kopiert: {0}/{1}. Nicht verifizierte Dateien: {2}. Erneut versuchen im Taskmanager.",

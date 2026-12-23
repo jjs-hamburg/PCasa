@@ -825,12 +825,12 @@ public sealed class TaskManagerWindow : Window
                     if(!await _stopFilePackages!(packageKeys))
                         failures.Add(UiLanguage.T("Automatische Aufträge konnten nicht gelöscht werden."));
                 }
-                catch(Exception ex){PCasaDiagnostics.Write("Taskmanager.Delete",ex);failures.Add(ex.Message);}
+                catch(Exception ex){PCasaDiagnostics.Write("Taskmanager.Delete",ex);failures.Add(UiLanguage.T(ex.Message));}
             }
             foreach(var selected in rows.Where(row=>!packageKeys.Contains(row.Key)))
             {
                 try{await DeleteSelectedRowAsync(selected);}
-                catch(Exception ex){PCasaDiagnostics.Write("Taskmanager.Delete",ex);failures.Add(ex.Message);}
+                catch(Exception ex){PCasaDiagnostics.Write("Taskmanager.Delete",ex);failures.Add(UiLanguage.T(ex.Message));}
             }
         }
         finally

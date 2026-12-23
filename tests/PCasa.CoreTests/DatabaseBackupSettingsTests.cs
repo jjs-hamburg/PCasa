@@ -18,6 +18,79 @@ internal static class DatabaseBackupSettingsTests
         public void Report(DatabaseMaintenanceOperationProgress value) => report(value);
     }
 
+    private static void SelectiveRestorePreservesDestination(string root,string work)
+    {
+        var sourceDir=Directory.CreateDirectory(Path.Combine(root,"merge-source")).FullName;
+        var targetDir=Directory.CreateDirectory(Path.Combine(root,"merge-target")).FullName;
+        var selected=Path.Combine(root,"nas-S");
+        var local=Path.Combine(root,"local-C");
+        var backupDb=new LocalDatabase(Path.Combine(sourceDir,"pcasa.db"));
+        var liveDb=new LocalDatabase(Path.Combine(targetDir,"pcasa.db"));
+        void Seed(LocalDatabase catalog,string directory,string path,string tag,byte value)
+        {
+            catalog.Initialize();
+            var folder=new FolderRepository(catalog);
+            folder.Add(path);
+            var id=folder.GetAll().Single().Id;
+            var thumb=Path.Combine(Directory.CreateDirectory(Path.Combine(directory,"thumbnails")).FullName,"same.jpg");
+            File.WriteAllBytes(thumb,[value]);
+            File.WriteAllBytes(Path.Combine(Directory.CreateDirectory(Path.Combine(directory,"browse-cache")).FullName,"same.pack"),[value]);
+            using var db=catalog.OpenConnection();using var cmd=db.CreateCommand();
+            cmd.CommandText="""
+                INSERT INTO photo_folders(id,monitored_folder_id,local_path,canonical_path,display_name,indexed_utc)
+                VALUES(1,$id,$path,$path,'Photos','2026-01-01');
+                INSERT INTO images(id,folder_id,photo_folder_id,local_path,canonical_path,file_name,extension,file_size,
+                    modified_utc_ticks,width,height,thumbnail_path,indexed_utc)
+                VALUES(1,$id,1,$image,$image,'photo.jpg','.jpg',1,1,1,1,$thumb,'2026-01-01');
+                INSERT INTO image_tags VALUES(1,$tag,1);
+                INSERT INTO image_favorites VALUES(1);
+                INSERT INTO thumbnail_entries(image_id,tier,pack_file,byte_offset,byte_length,pixel_width,pixel_height,source_modified_utc_ticks)
+                VALUES(1,384,'same.pack',0,1,1,1,1);
+                INSERT INTO face_people(id,tag_key,tag) VALUES(1,$tag,$tag);
+                INSERT INTO face_analysis VALUES(1,'test',X'01','2026-01-01');
+                INSERT INTO face_observations(id,image_id,person_id,x,y,width,height,detection_score,embedding,assignment_state)
+                VALUES(1,1,1,0,0,0.5,0.5,1,X'0102',1);
+                INSERT INTO face_external_links VALUES(1,'gedcom','tree',$tag);
+                """;
+            cmd.Parameters.AddWithValue("$id",id);cmd.Parameters.AddWithValue("$path",path);
+            cmd.Parameters.AddWithValue("$image",Path.Combine(path,"photo.jpg"));cmd.Parameters.AddWithValue("$thumb",thumb);
+            cmd.Parameters.AddWithValue("$tag",tag);cmd.ExecuteNonQuery();
+        }
+        Seed(backupDb,sourceDir,selected,"NasPerson",7);
+        new FolderRepository(backupDb).Add(local);
+        Seed(liveDb,targetDir,local,"LocalPerson",9);
+        var source=new DatabaseMaintenance(sourceDir,sourceDir,work);
+        var target=new DatabaseMaintenance(targetDir,targetDir,work);
+        var zip=Path.Combine(root,"selective.zip");
+        source.Backup(zip);
+        var choices=source.InspectBackup(zip).Select(f=>new DatabaseMaintenance.FolderChoice(
+            f.Id,f.LocalPath,f.CanonicalPath,f.LocalPath,f.LocalPath==selected)).ToArray();
+        target.Restore(zip,choices);
+        if(target.ReadSummary().Images!=2||target.ReadSummary().Roots!=2)
+            throw new Exception("Selective restore replaced an unselected destination root.");
+        using var db=liveDb.OpenConnection();using var check=db.CreateCommand();
+        check.CommandText="""
+            SELECT i.id,i.local_path,i.thumbnail_path,t.pack_file,p.tag,l.external_id,
+                EXISTS(SELECT 1 FROM image_favorites f WHERE f.image_id=i.id)
+            FROM images i JOIN thumbnail_entries t ON t.image_id=i.id
+            JOIN face_observations o ON o.image_id=i.id JOIN face_people p ON p.id=o.person_id
+            JOIN face_external_links l ON l.person_id=p.id
+            JOIN image_tags k ON k.image_id=i.id AND k.keywords=p.tag
+            ORDER BY i.id;
+            """;
+        using var rows=check.ExecuteReader();
+        foreach(var (path,tag,value) in new[]{(local,"LocalPerson",(byte)9),(selected,"NasPerson",(byte)7)})
+        {
+            if(!rows.Read()||rows.GetString(1)!=Path.Combine(path,"photo.jpg")||
+                rows.GetString(4)!=tag||rows.GetString(5)!=tag||rows.GetInt32(6)!=1||
+                !File.ReadAllBytes(rows.GetString(2)).SequenceEqual(new[]{value})||
+                !File.ReadAllBytes(Path.Combine(targetDir,"browse-cache",rows.GetString(3))).SequenceEqual(new[]{value})||
+                (path==local&&(rows.GetInt64(0)!=1||rows.GetString(3)!="same.pack")))
+                throw new Exception("Selective restore lost source/destination metadata, IDs or preview bytes.");
+        }
+        if(rows.Read())throw new Exception("Unexpected image after selective restore.");
+    }
+
     public static async Task Run(string parent)
     {
         var root = Path.Combine(parent, "backup-settings-regression");
@@ -255,6 +328,7 @@ internal static class DatabaseBackupSettingsTests
         var remappedHierarchy = legacyChoices.Select(c => c with {
             TargetPath = c.OriginalPath == original ? movedRoot :
                 c.OriginalPath == nested ? movedChild : c.TargetPath }).ToArray();
+        restored.Reset(); // isolate archive-only path remapping from selective merge
         restored.Restore(legacyArchive,remappedHierarchy);
         VerifyConsolidated(restoredDb,movedRoot);
         var conflict = remappedHierarchy.Select(c => c.OriginalPath == excluded
@@ -288,6 +362,8 @@ internal static class DatabaseBackupSettingsTests
             !repository.GetAll().Any(f=>f.LocalPath==broad))
             throw new Exception("Adding a parent retained a redundant child root.");
 
+        SelectiveRestorePreservesDestination(root,work);
+        
         var oldBytes = File.ReadAllBytes(archive);
         await using var scheduler = new PCasaScheduler();
         scheduler.EnableDurablePackages(database);

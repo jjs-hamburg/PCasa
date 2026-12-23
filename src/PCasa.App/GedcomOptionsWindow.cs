@@ -45,6 +45,7 @@ internal sealed class GedcomOptionsWindow : Window
     private readonly TextBlock _sourceHint=new(){TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,8)};
     private readonly TextBlock _active=new(){TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,10)};
     private bool _busy,_closed;
+    private int _previewRevision;
     private readonly CancellationTokenSource _lifetime=new();
     public GedcomOptionsWindow(GedcomSettings? previous,IReadOnlyList<PersonRegister.GedcomSource> sources)
     {
@@ -90,9 +91,9 @@ internal sealed class GedcomOptionsWindow : Window
         var actions=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right};
         actions.Children.Add(new Button{Content=UiLanguage.T("Abbrechen"),IsCancel=true,MinWidth=85,Margin=new Thickness(0,0,6,0)});
         _ok.Content=UiLanguage.T("OK");actions.Children.Add(_ok);root.Children.Add(actions);
-        _enabled.Checked+=(_,_)=>Sync();_enabled.Unchecked+=(_,_)=>Sync();
-        _path.TextChanged+=(_,_)=>{_active.Text="";Sync();};
-        _source.SelectionChanged+=(_,_)=>{_active.Text="";Sync();};
+        _enabled.Checked+=(_,_)=>{Sync();_=RefreshPreviewAsync();};_enabled.Unchecked+=(_,_)=>{Sync();_=RefreshPreviewAsync();};
+        _path.TextChanged+=(_,_)=>{Sync();_=RefreshPreviewAsync();};
+        _source.SelectionChanged+=(_,_)=>{Sync();_=RefreshPreviewAsync();};
         _browse.Click+=(_,_)=>{
             var standard=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"PCasa","GEDCOM");
             Directory.CreateDirectory(standard);
@@ -100,22 +101,34 @@ internal sealed class GedcomOptionsWindow : Window
             var picker=new OpenFolderDialog{InitialDirectory=Directory.Exists(previousDirectory)?previousDirectory:standard};
             if(picker.ShowDialog(this)==true)_path.Text=picker.FolderName;
         };
-        Loaded+=async (_,_)=>
-        {
-            if(_previous?.Enabled!=true||(_source.SelectedItem as SourceChoice)?.Key!=_previous.SourceKey)return;
-            try
-            {
-                await GedcomSourceCache.ReadAsync(_previous,false,_lifetime.Token);
-                if(!_closed&&!_busy&&(_source.SelectedItem as SourceChoice)?.Key==_previous.SourceKey&&
-                    string.Equals(_path.Text,_previous.FolderPath,StringComparison.OrdinalIgnoreCase))
-                    _active.Text=UiLanguage.T("Aktuelle GEDCOM-Datei")+": "+GedcomSourceCache.ActiveFile(_previous);
-            }
-            catch(OperationCanceledException){}
-            catch(Exception){if(!_closed&&!_busy)_active.Text=UiLanguage.T("GEDCOM-Datei konnte nicht gelesen werden.");}
-        };
+        Loaded+=(_,_)=>_=RefreshPreviewAsync();
         _ok.Click+=async (_,_)=>await SaveAsync();
         Closed+=async (_,_)=>{_closed=true;await _lifetime.CancelAsync();};
         Sync();
+    }
+
+    private async Task RefreshPreviewAsync()
+    {
+        var revision=++_previewRevision;
+        _active.Text="";
+        if(_closed||_busy||_enabled.IsChecked!=true||
+            _source.SelectedItem is not SourceChoice choice||!Path.IsPathFullyQualified(_path.Text.Trim()))return;
+        var path=_path.Text.Trim();
+        try
+        {
+            await Task.Delay(250,_lifetime.Token);
+            if(revision!=_previewRevision||_closed||_busy)return;
+            var settings=await GedcomSourceCache.PreviewAsync(path,choice.Key,_previous,choice.Ids,
+                _lifetime.Token);
+            if(revision==_previewRevision&&!_closed&&!_busy)
+                _active.Text=UiLanguage.T("Aktuelle GEDCOM-Datei")+": "+settings.FilePath;
+        }
+        catch(OperationCanceledException){}
+        catch(Exception)
+        {
+            if(revision==_previewRevision&&!_closed&&!_busy)
+                _active.Text=UiLanguage.T("GEDCOM-Datei konnte nicht gelesen werden.");
+        }
     }
 
     private void Sync()

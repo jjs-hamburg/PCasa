@@ -1938,6 +1938,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
             throw new InvalidOperationException("Kein Paketjournal.");
         lock (_gate)
         {
+            if (_cancelingDurableKeys.Contains(key)) return false;
             if (_durableActiveTasks.TryGetValue(key, out var previous))
             {
                 if (!previous.IsCompleted)
@@ -1968,15 +1969,6 @@ public sealed class PCasaScheduler : IAsyncDisposable
         return payload.RootElement.TryGetProperty("Started",out var started)&&started.ValueKind==JsonValueKind.True;
     }
 
-    private static bool CanDiscardProgressiveCopy(DurablePackageRecord record)
-    {
-        if(!ProgressiveCopyStarted(record))return true;
-        if(record.State is not ("deferred" or "paused" or "queued"))return false;
-        using var payload=JsonDocument.Parse(record.Payload);
-        return payload.RootElement.TryGetProperty("Target",out var target)&&
-            target.GetString() is string path&&FolderTreeCopyService.ProgressiveTargetRemoved(path,record.Key);
-    }
-
     // Called after an explicit filesystem deletion. The job being deleted
     // must target that subtree, not merely read from it. Never touch files
     // here; discard only a manifest whose target and staging root are gone.
@@ -2001,6 +1993,49 @@ public sealed class PCasaScheduler : IAsyncDisposable
                 // receipt; its worker will fail safely rather than recreate.
                 PCasaDiagnostics.Write("Folder.CopyRetirement",ex);
             }
+        }
+    }
+
+    private async Task<bool> CancelProgressiveCopyAsync(string key,DurablePackageJournal journal)
+    {
+        lock(_gate) if(!_cancelingDurableKeys.Add(key))return false;
+        try
+        {
+            var current=journal.Pending().FirstOrDefault(row=>row.Key==key);
+            if(current is null)return false;
+            if(current.State!="paused")
+                await PauseDurableTaskAsync(key).ConfigureAwait(false);
+            else
+            {
+                Task? settling;
+                lock(_gate) _durableActiveTasks.TryGetValue(key,out settling);
+                if(settling is not null)
+                    try{await settling.ConfigureAwait(false);}catch(Exception ex)
+                    {PCasaDiagnostics.Write("Folder.CopyCancelSettled",ex);}
+            }
+            current=journal.Pending().FirstOrDefault(row=>row.Key==key);
+            if(current is null)return false;
+            if(!await Task.Run(()=>journal.Cancel(key)).ConfigureAwait(false))return false;
+            // A completed copy remains in place. Only its owned root marker
+            // may be retired; an offline share does not revive the job.
+            if(ProgressiveCopyStarted(current))
+            {
+                try
+                {
+                    using var payload=JsonDocument.Parse(current.Payload);
+                    if(payload.RootElement.TryGetProperty("Target",out var field)&&
+                        field.GetString() is string target&&!FolderTreeCopyService.ProgressiveTargetRemoved(target,key))
+                        await Task.Run(()=>FolderTreeCopyService.FinishProgressiveTarget(target,key)).ConfigureAwait(false);
+                }
+                catch(Exception ex){PCasaDiagnostics.Write("Folder.CopyCancelMarker",ex);}
+            }
+            CompleteTaskPromotion(key);
+            return true;
+        }
+        finally
+        {
+            lock(_gate){_cancelingDurableKeys.Remove(key);WakePendingWorkersUnsafe();}
+            NotifyTaskViewChanged();
         }
     }
 
@@ -2038,8 +2073,8 @@ public sealed class PCasaScheduler : IAsyncDisposable
             throw new InvalidOperationException(
                 "Dieser Tag-Auftrag enthält bereits vorgemerkte Änderungen. " +
                 "Er darf erst nach deren sicherem Abgleich oder Verwerfen gelöscht werden.");
-        var copyDiscardable=record.Type!="folder-copy-v2"||
-            await Task.Run(()=>CanDiscardProgressiveCopy(record)).ConfigureAwait(false);
+        if(record.Type=="folder-copy-v2")
+            return await CancelProgressiveCopyAsync(key,journal).ConfigureAwait(false);
         WorkItem? running;
         Task? completion;
         lock (_gate)
@@ -2052,9 +2087,8 @@ public sealed class PCasaScheduler : IAsyncDisposable
                 throw new InvalidOperationException(
                     "Ein laufender Tag-Schreibauftrag kann erst nach sicherem " +
                     "Abgleich der vorgemerkten Änderungen entfernt werden.");
-            if((record.Type=="folder-move-v1"&&(record.CompletedSteps>0||running is not null))||
-                (record.Type=="folder-copy-v2"&&(running is not null||!copyDiscardable)))
-                throw new InvalidOperationException("Folder transfer must finish or remain paused for recovery.");
+            if(record.Type=="folder-move-v1"&&(record.CompletedSteps>0||running is not null))
+                throw new InvalidOperationException("Ordner-Verschiebevorgang muss abgeschlossen oder für die Wiederaufnahme pausiert bleiben.");
             completion = running?.Completion.Task;
             if(running is null&&!_cancelingDurableKeys.Add(key))return false;
         }
@@ -2074,11 +2108,10 @@ public sealed class PCasaScheduler : IAsyncDisposable
                         current.Type.StartsWith("tag-recovery-",StringComparison.Ordinal)))
                         throw new InvalidOperationException(
                             "Dieser Tag-Auftrag enthält bereits vorgemerkte Änderungen.");
-                    if((current.Type=="folder-move-v1"&&
+                    if(current.Type=="folder-move-v1"&&
                        (current.CompletedSteps>0||(_sessionAcceptanceDatabase is { } database&&
-                        new CatalogRenameService(database).PendingRenames().Any(row=>row.Id==key))))||
-                       (current.Type=="folder-copy-v2"&&!CanDiscardProgressiveCopy(current)))
-                        throw new InvalidOperationException("Folder transfer must finish or remain paused for recovery.");
+                        new CatalogRenameService(database).PendingRenames().Any(row=>row.Id==key))))
+                        throw new InvalidOperationException("Ordner-Verschiebevorgang muss abgeschlossen oder für die Wiederaufnahme pausiert bleiben.");
                     return journal.Cancel(key);
                 }).ConfigureAwait(false);
                 if(canceled)

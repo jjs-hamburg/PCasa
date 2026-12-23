@@ -661,8 +661,10 @@ public sealed class DatabaseMaintenance
             }
             if (partial) Checkpoint(restored);
             SqliteConnection.ClearAllPools();
+            var publication=PrepareSelectiveDestination(restored,work,progress,partial);
+            SqliteConnection.ClearAllPools();
             progress?.Report(new("Datenbank und Cache sicher austauschen"));
-            Publish(work, replaceCache: true, settings: settings);
+            Publish(publication, replaceCache: true, settings: settings);
             progress?.Report(new("Wiederherstellung abgeschlossen"));
             return previewsDamaged;
         }
@@ -720,6 +722,279 @@ public sealed class DatabaseMaintenance
             progress?.Report(new("Zurücksetzen abgeschlossen"));
         }
         finally { DeleteWorkDir(work); }
+    }
+
+    // The archive is a donor, never the replacement for unrelated live
+    // roots. All modifications below are confined to an offline snapshot
+    // of the destination; Publish is the only point that touches live data.
+    private string PrepareSelectiveDestination(string incoming, string work,
+        IProgress<DatabaseMaintenanceOperationProgress>? progress, bool partial)
+    {
+        if (!File.Exists(_databasePath)) return work;
+        List<FolderInfo> donor, existing;
+        using (var read = OpenReadOnly(incoming)) donor = ReadRestoreFolders(read);
+        using (var read = OpenReadOnly(_databasePath)) existing = ReadRestoreFolders(read);
+        var replace = new List<FolderInfo>();
+        foreach (var root in existing)
+        {
+            var covered = donor.Any(d => PathIsUnder(root.LocalPath,d.LocalPath) &&
+                PathIsUnder(root.CanonicalPath,d.CanonicalPath));
+            if (covered) { replace.Add(root); continue; }
+            // Never remove a broader live root merely because one child
+            // was selected. A conflicting alias is not proof of identity.
+            if (donor.Any(d => PathIsUnder(root.LocalPath,d.LocalPath) ||
+                PathIsUnder(d.LocalPath,root.LocalPath) ||
+                PathIsUnder(root.CanonicalPath,d.CanonicalPath) ||
+                PathIsUnder(d.CanonicalPath,root.CanonicalPath)))
+                throw new InvalidDataException("Zielverzeichnis überschneidet sich mit einer nicht ausgewählten Katalogwurzel: "+root.LocalPath);
+        }
+        // Every existing root is selected for replacement: the ordinary
+        // full-catalog publication preserves the archived identities.
+        if (replace.Count == existing.Count) return work;
+        progress?.Report(new("Ordnerzuordnung und Katalog vorbereiten"));
+        var merged = Path.Combine(work,"destination");
+        Directory.CreateDirectory(merged);
+        var destination = Path.Combine(merged,CatalogName);
+        using (var source = OpenReadOnly(_databasePath))
+        using (var snapshot = new SqliteConnection(new SqliteConnectionStringBuilder {
+            DataSource=destination, Mode=SqliteOpenMode.ReadWriteCreate }.ToString()))
+        {
+            snapshot.Open();
+            source.BackupDatabase(snapshot);
+        }
+        var target = new LocalDatabase(destination);
+        target.Initialize();
+
+        // Copy the destination cache verbatim. Each imported pack and
+        // loose thumbnail receives an unused namespace, so equal file
+        // names on the two machines cannot overwrite unrelated previews.
+        var cacheNamespace = "restore-"+Guid.NewGuid().ToString("N");
+        static void CopyTree(string from, string to)
+        {
+            if(!Directory.Exists(from))return;
+            foreach(var file in Directory.EnumerateFiles(from,"*",SearchOption.AllDirectories))
+            {
+                var path=Path.Combine(to,Path.GetRelativePath(from,file));
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                File.Copy(file,path);
+            }
+        }
+        foreach(var name in new[]{"thumbnails","browse-cache"})
+            CopyTree(Path.Combine(_directory,name),Path.Combine(merged,name));
+        CopyTree(Path.Combine(work,"thumbnails"),Path.Combine(merged,"thumbnails",cacheNamespace));
+        var donorPacks=Path.Combine(work,"browse-cache");
+        if(Directory.Exists(donorPacks))
+        {
+            Directory.CreateDirectory(Path.Combine(merged,"browse-cache"));
+            foreach(var file in Directory.EnumerateFiles(donorPacks))
+                File.Copy(file,Path.Combine(merged,"browse-cache",cacheNamespace+"-"+Path.GetFileName(file)));
+        }
+        CopyTree(Path.Combine(work,"settings"),Path.Combine(merged,"settings"));
+
+        // Relevant identities include named people whose ordinary tags
+        // occur in restored images, not just recognized face observations.
+        var tagged = new List<long>();
+        using(var read=OpenReadOnly(incoming))
+        {
+            using var cmd=read.CreateCommand();
+            cmd.CommandText="SELECT id,tag FROM face_people WHERE tag IS NOT NULL;";
+            var people=new List<(long Id,string Tag)>();
+            using(var rows=cmd.ExecuteReader())
+                while(rows.Read())people.Add((rows.GetInt64(0),rows.GetString(1)));
+            var membership=PersonRegister.ReadExactTagMembership(read,null,people.Select(p=>p.Tag),CancellationToken.None);
+            tagged.AddRange(people.Where(p=>membership.TryGetValue(p.Tag,out var ids)&&ids.Count>0).Select(p=>p.Id));
+        }
+        using(var db=target.OpenConnection())
+        {
+            Sql(db,"PRAGMA foreign_keys=ON;");
+            using(var attach=db.CreateCommand())
+            {
+                attach.CommandText="ATTACH DATABASE $file AS donor;";
+                attach.Parameters.AddWithValue("$file",incoming);
+                attach.ExecuteNonQuery();
+            }
+            using var tx=db.BeginTransaction();
+            void Run(string statement)=>Sql(db,statement,tx);
+            long Number(string statement)
+            {
+                using var cmd=db.CreateCommand();cmd.Transaction=tx;cmd.CommandText=statement;
+                return Convert.ToInt64(cmd.ExecuteScalar());
+            }
+            // IDs must exceed even deleted historical IDs: outstanding
+            // destination work must never mistake an imported photo for
+            // an old one. Offsets are calculated before deleting anything.
+            long Offset(string table,bool sequence=true)=>Number(
+                "SELECT max(COALESCE((SELECT max(id) FROM main."+table+"),0),"+
+                (sequence?"COALESCE((SELECT seq FROM main.sqlite_sequence WHERE name='"+table+"'),0)":"0")+")");
+            var roots=Offset("monitored_folders");
+            var folders=Offset("photo_folders");
+            var images=Offset("images");
+            var peopleOffset=Offset("face_people");
+            var faces=Offset("face_observations");
+            var assets=Offset("derivation_assets",false);
+            if(replace.Count>0)
+            {
+                // A durable recipe can refer to several roots and original
+                // writes. Do not silently drop it or retarget it to new IDs.
+                if(HasTable(db,"scheduler_packages",tx)&&Number(
+                    "SELECT count(*) FROM scheduler_packages WHERE state IN ('queued','running','deferred','paused');")>0 ||
+                    Number("SELECT count(*) FROM file_transfer_intents;")>0 ||
+                    Number("SELECT count(*) FROM folder_rename_intents;")>0)
+                    throw new InvalidDataException("Vor dem Ersetzen vorhandener Verzeichnisse müssen offene Aufträge abgeschlossen werden.");
+                foreach(var root in replace)
+                {
+                    using var cmd=db.CreateCommand();cmd.Transaction=tx;
+                    cmd.CommandText="""
+                        DELETE FROM original_write_failures WHERE image_id IN
+                            (SELECT id FROM images WHERE folder_id=$id);
+                        UPDATE scheduler_sources SET desired_present=0,generation=generation+1
+                            WHERE canonical_path=$path COLLATE NOCASE;
+                        DELETE FROM monitored_folders WHERE id=$id;
+                        """;
+                    cmd.Parameters.AddWithValue("$id",root.Id);
+                    cmd.Parameters.AddWithValue("$path",root.CanonicalPath);
+                    cmd.ExecuteNonQuery();
+                }
+            }
+
+            // Transfer all current columns, but remap only the explicit
+            // identity domains. A matching schema is mandatory, and all
+            // constraints remain active (no INSERT OR REPLACE).
+            void Import(string table,Dictionary<string,string>? substitutions=null,string where="")
+            {
+                using var cols=db.CreateCommand();cols.Transaction=tx;
+                cols.CommandText="PRAGMA main.table_info("+table+");";
+                var names=new List<string>();
+                using(var rows=cols.ExecuteReader())while(rows.Read())names.Add(rows.GetString(1));
+                var columns=string.Join(",",names.Select(n=>"\""+n+"\""));
+                var expressions=string.Join(",",names.Select(n=>substitutions?.GetValueOrDefault(n)??("s.\""+n+"\"")));
+                Run($"INSERT INTO main.{table}({columns}) SELECT {expressions} FROM donor.{table} s {where};");
+            }
+            Dictionary<string,string> Ids(params (string Name,long Offset)[] values)=>
+                values.ToDictionary(v=>v.Name,v=>"s."+v.Name+"+"+v.Offset);
+            var rootId=Ids(("monitored_folder_id",roots));
+            var imageId=Ids(("image_id",images));
+            var faceId=Ids(("face_id",faces));
+            Import("monitored_folders",Ids(("id",roots),("initial_scan_queue_order",roots)));
+            foreach(var table in new[]{"created_photo_directories","excluded_folders","included_folders","face_folder_rules"})
+                Import(table,rootId);
+            Import("photo_folders",Ids(("id",folders),("monitored_folder_id",roots)));
+            // Keep the live derivation auto-binding trigger from attaching
+            // unrelated detached endpoints to imported files by hash alone.
+            // Recreate its exact original definition in the same transaction.
+            string derivationTrigger;
+            using(var cmd=db.CreateCommand())
+            {
+                cmd.Transaction=tx;cmd.CommandText="SELECT sql FROM sqlite_master WHERE type='trigger' AND name='derivation_image_insert';";
+                derivationTrigger=(string)cmd.ExecuteScalar()!;
+            }
+            Run("DROP TRIGGER derivation_image_insert;");
+            db.CreateFunction<string,string>("pcasa_import_thumb",value=>string.IsNullOrEmpty(value)?value:
+                RehomeThumbnailPath(value,Path.Combine(_directory,"thumbnails",cacheNamespace)));
+            db.CreateFunction<string,string>("pcasa_import_pack",value=>
+                value==Path.GetFileName(value)?cacheNamespace+"-"+value:throw new InvalidDataException("Invalid pack filename."));
+            var imageColumns=Ids(("id",images),("folder_id",roots),("photo_folder_id",folders));
+            imageColumns["thumbnail_path"]="pcasa_import_thumb(s.thumbnail_path)";
+            Import("images",imageColumns);
+            Run(derivationTrigger);
+            foreach(var table in new[]{"image_favorites","raw_gps_overrides","image_exif","image_tags",
+                "metadata_hash_verification","face_manual_removals","face_analysis","face_manual_analysis",
+                "face_explicit_reset_generation","face_generated_tags","face_manual_tags"})
+                Import(table,imageId);
+            var thumbnails=Ids(("image_id",images));
+            thumbnails["pack_file"]="pcasa_import_pack(s.pack_file)";
+            Import("thumbnail_entries",thumbnails);
+            var favorites=Ids(("source_folder_id",folders));
+            Import("favorite_folders",favorites);
+            Import("favorite_folder_copies",favorites);
+
+            Run("CREATE TEMP TABLE restore_people(old_id INTEGER PRIMARY KEY,new_id INTEGER NOT NULL);");
+            Run("CREATE TEMP TABLE restore_tagged(id INTEGER PRIMARY KEY);");
+            foreach(var id in tagged) Run("INSERT INTO restore_tagged VALUES("+id+");");
+            Run($"""
+                INSERT INTO restore_people
+                SELECT p.id,COALESCE((SELECT q.id FROM main.face_people q WHERE q.tag_key=p.tag_key),p.id+{peopleOffset})
+                FROM donor.face_people p
+                WHERE {(partial?"0":"1")} OR p.id IN (SELECT person_id FROM donor.face_observations)
+                    OR p.id IN (SELECT person_id FROM donor.face_rejected_assignments)
+                    OR p.id IN (SELECT person_id FROM donor.face_person_portraits)
+                    OR p.id IN (SELECT id FROM restore_tagged);
+                """);
+            var personMap="(SELECT new_id FROM restore_people WHERE old_id=s.person_id)";
+            Import("face_people",new(){{"id","(SELECT new_id FROM restore_people WHERE old_id=s.id)"}},
+                "WHERE s.id IN (SELECT old_id FROM restore_people) AND NOT EXISTS(SELECT 1 FROM main.face_people p WHERE p.id=(SELECT new_id FROM restore_people WHERE old_id=s.id))");
+            var observations=Ids(("id",faces),("image_id",images));
+            observations["person_id"]=personMap;
+            Import("face_observations",observations);
+            Import("face_vector_buckets",faceId);
+            var rejected=Ids(("face_id",faces));rejected["person_id"]=personMap;
+            Import("face_rejected_assignments",rejected);
+            // Shared named people retain the destination's metadata. For
+            // links, only a nonconflicting missing relationship is added.
+            foreach(var table in new[]{"face_person_tag_opt_out","face_ignored_people","person_contact_data"})
+                Import(table,new(){{"person_id",personMap}},
+                    $"WHERE {personMap} IS NOT NULL AND {personMap}>={peopleOffset+1}");
+            var portrait=Ids(("image_id",images));portrait["person_id"]=personMap;
+            Import("face_person_portraits",portrait,
+                $"WHERE {personMap} IS NOT NULL AND NOT EXISTS(SELECT 1 FROM main.face_person_portraits p WHERE p.person_id={personMap})");
+            if(Number($"""
+                SELECT count(*) FROM donor.face_external_links s JOIN main.face_external_links t
+                ON t.provider=s.provider AND t.source_key=s.source_key
+                WHERE {personMap} IS NOT NULL AND
+                ((t.person_id={personMap} AND t.external_id<>s.external_id) OR
+                 (t.person_id<>{personMap} AND t.external_id=s.external_id));
+                """)>0)throw new InvalidDataException("Widersprüchliche Personenverknüpfungen im Zielkatalog und in der Sicherung.");
+            Import("face_external_links",new(){{"person_id",personMap}},
+                $"WHERE {personMap} IS NOT NULL AND NOT EXISTS(SELECT 1 FROM main.face_external_links p WHERE p.person_id={personMap} AND p.provider=s.provider AND p.source_key=s.source_key AND p.external_id=s.external_id)");
+
+            // Derivation endpoints include detached original/output
+            // identities. Preserve the donor graph without reassigning a
+            // live destination endpoint to another image.
+            Run($"""
+                CREATE TEMP TABLE restore_assets(old_id INTEGER PRIMARY KEY,new_id INTEGER NOT NULL);
+                INSERT INTO restore_assets
+                WITH RECURSIVE connected(id) AS (
+                    SELECT id FROM donor.derivation_assets WHERE image_id IS NOT NULL OR {(partial?"0":"1")}
+                    UNION
+                    SELECT CASE WHEN d.source_asset_id=c.id THEN d.output_asset_id ELSE d.source_asset_id END
+                    FROM donor.media_derivations d JOIN connected c ON d.source_asset_id=c.id OR d.output_asset_id=c.id
+                )
+                SELECT s.id,COALESCE((SELECT t.id FROM main.derivation_assets t WHERE t.identity_key=s.identity_key),s.id+{assets})
+                FROM donor.derivation_assets s JOIN connected c ON c.id=s.id;
+                """);
+            var assetMap="(SELECT new_id FROM restore_assets WHERE old_id=s.id)";
+            if(Number($"""
+                SELECT count(*) FROM donor.derivation_assets s JOIN main.derivation_assets t ON t.id={assetMap}
+                WHERE s.image_id IS NOT NULL AND t.image_id IS NOT NULL;
+                """)>0)throw new InvalidDataException("Widersprüchliche Bildableitungen im Zielkatalog und in der Sicherung.");
+            Run($"""
+                UPDATE main.derivation_assets SET image_id=(
+                    SELECT s.image_id+{images} FROM donor.derivation_assets s
+                    JOIN restore_assets m ON m.old_id=s.id WHERE m.new_id=derivation_assets.id)
+                WHERE image_id IS NULL AND id IN (
+                    SELECT m.new_id FROM restore_assets m JOIN donor.derivation_assets s ON s.id=m.old_id WHERE s.image_id IS NOT NULL);
+                """);
+            var derivations=Ids(("image_id",images));derivations["id"]=assetMap;
+            Import("derivation_assets",derivations,$"WHERE {assetMap} IS NOT NULL AND NOT EXISTS(SELECT 1 FROM main.derivation_assets a WHERE a.id={assetMap})");
+            var sourceAsset="(SELECT new_id FROM restore_assets WHERE old_id=s.source_asset_id)";
+            var outputAsset="(SELECT new_id FROM restore_assets WHERE old_id=s.output_asset_id)";
+            Import("media_derivations",new(){{"source_asset_id",sourceAsset},{"output_asset_id",outputAsset}},
+                $"WHERE {sourceAsset} IS NOT NULL AND {outputAsset} IS NOT NULL AND NOT EXISTS(SELECT 1 FROM main.media_derivations d WHERE d.source_asset_id={sourceAsset} AND d.output_asset_id={outputAsset} AND d.kind=s.kind)");
+            // Imported roots have their own fresh scan generation. Other
+            // scheduler and scan state remains exactly as in the target.
+            Run("""
+                INSERT INTO scheduler_sources(canonical_path,generation,scan_epoch,desired_present,updated_utc)
+                SELECT canonical_path,1,0,1,strftime('%Y-%m-%dT%H:%M:%fZ','now') FROM donor.monitored_folders WHERE 1
+                ON CONFLICT(canonical_path) DO UPDATE SET generation=scheduler_sources.generation+1,
+                    scan_epoch=0,desired_present=1,updated_utc=excluded.updated_utc;
+                """);
+            if(Number("SELECT count(*) FROM pragma_foreign_key_check;")!=0)
+                throw new InvalidDataException("Wiederhergestellter Katalog enthält ungültige Verknüpfungen.");
+            tx.Commit();
+        }
+        SqliteConnection.ClearAllPools();
+        Checkpoint(destination);
+        return merged;
     }
 
     private static List<FolderInfo> ReadRestoreFolders(SqliteConnection connection)
@@ -883,7 +1158,9 @@ public sealed class DatabaseMaintenance
             ("excluded_folders","local_path",false),
             ("included_folders","local_path",false),
             ("face_folder_rules","local_path",false),
-            ("created_photo_directories","local_path",false)
+            ("created_photo_directories","local_path",false),
+            ("favorite_folders","target_path",false),
+            ("favorite_folders","custom_root",false)
         })
         {
             if (!HasTable(connection, table, tx)) continue;
@@ -899,7 +1176,9 @@ public sealed class DatabaseMaintenance
             ("excluded_folders","local_path"),
             ("included_folders","local_path"),
             ("face_folder_rules","local_path"),
-            ("created_photo_directories","local_path")
+            ("created_photo_directories","local_path"),
+            ("favorite_folders","target_path"),
+            ("favorite_folders","custom_root")
         })
         {
             if (!HasTable(connection, table, tx)) continue;

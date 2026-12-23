@@ -498,6 +498,7 @@ internal static class Program
                 x.Id, x.LocalPath, x.CanonicalPath,
                 x.Id == a.Id ? remapped : x.LocalPath,
                 x.Id == a.Id)).ToArray();
+            work.Reset(); // empty destination for archive-only remapping
             var restoreProgress = new List<DatabaseMaintenanceOperationProgress>();
             work.Restore(archive, choices,
                 new InlineProgress<DatabaseMaintenanceOperationProgress>(
@@ -8156,6 +8157,21 @@ internal static class Program
             await scheduler.RetireRemovedFolderCopiesAsync(target);
             if(journal.Pending().Any(row=>row.Key==key)||!File.ReadAllBytes(original).SequenceEqual(new byte[]{1,2,3}))
                 throw new Exception("Removed copy was not retired, or source was touched.");
+            // Explicit deletion of an owned, partly copied target retains
+            // the already written source/destination bytes and retires only
+            // this durable identity.
+            var cancelKey="folder:copy:"+Guid.NewGuid().ToString("N");
+            FolderTreeCopyService.PrepareProgressiveTarget(source,target,cancelKey,false,CancellationToken.None);
+            var published=Path.Combine(target,"original.bin");
+            File.Copy(original,published);
+            journal.Put(cancelKey,"folder-copy-v2",System.Text.Json.JsonSerializer.Serialize(new
+            {Source=source,Target=target,Started=true,Prepared=true,OwnerId=0}),SchedulerPriority.ManualAction,SchedulerWorkKind.Catalog);
+            journal.Pause(cancelKey);
+            if(!await scheduler.DeleteDurableTaskAsync(cancelKey)||journal.Pending().Any(row=>row.Key==cancelKey)||
+                !File.ReadAllBytes(published).SequenceEqual(new byte[]{1,2,3})||
+                !File.ReadAllBytes(original).SequenceEqual(new byte[]{1,2,3}))
+                throw new Exception("Cancellation failed to preserve copied files and retire the job.");
+
         }
         Check().GetAwaiter().GetResult();
     }
