@@ -20,7 +20,7 @@ public partial class MainWindow
                 var paths=await SelectedGalleryPathsAsync(_selectedImageIds.ToArray());
                 example=paths.FirstOrDefault();
             }
-            var dialog=new RawOutputWindow(RawOutputOptions.Load(),settings:true,exampleSource:example,linkRawFolders:LinkDevelopedFolders)
+            var dialog=new RawOutputWindow(RawOutputOptions.Load(),settings:true,exampleSource:example,linkDevelopedFolders:LinkDevelopedFolders)
                 {Owner=this};
             if(dialog.ShowDialog()!=true || dialog.Selection is not { } options)return;
             options.Save();
