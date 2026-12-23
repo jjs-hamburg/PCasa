@@ -5960,6 +5960,31 @@ internal static class Program
             cmd.Parameters.AddWithValue("$id", changedId);
             cmd.ExecuteNonQuery();
         }
+        // The large startup query must remain a sequential tier/image
+        // read, regardless of folder and derivation statistics.
+        using(var conn=db.OpenConnection())using(var cmd=conn.CreateCommand())
+        {
+            cmd.CommandText="ANALYZE";cmd.ExecuteNonQuery();
+            var sql=typeof(BrowseCacheRepository).Assembly.GetType("PCasa.App.Data.GalleryProjectionStore")!
+                .GetField("ReadSql",System.Reflection.BindingFlags.Static|System.Reflection.BindingFlags.NonPublic)!
+                .GetRawConstantValue() as string ?? throw new Exception("Missing compact gallery SQL.");
+            cmd.CommandText="EXPLAIN QUERY PLAN "+sql;
+            cmd.Parameters.AddWithValue("$tier",384);
+            using var plan=cmd.ExecuteReader();
+            var details=new List<string>();
+            while(plan.Read())details.Add(plan.GetString(3));
+            if(details.Any(x=>x.Contains("TEMP B-TREE",StringComparison.OrdinalIgnoreCase)||
+                x.Contains("idx_gallery_projection_folder",StringComparison.OrdinalIgnoreCase)||
+                x.Contains("photo_folders",StringComparison.OrdinalIgnoreCase)))
+                throw new Exception("Gallery startup query reverted to folder-driven sorting: "+string.Join("; ",details));
+        }
+        Mutate("UPDATE photo_folders SET is_raw_original=1 WHERE id=(SELECT photo_folder_id FROM images WHERE id=$id);");
+        CompareProjection(384);
+        var marked=cache.GetGalleryProjection(384).Single(e=>e.ImageId==changedId);
+        if(!marked.IsOriginalFolder||!cache.GetGalleryProjectionForFolders(384,new[]{marked.PhotoFolderId}).Single(e=>e.ImageId==changedId).IsOriginalFolder)
+            throw new Exception("Compact full or scoped index lost the original-folder role.");
+        Mutate("UPDATE photo_folders SET is_raw_original=0 WHERE id=(SELECT photo_folder_id FROM images WHERE id=$id);");
+        CompareProjection(384);
         var originalName = projection[0].FileName;
         Mutate("UPDATE images SET file_name='projection-test.jpg' WHERE id=$id;");
         CompareProjection(384);
@@ -12283,3 +12308,4 @@ internal static class Program
 
 
 }
+

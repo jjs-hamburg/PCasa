@@ -2016,7 +2016,7 @@ internal static class Program
                 ?? throw new Exception("Separate red circled clear button is missing.");
             var attributeSelector = window.FindName("GalleryAttributeFilterSelectorButton") as Button
                 ?? throw new Exception("Property filter selection is missing.");
-            // One duplicate submenu hosts two independent modes and one exclusive scope.
+            // One duplicate submenu hosts three independent modes and one exclusive scope.
             var expectedFilterLayout = new[] { "None", "VideoPhotos", "Video", "|",
                 "Gps", "Tags", "Raw", "RawDeveloped", "RawUndeveloped", "PanoramaSource", "PanoramaResult",
                 "Duplicates", "Date", "People", "|",
@@ -2033,7 +2033,7 @@ internal static class Program
                 duplicatesMenu is not { IsCheckable: false, IsChecked: false } ||
                 duplicateOptions is not { StaysOpenOnClick: true, IsCheckable: false } ||
                 duplicatePanel is null ||
-                duplicatePanel.Children.OfType<CheckBox>().Count()!=2 ||
+                duplicatePanel.Children.OfType<CheckBox>().Count()!=3 ||
                 duplicatePanel.Children.OfType<RadioButton>().Count()!=4 ||
                 duplicatePanel.Children.OfType<RadioButton>().Any(r=>r.GroupName!="DuplicateScope") ||
                 duplicatePanel.Children.OfType<Button>().Count()!=1 ||
@@ -2042,6 +2042,23 @@ internal static class Program
                 attributeInvert.IsEnabled || attributeClear.IsEnabled ||
                 attributeLabel.Text != "Filter")
                 throw new Exception("View-only property filter layout or initial state is incorrect.");
+            var nameChoice=duplicatePanel.Children.OfType<CheckBox>().Single(x=>x.Name=="DuplicateNamesChoice");
+            var folderChoice=duplicatePanel.Children.OfType<RadioButton>().Single(x=>x.Name=="DuplicateFolderChoice");
+            var catalogChoice=duplicatePanel.Children.OfType<RadioButton>().Single(x=>x.Name=="DuplicateCatalogChoice");
+            var fileChoice=duplicatePanel.Children.OfType<CheckBox>().Single(x=>x.Name=="DuplicateFilesChoice");
+            var duplicateSearch=duplicatePanel.Children.OfType<Button>().Single();
+            var choiceClick=typeof(MainWindow).GetMethod("GalleryDuplicateChoice_Click",
+                System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!;
+            fileChoice.IsChecked=false;nameChoice.IsChecked=true;catalogChoice.IsChecked=false;folderChoice.IsChecked=true;
+            choiceClick.Invoke(window,new object[]{folderChoice,new RoutedEventArgs()});
+            if(nameChoice.IsEnabled||nameChoice.IsChecked==true||duplicateSearch.IsEnabled)
+                throw new Exception("Single-folder duplicate search allowed filename matching.");
+            folderChoice.IsChecked=false;catalogChoice.IsChecked=true;
+            choiceClick.Invoke(window,new object[]{catalogChoice,new RoutedEventArgs()});
+            if(!nameChoice.IsEnabled||nameChoice.IsChecked==true)
+                throw new Exception("Catalog scope failed to re-enable filename choice without silently selecting it.");
+            fileChoice.IsChecked=true;
+            choiceClick.Invoke(window,new object[]{fileChoice,new RoutedEventArgs()});
             var checkShape=new CheckBox { Style=(Style)Application.Current.FindResource(typeof(CheckBox)) };
             var radioShape=new RadioButton { Style=(Style)Application.Current.FindResource(typeof(RadioButton)) };
             checkShape.ApplyTemplate();radioShape.ApplyTemplate();

@@ -140,13 +140,21 @@ public sealed class BrowseCacheRepository
             command.CommandText = "SELECT EXISTS(SELECT 1 FROM gallery_projection_tiers WHERE tier=$tier);";
             if (Convert.ToInt32(command.ExecuteScalar()) != 0)
             {
+                var originalFolders=new HashSet<long>();
+                command.CommandText="SELECT id FROM photo_folders WHERE is_raw_original=1;";
+                using(var roles=command.ExecuteReader())
+                    while(roles.Read())
+                    {
+                        CheckCurrent();
+                        originalFolders.Add(roles.GetInt64(0));
+                    }
                 command.CommandText = folderIds is null
                     ? GalleryProjectionStore.ReadSql : GalleryProjectionStore.ReadFoldersSql;
                 if(folderIds is not null)
                     command.Parameters.AddWithValue("$folders",System.Text.Json.JsonSerializer.Serialize(folderIds));
                 using var reader = command.ExecuteReader();
                 var result = ReadCompactProjectionRows(reader,tier,
-                    Interlocked.Increment(ref _locationSnapshot),CheckCurrent);
+                    Interlocked.Increment(ref _locationSnapshot),CheckCurrent,originalFolders);
                 return result;
             }
         }
@@ -385,7 +393,7 @@ public sealed class BrowseCacheRepository
     // four boolean flags in one native SQLite column access. The ordinary
     // exact-index reader below remains the fallback for unconfigured tiers.
     private static IReadOnlyList<BrowseThumbnailIndexEntry> ReadCompactProjectionRows(
-        SqliteDataReader reader,int tier,long locationSnapshot,Action checkCurrent)
+        SqliteDataReader reader,int tier,long locationSnapshot,Action checkCurrent,IReadOnlySet<long> originalFolders)
     {
         var result=new List<BrowseThumbnailIndexEntry>();
         while(reader.Read())
@@ -410,7 +418,7 @@ public sealed class BrowseCacheRepository
                 HasInvalidCaptureDate:captureDate&&captureTicks is null,
                 DeferredLocationSnapshot:packedRevision!=0?packedRevision:locationSnapshot,
                 IsRawDeveloped:(flags&16)!=0, IsPanoramaSource:(flags&32)!=0, IsPanoramaResult:(flags&64)!=0,
-                CaptureDatePrecision:capturePrecision, IsOriginalFolder:(flags&128)!=0));
+                CaptureDatePrecision:capturePrecision, IsOriginalFolder:originalFolders.Contains(reader.GetInt64(1))));
         }
         checkCurrent();
         return result;
@@ -710,4 +718,5 @@ public sealed class BrowseCacheWriteSession : IDisposable
         _disposed = true;
     }
 }
+
 
