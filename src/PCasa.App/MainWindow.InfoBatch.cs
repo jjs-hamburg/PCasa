@@ -813,7 +813,13 @@ public partial class MainWindow
         var affix=Two(rename);var prefix=Entry(affix.Left,"Präfix");var suffix=Entry(affix.Right,"Suffix");
         var searchReplace=Two(rename);var search=Entry(searchReplace.Left,"Suchen");var replace=Entry(searchReplace.Right,"Ersetzen");
         var regexRow=new DockPanel{Margin=new Thickness(0,4,0,5)};rename.Children.Add(regexRow);
-        var regexHelp=new Button{Content="ⓘ",FontFamily=new FontFamily("Segoe UI Symbol"),FontSize=16,Width=28,Height=26,Padding=new Thickness(2)};
+        var regexHelp=new Button{Width=28,Height=26,Padding=new Thickness(2),
+            Background=Brushes.Transparent,BorderThickness=new Thickness(0),
+            Content=new Border{Width=20,Height=20,CornerRadius=new CornerRadius(10),
+                Background=new SolidColorBrush(Color.FromRgb(32,128,64)),
+                Child=new TextBlock{Text="i",Foreground=Brushes.White,FontFamily=new FontFamily("Segoe UI"),
+                    FontSize=16,FontWeight=FontWeights.SemiBold,HorizontalAlignment=HorizontalAlignment.Center,
+                    VerticalAlignment=VerticalAlignment.Center,TextAlignment=TextAlignment.Center}}};
         regexHelp.SetBinding(FrameworkElement.ToolTipProperty,UiLanguage.BindingFor("Reguläre Ausdrücke – Hilfe und Beispiele"));
         Register(regexHelp,"InfoBatchRegexHelp");
         regexHelp.Click+=HelpRegex_Click;

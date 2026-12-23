@@ -2042,6 +2042,10 @@ internal static class TagFlow
                     throw new Exception("Rename preset fields are not aligned.");
                 var pattern=(TextBox)window.FindName("InfoBatchNamePattern")!;
                 var regexHelpButton=(Button)window.FindName("InfoBatchRegexHelp")!;
+                if(regexHelpButton.Content is not Border { Background: SolidColorBrush green,
+                    Child: TextBlock { Text: "i", Foreground: SolidColorBrush white } } ||
+                    green.Color.G<=green.Color.R||green.Color.G<=green.Color.B||white.Color!=Colors.White)
+                    throw new Exception("Regex info button must show a white i on a green circle.");
                 Window? regexDialog=null;
                 try
                 {
