@@ -34,6 +34,7 @@ public partial class MainWindow
         public string GalleryAttributeFilter { get; set; } = "None";
         public bool GalleryAttributeFilterInverted { get; set; }
         public bool DuplicateFiles { get; set; } = true;
+        public bool DuplicateNames { get; set; }
         public bool DuplicatePixels { get; set; }
         public string DuplicateScope { get; set; } = "Catalog";
         public bool FaceRecognitionEnabled { get; set; } = true;
@@ -1037,4 +1038,5 @@ public partial class MainWindow
             await RefreshInfoBatchSidebarAsync();
     }
 }
+
 

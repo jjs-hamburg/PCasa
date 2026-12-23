@@ -272,10 +272,12 @@ public sealed class ExternalEditorsWindow : Window
     {
         try
         {
+            if(PackagedExternalProgram.Normalize(file) is { } app && file.StartsWith(PackagedExternalProgram.Prefix,StringComparison.OrdinalIgnoreCase))return app;
             if (!Path.IsPathFullyQualified(file) || !File.Exists(file)) return null;
             var target = Path.GetFullPath(file);
             if (Path.GetExtension(target).Equals(".lnk", StringComparison.OrdinalIgnoreCase))
             {
+                if(PackagedExternalProgram.ReadShortcut(target) is { } packaged)return packaged;
                 var shellLinkType = Type.GetTypeFromCLSID(
                     new Guid("00021401-0000-0000-C000-000000000046"), throwOnError: true)!;
                 var shellLink = Activator.CreateInstance(shellLinkType)!;
@@ -296,6 +298,7 @@ public sealed class ExternalEditorsWindow : Window
                 }
                 finally { Marshal.FinalReleaseComObject(shellLink); }
             }
+            if(PackagedExternalProgram.Normalize(target) is { } appTarget)return appTarget;
             if (!Path.IsPathFullyQualified(target) ||
                 !Path.GetExtension(target).Equals(".exe", StringComparison.OrdinalIgnoreCase) ||
                 !File.Exists(target)) return null;
@@ -649,3 +652,4 @@ public sealed class ExternalEditorsWindow : Window
         }
     }
 }
+

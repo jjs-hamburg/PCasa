@@ -18,7 +18,7 @@ internal static class ExternalEditorIconStore
 
     private static string CachePath(string executable)
     {
-        var normalized = Path.GetFullPath(executable).ToUpperInvariant();
+        var normalized = (PackagedExternalProgram.Normalize(executable)??Path.GetFullPath(executable)).ToUpperInvariant();
         var hash = SHA256.HashData(Encoding.UTF8.GetBytes(normalized));
         return Path.Combine(CacheDirectory, Convert.ToHexString(hash) + ".png");
     }
@@ -61,6 +61,7 @@ internal static class ExternalEditorIconStore
 
     public static void Capture(string executable)
     {
+        if(PackagedExternalProgram.Normalize(executable) is not null)return; // packaged apps use the existing fallback icon
         if (!File.Exists(executable))
             throw new FileNotFoundException("Editor executable missing", executable);
         using var icon = System.Drawing.Icon.ExtractAssociatedIcon(executable);
@@ -89,3 +90,4 @@ internal static class ExternalEditorIconStore
         }
     }
 }
+

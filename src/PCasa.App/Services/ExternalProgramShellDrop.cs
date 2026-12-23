@@ -160,6 +160,15 @@ internal static class ExternalProgramShellDrop
             if (absolute == IntPtr.Zero) return null;
             try
             {
+                // For an AppsFolder child the combined native PIDL carries
+                // the same typed application identity as a saved shortcut.
+                int size=checked((int)ILGetSize(absolute));
+                if(size>0&&size<=Limit)
+                {
+                    var serialized=new byte[size];
+                    Marshal.Copy(absolute,serialized,0,size);
+                    if(PackagedExternalProgram.ReadAppsFolderIdList(serialized) is { } packaged)return packaged;
+                }
                 var path = new StringBuilder(32768);
                 if (SHGetPathFromIDListEx(absolute, path, (uint)path.Capacity, 0))
                     return path.ToString();
@@ -172,8 +181,12 @@ internal static class ExternalProgramShellDrop
                 {
                     var key = new PropertyKey { Format = new Guid("B9B4B3FC-2B51-4A42-B5D8-324146AFCF25"), Id = 2 };
                     var hr = store.GetValue(ref key, out var value);
-                    try { return hr >= 0 && value.Type == 31 ? Marshal.PtrToStringUni(value.Pointer) : null; }
+                    try { if(hr>=0&&value.Type==31&&Marshal.PtrToStringUni(value.Pointer) is { } target)return PackagedExternalProgram.Normalize(target)??target; }
                     finally { PropVariantClear(ref value); }
+                    key=new PropertyKey{Format=new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"),Id=5};
+                    hr=store.GetValue(ref key,out value);
+                    try{return hr>=0&&value.Type==31?PackagedExternalProgram.Normalize(Marshal.PtrToStringUni(value.Pointer)):null;}
+                    finally{PropVariantClear(ref value);}
                 }
                 finally { Marshal.ReleaseComObject(store); }
             }
@@ -211,6 +224,7 @@ internal static class ExternalProgramShellDrop
         [PreserveSig] int GetValue(ref PropertyKey key, out PropVariant value);
     }
     [DllImport("shell32.dll")] private static extern IntPtr ILCombine(IntPtr parent, IntPtr child);
+    [DllImport("shell32.dll")] private static extern uint ILGetSize(IntPtr pidl);
     [DllImport("shell32.dll")] private static extern void ILFree(IntPtr pidl);
     [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -224,3 +238,4 @@ internal static class ExternalProgramShellDrop
     [DllImport("kernel32.dll")] [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GlobalUnlock(IntPtr memory);
 }
+

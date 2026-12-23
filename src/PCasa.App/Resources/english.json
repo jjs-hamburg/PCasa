@@ -1643,5 +1643,11 @@
   "Verzeichnis der entwickelten Bilder": "Developed images directory",
   "Verknüpfen": "Link",
   "{0:N0} neu verknüpft, {1:N0} bereits verknüpft, {2:N0} ohne Original, {3:N0} mehrdeutig.": "{0:N0} newly linked, {1:N0} already linked, {2:N0} without original, {3:N0} ambiguous.",
-  "Bisherige Datenbank sichern": "Save previous database"
+  "Bisherige Datenbank sichern": "Save previous database",
+  "Gleiche Dateinamen": "Same filenames",
+  "Alle Versionen löschen": "Delete all versions",
+  "Alle Versionen abwählen": "Deselect all versions",
+  "{0:N0} Gruppen werden vollständig gelöscht.": "{0:N0} groups will be deleted in their entirety.",
+  "Gleiche Dateinamen können unterschiedliche Bilder enthalten.": "Files with the same name can contain different images.",
+  "{0:N0} Gruppen · {1:N0} Dateien · gleiche Namen sind kein Identitätsnachweis": "{0:N0} groups · {1:N0} files · matching names do not prove identity"
 }

@@ -35,6 +35,7 @@ public sealed class BrowseGallerySurface : FrameworkElement
     private IReadOnlySet<long> _duplicateKept = new HashSet<long>();
     private IReadOnlySet<long> _duplicateDelete = new HashSet<long>();
     internal Action<long>? DuplicateKeepClicked { get; set; }
+    internal Action<long>? DuplicateDeleteAllClicked { get; set; }
     internal void SetDuplicateKeepMarks(IReadOnlySet<long> kept, IReadOnlySet<long> delete)
     {
         _duplicateKept = kept;
@@ -644,7 +645,7 @@ public sealed class BrowseGallerySurface : FrameworkElement
                 if(section.Cards is not null)
                 {
                     var card=section.Cards.First(c=>imageIndex>=c.Start&&imageIndex<c.Start+c.Count);
-                    return Math.Max(0,card.Bounds.Top+10+card.Offsets[imageIndex-card.Start]-Math.Max(0,_viewportHeight-40)/2);
+                    return Math.Max(0,(card.Versions is { } versions?versions[imageIndex-card.Start].Top:card.Preview.Top+card.Offsets[imageIndex-card.Start])-Math.Max(0,_viewportHeight-40)/2);
                 }
                 var withinFolder = imageIndex - section.StartImageIndex;
                 var row = withinFolder / section.ColumnCount;
@@ -855,6 +856,17 @@ public sealed class BrowseGallerySurface : FrameworkElement
         if (_sections.Count == 0) return null;
         var section = FindSectionAt(Math.Max(0, viewportTop + 1));
         if (section is null || section.ImageCount == 0) return null;
+        if(section.Cards is {Count:>0} cards)
+        {
+            var card=cards[0];
+            int i=0;
+            if(card.Versions is { } cells)
+                while(i+1<cells.Length&&cells[i].Bottom<viewportTop)i++;
+            else
+                while(i+1<card.Count&&card.Preview.Top+card.Offsets[i+1]<viewportTop)i++;
+            var top=card.Versions is { } versions?versions[i].Top:card.Preview.Top+card.Offsets[i];
+            return (_index[card.Start+i].ImageId,viewportTop-top);
+        }
         var row = Math.Clamp(
             RowAt(section, viewportTop - section.ImagesTop),
             0, section.RowCount - 1);
@@ -874,6 +886,12 @@ public sealed class BrowseGallerySurface : FrameworkElement
             {
                 if (i < section.StartImageIndex ||
                     i >= section.StartImageIndex + section.ImageCount) continue;
+                if(section.Cards is { } cards)
+                {
+                    var card=cards.First(c=>i>=c.Start&&i<c.Start+c.Count);
+                    return (card.Versions is { } cells?cells[i-card.Start].Top:
+                        card.Preview.Top+card.Offsets[i-card.Start])+relativeY;
+                }
                 var row = (i - section.StartImageIndex) / section.ColumnCount;
                 return section.ImagesTop + section.RowOffsets[row] + relativeY;
             }
@@ -956,6 +974,12 @@ public sealed class BrowseGallerySurface : FrameworkElement
         EnsureLayout();
         _pendingSimpleClickImageId = null;
 
+        if(DuplicateMode&&TryDuplicateDeleteAllHit(e.GetPosition(this),out var groupId))
+        {
+            ResetFileGesture();Focus();
+            if(e.ClickCount==1)DuplicateDeleteAllClicked?.Invoke(groupId);
+            e.Handled=true;return;
+        }
         var imageIndex = HitTestImageIndex(e.GetPosition(this));
         if (imageIndex is null || imageIndex.Value < 0 || imageIndex.Value >= _index.Count)
         {
@@ -1540,7 +1564,10 @@ public sealed class BrowseGallerySurface : FrameworkElement
         return SectionsIntersecting(top,top+Math.Max(1,height))
             .SelectMany(section=>section.Cards??Array.Empty<DuplicateCard>())
             .Where(card=>card.Bounds.Bottom>=top)
-            .Select(card=>(card.Start,card.Start)).ToList();
+            .SelectMany(card=>card.Versions is null
+                ?new[]{(card.Start,card.Start)}
+                :card.Versions.Select((cell,i)=>(cell,i)).Where(x=>x.cell.Bottom>=top&&x.cell.Top<=top+Math.Max(1,height))
+                    .Select(x=>(card.Start+x.i,card.Start+x.i))).ToList();
     }
 
     private (int First, int Last)? GetIndexRangeForViewport(
@@ -1776,7 +1803,7 @@ public sealed class BrowseGallerySurface : FrameworkElement
 
     // One virtualized layout section per horizontal row of duplicate cards.
     // The existing image index/selection remains authoritative for every copy.
-    private sealed record DuplicateCard(int Start,int Count,Rect Bounds,Rect Preview,double ListLeft,double ListWidth,double[] Offsets);
+    private sealed record DuplicateCard(int Start,int Count,Rect Bounds,Rect Preview,double ListLeft,double ListWidth,double[] Offsets, Rect DeleteAll, Rect[]? Versions=null);
 
     private FormattedText DuplicateText(string text,double width,double dpi,Brush brush,Typeface type)
         =>new(text,CultureInfo.CurrentUICulture,FlowDirection.LeftToRight,type,_filenameFontSize,brush,dpi)
@@ -1793,12 +1820,11 @@ public sealed class BrowseGallerySurface : FrameworkElement
 
     private void BuildDuplicateLayout()
     {
-        const double padding=10,gap=12,checkboxSpace=20;
+        const double padding=10,gap=12,checkboxSpace=20,header=30;
         var available=Math.Max(1,_layoutWidth-2*HorizontalMargin);
         var minimum=Math.Max(420,_thumbnailWidth+285);
         var columns=Math.Max(1,(int)((available+gap)/(minimum+gap)));
         var width=(available-gap*(columns-1))/columns;
-        var previewWidth=Math.Max(1,Math.Min(_thumbnailWidth,width*.36));
         var dpi=VisualTreeHelper.GetDpi(this).PixelsPerDip;
         var start=0;double y=HeaderTopMargin;
         while(start<_index.Count)
@@ -1811,22 +1837,55 @@ public sealed class BrowseGallerySurface : FrameworkElement
                 var end=start+1;
                 while(end<_index.Count&&_index[end].DuplicateGroupId==_index[start].DuplicateGroupId)end++;
                 var count=end-start;
+                bool separate=_index[start].DuplicateShowVersions;
+                if(separate&&col>0)break;
+                var cardWidth=separate?available:width;
                 var left=HorizontalMargin+col*(width+gap);
+                var action=new Rect(left+padding,y+padding,Math.Max(1,cardWidth-2*padding),header-5);
+                var contentTop=y+padding+header;
+                var previewWidth=Math.Max(1,Math.Min(_thumbnailWidth,cardWidth*.36));
                 var listLeft=left+padding+previewWidth+gap;
-                var listWidth=Math.Max(1,left+width-padding-listLeft);
+                var listWidth=Math.Max(1,left+cardWidth-padding-listLeft);
                 var textWidth=Math.Max(1,listWidth-checkboxSpace);
                 var offsets=new double[count+1];
-                for(int i=0;i<count;i++)
+                var preview=new Rect(left+padding,contentTop,previewWidth,_thumbnailHeight);
+                Rect[]? versions=null;
+                double contentHeight;
+                if(separate)
                 {
-                    var name=DuplicateName(start+i,textWidth,dpi);
-                    var path=DuplicatePath(start+i,textWidth,dpi);
-                    offsets[i+1]=offsets[i]+Math.Max(17,name.Height+path.Height+3)+6;
+                    versions=new Rect[count];
+                    var inside=Math.Max(1,cardWidth-2*padding);
+                    var cellColumns=Math.Max(1,(int)((inside+gap)/(Math.Max(180,_thumbnailWidth)+gap)));
+                    var cellWidth=Math.Max(1,(inside-gap*(cellColumns-1))/cellColumns);
+                    double cellY=contentTop;
+                    for(int i=0;i<count;)
+                    {
+                        var last=Math.Min(count,i+cellColumns);
+                        double h=0;
+                        for(var j=i;j<last;j++)
+                            h=Math.Max(h,_thumbnailHeight+DuplicateName(start+j,Math.Max(1,cellWidth-checkboxSpace),dpi).Height+
+                                DuplicatePath(start+j,Math.Max(1,cellWidth-checkboxSpace),dpi).Height+12);
+                        for(var j=i;j<last;j++)
+                            versions[j]=new Rect(left+padding+(j-i)*(cellWidth+gap),cellY,cellWidth,h);
+                        i=last;cellY+=h+gap;
+                    }
+                    contentHeight=cellY-contentTop-gap;
                 }
-                var height=2*padding+Math.Max(_thumbnailHeight,offsets[^1]);
-                cards.Add(new DuplicateCard(start,count,new Rect(left,y,width,height),
-                    new Rect(left+padding,y+padding,previewWidth,_thumbnailHeight),
-                    listLeft,listWidth,offsets));
+                else
+                {
+                    for(int i=0;i<count;i++)
+                    {
+                        var name=DuplicateName(start+i,textWidth,dpi);
+                        var path=DuplicatePath(start+i,textWidth,dpi);
+                        offsets[i+1]=offsets[i]+Math.Max(17,name.Height+path.Height+3)+6;
+                    }
+                    contentHeight=Math.Max(_thumbnailHeight,offsets[^1]);
+                }
+                var height=2*padding+header+contentHeight;
+                cards.Add(new DuplicateCard(start,count,new Rect(left,y,cardWidth,height),
+                    preview,listLeft,listWidth,offsets,action,versions));
                 rowHeight=Math.Max(rowHeight,height);start=end;
+                if(separate)break;
             }
             var folderId=_index[rowStart].PhotoFolderId;
             var folder=new PhotoFolderSummary(folderId,0,"","",UiLanguage.T("Duplikate"),start-rowStart);
@@ -1838,9 +1897,43 @@ public sealed class BrowseGallerySurface : FrameworkElement
         _totalHeight=Math.Max(1,y);
     }
 
+    private void DrawDuplicatePreview(DrawingContext dc,int index,Rect bounds)
+    {
+        var entry=_index[index];
+        System.Windows.Media.Imaging.BitmapSource? bitmap=null;
+        if(_pageCache is not null)_pageCache.TryGet(index,out bitmap);
+        _duplicateRenderedPixels[index]=bitmap;
+        if(bitmap is not null)dc.DrawImage(bitmap,FitInto(bounds,bitmap.PixelWidth,bitmap.PixelHeight));
+        if(_selectedImageIds.Contains(entry.ImageId))dc.DrawRectangle(null,SelectionPen,FitInto(bounds,entry.PixelWidth,entry.PixelHeight));
+    }
+
+    private void DrawDuplicateVersionText(DrawingContext dc,int index,double x,double y,double width,double dpi)
+    {
+        const double checkboxSpace=20;
+        bool selected=_duplicateKept.Contains(_index[index].ImageId);
+        bool deleting=_duplicateDelete.Contains(_index[index].ImageId);
+        var box=new Rect(x,y+2,14,14);
+        dc.DrawRectangle(selected?Brushes.SeaGreen:deleting?Brushes.IndianRed:null,new Pen(_mutedBrush,1),box);
+        if(deleting)
+        {
+            var cross=new Pen(Brushes.White,1.5);
+            dc.DrawLine(cross,new Point(box.X+4,box.Y+4),new Point(box.X+10,box.Y+10));
+            dc.DrawLine(cross,new Point(box.X+10,box.Y+4),new Point(box.X+4,box.Y+10));
+        }
+        if(selected)
+        {
+            var tick=new Pen(Brushes.White,1.8);
+            dc.DrawLine(tick,new Point(box.X+3,box.Y+7),new Point(box.X+6,box.Y+10));
+            dc.DrawLine(tick,new Point(box.X+6,box.Y+10),new Point(box.X+12,box.Y+3));
+        }
+        var name=DuplicateName(index,Math.Max(1,width-checkboxSpace),dpi);
+        var path=DuplicatePath(index,Math.Max(1,width-checkboxSpace),dpi);
+        dc.DrawText(name,new Point(x+checkboxSpace,y));
+        dc.DrawText(path,new Point(x+checkboxSpace,y+name.Height+2));
+    }
+
     private void DrawDuplicateCards(DrawingContext dc,SectionLayout section,double top,double bottom,double dpi)
     {
-        const double padding=10,checkboxSpace=20;
         if(section.Cards is null)return;
         var bg=new SolidColorBrush(_lightTheme?Color.FromRgb(218,218,218):Color.FromRgb(67,69,72));
         foreach(var card in section.Cards)
@@ -1848,46 +1941,38 @@ public sealed class BrowseGallerySurface : FrameworkElement
             if(card.Bounds.Bottom<top||card.Bounds.Top>bottom)continue;
             if(_showShadows)DrawThumbnailShadow(dc,card.Bounds,_shadowStrength,9);
             dc.DrawRoundedRectangle(bg,null,card.Bounds,9,9);
-            var entry=_index[card.Start];
-            var preview=FitInto(card.Preview,entry.PixelWidth,entry.PixelHeight);
-            System.Windows.Media.Imaging.BitmapSource? bitmap=null;
-            if(_pageCache is not null)_pageCache.TryGet(card.Start,out bitmap);
-            _duplicateRenderedPixels[card.Start]=bitmap;
-            if(bitmap is not null)dc.DrawImage(bitmap,FitInto(card.Preview,bitmap.PixelWidth,bitmap.PixelHeight));
-            if(_selectedImageIds.Contains(entry.ImageId))dc.DrawRectangle(null,SelectionPen,preview);
-            // Draw only rows intersecting the viewport (large groups stay cheap).
-            var listTop=card.Bounds.Top+padding;
+            bool all=Enumerable.Range(card.Start,card.Count).All(i=>_duplicateDelete.Contains(_index[i].ImageId));
+            dc.DrawRoundedRectangle(all?Brushes.IndianRed:null,new Pen(_mutedBrush,1),card.DeleteAll,3,3);
+            dc.DrawText(DuplicateText(UiLanguage.T(all?"Alle Versionen abwählen":"Alle Versionen löschen"),
+                Math.Max(1,card.DeleteAll.Width-12),dpi,all?Brushes.White:_headerBrush,RegularFilenameTypeface),
+                new Point(card.DeleteAll.X+6,card.DeleteAll.Y+4));
+            if(card.Versions is { } versions)
+            {
+                for(int i=0;i<versions.Length;i++)
+                {
+                    var cell=versions[i];
+                    if(cell.Bottom<top||cell.Top>bottom)continue;
+                    DrawDuplicatePreview(dc,card.Start+i,new Rect(cell.X,cell.Y,cell.Width,_thumbnailHeight));
+                    DrawDuplicateVersionText(dc,card.Start+i,cell.X,cell.Y+_thumbnailHeight+4,cell.Width,dpi);
+                }
+                continue;
+            }
+            DrawDuplicatePreview(dc,card.Start,card.Preview);
+            var listTop=card.Preview.Top;
             var found=Array.BinarySearch(card.Offsets,top-listTop);
             var first=Math.Max(0,found>=0?found:~found-1);
-            var textWidth=Math.Max(1,card.ListWidth-checkboxSpace);
             for(int i=first;i<card.Count&&listTop+card.Offsets[i]<=bottom;i++)
-            {
-                int index=card.Start+i;double y=listTop+card.Offsets[i];
-                bool selected=_duplicateKept.Contains(_index[index].ImageId);
-                bool deleting=_duplicateDelete.Contains(_index[index].ImageId);
-                var box=new Rect(card.ListLeft,y+2,14,14);
-                dc.DrawRectangle(selected?Brushes.SeaGreen:deleting?Brushes.IndianRed:null,new Pen(_mutedBrush,1),box);
-                if(deleting)
-                {
-                    var cross=new Pen(Brushes.White,1.5);
-                    dc.DrawLine(cross,new Point(box.X+4,box.Y+4),new Point(box.X+10,box.Y+10));
-                    dc.DrawLine(cross,new Point(box.X+10,box.Y+4),new Point(box.X+4,box.Y+10));
-                }
-                if(selected)
-                {
-                    var tick=new Pen(Brushes.White,1.8);
-                    dc.DrawLine(tick,new Point(box.X+3,box.Y+7),new Point(box.X+6,box.Y+10));
-                    dc.DrawLine(tick,new Point(box.X+6,box.Y+10),new Point(box.X+12,box.Y+3));
-                }
-                var name=DuplicateName(index,textWidth,dpi);
-                var path=DuplicatePath(index,textWidth,dpi);
-                dc.DrawText(name,new Point(card.ListLeft+checkboxSpace,y));
-                dc.DrawText(path,new Point(card.ListLeft+checkboxSpace,y+name.Height+2));
-                if(i+1<card.Count)dc.DrawLine(new Pen(_mutedBrush,.3),
-                    new Point(card.ListLeft,y+card.Offsets[i+1]-3-card.Offsets[i]),
-                    new Point(card.ListLeft+card.ListWidth,y+card.Offsets[i+1]-3-card.Offsets[i]));
-            }
+                DrawDuplicateVersionText(dc,card.Start+i,card.ListLeft,listTop+card.Offsets[i],card.ListWidth,dpi);
         }
+    }
+
+    private bool TryDuplicateDeleteAllHit(Point point,out long groupId)
+    {
+        groupId=0;
+        var section=FindSectionAt(point.Y);
+        var card=section?.Cards?.FirstOrDefault(c=>c.DeleteAll.Contains(point));
+        if(card is null)return false;
+        groupId=_index[card.Start].DuplicateGroupId;return true;
     }
 
     private bool TryDuplicateHit(Point point,out int index,out bool checkbox)
@@ -1898,9 +1983,20 @@ public sealed class BrowseGallerySurface : FrameworkElement
         foreach(var card in section.Cards)
         {
             if(!card.Bounds.Contains(point))continue;
+            if(card.Versions is { } versions)
+            {
+                for(int i=0;i<versions.Length;i++)
+                    if(versions[i].Contains(point))
+                    {
+                        index=card.Start+i;
+                        checkbox=point.Y>=versions[i].Y+_thumbnailHeight&&point.X<=versions[i].X+18;
+                        return true;
+                    }
+                return false;
+            }
             if(card.Preview.Contains(point)){index=card.Start;return true;}
             if(point.X<card.ListLeft||point.X>card.ListLeft+card.ListWidth)return false;
-            var offset=point.Y-card.Bounds.Top-10;
+            var offset=point.Y-card.Preview.Top;
             if(offset<0||offset>=card.Offsets[^1])return false;
             var found=Array.BinarySearch(card.Offsets,offset);
             int row=found>=0?found:~found-1;
@@ -1981,5 +2077,6 @@ public sealed class BrowseGallerySurface : FrameworkElement
         double[] RowOffsets,
         double[] RowImageHeights, IReadOnlyList<DuplicateCard>? Cards=null);
 }
+
 
 

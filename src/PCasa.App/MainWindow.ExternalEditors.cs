@@ -288,6 +288,7 @@ public partial class MainWindow
     // Common actual launch boundary, never called while saving settings.
     private static Process LaunchConfiguredExternalEditor(ProcessStartInfo launch)
     {
+        if(PackagedExternalProgram.Normalize(launch.FileName) is not null)return PackagedExternalProgram.Launch(launch);
         if (!File.Exists(launch.FileName))
             throw new FileNotFoundException(UiLanguage.T(
                 "Programmdatei nicht gefunden: ") + launch.FileName,launch.FileName);
@@ -1074,3 +1075,4 @@ public partial class MainWindow
         }
     }
 }
+

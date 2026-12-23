@@ -11,12 +11,14 @@ public sealed class DuplicateKeepSelection
     private Dictionary<long, BrowseThumbnailIndexEntry> _entries = new();
     private readonly HashSet<long> _kept = new();
     private readonly HashSet<long> _touchedGroups = new();
+    private readonly HashSet<long> _deleteAll = new();
 
     public IReadOnlySet<long> Kept => _kept;
     public void Clear()
     {
         _kept.Clear();
         _touchedGroups.Clear();
+        _deleteAll.Clear();
     }
 
     private static bool SameRevision(BrowseThumbnailIndexEntry a, BrowseThumbnailIndexEntry b) =>
@@ -32,6 +34,7 @@ public sealed class DuplicateKeepSelection
         var next = groups.Values.SelectMany(g => g).ToDictionary(e => e.ImageId);
         var retained = new HashSet<long>();
         var touched = new HashSet<long>();
+        var all = new HashSet<long>();
         foreach (var group in groups.Values)
         {
             // Deletion can change the minimum-ID group key. A remaining
@@ -44,6 +47,7 @@ public sealed class DuplicateKeepSelection
                     old.DuplicateGroupId == previous.DuplicateGroupId && SameRevision(old, e)))
                 continue;
             touched.Add(first.DuplicateGroupId);
+            if(_deleteAll.Contains(previous.DuplicateGroupId))all.Add(first.DuplicateGroupId);
             foreach (var entry in group)
                 if (_kept.Contains(entry.ImageId)) retained.Add(entry.ImageId);
         }
@@ -51,6 +55,8 @@ public sealed class DuplicateKeepSelection
         _kept.UnionWith(retained);
         _touchedGroups.Clear();
         _touchedGroups.UnionWith(touched);
+        _deleteAll.Clear();
+        _deleteAll.UnionWith(all);
         _entries = next;
         _groups = groups;
     }
@@ -59,7 +65,16 @@ public sealed class DuplicateKeepSelection
     {
         if (!_entries.TryGetValue(id, out var entry)) return;
         _touchedGroups.Add(entry.DuplicateGroupId);
+        _deleteAll.Remove(entry.DuplicateGroupId);
         if (!_kept.Remove(id)) _kept.Add(id);
+    }
+
+    public void ToggleDeleteAll(long groupId)
+    {
+        if(!_groups.TryGetValue(groupId,out var group))return;
+        if(_deleteAll.Remove(groupId)){_touchedGroups.Remove(groupId);return;}
+        _kept.ExceptWith(group.Select(e=>e.ImageId));
+        _touchedGroups.Add(groupId);_deleteAll.Add(groupId);
     }
 
     private static string? DirectoryOf(BrowseThumbnailIndexEntry entry)
@@ -96,13 +111,19 @@ public sealed class DuplicateKeepSelection
         }
     }
 
-    public sealed record Deletion(BrowseThumbnailIndexEntry Target, BrowseThumbnailIndexEntry Survivor);
+    public sealed record Deletion(BrowseThumbnailIndexEntry Target, BrowseThumbnailIndexEntry? Survivor);
     public Deletion[] Plan()
     {
         var result = new List<Deletion>();
         foreach (var id in _touchedGroups)
         {
             if (!_groups.TryGetValue(id, out var group)) continue;
+            if(_deleteAll.Contains(id))
+            {
+                if(group.All(e=>!string.IsNullOrWhiteSpace(e.DuplicateDetail)))
+                    result.AddRange(group.Select(e=>new Deletion(e,null)));
+                continue;
+            }
             var survivor = group.FirstOrDefault(e => _kept.Contains(e.ImageId));
             if (survivor is null || string.IsNullOrWhiteSpace(survivor.DuplicateDetail)) continue;
             foreach (var entry in group)
@@ -113,3 +134,4 @@ public sealed class DuplicateKeepSelection
         return result.ToArray();
     }
 }
+

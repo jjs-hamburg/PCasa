@@ -307,7 +307,7 @@ public partial class MainWindow
         var duplicateFolder=_duplicateScopePath;
         var duplicateChange=_attributeFilterChangeVersion;
         DuplicateGallery.Result? duplicateResult=null;
-        bool duplicateFiles=_appearance.DuplicateFiles,duplicatePixels=_appearance.DuplicatePixels;
+        bool duplicateFiles=_appearance.DuplicateFiles,duplicatePixels=_appearance.DuplicatePixels,duplicateNames=_appearance.DuplicateNames&&_appearance.DuplicateScope!="Folder";
         string duplicateScope=_appearance.DuplicateScope;
         using var duplicateCancellation=duplicateActive
             ?CancellationTokenSource.CreateLinkedTokenSource(cancellationToken):null;
@@ -387,7 +387,7 @@ public partial class MainWindow
             cancellationToken.ThrowIfCancellationRequested();
             if(duplicateActive)
             {
-                duplicateResult=_duplicateGallery.Project(_database,desired,duplicateFiles,duplicatePixels,
+                duplicateResult=_duplicateGallery.Project(_database,desired,duplicateFiles,duplicatePixels,duplicateNames,
                     _scheduler.SourceAvailability,projectionToken,
                     (pixelPhase,done,total,groups,copies,unverified)=>Dispatcher.BeginInvoke(new Action(()=>
                     {
@@ -408,7 +408,7 @@ public partial class MainWindow
                 {
                     var a=oldProjection[i];var b=desired[i];
                     if(a.ImageId!=b.ImageId||a.PhotoFolderId!=b.PhotoFolderId||
-                        a.PixelWidth!=b.PixelWidth||a.PixelHeight!=b.PixelHeight||a.DuplicateGroupId!=b.DuplicateGroupId)
+                        a.PixelWidth!=b.PixelWidth||a.PixelHeight!=b.PixelHeight||a.DuplicateGroupId!=b.DuplicateGroupId||a.DuplicateShowVersions!=b.DuplicateShowVersions)
                     {sameGeometry=false;break;}
                 }
             return (desired,changed,sameGeometry);
@@ -538,6 +538,9 @@ public partial class MainWindow
             searchStatus=UiLanguage.Format("{0:N0} Gruppen · {1:N0} Dateien · {2:N0} überzählige Kopien · {3} einsparbar · {4:N0} ungeprüft",
                 duplicates.Groups,duplicates.Entries.Count,duplicates.Entries.Count-duplicates.Groups,
                 GalleryInformationSize(duplicates.ReclaimableBytes),duplicates.Unverified);
+            if(duplicateNames)
+                searchStatus=UiLanguage.Format("{0:N0} Gruppen · {1:N0} Dateien · gleiche Namen sind kein Identitätsnachweis",
+                    duplicates.Groups,duplicates.Entries.Count);
             if(duplicates.FileUnverified is int missing)
                 searchStatus+=UiLanguage.Format(" · {0:N0} Dateien ohne bestätigte Prüfsumme",missing);
         }
@@ -1618,3 +1621,4 @@ public partial class MainWindow
         // the cancellation source while WaitHandle is still in use.
     }
 }
+

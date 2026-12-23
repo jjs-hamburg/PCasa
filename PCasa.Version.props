@@ -1,13 +1,14 @@
 <Project>
   <!-- Single application and installer release identity. CI checks consistency. -->
   <PropertyGroup>
-    <Version>0.1.0-alpha.233</Version>
+    <Version>0.1.0-alpha.234</Version>
     <AssemblyVersion>0.1.0.0</AssemblyVersion>
-    <FileVersion>0.1.0.233</FileVersion>
-    <InformationalVersion>0.1.Alpha.233</InformationalVersion>
+    <FileVersion>0.1.0.234</FileVersion>
+    <InformationalVersion>0.1.Alpha.234</InformationalVersion>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
   </PropertyGroup>
 </Project>
+
 
 
 

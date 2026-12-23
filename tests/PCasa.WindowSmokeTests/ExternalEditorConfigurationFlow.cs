@@ -108,6 +108,32 @@ internal static class ExternalEditorConfigurationFlow
                 Resolve(invalidFile) is not null||Resolve(newLit) is not null)
                 throw new Exception("Program drop did not resolve a real executable/shortcut or reject an invalid target.");
 
+            // Minimal synthetic AppsFolder LNK with a typed AppUserModel.ID
+            // property, not an ordinary filesystem shortcut.
+            const string appId="Example.Editor_123456789abcd!Editor";
+            var appText=System.Text.Encoding.Unicode.GetBytes(appId+"\0");
+            using(var fixture=new MemoryStream())
+            using(var writer=new BinaryWriter(fixture))
+            {
+                writer.Write(76);writer.Write(new Guid("00021401-0000-0000-c000-000000000046").ToByteArray());
+                writer.Write(1);writer.Write(new byte[52]);
+                int propertySize=17+appText.Length;
+                int storeSize=24+propertySize+4;
+                int itemSize=2+storeSize;
+                writer.Write((ushort)(20+itemSize+2));
+                writer.Write((ushort)20);writer.Write((ushort)0x801f);
+                writer.Write(new Guid("4234d49b-0245-4df3-b780-3893943456e1").ToByteArray());
+                writer.Write((ushort)itemSize);writer.Write(storeSize);
+                writer.Write(new byte[]{49,83,80,83});
+                writer.Write(new Guid("9f4c2855-9f79-4b39-a8d0-e1d42de1d5f3").ToByteArray());
+                writer.Write(propertySize);writer.Write(5);writer.Write((byte)0);
+                writer.Write((ushort)31);writer.Write((ushort)0);writer.Write(appText.Length/2);writer.Write(appText);
+                writer.Write(0);writer.Write((ushort)0);
+                var appLink=Path.Combine(root,"packaged.lnk");
+                File.WriteAllBytes(appLink,fixture.ToArray());
+                if(Resolve(appLink)!=@"shell:AppsFolder\"+appId)
+                    throw new Exception("Packaged application shortcut did not retain the stable application identity.");
+            }
             var extract=typeof(ExternalEditorsWindow).GetMethod("DroppedProgramFile",
                 BindingFlags.Static|BindingFlags.NonPublic)!;
             var drag=new DataObject(DataFormats.FileDrop,new[]{linkPath});
@@ -258,3 +284,4 @@ internal static class ExternalEditorConfigurationFlow
         finally { Marshal.FreeCoTaskMem(pidl); }
     }
 }
+

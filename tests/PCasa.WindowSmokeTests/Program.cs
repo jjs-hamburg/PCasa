@@ -165,6 +165,34 @@ internal static class Program
             throw new Exception("New or revised duplicate membership retained unsafe deletion marks.");
         keeps.Toggle(5);keeps.Toggle(6);
         if(keeps.Plan().Length!=0)throw new Exception("Keeping all versions must never delete a file.");
+        keeps.Clear();
+        keeps.ToggleDeleteAll(1);
+        if(keeps.Plan().Length!=3||keeps.Plan().Any(x=>x.Survivor is not null||x.Target.DuplicateGroupId!=1))
+            throw new Exception("Explicit delete-all did not include exactly its own group.");
+        keeps.ToggleDeleteAll(1);
+        if(keeps.Plan().Length!=0)throw new Exception("Canceling delete-all retained deletion marks.");
+        keeps.Toggle(1);keeps.Toggle(1);
+        if(keeps.Plan().Length!=0)throw new Exception("Deselecting the last survivor must not implicitly delete every version.");
+        keeps.ToggleDeleteAll(1);
+        keeps.Publish(versions.Select(x=>x.ImageId==3?x with{ModifiedUtcTicks=100}:x).ToArray());
+        if(keeps.Plan().Length!=0)throw new Exception("Changed group retained explicit delete-all authorization.");
+        var nameMethod=type.GetMethod("ReadNames",System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Static)!;
+        var nameResult=nameMethod.Invoke(null,new object[]{db,candidates,CancellationToken.None})!;
+        var nameEntries=(IReadOnlyList<BrowseThumbnailIndexEntry>)nameResult.GetType().GetProperty("Entries")!.GetValue(nameResult)!;
+        if(nameEntries.Count!=candidates.Length||nameEntries.Any(x=>!x.DuplicateShowVersions)||
+            (int)nameResult.GetType().GetProperty("Groups")!.GetValue(nameResult)!=1)
+            throw new Exception("Name-only search did not group equal names without file access.");
+        var oneFolder=nameMethod.Invoke(null,new object[]{db,candidates.Where(e=>e.PhotoFolderId==10).ToArray(),CancellationToken.None})!;
+        if((int)oneFolder.GetType().GetProperty("Groups")!.GetValue(oneFolder)!=0)
+            throw new Exception("Name-only search returned a same-folder group.");
+        typeof(BrowseGallerySurface).GetField("_index",binding)!.SetValue(surface,entries.Select(e=>e with
+            {DuplicateShowVersions=true,DuplicateDetail=@"C:\photos\photo.jpg"}).ToArray());
+        typeof(BrowseGallerySurface).GetMethod("BuildLayout",binding)!.Invoke(surface,new object[]{1600d});
+        sections=(System.Collections.IList)typeof(BrowseGallerySurface).GetField("_sections",binding)!.GetValue(surface)!;
+        cards=(System.Collections.IList)sections[0]!.GetType().GetProperty("Cards")!.GetValue(sections[0])!;
+        var cells=(Rect[])cards[0]!.GetType().GetProperty("Versions")!.GetValue(cards[0])!;
+        if(cells.Length!=3||cells[0].Y!=cells[1].Y||cells[0].X==cells[1].X)
+            throw new Exception("Name/pixel versions did not get individual side-by-side previews.");
         Console.WriteLine("PASS: Full-resolution exact pixels, grouped copies, compact cards, savings, navigation and guarded keep selection.");
     }
 
@@ -6391,3 +6419,4 @@ public sealed class FolderLayoutSmokeTag
     public long? PhotoFolderId { get; init; }
     public string StatusCode { get; init; } = "Unknown";
 }
+

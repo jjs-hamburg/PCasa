@@ -67,7 +67,7 @@ public sealed record BrowseThumbnailIndexEntry(
     bool IsPanoramaResult = false,
     long DuplicateGroupId = 0,
     string? DuplicateDetail = null,
-    int CaptureDatePrecision = 0, bool IsOriginalFolder = false)
+    int CaptureDatePrecision = 0, bool IsOriginalFolder = false, bool DuplicateShowVersions = false)
 {
     public bool ShowOriginalJpegBadge => IsOriginalFolder &&
         (FileName.EndsWith(".jpg",StringComparison.OrdinalIgnoreCase) ||
@@ -83,5 +83,6 @@ public sealed record BrowseCacheCandidate(
     int Width,
     int Height,
     IReadOnlySet<int> ExistingTiers);
+
 
 

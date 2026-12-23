@@ -783,13 +783,14 @@
                                                     <CheckBox x:Name="DuplicateFilesChoice" IsChecked="True" Content="{loc:Tr Key='Identische Dateien'}"
                                                         Margin="3,3,3,3" Click="GalleryDuplicateChoice_Click"/>
                                                     <CheckBox x:Name="DuplicatePixelsChoice" Content="{loc:Tr Key='Identische Bilder'}"
-                                                        Margin="3,3,3,6" Click="GalleryDuplicateChoice_Click"/>
+                                                        Margin="3,3,3,3" Click="GalleryDuplicateChoice_Click"/>
+                                                    <CheckBox x:Name="DuplicateNamesChoice" Content="{loc:Tr Key='Gleiche Dateinamen'}" Margin="3,3,3,6" Click="GalleryDuplicateChoice_Click"/>
                                                     <Border Height="1" Background="{DynamicResource PcasaDividerBrush}" Margin="0,3"/>
                                                     <TextBlock Text="{loc:Tr Key='Suchbereich'}" Margin="3,4,0,4"/>
-                                                    <RadioButton x:Name="DuplicateCatalogChoice" IsChecked="True" GroupName="DuplicateScope" Content="{loc:Tr Key='Gesamter Katalog'}" Margin="3,3"/>
-                                                    <RadioButton x:Name="DuplicateRootChoice" GroupName="DuplicateScope" Content="{loc:Tr Key='Gesamter Baum ab Wurzel'}" Margin="3,3"/>
-                                                    <RadioButton x:Name="DuplicateTreeChoice" GroupName="DuplicateScope" Content="{loc:Tr Key='Ordner mit Unterordnern'}" Margin="3,3"/>
-                                                    <RadioButton x:Name="DuplicateFolderChoice" GroupName="DuplicateScope" Content="{loc:Tr Key='Nur aktueller Ordner'}" Margin="3,3"/>
+                                                    <RadioButton x:Name="DuplicateCatalogChoice" IsChecked="True" GroupName="DuplicateScope" Content="{loc:Tr Key='Gesamter Katalog'}" Margin="3,3" Click="GalleryDuplicateChoice_Click"/>
+                                                    <RadioButton x:Name="DuplicateRootChoice" GroupName="DuplicateScope" Content="{loc:Tr Key='Gesamter Baum ab Wurzel'}" Margin="3,3" Click="GalleryDuplicateChoice_Click"/>
+                                                    <RadioButton x:Name="DuplicateTreeChoice" GroupName="DuplicateScope" Content="{loc:Tr Key='Ordner mit Unterordnern'}" Margin="3,3" Click="GalleryDuplicateChoice_Click"/>
+                                                    <RadioButton x:Name="DuplicateFolderChoice" GroupName="DuplicateScope" Content="{loc:Tr Key='Nur aktueller Ordner'}" Margin="3,3" Click="GalleryDuplicateChoice_Click"/>
                                                     <Button x:Name="DuplicateSearchButton" Content="{loc:Tr Key='Suchen'}" Margin="3,8,3,3" Click="GalleryDuplicateSearch_Click"/>
                                                 </StackPanel>
                                             </MenuItem.Header>
@@ -2978,4 +2979,5 @@
         </Border>
     </Grid>
 </Window>
+
 

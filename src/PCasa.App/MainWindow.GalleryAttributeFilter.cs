@@ -119,6 +119,7 @@ public partial class MainWindow
     {
         DuplicateFilesChoice.IsChecked=_appearance.DuplicateFiles;
         DuplicatePixelsChoice.IsChecked=_appearance.DuplicatePixels;
+        DuplicateNamesChoice.IsChecked=_appearance.DuplicateNames;
         DuplicateCatalogChoice.IsChecked=_appearance.DuplicateScope is not ("Root" or "Tree" or "Folder");
         DuplicateRootChoice.IsChecked=_appearance.DuplicateScope=="Root";
         DuplicateTreeChoice.IsChecked=_appearance.DuplicateScope=="Tree";
@@ -128,16 +129,19 @@ public partial class MainWindow
 
     private void GalleryDuplicateChoice_Click(object sender,RoutedEventArgs e)
     {
-        DuplicateSearchButton.IsEnabled=DuplicateFilesChoice.IsChecked==true||DuplicatePixelsChoice.IsChecked==true;
+        DuplicateNamesChoice.IsEnabled=DuplicateFolderChoice.IsChecked!=true;
+        if(!DuplicateNamesChoice.IsEnabled)DuplicateNamesChoice.IsChecked=false;
+        DuplicateSearchButton.IsEnabled=DuplicateFilesChoice.IsChecked==true||DuplicatePixelsChoice.IsChecked==true||DuplicateNamesChoice.IsChecked==true;
     }
 
     private async void GalleryDuplicateSearch_Click(object sender,RoutedEventArgs e)
     {
         e.Handled=true;
         if(_peopleWorkspace||_manualFaceMutating||
-            (DuplicateFilesChoice.IsChecked!=true&&DuplicatePixelsChoice.IsChecked!=true))return;
+            (DuplicateFilesChoice.IsChecked!=true&&DuplicatePixelsChoice.IsChecked!=true&&DuplicateNamesChoice.IsChecked!=true))return;
         _appearance.DuplicateFiles=DuplicateFilesChoice.IsChecked==true;
         _appearance.DuplicatePixels=DuplicatePixelsChoice.IsChecked==true;
+        _appearance.DuplicateNames=DuplicateFolderChoice.IsChecked!=true&&DuplicateNamesChoice.IsChecked==true;
         _appearance.DuplicateScope=DuplicateFolderChoice.IsChecked==true?"Folder":
             DuplicateTreeChoice.IsChecked==true?"Tree":DuplicateRootChoice.IsChecked==true?"Root":"Catalog";
         if(GalleryAttributeFilterSelectorButton.ContextMenu is { } menu)menu.IsOpen=false;
@@ -418,4 +422,5 @@ public partial class MainWindow
         catch (Exception ex) { PCasaDiagnostics.Write("Gallery.Navigate", ex); }
     }
 }
+
 

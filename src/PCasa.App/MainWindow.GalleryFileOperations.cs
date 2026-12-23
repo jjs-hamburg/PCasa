@@ -929,7 +929,7 @@ public partial class MainWindow
     }
 
     private sealed record DuplicateDeleteRevision(long Id, string Path, long Size, long Modified);
-    private sealed record DuplicateDeleteGuard(DuplicateDeleteRevision Target, DuplicateDeleteRevision Survivor);
+    private sealed record DuplicateDeleteGuard(DuplicateDeleteRevision Target, DuplicateDeleteRevision? Survivor, bool DeleteAll=false);
     private sealed record DurableDeleteItem(long Id, string Path, DuplicateDeleteGuard? Guard = null);
 
     private bool DuplicateRevisionStillPresent(DuplicateDeleteRevision revision)
@@ -977,9 +977,10 @@ public partial class MainWindow
                             if (guard is not null &&
                                 (guard.Target.Id != id ||
                                  !string.Equals(guard.Target.Path, path, StringComparison.OrdinalIgnoreCase) ||
-                                 guard.Survivor.Id == id ||
                                  !DuplicateRevisionStillPresent(guard.Target) ||
-                                 !DuplicateRevisionStillPresent(guard.Survivor)))
+                                 (guard.DeleteAll ? guard.Survivor is not null :
+                                  guard.Survivor is null || guard.Survivor.Id == id ||
+                                  !DuplicateRevisionStillPresent(guard.Survivor))))
                                 throw new InvalidOperationException(
                                     "Duplikat oder beizubehaltende Version wurde verändert oder ist nicht erreichbar.");
                             if (PathClassifier.Classify(path).IsNetwork)
@@ -1119,6 +1120,10 @@ public partial class MainWindow
             prompt += "\n\n" + UiLanguage.Format("{0:N0} Duplikatgruppen · {1} Dateigröße. Markierte Versionen bleiben erhalten.",
                 duplicatePlan.Select(x => x.Target.DuplicateGroupId).Distinct().Count(),
                 GalleryInformationSize(duplicatePlan.Sum(x => x.Target.FileSize)));
+        if (duplicatePlan is not null && _appearance.DuplicateNames && _appearance.DuplicateScope!="Folder")
+            prompt += "\n\n" + UiLanguage.T("Gleiche Dateinamen können unterschiedliche Bilder enthalten.");
+        if (duplicatePlan?.Any(x=>x.Survivor is null)==true)
+            prompt += "\n\n" + UiLanguage.Format("{0:N0} Gruppen werden vollständig gelöscht.",duplicatePlan.Where(x=>x.Survivor is null).Select(x=>x.Target.DuplicateGroupId).Distinct().Count());
         if (PcasaDialog.Show(this, prompt, UiLanguage.T("Bilder löschen"),
                 MessageBoxButton.YesNo, MessageBoxImage.Warning,
                 MessageBoxResult.No) != MessageBoxResult.Yes) return;
@@ -1136,7 +1141,7 @@ public partial class MainWindow
                     ? selected.Select(image => new DurableDeleteItem(image.Id, image.Path)).ToArray()
                     : duplicatePlan.Select(item => new DurableDeleteItem(item.Target.ImageId,
                         item.Target.DuplicateDetail!,
-                        new DuplicateDeleteGuard(DeleteRevision(item.Target), DeleteRevision(item.Survivor)))).ToArray());
+                        new DuplicateDeleteGuard(DeleteRevision(item.Target), item.Survivor is null?null:DeleteRevision(item.Survivor), item.Survivor is null))).ToArray());
             var package = BuildDurableDeletePackage(key, payload, succeeded, errors);
             var completion=await _scheduler.AdmitDurablePackageAsync(package,
                     "gallery-delete-v1", payload, SchedulerPriority.ManualAction);
@@ -1188,4 +1193,5 @@ public partial class MainWindow
     }
 
 }
+
 

@@ -39,6 +39,13 @@ public partial class MainWindow
         UpdateDuplicateKeepControls();
     }
 
+    private void ToggleDuplicateDeleteAll(long id)
+    {
+        if (!_duplicateKeepPublished || _duplicateKeepBusy || !IsDuplicateAttribute(CurrentAttributeFilter)) return;
+        _duplicateKeep.ToggleDeleteAll(id);
+        UpdateDuplicateKeepControls();
+    }
+
     private void UpdateDuplicateKeepControls()
     {
         if (DuplicateKeepPanel is null) return;
@@ -129,3 +136,4 @@ public partial class MainWindow
         }
     }
 }
+
