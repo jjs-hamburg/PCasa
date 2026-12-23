@@ -68,6 +68,42 @@ public partial class MainWindow
         UpdateDuplicateKeepControls();
     }
 
+    private void DuplicateKeepDirectories_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_duplicateKeepPublished || _duplicateKeepBusy) return;
+        var directories = _duplicateKeep.Directories();
+        if (directories.Length == 0) return;
+        var dialog = new Window
+        {
+            Owner = this, Title = UiLanguage.T("Ordner behalten"), Width = 760,
+            Height = Math.Min(650,SystemParameters.WorkArea.Height - 60),
+            MinWidth = 440, MinHeight = 250, WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            ShowInTaskbar = false
+        };
+        dialog.SetResourceReference(Window.BackgroundProperty,"PcasaPanelBrush");
+        dialog.SetResourceReference(Window.ForegroundProperty,"PcasaTextBrush");
+        var panel = new DockPanel { Margin = new Thickness(14) };
+        dialog.Content = panel;
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal,
+            HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0,12,0,0) };
+        var cancel = new Button { Content = UiLanguage.T("Abbrechen"), IsCancel = true, MinWidth = 100, Margin = new Thickness(0,0,8,0) };
+        var accept = new Button { Content = UiLanguage.T("Übernehmen"), IsDefault = true, MinWidth = 100 };
+        accept.Click += (_,_) => dialog.DialogResult = true;
+        buttons.Children.Add(cancel); buttons.Children.Add(accept);
+        DockPanel.SetDock(buttons,Dock.Bottom); panel.Children.Add(buttons);
+        var rows = new StackPanel();
+        var boxes = directories.Select(path => new CheckBox { Content = path, ToolTip = path,
+            Margin = new Thickness(3,4,3,4) }).ToArray();
+        foreach (var box in boxes) rows.Children.Add(box);
+        var scroll = new ScrollViewer { Content = rows, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Auto };
+        CalmDialogScroll.Attach(scroll);
+        panel.Children.Add(scroll);
+        if (dialog.ShowDialog() != true) return;
+        _duplicateKeep.SelectDirectories(boxes.Where(box => box.IsChecked == true).Select(box => (string)box.Content));
+        UpdateDuplicateKeepControls();
+    }
+
     private void DuplicateKeepReset_Click(object sender, RoutedEventArgs e)
     {
         if (_duplicateKeepBusy) return;

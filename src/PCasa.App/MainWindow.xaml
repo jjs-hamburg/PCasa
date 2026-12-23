@@ -1937,6 +1937,7 @@
                                         Margin="0,0,6,0" Padding="8,3" Click="DuplicateKeepPreset_Click">
                                     <Button.ContextMenu><ContextMenu>
                                         <MenuItem Header="{loc:Tr Key='Kürzesten Dateinamen behalten'}" Click="DuplicateKeepShortest_Click"/>
+                                        <MenuItem Header="{loc:Tr Key='Ordner behalten'}" Click="DuplicateKeepDirectories_Click"/>
                                         <MenuItem Header="{loc:Tr Key='Auswahl zurücksetzen'}" Click="DuplicateKeepReset_Click"/>
                                     </ContextMenu></Button.ContextMenu>
                                 </Button>

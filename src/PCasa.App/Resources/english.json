@@ -1620,5 +1620,6 @@
   "EXIF-Datum mit Jahr übernimmt nur die eingegebene Genauigkeit. Dateidaten und Teilkorrekturen behalten leere Komponenten.": "An EXIF date containing a year uses only the precision entered. File dates and component corrections retain omitted values.",
   "Datum der gewählten Quelle fehlt.": "The selected date source has no date.",
   "Uhrzeit der gewählten Quelle fehlt.": "The selected date source has no time.",
-  "Datei ist bereits für eine Stapelbearbeitung vorgemerkt.": "The file is already queued for batch editing."
+  "Datei ist bereits für eine Stapelbearbeitung vorgemerkt.": "The file is already queued for batch editing.",
+  "Ordner behalten": "Keep folders"
 }

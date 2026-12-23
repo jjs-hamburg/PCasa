@@ -160,43 +160,133 @@ internal static class DatabaseBackupSettingsTests
             throw new Exception("Invalid settings changed the destination.");
         restored.Restore(malformed, choices, settings: new(false, true));
 
-        // A registered child root is a valid independent scope. Backup and
-        // restore must support the same hierarchy; newly colliding targets
-        // must fail before extracting the large preview entries.
+        // A legacy independently registered nested root has its own rules,
+        // images and face policy. Consolidate only ownership, not the data.
         var nested = Directory.CreateDirectory(Path.Combine(original, "AI")).FullName;
-        new FolderRepository(database).Add(nested);
+        var skipped = Path.Combine(nested,"Skip");
+        var kept = Path.Combine(skipped,"Keep");
+        var repository = new FolderRepository(database);
+        repository.Add(nested);
+        var parentId = repository.GetAll().Single(x => x.LocalPath == original).Id;
+        var nestedId = repository.GetAll().Single(x => x.LocalPath == nested).Id;
+        using (var db = database.OpenConnection())
+        using (var cmd = db.CreateCommand())
+        {
+            cmd.CommandText = """
+                INSERT INTO excluded_folders VALUES($parent,$nested,'2026-01-01');
+                INSERT INTO excluded_folders VALUES($child,$skip,'2026-01-01');
+                INSERT INTO included_folders VALUES($child,$keep,'2026-01-01');
+                INSERT INTO photo_folders(id,monitored_folder_id,local_path,canonical_path,display_name,indexed_utc)
+                VALUES(123,$child,$keep,$keep,'Keep','2026-01-01');
+                INSERT INTO images(id,folder_id,photo_folder_id,local_path,canonical_path,file_name,extension,file_size,
+                    modified_utc_ticks,width,height,thumbnail_path,indexed_utc)
+                VALUES(456,$child,123,$image,$image,'photo.jpg','.jpg',1,123,1,1,'','2026-01-01');
+                INSERT INTO image_tags VALUES(456,'PreserveMe',123);
+                INSERT INTO face_folder_rules VALUES($child,$nested,1);
+                INSERT INTO face_analysis(image_id,model_key,pixel_fingerprint,completed_utc)
+                VALUES(456,'test',X'010203','2026-01-01');
+                """;
+            cmd.Parameters.AddWithValue("$parent",parentId);
+            cmd.Parameters.AddWithValue("$child",nestedId);
+            cmd.Parameters.AddWithValue("$nested",nested);
+            cmd.Parameters.AddWithValue("$skip",skipped);
+            cmd.Parameters.AddWithValue("$keep",kept);
+            cmd.Parameters.AddWithValue("$image",Path.Combine(kept,"photo.jpg"));
+            cmd.ExecuteNonQuery();
+        }
+        void VerifyConsolidated(LocalDatabase catalog,string path)
+        {
+            var folders = new FolderRepository(catalog);
+            var owner = folders.GetAll().Single(x => x.LocalPath == path);
+            if(folders.GetAll().Count!=2 ||
+                folders.GetExcludedPaths(owner.Id).Single()!=Path.Combine(path,"AI","Skip") ||
+                folders.GetIncludedPaths(owner.Id).Single()!=Path.Combine(path,"AI","Skip","Keep"))
+                throw new Exception("Nested monitoring rules were not consolidated correctly.");
+            using var db = catalog.OpenConnection();
+            using var cmd = db.CreateCommand();
+            cmd.CommandText = """
+                SELECT (SELECT COUNT(*) FROM images WHERE id=456 AND folder_id=$owner AND photo_folder_id=123)
+                    +(SELECT COUNT(*) FROM photo_folders WHERE id=123 AND monitored_folder_id=$owner)
+                    +(SELECT COUNT(*) FROM image_tags WHERE image_id=456 AND keywords='PreserveMe')
+                    +(SELECT COUNT(*) FROM face_analysis WHERE image_id=456)
+                    +(SELECT COUNT(*) FROM face_folder_rules WHERE monitored_folder_id=$owner AND enabled=1);
+                """;
+            cmd.Parameters.AddWithValue("$owner",owner.Id);
+            if(Convert.ToInt32(cmd.ExecuteScalar())!=5)
+                throw new Exception("Consolidation lost photo IDs, tags, or face data.");
+        }
+
+        // Construct an Alpha.225-style archive with the three old roots.
+        // The new backup path intentionally no longer writes this topology.
+        var legacyCopy = Path.Combine(root,"legacy-nested.db");
+        using (var source = database.OpenConnection())
+        using (var destination = new Microsoft.Data.Sqlite.SqliteConnection("Data Source="+legacyCopy))
+        {
+            destination.Open();
+            source.BackupDatabase(destination);
+        }
+        var legacyArchive = Path.Combine(root,"legacy-nested.zip");
+        using (var zip = ZipFile.Open(legacyArchive,ZipArchiveMode.Create))
+        {
+            zip.CreateEntryFromFile(legacyCopy,"pcasa.db");
+            using var manifest = new StreamWriter(zip.CreateEntry("manifest.json").Open());
+            manifest.Write("{\"Format\":\"PCasa-local-backup\",\"Version\":1}");
+        }
         var nestedArchive = Path.Combine(root, "nested.zip");
         service.Backup(nestedArchive);
         var nestedFolders = service.InspectBackup(nestedArchive);
-        if (nestedFolders.Count != 3)
-            throw new Exception("Nested backup lost registered roots.");
+        if(nestedFolders.Count!=2 || repository.GetAll().Count!=3)
+            throw new Exception("Backup failed to flatten only its own snapshot.");
         var nestedChoices = nestedFolders.Select(f => new DatabaseMaintenance.FolderChoice(
-            f.Id, f.LocalPath, f.CanonicalPath, f.LocalPath, true)).ToArray();
-        DatabaseMaintenance.ValidateRestoreChoices(nestedFolders, nestedChoices);
-        restored.Restore(nestedArchive, nestedChoices);
-        if (restored.ReadSummary().Roots != 3)
-            throw new Exception("Restore discarded a valid nested scan owner.");
-        var movedRoot = Directory.CreateDirectory(Path.Combine(root, "remapped")).FullName;
-        var movedChild = Directory.CreateDirectory(Path.Combine(movedRoot, "AI")).FullName;
-        var remappedHierarchy = nestedChoices.Select(c => c with {
+            f.Id,f.LocalPath,f.CanonicalPath,f.LocalPath,true)).ToArray();
+        restored.Restore(nestedArchive,nestedChoices);
+        var restoredDb = new LocalDatabase(Path.Combine(target,"pcasa.db"));
+        VerifyConsolidated(restoredDb,original);
+
+        var legacyFolders = service.InspectBackup(legacyArchive);
+        var legacyChoices = legacyFolders.Select(f => new DatabaseMaintenance.FolderChoice(
+            f.Id,f.LocalPath,f.CanonicalPath,f.LocalPath,true)).ToArray();
+        DatabaseMaintenance.ValidateRestoreChoices(legacyFolders,legacyChoices);
+        restored.Restore(legacyArchive,legacyChoices);
+        VerifyConsolidated(restoredDb,original);
+
+        var movedRoot = Directory.CreateDirectory(Path.Combine(root,"remapped")).FullName;
+        var movedChild = Path.Combine(movedRoot,"AI");
+        var remappedHierarchy = legacyChoices.Select(c => c with {
             TargetPath = c.OriginalPath == original ? movedRoot :
                 c.OriginalPath == nested ? movedChild : c.TargetPath }).ToArray();
-        restored.Restore(nestedArchive, remappedHierarchy);
-        if (restored.ReadSummary().Roots != 3)
-            throw new Exception("Consistent remapped hierarchy was rejected.");
+        restored.Restore(legacyArchive,remappedHierarchy);
+        VerifyConsolidated(restoredDb,movedRoot);
         var conflict = remappedHierarchy.Select(c => c.OriginalPath == excluded
             ? c with { TargetPath = movedChild } : c).ToArray();
         var phases = new List<string>();
         try
         {
-            restored.Restore(nestedArchive, conflict,
-                new RestoreProgress(value => phases.Add(value.Phase)));
+            restored.Restore(legacyArchive,conflict,new RestoreProgress(value => phases.Add(value.Phase)));
             throw new Exception("New collision was accepted.");
         }
-        catch (InvalidDataException) { }
-        if (phases.Contains("Datenbank und Vorschaudaten entpacken") ||
-            restored.ReadSummary().Roots != 3)
+        catch(InvalidDataException) {}
+        if(phases.Contains("Datenbank und Vorschaudaten entpacken") || restored.ReadSummary().Roots!=2)
             throw new Exception("Invalid restore extracted previews or modified the destination.");
+
+        var manager = new FolderManagerSelectionService(database);
+        if(!manager.ConsolidateExistingRoots() || manager.ConsolidateExistingRoots())
+            throw new Exception("Existing root consolidation was not idempotent.");
+        VerifyConsolidated(database,original);
+
+        // A new broader selection must also absorb an already registered
+        // child, not start a second independent inventory.
+        var broad = Directory.CreateDirectory(Path.Combine(root,"broad")).FullName;
+        var narrow = Path.Combine(broad,"narrow");
+        repository.Add(narrow);
+        var broaderChoices = repository.GetAll().Select(f => new FolderManagerRootChoice(
+            f.LocalPath,repository.GetExcludedPaths(f.Id),f.ServerSyncEnabled,
+            repository.GetIncludedPaths(f.Id))).Append(new FolderManagerRootChoice(
+                broad,new[]{narrow},false)).ToArray();
+        if(!manager.Apply(new FolderManagerSelection(broaderChoices,true)) ||
+            repository.GetAll().Any(f => f.LocalPath==narrow) ||
+            !repository.GetAll().Any(f=>f.LocalPath==broad))
+            throw new Exception("Adding a parent retained a redundant child root.");
 
         var oldBytes = File.ReadAllBytes(archive);
         await using var scheduler = new PCasaScheduler();

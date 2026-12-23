@@ -348,7 +348,6 @@ public sealed class DatabaseRestoreFoldersWindow : Window
         public bool Include { get; set; } = folder.Location == DatabaseMaintenance.RestoreLocation.Matching;
         public string? TargetIdentity { get; set; } = folder.TargetIdentity;
         public string Target { get; set; } = folder.LocalPath;
-        public TextBlock? TargetLabel { get; set; }
     }
 
     private readonly List<Entry> _entries;
@@ -374,7 +373,7 @@ public sealed class DatabaseRestoreFoldersWindow : Window
         // A single restored folder should not occupy a full-size list dialog.
         // Keep the large, scrollable workspace only for substantial backups.
         Height = Math.Min(SystemParameters.WorkArea.Height - 70,
-            Math.Clamp(276 + folders.Count * 86, 400, 720));
+            Math.Clamp(276 + folders.Count * 50, 400, 720));
         MinWidth = 740;
         MinHeight = 365;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
@@ -454,6 +453,7 @@ public sealed class DatabaseRestoreFoldersWindow : Window
         body.Children.Add(scroller);
         var items = new StackPanel();
         scroller.Content = items;
+        CalmDialogScroll.Attach(scroller);
         foreach (var entry in _entries)
             AddEntry(items, entry);
     }
@@ -463,7 +463,7 @@ public sealed class DatabaseRestoreFoldersWindow : Window
         var panel = new Border
         {
             BorderThickness = new Thickness(0, 0, 0, 1),
-            Padding = new Thickness(5, 9, 5, 9)
+            Padding = new Thickness(5, 5, 5, 5)
         };
         panel.SetResourceReference(Border.BorderBrushProperty, "PcasaDividerBrush");
         items.Children.Add(panel);
@@ -473,42 +473,34 @@ public sealed class DatabaseRestoreFoldersWindow : Window
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(41) });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(83) });
         panel.Child = row;
-        var check = new CheckBox { IsChecked = entry.Include, VerticalAlignment = VerticalAlignment.Top,
-            Margin = new Thickness(2, 5, 0, 0) };
+        var check = new CheckBox { IsChecked = entry.Include, VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(2, 0, 0, 0) };
         row.Children.Add(check);
-        var pathBlock = new StackPanel();
+        var pathBlock = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
         Grid.SetColumn(pathBlock, 1);
         row.Children.Add(pathBlock);
         var old = new TextBlock { Text = entry.Folder.LocalPath,
-            FontWeight = FontWeights.SemiBold,
             TextTrimming = TextTrimming.CharacterEllipsis,
             ToolTip = entry.Folder.LocalPath };
         pathBlock.Children.Add(old);
         var target = new TextBlock
         {
             Text = "→  " + entry.Target,
+            Visibility = Visibility.Collapsed,
             TextTrimming = TextTrimming.CharacterEllipsis,
             ToolTip = entry.Target,
             Margin = new Thickness(0, 5, 0, 0)
         };
-        entry.TargetLabel = target;
         pathBlock.Children.Add(target);
-        var status = new TextBlock { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 3, 0, 0) };
-        pathBlock.Children.Add(status);
-        void ShowStatus(DatabaseMaintenance.RestoreLocation location, bool remapped = false)
+        void UpdateAppearance()
         {
-            status.Text = UiLanguage.T(remapped ? "Neues Zielverzeichnis" : location switch
-            {
-                DatabaseMaintenance.RestoreLocation.Matching => "Laufwerk stimmt überein",
-                DatabaseMaintenance.RestoreLocation.Missing => "Verzeichnis nicht verfügbar",
-                DatabaseMaintenance.RestoreLocation.Different => "Abweichendes Laufwerk oder Netzwerkmapping",
-                _ => "Laufwerksidentität nicht nachweisbar"
-            });
-            if (remapped || location == DatabaseMaintenance.RestoreLocation.Matching)
-                status.SetResourceReference(TextBlock.ForegroundProperty, "PcasaTextBrush");
-            else status.Foreground = location == DatabaseMaintenance.RestoreLocation.Missing ? Brushes.DarkOrange : Brushes.IndianRed;
+            var remapped = !string.Equals(entry.Target,entry.Folder.LocalPath,StringComparison.OrdinalIgnoreCase);
+            var normal = remapped || entry.Folder.Location == DatabaseMaintenance.RestoreLocation.Matching;
+            old.SetResourceReference(TextBlock.ForegroundProperty, normal ? "PcasaTextBrush" : "PcasaMutedTextBrush");
+            target.SetResourceReference(TextBlock.ForegroundProperty, "PcasaTextBrush");
+            target.Visibility = remapped ? Visibility.Visible : Visibility.Collapsed;
         }
-        ShowStatus(entry.Folder.Location);
+        UpdateAppearance();
         var browse = new Button { Content = "…", Width = 35, Height = 30,
             VerticalAlignment = VerticalAlignment.Center,
             ToolTip = UiLanguage.T("Neues Zielverzeichnis mit der Maus auswählen") };
@@ -541,7 +533,7 @@ public sealed class DatabaseRestoreFoldersWindow : Window
             {
                 entry.Target = dialog.FolderName;
                 entry.TargetIdentity = null;
-                ShowStatus(DatabaseMaintenance.RestoreLocation.Unknown, true);
+                UpdateAppearance();
                 entry.Include = true; check.IsChecked = true;
                 target.Text = "→  " + entry.Target;
                 target.ToolTip = entry.Target;
@@ -551,7 +543,7 @@ public sealed class DatabaseRestoreFoldersWindow : Window
         {
             entry.Target = entry.Folder.LocalPath;
             entry.TargetIdentity = entry.Folder.TargetIdentity;
-            ShowStatus(entry.Folder.Location);
+            UpdateAppearance();
             entry.Include = entry.Folder.Location == DatabaseMaintenance.RestoreLocation.Matching;
             check.IsChecked = entry.Include;
             target.Text = "→  " + entry.Target;

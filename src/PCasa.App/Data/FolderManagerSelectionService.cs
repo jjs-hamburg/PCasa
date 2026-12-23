@@ -84,19 +84,94 @@ public sealed class FolderManagerSelectionService
             cancellationToken,moveOperationId), true);
     }
 
-    public bool Apply(FolderManagerSelection selection, CancellationToken cancellationToken = default,string? moveOperationId=null)
+    // Existing catalogs can contain independent nested scan scopes. Flatten
+    // them using the same atomic selection transition as a new manager OK.
+    // The persisted mappings are authoritative, even with an offline NAS.
+    public bool ConsolidateExistingRoots(CancellationToken cancellationToken = default)
+    {
+        var repository = new FolderRepository(_database);
+        var roots = repository.GetAll();
+        if (!roots.Any(child => roots.Any(parent => parent.Id != child.Id &&
+                CanAbsorb(new(parent.LocalPath,parent.CanonicalPath,parent.IsNetwork),
+                    new(child.LocalPath,child.CanonicalPath,child.IsNetwork)) &&
+                parent.ServerSyncEnabled == child.ServerSyncEnabled))) return false;
+        var choices = roots.Select(root => new FolderManagerRootChoice(root.LocalPath,
+            repository.GetExcludedPaths(root.Id),root.ServerSyncEnabled,
+            repository.GetIncludedPaths(root.Id))).ToArray();
+        return Apply(new FolderManagerSelection(choices,true),
+            cancellationToken,preserveExistingImages:true);
+    }
+
+    private static bool CanAbsorb(PathClassification parent,PathClassification child)
+    {
+        if (parent.IsNetwork != child.IsNetwork ||
+            string.Equals(parent.LocalPath,child.LocalPath,StringComparison.OrdinalIgnoreCase) ||
+            !FolderExclusionRules.IsAtOrBelow(child.LocalPath,parent.LocalPath)) return false;
+        var relative = Path.GetRelativePath(parent.LocalPath,child.LocalPath).Replace('\\','/');
+        var expected = parent.CanonicalPath.Replace('\\','/').TrimEnd('/') + "/" + relative;
+        return string.Equals(expected,child.CanonicalPath.Replace('\\','/').TrimEnd('/'),
+            StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static (FolderManagerRootChoice Choice, PathClassification Classified)[] NormalizeRoots(
+        (FolderManagerRootChoice Choice, PathClassification Classified)[] requested)
+    {
+        var result = new List<(FolderManagerRootChoice Choice,PathClassification Classified)>();
+        foreach (var child in requested.OrderBy(x => x.Classified.LocalPath.Length))
+        {
+            // Different explicitly configured server-sync scopes and mismatched
+            // stored network mappings must not be silently broadened.
+            var owner = result.FindLastIndex(parent => CanAbsorb(parent.Classified,child.Classified));
+            if (owner < 0 || result[owner].Choice.ServerSyncEnabled != child.Choice.ServerSyncEnabled)
+            {
+                result.Add(child);
+                continue;
+            }
+
+            var parent = result[owner];
+            var exclusions = parent.Choice.ExcludedPaths.Select(FolderExclusionRules.Normalize)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var inclusions = (parent.Choice.IncludedPaths ?? Array.Empty<string>())
+                .Select(FolderExclusionRules.Normalize).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var path = child.Classified.LocalPath;
+            // Under an independent child it was the child's own policy
+            // (including its default inclusion) that governed the subtree.
+            exclusions.RemoveWhere(rule => FolderExclusionRules.IsAtOrBelow(rule,path));
+            inclusions.RemoveWhere(rule => FolderExclusionRules.IsAtOrBelow(rule,path));
+            if (FolderExclusionRules.IsExcluded(path,exclusions,inclusions)) inclusions.Add(path);
+            exclusions.UnionWith(child.Choice.ExcludedPaths.Select(FolderExclusionRules.Normalize));
+            inclusions.UnionWith((child.Choice.IncludedPaths ?? Array.Empty<string>())
+                .Select(FolderExclusionRules.Normalize));
+            result[owner] = (parent.Choice with { ExcludedPaths = exclusions.ToArray(),
+                IncludedPaths = inclusions.ToArray() },parent.Classified);
+        }
+        return result.ToArray();
+    }
+
+    public bool Apply(FolderManagerSelection selection, CancellationToken cancellationToken = default,string? moveOperationId=null, bool preserveExistingImages=false)
     {
         ArgumentNullException.ThrowIfNull(selection);
 
         // UNC classification may consult a network provider: do it BEFORE
         // holding the catalog/cache commit lock.
+        var stored = new FolderRepository(_database).GetAll()
+            .ToDictionary(root => FolderExclusionRules.Normalize(root.LocalPath),
+                StringComparer.OrdinalIgnoreCase);
         var desired = selection.Roots.Select(choice => (
-                Choice: choice,
-                Classified: PathClassifier.Classify(choice.LocalPath)))
-            .ToArray();
+            Choice: choice,
+            Classified: stored.TryGetValue(FolderExclusionRules.Normalize(choice.LocalPath),out var root)
+                ? new PathClassification(root.LocalPath,root.CanonicalPath,root.IsNetwork)
+                : PathClassifier.Classify(choice.LocalPath))).ToArray();
         if (desired.Select(x => x.Classified.LocalPath).Distinct(
                 StringComparer.OrdinalIgnoreCase).Count() != desired.Length)
             throw new ArgumentException("Ein Überwachungsordner wurde mehrfach ausgewählt.");
+        foreach (var (choice,classified) in desired)
+            foreach (var rule in choice.ExcludedPaths.Concat(choice.IncludedPaths ?? Array.Empty<string>()))
+                if (!FolderExclusionRules.IsAtOrBelow(rule,classified.LocalPath) ||
+                    string.Equals(FolderExclusionRules.Normalize(rule),
+                        FolderExclusionRules.Normalize(classified.LocalPath),StringComparison.OrdinalIgnoreCase))
+                    throw new ArgumentException($"Ordnerregel liegt außerhalb einer Unterstruktur: {rule}");
+        desired = NormalizeRoots(desired);
 
         lock (CatalogRemovalService.CacheLock)
         {
@@ -104,6 +179,12 @@ public sealed class FolderManagerSelectionService
             using var admission = _database.EnterCatalogWrite(manual:true, token:cancellationToken);
             using var connection = _database.OpenConnection();
             using var transaction = connection.BeginTransaction();
+            long CountImages()
+            {
+                using var count = Command(connection,transaction,"SELECT COUNT(*) FROM images;");
+                return Convert.ToInt64(count.ExecuteScalar());
+            }
+            var before = preserveExistingImages ? CountImages() : 0;
             var existing = new Dictionary<string, (long Id, string Canonical)>(
                 StringComparer.OrdinalIgnoreCase);
 
@@ -228,6 +309,20 @@ public sealed class FolderManagerSelectionService
                     retainedRoots.Select(target =>
                         (target.Path, target.Id, target.Excluded, target.Included)).ToArray(),
                     cancellationToken);
+                var absorbed = retainedRoots.FirstOrDefault(target =>
+                    FolderExclusionRules.IsAtOrBelow(path,target.Path));
+                if (absorbed.Id != 0)
+                {
+                    using var pending = Command(connection,transaction,"""
+                        UPDATE monitored_folders SET initial_scan_pending=1, initial_scan_deleted=0
+                        WHERE id=$id;
+                        UPDATE scheduler_sources SET generation=generation+1,updated_utc=$now
+                        WHERE canonical_path=(SELECT canonical_path FROM monitored_folders WHERE id=$id);
+                        """);
+                    pending.Parameters.AddWithValue("$id",absorbed.Id);
+                    pending.Parameters.AddWithValue("$now",timestamp);
+                    pending.ExecuteNonQuery();
+                }
             }
 
             // Obsolete root sources are then invalidated and deleted. Image
@@ -301,7 +396,7 @@ public sealed class FolderManagerSelectionService
             // A root removal can cascade-delete an enabling rule while
             // rehomed images survive. Fence old tickets and remove any face
             // analysis which no longer has an effective enabling rule.
-            if (faceModified || modified)
+            if ((faceModified || modified) && !preserveExistingImages)
                 FaceCatalogRepository.FolderPathsChanged(connection, transaction);
             modified |= faceModified;
 
@@ -315,6 +410,10 @@ public sealed class FolderManagerSelectionService
                 maintenance.ExecuteNonQuery();
             }
             cancellationToken.ThrowIfCancellationRequested();
+            // An automatic topology repair is not permission to remove
+            // any indexed photo (even a legacy inconsistent exclusion).
+            if (preserveExistingImages && CountImages() != before)
+                throw new InvalidDataException("Consolidation would remove existing catalog images.");
             transaction.Commit();
             return modified;
         }
@@ -373,6 +472,35 @@ public sealed class FolderManagerSelectionService
         // old root is removed; then the images' own folder_id.
         TransferRows("photo_folders", "id", "monitored_folder_id");
         TransferRows("images", "id", "folder_id");
+
+        var faceRules = new List<(string Path,bool Enabled)>();
+        using (var select = Command(connection,tx,
+            "SELECT local_path,enabled FROM face_folder_rules WHERE monitored_folder_id=$root;"))
+        {
+            select.Parameters.AddWithValue("$root",removedRootId);
+            using var reader = select.ExecuteReader();
+            while(reader.Read()) faceRules.Add((reader.GetString(0),reader.GetBoolean(1)));
+        }
+        using (var face = Command(connection,tx,"""
+            INSERT INTO face_folder_rules(monitored_folder_id,local_path,enabled)
+            VALUES($owner,$path,$enabled)
+            ON CONFLICT(monitored_folder_id,local_path) DO UPDATE SET enabled=excluded.enabled;
+            """))
+        {
+            var ownerParam=face.Parameters.Add("$owner",SqliteType.Integer);
+            var pathParam=face.Parameters.Add("$path",SqliteType.Text);
+            var enabledParam=face.Parameters.Add("$enabled",SqliteType.Integer);
+            foreach(var rule in faceRules)
+            {
+                token.ThrowIfCancellationRequested();
+                // Rules beneath an excluded ancestor can still apply to
+                // its re-included descendants. Keep the policy boundary.
+                var target=desired.FirstOrDefault(x => FolderExclusionRules.IsAtOrBelow(rule.Path,x.Path));
+                if(target.Id==0)continue;
+                ownerParam.Value=target.Id;pathParam.Value=rule.Path;enabledParam.Value=rule.Enabled?1:0;
+                face.ExecuteNonQuery();
+            }
+        }
 
         var directories = new List<(string Path, string CreatedUtc)>();
         using (var select = Command(connection, tx, """

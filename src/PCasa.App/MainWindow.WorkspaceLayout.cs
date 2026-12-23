@@ -369,6 +369,9 @@ public partial class MainWindow
             _viewerPendingImageCenter ??= CaptureViewerCenter();
     }
 
+    internal static double CommittedSidebarWidth(ColumnDefinition column,double minimum)
+        => Math.Max(minimum,column.Width.IsAbsolute ? column.Width.Value : column.ActualWidth);
+
     private void WorkspaceSplitter_DragCompleted(object sender, DragCompletedEventArgs e)
     {
         if (e.Canceled) { RestoreAnchorAfterSidebarLayout(); return; }
@@ -381,9 +384,12 @@ public partial class MainWindow
         {
             if (ReferenceEquals(sender,FolderSidebarSplitter)&&FolderSidebarPanel.IsVisible)
             {
-                StoreLeftWidth(_viewerOpen,FolderSidebarColumn.ActualWidth);
+                // The preview splitter has committed GridLength, but arrange may
+                // still expose the previous ActualWidth at DragCompleted.
+                var committed = CommittedSidebarWidth(FolderSidebarColumn,170);
+                StoreLeftWidth(_viewerOpen,committed);
                 var widthFraction = Math.Clamp(
-                    FolderSidebarColumn.ActualWidth / denominator, 0.12, 0.42);
+                    committed / denominator, 0.12, 0.42);
                 if (_viewerOpen)
                     _appearance.ViewerEditingSidebarFraction = widthFraction;
                 else
@@ -402,9 +408,7 @@ public partial class MainWindow
                     // the splitter's class handler; ActualWidth can still
                     // reflect the PRE-drag arrange at this routed event.
                     // Persist the committed width, not that stale measure.
-                    var committed = InfoSidebarColumn.Width.IsAbsolute
-                        ? InfoSidebarColumn.Width.Value : InfoSidebarColumn.ActualWidth;
-                    _appearance.RightSidebarWidth = Math.Max(NormalRightSidebarMinWidth, committed);
+                    _appearance.RightSidebarWidth = CommittedSidebarWidth(InfoSidebarColumn,NormalRightSidebarMinWidth);
                     _appearance.SidebarFraction = null;
                 }
             }

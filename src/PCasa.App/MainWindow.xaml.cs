@@ -70,6 +70,13 @@ public partial class MainWindow : Window
         // or the background monitor can read stale directory paths.
         var renameService = new CatalogRenameService(_database);
         var renameRecovery = renameService.RecoverPendingRenames();
+        try { new FolderManagerSelectionService(_database).ConsolidateExistingRoots(); }
+        catch (Exception ex) when (ex is DurablePackageRetryException or System.IO.InvalidDataException)
+        {
+            // An unfinished filesystem move still owns its endpoints.
+            // Keep the legacy roots until the protected transition can run.
+            PCasaDiagnostics.Write("Folders.ConsolidationDeferred",ex);
+        }
         // Prepare the shared write-error ledger and migrate older GPS errors
         // before scheduler recovery can start any original-file write.
         _originalWriteFailures = new OriginalWriteFailureRepository(_database);

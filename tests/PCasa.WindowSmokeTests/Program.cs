@@ -118,6 +118,12 @@ internal static class Program
         var offsets=(double[])cardType.GetProperty("Offsets")!.GetValue(card)!;
         if(offsets.Length!=4||offsets[2]<=offsets[1])throw new Exception("Copy list lost a file.");
         // Keep selection is independent of ordinary gallery selection.
+        // Preview splitter commits GridLength before the next arrange.
+        var column = new ColumnDefinition { Width = new GridLength(317) };
+        var committedWidth=typeof(MainWindow).GetMethod("CommittedSidebarWidth",
+            System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Static)!;
+        if ((double)committedWidth.Invoke(null,new object[]{column,170d})! != 317)
+            throw new Exception("Sidebar persisted a stale layout measurement.");
         var keeps = new DuplicateKeepSelection();
         var versions = new[]
         {
@@ -129,6 +135,19 @@ internal static class Program
         };
         keeps.Publish(versions);
         if(keeps.Plan().Length!=0) throw new Exception("Unmarked groups must never delete files.");
+        if(!keeps.Directories().ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(
+            new[]{@"C:\",@"D:\"}))
+            throw new Exception("Duplicate folder list omitted a source directory.");
+        keeps.SelectDirectories(new[]{@"D:\"});
+        if(!keeps.Kept.SetEquals(new long[]{2,3,6}) ||
+            !keeps.Plan().Select(x=>x.Target.ImageId).ToHashSet().SetEquals(new long[]{1,5}))
+            throw new Exception("Folder preset did not keep every selected folder version.");
+        keeps.Clear();
+        keeps.Toggle(2);
+        keeps.SelectDirectories(new[]{@"C:\"});
+        if(!keeps.Kept.SetEquals(new long[]{2,5}))
+            throw new Exception("Folder preset overwrote a manually reviewed group.");
+        keeps.Clear();
         keeps.Toggle(2); keeps.Toggle(3);
         keeps.SelectShortestNames();
         if(!keeps.Kept.SetEquals(new long[]{2,3}) ||

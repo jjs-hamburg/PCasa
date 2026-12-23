@@ -472,6 +472,20 @@ public sealed class DatabaseMaintenance
                 }
             }
 
+            // Flatten legacy monitoring scopes in the offline snapshot too.
+            // The live catalog and its scheduler are never rewritten by backup.
+            var snapshotDb = new LocalDatabase(snapshot);
+            try
+            {
+                if (new FolderManagerSelectionService(snapshotDb).ConsolidateExistingRoots(cancellationToken))
+                    Checkpoint(snapshot);
+            }
+            catch (Exception ex) when (ex is DurablePackageRetryException or InvalidDataException)
+            {
+                PCasaDiagnostics.Write("Database.BackupConsolidationDeferred",ex);
+            }
+            SqliteConnection.ClearAllPools();
+
             // All ZIP input now resides in a frozen local snapshot. The
             // original PCasa cache is no longer locked while compressing.
             Report("Datenbank archivieren", force: true);
@@ -626,6 +640,13 @@ public sealed class DatabaseMaintenance
             progress?.Report(new("Ordnerzuordnung und Katalog vorbereiten"));
             var partial = choices.Any(choice => !choice.Include);
             PrepareRestoredDatabase(restored, choices, previewsDamaged, partial ? work : _directory);
+            try
+            {
+                if (new FolderManagerSelectionService(db).ConsolidateExistingRoots())
+                    Checkpoint(restored);
+            }
+            catch (Exception ex) when (ex is DurablePackageRetryException or InvalidDataException)
+            { PCasaDiagnostics.Write("Database.RestoreConsolidationDeferred",ex); }
             if (partial && !previewsDamaged)
             {
                 progress?.Report(new("Nicht ausgewählte Vorschaudaten entfernen"));
@@ -860,6 +881,7 @@ public sealed class DatabaseMaintenance
             ("images","local_path",false),
             ("images","canonical_path",true),
             ("excluded_folders","local_path",false),
+            ("included_folders","local_path",false),
             ("face_folder_rules","local_path",false),
             ("created_photo_directories","local_path",false)
         })
@@ -875,6 +897,7 @@ public sealed class DatabaseMaintenance
             ("images","local_path"),
             ("images","canonical_path"),
             ("excluded_folders","local_path"),
+            ("included_folders","local_path"),
             ("face_folder_rules","local_path"),
             ("created_photo_directories","local_path")
         })

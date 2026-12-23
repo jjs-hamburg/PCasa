@@ -64,6 +64,7 @@ public partial class FolderManagerWindow : Window
         FaceCatalogRepository.FolderPolicy? facePolicy = null)
     {
         InitializeComponent();
+        CalmDialogScroll.Attach(FolderManagerTree);
         _catalogPhotoFolders = catalogPhotoFolders ?? Array.Empty<PhotoFolderSummary>();
 
         _foregroundReadService = foregroundReadService;
@@ -456,7 +457,12 @@ public partial class FolderManagerWindow : Window
         if (owner is not null)
             StageSubtreeRule(owner, normalized, include: true);
         else
+        {
+            // Adding a wider root keeps the existing child's policy;
+            // the atomic commit merges those child rules into the parent.
             StageNewRoot(normalized);
+            return;
+        }
 
         // Multiple explicit scanner roots may already live under the chosen
         // directory. Keep their source ownership independent but reset any
@@ -771,7 +777,7 @@ public partial class FolderManagerWindow : Window
             .Where(folder => !roots.Any(root =>
                 FolderExclusionRules.IsAtOrBelow(folder.LocalPath, root.LocalPath) &&
                 !FolderExclusionRules.IsExcluded(folder.LocalPath,
-                    root.ExcludedPaths)))
+                    root.ExcludedPaths,root.IncludedPaths?.ToArray())))
             .Sum(folder => (long)folder.ImageCount);
         if (noLongerIncluded > 0)
         {

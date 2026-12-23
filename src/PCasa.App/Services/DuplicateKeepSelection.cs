@@ -1,3 +1,4 @@
+using System.IO;
 using PCasa.App.Models;
 
 namespace PCasa.App.Services;
@@ -59,6 +60,27 @@ public sealed class DuplicateKeepSelection
         if (!_entries.TryGetValue(id, out var entry)) return;
         _touchedGroups.Add(entry.DuplicateGroupId);
         if (!_kept.Remove(id)) _kept.Add(id);
+    }
+
+    private static string? DirectoryOf(BrowseThumbnailIndexEntry entry)
+        => string.IsNullOrWhiteSpace(entry.DuplicateDetail) ? null : Path.GetDirectoryName(entry.DuplicateDetail);
+
+    public string[] Directories() => _entries.Values.Select(DirectoryOf)
+        .OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase)
+        .OrderBy(x => x,StringComparer.OrdinalIgnoreCase).ToArray();
+
+    public void SelectDirectories(IEnumerable<string> directories)
+    {
+        var selected = directories.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var (groupId,group) in _groups)
+        {
+            if (_touchedGroups.Contains(groupId)) continue;
+            var candidates = group.Where(entry => DirectoryOf(entry) is string directory &&
+                selected.Contains(directory)).ToArray();
+            if (candidates.Length == 0) continue;
+            _kept.UnionWith(candidates.Select(entry => entry.ImageId));
+            _touchedGroups.Add(groupId);
+        }
     }
 
     public void SelectShortestNames()
