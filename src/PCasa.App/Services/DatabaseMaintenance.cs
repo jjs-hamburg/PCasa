@@ -639,6 +639,7 @@ public sealed class DatabaseMaintenance
             }
             progress?.Report(new("Ordnerzuordnung und Katalog vorbereiten"));
             var partial = choices.Any(choice => !choice.Include);
+            var detachedPaths=partial ? ReadExcludedDerivationPaths(restored,choices) : new Dictionary<long,string>();
             PrepareRestoredDatabase(restored, choices, previewsDamaged, partial ? work : _directory);
             try
             {
@@ -661,9 +662,11 @@ public sealed class DatabaseMaintenance
             }
             if (partial) Checkpoint(restored);
             SqliteConnection.ClearAllPools();
-            var publication=PrepareSelectiveDestination(restored,work,progress,partial);
+            var publication=PrepareSelectiveDestination(restored,work,progress,partial,detachedPaths);
             SqliteConnection.ClearAllPools();
             progress?.Report(new("Datenbank und Cache sicher austauschen"));
+            progress?.Report(new("Bisherige Datenbank sichern"));
+            SavePreRestoreDatabase();
             Publish(publication, replaceCache: true, settings: settings);
             progress?.Report(new("Wiederherstellung abgeschlossen"));
             return previewsDamaged;
@@ -724,11 +727,26 @@ public sealed class DatabaseMaintenance
         finally { DeleteWorkDir(work); }
     }
 
+    private static Dictionary<long,string> ReadExcludedDerivationPaths(string catalog,IReadOnlyList<FolderChoice> choices)
+    {
+        using var db=OpenReadOnly(catalog);
+        using var cmd=db.CreateCommand();
+        cmd.CommandText="""
+            SELECT a.id,i.canonical_path FROM derivation_assets a JOIN images i ON i.id=a.image_id
+            WHERE i.folder_id IN (SELECT value FROM json_each($excluded));
+            """;
+        cmd.Parameters.AddWithValue("$excluded",JsonSerializer.Serialize(choices.Where(c=>!c.Include).Select(c=>c.Id)));
+        var result=new Dictionary<long,string>();
+        using var rows=cmd.ExecuteReader();
+        while(rows.Read())result.Add(rows.GetInt64(0),rows.GetString(1));
+        return result;
+    }
+
     // The archive is a donor, never the replacement for unrelated live
     // roots. All modifications below are confined to an offline snapshot
     // of the destination; Publish is the only point that touches live data.
     private string PrepareSelectiveDestination(string incoming, string work,
-        IProgress<DatabaseMaintenanceOperationProgress>? progress, bool partial)
+        IProgress<DatabaseMaintenanceOperationProgress>? progress, bool partial, IReadOnlyDictionary<long,string> detachedPaths)
     {
         if (!File.Exists(_databasePath)) return work;
         List<FolderInfo> donor, existing;
@@ -832,6 +850,25 @@ public sealed class DatabaseMaintenance
             var peopleOffset=Offset("face_people");
             var faces=Offset("face_observations");
             var assets=Offset("derivation_assets",false);
+            // Retain exact destination endpoint identity before replacing any roots.
+            Run("""
+                CREATE TEMP TABLE restore_previous_assets AS
+                SELECT a.id,i.canonical_path,i.content_sha256 AS fingerprint
+                FROM main.derivation_assets a JOIN main.images i ON i.id=a.image_id;
+                CREATE UNIQUE INDEX temp.idx_restore_previous_path ON restore_previous_assets(canonical_path COLLATE NOCASE);
+                CREATE TEMP TABLE restore_excluded_paths(id INTEGER PRIMARY KEY,path TEXT NOT NULL);
+                """);
+            using(var excluded=db.CreateCommand())
+            {
+                excluded.Transaction=tx;
+                excluded.CommandText="INSERT INTO restore_excluded_paths VALUES($id,$path);";
+                var id=excluded.Parameters.Add("$id",SqliteType.Integer);
+                var path=excluded.Parameters.Add("$path",SqliteType.Text);
+                foreach(var entry in detachedPaths)
+                {
+                    id.Value=entry.Key;path.Value=entry.Value;excluded.ExecuteNonQuery();
+                }
+            }
             if(replace.Count>0)
             {
                 // A durable recipe can refer to several roots and original
@@ -947,39 +984,72 @@ public sealed class DatabaseMaintenance
             Import("face_external_links",new(){{"person_id",personMap}},
                 $"WHERE {personMap} IS NOT NULL AND NOT EXISTS(SELECT 1 FROM main.face_external_links p WHERE p.person_id={personMap} AND p.provider=s.provider AND p.source_key=s.source_key AND p.external_id=s.external_id)");
 
-            // Derivation endpoints include detached original/output
-            // identities. Preserve the donor graph without reassigning a
-            // live destination endpoint to another image.
+            // The archive can have a different image-ID domain. Bind by the
+            // restored path or a globally unique publication/manual key, never
+            // by another catalog's numeric source key. Excluded endpoints may
+            // bind to an existing verified file without importing its metadata.
             Run($"""
-                CREATE TEMP TABLE restore_assets(old_id INTEGER PRIMARY KEY,new_id INTEGER NOT NULL);
-                INSERT INTO restore_assets
+                CREATE TEMP TABLE restore_assets(old_id INTEGER PRIMARY KEY,new_id INTEGER NOT NULL UNIQUE,bind_id INTEGER);
                 WITH RECURSIVE connected(id) AS (
                     SELECT id FROM donor.derivation_assets WHERE image_id IS NOT NULL OR {(partial?"0":"1")}
                     UNION
                     SELECT CASE WHEN d.source_asset_id=c.id THEN d.output_asset_id ELSE d.source_asset_id END
                     FROM donor.media_derivations d JOIN connected c ON d.source_asset_id=c.id OR d.output_asset_id=c.id
+                ), candidates AS (
+                    SELECT s.id,s.identity_key,s.fingerprint,
+                        CASE WHEN s.image_id IS NOT NULL THEN s.image_id+{images}
+                             ELSE existing.id END AS bind_id,
+                        CASE WHEN s.image_id IS NOT NULL THEN prior.id END AS prior_id
+                    FROM donor.derivation_assets s JOIN connected c ON c.id=s.id
+                    LEFT JOIN donor.images incoming ON incoming.id=s.image_id
+                    LEFT JOIN restore_previous_assets prior
+                        ON prior.canonical_path=incoming.canonical_path COLLATE NOCASE
+                        AND (prior.fingerprint IS NULL OR s.fingerprint IS NULL OR prior.fingerprint=s.fingerprint)
+                    LEFT JOIN restore_excluded_paths excluded ON excluded.id=s.id
+                    LEFT JOIN main.images existing
+                        ON existing.canonical_path=excluded.path COLLATE NOCASE
+                        AND ((length(s.fingerprint)=32 AND s.fingerprint=existing.content_sha256)
+                            OR (substr(excluded.path,1,2)=char(92,92)
+                                AND (s.fingerprint IS NULL OR existing.content_sha256 IS NULL)))
                 )
-                SELECT s.id,COALESCE((SELECT t.id FROM main.derivation_assets t WHERE t.identity_key=s.identity_key),s.id+{assets})
-                FROM donor.derivation_assets s JOIN connected c ON c.id=s.id;
+                INSERT INTO restore_assets
+                SELECT c.id,COALESCE(
+                    (SELECT a.id FROM main.derivation_assets a WHERE a.image_id=c.bind_id),
+                    c.prior_id,
+                    (SELECT a.id FROM main.derivation_assets a WHERE a.identity_key=c.identity_key
+                        AND (c.identity_key LIKE 'manual:%' OR c.identity_key LIKE 'output:%')
+                        AND (c.bind_id IS NULL OR a.image_id IS NULL OR a.image_id=c.bind_id)),
+                    c.id+{assets}),c.bind_id
+                FROM candidates c;
                 """);
             var assetMap="(SELECT new_id FROM restore_assets WHERE old_id=s.id)";
-            if(Number($"""
-                SELECT count(*) FROM donor.derivation_assets s JOIN main.derivation_assets t ON t.id={assetMap}
-                WHERE s.image_id IS NOT NULL AND t.image_id IS NOT NULL;
-                """)>0)throw new InvalidDataException("Widersprüchliche Bildableitungen im Zielkatalog und in der Sicherung.");
-            Run($"""
+            var bindMap="(SELECT bind_id FROM restore_assets WHERE old_id=s.id)";
+            // A stable detached endpoint can be reattached in a later,
+            // separate restore of the second drive, even while offline.
+            Run("""
                 UPDATE main.derivation_assets SET image_id=(
-                    SELECT s.image_id+{images} FROM donor.derivation_assets s
-                    JOIN restore_assets m ON m.old_id=s.id WHERE m.new_id=derivation_assets.id)
+                    SELECT m.bind_id FROM restore_assets m WHERE m.new_id=derivation_assets.id)
                 WHERE image_id IS NULL AND id IN (
-                    SELECT m.new_id FROM restore_assets m JOIN donor.derivation_assets s ON s.id=m.old_id WHERE s.image_id IS NOT NULL);
+                    SELECT new_id FROM restore_assets WHERE bind_id IS NOT NULL);
                 """);
-            var derivations=Ids(("image_id",images));derivations["id"]=assetMap;
+            var derivations=new Dictionary<string,string>{
+                ["image_id"]=bindMap,["id"]=assetMap,
+                ["identity_key"]="CASE WHEN EXISTS(SELECT 1 FROM main.derivation_assets a WHERE a.identity_key=s.identity_key) THEN 'manual:'||lower(hex(randomblob(16))) ELSE s.identity_key END"
+            };
             Import("derivation_assets",derivations,$"WHERE {assetMap} IS NOT NULL AND NOT EXISTS(SELECT 1 FROM main.derivation_assets a WHERE a.id={assetMap})");
+            // Merge only the derivation status of mapped endpoints; no local
+            // tags, images, people or original files are changed.
+            Run("""
+                UPDATE main.derivation_assets SET
+                    raw_developed=max(raw_developed,COALESCE((SELECT s.raw_developed FROM donor.derivation_assets s JOIN restore_assets m ON m.old_id=s.id WHERE m.new_id=derivation_assets.id),0)),
+                    panorama_used=max(panorama_used,COALESCE((SELECT s.panorama_used FROM donor.derivation_assets s JOIN restore_assets m ON m.old_id=s.id WHERE m.new_id=derivation_assets.id),0)),
+                    panorama_result=max(panorama_result,COALESCE((SELECT s.panorama_result FROM donor.derivation_assets s JOIN restore_assets m ON m.old_id=s.id WHERE m.new_id=derivation_assets.id),0))
+                WHERE id IN (SELECT new_id FROM restore_assets);
+                """);
             var sourceAsset="(SELECT new_id FROM restore_assets WHERE old_id=s.source_asset_id)";
             var outputAsset="(SELECT new_id FROM restore_assets WHERE old_id=s.output_asset_id)";
             Import("media_derivations",new(){{"source_asset_id",sourceAsset},{"output_asset_id",outputAsset}},
-                $"WHERE {sourceAsset} IS NOT NULL AND {outputAsset} IS NOT NULL AND NOT EXISTS(SELECT 1 FROM main.media_derivations d WHERE d.source_asset_id={sourceAsset} AND d.output_asset_id={outputAsset} AND d.kind=s.kind)");
+                 $"WHERE {sourceAsset} IS NOT NULL AND {outputAsset} IS NOT NULL AND NOT EXISTS(SELECT 1 FROM main.media_derivations d WHERE d.source_asset_id={sourceAsset} AND d.output_asset_id={outputAsset} AND d.kind=s.kind)");
             // Imported roots have their own fresh scan generation. Other
             // scheduler and scan state remains exactly as in the target.
             Run("""
@@ -1300,6 +1370,42 @@ public sealed class DatabaseMaintenance
         VerifyIntegrity(connection);
     }
 
+    // One verified database-only recovery snapshot on the catalog volume.
+    // Keep the previous version until the replacement snapshot is complete.
+    private void SavePreRestoreDatabase()
+    {
+        if(!File.Exists(_databasePath))return;
+        var directory=Path.Combine(_directory,"restore-previous");
+        Directory.CreateDirectory(directory);
+        var saved=Path.Combine(directory,CatalogName);
+        var staged=Path.Combine(directory,CatalogName+".new");
+        try
+        {
+            foreach(var name in new[]{staged,staged+"-wal",staged+"-shm"})
+                if(File.Exists(name))File.Delete(name);
+            using(var source=OpenReadOnly(_databasePath))
+            using(var target=new SqliteConnection(new SqliteConnectionStringBuilder
+            {
+                DataSource=staged,Mode=SqliteOpenMode.ReadWriteCreate,Pooling=false
+            }.ToString()))
+            {
+                target.Open();
+                source.BackupDatabase(target);
+                Sql(target,"PRAGMA wal_checkpoint(TRUNCATE);");
+                Sql(target,"PRAGMA journal_mode=DELETE;");
+                VerifyIntegrity(target);
+            }
+            SqliteConnection.ClearAllPools();
+            // The snapshot is self-contained, no WAL or SHM from live DB.
+            File.Move(staged,saved,overwrite:true);
+        }
+        finally
+        {
+            foreach(var name in new[]{staged,staged+"-wal",staged+"-shm"})
+                if(File.Exists(name))File.Delete(name);
+        }
+    }
+
     private void Publish(string preparedDir, bool replaceCache, SettingsSelection settings = default)
     {
         Directory.CreateDirectory(_directory);
@@ -1555,4 +1661,5 @@ public sealed class DatabaseMaintenance
         catch (UnauthorizedAccessException) { }
     }
 }
+
 

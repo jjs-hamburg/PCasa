@@ -20,7 +20,7 @@ public partial class MainWindow
                 var paths=await SelectedGalleryPathsAsync(_selectedImageIds.ToArray());
                 example=paths.FirstOrDefault();
             }
-            var dialog=new RawOutputWindow(RawOutputOptions.Load(),settings:true,exampleSource:example)
+            var dialog=new RawOutputWindow(RawOutputOptions.Load(),settings:true,exampleSource:example,linkRawFolders:LinkRawFolders)
                 {Owner=this};
             if(dialog.ShowDialog()!=true || dialog.Selection is not { } options)return;
             options.Save();
@@ -31,6 +31,31 @@ public partial class MainWindow
                     entry.UpdateStatus(index,options.ShowDeveloped,options.ShowPanoramaSources);
         }
         catch(Exception ex){ShowFileActionError(ex);}
+    }
+
+    private async void LinkRawFolders(string raw, string output)
+    {
+        const string label="RAW-Entwicklungen verknüpfen …";
+        var key="raw:link:"+Guid.NewGuid().ToString("N");
+        BeginVisibleManualOperationForDirectory(key,UiLanguage.T(label),0,output);
+        try
+        {
+            var result=await _scheduler.RunAsync(key,SchedulerPriority.ManualAction,token=>
+                new MediaDerivationRepository(_database).LinkRawFolders(raw,output,
+                    RawImageSource.IsRawPath,EditableImageFormats.SupportsExternalResult,
+                    (done,total)=>_scheduler.ReportProgress(key,UiLanguage.T(label),done,total),
+                    token),workKind:SchedulerWorkKind.Catalog);
+            if(!_shutdownStarted)
+            {
+                await RefreshBrowseGalleryAsync(forceIndexReload:true,warmViewport:false);
+                StatusText.Text=UiLanguage.Format(
+                    "{0:N0} neu verknüpft, {1:N0} bereits verknüpft, {2:N0} ohne RAW, {3:N0} mehrdeutig.",
+                    result.Added,result.Existing,result.Unmatched,result.Ambiguous);
+            }
+        }
+        catch(OperationCanceledException){}
+        catch(Exception ex){if(!_shutdownStarted)ShowFileActionError(ex);}
+        finally{EndVisibleManualOperation(key);}
     }
 
     private void AddDerivationContextMenu(ContextMenu menu,long imageId)
@@ -135,3 +160,4 @@ public partial class MainWindow
         catch(Exception ex){ShowFileActionError(ex);}
     }
 }
+

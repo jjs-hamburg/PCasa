@@ -1637,5 +1637,11 @@
   "Vor dem Ersetzen vorhandener Verzeichnisse müssen offene Aufträge abgeschlossen werden.": "Complete pending destination jobs before replacing catalog roots.",
   "Widersprüchliche Personenverknüpfungen im Zielkatalog und in der Sicherung.": "Conflicting person links in destination and backup.",
   "Widersprüchliche Bildableitungen im Zielkatalog und in der Sicherung.": "Conflicting media derivation identities in destination and backup.",
-  "Wiederhergestellter Katalog enthält ungültige Verknüpfungen.": "Restored catalog contains invalid foreign keys."
+  "Wiederhergestellter Katalog enthält ungültige Verknüpfungen.": "Restored catalog contains invalid foreign keys.",
+  "RAW-Entwicklungen verknüpfen …": "Link RAW developments …",
+  "RAW-Verzeichnis": "RAW directory",
+  "Verzeichnis der entwickelten Bilder": "Developed images directory",
+  "Verknüpfen": "Link",
+  "{0:N0} neu verknüpft, {1:N0} bereits verknüpft, {2:N0} ohne RAW, {3:N0} mehrdeutig.": "{0:N0} newly linked, {1:N0} already linked, {2:N0} without RAW, {3:N0} ambiguous.",
+  "Bisherige Datenbank sichern": "Save previous database"
 }

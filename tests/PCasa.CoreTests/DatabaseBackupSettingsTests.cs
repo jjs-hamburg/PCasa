@@ -91,6 +91,123 @@ internal static class DatabaseBackupSettingsTests
         if(rows.Read())throw new Exception("Unexpected image after selective restore.");
     }
 
+    private static void RawLinkRestore(string root,string work)
+    {
+        var sourceDir=Directory.CreateDirectory(Path.Combine(root,"raw-link-source")).FullName;
+        var targetDir=Directory.CreateDirectory(Path.Combine(root,"raw-link-target")).FullName;
+        var splitDir=Directory.CreateDirectory(Path.Combine(root,"raw-link-split")).FullName;
+        var raw=Path.Combine(root,"R");
+        var jpg=Path.Combine(root,"S");
+        var local=Path.Combine(root,"C");
+        var sourceDb=new LocalDatabase(Path.Combine(sourceDir,"pcasa.db"));
+        var liveDb=new LocalDatabase(Path.Combine(targetDir,"pcasa.db"));
+        var splitDb=new LocalDatabase(Path.Combine(splitDir,"pcasa.db"));
+        long Seed(LocalDatabase catalog,string monitored,string directory,string name)
+        {
+            var folders=new FolderRepository(catalog);
+            var monitoredId=folders.GetAll().FirstOrDefault(f=>f.LocalPath==monitored)?.Id;
+            if(monitoredId is null)
+            {
+                folders.Add(monitored);
+                monitoredId=folders.GetAll().Single(f=>f.LocalPath==monitored).Id;
+            }
+            using var db=catalog.OpenConnection();using var cmd=db.CreateCommand();
+            cmd.CommandText="""
+                INSERT INTO photo_folders(monitored_folder_id,local_path,canonical_path,display_name,indexed_utc)
+                VALUES($root,$dir,$dir,'Photos','2026-01-01') ON CONFLICT(canonical_path) DO NOTHING;
+                INSERT INTO images(folder_id,photo_folder_id,local_path,canonical_path,file_name,extension,file_size,
+                    modified_utc_ticks,width,height,thumbnail_path,indexed_utc)
+                VALUES($root,(SELECT id FROM photo_folders WHERE canonical_path=$dir),
+                    $path,$path,$name,$ext,1,1,1,1,'','2026-01-01') RETURNING id;
+                """;
+            cmd.Parameters.AddWithValue("$root",monitoredId.Value);
+            cmd.Parameters.AddWithValue("$dir",directory);
+            cmd.Parameters.AddWithValue("$path",Path.Combine(directory,name));
+            cmd.Parameters.AddWithValue("$name",name);
+            cmd.Parameters.AddWithValue("$ext",Path.GetExtension(name));
+            return Convert.ToInt64(cmd.ExecuteScalar());
+        }
+        foreach(var db in new[]{sourceDb,liveDb,splitDb})db.Initialize();
+        var rawId=Seed(sourceDb,raw,raw,"Photo.ARW");
+        var outputId=Seed(sourceDb,jpg,jpg,"photo.jpg");
+        Seed(sourceDb,jpg,jpg,"photo.tif");
+        Seed(sourceDb,jpg,jpg,"unmatched.jpg");
+        Seed(sourceDb,jpg,Path.Combine(jpg,"child"),"photo.jpg");
+        Seed(sourceDb,raw,raw,"ambiguous.arw");
+        Seed(sourceDb,raw,raw,"ambiguous.cr2");
+        Seed(sourceDb,jpg,jpg,"ambiguous.jpg");
+        Seed(sourceDb,local,local,"PC.jpg");
+        var localId=Seed(liveDb,local,local,"Notebook.jpg");
+        Seed(splitDb,local,local,"Notebook.jpg");
+        bool IsRaw(string name)=>Path.GetExtension(name).Equals(".arw",StringComparison.OrdinalIgnoreCase)||name.EndsWith(".cr2");
+        bool IsOutput(string name)=>name.EndsWith(".jpg")||name.EndsWith(".tif");
+        var repo=new MediaDerivationRepository(sourceDb);
+        using(var cancelled=new CancellationTokenSource())
+        {
+            try
+            {
+                repo.LinkRawFolders(raw,jpg,IsRaw,IsOutput,(done,total)=>{if(done==1)cancelled.Cancel();},cancelled.Token);
+                throw new Exception("RAW links did not honor cancellation.");
+            }
+            catch(OperationCanceledException){}
+            if(repo.Related(rawId).Count!=0)throw new Exception("Cancelled RAW links leaked a partial transaction.");
+        }
+        var result=repo.LinkRawFolders(raw,jpg,IsRaw,IsOutput);
+        if(result.Added!=2||result.Existing!=0||result.Unmatched!=1||result.Ambiguous!=1||
+            repo.Related(rawId).Count!=2||repo.Related(outputId).Single().ImageId!=rawId)
+            throw new Exception("RAW folder linking failed exact-name, direct-folder or ambiguity rules.");
+        if(repo.LinkRawFolders(raw,jpg,IsRaw,IsOutput).Existing!=2)
+            throw new Exception("Repeated RAW links were not idempotent.");
+        var backup=new DatabaseMaintenance(sourceDir,sourceDir,work);
+        var target=new DatabaseMaintenance(targetDir,targetDir,work);
+        var split=new DatabaseMaintenance(splitDir,splitDir,work);
+        var archive=Path.Combine(root,"raw-links.zip");
+        backup.Backup(archive);
+        var roots=backup.InspectBackup(archive);
+        DatabaseMaintenance.FolderChoice[] Select(params string[] paths)=>roots.Select(f=>
+            new DatabaseMaintenance.FolderChoice(f.Id,f.LocalPath,f.CanonicalPath,f.LocalPath,paths.Contains(f.LocalPath))).ToArray();
+        long Image(LocalDatabase catalog,string path)
+        {
+            using var db=catalog.OpenConnection();using var cmd=db.CreateCommand();
+            cmd.CommandText="SELECT id FROM images WHERE local_path=$path;";
+            cmd.Parameters.AddWithValue("$path",path);
+            return Convert.ToInt64(cmd.ExecuteScalar()??throw new Exception("Expected image missing: "+path));
+        }
+        void VerifyLinks(LocalDatabase catalog)
+        {
+            var r=Image(catalog,Path.Combine(raw,"Photo.ARW"));
+            var j=Image(catalog,Path.Combine(jpg,"photo.jpg"));
+            var links=new MediaDerivationRepository(catalog);
+            if(links.Related(r).Count!=2||links.Related(j).Single().ImageId!=r)
+                throw new Exception("Cross-root RAW relationships were not restored.");
+            using var db=catalog.OpenConnection();using var cmd=db.CreateCommand();
+            cmd.CommandText="SELECT flags FROM image_derivation_status WHERE image_id=$id;";
+            cmd.Parameters.AddWithValue("$id",r);
+            if((Convert.ToInt32(cmd.ExecuteScalar())&16)==0)throw new Exception("RAW developed marker missing.");
+        }
+        target.Restore(archive,Select(raw,jpg));
+        VerifyLinks(liveDb);
+        if(Image(liveDb,Path.Combine(local,"Notebook.jpg"))!=localId)
+            throw new Exception("Selective RAW restore replaced an unrelated local image.");
+        var previous=Path.Combine(targetDir,"restore-previous");
+        var priorDb=new LocalDatabase(Path.Combine(previous,"pcasa.db"));
+        if(Image(priorDb,Path.Combine(local,"Notebook.jpg"))!=localId)
+            throw new Exception("Previous catalog missing after successful restore.");
+        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+        split.Restore(archive,Select(raw));
+        if(new MediaDerivationRepository(splitDb).Related(Image(splitDb,Path.Combine(raw,"Photo.ARW"))).Count!=0)
+            throw new Exception("Excluded output unexpectedly created a live link.");
+        split.Restore(archive,Select(jpg));
+        VerifyLinks(splitDb);
+        // A second successful publication replaces the single recovery version.
+        target.Restore(archive,Select(raw,jpg));
+        if(Image(priorDb,Path.Combine(raw,"Photo.ARW"))<=0 ||
+            Directory.GetFiles(previous).Count(f=>Path.GetFileName(f)=="pcasa.db")!=1)
+            throw new Exception("Previous database was not replaced with the immediate predecessor.");
+        VerifyLinks(liveDb);
+        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+    }
+
     public static async Task Run(string parent)
     {
         var root = Path.Combine(parent, "backup-settings-regression");
@@ -363,6 +480,7 @@ internal static class DatabaseBackupSettingsTests
             throw new Exception("Adding a parent retained a redundant child root.");
 
         SelectiveRestorePreservesDestination(root,work);
+        RawLinkRestore(root,work);
         
         var oldBytes = File.ReadAllBytes(archive);
         await using var scheduler = new PCasaScheduler();
@@ -410,4 +528,5 @@ internal static class DatabaseBackupSettingsTests
         Console.WriteLine("PASS: optional settings round trips, no CardDAV, verified backup cancellation and cleanup.");
     }
 }
+
 

@@ -213,6 +213,107 @@ public sealed class MediaDerivationRepository(LocalDatabase database)
         CatalogChanges.PublishPhotoFoldersChanged(changedFolders);
     }
 
+    public sealed record FolderLinkResult(int Added, int Existing, int Unmatched, int Ambiguous);
+
+    // Explicit, additive catalog-only import. The caller supplies the same
+    // RAW/output format policy as regular external developments.
+    public FolderLinkResult LinkRawFolders(string rawFolder, string outputFolder,
+        Func<string,bool> isRaw, Func<string,bool> isOutput,
+        Action<int,int>? progress = null, CancellationToken token = default)
+    {
+        using var gate=database.EnterCatalogWrite(manual:true,token:token);
+        using var connection=database.OpenConnection();
+        using var tx=connection.BeginTransaction();
+        using var cmd=connection.CreateCommand();
+        cmd.Transaction=tx;
+        List<(long Id,string Name)> Read(string folder)
+        {
+            token.ThrowIfCancellationRequested();
+            cmd.Parameters.Clear();
+            cmd.CommandText="""
+                SELECT i.id,i.file_name FROM images i JOIN photo_folders f ON f.id=i.photo_folder_id
+                WHERE f.local_path=$folder COLLATE NOCASE;
+                """;
+            cmd.Parameters.AddWithValue("$folder",Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder)));
+            var result=new List<(long,string)>();
+            using var rows=cmd.ExecuteReader();
+            while(rows.Read())
+            {
+                token.ThrowIfCancellationRequested();
+                result.Add((rows.GetInt64(0),rows.GetString(1)));
+            }
+            return result;
+        }
+        var raw=Read(rawFolder).Where(x=>isRaw(x.Name)).ToArray();
+        var outputs=Read(outputFolder).Where(x=>isOutput(x.Name)).ToArray();
+        var sources=raw.ToLookup(x=>Path.GetFileNameWithoutExtension(x.Name),StringComparer.OrdinalIgnoreCase);
+        var added=0;var existing=0;var unmatched=0;var ambiguous=0;var count=0;
+        var affected=new HashSet<long>();
+        progress?.Invoke(0,outputs.Length);
+        long Asset(long image)
+        {
+            cmd.Parameters.Clear();
+            cmd.Parameters.AddWithValue("$image",image);
+            cmd.Parameters.AddWithValue("$key","manual:"+Guid.NewGuid().ToString("N"));
+            cmd.CommandText="""
+                INSERT INTO derivation_assets(image_id,identity_key,fingerprint)
+                SELECT id,$key,content_sha256 FROM images WHERE id=$image
+                ON CONFLICT(image_id) DO NOTHING;
+                """;
+            cmd.ExecuteNonQuery();
+            // The partner may be restored separately into another ID domain.
+            // Promote only the legacy catalog-local key, never publication keys.
+            cmd.CommandText="UPDATE derivation_assets SET identity_key=$key WHERE image_id=$image AND (identity_key IS NULL OR identity_key LIKE 'source:%');";
+            cmd.ExecuteNonQuery();
+            cmd.CommandText="SELECT id FROM derivation_assets WHERE image_id=$image;";
+            return Convert.ToInt64(cmd.ExecuteScalar());
+        }
+        foreach(var output in outputs)
+        {
+            token.ThrowIfCancellationRequested();
+            var matches=sources[Path.GetFileNameWithoutExtension(output.Name)];
+            if(!matches.Any())unmatched++;
+            else if(matches.Count()!=1)ambiguous++;
+            else
+            {
+                var source=matches.Single();
+                // Don't silently attach an already-developed output to a
+                // different RAW even if its filename happens to match.
+                cmd.Parameters.Clear();
+                cmd.Parameters.AddWithValue("$image",output.Id);
+                cmd.Parameters.AddWithValue("$source",source.Id);
+                cmd.CommandText="""
+                    SELECT EXISTS(SELECT 1 FROM media_derivations d
+                    JOIN derivation_assets a ON a.id=d.output_asset_id
+                    JOIN derivation_assets b ON b.id=d.source_asset_id
+                    WHERE a.image_id=$image AND d.kind=1 AND (b.image_id IS NULL OR b.image_id<>$source));
+                    """;
+                if(Convert.ToInt32(cmd.ExecuteScalar())!=0)
+                {
+                    ambiguous++;progress?.Invoke(++count,outputs.Length);continue;
+                }
+                var a=Asset(source.Id);var b=Asset(output.Id);
+                cmd.Parameters.Clear();
+                cmd.Parameters.AddWithValue("$a",a);cmd.Parameters.AddWithValue("$b",b);
+                cmd.CommandText="""
+                    INSERT INTO media_derivations(source_asset_id,output_asset_id,kind)
+                    VALUES($a,$b,1) ON CONFLICT DO NOTHING;
+                    """;
+                if(cmd.ExecuteNonQuery()==1)added++;else existing++;
+                cmd.CommandText="UPDATE derivation_assets SET raw_developed=1 WHERE id=$a;";
+                cmd.ExecuteNonQuery();
+                affected.Add(source.Id);affected.Add(output.Id);
+            }
+            progress?.Invoke(++count,outputs.Length);
+        }
+        token.ThrowIfCancellationRequested();
+        var changed=CatalogChanges.AffectedPhotoFolders(connection,tx,affected);
+        tx.Commit();
+        gate.Dispose();
+        CatalogChanges.PublishPhotoFoldersChanged(changed);
+        return new(added,existing,unmatched,ambiguous);
+    }
+
     public IReadOnlyList<RelatedMedia> Related(long imageId)
     {
         using var connection=database.OpenConnection();
@@ -237,3 +338,4 @@ public sealed class MediaDerivationRepository(LocalDatabase database)
         return result;
     }
 }
+
