@@ -2041,6 +2041,32 @@ internal static class TagFlow
                    Math.Abs(presetName.TranslatePoint(new Point(),window).Y-presetList.TranslatePoint(new Point(),window).Y)>1)
                     throw new Exception("Rename preset fields are not aligned.");
                 var pattern=(TextBox)window.FindName("InfoBatchNamePattern")!;
+                var regexHelpButton=(Button)window.FindName("InfoBatchRegexHelp")!;
+                Window? regexDialog=null;
+                try
+                {
+                    Click(regexHelpButton);
+                    regexDialog=window.OwnedWindows.Cast<Window>().Single(w=>
+                        w.Title==UiLanguage.T("Reguläre Ausdrücke – Hilfe und Beispiele"));
+                    if(!regexDialog.Topmost||!regexDialog.IsVisible||regexDialog.ShowActivated||!window.IsEnabled)
+                        throw new Exception("Regex help is not an owned, non-activating foreground window.");
+                    var originalPattern=pattern.Text;
+                    pattern.Text="{Originalname}-test";
+                    if(!pattern.IsEnabled||!regexDialog.IsVisible)
+                        throw new Exception("Open Regex help blocked the rename editor.");
+                    pattern.Text=originalPattern;
+                    Click(regexHelpButton);
+                    if(window.OwnedWindows.Cast<Window>().Count(w=>w.Title==regexDialog.Title)!=1)
+                        throw new Exception("Repeated Regex help click opened multiple windows.");
+                    regexDialog.Close();
+                    Click(regexHelpButton);
+                    var reopened=window.OwnedWindows.Cast<Window>().Single(w=>
+                        w.Title==UiLanguage.T("Reguläre Ausdrücke – Hilfe und Beispiele"));
+                    if(ReferenceEquals(reopened,regexDialog)||!reopened.IsVisible)
+                        throw new Exception("Closed Regex help did not reopen.");
+                    regexDialog=reopened;
+                }
+                finally{if(regexDialog?.IsVisible==true)regexDialog.Close();}
                 if(pattern.Parent is not Grid patternRow||patternRow.Children.OfType<Button>().SingleOrDefault() is not Button clear||
                    !ReferenceEquals(clear.Style,Application.Current.FindResource("PcasaSearchClearButtonStyle")))
                     throw new Exception("Name pattern lacks the shared circled clear action.");

@@ -815,6 +815,7 @@ public partial class MainWindow
         var regexRow=new DockPanel{Margin=new Thickness(0,4,0,5)};rename.Children.Add(regexRow);
         var regexHelp=new Button{Content="ⓘ",FontFamily=new FontFamily("Segoe UI Symbol"),FontSize=16,Width=28,Height=26,Padding=new Thickness(2)};
         regexHelp.SetBinding(FrameworkElement.ToolTipProperty,UiLanguage.BindingFor("Reguläre Ausdrücke – Hilfe und Beispiele"));
+        Register(regexHelp,"InfoBatchRegexHelp");
         regexHelp.Click+=HelpRegex_Click;
         DockPanel.SetDock(regexHelp,Dock.Right);regexRow.Children.Add(regexHelp);
         var regex=Check(regexRow,"Regulärer Ausdruck");

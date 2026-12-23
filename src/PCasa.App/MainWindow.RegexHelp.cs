@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 using PCasa.App.Services;
 
@@ -8,20 +9,34 @@ namespace PCasa.App;
 
 public partial class MainWindow
 {
-    // One help surface for the inline info button and the Help menu.
+    // Only the inline Info button opens this modeless reference. Keep one
+    // owned window so the editor remains usable and repeated clicks cannot
+    // create overlapping help instances.
+    private Window? _regexHelpWindow;
+
     private void HelpRegex_Click(object sender,RoutedEventArgs e)
     {
+        if (_regexHelpWindow is { } existing)
+        {
+            if (existing.WindowState==WindowState.Minimized)
+                existing.WindowState=WindowState.Normal;
+            return;
+        }
         const string title="Reguläre Ausdrücke – Hilfe und Beispiele";
         var dialog=new Window{Owner=this,Title=UiLanguage.T(title),Width=810,Height=690,
             MaxWidth=SystemParameters.WorkArea.Width,MaxHeight=SystemParameters.WorkArea.Height,
             MinWidth=480,MinHeight=300,WindowStartupLocation=WindowStartupLocation.CenterOwner,
-            ShowInTaskbar=false,FontSize=13,FontWeight=FontWeights.Normal};
+            ShowInTaskbar=false,Topmost=true,ShowActivated=false,FontSize=13,FontWeight=FontWeights.Normal};
         dialog.SetResourceReference(Control.BackgroundProperty,"PcasaPanelBrush");
         dialog.SetResourceReference(Control.ForegroundProperty,"PcasaTextBrush");
         var root=new DockPanel{Margin=new Thickness(14),LastChildFill=true};
         var footer=new DockPanel{Margin=new Thickness(0,8,0,0),LastChildFill=false};
         DockPanel.SetDock(footer,Dock.Bottom);root.Children.Add(footer);
-        var close=new Button{Content=UiLanguage.T("Schließen"),IsCancel=true,MinWidth=95,Height=30};
+        var close=new Button{Content=UiLanguage.T("Schließen"),MinWidth=95,Height=30};
+        close.Click+=(_,_)=>dialog.Close();
+        dialog.PreviewKeyDown+=(_,key)=>{
+            if(key.Key==Key.Escape){key.Handled=true;dialog.Close();}
+        };
         DockPanel.SetDock(close,Dock.Right);footer.Children.Add(close);
         var reference=new Button{Content=UiLanguage.T("Reguläre Ausdrücke – vollständige .NET-Referenz"),Height=30,
             Margin=new Thickness(0,0,8,0)};
@@ -112,6 +127,10 @@ public partial class MainWindow
             ("(leeres Feld)","Entfernt jeden Treffer. $-Platzhalter gelten nur beim Ersetzen, nicht beim Suchen.")
         });
         Text("Die vollständige Microsoft-Referenz erläutert auch Sonderfälle, Unicode-Kategorien und alle Sprachoptionen.");
-        dialog.Content=root;dialog.ShowDialog();
+        dialog.Content=root;
+        _regexHelpWindow=dialog;
+        dialog.Closed+=(_,_)=>{if(ReferenceEquals(_regexHelpWindow,dialog))_regexHelpWindow=null;};
+        try { dialog.Show(); }
+        catch { _regexHelpWindow=null; throw; }
     }
 }

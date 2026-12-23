@@ -631,8 +631,6 @@
                     </MenuItem>
                     <MenuItem Header="{loc:Tr Key='Hilfe'}" Margin="0,0,12,0"
                               HorizontalAlignment="Left">
-                        <MenuItem Header="{loc:Tr Key='Reguläre Ausdrücke – Hilfe und Beispiele'}" Click="HelpRegex_Click"/>
-                        <Separator/>
                         <MenuItem x:Name="CheckForUpdatesMenuItem"
                                   Header="{loc:Tr Key='Nach Updates suchen'}"
                                   Click="HelpCheckForUpdates_Click"/>

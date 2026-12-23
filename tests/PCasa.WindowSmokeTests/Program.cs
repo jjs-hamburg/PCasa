@@ -727,11 +727,10 @@ internal static class Program
                 throw new Exception("Restore must be disabled without a selected, restorable image.");
             var helpMenu = items.Single(item => Equals(item.Header, "Hilfe"));
             var helpCommands = helpMenu.Items.OfType<MenuItem>().ToArray();
-            if (helpCommands.Length != 3 ||
-                !Equals(helpCommands[0].Header, "Reguläre Ausdrücke – Hilfe und Beispiele") ||
-                !Equals(helpCommands[1].Header, "Nach Updates suchen") ||
-                !Equals(helpCommands[2].Header, "Über PCasa"))
-                throw new Exception("Help must contain exactly Regex reference, Check for Update and About in order.");
+            if (helpCommands.Length != 2 ||
+                !Equals(helpCommands[0].Header, "Nach Updates suchen") ||
+                !Equals(helpCommands[1].Header, "Über PCasa"))
+                throw new Exception("Help must contain only Check for Update and About in order.");
             Console.WriteLine("PASS: Menu reduced and reorganized with bilingual Help commands.");
 
             // Alpha.29: one manual refresh command applies to ANY photo
