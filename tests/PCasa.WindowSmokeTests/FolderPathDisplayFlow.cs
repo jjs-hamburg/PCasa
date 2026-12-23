@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.IO;
+using PCasa.App.Data;
 using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
@@ -51,7 +53,106 @@ internal static class FolderPathDisplayFlow
                 change.Invoke(main,new object[]{button,new RoutedEventArgs()});
         }
         VerifyInlineRenameKeyboard(main);
+        VerifyCustomFavoriteProjection(main);
         Console.WriteLine("PASS: Full path labels are a pure presentation flag; expansion and selection unchanged.");
+    }
+
+    private static void VerifyCustomFavoriteProjection(MainWindow main)
+    {
+        const BindingFlags flags=BindingFlags.Instance|BindingFlags.NonPublic;
+        var type=typeof(MainWindow);
+        var field=type.GetField("_favoriteFolders",flags)!;
+        var prior=field.GetValue(main);
+        var append=type.GetMethod("AppendCustomVirtualFavorites",flags)!;
+        var adopt=type.GetMethod("AdoptVirtualFavoriteContainer",flags)!;
+        var remove=type.GetMethod("RemoveCustomVirtualFavoriteProjection",flags)!;
+        var tagType=type.Assembly.GetType("PCasa.App.Models.FolderTreeTag",true)!;
+        object PhysicalTag(string path,long? id=null)=>Activator.CreateInstance(tagType,new object?[]{path,id})!;
+        var parent=Path.TrimEndingDirectorySeparator(Path.GetTempPath());
+        var target=Path.Combine(parent,"pcasa-virtual-"+Guid.NewGuid().ToString("N"));
+        const string nas=@"\\pcasa-test.invalid\readonly";
+        var definitions=new Dictionary<long,FavoriteRepository.Folder>
+        {
+            [long.MaxValue-1]=new(long.MaxValue-1,"Virtual","-Best",Path.Combine(target,"A-Best"),false,"Custom",target)
+                {SourcePath=nas+@"\A"},
+            [long.MaxValue-2]=new(long.MaxValue-2,"Virtual","-Best",Path.Combine(target,"B-Best"),false,"Custom",target)
+                {SourcePath=nas+@"\B"}
+        };
+        TreeViewItem[] Rows(ItemsControl root)=>root.Items.OfType<TreeViewItem>().ToArray();
+        void CheckAlbums(ItemsControl group)
+        {
+            var rows=Rows(group);
+            if(rows.Length!=2||!rows.Select(r=>r.Header as string).SequenceEqual(new[]{"A-Best","B-Best"})||
+                rows.Any(r=>r.Tag?.GetType().Name!="VirtualFavoriteTag"||r.AllowDrop))
+                throw new Exception("Virtual favorite leaves lost their identity or order.");
+        }
+        try
+        {
+            // Neither definition ID is present in the transient photo-folder
+            // projection. No real destination exists or is scanned.
+            field.SetValue(main,definitions);
+            var tree=new TreeView();
+            var physical=new TreeViewItem{Header="Pictures",Tag=PhysicalTag(parent),IsExpanded=false};
+            tree.Items.Add(physical);
+            append.Invoke(main,new object[]{tree,false});
+            if(Rows(tree).Length!=1||!ReferenceEquals(Rows(tree)[0],physical)||physical.IsExpanded)
+                throw new Exception("Custom projection duplicated or expanded a real destination ancestor.");
+            var group=Rows(physical).Single();
+            if(group.Tag?.GetType().Name!="VirtualFavoriteContainerTag"||group.AllowDrop||
+                !Equals(group.Header,Path.GetFileName(target)))
+                throw new Exception("Empty custom destination was not placed under its real ancestor.");
+            CheckAlbums(group);
+            var temporary=new TreeViewItem{Header=group.Header,Tag=PhysicalTag(target)};
+            adopt.Invoke(main,new object[]{physical,temporary,target});
+            physical.Items.Add(temporary);
+            if(Rows(physical).Length!=1)throw new Exception("Explorer duplicated a virtual ancestor.");
+            CheckAlbums(temporary);
+            physical.Items.Remove(temporary);
+            remove.Invoke(main,new object[]{tree});
+            append.Invoke(main,new object[]{tree,false});
+            CheckAlbums(Rows(physical).Single());
+
+            // Unmonitored drive/path: build a UI-only hierarchy even with
+            // no physical catalog nodes. Flat view uses the same definitions.
+            var emptyTree=new TreeView();
+            append.Invoke(main,new object[]{emptyTree,false});
+            var ancestor=Rows(emptyTree).Single();
+            while(ancestor.Tag?.GetType().Name=="VirtualFavoriteContainerTag"&&Rows(ancestor).Length==1)
+                ancestor=Rows(ancestor).Single();
+            CheckAlbums(ancestor);
+            var flat=new TreeView();
+            append.Invoke(main,new object[]{flat,true});
+            if(Rows(flat).Length!=2||Rows(flat).Any(row=>row.Header is not string h||!h.EndsWith(target,StringComparison.Ordinal)))
+                throw new Exception("Custom virtual destinations are missing in flat view.");
+            if(Directory.Exists(target))throw new Exception("Virtual projection created a physical directory.");
+            var offlineRoot=nas+@"\_Favoriten";
+            definitions.Clear();
+            definitions[long.MaxValue-3]=new(long.MaxValue-3,"Virtual","-Best",
+                Path.Combine(offlineRoot,"A-Best"),false,"Custom",offlineRoot){SourcePath=nas+@"\A"};
+            var offlineTree=new TreeView();
+            append.Invoke(main,new object[]{offlineTree,false});
+            var offlineDrive=Rows(offlineTree).Single();
+            var offlineGroup=Rows(offlineDrive).Single();
+            if(!Equals(offlineGroup.Header,"_Favoriten")||!Equals(Rows(offlineGroup).Single().Header,"A-Best"))
+                throw new Exception("Offline UNC target did not retain the virtual destination hierarchy.");
+            var add=type.GetMethod("AddFolderWithFavorite",flags)!;
+            foreach(var placement in new[]{"Parallel","Subdirectory"})
+            {
+                const long sourceId=long.MaxValue-4;
+                definitions.Clear();
+                definitions[sourceId]=new(sourceId,"Virtual","-Best",null,false,placement){SourcePath=nas+@"\A"};
+                var standardTree=new TreeView();
+                var sourceRow=new TreeViewItem{Header="A",Tag=PhysicalTag(nas+@"\A",sourceId)};
+                add.Invoke(main,new object[]{standardTree,sourceRow});
+                var favorite=placement=="Subdirectory"?Rows(sourceRow).Single():Rows(standardTree)[1];
+                if(!Equals(favorite.Header,"A-Best")||favorite.Tag?.GetType().Name!="VirtualFavoriteTag")
+                    throw new Exception("Existing virtual placement regressed.");
+            }
+
+
+        }
+        finally{field.SetValue(main,prior);}
+        Console.WriteLine("PASS: virtual favorite folders use their chosen empty or unmonitored destination without filesystem writes.");
     }
 
     private static void VerifyInlineRenameKeyboard(MainWindow main)

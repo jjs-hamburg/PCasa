@@ -1040,6 +1040,7 @@ public partial class MainWindow : Window
         TreeViewItem item,
         ISet<string> result)
     {
+        RememberVirtualFavoriteContainer(item);
         if(item.Tag is FolderTreeTag tag)
         {
             if(_explorerInsertedPaths.Contains(tag.FullPath))return;

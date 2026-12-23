@@ -14,6 +14,10 @@ public partial class MainWindow
 {
     private Dictionary<long,FavoriteRepository.Folder> _favoriteFolders=new();
     private sealed record VirtualFavoriteTag(long SourceId,string Name);
+    // A projection-only ancestor is not a monitored or filesystem folder.
+    // In particular, it can exist on a read-only or disconnected share.
+    private sealed record VirtualFavoriteContainerTag(string FullPath);
+    private readonly HashSet<string> _collapsedVirtualFavoritePaths=new(StringComparer.OrdinalIgnoreCase);
     private long? _virtualFavoriteFolder;
     private const string FavoriteSyncRecipeType="favorite-folder-sync-v1";
     private sealed record FavoriteSyncRecipe(long SourceId,string Source,string Target);
@@ -158,6 +162,12 @@ public partial class MainWindow
             if(definition.Mode=="Virtual")
             {
                 RefreshFolderTree(preserveGalleryAnchor:true);
+                if(definition.Placement=="Custom")
+                {
+                    var tree=_appearance.FlatFolderView?FlatFoldersTree:FoldersTree;
+                    if(FindVirtualFavoriteNode(tree,id) is { } row&&FindTreeScrollViewer(tree) is { } scroll)
+                        FolderTreeNavigation.RevealHeader(tree,row,scroll);
+                }
                 if(_virtualFavoriteFolder==id)await ApplyTagFilterAsync();
                 StatusText.Text=UiLanguage.T("Favoritenverzeichnis aktualisiert");
                 return;
@@ -294,16 +304,48 @@ public partial class MainWindow
         return row;
     }
 
-    // A custom virtual destination need not exist on disk or be monitored.
-    // Present it in its own virtual destination node, never a filesystem tag.
+    // Catalog foreign keys own source identity. The transient photo-folder
+    // projection is not a second admission test for saved virtual albums.
     private void AppendCustomVirtualFavorites(ItemsControl tree,bool flat)
     {
-        var folders=_photoFolders.ToDictionary(f=>f.Id);
-        foreach(var group in _favoriteFolders.Values.Where(f=>f.Mode=="Virtual"&&f.CustomRoot is not null&&folders.ContainsKey(f.SourceId))
-            .GroupBy(f=>f.CustomRoot!,StringComparer.OrdinalIgnoreCase).OrderBy(g=>g.Key,StringComparer.CurrentCultureIgnoreCase))
+        var groups=_favoriteFolders.Values
+            .Where(f=>f.Mode=="Virtual"&&f.Placement=="Custom"&&f.CustomRoot is not null&&f.TargetPath is not null)
+            .GroupBy(f=>f.CustomRoot!,StringComparer.OrdinalIgnoreCase)
+            .OrderBy(g=>g.Key,StringComparer.CurrentCultureIgnoreCase);
+        var containers=new Dictionary<string,TreeViewItem>(StringComparer.OrdinalIgnoreCase);
+        foreach(var group in groups)
         {
-            var parent=flat?tree:new TreeViewItem{Header=group.Key,IsExpanded=true,AllowDrop=false};
-            if(!flat)tree.Items.Add(parent);
+            ItemsControl parent=tree;
+            if(!flat)
+            {
+                var hierarchy=GetFolderPathHierarchy(group.Key);
+                // Catalog layout may compress ancestors, or not monitor the
+                // destination at all. Reuse the deepest actual rendered
+                // ancestor, materializing only its own deferred branch.
+                int firstMissing=0;
+                for(int index=hierarchy.Count-1;index>=0;index--)
+                {
+                    var path=hierarchy[index].FullPath;
+                    var existing=FindFolderTreeItemByPath(tree,path)??containers.GetValueOrDefault(path);
+                    if(existing is null)continue;
+                    parent=existing;
+                    firstMissing=index+1;
+                    break;
+                }
+                for(int index=firstMissing;index<hierarchy.Count;index++)
+                {
+                    var (name,path)=hierarchy[index];
+                    if(!containers.TryGetValue(path,out var container))
+                    {
+                        container=new TreeViewItem{Header=name,Tag=new VirtualFavoriteContainerTag(path),
+                            IsExpanded=!_collapsedVirtualFavoritePaths.Contains(path),AllowDrop=false};
+                        ToolTipService.SetIsEnabled(container,false);
+                        parent.Items.Add(container);
+                        containers.Add(path,container);
+                    }
+                    parent=container;
+                }
+            }
             foreach(var definition in group.OrderBy(f=>f.TargetPath,StringComparer.CurrentCultureIgnoreCase))
             {
                 var name=Path.GetFileName(definition.TargetPath!)!;
@@ -311,6 +353,60 @@ public partial class MainWindow
                 if(flat)row.Header=name+" — "+group.Key;
                 parent.Items.Add(row);
             }
+        }
+    }
+
+    private void RememberVirtualFavoriteExpansion(ItemsControl parent)
+    {
+        foreach(var row in parent.Items.OfType<TreeViewItem>())
+        {
+            RememberVirtualFavoriteContainer(row);
+            RememberVirtualFavoriteExpansion(row);
+        }
+    }
+
+    private void RememberVirtualFavoriteContainer(TreeViewItem row)
+    {
+        if(row.Tag is not VirtualFavoriteContainerTag container)return;
+        if(row.IsExpanded)_collapsedVirtualFavoritePaths.Remove(container.FullPath);
+        else _collapsedVirtualFavoritePaths.Add(container.FullPath);
+    }
+
+    // Explorer mode temporarily adds real directories to this same tree.
+    // If one is already represented by a virtual ancestor, retain its
+    // album children and use the real row for as long as it is visible.
+    private bool AdoptVirtualFavoriteContainer(ItemsControl parent,TreeViewItem physical,string path)
+    {
+        var projected=parent.Items.OfType<TreeViewItem>().FirstOrDefault(row=>
+            row.Tag is VirtualFavoriteContainerTag container&&
+            string.Equals(container.FullPath,path,StringComparison.OrdinalIgnoreCase));
+        if(projected is null)return false;
+        RememberVirtualFavoriteContainer(projected);
+        RememberVirtualFavoriteExpansion(projected);
+        var syncing=_syncingFolderSelection;_syncingFolderSelection=true;
+        try
+        {
+            foreach(var child in projected.Items.OfType<TreeViewItem>().ToArray())
+            {
+                projected.Items.Remove(child);
+                physical.Items.Add(child);
+            }
+            var expanded=projected.IsExpanded;
+            parent.Items.Remove(projected);
+            return expanded;
+        }
+        finally{_syncingFolderSelection=syncing;}
+    }
+
+    private void RemoveCustomVirtualFavoriteProjection(ItemsControl parent)
+    {
+        foreach(var row in parent.Items.OfType<TreeViewItem>().ToArray())
+        {
+            if(row.Tag is VirtualFavoriteContainerTag||
+                row.Tag is VirtualFavoriteTag album&&_favoriteFolders.TryGetValue(album.SourceId,out var definition)&&
+                definition.Placement=="Custom")
+                parent.Items.Remove(row);
+            else RemoveCustomVirtualFavoriteProjection(row);
         }
     }
 
@@ -331,7 +427,8 @@ public partial class MainWindow
         MarkExplicitGalleryNavigation();
         _activePhotoFolderId=tag.SourceId;
         _selectedImageIds.Clear();_gallerySelection.Reset();ApplyGallerySelection();
-        _searchRootPath=_photoFolders.FirstOrDefault(folder=>folder.Id==tag.SourceId)?.LocalPath;
+        _searchRootPath=_favoriteFolders.GetValueOrDefault(tag.SourceId)?.SourcePath??
+            _photoFolders.FirstOrDefault(folder=>folder.Id==tag.SourceId)?.LocalPath;
         var version=_explicitGalleryNavigationVersion;
         try
         {

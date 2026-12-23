@@ -78,10 +78,21 @@ public partial class MainWindow
                 permanent.IsSelected=true;
                 _appearance.SelectedTreePath=(permanent.Tag as FolderTreeTag)?.FullPath;
             }
+            var customFavorites=_favoriteFolders.Values.Any(f=>f.Mode=="Virtual"&&f.Placement=="Custom");
+            if(customFavorites)RememberVirtualFavoriteExpansion(FoldersTree);
             RemoveTemporaryExplorerNodes(FoldersTree);
             _explorerInsertedPaths.Clear();_explorerCatalogPaths.Clear();
             _explorerLoadedPaths.Clear();_explorerPending.Clear();
             _explorerModeActive=false;
+            // Recreate only the custom projection; the existing real tree,
+            // expansion state and ordinary virtual albums stay in place.
+            if(customFavorites)
+            {
+                RemoveCustomVirtualFavoriteProjection(FoldersTree);
+                AppendCustomVirtualFavorites(FoldersTree,false);
+                if(_virtualFavoriteFolder is long virtualId&&FindVirtualFavoriteNode(FoldersTree,virtualId) is { } favoriteRow)
+                    favoriteRow.IsSelected=true;
+            }
             UpdateAllFoldersButtonState();
         }
         finally{_syncingFolderSelection=syncing;_bulkFolderExpansion=false;}
@@ -276,6 +287,7 @@ public partial class MainWindow
                 // Insert alphabetically among *existing* catalog items.
                 // Items.Sort/Items.Clear would replace open WPF nodes and
                 // would make the NAS scrollbar jump, so only insert ONE row.
+                var expandVirtual=AdoptVirtualFavoriteContainer(item,newNode,child);
                 var insertAt = item.Items.Count;
                 for (var i = 0; i < item.Items.Count; i++)
                 {
@@ -290,6 +302,12 @@ public partial class MainWindow
                 }
                 item.Items.Insert(insertAt, newNode);
                 if (indexed is not null) _folderTreeItems[indexed.Id] = newNode;
+                if(expandVirtual)newNode.IsExpanded=true;
+                if(_virtualFavoriteFolder is long virtualId&&FindVirtualFavoriteNode(newNode,virtualId) is { } favoriteRow)
+                {
+                    var previousSync=_syncingFolderSelection;_syncingFolderSelection=true;
+                    try{favoriteRow.IsSelected=true;}finally{_syncingFolderSelection=previousSync;}
+                }
             }
 
             foreach (var placeholder in item.Items.OfType<TreeViewItem>()

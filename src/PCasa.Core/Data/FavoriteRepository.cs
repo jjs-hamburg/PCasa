@@ -63,7 +63,10 @@ public sealed class FavoriteRepository(LocalDatabase database)
         tx.Commit();
     }
 
-    public sealed record Folder(long SourceId,string Mode,string Suffix,string? TargetPath,bool Created,string Placement="Parallel",string? CustomRoot=null);
+    public sealed record Folder(long SourceId,string Mode,string Suffix,string? TargetPath,bool Created,string Placement="Parallel",string? CustomRoot=null)
+    {
+        public string? SourcePath {get;init;}
+    }
     public sealed record Source(long Id,string Path,string Name);
     public sealed record Snapshot(string SourcePath,Source[] Files);
 
@@ -71,13 +74,17 @@ public sealed class FavoriteRepository(LocalDatabase database)
     {
         using var c=database.OpenConnection();
         using var cmd=c.CreateCommand();
-        cmd.CommandText="SELECT source_folder_id,mode,suffix,target_path,created,placement,custom_root FROM favorite_folders";
+        cmd.CommandText="""
+            SELECT f.source_folder_id,f.mode,f.suffix,f.target_path,f.created,f.placement,f.custom_root,p.local_path
+            FROM favorite_folders f JOIN photo_folders p ON p.id=f.source_folder_id;
+            """;
         using var r=cmd.ExecuteReader();
         var result=new Dictionary<long,Folder>();
         while(r.Read())
         {
             var row=new Folder(r.GetInt64(0),r.GetString(1),r.GetString(2),
-                r.IsDBNull(3)?null:r.GetString(3),r.GetInt32(4)!=0,r.IsDBNull(6)?r.GetString(5):"Custom",r.IsDBNull(6)?null:r.GetString(6));
+                r.IsDBNull(3)?null:r.GetString(3),r.GetInt32(4)!=0,r.IsDBNull(6)?r.GetString(5):"Custom",r.IsDBNull(6)?null:r.GetString(6))
+                {SourcePath=r.GetString(7)};
             result.Add(row.SourceId,row);
         }
         return result;

@@ -317,9 +317,14 @@ public partial class MainWindow
         var invertSearch=_invertFilterResults;
         var virtualId=manualReview is null&&!_peopleWorkspace?_virtualFavoriteFolder:null;
         var favorites=_favoriteIds;
-        string? virtualName=virtualId is long vid&&_favoriteFolders.TryGetValue(vid,out var definition)&&
-            folderSnapshot.FirstOrDefault(folder=>folder.Id==vid) is { } sourceFolder
-                ? (definition.CustomRoot is not null?System.IO.Path.GetFileName(definition.TargetPath!):System.IO.Path.GetFileName(System.IO.Path.TrimEndingDirectorySeparator(sourceFolder.LocalPath))+definition.Suffix):null;
+        string? virtualName=null;
+        if(virtualId is long vid&&_favoriteFolders.TryGetValue(vid,out var definition))
+        {
+            if(definition.CustomRoot is not null)
+                virtualName=System.IO.Path.GetFileName(definition.TargetPath!);
+            else if((definition.SourcePath??folderSnapshot.FirstOrDefault(folder=>folder.Id==vid)?.LocalPath) is { } sourcePath)
+                virtualName=System.IO.Path.GetFileName(System.IO.Path.TrimEndingDirectorySeparator(sourcePath))+definition.Suffix;
+        }
         var hiddenGalleryFolders=(query.Length>0||attribute=="People")&&GalleryViewFilterToggle.IsChecked==true
             ?GetGalleryHiddenFolderIds():null;
         // Manual review is a small explicit membership projection. Publish it
