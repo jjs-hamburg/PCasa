@@ -812,7 +812,7 @@ public partial class MainWindow
         Register(renameDate,"InfoBatchRenameDateSource");
         var affix=Two(rename);var prefix=Entry(affix.Left,"Präfix");var suffix=Entry(affix.Right,"Suffix");
         var searchReplace=Two(rename);var search=Entry(searchReplace.Left,"Suchen");var replace=Entry(searchReplace.Right,"Ersetzen");
-        var regexRow=new DockPanel{Margin=new Thickness(0,4,0,5)};rename.Children.Add(regexRow);
+        var regexRow=new DockPanel{Margin=new Thickness(0,4,SystemParameters.VerticalScrollBarWidth+3,5)};rename.Children.Add(regexRow);
         var regexHelp=new Button{Width=28,Height=26,Padding=new Thickness(2),
             Background=Brushes.Transparent,BorderThickness=new Thickness(0),
             Content=new Border{Width=20,Height=20,CornerRadius=new CornerRadius(10),

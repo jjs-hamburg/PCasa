@@ -787,7 +787,7 @@
                                                     <Border Height="1" Background="{DynamicResource PcasaDividerBrush}" Margin="0,3"/>
                                                     <TextBlock Text="{loc:Tr Key='Suchbereich'}" Margin="3,4,0,4"/>
                                                     <RadioButton x:Name="DuplicateCatalogChoice" IsChecked="True" GroupName="DuplicateScope" Content="{loc:Tr Key='Gesamter Katalog'}" Margin="3,3"/>
-                                                    <RadioButton x:Name="DuplicateRootChoice" GroupName="DuplicateScope" Content="{loc:Tr Key='Aktueller Ordnerbaum'}" Margin="3,3"/>
+                                                    <RadioButton x:Name="DuplicateRootChoice" GroupName="DuplicateScope" Content="{loc:Tr Key='Gesamter Baum ab Wurzel'}" Margin="3,3"/>
                                                     <RadioButton x:Name="DuplicateTreeChoice" GroupName="DuplicateScope" Content="{loc:Tr Key='Ordner mit Unterordnern'}" Margin="3,3"/>
                                                     <RadioButton x:Name="DuplicateFolderChoice" GroupName="DuplicateScope" Content="{loc:Tr Key='Nur aktueller Ordner'}" Margin="3,3"/>
                                                     <Button x:Name="DuplicateSearchButton" Content="{loc:Tr Key='Suchen'}" Margin="3,8,3,3" Click="GalleryDuplicateSearch_Click"/>
@@ -1686,10 +1686,10 @@
                                                Text="0,00°" FontSize="9" FontWeight="Light" TextAlignment="Left"
                                                VerticalAlignment="Center"/>
                                 </StackPanel>
-                                <CheckBox x:Name="StraightenWideRangeCheckBox"
+                                <CheckBox x:Name="StraightenWideRangeCheckBox" IsChecked="True"
                                           Content="{loc:Tr Key='Großer Bereich ±45°'}"
                                           FontSize="11" Margin="0,0,0,9"
-                                          ToolTip="{loc:Tr Key='Normal: feinfühlig ±10°. Optional: gesamter Winkelbereich ±45°.'}"/>
+                                          ToolTip="{loc:Tr Key='Gesamter Winkelbereich ±45°. Abwählen für feinfühlige ±10°.'}"/>
                                 <StackPanel Orientation="Horizontal">
                                     <Button x:Name="StraightenLeftButton" Content="↶ 90°"
                                             Height="28" Padding="10,2" Margin="0,0,7,0"
@@ -2156,7 +2156,7 @@
                         <Slider x:Name="StraightenAngleSlider" Visibility="Collapsed"
                                 Panel.ZIndex="10" HorizontalAlignment="Center"
                                 VerticalAlignment="Bottom" Margin="0,0,0,18" Width="192"
-                                Minimum="-10" Maximum="10" Value="0"
+                                Minimum="-45" Maximum="45" Value="0"
                                 SmallChange=".05" LargeChange=".5"
                                 TickFrequency=".05" IsSnapToTickEnabled="False"
                                 IsMoveToPointEnabled="True"

@@ -231,7 +231,7 @@ public partial class MainWindow
         _ = UpdateSidebarContentAsync();
     }
 
-    private async void ShowViewerImage(bool keepCurrentAsPlaceholder = false)
+    private async void ShowViewerImage(bool keepCurrentAsPlaceholder = false, bool forceOriginalReload = false)
     {
         if (!_viewerOpen || _viewerSequence is null || _viewerCurrentIndex < 0 ||
             _viewerCurrentIndex >= _viewerSequence.Count)
@@ -248,11 +248,17 @@ public partial class MainWindow
         if (_externalEditReview is { Combined: true, PreviewReady: true, ResultPath: not null } external &&
             external.ImageId == wanted && _photoEditSession?.ImageId == wanted)
             return; // Accepted external history, not the original, owns these pixels.
-        if (keepCurrentAsPlaceholder &&
+        if (!forceOriginalReload && keepCurrentAsPlaceholder &&
             _viewerPendingOriginalImageId == wanted &&
             _viewerDecodeCancellation is { IsCancellationRequested: false })
             return;
 
+        if (forceOriginalReload)
+        {
+            _viewerOriginalCache.Remove(wanted);
+            _viewerOriginalLru.Remove(wanted);
+            _browsePageCache?.InvalidateImage(wanted);
+        }
         ResetEditComparison();
         _viewerDecodeCancellation?.Cancel();
         _viewerDecodeCancellation?.Dispose();
@@ -344,7 +350,7 @@ public partial class MainWindow
         var size = GetViewerRequiredPixelSize();
         _viewerPendingOriginalPixels = size;
 
-        if (keepCurrentAsPlaceholder && TryGetViewerOriginal(entry.ImageId, size, out var decoded))
+        if (!forceOriginalReload && keepCurrentAsPlaceholder && TryGetViewerOriginal(entry.ImageId, size, out var decoded))
         {
             _viewerHasOriginal = true;
             _viewerPendingOriginalImageId = null;
@@ -603,13 +609,13 @@ public partial class MainWindow
             var next=sequence.Move(_viewerCurrentIndex,_viewerNavigationDirection);
             if(next==_viewerCurrentIndex)return;
             var entry=sequence.At(next);
-            if(VideoFormats.IsVideo(entry.FileName)||TryGetViewerOriginal(entry.ImageId,size,out _))return;
+            if(VideoFormats.IsVideo(entry.FileName)||_pendingEditImageIds.Contains(entry.ImageId)||TryGetViewerOriginal(entry.ImageId,size,out _))return;
             await Task.Delay(100,token);
             var info=await Task.Run(()=>new PhotoViewerImageRepository(_database).Get(entry.ImageId),token);
             if(info is null||IsPathKnownOffline(info.LocalPath)||info.ContentFingerprint is null)return;
             var verified=await _foregroundReadService.ReadViewerAsync(info.LocalPath,
                 ct=>PhotoViewerImageLoader.LoadVerified(info,size,ct),token);
-            if(IsCurrentViewerRequest(version,token)&&info.ContentFingerprint.AsSpan().SequenceEqual(verified.Hash))
+            if(IsCurrentViewerRequest(version,token)&&!_pendingEditImageIds.Contains(entry.ImageId)&&info.ContentFingerprint.AsSpan().SequenceEqual(verified.Hash))
                 CacheViewerOriginal(entry.ImageId, RawImageSource.IsRawPath(info.LocalPath)
                     ? Math.Max(size, Math.Max(verified.Bitmap.PixelWidth, verified.Bitmap.PixelHeight))
                     : size, verified.Bitmap);

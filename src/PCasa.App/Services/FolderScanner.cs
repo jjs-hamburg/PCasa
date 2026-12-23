@@ -41,6 +41,8 @@ public sealed record ScanResult(
     // directory entries compared using already supplied metadata.
     public int SourceProcessingCount { get; init; }
     public bool SingleFileDecodeFailure { get; init; }
+    public int CataloguedDecodeFailures { get; init; }
+    public bool HasUncataloguedFailures => Failed > CataloguedDecodeFailures;
     public IReadOnlySet<string> VerifiedDirectories {get;init;}=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 }
 
@@ -74,7 +76,7 @@ public sealed class FolderScanner
         internal HashSet<string>? RestartedPartialDirectories;
         internal Action<string>? DirectoryCompletionHandler;
         internal int ImageFilesSeen, Updated, Unchanged, Added, Changed,
-            CacheRepaired, MetadataUpdated, Failed;
+            CacheRepaired, MetadataUpdated, Failed, CataloguedDecodeFailures;
         internal readonly HashSet<string> VerifiedDirectories = new(StringComparer.OrdinalIgnoreCase);
         internal int Removed;
         internal Exception? FirstFailure;
@@ -104,7 +106,7 @@ public sealed class FolderScanner
             RestartedPartialDirectories = null;
             DirectoryCompletionHandler = null;
             ImageFilesSeen = Updated = Unchanged = Added = Changed =
-                CacheRepaired = MetadataUpdated = Failed = 0;
+                CacheRepaired = MetadataUpdated = Failed = CataloguedDecodeFailures = 0;
             FirstFailure = null;
             FirstFailurePath = null;
         }
@@ -297,6 +299,7 @@ public sealed class FolderScanner
         var cacheRepaired = resume?.CacheRepaired ?? 0;
         var metadataUpdated = resume?.MetadataUpdated ?? 0;
         var failed = resume?.Failed ?? 0;
+        var cataloguedDecodeFailures = resume?.CataloguedDecodeFailures ?? 0;
         bool? readingNew = null;
         Exception? firstFailure = resume?.FirstFailure;
         string? firstFailurePath = resume?.FirstFailurePath;
@@ -1005,6 +1008,7 @@ public sealed class FolderScanner
                                 identity.ModifiedUtcTicks, locations, profile.Tiers.Count);
                             scanSession.FlushPending();
                         }
+                        cataloguedDecodeFailures++;
                         currentThumbnailPath = placeholder.Path;
                         updated++;
                         if (firstFolderFile)
@@ -1056,6 +1060,7 @@ public sealed class FolderScanner
                     resume.CacheRepaired = cacheRepaired;
                     resume.MetadataUpdated = metadataUpdated;
                     resume.Failed = failed;
+                    resume.CataloguedDecodeFailures = cataloguedDecodeFailures;
                     resume.FirstFailure = firstFailure;
                     resume.FirstFailurePath = firstFailurePath;
                     resume.CurrentFile = null;
@@ -1268,6 +1273,7 @@ public sealed class FolderScanner
             SourceProcessingCount = sourceProcessingCount,
             SingleFileDecodeFailure = specificFile is not null && failed == 1 &&
                 firstFailure is not null && _thumbnailCache.IsDecodeFailure(firstFailure),
+            CataloguedDecodeFailures = cataloguedDecodeFailures,
             VerifiedDirectories=verifiedDirectories
         };
 

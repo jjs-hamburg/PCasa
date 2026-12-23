@@ -4316,6 +4316,19 @@ internal static class Program
                         " jumped to unrelated thumbnails.");
             }
             Console.WriteLine("PASS: Tag/Info/GPS sidebar modes preserve actual gallery image.");
+            // The overlay scrollbar must not cover the circular regex help icon,
+            // including when the sidebar is at its minimum width.
+            if(window.FindName("InfoBatchRegexHelp") is null)
+                typeof(MainWindow).GetMethod("CreateInfoBatchSidebar",
+                    System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Instance)!.Invoke(window,null);
+            if(window.FindName("InfoBatchRegexHelp") is not Button regexButton||
+                regexButton.Parent is not DockPanel regexRow||
+                regexRow.Margin.Right<SystemParameters.VerticalScrollBarWidth||
+                regexButton.Content is not Border { Background: SolidColorBrush green,
+                    Child: TextBlock { Text: "i", Foreground: SolidColorBrush white } }||
+                green.Color.G<=green.Color.R||green.Color.G<=green.Color.B||white.Color!=Colors.White)
+                throw new Exception("Regex information icon is not safely inset from the scrollbar.");
+
             if (window.FindName("InfoCopyGpsButton") is not null)
                 throw new Exception("Image info must not duplicate the map's GPS copy command.");
             var googleButton = window.FindName("GpsGoogleButton") as Button
@@ -5242,6 +5255,11 @@ internal static class Program
                             beginStraighten.Invoke(window, null);
                             if (!AllDisabled())
                                 throw new Exception("Unchanged straighten draft enabled write actions.");
+                            if(angleSlider.Minimum!=-45||angleSlider.Maximum!=45)
+                                throw new Exception("Full straighten range must be available by default.");
+                            angleSlider.Value = 45;
+                            if(viewerType.GetField("_straightenAngle",reflectFlags)!.GetValue(window) is not double fullAngle||fullAngle!=-45)
+                                throw new Exception("Full straighten range was clamped.");
                             angleSlider.Value = 4.5;
                             if (viewerType.GetField("_straightenAngle",reflectFlags)!.GetValue(window) is not double previewAngle||previewAngle!=-4.5)
                                 throw new Exception("Straighten slider direction is not reversed in the live preview.");
@@ -5257,10 +5275,10 @@ internal static class Program
                             if (straightenActive.GetValue(window) is not true ||
                                 angleSlider.Value != 0 || rotationEdit.HasChanges || !AllDisabled())
                                 throw new Exception("Cancel did not reset straighten while retaining its tool.");
-                            angleSlider.Value = -3.5;
+                            angleSlider.Value = -45;
                             applyDraft.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
                             if (rotationEdit.AppliedSteps.Count != 1 ||
-                                rotationEdit.AppliedSteps[0].Degrees != 3.5 ||
+                                rotationEdit.AppliedSteps[0].Degrees != 45 ||
                                 applyDraft.IsEnabled || cancelDraft.IsEnabled ||
                                 !saveDraft.IsEnabled || !copyDraft.IsEnabled)
                                 throw new Exception("Straighten Apply did not commit exactly one rotation and unlock Save/Copy.");

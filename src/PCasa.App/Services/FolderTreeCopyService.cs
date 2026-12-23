@@ -8,6 +8,7 @@ namespace PCasa.App.Services;
 // Legacy tree staging remains for v1 receipts and directory move quarantine.
 public static class FolderTreeCopyService
 {
+    public sealed class VerificationException(string message) : IOException(message) { }
     private const string Prefix="PCasa-FolderCopy-";
     private const string Suffix=".pending";
     public static bool IsStagingPath(string path)
@@ -215,8 +216,10 @@ public static class FolderTreeCopyService
         long hashStart=clock.ElapsedMilliseconds;
         using var verify=new FileStream(destination,FileMode.Open,FileAccess.Read,FileShare.Read,
             1024*1024,FileOptions.SequentialScan);
-        if(verify.Length!=length||!sourceHash.SequenceEqual(ContentHashService.Hash(verify,token)))
-            throw new IOException("Folder copy verification failed: "+source);
+        if(verify.Length!=length)
+            throw new VerificationException($"Folder copy length mismatch: {source}; Expected={length}; Actual={verify.Length}");
+        if(!sourceHash.SequenceEqual(ContentHashService.Hash(verify,token)))
+            throw new VerificationException("Folder copy SHA-256 mismatch: "+source);
         PCasaDiagnostics.WriteMessage("Folder.CopyFileTiming",
             $"Key={key}; File={source}; Bytes={length}; SinglePass={singlePass}; OpenMs={openMs}; CopyMs={copyMs}; StampMs={stampMs}; SourceHashMs={sourceHashMs}; TargetHashMs={clock.ElapsedMilliseconds-hashStart}; TotalMs={clock.ElapsedMilliseconds}");
     }
@@ -447,8 +450,19 @@ public static class FolderTreeCopyService
             throw new IOException("Linked copy destination: "+destination);
         try
         {
-            DeletePrivateFile(stage);
-            CopyVerifiedFile(source,stage,key,token);
+            // Each attempt starts with a fresh private file. Never publish
+            // an unverified candidate or retry a final destination collision.
+            for(int attempt=1;;attempt++)
+            {
+                DeletePrivateFile(stage);
+                try { CopyVerifiedFile(source,stage,key,token); break; }
+                catch(VerificationException ex) when(attempt<3)
+                {
+                    PCasaDiagnostics.WriteMessage("Folder.CopyVerificationRetry",
+                        $"Key={key}; Attempt={attempt}; {ex.Message}");
+                    token.ThrowIfCancellationRequested();
+                }
+            }
             token.ThrowIfCancellationRequested();
             File.Move(stage,destination,overwrite:replace);
         }

@@ -511,6 +511,7 @@ public partial class MainWindow
         BeginVisibleManualOperationForDirectory(key,UiLanguage.T("Ordner kopieren"),0,target);
         PCasaDiagnostics.WriteMessage("Folder.CopyRequested",$"Key={key}; Source={source}; Target={target}; MonitorRequested={monitorTarget}");
         bool completed=false;
+        int decodeFailures=0;
         var displayedOwner=DisplayedMonitoredRoot(target);
         bool newRegistration=monitorTarget&&(displayedOwner is null||
             FolderExclusionRules.IsExcluded(target,DisplayedExcludedPaths(displayedOwner.Id),
@@ -522,6 +523,7 @@ public partial class MainWindow
             await completion;
             var committed=await Task.Run(()=>DurablePackageJournal.OpenExisting(_database).CompletedPayload(key));
             if(committed is null)return false;
+            decodeFailures=JsonSerializer.Deserialize<ProgressiveFolderCopyRecipe>(committed)?.DecodeFailures?.Length??0;
             if(!_shutdownStarted&&!Dispatcher.HasShutdownStarted)
             {
                 if(newRegistration)await RefreshFolderMutationProjectionAsync(copiedTarget:target);
@@ -543,7 +545,8 @@ public partial class MainWindow
             // EndManualOperation can itself publish presenter text. The
             // confirmed success must be the last status for this operation.
             if(completed&&!_shutdownStarted&&!Dispatcher.HasShutdownStarted)
-                PublishTransferCompletionStatus(UiLanguage.T("Ordner kopiert: ")+target);
+                PublishTransferCompletionStatus(UiLanguage.T("Ordner kopiert: ")+target+
+                    (decodeFailures>0?" · "+UiLanguage.Format("{0} Dateien mit Bildlesefehlern",decodeFailures):string.Empty));
         }
     }
 
@@ -951,7 +954,8 @@ public partial class MainWindow
         bool Started=false,bool Prepared=false,bool Published=false,long? OwnerId=null,
         FolderTreeCopyService.CopyEntry[]? Entries=null,
         bool? AutoMonitorTarget=null,bool RegistrationCompleted=false,
-        bool? AcknowledgeRegistrationImport=null,long? RegisteredOwnerId=null,long? RegisteredGeneration=null);
+        bool? AcknowledgeRegistrationImport=null,long? RegisteredOwnerId=null,long? RegisteredGeneration=null,
+        int[]? DecodeFailures=null);
 
     private SchedulerTaskPackage BuildProgressiveFolderCopyPackage(string key,string payload)
     {
@@ -1102,6 +1106,7 @@ public partial class MainWindow
                 return !FolderExclusionRules.IsExcluded(path,rules.Excluded,rules.Included);
             }
             int copied=0;
+            var verificationFailures=new List<string>();
             for(int ordinal=0;ordinal<entries.Length;ordinal++)
             {
                 token.ThrowIfCancellationRequested();
@@ -1111,7 +1116,19 @@ public partial class MainWindow
                     _scheduler.ReportProgress(key,"Ordner kopieren",copied,total,Path.Combine(request.Source,entry.RelativePath));
                 var targetPath=Path.Combine(request.Target,entry.RelativePath);
                 using var ownWrite=OriginalFileMutationReceipts.Begin(targetPath);
-                var receipt=MaterializeProgressiveEntry(key,ordinal,request.Source,request.Target,entry,receiptOwner,token);
+                GalleryTransferReceipt receipt;
+                try
+                {
+                    receipt=MaterializeProgressiveEntry(key,ordinal,request.Source,request.Target,entry,receiptOwner,token);
+                }
+                catch(FolderTreeCopyService.VerificationException ex) when(!entry.Directory)
+                {
+                    // Independent files may proceed; this receipt stays executing
+                    // and will be tried again under the SAME durable job identity.
+                    verificationFailures.Add(entry.RelativePath);
+                    PCasaDiagnostics.WriteMessage("Folder.CopyVerificationFailed",$"Key={key}; {ex.Message}");
+                    continue;
+                }
                 var destination=receipt.Destination;
                 if(receipt.Phase=="indexed")
                 {
@@ -1126,9 +1143,19 @@ public partial class MainWindow
                 if(owner is not null&&Catalogues(owner,destination))
                 {
                     var scanResult=ScanTransferredFile(owner,destination,token);
-                    if(scanResult.Failed>0)throw new IOException("Copy catalog reconciliation failed: "+destination);
-                    if(CatalogImageIdAtPath(destination) is long imageId &&
-                        _imageCatalog.GetImagePhotoFolderId(imageId) is long photoFolderId)
+                    if(scanResult.HasUncataloguedFailures||CatalogImageIdAtPath(destination) is not long imageId)
+                        throw new IOException("Copy catalog reconciliation failed: "+destination);
+                    if(scanResult.CataloguedDecodeFailures>0||
+                        (scanResult.Unchanged>0&&HasTransferredImportError(destination)))
+                    {
+                        if(request.DecodeFailures?.Contains(ordinal)!=true)
+                        {
+                            request=request with {DecodeFailures=(request.DecodeFailures??Array.Empty<int>()).Append(ordinal).ToArray()};
+                            PersistWriteRecipe(key,request);
+                        }
+                        PCasaDiagnostics.WriteMessage("Folder.CopyDecodeFailure",destination);
+                    }
+                    if(_imageCatalog.GetImagePhotoFolderId(imageId) is long photoFolderId)
                     {
                         // A folder copy inserts photos without removing anything
                         // from the user's current view. Use the same admission
@@ -1151,6 +1178,10 @@ public partial class MainWindow
                     ownWrite.ConfirmDirectory(createdDirectory.CreationTimeUtc.Ticks,createdDirectory.LastWriteTimeUtc.Ticks);
                 }
             }
+            if(verificationFailures.Count>0)
+                throw new IOException(UiLanguage.Format(
+                    "Kopiert: {0}/{1}. Nicht verifizierte Dateien: {2}. Erneut versuchen im Taskmanager.",
+                    copied,total,verificationFailures.Count)+"\n"+string.Join("\n",verificationFailures));
             request=request with {Published=true};
             PersistWriteRecipe(key,request);
             FolderTreeCopyService.FinishProgressiveTarget(request.Target,key);
@@ -1179,7 +1210,7 @@ public partial class MainWindow
             try
             {
                 await scan.ExecuteAsync(token);
-                if(scan.Result is {Failed:>0})throw new IOException("Copy catalog reconciliation failed: "+request.Target);
+                if(scan.Result is {HasUncataloguedFailures:true})throw new IOException("Copy catalog reconciliation failed: "+request.Target);
             }
             finally{if(!token.IsCancellationRequested){scan.Dispose();scan=null;}}
         });

@@ -5325,7 +5325,7 @@ internal static class Program
         File.WriteAllBytes(broken, new byte[] { 0, 1, 2, 3, 4 });
         File.Delete(removedPath);
         var result = scanner.Scan(root);
-        if (result.Failed != 1 || result.Removed != 1)
+        if (result.Failed != 1 || result.CataloguedDecodeFailures != 1 || result.HasUncataloguedFailures || result.Removed != 1)
             throw new Exception($"Failed-image reconciliation: failed={result.Failed}, removed={result.Removed}");
         Require(db, 2);
         using var conn = db.OpenConnection();

@@ -255,13 +255,14 @@ public partial class MainWindow
         EndVisibleManualOperation(key);
         UpdateGalleryRotationPreview();
         UpdateGalleryRotationButtons();
+        // The current navigation identity remains valid even while metadata
+        // is loading. Do not let a pending quality read suppress a committed rotation.
+        if (_viewerOpen && _viewerSequence is { } sequence &&
+            _viewerCurrentIndex >= 0 && _viewerCurrentIndex < sequence.Count &&
+            ids.Contains(sequence.At(_viewerCurrentIndex).ImageId))
+            ShowViewerImage(keepCurrentAsPlaceholder: true, forceOriginalReload: true);
         await RefreshBrowseGalleryAsync(forceIndexReload: true, warmViewport: false);
         _ = RefreshRestoreBadgesAsync();
-        if (_viewerOpen && _viewerImageInfo is { } info && ids.Contains(info.Id))
-        {
-            _browsePageCache?.InvalidateImage(info.Id);
-            ShowViewerImage(keepCurrentAsPlaceholder: true);
-        }
         if (failure is not null && failure is not OperationCanceledException)
             PcasaDialog.Show(this, failure.Message, title, MessageBoxButton.OK, MessageBoxImage.Error);
     }
