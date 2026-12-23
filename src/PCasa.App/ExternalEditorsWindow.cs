@@ -165,6 +165,13 @@ public sealed class ExternalEditorsWindow : Window
         caption.SetResourceReference(TextBlock.BackgroundProperty, "PcasaPanelAltBrush");
         surface.Children.Add(caption);
         _programDropZone.Child = surface;
+        _programDropZone.PreviewDragEnter += (_,e) =>
+        {
+            try { PCasaDiagnostics.WriteMessage("ExternalEditor.DragFormats",
+                $"Formats={string.Join(",",e.Data.GetFormats(false))}; Effects={e.AllowedEffects}"); }
+            catch(COMException) { }
+            ProgramDragOver(this,e);
+        };
         _programDropZone.PreviewDragOver += ProgramDragOver;
         _programDropZone.PreviewDrop += ProgramDrop;
         return _programDropZone;
@@ -220,10 +227,11 @@ public sealed class ExternalEditorsWindow : Window
         {
             var path = DroppedProgramFile(e.Data);
             // Capture the data object before returning to the drag source.
-            var payload = path is null ? ExternalProgramShellDrop.Capture(e.Data) : null;
-            var resolved = await Task.Run(() => path is not null
-                ? ResolveDroppedProgram(path)
-                : ExternalProgramShellDrop.Resolve(payload!, ResolveDroppedProgram));
+            var payload = ExternalProgramShellDrop.HasShellData(e.Data)
+                ? ExternalProgramShellDrop.Capture(e.Data) : null;
+            var resolved = await Task.Run(() =>
+                (path is not null ? ResolveDroppedProgram(path) : null) ??
+                (payload is not null ? ExternalProgramShellDrop.Resolve(payload, ResolveDroppedProgram) : null));
             if (_windowClosed || revision != _fieldsRevision || originalText != _exe.Text)
                 return;
             if (resolved is null)
@@ -284,6 +292,7 @@ public sealed class ExternalEditorsWindow : Window
                 try
                 {
                     ((System.Runtime.InteropServices.ComTypes.IPersistFile)shellLink).Load(target, 0); // STGM_READ
+                    if(ExternalProgramShellDrop.ReadShortcutAppIdentity(shellLink) is { } identity)return identity;
                     var buffer = new StringBuilder(32768);
                     var link = (IShellLinkPath)shellLink;
                     Marshal.ThrowExceptionForHR(link.GetPath(buffer, buffer.Capacity, IntPtr.Zero, 0));
@@ -652,4 +661,5 @@ public sealed class ExternalEditorsWindow : Window
         }
     }
 }
+
 

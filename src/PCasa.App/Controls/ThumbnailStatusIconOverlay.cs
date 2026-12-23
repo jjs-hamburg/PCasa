@@ -33,7 +33,7 @@ internal static class ThumbnailStatusIconRenderer
     public static void Draw(DrawingContext context, Rect imageRect,
         bool hasGps, bool hasTags, bool isRaw, double dpi,
         bool hasRestore = false, bool isPsd = false, bool hasFaceAnalysis = false,
-        bool rawDeveloped = false, bool panoramaSource = false, bool panoramaResult = false, bool originalJpeg = false)
+        bool rawDeveloped = false, bool panoramaSource = false, bool panoramaResult = false)
     {
         var x = imageRect.Right - 11;
         var y = imageRect.Bottom - 14;
@@ -79,7 +79,6 @@ internal static class ThumbnailStatusIconRenderer
             x -= width + 3;
         }
         if (isRaw || isPsd) Badge(isPsd ? "PSD" : "RAW",isRaw && rawDeveloped);
-        if (originalJpeg) Badge("JPG",rawDeveloped);
         if (panoramaResult) Badge("PAN",false);
         if (panoramaSource) Badge("PAN",true);
     }
@@ -100,14 +99,7 @@ public sealed class ThumbnailStatusIconOverlay : FrameworkElement
             typeof(ThumbnailStatusIconOverlay),
             new FrameworkPropertyMetadata(false,
                 FrameworkPropertyMetadataOptions.AffectsRender));
-    public static readonly DependencyProperty OriginalJpegProperty =
-        DependencyProperty.Register(nameof(OriginalJpeg),typeof(bool),typeof(ThumbnailStatusIconOverlay),
-            new FrameworkPropertyMetadata(false,FrameworkPropertyMetadataOptions.AffectsRender));
-    public bool OriginalJpeg
-    {
-        get => (bool)GetValue(OriginalJpegProperty);
-        set => SetValue(OriginalJpegProperty,value);
-    }
+
     public static readonly DependencyProperty IsRawProperty =
         DependencyProperty.Register(nameof(IsRaw), typeof(bool),
             typeof(ThumbnailStatusIconOverlay),
@@ -192,12 +184,13 @@ public sealed class ThumbnailStatusIconOverlay : FrameworkElement
     protected override void OnRender(DrawingContext drawingContext)
     {
         base.OnRender(drawingContext);
-        if (!ShowIcons || !(HasGps || HasTags || IsRaw || OriginalJpeg || HasRestore || IsPsd || PanoramaSource || PanoramaResult)) return;
+        if (!ShowIcons || !(HasGps || HasTags || IsRaw || HasRestore || IsPsd || PanoramaSource || PanoramaResult)) return;
         ThumbnailStatusIconRenderer.Draw(drawingContext,
             new Rect(0, 0, ActualWidth, ActualHeight),
             HasGps, HasTags, IsRaw,
             VisualTreeHelper.GetDpi(this).PixelsPerDip, HasRestore, IsPsd,
-            rawDeveloped: RawDeveloped, panoramaSource: PanoramaSource, panoramaResult: PanoramaResult, originalJpeg: OriginalJpeg);
+            rawDeveloped: RawDeveloped, panoramaSource: PanoramaSource, panoramaResult: PanoramaResult);
     }
 }
+
 

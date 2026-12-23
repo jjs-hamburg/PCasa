@@ -11,7 +11,7 @@ public partial class MainWindow
     private const string ExternalBatchCommitType = "external-batch-commit-v1";
 
     private bool HasPendingExternalWrites()
-        => DurablePackageJournal.OpenExisting(_database).HasPendingExternalWrites();
+        => DurablePackageJournal.OpenExisting(_database).HasSharedExternalWrites();
 
     // The durable writer and its manifest are one user operation. Stop
     // only matching accepted recipes; unrelated writes are not discarded.
@@ -280,13 +280,121 @@ public partial class MainWindow
         BatchResultPrepared[]? Prepared = null, RawOutputTarget[]? RawTargets = null,
         PhotoEditStep[]? PanoramaSteps = null,
         BatchResultInput[]? ConfirmedOutputs = null,
-        string? RetainedDirectory = null, bool KeepSessionOpen = false, bool MultiplePanoramas = false);
+        string? RetainedDirectory = null, bool KeepSessionOpen = false, bool MultiplePanoramas = false,
+        bool IndependentWorkspace = false);
 
     private static void VerifyBatchOutput(BatchResultInput output)
     {
         var file=new FileInfo(output.Path);
         if(!file.Exists||file.Length!=output.Size||file.LastWriteTimeUtc!=output.ModifiedUtc)
             throw new IOException("External batch result changed after confirmation.");
+    }
+
+    // Claim a verified RAW export before admission, outside the shared
+    // flat workspace. A failed immutable write cannot lock the next editor.
+    // The existing durable recipe, not a second scheduler, owns this folder.
+    private static (PanoramaSession Session,BatchResultInput[] Outputs)
+        ClaimRawPublication(PanoramaSession session,BatchResultInput[] outputs,string key)
+    {
+        var directory=Path.Combine(Path.GetDirectoryName(ExternalEditTransaction.DirectoryPath)!,
+            "ExternalEditRecovery","raw-job-"+key[(key.LastIndexOf(':')+1)..]);
+        Directory.CreateDirectory(directory);
+        File.WriteAllText(Path.Combine(directory,PanoramaTransaction.BatchMarker),session.Id.ToString("N"));
+        var claimed=new List<BatchResultInput>();
+        try
+        {
+            foreach(var output in outputs)
+            {
+                var target=Path.Combine(directory,Path.GetFileName(output.Path));
+                using var lease=File.Open(output.Path,FileMode.Open,FileAccess.Read,FileShare.Read|FileShare.Delete);
+                VerifyBatchOutput(output);
+                ServerSideFileMover.Move(output.Path,target,cancellationToken:CancellationToken.None);
+                var moved=new FileInfo(target);
+                claimed.Add(output with {Path=target,Size=moved.Length,ModifiedUtc=moved.LastWriteTimeUtc});
+            }
+            return (session with {Directory=directory},claimed.ToArray());
+        }
+        catch
+        {
+            RestoreUnadmittedRawPublication(session,outputs,session with {Directory=directory});
+            throw;
+        }
+    }
+
+    private static void RestoreUnadmittedRawPublication(PanoramaSession original,
+        IReadOnlyList<BatchResultInput> outputs,PanoramaSession claimed)
+    {
+        // Never overwrite an export that arrived meanwhile. Leave such
+        // bytes in the durable recovery directory, not in a disposable root.
+        foreach(var output in outputs)
+        {
+            var staged=Path.Combine(claimed.Directory,Path.GetFileName(output.Path));
+            if(!File.Exists(staged))continue;
+            try
+            {
+                if(!File.Exists(output.Path))
+                    ServerSideFileMover.Move(staged,output.Path,cancellationToken:CancellationToken.None);
+            }
+            catch(Exception ex){PCasaDiagnostics.Write("ExternalBatch.ClaimRollback",ex);}
+        }
+        var marker=Path.Combine(claimed.Directory,PanoramaTransaction.BatchMarker);
+        if(Directory.Exists(claimed.Directory)&&Directory.EnumerateFiles(claimed.Directory)
+            .All(path=>string.Equals(path,marker,StringComparison.OrdinalIgnoreCase)))
+        {
+            if(File.Exists(marker))File.Delete(marker);
+            Directory.Delete(claimed.Directory);
+        }
+        else PCasaDiagnostics.WriteMessage("ExternalBatch.ClaimRecovery",
+            $"Session={original.Id}; Retained={claimed.Directory}");
+    }
+
+    private HashSet<string> PendingRawPublicationTargets()
+    {
+        return DurablePackageJournal.OpenExisting(_database).Pending()
+            .Where(row => row.Type == ExternalBatchCommitType)
+            .Select(row => JsonSerializer.Deserialize<ExternalBatchCommitRecipe>(row.Payload))
+            .Where(recipe => recipe is { IndependentWorkspace: true })
+            .SelectMany(recipe => recipe!.RawTargets ?? [])
+            .Select(target => target.Target).ToHashSet(StringComparer.OrdinalIgnoreCase);
+    }
+
+    // Upgrade repair for the concrete old failure: a changed RAW export
+    // for which no result was ever claimed or published. The stale receipt
+    // cannot succeed; preserve all actual exports before retiring it.
+    private void RetireUnclaimedLegacyRawFailures()
+    {
+        var journal=DurablePackageJournal.OpenExisting(_database);
+        var pending=journal.Pending();
+        foreach(var row in pending.Where(row=>row.Type==ExternalBatchCommitType&&
+            row.State=="deferred"&&row.CompletedSteps<=1))
+        {
+            try
+            {
+                var recipe=JsonSerializer.Deserialize<ExternalBatchCommitRecipe>(row.Payload);
+                if(recipe is null||!recipe.KeepSessionOpen||recipe.IndependentWorkspace||
+                    !RawDevelopment.IsSession(recipe.Session)||recipe.Prepared is not { } prepared||
+                    prepared.Any(item=>!string.IsNullOrEmpty(item.Hash)||File.Exists(item.Staged))||
+                    pending.Any(other=>other.Key!=row.Key&&other.Type==ExternalBatchCommitType&&
+                        JsonSerializer.Deserialize<ExternalBatchCommitRecipe>(other.Payload)?.Session.Id==recipe.Session.Id))
+                    continue;
+                bool changed=recipe.Outputs.Any(output=>
+                {
+                    var file=new FileInfo(output.Path);
+                    return !file.Exists||file.Length!=output.Size||file.LastWriteTimeUtc!=output.ModifiedUtc;
+                });
+                if(!changed)continue;
+                var marker=Path.Combine(recipe.Session.Directory,PanoramaTransaction.BatchMarker);
+                if(!File.Exists(marker)||!string.Equals(File.ReadAllText(marker),
+                    recipe.Session.Id.ToString("N"),StringComparison.OrdinalIgnoreCase))continue;
+                var retained=PanoramaTransaction.CleanupAcceptedBatch(recipe.Session,[],
+                    new HashSet<string>(StringComparer.OrdinalIgnoreCase),CancellationToken.None);
+                if(File.Exists(Path.Combine(recipe.Session.Directory,PanoramaTransaction.BatchMarker)))continue;
+                if(journal.Cancel(row.Key))
+                    PCasaDiagnostics.WriteMessage("ExternalBatch.LegacyStaleReceipt",
+                        $"Key={row.Key}; Retained={retained??"(none)"}");
+            }
+            catch(Exception ex){PCasaDiagnostics.Write("ExternalBatch.LegacyRecovery",ex);}
+        }
     }
 
     private SchedulerTaskPackage BuildExternalBatchCommitPackage(string key, string payload)
@@ -542,6 +650,13 @@ public partial class MainWindow
             token.ThrowIfCancellationRequested();
             // A live RAW session stays open after publication. A replay in
             // another process has no live session to own that workspace.
+            if (request.IndependentWorkspace)
+            {
+                PanoramaTransaction.Cleanup(session);
+                if(Directory.Exists(session.Directory)&&!Directory.EnumerateFileSystemEntries(session.Directory).Any())
+                    Directory.Delete(session.Directory);
+                return Task.CompletedTask;
+            }
             if (request.KeepSessionOpen && Volatile.Read(ref _panoramaSession)?.Id == session.Id)
                 return Task.CompletedTask;
             if(request.ConfirmedOutputs is { } confirmed)
@@ -563,3 +678,4 @@ public partial class MainWindow
     }
 
 }
+

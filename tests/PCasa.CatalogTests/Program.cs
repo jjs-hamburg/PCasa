@@ -5975,14 +5975,17 @@ internal static class Program
             while(plan.Read())details.Add(plan.GetString(3));
             if(details.Any(x=>x.Contains("TEMP B-TREE",StringComparison.OrdinalIgnoreCase)||
                 x.Contains("idx_gallery_projection_folder",StringComparison.OrdinalIgnoreCase)||
-                x.Contains("photo_folders",StringComparison.OrdinalIgnoreCase)))
+                x.Contains("photo_folders",StringComparison.OrdinalIgnoreCase)||
+                x.Contains("derivation_assets",StringComparison.OrdinalIgnoreCase)))
                 throw new Exception("Gallery startup query reverted to folder-driven sorting: "+string.Join("; ",details));
         }
         Mutate("UPDATE photo_folders SET is_raw_original=1 WHERE id=(SELECT photo_folder_id FROM images WHERE id=$id);");
         CompareProjection(384);
+        // The folder role remains catalog metadata, not a gallery flag.
         var marked=cache.GetGalleryProjection(384).Single(e=>e.ImageId==changedId);
-        if(!marked.IsOriginalFolder||!cache.GetGalleryProjectionForFolders(384,new[]{marked.PhotoFolderId}).Single(e=>e.ImageId==changedId).IsOriginalFolder)
-            throw new Exception("Compact full or scoped index lost the original-folder role.");
+        var scoped=cache.GetGalleryProjectionForFolders(384,new[]{marked.PhotoFolderId}).Single(e=>e.ImageId==changedId);
+        if((marked with { DeferredLocationSnapshot=0 }) != (scoped with { DeferredLocationSnapshot=0 }))
+            throw new Exception("Scoped gallery differs from the full compact projection.");
         Mutate("UPDATE photo_folders SET is_raw_original=0 WHERE id=(SELECT photo_folder_id FROM images WHERE id=$id);");
         CompareProjection(384);
         var originalName = projection[0].FileName;
@@ -12308,4 +12311,5 @@ internal static class Program
 
 
 }
+
 

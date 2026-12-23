@@ -405,9 +405,49 @@ public partial class MainWindow
             ? Visibility.Visible : Visibility.Collapsed;
         // Footer Save/Cancel remains stable at the bottom of the panel;
         // hiding these would move the user's primary decision controls.
+        ExternalSessionStopButton.Visibility = _externalEditReview is not null ||
+            _externalBatchReview is not null ? Visibility.Visible : Visibility.Collapsed;
+        ExternalSessionStopButton.IsEnabled = !_stoppingExternalSession &&
+            !_externalEditLaunchPending && !_panoramaLaunchPending &&
+            (_externalBatchReview is { } rawSession && RawDevelopment.IsSession(rawSession.Session)
+                || !_panoramaImportRunning && _externalEditReview is not { Busy:true } &&
+                   _externalBatchReview is not { Busy:true });
         ViewerCropFooter.Visibility = Visibility.Visible;
         UpdateEditComparisonAvailability();
         UpdateEditComparisonFromSession();
+    }
+
+    private async void ExternalSessionStop_Click(object sender,RoutedEventArgs e)
+    {
+        if(_stoppingExternalSession)return;
+        _stoppingExternalSession=true;
+        UpdateEditControls();
+        try
+        {
+            if(_externalBatchReview is { } batch && RawDevelopment.IsSession(batch.Session))
+            {
+                if(!await FinishRawSessionBeforeLaunchAsync())
+                    StatusText.Text=UiLanguage.T("Bitte die laufende externe Bearbeitung zuerst abschließen.");
+            }
+            else if(_externalEditReview is not null || _externalBatchReview is not null)
+            {
+                // Non-RAW sessions still require an explicit Save/Cancel
+                // decision. Stop is never an implicit destructive save.
+                if(HasPendingExternalWrites())return;
+                if(PcasaDialog.Show(this,UiLanguage.T("Ungespeicherte Bildbearbeitungen verwerfen?"),
+                    UiLanguage.T("Externe Bearbeitung abschließen"),MessageBoxButton.YesNo,
+                    MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
+                if(_externalEditReview is not null)
+                    await CompleteExternalReviewAsync(ExternalEditDecision.Cancel);
+                else await CompleteExternalBatchReviewAsync(ExternalEditDecision.Cancel);
+            }
+        }
+        catch(Exception ex){PCasaDiagnostics.Write("ExternalEdit.Stop",ex);ShowFileActionError(ex);}
+        finally
+        {
+            _stoppingExternalSession=false;
+            if(!Dispatcher.HasShutdownStarted)UpdateEditControls();
+        }
     }
 
     // One edit-step identity is shared by the live comparison and the
@@ -897,3 +937,4 @@ public partial class MainWindow
     }
 
 }
+

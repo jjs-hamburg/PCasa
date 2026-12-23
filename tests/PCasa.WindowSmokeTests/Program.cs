@@ -658,6 +658,7 @@ internal static class Program
                 var cancelButton = (Button)window.FindName("CropCancelButton")!;
                 var copyButton = (Button)window.FindName("CropSaveCopyButton")!;
                 var saveButton = (Button)window.FindName("CropSaveButton")!;
+                var stopButton = (Button)window.FindName("ExternalSessionStopButton")!;
                 var sourceFiles = new[] { @"C:\smoke\a.jpg", @"C:\smoke\b.jpg" };
                 var session = new PanoramaSession(Guid.NewGuid(),
                     [1, 2], sourceFiles, sourceFiles,
@@ -668,7 +669,7 @@ internal static class Program
                     reviewField.SetValue(window, review);
                     refresh.Invoke(window, []);
                     if (!cancelButton.IsEnabled || copyButton.IsEnabled ||
-                        saveButton.IsEnabled)
+                        saveButton.IsEnabled || stopButton.Visibility != Visibility.Visible)
                         throw new Exception("Unfinished batch footer must offer Cancel only.");
                     outputsProperty.SetValue(review, new[]
                     {
@@ -1378,7 +1379,11 @@ internal static class Program
             var histogramBorder = (Border)((StackPanel)histogram.Parent).Parent;
             if (Grid.GetRow(toolbarFooter) != 2 ||
                 Grid.GetRow(histogramBorder) != 3 ||
-                toolbarFooter.Children.OfType<Button>().Count() != 3)
+                toolbarFooter.Children.OfType<Button>().Count() != 4 ||
+                window.FindName("ExternalSessionStopButton") is not Button stopFooter ||
+                stopFooter.Visibility != Visibility.Collapsed ||
+                !toolbarFooter.ColumnDefinitions[0].Width.IsAuto ||
+                toolbarFooter.ColumnDefinitions.Skip(1).Any(column=>!column.Width.IsStar||column.Width.Value!=1))
                 throw new Exception("Histogram footer is not a stable single-row toolbar.");
             var toneReset = (Button)window.FindName("BrightnessResetButton")!;
             var toneSlider = (Slider)window.FindName("BrightnessSlider")!;
@@ -6473,5 +6478,6 @@ public sealed class FolderLayoutSmokeTag
     public long? PhotoFolderId { get; init; }
     public string StatusCode { get; init; } = "Unknown";
 }
+
 
 

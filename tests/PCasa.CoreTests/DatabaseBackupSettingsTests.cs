@@ -201,11 +201,9 @@ internal static class DatabaseBackupSettingsTests
         {
             var developed=entries.Single(row=>row.ImageId==jpegOriginal);
             var plain=entries.Single(row=>row.ImageId==undeveloped);
-            if(!developed.ShowOriginalJpegBadge||!developed.IsRawDeveloped||
-                !plain.ShowOriginalJpegBadge||plain.IsRawDeveloped||
-                entries.Single(row=>row.ImageId==outputId).ShowOriginalJpegBadge||
+            if(!developed.IsRawDeveloped||plain.IsRawDeveloped||
                 entries.Single(row=>row.ImageId==cameraJpeg).IsRawDeveloped)
-                throw new Exception("JPEG badge does not match the stored original folder and development status.");
+                throw new Exception("Stored RAW provenance differs between sparse and full gallery reads.");
         }
         var backup=new DatabaseMaintenance(sourceDir,sourceDir,work);
         var target=new DatabaseMaintenance(targetDir,targetDir,work);
@@ -586,5 +584,6 @@ internal static class DatabaseBackupSettingsTests
         Console.WriteLine("PASS: optional settings round trips, no CardDAV, verified backup cancellation and cleanup.");
     }
 }
+
 
 

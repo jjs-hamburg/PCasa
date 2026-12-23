@@ -31,6 +31,7 @@ public partial class MainWindow
     private ExternalBatchReview? _externalBatchReview;
     private Task? _rawReturnTask;
     private bool _rawPublicationAdmissionPending;
+    private bool _stoppingExternalSession;
     private bool HasInteractiveExternalBatch => _externalBatchReview is { } batch &&
         !RawDevelopment.IsSession(batch.Session);
 
@@ -99,7 +100,7 @@ public partial class MainWindow
 
     private async Task CheckExternalBatchReturnAsync(bool activation)
     {
-        if (_panoramaSession is not { } session || _panoramaImportRunning ||
+        if (_stoppingExternalSession || _panoramaSession is not { } session || _panoramaImportRunning ||
             _panoramaLaunchPending || _externalEditLaunchPending || _externalBatchReview is not { Busy: false } review ||
             HasPendingExternalWrites()) return;
         try
@@ -303,14 +304,14 @@ public partial class MainWindow
         // produced since the last background observation.
         review.RawOfferFailed = false;
         await TryReturnMultipleResultsAsync(session, review);
-        if (review.RawOfferFailed || HasPendingExternalWrites()) return false;
+        if (HasPendingExternalWrites()) return false;
         await TryReturnMultipleResultsAsync(session, review);
-        if (review.RawOfferFailed || HasPendingExternalWrites()) return false;
+        if (HasPendingExternalWrites()) return false;
         var remaining = await ReadBatchSnapshotAsync(session, requireCompleteSnapshot: true);
-        if (remaining is null || remaining.Any(item => !review.SkippedRawOutputs.Contains(item)))
+        if (remaining is null)
             return false;
         var retained = await Task.Run(() => PanoramaTransaction.CleanupAcceptedBatch(session,
-            remaining.Select(item => new RawOutputSnapshot(item.SourceIndex, item.Path,
+            remaining.Where(review.SkippedRawOutputs.Contains).Select(item => new RawOutputSnapshot(item.SourceIndex, item.Path,
                 item.Size, item.ModifiedUtc)).ToArray(),
             new HashSet<string>(StringComparer.OrdinalIgnoreCase), CancellationToken.None));
         _externalBatchReview = null;
@@ -440,6 +441,7 @@ public partial class MainWindow
         finally
         {
             _panoramaLaunchPending = false;
+            UpdateEditControls();
             if (suspended && _panoramaSession is null)
                 ResumeSchedulerAfterExternalEdit();
             _scheduler.NotifyTaskViewChanged();
@@ -828,6 +830,7 @@ public partial class MainWindow
             ? _photoEditSession.AppliedSteps.ToArray() : [];
         review.Busy = true;
         _panoramaImportRunning = true;
+        bool independentAdmitted=false;
         UpdateEditControls();
         try
         {
@@ -876,6 +879,12 @@ public partial class MainWindow
                         string.Equals(stamp.Path, item.output.Path, StringComparison.OrdinalIgnoreCase))).ToArray();
                 selectedOutputs = plan.Select(item => review.Outputs[item.OutputIndex]).ToArray();
                 rawTargets = plan.Select((item, index) => item with { OutputIndex = index }).ToArray();
+                var reserved = await Task.Run(PendingRawPublicationTargets);
+                if (rawTargets.Any(target => reserved.Contains(target.Target)))
+                {
+                    review.RawCandidate = null;
+                    return false;
+                }
             }
             else if (effectiveOutputs.Any(output => RawDevelopment.RequiresOutputLocation(session, output)))
             {
@@ -956,6 +965,7 @@ public partial class MainWindow
             BeginVisibleManualOperation(key, label, selectedOutputs.Length);
             string[] saved;
             var catalogWarnings = new List<string>();
+            bool detachedObserver = false;
             try
             {
                 var outputs = selectedOutputs.Select(output =>
@@ -973,22 +983,51 @@ public partial class MainWindow
                 if (keepSessionOpen) _rawPublicationAdmissionPending = true;
                 else _cropSavePending=true;
                 Task accepted;
+                PanoramaSession publicationSession=session;
+                var publicationOutputs=outputs;
                 try
                 {
+                    if(keepSessionOpen)
+                    {
+                        var claim=await Task.Run(()=>ClaimRawPublication(session,outputs,key));
+                        publicationSession=claim.Session;
+                        publicationOutputs=claim.Outputs;
+                    }
                     accepted=await _scheduler.AdmitDurableRecipeAsync(key, ExternalBatchCommitType,
                         System.Text.Json.JsonSerializer.Serialize(new ExternalBatchCommitRecipe(
-                            session, decision, outputs, RawTargets: rawTargets, PanoramaSteps: panoramaSteps,
-                            ConfirmedOutputs:keepSessionOpen
-                                ? review.RawCandidate?.Where(stamp => review.SkippedRawOutputs.Contains(stamp) ||
-                                    skippedRawOutputs.Contains(stamp)).ToArray()
-                                : review.RawCandidate, KeepSessionOpen:keepSessionOpen,
-                            MultiplePanoramas:multiplePanoramas)), SchedulerPriority.ManualAction);
+                            publicationSession, decision, publicationOutputs, RawTargets: rawTargets, PanoramaSteps: panoramaSteps,
+                            ConfirmedOutputs:keepSessionOpen ? null : review.RawCandidate, KeepSessionOpen:keepSessionOpen,
+                            MultiplePanoramas:multiplePanoramas, IndependentWorkspace:keepSessionOpen)),
+                        SchedulerPriority.ManualAction);
+                    independentAdmitted=keepSessionOpen;
+                }
+                catch
+                {
+                    if(keepSessionOpen && publicationSession.Directory!=session.Directory)
+                    {
+                        // The scheduler may have journaled the recipe before
+                        // the caller observed admission. Never roll back an
+                        // already accepted file.
+                        var journal=DurablePackageJournal.OpenExisting(_database);
+                        if(!journal.Pending().Any(row=>row.Key==key)&&journal.CompletedPayload(key) is null)
+                            await Task.Run(()=>RestoreUnadmittedRawPublication(session,outputs,publicationSession));
+                    }
+                    throw;
                 }
                 finally
                 {
                     if (keepSessionOpen) _rawPublicationAdmissionPending = false;
                     else _cropSavePending=false;
                     ReplayCloseAfterEditAdmission();
+                }
+                if (keepSessionOpen)
+                {
+                    review.SkippedRawOutputs.UnionWith(skippedRawOutputs);
+                    review.RawCandidate = null;
+                    review.Outputs = [];
+                    detachedObserver = true;
+                    _ = ObserveDetachedRawPublicationAsync(key, accepted, review);
+                    return true;
                 }
                 await accepted;
                 if (_shutdownStarted || Dispatcher.HasShutdownStarted) return true;
@@ -997,17 +1036,7 @@ public partial class MainWindow
                 if(committed.RetainedDirectory is { } retained)
                     catalogWarnings.Add(UiLanguage.Format("Weitere Ergebnisse wurden gesichert: {0}",retained));
             }
-            finally { EndVisibleManualOperation(key); }
-
-            if (keepSessionOpen)
-            {
-                review.SkippedRawOutputs.UnionWith(skippedRawOutputs);
-                review.RawCandidate = null;
-                review.Outputs = [];
-                StatusText.Text = UiLanguage.T("RAW-Entwicklung") + ": " +
-                    saved.Length + " " + UiLanguage.T("Bilder gespeichert");
-                return true;
-            }
+            finally { if (!detachedObserver) EndVisibleManualOperation(key); }
 
             // Activate the new catalog identity after publication, not the
             // source identity used only to route the pending review.
@@ -1060,7 +1089,11 @@ public partial class MainWindow
             PCasaDiagnostics.Write("ExternalBatch.Commit", ex);
             if (keepSessionOpen)
             {
-                review.RawOfferFailed = true;
+                // A failed detached save owns its own bytes. New exports
+                // remain eligible and the edit session may be closed.
+                review.RawOfferFailed = !independentAdmitted && ex is not IOException;
+                review.RawCandidate = null;
+                review.Outputs = [];
                 StatusText.Text = UiLanguage.T("Externe Bearbeitung: ") + ex.Message;
             }
             else PcasaDialog.Show(this, ex.Message, UiLanguage.T("Externe Bearbeitung"),
@@ -1075,4 +1108,30 @@ public partial class MainWindow
             if (!Dispatcher.HasShutdownStarted) UpdateEditControls();
         }
     }
+    private async Task ObserveDetachedRawPublicationAsync(string key, Task accepted, ExternalBatchReview review)
+    {
+        try
+        {
+            await accepted;
+            if (_shutdownStarted || Dispatcher.HasShutdownStarted) return;
+            var committed = ReadWriteRecipe<ExternalBatchCommitRecipe>(key);
+            if (ReferenceEquals(_externalBatchReview, review))
+                StatusText.Text = UiLanguage.T("RAW-Entwicklung") + ": " +
+                    committed.Prepared!.Length + " " + UiLanguage.T("Bilder gespeichert");
+        }
+        catch (Exception ex)
+        {
+            PCasaDiagnostics.Write("ExternalBatch.DetachedCommit", ex);
+            if (!_shutdownStarted && !Dispatcher.HasShutdownStarted &&
+                ReferenceEquals(_externalBatchReview, review))
+                StatusText.Text = UiLanguage.T("Externe Bearbeitung: ") + ex.Message;
+        }
+        finally
+        {
+            if (!Dispatcher.HasShutdownStarted)
+                EndVisibleManualOperation(key);
+        }
+    }
+
 }
+

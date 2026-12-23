@@ -21,8 +21,7 @@ public partial class MainWindow
         private bool _hasGps;
         private bool _hasTags;
         private bool _isRaw;
-        private bool _isPsd, _originalJpeg;
-        public bool OriginalJpeg => _originalJpeg;
+        private bool _isPsd;
         private bool _hasRestore;
         private bool _rawDeveloped, _panoramaSource, _panoramaResult;
         public bool RawDeveloped => _rawDeveloped;
@@ -53,7 +52,6 @@ public partial class MainWindow
                 field = value;
                 PropertyChanged?.Invoke(this,new PropertyChangedEventArgs(name));
             }
-            Flag(ref _originalJpeg,index.ShowOriginalJpegBadge,nameof(OriginalJpeg));
             Flag(ref _rawDeveloped,index.IsRawDeveloped && showDeveloped,nameof(RawDeveloped));
             Flag(ref _panoramaSource,index.IsPanoramaSource && showPanoramaSources,nameof(PanoramaSource));
             Flag(ref _panoramaResult,index.IsPanoramaResult,nameof(PanoramaResult));
@@ -713,4 +711,5 @@ public partial class MainWindow
             _ = LoadGpsFilmstripBitmapsAsync(pending, _gpsFilmstripRevision);
     }
 }
+
 

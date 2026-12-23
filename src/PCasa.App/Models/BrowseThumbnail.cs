@@ -67,12 +67,7 @@ public sealed record BrowseThumbnailIndexEntry(
     bool IsPanoramaResult = false,
     long DuplicateGroupId = 0,
     string? DuplicateDetail = null,
-    int CaptureDatePrecision = 0, bool IsOriginalFolder = false, bool DuplicateShowVersions = false)
-{
-    public bool ShowOriginalJpegBadge => IsOriginalFolder &&
-        (FileName.EndsWith(".jpg",StringComparison.OrdinalIgnoreCase) ||
-         FileName.EndsWith(".jpeg",StringComparison.OrdinalIgnoreCase));
-}
+    int CaptureDatePrecision = 0, bool DuplicateShowVersions = false);
 
 public sealed record BrowseCacheCandidate(
     long ImageId,
@@ -83,6 +78,7 @@ public sealed record BrowseCacheCandidate(
     int Width,
     int Height,
     IReadOnlySet<int> ExistingTiers);
+
 
 
 

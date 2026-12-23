@@ -12,7 +12,7 @@ internal static class GalleryProjectionStore
 {
     private const string ReadColumns = """
         SELECT gp.image_id,gp.photo_folder_id,pixel_width,pixel_height,file_name,
-               has_gps | (has_tags << 1) | (is_raw << 2) | (has_import_error << 3) | COALESCE(d.flags,0),
+               has_gps | (has_tags << 1) | (is_raw << 2) | (has_import_error << 3),
                file_size,modified_ticks,created_ticks,
                CASE WHEN capture_ticks IS NULL THEN capture_date END,
                original_width,original_height,capture_ticks,packed_revision
@@ -20,17 +20,16 @@ internal static class GalleryProjectionStore
 
     // Keep the full scan on the tier/image primary key. A folder join
     // here can drive the scan through the folder index and sort the entire
-    // catalog. Folder roles are read once in the same snapshot instead.
+    // catalog. Derivation flags are read once in the same snapshot instead.
     internal const string ReadSql = ReadColumns + """
 
-        FROM gallery_projection gp LEFT JOIN image_derivation_status d ON d.image_id=gp.image_id
+        FROM gallery_projection gp
         WHERE gp.tier=$tier ORDER BY gp.image_id;
         """;
 
     internal const string ReadFoldersSql = ReadColumns + """
 
         FROM gallery_projection gp INDEXED BY idx_gallery_projection_folder
-        LEFT JOIN image_derivation_status d ON d.image_id=gp.image_id
         WHERE gp.tier=$tier AND gp.photo_folder_id IN (SELECT value FROM json_each($folders));
         """;
 
@@ -268,5 +267,6 @@ internal static class GalleryProjectionStore
         }
     }
 }
+
 
 

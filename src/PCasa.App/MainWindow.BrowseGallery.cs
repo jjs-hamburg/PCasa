@@ -223,6 +223,10 @@ public partial class MainWindow
         try{revived=_originalWriteFailures.RetryLegacyJpegSignatureFailures();}
         catch(Exception ex){PCasaDiagnostics.Write("Tags.SignatureUpgrade",ex);}
         RetireDisabledFaceRecipesAtStartup();
+        // No durable replay has been admitted yet. Retire only provably
+        // unclaimed, stale legacy RAW receipts; actual outputs are retained.
+        await Task.Run(RetireUnclaimedLegacyRawFailures);
+        if(Dispatcher.HasShutdownStarted || _shutdownStarted)return;
         var unresolvedPackages = _scheduler.RecoverDurablePackages(
             ObserveRecoveredDurablePackage);
         // A recipe or journal cursor that cannot be reconstructed is NOT a
@@ -612,7 +616,7 @@ public partial class MainWindow
         {
             LogStartupStage("folder-tree-ready");
             // Give WPF a render boundary while the independent index read proceeds.
-            await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ContextIdle);
+            await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Background);
             if (Dispatcher.HasShutdownStarted || _shutdownStarted || _folderRemovalPending) return;
             LogStartupStage("first-folder-tree-frame");
         }
@@ -993,11 +997,11 @@ public partial class MainWindow
                 {
                     _startupIndexRead=null;
                     var candidate=await initialRead;
-                    // Do not publish an older snapshot after explicit user
-                    // navigation, a changed tier or live catalog publication.
+                    // Navigation changes only the viewport, never the committed rows.
+                    // Reuse the prefetch unless actual catalog state changed.
                     if(!fromScanner&&candidate is not null&&candidate.Tier==tier&&
                         candidate.CountSerial==_liveFolderCountSerial&&
-                        candidate.Rows.Count==imageCount&&_explicitGalleryNavigationVersion==0&&
+                        candidate.Rows.Count==imageCount&&
                         _visibleManualOperations.Count==0&&_outstandingGalleryMutations==0&&
                         !_folderManagerOpen&&!_folderManagerCommitPending)
                         prefetched=candidate;
@@ -1967,6 +1971,13 @@ public partial class MainWindow
     {
         var navigationVersion = _explicitGalleryNavigationVersion;
         _activePhotoFolderId = photoFolderId;
+        if (!_startupGalleryPublished && _activeBrowseTier is null)
+        {
+            // The full index remains authoritative. Paint the requested
+            // folder directly from its local compact rows while it loads.
+            await PresentStartupViewportAsync(photoFolderId,navigationVersion);
+            return;
+        }
         // A previous zero-result folder's temporary header must not displace
         // the next selected folder's real gallery coordinates.
         if (BrowseSurface.EmptyNavigationFolderId is long previous &&
@@ -2465,4 +2476,5 @@ public partial class MainWindow
         _browsePageCache?.Dispose();
     }
 }
+
 

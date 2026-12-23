@@ -105,6 +105,25 @@ public sealed class DurablePackageJournal
         return Convert.ToInt32(cmd.ExecuteScalar())!=0;
     }
 
+    // Independent RAW publications own private job directories and never
+    // reserve the interactive flat exchange root. Shared legacy receipts
+    // still fence reuse of that root until their data is safe.
+    public bool HasSharedExternalWrites()
+    {
+        using var db=_database.OpenConnection();
+        using var cmd=db.CreateCommand();
+        cmd.CommandText="""
+            SELECT EXISTS(SELECT 1 FROM scheduler_packages
+              WHERE state IN ('queued','running','deferred','paused')
+                AND package_type IN ('external-commit-v1','external-batch-commit-v1')
+                AND NOT (package_type='external-batch-commit-v1'
+                  AND CASE WHEN json_valid(payload_json)
+                    THEN COALESCE(json_extract(payload_json,'$.IndependentWorkspace'),0)
+                    ELSE 0 END=1));
+            """;
+        return Convert.ToInt32(cmd.ExecuteScalar())!=0;
+    }
+
     private void InitializeSchema()
     {
         using var admission=_database.EnterCatalogWrite();
@@ -1218,4 +1237,5 @@ public sealed class DurablePackageJournal
         cmd.ExecuteNonQuery();
     }
 }
+
 

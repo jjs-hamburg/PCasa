@@ -12,34 +12,94 @@ internal static class ExternalProgramShellDrop
 {
     internal const string ShellIdList = "Shell IDList Array";
     private const string Descriptor = "FileGroupDescriptorW";
+    private const string AnsiDescriptor = "FileGroupDescriptor";
     private const string Contents = "FileContents";
     private const int Limit = 1024 * 1024;
 
-    internal static bool HasShellData(IDataObject data) =>
-        data.GetDataPresent(ShellIdList, false) ||
-        (data.GetDataPresent(Descriptor, false) && data.GetDataPresent(Contents, false));
+    private static bool HasFormat(IDataObject data,string name,int index=-1)
+    {
+        if (data.GetDataPresent(name,false)) return true;
+        if (data is not System.Runtime.InteropServices.ComTypes.IDataObject native) return false;
+        try
+        {
+            var format = NativeFormat(name,index);
+            return native.QueryGetData(ref format)==0;
+        }
+        catch (COMException) { return false; }
+    }
 
-    internal sealed record Payload(byte[]? IdList, byte[]? Shortcut);
+    private static System.Runtime.InteropServices.ComTypes.FORMATETC NativeFormat(string name,int index)
+        => new()
+        {
+            cfFormat=unchecked((short)DataFormats.GetDataFormat(name).Id),
+            dwAspect=System.Runtime.InteropServices.ComTypes.DVASPECT.DVASPECT_CONTENT,
+            lindex=index,
+            tymed=System.Runtime.InteropServices.ComTypes.TYMED.TYMED_ISTREAM |
+                  System.Runtime.InteropServices.ComTypes.TYMED.TYMED_HGLOBAL
+        };
+
+    internal static bool HasShellData(IDataObject data) =>
+        HasFormat(data,ShellIdList) ||
+        ((HasFormat(data,Descriptor) || HasFormat(data,AnsiDescriptor)) &&
+            HasFormat(data,Contents,0)) ||
+        HasFormat(data,"FileNameW") || HasFormat(data,"UniformResourceLocatorW");
+
+    internal sealed record Payload(byte[]? IdList, byte[]? Shortcut)
+    {
+        public string? Target { get; init; }
+    }
+
+    private static byte[]? ReadFormat(IDataObject data,string name,int index=-1)
+    {
+        try
+        {
+            var managed=ReadBytes(data.GetData(name,false));
+            if(managed is not null)return managed;
+        }
+        catch(Exception ex) when (ex is COMException or InvalidOperationException or NotSupportedException or ArgumentException) { }
+        return ReadNativeBytes(data,name,index);
+    }
+
+    private static string? ReadTarget(IDataObject data,string name)
+    {
+        try
+        {
+            var value=data.GetData(name,false);
+            if(value is string text)return text.TrimEnd('\0');
+            if(value is string[] {Length:1} paths)return paths[0];
+        }
+        catch(Exception ex) when (ex is COMException or InvalidOperationException or NotSupportedException or ArgumentException) { }
+        var bytes=ReadFormat(data,name);
+        return bytes is {Length:>0} ? Encoding.Unicode.GetString(bytes).TrimEnd('\0') : null;
+    }
 
     internal static Payload Capture(IDataObject data)
     {
-        byte[]? ids = null, link = null;
-        if (data.GetDataPresent(ShellIdList, false))
-            ids = ReadBytes(data.GetData(ShellIdList, false));
-        // A virtual shortcut can be delivered without a filesystem path.
-        if (data.GetDataPresent(Descriptor, false))
+        var ids = HasFormat(data,ShellIdList) ? ReadFormat(data,ShellIdList) : null;
+        byte[]? link = null;
+        foreach(var (format,unicode) in new[]{(Descriptor,true),(AnsiDescriptor,false)})
         {
-            var descriptor = ReadBytes(data.GetData(Descriptor, false));
-            if (descriptor is { Length: >= 596 } && BitConverter.ToUInt32(descriptor, 0) == 1)
-            {
-                var name = Encoding.Unicode.GetString(descriptor, 76, 520).Split('\0')[0];
-                if (string.Equals(Path.GetExtension(name), ".lnk", StringComparison.OrdinalIgnoreCase))
-                    link = ReadVirtualContents(data);
-            }
-            else if (descriptor is { Length: >= 4 } && BitConverter.ToUInt32(descriptor, 0) != 1)
-                return new(null, null); // reject multi-item drops
+            if(!HasFormat(data,format))continue;
+            var descriptor=ReadFormat(data,format);
+            if(descriptor is null || descriptor.Length<4)continue;
+            if(BitConverter.ToUInt32(descriptor,0)!=1)return new(null,null);
+            int length=unicode?520:260;
+            if(descriptor.Length<76+length)continue;
+            var name=(unicode?Encoding.Unicode:Encoding.Default).GetString(descriptor,76,length).Split('\0')[0];
+            if(string.Equals(Path.GetExtension(name),".lnk",StringComparison.OrdinalIgnoreCase))
+                link=ReadNativeBytes(data,Contents,0)??ReadFormat(data,Contents,0);
+            if(link is not null)break;
         }
-        return new(ids, link);
+        // Only a typed path or a canonical AppsFolder identity is accepted.
+        // Do not execute arbitrary text or a dropped web URL.
+        var target=HasFormat(data,"FileNameW")?ReadTarget(data,"FileNameW"):null;
+        if(target is null && HasFormat(data,"UniformResourceLocatorW"))
+        {
+            var url=ReadTarget(data,"UniformResourceLocatorW");
+            if(url?.StartsWith(PackagedExternalProgram.Prefix,StringComparison.OrdinalIgnoreCase)==true)
+                target=PackagedExternalProgram.Normalize(url);
+        }
+        return new(ids,link){Target=target};
     }
 
     private static byte[]? ReadBytes(object? value)
@@ -58,20 +118,13 @@ internal static class ExternalProgramShellDrop
         return buffer.ToArray();
     }
 
-    private static byte[]? ReadVirtualContents(IDataObject data)
+    private static byte[]? ReadNativeBytes(IDataObject data,string name,int index)
     {
         // WPF's GetData uses lindex -1. FileContents is indexed by the
         // descriptor, so request item zero through the native IDataObject.
         if (data is System.Runtime.InteropServices.ComTypes.IDataObject native)
         {
-            var format = new System.Runtime.InteropServices.ComTypes.FORMATETC
-            {
-                cfFormat = unchecked((short)DataFormats.GetDataFormat(Contents).Id),
-                dwAspect = System.Runtime.InteropServices.ComTypes.DVASPECT.DVASPECT_CONTENT,
-                lindex = 0,
-                tymed = System.Runtime.InteropServices.ComTypes.TYMED.TYMED_ISTREAM |
-                        System.Runtime.InteropServices.ComTypes.TYMED.TYMED_HGLOBAL
-            };
+            var format=NativeFormat(name,index);
             try
             {
                 native.GetData(ref format, out var medium);
@@ -121,8 +174,7 @@ internal static class ExternalProgramShellDrop
             }
             catch (COMException) { /* A managed stream may still be available. */ }
         }
-        try { return ReadBytes(data.GetData(Contents, false)); }
-        catch (COMException) { return null; }
+        return null;
     }
 
     internal static string? Resolve(Payload payload, Func<string, string?> resolveFile)
@@ -132,6 +184,7 @@ internal static class ExternalProgramShellDrop
             var path = ResolveIdList(ids);
             if (path is not null && resolveFile(path) is { } executable) return executable;
         }
+        if (payload.Target is { } target && resolveFile(target) is { } resolved) return resolved;
         if (payload.Shortcut is not { Length: > 0 } bytes) return null;
         var directory = Path.Combine(Path.GetTempPath(), "PCasa-program-drop-" + Guid.NewGuid().ToString("N"));
         try
@@ -179,20 +232,34 @@ internal static class ExternalProgramShellDrop
                     return null;
                 try
                 {
-                    var key = new PropertyKey { Format = new Guid("B9B4B3FC-2B51-4A42-B5D8-324146AFCF25"), Id = 2 };
-                    var hr = store.GetValue(ref key, out var value);
+                    var key = new PropertyKey { Format = new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"), Id = 5 };
+                    var hr = store.GetValue(ref key,out var value);
+                    try
+                    {
+                        if(hr>=0&&value.Type==31&&PackagedExternalProgram.Normalize(Marshal.PtrToStringUni(value.Pointer)) is { } app)
+                            return app;
+                    }
+                    finally { PropVariantClear(ref value); }
+                    key=new PropertyKey{Format=new Guid("B9B4B3FC-2B51-4A42-B5D8-324146AFCF25"),Id=2};
+                    hr=store.GetValue(ref key,out value);
                     try { if(hr>=0&&value.Type==31&&Marshal.PtrToStringUni(value.Pointer) is { } target)return PackagedExternalProgram.Normalize(target)??target; }
                     finally { PropVariantClear(ref value); }
-                    key=new PropertyKey{Format=new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"),Id=5};
-                    hr=store.GetValue(ref key,out value);
-                    try{return hr>=0&&value.Type==31?PackagedExternalProgram.Normalize(Marshal.PtrToStringUni(value.Pointer)):null;}
-                    finally{PropVariantClear(ref value);}
+                    return null;
                 }
                 finally { Marshal.ReleaseComObject(store); }
             }
             finally { ILFree(absolute); }
         }
         finally { pin.Free(); }
+    }
+
+    internal static string? ReadShortcutAppIdentity(object link)
+    {
+        if(link is not IPropertyStore store)return null;
+        var key=new PropertyKey{Format=new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"),Id=5};
+        var hr=store.GetValue(ref key,out var value);
+        try { return hr>=0&&value.Type==31?PackagedExternalProgram.Normalize(Marshal.PtrToStringUni(value.Pointer)):null; }
+        finally { PropVariantClear(ref value); }
     }
 
     private static bool ValidIdList(byte[] bytes, int offset)
@@ -238,4 +305,5 @@ internal static class ExternalProgramShellDrop
     [DllImport("kernel32.dll")] [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GlobalUnlock(IntPtr memory);
 }
+
 

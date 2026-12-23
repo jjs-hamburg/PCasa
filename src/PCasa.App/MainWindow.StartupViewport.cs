@@ -18,10 +18,10 @@ public partial class MainWindow
     private ScrollViewer? _startupViewportScroller;
     private BrowseThumbnailPageCache? _startupViewportPages;
 
-    private bool CanPresentStartupViewport =>
+    private bool CanPresentStartupViewport(long navigationVersion, bool explicitFolder) =>
         !_shutdownStarted && !Dispatcher.HasShutdownStarted && !_startupGalleryPublished &&
-        _explicitGalleryNavigationVersion == 0 &&
-        _appearance.RestoreGalleryPosition && CurrentGallerySearch.Length == 0 &&
+        _explicitGalleryNavigationVersion == navigationVersion &&
+        (explicitFolder || _appearance.RestoreGalleryPosition) && CurrentGallerySearch.Length == 0 &&
         !DateFilterActive && !AttributeFilterActive && !_peopleWorkspace &&
         _manualFaceReviewImages is null && _virtualFavoriteFolder is null;
 
@@ -44,27 +44,40 @@ public partial class MainWindow
             row.FileName)).ToArray();
     }
 
-    private async Task PresentStartupViewportAsync()
+    private async Task PresentStartupViewportAsync(long? folderId = null, long navigationVersion = 0)
     {
-        if (!CanPresentStartupViewport || _appearance.LastVisibleImageId is not long anchor ||
+        bool explicitFolder = folderId.HasValue;
+        bool Current() => CanPresentStartupViewport(navigationVersion, explicitFolder);
+        if (!Current() || (!explicitFolder && _appearance.LastVisibleImageId is null) ||
             _browseCacheRepository is not { } repository ||
             _browseProfileRepository is not { } profile) return;
+        long anchor = _appearance.LastVisibleImageId ?? 0;
         var references = _appearance.StartupViewport;
-        if (references is { Length: 0 } || references is { Length: > StartupViewportLimit })
-            return;
-        var relativeY = _appearance.LastVisibleImageRelativeY;
+        if (!explicitFolder && (references is { Length: 0 } ||
+            references is { Length: > StartupViewportLimit })) return;
+        var relativeY = explicitFolder ? 0 : _appearance.LastVisibleImageRelativeY;
         var anchorPath = _appearance.LastFolderCanonicalPath;
         try
         {
             var tier = profile.Get().LargestTier;
             var sort = CurrentGallerySort;
-            var selected = _appearance.LastFocusedImageWasSoleSelection
+            var selected = !explicitFolder && _appearance.LastFocusedImageWasSoleSelection
                 ? _appearance.LastFocusedImageId : null;
             // Foreground read slot, independent of the persistent scheduler
             // and of network availability. Re-read only current local catalog
             // records; never trust an old cached pack offset or a recycled ID.
             var data = await _galleryCatalogReader.ReadAsync(token =>
             {
+                if (folderId is long requested)
+                {
+                    if (_imageCatalog.GetPhotoFolderSummary(requested) is not { } folder)
+                        return (StartupViewportData?)null;
+                    var orderedFolder = GalleryFolderOrdering.Order(
+                        repository.GetGalleryProjectionForFolders(tier,new[]{requested},token),
+                        new Dictionary<long,int>{{requested,0}},sort);
+                    return new StartupViewportData(orderedFolder.Take(StartupViewportLimit)
+                        .ToArray(),new[]{folder});
+                }
                 if (references is not null)
                 {
                     if (references.Select(item => item.ImageId).Distinct().Count() != references.Length)
@@ -107,14 +120,15 @@ public partial class MainWindow
                 if (index < 0) return null;
                 return new StartupViewportData(ordered.Skip(index).Take(StartupViewportLimit)
                     .ToArray(), new[] { anchorFolder });
-            }, cancellationToken: _startupIndexCancellation.Token);
-            if (data is null || !CanPresentStartupViewport || data.Rows.Count == 0 ||
-                !data.Rows.Any(row => row.ImageId == anchor) ||
+            }, isCurrent: () => Interlocked.Read(ref _explicitGalleryNavigationVersion) == navigationVersion, cancellationToken: _startupIndexCancellation.Token);
+            if (data is null || !Current() || data.Rows.Count == 0 ||
+                (!explicitFolder && !data.Rows.Any(row => row.ImageId == anchor)) ||
                 BrowseScrollViewer.Parent is not Grid parent) return;
 
             // A short-lived VIEW of existing packed thumbnails, not a second
             // disk cache. The normal gallery remains untouched and invisible
             // until the full projection has restored its actual anchor.
+            RemoveStartupViewport();
             var surface = BrowseSurface.CreateStartupPreview();
             surface.SetThumbnailWidth(_appearance.ThumbnailWidth);
             surface.DeferViewportPageRequests(true);
@@ -141,34 +155,35 @@ public partial class MainWindow
             parent.Children.Add(scroller);
             scroller.UpdateLayout();
             await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Loaded);
-            if (!CanPresentStartupViewport || surface.ActualWidth <= 0 ||
-                scroller.ViewportHeight <= 0 ||
-                surface.GetImageAnchorOffset(anchor, relativeY) is not double target) return;
+            if (!Current() || surface.ActualWidth <= 0 ||
+                scroller.ViewportHeight <= 0) return;
+            double? target = explicitFolder ? 0d : surface.GetImageAnchorOffset(anchor, relativeY);
+            if (target is not double offset) return;
             // A bounded tail may end before the real catalog does. Keep the
             // exact anchor rather than letting ScrollViewer clamp it upward.
-            surface.MinHeight = Math.Max(0, target) + scroller.ViewportHeight;
-            scroller.ScrollToVerticalOffset(Math.Max(0, target));
+            surface.MinHeight = Math.Max(0, offset) + scroller.ViewportHeight;
+            scroller.ScrollToVerticalOffset(Math.Max(0, offset));
             scroller.UpdateLayout();
             await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Render);
-            if (!CanPresentStartupViewport) return;
+            if (!Current()) return;
             surface.SetViewport(scroller.VerticalOffset, Math.Max(1, scroller.ViewportHeight));
             // No full-index wait. The very same page reader decodes local
             // visible packs, and continues painting if the warm is slow.
             var warm = surface.WarmVisibleAsync(_startupIndexCancellation.Token);
             try { await warm.WaitAsync(TimeSpan.FromMilliseconds(350)); }
             catch (TimeoutException) { }
-            if (!CanPresentStartupViewport) return;
+            if (!Current()) return;
             surface.RefreshDecodedRows();
             scroller.Opacity = 1;
             surface.DeferViewportPageRequests(false);
-            LogStartupStage("cached-viewport-preview-ready");
+            LogStartupStage(explicitFolder ? $"clicked-folder-preview-ready: {folderId}" : "cached-viewport-preview-ready");
         }
         catch (OperationCanceledException) { }
         catch (Exception ex) { PCasaDiagnostics.Write("Gallery.StartupViewport", ex); }
         finally
         {
-            if (_startupViewportScroller is not { Opacity: 1 } ||
-                !CanPresentStartupViewport)
+            if (_explicitGalleryNavigationVersion == navigationVersion &&
+                (_startupViewportScroller is not { Opacity: 1 } || !Current()))
                 RemoveStartupViewport();
         }
     }
@@ -182,3 +197,4 @@ public partial class MainWindow
         _startupViewportPages = null;
     }
 }
+

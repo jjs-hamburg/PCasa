@@ -140,21 +140,27 @@ public sealed class BrowseCacheRepository
             command.CommandText = "SELECT EXISTS(SELECT 1 FROM gallery_projection_tiers WHERE tier=$tier);";
             if (Convert.ToInt32(command.ExecuteScalar()) != 0)
             {
-                var originalFolders=new HashSet<long>();
-                command.CommandText="SELECT id FROM photo_folders WHERE is_raw_original=1;";
-                using(var roles=command.ExecuteReader())
-                    while(roles.Read())
+                // One sequential read of the sparse provenance table. The
+                // full gallery is a pure scan of its compact tier, without
+                // a per-image join or folder-role lookup.
+                var derivationFlags = new Dictionary<long,int>();
+                command.CommandText = "SELECT image_id,flags FROM image_derivation_status;";
+                using (var flags = command.ExecuteReader())
+                    while (flags.Read())
                     {
                         CheckCurrent();
-                        originalFolders.Add(roles.GetInt64(0));
+                        derivationFlags.Add(flags.GetInt64(0),flags.GetInt32(1));
                     }
+                var readClock = System.Diagnostics.Stopwatch.StartNew();
                 command.CommandText = folderIds is null
                     ? GalleryProjectionStore.ReadSql : GalleryProjectionStore.ReadFoldersSql;
                 if(folderIds is not null)
                     command.Parameters.AddWithValue("$folders",System.Text.Json.JsonSerializer.Serialize(folderIds));
                 using var reader = command.ExecuteReader();
                 var result = ReadCompactProjectionRows(reader,tier,
-                    Interlocked.Increment(ref _locationSnapshot),CheckCurrent,originalFolders);
+                    Interlocked.Increment(ref _locationSnapshot),CheckCurrent,derivationFlags);
+                if(folderIds is null) PCasaDiagnostics.WriteMessage("Gallery.ProjectionRead",
+                    $"Mode=compact; Tier={tier}; Rows={result.Count}; Derivations={derivationFlags.Count}; ReadMs={readClock.ElapsedMilliseconds}");
                 return result;
             }
         }
@@ -164,6 +170,7 @@ public sealed class BrowseCacheRepository
             return folderIds.Distinct().SelectMany(id=>ReadIndex(tier,imageId:null,
                 includeMissing:true,photoFolderId:id,orderByPath:false,
                 cancellationToken:cancellationToken,isCurrent:isCurrent,deferLocations:true)).ToArray();
+        PCasaDiagnostics.WriteMessage("Gallery.ProjectionRead", $"Mode=source-fallback; Tier={tier}");
         return ReadIndex(tier, imageId: null, includeMissing: true, orderByPath: false,
             cancellationToken: cancellationToken, isCurrent: isCurrent, deferLocations: true);
     }
@@ -344,13 +351,12 @@ public sealed class BrowseCacheRepository
                     (LOWER(i.extension) <> '.psd' OR i.import_error IS NOT NULL)
                      THEN i.thumbnail_path ELSE NULL END,
                 CASE WHEN i.import_error IS NOT NULL THEN 1 ELSE 0 END,
-                COALESCE(d.flags,0) | (pf.is_raw_original << 7)
+                COALESCE(d.flags,0)
             FROM images i
             """ + (!orderByPath && imageId is null && photoFolderId is null
                 // Walk the images table in row-ID order, rather than following
                 // the filename index and jumping between image/EXIF/cache pages.
-                ? " NOT INDEXED CROSS JOIN photo_folders pf ON pf.id = i.photo_folder_id "
-                : " INNER JOIN photo_folders pf ON pf.id = i.photo_folder_id ")
+                ? " NOT INDEXED " : orderByPath ? " INNER JOIN photo_folders pf ON pf.id = i.photo_folder_id " : " ")
                 + (includeMissing ? " LEFT JOIN " : " INNER JOIN ") + """
                  thumbnail_entries te ON te.image_id = i.id
                 AND te.tier = $tier
@@ -394,13 +400,13 @@ public sealed class BrowseCacheRepository
     // four boolean flags in one native SQLite column access. The ordinary
     // exact-index reader below remains the fallback for unconfigured tiers.
     private static IReadOnlyList<BrowseThumbnailIndexEntry> ReadCompactProjectionRows(
-        SqliteDataReader reader,int tier,long locationSnapshot,Action checkCurrent,IReadOnlySet<long> originalFolders)
+        SqliteDataReader reader,int tier,long locationSnapshot,Action checkCurrent,IReadOnlyDictionary<long,int> derivationFlags)
     {
         var result=new List<BrowseThumbnailIndexEntry>();
         while(reader.Read())
         {
             if((result.Count&255)==0)checkCurrent();
-            var flags=reader.GetInt32(5);
+            var flags=reader.GetInt32(5) | derivationFlags.GetValueOrDefault(reader.GetInt64(0));
             var captureDate=!reader.IsDBNull(9);
             var capturePrecision=0;
             long? captureTicks=!reader.IsDBNull(12)?reader.GetInt64(12):
@@ -419,7 +425,7 @@ public sealed class BrowseCacheRepository
                 HasInvalidCaptureDate:captureDate&&captureTicks is null,
                 DeferredLocationSnapshot:packedRevision!=0?packedRevision:locationSnapshot,
                 IsRawDeveloped:(flags&16)!=0, IsPanoramaSource:(flags&32)!=0, IsPanoramaResult:(flags&64)!=0,
-                CaptureDatePrecision:capturePrecision, IsOriginalFolder:originalFolders.Contains(reader.GetInt64(1))));
+                CaptureDatePrecision:capturePrecision));
         }
         checkCurrent();
         return result;
@@ -466,7 +472,7 @@ public sealed class BrowseCacheRepository
                 IsRawDeveloped:(reader.GetInt32(20)&16)!=0,
                 IsPanoramaSource:(reader.GetInt32(20)&32)!=0,
                 IsPanoramaResult:(reader.GetInt32(20)&64)!=0,
-                CaptureDatePrecision:capturePrecision, IsOriginalFolder:(reader.GetInt32(20)&128)!=0));
+                CaptureDatePrecision:capturePrecision));
         }
 
         CheckCurrent();
@@ -719,6 +725,7 @@ public sealed class BrowseCacheWriteSession : IDisposable
         _disposed = true;
     }
 }
+
 
 
 
