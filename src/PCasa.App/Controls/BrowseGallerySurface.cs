@@ -316,6 +316,35 @@ public sealed class BrowseGallerySurface : FrameworkElement
         _filteredCounts=filtered;InvalidateContent();
     }
 
+    // The startup preview uses the same renderer and geometry, but never
+    // becomes the authoritative gallery. It owns no input handlers or disk cache.
+    internal BrowseGallerySurface CreateStartupPreview() => new()
+    {
+        Focusable = false, IsHitTestVisible = false,
+        HorizontalAlignment = HorizontalAlignment.Stretch,
+        VerticalAlignment = VerticalAlignment.Top,
+        _thumbnailWidth = this._thumbnailWidth, _cellGap = this._cellGap, _rowGap = this._rowGap,
+        _showFileNames = this._showFileNames, _boldFileNames = this._boldFileNames,
+        _filenameFontSize = this._filenameFontSize, _showStatusIcons = this._showStatusIcons,
+        _lightTheme = this._lightTheme, _headerBrush = this._headerBrush, _mutedBrush = this._mutedBrush,
+        _showShadows = this._showShadows, _shadowStrength = this._shadowStrength,
+        _galleryBackground = this._galleryBackground,
+        _showDevelopedRaw = this._showDevelopedRaw, _showPanoramaSources = this._showPanoramaSources
+    };
+
+    // Save references to whole visible rows, plus one viewport below them.
+    // No bitmap, thumbnail location, or complete catalog is persisted here.
+    internal IReadOnlyList<BrowseThumbnailIndexEntry> CaptureStartupViewport(int limit)
+    {
+        if (DuplicateMode || EffectiveSingleSectionName is not null ||
+            _filteredCounts || _emptyNavigationFolderId is not null) return [];
+        var ranges = GetIndexRangesForViewport(_viewportTop, 2 * _viewportHeight);
+        var count = ranges.Sum(range => range.Last - range.First + 1);
+        if (count > limit) return [];
+        return ranges.SelectMany(range => Enumerable.Range(range.First,
+            range.Last - range.First + 1).Select(i => _index[i])).ToArray();
+    }
+
     public void SetData(IReadOnlyList<BrowseThumbnailIndexEntry> index,
         IReadOnlyList<PhotoFolderSummary> folders,BrowseThumbnailPageCache pageCache)
         =>SetData(index,folders,pageCache,null);

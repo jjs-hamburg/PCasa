@@ -172,6 +172,7 @@ public partial class MainWindow
         // Publish the already-committed local catalog BEFORE any durable
         // recovery or first-import admission. Loading a view is not P0-P4
         // work; no NAS filesystem probe is required for this projection.
+        _ = PresentStartupViewportAsync();
         await EnsureBrowseCacheAndRefreshAsync(initialProjectionOnly: true);
         if (Dispatcher.HasShutdownStarted || _shutdownStarted) return;
         LogStartupStage("correct-viewport-warmed");
@@ -1228,6 +1229,7 @@ public partial class MainWindow
     {
         if (_startupGalleryPublished || Dispatcher.HasShutdownStarted) return;
         _startupGalleryPublished = true;
+        RemoveStartupViewport();
         BrowseScrollViewer.Opacity = 1;
         BrowseScrollViewer.IsHitTestVisible = true;
         // The correct viewport has been warmed; let WPF draw it before
@@ -2453,6 +2455,7 @@ public partial class MainWindow
         _browseProgressWindow?.Finish();
         _browseProgressWindow = null;
         _browseRefreshRequests.Invalidate();
+        RemoveStartupViewport();
         _startupIndexCancellation.Cancel();
         _startupIndexCancellation.Dispose();
         _startupIndexRead=null;

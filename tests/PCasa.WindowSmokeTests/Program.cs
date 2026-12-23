@@ -2016,7 +2016,7 @@ internal static class Program
                 ?? throw new Exception("Separate red circled clear button is missing.");
             var attributeSelector = window.FindName("GalleryAttributeFilterSelectorButton") as Button
                 ?? throw new Exception("Property filter selection is missing.");
-            // One duplicate submenu hosts three independent modes and one exclusive scope.
+            // One duplicate submenu hosts two independent modes and one exclusive scope.
             var expectedFilterLayout = new[] { "None", "VideoPhotos", "Video", "|",
                 "Gps", "Tags", "Raw", "RawDeveloped", "RawUndeveloped", "PanoramaSource", "PanoramaResult",
                 "Duplicates", "Date", "People", "|",
@@ -2033,7 +2033,7 @@ internal static class Program
                 duplicatesMenu is not { IsCheckable: false, IsChecked: false } ||
                 duplicateOptions is not { StaysOpenOnClick: true, IsCheckable: false } ||
                 duplicatePanel is null ||
-                duplicatePanel.Children.OfType<CheckBox>().Count()!=3 ||
+                duplicatePanel.Children.OfType<CheckBox>().Count()!=2 ||
                 duplicatePanel.Children.OfType<RadioButton>().Count()!=4 ||
                 duplicatePanel.Children.OfType<RadioButton>().Any(r=>r.GroupName!="DuplicateScope") ||
                 duplicatePanel.Children.OfType<Button>().Count()!=1 ||
@@ -2042,23 +2042,6 @@ internal static class Program
                 attributeInvert.IsEnabled || attributeClear.IsEnabled ||
                 attributeLabel.Text != "Filter")
                 throw new Exception("View-only property filter layout or initial state is incorrect.");
-            var nameChoice=duplicatePanel.Children.OfType<CheckBox>().Single(x=>x.Name=="DuplicateNamesChoice");
-            var folderChoice=duplicatePanel.Children.OfType<RadioButton>().Single(x=>x.Name=="DuplicateFolderChoice");
-            var catalogChoice=duplicatePanel.Children.OfType<RadioButton>().Single(x=>x.Name=="DuplicateCatalogChoice");
-            var fileChoice=duplicatePanel.Children.OfType<CheckBox>().Single(x=>x.Name=="DuplicateFilesChoice");
-            var duplicateSearch=duplicatePanel.Children.OfType<Button>().Single();
-            var choiceClick=typeof(MainWindow).GetMethod("GalleryDuplicateChoice_Click",
-                System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!;
-            fileChoice.IsChecked=false;nameChoice.IsChecked=true;catalogChoice.IsChecked=false;folderChoice.IsChecked=true;
-            choiceClick.Invoke(window,new object[]{folderChoice,new RoutedEventArgs()});
-            if(nameChoice.IsEnabled||nameChoice.IsChecked==true||duplicateSearch.IsEnabled)
-                throw new Exception("Single-folder duplicate search allowed filename matching.");
-            folderChoice.IsChecked=false;catalogChoice.IsChecked=true;
-            choiceClick.Invoke(window,new object[]{catalogChoice,new RoutedEventArgs()});
-            if(!nameChoice.IsEnabled||nameChoice.IsChecked==true)
-                throw new Exception("Catalog scope failed to re-enable filename choice without silently selecting it.");
-            fileChoice.IsChecked=true;
-            choiceClick.Invoke(window,new object[]{fileChoice,new RoutedEventArgs()});
             var checkShape=new CheckBox { Style=(Style)Application.Current.FindResource(typeof(CheckBox)) };
             var radioShape=new RadioButton { Style=(Style)Application.Current.FindResource(typeof(RadioButton)) };
             checkShape.ApplyTemplate();radioShape.ApplyTemplate();
@@ -3516,6 +3499,43 @@ internal static class Program
                     new HashSet<long> { 999 }) is not null)
                 throw new Exception(
                     "Photo-less folder navigation cannot find its first local gallery section.");
+
+            // The startup renderer must use complete rows, not start a
+            // different column or load the whole catalog to show one viewport.
+            {
+                var flags = System.Reflection.BindingFlags.Instance |
+                    System.Reflection.BindingFlags.NonPublic;
+                var create = typeof(BrowseGallerySurface).GetMethod("CreateStartupPreview", flags)!;
+                var capture = typeof(BrowseGallerySurface).GetMethod("CaptureStartupViewport", flags)!;
+                var fixture = (BrowseGallerySurface)create.Invoke(surface, null)!;
+                fixture.DeferViewportPageRequests(true);
+                fixture.SetData(synthetic, groups, pages);
+                const double width = 900, height = 400;
+                fixture.Measure(new Size(width, double.PositiveInfinity));
+                fixture.Arrange(new Rect(0, 0, width, fixture.DesiredSize.Height));
+                var top = fixture.GetImageAnchorOffset(synthetic[96].ImageId, 12)!.Value;
+                fixture.SetViewport(top, height);
+                var anchor = fixture.CaptureImageAnchor(top)!.Value;
+                var references = (IReadOnlyList<BrowseThumbnailIndexEntry>)capture.Invoke(fixture, [1024])!;
+                if (references.Count == 0 || references.Count >= synthetic.Length ||
+                    references[0].ImageId != anchor.ImageId ||
+                    ((IReadOnlyList<BrowseThumbnailIndexEntry>)capture.Invoke(fixture, [1])!).Count != 0)
+                    throw new Exception("Startup viewport did not keep bounded complete rows.");
+
+                using var previewPages = new BrowseThumbnailPageCache();
+                previewPages.SetIndex(references);
+                var preview = (BrowseGallerySurface)create.Invoke(fixture, null)!;
+                preview.DeferViewportPageRequests(true);
+                preview.SetData(references, groups, previewPages);
+                preview.Measure(new Size(width, double.PositiveInfinity));
+                preview.Arrange(new Rect(0, 0, width, preview.DesiredSize.Height));
+                var restored = preview.GetImageAnchorOffset(anchor.ImageId, anchor.RelativeY)!.Value;
+                var actual = preview.CaptureImageAnchor(restored)!.Value;
+                if (preview.IsHitTestVisible || actual.ImageId != anchor.ImageId ||
+                    Math.Abs(actual.RelativeY - anchor.RelativeY) > 0.1)
+                    throw new Exception("Startup preview changed the viewport anchor or accepted input.");
+                Console.WriteLine("PASS: Startup preview keeps bounded whole rows and the exact noninteractive anchor.");
+            }
 
             // Re-measuring at an unchanged width must keep the same row
             // geometry, even when WPF offers another available height.

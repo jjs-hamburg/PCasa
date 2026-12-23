@@ -253,6 +253,7 @@ public partial class MainWindow
     private void MarkExplicitGalleryNavigation(long? folderId = null)
     {
         _explicitGalleryNavigationVersion++;
+        RemoveStartupViewport();
         _explicitGalleryFolderTargetId = folderId;
         _explicitGalleryFolderNavigationPending = folderId.HasValue;
         _pendingGalleryAnchor = null;
@@ -449,5 +450,6 @@ public partial class MainWindow
             RestorePendingGalleryAnchor(), DispatcherPriority.Loaded);
     }
 }
+
 
 

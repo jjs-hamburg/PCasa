@@ -291,9 +291,10 @@ public sealed class BrowseCacheRepository
     public BrowseThumbnailIndexEntry? GetIndexEntry(int tier, long imageId)
         => ReadIndex(tier, imageId, includeMissing: false).FirstOrDefault();
 
-    public IReadOnlyList<BrowseThumbnailIndexEntry> GetPresentationEntries(int tier,IReadOnlyCollection<long> ids,CancellationToken token=default)
+    public IReadOnlyList<BrowseThumbnailIndexEntry> GetPresentationEntries(int tier,IReadOnlyCollection<long> ids,CancellationToken token=default,
+        bool orderByPath=true)
         =>ids.Count==0?Array.Empty<BrowseThumbnailIndexEntry>():
-            ReadIndex(tier,null,includeMissing:true,cancellationToken:token,imageIds:ids);
+            ReadIndex(tier,null,includeMissing:true,orderByPath:orderByPath,cancellationToken:token,imageIds:ids);
 
     private IReadOnlyList<BrowseThumbnailIndexEntry> ReadIndex(
         int tier, long? imageId, bool includeMissing,
@@ -718,5 +719,6 @@ public sealed class BrowseCacheWriteSession : IDisposable
         _disposed = true;
     }
 }
+
 
 

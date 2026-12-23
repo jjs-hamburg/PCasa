@@ -70,6 +70,7 @@ public partial class MainWindow
         // Immutable photo identity survives thumbnail-size and folder reflow.
         public long? LastVisibleImageId { get; set; }
         public double LastVisibleImageRelativeY { get; set; }
+        public StartupViewportReference[]? StartupViewport { get; set; }
          public long? LastFocusedImageId { get; set; }
         public bool LastFocusedImageWasSoleSelection { get; set; }
         public string? SelectedTreePath { get; set; }
@@ -892,7 +893,7 @@ public partial class MainWindow
         }
         // Do not overwrite a valid saved anchor with the initial zero
         // position if PCasa is closed before the catalog becomes visible.
-        if (_appearance.RestoreGalleryPosition && _browseIndex.Count > 0 &&
+        if (_startupGalleryPublished && _appearance.RestoreGalleryPosition && _browseIndex.Count > 0 &&
             BrowseSurface.HasVisiblePhotoSections)
         {
             var scrollOffset = BrowseScrollViewer.VerticalOffset;
@@ -912,6 +913,7 @@ public partial class MainWindow
                     _appearance.LastFolderRelativeOffset = Math.Max(0, scrollOffset - folderTop);
                 }
             }
+            SaveStartupViewportReferences();
             _appearance.LastFocusedImageId = _gallerySelection.FocusedId;
             _appearance.LastFocusedImageWasSoleSelection =
                 _gallerySelection.FocusedId is long focused &&
