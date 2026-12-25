@@ -3,6 +3,9 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Windows;
+using System.Windows.Interop;
+using System.Windows.Media.Imaging;
 
 namespace PCasa.App.Services;
 
@@ -12,6 +15,7 @@ namespace PCasa.App.Services;
 internal static class PackagedExternalProgram
 {
     internal const string Prefix = @"shell:AppsFolder\";
+    private const string ParsingPrefix=@"::{4234d49b-0245-4df3-b780-3893943456e1}\";
     private static readonly Regex AppIdPattern=new(@"\A[A-Za-z0-9][A-Za-z0-9.-]{0,49}_[A-Za-z0-9]{13}![A-Za-z0-9][A-Za-z0-9.-]{0,63}\z",
         RegexOptions.CultureInvariant);
     private static readonly byte[] AppsFolderId=new Guid("4234d49b-0245-4df3-b780-3893943456e1").ToByteArray();
@@ -21,8 +25,7 @@ internal static class PackagedExternalProgram
     {
         if(string.IsNullOrEmpty(value))return null;
         if(value.StartsWith(Prefix,StringComparison.OrdinalIgnoreCase))value=value[Prefix.Length..];
-        const string parsing=@"::{4234d49b-0245-4df3-b780-3893943456e1}\";
-        if(value.StartsWith(parsing,StringComparison.OrdinalIgnoreCase))value=value[parsing.Length..];
+        if(value.StartsWith(ParsingPrefix,StringComparison.OrdinalIgnoreCase))value=value[ParsingPrefix.Length..];
         return AppIdPattern.IsMatch(value)?Prefix+value:null;
     }
 
@@ -76,6 +79,65 @@ internal static class PackagedExternalProgram
         }
         return null;
     }
+
+    // Resolve the installed application's Shell icon by stable identity.
+    // The existing icon-cache worker calls this only on a cache miss. Shell
+    // extensions may require STA; do not run them on the viewer dispatcher.
+    internal static BitmapSource CaptureIcon(string target)
+    {
+        var normalized=Normalize(target)??throw new InvalidDataException("Invalid package application identity.");
+        var parsingName=ParsingPrefix+normalized[Prefix.Length..];
+        if(Thread.CurrentThread.GetApartmentState()==ApartmentState.STA)
+            return CaptureShellIcon(parsingName);
+        var completion=new TaskCompletionSource<BitmapSource>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var worker=new Thread(()=>
+        {
+            try{completion.SetResult(CaptureShellIcon(parsingName));}
+            catch(Exception ex){completion.SetException(ex);}
+        }){IsBackground=true};
+        worker.SetApartmentState(ApartmentState.STA);
+        worker.Start();
+        return completion.Task.GetAwaiter().GetResult();
+    }
+
+    private static BitmapSource CaptureShellIcon(string parsingName)
+    {
+        var iid=typeof(IShellItemImageFactory).GUID;
+        Marshal.ThrowExceptionForHR(SHCreateItemFromParsingName(parsingName,IntPtr.Zero,ref iid,out var factory));
+        try
+        {
+            IntPtr bitmap=IntPtr.Zero;
+            try
+            {
+                const uint iconOnly=0x4; // SIIGBF_ICONONLY
+                Marshal.ThrowExceptionForHR(factory.GetImage(new NativeSize{Width=32,Height=32},iconOnly,out bitmap));
+                if(bitmap==IntPtr.Zero)throw new InvalidDataException("Shell returned no application icon.");
+                var image=Imaging.CreateBitmapSourceFromHBitmap(bitmap,IntPtr.Zero,Int32Rect.Empty,
+                    BitmapSizeOptions.FromEmptyOptions());
+                image.Freeze();
+                return image;
+            }
+            finally{if(bitmap!=IntPtr.Zero)DeleteObject(bitmap);}
+        }
+        finally{Marshal.FinalReleaseComObject(factory);}
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeSize { public int Width,Height; }
+
+    [ComImport,Guid("bcc18b79-ba16-442f-80c4-8a59c30c463b"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IShellItemImageFactory
+    {
+        [PreserveSig] int GetImage(NativeSize size,uint flags,out IntPtr bitmap);
+    }
+
+    [DllImport("shell32.dll",CharSet=CharSet.Unicode,ExactSpelling=true)]
+    private static extern int SHCreateItemFromParsingName(string path,IntPtr binding,ref Guid iid,
+        [MarshalAs(UnmanagedType.Interface)] out IShellItemImageFactory factory);
+
+    [DllImport("gdi32.dll",ExactSpelling=true)]
+    [return:MarshalAs(UnmanagedType.Bool)]
+    private static extern bool DeleteObject(IntPtr handle);
 
     // Packaged desktop applications receive their explicitly staged local
     // files as activation arguments. No shell command or link arguments

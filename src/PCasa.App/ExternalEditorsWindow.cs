@@ -622,11 +622,12 @@ public sealed class ExternalEditorsWindow : Window
         {
             var settings=SaveConfiguration();
             SavedSettings = settings;
-            // EXE icon extraction occurs ONLY when editor definitions are
-            // explicitly saved. Viewer/card opening never extracts them.
-            // Unchanged programs need no new icon extraction on save.
+            // Icon extraction occurs only at configuration or startup.
+            // Existing packaged definitions may predate Shell icon support;
+            // EnsureCaptured retries missing icons without re-extracting hits.
             var executables = settings.Programs.Select(p => p.ExecutablePath)
-                .Where(path=>!string.IsNullOrWhiteSpace(path)&&!_originalExecutablePaths.Contains(path))
+                .Where(path=>!string.IsNullOrWhiteSpace(path)&&
+                    (!_originalExecutablePaths.Contains(path)||PackagedExternalProgram.Normalize(path) is not null))
                 .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
             await Task.Run(() =>
             {

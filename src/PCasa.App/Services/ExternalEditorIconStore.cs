@@ -6,7 +6,7 @@ using System.Windows.Media.Imaging;
 namespace PCasa.App.Services;
 
 /// <summary>
-/// Import a configured editor's executable icon ONCE into PCasa's local
+/// Import a configured editor's executable or Shell application icon ONCE into PCasa's local
 /// application data. Opening the image editor reads only the local PNG,
 /// never the executable on disk/NAS or through antivirus scanning.
 /// </summary>
@@ -61,18 +61,34 @@ internal static class ExternalEditorIconStore
 
     public static void Capture(string executable)
     {
-        if(PackagedExternalProgram.Normalize(executable) is not null)return; // packaged apps use the existing fallback icon
+        if(PackagedExternalProgram.Normalize(executable) is { } packaged)
+        {
+            var image=PackagedExternalProgram.CaptureIcon(packaged);
+            SavePng(executable,tmp=>
+            {
+                var png=new PngBitmapEncoder();
+                png.Frames.Add(BitmapFrame.Create(image));
+                using var stream=File.Create(tmp);
+                png.Save(stream);
+            });
+            return;
+        }
         if (!File.Exists(executable))
             throw new FileNotFoundException("Editor executable missing", executable);
         using var icon = System.Drawing.Icon.ExtractAssociatedIcon(executable);
         if (icon is null) return;
         using var bitmap = icon.ToBitmap();
+        SavePng(executable,tmp=>bitmap.Save(tmp,System.Drawing.Imaging.ImageFormat.Png));
+    }
+
+    private static void SavePng(string executable,Action<string> write)
+    {
         Directory.CreateDirectory(CacheDirectory);
         var target = CachePath(executable);
         var tmp = target + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            bitmap.Save(tmp, System.Drawing.Imaging.ImageFormat.Png);
+            write(tmp);
             File.Move(tmp, target, overwrite: true);
         }
         finally { if (File.Exists(tmp)) File.Delete(tmp); }

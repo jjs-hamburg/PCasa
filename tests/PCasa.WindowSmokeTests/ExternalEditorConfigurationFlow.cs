@@ -74,6 +74,7 @@ internal static class ExternalEditorConfigurationFlow
             // shortcut's arguments must not be copied into the program path.
             var droppedExe=Path.Combine(root,"dropped program.exe");
             File.Copy(Environment.ProcessPath!,droppedExe);
+            VerifyExternalEditorIcons(droppedExe);
             var invalidFile=Path.Combine(root,"not a program.txt");
             File.WriteAllText(invalidFile,"not executable");
             string linkPath=Path.Combine(root,"program shortcut.lnk");
@@ -261,6 +262,109 @@ internal static class ExternalEditorConfigurationFlow
             Directory.Delete(root,true);
         }
         Console.WriteLine("PASS: independent program settings, EXE and real Windows shortcut/Shell drops, format checkboxes and Apply.");
+    }
+
+    private static void VerifyExternalEditorIcons(string executable)
+    {
+        const BindingFlags hidden=BindingFlags.Static|BindingFlags.NonPublic;
+        var assembly=typeof(MainWindow).Assembly;
+        var store=assembly.GetType("PCasa.App.Services.ExternalEditorIconStore")!;
+        var package=assembly.GetType("PCasa.App.Services.PackagedExternalProgram")!;
+        var normalize=package.GetMethod("Normalize",hidden)!;
+        var cachePath=store.GetMethod("CachePath",hidden)!;
+        string PathFor(string target)=>(string)cachePath.Invoke(null,[target])!;
+        var capture=store.GetMethod("Capture")!;
+        var ensure=store.GetMethod("EnsureCaptured")!;
+        var load=store.GetMethod("Load")!;
+        const string fixture="Example.Editor_123456789abcd!Editor";
+        if(PathFor(fixture)!=PathFor(@"shell:AppsFolder\"+fixture)||
+            PathFor(fixture)!=PathFor(@"::{4234d49b-0245-4df3-b780-3893943456e1}\"+fixture))
+            throw new Exception("Packaged editor aliases do not share the existing icon cache key.");
+
+        void CheckImage(object? value)
+        {
+            if(value is not System.Windows.Media.Imaging.BitmapSource image||
+                image.PixelWidth<=0||image.PixelHeight<=0||!image.IsFrozen)
+                throw new Exception("Editor icon was not materialized as a frozen bitmap.");
+        }
+        void CheckCache(string target)
+        {
+            var path=PathFor(target);
+            var prior=File.Exists(path)?File.ReadAllBytes(path):null;
+            var priorStamp=File.Exists(path)?File.GetLastWriteTimeUtc(path):default;
+            try
+            {
+                // Capture on the same worker/apartment as real configuration.
+                Task.Run(()=>capture.Invoke(null,[target])).GetAwaiter().GetResult();
+                CheckImage(load.Invoke(null,[target]));
+                var sentinel=new DateTime(2020,1,1,0,0,0,DateTimeKind.Utc);
+                File.SetLastWriteTimeUtc(path,sentinel);
+                Task.Run(()=>ensure.Invoke(null,[target])).GetAwaiter().GetResult();
+                if(File.GetLastWriteTimeUtc(path)!=sentinel)
+                    throw new Exception("Cached editor icon was re-extracted.");
+            }
+            finally
+            {
+                if(prior is null)File.Delete(path);
+                else{File.WriteAllBytes(path,prior);File.SetLastWriteTimeUtc(path,priorStamp);}
+            }
+        }
+        CheckCache(executable);
+
+        // Always exercise the native image-factory ABI on a real Shell item,
+        // even on Server runners without any installed packaged application.
+        var shellImage=package.GetMethod("CaptureShellIcon",hidden)!;
+        CheckImage(shellImage.Invoke(null,[executable]));
+
+        // Discover a real AUMID from the installed AppsFolder, never assume
+        // a particular Store package (e.g. Calculator) is present in CI.
+        string? installed=null;
+        object? shell=null,folder=null,items=null;
+        try
+        {
+            var type=Type.GetTypeFromProgID("Shell.Application",true)!;
+            shell=Activator.CreateInstance(type)!;
+            folder=((dynamic)shell).NameSpace("shell:AppsFolder");
+            if(folder is not null)
+            {
+                items=((dynamic)folder).Items();
+                int count=((dynamic)items).Count;
+                for(int i=0;i<count&&installed is null;i++)
+                {
+                    object? item=((dynamic)items).Item(i);
+                    if(item is null)continue;
+                    try
+                    {
+                        string? id=((dynamic)item).Path as string;
+                        installed=(string?)normalize.Invoke(null,[id]);
+                        if(installed is null)
+                        {
+                            id=((dynamic)item).ExtendedProperty("System.AppUserModel.ID") as string;
+                            installed=(string?)normalize.Invoke(null,[id]);
+                        }
+                    }
+                    catch(COMException){/* Some virtual entries do not expose this property. */}
+                    finally{Marshal.FinalReleaseComObject(item);}
+                }
+            }
+        }
+        catch(COMException ex)
+        {
+            Console.WriteLine("INFO: AppsFolder enumeration unavailable: "+ex.Message);
+        }
+        finally
+        {
+            if(items is not null)Marshal.FinalReleaseComObject(items);
+            if(folder is not null)Marshal.FinalReleaseComObject(folder);
+            if(shell is not null)Marshal.FinalReleaseComObject(shell);
+        }
+        if(installed is not null)
+        {
+            CheckCache(installed);
+            Console.WriteLine("PASS: Real packaged application icon and cache: "+installed);
+        }
+        else Console.WriteLine("INFO: No installed packaged application in AppsFolder; native image factory and stable identity cache keys tested.");
+        Console.WriteLine("PASS: EXE icon capture, native Shell bitmap ownership and cached icon reuse.");
     }
 
     [DllImport("shell32.dll",CharSet=CharSet.Unicode,ExactSpelling=true)]
