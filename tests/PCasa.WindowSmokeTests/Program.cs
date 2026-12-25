@@ -224,7 +224,23 @@ internal static class Program
            !Match([(1,"DSC001.jpg")],[(2,"DSC001.png"),(3,"DSC001-b.jpg")],true,true).SequenceEqual(new (long,long)[]{(1,2)})||
            Match([(1,"DSC001.jpg")],[(2,"DSC001.png"),(3,"DSC001.tif"),(4,"DSC001-b.jpg")],true,true).Length!=0)
             throw new Exception("Capture transfer guessed an ambiguous source or target or failed exact precedence.");
-        Console.WriteLine("PASS: Capture transfer exact matches, independent affixes and conservative one-to-one pairing.");
+        var defaultSource=typeof(MainWindow).GetMethod("CaptureTransferDefaultSource",
+            System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Static)!;
+        PhotoFolderSummary[] folders=[new(1,1,@"S:\Photos", @"S:\Photos","Photos",1),
+            new(2,1,@"S:\Photos\Edited", @"S:\Photos\Edited","Edited",1)];
+        if(!Equals(defaultSource.Invoke(null,[folders,2L]),folders[1].LocalPath)||
+            defaultSource.Invoke(null,[folders,99L]) is not null||
+            defaultSource.Invoke(null,[folders,null]) is not null)
+            throw new Exception("Capture transfer did not use the exact current catalog folder.");
+        var createPicker=typeof(MainWindow).GetMethod("CaptureTransferFolderPicker",
+            System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Static)!;
+        foreach(var folder in folders)
+        {
+            var picker=(Microsoft.Win32.OpenFolderDialog)createPicker.Invoke(null,[folder.LocalPath])!;
+            if(picker.InitialDirectory!=folder.LocalPath)
+                throw new Exception("Capture transfer picker did not start in the supplied source folder.");
+        }
+        Console.WriteLine("PASS: Capture transfer exact matches, independent affixes, conservative pairing and folder defaults.");
     }
 
     private static void VerifyInfoBatchRules()
@@ -4473,6 +4489,28 @@ internal static class Program
                     Child: TextBlock { Text: "i", Foreground: SolidColorBrush white } }||
                 green.Color.G<=green.Color.R||green.Color.G<=green.Color.B||white.Color!=Colors.White)
                 throw new Exception("Regex information icon is not safely inset from the scrollbar.");
+
+            foreach(var name in new[]{"InfoBatchDateInput","InfoBatchTimeInput","InfoBatchNamePattern"})
+            {
+                var field=(TextBox)window.FindName(name)!;
+                var row=(Grid)field.Parent;
+                var clear=row.Children.OfType<Button>().Single();
+                var original=field.Text;
+                var padding=field.Padding;
+                try
+                {
+                    field.Clear();
+                    if(clear.Visibility!=Visibility.Hidden)
+                        throw new Exception("Empty Info input still displays its clear button.");
+                    field.Text="1977";
+                    if(clear.Visibility!=Visibility.Visible)
+                        throw new Exception("Populated Info input lost its clear button.");
+                    clear.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent,clear));
+                    if(field.Text.Length!=0||clear.Visibility!=Visibility.Hidden||field.Padding!=padding)
+                        throw new Exception("Clearing an Info input changed its layout or left the clear button visible.");
+                }
+                finally{field.Text=original;}
+            }
 
             if (window.FindName("InfoCopyGpsButton") is not null)
                 throw new Exception("Image info must not duplicate the map's GPS copy command.");

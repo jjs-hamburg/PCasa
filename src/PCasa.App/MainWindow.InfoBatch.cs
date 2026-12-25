@@ -772,7 +772,8 @@ public partial class MainWindow
             if(help is not null)field.SetBinding(FrameworkElement.ToolTipProperty,UiLanguage.BindingFor(help));
             row.Children.Add(field);
             var clear=new Button{HorizontalAlignment=HorizontalAlignment.Right,VerticalAlignment=VerticalAlignment.Center,
-                Margin=new Thickness(0,0,2,0)};
+                Margin=new Thickness(0,0,2,0),Visibility=field.Text.Length>0?Visibility.Visible:Visibility.Hidden};
+            field.TextChanged+=(_,_)=>clear.Visibility=field.Text.Length>0?Visibility.Visible:Visibility.Hidden;
             clear.SetResourceReference(FrameworkElement.StyleProperty,"PcasaSearchClearButtonStyle");
             clear.SetBinding(FrameworkElement.ToolTipProperty,UiLanguage.BindingFor("Eingabe leeren"));
             clear.Click+=(_,_)=>{field.Clear();field.Focus();};

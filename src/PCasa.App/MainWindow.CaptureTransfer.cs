@@ -87,6 +87,18 @@ public partial class MainWindow
         UpdateCaptureTransferPanel();
     }
 
+    // Resolve only the current catalog folder; never probe the source drive
+    // or select a different directory simply because the network is offline.
+    internal static string? CaptureTransferDefaultSource(IReadOnlyList<PhotoFolderSummary> folders,long? activeFolderId)
+        =>folders.FirstOrDefault(folder=>folder.Id==activeFolderId)?.LocalPath;
+
+    internal static Microsoft.Win32.OpenFolderDialog CaptureTransferFolderPicker(string? start)
+    {
+        var picker=new Microsoft.Win32.OpenFolderDialog();
+        if(!string.IsNullOrWhiteSpace(start))picker.InitialDirectory=start;
+        return picker;
+    }
+
     private async Task OpenCaptureTransferAsync()
     {
         if(_captureTransferBusy||_infoDateAdmissionPending||_peopleWorkspace||
@@ -106,7 +118,19 @@ public partial class MainWindow
             dialog.SetResourceReference(ForegroundProperty,"PcasaTextBrush");
             var panel=new StackPanel{Margin=new Thickness(16)};
             dialog.Content=panel;
-            ComboBox Folder(string label)
+            PhotoFolderSummary? Find(string path)
+            {
+                if(string.IsNullOrWhiteSpace(path))return null;
+                try
+                {
+                    var normalized=FolderExclusionRules.Normalize(path);
+                    return folders.FirstOrDefault(f=>string.Equals(FolderExclusionRules.Normalize(f.LocalPath),
+                        normalized,StringComparison.OrdinalIgnoreCase));
+                }
+                catch(ArgumentException){return null;}
+                catch(NotSupportedException){return null;}
+            }
+            ComboBox Folder(string label,Func<string>? start=null)
             {
                 panel.Children.Add(new TextBlock{Text=UiLanguage.T(label),Margin=new Thickness(0,5,0,3)});
                 var row=new DockPanel{Margin=new Thickness(0,0,0,8)};
@@ -115,13 +139,16 @@ public partial class MainWindow
                 var input=new ComboBox{IsEditable=true,ItemsSource=paths,IsTextSearchEnabled=true};
                 row.Children.Add(input);panel.Children.Add(row);
                 browse.Click+=(_,_)=>{
-                    var picker=new Microsoft.Win32.OpenFolderDialog();
+                    var picker=CaptureTransferFolderPicker(Find(start?.Invoke()??input.Text)?.LocalPath);
                     if(picker.ShowDialog(dialog)==true)input.Text=picker.FolderName;
                 };
                 return input;
             }
             var source=Folder("Quellverzeichnis");
-            var target=Folder("Zielverzeichnis");
+            var selectedId=(SelectedGalleryNavigationTree.SelectedItem as TreeViewItem)?.Tag is FolderTreeTag tag
+                ?tag.PhotoFolderId??_activePhotoFolderId:_activePhotoFolderId;
+            source.Text=CaptureTransferDefaultSource(folders,selectedId)??"";
+            var target=Folder("Zielverzeichnis",()=>source.Text);
             var prefix=new CheckBox{Content=UiLanguage.T("Präfix automatisch erkennen"),IsChecked=true,Margin=new Thickness(0,3,0,3)};
             var suffix=new CheckBox{Content=UiLanguage.T("Suffix automatisch erkennen"),IsChecked=true,Margin=new Thickness(0,3,0,3)};
             panel.Children.Add(prefix);panel.Children.Add(suffix);
@@ -131,20 +158,8 @@ public partial class MainWindow
             buttons.Children.Add(search);buttons.Children.Add(cancel);panel.Children.Add(buttons);
             PhotoFolderSummary? sourceFolder=null,targetFolder=null;
             search.Click+=(_,_)=>{
-                PhotoFolderSummary? Find(string path)
-                {
-                    if(string.IsNullOrWhiteSpace(path))return null;
-                    try
-                    {
-                        var normalized=FolderExclusionRules.Normalize(path);
-                        return folders.FirstOrDefault(f=>string.Equals(FolderExclusionRules.Normalize(f.LocalPath),
-                            normalized,StringComparison.OrdinalIgnoreCase));
-                    }
-                    catch(ArgumentException){return null;}
-                    catch(NotSupportedException){return null;}
-                }
-                sourceFolder=string.IsNullOrWhiteSpace(source.Text)?null:Find(source.Text);
-                targetFolder=string.IsNullOrWhiteSpace(target.Text)?null:Find(target.Text);
+                sourceFolder=Find(source.Text);
+                targetFolder=Find(target.Text);
                 if(sourceFolder is null||targetFolder is null||sourceFolder.Id==targetFolder.Id)
                 {
                     PcasaDialog.Show(dialog,UiLanguage.T("Zwei unterschiedliche katalogisierte Verzeichnisse auswählen."),
