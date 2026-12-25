@@ -160,6 +160,7 @@ public partial class MainWindow
         BrowseSurface.ImageClicked += BrowseSurface_ImageClicked;
         BrowseSurface.DuplicateKeepClicked = ToggleDuplicateKeep;
         BrowseSurface.DuplicateDeleteAllClicked = ToggleDuplicateDeleteAll;
+        BrowseSurface.CaptureTransferClicked=(id,accept)=>_=DecideCaptureTransferAsync(id,accept);
         BrowseSurface.EmptyAreaClicked += BrowseSurface_EmptyAreaClicked;
         BrowseSurface.ImageOpened += BrowseSurface_ImageOpened;
         BrowseSurface.ImageContextRequested += BrowseSurface_ImageContextRequested;

@@ -1742,8 +1742,14 @@
                                 Visibility="Collapsed" Click="ExternalSessionStop_Click"
                                 Style="{StaticResource PcasaActionButtonStyle}"
                                 ToolTip="{loc:Tr Key='Externe Bearbeitung abschließen'}">
-                            <Rectangle Width="10" Height="10" RadiusX="1" RadiusY="1"
-                                       Fill="{DynamicResource PcasaTextBrush}"/>
+                            <Viewbox Width="20" Height="20">
+                                <Grid Width="24" Height="24">
+                                    <Polygon Points="7,1 17,1 23,7 23,17 17,23 7,23 1,17 1,7"
+                                             Fill="#C51B28" Stroke="White" StrokeThickness="1.2"/>
+                                    <TextBlock Text="STOP" FontSize="7" FontWeight="Bold" Foreground="White"
+                                               HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                </Grid>
+                            </Viewbox>
                         </Button>
                         <Button x:Name="CropCancelButton" Grid.Column="1"
                                 Content="{loc:Tr Key='Abbrechen'}"
@@ -1937,6 +1943,14 @@
                          vertical chrome is replaced; virtualization and
                          gallery update/anchor rules stay exactly as before. -->
                     <DockPanel Grid.Row="1">
+                        <Border x:Name="CaptureTransferPanel" DockPanel.Dock="Top" Visibility="Collapsed"
+                                Background="{DynamicResource PcasaPanelBrush}" BorderBrush="{DynamicResource PcasaDividerBrush}" BorderThickness="0,0,0,1" Padding="6,3">
+                            <WrapPanel VerticalAlignment="Center">
+                                <Button x:Name="CaptureTransferAll" Content="{loc:Tr Key='Alle übernehmen'}" Padding="8,3" Margin="0,0,6,0" Click="CaptureTransferAll_Click"/>
+                                <Button x:Name="CaptureTransferClose" Content="{loc:Tr Key='Schließen'}" Padding="8,3" Margin="0,0,8,0" Click="CaptureTransferClose_Click"/>
+                                <TextBlock x:Name="CaptureTransferSummary" VerticalAlignment="Center" Foreground="{DynamicResource PcasaTextBrush}"/>
+                            </WrapPanel>
+                        </Border>
                         <Border x:Name="DuplicateKeepPanel" DockPanel.Dock="Top" Visibility="Collapsed"
                                 Background="{DynamicResource PcasaPanelBrush}"
                                 BorderBrush="{DynamicResource PcasaDividerBrush}" BorderThickness="0,0,0,1" Padding="6,3">

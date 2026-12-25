@@ -108,6 +108,13 @@ internal static class TaskManagerFlow
             try
             {
                 idle.Show();
+                var views=(TabControl)typeof(PCasa.App.TaskManagerWindow).GetField("_views",
+                    System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Instance)!.GetValue(idle)!;
+                if(views.Items.Count!=2||views.Items.Cast<object>().Any(item=>item is not TabItem)||views.SelectedIndex!=0)
+                    throw new Exception("Taskmanager must expose tasks and errors as distinct tabs.");
+                views.SelectedIndex=1;Pump(idle);
+                views.SelectedIndex=0;Pump(idle);
+
                 var statusField = typeof(PCasa.App.TaskManagerWindow)
                     .GetField("_detail",
                         System.Reflection.BindingFlags.NonPublic |

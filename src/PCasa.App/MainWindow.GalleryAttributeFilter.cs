@@ -19,6 +19,7 @@ public partial class MainWindow
         filter == "Duplicates";
 
     private string CurrentAttributeFilter =>
+        CaptureTransferActive ? "CaptureTransfer" :
         !_peopleWorkspace&&_personFilterIds.Count>0 ? "People" :
         DateFilterActive ? "Date" :
         _duplicateSessionActive && IsDuplicateAttribute(_appearance.GalleryAttributeFilter)
@@ -63,6 +64,7 @@ public partial class MainWindow
         GalleryAttributeFilterLabel.Text = UiLanguage.T(filter switch
         {
             "Duplicates" => "Duplikate",
+            "CaptureTransfer" => "Aufnahmedatum übertragen",
             "Date" => "Datum",
             "People" => "Personen",
             "Gps" => inverse ? "Ohne GPS" : "Mit GPS",
@@ -96,7 +98,7 @@ public partial class MainWindow
         GalleryAttributePhotosMenu.IsChecked = filter == "Video" && inverse;
         GalleryAttributeAllMediaMenu.IsChecked = filter == "None";
         GalleryDuplicateMenu.IsEnabled=!_peopleWorkspace;
-        GalleryAttributeFilterInvertButton.IsEnabled = filter != "None" && !IsDuplicateAttribute(filter);
+        GalleryAttributeFilterInvertButton.IsEnabled = filter != "None" && !IsDuplicateAttribute(filter)&&!CaptureTransferActive;
         GalleryAttributeFilterClearButton.IsEnabled = filter != "None";
         // Rotate the 24x24 CANVAS around its own center. Rotating a Path
         // with a second, absolute 12/12 center moved it outside the button.
@@ -180,7 +182,7 @@ public partial class MainWindow
 
     private async void GalleryAttributeFilterInvert_Click(object sender, RoutedEventArgs e)
     {
-        if (CurrentAttributeFilter=="None"||IsDuplicateAttribute(CurrentAttributeFilter)||_manualFaceMutating) return;
+        if (CurrentAttributeFilter=="None"||IsDuplicateAttribute(CurrentAttributeFilter)||CaptureTransferActive||_manualFaceMutating) return;
         if(_manualFaceReviewImages is not null)await CloseManualFaceReviewAsync();
         await ChangeGalleryAttributeFilterAsync(
             CurrentAttributeFilter, !_appearance.GalleryAttributeFilterInverted);
@@ -242,6 +244,11 @@ public partial class MainWindow
     private async Task ChangeGalleryAttributeFilterAsync(string next, bool inverted, bool force = false)
     {
         if (next is not ("None" or "Gps" or "Tags" or "Faces" or "FacesUnknown" or "FacesPending" or "FacesIgnored" or "Raw" or "RawDeveloped" or "RawUndeveloped" or "PanoramaSource" or "PanoramaResult" or "Video" or "ImportError" or "Date" or "People") && !IsDuplicateAttribute(next)) return;
+        if(CaptureTransferActive)
+        {
+            if(_captureTransferBusy)return;
+            ClearCaptureTransfer();force=true;
+        }
         if (!force && !IsDuplicateAttribute(next) && CurrentAttributeFilter == next &&
             _appearance.GalleryAttributeFilterInverted == inverted) return;
 

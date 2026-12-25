@@ -193,7 +193,7 @@ public partial class MainWindow
         CancellationToken cancellationToken,bool preserveFaceAnchor,double? fixedReviewOffset)
     {
         if (_shutdownStarted || Dispatcher.HasShutdownStarted || _browsePageCache is null) return false;
-        if(!foreground && (_foregroundFilterRunning || _filterNavigationPublications>0 ||
+        if(!foreground && (CaptureTransferActive||_foregroundFilterRunning || _filterNavigationPublications>0 ||
             IsDuplicateAttribute(CurrentAttributeFilter)&&!_duplicateResultPublished))
         {
             _backgroundFilterDeferred=true;
@@ -240,13 +240,13 @@ public partial class MainWindow
     private void QueueDeferredFilterProjection()
     {
         if(!_backgroundFilterDeferred || _backgroundFilterQueued || _shutdownStarted ||
-            Dispatcher.HasShutdownStarted || _foregroundFilterRunning ||
+            Dispatcher.HasShutdownStarted || CaptureTransferActive||_foregroundFilterRunning ||
             IsDuplicateAttribute(CurrentAttributeFilter)&&!_duplicateResultPublished)return;
         _backgroundFilterQueued=true;
         _=Dispatcher.BeginInvoke(new Action(async () =>
         {
             _backgroundFilterQueued=false;
-            if(_shutdownStarted||_foregroundFilterRunning||_filterNavigationPublications>0||
+            if(_shutdownStarted||CaptureTransferActive||_foregroundFilterRunning||_filterNavigationPublications>0||
                 IsDuplicateAttribute(CurrentAttributeFilter)&&!_duplicateResultPublished)return;
             _backgroundFilterDeferred=false;
             try
@@ -270,12 +270,14 @@ public partial class MainWindow
             !ReferenceEquals(countOnly.Baseline,_displayedBrowseIndex) ||
             _filterNavigationPublications>0 || _switchingWorkspaceMode ||
             !string.Equals(CurrentGallerySearch,_lastAppliedTagQuery,StringComparison.Ordinal)))return false;
-        if(countOnly is not null && IsDuplicateAttribute(CurrentAttributeFilter))return false;
+        if(countOnly is not null&&(CaptureTransferActive||IsDuplicateAttribute(CurrentAttributeFilter)))return false;
+        if(scan is not null&&CaptureTransferActive)return false;
         if(scan is not null && (_foregroundFilterRunning || _filterNavigationPublications>0))
             return false;
         var filterReader=foreground?_filterCatalogReader:_galleryCatalogReader;
         var version = countOnly?.FilterVersion ?? (scan is null?++_tagSearchVersion:_tagSearchVersion);
         if(countOnly is null)Volatile.Write(ref _observedFaceFilterPeople,_personFilterIds.ToArray());
+        var transferRows=CaptureTransferRows();
         var query = CurrentGallerySearch;
         var manualReview=_manualFaceReviewImages;
         if(manualReview is not null)ClearVirtualFavoriteScope();
@@ -287,7 +289,7 @@ public partial class MainWindow
             ?await filterReader.ReadAsync(t=>new FacePersonFilter(_database).ImagesWithFaces(t,faceAttribute),
                 ()=>version==_tagSearchVersion,cancellationToken):null;
         HashSet<long>? imageIds = null;
-        if (manualReview is null&&query.Length > 0 && !_searchFileNames)
+        if (transferRows is null&&manualReview is null&&query.Length > 0 && !_searchFileNames)
         {
             var exactPersonTag = string.Equals(query,_registryExactTagQuery,StringComparison.Ordinal)
                 ? _registryExactTagQuery : null;
@@ -309,7 +311,7 @@ public partial class MainWindow
         {
             reviewBounds=ManualReviewBounds();
         }
-        else if (_peopleWorkspace || _personFilterIds.Count > 0)
+        else if (transferRows is null&&(_peopleWorkspace || _personFilterIds.Count > 0))
         {
             var people = _personFilterIds.ToArray();
             var reviewTab=_peopleWorkspace?_peopleRegister?.RegistryTab??0:0;
@@ -352,7 +354,7 @@ public partial class MainWindow
         var nowFiltered = query.Length > 0 || _gpsAreaFilterIds is not null;
         var enteringSearch = !wasFiltered && nowFiltered;
         var leavingSearch = wasFiltered && !nowFiltered;
-        bool explicitFilterNavigation=countOnly is null&&manualReview is null&&!_peopleWorkspace&&!_switchingWorkspaceMode&&
+        bool explicitFilterNavigation=transferRows is null&&countOnly is null&&manualReview is null&&!_peopleWorkspace&&!_switchingWorkspaceMode&&
             (scrollToTop||enteringSearch||leavingSearch||!string.Equals(query,_lastAppliedTagQuery,StringComparison.Ordinal));
         var filterNavigation=explicitFilterNavigation?CaptureFilterNavigation():default;
         var selectedNavigationImage=explicitFilterNavigation?SelectedGalleryNavigationImage():null;
@@ -408,7 +410,7 @@ public partial class MainWindow
         {
             cancellationToken.ThrowIfCancellationRequested();
             IReadOnlyList<BrowseThumbnailIndexEntry> scope=indexSnapshot;
-            if(manualReview is null)
+            if(transferRows is null&&manualReview is null)
             {
             if(duplicateActive&&(duplicateScope is "Root" or "Tree" or "Folder"))
             {
@@ -450,10 +452,10 @@ public partial class MainWindow
             if(hiddenGalleryFolders is {Count:>0})
                 scope=scope.Where(image=>!hiddenGalleryFolders.Contains(image.PhotoFolderId)).ToArray();
             }
-            IReadOnlyList<BrowseThumbnailIndexEntry> desired=manualReview is not null?indexSnapshot.Where(image=>manualRemaining!.Contains(image.ImageId)).ToArray():query.Length==0?scope:
+            IReadOnlyList<BrowseThumbnailIndexEntry> desired=transferRows??(manualReview is not null?indexSnapshot.Where(image=>manualRemaining!.Contains(image.ImageId)).ToArray():query.Length==0?scope:
                 searchNames?scope.Where(image=>image.FileName.Contains(query,StringComparison.OrdinalIgnoreCase)).ToArray():
-                scope.Where(image=>imageIds!.Contains(image.ImageId)).ToArray();
-            if(manualReview is null&&query.Length>0&&invertSearch)
+                scope.Where(image=>imageIds!.Contains(image.ImageId)).ToArray());
+            if(transferRows is null&&manualReview is null&&query.Length>0&&invertSearch)
             {
                 var matching=desired.Select(image=>image.ImageId).ToHashSet();
                 desired=scope.Where(image=>!matching.Contains(image.ImageId)).ToArray();
@@ -491,7 +493,7 @@ public partial class MainWindow
             return (desired,changed,sameGeometry);
         }
         (IReadOnlyList<BrowseThumbnailIndexEntry> desired,bool changed,bool sameGeometry) computed;
-        computed=manualReview is not null?ComputeProjection():await Task.Run(ComputeProjection,projectionToken);
+        computed=transferRows is not null||manualReview is not null?ComputeProjection():await Task.Run(ComputeProjection,projectionToken);
         cancellationToken.ThrowIfCancellationRequested();
         if(_faceCorrectionDepth>0||version!=_tagSearchVersion||
             (!foreground&&!ReferenceEquals(publishedIndex,_browseIndex))||
@@ -582,12 +584,12 @@ public partial class MainWindow
         SyncFavoriteToggle();
         UpdateGalleryInformation();
         UpdateEmptyCatalogPanel(manualReview is null&&desired.Count==0);
-        EmptyPanelHeading.Text = duplicateActive?UiLanguage.T("Keine bestätigten Duplikate gefunden"):virtualId.HasValue?UiLanguage.T("Keine Favoriten in diesem Ordner") : query.Length == 0 && !AttributeFilterActive && !DateFilterActive
+        EmptyPanelHeading.Text = transferRows is not null?UiLanguage.T("Keine offenen Bildpaare"):duplicateActive?UiLanguage.T("Keine bestätigten Duplikate gefunden"):virtualId.HasValue?UiLanguage.T("Keine Favoriten in diesem Ordner") : query.Length == 0 && !AttributeFilterActive && !DateFilterActive
             ? UiLanguage.T("Noch keine Bilder im Katalog") :
                 query.Length == 0 ? UiLanguage.T("Keine Bilder mit diesen Eigenschaften gefunden") :
                 _invertFilterResults ? UiLanguage.T("Keine übrigen Bilder gefunden") :
                 _searchFileNames ? UiLanguage.T("Keine passenden Dateinamen gefunden") : UiLanguage.T("Keine passenden Tags gefunden");
-        EmptyPanelDescription.Text = duplicateResult is { Unverified: >0 } incomplete
+        EmptyPanelDescription.Text = transferRows is not null?string.Empty:duplicateResult is { Unverified: >0 } incomplete
             ? UiLanguage.Format("{0:N0} Dateien konnten nicht geprüft werden.",incomplete.Unverified)
             : _personFilterIds.Count > 0 && query.Length == 0
             ? string.Empty
@@ -597,7 +599,7 @@ public partial class MainWindow
                 : UiLanguage.T("Gesucht wird im lokalen Tag-Index. Bei der ersten Nutzung werden Tags noch im Hintergrund erfasst.");
         EmptyPanelDescription.Visibility = EmptyPanelDescription.Text.Length == 0
             ? Visibility.Collapsed : Visibility.Visible;
-        var searchStatus = manualReview is not null?UiLanguage.Format("{0:N0} Bilder",desired.Count):query.Length > 0
+        var searchStatus = transferRows is not null?UiLanguage.Format("{0:N0} Bildpaare",desired.Count/2):manualReview is not null?UiLanguage.Format("{0:N0} Bilder",desired.Count):query.Length > 0
             ? UiLanguage.Format("{0:N0} Bilder {1} {2}: {3}", desired.Count, _invertFilterResults ? UiLanguage.T("ohne") : UiLanguage.T("mit"), _searchFileNames ? UiLanguage.T("Dateiname") : UiLanguage.T("Tags"), query)
             : virtualId.HasValue || _peopleWorkspace || AttributeFilterActive || DateFilterActive ? UiLanguage.Format("{0:N0} Bilder", desired.Count)
             : UiLanguage.Format("{0:N0} Bilder", _lastCatalogImageCount);
@@ -624,7 +626,9 @@ public partial class MainWindow
         _lastAppliedTagQuery = query;
         _lastAppliedGpsAreaFilter = _gpsAreaFilterIds is not null;
         BrowseScrollViewer.UpdateLayout();
-        if (leavingSearch&&!_switchingWorkspaceMode)
+        if(transferRows is not null)
+        { if(scrollToTop)BrowseScrollViewer.ScrollToTop(); }
+        else if (leavingSearch&&!_switchingWorkspaceMode)
         {
             var original=_tagSearchNavigation.End();
             if(!CompletePendingGalleryFolderNavigation()&&

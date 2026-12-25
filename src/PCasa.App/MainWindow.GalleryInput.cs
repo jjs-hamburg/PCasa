@@ -62,6 +62,7 @@ public partial class MainWindow
         // while the thumbnail canvas actually owns the keyboard focus.
         if (!galleryHasFocus && !(ctrl && e.Key == Key.A && treeHasFocus))
             return;
+        if(CaptureTransferActive){e.Handled=true;return;}
         if(_manualFaceReviewImages is not null)
         {
             if(!galleryHasFocus)return;

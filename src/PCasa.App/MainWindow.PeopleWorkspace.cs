@@ -116,6 +116,7 @@ public partial class MainWindow
     private async Task SwitchWorkspaceAsync(bool people)
     {
         if(_switchingWorkspaceMode||_peopleWorkspace==people||_shutdownStarted)return;
+        if(CaptureTransferActive){if(_captureTransferBusy)return;ClearCaptureTransfer();}
         _switchingWorkspaceMode=true;
         BrowseSurface.ResetFileGesture();
         try

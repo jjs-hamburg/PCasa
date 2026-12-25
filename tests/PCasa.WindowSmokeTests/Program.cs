@@ -205,6 +205,28 @@ internal static class Program
         Console.WriteLine("PASS: Full-resolution exact pixels, grouped copies, compact cards, savings, navigation and guarded keep selection.");
     }
 
+    private static void VerifyCaptureTransferRules()
+    {
+        var match=typeof(MainWindow).GetMethod("MatchCaptureTransferNames",
+            System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Static)!;
+        (long Source,long Target)[] Match((long,string)[] source,(long,string)[] target,bool pre,bool suf)
+            =>((long,long)[])match.Invoke(null,new object[]{source,target,pre,suf})!;
+        (long,string)[] originals=[(1,"DSC001.ARW"),(2,"DSC002.jpg"),(3,"DSC003.tif"),(4,"DSC004.jpg")];
+        (long,string)[] outputs=[(11,"edited_DSC001.jpeg"),(12,"DSC002-topaz.png"),(13,"new_DSC003-a.jpg"),(14,"dsc004.PNG")];
+        if(!Match(originals,outputs,true,true).SequenceEqual(new (long,long)[]{(1,11),(2,12),(3,13),(4,14)})||
+            !Match(originals,outputs,true,false).SequenceEqual(new (long,long)[]{(1,11),(4,14)})||
+            !Match(originals,outputs,false,true).SequenceEqual(new (long,long)[]{(2,12),(4,14)})||
+            !Match(originals,outputs,false,false).SequenceEqual(new (long,long)[]{(4,14)}))
+            throw new Exception("Capture transfer ignored independent prefix/suffix options or extension-independent matching.");
+        if(Match([(1,"DSC001.jpg"),(2,"DSC001.arw")],[(3,"processed_DSC001.jpg")],true,true).Length!=0||
+           Match([(1,"DSC001.jpg")],[(2,"DSC001-a.jpg"),(3,"DSC001-b.jpg")],true,true).Length!=0||
+           Match([(1,"DSC001.jpg"),(2,"DSC00.jpg")],[(3,"xDSC001y.jpg")],true,true).Length!=0||
+           !Match([(1,"DSC001.jpg")],[(2,"DSC001.png"),(3,"DSC001-b.jpg")],true,true).SequenceEqual(new (long,long)[]{(1,2)})||
+           Match([(1,"DSC001.jpg")],[(2,"DSC001.png"),(3,"DSC001.tif"),(4,"DSC001-b.jpg")],true,true).Length!=0)
+            throw new Exception("Capture transfer guessed an ambiguous source or target or failed exact precedence.");
+        Console.WriteLine("PASS: Capture transfer exact matches, independent affixes and conservative one-to-one pairing.");
+    }
+
     private static void VerifyInfoBatchRules()
     {
         var transform=typeof(MainWindow).GetMethod("TransformInfoDate",
@@ -405,6 +427,7 @@ internal static class Program
             PsdCompositeSmokeFlow.Run();
             LocalizationFlow.Run();
             VerifyInfoBatchRules();
+            VerifyCaptureTransferRules();
             VerifyDuplicateRules();
             CardDavSettingsFlow.Run();
             var canDeletePermanently = typeof(PCasa.App.MainWindow).GetMethod(

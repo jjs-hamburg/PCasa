@@ -36,6 +36,8 @@ public sealed class BrowseGallerySurface : FrameworkElement
     private IReadOnlySet<long> _duplicateDelete = new HashSet<long>();
     internal Action<long>? DuplicateKeepClicked { get; set; }
     internal Action<long>? DuplicateDeleteAllClicked { get; set; }
+    private bool CaptureTransferMode=>DuplicateMode&&_index[0].CaptureTransferCaption is not null;
+    internal Action<long,bool>? CaptureTransferClicked { get; set; }
     internal void SetDuplicateKeepMarks(IReadOnlySet<long> kept, IReadOnlySet<long> delete)
     {
         _duplicateKept = kept;
@@ -1003,6 +1005,16 @@ public sealed class BrowseGallerySurface : FrameworkElement
         EnsureLayout();
         _pendingSimpleClickImageId = null;
 
+        if(CaptureTransferMode)
+        {
+            ResetFileGesture();Focus();
+            var point=e.GetPosition(this);
+            var card=FindSectionAt(point.Y)?.Cards?.FirstOrDefault(c=>c.DeleteAll.Contains(point));
+            if(card is not null&&e.ClickCount==1)
+                CaptureTransferClicked?.Invoke(_index[card.Start].DuplicateGroupId,
+                    point.X>=card.DeleteAll.X+card.DeleteAll.Width/2);
+            e.Handled=true;return;
+        }
         if(DuplicateMode&&TryDuplicateDeleteAllHit(e.GetPosition(this),out var groupId))
         {
             ResetFileGesture();Focus();
@@ -1161,6 +1173,7 @@ public sealed class BrowseGallerySurface : FrameworkElement
         EnsureLayout();
         _rightDragStartingPoint = null;
         _rightDragStartingImageId = null;
+        if(CaptureTransferMode){e.Handled=true;return;}
         var imageIndex = HitTestImageIndex(e.GetPosition(this));
         if (imageIndex is not int index || index < 0 || index >= _index.Count)
             return;
@@ -1841,6 +1854,7 @@ public sealed class BrowseGallerySurface : FrameworkElement
     private FormattedText DuplicateName(int index,double width,double dpi)
     {
         var entry=_index[index];
+        if(CaptureTransferMode)return DuplicateText(entry.CaptureTransferCaption!,width,dpi,_headerBrush,PcasaTypography.SemiBold);
         return DuplicateText($"{entry.FileName} · {entry.FileSize/1048576d:N2} MB",width,dpi,_headerBrush,PcasaTypography.SemiBold);
     }
     private FormattedText DuplicatePath(int index,double width,double dpi)
@@ -1851,7 +1865,7 @@ public sealed class BrowseGallerySurface : FrameworkElement
     {
         const double padding=10,gap=12,checkboxSpace=20,header=30;
         var available=Math.Max(1,_layoutWidth-2*HorizontalMargin);
-        var minimum=Math.Max(420,_thumbnailWidth+285);
+        var minimum=CaptureTransferMode?Math.Max(360,2*_thumbnailWidth+2*padding+gap):Math.Max(420,_thumbnailWidth+285);
         var columns=Math.Max(1,(int)((available+gap)/(minimum+gap)));
         var width=(available-gap*(columns-1))/columns;
         var dpi=VisualTreeHelper.GetDpi(this).PixelsPerDip;
@@ -1867,8 +1881,8 @@ public sealed class BrowseGallerySurface : FrameworkElement
                 while(end<_index.Count&&_index[end].DuplicateGroupId==_index[start].DuplicateGroupId)end++;
                 var count=end-start;
                 bool separate=_index[start].DuplicateShowVersions;
-                if(separate&&col>0)break;
-                var cardWidth=separate?available:width;
+                if(separate&&!CaptureTransferMode&&col>0)break;
+                var cardWidth=separate&&!CaptureTransferMode?available:width;
                 var left=HorizontalMargin+col*(width+gap);
                 var action=new Rect(left+padding,y+padding,Math.Max(1,cardWidth-2*padding),header-5);
                 var contentTop=y+padding+header;
@@ -1884,7 +1898,7 @@ public sealed class BrowseGallerySurface : FrameworkElement
                 {
                     versions=new Rect[count];
                     var inside=Math.Max(1,cardWidth-2*padding);
-                    var cellColumns=Math.Max(1,(int)((inside+gap)/(Math.Max(180,_thumbnailWidth)+gap)));
+                    var cellColumns=CaptureTransferMode?2:Math.Max(1,(int)((inside+gap)/(Math.Max(180,_thumbnailWidth)+gap)));
                     var cellWidth=Math.Max(1,(inside-gap*(cellColumns-1))/cellColumns);
                     double cellY=contentTop;
                     for(int i=0;i<count;)
@@ -1914,10 +1928,10 @@ public sealed class BrowseGallerySurface : FrameworkElement
                 cards.Add(new DuplicateCard(start,count,new Rect(left,y,cardWidth,height),
                     preview,listLeft,listWidth,offsets,action,versions));
                 rowHeight=Math.Max(rowHeight,height);start=end;
-                if(separate)break;
+                if(separate&&!CaptureTransferMode)break;
             }
             var folderId=_index[rowStart].PhotoFolderId;
-            var folder=new PhotoFolderSummary(folderId,0,"","",UiLanguage.T("Duplikate"),start-rowStart);
+            var folder=new PhotoFolderSummary(folderId,0,"","",UiLanguage.T(CaptureTransferMode?"Aufnahmedatum übertragen":"Duplikate"),start-rowStart);
             var bottom=y+rowHeight+gap;
             _sections.Add(new SectionLayout(folder,rowStart,start-rowStart,start-rowStart,1,width,y,y,bottom,
                 new[]{0d,rowHeight},new[]{rowHeight},cards));
@@ -1939,6 +1953,12 @@ public sealed class BrowseGallerySurface : FrameworkElement
     private void DrawDuplicateVersionText(DrawingContext dc,int index,double x,double y,double width,double dpi)
     {
         const double checkboxSpace=20;
+        if(CaptureTransferMode)
+        {
+            var caption=DuplicateName(index,width,dpi);dc.DrawText(caption,new Point(x,y));
+            dc.DrawText(DuplicatePath(index,width,dpi),new Point(x,y+caption.Height+2));
+            return;
+        }
         bool selected=_duplicateKept.Contains(_index[index].ImageId);
         bool deleting=_duplicateDelete.Contains(_index[index].ImageId);
         var box=new Rect(x,y+2,14,14);
@@ -1970,11 +1990,26 @@ public sealed class BrowseGallerySurface : FrameworkElement
             if(card.Bounds.Bottom<top||card.Bounds.Top>bottom)continue;
             if(_showShadows)DrawThumbnailShadow(dc,card.Bounds,_shadowStrength,9);
             dc.DrawRoundedRectangle(bg,null,card.Bounds,9,9);
+            if(CaptureTransferMode)
+            {
+                var half=card.DeleteAll.Width/2;
+                for(int i=0;i<2;i++)
+                {
+                    var action=new Rect(card.DeleteAll.X+i*half,card.DeleteAll.Y,half,card.DeleteAll.Height);
+                    dc.DrawRoundedRectangle(i==1?Brushes.SeaGreen:null,new Pen(_mutedBrush,1),action,3,3);
+                    dc.DrawText(DuplicateText(i==0?UiLanguage.T("Verwerfen"):UiLanguage.T("Übernehmen"),
+                        Math.Max(1,half-12),dpi,i==1?Brushes.White:_headerBrush,RegularFilenameTypeface),
+                        new Point(action.X+6,action.Y+4));
+                }
+            }
+            else
+            {
             bool all=Enumerable.Range(card.Start,card.Count).All(i=>_duplicateDelete.Contains(_index[i].ImageId));
             dc.DrawRoundedRectangle(all?Brushes.IndianRed:null,new Pen(_mutedBrush,1),card.DeleteAll,3,3);
             dc.DrawText(DuplicateText(UiLanguage.T(all?"Alle Versionen abwählen":"Alle Versionen löschen"),
                 Math.Max(1,card.DeleteAll.Width-12),dpi,all?Brushes.White:_headerBrush,RegularFilenameTypeface),
                 new Point(card.DeleteAll.X+6,card.DeleteAll.Y+4));
+            }
             if(card.Versions is { } versions)
             {
                 for(int i=0;i<versions.Length;i++)

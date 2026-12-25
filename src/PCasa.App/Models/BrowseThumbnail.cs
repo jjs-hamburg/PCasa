@@ -67,7 +67,7 @@ public sealed record BrowseThumbnailIndexEntry(
     bool IsPanoramaResult = false,
     long DuplicateGroupId = 0,
     string? DuplicateDetail = null,
-    int CaptureDatePrecision = 0, bool DuplicateShowVersions = false);
+    int CaptureDatePrecision = 0, bool DuplicateShowVersions = false, string? CaptureTransferCaption = null);
 
 public sealed record BrowseCacheCandidate(
     long ImageId,

@@ -42,9 +42,11 @@ public sealed class TaskManagerWindow : Window
     private readonly ObservableCollection<TaskRow> _visible = new();
     private readonly DispatcherTimer _refreshTimer;
     private readonly CheckBox _running = new(), _waiting = new(), _completed = new();
-    private readonly Button _errorView = new(), _writeErrors = new();
+    private readonly TabControl _views = new();
+    private readonly TabItem _errorView = new();
+    private readonly Button _writeErrors = new();
     private readonly Action? _showWriteErrors;
-    private bool _showErrors;
+    private bool _showErrors => _views.SelectedIndex==1;
     private readonly Button _up = new(), _down = new(),
         _startNow = new(), _pauseResume = new(), _delete = new();
     private readonly TextBlock _detail = new();
@@ -151,18 +153,21 @@ public sealed class TaskManagerWindow : Window
         ConfigureFilter(_running, "Läuft", true, filters);
         ConfigureFilter(_waiting, "Wartet", true, filters);
         ConfigureFilter(_completed, "Abgeschlossen", false, filters);
-        Button(_errorView, "Fehler", () =>
-        {
-            _showErrors = !_showErrors;
-            ApplyFilters();
-            RequestRefresh();
-        }, filters);
-        _errorView.Content = UiLanguage.T("Fehler") + " (0)";
+        _views.SetResourceReference(StyleProperty,"PcasaSectionTabsStyle");
+        var normalView=new TabItem{Header=UiLanguage.T("Taskmanager")};
+        normalView.SetResourceReference(StyleProperty,"PcasaSectionTabItemStyle");
+        _errorView.SetResourceReference(StyleProperty,"PcasaSectionTabItemStyle");
+        _views.Items.Add(normalView);
+        _errorView.Header=UiLanguage.T("Fehler")+" (0)";
+        _views.Items.Add(_errorView);
+        _views.Height=38;_views.SelectedIndex=0;
         Button(_writeErrors, "Schreibfehler", () => _showWriteErrors?.Invoke(), filters);
         _writeErrors.Visibility = Visibility.Collapsed;
         var filterFrame = Frame(filters);
-        Grid.SetRow(filterFrame, 1);
-        outer.Children.Add(filterFrame);
+        var selector=new StackPanel();
+        selector.Children.Add(_views);selector.Children.Add(filterFrame);
+        Grid.SetRow(selector, 1);
+        outer.Children.Add(selector);
 
         _list.AutoGenerateColumns = false;
         _list.IsReadOnly = true;
@@ -268,6 +273,11 @@ public sealed class TaskManagerWindow : Window
         {
             _refreshTimer.Stop();
             _scheduler.TaskViewChanged -= SchedulerTaskViewChanged;
+        };
+        _views.SelectionChanged+=(_,e)=>
+        {
+            if(!ReferenceEquals(e.Source,_views))return;
+            ApplyFilters();RequestRefresh();
         };
         UpdateActions();
     }
@@ -586,8 +596,7 @@ public sealed class TaskManagerWindow : Window
         // errors never enter the ordinary work list or its ordering commands.
         var errorCount = _all.Where(row => row.Status == "Fehler")
             .Sum(row => _failedRows.TryGetValue(row.Key, out var files) ? files.Count : 1);
-        _errorView.Content = _showErrors ? UiLanguage.T("Taskmanager") :
-            UiLanguage.T("Fehler") + $" ({errorCount:N0})";
+        _errorView.Header = UiLanguage.T("Fehler") + $" ({errorCount:N0})";
         _running.IsEnabled = _waiting.IsEnabled = _completed.IsEnabled = !_showErrors;
         _writeErrors.Visibility = _showErrors && _showWriteErrors is not null &&
             _failedRows.Count > 0 ? Visibility.Visible : Visibility.Collapsed;

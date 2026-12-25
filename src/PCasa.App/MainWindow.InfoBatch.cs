@@ -545,13 +545,14 @@ public partial class MainWindow
     private async Task RefreshInfoBatchSidebarAsync()
     {
         if(_shutdownStarted||_sidebarMode!="Info")return;
+        if(_bindInfoBatchView is null)CreateInfoBatchSidebar();
         if(_selectedImageIds.Count==0)
         {
             ClearInfoBatchSidebar();
+            InfoBatchSidebarHost.Visibility=Visibility.Visible;
             SidePanelText.Text=UiLanguage.T("Ein Bild auswählen.");
             return;
         }
-        if(_bindInfoBatchView is null)CreateInfoBatchSidebar();
         bool changed=!InfoSelectionMatches(_infoSidebarIds);
         if(changed)
         {
@@ -727,7 +728,8 @@ public partial class MainWindow
                     ElementStyle=wrap,Width=new DataGridLength(width,DataGridLengthUnitType.Star)});
             parent.Children.Add(table);return table;
         }
-        var dates=Tab("Datum");
+        var dateTab=Tab("Datum");
+        var dates=new StackPanel();dateTab.Children.Add(dates);
         var mode=Choices(dates,"Datum/Uhrzeit setzen","Datum/Uhrzeit verschieben","Datum aus Dateinamen","EXIF-Datumsfelder einzeln setzen");
         Register(mode,"InfoBatchDateMode");
         var checks=new StackPanel();dates.Children.Add(checks);Register(checks,"InfoBatchDateSources");
@@ -798,6 +800,8 @@ public partial class MainWindow
         videoFromName.Visibility=Visibility.Collapsed;
         var dateTable=Preview(dates);var dateStatus=Line(dates,"");
         var dateApply=ButtonFor("Datum übernehmen",dates);Register(dateApply,"InfoBatchDateApply");
+        var transfer=ButtonFor("Aufnahmedatum übertragen",dateTab);
+        transfer.Click+=async (_,_)=>await OpenCaptureTransferAsync();
         var rename=Tab("Dateinamen");
         var pattern=Clearable(rename,"Namensmuster","{Originalname}");Register(pattern,"InfoBatchNamePattern");
         var tokens=new WrapPanel();rename.Children.Add(tokens);
@@ -1104,7 +1108,10 @@ public partial class MainWindow
 
         void RefreshActions()
         {
-            root.IsEnabled=rows.Length>0&&!_infoSidebarBusy;
+            bool enabled=rows.Length>0&&!_infoSidebarBusy;
+            dates.IsEnabled=enabled;
+            rename.IsEnabled=enabled;footer.IsEnabled=enabled;
+            transfer.IsEnabled=!_infoSidebarBusy;
             paste.IsEnabled=ready;
             for(int i=0;i<sources.Count;i++)
             {
