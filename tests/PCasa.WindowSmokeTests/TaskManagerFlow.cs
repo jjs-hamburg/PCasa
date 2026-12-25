@@ -589,9 +589,10 @@ internal static class TaskManagerFlow
                 throw new Exception("Queued manual scan lost the directory in its recipe.");
             if(grid.Items.Cast<object>().Any(item=>TaskKey(item)=="taskmanager:failed-original"))
                 throw new Exception("Parked failure leaked into ordinary work view.");
-            var errorView=Descendants<Button>(manager).Single(button=>
-                Equals(button.Content,"Fehler (1)"));
-            errorView.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent,errorView));
+            var taskViews=Descendants<TabControl>(manager).Single();
+            var errorView=taskViews.Items.OfType<TabItem>().Single(tab=>
+                Equals(tab.Header,"Fehler (1)"));
+            taskViews.SelectedItem=errorView;
             Until(manager, () => grid.Items.Cast<object>().Any(item =>
                     item.GetType().GetProperty("Key")?.GetValue(item)?.ToString()
                     == "taskmanager:failed-original"),
@@ -634,11 +635,12 @@ internal static class TaskManagerFlow
                     SchedulerPriority.ManualAction,SchedulerWorkKind.Catalog);
                 journal.Defer(failedCopyKey,0,"Copy destination collision",manualOnly:true);
                 scheduler.NotifyTaskViewChanged();
-                var copyErrorButton=Descendants<Button>(copyManager).Single(button=>
-                    button.Content is string title&&title.StartsWith("Fehler (",StringComparison.Ordinal));
-                Until(copyManager,()=>!Equals(copyErrorButton.Content,"Fehler (0)"),
+                var copyViews=Descendants<TabControl>(copyManager).Single();
+                var copyErrorTab=copyViews.Items.OfType<TabItem>().Single(tab=>
+                    tab.Header is string title&&title.StartsWith("Fehler (",StringComparison.Ordinal));
+                Until(copyManager,()=>!Equals(copyErrorTab.Header,"Fehler (0)"),
                     "Newly parked copy did not refresh the error count.");
-                copyErrorButton.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent,copyErrorButton));
+                copyViews.SelectedItem=copyErrorTab;
                 Until(copyManager,()=>copyGrid.Items.Cast<object>().Any(row=>TaskKey(row)==failedCopyKey),
                     "Newly parked folder copy is missing in the actual error view.");
                 var copyRow=copyGrid.Items.Cast<object>().Single(row=>TaskKey(row)==failedCopyKey);
