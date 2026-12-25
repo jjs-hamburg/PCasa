@@ -232,16 +232,9 @@ internal static class ExternalProgramShellDrop
                     return null;
                 try
                 {
-                    var key = new PropertyKey { Format = new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"), Id = 5 };
-                    var hr = store.GetValue(ref key,out var value);
-                    try
-                    {
-                        if(hr>=0&&value.Type==31&&PackagedExternalProgram.Normalize(Marshal.PtrToStringUni(value.Pointer)) is { } app)
-                            return app;
-                    }
-                    finally { PropVariantClear(ref value); }
-                    key=new PropertyKey{Format=new Guid("B9B4B3FC-2B51-4A42-B5D8-324146AFCF25"),Id=2};
-                    hr=store.GetValue(ref key,out value);
+                    if(ReadShortcutAppIdentity(store) is { } app)return app;
+                    var key=new PropertyKey{Format=new Guid("B9B4B3FC-2B51-4A42-B5D8-324146AFCF25"),Id=2};
+                    var hr=store.GetValue(ref key,out var value);
                     try { if(hr>=0&&value.Type==31&&Marshal.PtrToStringUni(value.Pointer) is { } target)return PackagedExternalProgram.Normalize(target)??target; }
                     finally { PropVariantClear(ref value); }
                     return null;
@@ -252,6 +245,8 @@ internal static class ExternalProgramShellDrop
         }
         finally { pin.Free(); }
     }
+
+    internal static Guid PropertyStoreInterface=>typeof(IPropertyStore).GUID;
 
     internal static string? ReadShortcutAppIdentity(object link)
     {

@@ -86,13 +86,12 @@ internal static class PackagedExternalProgram
     internal static BitmapSource CaptureIcon(string target)
     {
         var normalized=Normalize(target)??throw new InvalidDataException("Invalid package application identity.");
-        var parsingName=ParsingPrefix+normalized[Prefix.Length..];
         if(Thread.CurrentThread.GetApartmentState()==ApartmentState.STA)
-            return CaptureShellIcon(parsingName);
+            return CaptureAppsFolderIcon(normalized);
         var completion=new TaskCompletionSource<BitmapSource>(TaskCreationOptions.RunContinuationsAsynchronously);
         var worker=new Thread(()=>
         {
-            try{completion.SetResult(CaptureShellIcon(parsingName));}
+            try{completion.SetResult(CaptureAppsFolderIcon(normalized));}
             catch(Exception ex){completion.SetException(ex);}
         }){IsBackground=true};
         worker.SetApartmentState(ApartmentState.STA);
@@ -100,27 +99,105 @@ internal static class PackagedExternalProgram
         return completion.Task.GetAwaiter().GetResult();
     }
 
+    // AppsFolder is a virtual namespace, not a filesystem path. AUMIDs
+    // are identities, not guaranteed child parsing names. Enumerate actual
+    // Shell items, match the exact ID, and query that item's image factory.
+    private static BitmapSource CaptureAppsFolderIcon(string target)
+    {
+        var folderId=new Guid("1e87508d-89c2-42f0-8a7e-645a0f50ca58"); // FOLDERID_AppsFolder
+        var itemIid=typeof(IShellItem).GUID;
+        Marshal.ThrowExceptionForHR(SHGetKnownFolderItem(ref folderId,0,IntPtr.Zero,ref itemIid,out var folder));
+        try
+        {
+            var handler=new Guid("94f60519-2850-4924-aa5a-d15e84868039"); // BHID_EnumItems
+            var enumIid=typeof(IEnumShellItems).GUID;
+            Marshal.ThrowExceptionForHR(folder.BindToHandler(IntPtr.Zero,ref handler,ref enumIid,out var enumerator));
+            try
+            {
+                var entries=(IEnumShellItems)enumerator;
+                while(true)
+                {
+                    int hr=entries.Next(1,out var item,out uint fetched);
+                    Marshal.ThrowExceptionForHR(hr);
+                    if(fetched==0)break;
+                    try
+                    {
+                        if(string.Equals(ShellItemIdentity(item),target,StringComparison.OrdinalIgnoreCase))
+                            return CaptureFactoryIcon((IShellItemImageFactory)item);
+                    }
+                    finally{Marshal.ReleaseComObject(item);}
+                }
+            }
+            finally{Marshal.ReleaseComObject(enumerator);}
+        }
+        finally{Marshal.ReleaseComObject(folder);}
+        throw new FileNotFoundException("No installed Shell application with the configured identity.",target);
+    }
+
+    private static string? ShellItemIdentity(IShellItem item)
+    {
+        // Prefer the typed AppUserModel.ID property, sharing the existing
+        // shortcut property reader. Some items expose the same identifier
+        // as their parent-relative parsing name instead.
+        var handler=new Guid("0384e1a4-1523-439c-a4c8-ab911052f586"); // BHID_PropertyStore
+        var iid=ExternalProgramShellDrop.PropertyStoreInterface;
+        int hr=item.BindToHandler(IntPtr.Zero,ref handler,ref iid,out var store);
+        if(hr>=0&&store is not null)
+        {
+            try
+            {
+                if(ExternalProgramShellDrop.ReadShortcutAppIdentity(store) is { } identity)return identity;
+            }
+            finally{Marshal.ReleaseComObject(store);}
+        }
+        const uint parentRelativeParsing=0x80018001;
+        hr=item.GetDisplayName(parentRelativeParsing,out var name);
+        try{return hr>=0?Normalize(Marshal.PtrToStringUni(name)):null;}
+        finally{if(name!=IntPtr.Zero)Marshal.FreeCoTaskMem(name);}
+    }
+
     private static BitmapSource CaptureShellIcon(string parsingName)
     {
         var iid=typeof(IShellItemImageFactory).GUID;
         Marshal.ThrowExceptionForHR(SHCreateItemFromParsingName(parsingName,IntPtr.Zero,ref iid,out var factory));
+        try{return CaptureFactoryIcon(factory);}
+        finally{Marshal.ReleaseComObject(factory);}
+    }
+
+    private static BitmapSource CaptureFactoryIcon(IShellItemImageFactory factory)
+    {
+        IntPtr bitmap=IntPtr.Zero;
         try
         {
-            IntPtr bitmap=IntPtr.Zero;
-            try
-            {
-                const uint iconOnly=0x4; // SIIGBF_ICONONLY
-                Marshal.ThrowExceptionForHR(factory.GetImage(new NativeSize{Width=32,Height=32},iconOnly,out bitmap));
-                if(bitmap==IntPtr.Zero)throw new InvalidDataException("Shell returned no application icon.");
-                var image=Imaging.CreateBitmapSourceFromHBitmap(bitmap,IntPtr.Zero,Int32Rect.Empty,
-                    BitmapSizeOptions.FromEmptyOptions());
-                image.Freeze();
-                return image;
-            }
-            finally{if(bitmap!=IntPtr.Zero)DeleteObject(bitmap);}
+            const uint iconOnly=0x4; // SIIGBF_ICONONLY
+            Marshal.ThrowExceptionForHR(factory.GetImage(new NativeSize{Width=32,Height=32},iconOnly,out bitmap));
+            if(bitmap==IntPtr.Zero)throw new InvalidDataException("Shell returned no application icon.");
+            var image=Imaging.CreateBitmapSourceFromHBitmap(bitmap,IntPtr.Zero,Int32Rect.Empty,
+                BitmapSizeOptions.FromEmptyOptions());
+            image.Freeze();
+            return image;
         }
-        finally{Marshal.FinalReleaseComObject(factory);}
+        finally{if(bitmap!=IntPtr.Zero)DeleteObject(bitmap);}
     }
+
+    [ComImport,Guid("43826d1e-e718-42ee-bc55-a1e261c37bfe"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IShellItem
+    {
+        [PreserveSig] int BindToHandler(IntPtr binding,ref Guid handler,ref Guid iid,
+            [MarshalAs(UnmanagedType.Interface)] out object value);
+        [PreserveSig] int GetParent([MarshalAs(UnmanagedType.Interface)] out IShellItem parent);
+        [PreserveSig] int GetDisplayName(uint kind,out IntPtr name);
+    }
+
+    [ComImport,Guid("70629033-e363-4a28-a567-0db78006e6d7"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IEnumShellItems
+    {
+        [PreserveSig] int Next(uint count,[MarshalAs(UnmanagedType.Interface)] out IShellItem item,out uint fetched);
+    }
+
+    [DllImport("shell32.dll",ExactSpelling=true)]
+    private static extern int SHGetKnownFolderItem(ref Guid folderId,uint flags,IntPtr token,ref Guid iid,
+        [MarshalAs(UnmanagedType.Interface)] out IShellItem folder);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct NativeSize { public int Width,Height; }

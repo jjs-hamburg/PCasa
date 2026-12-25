@@ -360,6 +360,7 @@ internal static class ExternalEditorConfigurationFlow
         }
         if(installed is not null)
         {
+            Console.WriteLine("Testing installed packaged application icon: "+installed);
             CheckCache(installed);
             Console.WriteLine("PASS: Real packaged application icon and cache: "+installed);
         }
