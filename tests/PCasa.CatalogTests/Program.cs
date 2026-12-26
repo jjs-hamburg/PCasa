@@ -104,6 +104,7 @@ internal static class Program
         Run("Startup recovery does not duplicate a live accepted package", StartupRecoverySkipsLivePackage, failures);
         Run("External exchange ownership ends at publication, not catalog indexing", ExternalExchangeOwnership, failures);
         Run("PNG browse tiers retain alpha across legacy cache migration", PngAlphaBrowseCache, failures);
+        Run("Live native and WPF previews do not lock mutable originals", OriginalPreviewReleasesFile, failures);
         Run("Portable XMP relations preserve tags and unrelated relations", PortableXmpRoundTrip, failures);
         Run("Scheduler cancels stale source work", SchedulerRejectsStaleGeneration, failures);
         Run("Scheduler coalesces duplicate pending work", SchedulerCoalescesPendingWork, failures);
@@ -675,6 +676,28 @@ internal static class Program
         if(!PortableMediaRelations.Values(reader.Read(path).Json).ToHashSet(StringComparer.Ordinal).SetEquals(values) ||
             !writer.ReadSnapshot(path,CancellationToken.None).Xmp.Contains("New Tag"))
             throw new Exception("Tag edit changed the portable metadata.");
+    }
+
+    private static void OriginalPreviewReleasesFile()
+    {
+        using var sandbox=new Sandbox();
+        var original=Path.Combine(sandbox.Images,"mutable.jpg");
+        var replacement=Path.Combine(sandbox.Images,"replacement.jpg");
+        WriteJpeg(original);WriteJpeg(replacement);
+        var token=CancellationToken.None;
+        var dimensions=VipsImageSource.ReadDimensions(original);
+        using var preview=VipsImageSource.LoadDisplayThumbnail(original,original,32,32,token);
+        var info=new PhotoViewerImageInfo(1,original,Path.GetFileName(original),dimensions.Width,dimensions.Height);
+        var viewer=PhotoViewerImageLoader.LoadVerified(info,64,token).Bitmap;
+        var editor=EditableImageFormats.DecodeForEdit(original);
+        // Keep the real decoded objects alive while opening and replacing the
+        // original. Disposing or forcing GC first would hide a leaked handle.
+        using(var exclusive=new FileStream(original,FileMode.Open,FileAccess.ReadWrite,FileShare.None))
+            if(exclusive.Length==0)throw new Exception("Original is empty.");
+        File.Replace(replacement,original,null);
+        if(preview.Width!=32||viewer.PixelWidth!=64||editor.PixelWidth!=64)
+            throw new Exception("Decoded previews became invalid after publication.");
+        GC.KeepAlive(viewer);GC.KeepAlive(editor);
     }
 
     private static void PngAlphaBrowseCache()

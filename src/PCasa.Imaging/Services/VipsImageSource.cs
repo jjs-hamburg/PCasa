@@ -24,10 +24,13 @@ public static class NativeImageCachePolicy
         lock (Gate)
         {
             if (_configured != 0) return;
-            // libvips must not retain an original's file handle in its
-            // operation cache after a thumbnail load. WPF/SQLite bitmap
-            // caches remain independent and unchanged.
+            // MaxFiles limits tracked files, not cached operations or their
+            // references to decoder/source objects. A cached operation can
+            // outlive its managed Image wrapper and keep an original open.
+            // Catalog originals are mutable: do not cache native operations.
+            // WPF/SQLite thumbnail caches remain independent and unchanged.
             NetVips.Cache.MaxFiles = 0;
+            NetVips.Cache.Max = 0;
             Volatile.Write(ref _configured, 1);
         }
     }
@@ -124,17 +127,16 @@ public static class VipsImageSource
             var host=HostThumbnail;
             if(host is not null&&Path.GetExtension(renderedPath).Equals(".bmp",StringComparison.OrdinalIgnoreCase))
                 return host(renderedPath,width,height,token);
-            if(host is null||!CanUseHost(renderedPath))
-                return Image.Thumbnail(renderedPath,width,height:height,size:Enums.Size.Down);
             try
             {
-                // A header or lazy pipeline alone is not proof of decoding.
-                // Evaluate the bounded thumbnail inside the fallback boundary.
+                // No file-backed lazy pipeline may escape this method, even
+                // for portable hosts or formats without a WIC fallback.
+                // Evaluate the bounded thumbnail before disposing its source.
                 using var native=Image.Thumbnail(renderedPath,width,height:height,size:Enums.Size.Down);
                 native.SetProgress(new Progress<int>(_=>{}),token);
                 return native.CopyMemory();
             }
-            catch(VipsException)
+            catch(VipsException) when(host is not null&&CanUseHost(renderedPath))
             {
                 token.ThrowIfCancellationRequested();
                 return host(renderedPath,width,height,token);

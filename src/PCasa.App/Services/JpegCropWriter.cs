@@ -302,7 +302,13 @@ public static class JpegCropWriter
                 }
                 beforePublish?.Invoke(staged);
                 token.ThrowIfCancellationRequested();
-                try { ReplaceWithSharingRetry(staged, fullPath, token); }
+                try
+                {
+                    // A durable publication already has a scheduler retry
+                    // policy. Do not occupy its worker in a second retry loop.
+                    if (beforePublish is not null) File.Replace(staged, fullPath, null);
+                    else ReplaceWithSharingRetry(staged, fullPath, token);
+                }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
                     FileLockDiagnostics.ReportFailure("Image.Edit.Replace:" +
