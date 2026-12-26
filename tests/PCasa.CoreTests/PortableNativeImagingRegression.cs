@@ -135,9 +135,21 @@ internal static class PortableNativeImagingRegression
             {
                 var bytes = packed.Load(entry) ?? throw new Exception("Missing packed bytes.");
                 using var decoded = Image.NewFromBuffer(bytes);
+                // PNG transparency is intentional; JPEG and the flattened PSD
+                // previews must remain opaque. Verify both the alpha channel
+                // and the actual opacity of the constant-alpha PNG fixture.
+                var expectedAlpha=entry.ImageId==pngId;
                 if (decoded.Width != entry.PixelWidth || decoded.Height != entry.PixelHeight ||
-                    decoded.Width >= decoded.Height || decoded.HasAlpha())
-                    throw new Exception("Packed thumbnail dimensions, orientation or alpha are wrong.");
+                    decoded.Width >= decoded.Height || decoded.HasAlpha()!=expectedAlpha)
+                    throw new Exception($"Packed thumbnail {entry.ImageId}, tier {tier}: " +
+                        $"dimensions {decoded.Width}x{decoded.Height}, expected {entry.PixelWidth}x{entry.PixelHeight}; " +
+                        $"alpha {decoded.HasAlpha()}, expected {expectedAlpha}.");
+                if(expectedAlpha)
+                {
+                    var pixel=decoded.Getpoint(decoded.Width/2,decoded.Height/2);
+                    if(pixel.Length!=4||Math.Abs(pixel[3]-192)>1)
+                        throw new Exception($"PNG packed tier {tier} did not retain the fixture opacity of 192.");
+                }
             }
         }
 
