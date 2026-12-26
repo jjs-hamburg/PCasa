@@ -151,6 +151,8 @@ public class BrowseCacheBuildOperations
             var available = !forceOriginal &&
                 !VideoFormats.IsVideo(candidate.LocalPath) &&
                 !VipsImageSource.IsPsdPath(candidate.LocalPath) &&
+                (!string.Equals(Path.GetExtension(candidate.LocalPath),".png",StringComparison.OrdinalIgnoreCase)||
+                 string.Equals(Path.GetExtension(candidate.ThumbnailPath),".png",StringComparison.OrdinalIgnoreCase)) &&
                 File.Exists(candidate.ThumbnailPath);
             var legacyTiers = available
                 ? missing.Where(tier => tier <= LegacyThumbnailMaximumTier).ToArray()

@@ -29,7 +29,7 @@ public partial class MainWindow
     private sealed record DateBatchOptions(int Mode,int?[] Parts,bool Capture,bool Digitalized,
         bool ExifModified,bool Created,bool Modified,ExifDateMetadata.Fields? Exact=null);
     private sealed record RenameBatchOptions(string Pattern,string Prefix,string Suffix,string Search,
-        string Replace,bool Regex,int RemoveAt,int RemoveCount,int Case,int Start,int Digits,bool Pair,bool Numbering=false,int DateSource=0);
+        string Replace,bool Regex,int RemoveAt,int RemoveCount,int Case,int Start,int Digits,bool Pair,bool Numbering=false,int DateSource=0,string ExtensionFrom="",string ExtensionTo="");
     private const string InfoBatchRecipeType="info-batch-edit-v1";
 
     // Read the same revision-qualified local catalog as the compact sidebar.
@@ -307,7 +307,7 @@ public partial class MainWindow
                 if(!names.TryGetValue(group,out var name))
                 {
 
-                    var mask=options.Numbering&&!options.Pattern.Contains("{Nummer}",StringComparison.Ordinal) ? options.Pattern+"_{Nummer}" : options.Pattern;
+                    var mask=options.Numbering&&!options.Pattern.Contains("{Nummer}",StringComparison.Ordinal) ? options.Pattern+"{Nummer}" : options.Pattern;
                     name=Regex.Replace(mask,@"\{([^{}]+)\}",m=>m.Groups[1].Value switch
                     {
                         "Originalname"=>stem,
@@ -334,7 +334,7 @@ public partial class MainWindow
                     names.Add(group,name);
                     if(options.Numbering)sequence=checked(sequence+1);
                 }
-                string target=Path.Combine(Path.GetDirectoryName(row.Path)!,name+Path.GetExtension(row.Path));
+                string target=Path.Combine(Path.GetDirectoryName(row.Path)!,name+RenameExtension(row.Path,options.ExtensionFrom,options.ExtensionTo));
                 if(string.Equals(target,row.Path,StringComparison.Ordinal))
                     list.Add(new(file,Path.GetFileName(target),UiLanguage.T("Unverändert"),null));
                 else if(string.Equals(target,row.Path,StringComparison.OrdinalIgnoreCase))
@@ -356,6 +356,18 @@ public partial class MainWindow
         return list.Select(row=>row.Item?.Destination is string dest&&duplicates.Contains(dest)?
             row with {Item=null,Status=UiLanguage.T("Datei bereits vorhanden")}:row).ToArray();
     }
+
+    internal static string RenameExtension(string path,string? from,string? to)
+    {
+        var extension=Path.GetExtension(path);
+        if(string.IsNullOrEmpty(from)&&string.IsNullOrEmpty(to))return extension;
+        if(!ValidRenameExtension(from)||!ValidRenameExtension(to))
+            throw new FormatException("Ungültige Dateiendung. Ohne Punkt eingeben.");
+        return string.Equals(extension,"."+from,StringComparison.OrdinalIgnoreCase)?"."+to:extension;
+    }
+
+    private static bool ValidRenameExtension(string? value)=>!string.IsNullOrWhiteSpace(value)&&
+        !value.Contains('.')&&value==value.Trim()&&ValidRenamePart(value);
 
     private static string BatchRenameStage(string path)=>Path.Combine(Path.GetDirectoryName(path)!,
         ".pcasa-batch-rename-"+Guid.NewGuid().ToString("N")+Path.GetExtension(path));
@@ -871,6 +883,10 @@ public partial class MainWindow
         int CaseIndex()=>Array.FindIndex(cases,c=>c.IsChecked==true);
         var numbers=NumericOptions("Nummerierung","Ab","1",49,"Stellen","3",38);
         numbering=numbers.Enabled;var start=numbers.First;var digits=numbers.Second;
+        var extensions=Check(rename,"Dateiendung ändern");
+        var extensionFields=Two(rename);
+        var extensionFrom=Entry(extensionFields.Left,"Von");
+        var extensionTo=Entry(extensionFields.Right,"Bis");
         var pair=Check(rename,"RAW/JPEG-Paare gemeinsam umbenennen");
         pair.Margin=new Thickness(0,6,0,7);
         var nameTable=Preview(rename,true);var nameStatus=Line(rename,"");
@@ -907,7 +923,7 @@ public partial class MainWindow
             2=>true,3=>exactTouched,_=>parts.Any(p=>!string.IsNullOrWhiteSpace(p.Text))
         };
         bool NameDraft()=>pattern.Text!="{Originalname}"||prefix.Text.Length>0||suffix.Text.Length>0||
-            search.Text.Length>0||replace.Text.Length>0||removeEnabled.IsChecked==true||numbering.IsChecked==true||CaseIndex()!=0;
+            search.Text.Length>0||replace.Text.Length>0||removeEnabled.IsChecked==true||numbering.IsChecked==true||extensions.IsChecked==true||CaseIndex()!=0;
         bool Valid(InfoBatchPreview[] items)=>items.Any(p=>p.Item is not null)&&items.All(p=>p.Item is not null||p.Status==UiLanguage.T("Unverändert"));
         void UpdateDirty()=>_infoSidebarDirty=rows.Length>0&&InfoSelectionMatches(_infoSidebarIds)&&(DateDraft()||NameDraft());
         void ClearPreview()
@@ -953,7 +969,7 @@ public partial class MainWindow
         {
             pattern.Text="{Originalname}";prefix.Clear();suffix.Clear();search.Clear();replace.Clear();
             removeAt.Text="1";removeCount.Text="0";cases[0].IsChecked=true;removeEnabled.IsChecked=numbering.IsChecked=false;
-            start.Text="1";digits.Text="3";regex.IsChecked=pair.IsChecked=false;renameDate.SelectedIndex=0;
+            start.Text="1";digits.Text="3";regex.IsChecked=pair.IsChecked=extensions.IsChecked=false;extensionFrom.Clear();extensionTo.Clear();renameDate.SelectedIndex=0;
         }
         void ResetInputs(int tab)
         {
@@ -973,15 +989,22 @@ public partial class MainWindow
                 capture.IsChecked==true,digit.IsChecked==true,exifModified.IsChecked==true,
                 !exact&&created.IsChecked==true,!exact&&modified.IsChecked==true,values);
         }
-        RenameBatchOptions NameOptions()=>new(pattern.Text,prefix.Text,suffix.Text,search.Text,replace.Text,regex.IsChecked==true,
+        RenameBatchOptions NameOptions()
+        {
+            if(extensions.IsChecked==true&&(!ValidRenameExtension(extensionFrom.Text)||!ValidRenameExtension(extensionTo.Text)))
+                throw new FormatException("Ungültige Dateiendung. Ohne Punkt eingeben.");
+            return new(pattern.Text,prefix.Text,suffix.Text,search.Text,replace.Text,regex.IsChecked==true,
             removeEnabled.IsChecked==true?Number(removeAt,1,10000):1,
             removeEnabled.IsChecked==true?Number(removeCount,0,10000):0,CaseIndex(),
             numbering.IsChecked==true?Number(start,0,int.MaxValue-1):1,
-            numbering.IsChecked==true?Number(digits,1,10):3,pair.IsChecked==true,numbering.IsChecked==true,renameDate.SelectedIndex);
+            numbering.IsChecked==true?Number(digits,1,10):3,pair.IsChecked==true,numbering.IsChecked==true,renameDate.SelectedIndex,
+            extensions.IsChecked==true?extensionFrom.Text:"",extensions.IsChecked==true?extensionTo.Text:"");
+        }
         void EnableNameOptions()
         {
             remove.Inputs.IsEnabled=removeEnabled.IsChecked==true;
             numbers.Inputs.IsEnabled=numbering.IsChecked==true;
+            extensionFields.Left.IsEnabled=extensionFields.Right.IsEnabled=extensions.IsChecked==true;
         }
         void RefreshTemplates(string? selected=null)
         {
@@ -1014,6 +1037,7 @@ public partial class MainWindow
                     removeEnabled.IsChecked=o.RemoveCount>0;removeAt.Text=o.RemoveAt.ToString();removeCount.Text=o.RemoveCount.ToString();
                     cases[Math.Clamp(o.Case,0,cases.Length-1)].IsChecked=true;numbering.IsChecked=o.Numbering;
                     start.Text=o.Start.ToString();digits.Text=o.Digits.ToString();pair.IsChecked=o.Pair;renameDate.SelectedIndex=Math.Clamp(o.DateSource,0,4);
+                    extensionFrom.Text=o.ExtensionFrom??"";extensionTo.Text=o.ExtensionTo??"";extensions.IsChecked=extensionFrom.Text.Length>0||extensionTo.Text.Length>0;
                     EnableNameOptions();
                 }
                 finally{updating=false;}
@@ -1056,7 +1080,7 @@ public partial class MainWindow
             catch(Exception ex){if(!ct.IsCancellationRequested&&mine==version)(date?dateStatus:nameStatus).Text=UiLanguage.T(ex.Message);}
             finally{if(ReferenceEquals(previewCancellation,cancellation))previewCancellation=null;cancellation.Dispose();}
         };
-        foreach(var t in parts.Concat(new[]{pattern,prefix,suffix,search,replace,removeAt,removeCount,start,digits}))t.TextChanged+=(_,_)=>Schedule();
+        foreach(var t in parts.Concat(new[]{pattern,prefix,suffix,search,replace,removeAt,removeCount,start,digits,extensionFrom,extensionTo}))t.TextChanged+=(_,_)=>Schedule();
         dateInput.TextChanged+=(_,_)=>{
             if(updating||calendar.SelectedDate is null)return;
             updating=true;try{calendar.SelectedDate=null;}finally{updating=false;}
@@ -1100,9 +1124,11 @@ public partial class MainWindow
         foreach(var radio in cases)radio.Checked+=(_,_)=>Schedule();
         removeEnabled.Checked+=(_,_)=>{EnableNameOptions();Schedule();};
         removeEnabled.Unchecked+=(_,_)=>{EnableNameOptions();Schedule();};
+        extensions.Checked+=(_,_)=>{EnableNameOptions();Schedule();};
+        extensions.Unchecked+=(_,_)=>{EnableNameOptions();Schedule();};
         numbering.Checked+=(_,_)=>{EnableNameOptions();Schedule();};
         numbering.Unchecked+=(_,_)=>{
-            if(!updating)pattern.Text=pattern.Text.Replace("_{Nummer}","",StringComparison.Ordinal).Replace("{Nummer}","",StringComparison.Ordinal);
+            if(!updating)pattern.Text=pattern.Text.Replace("{Nummer}","",StringComparison.Ordinal);
             EnableNameOptions();Schedule();
         };
         pattern.TextChanged+=(_,_)=>{if(!updating&&pattern.Text.Contains("{Nummer}",StringComparison.Ordinal))numbering.IsChecked=true;};

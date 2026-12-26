@@ -699,6 +699,7 @@ public sealed class CatalogScanSession : IDisposable
                     canonical_path = $canonical,
                     local_path = $destination,
                     file_name = $name,
+                    extension = $extension,
                     indexed_utc = $now
                 WHERE id = $imageId AND local_path = $source COLLATE NOCASE;
                 """;
@@ -707,6 +708,7 @@ public sealed class CatalogScanSession : IDisposable
             relocate.Parameters.AddWithValue("$canonical", canonicalDestination);
             relocate.Parameters.AddWithValue("$destination", destinationPath);
             relocate.Parameters.AddWithValue("$name", Path.GetFileName(destinationPath));
+            relocate.Parameters.AddWithValue("$extension",Path.GetExtension(destinationPath).ToLowerInvariant());
             relocate.Parameters.AddWithValue("$now", DateTime.UtcNow.ToString("O"));
             relocate.Parameters.AddWithValue("$imageId", imageId);
             relocate.Parameters.AddWithValue("$source", sourcePath);

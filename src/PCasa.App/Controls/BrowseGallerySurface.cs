@@ -499,7 +499,7 @@ public sealed class BrowseGallerySurface : FrameworkElement
 
     private void DrawPreview(DrawingContext dc,System.Windows.Media.Imaging.BitmapSource bitmap,Rect rect,string fileName)
     {
-        if(_pngPattern&&PngTransparency.IsPng(fileName))
+        if(_pngPattern&&PngTransparency.IsPng(fileName)&&PngTransparency.HasTransparency(bitmap))
             dc.DrawRectangle(PngTransparency.Pattern,null,rect);
         dc.DrawImage(bitmap,rect);
     }
@@ -1332,7 +1332,7 @@ public sealed class BrowseGallerySurface : FrameworkElement
                     }
                     imageRect = FitInto(box, bitmap.PixelWidth, bitmap.PixelHeight);
 
-                    if (_showShadows)
+                    if (_showShadows&&!(PngTransparency.IsPng(entry.FileName)&&PngTransparency.HasTransparency(bitmap)))
                     {
                         DrawEdgeShadow(drawingContext, imageRect);
                     }

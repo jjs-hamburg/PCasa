@@ -41,13 +41,16 @@ public static class RawImageSource
         }
         bitmap.StreamSource=input;bitmap.EndInit();bitmap.Freeze();
         var oriented=ExifOrientation.Apply(bitmap,input);
-        var rgb=new FormatConvertedBitmap(oriented,PixelFormats.Rgb24,null,0);
+        bool png=PngTransparency.IsPng(path);
+        int bands=png?4:3;
+        var rgb=new FormatConvertedBitmap(oriented,png?PixelFormats.Bgra32:PixelFormats.Rgb24,null,0);
         rgb.Freeze();
-        int stride=checked(rgb.PixelWidth*3);
+        int stride=checked(rgb.PixelWidth*bands);
         var bytes=new byte[checked(stride*rgb.PixelHeight)];
         rgb.CopyPixels(bytes,stride,0);
+        if(png)for(int i=0;i<bytes.Length;i+=4)(bytes[i],bytes[i+2])=(bytes[i+2],bytes[i]);
         token.ThrowIfCancellationRequested();
-        using var pixels=Image.NewFromMemory(bytes,rgb.PixelWidth,rgb.PixelHeight,3,Enums.BandFormat.Uchar);
+        using var pixels=Image.NewFromMemory(bytes,rgb.PixelWidth,rgb.PixelHeight,bands,Enums.BandFormat.Uchar);
         using var srgb=pixels.Copy(interpretation:Enums.Interpretation.Srgb);
         return srgb.CopyMemory();
     }

@@ -950,6 +950,8 @@
   "Nicht unterstützte Dateien": "Unsupported files",
   "Nur fehlende Aufnahmedaten ergänzen": "Only fill missing capture dates",
   "Von": "From",
+  "Dateiendung ändern": "Change file extension",
+  "Ungültige Dateiendung. Ohne Punkt eingeben.": "Invalid file extension. Enter without a dot.",
   "Bis": "To",
   "Zurücksetzen": "Reset",
   "Zurücksetzen abgeschlossen": "Reset completed",
