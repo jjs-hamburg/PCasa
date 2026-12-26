@@ -16,7 +16,7 @@ public sealed record AppearanceDialogValues(
     string Theme, string Background, string? Texture,
     string FolderStatus, bool RestorePosition, bool HideCollapsed,
     bool HideCollapsedInFlat, bool FileNames, bool BoldFileNames, bool Icons, bool Shadows,
-    bool Tooltips, string SequenceScope, int CaptionSize, string ShadowStrength = "Aus", bool WheelNavigates = false);
+    bool Tooltips, string SequenceScope, int CaptionSize, string ShadowStrength = "Aus", bool WheelNavigates = false, bool PngPattern=false);
 
 public sealed class AppearanceSettingsWindow : Window
 {
@@ -184,6 +184,11 @@ public sealed class AppearanceSettingsWindow : Window
         names.Children.Add(captionRow);
 
         var options = Section(right, "Galerieoptionen");
+        options.Children.Add(new TextBlock{Text=UiLanguage.T("Transparente PNGs"),Margin=new Thickness(0,0,0,2)});
+        var pngRow=new StackPanel{Orientation=Orientation.Horizontal};
+        Radio(pngRow,"png","Transparent","Transparent",values.PngPattern?"Pattern":"Transparent");
+        Radio(pngRow,"png","Pattern","Muster",values.PngPattern?"Pattern":"Transparent");
+        options.Children.Add(pngRow);
         AddCheck(options, RestorePositionCheck, "Galerieposition beim Start wiederherstellen", values.RestorePosition);
         AddCheck(options, HideCollapsedCheck, "Eingeklappte Ordner in Galerie ausblenden", values.HideCollapsed);
         AddCheck(options, HideCollapsedInFlatCheck, "Eingeklappte Ordner in flacher Ansicht ausblenden", values.HideCollapsedInFlat);
@@ -443,7 +448,7 @@ public sealed class AppearanceSettingsWindow : Window
         {
             ("background", "Auto"), ("theme", "Dark"),
             ("caption", "10"), ("status", "Always"),
-            ("sequence", "Gallery"),("viewerwheel","Zoom")
+            ("sequence", "Gallery"),("viewerwheel","Zoom"),("png","Transparent")
         })
             _choices[group + ":" + option].IsChecked = true;
         RestorePositionCheck.IsChecked = false;
@@ -504,6 +509,6 @@ public sealed class AppearanceSettingsWindow : Window
             Choice("sequence", "CurrentFolder", "Gallery"),
             int.Parse(Choice("caption", "10", "12", "14")),
             Choice("shadow", "Aus", "Dezent", "Normal", "Stark"),
-            Choice("viewerwheel","Zoom","Navigate")=="Navigate");
+            Choice("viewerwheel","Zoom","Navigate")=="Navigate",Choice("png","Transparent","Pattern")=="Pattern");
     }
 }

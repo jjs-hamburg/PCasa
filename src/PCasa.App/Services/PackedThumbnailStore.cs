@@ -94,7 +94,9 @@ public sealed class PackedThumbnailStore : IImportThumbnailStore
 
         cancellationToken.ThrowIfCancellationRequested();
 
-        using var preparedPipeline = largestPipeline.HasAlpha()
+        var preserveAlpha=Path.GetExtension(originalSourcePath).Equals(".png",StringComparison.OrdinalIgnoreCase)
+            && largestPipeline.HasAlpha();
+        using var preparedPipeline = largestPipeline.HasAlpha()&&!preserveAlpha
             ? largestPipeline.Flatten(background: new[] { 255.0, 255.0, 255.0 })
             : largestPipeline.Copy();
         preparedPipeline.SetProgress(new Progress<int>(_ => { }), cancellationToken);
@@ -111,7 +113,7 @@ public sealed class PackedThumbnailStore : IImportThumbnailStore
 
             using var tierImage = CreateTierImage(residentSource, tier);
             tierImage.SetProgress(new Progress<int>(_ => { }), cancellationToken);
-            var bytes = tierImage.JpegsaveBuffer(
+            var bytes = preserveAlpha ? tierImage.PngsaveBuffer(keep:Enums.ForeignKeep.None) : tierImage.JpegsaveBuffer(
                 q: TierQuality(tier),
                 optimizeCoding: true,
                 keep: Enums.ForeignKeep.None);

@@ -489,6 +489,21 @@ public sealed class BrowseGallerySurface : FrameworkElement
         InvalidateLayout();
     }
 
+    private bool _pngPattern;
+    public void SetPngPattern(bool enabled)
+    {
+        if(_pngPattern==enabled)return;
+        _pngPattern=enabled;
+        InvalidateContent();
+    }
+
+    private void DrawPreview(DrawingContext dc,System.Windows.Media.Imaging.BitmapSource bitmap,Rect rect,string fileName)
+    {
+        if(_pngPattern&&PngTransparency.IsPng(fileName))
+            dc.DrawRectangle(PngTransparency.Pattern,null,rect);
+        dc.DrawImage(bitmap,rect);
+    }
+
     public void SetShadowEnabled(bool enabled)
         => SetShadowStrength(enabled ? "Dezent" : "Aus");
 
@@ -1322,7 +1337,7 @@ public sealed class BrowseGallerySurface : FrameworkElement
                         DrawEdgeShadow(drawingContext, imageRect);
                     }
 
-                    drawingContext.DrawImage(bitmap, imageRect);
+                    DrawPreview(drawingContext,bitmap,imageRect,entry.FileName);
                     DrawFaceReviewBounds(drawingContext,entry.ImageId,imageRect);
                     if (VideoFormats.IsVideo(entry.FileName))
                     {
@@ -1946,7 +1961,7 @@ public sealed class BrowseGallerySurface : FrameworkElement
         System.Windows.Media.Imaging.BitmapSource? bitmap=null;
         if(_pageCache is not null)_pageCache.TryGet(index,out bitmap);
         _duplicateRenderedPixels[index]=bitmap;
-        if(bitmap is not null)dc.DrawImage(bitmap,FitInto(bounds,bitmap.PixelWidth,bitmap.PixelHeight));
+        if(bitmap is not null)DrawPreview(dc,bitmap,FitInto(bounds,bitmap.PixelWidth,bitmap.PixelHeight),entry.FileName);
         if(_selectedImageIds.Contains(entry.ImageId))dc.DrawRectangle(null,SelectionPen,FitInto(bounds,entry.PixelWidth,entry.PixelHeight));
     }
 

@@ -14,7 +14,7 @@ internal sealed class RawOutputWindow : Window
 
     public RawOutputWindow(RawOutputOptions previous, bool settings = false, string? exampleSource = null,
         string? exampleOutput = null, bool panorama = false, int panoramaCount = 5,
-        string? panoramaStem = null, Action<string,string>? linkDevelopedFolders = null)
+        string? panoramaStem = null, Action<string,string>? linkDevelopedFolders = null, string? linkSourceFolder = null)
     {
         Title = UiLanguage.T("RAW / Panorama");
         Width = 600;
@@ -84,7 +84,7 @@ internal sealed class RawOutputWindow : Window
         {
             var link=new Button { Content=UiLanguage.T("Bildentwicklungen verknüpfen …"),
                 HorizontalAlignment=HorizontalAlignment.Stretch,Margin=new Thickness(0,12,0,0) };
-            link.Click+=(_,_)=>ShowDevelopmentLinkDialog(this,linkDevelopedFolders);
+            link.Click+=(_,_)=>ShowDevelopmentLinkDialog(this,linkDevelopedFolders,linkSourceFolder);
             panel.Children.Add(link);
         }
         RawOutputOptions Read() => previous with
@@ -127,7 +127,7 @@ internal sealed class RawOutputWindow : Window
         ok.Click += (_,_) => { Selection = Read(); DialogResult = true; };
     }
 
-    private static void ShowDevelopmentLinkDialog(Window owner, Action<string,string> submit)
+    private static void ShowDevelopmentLinkDialog(Window owner, Action<string,string> submit, string? sourceFolder)
     {
         var dialog=new Window { Owner=owner,Title=UiLanguage.T("Bildentwicklungen verknüpfen …"),
             Width=560,SizeToContent=SizeToContent.Height,ResizeMode=ResizeMode.NoResize,
@@ -135,8 +135,8 @@ internal sealed class RawOutputWindow : Window
         dialog.SetResourceReference(BackgroundProperty,"PcasaPanelBrush");
         dialog.SetResourceReference(ForegroundProperty,"PcasaTextBrush");
         var panel=new StackPanel { Margin=new Thickness(16) };dialog.Content=panel;
-        var raw=FolderField(dialog,panel,"Originalverzeichnis (RAW/JPG)",null).Field;
-        var output=FolderField(dialog,panel,"Verzeichnis der entwickelten Bilder",null).Field;
+        var raw=FolderField(dialog,panel,"Originalverzeichnis (RAW/JPG)",sourceFolder).Field;
+        var output=FolderField(dialog,panel,"Verzeichnis der entwickelten Bilder",null,()=>raw.Text).Field;
         var buttons=new StackPanel { Orientation=Orientation.Horizontal,
             HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,12,0,0) };
         var ok=new Button { Content=UiLanguage.T("Verknüpfen"),IsDefault=true,MinWidth=100,IsEnabled=false };
@@ -144,12 +144,12 @@ internal sealed class RawOutputWindow : Window
         buttons.Children.Add(ok);buttons.Children.Add(cancel);panel.Children.Add(buttons);
         void Update()=>ok.IsEnabled=Path.IsPathFullyQualified(raw.Text.Trim()) &&
             Path.IsPathFullyQualified(output.Text.Trim());
-        raw.TextChanged+=(_,_)=>Update();output.TextChanged+=(_,_)=>Update();
+        raw.TextChanged+=(_,_)=>Update();output.TextChanged+=(_,_)=>Update();Update();
         ok.Click+=(_,_)=>dialog.DialogResult=true;
         if(dialog.ShowDialog()==true)submit(raw.Text.Trim(),output.Text.Trim());
     }
 
-    private static (StackPanel Panel, TextBox Field) FolderField(Window owner, StackPanel panel, string label, string? value)
+    private static (StackPanel Panel, TextBox Field) FolderField(Window owner, StackPanel panel, string label, string? value, Func<string>? initialDirectory=null)
         {
             var group = new StackPanel { Margin = new Thickness(0,4,0,4) };
             group.Children.Add(new TextBlock { Text = UiLanguage.T(label) });
@@ -161,7 +161,8 @@ internal sealed class RawOutputWindow : Window
             browse.Click += (_,_) =>
             {
                 var picker = new OpenFolderDialog();
-                if (Directory.Exists(field.Text)) picker.InitialDirectory = field.Text;
+                var start=initialDirectory?.Invoke()??field.Text;
+                if(Path.IsPathFullyQualified(start.Trim()))picker.InitialDirectory=start.Trim();
                 if (picker.ShowDialog(owner) == true) field.Text = picker.FolderName;
             };
             panel.Children.Add(group);

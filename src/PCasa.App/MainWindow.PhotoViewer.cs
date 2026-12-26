@@ -453,6 +453,7 @@ public partial class MainWindow
         PhotoViewerImage.Source = bitmap;
         if (_viewerFullscreenImage is not null)
             _viewerFullscreenImage.Source = bitmap;
+        UpdateViewerPngBackground();
         // A persisted crop may be visible before the background scanner
         // publishes its new dimensions. Correct the geometry after BOTH
         // viewport images received the replacement bitmap.
@@ -770,6 +771,32 @@ public partial class MainWindow
         canvas.Children.Add(overlay);
     }
 
+    // Background covers the image rectangle, not its surrounding viewport.
+    // The same helper handles windowed/fullscreen and live appearance preview.
+    private void UpdateViewerPngBackground()
+    {
+        void Apply(Grid canvas,Image image)
+        {
+            var backdrop=canvas.Children.OfType<Border>().FirstOrDefault(b=>Equals(b.Tag,"PcasaPngBackground"));
+            var enabled=_appearance.PngPattern&&image.Source is not null&&PngTransparency.IsPng(_viewerImageInfo?.FileName);
+            if(!enabled)
+            {
+                if(backdrop is not null)canvas.Children.Remove(backdrop);
+                return;
+            }
+            if(backdrop is null)
+            {
+                backdrop=new Border{Tag="PcasaPngBackground",Background=PngTransparency.Pattern,
+                    HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center,IsHitTestVisible=false};
+                canvas.Children.Insert(0,backdrop);
+            }
+            backdrop.Width=image.Width;
+            backdrop.Height=image.Height;
+        }
+        Apply(PhotoViewerCanvas,PhotoViewerImage);
+        if(_viewerFullscreenCanvas is { } canvas&&_viewerFullscreenImage is { } image)Apply(canvas,image);
+    }
+
     private void ApplyViewerImageLayout()
     {
         if (!_viewerOpen)
@@ -812,6 +839,7 @@ public partial class MainWindow
         var canvasHeight = Math.Max(viewportHeight, imageHeight);
         image.Width = imageWidth;
         image.Height = imageHeight;
+        UpdateViewerPngBackground();
         canvas.Width = canvasWidth;
         canvas.Height = canvasHeight;
         ApplyViewerFaceReviewOverlay(canvas,imageWidth,imageHeight);

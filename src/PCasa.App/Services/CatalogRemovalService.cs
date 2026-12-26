@@ -301,7 +301,8 @@ public sealed class CatalogRemovalService
 
         var complete = true;
         var safeBefore = DateTime.UtcNow - TimeSpan.FromMinutes(30);
-        foreach (var thumb in Directory.EnumerateFiles(root, offlineCache ? "*" : "*.jpg", SearchOption.AllDirectories))
+        foreach (var thumb in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories)
+            .Where(path=>offlineCache||Path.GetExtension(path).ToLowerInvariant() is ".jpg" or ".png"))
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (referenced.Contains(thumb)) continue;
@@ -313,7 +314,7 @@ public sealed class CatalogRemovalService
                 continue;
             }
             // .tmp.jpg is owned by a concurrent image encoder.
-            if (thumb.EndsWith(".tmp.jpg", StringComparison.OrdinalIgnoreCase))
+            if (thumb.EndsWith(".tmp.jpg", StringComparison.OrdinalIgnoreCase)||thumb.EndsWith(".tmp.png",StringComparison.OrdinalIgnoreCase))
                 continue;
             if (File.GetLastWriteTimeUtc(thumb) > safeBefore)
             {

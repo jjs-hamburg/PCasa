@@ -20,7 +20,11 @@ public partial class MainWindow
                 var paths=await SelectedGalleryPathsAsync(_selectedImageIds.ToArray());
                 example=paths.FirstOrDefault();
             }
-            var dialog=new RawOutputWindow(RawOutputOptions.Load(),settings:true,exampleSource:example,linkDevelopedFolders:LinkDevelopedFolders)
+            var selectedId=(SelectedGalleryNavigationTree?.SelectedItem as TreeViewItem)?.Tag is FolderTreeTag tag
+                ?tag.PhotoFolderId??_activePhotoFolderId:_activePhotoFolderId;
+            var sourceFolder=CaptureTransferDefaultSource(_photoFolders,selectedId);
+            var dialog=new RawOutputWindow(RawOutputOptions.Load(),settings:true,exampleSource:example,
+                linkDevelopedFolders:LinkDevelopedFolders,linkSourceFolder:sourceFolder)
                 {Owner=this};
             if(dialog.ShowDialog()!=true || dialog.Selection is not { } options)return;
             options.Save();

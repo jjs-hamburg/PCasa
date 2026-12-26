@@ -707,6 +707,8 @@ public sealed class FolderScanner
                         SourceRevisionPolicy.Matches(folder.IsNetwork,existing.FileSize,existing.ModifiedUtcTicks,
                             existing.CreatedUtcTicks,fileLength,modifiedUtcTicks,createdUtcTicks) &&
                         File.Exists(existing.ThumbnailPath) &&
+                        (!extension.Equals(".png",StringComparison.OrdinalIgnoreCase) ||
+                         Path.GetExtension(existing.ThumbnailPath).Equals(".png",StringComparison.OrdinalIgnoreCase)) &&
                         (!_thumbnailCache.IsRawPath(localPath) ||
                          Path.GetFileName(existing.ThumbnailPath).StartsWith(
                              "raw2-", StringComparison.OrdinalIgnoreCase));

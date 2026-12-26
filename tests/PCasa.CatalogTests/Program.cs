@@ -103,6 +103,7 @@ internal static class Program
         Run("Durable packages reject non-reconstructable dynamic steps", DurablePackageRejectsDynamicSteps, failures);
         Run("Startup recovery does not duplicate a live accepted package", StartupRecoverySkipsLivePackage, failures);
         Run("External exchange ownership ends at publication, not catalog indexing", ExternalExchangeOwnership, failures);
+        Run("PNG browse tiers retain alpha across legacy cache migration", PngAlphaBrowseCache, failures);
         Run("Scheduler cancels stale source work", SchedulerRejectsStaleGeneration, failures);
         Run("Scheduler coalesces duplicate pending work", SchedulerCoalescesPendingWork, failures);
         Run("Scheduler cancels queued work on shutdown", SchedulerShutdownCancelsQueuedWork, failures);
@@ -649,6 +650,37 @@ internal static class Program
         catch (InvalidOperationException) { rejected = true; }
         if (!rejected || package.TotalSteps != 1)
             throw new Exception("Durable package accepted unjournaled dynamic steps.");
+    }
+
+    private static void PngAlphaBrowseCache()
+    {
+        var root=Path.Combine(Path.GetTempPath(),"pcasa-png-alpha-"+Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            string source=Path.Combine(root,"alpha.png");
+            var bitmap=BitmapSource.Create(128,128,96,96,PixelFormats.Bgra32,null,
+                Enumerable.Range(0,128*128).SelectMany(i=>new byte[]{20,100,200,(byte)(i%128<64?0:255)}).ToArray(),128*4);
+            var encoder=new PngBitmapEncoder();encoder.Frames.Add(BitmapFrame.Create(bitmap));
+            using(var output=File.Create(source))encoder.Save(output);
+            var cache=new VipsThumbnailCache(Path.Combine(root,"thumbs"));
+            var info=new FileInfo(source);
+            var preview=cache.CreateOrUpdate(source,source,info.Length,info.LastWriteTimeUtc.Ticks);
+            if(Path.GetExtension(preview.Path)!=".png")throw new Exception("PNG cache did not get its alpha-aware format.");
+            using var store=new PackedThumbnailStore(Path.Combine(root,"packs"));
+            foreach(var tier in store.PrepareTiers(preview.Path,new BrowseThumbnailProfile(new[]{48,96})))
+            {
+                using var input=new MemoryStream(tier.Bytes);
+                var decoded=BitmapFrame.Create(input,BitmapCreateOptions.PreservePixelFormat,BitmapCacheOption.OnLoad);
+                var rgba=new FormatConvertedBitmap(decoded,PixelFormats.Bgra32,null,0);
+                var pixel=new byte[4];
+                rgba.CopyPixels(new System.Windows.Int32Rect(1,1,1,1),pixel,4,0);
+                if(pixel[3]!=0)throw new Exception("Packed PNG lost original transparency.");
+                rgba.CopyPixels(new System.Windows.Int32Rect(rgba.PixelWidth-2,1,1,1),pixel,4,0);
+                if(pixel[3]!=255)throw new Exception("Packed PNG lost opaque pixels.");
+            }
+        }
+        finally{Directory.Delete(root,true);}
     }
 
     private static void ExternalExchangeOwnership()

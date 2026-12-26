@@ -40,8 +40,9 @@ public class VipsThumbnailCache : IFaceImportMedia
         originalSourcePath ??= sourcePath;
         var rawSource = VipsImageSource.IsRawPath(originalSourcePath);
         var psdSource = VipsImageSource.IsPsdPath(originalSourcePath);
+        var pngSource=Path.GetExtension(originalSourcePath).Equals(".png",StringComparison.OrdinalIgnoreCase);
         var cachePath = GetCachePath(canonicalPath, fileSize, modifiedUtcTicks,
-            rawSource, psdSource);
+            rawSource, psdSource,pngSource);
         if (File.Exists(cachePath))
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -61,7 +62,7 @@ public class VipsThumbnailCache : IFaceImportMedia
         }
 
         Directory.CreateDirectory(Path.GetDirectoryName(cachePath)!);
-        var temporaryPath = cachePath + ".tmp.jpg";
+        var temporaryPath = cachePath + (pngSource?".tmp.png":".tmp.jpg");
 
         try
         {
@@ -83,7 +84,9 @@ public class VipsThumbnailCache : IFaceImportMedia
             thumbnail.SetProgress(new Progress<int>(_ => { }), cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
 
-            if (thumbnail.HasAlpha())
+            if(pngSource)
+                thumbnail.Pngsave(temporaryPath,keep:Enums.ForeignKeep.None);
+            else if (thumbnail.HasAlpha())
             {
                 using var flattened = thumbnail.Flatten(background: new[] { 255.0, 255.0, 255.0 });
                 flattened.SetProgress(new Progress<int>(_ => { }), cancellationToken);
@@ -209,7 +212,8 @@ public class VipsThumbnailCache : IFaceImportMedia
         if (File.Exists(recordedPath)) return recordedPath;
 
         var filename = Path.GetFileName(recordedPath);
-        if (!filename.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase))
+        if (!filename.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase) &&
+            !filename.EndsWith(".png", StringComparison.OrdinalIgnoreCase))
             return null;
         var stem = Path.GetFileNameWithoutExtension(filename);
         if (stem.StartsWith("raw2-", StringComparison.OrdinalIgnoreCase))
@@ -222,14 +226,14 @@ public class VipsThumbnailCache : IFaceImportMedia
     }
 
     private string GetCachePath(string canonicalPath, long fileSize,
-        long modifiedUtcTicks, bool raw, bool psd)
+        long modifiedUtcTicks, bool raw, bool psd,bool png=false)
     {
         var identity = $"{canonicalPath}\n{fileSize}\n{modifiedUtcTicks}" +
             (raw ? "\nraw-orientation-v2" :
-             psd ? "\npsd-merged-composite-v1" : "");
+             psd ? "\npsd-merged-composite-v1" : png?"\npng-alpha-v1":"");
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity))).ToLowerInvariant();
         var shard = hash[..2];
         return Path.Combine(_cacheRoot, shard,
-            (raw ? "raw2-" : "") + hash + ".jpg");
+            (raw ? "raw2-" : "") + hash + (png?".png":".jpg"));
     }
 }
