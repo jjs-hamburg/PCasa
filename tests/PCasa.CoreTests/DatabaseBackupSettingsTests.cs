@@ -136,7 +136,7 @@ internal static class DatabaseBackupSettingsTests
         var undeveloped=Seed(sourceDb,raw,raw,"untouched.jpg");
         Seed(sourceDb,raw,Path.Combine(raw,"child"),"child.jpg");
         Seed(sourceDb,jpg,jpg,"photo.tif");
-        Seed(sourceDb,jpg,jpg,"unmatched.jpg");
+        var unmatchedOutput=Seed(sourceDb,jpg,jpg,"unmatched.jpg");
         Seed(sourceDb,jpg,Path.Combine(jpg,"child"),"photo.jpg");
         Seed(sourceDb,raw,raw,"ambiguous.arw");
         Seed(sourceDb,raw,raw,"ambiguous.cr2");
@@ -150,7 +150,7 @@ internal static class DatabaseBackupSettingsTests
         // must be upgraded without replacing catalog identities or queued requests.
         var journal=new DurablePackageJournal(sourceDb);
         journal.Put("schema35-preserved","tag-edit-v2","{}",SchedulerPriority.ManualAction,SchedulerWorkKind.CatalogScan);
-        foreach(var version in new[]{35,36})
+        foreach(var version in new[]{36,37})
         {
             using(var db=sourceDb.OpenConnection())
             using(var cmd=db.CreateCommand())
@@ -181,20 +181,43 @@ internal static class DatabaseBackupSettingsTests
         {
             try
             {
-                repo.LinkDevelopedFolders(raw,jpg,IsRaw,IsOutput,(done,total)=>{if(done==1)cancelled.Cancel();},cancelled.Token);
+                repo.PlanDevelopedFolders(raw,jpg,IsRaw,IsOutput,(done,total)=>{if(done==1)cancelled.Cancel();},cancelled.Token);
                 throw new Exception("RAW links did not honor cancellation.");
             }
             catch(OperationCanceledException){}
             if(repo.Related(rawId).Count!=0||IsMarked(sourceDb,raw))throw new Exception("Cancelled RAW links leaked a partial transaction.");
         }
-        var result=repo.LinkDevelopedFolders(raw,jpg,IsRaw,IsOutput);
-        if(result.Added!=3||result.Existing!=0||result.Unmatched!=1||result.Ambiguous!=1||
-            repo.Related(rawId).Count!=2||repo.Related(outputId).Single().ImageId!=rawId||
-            repo.Related(cameraJpeg).Count!=0||repo.Related(jpegOriginal).Count!=1||repo.Related(undeveloped).Count!=0||
+        var result=repo.PlanDevelopedFolders(raw,jpg,IsRaw,IsOutput);
+        if(result.Pairs.Count!=3||result.Unmatched!=1||result.Ambiguous!=1||
+            repo.Related(rawId).Count!=0||
             !IsMarked(sourceDb,raw)||IsMarked(sourceDb,jpg)||IsMarked(sourceDb,Path.Combine(raw,"child")))
-            throw new Exception("RAW folder linking failed exact-name, direct-folder or ambiguity rules.");
-        if(repo.LinkDevelopedFolders(raw,jpg,IsRaw,IsOutput).Existing!=3)
-            throw new Exception("Repeated RAW links were not idempotent.");
+            throw new Exception("RAW folder planning created links without verified XMP or failed exact matching.");
+        // Simulate XMP that has actually been verified by the shared import
+        // reader; planning itself must never create a catalog-only relation.
+        var imageRepository=new ImageCatalogRepository(sourceDb);
+        void Observe(long id,params string[] values)
+        {
+            string path;
+            using(var db=sourceDb.OpenConnection())using(var cmd=db.CreateCommand())
+            {
+                cmd.CommandText="SELECT canonical_path FROM images WHERE id=$id;";
+                cmd.Parameters.AddWithValue("$id",id);
+                path=(string)cmd.ExecuteScalar()!;
+            }
+            var json=System.Text.Json.JsonSerializer.Serialize(new Dictionary<string,string[]>
+                {["XMP-dc:Relation"]=values});
+            using var session=imageRepository.CreateScanSession();
+            session.SaveExif(path,1,1,new ImageExifData(json,null,null,null,null,null,null));
+        }
+        string Uuid(long id)=>id.ToString("x32");
+        foreach(var source in result.Pairs.Select(x=>x.Source).Distinct())
+            Observe(source,"urn:pcasa:asset:"+Uuid(source));
+        foreach(var pair in result.Pairs)
+            Observe(pair.Output,"urn:pcasa:asset:"+Uuid(pair.Output),"urn:pcasa:raw:uuid:"+Uuid(pair.Source));
+        if(repo.Related(rawId).Count!=2||repo.Related(outputId).Single().ImageId!=rawId||
+            repo.Related(cameraJpeg).Count!=0||repo.Related(jpegOriginal).Count!=1||repo.Related(undeveloped).Count!=0||
+            repo.PlanDevelopedFolders(raw,jpg,IsRaw,IsOutput).Pairs.Count!=3)
+            throw new Exception("Verified portable RAW links or repeated folder planning failed.");
         var cache=new BrowseCacheRepository(sourceDb);
         foreach(var entries in new[]{cache.GetPresentationEntries(384,new[]{jpegOriginal,undeveloped,outputId,cameraJpeg}),
             cache.GetGalleryProjection(384)})
@@ -204,6 +227,36 @@ internal static class DatabaseBackupSettingsTests
             if(!developed.IsRawDeveloped||plain.IsRawDeveloped||
                 entries.Single(row=>row.ImageId==cameraJpeg).IsRawDeveloped)
                 throw new Exception("Stored RAW provenance differs between sparse and full gallery reads.");
+        }
+        // Archive a faithful preceding-schema donor with both portable and
+        // old catalog-only identities. Restore must not resurrect the latter.
+        using(var con=sourceDb.OpenConnection())
+        using(var cmd=con.CreateCommand())
+        {
+            cmd.CommandText="""
+                DROP VIEW image_derivation_status;
+                DROP TRIGGER derivation_portable_identity_insert;
+                DROP TRIGGER derivation_portable_identity_update;
+                ALTER TABLE derivation_assets ADD COLUMN raw_developed INTEGER NOT NULL DEFAULT 0;
+                ALTER TABLE derivation_assets ADD COLUMN panorama_used INTEGER NOT NULL DEFAULT 0;
+                ALTER TABLE derivation_assets ADD COLUMN publication_key TEXT;
+                CREATE VIEW image_derivation_status AS
+                SELECT image_id,(raw_developed << 4)|(panorama_used << 5)|(panorama_result << 6) AS flags
+                FROM derivation_assets WHERE image_id IS NOT NULL;
+                INSERT INTO derivation_assets(image_id,identity_key,raw_developed) VALUES($source,'manual:legacy-source',1);
+                INSERT INTO derivation_assets(image_id,identity_key,panorama_result) VALUES($output,'output:legacy-result',1);
+                INSERT INTO media_derivations SELECT a.id,b.id,1 FROM derivation_assets a,derivation_assets b
+                    WHERE a.image_id=$source AND b.image_id=$output;
+                """;
+            cmd.Parameters.AddWithValue("$source",undeveloped);
+            cmd.Parameters.AddWithValue("$output",unmatchedOutput);
+            cmd.ExecuteNonQuery();
+            cmd.Parameters.Clear();
+            cmd.CommandText="PRAGMA schema_version;";
+            var cookie=Convert.ToInt64(cmd.ExecuteScalar());
+            cmd.CommandText="INSERT OR REPLACE INTO catalog_migrations(migration_key) VALUES($key);";
+            cmd.Parameters.AddWithValue("$key","catalog-schema-ready-v36:"+cookie);
+            cmd.ExecuteNonQuery();
         }
         var backup=new DatabaseMaintenance(sourceDir,sourceDir,work);
         var target=new DatabaseMaintenance(targetDir,targetDir,work);
@@ -234,6 +287,17 @@ internal static class DatabaseBackupSettingsTests
             cmd.CommandText="SELECT flags FROM image_derivation_status WHERE image_id=$id;";
             cmd.Parameters.AddWithValue("$id",r);
             if((Convert.ToInt32(cmd.ExecuteScalar())&16)==0)throw new Exception("RAW developed marker missing.");
+            var legacySource=Image(catalog,Path.Combine(raw,"untouched.jpg"));
+            var legacyOutput=Image(catalog,Path.Combine(jpg,"unmatched.jpg"));
+            if(links.Related(legacySource).Count!=0 || links.Related(legacyOutput).Count!=0)
+                throw new Exception("Restoring a previous-schema donor resurrected a catalog-only link.");
+            cmd.CommandText="SELECT COUNT(*) FROM derivation_assets WHERE image_id IN ($legacySource,$legacyOutput);";
+            cmd.Parameters.Clear();
+            cmd.Parameters.AddWithValue("$legacySource",legacySource);
+            cmd.Parameters.AddWithValue("$legacyOutput",legacyOutput);
+            if(Convert.ToInt32(cmd.ExecuteScalar())!=0)
+                throw new Exception("Restored legacy status was not removed.");
+
         }
         target.Restore(archive,Select(raw,jpg));
         VerifyLinks(liveDb);

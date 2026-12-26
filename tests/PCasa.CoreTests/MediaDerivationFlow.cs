@@ -40,9 +40,11 @@ internal static class MediaDerivationFlow
         var jpeg=FileAt("developed.jpg",3);
         var panorama=FileAt("panorama.jpg",4);
         var aid=Import(a);var bid=Import(b);var jid=Import(jpeg);var pid=Import(panorama);
-        relations.RecordPublication("raw-1",[aid],[Hash(a)],jid,Hash(jpeg),MediaDerivationKind.Raw);
-        relations.RecordPublication("pan-1",[aid,bid],[Hash(a),Hash(b)],pid,Hash(panorama),MediaDerivationKind.Panorama);
-        relations.RecordPublication("pan-1",[aid,bid],[Hash(a),Hash(b)],pid,Hash(panorama),MediaDerivationKind.Panorama);
+        PortableExif(jid,jpeg,"urn:pcasa:asset:10000000000000000000000000000001","urn:pcasa:raw:sha256:"+Hash(a));
+        string[] panoramaXmp=["urn:pcasa:asset:10000000000000000000000000000002","urn:pcasa:panorama",
+            "urn:pcasa:panorama:sha256:"+Hash(a),"urn:pcasa:panorama:sha256:"+Hash(b)];
+        PortableExif(pid,panorama,panoramaXmp);
+        PortableExif(pid,panorama,panoramaXmp);
         Require(relations.Related(aid).Count==2 && relations.Related(pid).Count==2,"typed, idempotent bidirectional links");
         var browse=new BrowseCacheRepository(db);
         foreach(var index in new[]{browse.GetGalleryProjection(384),browse.GetGalleryIndex(384)})
@@ -79,7 +81,7 @@ internal static class MediaDerivationFlow
         try
         {
             File.Delete(other);
-            Require(new CatalogRemovalService(db).DetachImage(otherId,other,true),"remove changed folder's final image");
+            Require(new CatalogRemovalService(db).DetachImage(otherId,other),"remove changed folder's final image");
             Require(removalPublished && browse.GetGalleryProjectionForFolders(192,[otherFolderId]).Count==0,
                 "after-commit removal notification and empty folder projection");
         }
@@ -94,23 +96,23 @@ internal static class MediaDerivationFlow
         var cid=Import(copy);
         Require(relations.Related(cid).Count==0,"identical copy must not steal relationship");
         File.Delete(copy);
-        new CatalogRemovalService(db).DetachImage(cid,copy,forgetDerivation:true);
+        new CatalogRemovalService(db).DetachImage(cid,copy);
         var movedAgain=Path.Combine(pictures,"moved-again.jpg");
         File.Move(moved,movedAgain);
         new CatalogRemovalService(db).RemovePath(root.Id,moved,deferCleanup:true);
         var mid2=Import(movedAgain);
         Require(relations.Related(mid2).Any(x=>x.ImageId==aid),"delete-first move");
         File.Delete(movedAgain);
-        Require(new CatalogRemovalService(db).DetachImage(mid2,movedAgain,forgetDerivation:true),"explicit removal");
+        Require(new CatalogRemovalService(db).DetachImage(mid2,movedAgain),"explicit removal");
         Require(relations.Related(aid).Count==1 &&
-            browse.GetGalleryProjection(384).Single(x=>x.ImageId==aid).IsRawDeveloped,"delete link, retain historic status");
+            !browse.GetGalleryProjection(384).Single(x=>x.ImageId==aid).IsRawDeveloped,"delete link resets live status");
         var outside=Path.Combine(workspace,"outside.jpg");
         File.WriteAllBytes(outside,new byte[]{5,2,3});
-        relations.RecordPublication("raw-outside",[bid],[Hash(b)],null,Hash(outside),MediaDerivationKind.Raw);
         Require(relations.Related(bid).Count==1,"unmonitored output has no navigation target");
         var later=Path.Combine(pictures,"later.jpg");
         File.Move(outside,later);
         var lid=Import(later);
+        PortableExif(lid,later,"urn:pcasa:asset:10000000000000000000000000000003","urn:pcasa:raw:sha256:"+Hash(b));
         Require(relations.Related(lid).Any(x=>x.ImageId==bid),"later import binds unique verified output");
         // Multiple panorama exports without a proven source grouping are
         // panorama results, not evidence that any selected input was used.
@@ -119,9 +121,9 @@ internal static class MediaDerivationFlow
         var secondPanorama=FileAt("group-two.jpg",12);
         var firstId=Import(firstPanorama);
         var secondId=Import(secondPanorama);
-        relations.RecordPublication("multi-pan:0",[],[],firstId,Hash(firstPanorama),MediaDerivationKind.Panorama);
-        relations.RecordPublication("multi-pan:1",[],[],secondId,Hash(secondPanorama),MediaDerivationKind.Panorama);
-        relations.RecordPublication("multi-pan:0",[],[],firstId,Hash(firstPanorama),MediaDerivationKind.Panorama);
+        PortableExif(firstId,firstPanorama,"urn:pcasa:asset:10000000000000000000000000000004","urn:pcasa:panorama");
+        PortableExif(secondId,secondPanorama,"urn:pcasa:asset:10000000000000000000000000000005","urn:pcasa:panorama");
+        PortableExif(firstId,firstPanorama,"urn:pcasa:asset:10000000000000000000000000000004","urn:pcasa:panorama");
         Require(relations.Related(firstId).Count==0 && relations.Related(secondId).Count==0 &&
             relations.Related(unknownSource).Count==0,"no invented panorama source relations");
         foreach(var index in new[]{browse.GetGalleryProjection(384),browse.GetGalleryIndex(384)})
@@ -172,7 +174,7 @@ internal static class MediaDerivationFlow
         Require(relations.Related(portableOutputId).Count==2,"idempotent portable import");
         // A portable reference remains detached when an endpoint is deleted.
         File.Delete(portableOutput);
-        Require(new CatalogRemovalService(db).DetachImage(portableOutputId,portableOutput,forgetDerivation:true),
+        Require(new CatalogRemovalService(db).DetachImage(portableOutputId,portableOutput),
             "portable output removed");
         Require(relations.Related(portableSourceId).Count==0 &&
             !browse.GetGalleryProjection(384).Single(x=>x.ImageId==portableSourceId).IsRawDeveloped,
@@ -184,20 +186,39 @@ internal static class MediaDerivationFlow
         Require(relations.Related(portableSourceId).Count==1 &&
             browse.GetGalleryProjection(384).Single(x=>x.ImageId==portableSourceId).IsRawDeveloped,
             "same UUID restores connection despite changed bytes");
+        var legacySource=Import(FileAt("legacy-source.arw",40));
+        var legacyOutput=Import(FileAt("legacy-output.jpg",41));
         var journal=new DurablePackageJournal(db);
-        journal.Put("schema36-preserved","tag-edit-v2","{}",SchedulerPriority.ManualAction,SchedulerWorkKind.CatalogScan);
-        foreach(var version in new[]{35,36})
+        journal.Put("schema37-preserved","tag-edit-v2","{}",SchedulerPriority.ManualAction,SchedulerWorkKind.CatalogScan);
+        foreach(var version in new[]{36,37})
         {
             using(var con=db.OpenConnection())
             using(var cmd=con.CreateCommand())
             {
                 cmd.CommandText="""
                     DROP VIEW image_derivation_status;
+                    DROP TRIGGER derivation_portable_identity_insert;
+                    DROP TRIGGER derivation_portable_identity_update;
+                    ALTER TABLE derivation_assets ADD COLUMN raw_developed INTEGER NOT NULL DEFAULT 0;
+                    ALTER TABLE derivation_assets ADD COLUMN panorama_used INTEGER NOT NULL DEFAULT 0;
+                    ALTER TABLE derivation_assets ADD COLUMN publication_key TEXT;
                     CREATE VIEW image_derivation_status AS
                     SELECT image_id,(raw_developed << 4)|(panorama_used << 5)|(panorama_result << 6) AS flags
                     FROM derivation_assets WHERE image_id IS NOT NULL;
+                    INSERT INTO derivation_assets(image_id,identity_key,raw_developed,panorama_used)
+                    VALUES($source,'source:legacy',1,1);
+                    INSERT INTO derivation_assets(image_id,identity_key,panorama_result,publication_key)
+                    VALUES($output,'output:legacy',1,'legacy');
+                    INSERT INTO media_derivations
+                    SELECT a.id,b.id,1 FROM derivation_assets a,derivation_assets b WHERE a.image_id=$source AND b.image_id=$output;
+                    INSERT INTO media_derivations
+                    SELECT a.id,b.id,2 FROM derivation_assets a,derivation_assets b WHERE a.image_id=$portable AND b.image_id=$output;
                     """;
+                cmd.Parameters.AddWithValue("$source",legacySource);
+                cmd.Parameters.AddWithValue("$output",legacyOutput);
+                cmd.Parameters.AddWithValue("$portable",portableSourceId);
                 cmd.ExecuteNonQuery();
+                cmd.Parameters.Clear();
                 cmd.CommandText="PRAGMA schema_version;";
                 var cookie=Convert.ToInt64(cmd.ExecuteScalar());
                 cmd.CommandText="INSERT OR REPLACE INTO catalog_migrations(migration_key) VALUES($key);";
@@ -205,13 +226,23 @@ internal static class MediaDerivationFlow
                 cmd.ExecuteNonQuery();
             }
             db.Initialize();db.Initialize();
+            var index=browse.GetGalleryProjection(384);
             Require(relations.Related(portableSourceId).Count==1 &&
-                browse.GetGalleryProjection(384).Single(x=>x.ImageId==portableSourceId).IsRawDeveloped &&
-                journal.Pending().Any(x=>x.Key=="schema36-preserved"),
-                "previous/stale schema marker repaired without losing portable endpoints or jobs");
+                index.Single(x=>x.ImageId==portableSourceId).IsRawDeveloped &&
+                !index.Single(x=>x.ImageId==portableSourceId).IsPanoramaSource &&
+                journal.Pending().Any(x=>x.Key=="schema37-preserved"),
+                "schema repair preserves portable endpoints and jobs");
+            Require(relations.Related(legacySource).Count==0 && relations.Related(legacyOutput).Count==0 &&
+                !index.Single(x=>x.ImageId==legacySource).IsRawDeveloped &&
+                !index.Single(x=>x.ImageId==legacyOutput).IsPanoramaResult,
+                "old catalog-only links and historic status removed, images retained");
             using var con2=db.OpenConnection();using var cmd2=con2.CreateCommand();
-            cmd2.CommandText="SELECT sql FROM sqlite_master WHERE name='image_derivation_status';";
-            Require(((string)cmd2.ExecuteScalar()!).Contains("a.identity_key LIKE 'pcasa:%'"),"portable view upgraded");
+            cmd2.CommandText="SELECT COUNT(*) FROM pragma_table_info('derivation_assets') WHERE name IN ('raw_developed','panorama_used','publication_key');";
+            Require(Convert.ToInt32(cmd2.ExecuteScalar())==0,"obsolete columns removed");
+            cmd2.CommandText="INSERT INTO derivation_assets(identity_key) VALUES('manual:invalid');";
+            bool rejected=false;
+            try{cmd2.ExecuteNonQuery();}catch(Microsoft.Data.Sqlite.SqliteException){rejected=true;}
+            Require(rejected,"legacy identity cannot be reintroduced");
         }
         Console.WriteLine("Media derivation regression checks passed.");
     }
