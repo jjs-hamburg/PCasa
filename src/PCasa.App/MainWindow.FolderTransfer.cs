@@ -1431,9 +1431,9 @@ public partial class MainWindow
         var item=journal.Get(key,ordinal);
         if(item is null)
         {
-            var imageId=owner is not null||detachSource?CatalogImageIdAtPath(source):null;
+            var sourceImageId=owner is not null||detachSource?CatalogImageIdAtPath(source):null;
             item=journal.Prepare(key,ordinal,new GalleryTransferReceipt(source,destination,true,false,ownerId,
-                imageId,null,owner is not null&&imageId.HasValue?key+":"+ordinal:null,"planned"));
+                sourceImageId,null,owner is not null&&sourceImageId.HasValue?key+":"+ordinal:null,"planned"));
         }
         if(!item.Move||item.TargetRootId!=ownerId||
             !string.Equals(item.Source,source,StringComparison.OrdinalIgnoreCase)||
