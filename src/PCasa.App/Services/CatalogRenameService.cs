@@ -219,11 +219,34 @@ public sealed class CatalogRenameService(LocalDatabase database)
 
     public void RebaseDirectory(string sourcePath, string targetPath,
         string canonicalSource, string canonicalTarget,
-        string? operationId = null,long? targetRootId=null,bool? movedRootIsNetwork=null)
+        string? operationId = null,long? targetRootId=null,bool? movedRootIsNetwork=null,bool progressive=false)
     {
         using var admission = database.EnterCatalogWrite(manual:true);
         using var db = database.OpenConnection();
         using var tx = db.BeginTransaction();
+        if(progressive)
+        {
+            // Per-file relocation has already created destination folder rows.
+            // Remove only redundant EMPTY source rows; never discard images.
+            using var duplicates=db.CreateCommand();duplicates.Transaction=tx;
+            duplicates.CommandText="""
+                DELETE FROM photo_folders AS old
+                WHERE (old.canonical_path=$canonical COLLATE NOCASE OR substr(old.canonical_path,1,length($canonicalPrefix))=$canonicalPrefix COLLATE NOCASE)
+                  AND NOT EXISTS (SELECT 1 FROM images WHERE photo_folder_id=old.id)
+                  AND EXISTS (SELECT 1 FROM photo_folders AS dest WHERE dest.canonical_path=($canonicalTarget||substr(old.canonical_path,length($canonical)+1)) COLLATE NOCASE);
+                DELETE FROM created_photo_directories AS old
+                WHERE (old.local_path=$source COLLATE NOCASE OR substr(old.local_path,1,length($sourcePrefix))=$sourcePrefix COLLATE NOCASE)
+                  AND EXISTS (SELECT 1 FROM created_photo_directories AS dest WHERE dest.local_path=($target||substr(old.local_path,length($source)+1)) COLLATE NOCASE AND dest.monitored_folder_id=$owner);
+                """;
+            duplicates.Parameters.AddWithValue("$canonical",canonicalSource);
+            duplicates.Parameters.AddWithValue("$canonicalPrefix",canonicalSource+Path.DirectorySeparatorChar);
+            duplicates.Parameters.AddWithValue("$canonicalTarget",canonicalTarget);
+            duplicates.Parameters.AddWithValue("$source",sourcePath);
+            duplicates.Parameters.AddWithValue("$sourcePrefix",sourcePath+Path.DirectorySeparatorChar);
+            duplicates.Parameters.AddWithValue("$target",targetPath);
+            duplicates.Parameters.AddWithValue("$owner",(object?)targetRootId??DBNull.Value);
+            duplicates.ExecuteNonQuery();
+        }
         // Path columns are rewritten in ONE SQLite transaction. Numeric IDs,
         // content fingerprints, original timestamps, thumbnail paths and
         // thumbnail_entries are unchanged. Prefixes include a slash boundary,

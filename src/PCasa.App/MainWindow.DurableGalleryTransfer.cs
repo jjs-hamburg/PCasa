@@ -541,13 +541,13 @@ public partial class MainWindow
         return Convert.ToInt64(cmd.ExecuteScalar())!=0;
     }
 
-    private ScanResult ScanTransferredFile(MonitoredFolder root,string path,CancellationToken token)
+    private ScanResult ScanTransferredFile(MonitoredFolder root,string path,CancellationToken token,string? moveOperationId=null)
     {
         // A pre-scan watcher revision is covered by the fresh import.
         // Never retire a newer notice or mixed maintenance/audit request.
         var key=$"automatic:{root.Id}:{BackgroundFolderChangeKind.ScanFile}:{path}";
         var accepted=_folderRepository.GetPendingAutomaticChange(key);
-        var scan=_folderScanner.ScanFile(root,path,cancellationToken:token,publishCatalogChange:false);
+        var scan=_folderScanner.ScanFile(root,path,cancellationToken:token,publishCatalogChange:false,moveOperationId:moveOperationId);
         if(scan.Failed==0&&scan.Updated>0&&ReadTransferProof(path) is { } proof)
         {
             _transferNoticeProofs[path]=proof;

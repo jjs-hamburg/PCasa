@@ -181,7 +181,7 @@ public sealed class FolderScanner
         CancellationToken cancellationToken = default,
         bool publishCatalogChange = true,
         bool forceExifRefresh = false, bool forceContentRefresh = false,
-        IImportExifReader? sharedExifReader = null, bool imageEditPublication = false)
+        IImportExifReader? sharedExifReader = null, bool imageEditPublication = false, string? moveOperationId=null)
     {
         if (!IsSupportedImagePath(localFile) || !File.Exists(localFile))
             return new ScanResult(0, 0, 0, 0);
@@ -190,7 +190,7 @@ public sealed class FolderScanner
             progress, cancellationToken, localFile,
             publishCatalogChange: publishCatalogChange,
             forceExifRefresh: forceExifRefresh, forceContentRefresh: forceContentRefresh,
-            sharedExifReader:sharedExifReader, imageEditPublication:imageEditPublication);
+            sharedExifReader:sharedExifReader, imageEditPublication:imageEditPublication, moveOperationId:moveOperationId);
     }
 
     private ScanResult ScanDirectoryLocked(
@@ -210,12 +210,12 @@ public sealed class FolderScanner
         bool retryFailedFiles = false, bool forceContentRefresh = false,
         bool prioritizeImportFrontier = false,IImportExifReader? sharedExifReader=null,
         bool imageEditPublication = false,
-        Func<bool>? shouldYieldAtCheckpoint = null)
+        Func<bool>? shouldYieldAtCheckpoint = null, string? moveOperationId=null)
     {
         var scanRoot = CatalogPathPolicy.NormalizeSeparators(Path.GetFullPath(localDirectory));
         EnsureInsideMonitoredFolder(folder, scanRoot);
         if(FolderTreeCopyService.IsStagingPath(scanRoot)||
-           CatalogRenameService.HasUncommittedMove(_catalog.Database,scanRoot))
+           CatalogRenameService.HasUncommittedMove(_catalog.Database,scanRoot,moveOperationId))
             throw new DurablePackageRetryException("Pending folder transfer protects this inventory.");
 
         if (!PathClassifier.MatchesConfiguredNetwork(folder.LocalPath,folder.CanonicalPath,folder.IsNetwork))

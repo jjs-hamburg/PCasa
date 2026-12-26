@@ -228,6 +228,7 @@ internal static class Program
         Run("Automatic admission rejects only obsolete watcher notices", AutomaticAdmissionRegression, failures);
         Run("Folder copies report only verified file progress and replay safely", FolderCopyProgressRegression, failures);
         Run("Progressive folder copy publishes an owned empty root and only complete files", ProgressiveFolderCopyRegression, failures);
+        Run("Verified move retires only the published file and preserves interrupted sources", VerifiedSingleMoveRegression, failures);
         Run("Move verification reports closed files and resumes partial cleanup safely", FolderMoveVerificationProgress, failures);
         Run("Removed copy target retires its exact receipt, never an existing or unreachable target", RemovedCopyTargetRegression, failures);
         Run("Direct folder creation protects collisions and recovers legacy copy stages", CopyConsolidationRegression.DirectCreation, failures);
@@ -8282,6 +8283,45 @@ internal static class Program
         if(pending.Length!=0||Directory.Exists(source)||!removed.SetEquals(names)||
             names.Any(name=>File.ReadAllText(Path.Combine(target,name))!=name))
             throw new Exception("Resumed source cleanup lost or duplicated a file.");
+    }
+
+    private static void VerifiedSingleMoveRegression()
+    {
+        if(!OperatingSystem.IsWindows())return;
+        using var sandbox=new Sandbox();
+        var source=Path.Combine(sandbox.Images,"verified-move-source");
+        var target=Path.Combine(sandbox.Images,"verified-move-target");
+        Directory.CreateDirectory(source);Directory.CreateDirectory(target);
+        var a=Path.Combine(source,"a.bin");
+        var b=Path.Combine(target,"a.bin");
+        byte[] bytes={3,1,4,1,5};
+        File.WriteAllBytes(a,bytes);
+        bool published=false;
+        if(!FolderTreeCopyService.TryMoveVerifiedFile(a,b,b+".stage",false,"test",CancellationToken.None,
+            ()=>{if(!File.Exists(a)||!File.Exists(b))throw new Exception("Publication did not precede deletion.");published=true;}))
+            throw new Exception("Ordinary NTFS file did not use the single-pass verified move.");
+        if(!published||File.Exists(a)||!File.ReadAllBytes(b).SequenceEqual(bytes))
+            throw new Exception("Verified file move incomplete.");
+        var c=Path.Combine(source,"c.bin");var d=Path.Combine(target,"c.bin");
+        File.WriteAllBytes(c,bytes);
+        try
+        {
+            FolderTreeCopyService.TryMoveVerifiedFile(c,d,d+".stage",false,"test",CancellationToken.None,
+                ()=>throw new InvalidOperationException("Simulated interruption before source deletion."));
+            throw new Exception("Expected interrupted publication.");
+        }
+        catch(InvalidOperationException){}
+        if(!File.Exists(c)||!File.Exists(d))throw new Exception("Interruption lost a source or target.");
+        try
+        {
+            FolderTreeCopyService.RemoveVerifiedSourceIgnoringThumbnailCache(source,target,CancellationToken.None,filesAlreadyMoved:true);
+            throw new Exception("Cleanup accepted an unfinished ordinary source.");
+        }
+        catch(IOException){}
+        if(!File.Exists(c))throw new Exception("Cleanup deleted an unfinished source.");
+        FolderTreeCopyService.RemoveVerifiedFileSource(c,d,CancellationToken.None);
+        FolderTreeCopyService.RemoveVerifiedSourceIgnoringThumbnailCache(source,target,CancellationToken.None,filesAlreadyMoved:true);
+        if(Directory.Exists(source)||!File.Exists(d))throw new Exception("Final directory cleanup failed.");
     }
 
     private static void ProgressiveFolderCopyRegression()

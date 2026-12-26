@@ -132,6 +132,9 @@ public static class ServerSideFileMover
             // retry an interrupted partial copy without touching the target.
             if (stagingPath is not null) FolderTreeCopyService.DeletePrivateFile(stage);
             cancellationToken.ThrowIfCancellationRequested();
+            if(FolderTreeCopyService.TryMoveVerifiedFile(source,destination,stage,replace,
+                "file:move",cancellationToken,onCopyPublished))
+                return MoveMethod.CrossVolumeCopy;
             FolderTreeCopyService.CopyVerifiedFile(source,stage,"file:move",cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
             if (OperatingSystem.IsWindows())

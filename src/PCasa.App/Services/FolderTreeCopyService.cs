@@ -167,6 +167,12 @@ public static class FolderTreeCopyService
         var clock=Stopwatch.StartNew();
         using var input=new FileStream(source,FileMode.Open,FileAccess.Read,FileShare.Read,
             1024*1024,FileOptions.SequentialScan);
+        CopyVerifiedFileCore(source,destination,key,token,input,clock);
+    }
+
+    private static void CopyVerifiedFileCore(string source,string destination,string key,CancellationToken token,
+        FileStream input,Stopwatch clock,bool pinnedMove=false,Action<FileStream>? verified=null)
+    {
         var openMs=clock.ElapsedMilliseconds;
         var attributes=File.GetAttributes(source);
         // A cloud-provider file can be a non-link reparse point. Preserve
@@ -179,7 +185,7 @@ public static class FolderTreeCopyService
         var length=input.Length;
         const FileAttributes plain=FileAttributes.Normal|FileAttributes.Archive|FileAttributes.ReadOnly|
             FileAttributes.Hidden|FileAttributes.System|FileAttributes.NotContentIndexed;
-        bool singlePass=(attributes&~plain)==0&&HasOnlyDefaultStream(source);
+        bool singlePass=pinnedMove||((attributes&~plain)==0&&HasOnlyDefaultStream(source));
         long transferStart=clock.ElapsedMilliseconds;
         long sourceHashMs;
         byte[] sourceHash;
@@ -214,15 +220,84 @@ public static class FolderTreeCopyService
         File.SetAttributes(destination,copiedAttributes);
         long stampMs=clock.ElapsedMilliseconds-stampStart;
         long hashStart=clock.ElapsedMilliseconds;
-        using var verify=new FileStream(destination,FileMode.Open,FileAccess.Read,FileShare.Read,
-            1024*1024,FileOptions.SequentialScan);
+        using var verify=new FileStream(destination,FileMode.Open,FileAccess.Read,
+            pinnedMove?FileShare.Read|FileShare.Delete:FileShare.Read,1024*1024,FileOptions.SequentialScan);
         if(verify.Length!=length)
             throw new VerificationException($"Folder copy length mismatch: {source}; Expected={length}; Actual={verify.Length}");
         if(!sourceHash.SequenceEqual(ContentHashService.Hash(verify,token)))
             throw new VerificationException("Folder copy SHA-256 mismatch: "+source);
         PCasaDiagnostics.WriteMessage("Folder.CopyFileTiming",
             $"Key={key}; File={source}; Bytes={length}; SinglePass={singlePass}; OpenMs={openMs}; CopyMs={copyMs}; StampMs={stampMs}; SourceHashMs={sourceHashMs}; TargetHashMs={clock.ElapsedMilliseconds-hashStart}; TotalMs={clock.ElapsedMilliseconds}");
+        verified?.Invoke(verify);
     }
+
+    // Ordinary Windows files can be moved without a second content read.
+    // Open the SOURCE with DELETE access, but do not grant sharing for other
+    // deletes/renames or writes. The disposition applies to that exact handle,
+    // never to whatever file might later appear under the original pathname.
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true,EntryPoint="CreateFileW")]
+    private static extern Microsoft.Win32.SafeHandles.SafeFileHandle OpenMoveSource(
+        string path,uint access,uint share,IntPtr security,uint creation,uint flags,IntPtr template);
+    [DllImport("kernel32.dll",SetLastError=true)]
+    [return:MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetFileInformationByHandle(
+        Microsoft.Win32.SafeHandles.SafeFileHandle file,int informationClass,ref byte disposition,uint size);
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FileIdentity
+    {
+        public uint Attributes,CreationLow,CreationHigh,AccessLow,AccessHigh,WriteLow,WriteHigh;
+        public uint Volume,LengthHigh,LengthLow,Links,IndexHigh,IndexLow;
+    }
+    [DllImport("kernel32.dll",SetLastError=true)]
+    [return:MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetFileInformationByHandle(
+        Microsoft.Win32.SafeHandles.SafeFileHandle file,out FileIdentity identity);
+    private static IOException MoveHandleError(string path,int error)
+        =>new IOException("Verified move handle: "+path+" ("+error+")",
+            unchecked((int)(0x80070000u|(uint)error)));
+
+    internal static bool TryMoveVerifiedFile(string source,string destination,string stage,bool replace,
+        string key,CancellationToken token,Action? onCopyPublished)
+    {
+        if(!OperatingSystem.IsWindows())return false;
+        const FileAttributes ordinary=FileAttributes.Normal|FileAttributes.Archive|FileAttributes.Hidden|
+            FileAttributes.System|FileAttributes.NotContentIndexed;
+        var attrs=File.GetAttributes(source);
+        // Keep the existing native copy / verified removal for special
+        // streams, read-only objects and unsupported filesystem attributes.
+        if((attrs&~ordinary)!=0||!HasOnlyDefaultStream(source))return false;
+        token.ThrowIfCancellationRequested();
+        var clock=Stopwatch.StartNew();
+        using var handle=OpenMoveSource(source,0x80010000,1,IntPtr.Zero,3,0x08000000,IntPtr.Zero);
+        if(handle.IsInvalid)throw MoveHandleError(source,Marshal.GetLastWin32Error());
+        using var input=new FileStream(handle,FileAccess.Read,1024*1024,false);
+        if(File.GetAttributes(source)!=attrs||!HasOnlyDefaultStream(source))return false;
+        CopyVerifiedFileCore(source,stage,key,token,input,clock,pinnedMove:true,verified:verified=>
+        {
+            token.ThrowIfCancellationRequested();
+            // The verified stage remains open and denies writers. Pin the
+            // published name too and prove it is the very same file object.
+            File.Move(stage,destination,overwrite:replace);
+            onCopyPublished?.Invoke();
+            using var target=new FileStream(destination,FileMode.Open,FileAccess.Read,FileShare.Read);
+            if(!GetFileInformationByHandle(verified.SafeFileHandle,out var stagedIdentity)||
+               !GetFileInformationByHandle(target.SafeFileHandle,out var targetIdentity)||
+               stagedIdentity.Volume!=targetIdentity.Volume||
+               stagedIdentity.IndexHigh!=targetIdentity.IndexHigh||
+               stagedIdentity.IndexLow!=targetIdentity.IndexLow||
+               (targetIdentity.IndexHigh==0&&targetIdentity.IndexLow==0))
+                throw new IOException("Cannot confirm published file identity: "+destination);
+            // The receipt has been written before this irreversible action.
+            // No cancellation between marking the precise file for deletion
+            // and closing its handle. No second source/target hash pass.
+            byte delete=1;
+            if(!SetFileInformationByHandle(input.SafeFileHandle,4,ref delete,1))
+                throw MoveHandleError(source,Marshal.GetLastWin32Error());
+            input.Dispose();
+        });
+        return true;
+    }
+
 
     [StructLayout(LayoutKind.Sequential,CharSet=CharSet.Unicode)]
     private struct FindStreamData
@@ -577,7 +652,8 @@ public static class FolderTreeCopyService
     // verified deletion path. Return only leftover directory identities,
     // deepest first, for durable retry after the move has been published.
     public static CacheCleanupDirectory[] RemoveVerifiedSourceIgnoringThumbnailCache(
-        string source,string target,CancellationToken token,Action<string>? fileRemoved=null)
+        string source,string target,CancellationToken token,Action<string>? fileRemoved=null,
+        bool filesAlreadyMoved=false)
     {
         var pending=new List<CacheCleanupDirectory>();
         void Visit(string directory,string destination)
@@ -600,6 +676,7 @@ public static class FolderTreeCopyService
                 if((a&FileAttributes.Directory)!=0)Visit(path,other);
                 else
                 {
+                    if(filesAlreadyMoved)throw new IOException("New or unfinished source file was not removed: "+path);
                     using(var guard=SourceFileLocks.EnterPair(path,other,token))
                         VerifyFile(path,other,token,delete:true);
                     fileRemoved?.Invoke(path);
