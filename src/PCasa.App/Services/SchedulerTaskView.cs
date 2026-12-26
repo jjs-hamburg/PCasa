@@ -585,7 +585,7 @@ public sealed class SchedulerTaskView
             using var json = JsonDocument.Parse(recipe);
             var root = json.RootElement;
             return root.ValueKind == JsonValueKind.Object &&
-                   root.TryGetProperty(type=="info-batch-edit-v1"?"Items":"ImageIds", out var ids) &&
+                   root.TryGetProperty(type=="info-batch-edit-v1"?"Items":type=="development-link-v1"?"Pairs":"ImageIds", out var ids) &&
                    ids.ValueKind == JsonValueKind.Array
                 ? ids.GetArrayLength() : 0;
         }
@@ -615,6 +615,7 @@ public sealed class SchedulerTaskView
             "folder-copy-v1" or "folder-copy-v2" => UiLanguage.T("Ordner kopieren"),
             "folder-move-v1" => UiLanguage.T("Ordner verschieben"),
             "folder-filesystem-delete-v1" => UiLanguage.T("Ordner auf Datenträger löschen"),
+            "development-link-v1" => UiLanguage.T("Bildentwicklungen verknüpfen …"),
             "external-commit-v1" or "external-batch-commit-v1" => UiLanguage.T("Externe Bearbeitung"),
             "tag-recovery-v1" or "tag-recovery-v2" => "★ "+UiLanguage.T("Tags schreiben"),
             "manual-folder-scan-v1" => UiLanguage.T("Ordner aktualisieren"),
