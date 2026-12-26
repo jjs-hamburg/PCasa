@@ -267,7 +267,7 @@ public partial class MainWindow
 
     private async Task ApplyThumbnailReplacementsAsync(int tier,
         IReadOnlyDictionary<long,BrowseThumbnailIndexEntry> refreshed,
-        IReadOnlyDictionary<long,System.Windows.Media.Imaging.BitmapSource> decoded)
+        IReadOnlyDictionary<long,System.Windows.Media.Imaging.BitmapSource> decoded,bool refreshFilters=true)
     {
         if(refreshed.Count==0||_activeBrowseTier!=tier||_browsePageCache is null||
             Dispatcher.HasShutdownStarted)return;
@@ -286,8 +286,8 @@ public partial class MainWindow
             _dragPublishedImages[entry.ImageId] = entry;
         _browsePageCache.ReplaceThumbnailEntries(refreshed, decoded);
         BrowseSurface.ReplaceThumbnailEntries(refreshed);
-        if (AttributeFilterActive || _gpsAreaFilterIds is not null ||
-            CurrentGallerySearch.Length!=0)
+        if (refreshFilters&&(AttributeFilterActive || _gpsAreaFilterIds is not null ||
+            CurrentGallerySearch.Length!=0))
             await ApplyBackgroundTagFilterAsync();
         if (changesGeometry)
         {
