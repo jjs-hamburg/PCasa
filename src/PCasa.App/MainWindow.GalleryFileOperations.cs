@@ -1066,6 +1066,7 @@ public partial class MainWindow
             StatusText.Text = UiLanguage.T("Zum Löschen von Duplikaten zuerst die zu behaltenden Versionen markieren.");
             return;
         }
+        var duplicateFilterVersion = _attributeFilterChangeVersion;
         var ids = imageIds ?? _selectedImageIds.ToArray();
         if(_virtualFavoriteFolder is not null&&!ReviewGalleryReadOnly)
         {await SetFavoritesAsync(ids,false);return;}
@@ -1150,6 +1151,14 @@ public partial class MainWindow
             _selectedImageIds.ExceptWith(succeeded);
             if (_selectedImageIds.Count == 0) _gallerySelection.Reset();
             await RefreshBrowseGalleryAsync(forceIndexReload: true);
+            // Only a published, empty result of the same search can close it.
+            // Selection presets alone, cancellation and another filter's result
+            // must never be treated as a completed duplicate cleanup.
+            if (duplicatePlan is not null && succeeded.Count > 0 && errors.Count == 0 &&
+                duplicateFilterVersion == _attributeFilterChangeVersion &&
+                IsDuplicateAttribute(CurrentAttributeFilter) && _duplicateResultPublished &&
+                _displayedBrowseIndex.Count == 0)
+                await ChangeGalleryAttributeFilterAsync("None", false);
             ApplyGallerySelection();
             if (viewerDeleting && succeeded.Any(id => ids.Contains(id)) && _viewerOpen)
             {

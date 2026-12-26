@@ -794,14 +794,17 @@ public partial class MainWindow
         Register(exactOriginal,"InfoBatchExactOriginal");
         foreach(var field in new[]{exactOriginal,exactCreated,exactModified})
             field.SetBinding(FrameworkElement.ToolTipProperty,UiLanguage.BindingFor("Datum: JJJJ, MM.JJJJ oder TT.MM.JJJJ; Uhrzeit optional."));
-        var clipboard=new UniformGrid{Columns=2};dates.Children.Add(clipboard);
-        var paste=ButtonFor("Datum/Uhrzeit einfügen",clipboard);
-        clipboard.Columns=1;
         var videoFromName=ButtonFor("Aus Dateinamen übernehmen",dates);
         videoFromName.Visibility=Visibility.Collapsed;
         var dateTable=Preview(dates);var dateStatus=Line(dates,"");
-        var dateApply=ButtonFor("Datum übernehmen",dates);Register(dateApply,"InfoBatchDateApply");
-        var transfer=ButtonFor("Aufnahmedatum übertragen",dateTab);
+        var dateActions=new StackPanel();dates.Children.Add(dateActions);
+        var paste=ButtonFor("Datum/Uhrzeit einfügen",dateActions);Register(paste,"InfoBatchDatePaste");
+        var dateApply=ButtonFor("Änderungen speichern",dateActions);Register(dateApply,"InfoBatchDateApply");
+        var divider=new Border{Height=1,Margin=new Thickness(2,7,2,7)};
+        divider.SetResourceReference(Border.BackgroundProperty,"PcasaDividerBrush");
+        dateActions.Children.Add(divider);
+        var transfer=ButtonFor("Aufnahmedatum übertragen",dateActions);Register(transfer,"InfoBatchDateTransfer");
+        foreach(var button in new[]{paste,dateApply,transfer})button.MinHeight=27;
         transfer.Click+=async (_,_)=>await OpenCaptureTransferAsync();
         var rename=Tab("Dateinamen");
         var pattern=Clearable(rename,"Namensmuster","{Originalname}");Register(pattern,"InfoBatchNamePattern");

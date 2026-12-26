@@ -4490,6 +4490,16 @@ internal static class Program
                 green.Color.G<=green.Color.R||green.Color.G<=green.Color.B||white.Color!=Colors.White)
                 throw new Exception("Regex information icon is not safely inset from the scrollbar.");
 
+            var datePaste=(Button)window.FindName("InfoBatchDatePaste")!;
+            var dateApply=(Button)window.FindName("InfoBatchDateApply")!;
+            var dateTransfer=(Button)window.FindName("InfoBatchDateTransfer")!;
+            if(dateApply.Parent is not StackPanel dateActions ||
+                dateActions.Children.Count!=4 || dateActions.Children[0]!=datePaste ||
+                dateActions.Children[1]!=dateApply || dateActions.Children[2] is not Border ||
+                dateActions.Children[3]!=dateTransfer ||
+                datePaste.MinHeight!=dateApply.MinHeight || dateTransfer.MinHeight!=dateApply.MinHeight)
+                throw new Exception("Date actions are not grouped with a separate transfer action.");
+
             foreach(var name in new[]{"InfoBatchDateInput","InfoBatchTimeInput","InfoBatchNamePattern"})
             {
                 var field=(TextBox)window.FindName(name)!;
