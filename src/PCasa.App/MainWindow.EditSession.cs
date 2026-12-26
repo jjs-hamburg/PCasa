@@ -630,6 +630,8 @@ public partial class MainWindow
             {
                 "image-edit-v1" or "image-edit-v2" => JsonSerializer.Deserialize<EditWriteRecipe>(item.Payload)?.ImageId==imageId,
                 ExternalCommitType => JsonSerializer.Deserialize<ExternalCommitRecipe>(item.Payload)?.ImageId==imageId,
+                ExternalBatchCommitType => JsonSerializer.Deserialize<ExternalBatchCommitRecipe>(item.Payload) is {Decision:ExternalEditDecision.Save} batch &&
+                    batch.Session.ImageIds.Contains(imageId),
                 _=>false
             }));
 

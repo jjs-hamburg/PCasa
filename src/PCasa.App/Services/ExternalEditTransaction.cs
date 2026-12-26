@@ -657,6 +657,55 @@ public static class ExternalEditTransaction
         finally { if (File.Exists(temp)) File.Delete(temp); }
     }
 
+    // Copy the exact accepted result to a private, durable job directory
+    // before relinquishing the interactive exchange. No NAS write is done here.
+    internal static ExternalEditSnapshot ClaimAcceptedResult(ExternalEditSnapshot session,
+        string result,long length,DateTime modified,string key)
+    {
+        lock(Gate)
+        {
+            CheckIdentity(session);
+            var id=key[(key.LastIndexOf(':')+1)..];
+            if(!Guid.TryParseExact(id,"N",out _))throw new InvalidDataException("Invalid external write identity.");
+            var directory=Path.Combine(Path.GetDirectoryName(DirectoryPath)!,"ExternalEditRecovery","single-job-"+id);
+            if(Directory.Exists(directory))throw new IOException("External write directory already exists.");
+            Directory.CreateDirectory(directory);
+            var claimed=Path.Combine(directory,"result"+Path.GetExtension(result).ToLowerInvariant());
+            try
+            {
+                using var input=File.Open(result,FileMode.Open,FileAccess.Read,FileShare.Read);
+                if(input.Length!=length||File.GetLastWriteTimeUtc(result)!=modified)
+                    throw new IOException("External result changed before admission.");
+                FolderTreeCopyService.CopyVerifiedFile(result,claimed,key,CancellationToken.None);
+                return session with {BackupPath=claimed,BeforeSnapshotPath=null,ConfiguredWorkspaceRoot=null};
+            }
+            catch
+            {
+                TryCleanupFolder(directory);
+                throw;
+            }
+        }
+    }
+
+    internal static void CleanupAcceptedResult(ExternalEditSnapshot session)
+    {
+        var parent=Path.Combine(Path.GetDirectoryName(DirectoryPath)!,"ExternalEditRecovery");
+        var directory=Path.GetFullPath(session.DirectoryPath);
+        var name=Path.GetFileName(directory);
+        const string prefix="single-job-";
+        if(!string.Equals(Path.GetDirectoryName(directory),parent,StringComparison.OrdinalIgnoreCase)||
+            !name.StartsWith(prefix,StringComparison.OrdinalIgnoreCase)||
+            !Guid.TryParseExact(name[prefix.Length..],"N",out _))
+            throw new InvalidDataException("Invalid independent external write directory.");
+        TryCleanupFolder(directory);
+    }
+
+    internal static string? CommitAcceptedResult(ExternalEditSnapshot session,string result,
+        ExternalEditDecision decision,CancellationToken token,Action<long,long>? progress,
+        Action<string,string> beforePublish,string? chosenTarget,string? existingTargetHash)
+        => CommitCore(session,result,decision,token,progress,null,beforePublish,chosenTarget,
+            existingTargetHash,_=>{},CleanupAcceptedResult);
+
     public static string? Commit(ExternalEditSnapshot requested, string? result,
         ExternalEditDecision decision, CancellationToken token = default,
         Action<long, long>? progress = null, UndoOptions? undoOptions = null,
@@ -667,14 +716,28 @@ public static class ExternalEditTransaction
         {
             token.ThrowIfCancellationRequested();
             CheckIdentity(requested);
-            var session = ReadPending()!;
+            return CommitCore(ReadPending()!,result,decision,token,progress,undoOptions,
+                beforePublish,chosenTarget,existingTargetHash,WritePending,Finish);
+        }
+    }
+
+    // The publication logic is shared by the legacy interactive transaction
+    // and independently admitted jobs. The latter never take the global
+    // exchange Gate during original-file I/O.
+    private static string? CommitCore(ExternalEditSnapshot session,string? result,
+        ExternalEditDecision decision,CancellationToken token,Action<long,long>? progress,
+        UndoOptions? undoOptions,Action<string,string>? beforePublish,string? chosenTarget,
+        string? existingTargetHash,Action<ExternalEditSnapshot> persistFinalizing,
+        Action<ExternalEditSnapshot> finish)
+    {
+            token.ThrowIfCancellationRequested();
             // Cancel retires the workspace, not an original-file transaction.
             // The caller must first stop any accepted writer at its safe
             // boundary. Never restore, remove or hash a published original
             // merely to decide whether the local workspace may be discarded.
             if (decision == ExternalEditDecision.Cancel)
             {
-                Finish(session);
+                finish(session);
                 return null;
             }
             if (session.Finalizing is { } choice && choice != decision &&
@@ -760,7 +823,7 @@ public static class ExternalEditTransaction
                     {
                         Finalizing = decision, FinalTarget = session.OriginalPath
                     };
-                    if (session.Finalizing is null) WritePending(finalizing);
+                    if (session.Finalizing is null) persistFinalizing(finalizing);
                     // A crash after the replace but before cleanup must NOT
                     // produce a second Undo copy of the edited file.
                     beforePublish?.Invoke(session.OriginalPath, Hash(source));
@@ -780,7 +843,7 @@ public static class ExternalEditTransaction
                         throw new IOException("ExternalEdit: Speichern nicht überprüfbar.");
                     var confirmed=new FileInfo(session.OriginalPath);
                     ownWrite.Confirm(confirmed.Length,confirmed.LastWriteTimeUtc.Ticks);
-                    Finish(session);
+                    finish(session);
                     return session.OriginalPath;
                 }
 
@@ -793,7 +856,7 @@ public static class ExternalEditTransaction
                 {
                     Finalizing = decision, FinalTarget = destination
                 };
-                if (session.Finalizing is null) WritePending(copying);
+                if (session.Finalizing is null) persistFinalizing(copying);
                 beforePublish?.Invoke(destination, Hash(source));
                 using var ownCopy=OriginalFileMutationReceipts.Begin(destination);
                 using (SourceFileLocks.Enter(destination, token))
@@ -814,9 +877,8 @@ public static class ExternalEditTransaction
                 }
                 var confirmedCopy=new FileInfo(destination);
                 ownCopy.Confirm(confirmedCopy.Length,confirmedCopy.LastWriteTimeUtc.Ticks);
-                Finish(session);
+                finish(session);
                 return destination;
             }
-        }
     }
 }

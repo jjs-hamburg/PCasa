@@ -913,9 +913,9 @@ public partial class MainWindow
                         // Resolve the current cursor into ONE private full-resolution
                         // result before the durable final-save admission. No history
                         // file is required by the accepted recipe or its restart.
-                        request = await _scheduler.RunAsync(saveKey + ":prepare",
-                            SchedulerPriority.ManualAction, token =>
+                        request = await Task.Run(() =>
                             {
+                                var token=CancellationToken.None;
                                 var snapshot = ExternalEditTransaction.FindPending(review.Snapshot.OriginalPath)
                                     ?? throw new IOException("External session is missing.");
                                 if (snapshot.Id != review.Snapshot.Id)
@@ -928,7 +928,7 @@ public partial class MainWindow
                                 var info = new FileInfo(staged);
                                 return new ExternalCommitRecipe(review.ImageId, snapshot, decision,
                                     staged, info.Length, info.LastWriteTimeUtc, [], StagedPath: staged);
-                            }, workKind: SchedulerWorkKind.Catalog);
+                            });
                     }
                     else
                     {
@@ -941,12 +941,32 @@ public partial class MainWindow
                     // An explicit Save Copy has already made the conflict
                     // decision. The durable writer selects and journals a free
                     // -Kopie name without asking or overwriting anything.
-                    var accepted = await _scheduler.AdmitDurableRecipeAsync(saveKey,
-                        ExternalCommitType, System.Text.Json.JsonSerializer.Serialize(request),
-                        SchedulerPriority.ManualAction);
+                    var claimed=await Task.Run(()=>ExternalEditTransaction.ClaimAcceptedResult(
+                        request.Snapshot,request.ResultPath,request.ResultSize,request.ResultWriteUtc,saveKey));
+                    var claimedInfo=new FileInfo(claimed.BackupPath);
+                    request=request with {Snapshot=claimed,ResultPath=claimed.BackupPath,
+                        ResultSize=claimedInfo.Length,ResultWriteUtc=claimedInfo.LastWriteTimeUtc,
+                        StagedPath=request.StagedPath is null?null:claimed.BackupPath,IndependentWorkspace=true};
+                    Task accepted;
+                    try
+                    {
+                        accepted=await _scheduler.AdmitDurableRecipeAsync(saveKey,
+                            ExternalCommitType,System.Text.Json.JsonSerializer.Serialize(request),SchedulerPriority.ManualAction);
+                    }
+                    catch
+                    {
+                        var journal=DurablePackageJournal.OpenExisting(_database);
+                        if(!journal.Pending().Any(row=>row.Key==saveKey)&&journal.CompletedPayload(saveKey) is null)
+                            await Task.Run(()=>ExternalEditTransaction.CleanupAcceptedResult(claimed));
+                        throw;
+                    }
                     review.SaveAccepted=true;
                     _pendingEditImageIds.Add(review.ImageId);
+                    // The journal now owns a verified private copy. Release
+                    // the flat exchange and the current UI before any NAS write.
+                    ExternalEditTransaction.FinishPublished(review.Snapshot);
                     _cropSavePending = false;
+                    DetachAcceptedExternalReview(review);
                     UpdateEditControls();
                     _taskManagerWindow?.RequestRefresh();
                     ReplayGalleryReturnAfterEditAdmission();
@@ -1006,6 +1026,7 @@ public partial class MainWindow
             if (_discardingExternalSession || (!review.ViewerDetached&&!ReferenceEquals(_externalEditReview, review)) ||
                 _shutdownStarted || Dispatcher.HasShutdownStarted) return false;
             PCasaDiagnostics.Write("ExternalEdit.Commit", ex);
+            if(review.ViewerDetached)return true; // accepted job remains in Taskmanager
             PcasaDialog.Show(this, ex.Message,
                 UiLanguage.T("Externe Bearbeitung"),
                 MessageBoxButton.OK, MessageBoxImage.Error);

@@ -103,6 +103,7 @@ internal static class Program
         Run("Durable packages reject non-reconstructable dynamic steps", DurablePackageRejectsDynamicSteps, failures);
         Run("Startup recovery does not duplicate a live accepted package", StartupRecoverySkipsLivePackage, failures);
         Run("External exchange ownership ends at publication, not catalog indexing", ExternalExchangeOwnership, failures);
+        Run("Accepted single external result survives opening another interactive session", IndependentExternalClaim, failures);
         Run("PNG browse tiers retain alpha across legacy cache migration", PngAlphaBrowseCache, failures);
         Run("Live native and WPF previews do not lock mutable originals", OriginalPreviewReleasesFile, failures);
         Run("Portable XMP relations preserve tags and unrelated relations", PortableXmpRoundTrip, failures);
@@ -732,6 +733,28 @@ internal static class Program
         finally{Directory.Delete(root,true);}
     }
 
+    private static void IndependentExternalClaim()
+    {
+        using var sandbox=new Sandbox();
+        var first=Path.Combine(sandbox.Images,"first.jpg");
+        var second=Path.Combine(sandbox.Images,"second.jpg");
+        WriteJpeg(first);WriteJpeg(second);
+        using var isolated=ExternalEditTransaction.UseTestDirectory(Path.Combine(sandbox.Images,"exchange"));
+        var session=ExternalEditTransaction.Begin(first);
+        var info=new FileInfo(session.BackupPath);
+        var claimed=ExternalEditTransaction.ClaimAcceptedResult(session,info.FullName,info.Length,info.LastWriteTimeUtc,
+            "external:commit:"+Guid.NewGuid().ToString("N"));
+        var expected=File.ReadAllBytes(claimed.BackupPath);
+        ExternalEditTransaction.FinishPublished(session);
+        var next=ExternalEditTransaction.Begin(second);
+        if(next.Id==session.Id||!File.ReadAllBytes(claimed.BackupPath).SequenceEqual(expected))
+            throw new Exception("New session lost the accepted private result.");
+        ExternalEditTransaction.CleanupAcceptedResult(claimed);
+        if(ExternalEditTransaction.FindPending()?.Id!=next.Id||!File.Exists(next.BackupPath))
+            throw new Exception("Cleaning previous accepted publication cleared newer editor.");
+        ExternalEditTransaction.Commit(next,null,ExternalEditDecision.Cancel);
+    }
+
     private static void ExternalExchangeOwnership()
     {
         using var sandbox=new Sandbox();
@@ -744,6 +767,8 @@ internal static class Program
         journal.SetState("single","deferred",1);
         if(journal.HasSharedExternalWrites()||!journal.Pending().Any(row=>row.Key=="single"))
             throw new Exception("Catalog-only remainder incorrectly owns the exchange or was discarded.");
+        Put("independent-single","external-commit-v1","{\"IndependentWorkspace\":true}");
+        if(journal.HasSharedExternalWrites())throw new Exception("Independent single save fenced the exchange.");
         Put("raw","external-batch-commit-v1","{\"IndependentWorkspace\":true}");
         if(journal.HasSharedExternalWrites())throw new Exception("Independent RAW publication fenced unrelated use.");
         Put("batch","external-batch-commit-v1","{}");

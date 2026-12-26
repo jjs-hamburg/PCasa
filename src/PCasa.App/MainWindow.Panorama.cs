@@ -389,6 +389,9 @@ public partial class MainWindow
                     "Bitte zuerst die laufende externe Bearbeitung abschließen."));
                 return;
             }
+            foreach(var imageId in imageIds)
+                if(await HasUnfinishedImageEditAsync(imageId))
+                    throw new InvalidOperationException(UiLanguage.T("Für dieses Bild ist ein Speicherauftrag noch nicht abgeschlossen. Bitte im Taskmanager prüfen."));
             // Snapshot every selected identity in visible gallery order.
             var launchClock = Stopwatch.StartNew();
             var sources = await SelectedGalleryImagePathsAsync(imageIds,
@@ -1031,8 +1034,6 @@ public partial class MainWindow
                 ? UiLanguage.T("Speichern") : UiLanguage.T("Als Kopie speichern");
             var key = "external:batch-commit:" + Guid.NewGuid().ToString("N");
             BeginVisibleManualOperation(key, label, selectedOutputs.Length);
-            string[] saved;
-            var catalogWarnings = new List<string>();
             bool detachedObserver = false;
             try
             {
@@ -1055,30 +1056,27 @@ public partial class MainWindow
                 var publicationOutputs=outputs;
                 try
                 {
-                    if(keepSessionOpen)
-                    {
-                        var claim=await Task.Run(()=>ClaimRawPublication(session,outputs,key));
-                        publicationSession=claim.Session;
-                        publicationOutputs=claim.Outputs;
-                    }
+                    var claim=await Task.Run(()=>ClaimBatchPublication(session,outputs,panoramaSteps,key));
+                    publicationSession=claim.Session;
+                    publicationOutputs=claim.Outputs;
                     accepted=await _scheduler.AdmitDurableRecipeAsync(key, ExternalBatchCommitType,
                         System.Text.Json.JsonSerializer.Serialize(new ExternalBatchCommitRecipe(
-                            publicationSession, decision, publicationOutputs, RawTargets: rawTargets, PanoramaSteps: panoramaSteps,
-                            ConfirmedOutputs:keepSessionOpen ? null : review.RawCandidate, KeepSessionOpen:keepSessionOpen,
-                            MultiplePanoramas:multiplePanoramas, IndependentWorkspace:keepSessionOpen)),
+                            publicationSession, decision, publicationOutputs, RawTargets: rawTargets, PanoramaSteps: claim.Steps,
+                            KeepSessionOpen:keepSessionOpen,
+                            MultiplePanoramas:multiplePanoramas, IndependentWorkspace:true)),
                         SchedulerPriority.ManualAction);
-                    independentAdmitted=keepSessionOpen;
+                    independentAdmitted=true;
                 }
                 catch
                 {
-                    if(keepSessionOpen && publicationSession.Directory!=session.Directory)
+                    if(publicationSession.Directory!=session.Directory)
                     {
                         // The scheduler may have journaled the recipe before
                         // the caller observed admission. Never roll back an
                         // already accepted file.
                         var journal=DurablePackageJournal.OpenExisting(_database);
                         if(!journal.Pending().Any(row=>row.Key==key)&&journal.CompletedPayload(key) is null)
-                            await Task.Run(()=>RestoreUnadmittedRawPublication(session,outputs,publicationSession));
+                            await Task.Run(()=>RestoreUnadmittedBatchPublication(session,outputs,publicationSession));
                     }
                     throw;
                 }
@@ -1093,62 +1091,34 @@ public partial class MainWindow
                     review.SkippedRawOutputs.UnionWith(skippedRawOutputs);
                     review.RawCandidate = null;
                     review.Outputs = [];
-                    detachedObserver = true;
-                    _ = ObserveDetachedRawPublicationAsync(key, accepted, review);
-                    return true;
                 }
-                await accepted;
-                if (_shutdownStarted || Dispatcher.HasShutdownStarted) return true;
-                var committed=ReadWriteRecipe<ExternalBatchCommitRecipe>(key);
-                saved=committed.Prepared!.Select(item=>item.Target).ToArray();
-                if(committed.RetainedDirectory is { } retained)
-                    catalogWarnings.Add(UiLanguage.Format("Weitere Ergebnisse wurden gesichert: {0}",retained));
+                else
+                {
+                    // The accepted job owns private outputs and any panorama
+                    // history. Retire only the old interactive exchange.
+                    var confirmed=review.RawCandidate;
+                    var retained=await Task.Run(()=>
+                    {
+                        if(confirmed is null){PanoramaTransaction.Cleanup(session);return (string?)null;}
+                        return PanoramaTransaction.CleanupAcceptedBatch(session,
+                            confirmed.Select(item=>new RawOutputSnapshot(item.SourceIndex,item.Path,item.Size,item.ModifiedUtc)).ToArray(),
+                            outputs.Select(item=>item.Path).ToHashSet(StringComparer.OrdinalIgnoreCase),
+                            CancellationToken.None);
+                    });
+                    _externalBatchReview=null;
+                    _panoramaSession=null;
+                    if(session.IsPanorama&&_viewerImageInfo?.Id==session.ImageIds[0])_photoEditSession=null;
+                    ReleasePanoramaEditorProcess();
+                    ResumeSchedulerAfterExternalEdit();
+                    if(_viewerOpen&&_viewerImageInfo?.Id==session.ImageIds[0])ShowViewerImage();
+                    if(retained is not null)StatusText.Text=UiLanguage.Format("Weitere Ergebnisse wurden gesichert: {0}",retained);
+                    ReplayGalleryReturnAfterEditAdmission();
+                }
+                detachedObserver=true;
+                _=ObserveDetachedRawPublicationAsync(key,accepted,review,keepSessionOpen);
+                return true;
             }
             finally { if (!detachedObserver) EndVisibleManualOperation(key); }
-
-            // Activate the new catalog identity after publication, not the
-            // source identity used only to route the pending review.
-            if ((session.IsPanorama && !multiplePanoramas || RawDevelopment.IsSession(session) && session.ImageIds.Length == 1) && saved.Length == 1)
-            {
-                try
-                {
-                    // A configured destination need not belong to a monitored root.
-                    // Preserve the saved result and provenance without forcing a viewer switch.
-                    if (await Task.Run(() => CatalogImageIdAtPath(saved[0])) is not null)
-                        await ActivateSavedCopyAsync(new EditWriteRecipe(
-                            session.ImageIds[0], 0, session.Sources[0], [], saved[0]),
-                            linkToSourceForComparison: false);
-                }
-                catch (Exception ex)
-                {
-                    PCasaDiagnostics.Write("Panorama.ActivateResult", ex);
-                    catalogWarnings.Add(Path.GetFileName(saved[0]) + ": " +
-                        UiLanguage.T("Ergebnis gespeichert, aber Viewerwechsel fehlgeschlagen: ") +
-                        ex.Message);
-                }
-            }
-            _externalBatchReview = null;
-            _panoramaSession = null;
-            if (session.IsPanorama && _viewerImageInfo?.Id == session.ImageIds[0])
-                _photoEditSession = null;
-            ReleasePanoramaEditorProcess();
-            ResumeSchedulerAfterExternalEdit();
-            // The durable package alone owns cleanup, including late exports.
-            UpdateEditControls();
-            // If the activation failed, discard the misleading preview.
-            if ((session.IsPanorama || RawDevelopment.IsSession(session)) && _viewerOpen &&
-                _viewerImageInfo?.Id == session.ImageIds[0])
-                ShowViewerImage();
-            await RefreshBrowseGalleryAsync(forceIndexReload: true);
-            StatusText.Text = (RawDevelopment.IsSession(session) ? UiLanguage.T("RAW-Entwicklung") :
-                UiLanguage.T(session.IsPanorama ? "Panorama erstellen" : "Mehrfachbearbeitung")) +
-                ": " + saved.Length + " " + UiLanguage.T("Bilder gespeichert");
-            if (catalogWarnings.Count > 0)
-                PcasaDialog.Show(this,
-                    string.Join(Environment.NewLine, catalogWarnings.Take(10)),
-                    UiLanguage.T("Externe Bearbeitung"),
-                    MessageBoxButton.OK, MessageBoxImage.Warning);
-            return true;
         }
         catch (OperationCanceledException) when (_shutdownStarted || Dispatcher.HasShutdownStarted) { return true; }
         catch (Exception ex)
@@ -1176,7 +1146,7 @@ public partial class MainWindow
             if (!Dispatcher.HasShutdownStarted) UpdateEditControls();
         }
     }
-    private async Task ObserveDetachedRawPublicationAsync(string key, Task accepted, ExternalBatchReview review)
+    private async Task ObserveDetachedRawPublicationAsync(string key, Task accepted, ExternalBatchReview review,bool keepSessionOpen)
     {
         try
         {
@@ -1186,6 +1156,8 @@ public partial class MainWindow
             if (ReferenceEquals(_externalBatchReview, review))
                 StatusText.Text = UiLanguage.T("RAW-Entwicklung") + ": " +
                     committed.Prepared!.Length + " " + UiLanguage.T("Bilder gespeichert");
+            if(!keepSessionOpen)
+                await RefreshBrowseGalleryAsync(forceIndexReload:true,warmViewport:false,fromScanner:true);
         }
         catch (Exception ex)
         {

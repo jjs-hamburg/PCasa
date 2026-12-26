@@ -153,7 +153,8 @@ public partial class MainWindow
         ExternalEditDecision Decision, string ResultPath, long ResultSize,
         DateTime ResultWriteUtc, PhotoEditStep[] InternalSteps,
         string? StagedPath = null, string? Target = null, string? CandidateHash = null,
-        string? ChosenTarget = null, string? ExistingTargetHash = null);
+        string? ChosenTarget = null, string? ExistingTargetHash = null,
+        bool IndependentWorkspace = false);
 
     private SchedulerTaskPackage BuildExternalCommitPackage(string key, string payload)
     {
@@ -163,13 +164,16 @@ public partial class MainWindow
         package.AddStep(token =>
         {
             token.ThrowIfCancellationRequested();
+            RequireEarlierImageFileOperations(key,request.Snapshot.OriginalPath,
+                request.ChosenTarget??request.Target??request.Snapshot.OriginalPath);
             _scheduler.ReportProgress(key, UiLanguage.T("Externe Bearbeitung"), 0, 100,
                 request.Snapshot.OriginalPath);
             if (request.Target is { } published && request.CandidateHash is { } hash &&
                 SourceFilePresence.Probe(published) == FilePresence.Present &&
                 WriteHash(published) == hash)
             {
-                ExternalEditTransaction.FinishPublished(request.Snapshot);
+                if(request.IndependentWorkspace)ExternalEditTransaction.CleanupAcceptedResult(request.Snapshot);
+                else ExternalEditTransaction.FinishPublished(request.Snapshot);
             }
             else
             {
@@ -200,20 +204,33 @@ public partial class MainWindow
                     request = request with { StagedPath = staged };
                     PersistWriteRecipe(key, request);
                 }
-                var committed = ExternalEditTransaction.Commit(request.Snapshot,
-                    request.StagedPath, request.Decision, token,
-                    (done, total) => _scheduler.ReportProgress(key,
-                        UiLanguage.T("Externe Bearbeitung"),
-                        total <= 0 ? 100 : (int)(done * 100 / total), 100,
-                        request.Snapshot.OriginalPath),
-                    beforePublish: (target, candidate) =>
-                    {
-                        if (request.Target is not null &&
-                            !string.Equals(request.Target, target, StringComparison.OrdinalIgnoreCase))
-                            throw new IOException("External result target changed during recovery.");
-                        request = request with { Target = target, CandidateHash = candidate };
-                        PersistWriteRecipe(key, request);
-                    }, chosenTarget: request.ChosenTarget, existingTargetHash: request.ExistingTargetHash);
+                void BeforePublish(string target,string candidate)
+                {
+                    if (request.Target is not null &&
+                        (!string.Equals(request.Target,target,StringComparison.OrdinalIgnoreCase)||
+                         request.CandidateHash!=candidate))
+                        throw new IOException("External result target or candidate changed during recovery.");
+                    request=request with {Target=target,CandidateHash=candidate};
+                    PersistWriteRecipe(key,request);
+                }
+                void Progress(long done,long total)=>_scheduler.ReportProgress(key,
+                    UiLanguage.T("Externe Bearbeitung"),total<=0?100:(int)(done*100/total),100,
+                    request.Snapshot.OriginalPath);
+                string? committed;
+                if(request.IndependentWorkspace)
+                {
+                    // Once the candidate hash is journaled, retries must
+                    // publish those same bytes, not redo metadata or edits.
+                    if(request.CandidateHash is { } expected&&WriteHash(request.StagedPath)!=expected)
+                        throw new IOException("Accepted external candidate changed.");
+                    var snapshot=request.Target is null?request.Snapshot:
+                        request.Snapshot with {Finalizing=request.Decision,FinalTarget=request.Target};
+                    committed=ExternalEditTransaction.CommitAcceptedResult(snapshot,request.StagedPath,
+                        request.Decision,token,Progress,BeforePublish,request.ChosenTarget,request.ExistingTargetHash);
+                }
+                else committed=ExternalEditTransaction.Commit(request.Snapshot,request.StagedPath,
+                    request.Decision,token,Progress,beforePublish:BeforePublish,
+                    chosenTarget:request.ChosenTarget,existingTargetHash:request.ExistingTargetHash);
                 if (committed is null || request.Target is null)
                     throw new IOException("External edit did not publish its accepted result.");
             }
@@ -314,8 +331,8 @@ public partial class MainWindow
     // Claim a verified RAW export before admission, outside the shared
     // flat workspace. A failed immutable write cannot lock the next editor.
     // The existing durable recipe, not a second scheduler, owns this folder.
-    private static (PanoramaSession Session,BatchResultInput[] Outputs)
-        ClaimRawPublication(PanoramaSession session,BatchResultInput[] outputs,string key)
+    private static (PanoramaSession Session,BatchResultInput[] Outputs,PhotoEditStep[] Steps)
+        ClaimBatchPublication(PanoramaSession session,BatchResultInput[] outputs,PhotoEditStep[] steps,string key)
     {
         var directory=Path.Combine(Path.GetDirectoryName(ExternalEditTransaction.DirectoryPath)!,
             "ExternalEditRecovery","raw-job-"+key[(key.LastIndexOf(':')+1)..]);
@@ -324,6 +341,20 @@ public partial class MainWindow
         var claimed=new List<BatchResultInput>();
         try
         {
+            var privateSession=session with {Directory=directory};
+            var mappedSteps=steps.Select(step=>
+            {
+                if(step.Kind!="external"||step.ExternalPath is not { } path)return step;
+                var oldHistory=PanoramaTransaction.ResultHistoryDirectory(session);
+                if(!FolderExclusionRules.IsAtOrBelow(path,oldHistory))
+                    throw new InvalidDataException("Invalid panorama history path.");
+                var target=Path.Combine(PanoramaTransaction.ResultHistoryDirectory(privateSession),
+                    Path.GetRelativePath(oldHistory,path));
+                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                if(!File.Exists(target))
+                    FolderTreeCopyService.CopyVerifiedFile(path,target,key,CancellationToken.None);
+                return step with {ExternalPath=target};
+            }).ToArray();
             foreach(var output in outputs)
             {
                 var target=Path.Combine(directory,Path.GetFileName(output.Path));
@@ -333,16 +364,16 @@ public partial class MainWindow
                 var moved=new FileInfo(target);
                 claimed.Add(output with {Path=target,Size=moved.Length,ModifiedUtc=moved.LastWriteTimeUtc});
             }
-            return (session with {Directory=directory},claimed.ToArray());
+            return (privateSession,claimed.ToArray(),mappedSteps);
         }
         catch
         {
-            RestoreUnadmittedRawPublication(session,outputs,session with {Directory=directory});
+            RestoreUnadmittedBatchPublication(session,outputs,session with {Directory=directory});
             throw;
         }
     }
 
-    private static void RestoreUnadmittedRawPublication(PanoramaSession original,
+    private static void RestoreUnadmittedBatchPublication(PanoramaSession original,
         IReadOnlyList<BatchResultInput> outputs,PanoramaSession claimed)
     {
         // Never overwrite an export that arrived meanwhile. Leave such
@@ -358,6 +389,8 @@ public partial class MainWindow
             }
             catch(Exception ex){PCasaDiagnostics.Write("ExternalBatch.ClaimRollback",ex);}
         }
+        var history=Path.Combine(claimed.Directory,".pcasa-internal");
+        if(Directory.Exists(history))Directory.Delete(history,true);
         var marker=Path.Combine(claimed.Directory,PanoramaTransaction.BatchMarker);
         if(Directory.Exists(claimed.Directory)&&Directory.EnumerateFiles(claimed.Directory)
             .All(path=>string.Equals(path,marker,StringComparison.OrdinalIgnoreCase)))
