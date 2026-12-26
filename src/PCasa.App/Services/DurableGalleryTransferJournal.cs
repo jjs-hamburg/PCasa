@@ -79,7 +79,30 @@ public sealed class DurableGalleryTransferJournal
         cmd.Parameters.AddWithValue("$ordinal", ordinal);
         using var reader = cmd.ExecuteReader();
         if (!reader.Read()) return null;
-        return new GalleryTransferReceipt(
+        return ReadReceipt(reader);
+    }
+
+    // One database read for completed children on resume, not thousands of
+    // individual connections and a false progress count from zero.
+    internal Dictionary<int,GalleryTransferReceipt> ReadIndexed(string key)
+    {
+        using var db=_database.OpenConnection();using var cmd=db.CreateCommand();
+        cmd.CommandText="""
+            SELECT source_path,destination_path,move_file,replace_target,
+                   target_root_id,source_image_id,replaced_image_id,
+                   relocation_id,phase,ordinal
+              FROM gallery_transfer_receipts
+             WHERE package_key=$key AND phase='indexed';
+            """;
+        cmd.Parameters.AddWithValue("$key",key);
+        using var reader=cmd.ExecuteReader();
+        var result=new Dictionary<int,GalleryTransferReceipt>();
+        while(reader.Read())result.Add(reader.GetInt32(9),ReadReceipt(reader));
+        return result;
+    }
+
+    private static GalleryTransferReceipt ReadReceipt(SqliteDataReader reader)
+        => new GalleryTransferReceipt(
             reader.GetString(0), reader.GetString(1),
             reader.GetInt32(2) != 0, reader.GetInt32(3) != 0,
             reader.GetInt64(4),
@@ -87,7 +110,6 @@ public sealed class DurableGalleryTransferJournal
             reader.IsDBNull(6) ? null : reader.GetInt64(6),
             reader.IsDBNull(7) ? null : reader.GetString(7),
             reader.GetString(8));
-    }
 
     public GalleryTransferReceipt Prepare(string key, int ordinal,
         GalleryTransferReceipt proposed)

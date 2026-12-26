@@ -639,13 +639,24 @@ public partial class MainWindow
         var package=new SchedulerTaskPackage(key);
         string source=request.Source,target=request.Target;
         string quarantine=FolderTreeCopyService.QuarantinePath(source,key);
-        int MoveTotal()=>request.AutoMonitorTarget.HasValue?
-            (request.Entries?.Count(entry=>!entry.Directory&&!FolderTreeCopyService.IsThumbnailCache(entry))??0)+3:2;
+        int FileCount()=>request.Entries?.Count(entry=>!entry.Directory&&!FolderTreeCopyService.IsThumbnailCache(entry))??0;
+        int MoveTotal()=>request.AutoMonitorTarget.HasValue?FileCount()+3:2;
+        Action<string> MovePhase(string phase,string path,bool countKnown=true)
+        {
+            // Cleanup can resume with a subset of the original source.
+            // Report the files actually removed, without a false denominator.
+            int checkedFiles=0,total=countKnown?FileCount():0;
+            _scheduler.ReportProgress(key,phase,0,total,path);
+            return file=>_scheduler.ReportProgress(key,phase,++checkedFiles,total,file);
+        }
         package.AddStep(token=>
         {
             token.ThrowIfCancellationRequested();
-            _scheduler.ReportProgress(key,"Ordner verschieben",0,
-                request.AutoMonitorTarget.HasValue&&request.Entries is null?0:MoveTotal(),source);
+            // The durable child receipts restore progress below. Do not
+            // reset an already published copy or an interrupted move to zero.
+            if(request.Entries is null)
+                _scheduler.ReportProgress(key,"Ordner verschieben",0,
+                    request.AutoMonitorTarget.HasValue?0:MoveTotal(),source);
             var receipt=rename.PendingRenames().FirstOrDefault(row=>row.Id==key);
             // A committed move may have removed or relocated its old owner.
             // Recovery must not require the old source configuration again.
@@ -737,7 +748,10 @@ public partial class MainWindow
                                 request=request with {Entries=FolderTreeCopyService.PlanProgressiveCopy(source,key,token,package.YieldAtCheckpoint)};
                                 PersistWriteRecipe(key,request);
                             }
-                            int copied=0,total=MoveTotal();
+                            var completed=ReadCompletedProgressiveEntries(key,source,target,request.Entries,request.ToRoot??0,token);
+                            int copied=completed.Count(ordinal=>!request.Entries[ordinal].Directory&&
+                                !FolderTreeCopyService.IsThumbnailCache(request.Entries[ordinal])),total=MoveTotal();
+                            _scheduler.ReportProgress(key,"Ordner verschieben",copied,total,target);
                             for(int ordinal=0;ordinal<request.Entries.Length;ordinal++)
                             {
                                 package.YieldAtCheckpoint();
@@ -745,7 +759,7 @@ public partial class MainWindow
                                 var entry=request.Entries[ordinal];
                                 // A pre-upgrade manifest can already contain the cache.
                                 // Retain every original ordinal; never replay a cache copy.
-                                if(FolderTreeCopyService.IsThumbnailCache(entry))continue;
+                                if(FolderTreeCopyService.IsThumbnailCache(entry)||completed.Contains(ordinal))continue;
                                 var item=MaterializeProgressiveEntry(key,ordinal,source,target,entry,request.ToRoot??0,token);
                                 // Here "indexed" means the durable physical
                                 // child is complete; catalog rebase is atomic
@@ -776,7 +790,8 @@ public partial class MainWindow
                         if(request.SourceCreationTicks is long originalCreation&&
                             Directory.GetCreationTimeUtc(source).Ticks!=originalCreation)
                             throw new IOException("Move source was replaced.");
-                        bool hasCache=FolderTreeCopyService.VerifyTreesIgnoringThumbnailCache(source,target,token);
+                        bool hasCache=FolderTreeCopyService.VerifyTreesIgnoringThumbnailCache(source,target,token,
+                            MovePhase("Ordner verschieben – Kopie prüfen",target));
                         token.ThrowIfCancellationRequested();
                         try { Directory.Move(source,quarantine); }
                         catch(Exception ex) when(hasCache&&request.SourceCreationTicks.HasValue&&
@@ -791,7 +806,8 @@ public partial class MainWindow
                                 SourceFilePresence.Probe(quarantine)!=FilePresence.ConfirmedMissing||
                                 SourceFilePresence.Probe(target)!=FilePresence.Present)
                                 throw;
-                            FolderTreeCopyService.VerifyTreesIgnoringThumbnailCache(source,target,token);
+                            FolderTreeCopyService.VerifyTreesIgnoringThumbnailCache(source,target,token,
+                            MovePhase("Ordner verschieben – Kopie prüfen",target));
                             request=request with {InPlaceCacheCleanup=true};PersistWriteRecipe(key,request);
                         }
                     }
@@ -807,7 +823,8 @@ public partial class MainWindow
                         {
                             if(Directory.GetCreationTimeUtc(source).Ticks!=request.SourceCreationTicks)
                                 throw new IOException("Move source was replaced.");
-                            var remainder=FolderTreeCopyService.RemoveVerifiedSourceIgnoringThumbnailCache(source,target,token);
+                            var remainder=FolderTreeCopyService.RemoveVerifiedSourceIgnoringThumbnailCache(source,target,token,
+                                MovePhase("Ordner verschieben – Quelle entfernen",source,countKnown:false));
                             request=request with {CacheCleanup=remainder};PersistWriteRecipe(key,request);
                         }
                     }
@@ -821,7 +838,8 @@ public partial class MainWindow
                             throw new IOException("Quarantined directory identity cannot be verified.");
                         // Revalidate after the atomic source rename. Never
                         // remove the target if the ordinary files differ.
-                        try { FolderTreeCopyService.VerifyTreesIgnoringThumbnailCache(quarantine,target,token); }
+                        try { FolderTreeCopyService.VerifyTreesIgnoringThumbnailCache(quarantine,target,token,
+                            MovePhase("Ordner verschieben – Quelle prüfen",target)); }
                         catch
                         {
                             if(SourceFilePresence.Probe(source)==FilePresence.ConfirmedMissing&&
@@ -899,7 +917,8 @@ public partial class MainWindow
                 {
                     if(request.SourceCreationTicks is long creation&&Directory.GetCreationTimeUtc(quarantine).Ticks!=creation)
                         throw new IOException("Quarantined directory identity cannot be verified.");
-                    var remainder=FolderTreeCopyService.RemoveVerifiedSourceIgnoringThumbnailCache(quarantine,target,token);
+                    var remainder=FolderTreeCopyService.RemoveVerifiedSourceIgnoringThumbnailCache(quarantine,target,token,
+                        MovePhase("Ordner verschieben – Quelle entfernen",target,countKnown:false));
                     request=request with {CacheCleanup=remainder};PersistWriteRecipe(key,request);
                 }
             }
@@ -1107,14 +1126,16 @@ public partial class MainWindow
                     currentRules[owner.Id]=rules=(_folderRepository.GetExcludedPaths(owner.Id),_folderRepository.GetIncludedPaths(owner.Id));
                 return !FolderExclusionRules.IsExcluded(path,rules.Excluded,rules.Included);
             }
-            int copied=0;
+            var completed=ReadCompletedProgressiveEntries(key,request.Source,request.Target,entries,receiptOwner,token);
+            int copied=completed.Count(ordinal=>!entries[ordinal].Directory&&!FolderTreeCopyService.IsThumbnailCache(entries[ordinal]));
+            _scheduler.ReportProgress(key,"Ordner kopieren",copied,total,request.Target);
             var verificationFailures=new List<string>();
             for(int ordinal=0;ordinal<entries.Length;ordinal++)
             {
                 package.YieldAtCheckpoint();
                 token.ThrowIfCancellationRequested();
                 var entry=entries[ordinal];
-                if(FolderTreeCopyService.IsThumbnailCache(entry))continue;
+                if(FolderTreeCopyService.IsThumbnailCache(entry)||completed.Contains(ordinal))continue;
                 if(!entry.Directory)
                     _scheduler.ReportProgress(key,"Ordner kopieren",copied,total,Path.Combine(request.Source,entry.RelativePath));
                 var targetPath=Path.Combine(request.Target,entry.RelativePath);
@@ -1222,10 +1243,27 @@ public partial class MainWindow
         return package;
     }
 
+    // Read the same durable receipts in bulk and validate their immutable
+    // paths/owner before trusting them. No physical I/O or replay of indexed
+    // children is needed for either ordinary copy or cross-volume move.
+    private HashSet<int> ReadCompletedProgressiveEntries(string key,string source,string target,
+        FolderTreeCopyService.CopyEntry[] entries,long owner,CancellationToken token)
+    {
+        var indexed=_durableGalleryTransfers.ReadIndexed(key);
+        foreach(var (ordinal,receipt) in indexed)
+        {
+            token.ThrowIfCancellationRequested();
+            if(ordinal<0||ordinal>=entries.Length)
+                throw new InvalidDataException("Invalid folder copy checkpoint ordinal.");
+            MaterializeProgressiveEntry(key,ordinal,source,target,entries[ordinal],owner,token,receipt);
+        }
+        return indexed.Keys.ToHashSet();
+    }
+
     // A single manifest-entry executor owns both ordinary folder copies
     // and the copy phase of cross-volume folder moves.
     private GalleryTransferReceipt MaterializeProgressiveEntry(string key,int ordinal,string sourceRoot,string targetRoot,
-        FolderTreeCopyService.CopyEntry entry,long receiptOwner,CancellationToken token)
+        FolderTreeCopyService.CopyEntry entry,long receiptOwner,CancellationToken token,GalleryTransferReceipt? knownReceipt=null)
     {
         var journal=_durableGalleryTransfers;
         var source=Path.GetFullPath(Path.Combine(sourceRoot,entry.RelativePath));
@@ -1236,7 +1274,7 @@ public partial class MainWindow
             string.Equals(source,sourceRoot,StringComparison.OrdinalIgnoreCase)||
             string.Equals(destination,targetRoot,StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("Invalid folder copy manifest entry.");
-        var receipt=journal.Get(key,ordinal)??journal.Prepare(key,ordinal,
+        var receipt=knownReceipt??journal.Get(key,ordinal)??journal.Prepare(key,ordinal,
             new GalleryTransferReceipt(source,destination,false,false,receiptOwner,null,null,null,"planned"));
         if(receipt.TargetRootId!=receiptOwner||
             !string.Equals(receipt.Source,source,StringComparison.OrdinalIgnoreCase)||

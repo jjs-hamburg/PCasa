@@ -626,7 +626,7 @@ public partial class MainWindow
                         File.SetCreationTimeUtc(item.Staged,item.CreatedUtc);
                         File.SetLastWriteTimeUtc(item.Staged,item.ModifiedUtc);
                         ServerSideFileMover.Move(item.Staged,item.Target,overwrite,
-                            cancellationToken:token);
+                            cancellationToken:token,deferOnSharingViolation:true);
                     }
                     if(WriteHash(item.Target)!=item.Hash)
                         throw new IOException("External result publication could not be verified.");

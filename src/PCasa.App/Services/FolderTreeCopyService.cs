@@ -492,10 +492,12 @@ public static class FolderTreeCopyService
     public static void VerifyTrees(string source,string target,CancellationToken token)
         => VerifyTreeContents(source,target,token,false);
 
-    public static bool VerifyTreesIgnoringThumbnailCache(string source,string target,CancellationToken token)
-        => VerifyTreeContents(source,target,token,true);
+    public static bool VerifyTreesIgnoringThumbnailCache(string source,string target,CancellationToken token,
+        Action<string>? fileVerified=null)
+        => VerifyTreeContents(source,target,token,true,fileVerified);
 
-    private static bool VerifyTreeContents(string source,string target,CancellationToken token,bool skipCache)
+    private static bool VerifyTreeContents(string source,string target,CancellationToken token,bool skipCache,
+        Action<string>? fileVerified=null)
     {
         RejectLinkedAncestors(source);RejectLinkedAncestors(target);
         bool hasSourceCache=false;
@@ -516,8 +518,13 @@ public static class FolderTreeCopyService
             var a=File.GetAttributes(path);var b=File.GetAttributes(other);
             if(((a|b)&FileAttributes.ReparsePoint)!=0||(a&FileAttributes.Directory)!=(b&FileAttributes.Directory))
                 throw new IOException("Folder transfer contains changed or linked entry: "+path);
-            if((a&FileAttributes.Directory)!=0)hasSourceCache|=VerifyTreeContents(path,other,token,skipCache);
-            else VerifyFile(path,other,token,delete:false);
+            if((a&FileAttributes.Directory)!=0)hasSourceCache|=VerifyTreeContents(path,other,token,skipCache,fileVerified);
+            else
+            {
+                using(var guard=SourceFileLocks.EnterPair(path,other,token))
+                    VerifyFile(path,other,token,delete:false);
+                fileVerified?.Invoke(path);
+            }
         }
         return hasSourceCache;
     }
@@ -570,7 +577,7 @@ public static class FolderTreeCopyService
     // verified deletion path. Return only leftover directory identities,
     // deepest first, for durable retry after the move has been published.
     public static CacheCleanupDirectory[] RemoveVerifiedSourceIgnoringThumbnailCache(
-        string source,string target,CancellationToken token)
+        string source,string target,CancellationToken token,Action<string>? fileRemoved=null)
     {
         var pending=new List<CacheCleanupDirectory>();
         void Visit(string directory,string destination)
@@ -591,7 +598,12 @@ public static class FolderTreeCopyService
                 if(((a|b)&FileAttributes.ReparsePoint)!=0||(a&FileAttributes.Directory)!=(b&FileAttributes.Directory))
                     throw new IOException("Unverified cleanup entry: "+path);
                 if((a&FileAttributes.Directory)!=0)Visit(path,other);
-                else VerifyFile(path,other,token,delete:true);
+                else
+                {
+                    using(var guard=SourceFileLocks.EnterPair(path,other,token))
+                        VerifyFile(path,other,token,delete:true);
+                    fileRemoved?.Invoke(path);
+                }
             }
             token.ThrowIfCancellationRequested();
             // The only permitted remainders are known caches and child

@@ -227,6 +227,7 @@ internal static class Program
         Run("Automatic admission rejects only obsolete watcher notices", AutomaticAdmissionRegression, failures);
         Run("Folder copies report only verified file progress and replay safely", FolderCopyProgressRegression, failures);
         Run("Progressive folder copy publishes an owned empty root and only complete files", ProgressiveFolderCopyRegression, failures);
+        Run("Move verification reports closed files and resumes partial cleanup safely", FolderMoveVerificationProgress, failures);
         Run("Removed copy target retires its exact receipt, never an existing or unreachable target", RemovedCopyTargetRegression, failures);
         Run("Direct folder creation protects collisions and recovers legacy copy stages", CopyConsolidationRegression.DirectCreation, failures);
         Run("Late watcher notices cannot recreate a retired root's queue", CopyConsolidationRegression.RetiredWatcherAdmission, failures);
@@ -2132,8 +2133,15 @@ internal static class Program
         if (!collisionRejected)
             throw new Exception("Gallery transfer receipt allowed target reassignment.");
 
+        if(restarted.ReadIndexed(key).Count!=0)
+            throw new Exception("Unfinished file was counted as an indexed receipt.");
         restarted.Advance(key, 0, "executing", "materialized");
         restarted.Advance(key, 0, "materialized", "indexed");
+        var indexed=new DurableGalleryTransferJournal(database).ReadIndexed(key);
+        if(indexed.Count!=1||!indexed.TryGetValue(0,out var completed)||
+            completed!=(recipe with {Phase="indexed"}) ||
+            restarted.ReadIndexed(key+":unrelated").Count!=0)
+            throw new Exception("Bulk resume did not restore exactly the completed receipt.");
         if (new DurableGalleryTransferJournal(database)
             .MovedImageIds(key).SetEquals(new[] { 17L }) == false)
             throw new Exception("Committed move identity was lost.");
@@ -8205,6 +8213,50 @@ internal static class Program
         if(removal.RepairLegacyDeletedDirectory(root.Id,later)||
             !folders.GetExcludedPaths(root.Id).Contains(later,StringComparer.OrdinalIgnoreCase))
             throw new Exception("A more recent explicit exclusion was lost.");
+    }
+
+    private static void FolderMoveVerificationProgress()
+    {
+        using var sandbox=new Sandbox();
+        var source=Path.Combine(sandbox.Images,"move-check-source");
+        var target=Path.Combine(sandbox.Images,"move-check-target");
+        Directory.CreateDirectory(Path.Combine(source,"nested"));
+        Directory.CreateDirectory(Path.Combine(target,"nested"));
+        string[] names=["a.bin",Path.Combine("nested","b.bin"),"c.bin"];
+        foreach(var name in names)
+        {
+            File.WriteAllText(Path.Combine(source,name),name);
+            File.Copy(Path.Combine(source,name),Path.Combine(target,name));
+        }
+        File.WriteAllText(Path.Combine(source,"Thumbs.db"),"cache");
+        var verified=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var hasCache=FolderTreeCopyService.VerifyTreesIgnoringThumbnailCache(source,target,CancellationToken.None,file=>
+        {
+            using var exclusive=new FileStream(file,FileMode.Open,FileAccess.ReadWrite,FileShare.None);
+            if(!verified.Add(Path.GetRelativePath(source,file)))throw new Exception("Duplicate verification progress.");
+        });
+        if(!hasCache||!verified.SetEquals(names))throw new Exception("Move verification progress lost a file.");
+        using var cancellation=new CancellationTokenSource();
+        var removed=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        void Removed(string file)
+        {
+            if(File.Exists(file)||!removed.Add(Path.GetRelativePath(source,file)))
+                throw new Exception("Removal progress preceded the verified deletion.");
+        }
+        try
+        {
+            FolderTreeCopyService.RemoveVerifiedSourceIgnoringThumbnailCache(source,target,cancellation.Token,file=>
+            {
+                Removed(file);cancellation.Cancel();
+            });
+            throw new Exception("Cleanup ignored cancellation.");
+        }
+        catch(OperationCanceledException){}
+        if(removed.Count!=1)throw new Exception("Cleanup did not stop at a file boundary.");
+        var pending=FolderTreeCopyService.RemoveVerifiedSourceIgnoringThumbnailCache(source,target,CancellationToken.None,Removed);
+        if(pending.Length!=0||Directory.Exists(source)||!removed.SetEquals(names)||
+            names.Any(name=>File.ReadAllText(Path.Combine(target,name))!=name))
+            throw new Exception("Resumed source cleanup lost or duplicated a file.");
     }
 
     private static void ProgressiveFolderCopyRegression()

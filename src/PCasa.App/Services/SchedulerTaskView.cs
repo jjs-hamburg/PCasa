@@ -112,12 +112,16 @@ public sealed class SchedulerTaskView
                     if (continuingImport) continuedImports.Add(path);
                     var work = continuingImport
                         ? UiLanguage.T("Bilder einlesen") : TaskCaption(record);
+                    if(record.Type=="folder-move-v1"&&snapshot?.Phase is { } movePhase&&
+                        movePhase.StartsWith("Ordner verschieben – ",StringComparison.Ordinal))
+                        work=UiLanguage.T(movePhase);
                     var total = CountRecipeImages(record.Payload,record.Type);
                     // One confirmed scan counter, read from the SAME durable
                     // receipt as the floating progress window. A queued job
                     // restored after restart has no in-memory snapshot yet.
                     var progress = (record.Type == FaceAnalysisScheduler.RecipeType ||
-                        ((record.Type is "folder-copy-v1" or "folder-copy-v2")&&snapshot?.Phase=="Ordner kopieren")) && snapshot is { Total: 0 }
+                        ((record.Type is "folder-copy-v1" or "folder-copy-v2")&&snapshot?.Phase=="Ordner kopieren")||
+                        (record.Type=="folder-move-v1"&&snapshot?.Phase?.StartsWith("Ordner verschieben – ",StringComparison.Ordinal)==true)) && snapshot is { Total: 0 }
                         ? snapshot.Processed.ToString("N0")
                         : record.Type == "manual-folder-scan-v1"
                         ? UiLanguage.Format("{0:N0} Bilder",

@@ -74,7 +74,8 @@ public static class ServerSideFileMover
 
     public static MoveMethod Move(string source, string destination,
         bool replace = false, string? stagingPath = null,
-        CancellationToken cancellationToken = default,Action? onCopyPublished=null)
+        CancellationToken cancellationToken = default,Action? onCopyPublished=null,
+        bool deferOnSharingViolation=false)
     {
         if (!OperatingSystem.IsWindows())
         {
@@ -97,8 +98,11 @@ public static class ServerSideFileMover
                 return MoveMethod.Rename;
             var error = Marshal.GetLastWin32Error();
             if (error == ErrorNotSameDevice) break;
-            if ((error is ErrorAccessDenied or ErrorSharingViolation or
-                    ErrorLockViolation) && retry < MaxTransientRetries)
+            // Durable external publication already has a scheduler retry
+            // policy and must release its worker on a true sharing conflict.
+            if ((error == ErrorAccessDenied ||
+                    !deferOnSharingViolation && (error is ErrorSharingViolation or ErrorLockViolation)) &&
+                    retry < MaxTransientRetries)
             {
                 var delay = TimeSpan.FromMilliseconds(Math.Min(250, 80 + retry * 30));
                 if (cancellationToken.WaitHandle.WaitOne(delay))
