@@ -796,14 +796,21 @@ public partial class MainWindow
                                 !FolderTreeCopyService.IsThumbnailCache(request.Entries[ordinal])),total=MoveTotal();
                             _scheduler.ReportProgress(key,"Ordner verschieben",moved,total,target);
                             var tier=_activeBrowseTier;
+                            var excluded=from is null?Array.Empty<string>():_folderRepository.GetExcludedPaths(from.Id);
+                            var included=from is null?Array.Empty<string>():_folderRepository.GetIncludedPaths(from.Id);
+                            var targetExcluded=owner is null?Array.Empty<string>():_folderRepository.GetExcludedPaths(owner.Id);
+                            var targetIncluded=owner is null?Array.Empty<string>():_folderRepository.GetIncludedPaths(owner.Id);
                             for(int ordinal=0;ordinal<request.Entries.Length;ordinal++)
                             {
                                 package.YieldAtCheckpoint();
                                 token.ThrowIfCancellationRequested();
                                 var entry=request.Entries[ordinal];
                                 if(FolderTreeCopyService.IsThumbnailCache(entry)||completed.Contains(ordinal))continue;
+                                bool scanUncatalogued=(!request.SourceWasMonitored||
+                                    !FolderExclusionRules.IsExcluded(Path.Combine(source,entry.RelativePath),excluded,included))&&
+                                    !FolderExclusionRules.IsExcluded(Path.Combine(target,entry.RelativePath),targetExcluded,targetIncluded);
                                 var item=MaterializeProgressiveMoveEntry(key,ordinal,source,target,entry,owner,
-                                    request.DetachSource,tier);
+                                    request.DetachSource,tier,scanUncatalogued);
                                 if(!entry.Directory)
                                     _scheduler.ReportProgress(key,"Ordner verschieben",++moved,total,item.Destination);
                             }
@@ -1406,7 +1413,7 @@ public partial class MainWindow
 
     private GalleryTransferReceipt MaterializeProgressiveMoveEntry(string key,int ordinal,string sourceRoot,
         string targetRoot,FolderTreeCopyService.CopyEntry entry,MonitoredFolder? owner,bool detachSource,
-        int? tier)
+        int? tier,bool scanUncatalogued)
     {
         var journal=_durableGalleryTransfers;
         var (source,destination)=ProgressiveEntryPaths(sourceRoot,targetRoot,entry);
@@ -1484,7 +1491,7 @@ public partial class MainWindow
         }
         else if(detachSource&&item.SourceImageId is long oldId&&CatalogImageIdAtPath(source)==oldId)
             new CatalogRemovalService(_database).DetachImage(oldId,source);
-        else if(owner is not null&&CatalogMediaFormats.IsSupported(destination)&&CatalogImageIdAtPath(destination) is null)
+        else if(owner is not null&&scanUncatalogued&&CatalogMediaFormats.IsSupported(destination)&&CatalogImageIdAtPath(destination) is null)
         {
             var scan=ScanTransferredFile(owner,destination,token,key);
             if(scan.HasUncataloguedFailures||CatalogImageIdAtPath(destination) is null)

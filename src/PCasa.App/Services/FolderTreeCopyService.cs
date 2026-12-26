@@ -265,13 +265,13 @@ public static class FolderTreeCopyService
         var attrs=File.GetAttributes(source);
         // Keep the existing native copy / verified removal for special
         // streams, read-only objects and unsupported filesystem attributes.
-        if((attrs&~ordinary)!=0||!HasOnlyDefaultStream(source))return false;
+        if((attrs&~ordinary)!=0)return false;
         token.ThrowIfCancellationRequested();
         var clock=Stopwatch.StartNew();
         using var handle=OpenMoveSource(source,0x80010000,1,IntPtr.Zero,3,0x08000000,IntPtr.Zero);
         if(handle.IsInvalid)throw MoveHandleError(source,Marshal.GetLastWin32Error());
         using var input=new FileStream(handle,FileAccess.Read,1024*1024,false);
-        if(File.GetAttributes(source)!=attrs||!HasOnlyDefaultStream(source))return false;
+        if(File.GetAttributes(source)!=attrs||!HasOnlyDefaultStream(handle))return false;
         CopyVerifiedFileCore(source,stage,key,token,input,clock,pinnedMove:true,verified:verified=>
         {
             token.ThrowIfCancellationRequested();
@@ -316,6 +316,23 @@ public static class FolderTreeCopyService
     [DllImport("kernel32.dll",SetLastError=true)]
     [return:MarshalAs(UnmanagedType.Bool)]
     private static extern bool FindClose(IntPtr handle);
+
+    [DllImport("kernel32.dll",SetLastError=true)]
+    [return:MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetFileInformationByHandleEx(
+        Microsoft.Win32.SafeHandles.SafeFileHandle file,int informationClass,
+        [Out] byte[] information,uint size);
+
+    private static bool HasOnlyDefaultStream(Microsoft.Win32.SafeHandles.SafeFileHandle file)
+    {
+        // FILE_STREAM_INFO is queried on the exact pinned source object,
+        // not via another path open that could conflict with DELETE access.
+        var data=new byte[4096];
+        if(!GetFileInformationByHandleEx(file,7,data,(uint)data.Length))return false;
+        int next=BitConverter.ToInt32(data,0),nameLength=BitConverter.ToInt32(data,4);
+        return next==0&&nameLength==14&&
+            string.Equals(System.Text.Encoding.Unicode.GetString(data,24,nameLength),"::$DATA",StringComparison.OrdinalIgnoreCase);
+    }
 
     private static bool HasOnlyDefaultStream(string path)
     {
