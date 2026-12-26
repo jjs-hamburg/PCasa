@@ -353,7 +353,7 @@ public sealed class BrowseCacheRepository
                 CASE WHEN i.import_error IS NOT NULL THEN 1 ELSE 0 END,
                 COALESCE(d.flags,0)
             FROM images i
-            """ + (!orderByPath && imageId is null && photoFolderId is null
+            """ + (!orderByPath && imageId is null && photoFolderId is null && imageIds is null
                 // Walk the images table in row-ID order, rather than following
                 // the filename index and jumping between image/EXIF/cache pages.
                 ? " NOT INDEXED " : orderByPath ? " INNER JOIN photo_folders pf ON pf.id = i.photo_folder_id " : " ")

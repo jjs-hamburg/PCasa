@@ -260,6 +260,36 @@ public sealed class BrowseThumbnailPageCache : IDisposable
         PageReady?.Invoke(this, EventArgs.Empty);
     }
 
+    // The caller has verified identical original content hashes. Reuse an
+    // already decoded, revision-qualified bitmap only; never use the live
+    // edited preview, which may represent different pixels.
+    public void ReuseVerifiedCopyPreview(long sourceId,long copyId)
+    {
+        bool ready=false;
+        lock(_sync)
+        {
+            if(_disposed||sourceId==copyId||_liveEditedThumbnails.ContainsKey(sourceId))return;
+            int source=-1,copy=-1;
+            for(int i=0;i<_index.Count&&(source<0||copy<0);i++)
+            {
+                if(_index[i].ImageId==sourceId)source=i;
+                if(_index[i].ImageId==copyId)copy=i;
+            }
+            if(source<0||copy<0||_index[source].Tier!=_index[copy].Tier||
+                _index[source].PixelWidth!=_index[copy].PixelWidth||
+                _index[source].PixelHeight!=_index[copy].PixelHeight||
+                !TryGet(source,out var bitmap)||bitmap is null)return;
+            var key=ThumbnailContentKey.From(_index[copy]);
+            long bytes=(long)bitmap.PixelWidth*Math.Max(1,bitmap.PixelHeight)*4L;
+            if(bytes<=MaximumRetainedBytes-_retainedBytes&&_retainedBitmaps.TryAdd(key,bitmap))
+            {
+                _retainedBytes+=bytes;
+                ready=true;
+            }
+        }
+        if(ready)PageReady?.Invoke(this,EventArgs.Empty);
+    }
+
     public bool TryGet(int imageIndex, out BitmapSource? bitmap)
     {
         lock (_sync)

@@ -87,6 +87,7 @@ public partial class MainWindow
     private async Task SetGallerySortAsync(GallerySortOptions next)
     {
         var current = CurrentGallerySort;
+        if(next!=current)_galleryCopySources.Clear();
         _appearance.GallerySortBy = next.Field.ToString();
         _appearance.GallerySortDescending = next.Descending;
         SyncGallerySortMenu();

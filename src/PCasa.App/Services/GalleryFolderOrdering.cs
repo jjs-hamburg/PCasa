@@ -69,6 +69,56 @@ public static class GalleryFolderOrdering
         return copy;
     }
 
+    public static IReadOnlyList<BrowseThumbnailIndexEntry> MergeCommitted(
+        IReadOnlyList<BrowseThumbnailIndexEntry> baseline,IReadOnlySet<long> changed,
+        IReadOnlyList<BrowseThumbnailIndexEntry> incoming,IReadOnlyDictionary<long,int> treePositions,GallerySortOptions options)
+    {
+        var retained=Order(baseline.Where(row=>!changed.Contains(row.ImageId)).ToArray(),treePositions,options);
+        var added=Order(incoming,treePositions,options);
+        var comparer=CreateComparer(treePositions,options);
+        var result=new BrowseThumbnailIndexEntry[retained.Count+added.Count];
+        int i=0,j=0,k=0;
+        while(i<retained.Count&&j<added.Count)
+            result[k++]=comparer.Compare(retained[i],added[j])<=0?retained[i++]:added[j++];
+        while(i<retained.Count)result[k++]=retained[i++];
+        while(j<added.Count)result[k++]=added[j++];
+        return result;
+    }
+
+    // Only the presentation can temporarily group newly saved copies.
+    // The catalog's canonical sort remains valid for subsequent mutations.
+    // Never reveal a filtered-out photo or cross a folder boundary.
+    public static IReadOnlyList<BrowseThumbnailIndexEntry> PlaceCopiesBesideSources(
+        IReadOnlyList<BrowseThumbnailIndexEntry> rows,IReadOnlyDictionary<long,long> copySources)
+    {
+        if(copySources.Count==0||rows.Count<2)return rows;
+        var relevant=copySources.Keys.Concat(copySources.Values).ToHashSet();
+        var found=rows.Where(row=>relevant.Contains(row.ImageId)).ToDictionary(row=>row.ImageId);
+        var children=new Dictionary<long,List<BrowseThumbnailIndexEntry>>();
+        var placed=new HashSet<long>();
+        foreach(var (copy,source) in copySources)
+        {
+            if(copy==source||!found.TryGetValue(copy,out var child)||!found.TryGetValue(source,out var parent)||
+                child.PhotoFolderId!=parent.PhotoFolderId)continue;
+            if(!children.TryGetValue(source,out var list))children[source]=list=new();
+            list.Add(child);placed.Add(copy);
+        }
+        if(placed.Count==0)return rows;
+        var result=new List<BrowseThumbnailIndexEntry>(rows.Count);
+        var emitted=new HashSet<long>();
+        void Append(BrowseThumbnailIndexEntry entry)
+        {
+            if(relevant.Contains(entry.ImageId)&&!emitted.Add(entry.ImageId))return;
+            result.Add(entry);
+            if(children.TryGetValue(entry.ImageId,out var copies))
+                foreach(var child in copies)Append(child);
+        }
+        foreach(var row in rows)if(!placed.Contains(row.ImageId))Append(row);
+        // Defensive handling for a corrupt/cyclic presentation relationship.
+        foreach(var row in rows)if(relevant.Contains(row.ImageId)&&!emitted.Contains(row.ImageId))Append(row);
+        return result;
+    }
+
     public static IComparer<BrowseThumbnailIndexEntry> CreateComparer(
         IReadOnlyDictionary<long, int> treePositions,
         GallerySortOptions options)

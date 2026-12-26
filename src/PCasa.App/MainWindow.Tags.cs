@@ -390,6 +390,8 @@ public partial class MainWindow
         int? previousFileUnverified=_duplicateFileUnverified;
         var gpsArea=_gpsAreaFilterIds;
         var searchNames=_searchFileNames;
+        var peopleWorkspace=_peopleWorkspace;
+        var copySources=_galleryCopySources.ToDictionary(pair=>pair.Key,pair=>pair.Value);
         var invertSearch=_invertFilterResults;
         var virtualId=manualReview is null&&!_peopleWorkspace?_virtualFavoriteFolder:null;
         var favorites=_favoriteIds;
@@ -478,6 +480,8 @@ public partial class MainWindow
                     })));
                 desired=duplicateResult.Entries;
             }
+            if(!duplicateActive&&transferRows is null&&manualReview is null&&!peopleWorkspace&&countOnly is null)
+                desired=GalleryFolderOrdering.PlaceCopiesBesideSources(desired,copySources);
             if(countOnly is not null)return (desired,false,false);
             bool changed=!ReferenceEquals(oldProjection,desired)&&
                 (oldProjection.Count!=desired.Count||!oldProjection.SequenceEqual(desired));

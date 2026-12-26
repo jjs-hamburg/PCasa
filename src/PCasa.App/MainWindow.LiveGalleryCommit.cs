@@ -6,206 +6,157 @@ namespace PCasa.App;
 
 public partial class MainWindow
 {
-    // Presentation of ONE committed catalog image, not a second catalog,
-    // import queue or scheduler. All SQLite reads run inside the SAME
-    // scheduler transfer package that committed the file. The WPF thread
-    // receives only immutable source/target projection facts.
-    private sealed record LiveGalleryCommit(
-        int Tier,
-        BrowseThumbnailIndexEntry Image,
-        long? PreviousFolderId,
-        long? ReplacedImageId,
-        PhotoFolderSummary? PreviousFolder,
-        PhotoFolderSummary TargetFolder,
-        int CatalogImageCount,
-        long CountSerial,
-        IReadOnlyList<BrowseThumbnailIndexEntry> DerivationSources, bool OnlyFocusedFolder);
+    // One targeted publication for committed image identities. The catalog
+    // remains authoritative; a missing packed tier is NOT a missing image.
+    private readonly SemaphoreSlim _committedGalleryGate=new(1,1);
+    private readonly Dictionary<long,long> _galleryCopySources=new();
 
-    // Scanner publishes only a committed identity. The UI decides whether it
-    // belongs to the currently selected photo folder; unrelated NAS progress
-    // never rebuilds or moves the user's gallery.
     private void OnCatalogImageIndexed(string canonicalPath,long photoFolderId)
         => OnCatalogImageIndexedWithRepair(canonicalPath,photoFolderId,false);
 
     private void OnCatalogImageIndexedWithRepair(string canonicalPath,long photoFolderId,bool repaired)
-    {
-        // Every committed folder is coalesced by the existing counter
-        // notification dispatcher. No per-image scheduler read or UI reflow.
-        QueueLiveFolderCountUpdate(photoFolderId);
-    }
+        => QueueLiveFolderCountUpdate(photoFolderId);
 
     private void PublishCommittedGalleryImage(
-        int? activeTier, long imageId, long? previousFolderId,
-        long? replacedImageId = null,
-        IReadOnlyList<long>? derivationSourceIds=null, bool onlyFocusedFolder=false)
+        int? activeTier,long imageId,long? previousFolderId,
+        long? replacedImageId=null,IReadOnlyList<long>? derivationSourceIds=null,bool onlyFocusedFolder=false,long? copySourceId=null)
     {
-        if (activeTier is not int tier) return;
-
-        try
+        if(activeTier is null||Dispatcher.HasShutdownStarted)return;
+        // A progressive operation may update an unrelated folder thousands
+        // of times. Its final committed identities are reconciled in bulk.
+        long? target=null;
+        if(onlyFocusedFolder)
         {
-            var countSerial=System.Threading.Volatile.Read(ref _liveFolderCountSerial);
-            var image = _browseCacheRepository?.GetIndexEntry(tier, imageId);
-            if (image is null) return; // An uncached file needs final import.
-
-            var target = _imageCatalog.GetPhotoFolderSummary(image.PhotoFolderId);
-            if (target is null) return;
-            var source = previousFolderId is long previous &&
-                previous != image.PhotoFolderId
-                ? _imageCatalog.GetPhotoFolderSummary(previous) : null;
-
-            var related=derivationSourceIds is {Count:>0}
-                ?derivationSourceIds.Where(id=>id!=imageId).Distinct()
-                    .Select(id=>_browseCacheRepository?.GetIndexEntry(tier,id))
-                    .OfType<BrowseThumbnailIndexEntry>().ToArray()
-                :Array.Empty<BrowseThumbnailIndexEntry>();
-            var publication = new LiveGalleryCommit(tier, image,
-                previousFolderId, replacedImageId, source, target,
-                _imageCatalog.CountAll(),countSerial,related,onlyFocusedFolder);
-            if (Dispatcher.HasShutdownStarted) return;
-            _ = Dispatcher.BeginInvoke(
-                new Action(() => _ = ApplyCommittedGalleryImageAsync(publication)),
-                DispatcherPriority.Normal);
+            try{target=_imageCatalog.GetImagePhotoFolderId(imageId);}
+            catch(Exception ex){PCasaDiagnostics.Write("Gallery.LiveCommit",ex);return;}
         }
-        catch (Exception ex)
+        var ids=new[]{imageId}.Concat(replacedImageId is long replaced?new[]{replaced}:Array.Empty<long>())
+            .Concat(derivationSourceIds??Array.Empty<long>()).Distinct().ToArray();
+        _=Dispatcher.BeginInvoke(new Action(async () =>
         {
-            // A display read cannot invalidate an already committed physical
-            // move. The parent package always performs a final catalog refresh.
-            PCasaDiagnostics.Write("Gallery.LiveCommit", ex);
-        }
+            if(_shutdownStarted)return;
+            if(onlyFocusedFolder&&(_activePhotoFolderId is not long active||
+                active!=previousFolderId&&active!=target))return;
+            await RefreshCommittedGalleryImagesAsync(ids,copySourceId is long source
+                ?new Dictionary<long,long>{{imageId,source}}:null);
+        }),DispatcherPriority.Normal);
     }
 
-    private async Task ApplyCommittedGalleryImageAsync(LiveGalleryCommit change)
+    private async Task RefreshCommittedGalleryImagesAsync(IEnumerable<long> imageIds,
+        IReadOnlyDictionary<long,long>? copySources=null,
+        IReadOnlyDictionary<long,long>? verifiedPreviewCopies=null)
     {
-        if (!_browseInitialized || _browsePageCache is null ||
-            _activeBrowseTier != change.Tier || Dispatcher.HasShutdownStarted)
-            return;
-
-        // This is a UI-thread decision based on the CURRENT folder, not
-        // the folder selected when the job was queued. The count-only
-        // notifications still run; never rebuild the unrelated viewport.
-        if (change.OnlyFocusedFolder &&
-            (_activePhotoFolderId is not long active ||
-             (active != change.PreviousFolderId && active != change.TargetFolder.Id)))
-            return;
-
-        // If a complete catalog refresh was concurrently reading SQLite,
-        // its previously sampled folder list must not supersede this newer
-        // committed image. The transfer package will perform a final refresh.
-        _browseRefreshRequests.Invalidate();
-
-        var updated = _browseIndex.ToList();
-        var earlierIndex = updated.FindIndex(item =>
-            item.ImageId == change.Image.ImageId);
-        if (earlierIndex >= 0) updated.RemoveAt(earlierIndex);
-        if (change.ReplacedImageId is long replaced &&
-            replaced != change.Image.ImageId)
+        var ids=imageIds.Distinct().ToHashSet();
+        if(ids.Count==0||_shutdownStarted||Dispatcher.HasShutdownStarted)return;
+        await _committedGalleryGate.WaitAsync();
+        try
         {
-            updated.RemoveAll(item => item.ImageId == replaced);
-            _selectedImageIds.Remove(replaced);
-            _dragSelectionPathCache.Remove(replaced);
-        }
-
-        // Keep ALL other photo folders and gallery thumbnails. Change only
-        // the source/target summaries. An empty photo folder loses its gallery
-        // section, not its physical directory or TreeView item.
-        var folders = _photoFolders.ToDictionary(folder => folder.Id);
-        if (change.PreviousFolderId is long oldId &&
-            oldId != change.Image.PhotoFolderId)
-        {
-            if (change.PreviousFolder is { } previous)
-                folders[oldId] = previous;
-            else
-                folders.Remove(oldId);
-        }
-        folders[change.TargetFolder.Id] = change.TargetFolder;
-        _photoFolders = folders.Values.OrderBy(folder => folder.CanonicalPath,
-            StringComparer.OrdinalIgnoreCase).ToArray();
-        // A manual P0 transfer has newer source/target counts than any
-        // previously queued scanner-only counter read. Do not let its
-        // independent tree-only summaries overwrite this committed move.
-        if(change.CountSerial==_liveFolderCountSerial)
-        {
-            _liveFolderCountSummaries.Remove(change.TargetFolder.Id);
-            if (change.PreviousFolderId is long updatedSourceId)
-                _liveFolderCountSummaries.Remove(updatedSourceId);
-            _liveCatalogImageCount = null;
-            _lastCatalogImageCount = change.CatalogImageCount;
-            _liveFolderCountSerial++;
-        }
-        // The count-only consumer also sees other commits in these folders
-        // which were deliberately not published in the stationary gallery.
-        QueueLiveFolderCountUpdate(change.TargetFolder.Id);
-        if(change.PreviousFolderId is long sourceId)
-            QueueLiveFolderCountUpdate(sourceId);
-
-        if (!HasCatalogTreeFolder(change.TargetFolder.Id))
-            ShowScannedPhotoFolder(new ScanProgress(0, 0, 0, 0, null,
-                DiscoveredPhotoFolderId: change.TargetFolder.Id,
-                DiscoveredPhotoFolderPath: change.TargetFolder.LocalPath));
-        RefreshVisibleFolderCounts();
-
-        // All gallery producers use exactly ONE comparator. A file moved
-        // during a Size/Date/Dimensions sort must appear immediately at its
-        // right ordinal within the target folder, not be inserted by name.
-        // Binary search avoids a linear comparison scan over 500k photos.
-        var treeOrder = CaptureGalleryFolderOrder();
-        var chosen = CurrentGallerySort;
-        if (_publishedGallerySort != chosen)
-        {
-            // Only needed if the user changed the sort while a file-transfer
-            // package was running. Reconcile once, then all subsequent file
-            // commits use inexpensive binary insertion.
-            updated = GalleryFolderOrdering.Order(updated, treeOrder, chosen)
-                .ToList();
-            _publishedGallerySort = chosen;
-        }
-        var comparer = GalleryFolderOrdering.CreateComparer(treeOrder, chosen);
-        var insertion = updated.BinarySearch(change.Image, comparer);
-        if (insertion < 0) insertion = ~insertion;
-        updated.Insert(insertion, change.Image);
-
-        if(change.DerivationSources.Count>0)
-        {
-            var flags=change.DerivationSources.ToDictionary(entry=>entry.ImageId);
-            for(int i=0;i<updated.Count;i++)
+            if(_shutdownStarted||Dispatcher.HasShutdownStarted)return;
+            if(!_browseInitialized||_browseCacheRepository is not { } repository||
+                _browsePageCache is null||_activeBrowseTier is not int)
+                return; // startup's authoritative publication owns this case
+            while(!_shutdownStarted&&!Dispatcher.HasShutdownStarted)
             {
-                var old=updated[i];
-                if(!flags.TryGetValue(old.ImageId,out var latest))continue;
-                // Only the provenance flags belong to this receipt; never
-                // overwrite a concurrently updated source path or thumbnail.
-                var refreshed=old with {IsRawDeveloped=latest.IsRawDeveloped,
-                    IsPanoramaSource=latest.IsPanoramaSource,IsPanoramaResult=latest.IsPanoramaResult};
-                updated[i]=refreshed;
-                _dragPublishedImages[old.ImageId]=refreshed;
+                if(_activeBrowseTier is not int tier)return;
+                var countSerial=_liveFolderCountSerial;
+                var baseline=_browseIndex;
+                var sort=CurrentGallerySort;
+                var order=CaptureGalleryFolderOrder();
+                var snapshot=await _galleryCatalogReader.ReadAsync(token=>
+                {
+                    var rows=repository.GetPresentationEntries(tier,ids,token);
+                    var affected=baseline.Where(image=>ids.Contains(image.ImageId)).Select(image=>image.PhotoFolderId)
+                        .Concat(rows.Select(image=>image.PhotoFolderId)).Distinct().ToArray();
+                    var folders=affected.ToDictionary(id=>id,id=>_imageCatalog.GetPhotoFolderSummary(id));
+                    var merged=GalleryFolderOrdering.MergeCommitted(baseline,ids,rows,order,sort);
+                    return (Rows:rows,Folders:folders,Index:merged,Count:_imageCatalog.CountAll());
+                });
+                if(_shutdownStarted||Dispatcher.HasShutdownStarted)return;
+                if(_activeBrowseTier!=tier||!ReferenceEquals(baseline,_browseIndex)||sort!=CurrentGallerySort)
+                    continue; // a newer projection won; reread only these identities
+                var currentOrder=CaptureGalleryFolderOrder();
+                if(!CanReuseReadOrdering(order,currentOrder,sort,CurrentGallerySort))continue;
+                _browseRefreshRequests.Invalidate();
+                QueueGalleryAnchorRestore();
+                _browseIndex=snapshot.Index;
+                _publishedGallerySort=sort;
+                var folders=_photoFolders.ToDictionary(folder=>folder.Id);
+                foreach(var (folderId,folder) in snapshot.Folders)
+                {
+                    if(folder is null)
+                    {
+                        folders.Remove(folderId);
+                        _dragPublishedFolders.Remove(folderId);
+                    }
+                    else
+                    {
+                        folders[folderId]=folder;
+                        _dragPublishedFolders[folderId]=folder.LocalPath;
+                    }
+                    _liveFolderCountSummaries.Remove(folderId);
+                    QueueLiveFolderCountUpdate(folderId);
+                }
+                _photoFolders=folders.Values.OrderBy(folder=>folder.CanonicalPath,StringComparer.OrdinalIgnoreCase).ToArray();
+                if(countSerial==_liveFolderCountSerial)
+                {
+                    _lastCatalogImageCount=snapshot.Count;
+                    _liveCatalogImageCount=null;
+                    _liveFolderCountSerial++;
+                }
+                var present=snapshot.Rows.Select(row=>row.ImageId).ToHashSet();
+                foreach(var id in ids)
+                {
+                    _dragPublishedImages.Remove(id);
+                    _dragSelectionPathCache.Remove(id);
+                    if(!present.Contains(id))
+                    {
+                        _selectedImageIds.Remove(id);
+                        _galleryCopySources.Remove(id);
+                    }
+                }
+                foreach(var row in snapshot.Rows)_dragPublishedImages[row.ImageId]=row;
+                if(copySources is not null)
+                    foreach(var (copy,source) in copySources)
+                    {
+                        if(copy==source||!present.Contains(copy))continue;
+                        if(_galleryCopySources.Count>=128&&!_galleryCopySources.ContainsKey(copy))
+                            _galleryCopySources.Remove(_galleryCopySources.Keys.First());
+                        _galleryCopySources[copy]=source;
+                    }
+                foreach(var folder in snapshot.Folders.Values.OfType<PhotoFolderSummary>())
+                    if(!HasCatalogTreeFolder(folder.Id))
+                        ShowScannedPhotoFolder(new ScanProgress(0,0,0,0,null,
+                            DiscoveredPhotoFolderId:folder.Id,DiscoveredPhotoFolderPath:folder.LocalPath));
+                // Discovery can change tree order. Use the same comparator
+                // before making the changed index visible to any filter.
+                var finalOrder=CaptureGalleryFolderOrder();
+                if(!CanReuseReadOrdering(order,finalOrder,sort,sort))
+                {
+                    var ordered=GalleryFolderOrdering.Order(_browseIndex,finalOrder,sort);
+                    _browseIndex=ordered;
+                }
+                if(_selectedImageIds.Count==0)_gallerySelection.Reset();
+                RefreshVisibleFolderCounts();
+                var applied=await ApplyBackgroundTagFilterAsync();
+                if(applied&&verifiedPreviewCopies is not null&&_browsePageCache is { } cache)
+                    foreach(var (copy,source) in verifiedPreviewCopies)
+                        cache.ReuseVerifiedCopyPreview(source,copy);
+                UpdateGalleryFolderVisibility(preserveGalleryAnchor:false);
+                RestorePendingGalleryAnchor();
+                PCasaDiagnostics.WriteMessage("Gallery.CommittedDelta",
+                    $"Requested={ids.Count}; Present={snapshot.Rows.Count}; Folders={snapshot.Folders.Count}; Catalog={snapshot.Count}");
+                return;
             }
         }
-        QueueGalleryAnchorRestore();
-        _browseIndex = updated;
-        _dragPublishedImages[change.Image.ImageId] = change.Image;
-        _dragPublishedFolders[change.TargetFolder.Id] =
-            change.TargetFolder.LocalPath;
-        if (change.ReplacedImageId is long replacedId)
-            _dragPublishedImages.Remove(replacedId);
-        _dragSelectionPathCache.Remove(change.Image.ImageId);
-        try
+        catch(OperationCanceledException) when(_shutdownStarted||Dispatcher.HasShutdownStarted){}
+        catch(Exception ex)
         {
-            // One established presentation path owns all search modes,
-            // inversion, surface pages and folder visibility. A transfer
-            // must never maintain an independent filtered-gallery state.
-            await ApplyBackgroundTagFilterAsync();
-            UpdateGalleryFolderVisibility(preserveGalleryAnchor: false);
+            // Exceptional recovery only. No routine image mutation waits for
+            // or requests a global gallery-index read.
+            PCasaDiagnostics.Write("Gallery.CommittedDelta",ex);
+            if(!_shutdownStarted&&!Dispatcher.HasShutdownStarted)
+                await RefreshBrowseGalleryAsync(forceIndexReload:true,warmViewport:false);
         }
-        catch (OperationCanceledException) { }
-        catch (Exception ex)
-        {
-            PCasaDiagnostics.Write("Gallery.LiveProjection", ex);
-        }
-        finally
-        {
-            RestorePendingGalleryAnchor();
-
-        }
+        finally{_committedGalleryGate.Release();}
     }
 }
-
-
