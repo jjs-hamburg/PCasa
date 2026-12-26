@@ -899,10 +899,22 @@ internal static class TagFlow
             // must not silently reset a selected inversion toggle.
             invertFilter.IsChecked = true;
             search.Clear();
+            // The previous inverted projection already contains six images.
+            // Wait for the full gallery AND its navigation publication, not
+            // merely the cleared TextBox or a nonempty stale projection.
+            var fullGalleryIndex = typeof(PCasa.App.MainWindow).GetField("_browseIndex",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+            var foregroundSearchRunning = typeof(PCasa.App.MainWindow).GetField("_foregroundFilterRunning",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
             Until(window, () => string.IsNullOrWhiteSpace(search.Text) &&
+                !(bool)foregroundSearchRunning.GetValue(window)! &&
                 ((IReadOnlyList<PCasa.App.Models.BrowseThumbnailIndexEntry>)
-                    filteredIndex.GetValue(window)!).Count > 0,
-                "Clearing an inverted query did not restore normal unfiltered images.");
+                    filteredIndex.GetValue(window)!).Count ==
+                ((IReadOnlyList<PCasa.App.Models.BrowseThumbnailIndexEntry>)
+                    fullGalleryIndex.GetValue(window)!).Count &&
+                surface.GetFolderOffset(a.Id) is not null &&
+                surface.GetFolderOffset(b.Id) is not null,
+                "Clearing an inverted query did not restore the full normal gallery.");
             if (invertFilter.IsChecked != true)
                 throw new Exception("Clearing search silently changed the independent NOT toggle.");
             invertFilter.IsChecked = false;
