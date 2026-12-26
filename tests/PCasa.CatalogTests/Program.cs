@@ -103,6 +103,7 @@ internal static class Program
         Run("Durable packages reject non-reconstructable dynamic steps", DurablePackageRejectsDynamicSteps, failures);
         Run("Startup recovery does not duplicate a live accepted package", StartupRecoverySkipsLivePackage, failures);
         Run("External exchange ownership ends at publication, not catalog indexing", ExternalExchangeOwnership, failures);
+        Run("Development pair selection is exact and external copies never block the original", DevelopmentLinkAndExternalEditBoundaries, failures);
         Run("Accepted single external result survives opening another interactive session", IndependentExternalClaim, failures);
         Run("PNG browse tiers retain alpha across legacy cache migration", PngAlphaBrowseCache, failures);
         Run("Live native and WPF previews do not lock mutable originals", OriginalPreviewReleasesFile, failures);
@@ -732,6 +733,23 @@ internal static class Program
             }
         }
         finally{Directory.Delete(root,true);}
+    }
+
+    private static void DevelopmentLinkAndExternalEditBoundaries()
+    {
+        var root=Path.GetFullPath(Path.Combine(Path.GetTempPath(),"pcasa-link-test"));
+        var raw=Path.Combine(root,"raw");var jpg=Path.Combine(root,"jpg");
+        var source=Path.Combine(raw,"DSC001.ARW");
+        var output=Path.Combine(jpg,"dsc001.jpg");
+        if(!PCasa.App.MainWindow.DevelopmentPairMatchesSelection(source,output,raw,jpg)||
+            PCasa.App.MainWindow.DevelopmentPairMatchesSelection(source,Path.Combine(jpg,"sub","dsc001.jpg"),raw,jpg)||
+            PCasa.App.MainWindow.DevelopmentPairMatchesSelection(Path.Combine(raw,"other.ARW"),output,raw,jpg)||
+            PCasa.App.MainWindow.DevelopmentPairMatchesSelection(source,source,raw,raw))
+            throw new Exception("Development selection admitted a moved, renamed, nested or identical file.");
+        if(!PCasa.App.MainWindow.ExternalSaveBlocksImage(ExternalEditDecision.Save,17,17)||
+            PCasa.App.MainWindow.ExternalSaveBlocksImage(ExternalEditDecision.Save,17,18)||
+            PCasa.App.MainWindow.ExternalSaveBlocksImage(ExternalEditDecision.SaveCopy,17,17))
+            throw new Exception("External file admission blocked an unaffected image.");
     }
 
     private static void IndependentExternalClaim()
