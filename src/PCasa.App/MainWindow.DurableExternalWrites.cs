@@ -13,6 +13,23 @@ public partial class MainWindow
     private bool HasPendingExternalWrites()
         => DurablePackageJournal.OpenExisting(_database).HasSharedExternalWrites();
 
+    private Task<DurablePackageRecord?> FindExternalSaveAsync(Guid id, bool batch)
+        => Task.Run(() => DurablePackageJournal.OpenExisting(_database).Pending()
+            .SingleOrDefault(row => batch
+                ? row.Type == ExternalBatchCommitType &&
+                  JsonSerializer.Deserialize<ExternalBatchCommitRecipe>(row.Payload) is { IndependentWorkspace: false } recipe &&
+                  recipe.Session.Id == id
+                : row.Type == ExternalCommitType &&
+                  JsonSerializer.Deserialize<ExternalCommitRecipe>(row.Payload)?.Snapshot.Id == id));
+
+    private void RetryExternalSave(DurablePackageRecord row)
+    {
+        if (row.State == "deferred") _scheduler.RetryDurableTask(row.Key);
+        else if (row.State == "paused") _scheduler.ResumeDurableTask(row.Key);
+        StatusText.Text = UiLanguage.T("Für dieses Bild ist ein Speicherauftrag noch nicht abgeschlossen. Bitte im Taskmanager prüfen.");
+        _scheduler.NotifyTaskViewChanged();
+    }
+
     // The durable writer and its manifest are one user operation. Stop
     // only matching accepted recipes; unrelated writes are not discarded.
     private bool _discardingExternalSession;
@@ -236,7 +253,6 @@ public partial class MainWindow
         {
             await task;
             if (_shutdownStarted || Dispatcher.HasShutdownStarted) return;
-            ResumeSchedulerAfterExternalEdit();
             if (_externalEditReview is { } review && key.StartsWith("external:commit:", StringComparison.Ordinal))
             {
                 var request = ReadWriteRecipe<ExternalCommitRecipe>(key);
@@ -258,6 +274,11 @@ public partial class MainWindow
                     ReleasePanoramaEditorProcess();
                 }
             }
+            // Completion of a retired receipt must not release the lease
+            // of a newer interactive session.
+            if (_externalEditReview is null && _panoramaSession is null &&
+                !_externalEditLaunchPending && !_panoramaLaunchPending)
+                ResumeSchedulerAfterExternalEdit();
             _viewerOriginalCache.Clear();
             await RefreshBrowseGalleryAsync(forceIndexReload: true, warmViewport: false);
             _ = RefreshRestoreBadgesAsync();

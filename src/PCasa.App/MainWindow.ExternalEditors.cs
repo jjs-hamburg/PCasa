@@ -260,7 +260,11 @@ public partial class MainWindow
         _externalResultRetryTimer.Tick += async (_, _) =>
         {
             if (_panoramaSession is { } batch && (IsActive || RawDevelopment.IsSession(batch)))
-                await CheckExternalBatchReturnAsync(activation: false);
+            {
+                if (_rawStopSessionId == batch.Id)
+                    await TryStopRawSessionAsync(batch.Id);
+                else await CheckExternalBatchReturnAsync(activation: false);
+            }
             else if (IsActive && _externalEditReview is { Ready: true, Busy: false, IsVideo: false } review &&
                 !_externalEditLaunchPending && !_externalReviewRefreshing &&
                 GetPendingLiveEditStep() is null)
@@ -299,7 +303,7 @@ public partial class MainWindow
     private async Task StartExternalEditorAsync(long id, ExternalEditorProgram? editor)
     {
         if(RejectFaceFileOperation("ExternalEditor",id.ToString()))return;
-        if (_externalEditLaunchPending || _panoramaLaunchPending) return;
+        if (_externalEditLaunchPending || _panoramaLaunchPending || _stoppingExternalSession) return;
         if (HasInteractiveExternalBatch)
         {
             if (editor is not null && CanStartPanoramaFollowup(id))
@@ -570,9 +574,8 @@ public partial class MainWindow
         }
         if (persisted is null)
         {
-            _externalEditReview = null;
+            ClearExternalReviewPresentation(review);
             ResumeSchedulerAfterExternalEdit();
-            UpdateEditControls();
             _externalReviewRefreshing = false;
             return;
         }
@@ -582,7 +585,7 @@ public partial class MainWindow
             // Accepted saves are owned by the durable scheduler, not by a
             // window-activation callback. A failed intent can be discarded.
             if (!HasPendingExternalWrites() && pendingDecision == ExternalEditDecision.Cancel)
-                await CompleteExternalReviewAsync(pendingDecision, recheck: false);
+                await CompleteExternalReviewAsync(pendingDecision);
             return;
         }
         try
@@ -604,7 +607,7 @@ public partial class MainWindow
                 UpdateEditControls();
                 return;
             }
-            if (!ReferenceEquals(_externalEditReview, review)) return;
+            if (!ReferenceEquals(_externalEditReview, review) || review.Busy) return;
             var metadata = result is not null ? await Task.Run(() =>
             {
                 var f = new FileInfo(result);
@@ -614,7 +617,8 @@ public partial class MainWindow
             }) : (Length: 0L, Time: DateTime.MinValue, Hash: (string?)null);
             // An active tool owns its live preview. Delay newly arriving exports
             // until that tool has been accepted or canceled.
-            if (review.Combined && GetPendingLiveEditStep() is not null) return;
+            if (!ReferenceEquals(_externalEditReview, review) || review.Busy ||
+                (review.Combined && GetPendingLiveEditStep() is not null)) return;
             review.AwaitingReturn = false;
             var changed = !string.Equals(result, review.ResultPath,
                     StringComparison.OrdinalIgnoreCase) ||
@@ -707,7 +711,7 @@ public partial class MainWindow
                             });
                         var originalInfo = _viewerImageInfo ?? await Task.Run(() =>
                             new PhotoViewerImageRepository(_database).Get(review.ImageId));
-                        if (!ReferenceEquals(_externalEditReview, review) || !_viewerOpen ||
+                        if (!ReferenceEquals(_externalEditReview, review) || review.Busy || !_viewerOpen ||
                             _viewerSequence is null || _viewerCurrentIndex < 0 ||
                             _viewerSequence.At(_viewerCurrentIndex).ImageId != review.ImageId) return;
                         _viewerDecodeCancellation?.Cancel();
@@ -808,48 +812,52 @@ public partial class MainWindow
     }
 
     private async Task<bool> CompleteExternalReviewAsync(
-        ExternalEditDecision decision, bool returnToGalleryAfterCancel = false, bool recheck = true)
+        ExternalEditDecision decision, bool returnToGalleryAfterCancel = false)
     {
         var review = _externalEditReview;
         if (review is null || _discardingExternalSession) return false;
         if (decision == ExternalEditDecision.Cancel)
             return await DiscardExternalSessionAsync(review.Snapshot.Id, returnToGalleryAfterCancel);
         if (!review.Ready || review.Busy) return false;
-        if (HasPendingExternalWrites())
+        // A durable decision is immutable. Retry only this session's own
+        // recipe, including a catalog-only remainder; another session's
+        // receipt is not a reason to block saving this displayed result.
+        if (review.SaveAccepted || HasPendingExternalWrites())
         {
-            // Retry the accepted decision, never create a second recipe or
-            // replace its verified workspace after a failed Save.
+            review.Busy=true;
+            UpdateEditControls();
             try
             {
-                var retried = await Task.Run(() =>
+                var pending = await FindExternalSaveAsync(review.Snapshot.Id, batch: false);
+                if (!ReferenceEquals(_externalEditReview, review)) return false;
+                if (pending is not null)
                 {
-                    var existing = DurablePackageJournal.OpenExisting(_database).Pending()
-                        .Where(row => row.Type == ExternalCommitType && row.State == "deferred")
-                        .Select(row => (Row: row, Recipe: System.Text.Json.JsonSerializer.Deserialize<ExternalCommitRecipe>(row.Payload)))
-                        .SingleOrDefault(item => item.Recipe is not null &&
-                            item.Recipe.Snapshot.Id == review.Snapshot.Id &&
-                            item.Recipe.Decision == decision);
-                    return existing.Row is not null && _scheduler.RetryDurableTask(existing.Row.Key);
-                });
-                if (!retried)
-                    StatusText.Text = UiLanguage.T("Bitte die laufende externe Bearbeitung zuerst abschließen.");
+                    RetryExternalSave(pending);
+                    return false;
+                }
+                if (review.SaveAccepted)
+                {
+                    StatusText.Text = UiLanguage.T("Für dieses Bild ist ein Speicherauftrag noch nicht abgeschlossen. Bitte im Taskmanager prüfen.");
+                    return false;
+                }
             }
-            catch (Exception ex)
+            catch(Exception ex)
             {
-                PCasaDiagnostics.Write("ExternalEdit.Retry", ex);
-                PcasaDialog.Show(this, ex.Message, UiLanguage.T("Externe Bearbeitung"),
-                    MessageBoxButton.OK, MessageBoxImage.Error);
+                PCasaDiagnostics.Write("ExternalEdit.Retry",ex);
+                ShowFileActionError(ex);
+                return false;
             }
-            return false; // existing recovery observer owns completion
+            finally
+            {
+                review.Busy=false;
+                UpdateEditControls();
+            }
         }
-        if (review.Combined && decision != ExternalEditDecision.Cancel)
-        {
-            if (_externalReviewRefreshing) return false;
-            if (recheck && GetPendingLiveEditStep() is null)
-                await PresentExternalResultAsync(review);
-            if (!ReferenceEquals(_externalEditReview, review) ||
-                !review.PreviewReady || review.AwaitingReturn || _externalReviewRefreshing) return false;
-        }
+        // The displayed cursor contains immutable history captures. Saving
+        // this cursor must not race a timer-driven preview refresh or depend
+        // on the external editor exiting. A later export is not the selected
+        // result. The durable writer still validates its own staged bytes.
+        if (review.Combined && (!review.PreviewReady || review.AwaitingReturn)) return false;
         // A crop/rotation/tonal adjustment to Topaz's displayed result
         // belongs to the SAME external Save/Copy/Cancel decision, not to a
         // second save request against the untouched original.
@@ -857,7 +865,7 @@ public partial class MainWindow
             CanEditPendingExternalResult(review.ImageId) &&
             GetPendingLiveEditStep() is not null)
         {
-            ApplyEditTool();
+            if(!ApplyEditTool())return false;
         }
         PhotoEditStep[] internalSteps = decision == ExternalEditDecision.Cancel ||
             _photoEditSession?.ImageId != review.ImageId
@@ -910,6 +918,8 @@ public partial class MainWindow
                             {
                                 var snapshot = ExternalEditTransaction.FindPending(review.Snapshot.OriginalPath)
                                     ?? throw new IOException("External session is missing.");
+                                if (snapshot.Id != review.Snapshot.Id)
+                                    throw new IOException("External session identity changed.");
                                 var directory = Path.Combine(snapshot.DirectoryPath, ".pcasa-internal");
                                 Directory.CreateDirectory(directory);
                                 foreach (var old in Directory.EnumerateFiles(directory, "result.*")) File.Delete(old);

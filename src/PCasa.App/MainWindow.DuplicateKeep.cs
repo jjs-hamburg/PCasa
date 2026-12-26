@@ -118,6 +118,10 @@ public partial class MainWindow
         UpdateDuplicateKeepControls();
     }
 
+    private static bool ShouldExitResolvedDuplicateFilter(bool duplicateDeletion,
+        int deleted,int errors,bool sameSearch,bool active,bool published,int remaining)
+        => duplicateDeletion && deleted>0 && errors==0 && sameSearch && active && published && remaining==0;
+
     private async void DuplicateKeepDelete_Click(object sender, RoutedEventArgs e)
     {
         if (!_duplicateKeepPublished || _duplicateKeepBusy || !IsDuplicateAttribute(CurrentAttributeFilter)) return;

@@ -1154,10 +1154,9 @@ public partial class MainWindow
             // Only a published, empty result of the same search can close it.
             // Selection presets alone, cancellation and another filter's result
             // must never be treated as a completed duplicate cleanup.
-            if (duplicatePlan is not null && succeeded.Count > 0 && errors.Count == 0 &&
-                duplicateFilterVersion == _attributeFilterChangeVersion &&
-                IsDuplicateAttribute(CurrentAttributeFilter) && _duplicateResultPublished &&
-                _displayedBrowseIndex.Count == 0)
+            if (ShouldExitResolvedDuplicateFilter(duplicatePlan is not null,succeeded.Count,errors.Count,
+                duplicateFilterVersion == _attributeFilterChangeVersion,
+                IsDuplicateAttribute(CurrentAttributeFilter),_duplicateResultPublished,_displayedBrowseIndex.Count))
                 await ChangeGalleryAttributeFilterAsync("None", false);
             ApplyGallerySelection();
             if (viewerDeleting && succeeded.Any(id => ids.Contains(id)) && _viewerOpen)

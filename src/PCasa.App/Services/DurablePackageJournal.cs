@@ -116,6 +116,9 @@ public sealed class DurablePackageJournal
             SELECT EXISTS(SELECT 1 FROM scheduler_packages
               WHERE state IN ('queued','running','deferred','paused')
                 AND package_type IN ('external-commit-v1','external-batch-commit-v1')
+                -- Single-image step zero publishes the file and releases
+                -- its exchange manifest. Step one only indexes the target.
+                AND NOT (package_type='external-commit-v1' AND completed_steps>0)
                 AND NOT (package_type='external-batch-commit-v1'
                   AND CASE WHEN json_valid(payload_json)
                     THEN COALESCE(json_extract(payload_json,'$.IndependentWorkspace'),0)

@@ -14,6 +14,15 @@ internal static class Program
 {
     private static void VerifyDuplicateRules()
     {
+        var exit=typeof(MainWindow).GetMethod("ShouldExitResolvedDuplicateFilter",
+            System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Static)!;
+        bool Exits(bool duplicate,int deleted,int errors,bool same,bool active,bool published,int remaining)
+            => (bool)exit.Invoke(null,[duplicate,deleted,errors,same,active,published,remaining])!;
+        if(!Exits(true,1,0,true,true,true,0) ||
+            Exits(true,2,0,true,true,true,1) || Exits(true,0,0,true,true,true,0) ||
+            Exits(true,1,1,true,true,true,0) || Exits(true,1,0,false,true,true,0) ||
+            Exits(true,1,0,true,true,false,0) || Exits(false,1,0,true,true,true,0))
+            throw new Exception("Duplicate cleanup must close only its successfully resolved search.");
         var type=typeof(MainWindow).Assembly.GetType("PCasa.App.Services.DuplicateGallery")!;
         var hash=type.GetMethod("PixelFingerprint",
             System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Static)!;
@@ -736,6 +745,11 @@ internal static class Program
                     refresh.Invoke(window, []);
                     if (!copyButton.IsEnabled || saveButton.IsEnabled)
                         throw new Exception("Changed-format batch must disable original Save.");
+                    nested.GetProperty("Busy")!.SetValue(review,true);
+                    refresh.Invoke(window,[]);
+                    if(!stopButton.IsEnabled || copyButton.IsEnabled || saveButton.IsEnabled)
+                        throw new Exception("Stop must acknowledge a busy external save without admitting another save.");
+                    nested.GetProperty("Busy")!.SetValue(review,false);
                     var panoramaSession = session with { IsPanorama = true };
                     var panoramaReview = reviewConstructor.Invoke([panoramaSession]);
                     outputsProperty.SetValue(panoramaReview,

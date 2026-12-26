@@ -408,10 +408,13 @@ public partial class MainWindow
         ExternalSessionStopButton.Visibility = _externalEditReview is not null ||
             _externalBatchReview is not null ? Visibility.Visible : Visibility.Collapsed;
         ExternalSessionStopButton.IsEnabled = !_stoppingExternalSession &&
-            !_externalEditLaunchPending && !_panoramaLaunchPending &&
-            (_externalBatchReview is { } rawSession && RawDevelopment.IsSession(rawSession.Session)
-                || !_panoramaImportRunning && _externalEditReview is not { Busy:true } &&
-                   _externalBatchReview is not { Busy:true });
+            !_externalEditLaunchPending && !_panoramaLaunchPending;
+        if(_stoppingExternalSession && (_externalEditReview is not null || HasInteractiveExternalBatch))
+        {
+            CropSaveButton.IsEnabled=false;
+            CropSaveCopyButton.IsEnabled=false;
+            CropCancelButton.IsEnabled=false;
+        }
         ViewerCropFooter.Visibility = Visibility.Visible;
         UpdateEditComparisonAvailability();
         UpdateEditComparisonFromSession();
@@ -420,27 +423,58 @@ public partial class MainWindow
     private async void ExternalSessionStop_Click(object sender,RoutedEventArgs e)
     {
         if(_stoppingExternalSession)return;
+        if(_externalBatchReview is { } raw && RawDevelopment.IsSession(raw.Session))
+        {
+            _rawStopSessionId=raw.Session.Id;
+            await TryStopRawSessionAsync(raw.Session.Id);
+            return;
+        }
         _stoppingExternalSession=true;
         UpdateEditControls();
         try
         {
-            if(_externalBatchReview is { } batch && RawDevelopment.IsSession(batch.Session))
+            if (_externalEditReview is { SaveAccepted: true } accepted)
             {
-                if(!await FinishRawSessionBeforeLaunchAsync())
-                    StatusText.Text=UiLanguage.T("Bitte die laufende externe Bearbeitung zuerst abschließen.");
+                // Detach only the presentation. The accepted recipe retains
+                // its workspace and owns completion, including after restart.
+                DetachAcceptedExternalReview(accepted);
+                StatusText.Text=UiLanguage.T("Für dieses Bild ist ein Speicherauftrag noch nicht abgeschlossen. Bitte im Taskmanager prüfen.");
+                return;
             }
-            else if(_externalEditReview is not null || _externalBatchReview is not null)
+            if (_externalEditReview is { Busy:true } || _externalBatchReview is { Busy:true } || _panoramaImportRunning)
             {
-                // Non-RAW sessions still require an explicit Save/Cancel
-                // decision. Stop is never an implicit destructive save.
-                if(HasPendingExternalWrites())return;
-                if(PcasaDialog.Show(this,UiLanguage.T("Ungespeicherte Bildbearbeitungen verwerfen?"),
-                    UiLanguage.T("Externe Bearbeitung abschließen"),MessageBoxButton.YesNo,
-                    MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
-                if(_externalEditReview is not null)
-                    await CompleteExternalReviewAsync(ExternalEditDecision.Cancel);
-                else await CompleteExternalBatchReviewAsync(ExternalEditDecision.Cancel);
+                StatusText.Text=UiLanguage.T("Für dieses Bild wird noch ein Speicherauftrag ausgeführt.");
+                return;
             }
+            if (_externalEditReview is { } single)
+            {
+                var pending=await FindExternalSaveAsync(single.Snapshot.Id,batch:false);
+                if (!ReferenceEquals(_externalEditReview,single)) return;
+                if (pending is not null)
+                {
+                    RetryExternalSave(pending);
+                    return;
+                }
+            }
+            else if (_externalBatchReview is { } batch)
+            {
+                var pending=await FindExternalSaveAsync(batch.Session.Id,batch:true);
+                if(!ReferenceEquals(_externalBatchReview,batch))return;
+                if(pending is not null)
+                {
+                    RetryExternalSave(pending);
+                    return;
+                }
+            }
+            else return;
+            // Do not discard an unsaved result without the user's decision.
+            if(PcasaDialog.Show(this,UiLanguage.T("Ungespeicherte Bildbearbeitungen verwerfen?"),
+                UiLanguage.T("Externe Bearbeitung abschließen"),MessageBoxButton.YesNo,
+                MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
+            bool stopped=_externalEditReview is not null
+                ?await CompleteExternalReviewAsync(ExternalEditDecision.Cancel)
+                :await CompleteExternalBatchReviewAsync(ExternalEditDecision.Cancel);
+            if(!stopped)StatusText.Text=UiLanguage.T("Für dieses Bild wird noch ein Speicherauftrag ausgeführt.");
         }
         catch(Exception ex){PCasaDiagnostics.Write("ExternalEdit.Stop",ex);ShowFileActionError(ex);}
         finally

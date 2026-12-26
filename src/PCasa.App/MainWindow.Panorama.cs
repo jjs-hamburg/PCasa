@@ -32,6 +32,7 @@ public partial class MainWindow
     private Task? _rawReturnTask;
     private bool _rawPublicationAdmissionPending;
     private bool _stoppingExternalSession;
+    private Guid? _rawStopSessionId;
     private bool HasInteractiveExternalBatch => _externalBatchReview is { } batch &&
         !RawDevelopment.IsSession(batch.Session);
 
@@ -100,7 +101,7 @@ public partial class MainWindow
 
     private async Task CheckExternalBatchReturnAsync(bool activation)
     {
-        if (_stoppingExternalSession || _panoramaSession is not { } session || _panoramaImportRunning ||
+        if (_stoppingExternalSession || _panoramaSession is not { } session || _rawStopSessionId == session.Id || _panoramaImportRunning ||
             _panoramaLaunchPending || _externalEditLaunchPending || _externalBatchReview is not { Busy: false } review ||
             HasPendingExternalWrites()) return;
         try
@@ -290,6 +291,46 @@ public partial class MainWindow
         }
     }
 
+    // A stop request survives a busy worker or a still-open export. The
+    // existing result timer retries it, without terminating the editor or
+    // deleting unclaimed output. Identity prevents stopping a newer session.
+    private async Task TryStopRawSessionAsync(Guid id)
+    {
+        if(_stoppingExternalSession || _externalEditLaunchPending || _panoramaLaunchPending)return;
+        if(_panoramaSession?.Id!=id)
+        {
+            if(_rawStopSessionId==id)_rawStopSessionId=null;
+            return;
+        }
+        _stoppingExternalSession=true;
+        UpdateEditControls();
+        try
+        {
+            if(await FinishRawSessionBeforeLaunchAsync())
+            {
+                _rawStopSessionId=null;
+                StatusText.Text=UiLanguage.T("Externe Bearbeitung abgeschlossen.");
+            }
+            else StatusText.Text=UiLanguage.T("Externe Bearbeitung wird abgeschlossen …");
+        }
+        catch(IOException ex)
+        {
+            PCasaDiagnostics.Write("ExternalEdit.StopPending",ex);
+            StatusText.Text=UiLanguage.T("Externe Bearbeitung wird abgeschlossen …");
+        }
+        catch(Exception ex)
+        {
+            _rawStopSessionId=null;
+            PCasaDiagnostics.Write("ExternalEdit.Stop",ex);
+            ShowFileActionError(ex);
+        }
+        finally
+        {
+            _stoppingExternalSession=false;
+            if(!Dispatcher.HasShutdownStarted)UpdateEditControls();
+        }
+    }
+
     // Called at the common new external-job boundary, not on editor exit
     // or viewer navigation. Flush completed exports before retiring the workspace.
     private async Task<bool> FinishRawSessionBeforeLaunchAsync()
@@ -316,6 +357,7 @@ public partial class MainWindow
             new HashSet<string>(StringComparer.OrdinalIgnoreCase), CancellationToken.None));
         _externalBatchReview = null;
         _panoramaSession = null;
+        if(_rawStopSessionId==session.Id)_rawStopSessionId=null;
         ReleasePanoramaEditorProcess();
         ResumeSchedulerAfterExternalEdit();
         if (retained is not null)
@@ -330,7 +372,7 @@ public partial class MainWindow
         long[] imageIds, ExternalEditorProgram program,
         bool isPanorama = true)
     {
-        if (_panoramaLaunchPending || _externalEditReview is not null || _externalEditLaunchPending)
+        if (_panoramaLaunchPending || _externalEditReview is not null || _externalEditLaunchPending || _stoppingExternalSession)
         {
             ShowFileActionError(new InvalidOperationException(
                 "Bitte zuerst die laufende externe Bearbeitung abschließen."));
@@ -798,9 +840,35 @@ public partial class MainWindow
         ExternalEditDecision decision, bool keepSessionOpen = false)
     {
         var review = _externalBatchReview;
-        if (review is null || review.Busy || _panoramaImportRunning || HasPendingExternalWrites())
+        if (review is null || review.Busy || _panoramaImportRunning)
             return false;
         var session = review.Session;
+        if (HasPendingExternalWrites())
+        {
+            review.Busy=true;
+            UpdateEditControls();
+            try
+            {
+                var pending=await FindExternalSaveAsync(session.Id,batch:true);
+                if(!ReferenceEquals(_externalBatchReview,review))return false;
+                if(pending is not null)
+                {
+                    RetryExternalSave(pending);
+                    return false;
+                }
+            }
+            catch(Exception ex)
+            {
+                PCasaDiagnostics.Write("ExternalBatch.Retry",ex);
+                ShowFileActionError(ex);
+                return false;
+            }
+            finally
+            {
+                review.Busy=false;
+                UpdateEditControls();
+            }
+        }
         if (!ReferenceEquals(_panoramaSession, session)) return false;
         if (keepSessionOpen && (!RawDevelopment.IsSession(session) || decision != ExternalEditDecision.SaveCopy))
             return false;

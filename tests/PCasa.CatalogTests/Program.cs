@@ -102,6 +102,7 @@ internal static class Program
         Run("Startup consolidates exact legacy scan duplicates without losing verified receipts", LegacyManualScanConsolidation, failures);
         Run("Durable packages reject non-reconstructable dynamic steps", DurablePackageRejectsDynamicSteps, failures);
         Run("Startup recovery does not duplicate a live accepted package", StartupRecoverySkipsLivePackage, failures);
+        Run("External exchange ownership ends at publication, not catalog indexing", ExternalExchangeOwnership, failures);
         Run("Scheduler cancels stale source work", SchedulerRejectsStaleGeneration, failures);
         Run("Scheduler coalesces duplicate pending work", SchedulerCoalescesPendingWork, failures);
         Run("Scheduler cancels queued work on shutdown", SchedulerShutdownCancelsQueuedWork, failures);
@@ -648,6 +649,27 @@ internal static class Program
         catch (InvalidOperationException) { rejected = true; }
         if (!rejected || package.TotalSteps != 1)
             throw new Exception("Durable package accepted unjournaled dynamic steps.");
+    }
+
+    private static void ExternalExchangeOwnership()
+    {
+        using var sandbox=new Sandbox();
+        var (db,_,_)=sandbox.Prepare();
+        var journal=new DurablePackageJournal(db);
+        void Put(string key,string type,string payload) =>
+            journal.Put(key,type,payload,SchedulerPriority.ManualAction,SchedulerWorkKind.Catalog);
+        Put("single","external-commit-v1","{}");
+        if(!journal.HasSharedExternalWrites())throw new Exception("Unpublished single save lost its exchange fence.");
+        journal.SetState("single","deferred",1);
+        if(journal.HasSharedExternalWrites()||!journal.Pending().Any(row=>row.Key=="single"))
+            throw new Exception("Catalog-only remainder incorrectly owns the exchange or was discarded.");
+        Put("raw","external-batch-commit-v1","{\"IndependentWorkspace\":true}");
+        if(journal.HasSharedExternalWrites())throw new Exception("Independent RAW publication fenced unrelated use.");
+        Put("batch","external-batch-commit-v1","{}");
+        journal.SetState("batch","deferred",1);
+        if(!journal.HasSharedExternalWrites())throw new Exception("Shared batch workspace was released too early.");
+        journal.SetState("batch","completed");
+        if(journal.HasSharedExternalWrites())throw new Exception("Completed batch still owns the exchange.");
     }
 
     private static void StartupRecoverySkipsLivePackage()
