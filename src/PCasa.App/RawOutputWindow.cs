@@ -11,10 +11,11 @@ namespace PCasa.App;
 internal sealed class RawOutputWindow : Window
 {
     public RawOutputOptions? Selection { get; private set; }
+    public bool LinkRequested { get; private set; }
 
     public RawOutputWindow(RawOutputOptions previous, bool settings = false, string? exampleSource = null,
         string? exampleOutput = null, bool panorama = false, int panoramaCount = 5,
-        string? panoramaStem = null, Action<string,string>? linkDevelopedFolders = null, string? linkSourceFolder = null)
+        string? panoramaStem = null, string? linkSourceFolder = null)
     {
         Title = UiLanguage.T("RAW / Panorama");
         Width = 600;
@@ -80,11 +81,12 @@ internal sealed class RawOutputWindow : Window
         var cancel = new Button { Content = UiLanguage.T("Abbrechen"), IsCancel = true, MinWidth = 100,
             Margin = new Thickness(8,0,0,0) };
         buttons.Children.Add(ok); buttons.Children.Add(cancel); panel.Children.Add(buttons);
-        if(settings && linkDevelopedFolders is not null)
+        if(settings)
         {
             var link=new Button { Content=UiLanguage.T("Bildentwicklungen verknüpfen …"),
-                HorizontalAlignment=HorizontalAlignment.Stretch,Margin=new Thickness(0,12,0,0) };
-            link.Click+=(_,_)=>ShowDevelopmentLinkDialog(this,linkDevelopedFolders,linkSourceFolder);
+                HorizontalAlignment=HorizontalAlignment.Stretch,Margin=new Thickness(0,12,0,0),
+                IsEnabled=!string.IsNullOrWhiteSpace(linkSourceFolder) };
+            link.Click+=(_,_)=>{ LinkRequested=true;DialogResult=false; };
             panel.Children.Add(link);
         }
         RawOutputOptions Read() => previous with
@@ -125,28 +127,6 @@ internal sealed class RawOutputWindow : Window
         { check.Checked += (_,_) => Update(); check.Unchecked += (_,_) => Update(); }
         Update();
         ok.Click += (_,_) => { Selection = Read(); DialogResult = true; };
-    }
-
-    private static void ShowDevelopmentLinkDialog(Window owner, Action<string,string> submit, string? sourceFolder)
-    {
-        var dialog=new Window { Owner=owner,Title=UiLanguage.T("Bildentwicklungen verknüpfen …"),
-            Width=560,SizeToContent=SizeToContent.Height,ResizeMode=ResizeMode.NoResize,
-            WindowStartupLocation=WindowStartupLocation.CenterOwner };
-        dialog.SetResourceReference(BackgroundProperty,"PcasaPanelBrush");
-        dialog.SetResourceReference(ForegroundProperty,"PcasaTextBrush");
-        var panel=new StackPanel { Margin=new Thickness(16) };dialog.Content=panel;
-        var raw=FolderField(dialog,panel,"Originalverzeichnis (RAW/JPG)",sourceFolder).Field;
-        var output=FolderField(dialog,panel,"Verzeichnis der entwickelten Bilder",null,()=>raw.Text).Field;
-        var buttons=new StackPanel { Orientation=Orientation.Horizontal,
-            HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,12,0,0) };
-        var ok=new Button { Content=UiLanguage.T("Verknüpfen"),IsDefault=true,MinWidth=100,IsEnabled=false };
-        var cancel=new Button { Content=UiLanguage.T("Abbrechen"),IsCancel=true,MinWidth=100,Margin=new Thickness(8,0,0,0) };
-        buttons.Children.Add(ok);buttons.Children.Add(cancel);panel.Children.Add(buttons);
-        void Update()=>ok.IsEnabled=Path.IsPathFullyQualified(raw.Text.Trim()) &&
-            Path.IsPathFullyQualified(output.Text.Trim());
-        raw.TextChanged+=(_,_)=>Update();output.TextChanged+=(_,_)=>Update();Update();
-        ok.Click+=(_,_)=>dialog.DialogResult=true;
-        if(dialog.ShowDialog()==true)submit(raw.Text.Trim(),output.Text.Trim());
     }
 
     private static (StackPanel Panel, TextBox Field) FolderField(Window owner, StackPanel panel, string label, string? value, Func<string>? initialDirectory=null)
