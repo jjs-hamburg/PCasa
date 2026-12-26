@@ -872,6 +872,7 @@ public partial class MainWindow
             ? [] : _photoEditSession.AppliedSteps.ToArray();
         if (review.Combined && decision != ExternalEditDecision.Cancel && internalSteps.Length == 0) return false;
         review.Busy = true;
+        bool ownsPendingImage=false;
         // No shutdown may discard an external result while its immutable
         // save recipe is being admitted to SQLite.
         _cropSavePending = decision != ExternalEditDecision.Cancel;
@@ -961,17 +962,29 @@ public partial class MainWindow
                         throw;
                     }
                     review.SaveAccepted=true;
-                    _pendingEditImageIds.Add(review.ImageId);
+                    ownsPendingImage=ExternalSaveBlocksImage(decision,review.ImageId,review.ImageId)&&_pendingEditImageIds.Add(review.ImageId);
                     // The journal now owns a verified private copy. Release
                     // the flat exchange and the current UI before any NAS write.
                     ExternalEditTransaction.FinishPublished(review.Snapshot);
                     _cropSavePending = false;
                     DetachAcceptedExternalReview(review);
+                    // Save as Copy leaves the original intact. Restore its
+                    // viewer pixels, never edit the external preview as the original.
+                    if(decision==ExternalEditDecision.SaveCopy&&_viewerOpen&&_viewerImageInfo?.Id==review.ImageId)
+                        ShowViewerImage(keepCurrentAsPlaceholder:true);
                     UpdateEditControls();
                     _taskManagerWindow?.RequestRefresh();
                     ReplayGalleryReturnAfterEditAdmission();
                     ReplayCloseAfterEditAdmission();
                     await accepted;
+                    // The durable package includes catalog indexing. Release
+                    // this exact image before any asynchronous presentation.
+                    if(ownsPendingImage)
+                    {
+                        _pendingEditImageIds.Remove(review.ImageId);
+                        ownsPendingImage=false;
+                    }
+                    if(!Dispatcher.HasShutdownStarted)UpdateEditControls();
                     if (_discardingExternalSession || (!review.ViewerDetached&&!ReferenceEquals(_externalEditReview, review)))
                         return false;
                     if (_shutdownStarted || Dispatcher.HasShutdownStarted) return true;
@@ -1035,7 +1048,7 @@ public partial class MainWindow
         finally
         {
             review.Busy = false;
-            if(review.SaveAccepted)_pendingEditImageIds.Remove(review.ImageId);
+            if(ownsPendingImage)_pendingEditImageIds.Remove(review.ImageId);
             // A detached completion must not clear a newer editor's pending
             // navigation or shutdown state.
             if(!review.ViewerDetached)
@@ -1059,6 +1072,14 @@ public partial class MainWindow
             // pointless P0 scan or re-index the whole gallery.
             if (_viewerOpen && _viewerImageInfo?.Id == review.ImageId)
                 ShowViewerImage();
+            return;
+        }
+        if(!allowViewerActivation)
+        {
+            // The accepted writer already indexed and published the result.
+            // No second thumbnail generation or whole-gallery reload.
+            _viewerOriginalCache.Remove(review.ImageId);
+            _=RefreshRestoreBadgesAsync();
             return;
         }
         var folderId = await _galleryCatalogReader.ReadAsync(token =>
