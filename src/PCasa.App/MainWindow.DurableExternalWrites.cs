@@ -242,7 +242,10 @@ public partial class MainWindow
         {
             if (request.Target is not { } target)
                 throw new IOException("External result receipt is incomplete.");
-            IndexAcceptedExternalResult(target, token);
+            var publishedId=IndexAcceptedExternalResult(target, token);
+            // The physical result, its thumbnails and catalog are committed
+            // here. Publish without a second scan or a global gallery reload.
+            PublishCommittedGalleryImage(_activeBrowseTier,publishedId,null);
             return Task.CompletedTask;
         });
         return package;
