@@ -106,6 +106,8 @@ internal static class Program
         Run("Development pair selection is exact and external copies never block the original", DevelopmentLinkAndExternalEditBoundaries, failures);
         Run("Accepted single external result survives opening another interactive session", IndependentExternalClaim, failures);
         Run("PNG browse tiers retain alpha across legacy cache migration", PngAlphaBrowseCache, failures);
+        Run("PNG shadow eligibility and batch extension renaming preserve file semantics", Alpha246PreviewAndNames, failures);
+        Run("Paused folder move cancellation releases only its own receipts and preserves files", CancelFolderMoveRegression, failures);
         Run("Live native and WPF previews do not lock mutable originals", OriginalPreviewReleasesFile, failures);
         Run("Portable XMP relations preserve tags and unrelated relations", PortableXmpRoundTrip, failures);
         Run("Scheduler cancels stale source work", SchedulerRejectsStaleGeneration, failures);
@@ -702,6 +704,67 @@ internal static class Program
         if(preview.Width!=32||viewer.PixelWidth!=64||editor.PixelWidth!=64)
             throw new Exception("Decoded previews became invalid after publication.");
         GC.KeepAlive(viewer);GC.KeepAlive(editor);
+    }
+
+    private static void Alpha246PreviewAndNames()
+    {
+        var transparent=BitmapSource.Create(2,1,96,96,PixelFormats.Bgra32,null,
+            new byte[]{20,30,40,0,20,30,40,255},8);
+        var opaque=BitmapSource.Create(2,1,96,96,PixelFormats.Bgra32,null,
+            new byte[]{20,30,40,255,20,30,40,255},8);
+        if(!PngTransparency.HasTransparency(transparent)||PngTransparency.HasTransparency(opaque))
+            throw new Exception("PNG shadow eligibility does not distinguish visible alpha.");
+        if(PCasa.App.MainWindow.RenameExtension("a.JPEG","jpeg","JPG")!=".JPG"||
+            PCasa.App.MainWindow.RenameExtension("a.png","jpeg","jpg")!=".png"||
+            PCasa.App.MainWindow.RenameExtension("a.jpeg","","")!=".jpeg")
+            throw new Exception("Extension matching or preservation failed.");
+        try
+        {
+            _=PCasa.App.MainWindow.RenameExtension("a.jpeg",".jpeg","jpg");
+            throw new Exception("Dotted extension accepted.");
+        }
+        catch(FormatException){}
+    }
+
+    private static void CancelFolderMoveRegression()
+    {
+        static async Task Check()
+        {
+            using var sandbox=new Sandbox();
+            var (db,_,_)=sandbox.Prepare();
+            var source=Path.Combine(sandbox.Images,"move-source");
+            var target=Path.Combine(sandbox.Images,"move-target");
+            Directory.CreateDirectory(source);
+            var remaining=Path.Combine(source,"remaining.bin");
+            File.WriteAllBytes(remaining,new byte[]{1,2});
+            var key="folder:move:"+Guid.NewGuid().ToString("N");
+            FolderTreeCopyService.PrepareProgressiveTarget(source,target,key,false,CancellationToken.None);
+            var moved=Path.Combine(target,"moved.bin");
+            File.WriteAllBytes(moved,new byte[]{3,4});
+            await using var scheduler=new PCasaScheduler();
+            scheduler.EnableDurablePackages(db);
+            var journal=DurablePackageJournal.OpenExisting(db);
+            journal.Put(key,"folder-move-v1",System.Text.Json.JsonSerializer.Serialize(new{Source=source,Target=target}),
+                SchedulerPriority.ManualAction,SchedulerWorkKind.Catalog);
+            var rename=new CatalogRenameService(db);
+            rename.PrepareDirectoryRename(key,source,target,source,target);
+            var other="folder:move:"+Guid.NewGuid().ToString("N");
+            rename.PrepareDirectoryRename(other,source+"-other",target+"-other",source+"-other",target+"-other");
+            if(journal.CancelFolderMove(key))throw new Exception("Unsettled job could be canceled.");
+            int count=0;
+            scheduler.ReconcileCanceledFolderMove=record=>
+            {
+                if(record.Key!=key||record.State!="paused")throw new Exception("Job not settled.");
+                FolderTreeCopyService.FinishCanceledMoveTarget(target,key,true);
+                count++;
+            };
+            if(!await scheduler.DeleteDurableTaskAsync(key)||count!=1||
+                journal.Pending().Any(row=>row.Key==key)||rename.PendingRenames().Any(row=>row.Id==key)||
+                !rename.PendingRenames().Any(row=>row.Id==other)||!File.Exists(remaining)||!File.Exists(moved)||
+                Directory.EnumerateFiles(target).Any(path=>path.EndsWith(".receipt",StringComparison.OrdinalIgnoreCase)))
+                throw new Exception("Canceled move lost data or retired the wrong receipt.");
+        }
+        Check().GetAwaiter().GetResult();
     }
 
     private static void PngAlphaBrowseCache()
