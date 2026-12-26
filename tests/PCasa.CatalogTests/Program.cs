@@ -750,7 +750,21 @@ internal static class Program
             rename.PrepareDirectoryRename(key,source,target,source,target);
             var other="folder:move:"+Guid.NewGuid().ToString("N");
             rename.PrepareDirectoryRename(other,source+"-other",target+"-other",source+"-other",target+"-other");
+            // Mirror MainWindow's normal initialization, including the independent child journal.
+            var transfers=new DurableGalleryTransferJournal(db);
+            var child=new GalleryTransferReceipt(remaining,Path.Combine(target,"remaining.bin"),
+                true,false,42,17,null,key+":0","planned");
+            var unrelated=new GalleryTransferReceipt(Path.Combine(source+"-other","other.bin"),
+                Path.Combine(target+"-other","other.bin"),true,false,43,18,null,other+":0","planned");
+            transfers.Prepare(key,0,child);
+            transfers.EnsureRelocationIntent(child);
+            transfers.Advance(key,0,"planned","executing");
+            transfers.Prepare(other,0,unrelated);
+            transfers.EnsureRelocationIntent(unrelated);
+            transfers.Advance(other,0,"planned","executing");
             if(journal.CancelFolderMove(key))throw new Exception("Unsettled job could be canceled.");
+            if(!transfers.OwnsRelocationIntent(child.RelocationId!))
+                throw new Exception("Unsettled job lost its relocation intent.");
             int count=0;
             scheduler.ReconcileCanceledFolderMove=record=>
             {
@@ -760,7 +774,10 @@ internal static class Program
             };
             if(!await scheduler.DeleteDurableTaskAsync(key)||count!=1||
                 journal.Pending().Any(row=>row.Key==key)||rename.PendingRenames().Any(row=>row.Id==key)||
-                !rename.PendingRenames().Any(row=>row.Id==other)||!File.Exists(remaining)||!File.Exists(moved)||
+                !rename.PendingRenames().Any(row=>row.Id==other)||
+                new ImageCatalogRepository(db).PendingRelocationIds().Contains(child.RelocationId!)||
+                !new ImageCatalogRepository(db).PendingRelocationIds().Contains(unrelated.RelocationId!)||
+                !File.Exists(remaining)||!File.Exists(moved)||
                 Directory.EnumerateFiles(target).Any(path=>path.EndsWith(".receipt",StringComparison.OrdinalIgnoreCase)))
                 throw new Exception("Canceled move lost data or retired the wrong receipt.");
         }
