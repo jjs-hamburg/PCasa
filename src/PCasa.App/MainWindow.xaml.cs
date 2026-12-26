@@ -109,6 +109,7 @@ public partial class MainWindow : Window
         _scheduler.RegisterDurablePackageType("folder-copy-v2",BuildProgressiveFolderCopyPackage);
         _scheduler.RegisterDurablePackageType("folder-move-v1",BuildFolderMovePackage);
         _scheduler.RegisterDurablePackageType("folder-filesystem-delete-v1", BuildFolderDeletePackage);
+        _scheduler.RegisterDurablePackageType(DevelopmentLinkRecipeType,BuildDevelopmentLinkPackage);
         _scheduler.RegisterDurablePackageType(ExternalCommitType, BuildExternalCommitPackage);
         _scheduler.RegisterDurablePackageType(ExternalBatchCommitType, BuildExternalBatchCommitPackage);
         _scheduler.RegisterDurablePackageType("manual-folder-scan-v1", BuildManualFolderScanPackage);
