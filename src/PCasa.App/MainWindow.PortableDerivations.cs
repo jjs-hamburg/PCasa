@@ -93,11 +93,22 @@ public partial class MainWindow
 
     private enum PortableLinkOutcome { Failed,Added,Existing,Conflict }
 
-    private PortableLinkOutcome PersistManualPortablePair(long sourceId,long outputId,CancellationToken token)
+    internal static bool DevelopmentPairMatchesSelection(string source,string output,string sourceDirectory,string outputDirectory)
+        => string.Equals(Path.GetDirectoryName(source),Path.TrimEndingDirectorySeparator(sourceDirectory),StringComparison.OrdinalIgnoreCase)&&
+           string.Equals(Path.GetDirectoryName(output),Path.TrimEndingDirectorySeparator(outputDirectory),StringComparison.OrdinalIgnoreCase)&&
+           string.Equals(Path.GetFileNameWithoutExtension(source),Path.GetFileNameWithoutExtension(output),StringComparison.OrdinalIgnoreCase)&&
+           !string.Equals(source,output,StringComparison.OrdinalIgnoreCase);
+
+    private PortableLinkOutcome PersistManualPortablePair(long sourceId,long outputId,CancellationToken token,
+        string? recipeKey=null,string? sourceDirectory=null,string? outputDirectory=null)
     {
         var repo=new PhotoViewerImageRepository(_database);
         var source=repo.Get(sourceId);var output=repo.Get(outputId);
         if(source is null||output is null)return PortableLinkOutcome.Failed;
+        if(sourceDirectory is not null&&outputDirectory is not null&&
+            !DevelopmentPairMatchesSelection(source.LocalPath,output.LocalPath,sourceDirectory,outputDirectory))
+            return PortableLinkOutcome.Conflict;
+        if(recipeKey is not null)RequireEarlierImageFileOperations(recipeKey,source.LocalPath,output.LocalPath);
         var key=PortableSourceIdentity(sourceId,source.LocalPath,
             source.ContentFingerprint is {Length:32} fingerprint?Convert.ToHexString(fingerprint):null,token);
         if(key is null)return PortableLinkOutcome.Failed;
@@ -119,10 +130,11 @@ public partial class MainWindow
             if(old.ToHashSet(StringComparer.Ordinal).SetEquals(values))
             {
                 PublishExistingPortableExif(outputId,output.LocalPath,exif);
-                return PortableLinkOutcome.Existing;
+                return Confirmed()?PortableLinkOutcome.Existing:PortableLinkOutcome.Failed;
             }
-            return WriteCatalogPortableRelations(outputId,output.LocalPath,values,reader,token)
+            return WriteCatalogPortableRelations(outputId,output.LocalPath,values,reader,token)&&Confirmed()
                 ?PortableLinkOutcome.Added:PortableLinkOutcome.Failed;
+            bool Confirmed()=>new MediaDerivationRepository(_database).Related(outputId).Any(row=>row.ImageId==sourceId&&row.IsSource&&row.Kind==MediaDerivationKind.Raw);
         }
         catch(OperationCanceledException){throw;}
         catch(Exception ex){PCasaDiagnostics.Write("Derivation.PortableOutput",ex);return PortableLinkOutcome.Failed;}
