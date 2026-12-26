@@ -56,6 +56,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
     private const int ExecutorExternalStaging = 8;
     private readonly object _gate = new();
     private DurablePackageJournal? _durableJournal;
+    public Action<DurablePackageRecord>? ReconcileCanceledFolderMove { private get; set; }
     private LocalDatabase? _sessionAcceptanceDatabase;
     private SchedulerTaskOrderStore? _taskOrderStore;
     private readonly Dictionary<string,long> _userDispatchOrder =
@@ -2016,7 +2017,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
         }
     }
 
-    private async Task<bool> CancelProgressiveCopyAsync(string key,DurablePackageJournal journal)
+    private async Task<bool> CancelFolderTransferAsync(string key,DurablePackageJournal journal)
     {
         lock(_gate) if(!_cancelingDurableKeys.Add(key))return false;
         try
@@ -2035,6 +2036,15 @@ public sealed class PCasaScheduler : IAsyncDisposable
             }
             current=journal.Pending().FirstOrDefault(row=>row.Key==key);
             if(current is null)return false;
+            if(current.State!="paused")return false;
+            if(current.Type=="folder-move-v1")
+            {
+                var reconcile=ReconcileCanceledFolderMove??throw new InvalidOperationException("Folder move cancellation is unavailable.");
+                if(!await Task.Run(()=>{reconcile(current);return journal.CancelFolderMove(key);}).ConfigureAwait(false))
+                    return false;
+                CompleteTaskPromotion(key);
+                return true;
+            }
             if(!await Task.Run(()=>journal.Cancel(key)).ConfigureAwait(false))return false;
             // A completed copy remains in place. Only its owned root marker
             // may be retired; an offline share does not revive the job.
@@ -2093,8 +2103,8 @@ public sealed class PCasaScheduler : IAsyncDisposable
             throw new InvalidOperationException(
                 "Dieser Tag-Auftrag enthält bereits vorgemerkte Änderungen. " +
                 "Er darf erst nach deren sicherem Abgleich oder Verwerfen gelöscht werden.");
-        if(record.Type=="folder-copy-v2")
-            return await CancelProgressiveCopyAsync(key,journal).ConfigureAwait(false);
+        if(record.Type is "folder-copy-v2" or "folder-move-v1")
+            return await CancelFolderTransferAsync(key,journal).ConfigureAwait(false);
         WorkItem? running;
         Task? completion;
         lock (_gate)
@@ -2107,8 +2117,6 @@ public sealed class PCasaScheduler : IAsyncDisposable
                 throw new InvalidOperationException(
                     "Ein laufender Tag-Schreibauftrag kann erst nach sicherem " +
                     "Abgleich der vorgemerkten Änderungen entfernt werden.");
-            if(record.Type=="folder-move-v1"&&(record.CompletedSteps>0||running is not null))
-                throw new InvalidOperationException("Ordner-Verschiebevorgang muss abgeschlossen oder für die Wiederaufnahme pausiert bleiben.");
             completion = running?.Completion.Task;
             if(running is null&&!_cancelingDurableKeys.Add(key))return false;
         }
@@ -2128,10 +2136,6 @@ public sealed class PCasaScheduler : IAsyncDisposable
                         current.Type.StartsWith("tag-recovery-",StringComparison.Ordinal)))
                         throw new InvalidOperationException(
                             "Dieser Tag-Auftrag enthält bereits vorgemerkte Änderungen.");
-                    if(current.Type=="folder-move-v1"&&
-                       (current.CompletedSteps>0||(_sessionAcceptanceDatabase is { } database&&
-                        new CatalogRenameService(database).PendingRenames().Any(row=>row.Id==key))))
-                        throw new InvalidOperationException("Ordner-Verschiebevorgang muss abgeschlossen oder für die Wiederaufnahme pausiert bleiben.");
                     return journal.Cancel(key);
                 }).ConfigureAwait(false);
                 if(canceled)

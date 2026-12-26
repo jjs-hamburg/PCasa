@@ -1655,7 +1655,6 @@
   "Ordner behalten": "Keep folders",
   "{0:N0} Verzeichnisse werden übernommen. Nicht ausgewählte Bestände des Zielkatalogs bleiben erhalten. Die Originaldateien bleiben unberührt.\n\n": "{0:N0} directories will be restored. Unselected destination catalog contents remain intact. Original files are untouched.\n\n",
   "{0:N0} Verzeichnisse werden übernommen. Nicht ausgewählte Bestände des Zielkatalogs bleiben erhalten. Die Originaldateien bleiben unberührt.\n\nPCasa wird zur Wiederherstellung neu gestartet. Fortfahren?": "{0:N0} directories will be restored. Unselected destination catalog contents remain intact. Original files are untouched.\n\nPCasa will restart to restore the catalog. Continue?",
-  "Ordner-Verschiebevorgang muss abgeschlossen oder für die Wiederaufnahme pausiert bleiben.": "Folder move must finish or remain paused for recovery.",
   "Vor dem Ersetzen vorhandener Verzeichnisse müssen offene Aufträge abgeschlossen werden.": "Complete pending destination jobs before replacing catalog roots.",
   "Widersprüchliche Personenverknüpfungen im Zielkatalog und in der Sicherung.": "Conflicting person links in destination and backup.",
   "Widersprüchliche Bildableitungen im Zielkatalog und in der Sicherung.": "Conflicting media derivation identities in destination and backup.",

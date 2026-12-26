@@ -521,6 +521,35 @@ public static class FolderTreeCopyService
             throw new IOException("Progressive folder copy ownership lost: "+target);
     }
 
+    // Cancel only the staging artifacts owned by this transfer. A legacy
+    // unpublished stage contains copies, never the only remaining original.
+    public static void FinishCanceledMoveTarget(string target,string key,bool sourcePresent)
+    {
+        var stage=QuarantinePath(target,key);
+        var id=key.Split(':').Last();
+        var legacyMarker="PCasa-FolderCopy-"+id+".receipt";
+        bool OwnsLegacy(string path)
+        {
+            var marker=Path.Combine(path,legacyMarker);
+            return Directory.Exists(path)&&
+                (File.GetAttributes(path)&FileAttributes.ReparsePoint)==0&&File.Exists(marker)&&
+                (File.GetAttributes(marker)&FileAttributes.ReparsePoint)==0&&File.ReadAllText(marker)==key;
+        }
+        if(OwnsProgressiveRoot(target,key))FinishProgressiveTarget(target,key);
+        else if(OwnsLegacy(target))
+        {
+            RejectLinkedAncestors(target);
+            File.SetAttributes(target,File.GetAttributes(target)&~(FileAttributes.Hidden|FileAttributes.System));
+            File.Delete(Path.Combine(target,legacyMarker));
+        }
+        if(sourcePresent&&OwnsLegacy(stage))
+        {
+            RejectLinkedAncestors(stage);
+            DeleteOwnedStage(stage);
+        }
+        else if(sourcePresent&&IsEmptyOwnedLegacyStage(stage,key))RetireEmptyLegacyStage(stage,key);
+    }
+
     public static void FinishProgressiveTarget(string target,string key)
     {
         VerifyProgressiveTarget(target,key,true);

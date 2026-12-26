@@ -132,6 +132,25 @@ public sealed class SchedulerTaskView
                                 ? $"{Math.Clamp(record.CompletedSteps - (record.Type.StartsWith("tag-edit-", StringComparison.Ordinal) ? 1 : 0), 0, total):N0}/{total:N0}"
                                 : record.CompletedSteps > 0
                                     ? record.CompletedSteps.ToString("N0") : "–";
+                    // Cross-volume move progress is the committed file receipt,
+                    // not the package-step cursor or a restarted phase counter.
+                    if(record.Type=="folder-move-v1"&&record.Payload.Contains("\"PerFileMove\":true",StringComparison.Ordinal)
+                        &&(snapshot is null||snapshot.Total<=0||record.State!="running"))
+                    {
+                        using var recipe=JsonDocument.Parse(record.Payload);
+                        if(recipe.RootElement.TryGetProperty("Entries",out var entries)&&entries.ValueKind==JsonValueKind.Array)
+                        {
+                            var manifest=entries.Deserialize<FolderTreeCopyService.CopyEntry[]>();
+                            if(manifest is not null)
+                            {
+                                int files=manifest.Count(entry=>!entry.Directory&&!FolderTreeCopyService.IsThumbnailCache(entry));
+                                using var db=_database.OpenConnection();using var count=db.CreateCommand();
+                                count.CommandText="SELECT COUNT(*) FROM gallery_transfer_receipts WHERE package_key=$key AND phase='indexed' AND move_file=1";
+                                count.Parameters.AddWithValue("$key",record.Key);
+                                progress=$"{Convert.ToInt32(count.ExecuteScalar()):N0}/{files:N0}";
+                            }
+                        }
+                    }
                     if(record.Type=="gallery-transfer-v1")
                     try
                     {
@@ -440,7 +459,7 @@ public sealed class SchedulerTaskView
     {
         // The immutable recipe names both endpoints even before the first
         // progress callback (and after a scheduler yield/restart).
-        if(item.Type is "folder-copy-v1" or "folder-copy-v2")
+        if(item.Type is "folder-copy-v1" or "folder-copy-v2" or "folder-move-v1")
         {
             try
             {

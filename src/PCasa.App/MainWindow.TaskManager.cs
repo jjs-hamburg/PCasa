@@ -1,3 +1,4 @@
+using System.IO;
 using System.Windows;
 using PCasa.App.Services;
 
@@ -13,6 +14,25 @@ public sealed record AutomaticScanTask(
 public partial class MainWindow
 {
     private TaskManagerWindow? _taskManagerWindow;
+
+    private async Task RefreshCanceledFolderMoveAsync(FolderMoveRecipe move)
+    {
+        try
+        {
+            await RefreshFolderMutationProjectionAsync();
+            var roots=_folderRepository.GetAll();
+            var scans=new List<Task>();
+            foreach(var path in new[]{move.Source,move.Target})
+            {
+                var owner=FolderExclusionRules.FindOwner(path,roots);
+                if(owner is not null&&await Task.Run(()=>Directory.Exists(path)))
+                    scans.Add(ScheduleCompleteFolderScanAsync(path,SchedulerPriority.ManualAction,null,
+                        CancellationToken.None,expectedMonitoredFolderId:owner.Id));
+            }
+            await Task.WhenAll(scans);
+        }
+        catch(Exception ex){PCasaDiagnostics.Write("Folder.MoveCancelProjection",ex);}
+    }
 
     private static bool TryInitialTaskId(string key, out long folderId)
     {
@@ -246,7 +266,13 @@ public partial class MainWindow
                     var recipe = ReadWriteRecipe<ExternalCommitRecipe>(key);
                     return await DiscardExternalSessionAsync(recipe.Snapshot.Id);
                 }
+                var move=key.StartsWith("folder:move:",StringComparison.Ordinal)
+                    ?ReadWriteRecipe<FolderMoveRecipe>(key):null;
                 var canceled = await Task.Run(() => _scheduler.DeleteDurableTaskAsync(key));
+                if(canceled&&move is not null)
+                {
+                    _=RefreshCanceledFolderMoveAsync(move);
+                }
                 if (canceled && key.StartsWith("tags:", StringComparison.Ordinal))
                 {
                     await RefreshTagSidebarAsync();

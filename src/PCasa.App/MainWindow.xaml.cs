@@ -108,6 +108,7 @@ public partial class MainWindow : Window
         _scheduler.RegisterDurablePackageType(FavoriteSyncRecipeType,BuildFavoriteSyncPackage);
         _scheduler.RegisterDurablePackageType("folder-copy-v2",BuildProgressiveFolderCopyPackage);
         _scheduler.RegisterDurablePackageType("folder-move-v1",BuildFolderMovePackage);
+        _scheduler.ReconcileCanceledFolderMove=ReconcileCanceledFolderMove;
         _scheduler.RegisterDurablePackageType("folder-filesystem-delete-v1", BuildFolderDeletePackage);
         _scheduler.RegisterDurablePackageType(DevelopmentLinkRecipeType,BuildDevelopmentLinkPackage);
         _scheduler.RegisterDurablePackageType(ExternalCommitType, BuildExternalCommitPackage);

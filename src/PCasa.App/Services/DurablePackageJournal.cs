@@ -751,6 +751,32 @@ public sealed class DurablePackageJournal
             throw new IOException("Write intent could not be recorded.");
     }
 
+    // The caller has stopped the worker and reconciled physical receipts.
+    // Release the exact folder/child fences and cancel in a single transaction.
+    public bool CancelFolderMove(string key)
+    {
+        using var admission=_database.EnterCatalogWrite(manual:true);
+        using var db=_database.OpenConnection();
+        using var tx=db.BeginTransaction();
+        using var cmd=db.CreateCommand();
+        cmd.Transaction=tx;
+        cmd.CommandText="""
+            UPDATE scheduler_packages SET state='canceled',retry_after_utc=NULL,updated_utc=$now
+            WHERE package_key=$key AND package_type='folder-move-v1' AND state='paused';
+            """;
+        cmd.Parameters.AddWithValue("$key",key);
+        cmd.Parameters.AddWithValue("$now",DateTime.UtcNow.ToString("O"));
+        if(cmd.ExecuteNonQuery()!=1)return false;
+        cmd.CommandText="""
+            DELETE FROM file_transfer_intents WHERE operation_id IN
+                (SELECT relocation_id FROM gallery_transfer_receipts WHERE package_key=$key);
+            DELETE FROM folder_rename_intents WHERE operation_id=$key;
+            """;
+        cmd.ExecuteNonQuery();
+        tx.Commit();
+        return true;
+    }
+
     public bool Cancel(string key)
     {
         using var admission=_database.EnterCatalogWrite(manual:true);

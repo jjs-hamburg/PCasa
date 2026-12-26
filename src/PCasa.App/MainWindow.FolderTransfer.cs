@@ -633,6 +633,103 @@ public partial class MainWindow
         bool InPlaceCacheCleanup=false,FolderTreeCopyService.CacheCleanupDirectory[]? CacheCleanup=null,
         bool PerFileMove=false,long? MoveOwnerId=null);
 
+    // A canceled job does not roll back completed files or continue moving
+    // new ones. The scheduler has settled the worker before calling this.
+    private void ReconcileCanceledFolderMove(DurablePackageRecord record)
+    {
+        var key=record.Key;
+        var request=JsonSerializer.Deserialize<FolderMoveRecipe>(record.Payload)
+            ??throw new InvalidDataException("Invalid folder move recipe.");
+        var rename=new CatalogRenameService(_database);
+        var receipt=rename.PendingRenames().FirstOrDefault(row=>row.Id==key);
+        if(receipt is null)return; // never started, or physical/catalog move finalized
+        var source=request.Source;var target=request.Target;
+        var quarantine=FolderTreeCopyService.QuarantinePath(source,key);
+        var sourcePresence=SourceFilePresence.Probe(source);
+        var targetPresence=SourceFilePresence.Probe(target);
+        var quarantinePresence=SourceFilePresence.Probe(quarantine);
+        if(sourcePresence==FilePresence.Unknown||targetPresence==FilePresence.Unknown||
+            quarantinePresence==FilePresence.Unknown)
+            throw new IOException("Folder move endpoints are temporarily unavailable.");
+        if(quarantinePresence==FilePresence.Present)
+        {
+            if(sourcePresence!=FilePresence.ConfirmedMissing||
+                request.SourceCreationTicks is long ticks&&Directory.GetCreationTimeUtc(quarantine).Ticks!=ticks)
+                throw new IOException("Quarantined directory identity cannot be verified.");
+            FolderTreeCopyService.RejectLinkedAncestors(quarantine);
+            FolderTreeCopyService.RejectLinkedAncestors(Path.GetDirectoryName(source)!);
+            Directory.Move(quarantine,source);
+            sourcePresence=FilePresence.Present;
+        }
+        // An interrupted same-volume atomic rename has no half-moved files.
+        // Before catalog publication restore its verified original name.
+        if(!receipt.CatalogApplied&&!request.CrossVolume&&sourcePresence==FilePresence.ConfirmedMissing&&
+            targetPresence==FilePresence.Present)
+        {
+            if(request.SourceCreationTicks is long ticks&&Directory.GetCreationTimeUtc(target).Ticks!=ticks)
+                throw new IOException("Moved directory identity cannot be verified.");
+            FolderTreeCopyService.RejectLinkedAncestors(target);
+            FolderTreeCopyService.RejectLinkedAncestors(Path.GetDirectoryName(source)!);
+            Directory.Move(target,source);
+            sourcePresence=FilePresence.Present;targetPresence=FilePresence.ConfirmedMissing;
+        }
+        if(!receipt.CatalogApplied&&request.Entries is { } entries&&
+            (request.PerFileMove||request.InPlaceCacheCleanup))
+        {
+            var checkpoints=_durableGalleryTransfers.ReadReceipts(key);
+            var roots=_folderRepository.GetAll();
+            var owner=FolderExclusionRules.FindOwner(target,roots);
+            if(request.MonitorDestination&&request.KeepSourceRoot&&targetPresence==FilePresence.Present&&
+                checkpoints.Values.Any(row=>row.Move&&row.Phase is "indexed" or "materialized" or "executing"))
+            {
+                if(owner is null||FolderExclusionRules.IsExcluded(target,_folderRepository.GetExcludedPaths(owner.Id),
+                    _folderRepository.GetIncludedPaths(owner.Id)))
+                {
+                    new FolderManagerSelectionService(_database).EnsureMonitoredFolder(target,CancellationToken.None,key);
+                    owner=FolderExclusionRules.FindOwner(target,_folderRepository.GetAll())
+                        ??throw new IOException("Destination monitoring registration failed.");
+                }
+            }
+            foreach(var (ordinal,checkpoint) in checkpoints)
+            {
+                if(ordinal<0||ordinal>=entries.Length)throw new InvalidDataException("Invalid folder copy checkpoint ordinal.");
+                var entry=entries[ordinal];
+                if(entry.Directory||FolderTreeCopyService.IsThumbnailCache(entry)||checkpoint.Phase is "planned" or "skipped")continue;
+                if(checkpoint.Phase=="indexed"&&request.PerFileMove&&!request.KeepSourceRoot)continue;
+                var (from,to)=ProgressiveEntryPaths(source,target,entry);
+                if(!string.Equals(from,checkpoint.Source,StringComparison.OrdinalIgnoreCase)||
+                    !string.Equals(to,checkpoint.Destination,StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("Folder move checkpoint identity changed.");
+                using var guard=SourceFileLocks.EnterPair(from,to,CancellationToken.None);
+                var fromPresence=SourceFilePresence.ProbeWithinRoot(from,Path.GetDirectoryName(source)!);
+                if(fromPresence==FilePresence.Present)continue; // do not delete an uncommitted source
+                if(fromPresence!=FilePresence.ConfirmedMissing||SourceFilePresence.ProbeWithinRoot(to,Path.GetDirectoryName(target)!)!=FilePresence.Present)
+                    throw new IOException("Unverified folder move: "+from);
+                if(CatalogImageIdAtPath(from) is long imageId)
+                {
+                    if(request.MonitorDestination)
+                    {
+                        if(owner is null||CatalogImageIdAtPath(to) is not null)
+                            throw new IOException("Move catalog destination changed: "+to);
+                        if(!_imageCatalog.RelocateImage(imageId,from,to,owner,CancellationToken.None,checkpoint.RelocationId))
+                            throw new IOException("Move catalog reconciliation failed: "+to);
+                    }
+                    else if(request.DetachSource)new CatalogRemovalService(_database).DetachImage(imageId,from);
+                }
+                else if(request.MonitorDestination&&owner is not null&&CatalogMediaFormats.IsSupported(to)&&
+                    CatalogImageIdAtPath(to) is null)
+                {
+                    var scan=ScanTransferredFile(owner,to,CancellationToken.None,key);
+                    if(scan.HasUncataloguedFailures)throw new IOException("Move catalog reconciliation failed: "+to);
+                }
+            }
+        }
+        // The published target remains, including verified files from legacy
+        // copy-first moves. No recursive deletion of either original path.
+        if(request.CrossVolume)
+            FolderTreeCopyService.FinishCanceledMoveTarget(target,key,sourcePresence==FilePresence.Present);
+    }
+
     private SchedulerTaskPackage BuildFolderMovePackage(string key,string payload)
     {
         var request=JsonSerializer.Deserialize<FolderMoveRecipe>(payload)??throw new InvalidDataException("Invalid folder move recipe.");

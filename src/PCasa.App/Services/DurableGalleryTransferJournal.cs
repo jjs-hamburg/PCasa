@@ -84,7 +84,9 @@ public sealed class DurableGalleryTransferJournal
 
     // One database read for completed children on resume, not thousands of
     // individual connections and a false progress count from zero.
-    internal Dictionary<int,GalleryTransferReceipt> ReadIndexed(string key)
+    internal Dictionary<int,GalleryTransferReceipt> ReadIndexed(string key)=>ReadReceipts(key,indexedOnly:true);
+
+    internal Dictionary<int,GalleryTransferReceipt> ReadReceipts(string key,bool indexedOnly=false)
     {
         using var db=_database.OpenConnection();using var cmd=db.CreateCommand();
         cmd.CommandText="""
@@ -92,9 +94,10 @@ public sealed class DurableGalleryTransferJournal
                    target_root_id,source_image_id,replaced_image_id,
                    relocation_id,phase,ordinal
               FROM gallery_transfer_receipts
-             WHERE package_key=$key AND phase='indexed';
+             WHERE package_key=$key AND ($indexed=0 OR phase='indexed');
             """;
         cmd.Parameters.AddWithValue("$key",key);
+        cmd.Parameters.AddWithValue("$indexed",indexedOnly?1:0);
         using var reader=cmd.ExecuteReader();
         var result=new Dictionary<int,GalleryTransferReceipt>();
         while(reader.Read())result.Add(reader.GetInt32(9),ReadReceipt(reader));
