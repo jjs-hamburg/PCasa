@@ -150,7 +150,7 @@ internal static class DatabaseBackupSettingsTests
         // must be upgraded without replacing catalog identities or queued requests.
         var journal=new DurablePackageJournal(sourceDb);
         journal.Put("schema35-preserved","tag-edit-v2","{}",SchedulerPriority.ManualAction,SchedulerWorkKind.CatalogScan);
-        foreach(var version in new[]{34,35})
+        foreach(var version in new[]{35,36})
         {
             using(var db=sourceDb.OpenConnection())
             using(var cmd=db.CreateCommand())

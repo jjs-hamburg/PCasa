@@ -170,6 +170,49 @@ internal static class MediaDerivationFlow
         PortableExif(portableOutputId,portableOutput,"urn:pcasa:asset:"+outUuid,
             "urn:pcasa:raw:uuid:"+uuid,"urn:pcasa:panorama:sha256:"+hash);
         Require(relations.Related(portableOutputId).Count==2,"idempotent portable import");
+        // A portable reference remains detached when an endpoint is deleted.
+        File.Delete(portableOutput);
+        Require(new CatalogRemovalService(db).DetachImage(portableOutputId,portableOutput,forgetDerivation:true),
+            "portable output removed");
+        Require(relations.Related(portableSourceId).Count==0 &&
+            !browse.GetGalleryProjection(384).Single(x=>x.ImageId==portableSourceId).IsRawDeveloped,
+            "detached portable reference is inactive");
+        portableOutput=FileAt("portable-output-restored.jpg",33);
+        portableOutputId=Import(portableOutput);
+        PortableExif(portableOutputId,portableOutput,"urn:pcasa:asset:"+outUuid,
+            "urn:pcasa:raw:uuid:"+uuid,"urn:pcasa:panorama:sha256:"+hash);
+        Require(relations.Related(portableSourceId).Count==1 &&
+            browse.GetGalleryProjection(384).Single(x=>x.ImageId==portableSourceId).IsRawDeveloped,
+            "same UUID restores connection despite changed bytes");
+        var journal=new DurablePackageJournal(db);
+        journal.Put("schema36-preserved","tag-edit-v2","{}",SchedulerPriority.ManualAction,SchedulerWorkKind.CatalogScan);
+        foreach(var version in new[]{35,36})
+        {
+            using(var con=db.OpenConnection())
+            using(var cmd=con.CreateCommand())
+            {
+                cmd.CommandText="""
+                    DROP VIEW image_derivation_status;
+                    CREATE VIEW image_derivation_status AS
+                    SELECT image_id,(raw_developed << 4)|(panorama_used << 5)|(panorama_result << 6) AS flags
+                    FROM derivation_assets WHERE image_id IS NOT NULL;
+                    """;
+                cmd.ExecuteNonQuery();
+                cmd.CommandText="PRAGMA schema_version;";
+                var cookie=Convert.ToInt64(cmd.ExecuteScalar());
+                cmd.CommandText="INSERT OR REPLACE INTO catalog_migrations(migration_key) VALUES($key);";
+                cmd.Parameters.AddWithValue("$key",$"catalog-schema-ready-v{version}:{cookie}");
+                cmd.ExecuteNonQuery();
+            }
+            db.Initialize();db.Initialize();
+            Require(relations.Related(portableSourceId).Count==1 &&
+                browse.GetGalleryProjection(384).Single(x=>x.ImageId==portableSourceId).IsRawDeveloped &&
+                journal.Pending().Any(x=>x.Key=="schema36-preserved"),
+                "previous/stale schema marker repaired without losing portable endpoints or jobs");
+            using var con2=db.OpenConnection();using var cmd2=con2.CreateCommand();
+            cmd2.CommandText="SELECT sql FROM sqlite_master WHERE name='image_derivation_status';";
+            Require(((string)cmd2.ExecuteScalar()!).Contains("a.identity_key LIKE 'pcasa:%'"),"portable view upgraded");
+        }
         Console.WriteLine("Media derivation regression checks passed.");
     }
 }

@@ -38,10 +38,19 @@ public sealed class MediaDerivationRepository(LocalDatabase database)
             ) WITHOUT ROWID;
             CREATE INDEX IF NOT EXISTS idx_media_derivation_output
                 ON media_derivations(output_asset_id,kind,source_asset_id);
-            CREATE VIEW IF NOT EXISTS image_derivation_status AS
-                SELECT image_id,(raw_developed << 4) | (panorama_used << 5) |
-                    (panorama_result << 6) AS flags
-                FROM derivation_assets WHERE image_id IS NOT NULL;
+            DROP VIEW IF EXISTS image_derivation_status;
+            CREATE VIEW image_derivation_status AS
+                SELECT a.image_id,
+                    ((CASE WHEN a.identity_key LIKE 'pcasa:%' THEN EXISTS(
+                        SELECT 1 FROM media_derivations r JOIN derivation_assets b ON b.id=r.output_asset_id
+                        WHERE r.source_asset_id=a.id AND r.kind=1 AND b.image_id IS NOT NULL)
+                        ELSE a.raw_developed END) << 4) |
+                    ((CASE WHEN a.identity_key LIKE 'pcasa:%' THEN EXISTS(
+                        SELECT 1 FROM media_derivations r JOIN derivation_assets b ON b.id=r.output_asset_id
+                        WHERE r.source_asset_id=a.id AND r.kind=2 AND b.image_id IS NOT NULL)
+                        ELSE a.panorama_used END) << 5) |
+                    (a.panorama_result << 6) AS flags
+                FROM derivation_assets a WHERE a.image_id IS NOT NULL;
             """;
         cmd.ExecuteNonQuery();
 
@@ -184,7 +193,13 @@ public sealed class MediaDerivationRepository(LocalDatabase database)
             {
                 var hash=Convert.FromHexString(key[7..]);
                 if(Scalar("SELECT id FROM images WHERE content_sha256=$hash AND (SELECT COUNT(*) FROM images WHERE content_sha256=$hash)=1;",("$hash",hash)) is long match)
-                    source=Bound(match)??Attach(match,key);
+                {
+                    var existing=Bound(match);
+                    var existingKey=existing is long asset
+                        ?Scalar("SELECT identity_key FROM derivation_assets WHERE id=$id;",("$id",asset)) as string:null;
+                    source=existingKey?.StartsWith("pcasa:uuid:",StringComparison.Ordinal)==true
+                        ?existing:Attach(match,key)??source;
+                }
                 source??=Create(null,key,hash);
             }
             else source??=Create(null,key,null);

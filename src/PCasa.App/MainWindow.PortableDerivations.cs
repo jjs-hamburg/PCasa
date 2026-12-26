@@ -39,6 +39,9 @@ public partial class MainWindow
     private bool WriteCatalogPortableRelations(long id,string path,string[] values,
         ImageExifReader reader,CancellationToken token)
     {
+        // Only formats with a verified pixel-preserving original-write path.
+        if(Path.GetExtension(path).ToLowerInvariant() is not (".jpg" or ".jpeg" or ".png" or ".gif"))
+            return false;
         var before=new FileInfo(path);
         var size=before.Length;var ticks=before.LastWriteTimeUtc.Ticks;
         using var mutation=OriginalFileMutationReceipts.Begin(path);
@@ -98,21 +101,40 @@ public partial class MainWindow
             var key=PortableSourceIdentity(ids[i],paths[i],hashes[i],token);
             if(key is not null)keys.Add(key);
         }
+        var candidate=staged;
         try
         {
+            // Native-only result formats must not risk the sole accepted
+            // result on a failed metadata write. Work on a private candidate.
+            if(Path.GetExtension(staged).ToLowerInvariant() is not (".jpg" or ".jpeg" or ".png" or ".gif"))
+            {
+                candidate=Path.Combine(Path.GetDirectoryName(staged)!,
+                    ".pcasa-portable-"+Guid.NewGuid().ToString("N")+Path.GetExtension(staged));
+                File.Copy(staged,candidate);
+            }
             using var reader=new ImageExifReader();
-            var previous=PortableMediaRelations.Values(reader.Read(staged,token).Json);
+            var previous=PortableMediaRelations.Values(reader.Read(candidate,token).Json);
             var values=previous.Where(x=>!x.StartsWith(PortableMediaRelations.Prefix,StringComparison.Ordinal))
                 .Append(PortableMediaRelations.Asset(PortableMediaRelations.NewIdentity()))
                 .Concat(keys.Distinct().Select(x=>PortableMediaRelations.Relation(x,panorama)))
                 .Concat(panorama?new[]{PortableMediaRelations.Panorama}:Array.Empty<string>()).ToArray();
             using var writer=new ExifToolKeywordWriter.Session{ForceStagedJpegWrites=true};
-            writer.WritePortableRelations(staged,values,token);
-            var actual=writer.LastVerifiedExif??reader.Read(staged,token);
+            writer.WritePortableRelations(candidate,values,token);
+            var actual=writer.LastVerifiedExif??reader.Read(candidate,token);
             if(!PortableMediaRelations.Values(actual.Json).ToHashSet(StringComparer.Ordinal).SetEquals(values))
                 throw new InvalidDataException("Portable output metadata was not verified.");
+            if(candidate!=staged)
+            {
+                EditableImageFormats.ValidateStillImage(candidate);
+                File.Move(candidate,staged,overwrite:true);
+            }
         }
         catch(OperationCanceledException){throw;}
         catch(Exception ex){PCasaDiagnostics.Write("Derivation.PortablePublication",ex);}
+        finally
+        {
+            if(candidate!=staged && File.Exists(candidate))
+                try{File.Delete(candidate);}catch(IOException ex){PCasaDiagnostics.Write("Derivation.PortableCleanup",ex);}
+        }
     }
 }

@@ -94,7 +94,7 @@ public sealed class CatalogRemovalService
                 using var forget = db.CreateCommand();
                 forget.Transaction = transaction;
                 forget.CommandText = """
-                    DELETE FROM derivation_assets WHERE image_id IN
+                    DELETE FROM derivation_assets WHERE (identity_key IS NULL OR identity_key NOT LIKE 'pcasa:%') AND image_id IN
                     (SELECT id FROM images WHERE id=$id AND local_path=$path COLLATE NOCASE);
                     """;
                 forget.Parameters.AddWithValue("$id", imageId);
@@ -628,7 +628,7 @@ public sealed class CatalogRemovalService
                     {
                         using var forget = connection.CreateCommand();
                         forget.Transaction = transaction;
-                        forget.CommandText = $"DELETE FROM derivation_assets WHERE image_id IN (SELECT id FROM images WHERE {predicate});";
+                        forget.CommandText = $"DELETE FROM derivation_assets WHERE (identity_key IS NULL OR identity_key NOT LIKE 'pcasa:%') AND image_id IN (SELECT id FROM images WHERE {predicate});";
                         Bind(forget, folderId, path, prefix);
                         forget.ExecuteNonQuery();
                     }

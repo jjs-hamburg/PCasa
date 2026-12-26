@@ -104,6 +104,7 @@ internal static class Program
         Run("Startup recovery does not duplicate a live accepted package", StartupRecoverySkipsLivePackage, failures);
         Run("External exchange ownership ends at publication, not catalog indexing", ExternalExchangeOwnership, failures);
         Run("PNG browse tiers retain alpha across legacy cache migration", PngAlphaBrowseCache, failures);
+        Run("Portable XMP relations preserve tags and unrelated relations", PortableXmpRoundTrip, failures);
         Run("Scheduler cancels stale source work", SchedulerRejectsStaleGeneration, failures);
         Run("Scheduler coalesces duplicate pending work", SchedulerCoalescesPendingWork, failures);
         Run("Scheduler cancels queued work on shutdown", SchedulerShutdownCancelsQueuedWork, failures);
@@ -650,6 +651,30 @@ internal static class Program
         catch (InvalidOperationException) { rejected = true; }
         if (!rejected || package.TotalSteps != 1)
             throw new Exception("Durable package accepted unjournaled dynamic steps.");
+    }
+
+    private static void PortableXmpRoundTrip()
+    {
+        using var sandbox=new Sandbox();
+        var path=Path.Combine(sandbox.Images,"portable.jpg");
+        WriteJpeg(path);
+        using var writer=new ExifToolKeywordWriter.Session{ForceStagedJpegWrites=true};
+        using var reader=new ImageExifReader();
+        var identity=PortableMediaRelations.NewIdentity();
+        string[] values=["https://example.test/related",PortableMediaRelations.Asset(identity),
+            PortableMediaRelations.Relation("uuid:0123456789abcdef0123456789abcdef",false)];
+        writer.Write(path,["Existing Tag"]);
+        var originalTime=File.GetLastWriteTimeUtc(path);
+        writer.WritePortableRelations(path,values,CancellationToken.None);
+        var actual=PortableMediaRelations.Values(reader.Read(path).Json);
+        if(!actual.ToHashSet(StringComparer.Ordinal).SetEquals(values) ||
+            PortableMediaRelations.Identity(actual)!=identity ||
+            File.GetLastWriteTimeUtc(path)!=originalTime)
+            throw new Exception("Portable XMP relation or original timestamp was not retained.");
+        writer.Write(path,["Existing Tag","New Tag"]);
+        if(!PortableMediaRelations.Values(reader.Read(path).Json).ToHashSet(StringComparer.Ordinal).SetEquals(values) ||
+            !writer.ReadSnapshot(path,CancellationToken.None).Xmp.Contains("New Tag"))
+            throw new Exception("Tag edit changed the portable metadata.");
     }
 
     private static void PngAlphaBrowseCache()

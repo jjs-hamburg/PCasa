@@ -1089,7 +1089,7 @@ public sealed class LocalDatabase
     {
         using var cmd = connection.CreateCommand();
         cmd.CommandText = "PRAGMA schema_version;";
-        return "catalog-schema-ready-v35:" + Convert.ToInt64(cmd.ExecuteScalar());
+        return "catalog-schema-ready-v36:" + Convert.ToInt64(cmd.ExecuteScalar());
     }
 
     private static bool HasCurrentSchema(SqliteConnection connection)
@@ -1117,6 +1117,8 @@ public sealed class LocalDatabase
         cmd.CommandText="SELECT COUNT(*)=2 FROM pragma_table_info('favorite_folders') WHERE name IN ('placement','custom_root');";
         if(Convert.ToInt32(cmd.ExecuteScalar())==0)return false;
         cmd.CommandText="SELECT EXISTS(SELECT 1 FROM pragma_table_info('photo_folders') WHERE name='is_raw_original' AND type='INTEGER' AND \"notnull\"=1);";
+        if(Convert.ToInt32(cmd.ExecuteScalar())==0)return false;
+        cmd.CommandText="SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='view' AND name='image_derivation_status' AND instr(sql, 'a.identity_key LIKE ''pcasa:%''')>0);";
         if(Convert.ToInt32(cmd.ExecuteScalar())==0)return false;
         if(!FaceVectorGrouping.RevisionSchemaReady(connection))return false;
         cmd.CommandText = """
