@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.IO;
 using System.Windows;
 using System.Windows.Media;
 using PCasa.App.Services;
@@ -30,10 +31,24 @@ internal static class ThumbnailStatusIconRenderer
     private static readonly Pen GpsOutlinePen = new(Brushes.White, 0.5);
     private static readonly Pen TagOutlinePen = new(Brushes.DimGray, 0.8);
 
+    // Normal JPEG/PNG/etc. photos remain unlabelled. A confirmed
+    // development makes any original eligible for its own format badge.
+    internal static string? FormatBadgeLabel(bool isRaw,bool isPsd,bool developed,string? fileName)
+    {
+        if(isPsd)return "PSD";
+        if(isRaw)return "RAW";
+        if(!developed)return null;
+        var extension=Path.GetExtension(fileName);
+        if(string.IsNullOrEmpty(extension))return "IMG";
+        return extension.Equals(".jpeg",StringComparison.OrdinalIgnoreCase)
+            ?"JPG":extension[1..].ToUpperInvariant();
+    }
+
     public static void Draw(DrawingContext context, Rect imageRect,
         bool hasGps, bool hasTags, bool isRaw, double dpi,
         bool hasRestore = false, bool isPsd = false, bool hasFaceAnalysis = false,
-        bool rawDeveloped = false, bool panoramaSource = false, bool panoramaResult = false)
+        bool rawDeveloped = false, bool panoramaSource = false, bool panoramaResult = false,
+        string? fileName = null)
     {
         var x = imageRect.Right - 11;
         var y = imageRect.Bottom - 14;
@@ -78,7 +93,8 @@ internal static class ThumbnailStatusIconRenderer
             context.DrawText(label, new Point(x - width + 11, y + 1));
             x -= width + 3;
         }
-        if (isRaw || isPsd) Badge(isPsd ? "PSD" : "RAW",isRaw && rawDeveloped);
+        if (FormatBadgeLabel(isRaw,isPsd,rawDeveloped,fileName) is { } format)
+            Badge(format,rawDeveloped);
         if (panoramaResult) Badge("PAN",false);
         if (panoramaSource) Badge("PAN",true);
     }
@@ -120,6 +136,15 @@ public sealed class ThumbnailStatusIconOverlay : FrameworkElement
             typeof(ThumbnailStatusIconOverlay),
             new FrameworkPropertyMetadata(true,
                 FrameworkPropertyMetadataOptions.AffectsRender));
+
+    public static readonly DependencyProperty FileNameProperty =
+        DependencyProperty.Register(nameof(FileName),typeof(string),typeof(ThumbnailStatusIconOverlay),
+            new FrameworkPropertyMetadata("",FrameworkPropertyMetadataOptions.AffectsRender));
+    public string FileName
+    {
+        get => (string)GetValue(FileNameProperty);
+        set => SetValue(FileNameProperty,value);
+    }
 
     public static readonly DependencyProperty RawDevelopedProperty =
         DependencyProperty.Register(nameof(RawDeveloped), typeof(bool),
@@ -184,12 +209,13 @@ public sealed class ThumbnailStatusIconOverlay : FrameworkElement
     protected override void OnRender(DrawingContext drawingContext)
     {
         base.OnRender(drawingContext);
-        if (!ShowIcons || !(HasGps || HasTags || IsRaw || HasRestore || IsPsd || PanoramaSource || PanoramaResult)) return;
+        if (!ShowIcons || !(HasGps || HasTags || IsRaw || HasRestore || IsPsd || RawDeveloped || PanoramaSource || PanoramaResult)) return;
         ThumbnailStatusIconRenderer.Draw(drawingContext,
             new Rect(0, 0, ActualWidth, ActualHeight),
             HasGps, HasTags, IsRaw,
             VisualTreeHelper.GetDpi(this).PixelsPerDip, HasRestore, IsPsd,
-            rawDeveloped: RawDeveloped, panoramaSource: PanoramaSource, panoramaResult: PanoramaResult);
+            rawDeveloped: RawDeveloped, panoramaSource: PanoramaSource, panoramaResult: PanoramaResult,
+            fileName: FileName);
     }
 }
 

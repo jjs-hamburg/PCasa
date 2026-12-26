@@ -16,6 +16,8 @@ public partial class MainWindow
     {
         public long Id { get; init; }
         public string Name { get; init; } = "";
+        private string _fileName="";
+        public string FileName=>_fileName;
         // These flags come from the SAME gallery thumbnail index; no second
         // EXIF/tag/GPS reader or independent state interpretation.
         private bool _hasGps;
@@ -51,6 +53,11 @@ public partial class MainWindow
                 if (field == value) return;
                 field = value;
                 PropertyChanged?.Invoke(this,new PropertyChangedEventArgs(name));
+            }
+            if(_fileName!=index.FileName)
+            {
+                _fileName=index.FileName;
+                PropertyChanged?.Invoke(this,new PropertyChangedEventArgs(nameof(FileName)));
             }
             Flag(ref _rawDeveloped,index.IsRawDeveloped && showDeveloped,nameof(RawDeveloped));
             Flag(ref _panoramaSource,index.IsPanoramaSource && showPanoramaSources,nameof(PanoramaSource));
