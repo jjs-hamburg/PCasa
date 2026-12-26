@@ -34,9 +34,42 @@ public static class ThumbnailRefreshProjection
         };
     }
 
+    // Metadata-only publication: retain the complete existing row, even
+    // when the committed status came from a placeholder or a different tier.
+    public static BrowseThumbnailIndexEntry ReplaceDerivationStatus(
+        BrowseThumbnailIndexEntry existing,BrowseThumbnailIndexEntry committed)
+    {
+        if(existing.ImageId!=committed.ImageId)
+            throw new ArgumentException("Derivation replacement must keep image ID.");
+        if(existing.IsRawDeveloped==committed.IsRawDeveloped&&
+           existing.IsPanoramaSource==committed.IsPanoramaSource&&
+           existing.IsPanoramaResult==committed.IsPanoramaResult)return existing;
+        return existing with {IsRawDeveloped=committed.IsRawDeveloped,
+            IsPanoramaSource=committed.IsPanoramaSource,IsPanoramaResult=committed.IsPanoramaResult};
+    }
+
     public static IReadOnlyList<BrowseThumbnailIndexEntry> Replace(
         IReadOnlyList<BrowseThumbnailIndexEntry> index,
         IReadOnlyDictionary<long, BrowseThumbnailIndexEntry> replacements)
+        => ReplaceCore(index,replacements,false);
+
+    public static IReadOnlyList<BrowseThumbnailIndexEntry> ReplaceDerivations(
+        IReadOnlyList<BrowseThumbnailIndexEntry> index,
+        IReadOnlyDictionary<long,BrowseThumbnailIndexEntry> replacements)
+        => ReplaceCore(index,replacements,true);
+
+    // All consumers normally share the displayed index. If a distinct
+    // viewport projection is present, preserve its own ordering and rows.
+    public static IReadOnlyList<BrowseThumbnailIndexEntry> RebaseDerivations(
+        IReadOnlyList<BrowseThumbnailIndexEntry> current,
+        IReadOnlyList<BrowseThumbnailIndexEntry> before,
+        IReadOnlyList<BrowseThumbnailIndexEntry> after,
+        IReadOnlyDictionary<long,BrowseThumbnailIndexEntry> replacements)
+        => ReferenceEquals(current,before)?after:ReplaceDerivations(current,replacements);
+
+    private static IReadOnlyList<BrowseThumbnailIndexEntry> ReplaceCore(
+        IReadOnlyList<BrowseThumbnailIndexEntry> index,
+        IReadOnlyDictionary<long,BrowseThumbnailIndexEntry> replacements,bool derivationOnly)
     {
         ArgumentNullException.ThrowIfNull(index);
         ArgumentNullException.ThrowIfNull(replacements);
@@ -45,8 +78,10 @@ public static class ThumbnailRefreshProjection
         {
             var previous = index[i];
             if (!replacements.TryGetValue(previous.ImageId, out var rebuilt)) continue;
+            var next=derivationOnly?ReplaceDerivationStatus(previous,rebuilt):ReplaceLocation(previous,rebuilt);
+            if(ReferenceEquals(previous,next))continue;
             changed ??= index.ToArray();
-            changed[i] = ReplaceLocation(previous, rebuilt);
+            changed[i]=next;
         }
         return changed ?? index;
     }

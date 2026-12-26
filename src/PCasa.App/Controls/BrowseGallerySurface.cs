@@ -420,6 +420,18 @@ public sealed class BrowseGallerySurface : FrameworkElement
         else InvalidateContent();
     }
 
+    // Only the status glyphs changed. Preserve the current layout, viewport,
+    // selection, and all decoded thumbnails even in duplicate mode.
+    public void ApplyDerivationProjection(
+        IReadOnlyList<BrowseThumbnailIndexEntry> before,IReadOnlyList<BrowseThumbnailIndexEntry> after,
+        IReadOnlyDictionary<long,BrowseThumbnailIndexEntry> replacements)
+    {
+        var next=ThumbnailRefreshProjection.RebaseDerivations(_index,before,after,replacements);
+        if(ReferenceEquals(next,_index))return;
+        _index=next;
+        InvalidateContent();
+    }
+
     public void SetSelection(IReadOnlySet<long> selectedImageIds)
     {
         if (selectedImageIds is not null && _selectedImageIds.SetEquals(selectedImageIds)) return;

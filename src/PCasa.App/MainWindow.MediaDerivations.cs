@@ -155,6 +155,10 @@ public partial class MainWindow
         try
         {
             await accepted;
+            Task publication;
+            lock(_developmentProjectionGate)
+                publication=_developmentProjectionCompletion?.Task??Task.CompletedTask;
+            if(!_shutdownStarted)await publication;
             if(!_shutdownStarted)
                 StatusText.Text=UiLanguage.Format("{0:N0} Bildpaare geprüft · {1:N0} ohne Original, {2:N0} mehrdeutig.",
                     recipe.Pairs.Length,recipe.Unmatched,recipe.Ambiguous);
@@ -164,63 +168,93 @@ public partial class MainWindow
         finally{if(ownsPresentation&&!_shutdownStarted)EndVisibleManualOperation(key);}
     }
 
-    // Only the two committed provenance projections are changed. Coalesce
-    // pending UI callbacks on the dispatcher; no gallery re-read or decode.
+    // Only confirmed pair IDs are queued. Read the current derivation
+    // projection on the independent catalog reader, INCLUDING images whose
+    // packed tier is missing. The worker never waits for the UI or a scan.
     private readonly object _developmentProjectionGate=new();
-    private readonly Dictionary<long,BrowseThumbnailIndexEntry> _developmentProjectionPending=[];
-    private bool _developmentProjectionScheduled;
+    private readonly HashSet<long> _developmentProjectionPending=[];
+    private TaskCompletionSource<bool>? _developmentProjectionCompletion;
+
     private void PublishDevelopmentPair(DevelopmentPair pair)
     {
-        if(_activeBrowseTier is not int tier||_browseCacheRepository is not { } repo||Dispatcher.HasShutdownStarted)return;
-        var entries=new[]{repo.GetIndexEntry(tier,pair.Source),repo.GetIndexEntry(tier,pair.Output)};
+        if(Dispatcher.HasShutdownStarted)return;
         lock(_developmentProjectionGate)
         {
-            foreach(var entry in entries)
-                if(entry is not null)_developmentProjectionPending[entry.ImageId]=entry;
-            if(_developmentProjectionScheduled||_developmentProjectionPending.Count==0)return;
-            _developmentProjectionScheduled=true;
+            _developmentProjectionPending.Add(pair.Source);
+            _developmentProjectionPending.Add(pair.Output);
+            if(_developmentProjectionCompletion is not null)return;
+            _developmentProjectionCompletion=new(TaskCreationOptions.RunContinuationsAsynchronously);
         }
-        _=Dispatcher.BeginInvoke(new Action(()=>_=ApplyDevelopmentProjectionAsync()),DispatcherPriority.Background);
+        _=Dispatcher.BeginInvoke(new Action(()=>_=ApplyDevelopmentProjectionAsync()),DispatcherPriority.Normal);
     }
 
     private async Task ApplyDevelopmentProjectionAsync()
     {
-        try
+        while(true)
         {
-            Dictionary<long,BrowseThumbnailIndexEntry> pending;
+            long[] ids;
             lock(_developmentProjectionGate)
             {
-                pending=new(_developmentProjectionPending);_developmentProjectionPending.Clear();
+                if(_shutdownStarted||Dispatcher.HasShutdownStarted||_developmentProjectionPending.Count==0)
+                {
+                    _developmentProjectionPending.Clear();
+                    var completion=_developmentProjectionCompletion;
+                    _developmentProjectionCompletion=null;
+                    completion?.TrySetResult(true);
+                    return;
+                }
+                ids=_developmentProjectionPending.ToArray();
+                _developmentProjectionPending.Clear();
             }
-            if(_shutdownStarted||_activeBrowseTier is not int tier)return;
-            var changes=new Dictionary<long,BrowseThumbnailIndexEntry>();
-            foreach(var entry in pending.Values)
+            try
             {
-                if(_dragPublishedImages.TryGetValue(entry.ImageId,out var current))
-                    changes[entry.ImageId]=current with {IsRawDeveloped=entry.IsRawDeveloped,
-                        IsPanoramaResult=entry.IsPanoramaResult,IsPanoramaSource=entry.IsPanoramaSource};
-                if(_gpsFilmstripIndexes.TryGetValue(entry.ImageId,out var gps))
-                    _gpsFilmstripIndexes[entry.ImageId]=gps with {IsRawDeveloped=entry.IsRawDeveloped,
-                        IsPanoramaResult=entry.IsPanoramaResult,IsPanoramaSource=entry.IsPanoramaSource};
+                if(_activeBrowseTier is not int tier||_browseCacheRepository is not { } repository)
+                    continue; // the initial catalog publication owns startup
+                var rows=await _galleryCatalogReader.ReadAsync(token=>
+                    repository.GetPresentationEntries(tier,ids,token,orderByPath:false));
+                if(_shutdownStarted||Dispatcher.HasShutdownStarted)continue;
+                var changes=rows.ToDictionary(row=>row.ImageId);
+                if(changes.Count==0)continue;
+                // Do the index traversal away from WPF. A concurrent gallery
+                // publication can win; rebase against its immutable rows.
+                while(!_shutdownStarted&&!Dispatcher.HasShutdownStarted)
+                {
+                    var baseline=_browseIndex;
+                    var displayed=_displayedBrowseIndex;
+                    var projected=await Task.Run(()=>
+                    {
+                        var next=ThumbnailRefreshProjection.ReplaceDerivations(baseline,changes);
+                        var visible=ThumbnailRefreshProjection.RebaseDerivations(displayed,baseline,next,changes);
+                        return (Index:next,Displayed:visible);
+                    });
+                    if(_shutdownStarted||Dispatcher.HasShutdownStarted)break;
+                    if(!ReferenceEquals(baseline,_browseIndex)||!ReferenceEquals(displayed,_displayedBrowseIndex))continue;
+                    bool changed=!ReferenceEquals(baseline,projected.Index);
+                    if(changed)
+                    {
+                        _browseRefreshRequests.Invalidate();
+                        _browseIndex=projected.Index;
+                    }
+                    _displayedBrowseIndex=projected.Displayed;
+                    foreach(var entry in changes.Values)
+                    {
+                        if(_dragPublishedImages.TryGetValue(entry.ImageId,out var current))
+                            _dragPublishedImages[entry.ImageId]=ThumbnailRefreshProjection.ReplaceDerivationStatus(current,entry);
+                        if(_gpsFilmstripIndexes.TryGetValue(entry.ImageId,out var gps))
+                            _gpsFilmstripIndexes[entry.ImageId]=ThumbnailRefreshProjection.ReplaceDerivationStatus(gps,entry);
+                    }
+                    foreach(var item in _gpsFilmstripEntries)
+                        if(changes.ContainsKey(item.Id)&&_gpsFilmstripIndexes.TryGetValue(item.Id,out var updated))
+                            item.UpdateStatus(updated,_rawOutputOptions.ShowDeveloped,_rawOutputOptions.ShowPanoramaSources);
+                    _browsePageCache?.ApplyDerivationProjection(displayed,projected.Displayed,changes);
+                    BrowseSurface.ApplyDerivationProjection(displayed,projected.Displayed,changes);
+                    if(changed&&CurrentAttributeFilter is "RawDeveloped" or "RawUndeveloped" or "PanoramaSource" or "PanoramaResult")
+                        await ApplyBackgroundTagFilterAsync();
+                    PCasaDiagnostics.WriteMessage("Derivation.Projection",$"Requested={ids.Length}; Found={changes.Count}; Changed={changed}");
+                    break;
+                }
             }
-            foreach(var item in _gpsFilmstripEntries)
-                if(pending.ContainsKey(item.Id)&&_gpsFilmstripIndexes.TryGetValue(item.Id,out var updated))
-                    item.UpdateStatus(updated,_rawOutputOptions.ShowDeveloped,_rawOutputOptions.ShowPanoramaSources);
-            await ApplyThumbnailReplacementsAsync(tier,changes,
-                new Dictionary<long,System.Windows.Media.Imaging.BitmapSource>(),
-                refreshFilters:CurrentAttributeFilter is "RawDeveloped" or "RawUndeveloped" or "PanoramaSource" or "PanoramaResult");
-        }
-        catch(Exception ex){PCasaDiagnostics.Write("Derivation.Projection",ex);}
-        finally
-        {
-            bool again;
-            lock(_developmentProjectionGate)
-            {
-                again=_developmentProjectionPending.Count>0;
-                if(!again)_developmentProjectionScheduled=false;
-            }
-            if(again&&!Dispatcher.HasShutdownStarted)
-                _=Dispatcher.BeginInvoke(new Action(()=>_=ApplyDevelopmentProjectionAsync()),DispatcherPriority.Background);
+            catch(Exception ex){PCasaDiagnostics.Write("Derivation.Projection",ex);}
         }
     }
 

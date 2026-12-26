@@ -141,6 +141,19 @@ public sealed class BrowseThumbnailPageCache : IDisposable
         }
     }
 
+    // The pixel revision is unchanged. Adopt the new metadata projection
+    // without changing generation, canceling pages or dropping live previews.
+    public void ApplyDerivationProjection(
+        IReadOnlyList<BrowseThumbnailIndexEntry> before,IReadOnlyList<BrowseThumbnailIndexEntry> after,
+        IReadOnlyDictionary<long,BrowseThumbnailIndexEntry> replacements)
+    {
+        lock(_sync)
+        {
+            if(_disposed)return;
+            _index=ThumbnailRefreshProjection.RebaseDerivations(_index,before,after,replacements);
+        }
+    }
+
     // A disk restore invalidates both the packed-cache entry AND every
     // already decoded/live-edited pixel that might still show the pre-restore
     // picture. Cancel pending page reads so stale results cannot reappear.
