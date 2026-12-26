@@ -302,6 +302,12 @@ public partial class MainWindow
             BeginVisibleManualOperation(key, UiLanguage.T("EXIF-Datumsfelder speichern"), 1);
             _ = ObserveCaptureDatePackageAsync(completion, key);
         }
+        else if(key.StartsWith("raw:link:",StringComparison.Ordinal))
+        {
+            var recipe=ReadWriteRecipe<DevelopmentLinkRecipe>(key);
+            BeginVisibleManualOperationForDirectory(key,UiLanguage.T(DevelopmentLinkCaption),recipe.Pairs.Length,recipe.OutputDirectory);
+            _=ObserveDevelopmentLinkAsync(completion,key,recipe);
+        }
         else if (key.StartsWith("external:commit:", StringComparison.Ordinal) ||
                  key.StartsWith("external:batch-commit:", StringComparison.Ordinal))
         {
