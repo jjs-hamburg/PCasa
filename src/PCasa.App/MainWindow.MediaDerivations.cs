@@ -2,6 +2,7 @@ using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using PCasa.App.Data;
+using PCasa.App.Models;
 using PCasa.App.Services;
 
 namespace PCasa.App;
@@ -45,16 +46,28 @@ public partial class MainWindow
         try
         {
             var result=await _scheduler.RunAsync(key,SchedulerPriority.ManualAction,token=>
-                new MediaDerivationRepository(_database).LinkDevelopedFolders(raw,output,
+            {
+                var linked=new MediaDerivationRepository(_database).LinkDevelopedFolders(raw,output,
                     RawImageSource.IsRawPath,EditableImageFormats.SupportsExternalResult,
                     (done,total)=>_scheduler.ReportProgress(key,UiLanguage.T(label),done,total),
-                    token),workKind:SchedulerWorkKind.Catalog);
+                    token);
+                int done=0,notPortable=0;
+                foreach(var pair in linked.Pairs)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if(!PersistManualPortablePair(pair.Source,pair.Output,token))notPortable++;
+                    _scheduler.ReportProgress(key,UiLanguage.T(label),++done,linked.Pairs.Count);
+                }
+                return (Linked:linked,NotPortable:notPortable);
+            },workKind:SchedulerWorkKind.Catalog);
             if(!_shutdownStarted)
             {
                 await RefreshBrowseGalleryAsync(forceIndexReload:true,warmViewport:false);
                 StatusText.Text=UiLanguage.Format(
                     "{0:N0} neu verknüpft, {1:N0} bereits verknüpft, {2:N0} ohne Original, {3:N0} mehrdeutig.",
-                    result.Added,result.Existing,result.Unmatched,result.Ambiguous);
+                    result.Linked.Added,result.Linked.Existing,result.Linked.Unmatched,result.Linked.Ambiguous);
+                if(result.NotPortable>0)
+                    StatusText.Text+=" "+UiLanguage.Format("{0:N0} nur in der Datenbank verknüpft.",result.NotPortable);
             }
         }
         catch(OperationCanceledException){}

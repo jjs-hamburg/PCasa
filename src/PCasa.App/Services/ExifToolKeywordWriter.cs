@@ -443,6 +443,21 @@ public static class ExifToolKeywordWriter
             }
         }
 
+        internal void WritePortableRelations(string path,IReadOnlyList<string> values,CancellationToken token)
+        {
+            if(CatalogMediaFormats.IsRawPath(path))
+                throw new NotSupportedException("RAW containers are not verified for portable metadata writes.");
+            if(values.Any(x=>x.Contains('\r')||x.Contains('\n')))
+                throw new InvalidDataException("Invalid XMP relation.");
+            lock(_operationGate)
+            {
+                Interlocked.Increment(ref _activeWrites);
+                try { ExecuteMetadataEdit(path,values.Count==0?["-XMP-dc:Relation="]:
+                    values.Select(x=>"-XMP-dc:Relation="+x).ToArray(),token); }
+                finally { Interlocked.Decrement(ref _activeWrites); }
+            }
+        }
+
         // Shared native write lifecycle: a scheduler yield can interrupt
         // BEFORE the request, never during ExifTool's temporary-file swap.
         // All native metadata edits use this single transport policy. Non-JPEG

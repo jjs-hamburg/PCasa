@@ -1,4 +1,5 @@
 using Microsoft.Data.Sqlite;
+using PCasa.App.Services;
 
 namespace PCasa.App.Data;
 
@@ -113,6 +114,93 @@ public sealed class MediaDerivationRepository(LocalDatabase database)
         cmd.ExecuteNonQuery();
     }
 
+    // Called only for a successfully published, current EXIF revision.
+    // Portable identities share the existing assets/edges, not a second catalog.
+    internal static void ObservePortable(SqliteConnection db,SqliteTransaction? tx,long imageId,string json)
+    {
+        var values=PortableMediaRelations.Values(json);
+        var identity=PortableMediaRelations.Identity(values);
+        if(identity is null)return;
+        using var cmd=db.CreateCommand();cmd.Transaction=tx;
+        object? Scalar(string sql,params (string Name,object? Value)[] args)
+        {
+            cmd.Parameters.Clear();cmd.CommandText=sql;
+            foreach(var (name,value) in args)cmd.Parameters.AddWithValue(name,value??DBNull.Value);
+            return cmd.ExecuteScalar();
+        }
+        void Execute(string sql,params (string Name,object? Value)[] args)
+        {
+            cmd.Parameters.Clear();cmd.CommandText=sql;
+            foreach(var (name,value) in args)cmd.Parameters.AddWithValue(name,value??DBNull.Value);
+            cmd.ExecuteNonQuery();
+        }
+        long? Bound(long id)=>Scalar("SELECT id FROM derivation_assets WHERE image_id=$id;",("$id",id)) as long?;
+        long? Named(string key)=>Scalar("SELECT id FROM derivation_assets WHERE identity_key=$key;",("$key","pcasa:"+key)) as long?;
+        long Create(long? id,string key,byte[]? hash)=>Convert.ToInt64(Scalar("""
+            INSERT INTO derivation_assets(image_id,identity_key,fingerprint)
+            VALUES($id,$key,COALESCE((SELECT content_sha256 FROM images WHERE id=$id),$hash)) RETURNING id;
+            """,("$id",id),("$key","pcasa:"+key),("$hash",hash)));
+        long? Attach(long id,string key)
+        {
+            var named=Named(key);var bound=Bound(id);
+            if(named is long n)
+            {
+                var current=Scalar("SELECT image_id FROM derivation_assets WHERE id=$id;",("$id",n));
+                if(current is long other && other!=id)return null; // copied UUID: never steal
+                if(bound is long b && b!=n)
+                {
+                    Execute("""
+                        INSERT OR IGNORE INTO media_derivations(source_asset_id,output_asset_id,kind)
+                        SELECT $b,output_asset_id,kind FROM media_derivations
+                        WHERE source_asset_id=$n AND output_asset_id<>$b;
+                        INSERT OR IGNORE INTO media_derivations(source_asset_id,output_asset_id,kind)
+                        SELECT source_asset_id,$b,kind FROM media_derivations
+                        WHERE output_asset_id=$n AND source_asset_id<>$b;
+                        UPDATE derivation_assets SET raw_developed=MAX(raw_developed,(SELECT raw_developed FROM derivation_assets WHERE id=$n)),
+                            panorama_used=MAX(panorama_used,(SELECT panorama_used FROM derivation_assets WHERE id=$n)),
+                            panorama_result=MAX(panorama_result,(SELECT panorama_result FROM derivation_assets WHERE id=$n))
+                        WHERE id=$b;
+                        DELETE FROM derivation_assets WHERE id=$n;
+                        """,("$n",n),("$b",b));
+                    named=b;
+                }
+                else bound=n;
+            }
+            var asset=bound??named;
+            if(asset is null)return Create(id,key,null);
+            Execute("""
+                UPDATE derivation_assets SET image_id=$image,identity_key=$key,
+                    fingerprint=(SELECT content_sha256 FROM images WHERE id=$image) WHERE id=$asset;
+                """,("$image",id),("$key","pcasa:"+key),("$asset",asset));
+            return asset;
+        }
+        var output=Attach(imageId,identity);
+        if(output is null)return;
+        foreach(var (key,panorama) in PortableMediaRelations.Sources(values).Distinct())
+        {
+            if(key==identity)continue;
+            long? source=Named(key);
+            if(key.StartsWith("sha256:",StringComparison.Ordinal))
+            {
+                var hash=Convert.FromHexString(key[7..]);
+                if(Scalar("SELECT id FROM images WHERE content_sha256=$hash AND (SELECT COUNT(*) FROM images WHERE content_sha256=$hash)=1;",("$hash",hash)) is long match)
+                    source=Bound(match)??Attach(match,key);
+                source??=Create(null,key,hash);
+            }
+            else source??=Create(null,key,null);
+            if(source==output)continue;
+            Execute("""
+                INSERT OR IGNORE INTO media_derivations(source_asset_id,output_asset_id,kind)
+                VALUES($source,$output,$kind);
+                UPDATE derivation_assets SET raw_developed=MAX(raw_developed,1-$pan),
+                    panorama_used=MAX(panorama_used,$pan) WHERE id=$source;
+                """,("$source",source),("$output",output),("$kind",panorama?2:1),("$pan",panorama?1:0));
+        }
+        if(values.Contains(PortableMediaRelations.Panorama,StringComparer.Ordinal)||
+            PortableMediaRelations.Sources(values).Any(x=>x.Panorama))
+            Execute("UPDATE derivation_assets SET panorama_result=1 WHERE id=$id;",("$id",output));
+    }
+
     public void RecordPublication(string publicationKey, IReadOnlyList<long> sourceIds,
         IReadOnlyList<string?> sourceHashes, long? outputId, string outputHash,
         MediaDerivationKind kind, CancellationToken token=default)
@@ -213,7 +301,10 @@ public sealed class MediaDerivationRepository(LocalDatabase database)
         CatalogChanges.PublishPhotoFoldersChanged(changedFolders);
     }
 
-    public sealed record FolderLinkResult(int Added, int Existing, int Unmatched, int Ambiguous);
+    public sealed record FolderLinkResult(int Added, int Existing, int Unmatched, int Ambiguous)
+    {
+        public IReadOnlyList<(long Source,long Output)> Pairs { get; init; }=[];
+    }
 
     // Explicit, additive catalog-only import. The caller supplies the same
     // RAW/output format policy as regular external developments.
@@ -256,6 +347,7 @@ public sealed class MediaDerivationRepository(LocalDatabase database)
         var sources=originals.ToLookup(x=>Path.GetFileNameWithoutExtension(x.Name),StringComparer.OrdinalIgnoreCase);
         var added=0;var existing=0;var unmatched=0;var ambiguous=0;var count=0;
         var affected=new HashSet<long>();
+        var pairs=new List<(long Source,long Output)>();
         progress?.Invoke(0,outputs.Length);
         long Asset(long image)
         {
@@ -312,7 +404,7 @@ public sealed class MediaDerivationRepository(LocalDatabase database)
                 if(cmd.ExecuteNonQuery()==1)added++;else existing++;
                 cmd.CommandText="UPDATE derivation_assets SET raw_developed=1 WHERE id=$a;";
                 cmd.ExecuteNonQuery();
-                affected.Add(source.Id);affected.Add(output.Id);
+                affected.Add(source.Id);affected.Add(output.Id);pairs.Add((source.Id,output.Id));
             }
             progress?.Invoke(++count,outputs.Length);
         }
@@ -321,7 +413,7 @@ public sealed class MediaDerivationRepository(LocalDatabase database)
         tx.Commit();
         gate.Dispose();
         CatalogChanges.PublishPhotoFoldersChanged(changed);
-        return new(added,existing,unmatched,ambiguous);
+        return new(added,existing,unmatched,ambiguous){Pairs=pairs};
     }
 
     public IReadOnlyList<RelatedMedia> Related(long imageId)

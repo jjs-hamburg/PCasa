@@ -49,7 +49,7 @@ public sealed class ImageExifReader : IImportExifReader
                 "-XMP:Make", "-XMP:Model", "-IPTC:DateCreated",
                 "-IPTC:TimeCreated", "-XMP-exif:DateTimeOriginal",
                 "-XMP-exif:DateTimeDigitized", "-XMP-xmp:CreateDate",
-                "-XMP-xmp:ModifyDate", "-XMP-photoshop:DateCreated" };
+                "-XMP-xmp:ModifyDate", "-XMP-photoshop:DateCreated", "-XMP-dc:Relation" };
             // ExifTool video metadata lives in container groups rather than
             // EXIF. Preserve the native raw tags in the SAME catalog column.
             if (VideoFormats.IsVideo(path))

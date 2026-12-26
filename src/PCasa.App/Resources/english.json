@@ -1659,6 +1659,7 @@
   "Originalverzeichnis (RAW/JPG)": "Original directory (RAW/JPG)",
   "Verzeichnis der entwickelten Bilder": "Developed images directory",
   "Verknüpfen": "Link",
+  "{0:N0} nur in der Datenbank verknüpft.": "{0:N0} linked only in the database.",
   "{0:N0} neu verknüpft, {1:N0} bereits verknüpft, {2:N0} ohne Original, {3:N0} mehrdeutig.": "{0:N0} newly linked, {1:N0} already linked, {2:N0} without original, {3:N0} ambiguous.",
   "Bisherige Datenbank sichern": "Save previous database",
   "Gleiche Dateinamen": "Same filenames",

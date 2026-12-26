@@ -130,6 +130,46 @@ internal static class MediaDerivationFlow
             Require(entries[firstId].IsPanoramaResult && entries[secondId].IsPanoramaResult &&
                 !entries[unknownSource].IsPanoramaSource,"independent flags for unassigned panoramas");
         }
+        // A fresh catalog may receive the output before either original.
+        // SaveExif is the same transaction used by normal import/inventory.
+        void PortableExif(long id,string path,params string[] values)
+        {
+            string canonical;
+            using(var con=db.OpenConnection())
+            using(var cmd=con.CreateCommand())
+            {
+                cmd.CommandText="SELECT canonical_path FROM images WHERE id=$id;";
+                cmd.Parameters.AddWithValue("$id",id);
+                canonical=(string)cmd.ExecuteScalar()!;
+            }
+            var info=new FileInfo(path);
+            var json=System.Text.Json.JsonSerializer.Serialize(new Dictionary<string,string[]>
+                {["XMP-dc:Relation"]=values});
+            using var scan=catalog.CreateScanSession();
+            scan.SaveExif(canonical,info.LastWriteTimeUtc.Ticks,info.Length,new ImageExifData(json,null,null,null,null,null,null));
+        }
+        var portableOutput=FileAt("portable-output.jpg",30);
+        var portableOutputId=Import(portableOutput);
+        var uuid="0123456789abcdef0123456789abcdef";
+        var outUuid="fedcba9876543210fedcba9876543210";
+        var hash=Hash(b);
+        PortableExif(portableOutputId,portableOutput,"https://example.test/other",
+            "urn:pcasa:asset:"+outUuid,"urn:pcasa:raw:uuid:"+uuid,
+            "urn:pcasa:panorama:sha256:"+hash,"urn:pcasa:panorama");
+        Require(relations.Related(portableOutputId).Count==1 &&
+            relations.Related(portableOutputId).Single().ImageId==bid,"hash link before UUID source");
+        var portableSource=FileAt("portable-original.jpg",31);
+        var portableSourceId=Import(portableSource);
+        PortableExif(portableSourceId,portableSource,"urn:pcasa:asset:"+uuid);
+        Require(relations.Related(portableOutputId).Any(x=>x.ImageId==portableSourceId),"late UUID source resolves");
+        var duplicate=FileAt("portable-copy.jpg",32);
+        var duplicateId=Import(duplicate);
+        PortableExif(duplicateId,duplicate,"urn:pcasa:asset:"+uuid);
+        Require(relations.Related(duplicateId).Count==0 && relations.Related(portableSourceId).Count==1,
+            "copied UUID cannot steal a live endpoint");
+        PortableExif(portableOutputId,portableOutput,"urn:pcasa:asset:"+outUuid,
+            "urn:pcasa:raw:uuid:"+uuid,"urn:pcasa:panorama:sha256:"+hash);
+        Require(relations.Related(portableOutputId).Count==2,"idempotent portable import");
         Console.WriteLine("Media derivation regression checks passed.");
     }
 }

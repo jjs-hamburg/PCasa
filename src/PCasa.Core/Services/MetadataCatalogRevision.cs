@@ -1,4 +1,5 @@
 using Microsoft.Data.Sqlite;
+using PCasa.App.Data;
 
 namespace PCasa.App.Services;
 
@@ -90,6 +91,12 @@ internal static class MetadataCatalogRevision
         var published=cmd.ExecuteNonQuery();
         if(imageId.HasValue&&published!=1)
             throw new IOException("EXIF-Katalogrevision wurde gleichzeitig verändert.");
+        if(published==1 && verified.Json.Contains("urn:pcasa:",StringComparison.Ordinal))
+        {
+            cmd.CommandText=$"SELECT id FROM images WHERE {identity} AND modified_utc_ticks=$ticks AND file_size=$size;";
+            if(cmd.ExecuteScalar() is long id)
+                MediaDerivationRepository.ObservePortable(db,tx,id,verified.Json);
+        }
     }
 
     internal static void RecordVerifiedWrite(SqliteConnection db,SqliteTransaction tx,

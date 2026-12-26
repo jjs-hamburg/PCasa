@@ -514,6 +514,14 @@ public partial class MainWindow
                 var output=request.Outputs[i];
                 var sourceIndex=session.IsPanorama?0:output.SourceIndex;
                 var source=session.Sources[sourceIndex];
+                var unknownPanoramaSources=session.IsPanorama &&
+                    (request.MultiplePanoramas || request.Outputs.Length>1);
+                var isDerivation=!RawImageSource.IsRawPath(item.Target) && (session.IsPanorama ||
+                    RawDevelopment.RequiresOutputLocation(session,new ExternalBatchOutput(output.SourceIndex,item.Target)));
+                var derivationIndices=!isDerivation||unknownPanoramaSources?Array.Empty<int>():
+                    session.IsPanorama?Enumerable.Range(0,session.ImageIds.Length).ToArray():new[]{output.SourceIndex};
+                var derivationSources=derivationIndices.Select(index=>session.ImageIds[index]).ToArray();
+                var derivationHashes=derivationIndices.Select(index=>session.InputHashes is { } h && index<h.Length?h[index]:null).ToArray();
                 long claimMs=0,metadataMs=0,hashMs=0;
                 if(string.IsNullOrEmpty(item.Hash))
                 {
@@ -550,8 +558,6 @@ public partial class MainWindow
                     claimMs=clock.ElapsedMilliseconds;
                     // Multiple output files do not establish which originals formed each panorama.
                     // Preserve their own metadata instead of attributing the first source or batch GPS.
-                    var unknownPanoramaSources = session.IsPanorama &&
-                        (request.MultiplePanoramas || request.Outputs.Length > 1);
                     var createdUtc=File.GetCreationTimeUtc(unknownPanoramaSources ? item.Staged : source);
                     if (unknownPanoramaSources)
                         EditableImageFormats.ValidateStillImage(item.Staged);
@@ -584,6 +590,9 @@ public partial class MainWindow
                             }
                         }
                     }
+                    if(isDerivation)
+                        StampPortablePublication(item.Staged,session.IsPanorama,derivationSources,
+                            derivationIndices.Select(index=>session.Sources[index]).ToArray(),derivationHashes,token);
                     metadataMs=clock.ElapsedMilliseconds-claimMs;
                     item=item with {Hash=WriteHash(item.Staged),CreatedUtc=createdUtc};
                     hashMs=clock.ElapsedMilliseconds-claimMs-metadataMs;
@@ -631,25 +640,12 @@ public partial class MainWindow
                 long? resultId=indexResult?IndexAcceptedExternalResult(item.Target,token):null;
                 var indexMs=clock.ElapsedMilliseconds-indexStart;
                 var relationStart=clock.ElapsedMilliseconds;
-                long[] derivationSources=[];
                 // Only an accepted non-RAW publication creates provenance.
-                // The single-panorama workflow retains its selected group. Multiple
-                // panoramas have no proven source groups; still mark each output as a panorama.
-                if (!RawImageSource.IsRawPath(item.Target) && (session.IsPanorama ||
-                    RawDevelopment.RequiresOutputLocation(session,
-                        new ExternalBatchOutput(request.Outputs[i].SourceIndex,item.Target))))
-                {
-                    var indices=session.IsPanorama
-                        ? request.MultiplePanoramas || request.Outputs.Length > 1
-                            ? Array.Empty<int>() : Enumerable.Range(0,session.ImageIds.Length).ToArray()
-                        : new[]{request.Outputs[i].SourceIndex};
-                    derivationSources=indices.Select(index=>session.ImageIds[index]).ToArray();
-                    var hashes=indices.Select(index=>session.InputHashes is { } sourceHashes &&
-                        index<sourceHashes.Length ? sourceHashes[index] : null).ToArray();
-                    new MediaDerivationRepository(_database).RecordPublication(key+":"+i,derivationSources,hashes,
+                // Multiple panoramas have no proven source groups.
+                if(isDerivation)
+                    new MediaDerivationRepository(_database).RecordPublication(key+":"+i,derivationSources,derivationHashes,
                         resultId,item.Hash,
                         session.IsPanorama?MediaDerivationKind.Panorama:MediaDerivationKind.Raw,token);
-                }
                 var relationMs=clock.ElapsedMilliseconds-relationStart;
                 var confirmed = new FileInfo(item.Target);
                 ownWrite.Confirm(confirmed.Length, confirmed.LastWriteTimeUtc.Ticks);

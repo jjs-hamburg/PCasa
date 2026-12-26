@@ -456,6 +456,10 @@ internal static class MetadataFileWriter
             if (!requested.TryGetValue(key,out var values)) requested[key] = values = new();
             values.Add(command[(at+1)..]);
         }
+        bool relations=requested.TryGetValue("XMP-dc:Relation",out var relationValues);
+        if(!PortableMediaRelations.Values(after.Json).ToHashSet(StringComparer.Ordinal)
+            .SetEquals(relations?relationValues!.Where(x=>x.Length>0):PortableMediaRelations.Values(before.Json)))
+            throw new InvalidDataException("XMP relation verification failed.");
         bool tags = requested.ContainsKey("XMP-dc:Subject") || requested.ContainsKey("IPTC:Keywords");
         bool gps = requested.Keys.Any(k => k.StartsWith("EXIF:GPS", StringComparison.Ordinal) ||
             k.StartsWith("XMP-exif:GPS", StringComparison.Ordinal));
@@ -495,7 +499,7 @@ internal static class MetadataFileWriter
         // change and structural offsets which ExifTool must relocate.
         foreach (var (key,value) in old)
         {
-            if (dates.ContainsKey(key) || orientation && key=="IFD0:Orientation" ||
+            if (dates.ContainsKey(key) || relations && key=="XMP-dc:Relation" || orientation && key=="IFD0:Orientation" ||
                 gps && (key.StartsWith("GPS:",StringComparison.Ordinal) || key.StartsWith("XMP-exif:GPS",StringComparison.Ordinal)) ||
                 key.EndsWith(":ThumbnailOffset",StringComparison.Ordinal) ||
                 key.EndsWith(":ThumbnailLength",StringComparison.Ordinal) ||
