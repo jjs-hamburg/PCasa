@@ -164,6 +164,22 @@ internal static class MediaDerivationFlow
         var portableSourceId=Import(portableSource);
         PortableExif(portableSourceId,portableSource,"urn:pcasa:asset:"+uuid);
         Require(relations.Related(portableOutputId).Any(x=>x.ImageId==portableSourceId),"late UUID source resolves");
+        var secondSource=FileAt("portable-second-original.png",34);
+        var secondSourceId=Import(secondSource);
+        var secondOutput=FileAt("portable-second-output.jpg",35);
+        var secondOutputId=Import(secondOutput);
+        PortableExif(secondOutputId,secondOutput,"urn:pcasa:asset:10000000000000000000000000000006",
+            "urn:pcasa:raw:sha256:"+Hash(secondSource));
+        Require(relations.Related(secondOutputId).Any(x=>x.ImageId==secondSourceId&&x.IsSource),
+            "second independent non-RAW original is linked");
+        // Request an intentionally unbuilt tier. The status projection must
+        // still return both JPEG and PNG originals without a packed thumbnail.
+        var linked=browse.GetPresentationEntries(999,[portableSourceId,secondSourceId,secondOutputId],orderByPath:false)
+            .ToDictionary(x=>x.ImageId);
+        Require(linked.Count==3&&linked[portableSourceId].IsRawDeveloped&&linked[secondSourceId].IsRawDeveloped&&
+            !linked[portableSourceId].IsRaw&&!linked[secondSourceId].IsRaw&&!linked[secondOutputId].IsRawDeveloped&&
+            linked.Values.All(x=>x.ByteLength==0),"format-independent links survive missing packed thumbnails");
+
         var duplicate=FileAt("portable-copy.jpg",32);
         var duplicateId=Import(duplicate);
         PortableExif(duplicateId,duplicate,"urn:pcasa:asset:"+uuid);
