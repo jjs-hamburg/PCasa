@@ -261,7 +261,7 @@ public partial class MainWindow
             _viewerCurrentIndex >= 0 && _viewerCurrentIndex < sequence.Count &&
             ids.Contains(sequence.At(_viewerCurrentIndex).ImageId))
             ShowViewerImage(keepCurrentAsPlaceholder: true, forceOriginalReload: true);
-        await RefreshBrowseGalleryAsync(forceIndexReload: true, warmViewport: false);
+        await RefreshCommittedGalleryImagesAsync(ids);
         _ = RefreshRestoreBadgesAsync();
         if (failure is not null && failure is not OperationCanceledException)
             PcasaDialog.Show(this, failure.Message, title, MessageBoxButton.OK, MessageBoxImage.Error);

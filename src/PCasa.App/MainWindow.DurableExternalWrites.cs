@@ -245,7 +245,8 @@ public partial class MainWindow
             var publishedId=IndexAcceptedExternalResult(target, token);
             // The physical result, its thumbnails and catalog are committed
             // here. Publish without a second scan or a global gallery reload.
-            PublishCommittedGalleryImage(_activeBrowseTier,publishedId,null);
+            PublishCommittedGalleryImage(_activeBrowseTier,publishedId,null,
+                copySourceId:publishedId!=request.ImageId?request.ImageId:null);
             return Task.CompletedTask;
         });
         return package;

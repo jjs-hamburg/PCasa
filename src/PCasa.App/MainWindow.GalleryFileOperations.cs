@@ -1150,7 +1150,7 @@ public partial class MainWindow
             if (_shutdownStarted || Dispatcher.HasShutdownStarted) return;
             _selectedImageIds.ExceptWith(succeeded);
             if (_selectedImageIds.Count == 0) _gallerySelection.Reset();
-            await RefreshBrowseGalleryAsync(forceIndexReload: true);
+            await RefreshCommittedGalleryImagesAsync(succeeded);
             // Only a published, empty result of the same search can close it.
             // Selection presets alone, cancellation and another filter's result
             // must never be treated as a completed duplicate cleanup.

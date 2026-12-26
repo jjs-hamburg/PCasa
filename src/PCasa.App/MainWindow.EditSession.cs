@@ -814,22 +814,17 @@ public partial class MainWindow
                 if (result.Failed > 0 || result.ImageFilesSeen == 0)
                     throw new IOException(
                         "Die gespeicherte Bildkopie konnte nicht katalogisiert werden.");
-                // The catalogue row alone cannot enter the viewer sequence:
-                // publish its packed thumbnail tiers in this same P0 step,
-                // matching external Save Copy and panorama import.
+                // ScanFile already commits every configured tier. Verify
+                // the new catalog identity without decoding the image twice.
                 using (var db = _database.OpenConnection())
                 using (var command = db.CreateCommand())
                 {
                     command.CommandText =
                         "SELECT id FROM images WHERE local_path=$path COLLATE NOCASE LIMIT 1;";
                     command.Parameters.AddWithValue("$path", copy);
-                    if (command.ExecuteScalar() is not { } found)
+                    if (command.ExecuteScalar() is null)
                         throw new IOException(
                             "Die gespeicherte Bildkopie fehlt im Katalog.");
-                    new BrowseCacheBuilder(
-                        new BrowseCacheRepository(_database),
-                        new BrowseThumbnailProfileRepository(_database))
-                        .RebuildSingleImage(Convert.ToInt64(found), token);
                 }
                 _scheduler.ReportProgress(key, UiLanguage.T("Kopie katalogisieren"),
                     2, 2, copy);
@@ -875,7 +870,8 @@ public partial class MainWindow
                 _externalComparisonUnavailableImageId = newId;
         }
 
-        await RefreshBrowseGalleryAsync(forceIndexReload: true);
+        await RefreshCommittedGalleryImagesAsync(new[]{newId},
+            new Dictionary<long,long>{{newId,request.ImageId}});
         if (!_viewerOpen || _viewerSequence is null ||
             _viewerCurrentIndex < 0 ||
             _viewerSequence.At(_viewerCurrentIndex).ImageId != request.ImageId)
@@ -892,8 +888,8 @@ public partial class MainWindow
             var indexed = await _galleryCatalogReader.ReadAsync(token =>
             {
                 token.ThrowIfCancellationRequested();
-                return _browseCacheRepository?.GetIndexEntry(
-                    _activeBrowseTier ?? 192, newId);
+                return _browseCacheRepository?.GetPresentationEntries(
+                    _activeBrowseTier ?? 192,new[]{newId},token).FirstOrDefault();
             });
             if (indexed is null)
                 throw new InvalidDataException("Die Bildkopie besitzt keinen Galerieeintrag.");
@@ -950,8 +946,7 @@ public partial class MainWindow
                     ShowViewerImage(keepCurrentAsPlaceholder: true);
                 // The direct write already reconciled the source and
                 // its packed thumbnails before releasing the catalogue lease.
-                await RefreshBrowseGalleryAsync(forceIndexReload: true,
-                    warmViewport: false);
+                await RefreshCommittedGalleryImagesAsync(new[]{request.ImageId});
             }
         }
         catch (OperationCanceledException) { }

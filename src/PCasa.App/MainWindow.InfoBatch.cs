@@ -477,7 +477,7 @@ public partial class MainWindow
                 _viewerImageInfo=viewer with {LocalPath=target,FileName=Path.GetFileName(target)};
                 UpdateViewerSequenceTitle();
             }
-            await RefreshBrowseGalleryAsync(forceIndexReload:true,warmViewport:false);
+            await RefreshCommittedGalleryImagesAsync(recipe.Items.Select(item=>item.ImageId));
             _=RefreshRestoreBadgesAsync();
             if(!_shutdownStarted&&_sidebarMode=="Info"&&recipe.Items.Any(item=>_selectedImageIds.Contains(item.ImageId)))
                 await RefreshInfoBatchSidebarAsync();

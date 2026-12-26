@@ -156,8 +156,7 @@ public partial class MainWindow
                 UpdateViewerSequenceTitle();
                 _=UpdateSidebarContentAsync();
             }
-            await RefreshBrowseGalleryAsync(forceIndexReload: true,
-                warmViewport: false);
+            await RefreshCommittedGalleryImagesAsync(new[]{imageId});
             _ = RefreshRestoreBadgesAsync();
             StatusText.Text = UiLanguage.T("Umbenannt: ") + Path.GetFileName(target);
         }

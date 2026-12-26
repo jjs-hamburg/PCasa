@@ -433,7 +433,7 @@ public partial class MainWindow
             _taskManagerWindow?.RequestRefresh();
             await completion;
             if (!_shutdownStarted && !Dispatcher.HasShutdownStarted)
-                await RefreshBrowseGalleryAsync(forceIndexReload: true, warmViewport: false);
+                await RefreshCommittedGalleryImagesAsync(imageIds);
         }
         catch (OperationCanceledException) { }
         catch (Exception ex)

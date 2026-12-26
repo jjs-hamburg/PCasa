@@ -409,7 +409,7 @@ public partial class MainWindow
                 // Publish intermediate source/target changes only if the
                 // user still focuses one of those folders. The final package
                 // step reconciles all hidden or unrelated changes at once.
-                if (!recovered &&
+                if (!recovered && recipe.Sources.Length>1 &&
                     CatalogImageIdAtPath(receipt.Destination) is long committedId)
                     PublishCommittedGalleryImage(presentationTier, committedId,
                         previousFolderId, receipt.ReplacedImageId, onlyFocusedFolder: true);
@@ -430,15 +430,52 @@ public partial class MainWindow
             PersistWriteRecipe(key,recipe);
             _scheduler.ReportProgress(key,"Galerie aktualisieren",outcome.Processed,
                 recipe.Sources.Length,transferOutcome:outcome);
+            // The final receipt identifies exact committed destinations and
+            // replaced identities. No complete index read, even after restart.
+            var changed=new HashSet<long>();
+            var copies=new Dictionary<long,long>();
+            var verifiedPreviews=new Dictionary<long,long>();
+            using(var db=_database.OpenConnection())
+            using(var cmd=db.CreateCommand())
+            {
+                cmd.CommandText="""
+                    SELECT d.id,s.id,r.replaced_image_id,r.source_image_id,r.move_file,
+                           d.photo_folder_id,s.photo_folder_id,
+                           CASE WHEN s.content_sha256 IS NOT NULL AND s.content_sha256=d.content_sha256 AND s.file_size=d.file_size THEN 1 ELSE 0 END
+                    FROM gallery_transfer_receipts r
+                    LEFT JOIN images d ON d.local_path=r.destination_path COLLATE NOCASE
+                    LEFT JOIN images s ON s.local_path=r.source_path COLLATE NOCASE
+                    WHERE r.package_key=$key AND r.phase IN ('indexed','materialized');
+                    """;
+                cmd.Parameters.AddWithValue("$key",key);
+                using var rows=cmd.ExecuteReader();
+                while(rows.Read())
+                {
+                    if(!rows.IsDBNull(2))changed.Add(rows.GetInt64(2));
+                    if(!rows.IsDBNull(3))changed.Add(rows.GetInt64(3));
+                    if(rows.IsDBNull(0))continue;
+                    var id=rows.GetInt64(0);changed.Add(id);
+                    if(rows.GetInt32(4)==0&&!rows.IsDBNull(1)&&!rows.IsDBNull(5)&&!rows.IsDBNull(6)&&
+                        rows.GetInt64(5)==rows.GetInt64(6)&&id!=rows.GetInt64(1))
+                        {
+                        var sourceId=rows.GetInt64(1);
+                        copies[id]=sourceId;
+                        if(rows.GetInt32(7)!=0)
+                        {
+                            changed.Add(sourceId);
+                            verifiedPreviews[id]=sourceId;
+                        }
+                    }
+                }
+            }
             await Dispatcher.InvokeAsync(async () =>
             {
-                // Both session-bound and durable transfers now have a
-                // running scheduler owner. UI publication is unnecessary on exit.
                 if (_shutdownStarted) return;
-                await _scheduler.ExecuteDependentStepAsync(key, () =>
-                    RefreshBrowseGalleryAsync(
-                        forceIndexReload: true, warmViewport: false));
-                if (!recovered && navigationAtStart == _explicitGalleryNavigationVersion)
+                await _scheduler.ExecuteDependentStepAsync(key,()=>
+                    RefreshCommittedGalleryImagesAsync(changed,copies,verifiedPreviews));
+                // Ordinary copies keep the original selection and scroll
+                // anchor. Only moves retain the existing target navigation.
+                if (recipe.Move && !recovered && navigationAtStart == _explicitGalleryNavigationVersion)
                 {
                     var movedIds = journal.MovedImageIds(key);
                     _selectedImageIds.Clear();

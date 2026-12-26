@@ -1095,9 +1095,6 @@ public partial class MainWindow
         });
         _viewerOriginalCache.Remove(review.ImageId);
         _ = RefreshRestoreBadgesAsync();
-        if (committed is not null &&
-            committed.Equals(original, StringComparison.OrdinalIgnoreCase))
-            await RefreshThumbnailsAsync([review.ImageId]);
         if (allowViewerActivation && committed is { } copyPath &&
             !copyPath.Equals(original, StringComparison.OrdinalIgnoreCase))
         {
@@ -1107,8 +1104,7 @@ public partial class MainWindow
         }
         else
         {
-            await RefreshBrowseGalleryAsync(forceIndexReload: true,
-                warmViewport: false);
+            await RefreshCommittedGalleryImagesAsync(new[]{review.ImageId});
             // If a Save appears to "remove" the photo, record whether it
             // disappeared from the catalog index or only from the viewer.
             // This is a read-only check of the index already in memory.

@@ -378,7 +378,7 @@ public partial class MainWindow
                     _gpsBrowser.ExecuteScriptAsync("window.pcasaSetDraft?.("+target.Lat.ToString("R",CultureInfo.InvariantCulture)+","+target.Lon.ToString("R",CultureInfo.InvariantCulture)+",true)");
             }
             _ = RefreshPendingTagDotsAsync();
-            _ = ObserveGpsEditAsync(completion, key);
+            _ = ObserveGpsEditAsync(completion, key, ids);
         }
         catch (Exception ex)
         {
@@ -524,7 +524,7 @@ public partial class MainWindow
         return package;
     }
 
-    private async Task ObserveGpsEditAsync(Task completion, string key)
+    private async Task ObserveGpsEditAsync(Task completion, string key, long[] ids)
     {
         try { await completion; }
         catch (OperationCanceledException) { }
@@ -539,10 +539,9 @@ public partial class MainWindow
                 EndVisibleManualOperation(key);
                 if(_gpsPastedPreviewKey==key)ClearGpsEditorDraft();
                 _ = RefreshPendingTagDotsAsync();
-                // Only refresh the existing locally packed thumbnail index,
-                // so the GPS badge changes without decoding/rebuilding images.
+                // Publish only the affected GPS badges.
                 if (_browseInitialized)
-                    await RefreshBrowseGalleryAsync(forceIndexReload: true);
+                    await RefreshCommittedGalleryImagesAsync(ids);
                 if (_sidebarMode == "GPS") await RefreshGpsMapAsync();
             }
         }

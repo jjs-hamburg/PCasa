@@ -271,7 +271,7 @@ public partial class MainWindow
                 _gpsAreaFilterIds=null;
                 await ChangeGalleryAttributeFilterAsync("None",false);
                 _scanGalleryPublicationDeferred=false;
-                await RefreshBrowseGalleryAsync(forceIndexReload:true,warmViewport:false);
+                await RefreshCommittedGalleryImagesAsync(ids);
             }
             var targets=_displayedBrowseIndex.Where(x=>ids.Contains(x.ImageId)).ToArray();
             if(targets.Length==0)

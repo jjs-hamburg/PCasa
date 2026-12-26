@@ -131,7 +131,7 @@ public partial class MainWindow
             var task = await _scheduler.AdmitDurableRecipeAsync(key, "capture-date-from-name-v1", payload,
                     SchedulerPriority.ManualAction, SchedulerWorkKind.Catalog);
             _taskManagerWindow?.RequestRefresh();
-            _ = ObserveCaptureDatePackageAsync(task, key);
+            _ = ObserveCaptureDatePackageAsync(task, key,recipe.ImageIds);
         }
         catch { EndVisibleManualOperation(key); throw; }
     }
@@ -165,7 +165,7 @@ public partial class MainWindow
         return package;
     }
 
-    private async Task ObserveCaptureDatePackageAsync(Task task, string key)
+    private async Task ObserveCaptureDatePackageAsync(Task task, string key,long[] ids)
     {
         try { await task; }
         catch (OperationCanceledException) { }
@@ -178,7 +178,7 @@ public partial class MainWindow
                 _taskManagerWindow?.RequestRefresh();
                 try
                 {
-                    await RefreshBrowseGalleryAsync(forceIndexReload: true, warmViewport: false);
+                    await RefreshCommittedGalleryImagesAsync(ids);
                     await UpdateSidebarContentAsync();
                 }
                 catch (OperationCanceledException) { }

@@ -10,6 +10,9 @@ public partial class MainWindow
     // remains authoritative; a missing packed tier is NOT a missing image.
     private readonly SemaphoreSlim _committedGalleryGate=new(1,1);
     private readonly Dictionary<long,long> _galleryCopySources=new();
+    private readonly HashSet<long> _progressiveGalleryIds=new();
+    private readonly Dictionary<long,long> _progressiveGalleryCopies=new();
+    private bool _progressiveGalleryPublishing;
 
     private void OnCatalogImageIndexed(string canonicalPath,long photoFolderId)
         => OnCatalogImageIndexedWithRepair(canonicalPath,photoFolderId,false);
@@ -37,8 +40,23 @@ public partial class MainWindow
             if(_shutdownStarted)return;
             if(onlyFocusedFolder&&(_activePhotoFolderId is not long active||
                 active!=previousFolderId&&active!=target))return;
-            await RefreshCommittedGalleryImagesAsync(ids,copySourceId is long source
-                ?new Dictionary<long,long>{{imageId,source}}:null);
+            _progressiveGalleryIds.UnionWith(ids);
+            if(copySourceId is long source)_progressiveGalleryCopies[imageId]=source;
+            if(_progressiveGalleryPublishing)return;
+            _progressiveGalleryPublishing=true;
+            try
+            {
+                while(_progressiveGalleryIds.Count>0&&!_shutdownStarted)
+                {
+                    var pending=_progressiveGalleryIds.ToArray();
+                    var copies=new Dictionary<long,long>(_progressiveGalleryCopies);
+                    _progressiveGalleryIds.Clear();
+                    _progressiveGalleryCopies.Clear();
+                    await RefreshCommittedGalleryImagesAsync(pending,copies);
+                }
+            }
+            catch(Exception ex){PCasaDiagnostics.Write("Gallery.LiveCommit",ex);}
+            finally{_progressiveGalleryPublishing=false;}
         }),DispatcherPriority.Normal);
     }
 
@@ -64,7 +82,7 @@ public partial class MainWindow
                 var order=CaptureGalleryFolderOrder();
                 var snapshot=await _galleryCatalogReader.ReadAsync(token=>
                 {
-                    var rows=repository.GetPresentationEntries(tier,ids,token);
+                    var rows=repository.GetPresentationEntries(tier,ids,token,orderByPath:false);
                     var affected=baseline.Where(image=>ids.Contains(image.ImageId)).Select(image=>image.PhotoFolderId)
                         .Concat(rows.Select(image=>image.PhotoFolderId)).Distinct().ToArray();
                     var folders=affected.ToDictionary(id=>id,id=>_imageCatalog.GetPhotoFolderSummary(id));
@@ -94,7 +112,8 @@ public partial class MainWindow
                         _dragPublishedFolders[folderId]=folder.LocalPath;
                     }
                     _liveFolderCountSummaries.Remove(folderId);
-                    QueueLiveFolderCountUpdate(folderId);
+                    // The scanner already owns its count notifications. Do not
+                    // enqueue an additional folder projection for this commit.
                 }
                 _photoFolders=folders.Values.OrderBy(folder=>folder.CanonicalPath,StringComparer.OrdinalIgnoreCase).ToArray();
                 if(countSerial==_liveFolderCountSerial)
