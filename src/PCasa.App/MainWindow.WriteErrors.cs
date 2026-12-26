@@ -338,7 +338,7 @@ public partial class MainWindow
             SchedulerPriority.ManualAction);
         await Task.Run(()=>errors.ClearIfOwned(issue.Kind, issue.ImageId, issue.PackageKey));
         BeginVisibleManualOperation(key, "GPS in Originaldateien schreiben", 1);
-        _ = ObserveGpsEditAsync(task, key);
+        _ = ObserveGpsEditAsync(task, key,retry.ImageIds);
         await Task.CompletedTask;
     }
 

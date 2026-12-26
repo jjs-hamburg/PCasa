@@ -524,7 +524,7 @@ public partial class MainWindow
         return package;
     }
 
-    private async Task ObserveGpsEditAsync(Task completion, string key, long[] ids)
+    private async Task ObserveGpsEditAsync(Task completion, string key, long[]? ids)
     {
         try { await completion; }
         catch (OperationCanceledException) { }
@@ -541,7 +541,7 @@ public partial class MainWindow
                 _ = RefreshPendingTagDotsAsync();
                 // Publish only the affected GPS badges.
                 if (_browseInitialized)
-                    await RefreshCommittedGalleryImagesAsync(ids);
+                    await RefreshCompletedImageMutationAsync(key,ids);
                 if (_sidebarMode == "GPS") await RefreshGpsMapAsync();
             }
         }

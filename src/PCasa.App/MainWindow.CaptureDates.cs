@@ -165,7 +165,7 @@ public partial class MainWindow
         return package;
     }
 
-    private async Task ObserveCaptureDatePackageAsync(Task task, string key,long[] ids)
+    private async Task ObserveCaptureDatePackageAsync(Task task, string key,long[]? ids)
     {
         try { await task; }
         catch (OperationCanceledException) { }
@@ -178,7 +178,7 @@ public partial class MainWindow
                 _taskManagerWindow?.RequestRefresh();
                 try
                 {
-                    await RefreshCommittedGalleryImagesAsync(ids);
+                    await RefreshCompletedImageMutationAsync(key,ids);
                     await UpdateSidebarContentAsync();
                 }
                 catch (OperationCanceledException) { }

@@ -264,6 +264,47 @@ public partial class MainWindow
     }
 
 
+    // Recovered operations retain their original image identities in the
+    // persistent recipe. Read only on the background reader, including
+    // completed receipts, and use the same publication as a new operation.
+    private async Task RefreshCompletedImageMutationAsync(string key,long[]? ids)
+    {
+        if(_shutdownStarted||Dispatcher.HasShutdownStarted)return;
+        if(ids is null)
+        {
+            try
+            {
+                ids=await _galleryCatalogReader.ReadAsync(token=>
+                {
+                    token.ThrowIfCancellationRequested();
+                    if(key.StartsWith("gps:",StringComparison.Ordinal))
+                        return ReadWriteRecipe<GpsEditRecipe>(key).ImageIds;
+                    if(key.StartsWith("gpx:write:",StringComparison.Ordinal))
+                        return ReadWriteRecipe<GpxWriteRecipe>(key).Items.Select(item=>item.Id).ToArray();
+                    if(key.StartsWith("capture-date:",StringComparison.Ordinal))
+                        return ReadWriteRecipe<CaptureDateRecipe>(key).ImageIds;
+                    if(key.StartsWith("info:batch:",StringComparison.Ordinal))
+                        return ReadWriteRecipe<InfoBatchRecipe>(key).Items.Select(item=>item.ImageId).ToArray();
+                    if(key.StartsWith("info:exif-dates:",StringComparison.Ordinal))
+                        return new[]{ReadWriteRecipe<ExplicitExifDateRecipe>(key).ImageId};
+                    if(key.StartsWith("gallery:delete:",StringComparison.Ordinal))
+                        return ReadWriteRecipe<DurableDeleteItem[]>(key).Select(item=>item.Id).ToArray();
+                    if(key.StartsWith("image:rename:",StringComparison.Ordinal))
+                        return new[]{ReadWriteRecipe<ImageRenameRecipe>(key).ImageId};
+                    throw new InvalidOperationException("Unknown image mutation recipe: "+key);
+                });
+            }
+            catch(Exception ex)
+            {
+                PCasaDiagnostics.Write("Gallery.RecoveredMutation",ex);
+                if(!_shutdownStarted&&!Dispatcher.HasShutdownStarted)
+                    await RefreshBrowseGalleryAsync(forceIndexReload:true,warmViewport:false);
+                return;
+            }
+        }
+        await RefreshCommittedGalleryImagesAsync(ids);
+    }
+
     // This callback is also used by the scheduler's central periodic retry
     // worker. It must return to WPF before changing any presentation state.
     private void ObserveRecoveredDurablePackage(string key, Task completion)
@@ -281,26 +322,29 @@ public partial class MainWindow
             if (_recoveredTagPresentationKeys.Contains(key))
                 _ = ObserveRecoveredTagOperationAsync(completion, key);
         }
-        else if (key.StartsWith("gps:edit:", StringComparison.Ordinal))
+        else if (key.StartsWith("gps:edit:", StringComparison.Ordinal) ||
+                 key.StartsWith("gps:retry:", StringComparison.Ordinal) ||
+                 key.StartsWith("gpx:write:", StringComparison.Ordinal))
         {
             // Recovered GPS edits use the original manual scheduler job.
-            BeginVisibleManualOperation(key, "GPS in Originaldateien schreiben", 0);
-            _ = ObserveGpsEditAsync(completion, key);
+            BeginVisibleManualOperation(key, key.StartsWith("gpx:write:",StringComparison.Ordinal)
+                ? "GPX → Galerie" : "GPS in Originaldateien schreiben", 0);
+            _ = ObserveGpsEditAsync(completion, key,null);
         }
         else if (key.StartsWith("capture-date:", StringComparison.Ordinal))
         {
             BeginVisibleManualOperation(key, "Aufnahmedatum aus Dateinamen übernehmen", 0);
-            _ = ObserveCaptureDatePackageAsync(completion, key);
+            _ = ObserveCaptureDatePackageAsync(completion, key,null);
         }
         else if(key.StartsWith("info:batch:",StringComparison.Ordinal))
         {
             BeginVisibleManualOperation(key,"Stapelbearbeitung",0);
-            _=ObserveCaptureDatePackageAsync(completion,key);
+            _=ObserveCaptureDatePackageAsync(completion,key,null);
         }
         else if (key.StartsWith("info:exif-dates:", StringComparison.Ordinal))
         {
             BeginVisibleManualOperation(key, UiLanguage.T("EXIF-Datumsfelder speichern"), 1);
-            _ = ObserveCaptureDatePackageAsync(completion, key);
+            _ = ObserveCaptureDatePackageAsync(completion, key,null);
         }
         else if(key.StartsWith("raw:link:",StringComparison.Ordinal))
         {
@@ -365,12 +409,12 @@ public partial class MainWindow
         else if (key.StartsWith("gallery:delete:", StringComparison.Ordinal))
         {
             BeginVisibleManualOperation(key,UiLanguage.T("Bilder löschen"),0);
-            _=ObserveCaptureDatePackageAsync(completion,key);
+            _=ObserveCaptureDatePackageAsync(completion,key,null);
         }
         else if (key.StartsWith("image:rename:", StringComparison.Ordinal))
         {
             BeginVisibleManualOperation(key, UiLanguage.T("Bild umbenennen"), 1);
-            _ = ObserveCaptureDatePackageAsync(completion, key);
+            _ = ObserveCaptureDatePackageAsync(completion, key,null);
         }
         else if (key.StartsWith("image:edit:", StringComparison.Ordinal))
         {

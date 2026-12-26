@@ -293,7 +293,7 @@ public partial class MainWindow
                 _taskManagerWindow?.RequestRefresh();
             }
             catch { EndVisibleManualOperation(key); throw; }
-            _ = ObserveGpsEditAsync(completion,key);
+            _ = ObserveGpsEditAsync(completion,key,chosen.Select(item=>item.Id).ToArray());
         }
         catch (Exception ex)
         {
