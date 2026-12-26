@@ -624,12 +624,15 @@ public partial class MainWindow
     // Include queued, parked and restored durable writes, not merely the
     // current viewer's in-memory pending IDs. Two edits of the same original
     // must never compete in File.Replace while either receipt is unresolved.
+    internal static bool ExternalSaveBlocksImage(ExternalEditDecision decision,long originalId,long imageId)
+        => decision==ExternalEditDecision.Save&&originalId==imageId;
+
     private Task<bool> HasUnfinishedImageEditAsync(long imageId)
         => Task.Run(() => DurablePackageJournal.OpenExisting(_database).Pending()
             .Any(item => item.Type switch
             {
                 "image-edit-v1" or "image-edit-v2" => JsonSerializer.Deserialize<EditWriteRecipe>(item.Payload)?.ImageId==imageId,
-                ExternalCommitType => JsonSerializer.Deserialize<ExternalCommitRecipe>(item.Payload)?.ImageId==imageId,
+                ExternalCommitType => JsonSerializer.Deserialize<ExternalCommitRecipe>(item.Payload) is { } single && ExternalSaveBlocksImage(single.Decision,single.ImageId,imageId),
                 ExternalBatchCommitType => JsonSerializer.Deserialize<ExternalBatchCommitRecipe>(item.Payload) is {Decision:ExternalEditDecision.Save} batch &&
                     batch.Session.ImageIds.Contains(imageId),
                 _=>false
