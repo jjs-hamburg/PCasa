@@ -15,8 +15,13 @@ public partial class MainWindow
         {
             using var lease=SourceFileLocks.Enter(path,token);
             using var reader=new ImageExifReader();
-            var values=PortableMediaRelations.Values(reader.Read(path,token).Json);
-            if(PortableMediaRelations.Identity(values) is { } known)return known;
+            var exif=reader.Read(path,token);
+            var values=PortableMediaRelations.Values(exif.Json);
+            if(PortableMediaRelations.Identity(values) is { } known)
+            {
+                PublishExistingPortableExif(id,path,exif);
+                return known;
+            }
             if(Path.GetExtension(path).ToLowerInvariant() is ".jpg" or ".jpeg" or ".png" or ".gif")
             {
                 var identity=PortableMediaRelations.NewIdentity();
@@ -65,28 +70,62 @@ public partial class MainWindow
         return true;
     }
 
-    private bool PersistManualPortablePair(long sourceId,long outputId,CancellationToken token)
+    // Reusing an already-written XMP identity must also recover its catalog
+    // projection, for example after an interrupted import.
+    private void PublishExistingPortableExif(long id,string path,ImageExifData exif)
+    {
+        var info=new FileInfo(path);
+        using var admission=_database.EnterCatalogWrite();
+        using var db=_database.OpenConnection();using var tx=db.BeginTransaction();
+        using var cmd=db.CreateCommand();cmd.Transaction=tx;
+        cmd.CommandText="""
+            SELECT EXISTS(SELECT 1 FROM images WHERE id=$id AND local_path=$path COLLATE NOCASE
+                 AND file_size=$size AND modified_utc_ticks=$ticks);
+            """;
+        cmd.Parameters.AddWithValue("$id",id);cmd.Parameters.AddWithValue("$path",path);
+        cmd.Parameters.AddWithValue("$size",info.Length);cmd.Parameters.AddWithValue("$ticks",info.LastWriteTimeUtc.Ticks);
+        if(Convert.ToInt32(cmd.ExecuteScalar())==0)return;
+        MetadataCatalogRevision.PublishExif(db,tx,id,info,exif,exif.DateTimeOriginal);
+        var folders=CatalogChanges.AffectedPhotoFolders(db,tx,[id]);
+        tx.Commit();admission.Dispose();
+        CatalogChanges.PublishPhotoFoldersChanged(folders);
+    }
+
+    private enum PortableLinkOutcome { Failed,Added,Existing,Conflict }
+
+    private PortableLinkOutcome PersistManualPortablePair(long sourceId,long outputId,CancellationToken token)
     {
         var repo=new PhotoViewerImageRepository(_database);
         var source=repo.Get(sourceId);var output=repo.Get(outputId);
-        if(source is null||output is null)return false;
+        if(source is null||output is null)return PortableLinkOutcome.Failed;
         var key=PortableSourceIdentity(sourceId,source.LocalPath,
             source.ContentFingerprint is {Length:32} fingerprint?Convert.ToHexString(fingerprint):null,token);
-        if(key is null)return false;
+        if(key is null)return PortableLinkOutcome.Failed;
         try
         {
             using var lease=SourceFileLocks.Enter(output.LocalPath,token);
             using var reader=new ImageExifReader();
-            var old=PortableMediaRelations.Values(reader.Read(output.LocalPath,token).Json);
+            var exif=reader.Read(output.LocalPath,token);
+            var old=PortableMediaRelations.Values(exif.Json);
+            // An unindexed output's own XMP is equally authoritative. Never
+            // silently add a second RAW original to a different known one.
+            var rawKeys=PortableMediaRelations.Sources(old).Where(x=>!x.Panorama).Select(x=>x.Key).ToArray();
+            if(rawKeys.Any(x=>x!=key))return PortableLinkOutcome.Conflict;
             var identity=PortableMediaRelations.Identity(old)??PortableMediaRelations.NewIdentity();
+            if(identity==key)return PortableLinkOutcome.Conflict;
             var values=old.Where(x=>!x.StartsWith(PortableMediaRelations.Prefix+"asset:",StringComparison.Ordinal))
                 .Append(PortableMediaRelations.Asset(identity)).Append(PortableMediaRelations.Relation(key,false))
                 .Distinct(StringComparer.Ordinal).ToArray();
-            if(old.ToHashSet(StringComparer.Ordinal).SetEquals(values))return true;
-            return WriteCatalogPortableRelations(outputId,output.LocalPath,values,reader,token);
+            if(old.ToHashSet(StringComparer.Ordinal).SetEquals(values))
+            {
+                PublishExistingPortableExif(outputId,output.LocalPath,exif);
+                return PortableLinkOutcome.Existing;
+            }
+            return WriteCatalogPortableRelations(outputId,output.LocalPath,values,reader,token)
+                ?PortableLinkOutcome.Added:PortableLinkOutcome.Failed;
         }
         catch(OperationCanceledException){throw;}
-        catch(Exception ex){PCasaDiagnostics.Write("Derivation.PortableOutput",ex);return false;}
+        catch(Exception ex){PCasaDiagnostics.Write("Derivation.PortableOutput",ex);return PortableLinkOutcome.Failed;}
     }
 
     // Staged external output is still private. Assign its own UUID, never

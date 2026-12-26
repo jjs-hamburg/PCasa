@@ -47,27 +47,32 @@ public partial class MainWindow
         {
             var result=await _scheduler.RunAsync(key,SchedulerPriority.ManualAction,token=>
             {
-                var linked=new MediaDerivationRepository(_database).LinkDevelopedFolders(raw,output,
+                var plan=new MediaDerivationRepository(_database).PlanDevelopedFolders(raw,output,
                     RawImageSource.IsRawPath,EditableImageFormats.SupportsExternalResult,
-                    (done,total)=>_scheduler.ReportProgress(key,UiLanguage.T(label),done,total),
-                    token);
-                int done=0,notPortable=0;
-                foreach(var pair in linked.Pairs)
+                    null,token);
+                int done=0,added=0,existing=0,failed=0,ambiguous=plan.Ambiguous;
+                foreach(var pair in plan.Pairs)
                 {
                     token.ThrowIfCancellationRequested();
-                    if(!PersistManualPortablePair(pair.Source,pair.Output,token))notPortable++;
-                    _scheduler.ReportProgress(key,UiLanguage.T(label),++done,linked.Pairs.Count);
+                    switch(PersistManualPortablePair(pair.Source,pair.Output,token))
+                    {
+                        case PortableLinkOutcome.Added: added++;break;
+                        case PortableLinkOutcome.Existing: existing++;break;
+                        case PortableLinkOutcome.Conflict: ambiguous++;break;
+                        default: failed++;break;
+                    }
+                    _scheduler.ReportProgress(key,UiLanguage.T(label),++done,plan.Pairs.Count);
                 }
-                return (Linked:linked,NotPortable:notPortable);
+                return (Added:added,Existing:existing,Unmatched:plan.Unmatched,Ambiguous:ambiguous,Failed:failed);
             },workKind:SchedulerWorkKind.Catalog);
             if(!_shutdownStarted)
             {
                 await RefreshBrowseGalleryAsync(forceIndexReload:true,warmViewport:false);
                 StatusText.Text=UiLanguage.Format(
                     "{0:N0} neu verknüpft, {1:N0} bereits verknüpft, {2:N0} ohne Original, {3:N0} mehrdeutig.",
-                    result.Linked.Added,result.Linked.Existing,result.Linked.Unmatched,result.Linked.Ambiguous);
-                if(result.NotPortable>0)
-                    StatusText.Text+=" "+UiLanguage.Format("{0:N0} nur in der Datenbank verknüpft.",result.NotPortable);
+                    result.Added,result.Existing,result.Unmatched,result.Ambiguous);
+                if(result.Failed>0)
+                    StatusText.Text+=" "+UiLanguage.Format("{0:N0} konnten nicht verknüpft werden.",result.Failed);
             }
         }
         catch(OperationCanceledException){}

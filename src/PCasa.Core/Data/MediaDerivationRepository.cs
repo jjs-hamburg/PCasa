@@ -7,24 +7,22 @@ public enum MediaDerivationKind { Raw = 1, Panorama = 2 }
 public sealed record RelatedMedia(long ImageId, string FileName, string LocalPath,
     MediaDerivationKind Kind, bool IsSource);
 
-// Catalog IDs own live relationships. A detached endpoint has no active
-// navigation target, but retains its last verified fingerprint so an ordinary
-// import can recover a unique identity. No original, sidecar or queue is used.
+// The catalog is only the navigation projection of portable XMP provenance.
+// Detached endpoints retain their verified identity for later re-import.
 public sealed class MediaDerivationRepository(LocalDatabase database)
 {
     internal static void Initialize(SqliteConnection connection)
     {
+        using var tx=connection.BeginTransaction();
         using var cmd = connection.CreateCommand();
+        cmd.Transaction=tx;
         cmd.CommandText = """
             CREATE TABLE IF NOT EXISTS derivation_assets(
                 id INTEGER PRIMARY KEY,
                 image_id INTEGER UNIQUE REFERENCES images(id) ON DELETE SET NULL,
                 identity_key TEXT UNIQUE,
                 fingerprint BLOB,
-                raw_developed INTEGER NOT NULL DEFAULT 0,
-                panorama_used INTEGER NOT NULL DEFAULT 0,
-                panorama_result INTEGER NOT NULL DEFAULT 0,
-                publication_key TEXT
+                panorama_result INTEGER NOT NULL DEFAULT 0
             );
             CREATE INDEX IF NOT EXISTS idx_derivation_fingerprint ON derivation_assets(fingerprint);
             CREATE INDEX IF NOT EXISTS idx_images_derivation_fingerprint
@@ -39,20 +37,60 @@ public sealed class MediaDerivationRepository(LocalDatabase database)
             CREATE INDEX IF NOT EXISTS idx_media_derivation_output
                 ON media_derivations(output_asset_id,kind,source_asset_id);
             DROP VIEW IF EXISTS image_derivation_status;
-            CREATE VIEW image_derivation_status AS
-                SELECT a.image_id,
-                    ((CASE WHEN a.identity_key LIKE 'pcasa:%' THEN EXISTS(
-                        SELECT 1 FROM media_derivations r JOIN derivation_assets b ON b.id=r.output_asset_id
-                        WHERE r.source_asset_id=a.id AND r.kind=1 AND b.image_id IS NOT NULL)
-                        ELSE a.raw_developed END) << 4) |
-                    ((CASE WHEN a.identity_key LIKE 'pcasa:%' THEN EXISTS(
-                        SELECT 1 FROM media_derivations r JOIN derivation_assets b ON b.id=r.output_asset_id
-                        WHERE r.source_asset_id=a.id AND r.kind=2 AND b.image_id IS NOT NULL)
-                        ELSE a.panorama_used END) << 5) |
-                    (a.panorama_result << 6) AS flags
-                FROM derivation_assets a WHERE a.image_id IS NOT NULL;
             """;
         cmd.ExecuteNonQuery();
+
+        cmd.CommandText="PRAGMA table_info(derivation_assets);";
+        var columns=new HashSet<string>();
+        using(var rows=cmd.ExecuteReader())while(rows.Read())columns.Add(rows.GetString(1));
+        var portable=new List<(long Id,string Json)>();
+        // Re-project already stored XMP on the schema transition. This does
+        // not create or convert relationships in the original files.
+        if(columns.Contains("publication_key"))
+        {
+            cmd.CommandText="""
+                SELECT a.image_id,x.exif_json FROM derivation_assets a
+                JOIN image_exif x ON x.image_id=a.image_id
+                JOIN images i ON i.id=x.image_id
+                WHERE x.source_modified_utc_ticks=i.modified_utc_ticks
+                  AND x.source_file_size=i.file_size AND instr(x.exif_json,'urn:pcasa:')>0;
+                """;
+            using(var rows=cmd.ExecuteReader())while(rows.Read())portable.Add((rows.GetInt64(0),rows.GetString(1)));
+        }
+        // Schema invariant: only identities represented in portable metadata
+        // are admissible. Old catalog-local keys and their cascading edges
+        // cannot survive initialization (including initialization of backups).
+        cmd.CommandText="DELETE FROM derivation_assets WHERE NOT ("+ValidIdentitySql("identity_key")+");";
+        cmd.ExecuteNonQuery();
+        foreach(var obsolete in new[]{"raw_developed","panorama_used","publication_key"})
+        {
+            if(!columns.Contains(obsolete))continue;
+            cmd.CommandText="ALTER TABLE derivation_assets DROP COLUMN "+obsolete+";";
+            cmd.ExecuteNonQuery();
+        }
+        foreach(var item in portable)ObservePortable(connection,tx,item.Id,item.Json);
+        cmd.CommandText="""
+            CREATE VIEW image_derivation_status AS
+                SELECT a.image_id,
+                    (EXISTS(SELECT 1 FROM media_derivations r JOIN derivation_assets b ON b.id=r.output_asset_id
+                        WHERE r.source_asset_id=a.id AND r.kind=1 AND b.image_id IS NOT NULL) << 4) |
+                    (EXISTS(SELECT 1 FROM media_derivations r JOIN derivation_assets b ON b.id=r.output_asset_id
+                        WHERE r.source_asset_id=a.id AND r.kind=2 AND b.image_id IS NOT NULL) << 5) |
+                    (a.panorama_result << 6) AS flags
+                FROM derivation_assets a WHERE a.image_id IS NOT NULL;
+            DROP TRIGGER IF EXISTS derivation_portable_identity_insert;
+            DROP TRIGGER IF EXISTS derivation_portable_identity_update;
+            """;
+        cmd.ExecuteNonQuery();
+        foreach(var (name,operation) in new[]{("insert","INSERT"),("update","UPDATE OF identity_key")})
+        {
+            cmd.CommandText=$"""
+                CREATE TRIGGER derivation_portable_identity_{name} BEFORE {operation} ON derivation_assets
+                WHEN NOT ({ValidIdentitySql("NEW.identity_key")})
+                BEGIN SELECT RAISE(ABORT,'Invalid portable derivation identity'); END;
+                """;
+            cmd.ExecuteNonQuery();
+        }
 
         // Never attach an existing copy while its source is still catalogued.
         // Re-import after confirmed removal can attach only one matching
@@ -76,6 +114,30 @@ public sealed class MediaDerivationRepository(LocalDatabase database)
             UPDATE derivation_assets SET fingerprint=NEW.content_sha256 WHERE image_id=NEW.id;
             """ + "\n" + bind + "\nEND;";
         cmd.ExecuteNonQuery();
+        tx.Commit();
+    }
+
+    private static string ValidIdentitySql(string key)=>$"""
+        {key} IS NOT NULL AND (
+            (length({key})=43 AND substr({key},1,11)='pcasa:uuid:' AND substr({key},12) NOT GLOB '*[^0-9a-f]*')
+            OR (length({key})=77 AND substr({key},1,13)='pcasa:sha256:' AND substr({key},14) NOT GLOB '*[^0-9A-F]*'))
+        """;
+
+    internal static bool SchemaReady(SqliteConnection connection)
+    {
+        using var cmd=connection.CreateCommand();
+        cmd.CommandText="""
+            SELECT (SELECT COUNT(*) FROM pragma_table_info('derivation_assets'))=5
+                AND (SELECT COUNT(*) FROM pragma_table_info('derivation_assets') WHERE name IN
+                    ('id','image_id','identity_key','fingerprint','panorama_result'))=5
+                AND (SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name IN
+                    ('derivation_portable_identity_insert','derivation_portable_identity_update','derivation_image_insert','derivation_image_hash'))=4
+                AND (SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name IN
+                    ('idx_derivation_fingerprint','idx_images_derivation_fingerprint','idx_media_derivation_output'))=3
+                AND EXISTS(SELECT 1 FROM sqlite_master WHERE type='view' AND name='image_derivation_status'
+                    AND instr(sql,'a.raw_developed')=0 AND instr(sql,'r.kind=1')>0);
+            """;
+        return Convert.ToInt32(cmd.ExecuteScalar())!=0;
     }
 
     // Before opening the scan's write transaction, identify only an otherwise
@@ -152,10 +214,19 @@ public sealed class MediaDerivationRepository(LocalDatabase database)
         long? Attach(long id,string key)
         {
             var named=Named(key);var bound=Bound(id);
+            if(named is long occupied && Scalar("SELECT image_id FROM derivation_assets WHERE id=$id;",("$id",occupied)) is long other && other!=id)
+                return null; // copied UUID: never steal or detach the currently bound identity
+            // A new UUID at the same catalog path is a different file
+            // identity. Never transfer the former UUID's relationships.
+            if(bound is long prior && bound!=named &&
+                Scalar("SELECT identity_key FROM derivation_assets WHERE id=$id;",("$id",prior)) is string oldKey &&
+                oldKey.StartsWith("pcasa:uuid:",StringComparison.Ordinal))
+            {
+                Execute("UPDATE derivation_assets SET image_id=NULL WHERE id=$id;",("$id",prior));
+                bound=null;
+            }
             if(named is long n)
             {
-                var current=Scalar("SELECT image_id FROM derivation_assets WHERE id=$id;",("$id",n));
-                if(current is long other && other!=id)return null; // copied UUID: never steal
                 if(bound is long b && b!=n)
                 {
                     Execute("""
@@ -165,9 +236,7 @@ public sealed class MediaDerivationRepository(LocalDatabase database)
                         INSERT OR IGNORE INTO media_derivations(source_asset_id,output_asset_id,kind)
                         SELECT source_asset_id,$b,kind FROM media_derivations
                         WHERE output_asset_id=$n AND source_asset_id<>$b;
-                        UPDATE derivation_assets SET raw_developed=MAX(raw_developed,(SELECT raw_developed FROM derivation_assets WHERE id=$n)),
-                            panorama_used=MAX(panorama_used,(SELECT panorama_used FROM derivation_assets WHERE id=$n)),
-                            panorama_result=MAX(panorama_result,(SELECT panorama_result FROM derivation_assets WHERE id=$n))
+                        UPDATE derivation_assets SET panorama_result=MAX(panorama_result,(SELECT panorama_result FROM derivation_assets WHERE id=$n))
                         WHERE id=$b;
                         DELETE FROM derivation_assets WHERE id=$n;
                         """,("$n",n),("$b",b));
@@ -185,7 +254,10 @@ public sealed class MediaDerivationRepository(LocalDatabase database)
         }
         var output=Attach(imageId,identity);
         if(output is null)return;
-        foreach(var (key,panorama) in PortableMediaRelations.Sources(values).Distinct())
+        // The output's verified XMP is authoritative for its inbound edges.
+        Execute("DELETE FROM media_derivations WHERE output_asset_id=$id;",("$id",output));
+        var sources=PortableMediaRelations.Sources(values).Distinct().ToArray();
+        foreach(var (key,panorama) in sources)
         {
             if(key==identity)continue;
             long? source=Named(key);
@@ -207,123 +279,17 @@ public sealed class MediaDerivationRepository(LocalDatabase database)
             Execute("""
                 INSERT OR IGNORE INTO media_derivations(source_asset_id,output_asset_id,kind)
                 VALUES($source,$output,$kind);
-                UPDATE derivation_assets SET raw_developed=MAX(raw_developed,1-$pan),
-                    panorama_used=MAX(panorama_used,$pan) WHERE id=$source;
-                """,("$source",source),("$output",output),("$kind",panorama?2:1),("$pan",panorama?1:0));
+                """,("$source",source),("$output",output),("$kind",panorama?2:1));
         }
-        if(values.Contains(PortableMediaRelations.Panorama,StringComparer.Ordinal)||
-            PortableMediaRelations.Sources(values).Any(x=>x.Panorama))
-            Execute("UPDATE derivation_assets SET panorama_result=1 WHERE id=$id;",("$id",output));
+        Execute("UPDATE derivation_assets SET panorama_result=$pan WHERE id=$id;",
+            ("$id",output),("$pan",values.Contains(PortableMediaRelations.Panorama,StringComparer.Ordinal)||sources.Any(x=>x.Panorama)?1:0));
     }
 
-    public void RecordPublication(string publicationKey, IReadOnlyList<long> sourceIds,
-        IReadOnlyList<string?> sourceHashes, long? outputId, string outputHash,
-        MediaDerivationKind kind, CancellationToken token=default)
-    {
-        using var gate=database.EnterCatalogWrite(manual:true,token:token);
-        using var connection=database.OpenConnection();
-        using var tx=connection.BeginTransaction();
-        using var cmd=connection.CreateCommand();
-        cmd.Transaction=tx;
-        object? Scalar(string sql, params (string Name,object? Value)[] values)
-        {
-            cmd.Parameters.Clear(); cmd.CommandText=sql;
-            foreach(var (name,value) in values)cmd.Parameters.AddWithValue(name,value??DBNull.Value);
-            return cmd.ExecuteScalar();
-        }
-        void Execute(string sql, params (string Name,object? Value)[] values)
-        {
-            cmd.Parameters.Clear(); cmd.CommandText=sql;
-            foreach(var (name,value) in values)cmd.Parameters.AddWithValue(name,value??DBNull.Value);
-            cmd.ExecuteNonQuery();
-        }
-        long Asset(long? imageId,string key,byte[]? hash,bool recoverSource)
-        {
-            // Validate catalog existence; a source can disappear during the
-            // external session. A unique current match can restore its identity.
-            if(imageId is long id)
-            {
-                if(Scalar("SELECT id FROM derivation_assets WHERE image_id=$id;",("$id",id)) is long existing)
-                    return existing;
-                var stored=Scalar("SELECT content_sha256 FROM images WHERE id=$id;",("$id",id));
-                if(stored is null)imageId=null;
-                else if(stored is byte[] valid && valid.Length==32)hash=valid;
-            }
-            if(Scalar("SELECT id FROM derivation_assets WHERE identity_key=$key;",("$key",key)) is long prior)
-                return prior;
-            if(recoverSource && imageId is null && hash is {Length:32})
-            {
-                if(Scalar("SELECT id FROM derivation_assets WHERE fingerprint=$hash AND (SELECT COUNT(*) FROM derivation_assets WHERE fingerprint=$hash)=1 AND (SELECT COUNT(*) FROM images WHERE content_sha256=$hash)<=1;",
-                    ("$hash",hash)) is long known)
-                    return known;
-                if(Scalar("SELECT id FROM images WHERE content_sha256=$hash AND (SELECT COUNT(*) FROM images WHERE content_sha256=$hash)=1;",
-                    ("$hash",hash)) is long found)imageId=found;
-                if(imageId is long matched && Scalar("SELECT id FROM derivation_assets WHERE image_id=$id;",("$id",matched)) is long bound)
-                    return bound;
-            }
-            return Convert.ToInt64(Scalar("""
-                INSERT INTO derivation_assets(image_id,identity_key,fingerprint)
-                VALUES($id,$key,$hash) RETURNING id;
-                """,("$id",imageId),("$key",key),("$hash",hash)));
-        }
-        token.ThrowIfCancellationRequested();
-        var output=Asset(outputId,"output:"+publicationKey,Convert.FromHexString(outputHash),false);
-        var affectedAssets=new HashSet<long>{output};
-        if(!string.Equals(Scalar("SELECT publication_key FROM derivation_assets WHERE id=$id;",("$id",output)) as string,
-            publicationKey,StringComparison.Ordinal))
-        {
-            // Replacing a result changes its inbound relationships but not
-            // the historical development/use status of the previous sources.
-            Execute("DELETE FROM media_derivations WHERE output_asset_id=$id;",("$id",output));
-            Execute("""
-                UPDATE derivation_assets SET publication_key=$key,fingerprint=$hash,
-                    panorama_result=$pan WHERE id=$id;
-                """,("$key",publicationKey),("$hash",Convert.FromHexString(outputHash)),
-                ("$pan",kind==MediaDerivationKind.Panorama?1:0),("$id",output));
-        }
-        for(var i=0;i<sourceIds.Count;i++)
-        {
-            token.ThrowIfCancellationRequested();
-            var hash=i<sourceHashes.Count && sourceHashes[i] is {Length:64} value
-                ? Convert.FromHexString(value) : null;
-            var source=Asset(sourceIds[i],"source:"+sourceIds[i],hash,true);
-            if(source==output)continue;
-            affectedAssets.Add(source);
-            Execute("""
-                INSERT INTO media_derivations(source_asset_id,output_asset_id,kind)
-                VALUES($source,$output,$kind) ON CONFLICT DO NOTHING;
-                """,("$source",source),("$output",output),("$kind",(int)kind));
-            Execute("""
-                UPDATE derivation_assets SET
-                    raw_developed=CASE WHEN $kind=1 THEN 1 ELSE raw_developed END,
-                    panorama_used=CASE WHEN $kind=2 THEN 1 ELSE panorama_used END
-                WHERE id=$source;
-                """,("$source",source),("$kind",(int)kind));
-        }
-        token.ThrowIfCancellationRequested();
-        cmd.Parameters.Clear();
-        cmd.CommandText="""
-            SELECT DISTINCT i.photo_folder_id FROM derivation_assets a
-            JOIN images i ON i.id=a.image_id
-            WHERE a.id IN (SELECT value FROM json_each($assets)) AND i.photo_folder_id IS NOT NULL;
-            """;
-        cmd.Parameters.AddWithValue("$assets",System.Text.Json.JsonSerializer.Serialize(affectedAssets));
-        var changedFolders=new List<long>();
-        using(var rows=cmd.ExecuteReader())
-            while(rows.Read())changedFolders.Add(rows.GetInt64(0));
-        tx.Commit();
-        gate.Dispose();
-        CatalogChanges.PublishPhotoFoldersChanged(changedFolders);
-    }
+    public sealed record FolderLinkPlan(int Unmatched,int Ambiguous,IReadOnlyList<(long Source,long Output)> Pairs);
 
-    public sealed record FolderLinkResult(int Added, int Existing, int Unmatched, int Ambiguous)
-    {
-        public IReadOnlyList<(long Source,long Output)> Pairs { get; init; }=[];
-    }
-
-    // Explicit, additive catalog-only import. The caller supplies the same
-    // RAW/output format policy as regular external developments.
-    public FolderLinkResult LinkDevelopedFolders(string rawFolder, string outputFolder,
+    // Names are candidates, never proof of a link. The caller must persist
+    // and verify XMP on each output before its catalog relation is published.
+    public FolderLinkPlan PlanDevelopedFolders(string rawFolder, string outputFolder,
         Func<string,bool> isRaw, Func<string,bool> isOutput,
         Action<int,int>? progress = null, CancellationToken token = default)
     {
@@ -360,28 +326,9 @@ public sealed class MediaDerivationRepository(LocalDatabase database)
         using(var rows=cmd.ExecuteReader())while(rows.Read())markedFolders.Add(rows.GetInt64(0));
         var outputs=Read(outputFolder).Where(x=>isOutput(x.Name)).ToArray();
         var sources=originals.ToLookup(x=>Path.GetFileNameWithoutExtension(x.Name),StringComparer.OrdinalIgnoreCase);
-        var added=0;var existing=0;var unmatched=0;var ambiguous=0;var count=0;
-        var affected=new HashSet<long>();
+        var unmatched=0;var ambiguous=0;var count=0;
         var pairs=new List<(long Source,long Output)>();
         progress?.Invoke(0,outputs.Length);
-        long Asset(long image)
-        {
-            cmd.Parameters.Clear();
-            cmd.Parameters.AddWithValue("$image",image);
-            cmd.Parameters.AddWithValue("$key","manual:"+Guid.NewGuid().ToString("N"));
-            cmd.CommandText="""
-                INSERT INTO derivation_assets(image_id,identity_key,fingerprint)
-                SELECT id,$key,content_sha256 FROM images WHERE id=$image
-                ON CONFLICT(image_id) DO NOTHING;
-                """;
-            cmd.ExecuteNonQuery();
-            // The partner may be restored separately into another ID domain.
-            // Promote only the legacy catalog-local key, never publication keys.
-            cmd.CommandText="UPDATE derivation_assets SET identity_key=$key WHERE image_id=$image AND (identity_key IS NULL OR identity_key LIKE 'source:%');";
-            cmd.ExecuteNonQuery();
-            cmd.CommandText="SELECT id FROM derivation_assets WHERE image_id=$image;";
-            return Convert.ToInt64(cmd.ExecuteScalar());
-        }
         foreach(var output in outputs)
         {
             token.ThrowIfCancellationRequested();
@@ -409,26 +356,15 @@ public sealed class MediaDerivationRepository(LocalDatabase database)
                 {
                     ambiguous++;progress?.Invoke(++count,outputs.Length);continue;
                 }
-                var a=Asset(source.Id);var b=Asset(output.Id);
-                cmd.Parameters.Clear();
-                cmd.Parameters.AddWithValue("$a",a);cmd.Parameters.AddWithValue("$b",b);
-                cmd.CommandText="""
-                    INSERT INTO media_derivations(source_asset_id,output_asset_id,kind)
-                    VALUES($a,$b,1) ON CONFLICT DO NOTHING;
-                    """;
-                if(cmd.ExecuteNonQuery()==1)added++;else existing++;
-                cmd.CommandText="UPDATE derivation_assets SET raw_developed=1 WHERE id=$a;";
-                cmd.ExecuteNonQuery();
-                affected.Add(source.Id);affected.Add(output.Id);pairs.Add((source.Id,output.Id));
+                pairs.Add((source.Id,output.Id));
             }
             progress?.Invoke(++count,outputs.Length);
         }
         token.ThrowIfCancellationRequested();
-        var changed=CatalogChanges.AffectedPhotoFolders(connection,tx,affected).Concat(markedFolders).Distinct().ToArray();
         tx.Commit();
         gate.Dispose();
-        CatalogChanges.PublishPhotoFoldersChanged(changed);
-        return new(added,existing,unmatched,ambiguous){Pairs=pairs};
+        CatalogChanges.PublishPhotoFoldersChanged(markedFolders);
+        return new(unmatched,ambiguous,pairs);
     }
 
     public IReadOnlyList<RelatedMedia> Related(long imageId)

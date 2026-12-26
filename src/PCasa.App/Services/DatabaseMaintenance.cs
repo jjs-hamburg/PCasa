@@ -850,14 +850,7 @@ public sealed class DatabaseMaintenance
             var peopleOffset=Offset("face_people");
             var faces=Offset("face_observations");
             var assets=Offset("derivation_assets",false);
-            // Retain exact destination endpoint identity before replacing any roots.
-            Run("""
-                CREATE TEMP TABLE restore_previous_assets AS
-                SELECT a.id,i.canonical_path,i.content_sha256 AS fingerprint
-                FROM main.derivation_assets a JOIN main.images i ON i.id=a.image_id;
-                CREATE UNIQUE INDEX temp.idx_restore_previous_path ON restore_previous_assets(canonical_path COLLATE NOCASE);
-                CREATE TEMP TABLE restore_excluded_paths(id INTEGER PRIMARY KEY,path TEXT NOT NULL);
-                """);
+            Run("CREATE TEMP TABLE restore_excluded_paths(id INTEGER PRIMARY KEY,path TEXT NOT NULL);");
             using(var excluded=db.CreateCommand())
             {
                 excluded.Transaction=tx;
@@ -984,10 +977,9 @@ public sealed class DatabaseMaintenance
             Import("face_external_links",new(){{"person_id",personMap}},
                 $"WHERE {personMap} IS NOT NULL AND NOT EXISTS(SELECT 1 FROM main.face_external_links p WHERE p.person_id={personMap} AND p.provider=s.provider AND p.source_key=s.source_key AND p.external_id=s.external_id)");
 
-            // The archive can have a different image-ID domain. Bind by the
-            // restored path or a globally unique publication/manual key, never
-            // by another catalog's numeric source key. Excluded endpoints may
-            // bind to an existing verified file without importing its metadata.
+            // Both staged catalogs have the current portable-only schema.
+            // A portable identity, never an old numeric publication ID or a
+            // path alone, identifies the same endpoint across catalog domains.
             Run($"""
                 CREATE TEMP TABLE restore_assets(old_id INTEGER PRIMARY KEY,new_id INTEGER NOT NULL UNIQUE,bind_id INTEGER);
                 WITH RECURSIVE connected(id) AS (
@@ -996,60 +988,55 @@ public sealed class DatabaseMaintenance
                     SELECT CASE WHEN d.source_asset_id=c.id THEN d.output_asset_id ELSE d.source_asset_id END
                     FROM donor.media_derivations d JOIN connected c ON d.source_asset_id=c.id OR d.output_asset_id=c.id
                 ), candidates AS (
-                    SELECT s.id,s.identity_key,s.fingerprint,
+                    SELECT s.id,s.identity_key,
                         CASE WHEN s.image_id IS NOT NULL THEN s.image_id+{images}
                              ELSE existing.id END AS bind_id,
-                        CASE WHEN s.image_id IS NOT NULL THEN prior.id END AS prior_id
+                        a.id AS previous_id,a.image_id AS previous_image
                     FROM donor.derivation_assets s JOIN connected c ON c.id=s.id
-                    LEFT JOIN donor.images incoming ON incoming.id=s.image_id
-                    LEFT JOIN restore_previous_assets prior
-                        ON prior.canonical_path=incoming.canonical_path COLLATE NOCASE
-                        AND (prior.fingerprint IS NULL OR s.fingerprint IS NULL OR prior.fingerprint=s.fingerprint)
+                    LEFT JOIN main.derivation_assets a ON a.identity_key=s.identity_key
                     LEFT JOIN restore_excluded_paths excluded ON excluded.id=s.id
                     LEFT JOIN main.images existing
                         ON existing.canonical_path=excluded.path COLLATE NOCASE
-                        AND ((length(s.fingerprint)=32 AND s.fingerprint=existing.content_sha256)
-                            OR (substr(excluded.path,1,2)=char(92,92)
-                                AND (s.fingerprint IS NULL OR existing.content_sha256 IS NULL)))
+                        AND length(s.fingerprint)=32 AND s.fingerprint=existing.content_sha256
                 )
                 INSERT INTO restore_assets
-                SELECT c.id,COALESCE(
-                    (SELECT a.id FROM main.derivation_assets a WHERE a.image_id=c.bind_id),
-                    c.prior_id,
-                    (SELECT a.id FROM main.derivation_assets a WHERE a.identity_key=c.identity_key
-                        AND (c.identity_key LIKE 'manual:%' OR c.identity_key LIKE 'output:%')
-                        AND (c.bind_id IS NULL OR a.image_id IS NULL OR a.image_id=c.bind_id)),
-                    c.id+{assets}),c.bind_id
-                FROM candidates c;
+                SELECT c.id,COALESCE(c.previous_id,c.id+{assets}),c.bind_id
+                FROM candidates c
+                WHERE (c.bind_id IS NULL OR c.previous_image IS NULL OR c.previous_image=c.bind_id)
+                  AND (c.bind_id IS NULL OR NOT EXISTS(
+                      SELECT 1 FROM main.derivation_assets a WHERE a.image_id=c.bind_id
+                      AND a.identity_key<>c.identity_key));
                 """);
             var assetMap="(SELECT new_id FROM restore_assets WHERE old_id=s.id)";
             var bindMap="(SELECT bind_id FROM restore_assets WHERE old_id=s.id)";
-            // A stable detached endpoint can be reattached in a later,
-            // separate restore of the second drive, even while offline.
             Run("""
                 UPDATE main.derivation_assets SET image_id=(
                     SELECT m.bind_id FROM restore_assets m WHERE m.new_id=derivation_assets.id)
                 WHERE image_id IS NULL AND id IN (
                     SELECT new_id FROM restore_assets WHERE bind_id IS NOT NULL);
                 """);
-            var derivations=new Dictionary<string,string>{
-                ["image_id"]=bindMap,["id"]=assetMap,
-                ["identity_key"]="CASE WHEN EXISTS(SELECT 1 FROM main.derivation_assets a WHERE a.identity_key=s.identity_key) THEN 'manual:'||lower(hex(randomblob(16))) ELSE s.identity_key END"
-            };
+            // Refresh derived fingerprint only for the endpoint actually
+            // restored; an excluded root's local record is not rewritten.
+            var derivations=new Dictionary<string,string>{{"image_id",bindMap},{"id",assetMap}};
             Import("derivation_assets",derivations,$"WHERE {assetMap} IS NOT NULL AND NOT EXISTS(SELECT 1 FROM main.derivation_assets a WHERE a.id={assetMap})");
-            // Merge only the derivation status of mapped endpoints; no local
-            // tags, images, people or original files are changed.
             Run("""
                 UPDATE main.derivation_assets SET
-                    raw_developed=max(raw_developed,COALESCE((SELECT s.raw_developed FROM donor.derivation_assets s JOIN restore_assets m ON m.old_id=s.id WHERE m.new_id=derivation_assets.id),0)),
-                    panorama_used=max(panorama_used,COALESCE((SELECT s.panorama_used FROM donor.derivation_assets s JOIN restore_assets m ON m.old_id=s.id WHERE m.new_id=derivation_assets.id),0)),
-                    panorama_result=max(panorama_result,COALESCE((SELECT s.panorama_result FROM donor.derivation_assets s JOIN restore_assets m ON m.old_id=s.id WHERE m.new_id=derivation_assets.id),0))
+                    panorama_result=COALESCE((SELECT s.panorama_result FROM donor.derivation_assets s JOIN restore_assets m ON m.old_id=s.id WHERE m.new_id=derivation_assets.id AND s.image_id IS NOT NULL),panorama_result),
+                    fingerprint=COALESCE((SELECT i.content_sha256 FROM main.images i WHERE i.id=derivation_assets.image_id),fingerprint)
                 WHERE id IN (SELECT new_id FROM restore_assets);
+                """);
+            // Selected results bring their authoritative cached relationships.
+            // Detached donor results must not overwrite those of a live,
+            // unselected result already present at the destination.
+            Run("""
+                DELETE FROM main.media_derivations WHERE output_asset_id IN (
+                    SELECT m.new_id FROM restore_assets m JOIN donor.derivation_assets a ON a.id=m.old_id
+                    WHERE a.image_id IS NOT NULL);
                 """);
             var sourceAsset="(SELECT new_id FROM restore_assets WHERE old_id=s.source_asset_id)";
             var outputAsset="(SELECT new_id FROM restore_assets WHERE old_id=s.output_asset_id)";
             Import("media_derivations",new(){{"source_asset_id",sourceAsset},{"output_asset_id",outputAsset}},
-                 $"WHERE {sourceAsset} IS NOT NULL AND {outputAsset} IS NOT NULL AND NOT EXISTS(SELECT 1 FROM main.media_derivations d WHERE d.source_asset_id={sourceAsset} AND d.output_asset_id={outputAsset} AND d.kind=s.kind)");
+                 $"WHERE {sourceAsset} IS NOT NULL AND {outputAsset} IS NOT NULL AND (EXISTS(SELECT 1 FROM donor.derivation_assets a WHERE a.id=s.output_asset_id AND a.image_id IS NOT NULL) OR EXISTS(SELECT 1 FROM main.derivation_assets a WHERE a.id={outputAsset} AND a.image_id IS NULL)) AND NOT EXISTS(SELECT 1 FROM main.media_derivations d WHERE d.source_asset_id={sourceAsset} AND d.output_asset_id={outputAsset} AND d.kind=s.kind)");
             // Imported roots have their own fresh scan generation. Other
             // scheduler and scan state remains exactly as in the target.
             Run("""

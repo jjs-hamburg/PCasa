@@ -639,24 +639,14 @@ public partial class MainWindow
                         _folderRepository.GetExcludedPaths(owner.Id), _folderRepository.GetIncludedPaths(owner.Id));
                 long? resultId=indexResult?IndexAcceptedExternalResult(item.Target,token):null;
                 var indexMs=clock.ElapsedMilliseconds-indexStart;
-                var relationStart=clock.ElapsedMilliseconds;
-                // Only an accepted non-RAW publication creates provenance.
-                // Multiple panoramas have no proven source groups.
-                if(isDerivation)
-                    new MediaDerivationRepository(_database).RecordPublication(key+":"+i,derivationSources,derivationHashes,
-                        resultId,item.Hash,
-                        session.IsPanorama?MediaDerivationKind.Panorama:MediaDerivationKind.Raw,token);
-                var relationMs=clock.ElapsedMilliseconds-relationStart;
                 var confirmed = new FileInfo(item.Target);
                 ownWrite.Confirm(confirmed.Length, confirmed.LastWriteTimeUtc.Ticks);
                 // Same foreground commit publication as manual file moves.
                 // Includes the new provenance flags, without a folder scan.
                 if(resultId is long publishedId)
                     PublishCommittedGalleryImage(_activeBrowseTier,publishedId,null,derivationSourceIds:derivationSources);
-                else if(derivationSources.Length>0)
-                    PublishCommittedGalleryImage(_activeBrowseTier,derivationSources[0],null,derivationSourceIds:derivationSources);
                 PCasaDiagnostics.WriteMessage("ExternalBatch.FileTiming",
-                    $"Session={session.Id}; File={i+1}/{request.Outputs.Length}; ClaimMs={claimMs}; MetadataMs={metadataMs}; HashMs={hashMs}; PublishMs={publishMs}; IndexMs={indexMs}; RelationsMs={relationMs}; TotalMs={clock.ElapsedMilliseconds}; Target={item.Target}");
+                    $"Session={session.Id}; File={i+1}/{request.Outputs.Length}; ClaimMs={claimMs}; MetadataMs={metadataMs}; HashMs={hashMs}; PublishMs={publishMs}; IndexMs={indexMs}; TotalMs={clock.ElapsedMilliseconds}; Target={item.Target}");
                 _scheduler.ReportProgress(key, UiLanguage.T("Externe Bearbeitung"), i + 1,
                     request.Outputs.Length, item.Target);
                 return Task.CompletedTask;

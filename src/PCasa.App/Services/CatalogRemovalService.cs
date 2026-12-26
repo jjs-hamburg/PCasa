@@ -72,7 +72,7 @@ public sealed class CatalogRemovalService
     // for a JPEG forces unrelated thumbnail-pack compaction in the foreground.
     // The deleted source path must match the image id, guarding against a
     // stale context-menu selection after background rescans.
-    public bool DetachImage(long imageId, string expectedPath, bool forgetDerivation = false)
+    public bool DetachImage(long imageId, string expectedPath)
     {
         long? changedFolder;
         lock (CacheLock)
@@ -88,18 +88,6 @@ public sealed class CatalogRemovalService
                 lookup.Parameters.AddWithValue("$id",imageId);
                 lookup.Parameters.AddWithValue("$path",expectedPath);
                 changedFolder=lookup.ExecuteScalar() is long folderId?folderId:null;
-            }
-            if (forgetDerivation)
-            {
-                using var forget = db.CreateCommand();
-                forget.Transaction = transaction;
-                forget.CommandText = """
-                    DELETE FROM derivation_assets WHERE (identity_key IS NULL OR identity_key NOT LIKE 'pcasa:%') AND image_id IN
-                    (SELECT id FROM images WHERE id=$id AND local_path=$path COLLATE NOCASE);
-                    """;
-                forget.Parameters.AddWithValue("$id", imageId);
-                forget.Parameters.AddWithValue("$path", expectedPath);
-                forget.ExecuteNonQuery();
             }
             using (var image = db.CreateCommand())
             {
@@ -623,14 +611,6 @@ public sealed class CatalogRemovalService
                             cancellationToken.ThrowIfCancellationRequested();
                             changedFolders.Add(rows.GetInt64(0));
                         }
-                    }
-                    if (physicalDeletion && moveOperationId is null && !legacyDeletionOnly)
-                    {
-                        using var forget = connection.CreateCommand();
-                        forget.Transaction = transaction;
-                        forget.CommandText = $"DELETE FROM derivation_assets WHERE (identity_key IS NULL OR identity_key NOT LIKE 'pcasa:%') AND image_id IN (SELECT id FROM images WHERE {predicate});";
-                        Bind(forget, folderId, path, prefix);
-                        forget.ExecuteNonQuery();
                     }
                     using (var delete = connection.CreateCommand())
                     {
