@@ -1659,6 +1659,8 @@
   "Widersprüchliche Bildableitungen im Zielkatalog und in der Sicherung.": "Conflicting media derivation identities in destination and backup.",
   "Wiederhergestellter Katalog enthält ungültige Verknüpfungen.": "Restored catalog contains invalid foreign keys.",
   "Bildentwicklungen verknüpfen …": "Link image developments …",
+  "Zielverzeichnis im Ordnerbaum auswählen.": "Select the destination folder in the folder tree.",
+  "{0:N0} Bildpaare geprüft · {1:N0} ohne Original, {2:N0} mehrdeutig.": "{0:N0} image pairs checked · {1:N0} without an original, {2:N0} ambiguous.",
   "Originalverzeichnis (RAW/JPG)": "Original directory (RAW/JPG)",
   "Verzeichnis der entwickelten Bilder": "Developed images directory",
   "Verknüpfen": "Link",
