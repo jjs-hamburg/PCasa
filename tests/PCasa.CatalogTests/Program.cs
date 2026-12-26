@@ -106,6 +106,7 @@ internal static class Program
         Run("Development pair selection is exact and external copies never block the original", DevelopmentLinkAndExternalEditBoundaries, failures);
         Run("Accepted single external result survives opening another interactive session", IndependentExternalClaim, failures);
         Run("PNG browse tiers retain alpha across legacy cache migration", PngAlphaBrowseCache, failures);
+        Run("Committed gallery deltas preserve unrelated rows and place verified copies beside originals", CommittedGalleryDelta, failures);
         Run("PNG shadow eligibility and batch extension renaming preserve file semantics", Alpha246PreviewAndNames, failures);
         Run("Paused folder move cancellation releases only its own receipts and preserves files", CancelFolderMoveRegression, failures);
         Run("Live native and WPF previews do not lock mutable originals", OriginalPreviewReleasesFile, failures);
@@ -782,6 +783,34 @@ internal static class Program
                 throw new Exception("Canceled move lost data or retired the wrong receipt.");
         }
         Check().GetAwaiter().GetResult();
+    }
+
+    private static void CommittedGalleryDelta()
+    {
+        BrowseThumbnailIndexEntry Row(long id,long folder,string name,long size)
+            => new(id,folder,96,"test.pack",0,100,96,96,name,FileSize:size);
+        var original=Row(1,30,"Original.jpg",100);
+        var unrelated=Row(2,30,"Other.jpg",200);
+        var removed=Row(5,30,"Gone.jpg",300);
+        var otherFolder=Row(3,40,"Another.jpg",1);
+        var copy=Row(4,30,"Original-Kopie.jpg",900);
+        var folders=new Dictionary<long,int>{{30,0},{40,1}};
+        var sort=new GallerySortOptions(GallerySortField.Size,false);
+        var baseline=new[]{original,unrelated,removed,otherFolder};
+        var replacement=unrelated with {HasGps=true};
+        var changed=new HashSet<long>{2,4,5};
+        var merged=GalleryFolderOrdering.MergeCommitted(baseline,changed,new[]{copy,replacement},folders,sort);
+        if(!merged.SequenceEqual(new[]{original,replacement,copy,otherFolder}))
+            throw new Exception("Targeted mutation lost an unrelated row, a new copy, or a deletion.");
+        var mappings=new Dictionary<long,long>{{4,1},{3,1}};
+        var display=GalleryFolderOrdering.PlaceCopiesBesideSources(merged,mappings);
+        if(!display.SequenceEqual(new[]{original,copy,replacement,otherFolder}))
+            throw new Exception("A new copy was not beside the original or crossed a folder boundary.");
+        var filtered=merged.Where(x=>x.ImageId!=1).ToArray();
+        if(!GalleryFolderOrdering.PlaceCopiesBesideSources(filtered,mappings).SequenceEqual(filtered))
+            throw new Exception("Copy adjacency overrode the active filter.");
+        if(!merged.SequenceEqual(new[]{original,replacement,copy,otherFolder}))
+            throw new Exception("Display adjacency mutated canonical ordering.");
     }
 
     private static void PngAlphaBrowseCache()
@@ -5745,6 +5774,9 @@ internal static class Program
             string.IsNullOrWhiteSpace(gallery[0].LegacyThumbnailPath))
             throw new Exception(
                 "A committed image vanished from the gallery while its packed thumbnail was missing.");
+        var targeted=cache.GetPresentationEntries(tier,new[]{gallery[0].ImageId},orderByPath:false);
+        if(!targeted.SequenceEqual(gallery))
+            throw new Exception("Targeted publication hid a committed image with a missing packed tier.");
         if (File.Exists(gallery[0].LegacyThumbnailPath))
         {
             using var reader = new PackedThumbnailReader();
