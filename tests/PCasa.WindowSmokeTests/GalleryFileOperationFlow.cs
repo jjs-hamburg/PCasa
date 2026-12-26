@@ -1417,7 +1417,7 @@ internal static class GalleryFileOperationFlow
                 try
                 {
                     save=(Task<bool>)mainType.GetMethod("CompleteExternalReviewAsync",privateInstance)!
-                        .Invoke(window,new object[]{ExternalEditDecision.SaveCopy,false,false})!;
+                        .Invoke(window,new object[]{ExternalEditDecision.SaveCopy,false})!;
                     Until(window,()=>unexpectedDialog is not null||save.IsCompleted||
                         enteredExternal.IsSet&&(bool)reviewType.GetProperty("SaveAccepted")!.GetValue(review)!,
                         "External save did not reach its durable acceptance boundary.");
