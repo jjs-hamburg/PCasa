@@ -2343,7 +2343,9 @@ internal static class Program
                 duplicateOptions is not { StaysOpenOnClick: true, IsCheckable: false } ||
                 duplicatePanel is null ||
                 duplicatePanel.Children.OfType<CheckBox>().Count()!=3 ||
-                duplicatePanel.Children.OfType<RadioButton>().Count()!=4 ||
+                !duplicatePanel.Children.OfType<RadioButton>().Select(r=>r.Name).SequenceEqual(
+                    new[]{"DuplicateCatalogChoice","DuplicateRootChoice","DuplicateTreeChoice",
+                        "DuplicateFolderChoice","DuplicateCompareChoice"}) ||
                 duplicatePanel.Children.OfType<RadioButton>().Any(r=>r.GroupName!="DuplicateScope") ||
                 duplicatePanel.Children.OfType<Button>().Count()!=1 ||
                 filterItems.Any(item => !ReferenceEquals(item, duplicatesMenu) && (!item.IsCheckable || item.HasItems)) ||
@@ -2366,6 +2368,13 @@ internal static class Program
             choiceClick.Invoke(window,new object[]{catalogChoice,new RoutedEventArgs()});
             if(!nameChoice.IsEnabled||nameChoice.IsChecked==true)
                 throw new Exception("Catalog scope failed to re-enable filename choice without silently selecting it.");
+            var compareChoice=duplicatePanel.Children.OfType<RadioButton>().Single(x=>x.Name=="DuplicateCompareChoice");
+            compareChoice.IsChecked=true;
+            nameChoice.IsChecked=true;
+            choiceClick.Invoke(window,new object[]{compareChoice,new RoutedEventArgs()});
+            if(catalogChoice.IsChecked==true||!nameChoice.IsEnabled||!duplicateSearch.IsEnabled)
+                throw new Exception("Cross-directory scope must allow filename comparison independently of catalog scope.");
+            compareChoice.IsChecked=false;catalogChoice.IsChecked=true;nameChoice.IsChecked=false;
             fileChoice.IsChecked=true;
             choiceClick.Invoke(window,new object[]{fileChoice,new RoutedEventArgs()});
             var checkShape=new CheckBox { Style=(Style)Application.Current.FindResource(typeof(CheckBox)) };
