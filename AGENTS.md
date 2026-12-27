@@ -10,6 +10,8 @@ For every change to a table, column, index, trigger or other persistent schema o
 4. Verify repeat initialization is safe and existing data and queued requests survive. Do not solve migration faults by deleting or rebuilding the catalog.
 5. Review the migration, fast-path guard, upgrade test and release identity together before publishing. A fresh-catalog test alone is insufficient.
 
+CI enforces this policy through `tools/test_catalog_schema_upgrade.py` in the mandatory portable-core workflow. It executes the actual previous tagged release and the candidate, compares persistent schema definitions and generations, and verifies migration, forged-marker recovery and preserved catalog data. Do not skip the gate or replace the released fixture with a fresh current catalog. Only `.github/workflows/release-windows.yml` may publish an installer, after every mandatory workflow succeeds at the exact candidate revision. A failing schema gate blocks publication.
+
 This rule is required after the recurring missing-table upgrade errors, including Alpha.146 (`face_analysis_request`).
 
 ## Mandatory typography and shadow rule

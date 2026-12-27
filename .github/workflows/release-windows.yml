@@ -123,6 +123,7 @@ jobs:
           # this installer. Building an artifact is not permission to publish.
           $required = @(
             'catalog-regressions',
+            # Includes the fail-closed previous-release catalog schema upgrade gate.
             'portable-core (ubuntu-latest)',
             # TEMPORARY: restore this check together with macos-latest in portable-core.yml.
             # 'portable-core (macos-latest)',
