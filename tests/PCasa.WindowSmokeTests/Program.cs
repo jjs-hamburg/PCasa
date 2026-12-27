@@ -2495,7 +2495,11 @@ internal static class Program
                 window.FindName("GallerySortDirectionIcon") is not null)
                 throw new Exception("Direction arrow must be in its own toggle, not the sort field.");
 
-            if (menu.Parent is not Border menuBorder ||
+            if (menu.Parent is not DockPanel menuDock ||
+                menuDock.Parent is not Border menuBorder ||
+                window.FindName("SearchSyntaxTools") is not StackPanel syntaxTools ||
+                !ReferenceEquals(syntaxTools.Parent, menuDock) ||
+                DockPanel.GetDock(syntaxTools) != Dock.Right ||
                 menuBorder.Parent is not Grid twoRowHeader ||
                 Grid.GetRow(twoRowHeader) != 0 ||
                 Grid.GetRow(menuBorder) != 0)
