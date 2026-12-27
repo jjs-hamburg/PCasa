@@ -437,12 +437,25 @@ internal static class DurablePauseFlow
             });
             return package;
         }
+        // Restore a previously confirmed durable deletion at background
+        // priority, preserving this fixture's higher-priority preemption.
+        // Fresh deletions require the separate interactive approval path.
+        journal.Put(key, "gallery-delete-v1", "{}", SchedulerPriority.Background,
+            SchedulerWorkKind.Catalog);
         await using var scheduler = new PCasaScheduler();
         scheduler.EnableDurablePackages(database);
         scheduler.RegisterDurablePackageType("gallery-delete-v1", Build);
-        var writing = scheduler.EnqueueDurableRecipeAsync(key,
-            "gallery-delete-v1", "{}", SchedulerPriority.Background,
-            SchedulerWorkKind.Catalog);
+        Task? restored = null;
+        var unresolved = scheduler.RecoverDurablePackages((identity, completion) =>
+        {
+            if (identity == key) restored = completion;
+        });
+        if (unresolved.Count != 0 || restored is null)
+        {
+            finishBoundary.TrySetResult();
+            throw new Exception("Confirmed durable delete fixture did not recover.");
+        }
+        var writing = restored;
         Task? higher = null;
         try
         {

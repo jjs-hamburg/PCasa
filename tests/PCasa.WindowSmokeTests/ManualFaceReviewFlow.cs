@@ -234,7 +234,7 @@ internal static class ManualFaceReviewFlow
                 object?[] parameters=method switch
                 {
                     "CopyGalleryFilesToClipboardAsync"=>new object?[]{false},
-                    "DeleteSelectedImagesAsync"=>new object?[]{new[]{42L},null},
+                    "DeleteSelectedImagesAsync"=>new object?[]{"FaceReviewProtectedFixture",new[]{42L},null},
                     "RenameImageAsync"=>new object?[]{42L},
                     "RenameImageWithNameAsync"=>new object?[]{42L,"renamed"},
                     _=>Array.Empty<object?>()
