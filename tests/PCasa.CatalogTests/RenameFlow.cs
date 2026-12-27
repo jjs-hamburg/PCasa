@@ -218,7 +218,7 @@ internal static class RenameFlow
 
             // A stale catalog row with the requested canonical name must
             // never be silently discarded during a non-overwriting rename.
-            var collision=Path.Combine(Path.GetDirectoryName(destination)!,"collision.jpg");
+            var collisionPath=Path.Combine(Path.GetDirectoryName(destination)!,"collision.jpg");
             long collisionId;
             using(var db=database.OpenConnection())
             using(var cmd=db.CreateCommand())
@@ -233,26 +233,26 @@ internal static class RenameFlow
                     SELECT id,'preserve-conflict',13579 FROM images WHERE local_path=$target;
                     SELECT id FROM images WHERE local_path=$target;
                     """;
-                cmd.Parameters.AddWithValue("$target",collision);
+                cmd.Parameters.AddWithValue("$target",collisionPath);
                 cmd.Parameters.AddWithValue("$id",id);
                 collisionId=Convert.ToInt64(cmd.ExecuteScalar());
             }
-            if(collisionId==id||!catalog.HasRelocationTargetConflict(id,collision,liveRoot))
+            if(collisionId==id||!catalog.HasRelocationTargetConflict(id,collisionPath,liveRoot))
                 throw new Exception("Rename conflict preflight did not protect the other catalog identity.");
             var conflictIntent="image:rename:"+Guid.NewGuid().ToString("N");
-            catalog.BeginRelocationIntent(conflictIntent,id,destination,collision,liveRoot.Id);
+            catalog.BeginRelocationIntent(conflictIntent,id,destination,collisionPath,liveRoot.Id);
             // Simulate a conflict encountered after the physical move; the
             // catalog must retain both identities and its durable receipt.
-            File.Move(destination,collision);
-            if(catalog.RelocateImage(id,destination,collision,liveRoot,
+            File.Move(destination,collisionPath);
+            if(catalog.RelocateImage(id,destination,collisionPath,liveRoot,
                    relocationIntentId:conflictIntent)||
-               catalog.RelocateImage(id,destination,collision,liveRoot,
+               catalog.RelocateImage(id,destination,collisionPath,liveRoot,
                    relocationIntentId:conflictIntent,replaceCatalogImageId:id))
                 throw new Exception("Unapproved relocation erased a conflicting image.");
             var recovery=catalog.RecoverRelocations(roots.GetAll(),onlyOperationId:conflictIntent);
             if(recovery.Unresolved!=1||recovery.Recovered!=0||
                !catalog.PendingRelocationIds().Contains(conflictIntent)||
-               !File.ReadAllBytes(collision).SequenceEqual(new byte[]{1,2,3,4}))
+               !File.ReadAllBytes(collisionPath).SequenceEqual(new byte[]{1,2,3,4}))
                 throw new Exception("Recovery did not preserve the conflict and physical original.");
             using(var db=database.OpenConnection())
             using(var check=db.CreateCommand())
@@ -269,14 +269,14 @@ internal static class RenameFlow
             }
             // Only an explicitly authorized replacement of the precise
             // target ID may resolve that collision. Restore the fixture path.
-            if(!catalog.RelocateImage(id,destination,collision,liveRoot,
+            if(!catalog.RelocateImage(id,destination,collisionPath,liveRoot,
                 relocationIntentId:conflictIntent,replaceCatalogImageId:collisionId))
                 throw new Exception("Explicit target-ID replacement failed.");
-            VerifySameImage(database,id,collision,thumbnail,pack);
+            VerifySameImage(database,id,collisionPath,thumbnail,pack);
             var restoreIntent=Guid.NewGuid().ToString("N");
-            catalog.BeginRelocationIntent(restoreIntent,id,collision,destination,liveRoot.Id);
-            File.Move(collision,destination);
-            if(!catalog.RelocateImage(id,collision,destination,liveRoot,relocationIntentId:restoreIntent))
+            catalog.BeginRelocationIntent(restoreIntent,id,collisionPath,destination,liveRoot.Id);
+            File.Move(collisionPath,destination);
+            if(!catalog.RelocateImage(id,collisionPath,destination,liveRoot,relocationIntentId:restoreIntent))
                 throw new Exception("Conflict fixture could not restore its original path.");
             VerifySameImage(database,id,destination,thumbnail,pack);
             Console.WriteLine("PASS: Rename conflicts preserve originals and catalog metadata, including recovery; only an explicitly approved target ID may be replaced.");
