@@ -440,11 +440,10 @@ internal static class Program
         Console.WriteLine("PASS: external program picker starts at its configured executable, existing parent or Program Files.");
     }
 
-    private static void VerifyDeletionApproval(Application app)
+    private static void VerifyDeletionApproval(Application app, MainWindow owner)
     {
         const System.Reflection.BindingFlags flags=System.Reflection.BindingFlags.NonPublic|
             System.Reflection.BindingFlags.Static|System.Reflection.BindingFlags.Instance;
-        var owner=app.Windows.OfType<MainWindow>().Single();
         var type=typeof(ConfirmedDeletion);
         var request=typeof(PcasaDialog).GetMethod("RequestDeletion",flags)!;
         var consume=type.GetMethod("Consume",flags)!;
@@ -463,7 +462,7 @@ internal static class Program
             Exception? failure=null;
             app.Dispatcher.BeginInvoke(DispatcherPriority.Background,new Action(()=>
             {
-                var dialog=app.Windows.OfType<Window>().Single(w=>w.Title==title);
+                var dialog=app.Windows.OfType<Window>().Single(w=>w.Title==title&&ReferenceEquals(w.Owner,owner)&&w.IsVisible);
                 try
                 {
                     var choices=Buttons(dialog).ToArray();
@@ -677,7 +676,7 @@ internal static class Program
             window = new PCasa.App.MainWindow();
             window.Show();
             VerifyDialogInteraction(app);
-            VerifyDeletionApproval(app);
+            VerifyDeletionApproval(app,window);
             TypographyContract.Check(window);
             // Only global export settings remain. The native Windows
             // share adapter must be built and shipped with the app.
