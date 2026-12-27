@@ -1145,7 +1145,7 @@ public partial class MainWindow
                 : duplicatePlan.Select(item => new DurableDeleteItem(item.Target.ImageId,
                     item.Target.DuplicateDetail!,
                     new DuplicateDeleteGuard(DeleteRevision(item.Target), item.Survivor is null?null:DeleteRevision(item.Survivor), item.Survivor is null))).ToArray());
-        var approval=PcasaDialog.ConfirmedDeletion.Request(this,key,type,payload,
+        var approval=PcasaDialog.RequestDeletion(this,key,type,payload,
             prompt,UiLanguage.T("Bilder löschen"),trigger);
         if(approval is null||RejectFaceFileOperation("DeleteAfterConfirmation"))return;
         _outstandingGalleryMutations++;

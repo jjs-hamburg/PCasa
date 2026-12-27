@@ -1237,9 +1237,9 @@ public sealed class PCasaScheduler : IAsyncDisposable
         => AdmitDurablePackageAsync(package,type,payload,priority,workKind,cancellationToken).GetAwaiter().GetResult();
 
     private static void RequireDeletionApproval(string key,string type,string payload,
-        PcasaDialog.ConfirmedDeletion? approval)
+        ConfirmedDeletion? approval)
     {
-        if(!PcasaDialog.ConfirmedDeletion.RequiresConfirmation(type))return;
+        if(!ConfirmedDeletion.RequiresConfirmation(type))return;
         if(approval?.Consume(key,type,payload)==true)return;
         PCasaDiagnostics.WriteMessage("Deletion.AdmissionRejected",$"Key={key}; Type={type}");
         throw new InvalidOperationException("Deletion recipe requires its own confirmed dialog.");
@@ -1247,14 +1247,14 @@ public sealed class PCasaScheduler : IAsyncDisposable
 
     private static void LogDeletionAdmission(string key,string type)
     {
-        if(PcasaDialog.ConfirmedDeletion.RequiresConfirmation(type))
+        if(ConfirmedDeletion.RequiresConfirmation(type))
             PCasaDiagnostics.WriteMessage("Deletion.Admitted",$"Key={key}; Type={type}");
     }
 
     private Task AcceptDurablePackage(SchedulerTaskPackage package,
         string type, string payload, SchedulerPriority priority,
         SchedulerWorkKind workKind,CancellationToken cancellationToken,
-        PcasaDialog.ConfirmedDeletion? approval=null)
+        ConfirmedDeletion? approval=null)
     {
         RequireDeletionApproval(package.Key,type,payload,approval);
         var journal = _durableJournal ??
@@ -1315,12 +1315,12 @@ public sealed class PCasaScheduler : IAsyncDisposable
         => AdmitDurableAsync(()=>AcceptDurablePackage(package,type,payload,priority,workKind,cancellationToken));
 
     internal Task<Task> AdmitConfirmedDeletionAsync(SchedulerTaskPackage package,string type,
-        string payload,PcasaDialog.ConfirmedDeletion approval)
+        string payload,ConfirmedDeletion approval)
         => AdmitDurableAsync(()=>AcceptDurablePackage(package,type,payload,
             SchedulerPriority.ManualAction,SchedulerWorkKind.Catalog,default,approval));
 
     internal Task<Task> AdmitConfirmedDeletionAsync(string key,string type,string payload,
-        PcasaDialog.ConfirmedDeletion approval)
+        ConfirmedDeletion approval)
         => AdmitDurableAsync(()=>AcceptDurableRecipe(key,type,payload,
             SchedulerPriority.ManualAction,SchedulerWorkKind.Catalog,default,approval));
 
@@ -1452,7 +1452,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
     private Task AcceptDurableRecipe(string key, string type,
         string payload, SchedulerPriority priority,
         SchedulerWorkKind workKind,CancellationToken cancellationToken,
-        PcasaDialog.ConfirmedDeletion? approval=null)
+        ConfirmedDeletion? approval=null)
     {
         RequireDeletionApproval(key,type,payload,approval);
         var journal = _durableJournal ??

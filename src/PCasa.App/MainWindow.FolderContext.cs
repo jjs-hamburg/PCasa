@@ -230,7 +230,7 @@ public partial class MainWindow
         var key = $"folder:filesystem-delete:{Guid.NewGuid():N}";
         const string type="folder-filesystem-delete-v1";
         var payload=JsonSerializer.Serialize(new FolderDeleteRecipe(owner?.Id ?? 0,path,root));
-        var approval=PcasaDialog.ConfirmedDeletion.Request(this,key,type,payload,
+        var approval=PcasaDialog.RequestDeletion(this,key,type,payload,
             UiLanguage.T("Ordner einschließlich sämtlicher Unterordner und Dateien DAUERHAFT auf dem Datenträger löschen?") + "\n\n" +
             path + "\n\n" +
             UiLanguage.Format("{0:N0} katalogisierte Bilder sind betroffen. Zusätzlich werden alle anderen Dateien in diesem Ordner gelöscht.", count) + "\n\n" +

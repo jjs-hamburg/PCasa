@@ -445,8 +445,8 @@ internal static class Program
         const System.Reflection.BindingFlags flags=System.Reflection.BindingFlags.NonPublic|
             System.Reflection.BindingFlags.Static|System.Reflection.BindingFlags.Instance;
         var owner=app.Windows.OfType<MainWindow>().Single();
-        var type=typeof(PcasaDialog).GetNestedType("ConfirmedDeletion",flags)!;
-        var request=type.GetMethod("Request",flags)!;
+        var type=typeof(ConfirmedDeletion);
+        var request=typeof(PcasaDialog).GetMethod("RequestDeletion",flags)!;
         var consume=type.GetMethod("Consume",flags)!;
         const string key="gallery:delete:window-smoke";
         const string kind="gallery-delete-v1";
