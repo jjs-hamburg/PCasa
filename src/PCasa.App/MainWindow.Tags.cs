@@ -24,7 +24,7 @@ public partial class MainWindow
         if(!fileNames)return text.Trim();
         // Windows filenames cannot contain quotation marks. Accept a quoted
         // literal as well as direct text, preserving every inner space.
-        return text.Length>=2&&text[0]=='"'&&text[^1]=='"'?text[1..^1]:text;
+        return BooleanTextSearch.TryCompile(text,out var expression)&&expression is null&&text.Length>=2&&text[0]=='"'&&text[^1]=='"'?text[1..^1]:text;
     }
     private string CurrentGallerySearch=>NormalizeGallerySearch(TagSearchBox?.Text??string.Empty,_searchFileNames);
     private bool _invertFilterResults;
@@ -137,12 +137,52 @@ public partial class MainWindow
         TagSearchBox.Focus();
     }
 
+    private void SearchSyntax_Click(object sender,RoutedEventArgs e)
+    {
+        if(sender is not Button {Tag:string syntax})return;
+        var text=TagSearchBox.Text;
+        int start=TagSearchBox.SelectionStart,length=TagSearchBox.SelectionLength;
+        string insert;int caret;
+        if(syntax is "()" or "quotes")
+        {
+            var pair=syntax=="()"?("(",")"):("\"","\"");
+            insert=pair.Item1+text.Substring(start,length)+pair.Item2;
+            caret=start+(length==0?1:insert.Length);
+        }
+        else
+        {
+            var before=start>0&&!char.IsWhiteSpace(text[start-1])&&text[start-1]!='('? " ":"";
+            var end=start+length;
+            var after=end<text.Length&&char.IsWhiteSpace(text[end])?"":" ";
+            insert=before+syntax+after;
+            caret=start+insert.Length;
+            if(after.Length==0)caret++;
+        }
+        TagSearchBox.Text=text.Remove(start,length).Insert(start,insert);
+        TagSearchBox.Focus();TagSearchBox.CaretIndex=Math.Min(caret,TagSearchBox.Text.Length);
+    }
+
+    private Window? _searchSyntaxHelp;
+    private void SearchSyntaxHelp_Click(object sender,RoutedEventArgs e)
+    {
+        if(_searchSyntaxHelp is {IsVisible:true}){_searchSyntaxHelp.Activate();return;}
+        var help=new Window{Owner=this,Title=UiLanguage.T("Suchsyntax"),Width=420,SizeToContent=SizeToContent.Height,
+            ShowInTaskbar=false,Topmost=true,WindowStartupLocation=WindowStartupLocation.CenterOwner,
+            Content=new TextBlock{Margin=new Thickness(18),TextWrapping=TextWrapping.Wrap,
+                Text=UiLanguage.T("AND: beide Begriffe. OR: mindestens einer. NOT: ohne den folgenden Begriff. Klammern gruppieren. Anführungszeichen fassen Begriffe zusammen. Reihenfolge: NOT, AND, OR. Beispiel: Portugal AND (Strand OR Meer) AND NOT Winter.")}};
+        help.SetResourceReference(BackgroundProperty,"PcasaPanelBrush");
+        help.SetResourceReference(ForegroundProperty,"PcasaTextBrush");
+        _searchSyntaxHelp=help;help.Closed+=(_,_)=>_searchSyntaxHelp=null;help.Show();
+    }
+
     private async void TagSearchBox_TextChanged(object sender, TextChangedEventArgs e)
     {
         if(!string.Equals(CurrentGallerySearch,_registryExactTagQuery,StringComparison.Ordinal))
             _registryExactTagQuery=null;
         // NOT is a persistent filter mode, not an action. Clearing a query
         // makes all images visible but must not silently uncheck the toggle.
+        if(SearchSyntaxTools is not null) SearchSyntaxTools.Visibility=string.IsNullOrWhiteSpace(TagSearchBox.Text)?Visibility.Collapsed:Visibility.Visible;
+        if(ClearTagSearchButton is null)return;
         ClearTagSearchButton.Visibility = string.IsNullOrEmpty(TagSearchBox.Text)
             ? Visibility.Collapsed : Visibility.Visible;
         if (_switchingWorkspaceMode||!_browseInitialized || _browsePageCache is null)
@@ -279,6 +319,8 @@ public partial class MainWindow
         if(countOnly is null)Volatile.Write(ref _observedFaceFilterPeople,_personFilterIds.ToArray());
         var transferRows=CaptureTransferRows();
         var query = CurrentGallerySearch;
+        if(!BooleanTextSearch.TryCompile(TagSearchBox?.Text??string.Empty,out var booleanSearch))
+            return false; // keep the existing publication while typing an incomplete expression
         var manualReview=_manualFaceReviewImages;
         if(manualReview is not null)ClearVirtualFavoriteScope();
         var manualRemaining=manualReview is null?null:_manualFaceRows.Select(r=>r.Face.ImageId).ToHashSet();
@@ -455,7 +497,9 @@ public partial class MainWindow
                 scope=scope.Where(image=>!hiddenGalleryFolders.Contains(image.PhotoFolderId)).ToArray();
             }
             IReadOnlyList<BrowseThumbnailIndexEntry> desired=transferRows??(manualReview is not null?indexSnapshot.Where(image=>manualRemaining!.Contains(image.ImageId)).ToArray():query.Length==0?scope:
-                searchNames?scope.Where(image=>image.FileName.Contains(query,StringComparison.OrdinalIgnoreCase)).ToArray():
+                searchNames?scope.Where(image=>booleanSearch is null
+                    ?image.FileName.Contains(query,StringComparison.OrdinalIgnoreCase)
+                    :booleanSearch.Matches((term,_)=>image.FileName.Contains(term,StringComparison.OrdinalIgnoreCase))).ToArray():
                 scope.Where(image=>imageIds!.Contains(image.ImageId)).ToArray());
             if(transferRows is null&&manualReview is null&&query.Length>0&&invertSearch)
             {
@@ -1705,4 +1749,5 @@ public partial class MainWindow
         // the cancellation source while WaitHandle is still in use.
     }
 }
+
 

@@ -1675,5 +1675,7 @@
   "Gleiche Dateinamen können unterschiedliche Bilder enthalten.": "Files with the same name can contain different images.",
   "{0:N0} Gruppen · {1:N0} Dateien · gleiche Namen sind kein Identitätsnachweis": "{0:N0} groups · {1:N0} files · matching names do not prove identity",
   "RAW-Ordner kennzeichnen": "Mark RAW folders",
-  "Nur gleichnamige Dateien nummerieren": "Number only files with the same name"
+  "Nur gleichnamige Dateien nummerieren": "Number only files with the same name",
+  "Suchsyntax": "Search syntax",
+  "AND: beide Begriffe. OR: mindestens einer. NOT: ohne den folgenden Begriff. Klammern gruppieren. Anführungszeichen fassen Begriffe zusammen. Reihenfolge: NOT, AND, OR. Beispiel: Portugal AND (Strand OR Meer) AND NOT Winter.": "AND: both terms. OR: at least one. NOT: exclude the next term. Parentheses group expressions. Quotes enclose phrases. Precedence: NOT, AND, OR. Example: Portugal AND (Beach OR Sea) AND NOT Winter."
 }

@@ -9,6 +9,16 @@ if (args.Contains("--native-face"))
     return;
 }
 
+if(!BooleanTextSearch.TryCompile("Portugal AND (Strand OR Meer) AND NOT Winter",out var booleanQuery)||booleanQuery is null||
+    !booleanQuery.Matches((word,_)=>new[]{"Portugal","Meer"}.Contains(word))||
+    booleanQuery.Matches((word,_)=>new[]{"Portugal","Meer","Winter"}.Contains(word))||
+    BooleanTextSearch.TryCompile("Portugal AND",out _)||
+    !BooleanTextSearch.TryCompile("Rock and Roll",out var ordinaryQuery)||ordinaryQuery is not null||
+    !BooleanTextSearch.TryCompile("NOT \"Jürgen Schäfer\"",out var quotedQuery)||quotedQuery is null||
+    !quotedQuery.Matches((word,quoted)=>word=="Jürgen Schäfer"&&!quoted))
+    throw new Exception("Boolean search grammar or legacy literal regression.");
+Console.WriteLine("Boolean search precedence, negation, quotes and legacy literals passed.");
+
 var directory = Path.Combine(Path.GetTempPath(), "PCasa.CoreTests-" + Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(directory);
 try
@@ -628,3 +638,4 @@ sealed class TestImportPack : IImportThumbnailStore
 
     public void Dispose() { }
 }
+

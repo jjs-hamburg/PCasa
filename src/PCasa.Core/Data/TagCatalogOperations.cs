@@ -1092,6 +1092,25 @@ public class TagCatalogOperations
     public HashSet<long> SearchImageIdsCancelable(string text, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
+        if(!BooleanTextSearch.TryCompile(text,out var expression))return [];
+        if(expression is not null)
+        {
+            var result=new HashSet<long>();
+            using var connection=_database.OpenConnection();
+            using var command=connection.CreateCommand();
+            // The complement of a tag term includes untagged catalogue images.
+            command.CommandText="SELECT i.id,COALESCE(t.keywords,'') FROM images i LEFT JOIN image_tags t ON t.image_id=i.id;";
+            using var registration=token.Register(()=>command.Cancel());
+            using var rows=command.ExecuteReader();
+            while(rows.Read())
+            {
+                token.ThrowIfCancellationRequested();
+                var stored=rows.GetString(1).Split(['\n','\r'],StringSplitOptions.RemoveEmptyEntries|StringSplitOptions.TrimEntries);
+                if(expression.Matches((word,quoted)=>stored.Any(new TagQueryTerm(word,quoted).Matches)))
+                    result.Add(rows.GetInt64(0));
+            }
+            return result;
+        }
         var parts = ParseTagQuery(text);
         var matches = new HashSet<long>();
         if (parts.Length == 0) return matches;
@@ -1222,3 +1241,4 @@ public class TagCatalogOperations
         }
     }
 }
+

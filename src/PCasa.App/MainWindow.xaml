@@ -473,6 +473,33 @@
             </Grid.RowDefinitions>
             <Border Grid.Row="0" MinHeight="42"
                     Background="{DynamicResource PcasaTopBrush}">
+                <DockPanel LastChildFill="True">
+                    <StackPanel x:Name="SearchSyntaxTools" DockPanel.Dock="Right" Orientation="Horizontal"
+                                Margin="4,0,9,0" VerticalAlignment="Center" Visibility="Collapsed">
+                        <StackPanel.Resources>
+                            <Style TargetType="Button">
+                                <Setter Property="Background" Value="#111111"/>
+                                <Setter Property="Foreground" Value="White"/>
+                                <Setter Property="FontSize" Value="11"/>
+                                <Setter Property="Margin" Value="2,0"/>
+                                <Setter Property="Padding" Value="6,2"/>
+                                <Setter Property="Focusable" Value="False"/>
+                                <Setter Property="Template">
+                                    <Setter.Value><ControlTemplate TargetType="Button">
+                                        <Border Background="{TemplateBinding Background}" CornerRadius="4" Padding="{TemplateBinding Padding}">
+                                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                        </Border>
+                                    </ControlTemplate></Setter.Value>
+                                </Setter>
+                            </Style>
+                        </StackPanel.Resources>
+                        <Button Content="AND" Tag="AND" Click="SearchSyntax_Click"/>
+                        <Button Content="OR" Tag="OR" Click="SearchSyntax_Click"/>
+                        <Button Content="NOT" Tag="NOT" Click="SearchSyntax_Click"/>
+                        <Button Content="( )" Tag="()" Click="SearchSyntax_Click"/>
+                        <Button Content="&quot; &quot;" Tag="quotes" Click="SearchSyntax_Click"/>
+                        <Button Content="i" Background="#208347" FontWeight="SemiBold" Click="SearchSyntaxHelp_Click"/>
+                    </StackPanel>
                 <Menu x:Name="MainMenu" Background="Transparent"
                       Foreground="{DynamicResource PcasaTextBrush}"
                       VerticalAlignment="Center"
@@ -640,6 +667,7 @@
                                   Click="HelpAbout_Click"/>
                     </MenuItem>
                 </Menu>
+                </DockPanel>
             </Border>
             <Border Grid.Row="1" MinHeight="42"
                     Background="{DynamicResource PcasaTopBrush}"
@@ -3005,6 +3033,7 @@
         </Border>
     </Grid>
 </Window>
+
 
 
 
