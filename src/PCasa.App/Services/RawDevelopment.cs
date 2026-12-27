@@ -11,7 +11,7 @@ public sealed record RawOutputOptions(RawOutputLocation Location = RawOutputLoca
     bool AskLocation = true, string? Prefix = null,
     string RawExtension = ".jpg", string PanoramaExtension = ".Panorama",
     bool RawFormatExtension = false, bool PanoramaFormatExtension = false,
-    bool ShowDeveloped = true, bool ShowPanoramaSources = true, int SchemaVersion = 0)
+    bool ShowDeveloped = true, bool ShowPanoramaSources = true, int SchemaVersion = 0, bool ShowRawFolders = true)
 {
     private static string SettingsPath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),

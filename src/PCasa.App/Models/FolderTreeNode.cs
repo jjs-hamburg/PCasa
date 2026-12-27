@@ -36,6 +36,13 @@ internal sealed class FolderTreeTag : INotifyPropertyChanged
     public string FullPath { get; }
     public long? PhotoFolderId { get; }
 
+    private bool _showRawBadge;
+    public bool ShowRawBadge
+    {
+        get => _showRawBadge;
+        set { if (_showRawBadge == value) return; _showRawBadge = value; OnPropertyChanged(); }
+    }
+
     private bool _hasPendingTagWrites;
     public bool HasPendingTagWrites
     {

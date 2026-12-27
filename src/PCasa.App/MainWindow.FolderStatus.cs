@@ -10,9 +10,25 @@ public partial class MainWindow
 {
     private readonly FolderScanStatusTracker _folderScanStatuses = new();
 
+    private HashSet<long> _rawFolderIds = new();
+    private bool IsRawFolder(FolderTreeTag? tag)
+        => tag?.PhotoFolderId is long id && _rawFolderIds.Contains(id);
+
+    private void RefreshRawFolderMarkers(bool force=false)
+    {
+        var ids = _photoFolders.Where(folder=>folder.IsRawFolder).Select(folder=>folder.Id).ToHashSet();
+        foreach(var (id,latest) in _liveFolderCountSummaries)
+            if(latest?.IsRawFolder==true) ids.Add(id); else ids.Remove(id);
+        if(!force && _rawFolderIds.SetEquals(ids)) return;
+        _rawFolderIds=ids;
+        foreach(var row in _folderTreeItems.Values.Concat(FlatFoldersTree.Items.OfType<TreeViewItem>()))
+            if(row.Tag is FolderTreeTag tag) tag.ShowRawBadge=_rawOutputOptions.ShowRawFolders&&IsRawFolder(tag);
+    }
+
     private FolderTreeTag CreateFolderTreeTag(string path, long? photoFolderId)
     {
         var tag = new FolderTreeTag(path, photoFolderId);
+        tag.ShowRawBadge = _rawOutputOptions.ShowRawFolders && IsRawFolder(tag);
         ApplyFolderStatus(tag);
 
         var normalized = path.Replace('/', '\\').TrimEnd('\\');

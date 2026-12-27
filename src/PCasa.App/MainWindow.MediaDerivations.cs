@@ -35,6 +35,7 @@ public partial class MainWindow
             if(accepted!=true||dialog.Selection is not { } options)return;
             options.Save();
             _rawOutputOptions=options;
+            RefreshRawFolderMarkers(force:true);
             BrowseSurface.SetDerivationIconOptions(options.ShowDeveloped,options.ShowPanoramaSources);
             foreach(var entry in _gpsFilmstripEntries)
                 if(_gpsFilmstripIndexes.TryGetValue(entry.Id,out var index))

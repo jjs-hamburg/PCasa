@@ -1673,5 +1673,6 @@
   "Alle Versionen abwählen": "Deselect all versions",
   "{0:N0} Gruppen werden vollständig gelöscht.": "{0:N0} groups will be deleted in their entirety.",
   "Gleiche Dateinamen können unterschiedliche Bilder enthalten.": "Files with the same name can contain different images.",
-  "{0:N0} Gruppen · {1:N0} Dateien · gleiche Namen sind kein Identitätsnachweis": "{0:N0} groups · {1:N0} files · matching names do not prove identity"
+  "{0:N0} Gruppen · {1:N0} Dateien · gleiche Namen sind kein Identitätsnachweis": "{0:N0} groups · {1:N0} files · matching names do not prove identity",
+  "RAW-Ordner kennzeichnen": "Mark RAW folders"
 }

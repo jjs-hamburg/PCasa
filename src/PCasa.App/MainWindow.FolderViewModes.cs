@@ -2,6 +2,7 @@ using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using PCasa.App.Models;
+using PCasa.App.Data;
 using PCasa.App.Services;
 
 namespace PCasa.App;
@@ -16,6 +17,11 @@ public partial class MainWindow
         new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<long> _flatExplicitRevealIds = new();
     private bool _updatingFolderViewButtons;
+    private void FlatFoldersTree_PreviewMouseRightButtonDown(object sender,System.Windows.Input.MouseButtonEventArgs e)
+    {
+        if(FindInlineRenameAncestor<TreeViewItem>(e.OriginalSource as DependencyObject) is {Tag:FolderTreeTag tag} row)
+            row.ContextMenu=CreateFlatFavoriteMenu(tag);
+    }
 
     private void FolderViewMode_Changed(object sender, RoutedEventArgs e)
     {
@@ -97,7 +103,6 @@ public partial class MainWindow
         _syncingFolderSelection = true;
         try
         {
-            FlatFoldersTree.Items.Clear();
             PopulateFlatFolderList(monitored, roots);
             if (previousId is long id)
             {
@@ -181,6 +186,19 @@ public partial class MainWindow
             .Select(group => group.Key)
             .ToHashSet(StringComparer.CurrentCultureIgnoreCase);
 
+        var existing=FlatFoldersTree.Items.OfType<TreeViewItem>().ToArray();
+        var physicalRows=existing.Where(row=>row.Tag is FolderTreeTag {PhotoFolderId:not null})
+            .ToDictionary(row=>((FolderTreeTag)row.Tag).PhotoFolderId!.Value);
+        var virtualRows=existing.Where(row=>row.Tag is VirtualFavoriteTag)
+            .ToDictionary(row=>((VirtualFavoriteTag)row.Tag).SourceId);
+        var desired=new List<TreeViewItem>();
+        TreeViewItem VirtualRow(long id,string name,string header)
+        {
+            if(!virtualRows.TryGetValue(id,out var row)||row.Tag is not VirtualFavoriteTag tag||tag.Name!=name)
+                row=CreateVirtualFavoriteRow(id,name);
+            if(!Equals(row.Header,header))row.Header=header;
+            return row;
+        }
         foreach (var folder in folders
             .OrderBy(folder => Path.GetFileName(
                 Path.TrimEndingDirectorySeparator(folder.LocalPath)),
@@ -196,16 +214,39 @@ public partial class MainWindow
                     Path.TrimEndingDirectorySeparator(folder.LocalPath))
                 : name;
             _flatFolderDisplayNames[folder.LocalPath] = label;
-            var item = new TreeViewItem {
-                Header = $"{label} ({folder.ImageCount:N0})",
-                Tag = CreateFolderTreeTag(folder.LocalPath, folder.Id),
-                AllowDrop = true
-            };
-            ToolTipService.SetIsEnabled(item, false);
-            AddFolderWithFavorite(FlatFoldersTree,item);
-            if(item.Tag is FolderTreeTag tag)item.ContextMenu=CreateFlatFavoriteMenu(tag);
+            if(!physicalRows.TryGetValue(folder.Id,out var item)||
+               item.Tag is not FolderTreeTag tag||tag.FullPath!=folder.LocalPath)
+            {
+                item=new TreeViewItem{Tag=CreateFolderTreeTag(folder.LocalPath,folder.Id),AllowDrop=true};
+                ToolTipService.SetIsEnabled(item,false);
+            }
+            var header=$"{label} ({(_matchingFolderCounts is not null?_matchingFolderCounts.GetValueOrDefault(folder.Id):folder.ImageCount):N0})";
+            if(!Equals(item.Header,header))item.Header=header;
+            desired.Add(item);
+            if(_favoriteFolders.TryGetValue(folder.Id,out var definition)&&definition.Mode=="Virtual"&&definition.Placement!="Custom")
+            {
+                var favoriteName=Path.GetFileName(FavoriteRepository.TargetPath(folder.LocalPath,definition.Suffix,definition.Placement));
+                desired.Add(VirtualRow(folder.Id,favoriteName,favoriteName));
+            }
         }
-        AppendCustomVirtualFavorites(FlatFoldersTree,true);
+        foreach(var group in _favoriteFolders.Values
+            .Where(f=>f.Mode=="Virtual"&&f.Placement=="Custom"&&f.CustomRoot is not null&&f.TargetPath is not null)
+            .GroupBy(f=>f.CustomRoot!,StringComparer.OrdinalIgnoreCase)
+            .OrderBy(g=>g.Key,StringComparer.CurrentCultureIgnoreCase))
+            foreach(var definition in group.OrderBy(f=>f.TargetPath,StringComparer.CurrentCultureIgnoreCase))
+            {
+                var name=Path.GetFileName(definition.TargetPath!)!;
+                desired.Add(VirtualRow(definition.SourceId,name,name+" — "+group.Key));
+            }
+        var keep=desired.ToHashSet();
+        for(int i=FlatFoldersTree.Items.Count-1;i>=0;i--)
+            if(FlatFoldersTree.Items[i] is TreeViewItem row&&!keep.Contains(row))FlatFoldersTree.Items.RemoveAt(i);
+        for(int i=0;i<desired.Count;i++)
+        {
+            if(i<FlatFoldersTree.Items.Count&&ReferenceEquals(FlatFoldersTree.Items[i],desired[i]))continue;
+            if(FlatFoldersTree.Items.Contains(desired[i]))FlatFoldersTree.Items.Remove(desired[i]);
+            FlatFoldersTree.Items.Insert(i,desired[i]);
+        }
     }
 
     private void RefreshFlatFolderCounts()

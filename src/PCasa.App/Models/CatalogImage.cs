@@ -38,7 +38,7 @@ public sealed record PhotoFolderSummary(
     string LocalPath,
     string CanonicalPath,
     string DisplayName,
-    int ImageCount);
+    int ImageCount, bool IsRawFolder = false);
 
 public sealed record GalleryImage(
     long Id,

@@ -410,6 +410,7 @@ public partial class MainWindow : Window
         _rebuildingFolderTree = true;
         var startupTreeClock = !_folderTreeInitialized
             ? System.Diagnostics.Stopwatch.StartNew() : null;
+        RefreshRawFolderMarkers();
         UpdateFolderImageTotal();
         // Catalog-driven refreshes may happen while the tree is hidden.
         // Keep its independent scroll position, including if a path mode
@@ -683,6 +684,7 @@ public partial class MainWindow : Window
                     DiscoveredPhotoFolderPath: latest.LocalPath));
         }
 
+        RefreshRawFolderMarkers();
         _liveCatalogImageCount = imageCount;
         _liveFolderCountSerial++;
         if (changes.Any(change => change.Value is not null &&

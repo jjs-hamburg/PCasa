@@ -873,7 +873,9 @@
                                 </Border>
                             </Grid>
 
-                            <TextBlock x:Name="FolderNameText" Grid.Column="1"
+                            <Grid Grid.Column="1">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                            <TextBlock x:Name="FolderNameText" Grid.Column="0"
                                        FontSize="12.5"
                                        VerticalAlignment="Center"
                                        Foreground="{DynamicResource PcasaTextBrush}"
@@ -888,6 +890,20 @@
                                     </MultiBinding>
                                 </TextBlock.Text>
                             </TextBlock>
+                            <Border Grid.Column="1" Margin="4,0,0,0" Padding="2,0" Background="Black" CornerRadius="2" VerticalAlignment="Center">
+                                <Border.Style>
+                                    <Style TargetType="Border">
+                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding RelativeSource={RelativeSource AncestorType=TreeViewItem}, Path=Tag.ShowRawBadge}" Value="True">
+                                                <Setter Property="Visibility" Value="Visible"/>
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </Border.Style>
+                                <TextBlock Text="RAW" Foreground="White" FontSize="9" FontWeight="SemiBold"/>
+                            </Border>
+                            </Grid>
                             <TextBlock x:Name="FolderStatusIcon" Grid.Column="2"
                                        FontFamily="Segoe UI Symbol"
                                        FontSize="13" FontWeight="SemiBold"

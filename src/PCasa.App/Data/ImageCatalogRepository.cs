@@ -275,6 +275,9 @@ public sealed class ImageCatalogRepository
     // One source/target folder counter after a committed transfer step. This
     // intentionally shares the COUNT/HAVING semantics of GetPhotoFolders;
     // an emptied folder disappears from the gallery, never from the disk.
+    private static readonly string RawFolderExtensions = System.Text.Json.JsonSerializer.Serialize(
+        CatalogMediaFormats.KnownExtensions.Where(ext => CatalogMediaFormats.IsRawPath("image"+ext)));
+
     public PhotoFolderSummary? GetPhotoFolderSummary(long photoFolderId)
     {
         using var connection = _database.OpenConnection();
@@ -282,7 +285,8 @@ public sealed class ImageCatalogRepository
         command.CommandText = """
             SELECT
                 pf.id, pf.monitored_folder_id, pf.local_path,
-                pf.canonical_path, pf.display_name, COUNT(i.id) AS image_count
+                pf.canonical_path, pf.display_name, COUNT(i.id) AS image_count,
+                (pf.is_raw_original OR MAX(CASE WHEN i.extension COLLATE NOCASE IN (SELECT value FROM json_each($raw)) THEN 1 ELSE 0 END))
             FROM photo_folders pf
             LEFT JOIN images i ON i.photo_folder_id = pf.id
             WHERE pf.id = $photoFolderId
@@ -291,11 +295,12 @@ public sealed class ImageCatalogRepository
             HAVING image_count > 0;
             """;
         command.Parameters.AddWithValue("$photoFolderId", photoFolderId);
+        command.Parameters.AddWithValue("$raw", RawFolderExtensions);
         using var reader = command.ExecuteReader();
         return reader.Read()
             ? new PhotoFolderSummary(reader.GetInt64(0), reader.GetInt64(1),
                 reader.GetString(2), reader.GetString(3), reader.GetString(4),
-                reader.GetInt32(5))
+                reader.GetInt32(5), reader.GetInt64(6)!=0)
             : null;
     }
 
@@ -311,9 +316,10 @@ public sealed class ImageCatalogRepository
                 pf.local_path,
                 pf.canonical_path,
                 pf.display_name,
-                counts.image_count
+                counts.image_count, (pf.is_raw_original OR counts.has_raw)
             FROM (
-                SELECT photo_folder_id, COUNT(*) AS image_count
+                SELECT photo_folder_id, COUNT(*) AS image_count,
+                    MAX(CASE WHEN extension COLLATE NOCASE IN (SELECT value FROM json_each($raw)) THEN 1 ELSE 0 END) AS has_raw
                 FROM images
                 WHERE photo_folder_id IS NOT NULL
                 GROUP BY photo_folder_id
@@ -322,6 +328,7 @@ public sealed class ImageCatalogRepository
             ORDER BY pf.canonical_path COLLATE NOCASE;
             """;
 
+        command.Parameters.AddWithValue("$raw", RawFolderExtensions);
         using var reader = command.ExecuteReader();
         var result = new List<PhotoFolderSummary>();
 
@@ -333,7 +340,7 @@ public sealed class ImageCatalogRepository
                 reader.GetString(2),
                 reader.GetString(3),
                 reader.GetString(4),
-                reader.GetInt32(5)));
+                reader.GetInt32(5), reader.GetInt64(6)!=0));
         }
 
         return result;

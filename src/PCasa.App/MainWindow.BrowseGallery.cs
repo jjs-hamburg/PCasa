@@ -163,6 +163,7 @@ public partial class MainWindow
         BrowseSurface.CaptureTransferClicked=(id,accept)=>_=DecideCaptureTransferAsync(id,accept);
         BrowseSurface.EmptyAreaClicked += BrowseSurface_EmptyAreaClicked;
         BrowseSurface.ImageOpened += BrowseSurface_ImageOpened;
+        BrowseSurface.ImageRenameRequested += BeginImageInlineRename;
         BrowseSurface.ImageContextRequested += BrowseSurface_ImageContextRequested;
         BrowseSurface.ImagesDragRequested += BrowseSurface_ImagesDragRequested;
         BrowseSurface.LayoutReflowed += BrowseSurface_LayoutReflowed;
@@ -1323,6 +1324,7 @@ public partial class MainWindow
             _lastCatalogImageCount = imageCount;
             _liveFolderCountSerial++;
         }
+        RefreshRawFolderMarkers();
         _dragPublishedFolders = folders.ToDictionary(folder => folder.Id,
             folder => folder.LocalPath);
         foreach (var discovered in folders)

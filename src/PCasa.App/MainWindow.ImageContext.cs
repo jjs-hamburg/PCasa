@@ -185,7 +185,7 @@ public partial class MainWindow
                 menu.Items.Add(external);
             }
         }
-        if (thumbnailIds.Length == 1) AddDerivationContextMenu(menu,id);
+        AddDerivationContextMenu(menu,id); // The clicked image owns relationship navigation, even in a multiselection.
         var restore = new MenuItem { Header = UiLanguage.T("Bild wiederherstellen"),
             IsEnabled = false };
         restore.Click += (_, _) => UndoRestoreImage(id);

@@ -578,11 +578,17 @@ public partial class MainWindow
 
     // Context menu contents reflect the currently selected physical folder;
     // never display an action that cannot apply to that folder.
+    private void FolderContext_LinkDevelopments_Click(object sender,RoutedEventArgs e)
+    {
+        if(ContextFolder() is { } tag && IsRawFolder(tag)) OpenDevelopmentLinkDialog(tag.FullPath);
+    }
+
     private void FoldersTree_ContextMenuOpened(object sender, RoutedEventArgs e)
     {
         if (sender is not ContextMenu menu) return;
         var tag = ContextFolder();
         UpdateFolderTransferMenu(tag);
+        ContextLinkDevelopmentsMenuItem.Visibility=IsRawFolder(tag)?Visibility.Visible:Visibility.Collapsed;
         if(menu.Items.OfType<MenuItem>().FirstOrDefault(x=>x.Name=="ContextFavoriteFolderMenuItem") is { } favorite)
             ConfigureFavoriteFolderMenuItem(menu,favorite,tag?.PhotoFolderId);
 

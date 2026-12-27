@@ -32,10 +32,11 @@ internal sealed class RawOutputWindow : Window
         { Text = UiLanguage.T(label), FontWeight = FontWeights.SemiBold, Margin = new Thickness(0,8,0,4) });
         var greenRaw = Check("Entwickelte Originale grün kennzeichnen", previous.ShowDeveloped);
         var greenPan = Check("Panorama-Ausgangsbilder grün kennzeichnen", previous.ShowPanoramaSources);
+        var rawFolders = Check("RAW-Ordner kennzeichnen", previous.ShowRawFolders);
         var ask = Check("Speicherdialog anzeigen", previous.AskLocation);
         if (settings)
         {
-            panel.Children.Add(greenRaw); panel.Children.Add(greenPan); panel.Children.Add(ask);
+            panel.Children.Add(greenRaw); panel.Children.Add(greenPan); panel.Children.Add(rawFolders); panel.Children.Add(ask);
         }
         Heading("Speicherart");
         var modes = new[]
@@ -97,7 +98,7 @@ internal sealed class RawOutputWindow : Window
             RawExtension = rawExtension.Text, PanoramaExtension = panExtension.Text,
             RawFormatExtension = rawFormat.IsChecked == true, PanoramaFormatExtension = panFormat.IsChecked == true,
             ShowDeveloped = greenRaw.IsChecked == true, ShowPanoramaSources = greenPan.IsChecked == true,
-            SchemaVersion = 1
+            ShowRawFolders = rawFolders.IsChecked == true, SchemaVersion = 1
         };
         void Update()
         {
