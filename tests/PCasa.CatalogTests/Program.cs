@@ -113,6 +113,9 @@ internal static class Program
         Run("Portable XMP relations preserve tags and unrelated relations", PortableXmpRoundTrip, failures);
         Run("Scheduler cancels stale source work", SchedulerRejectsStaleGeneration, failures);
         Run("Scheduler coalesces duplicate pending work", SchedulerCoalescesPendingWork, failures);
+        Run("Running scan identity and rank survive a legitimate interruption without ping-pong", SchedulerStableScanIdentityAndRank, failures);
+        Run("Only strictly higher accepted producer work may request a handoff", SchedulerProducerHandoffRank, failures);
+        Run("Canceled queued P0 cannot preempt an active inventory", SchedulerCanceledAdmissionDoesNotPreempt, failures);
         Run("Scheduler cancels queued work on shutdown", SchedulerShutdownCancelsQueuedWork, failures);
         Run("Scheduler does not merge canceled queued work", SchedulerReplacesCanceledPendingWork, failures);
         Run("Scheduler rejects source invalidated during execution", SchedulerRejectsMidFlightInvalidation, failures);
@@ -5188,6 +5191,133 @@ internal static class Program
             if (executed || !stale.IsCanceled ||
                 scheduler.Snapshot().Last().State != SchedulerJobState.Canceled)
                 throw new Exception("Stale queued work was not canceled.");
+        }
+        Check().GetAwaiter().GetResult();
+    }
+
+    private static void SchedulerStableScanIdentityAndRank()
+    {
+        static async Task Check()
+        {
+            await using var scheduler = new PCasaScheduler();
+            var firstStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var highStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var highRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var resumed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            int attempts = 0, laterCalls = 0;
+            var scan = scheduler.EnqueueAsync("initial:stable", SchedulerPriority.UserAction, async token =>
+            {
+                if (Interlocked.Increment(ref attempts) == 1)
+                {
+                    firstStarted.TrySetResult();
+                    await Task.Delay(Timeout.InfiniteTimeSpan, token);
+                }
+                else
+                {
+                    resumed.TrySetResult();
+                    await release.Task.WaitAsync(token);
+                }
+            }, workKind: SchedulerWorkKind.InitialImport, queueOrder: 100);
+            await firstStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var duplicate = scheduler.EnqueueAsync("initial:stable", SchedulerPriority.UserAction,
+                _ => throw new Exception("Duplicate running scan executed."),
+                workKind: SchedulerWorkKind.InitialImport, queueOrder: 100);
+            if (!ReferenceEquals(scan, duplicate))
+                throw new Exception("Running scan acquired a second scheduler identity.");
+            var later = scheduler.EnqueueAsync("automatic:later", SchedulerPriority.UserAction,
+                _ => { Interlocked.Increment(ref laterCalls); return Task.CompletedTask; },
+                workKind: SchedulerWorkKind.CatalogScan, queueOrder: 101);
+            var high = scheduler.EnqueueAsync("manual:high", SchedulerPriority.ManualAction, async token =>
+            {
+                highStarted.TrySetResult();
+                await highRelease.Task.WaitAsync(token);
+            });
+            await highStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            if (attempts != 1 || laterCalls != 0 || resumed.Task.IsCompleted)
+                throw new Exception("Interrupted scan or later peer overtook the higher-ranked owner.");
+            highRelease.TrySetResult();
+            await high.WaitAsync(TimeSpan.FromSeconds(5));
+            await resumed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            if (laterCalls != 0 || attempts != 2)
+                throw new Exception("The resumed owner lost its original rank.");
+            release.TrySetResult();
+            await Task.WhenAll(scan, later).WaitAsync(TimeSpan.FromSeconds(5));
+            if (attempts != 2 || laterCalls != 1 ||
+                scheduler.Snapshot().Count(job => job.Key == "initial:stable") != 1)
+                throw new Exception("The scheduler recreated or repeatedly interrupted a stable identity.");
+        }
+        Check().GetAwaiter().GetResult();
+    }
+
+    private static void SchedulerProducerHandoffRank()
+    {
+        static async Task Check()
+        {
+            await using var scheduler = new PCasaScheduler();
+            using var oldCancellation = new CancellationTokenSource();
+            using var newCancellation = new CancellationTokenSource();
+            var oldStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var newStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var old = scheduler.EnqueueAsync("initial:old", SchedulerPriority.UserAction, async token =>
+            {
+                oldStarted.TrySetResult();
+                await Task.Delay(Timeout.InfiniteTimeSpan, token);
+            }, cancellationToken: oldCancellation.Token, workKind: SchedulerWorkKind.InitialImport, queueOrder: 100);
+            await oldStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            if (scheduler.TryRequestProducerHandoff("initial:old", new[]{
+                    ("initial:old", SchedulerPriority.ManualAction, 1L),
+                    ("initial:equal", SchedulerPriority.UserAction, 100L),
+                    ("automatic:lower", SchedulerPriority.Background, 1L)}, oldCancellation) ||
+                oldCancellation.IsCancellationRequested)
+                throw new Exception("A producer interrupted itself or accepted a non-preceding rank.");
+            if (!scheduler.TryRequestProducerHandoff("initial:old",
+                new[]{("initial:new", SchedulerPriority.UserAction, 99L)}, oldCancellation))
+                throw new Exception("A strictly preceding accepted import could not obtain the producer handoff.");
+            try { await old.WaitAsync(TimeSpan.FromSeconds(5)); }
+            catch (OperationCanceledException) { }
+            var next = scheduler.EnqueueAsync("initial:new", SchedulerPriority.UserAction, async token =>
+            {
+                newStarted.TrySetResult();
+                await release.Task.WaitAsync(token);
+            }, cancellationToken: newCancellation.Token, workKind: SchedulerWorkKind.InitialImport, queueOrder: 99);
+            await newStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            if (scheduler.TryRequestProducerHandoff("initial:new",
+                new[]{("initial:old", SchedulerPriority.UserAction, 100L)}, newCancellation) ||
+                newCancellation.IsCancellationRequested)
+                throw new Exception("The interrupted producer tried to displace the very request that preceded it.");
+            release.TrySetResult();
+            await next.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        Check().GetAwaiter().GetResult();
+    }
+
+    private static void SchedulerCanceledAdmissionDoesNotPreempt()
+    {
+        static async Task Check()
+        {
+            await using var scheduler = new PCasaScheduler();
+            using var canceled = new CancellationTokenSource();
+            var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            int attempts = 0;
+            var scan = scheduler.EnqueueAsync("initial:uninterrupted", SchedulerPriority.UserAction, async token =>
+            {
+                Interlocked.Increment(ref attempts);
+                started.TrySetResult();
+                await release.Task.WaitAsync(token);
+            }, workKind: SchedulerWorkKind.InitialImport);
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            canceled.Cancel();
+            var ghost = scheduler.EnqueueAsync("manual:canceled", SchedulerPriority.ManualAction,
+                _ => throw new Exception("Canceled admission executed."), cancellationToken: canceled.Token);
+            try { await ghost.WaitAsync(TimeSpan.FromSeconds(5)); }
+            catch (OperationCanceledException) { }
+            release.TrySetResult();
+            await scan.WaitAsync(TimeSpan.FromSeconds(5));
+            if (!ghost.IsCanceled || attempts != 1)
+                throw new Exception("Already canceled work displaced a runnable inventory.");
         }
         Check().GetAwaiter().GetResult();
     }

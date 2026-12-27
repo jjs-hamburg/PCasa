@@ -32,9 +32,8 @@ public partial class MainWindow
     private void ReconsiderInitialImportOrder()
     {
         _initialScanOrderVersion++;
-        if (_initialScanActive && !_initialScanStopRequested &&
-            _initialScanCancellation is { IsCancellationRequested: false } active)
-            RequestTaskManagerYield(active);
+        // The producer only invalidates its next selection. A live admission
+        // changes solely on an authorized, strictly higher-ranked handoff.
         QueuePendingInitialScans();
     }
 
@@ -66,23 +65,14 @@ public partial class MainWindow
         try
         {
             var attempted = _initialScanAttempted.ToHashSet();
-            var order = _initialScanTaskQueueOrder;
-            var higher = await Task.Run(() =>
-            {
-                var current = _scheduler.EffectiveTaskPlacement(key,
-                    SchedulerPriority.UserAction, order);
-                return _folderRepository.GetPendingFirstImportQueue()
-                    .Where(row => !row.Paused && !attempted.Contains(row.FolderId))
-                    .Select(row => _scheduler.EffectiveTaskPlacement(
-                        $"initial:{row.FolderId}", SchedulerPriority.UserAction, row.QueueOrder))
-                    .Any(place => place.Priority < current.Priority ||
-                        (place.Priority == current.Priority &&
-                         place.QueueOrder < current.QueueOrder));
-            });
-            if (higher && _initialScanTaskKey == key &&
+            var candidates = await Task.Run(() => _folderRepository.GetPendingFirstImportQueue()
+                .Where(row => !row.Paused && !attempted.Contains(row.FolderId))
+                .Select(row => ($"initial:{row.FolderId}", SchedulerPriority.UserAction, row.QueueOrder))
+                .ToArray());
+            if (_initialScanTaskKey == key &&
                 ReferenceEquals(_initialScanCancellation, active) &&
                 !active.IsCancellationRequested && !_initialScanStopRequested)
-                ReconsiderInitialImportOrder();
+                _scheduler.TryRequestProducerHandoff(key, candidates, active);
         }
         catch (Exception ex) { PCasaDiagnostics.Write("Catalog.InitialImportRank", ex); }
         finally { _initialScanRankCheckRunning = false; }
@@ -262,6 +252,11 @@ public partial class MainWindow
 
             scanActive = false;
             if(result is null)return;
+            // A completed first-import obligation must not leave a one-shot
+            // P0 rank attached to this root's next (unrelated) import.
+            if (!await Task.Run(() => _folderRepository.GetPendingFirstImportQueue(includeTransferOwned:true)
+                .Any(row => row.FolderId == folder.Id)))
+                await _scheduler.CompleteTaskPromotionAsync(scanKey);
             TrackFolderActivity(folder.LocalPath,
                 result.Failed > 0 ? "Failed" : "Ready", recursive: true);
             RefreshFolderStatusVisuals();
@@ -293,10 +288,24 @@ public partial class MainWindow
                 _initialScanAttempted.Add(folder.Id);
                 StatusText.Text = $"Erstimport gestoppt: {folder.LocalPath}";
             }
-            else
+            else if (cancellation.IsCancellationRequested)
             {
+                // A real producer handoff or exclusive interaction can
+                // resume after its gate opens. Controller yields never
+                // complete the scheduler task at all.
                 _initialScanAttempted.Remove(folder.Id);
                 StatusText.Text = $"Einlesen unterbrochen: {folder.LocalPath} · wird später fortgesetzt";
+            }
+            else
+            {
+                // The worker returned cancellation without an owner request
+                // (e.g. stale generation/receipt). Do not immediately launch
+                // the identical failing inventory again. Keep its durable
+                // obligation and existing receipts for explicit retry.
+                _initialScanAttempted.Add(folder.Id);
+                PCasaDiagnostics.WriteMessage("Scan.InitialImportHeld",
+                    $"Key={scanKey}; Root={folder.LocalPath}; No producer cancellation requested");
+                StatusText.Text = $"Ordner unvollständig: {folder.LocalPath}";
             }
             TrackFolderActivity(folder.LocalPath, "Pending", recursive: true);
         }

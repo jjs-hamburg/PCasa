@@ -715,6 +715,27 @@ public partial class MainWindow
     private bool HasRunnableBackgroundRequests() =>
         _backgroundPending.Values.Any(IsRunnableBackgroundRequest);
 
+    // Only the scheduler may interrupt the currently admitted scan. This
+    // producer supplies accepted but not-yet-admitted directory receipts.
+    private void ReconsiderBackgroundAdmissionOrder(bool rebuildBatch = false)
+    {
+        if (_backgroundInFlight is not { Length: > 0 } batch) return;
+        if (rebuildBatch) _backgroundOrderChanged = true;
+        if (_backgroundLiveTaskKey is not { } current ||
+            _backgroundCurrentScanCancellation is not { IsCancellationRequested: false } cancellation)
+            return;
+        if (_backgroundActiveScanKind == BackgroundFolderChangeKind.RescanRoot)
+            current = PCasaScheduler.ContinuousReviewKey;
+        var candidates = _backgroundPending.Values.Concat(batch.Skip(_backgroundInFlightIndex + 1))
+            .Where(IsRunnableBackgroundRequest)
+            .Select(request => (request.Kind == BackgroundFolderChangeKind.RescanRoot
+                    ? PCasaScheduler.ContinuousReviewKey : AutomaticTaskKey(request),
+                (SchedulerPriority)AutomaticTaskPriority(request.Kind, request.Origins), request.QueueOrder))
+            .ToArray();
+        if (_scheduler.TryRequestProducerHandoff(current, candidates, cancellation))
+            _backgroundOrderChanged = true;
+    }
+
     // Keep the accepted identity visible and non-runnable. No new revision,
     // no new queue, no immediate remove/reload cycle. The monitor wakes
     // eligible work on its ordinary timer; explicit Run Now may override.
@@ -1067,7 +1088,7 @@ public partial class MainWindow
                     ? UiLanguage.T("Abbruch angefordert")
                     : UiLanguage.Format("{0:N0} eingelesen", checkedCount),
                 active ? "Läuft" : "Wartet",
-                (int)SchedulerPriority.ManualAction, _initialScanTaskQueueOrder,
+                (int)SchedulerPriority.UserAction, _initialScanTaskQueueOrder,
                 CanStop: !stopping));
         }
         return rows;
@@ -1107,6 +1128,7 @@ public partial class MainWindow
                 }, workKind: SchedulerWorkKind.CatalogRead);
             if (deleted)
             {
+                await _scheduler.CompleteTaskPromotionAsync(key);
                 // Release any other pending work through the same scheduler
                 // owners. The deleted root is no longer a queued import.
                 QueuePendingInitialScans();
@@ -1445,11 +1467,7 @@ public partial class MainWindow
             }
             else await PublishFilePackageAsync(change.MonitoredFolderId,directory);
             TrackFolderActivity(directory,"Pending",false);
-            if(!_automaticRetry.IsDeferred(packageKey)&&
-                !AutomaticChangeAdmission.IsMaintenanceOnly(change.EffectiveOrigins)&&
-                _backgroundActiveScanKind==BackgroundFolderChangeKind.RescanRoot&&
-                _backgroundCurrentScanCancellation is {IsCancellationRequested:false} review)
-                _=review.CancelAsync();
+            ReconsiderBackgroundAdmissionOrder();
             _cacheMaintenanceCancellation?.Cancel();
             _backgroundDebounceTimer?.Stop();_backgroundDebounceTimer?.Start();
             _scheduler.NotifyTaskViewChanged();
@@ -1502,15 +1520,7 @@ public partial class MainWindow
                     : normalized, "Pending", change.Recursive);
         }
 
-        // Any higher-priority watcher event yields the review.
-        if (!_automaticRetry.IsDeferred(key)&&
-            !AutomaticChangeAdmission.IsMaintenanceOnly(change.EffectiveOrigins)&&
-            _backgroundActiveScanKind == BackgroundFolderChangeKind.RescanRoot &&
-            (change.Kind is BackgroundFolderChangeKind.ScanFile or
-                BackgroundFolderChangeKind.ScanDirectory or
-                BackgroundFolderChangeKind.RemovePath) &&
-            _backgroundCurrentScanCancellation is { IsCancellationRequested: false } running)
-            _ = running.CancelAsync();
+        ReconsiderBackgroundAdmissionOrder();
         _cacheMaintenanceCancellation?.Cancel();
         _backgroundDebounceTimer?.Stop();
         _backgroundDebounceTimer?.Start();
@@ -1757,7 +1767,14 @@ public partial class MainWindow
                 cancel.Token,workKind:SchedulerWorkKind.CatalogScan,queueOrder:request.QueueOrder,
                 fixedLocalScope: folder.IsNetwork ? null : request.Path);
         }
-        catch(OperationCanceledException){}
+        catch(OperationCanceledException)
+        {
+            // A controller yield resumes the original WorkItem internally.
+            // A canceled task without a producer request is invalidated,
+            // not a reason to run the very same receipt immediately again.
+            if (!cancel.IsCancellationRequested)
+                unavailable = true;
+        }
         catch(Exception ex)
         {
             failed=true;unavailable=true;
@@ -2361,7 +2378,26 @@ public partial class MainWindow
                     {
                         throw;
                     }
-                    // Unexpected cancellation still needs a future attempt.
+                    if (!scanCancellation.IsCancellationRequested)
+                    {
+                        // Source/revision invalidation is not a rank change.
+                        // Release the obsolete in-memory iterator and use
+                        // the existing retry cadence rather than a tight loop.
+                        scanResume?.Dispose();
+                        scanResume = null;
+                        requests[nextRequestIndex] = request with { Resume=null, ResumeGeneration=null };
+                        if (request.Kind == BackgroundFolderChangeKind.RescanRoot &&
+                            resumeGeneration is long invalidatedGeneration)
+                            await ReadOrAcceptAutomaticAsync(() =>
+                            {
+                                _folderRepository.DeferRootReview(folder.Id, invalidatedGeneration,
+                                    DateTime.UtcNow + SourceRetryInterval);
+                                return true;
+                            });
+                        else
+                            DeferAutomaticRequest(request);
+                        continue;
+                    }
                     await RequeueBackgroundRequestAsync(request, scanResume, resumeGeneration);
                     scanResume = null;
                 }

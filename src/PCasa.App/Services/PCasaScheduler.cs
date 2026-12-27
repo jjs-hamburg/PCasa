@@ -315,8 +315,9 @@ public sealed class PCasaScheduler : IAsyncDisposable
         }
     }
 
-    private static bool IsCatalogMutation(WorkItem item) =>
-        item.Kind is SchedulerWorkKind.Catalog or SchedulerWorkKind.CatalogScan or
+    private static bool IsCatalogMutation(WorkItem item) => IsCatalogMutationKind(item.Kind);
+    private static bool IsCatalogMutationKind(SchedulerWorkKind kind) =>
+        kind is SchedulerWorkKind.Catalog or SchedulerWorkKind.CatalogScan or
             SchedulerWorkKind.InitialImport or SchedulerWorkKind.DatabaseBackup or SchedulerWorkKind.LocalFaceDecision;
 
     private sealed class NativeDragLease(PCasaScheduler owner) : IDisposable
@@ -1004,6 +1005,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
                 lock (_gate)
                 {
                     if (_disposed) break;
+                    viewChanged |= RetireCanceledPendingUnsafe();
                     // Include accepted recipes even if their factory has not
                     // yet constructed the executable work item. Ignore journal
                     // rows already represented by a live owner.
@@ -1023,7 +1025,9 @@ public sealed class PCasaScheduler : IAsyncDisposable
                         .ThenBy(p => RankOwner(p).Id).FirstOrDefault();
                     foreach (var running in _runningWork)
                     {
-                        if (running.YieldSource is not { } yield || running.YieldRequested) continue;
+                        if (running.YieldSource is not { } yield || running.YieldRequested ||
+                            running.CancellationToken.IsCancellationRequested ||
+                            running.UserCancellation.IsCancellationRequested) continue;
                         // The owning job requests yield. Its dependent steps
                         // must be allowed to finish the current safe boundary.
                         if (HasRunningParent(running)) continue;
@@ -1694,7 +1698,8 @@ public sealed class PCasaScheduler : IAsyncDisposable
     private bool HasManualSourceProbeUnsafe()
         => _runningWork.Any(item => item.ExecutionClass == ExecutorManualSourceProbe) ||
             _pending.Any(item => item.Kind == SchedulerWorkKind.SourceProbe &&
-                item.Priority == SchedulerPriority.ManualAction);
+                item.Priority == SchedulerPriority.ManualAction &&
+                !item.CancellationToken.IsCancellationRequested && !item.UserCancellation.IsCancellationRequested);
 
     // A package is an open-ended sequence of reusable steps. It keeps its
     // cursor when a newer manual package interrupts it, and preserves the
@@ -2286,12 +2291,18 @@ public sealed class PCasaScheduler : IAsyncDisposable
             if (_gracefulShutdownRequested)
                 return Task.FromCanceled(new CancellationToken(true));
             var identity = key;
-            var existing = _pending.FirstOrDefault(x =>
-                x.Kind == workKind && x.Key == key &&
-                !x.CancellationToken.IsCancellationRequested);
+            if (_userPriorityOverrides.TryGetValue(identity, out var selectedPriority))
+                priority = selectedPriority;
+            // A logical scan is unique even while executing or yielding.
+            // Independent projections may use the same key for a new view;
+            // their caller-owned cancellation token continues to distinguish them.
+            var existing = _pending.Concat(IsCatalogMutationKind(workKind)
+                    ? _runningWork : Enumerable.Empty<WorkItem>()).FirstOrDefault(x =>
+                x.Kind == workKind && x.Key == key && !x.Completion.Task.IsCompleted &&
+                !x.CancellationToken.IsCancellationRequested && !x.UserCancellation.IsCancellationRequested);
             if (existing is not null)
             {
-                if (priority < existing.Priority)
+                if (priority < existing.Priority && _pending.Contains(existing))
                 {
                     existing.Priority = priority;
                     SetStateUnsafe(existing, SchedulerJobState.Queued);
@@ -2301,8 +2312,6 @@ public sealed class PCasaScheduler : IAsyncDisposable
             }
             else
             {
-                if (_userPriorityOverrides.TryGetValue(identity, out var selectedPriority))
-                    priority = selectedPriority;
                 var item = new WorkItem(++_nextId, key, priority, workKind,
                     operation, isCurrent, cancellationToken)
                 {
@@ -2366,10 +2375,8 @@ public sealed class PCasaScheduler : IAsyncDisposable
     {
         var a = RankOwner(first);
         var b = RankOwner(second);
-        return a.Priority < b.Priority ||
-               (a.Priority == b.Priority &&
-                (a.QueueOrder < b.QueueOrder ||
-                 (a.QueueOrder == b.QueueOrder && a.Id < b.Id)));
+        var rank = CompareRank(a.Priority, a.QueueOrder, b.Priority, b.QueueOrder);
+        return rank < 0 || (rank == 0 && a.Id < b.Id);
     }
 
     // Keep ownership of a protected remote original while allowing a
@@ -2427,6 +2434,66 @@ public sealed class PCasaScheduler : IAsyncDisposable
     private static bool IsIndependentWorkItem(WorkItem item) =>
         IsIndependentWork(item.Kind);
 
+    private bool RetireCanceledPendingUnsafe()
+    {
+        bool changed = false;
+        for (int i = _pending.Count - 1; i >= 0; i--)
+        {
+            var item = _pending[i];
+            if (!item.CancellationToken.IsCancellationRequested && !item.UserCancellation.IsCancellationRequested)
+                continue;
+            _pending.RemoveAt(i);
+            SetStateUnsafe(item, SchedulerJobState.Canceled);
+            item.Completion.TrySetCanceled();
+            changed = true;
+        }
+        return changed;
+    }
+
+    // Some persistent producers expose one executable at a time (the
+    // remaining roots/receipts are already accepted in their durable ledger).
+    // Only the scheduler can authorize changing that producer's active
+    // admission. An equal/lower rank, or the same identity, can never cancel it.
+    // The producer retains its durable cursor and rebuilds its admission list.
+    internal bool TryRequestProducerHandoff(string currentKey,
+        IEnumerable<(string Key, SchedulerPriority Priority, long Order)> candidates,
+        CancellationTokenSource cancellation)
+    {
+        if (cancellation.IsCancellationRequested) return false;
+        string detail;
+        lock (_gate)
+        {
+            var current = _runningWork.Concat(_pending).FirstOrDefault(item =>
+                item.Key == currentKey && !item.Completion.Task.IsCompleted &&
+                !item.CancellationToken.IsCancellationRequested && !item.UserCancellation.IsCancellationRequested);
+            if (current is null || cancellation.IsCancellationRequested) return false;
+            var owner = RankOwner(current);
+            var next = candidates.Where(candidate => candidate.Key != owner.Key &&
+                    !_pausedExternalTasks.Contains(candidate.Key))
+                .Select(candidate => (candidate.Key,
+                    Priority: _userPriorityOverrides.GetValueOrDefault(candidate.Key, candidate.Priority),
+                    Order: _userDispatchOrder.GetValueOrDefault(candidate.Key, candidate.Order)))
+                .Where(candidate => AcceptedPrecedes(candidate, owner))
+                .OrderBy(candidate => candidate.Priority).ThenBy(candidate => candidate.Order)
+                .ThenBy(candidate => candidate.Key, StringComparer.Ordinal).FirstOrDefault();
+            if (next.Key is null) return false;
+            // CancelAsync marks the token synchronously, but invokes callbacks asynchronously.
+            // No other producer may change the same admission in the meantime.
+            try
+            {
+                _ = cancellation.CancelAsync().ContinueWith(task =>
+                {
+                    if (task.Exception is not null) PCasaDiagnostics.Write("Scheduler.ProducerHandoff", task.Exception);
+                }, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+            }
+            catch (ObjectDisposedException) { return false; }
+            detail = $"From={owner.Key}; Priority={owner.Priority}; Order={owner.QueueOrder}; To={next.Key}; Priority={next.Priority}; Order={next.Order}";
+            SignalController();
+        }
+        PCasaDiagnostics.WriteMessage("Scheduler.ProducerHandoff", detail);
+        return true;
+    }
+
     // Durable mutation packages and catalog inventories are logical jobs.
     // A worker lane is not permission to overlap a second logical job.
     // Owned dependent steps are part of the same job, never a second owner.
@@ -2436,13 +2503,19 @@ public sealed class PCasaScheduler : IAsyncDisposable
     // Called under _gate. A new P0 requests a yield from the older owner;
     // admission follows only after that owner reaches a safe boundary.
     // Source probes and view presentation are technical operations.
+    private static int CompareRank(SchedulerPriority left, long leftOrder,
+        SchedulerPriority right, long rightOrder)
+    {
+        int priority = left.CompareTo(right);
+        return priority != 0 ? priority : leftOrder.CompareTo(rightOrder);
+    }
+
     private static bool AcceptedPrecedes(
         (string Key, SchedulerPriority Priority, long Order) accepted, WorkItem item)
     {
         var owner = RankOwner(item);
         return accepted.Key != owner.Key &&
-            (accepted.Priority < owner.Priority ||
-             (accepted.Priority == owner.Priority && accepted.Order < owner.QueueOrder));
+            CompareRank(accepted.Priority, accepted.Order, owner.Priority, owner.QueueOrder) < 0;
     }
 
     private WorkItem? SelectNextJobUnsafe(int executor,
@@ -2601,9 +2674,17 @@ public sealed class PCasaScheduler : IAsyncDisposable
                 SetState(item, SchedulerJobState.Completed);
                 item.Completion.TrySetResult();
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException ex)
             {
                 interrupted = true;
+                // A stale generation/checkpoint can abort without a token.
+                // Keep that distinct from normal controller-owned yield.
+                if (item.Kind is SchedulerWorkKind.CatalogScan or SchedulerWorkKind.InitialImport &&
+                    (!item.YieldRequested || item.CancellationToken.IsCancellationRequested))
+                    PCasaDiagnostics.WriteMessage("Scheduler.ScanInterrupted",
+                        $"Key={item.Key}; Priority={item.Priority}; Order={item.QueueOrder}; " +
+                        $"Yield={item.YieldRequested}; CallerCanceled={item.CancellationToken.IsCancellationRequested}; " +
+                        $"UserCanceled={item.UserCancellation.IsCancellationRequested}; Shutdown={_gracefulShutdownRequested}; Detail={ex.Message}");
                 if (item.YieldRequested && !_gracefulShutdownRequested &&
                     !_shutdown.IsCancellationRequested &&
                     !item.CancellationToken.IsCancellationRequested &&

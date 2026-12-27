@@ -100,13 +100,7 @@ public partial class MainWindow
             targetKey.StartsWith("automatic:", StringComparison.Ordinal);
         if (changesAutomaticOrder)
         {
-            if (_backgroundInFlight is { Length: > 0 })
-            {
-                _backgroundOrderChanged = true;
-                if (_backgroundCurrentScanCancellation is
-                    { IsCancellationRequested: false } active)
-                    RequestTaskManagerYield(active);
-            }
+            ReconsiderBackgroundAdmissionOrder(rebuildBatch: true);
             if (_backgroundScanInitialized && !_backgroundMonitorClosing)
                 RefreshBackgroundMonitor();
             _backgroundDebounceTimer?.Start();
@@ -161,11 +155,7 @@ public partial class MainWindow
                 (!_scheduler.IsExternalTaskPaused(key) || _scheduler.SetExternalTaskPaused(key, false)) &&
                 _scheduler.PromoteTaskNow(key))) return false;
             _automaticRetry.Clear(key);
-            _backgroundOrderChanged = _backgroundInFlight is { Length: > 0 };
-            if (_backgroundOrderChanged &&
-                _backgroundCurrentScanCancellation is
-                    { IsCancellationRequested: false } running)
-                RequestTaskManagerYield(running);
+            ReconsiderBackgroundAdmissionOrder(rebuildBatch: true);
             _backgroundDebounceTimer?.Start();
             _scheduler.NotifyTaskViewChanged();
             return true;
@@ -206,8 +196,9 @@ public partial class MainWindow
                 string.Equals(AutomaticTaskKey(scan), key, StringComparison.Ordinal)))
         {
             _backgroundOrderChanged = true;
-            if (_backgroundCurrentScanCancellation is
-                { IsCancellationRequested: false } running)
+            // Pausing a waiting row must not cancel an unrelated active scan.
+            if (_backgroundLiveTaskKey == key &&
+                _backgroundCurrentScanCancellation is { IsCancellationRequested: false } running)
                 RequestTaskManagerYield(running);
         }
         _scheduler.NotifyTaskViewChanged();
