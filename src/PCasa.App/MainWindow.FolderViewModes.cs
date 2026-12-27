@@ -70,7 +70,8 @@ public partial class MainWindow
         // pixel position measured while only the flat list receives clicks.
         bool register=PeopleRegisterVisible;
         FoldersTree.Visibility = register||_appearance.FlatFolderView ? Visibility.Hidden : Visibility.Visible;
-        FlatFoldersTree.Visibility = !register&&_appearance.FlatFolderView ? Visibility.Visible : Visibility.Collapsed;
+        FlatFoldersTree.Visibility = !register&&_appearance.FlatFolderView ? Visibility.Visible :
+            FlatFoldersTree.Items.Count>0 ? Visibility.Hidden : Visibility.Collapsed;
         if(PeopleRegisterHost is not null)PeopleRegisterHost.Visibility=register?Visibility.Visible:Visibility.Collapsed;
         if(FolderSidebarHeader is not null)FolderSidebarHeader.Visibility=register?Visibility.Collapsed:Visibility.Visible;
         if(PeopleFolderSelectionRows is not null)PeopleFolderSelectionRows.Visibility=_peopleWorkspace&&!register?Visibility.Visible:Visibility.Collapsed;
@@ -92,7 +93,7 @@ public partial class MainWindow
         UpdateFlatCollapsedPathsFromTree();
         var previousId = _activePhotoFolderId ?? ((FlatFoldersTree.SelectedItem as TreeViewItem)?.Tag
             is FolderTreeTag { PhotoFolderId: long selectedId }
-                ? selectedId : null);
+                ? (long?)selectedId : null);
         var oldScroll = FindTreeScrollViewer(FlatFoldersTree)?.VerticalOffset;
         var roots = _dropTargetProjection
             .Where(root => !IsPendingFolderRemovalHidden(root.Folder.LocalPath)
@@ -241,12 +242,13 @@ public partial class MainWindow
             }
         if(existing.SequenceEqual(desired))return false;
         var keep=desired.ToHashSet();
+        var present=existing.ToHashSet();
         for(int i=FlatFoldersTree.Items.Count-1;i>=0;i--)
             if(FlatFoldersTree.Items[i] is TreeViewItem row&&!keep.Contains(row))FlatFoldersTree.Items.RemoveAt(i);
         for(int i=0;i<desired.Count;i++)
         {
             if(i<FlatFoldersTree.Items.Count&&ReferenceEquals(FlatFoldersTree.Items[i],desired[i]))continue;
-            if(FlatFoldersTree.Items.Contains(desired[i]))FlatFoldersTree.Items.Remove(desired[i]);
+            if(present.Contains(desired[i]))FlatFoldersTree.Items.Remove(desired[i]);
             FlatFoldersTree.Items.Insert(i,desired[i]);
         }
         return true;
