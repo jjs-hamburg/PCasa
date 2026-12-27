@@ -123,15 +123,15 @@ public partial class MainWindow
         var info=new MenuItem{Header=UiLanguage.T("Ordnerinformationen")};
         info.Click+=(_,_)=>ShowFolderContextInfo(tag);
         menu.Items.Add(info);
+        var item=new MenuItem{Visibility=Visibility.Collapsed};
+        item.Click+=FavoriteFolderContext_Click;
+        menu.Items.Add(item);
         if(IsRawFolder(tag))
         {
             var link=new MenuItem{Header=UiLanguage.T(DevelopmentLinkCaption)};
             link.Click+=(_,_)=>OpenDevelopmentLinkDialog(tag.FullPath);
             menu.Items.Add(link);
         }
-        var item=new MenuItem{Visibility=Visibility.Collapsed};
-        item.Click+=FavoriteFolderContext_Click;
-        menu.Items.Add(item);
         menu.Opened+=(_,_)=>ConfigureFavoriteFolderMenuItem(menu,item,tag.PhotoFolderId);
         return menu;
     }
