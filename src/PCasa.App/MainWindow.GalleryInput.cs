@@ -27,7 +27,8 @@ public partial class MainWindow
 
     private void GalleryWindow_PreviewKeyDown(object sender, KeyEventArgs e)
     {
-        if (_viewerOpen || !_browseInitialized || e.Handled) return;
+        if (_viewerOpen || !_browseInitialized || e.Handled ||
+            InfoBatchSidebarHost.IsKeyboardFocusWithin||_inlineImageRenamePopup?.IsOpen==true) return;
         // Do not steal Ctrl+A or Delete from tag search, text editors or menus.
         if (Keyboard.FocusedElement is DependencyObject focused &&
             (FindAncestor<System.Windows.Controls.Primitives.TextBoxBase>(focused) is not null ||
@@ -141,8 +142,11 @@ public partial class MainWindow
         }
         if (e.Key == Key.Delete && _selectedImageIds.Count != 0)
         {
-            _ = DeleteSelectedImagesAsync();
             e.Handled = true;
+            if(!e.IsRepeat&&!_infoSidebarBusy&&
+                e.OriginalSource is DependencyObject origin&&
+                FindInlineRenameAncestor<Controls.BrowseGallerySurface>(origin) is not null)
+                _ = DeleteSelectedImagesAsync("GalleryDeleteKey");
             return;
         }
         if (ctrl && e.Key == Key.C)

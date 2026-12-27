@@ -1236,15 +1236,33 @@ public sealed class PCasaScheduler : IAsyncDisposable
         CancellationToken cancellationToken = default)
         => AdmitDurablePackageAsync(package,type,payload,priority,workKind,cancellationToken).GetAwaiter().GetResult();
 
+    private static void RequireDeletionApproval(string key,string type,string payload,
+        PcasaDialog.ConfirmedDeletion? approval)
+    {
+        if(!PcasaDialog.ConfirmedDeletion.RequiresConfirmation(type))return;
+        if(approval?.Consume(key,type,payload)==true)return;
+        PCasaDiagnostics.WriteMessage("Deletion.AdmissionRejected",$"Key={key}; Type={type}");
+        throw new InvalidOperationException("Deletion recipe requires its own confirmed dialog.");
+    }
+
+    private static void LogDeletionAdmission(string key,string type)
+    {
+        if(PcasaDialog.ConfirmedDeletion.RequiresConfirmation(type))
+            PCasaDiagnostics.WriteMessage("Deletion.Admitted",$"Key={key}; Type={type}");
+    }
+
     private Task AcceptDurablePackage(SchedulerTaskPackage package,
         string type, string payload, SchedulerPriority priority,
-        SchedulerWorkKind workKind,CancellationToken cancellationToken)
+        SchedulerWorkKind workKind,CancellationToken cancellationToken,
+        PcasaDialog.ConfirmedDeletion? approval=null)
     {
+        RequireDeletionApproval(package.Key,type,payload,approval);
         var journal = _durableJournal ??
             throw new InvalidOperationException("Paketjournal nicht aktiviert.");
         if (!_packageFactories.ContainsKey(type))
             throw new InvalidOperationException("Pakettyp ohne Wiederherstellungsfabrik: " + type);
         var record = journal.Put(package.Key, type, payload, priority, workKind);
+        LogDeletionAdmission(package.Key,type);
         if (record.State is "completed" or "failed" or "canceled" or "paused")
             throw new InvalidOperationException("Paketidentität bereits abgeschlossen.");
         // Explicit replay of the SAME immutable recipe after an offline
@@ -1295,6 +1313,16 @@ public sealed class PCasaScheduler : IAsyncDisposable
         string payload,SchedulerPriority priority,
         SchedulerWorkKind workKind=SchedulerWorkKind.Catalog,CancellationToken cancellationToken=default)
         => AdmitDurableAsync(()=>AcceptDurablePackage(package,type,payload,priority,workKind,cancellationToken));
+
+    internal Task<Task> AdmitConfirmedDeletionAsync(SchedulerTaskPackage package,string type,
+        string payload,PcasaDialog.ConfirmedDeletion approval)
+        => AdmitDurableAsync(()=>AcceptDurablePackage(package,type,payload,
+            SchedulerPriority.ManualAction,SchedulerWorkKind.Catalog,default,approval));
+
+    internal Task<Task> AdmitConfirmedDeletionAsync(string key,string type,string payload,
+        PcasaDialog.ConfirmedDeletion approval)
+        => AdmitDurableAsync(()=>AcceptDurableRecipe(key,type,payload,
+            SchedulerPriority.ManualAction,SchedulerWorkKind.Catalog,default,approval));
 
     public sealed record ManualScanAdmission(bool Created,string Key,Task Completion);
 
@@ -1423,14 +1451,17 @@ public sealed class PCasaScheduler : IAsyncDisposable
 
     private Task AcceptDurableRecipe(string key, string type,
         string payload, SchedulerPriority priority,
-        SchedulerWorkKind workKind,CancellationToken cancellationToken)
+        SchedulerWorkKind workKind,CancellationToken cancellationToken,
+        PcasaDialog.ConfirmedDeletion? approval=null)
     {
+        RequireDeletionApproval(key,type,payload,approval);
         var journal = _durableJournal ??
             throw new InvalidOperationException("Paketjournal nicht aktiviert.");
         if (!_packageFactories.TryGetValue(type, out var factory))
             throw new InvalidOperationException(
                 "Pakettyp ohne Wiederherstellungsfabrik: " + type);
         var record = journal.Put(key, type, payload, priority, workKind);
+        LogDeletionAdmission(key,type);
         if (record.State is "completed" or "failed" or "canceled")
             throw new InvalidOperationException("Paketidentität bereits abgeschlossen.");
         NotifyTaskAccepted();

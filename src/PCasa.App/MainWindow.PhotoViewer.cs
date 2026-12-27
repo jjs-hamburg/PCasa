@@ -1599,7 +1599,7 @@ public partial class MainWindow
 
     private void HandleViewerKey(KeyEventArgs e, bool fullscreen)
     {
-        if (!_viewerOpen || e.Handled)
+        if (!_viewerOpen || e.Handled || _inlineImageRenamePopup?.IsOpen==true)
             return;
         // Inline information tools (including tab, checkbox, calendar and
         // preview focus) own their keys; Space must not toggle favorites,
@@ -1658,6 +1658,7 @@ public partial class MainWindow
             _viewerCurrentIndex >= 0 && _viewerCurrentIndex < sequence.Count)
         {
             e.Handled = true;
+            if(e.IsRepeat||_infoSidebarBusy)return;
             if(ReviewGalleryReadOnly)
             {
                 _=RemoveReviewPhotosAsync(new[]{sequence.At(_viewerCurrentIndex).ImageId});
@@ -1675,7 +1676,7 @@ public partial class MainWindow
                     MessageBoxImage.Information);
                 return;
             }
-            _ = DeleteSelectedImagesAsync([sequence.At(_viewerCurrentIndex).ImageId]);
+            _ = DeleteSelectedImagesAsync("ViewerDeleteKey",[sequence.At(_viewerCurrentIndex).ImageId]);
             return;
         }
 

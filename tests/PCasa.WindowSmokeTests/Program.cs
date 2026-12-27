@@ -440,6 +440,79 @@ internal static class Program
         Console.WriteLine("PASS: external program picker starts at its configured executable, existing parent or Program Files.");
     }
 
+    private static void VerifyDeletionApproval(Application app)
+    {
+        const System.Reflection.BindingFlags flags=System.Reflection.BindingFlags.NonPublic|
+            System.Reflection.BindingFlags.Static|System.Reflection.BindingFlags.Instance;
+        var owner=app.Windows.OfType<MainWindow>().Single();
+        var type=typeof(PcasaDialog).GetNestedType("ConfirmedDeletion",flags)!;
+        var request=type.GetMethod("Request",flags)!;
+        var consume=type.GetMethod("Consume",flags)!;
+        const string key="gallery:delete:window-smoke";
+        const string kind="gallery-delete-v1";
+        const string payload="[]";
+        const string title="PCasa deletion confirmation test";
+        IEnumerable<Button> Buttons(DependencyObject node)
+        {
+            if(node is Button b){yield return b;yield break;}
+            foreach(var child in LogicalTreeHelper.GetChildren(node).OfType<DependencyObject>())
+                foreach(var button in Buttons(child))yield return button;
+        }
+        object? Confirm(bool approve)
+        {
+            Exception? failure=null;
+            app.Dispatcher.BeginInvoke(DispatcherPriority.Background,new Action(()=>
+            {
+                var dialog=app.Windows.OfType<Window>().Single(w=>w.Title==title);
+                try
+                {
+                    var choices=Buttons(dialog).ToArray();
+                    var cancel=choices.Single(b=>b.IsCancel);
+                    var yes=choices.Single(b=>!b.IsCancel);
+                    if(!cancel.IsDefault||yes.IsDefault)
+                        throw new Exception("Deletion default is not cancellation.");
+                    // A routed Click without an affirmative input is not consent.
+                    yes.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    if(!dialog.IsVisible)throw new Exception("Unarmed Click approved deletion.");
+                    if(approve)
+                    {
+                        // Exercise the real two-event affirmative mouse route.
+                        yes.RaiseEvent(new System.Windows.Input.MouseButtonEventArgs(
+                            System.Windows.Input.Mouse.PrimaryDevice,0,System.Windows.Input.MouseButton.Left)
+                            {RoutedEvent=UIElement.PreviewMouseLeftButtonDownEvent});
+                        yes.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        if(dialog.IsVisible)throw new Exception("Explicit input did not approve deletion.");
+                    }
+                    else cancel.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                }
+                catch(Exception ex){failure=ex;}
+                finally{if(dialog.IsVisible)dialog.Close();}
+            }));
+            var approval=request.Invoke(null,[owner,key,kind,payload,"Delete fixture?",title,"Test"]);
+            if(failure is not null)throw failure;
+            return approval;
+        }
+        if(Confirm(false) is not null)throw new Exception("Cancellation issued deletion authorization.");
+        var approval=Confirm(true)??throw new Exception("Deliberately confirmed deletion did not issue authorization.");
+        bool Consume(string k,string t,string p)=>(bool)consume.Invoke(approval,[k,t,p])!;
+        if(Consume(key,kind,"[{}]")||Consume(key+"-other",kind,payload)||
+            Consume(key,"folder-filesystem-delete-v1",payload)||
+            !Consume(key,kind,payload)||Consume(key,kind,payload))
+            throw new Exception("Deletion authorization was not single-use and bound to the exact recipe.");
+        var scheduler=(PCasaScheduler)typeof(MainWindow).GetField("_scheduler",flags)!.GetValue(owner)!;
+        void Rejected(Func<Task<Task>> action)
+        {
+            try{action().GetAwaiter().GetResult();}
+            catch(InvalidOperationException ex) when(ex.Message.Contains("requires its own confirmed dialog",StringComparison.Ordinal)){return;}
+            throw new Exception("Unconfirmed durable delete was admitted.");
+        }
+        Rejected(()=>scheduler.AdmitDurableRecipeAsync(key,kind,payload,SchedulerPriority.ManualAction));
+        Rejected(()=>scheduler.AdmitDurablePackageAsync(new SchedulerTaskPackage(key),kind,payload,SchedulerPriority.ManualAction));
+        Rejected(()=>scheduler.AdmitDurableRecipeAsync("folder:filesystem-delete:window-smoke",
+            "folder-filesystem-delete-v1","{}",SchedulerPriority.ManualAction));
+        Console.WriteLine("PASS: Real deletion dialog defaults to cancel, rejects an unarmed click, binds a one-use approval and refuses generic scheduler admissions.");
+    }
+
     private static void VerifyDialogInteraction(Application app)
     {
         VerifyProgramPickerStart();
@@ -572,6 +645,7 @@ internal static class Program
             window = new PCasa.App.MainWindow();
             window.Show();
             VerifyDialogInteraction(app);
+            VerifyDeletionApproval(app);
             TypographyContract.Check(window);
             // Only global export settings remain. The native Windows
             // share adapter must be built and shipped with the app.

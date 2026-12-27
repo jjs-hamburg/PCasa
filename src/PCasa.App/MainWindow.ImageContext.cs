@@ -203,7 +203,7 @@ public partial class MainWindow
         }
         AddContextAction(menu, "Duplizieren", () => DuplicateImage(id));
         if (!IsDuplicateAttribute(CurrentAttributeFilter))
-            AddContextAction(menu, "Löschen", () => _ = DeleteSelectedImagesAsync());
+            AddContextAction(menu, "Löschen", () => _ = DeleteSelectedImagesAsync("GalleryContextMenu"));
         menu.IsOpen = true;
     }
 

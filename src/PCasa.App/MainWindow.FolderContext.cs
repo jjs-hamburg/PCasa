@@ -224,28 +224,25 @@ public partial class MainWindow
         var count = _photoFolders.Where(f =>
             FolderExclusionRules.IsAtOrBelow(f.LocalPath, path))
             .Sum(f => f.ImageCount);
-        if (PcasaDialog.Show(this,
+        var root = owner is not null && string.Equals(path,
+            FolderExclusionRules.Normalize(owner.LocalPath),
+            StringComparison.OrdinalIgnoreCase);
+        var key = $"folder:filesystem-delete:{Guid.NewGuid():N}";
+        const string type="folder-filesystem-delete-v1";
+        var payload=JsonSerializer.Serialize(new FolderDeleteRecipe(owner?.Id ?? 0,path,root));
+        var approval=PcasaDialog.ConfirmedDeletion.Request(this,key,type,payload,
             UiLanguage.T("Ordner einschließlich sämtlicher Unterordner und Dateien DAUERHAFT auf dem Datenträger löschen?") + "\n\n" +
             path + "\n\n" +
             UiLanguage.Format("{0:N0} katalogisierte Bilder sind betroffen. Zusätzlich werden alle anderen Dateien in diesem Ordner gelöscht.", count) + "\n\n" +
             UiLanguage.T("Dies ist NICHT nur ein Entfernen aus PCasa. Auf Netzlaufwerken ist möglicherweise kein Papierkorb verfügbar."),
-            UiLanguage.T("Ordner endgültig löschen"), MessageBoxButton.YesNo,
-            MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
-            return;
-
-        var root = owner is not null && string.Equals(path,
-            FolderExclusionRules.Normalize(owner.LocalPath),
-            StringComparison.OrdinalIgnoreCase);
-        if(RejectFaceFileOperation("DeleteFolderAfterConfirmation",path))return;
-        var key = $"folder:filesystem-delete:{Guid.NewGuid():N}";
+            UiLanguage.T("Ordner endgültig löschen"),"FolderContextMenu");
+        if(approval is null||RejectFaceFileOperation("DeleteFolderAfterConfirmation",path))return;
         try
         {
             BeginVisibleManualOperation(key, "Ordner auf Datenträger löschen", 1);
             try
             {
-                var completion=await _scheduler.AdmitDurableRecipeAsync(key, "folder-filesystem-delete-v1",
-                    JsonSerializer.Serialize(new FolderDeleteRecipe(owner?.Id ?? 0, path, root)),
-                    SchedulerPriority.ManualAction);
+                var completion=await _scheduler.AdmitConfirmedDeletionAsync(key,type,payload,approval);
                 await completion;
                 if (await Task.Run(()=>DurablePackageJournal.OpenExisting(_database).CompletedPayload(key)) is null)
                     return;

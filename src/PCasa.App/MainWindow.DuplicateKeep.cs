@@ -131,7 +131,7 @@ public partial class MainWindow
         UpdateDuplicateKeepControls();
         try
         {
-            await DeleteSelectedImagesAsync(plan.Select(x => x.Target.ImageId).ToArray(), plan);
+            await DeleteSelectedImagesAsync("DuplicateKeep",plan.Select(x => x.Target.ImageId).ToArray(), plan);
         }
         finally
         {

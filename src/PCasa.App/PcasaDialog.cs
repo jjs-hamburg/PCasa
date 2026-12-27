@@ -22,13 +22,55 @@ public static class PcasaDialog
         string caption, MessageBoxButton buttons, MessageBoxImage icon,
         MessageBoxResult defaultResult = MessageBoxResult.None,
         IReadOnlyDictionary<MessageBoxResult, string>? captions = null)
+        => ShowCore(owner,message,caption,buttons,icon,defaultResult,captions,false);
+
+    // A one-use authorization for precisely the immutable job shown to the user.
+    // The durable journal is the receipt after admission; recovery does not
+    // display another dialog or create a new authorization for the same job.
+    internal sealed class ConfirmedDeletion
+    {
+        private readonly string _key,_type,_payload;
+        private int _consumed;
+        private ConfirmedDeletion(string key,string type,string payload)
+            => (_key,_type,_payload)=(key,type,payload);
+
+        internal static bool RequiresConfirmation(string type)
+            => type is "gallery-delete-v1" or "folder-filesystem-delete-v1";
+
+        internal static ConfirmedDeletion? Request(Window owner,string key,string type,
+            string payload,string message,string caption,string trigger)
+        {
+            if(!RequiresConfirmation(type))throw new ArgumentException("Not a deletion recipe.",nameof(type));
+            PCasaDiagnostics.WriteMessage("Deletion.Request",$"Key={key}; Type={type}; Trigger={trigger}");
+            if(!owner.Dispatcher.CheckAccess()||System.Windows.Interop.ComponentDispatcher.IsThreadModal)
+            {
+                PCasaDiagnostics.WriteMessage("Deletion.Confirmation",$"Key={key}; Result=BlockedModalOrThread");
+                return null;
+            }
+            var result=ShowCore(owner,message,caption,MessageBoxButton.YesNo,MessageBoxImage.Warning,
+                MessageBoxResult.No,new Dictionary<MessageBoxResult,string>{
+                    [MessageBoxResult.Yes]=UiLanguage.T("Löschen"),
+                    [MessageBoxResult.No]=UiLanguage.T("Abbrechen")},true);
+            PCasaDiagnostics.WriteMessage("Deletion.Confirmation",$"Key={key}; Result={result}");
+            return result==MessageBoxResult.Yes?new ConfirmedDeletion(key,type,payload):null;
+        }
+
+        internal bool Consume(string key,string type,string payload)
+            => _key==key&&_type==type&&_payload==payload&&
+                System.Threading.Interlocked.Exchange(ref _consumed,1)==0;
+    }
+
+    private static MessageBoxResult ShowCore(Window? owner,string message,string caption,
+        MessageBoxButton buttons,MessageBoxImage icon,MessageBoxResult defaultResult,
+        IReadOnlyDictionary<MessageBoxResult,string>? captions,bool explicitDeletion)
     {
         var app = Application.Current;
         if (app is null)
-            return MessageBox.Show(owner, message, caption, buttons, icon, defaultResult);
+            return explicitDeletion?MessageBoxResult.No:
+                MessageBox.Show(owner, message, caption, buttons, icon, defaultResult);
         if (!app.Dispatcher.CheckAccess())
             return app.Dispatcher.Invoke(() =>
-                Show(owner, message, caption, buttons, icon, defaultResult, captions));
+                ShowCore(owner, message, caption, buttons, icon, defaultResult, captions,explicitDeletion));
 
         owner ??= app.Windows.OfType<Window>()
             .FirstOrDefault(w => w.IsActive && w.IsVisible)
@@ -161,8 +203,28 @@ public static class PcasaDialog
             };
             if (app.TryFindResource("PcasaStatusButtonStyle") is Style style)
                 button.Style = style;
+            // No routed Click alone (default Return, repeated input or a
+            // stale click) can approve an irreversible deletion. A fresh
+            // gesture on the affirmative button is required; Cancel remains
+            // the normal Return/Escape target until deliberately focusing Yes.
+            bool affirmative=explicitDeletion&&choice==MessageBoxResult.Yes;
+            bool armed=false;
+            if(affirmative)
+            {
+                button.PreviewMouseLeftButtonDown+=(_,e)=>{armed=e.ClickCount==1;};
+                button.PreviewKeyDown+=(_,e)=>
+                {
+                    if(e.Key is not (Key.Enter or Key.Space))return;
+                    armed=button.IsKeyboardFocusWithin&&!e.IsRepeat;
+                    if(!armed)e.Handled=true;
+                };
+                button.IsKeyboardFocusWithinChanged+=(_,e)=>{if(e.NewValue is false)armed=false;};
+                dialog.Deactivated+=(_,_)=>armed=false;
+            }
             button.Click += (_, _) =>
             {
+                if(affirmative&&!armed)return;
+                armed=false;
                 answer = choice;
                 dialog.Close();
             };

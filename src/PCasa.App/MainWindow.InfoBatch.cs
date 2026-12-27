@@ -720,6 +720,8 @@ public partial class MainWindow
         var root=new DockPanel{LastChildFill=true,UseLayoutRounding=true,SnapsToDevicePixels=true};
         root.SetValue(System.Windows.Documents.TextElement.FontWeightProperty,FontWeights.Normal);
         TextOptions.SetTextFormattingMode(root,TextFormattingMode.Display);
+        InfoBatchSidebarHost.Focusable=true;
+        InfoBatchSidebarHost.IsTabStop=false;
         InfoBatchSidebarHost.Content=root;
         var footer=new UniformGrid{Columns=2,Margin=new Thickness(0,4,0,0)};
         DockPanel.SetDock(footer,Dock.Bottom);root.Children.Add(footer);
@@ -1000,6 +1002,8 @@ public partial class MainWindow
         void ClearPreview()
         {
             version++;previewCancellation?.Cancel();timer.Stop();
+            if(dateApply.IsKeyboardFocusWithin||nameApply.IsKeyboardFocusWithin)
+                InfoBatchSidebarHost.Focus();
             plan=[];dateApply.IsEnabled=nameApply.IsEnabled=false;
             dateTable.ItemsSource=nameTable.ItemsSource=null;
             dateTable.Visibility=nameTable.Visibility=Visibility.Collapsed;
@@ -1215,6 +1219,8 @@ public partial class MainWindow
         void RefreshActions()
         {
             bool enabled=rows.Length>0&&!_infoSidebarBusy;
+            if(!enabled&&InfoBatchSidebarHost.IsKeyboardFocusWithin)
+                InfoBatchSidebarHost.Focus();
             dates.IsEnabled=enabled;
             rename.IsEnabled=enabled;footer.IsEnabled=enabled;
             transfer.IsEnabled=!_infoSidebarBusy;
@@ -1296,7 +1302,9 @@ public partial class MainWindow
         };
         async Task UpdateUndo(long[] ids)
         {
-            var mine=++undoVersion;undo.IsEnabled=false;
+            var mine=++undoVersion;
+            if(undo.IsKeyboardFocusWithin)InfoBatchSidebarHost.Focus();
+            undo.IsEnabled=false;
             try
             {
                 var previous=await Task.Run(()=>LastInfoBatch(ids));
@@ -1315,6 +1323,7 @@ public partial class MainWindow
                 MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
             if(!ready||!InfoSelectionMatches(recipe.ImageIds)||version!=plannedVersion)return;
             var admittedSelection=_infoSidebarIds;
+            if(InfoBatchSidebarHost.IsKeyboardFocusWithin)InfoBatchSidebarHost.Focus();
             _infoSidebarBusy=true;ClearPreview();RefreshActions();
             try
             {
@@ -1332,7 +1341,9 @@ public partial class MainWindow
         nameApply.Click+=async (_,_)=>{if(Valid(plan))await Run(new(_infoSidebarIds.ToArray(),plan.Where(p=>p.Item is not null).Select(p=>p.Item!).ToArray()),1,version);};
         undo.Click+=async (_,_)=>{
             if(!ready||_infoSidebarBusy||!InfoSelectionMatches(_infoSidebarIds))return;
-            var ids=_infoSidebarIds;var mine=version;undo.IsEnabled=false;
+            var ids=_infoSidebarIds;var mine=version;
+            if(undo.IsKeyboardFocusWithin)InfoBatchSidebarHost.Focus();
+            undo.IsEnabled=false;
             try
             {
                 var previous=await Task.Run(()=>LastInfoBatch(ids));

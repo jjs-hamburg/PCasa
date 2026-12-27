@@ -1056,8 +1056,20 @@ public partial class MainWindow
         }
     }
 
-    private async Task DeleteSelectedImagesAsync(long[]? imageIds = null,
+    private object? _galleryDeleteRequest;
+
+    private async Task DeleteSelectedImagesAsync(string trigger,long[]? imageIds = null,
         DuplicateKeepSelection.Deletion[]? duplicatePlan = null)
+    {
+        if(_galleryDeleteRequest is not null)return;
+        var request=new object();
+        _galleryDeleteRequest=request;
+        try{await DeleteSelectedImagesCoreAsync(request,trigger,imageIds,duplicatePlan);}
+        finally{if(ReferenceEquals(_galleryDeleteRequest,request))_galleryDeleteRequest=null;}
+    }
+
+    private async Task DeleteSelectedImagesCoreAsync(object request,string trigger,long[]? imageIds,
+        DuplicateKeepSelection.Deletion[]? duplicatePlan)
     {
         // Viewer Delete always operates on the displayed photo, not on
         // a potentially stale multi-selection in the hidden gallery.
@@ -1125,27 +1137,27 @@ public partial class MainWindow
             prompt += "\n\n" + UiLanguage.T("Gleiche Dateinamen können unterschiedliche Bilder enthalten.");
         if (duplicatePlan?.Any(x=>x.Survivor is null)==true)
             prompt += "\n\n" + UiLanguage.Format("{0:N0} Gruppen werden vollständig gelöscht.",duplicatePlan.Where(x=>x.Survivor is null).Select(x=>x.Target.DuplicateGroupId).Distinct().Count());
-        if (PcasaDialog.Show(this, prompt, UiLanguage.T("Bilder löschen"),
-                MessageBoxButton.YesNo, MessageBoxImage.Warning,
-                MessageBoxResult.No) != MessageBoxResult.Yes) return;
-
-        if(RejectFaceFileOperation("DeleteAfterConfirmation"))return;
         var key = $"gallery:delete:{Guid.NewGuid():N}";
+        const string type="gallery-delete-v1";
+        var payload = System.Text.Json.JsonSerializer.Serialize(
+            duplicatePlan is null
+                ? selected.Select(image => new DurableDeleteItem(image.Id, image.Path)).ToArray()
+                : duplicatePlan.Select(item => new DurableDeleteItem(item.Target.ImageId,
+                    item.Target.DuplicateDetail!,
+                    new DuplicateDeleteGuard(DeleteRevision(item.Target), item.Survivor is null?null:DeleteRevision(item.Survivor), item.Survivor is null))).ToArray());
+        var approval=PcasaDialog.ConfirmedDeletion.Request(this,key,type,payload,
+            prompt,UiLanguage.T("Bilder löschen"),trigger);
+        if(approval is null||RejectFaceFileOperation("DeleteAfterConfirmation"))return;
         _outstandingGalleryMutations++;
         var succeeded = new List<long>();
         var errors = new List<string>();
         try
         {
             BeginVisibleManualOperation(key, UiLanguage.T("Bilder löschen"), selected.Length);
-            var payload = System.Text.Json.JsonSerializer.Serialize(
-                duplicatePlan is null
-                    ? selected.Select(image => new DurableDeleteItem(image.Id, image.Path)).ToArray()
-                    : duplicatePlan.Select(item => new DurableDeleteItem(item.Target.ImageId,
-                        item.Target.DuplicateDetail!,
-                        new DuplicateDeleteGuard(DeleteRevision(item.Target), item.Survivor is null?null:DeleteRevision(item.Survivor), item.Survivor is null))).ToArray());
             var package = BuildDurableDeletePackage(key, payload, succeeded, errors);
-            var completion=await _scheduler.AdmitDurablePackageAsync(package,
-                    "gallery-delete-v1", payload, SchedulerPriority.ManualAction);
+            var completion=await _scheduler.AdmitConfirmedDeletionAsync(package,type,payload,approval);
+            // Only the confirmation/admission is exclusive, not execution.
+            if(ReferenceEquals(_galleryDeleteRequest,request))_galleryDeleteRequest=null;
             await completion;
             if (_shutdownStarted || Dispatcher.HasShutdownStarted) return;
             _selectedImageIds.ExceptWith(succeeded);
