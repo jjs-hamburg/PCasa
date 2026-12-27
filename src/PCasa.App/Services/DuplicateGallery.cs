@@ -248,7 +248,7 @@ internal sealed class DuplicateGallery
     {
         return Group(result.Entries.GroupBy(e=>e.DuplicateGroupId)
             .Where(g=>g.Any(e=>source.Contains(e.PhotoFolderId))&&g.Any(e=>target.Contains(e.PhotoFolderId)))
-            .Select(g=>g.ToList()),result.Unverified) with {FileUnverified=result.FileUnverified};
+            .Select(g=>g.Where(e=>source.Contains(e.PhotoFolderId)||target.Contains(e.PhotoFolderId)).ToList()),result.Unverified) with {FileUnverified=result.FileUnverified};
     }
 
     internal static Result RetainVerifiedResults(IReadOnlyList<BrowseThumbnailIndexEntry> previous,

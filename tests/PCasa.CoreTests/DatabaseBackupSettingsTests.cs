@@ -42,6 +42,8 @@ internal static class DatabaseBackupSettingsTests
                 INSERT INTO images(id,folder_id,photo_folder_id,local_path,canonical_path,file_name,extension,file_size,
                     modified_utc_ticks,width,height,thumbnail_path,indexed_utc)
                 VALUES(1,$id,1,$image,$image,'photo.jpg','.jpg',1,1,1,1,$thumb,'2026-01-01');
+                UPDATE images SET content_sha256=$sourceHash WHERE id=1;
+                INSERT INTO pixel_hashes(source_sha256,pixel_sha256) VALUES($sourceHash,$pixelHash);
                 INSERT INTO image_tags VALUES(1,$tag,1);
                 INSERT INTO image_favorites VALUES(1);
                 INSERT INTO thumbnail_entries(image_id,tier,pack_file,byte_offset,byte_length,pixel_width,pixel_height,source_modified_utc_ticks)
@@ -54,7 +56,10 @@ internal static class DatabaseBackupSettingsTests
                 """;
             cmd.Parameters.AddWithValue("$id",id);cmd.Parameters.AddWithValue("$path",path);
             cmd.Parameters.AddWithValue("$image",Path.Combine(path,"photo.jpg"));cmd.Parameters.AddWithValue("$thumb",thumb);
-            cmd.Parameters.AddWithValue("$tag",tag);cmd.ExecuteNonQuery();
+            cmd.Parameters.AddWithValue("$tag",tag);
+            cmd.Parameters.AddWithValue("$sourceHash",Enumerable.Repeat(value,32).ToArray());
+            cmd.Parameters.AddWithValue("$pixelHash",Enumerable.Repeat((byte)(value+1),32).ToArray());
+            cmd.ExecuteNonQuery();
         }
         Seed(backupDb,sourceDir,selected,"NasPerson",7);
         new FolderRepository(backupDb).Add(local);
@@ -71,8 +76,8 @@ internal static class DatabaseBackupSettingsTests
         using var db=liveDb.OpenConnection();using var check=db.CreateCommand();
         check.CommandText="""
             SELECT i.id,i.local_path,i.thumbnail_path,t.pack_file,p.tag,l.external_id,
-                EXISTS(SELECT 1 FROM image_favorites f WHERE f.image_id=i.id)
-            FROM images i JOIN thumbnail_entries t ON t.image_id=i.id
+                EXISTS(SELECT 1 FROM image_favorites f WHERE f.image_id=i.id), h.pixel_sha256
+            FROM images i JOIN pixel_hashes h ON h.source_sha256=i.content_sha256 JOIN thumbnail_entries t ON t.image_id=i.id
             JOIN face_observations o ON o.image_id=i.id JOIN face_people p ON p.id=o.person_id
             JOIN face_external_links l ON l.person_id=p.id
             JOIN image_tags k ON k.image_id=i.id AND k.keywords=p.tag
@@ -83,6 +88,7 @@ internal static class DatabaseBackupSettingsTests
         {
             if(!rows.Read()||rows.GetString(1)!=Path.Combine(path,"photo.jpg")||
                 rows.GetString(4)!=tag||rows.GetString(5)!=tag||rows.GetInt32(6)!=1||
+                !((byte[])rows.GetValue(7)).SequenceEqual(Enumerable.Repeat((byte)(value+1),32))||
                 !File.ReadAllBytes(rows.GetString(2)).SequenceEqual(new[]{value})||
                 !File.ReadAllBytes(Path.Combine(targetDir,"browse-cache",rows.GetString(3))).SequenceEqual(new[]{value})||
                 (path==local&&(rows.GetInt64(0)!=1||rows.GetString(3)!="same.pack")))
@@ -447,6 +453,45 @@ internal static class DatabaseBackupSettingsTests
             File.ReadAllText(Path.Combine(targetProfile, "appearance.json")) != program)
             throw new Exception("Catalog-only backup modified settings.");
 
+        // A granular archive strips runtime navigation state and can
+        // restore a single preference group without replacing the catalog.
+        var granularArchive=Path.Combine(root,"granular-settings.zip");
+        File.WriteAllText(Path.Combine(profile,"appearance.json"),
+            """{"Theme":"Dark","InfoRenameTemplates":{"Person":"{Personen}"},"SelectedTreePath":"source","LastVisibleImageId":42}""");
+        File.WriteAllText(Path.Combine(profile,"carddav.json"),
+            """{"Enabled":false,"SyncMinutes":30,"ProtectedPassword":"never-export"}""");
+        service.Backup(granularArchive,settings:DatabaseMaintenance.SettingsSelection.Granular(
+            new[]{"Darstellung","Namensvorlagen","CardDAV (Synchronisation)"}));
+        using(var z=ZipFile.OpenRead(granularArchive))
+        {
+            using var appearance=System.Text.Json.JsonDocument.Parse(z.GetEntry("settings/program/appearance.json")!.Open());
+            if(appearance.RootElement.TryGetProperty("SelectedTreePath",out _)||
+                appearance.RootElement.TryGetProperty("LastVisibleImageId",out _))
+                throw new Exception("Granular backup exported session state.");
+            using var carddav=System.Text.Json.JsonDocument.Parse(z.GetEntry("settings/program/carddav.json")!.Open());
+            if(carddav.RootElement.TryGetProperty("ProtectedPassword",out _))
+                throw new Exception("Granular backup exported a Windows-bound credential.");
+        }
+        var available=service.InspectBackupDetails(granularArchive).AvailableCategories!;
+        if(!available.ToHashSet().SetEquals(new[]{"Darstellung","Namensvorlagen","CardDAV (Synchronisation)"}))
+            throw new Exception("Granular settings discovery did not preserve category identity.");
+        File.WriteAllText(Path.Combine(targetProfile,"appearance.json"),
+            """{"Theme":"Light","InfoRenameTemplates":{},"SelectedTreePath":"destination"}""");
+        var dbBefore=File.ReadAllBytes(Path.Combine(target,"pcasa.db"));
+        restored.Restore(granularArchive,Array.Empty<DatabaseMaintenance.FolderChoice>(),
+            settings:DatabaseMaintenance.SettingsSelection.Granular(new[]{"Namensvorlagen"}),restoreCatalog:false);
+        using(var local=System.Text.Json.JsonDocument.Parse(File.ReadAllText(Path.Combine(targetProfile,"appearance.json"))))
+        {
+            if(local.RootElement.GetProperty("Theme").GetString()!="Light"||
+               local.RootElement.GetProperty("SelectedTreePath").GetString()!="destination"||
+               local.RootElement.GetProperty("InfoRenameTemplates").GetProperty("Person").GetString()!="{Personen}"||
+               !dbBefore.SequenceEqual(File.ReadAllBytes(Path.Combine(target,"pcasa.db"))))
+                throw new Exception("Settings-only restore modified an unchecked preference or catalog.");
+        }
+        File.WriteAllText(Path.Combine(profile,"appearance.json"),program);
+        File.WriteAllText(Path.Combine(targetProfile,"appearance.json"),program);
+        File.WriteAllText(Path.Combine(profile,"carddav.json"),"{\"ProtectedPassword\":\"never-export\"}");
+
         // Corrupt settings are not treated as damaged derived thumbnails.
         // Unchecked settings can be ignored, but selected settings must fail
         // before any catalog or target profile is published.
@@ -648,6 +693,7 @@ internal static class DatabaseBackupSettingsTests
         Console.WriteLine("PASS: optional settings round trips, no CardDAV, verified backup cancellation and cleanup.");
     }
 }
+
 
 
 

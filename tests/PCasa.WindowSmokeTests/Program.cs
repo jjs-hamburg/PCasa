@@ -159,7 +159,7 @@ internal static class Program
         var cross=type.GetMethod("CrossDirectories",System.Reflection.BindingFlags.NonPublic|
             System.Reflection.BindingFlags.Static)!.Invoke(null,new object[]{result,new HashSet<long>{10},new HashSet<long>{30}})!;
         var crossEntries=(IReadOnlyList<BrowseThumbnailIndexEntry>)cross.GetType().GetProperty("Entries")!.GetValue(cross)!;
-        if(crossEntries.Count!=3||crossEntries.Any(x=>x.DuplicateGroupId!=1))
+        if(crossEntries.Count!=2||crossEntries.Any(x=>x.DuplicateGroupId!=1||x.PhotoFolderId==20))
             throw new Exception("Cross-directory search retained an unrelated duplicate group.");
         // Known whole-source hashes can be grouped without opening even one
         // original; these deliberately nonexistent paths prove that contract.

@@ -17,14 +17,7 @@ public sealed class DatabaseManagementWindow : Window
     private readonly DatabaseMaintenance _maintenance;
     private readonly Func<DatabaseMaintenance.Request, bool> _startMaintenance;
     private readonly Func<string,DatabaseMaintenance.SettingsSelection,bool>? _startBackup;
-    private readonly CheckBox _backupProgramSettings = new() {
-        Content = UiLanguage.T("Programmeinstellungen (ohne CardDAV)"), IsChecked = true,
-        Margin = new Thickness(0, 0, 0, 6)
-    };
-    private readonly CheckBox _backupExternalPrograms = new() {
-        Content = UiLanguage.T("Externe Programme"), IsChecked = true,
-        Margin = new Thickness(0, 0, 0, 6)
-    };
+    private readonly BackupSettingsChoices _backupSettings=new(DatabaseMaintenance.SettingCategories);
     private readonly TextBlock _status;
     private bool _busy;
     private bool _backupBusy;
@@ -80,8 +73,7 @@ public sealed class DatabaseManagementWindow : Window
         {
             Text = UiLanguage.T("Zusätzlich sichern"), Margin = new Thickness(0, 0, 0, 6)
         });
-        backupChoices.Children.Add(_backupProgramSettings);
-        backupChoices.Children.Add(_backupExternalPrograms);
+        backupChoices.Children.Add(_backupSettings);
         root.Children.Add(backupChoices);
         var storage=new Grid{Margin=new Thickness(0,8,0,0)};
         storage.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});
@@ -221,9 +213,7 @@ public sealed class DatabaseManagementWindow : Window
     internal async Task BackupToAsync(string destination)
     {
         if (_busy) return;
-        var settings = new DatabaseMaintenance.SettingsSelection(
-            _backupProgramSettings.IsChecked == true,
-            _backupExternalPrograms.IsChecked == true);
+        var settings = _backupSettings.Selection;
         if (_startBackup is not null)
         {
             // The owner registers the job in the ONE scheduler, then this
@@ -275,13 +265,13 @@ public sealed class DatabaseManagementWindow : Window
         try
         {
             var backup = await Task.Run(() => _maintenance.InspectBackupDetails(picker.FileName));
-            var select = new DatabaseRestoreFoldersWindow(backup.Folders, backup.AvailableSettings) { Owner = this };
+            var select = new DatabaseRestoreFoldersWindow(backup.Folders, backup.AvailableSettings,backup.AvailableCategories) { Owner = this };
             if (select.ShowDialog() == true)
             {
                 var pending = select.Selections;
                 var included = pending.Count(choice => choice.Include);
                 var approve = PcasaDialog.Show(this,
-                    UiLanguage.Format(
+                    !select.RestoreCatalog?UiLanguage.T("Nur ausgewählte Einstellungen wiederherstellen? PCasa wird neu gestartet."):UiLanguage.Format(
                         "{0:N0} Verzeichnisse werden übernommen. Nicht ausgewählte Bestände des Zielkatalogs bleiben erhalten. Die Originaldateien bleiben unberührt.\n\n" +
                         "PCasa wird zur Wiederherstellung neu gestartet. Fortfahren?",
                         included),
@@ -293,7 +283,7 @@ public sealed class DatabaseManagementWindow : Window
                     _busy = false;
                     Begin(new DatabaseMaintenance.Request(
                         "restore", picker.FileName, pending, 0,
-                        select.RebuildDamagedPreviews, select.Settings));
+                        select.RebuildDamagedPreviews, select.Settings,select.RestoreCatalog));
                     return;
                 }
             }
@@ -350,11 +340,11 @@ public sealed class DatabaseRestoreFoldersWindow : Window
 
     private readonly List<Entry> _entries;
     private readonly CheckBox _rebuildDamagedPreviews;
-    private readonly CheckBox _restoreProgramSettings;
-    private readonly CheckBox _restoreExternalPrograms;
-    public DatabaseMaintenance.SettingsSelection Settings => new(
-        _restoreProgramSettings.IsEnabled && _restoreProgramSettings.IsChecked == true,
-        _restoreExternalPrograms.IsEnabled && _restoreExternalPrograms.IsChecked == true);
+    private readonly BackupSettingsChoices _restoreSettings;
+    private readonly CheckBox _restoreCatalog=new(){Content=UiLanguage.T("Datenbank und Vorschaudaten wiederherstellen"),IsChecked=true,
+        Margin=new Thickness(4,0,4,8)};
+    public DatabaseMaintenance.SettingsSelection Settings=>_restoreSettings.Selection;
+    public bool RestoreCatalog=>_restoreCatalog.IsChecked==true;
     public bool RebuildDamagedPreviews => _rebuildDamagedPreviews.IsChecked == true;
     public DatabaseMaintenance.FolderChoice[] Selections =>
         _entries.Select(e => new DatabaseMaintenance.FolderChoice(
@@ -363,7 +353,7 @@ public sealed class DatabaseRestoreFoldersWindow : Window
 
     public DatabaseRestoreFoldersWindow(
         IReadOnlyList<DatabaseMaintenance.FolderInfo> folders,
-        DatabaseMaintenance.SettingsSelection availableSettings = default)
+        DatabaseMaintenance.SettingsSelection availableSettings = default,IReadOnlyList<string>? availableCategories=null)
     {
         _entries = folders.Select(f => new Entry(f)).ToList();
         Title = "PCasa – " + UiLanguage.T("Verzeichnisse wiederherstellen");
@@ -371,7 +361,7 @@ public sealed class DatabaseRestoreFoldersWindow : Window
         // A single restored folder should not occupy a full-size list dialog.
         // Keep the large, scrollable workspace only for substantial backups.
         Height = Math.Min(SystemParameters.WorkArea.Height - 70,
-            Math.Clamp(276 + folders.Count * 50, 400, 720));
+            Math.Clamp(425 + folders.Count * 50, 520, 800));
         MinWidth = 740;
         MinHeight = 365;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
@@ -389,6 +379,7 @@ public sealed class DatabaseRestoreFoldersWindow : Window
         };
         DockPanel.SetDock(heading, Dock.Top);
         body.Children.Add(heading);
+        DockPanel.SetDock(_restoreCatalog,Dock.Top);body.Children.Add(_restoreCatalog);
         var bottom = new StackPanel
         {
             Orientation = Orientation.Horizontal,
@@ -405,7 +396,9 @@ public sealed class DatabaseRestoreFoldersWindow : Window
         {
             try
             {
-                DatabaseMaintenance.ValidateRestoreChoices(folders, Selections);
+                if(RestoreCatalog)DatabaseMaintenance.ValidateRestoreChoices(folders, Selections);
+                else if(Settings.Categories is not {Length:>0})
+                    throw new InvalidDataException(UiLanguage.T("Keine Einstellungen ausgewählt."));
             }
             catch (Exception ex) when (ex is InvalidDataException or IOException or ArgumentException or UnauthorizedAccessException)
             {
@@ -420,20 +413,11 @@ public sealed class DatabaseRestoreFoldersWindow : Window
         DockPanel.SetDock(bottom, Dock.Bottom);
         body.Children.Add(bottom);
         var restoreChoices = new StackPanel { Margin = new Thickness(4, 8, 4, 0) };
-        _restoreProgramSettings = new CheckBox
-        {
-            Content = UiLanguage.T("Programmeinstellungen (ohne CardDAV)"),
-            IsEnabled = availableSettings.ProgramSettings,
-            IsChecked = availableSettings.ProgramSettings, Margin = new Thickness(0, 0, 0, 6)
-        };
-        _restoreExternalPrograms = new CheckBox
-        {
-            Content = UiLanguage.T("Externe Programme"),
-            IsEnabled = availableSettings.ExternalPrograms,
-            IsChecked = availableSettings.ExternalPrograms
-        };
-        restoreChoices.Children.Add(_restoreProgramSettings);
-        restoreChoices.Children.Add(_restoreExternalPrograms);
+        restoreChoices.Children.Add(new TextBlock{Text=UiLanguage.T("Einstellungen wiederherstellen"),Margin=new Thickness(0,0,0,4)});
+        var available=availableCategories??DatabaseMaintenance.SettingCategories.Where(category=>
+            category is "Externe Programme" or "RAW / Panorama"?availableSettings.ExternalPrograms:availableSettings.ProgramSettings).ToArray();
+        _restoreSettings=new BackupSettingsChoices(available);
+        restoreChoices.Children.Add(_restoreSettings);
         DockPanel.SetDock(restoreChoices, Dock.Bottom);
         body.Children.Add(restoreChoices);
         _rebuildDamagedPreviews = new CheckBox
@@ -452,6 +436,13 @@ public sealed class DatabaseRestoreFoldersWindow : Window
         var items = new StackPanel();
         scroller.Content = items;
         CalmDialogScroll.Attach(scroller);
+        void SyncRestoreCatalog()
+        {
+            scroller.IsEnabled=RestoreCatalog;
+            _rebuildDamagedPreviews.IsEnabled=RestoreCatalog;
+        }
+        _restoreCatalog.Checked+=(_,_)=>SyncRestoreCatalog();_restoreCatalog.Unchecked+=(_,_)=>SyncRestoreCatalog();
+        SyncRestoreCatalog();
         foreach (var entry in _entries)
             AddEntry(items, entry);
     }
@@ -550,3 +541,24 @@ public sealed class DatabaseRestoreFoldersWindow : Window
     }
 }
 
+
+
+
+// The same category catalog drives both backup and restore, without a
+// separate set of checkbox-specific flags or archive entry names.
+internal sealed class BackupSettingsChoices : WrapPanel
+{
+    private readonly Dictionary<string,CheckBox> _choices=new(StringComparer.Ordinal);
+    public BackupSettingsChoices(IEnumerable<string> available)
+    {
+        var enabled=available.ToHashSet(StringComparer.Ordinal);
+        foreach(var category in DatabaseMaintenance.SettingCategories)
+        {
+            var choice=new CheckBox{Content=UiLanguage.T(category),IsEnabled=enabled.Contains(category),
+                IsChecked=enabled.Contains(category),Margin=new Thickness(0,0,8,5),MinWidth=185};
+            _choices.Add(category,choice);Children.Add(choice);
+        }
+    }
+    public DatabaseMaintenance.SettingsSelection Selection=>DatabaseMaintenance.SettingsSelection.Granular(
+        _choices.Where(pair=>pair.Value.IsEnabled&&pair.Value.IsChecked==true).Select(pair=>pair.Key));
+}

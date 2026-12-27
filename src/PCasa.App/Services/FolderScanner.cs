@@ -770,6 +770,17 @@ public sealed class FolderScanner
                                (!folder.IsNetwork&&file.CreationTimeUtc.Ticks!=createdUtcTicks))
                                 throw new IOException("Source changed during hash backfill: "+localPath);
                             scanSession.TryBackfillMissingHash(canonicalPath,hash,fileLength,modifiedUtcTicks);
+                            if(_pixelFingerprint is not null&&!_thumbnailCache.IsRawPath(localPath)&&
+                               !VideoFormats.IsVideo(localPath)&&!extension.Equals(".psd",StringComparison.OrdinalIgnoreCase)&&
+                               !scanSession.HasPixelHash(hash))
+                            {
+                                hashSource.Position=0;
+                                if(_pixelFingerprint(hashSource,cancellationToken) is {Length:32} pixelHash)
+                                {
+                                    scanSession.SavePixelHash(hash,pixelHash);
+                                    scanSession.FlushPending();
+                                }
+                            }
                         }
                         // Enrich old catalogs without touching their thumbnails.
                         if (forceExifRefresh || !existing.HasCurrentExif)

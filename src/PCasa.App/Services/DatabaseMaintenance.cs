@@ -30,11 +30,42 @@ public sealed class DatabaseMaintenance
     public sealed record FolderChoice(long Id, string OriginalPath,
         string OriginalCanonicalPath, string TargetPath, bool Include, string? TargetIdentity = null);
 
-    public readonly record struct SettingsSelection(bool ProgramSettings, bool ExternalPrograms);
+    public readonly record struct SettingsSelection(bool ProgramSettings, bool ExternalPrograms,string[]? Categories=null)
+    {
+        public static SettingsSelection Granular(IEnumerable<string> categories)=>new(false,false,categories.Distinct(StringComparer.Ordinal).ToArray());
+        public bool Includes(string category)=>Categories?.Contains(category,StringComparer.Ordinal)==true;
+    }
+
+    // One functional allowlist, shared by archive selection, discovery and
+    // property-level restore. Runtime navigation and scheduler state omitted.
+    private static readonly Dictionary<string,string[]> AppearanceCategories=new(StringComparer.Ordinal)
+    {
+        ["Sprache"]=["Language"],
+        ["Darstellung"]=["Theme","Background","PngPattern","TextureFileName","GallerySortBy","GallerySortDescending",
+            "FolderStatusMode","HideCollapsedFolders","HideCollapsedInFlatView","FlatFolderView","SearchGalleryViewOnly",
+            "TooltipsEnabled","ThumbnailSpacing","ThumbnailWidth","ShowThumbnailShadows","ThumbnailShadowStrength",
+            "RestoreGalleryPosition","ShowThumbnailFileNames","BoldThumbnailFileNames","ThumbnailFilenameFontSize",
+            "ShowThumbnailIcons","WindowLeft","WindowTop","WindowWidth","WindowHeight","WindowMaximized",
+            "FolderSidebarVisible","FolderSidebarFraction","FolderSidebarWidth","ViewerEditingSidebarVisible",
+            "ViewerEditingSidebarFraction","ViewerEditingSidebarWidth","RightSidebarWidth","SidebarFraction",
+            "ExpandedGpsFraction","GpsExpanded","ShowGpsFilmstrip","ShowGpxImport"],
+        ["Namensvorlagen"]=["InfoRenameTemplates"],
+        ["Favoritenordner"]=["FavoriteFolderMode","FavoriteFolderSuffix","FavoriteFolderPlacement","FavoriteFolderCustomRoot"],
+        ["Gesichtserkennung"]=["FaceRecognitionEnabled","ShowFaceReviewBounds","GroupFaceReview","FaceWorkspaceFraction",
+            "FaceTileSize","FaceReviewSort","FaceReviewDescending","PersonIndexByFamilyName"],
+        ["GEDCOM"]=["GedcomFitToScreen","GedcomZoom","GedcomSpacing"],
+        ["GPS / GPX"]=["ActiveGpsProviderId","GpsProviders"],
+        ["Duplikate"]=["DuplicateFiles","DuplicateNames","DuplicatePixels","DuplicateScope"]
+    };
+    public static IReadOnlyList<string> SettingCategories {get;}=new[]{
+        "Sprache","Darstellung","Namensvorlagen","Einzelbildanzeige","Diashow","Gesichtserkennung",
+        "CardDAV (Synchronisation)","GEDCOM","Externe Programme","Favoritenordner","RAW / Panorama",
+        "Teilen","GPS / GPX","Bestandsüberwachung","Undo-Einstellungen","RAW-Vorschau-Cache (GB)","Duplikate"};
+    private static readonly string[] CardDavProperties=["Enabled","SyncMinutes"];
 
     public sealed record Request(string Operation, string? Archive,
         FolderChoice[] Folders, int ParentProcessId, bool RebuildDamagedPreviews = false,
-        SettingsSelection Settings = default);
+        SettingsSelection Settings = default, bool RestoreCatalog=true);
 
     public enum RestoreLocation { Matching, Missing, Different, Unknown }
     public sealed record FolderInfo(long Id, string LocalPath, string CanonicalPath,
@@ -97,7 +128,8 @@ public sealed class DatabaseMaintenance
         }
         return result;
     }
-    public sealed record BackupInfo(IReadOnlyList<FolderInfo> Folders, SettingsSelection AvailableSettings);
+    public sealed record BackupInfo(IReadOnlyList<FolderInfo> Folders, SettingsSelection AvailableSettings,
+        IReadOnlyList<string>? AvailableCategories=null);
     public sealed record OptimizationResult(long DatabaseBefore,long WalBefore,long DatabaseAfter,long WalAfter,long ElapsedTicks)
     {
         public long Before=>DatabaseBefore+WalBefore;
@@ -119,23 +151,82 @@ public sealed class DatabaseMaintenance
     // Explicit allowlist of persisted preferences. Never enumerate the
     // profile directory: sessions, logs, recent targets, caches and CardDAV
     // (including its Windows-bound password) do not belong in this archive.
-    private sealed record SettingFile(string Name, bool External = false, bool Shared = false)
+    private sealed record SettingFile(string Name, bool External = false, bool Shared = false,string? Category=null)
     {
         public string Entry => "settings/" + (External ? "external/" : "program/") + Name;
-        public bool Selected(SettingsSelection selection) => External
-            ? selection.ExternalPrograms : selection.ProgramSettings;
+        public bool Selected(SettingsSelection selection)
+        {
+            if(selection.Categories is null)
+                return Name!="carddav.json"&&(External?selection.ExternalPrograms:selection.ProgramSettings);
+            return Name=="appearance.json"?AppearanceCategories.Keys.Any(selection.Includes):
+                Category is not null&&selection.Includes(Category);
+        }
+        public string[]? Properties(SettingsSelection selection)
+        {
+            if(selection.Categories is null)return null;
+            return Name=="appearance.json"?AppearanceCategories.Where(p=>selection.Includes(p.Key)).SelectMany(p=>p.Value).ToArray():
+                Name=="carddav.json"?CardDavProperties:null;
+        }
     }
 
     private static readonly SettingFile[] SettingFiles =
     [
-        new("appearance.json"), new("ui-settings.json"),
-        new("folder-tree.json"), new("viewer-settings.json"),
-        new("slideshow-settings.json"), new("scan-settings.json"),
-        new("gedcom.json"), new("gpx-options.json"), new("photo-share.json"),
-        new("undo-options.json", Shared: true), new("raw-preview-cache.json"),
-        new("external-editors.json", External: true),
-        new("raw-output.json", External: true)
+        new("appearance.json"), new("ui-settings.json"), new("folder-tree.json"),
+        new("viewer-settings.json",Category:"Einzelbildanzeige"),
+        new("slideshow-settings.json",Category:"Diashow"),
+        new("scan-settings.json",Category:"Bestandsüberwachung"),
+        new("gedcom.json",Category:"GEDCOM"), new("gpx-options.json",Category:"GPS / GPX"),
+        new("photo-share.json",Category:"Teilen"),
+        new("undo-options.json", Shared: true,Category:"Undo-Einstellungen"),
+        new("raw-preview-cache.json",Category:"RAW-Vorschau-Cache (GB)"),
+        new("external-editors.json", External: true,Category:"Externe Programme"),
+        new("raw-output.json", External: true,Category:"RAW / Panorama"),
+        new("carddav.json",Category:"CardDAV (Synchronisation)")
     ];
+
+    private static Dictionary<string,JsonElement> ReadSettingsObject(string path)
+    {
+        using var stream=File.OpenRead(path);
+        using var doc=JsonDocument.Parse(stream);
+        if(doc.RootElement.ValueKind!=JsonValueKind.Object)
+            throw new InvalidDataException("Ungültige PCasa-Einstellungsdatei: "+Path.GetFileName(path));
+        return doc.RootElement.EnumerateObject().ToDictionary(p=>p.Name,p=>p.Value.Clone(),StringComparer.Ordinal);
+    }
+
+    private static void LimitSettings(string staged,string[] properties)
+    {
+        var values=ReadSettingsObject(staged);
+        File.WriteAllText(staged,JsonSerializer.Serialize(values.Where(p=>properties.Contains(p.Key,StringComparer.Ordinal))
+            .ToDictionary(p=>p.Key,p=>p.Value,StringComparer.Ordinal)));
+    }
+
+    private static IReadOnlyList<string> DiscoverCategories(ZipArchive zip)
+    {
+        var found=new HashSet<string>(StringComparer.Ordinal);
+        foreach(var file in SettingFiles)
+        {
+            var entry=zip.GetEntry(file.Entry);if(entry is null)continue;
+            if(file.Name!="appearance.json")
+            {
+                if(file.Category is not null)found.Add(file.Category);
+                continue;
+            }
+            try
+            {
+                using var input=entry.Open();
+                using var json=JsonDocument.Parse(input);
+                foreach(var category in AppearanceCategories)
+                    if(category.Value.Any(key=>json.RootElement.TryGetProperty(key,out _)))found.Add(category.Key);
+            }
+            catch(Exception ex) when(ex is JsonException or InvalidOperationException or IOException)
+            {
+                // A selected malformed settings entry is rejected on restore;
+                // unrelated categories and the catalog remain selectable.
+                found.UnionWith(AppearanceCategories.Keys);
+            }
+        }
+        return SettingCategories.Where(found.Contains).ToArray();
+    }
 
     public DatabaseMaintenance(string? directory = null,
         string? profileDirectory = null, string? workRoot = null)
@@ -212,7 +303,8 @@ public sealed class DatabaseMaintenance
             }
             return new BackupInfo(folders, new SettingsSelection(
                 SettingFiles.Any(file => !file.External && zip.GetEntry(file.Entry) is not null),
-                SettingFiles.Any(file => file.External && zip.GetEntry(file.Entry) is not null)));
+                SettingFiles.Any(file => file.External && zip.GetEntry(file.Entry) is not null)),
+                DiscoverCategories(zip));
         }
         finally
         {
@@ -299,7 +391,8 @@ public sealed class DatabaseMaintenance
                 if (string.IsNullOrWhiteSpace(request.Archive))
                     throw new InvalidDataException("Sicherung fehlt.");
                 var rebuildPreviews = maintenance.Restore(request.Archive, request.Folders,
-                    progress, request.RebuildDamagedPreviews, request.Settings);
+                    progress, request.RebuildDamagedPreviews, request.Settings,request.RestoreCatalog);
+                if(!request.RestoreCatalog)return new("Die PCasa-Einstellungen wurden wiederhergestellt.");
                 return new(rebuildPreviews
                     ? "Die PCasa-Datenbank wurde wiederhergestellt. Beschädigte Vorschaudaten werden neu aufgebaut."
                     : "Die PCasa-Datenbank wurde wiederhergestellt. Neue Bestandsprüfungen können beginnen.");
@@ -404,6 +497,7 @@ public sealed class DatabaseMaintenance
                     finally { ArrayPool<byte>.Shared.Return(buffer); }
                 }
                 VerifySettingsJson(staged);
+                if(file.Properties(settings) is { } properties)LimitSettings(staged,properties);
                 settingsFiles.Add((staged, file.Entry, new FileInfo(staged).Length));
             }
             var snapshot = Path.Combine(work, CatalogName);
@@ -548,8 +642,13 @@ public sealed class DatabaseMaintenance
 
     public bool Restore(string archivePath, IReadOnlyList<FolderChoice> choices,
         IProgress<DatabaseMaintenanceOperationProgress>? progress = null,
-        bool rebuildDamagedPreviews = false, SettingsSelection settings = default)
+        bool rebuildDamagedPreviews = false, SettingsSelection settings = default,bool restoreCatalog=true)
     {
+        if(!restoreCatalog)
+        {
+            RestoreSettingsOnly(archivePath,settings,progress);
+            return false;
+        }
         progress?.Report(new("Sicherungsarchiv öffnen und prüfen"));
         var work = CreateWorkDir();
         var previewsDamaged = false;
@@ -672,6 +771,29 @@ public sealed class DatabaseMaintenance
             return previewsDamaged;
         }
         finally { DeleteWorkDir(work); }
+    }
+
+    private void RestoreSettingsOnly(string archivePath,SettingsSelection settings,
+        IProgress<DatabaseMaintenanceOperationProgress>? progress)
+    {
+        var work=CreateWorkDir();
+        try
+        {
+            using(var zip=ZipFile.OpenRead(archivePath))
+            {
+                VerifyArchive(zip);
+                foreach(var file in SettingFiles.Where(f=>f.Selected(settings)))
+                {
+                    if(zip.GetEntry(file.Entry) is not { } entry)continue;
+                    var staged=Path.Combine(work,file.Entry.Replace('/',Path.DirectorySeparatorChar));
+                    Directory.CreateDirectory(Path.GetDirectoryName(staged)!);
+                    ExtractVerifiedEntry(entry,staged);VerifySettingsJson(staged);
+                }
+            }
+            progress?.Report(new("Einstellungen wiederherstellen"));
+            Publish(work,replaceCache:false,settings:settings,replaceCatalog:false);
+        }
+        finally{DeleteWorkDir(work);}
     }
 
     public OptimizationResult Optimize(
@@ -1399,17 +1521,33 @@ public sealed class DatabaseMaintenance
         }
     }
 
-    private void Publish(string preparedDir, bool replaceCache, SettingsSelection settings = default)
+    private void Publish(string preparedDir, bool replaceCache, SettingsSelection settings = default,bool replaceCatalog=true)
     {
         Directory.CreateDirectory(_directory);
+        var settingsToInstall = new List<SettingFile>();
+        // Prepare all selected settings before creating the rollback directory.
         foreach (var setting in SettingFiles.Where(file => file.Selected(settings)))
         {
             var prepared = Path.Combine(preparedDir, setting.Entry.Replace('/', Path.DirectorySeparatorChar));
-            if (File.Exists(prepared) && Directory.Exists(SettingsTarget(setting)))
+            if (!File.Exists(prepared)) continue;
+            var target = SettingsTarget(setting);
+            if (Directory.Exists(target))
                 throw new IOException("Einstellungsdatei ist ein Verzeichnis: " + setting.Name);
+            if (setting.Properties(settings) is { } properties)
+            {
+                if (setting.Name == "carddav.json" && !File.Exists(target)) continue;
+                var incoming = ReadSettingsObject(prepared);
+                var local = File.Exists(target) ? ReadSettingsObject(target) : new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+                bool changed = false;
+                foreach (var property in properties)
+                    if (incoming.TryGetValue(property, out var value)) { local[property] = value; changed = true; }
+                if (!changed) continue;
+                File.WriteAllText(prepared, JsonSerializer.Serialize(local));
+            }
+            settingsToInstall.Add(setting);
         }
         var rollback = CreateWorkDir();
-        var names = replaceCache
+        var names = !replaceCatalog?Array.Empty<string>():replaceCache
             ? new[] { CatalogName, CatalogName + "-wal", CatalogName + "-shm",
                 "thumbnails", "browse-cache" }
             : new[] { CatalogName, CatalogName + "-wal", CatalogName + "-shm" };
@@ -1420,15 +1558,11 @@ public sealed class DatabaseMaintenance
             Install: !name.EndsWith("-wal", StringComparison.Ordinal) &&
                      !name.EndsWith("-shm", StringComparison.Ordinal))).ToList();
 
-        // Missing files, old archives and unchecked settings never reset
-        // local preferences. Settings that are present join the very same
-        // publication/rollback operation as the restored SQLite catalog.
-        foreach (var setting in SettingFiles.Where(file => file.Selected(settings)))
+        foreach (var setting in settingsToInstall)
         {
-            var prepared = Path.Combine(preparedDir, setting.Entry.Replace('/', Path.DirectorySeparatorChar));
-            if (File.Exists(prepared))
-                files.Add((prepared, SettingsTarget(setting),
-                    Path.Combine(rollback, setting.Entry.Replace('/', Path.DirectorySeparatorChar)), true));
+            var relative = setting.Entry.Replace('/', Path.DirectorySeparatorChar);
+            files.Add((Path.Combine(preparedDir, relative), SettingsTarget(setting),
+                Path.Combine(rollback, relative), true));
         }
 
         var installed = new List<string>();

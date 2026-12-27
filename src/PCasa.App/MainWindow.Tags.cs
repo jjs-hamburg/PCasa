@@ -24,7 +24,7 @@ public partial class MainWindow
         if(!fileNames)return text.Trim();
         // Windows filenames cannot contain quotation marks. Accept a quoted
         // literal as well as direct text, preserving every inner space.
-        return BooleanTextSearch.TryCompile(text,out var expression)&&expression is null&&text.Length>=2&&text[0]=='"'&&text[^1]=='"'?text[1..^1]:text;
+        return text.Length>=2&&text[0]=='"'&&text[^1]=='"'&&BooleanTextSearch.TryCompile(text,out var expression)&&expression is null?text[1..^1]:text;
     }
     private string CurrentGallerySearch=>NormalizeGallerySearch(TagSearchBox?.Text??string.Empty,_searchFileNames);
     private bool _invertFilterResults;
@@ -319,7 +319,9 @@ public partial class MainWindow
         if(countOnly is null)Volatile.Write(ref _observedFaceFilterPeople,_personFilterIds.ToArray());
         var transferRows=CaptureTransferRows();
         var query = CurrentGallerySearch;
-        if(!BooleanTextSearch.TryCompile(TagSearchBox?.Text??string.Empty,out var booleanSearch))
+        BooleanTextSearch? booleanSearch=null;
+        if(!(!_searchFileNames&&string.Equals(query,_registryExactTagQuery,StringComparison.Ordinal))&&
+            !BooleanTextSearch.TryCompile(TagSearchBox?.Text??string.Empty,out booleanSearch))
             return false; // keep the existing publication while typing an incomplete expression
         var manualReview=_manualFaceReviewImages;
         if(manualReview is not null)ClearVirtualFavoriteScope();

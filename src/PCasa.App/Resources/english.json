@@ -1679,5 +1679,16 @@
   "Suchsyntax": "Search syntax",
   "AND: beide Begriffe. OR: mindestens einer. NOT: ohne den folgenden Begriff. Klammern gruppieren. Anführungszeichen fassen Begriffe zusammen. Reihenfolge: NOT, AND, OR. Beispiel: Portugal AND (Strand OR Meer) AND NOT Winter.": "AND: both terms. OR: at least one. NOT: exclude the next term. Parentheses group expressions. Quotes enclose phrases. Precedence: NOT, AND, OR. Example: Portugal AND (Beach OR Sea) AND NOT Winter.",
   "Zwei Verzeichnisse vergleichen": "Compare two directories",
-  "Vergleichsverzeichnis": "Comparison directory"
+  "Vergleichsverzeichnis": "Comparison directory",
+  "CardDAV (Synchronisation)": "CardDAV (synchronization)",
+  "Einzelbildanzeige": "Photo viewer",
+  "Bestandsüberwachung": "Inventory monitoring",
+  "Datenbank und Vorschaudaten wiederherstellen": "Restore database and previews",
+  "Einstellungen wiederherstellen": "Restore settings",
+  "Keine Einstellungen ausgewählt.": "No settings selected.",
+  "Nur ausgewählte Einstellungen wiederherstellen? PCasa wird neu gestartet.": "Restore selected settings only? PCasa will restart.",
+  "Die PCasa-Einstellungen wurden wiederhergestellt.": "PCasa settings have been restored.",
+  "Diashow": "Slideshow",
+  "GPS / GPX": "GPS / GPX",
+  "Pixel-Hashes": "Pixel hashes"
 }
