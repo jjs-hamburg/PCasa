@@ -269,7 +269,12 @@ internal static class GalleryFileOperationFlow
             // F2 opens the same nonmodal editor used by the filename gesture.
             var displayed=(IReadOnlyList<BrowseThumbnailIndexEntry>)typeof(PCasa.App.MainWindow)
                 .GetField("_displayedBrowseIndex",BindingFlags.NonPublic|BindingFlags.Instance)!.GetValue(window)!;
+            // The original test.jpg was already moved into Batch. Resolve the
+            // displayed image against the three surviving fixture files by ID.
             var renameEntry=displayed.First(entry=>!string.IsNullOrEmpty(entry.FileName));
+            var remainingPaths=new[]{duplicate,Path.Combine(batch,"test.jpg"),Path.Combine(batch,"test-Kopie.jpg")};
+            var renameSource=remainingPaths.Single(path=>CatalogIdAt(db,path)==renameEntry.ImageId);
+            var renameSourceBytes=File.ReadAllBytes(renameSource);
             var renameCommand=typeof(PCasa.App.MainWindow).GetMethod("RenameImageAsync",BindingFlags.NonPublic|BindingFlags.Instance)!;
             var renamePopupField=typeof(PCasa.App.MainWindow).GetField("_inlineImageRenamePopup",BindingFlags.NonPublic|BindingFlags.Instance)!;
             ((Task)renameCommand.Invoke(window,[renameEntry.ImageId])!).GetAwaiter().GetResult();
@@ -279,7 +284,11 @@ internal static class GalleryFileOperationFlow
                 renameText.Text!=Path.GetFileNameWithoutExtension(renameEntry.FileName))
                 throw new Exception("F2 did not open the gallery filename editor.");
             inlinePopup.IsOpen=false;
-            if(renameEntry.FileName is null||!File.Exists(original))
+            if(!File.Exists(renameSource)||
+                !File.ReadAllBytes(renameSource).SequenceEqual(renameSourceBytes)||
+                CatalogIdAt(db,renameSource)!=renameEntry.ImageId||
+                remainingPaths.Any(path=>!File.Exists(path))||
+                CountInRoot(db,root)!=3)
                 throw new Exception("Opening or cancelling inline rename changed a source file.");
             Console.WriteLine("PASS: F2 uses the existing in-place filename editor without writing until confirmed.");
 
