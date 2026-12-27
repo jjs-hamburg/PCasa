@@ -442,6 +442,11 @@ internal static class Program
 
     private static void VerifyDeletionApproval(Application app, MainWindow owner)
     {
+        // This runs only in the isolated CI smoke executable. A stuck modal
+        // dispatcher must fail the test, not leave the release gate waiting.
+        using var watchdog=new System.Threading.Timer(_=>
+            Environment.FailFast("Deletion confirmation smoke test exceeded 90 seconds."),
+            null,TimeSpan.FromSeconds(90),System.Threading.Timeout.InfiniteTimeSpan);
         const System.Reflection.BindingFlags flags=System.Reflection.BindingFlags.NonPublic|
             System.Reflection.BindingFlags.Static|System.Reflection.BindingFlags.Instance;
         var type=typeof(ConfirmedDeletion);
@@ -460,9 +465,16 @@ internal static class Program
         object? Confirm(bool approve)
         {
             Exception? failure=null;
-            app.Dispatcher.BeginInvoke(DispatcherPriority.Background,new Action(()=>
+            // Wait for this specific modal window to be visible instead of
+            // assuming a single queued callback runs after it has loaded.
+            var driver=new DispatcherTimer(DispatcherPriority.Background,app.Dispatcher)
+                {Interval=TimeSpan.FromMilliseconds(20)};
+            driver.Tick+=(_,_) =>
             {
-                var dialog=app.Windows.OfType<Window>().Single(w=>w.Title==title&&ReferenceEquals(w.Owner,owner)&&w.IsVisible);
+                var dialog=app.Windows.OfType<Window>().FirstOrDefault(w=>
+                    w.Title==title&&ReferenceEquals(w.Owner,owner)&&w.IsVisible);
+                if(dialog is null)return;
+                driver.Stop();
                 try
                 {
                     var choices=Buttons(dialog).ToArray();
@@ -486,11 +498,18 @@ internal static class Program
                 }
                 catch(Exception ex){failure=ex;}
                 finally{if(dialog.IsVisible)dialog.Close();}
-            }));
-            var approval=request.Invoke(null,[owner,key,kind,payload,"Delete fixture?",title,"Test"]);
-            if(failure is not null)throw failure;
-            return approval;
+            };
+            driver.Start();
+            try
+            {
+                var approval=request.Invoke(null,[owner,key,kind,payload,"Delete fixture?",title,"Test"]);
+                if(failure is not null)throw failure;
+                if(driver.IsEnabled)throw new Exception("Deletion fixture did not display its modal dialog.");
+                return approval;
+            }
+            finally{driver.Stop();}
         }
+        Console.WriteLine("CHECK: Deletion modal cancellation and explicit approval.");
         if(Confirm(false) is not null)throw new Exception("Cancellation issued deletion authorization.");
         var approval=Confirm(true)??throw new Exception("Deliberately confirmed deletion did not issue authorization.");
         bool Consume(string k,string t,string p)=>(bool)consume.Invoke(approval,[k,t,p])!;
@@ -500,7 +519,9 @@ internal static class Program
             throw new Exception("Deletion authorization was not single-use and bound to the exact recipe.");
         void Rejected(Func<Task<Task>> action)
         {
-            try{action().GetAwaiter().GetResult();}
+            var admission=action();
+            Until(owner,()=>admission.IsCompleted,"Unconfirmed deletion admission did not finish.");
+            try{admission.GetAwaiter().GetResult();}
             catch(InvalidOperationException ex) when(ex.Message.Contains("requires its own confirmed dialog",StringComparison.Ordinal)){return;}
             throw new Exception("Unconfirmed durable delete was admitted.");
         }
@@ -522,13 +543,18 @@ internal static class Program
             Rejected(()=>scheduler.AdmitDurablePackageAsync(new SchedulerTaskPackage(key),kind,payload,SchedulerPriority.ManualAction));
             Rejected(()=>scheduler.AdmitDurableRecipeAsync("folder:filesystem-delete:window-smoke",
                 "folder-filesystem-delete-v1","{}",SchedulerPriority.ManualAction));
+            Console.WriteLine("CHECK: Unconfirmed deletion refused; exercising authorized durable admission.");
             var authorized=Confirm(true)??throw new Exception("Second explicit approval missing.");
             var admit=typeof(PCasaScheduler).GetMethod("AdmitConfirmedDeletionAsync",flags,null,
                 new[]{typeof(string),typeof(string),typeof(string),type},null)!;
             Task<Task> Admit(string k,string t,string p)=>(Task<Task>)admit.Invoke(scheduler,[k,t,p,authorized])!;
             Rejected(()=>Admit(key,kind,"[{}]"));
             Rejected(()=>Admit(key+"-other",kind,payload));
-            Admit(key,kind,payload).GetAwaiter().GetResult().GetAwaiter().GetResult();
+            var admission=Admit(key,kind,payload);
+            Until(owner,()=>admission.IsCompleted,"Authorized deletion admission did not finish.");
+            var completion=admission.GetAwaiter().GetResult();
+            Until(owner,()=>completion.IsCompleted,"Authorized deletion fixture did not finish.");
+            completion.GetAwaiter().GetResult();
             Rejected(()=>Admit(key,kind,payload));
             var journal=DurablePackageJournal.OpenExisting(database);
             if(executions!=1||journal.CompletedPayload(key)!=payload||
@@ -537,7 +563,10 @@ internal static class Program
         }
         finally
         {
-            scheduler.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            Console.WriteLine("CHECK: Disposing isolated deletion scheduler.");
+            var disposal=scheduler.DisposeAsync().AsTask();
+            Until(owner,()=>disposal.IsCompleted,"Deletion scheduler shutdown timed out.");
+            disposal.GetAwaiter().GetResult();
             Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
             Directory.Delete(sandbox,true);
         }
