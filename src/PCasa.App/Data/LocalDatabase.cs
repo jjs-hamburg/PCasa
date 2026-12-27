@@ -1056,6 +1056,8 @@ public sealed class LocalDatabase
         // Only a fully completed initialization may publish this marker.
         // A changed schema cookie (including a future migration or an
         // externally altered schema) forces the ordinary idempotent path.
+        if (!HasRequiredSchema(connection))
+            throw new InvalidDataException("PCasa catalog migration did not produce the required schema.");
         using var ready = connection.CreateCommand();
         ready.CommandText = "INSERT OR REPLACE INTO catalog_migrations(migration_key) VALUES($key);";
         ready.Parameters.AddWithValue("$key", CurrentSchemaKey(connection));
@@ -1093,7 +1095,7 @@ public sealed class LocalDatabase
     {
         using var cmd = connection.CreateCommand();
         cmd.CommandText = "PRAGMA schema_version;";
-        return "catalog-schema-ready-v37:" + Convert.ToInt64(cmd.ExecuteScalar());
+        return "catalog-schema-ready-v38:" + Convert.ToInt64(cmd.ExecuteScalar());
     }
 
     private static bool HasCurrentSchema(SqliteConnection connection)
@@ -1105,8 +1107,14 @@ public sealed class LocalDatabase
         cmd.Parameters.AddWithValue("$key", CurrentSchemaKey(connection));
         if (Convert.ToInt32(cmd.ExecuteScalar()) == 0) return false;
 
+        return HasRequiredSchema(connection);
+    }
+
+    private static bool HasRequiredSchema(SqliteConnection connection)
+    {
+        using var cmd = connection.CreateCommand();
         // Never trust a ready marker alone when a restored or partially
-        // migrated catalog lacks a required face table.
+        // migrated catalog lacks a required object.
         cmd.CommandText = """
             SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN (
                 'face_folder_rules','face_policy_state','face_people',
@@ -1114,10 +1122,16 @@ public sealed class LocalDatabase
                 'face_source_failures','face_observations',
                 'face_vector_buckets','face_rejected_assignments','face_external_links',
                 'face_named_reference_progress','face_named_similarity','scan_review_frontier','face_named_dirty_pairs','face_person_portraits','person_contact_data','automatic_file_package_progress','metadata_hash_verification','face_manual_analysis','face_explicit_reset_generation','face_manual_removals',
-                'face_analysis_request','face_request_results','legacy_exif_audit_pending','derivation_assets','media_derivations','image_favorites','favorite_folders','favorite_folder_copies');
+                'face_analysis_request','face_request_results','legacy_exif_audit_pending','derivation_assets','media_derivations','image_favorites','favorite_folders','favorite_folder_copies','pixel_hashes');
             """;
         cmd.Parameters.Clear();
-        if(Convert.ToInt32(cmd.ExecuteScalar())!=32)return false;
+        if(Convert.ToInt32(cmd.ExecuteScalar())!=33)return false;
+        cmd.CommandText = """
+            SELECT COUNT(*)=2 FROM pragma_table_info('pixel_hashes')
+             WHERE (name='source_sha256' AND type='BLOB' AND "notnull"=1 AND pk=1)
+                OR (name='pixel_sha256' AND type='BLOB' AND "notnull"=1 AND pk=0);
+            """;
+        if(Convert.ToInt32(cmd.ExecuteScalar())==0)return false;
         cmd.CommandText="SELECT COUNT(*)=2 FROM pragma_table_info('favorite_folders') WHERE name IN ('placement','custom_root');";
         if(Convert.ToInt32(cmd.ExecuteScalar())==0)return false;
         cmd.CommandText="SELECT EXISTS(SELECT 1 FROM pragma_table_info('photo_folders') WHERE name='is_raw_original' AND type='INTEGER' AND \"notnull\"=1);";

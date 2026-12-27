@@ -38,6 +38,7 @@ try
         !BrowseThumbnailProfile.LargestOnly(new[] { 96, 192, 384 }).Tiers.SequenceEqual(new[] { 384 }))
         throw new Exception("Largest-thumbnail profile regression.");
     LargestThumbnailMigrationTests.Run(directory);
+    PixelHashMigrationTests.Run(directory);
     MediaDerivationFlow.Run(directory);
     {
         var rawCacheRoot=Path.Combine(directory,"raw-preview-test");
