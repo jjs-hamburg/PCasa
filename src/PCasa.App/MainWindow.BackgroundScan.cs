@@ -727,7 +727,8 @@ public partial class MainWindow
         if (_backgroundActiveScanKind == BackgroundFolderChangeKind.RescanRoot)
             current = PCasaScheduler.ContinuousReviewKey;
         var candidates = _backgroundPending.Values.Concat(batch.Skip(_backgroundInFlightIndex + 1))
-            .Where(IsRunnableBackgroundRequest)
+            .Where(request => IsRunnableBackgroundRequest(request) &&
+                !_backgroundSuppressed.Contains(AutomaticTaskKey(request)))
             .Select(request => (request.Kind == BackgroundFolderChangeKind.RescanRoot
                     ? PCasaScheduler.ContinuousReviewKey : AutomaticTaskKey(request),
                 (SchedulerPriority)AutomaticTaskPriority(request.Kind, request.Origins), request.QueueOrder))
@@ -1598,7 +1599,7 @@ public partial class MainWindow
             // ONE scheduler admission per directory package. An interruption
             // reloads the durable remainder; completed file revisions never
             // start again. New notifications can extend the same package.
-            await _scheduler.EnqueueAsync(key,(SchedulerPriority)AutomaticTaskPriority(request.Kind,request.Origins),token=>
+            var execution = _scheduler.EnqueueAsync(key,(SchedulerPriority)AutomaticTaskPriority(request.Kind,request.Origins),token=>
             {
                 unavailable=false;
                 var saved=_folderRepository.ReadFilePackage(folder.Id,request.Path);
@@ -1766,6 +1767,8 @@ public partial class MainWindow
             },()=>_folderRepository.IsCurrentSourceGeneration(folder.CanonicalPath,generation,true),
                 cancel.Token,workKind:SchedulerWorkKind.CatalogScan,queueOrder:request.QueueOrder,
                 fixedLocalScope: folder.IsNetwork ? null : request.Path);
+            ReconsiderBackgroundAdmissionOrder();
+            await execution;
         }
         catch(OperationCanceledException)
         {
@@ -2155,7 +2158,7 @@ public partial class MainWindow
                         : taskKey;
                     // Use the accepted task identity directly. Generation and
                     // scan receipts belong to the source, not the scheduler key.
-                    await _scheduler.EnqueueAsync(
+                    var execution = _scheduler.EnqueueAsync(
                         schedulerScanKey,
                         // A startup root verification is idle work (P4),
                         // never a P2 user action. Concrete watcher changes
@@ -2266,6 +2269,8 @@ public partial class MainWindow
                             ? null : request.QueueOrder,
                         fixedLocalScope: folder.IsNetwork || request.Kind == BackgroundFolderChangeKind.RescanRoot
                             ? null : scanPath);
+                    ReconsiderBackgroundAdmissionOrder();
+                    await execution;
                     if (unavailablePath)
                     {
                         // Keep accepted watcher receipts for the normal

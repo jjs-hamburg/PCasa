@@ -15,6 +15,7 @@ public partial class MainWindow
     // in flight must not start a root selected before the last reorder.
     private long _initialScanOrderVersion;
     private bool _initialScanRankCheckRunning;
+    private bool _initialScanRankCheckRequested;
     private bool _initialScanActive;
     // The source's pending-first-import marker lives in SQLite. These are
     // only live presentation/cancellation details of its ONE scanner job;
@@ -47,9 +48,14 @@ public partial class MainWindow
         {
             // New roots can be accepted while another import is in flight.
             // Only yield if a real, runnable higher-ranked import exists.
-            if (_initialScanActive && !_initialScanRankCheckRunning)
-                _ = CheckInitialImportRankAsync();
-            else if (!_initialScanActive)
+            if (_initialScanActive)
+            {
+                if (_initialScanRankCheckRunning)
+                    _initialScanRankCheckRequested = true;
+                else
+                    _ = CheckInitialImportRankAsync();
+            }
+            else
                 _initialScanOrderVersion++;
             return;
         }
@@ -75,7 +81,15 @@ public partial class MainWindow
                 _scheduler.TryRequestProducerHandoff(key, candidates, active);
         }
         catch (Exception ex) { PCasaDiagnostics.Write("Catalog.InitialImportRank", ex); }
-        finally { _initialScanRankCheckRunning = false; }
+        finally
+        {
+            _initialScanRankCheckRunning = false;
+            if (_initialScanRankCheckRequested)
+            {
+                _initialScanRankCheckRequested = false;
+                QueuePendingInitialScans();
+            }
+        }
     }
 
     private async Task ProcessPendingInitialScansAsync()

@@ -406,12 +406,15 @@ public partial class MainWindow
         }
         else
         {
-            await _scheduler.EnqueueAsync(key, priority, step.ExecuteAsync,
+            var execution = _scheduler.EnqueueAsync(key, priority, step.ExecuteAsync,
                 cancellationToken: cancellationToken,
                 workKind: requirePendingInitialImport
                     ? SchedulerWorkKind.InitialImport
                     : SchedulerWorkKind.CatalogScan,
                 queueOrder: queueOrder);
+            if (requirePendingInitialImport && _initialScanActive && _initialScanTaskKey == key)
+                QueuePendingInitialScans();
+            await execution;
         }
         return step.Result ?? throw new OperationCanceledException();
     }

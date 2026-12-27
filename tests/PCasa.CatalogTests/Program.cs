@@ -5222,7 +5222,7 @@ internal static class Program
             await firstStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
             var duplicate = scheduler.EnqueueAsync("initial:stable", SchedulerPriority.UserAction,
                 _ => throw new Exception("Duplicate running scan executed."),
-                workKind: SchedulerWorkKind.InitialImport, queueOrder: 100);
+                workKind: SchedulerWorkKind.CatalogScan, queueOrder: 100);
             if (!ReferenceEquals(scan, duplicate))
                 throw new Exception("Running scan acquired a second scheduler identity.");
             var later = scheduler.EnqueueAsync("automatic:later", SchedulerPriority.UserAction,

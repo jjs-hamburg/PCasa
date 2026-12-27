@@ -1001,6 +1001,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
                     journalUnavailable = true;
                 }
                 var cancel = new List<CancellationTokenSource>();
+                var scanYieldDetails = new List<string>();
                 var viewChanged = false;
                 lock (_gate)
                 {
@@ -1019,7 +1020,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
                         accepted.Any(row => row.Priority < SchedulerPriority.Idle &&
                             (represented.Contains(row.Key) || _durableActiveTasks.ContainsKey(row.Key)));
                     // Global rank, not per-lane callbacks, decides preemption.
-                    var highest = _pending.Where(p => !IsIndependentWorkItem(p) && !p.Paused && !IsBlockedByInteraction(p))
+                    var highest = _pending.Where(p => IsLiveAdmission(p) && !IsIndependentWorkItem(p) && !p.Paused && !IsBlockedByInteraction(p))
                         .OrderBy(p => RankOwner(p).Priority)
                         .ThenBy(p => RankOwner(p).QueueOrder)
                         .ThenBy(p => RankOwner(p).Id).FirstOrDefault();
@@ -1031,26 +1032,10 @@ public sealed class PCasaScheduler : IAsyncDisposable
                         // The owning job requests yield. Its dependent steps
                         // must be allowed to finish the current safe boundary.
                         if (HasRunningParent(running)) continue;
-                        if (!(running.Paused || (_maintenancePauseCount > 0 && IsCatalogMutation(running)) ||
-                              (RankOwner(running).Priority == SchedulerPriority.Idle &&
-                               (nonIdleWaiting || _pending.Any(p =>
-                                   !IsIndependentWorkItem(p) && !p.Paused && !IsBlockedByInteraction(p) &&
-                                   RankOwner(p).Priority < SchedulerPriority.Idle))) ||
-                              IsBlockedByInteraction(running) ||
-                              (IsCatalogMutation(running) &&
-                               preparing.Any(row => AcceptedPrecedes(row, running))) ||
-                              // Local face decisions already have overlap
-                              // admission below. ML inference and its read
-                              // snapshot need not be discarded to run them.
-                              (highest is not null && Precedes(highest, running) &&
-                               !(highest.Kind==SchedulerWorkKind.LocalFaceDecision &&
-                                 running.Kind==SchedulerWorkKind.CatalogScan &&
-                                 RankOwner(running).Key.StartsWith(FaceAnalysisScheduler.KeyPrefix,StringComparison.Ordinal))) ||
-                              (running.RemoteOriginalStep &&
-                               Environment.TickCount64 - running.RemoteStepStarted >= 2000 &&
-                               _pending.Any(p => p.FixedLocalOnly && !p.Paused &&
-                                   !IsBlockedByInteraction(p)))))
-                            continue;
+                        var reason = GetYieldReasonUnsafe(running, highest, preparing, nonIdleWaiting);
+                        if (reason is null) continue;
+                        if (running.Kind is SchedulerWorkKind.CatalogScan or SchedulerWorkKind.InitialImport)
+                            scanYieldDetails.Add($"Key={running.Key}; Priority={running.Priority}; Order={running.QueueOrder}; Reason={reason}");
                         running.YieldRequested = true;
                         SetStateUnsafe(running, SchedulerJobState.YieldRequested);
                         viewChanged = true;
@@ -1083,6 +1068,8 @@ public sealed class PCasaScheduler : IAsyncDisposable
                 }
                 // Publish only real dispatch/yield changes, outside the lock.
                 if (viewChanged) NotifyTaskViewChanged();
+                foreach (var detail in scanYieldDetails)
+                    PCasaDiagnostics.WriteMessage("Scheduler.ScanYield", detail);
                 // Never execute cancellation callbacks under scheduler lock.
                 foreach (var yield in cancel)
                 {
@@ -2293,13 +2280,19 @@ public sealed class PCasaScheduler : IAsyncDisposable
             var identity = key;
             if (_userPriorityOverrides.TryGetValue(identity, out var selectedPriority))
                 priority = selectedPriority;
-            // A logical scan is unique even while executing or yielding.
-            // Independent projections may use the same key for a new view;
-            // their caller-owned cancellation token continues to distinguish them.
-            var existing = _pending.Concat(IsCatalogMutationKind(workKind)
+            // Resolve ownership before looking for duplicates. A dependent
+            // step cannot accidentally join the parent task it is awaited by.
+            var requestedParent = !string.IsNullOrWhiteSpace(parentKey)
+                ? _runningWork.FirstOrDefault(work => work.Key == parentKey)
+                : _currentPackage.Value is { } parent && _runningWork.Contains(parent) ? parent : null;
+            // Logical mutations keep one identity even through a phase/kind
+            // change. Independent projections retain their existing pending-only
+            // coalescing and may be superseded by a new presentation request.
+            bool logicalMutation = IsCatalogMutationKind(workKind);
+            var existing = _pending.Concat(logicalMutation
                     ? _runningWork : Enumerable.Empty<WorkItem>()).FirstOrDefault(x =>
-                x.Kind == workKind && x.Key == key && !x.Completion.Task.IsCompleted &&
-                !x.CancellationToken.IsCancellationRequested && !x.UserCancellation.IsCancellationRequested);
+                x.Key == key && ReferenceEquals(x.Parent, requestedParent) && IsLiveAdmission(x) &&
+                (x.Kind == workKind || logicalMutation && IsCatalogMutation(x)));
             if (existing is not null)
             {
                 if (priority < existing.Priority && _pending.Contains(existing))
@@ -2332,12 +2325,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
                 // are dependent STEPS, not independent competitors for rank.
                 // Explicit owner identity survives WPF Dispatcher hops;
                 // AsyncLocal alone cannot cover that asynchronous boundary.
-                if (!string.IsNullOrWhiteSpace(parentKey))
-                    item.Parent = _runningWork.FirstOrDefault(work =>
-                        string.Equals(work.Key, parentKey, StringComparison.Ordinal));
-                else if (_currentPackage.Value is { } parent &&
-                         _runningWork.Contains(parent))
-                    item.Parent = parent;
+                item.Parent = requestedParent;
                 _pending.Add(item);
                 _history.Add(new SchedulerJobSnapshot(item.Id, key, priority,
                     SchedulerJobState.Queued, DateTimeOffset.UtcNow, null)
@@ -2434,6 +2422,47 @@ public sealed class PCasaScheduler : IAsyncDisposable
     private static bool IsIndependentWorkItem(WorkItem item) =>
         IsIndependentWork(item.Kind);
 
+    private static bool IsLiveAdmission(WorkItem item) =>
+        !item.Completion.Task.IsCompleted && !item.CancellationToken.IsCancellationRequested &&
+        !item.UserCancellation.IsCancellationRequested;
+
+    private string? GetYieldReasonUnsafe(WorkItem running, WorkItem? highest,
+        IReadOnlyList<(string Key, SchedulerPriority Priority, long Order)> preparing,
+        bool nonIdleWaiting)
+    {
+        if (running.Paused) return "Paused";
+        if (_maintenancePauseCount > 0 && IsCatalogMutation(running)) return "Maintenance";
+        var owner = RankOwner(running);
+        if (owner.Priority == SchedulerPriority.Idle &&
+            (nonIdleWaiting || _pending.Any(p => IsLiveAdmission(p) &&
+                !IsIndependentWorkItem(p) && !p.Paused && !IsBlockedByInteraction(p) &&
+                RankOwner(p).Priority < SchedulerPriority.Idle)))
+            return "NonIdleWork";
+        if (IsBlockedByInteraction(running)) return "ForegroundInteraction";
+        if (IsCatalogMutation(running))
+        {
+            var reserved = preparing.FirstOrDefault(row => AcceptedPrecedes(row, running));
+            if (reserved.Key is not null)
+                return $"Accepted:{reserved.Key}; Priority={reserved.Priority}; Order={reserved.Order}";
+        }
+        if (highest is not null && IsLiveAdmission(highest) && Precedes(highest, running) &&
+            !(highest.Kind == SchedulerWorkKind.LocalFaceDecision &&
+              running.Kind == SchedulerWorkKind.CatalogScan &&
+              owner.Key.StartsWith(FaceAnalysisScheduler.KeyPrefix, StringComparison.Ordinal)))
+        {
+            var next = RankOwner(highest);
+            return $"Rank:{next.Key}; Priority={next.Priority}; Order={next.QueueOrder}";
+        }
+        // A protected remote mutation may yield to independent local work
+        // without aborting that native mutation mid-write.
+        if (running.RemoteOriginalStep &&
+            Environment.TickCount64 - running.RemoteStepStarted >= 2000 &&
+            _pending.Any(p => IsLiveAdmission(p) && p.FixedLocalOnly && !p.Paused &&
+                !IsBlockedByInteraction(p)))
+            return "IndependentLocalWork";
+        return null;
+    }
+
     private bool RetireCanceledPendingUnsafe()
     {
         bool changed = false;
@@ -2464,8 +2493,8 @@ public sealed class PCasaScheduler : IAsyncDisposable
         lock (_gate)
         {
             var current = _runningWork.Concat(_pending).FirstOrDefault(item =>
-                item.Key == currentKey && !item.Completion.Task.IsCompleted &&
-                !item.CancellationToken.IsCancellationRequested && !item.UserCancellation.IsCancellationRequested);
+                item.Key == currentKey && IsLiveAdmission(item) &&
+                item.CancellationToken == cancellation.Token);
             if (current is null || cancellation.IsCancellationRequested) return false;
             var owner = RankOwner(current);
             var next = candidates.Where(candidate => candidate.Key != owner.Key &&
@@ -2523,7 +2552,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
         bool durableNonIdlePending)
     {
         var candidates = _pending
-            .Where(x => ExecutorFor(x.Priority, x.Kind) == executor &&
+            .Where(x => IsLiveAdmission(x) && ExecutorFor(x.Priority, x.Kind) == executor &&
                 !_cancelingDurableKeys.Contains(x.Key) &&
                 !IsIndependentWorkItem(x) && !x.Paused && (HasRunningParent(x) || !IsBlockedByInteraction(x)));
         if (executor == ExecutorCatalog)
@@ -2578,7 +2607,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
         // journal entries remain visible but do not reserve the worker.
         if (RankOwner(candidate).Priority == SchedulerPriority.Idle &&
             (durableNonIdlePending ||
-             _pending.Any(other => !ReferenceEquals(other, candidate) &&
+             _pending.Any(other => !ReferenceEquals(other, candidate) && IsLiveAdmission(other) &&
                  !IsIndependentWorkItem(other) && !other.Paused && !IsBlockedByInteraction(other) &&
                  RankOwner(other).Priority < SchedulerPriority.Idle) ||
              _runningWork.Any(other => !IsIndependentWorkItem(other) &&
@@ -2588,7 +2617,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
         // One package owns its dependent operations. They must never wait
         // behind an unrelated queued P0 while the owner awaits them.
         if (!childOfRunningPackage &&
-            _pending.Any(other => !ReferenceEquals(other, candidate) &&
+            _pending.Any(other => !ReferenceEquals(other, candidate) && IsLiveAdmission(other) &&
                 !IsIndependentWorkItem(other) && !other.Paused && !IsBlockedByInteraction(other) &&
                 // A higher-ranked remote job cannot start while its protected
                 // owner settles. It must not reserve the independent local slot.
