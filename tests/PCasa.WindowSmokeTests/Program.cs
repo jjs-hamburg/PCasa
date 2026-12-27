@@ -34,6 +34,24 @@ internal static class Program
             throw new Exception("Person rename tokens must use exact classified tags, sorted and unique.");
     }
 
+    private static void VerifyConditionalInfoRenameNumbers()
+    {
+        const System.Reflection.BindingFlags flags=System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Static;
+        var assign=typeof(MainWindow).GetMethod("ConditionalInfoRenameNumbers",flags)!;
+        var names=new Dictionary<string,string>{{"a","Anna"},{"b","Christina"},{"c","anna"},{"d","Jens-Jürgen"},{"e","Jens-Jürgen"}};
+        var numbers=(Dictionary<string,int?>)assign.Invoke(null,[names,7])!;
+        if(numbers["a"]!=7||numbers["c"]!=8||numbers["b"] is not null||numbers["d"]!=7||numbers["e"]!=8)
+            throw new Exception("Conditional numbering did not restart per case-insensitive name group or numbered a singleton.");
+        var mask=typeof(MainWindow).GetMethod("InfoRenameMask",flags)!;
+        string Mask(string pattern,bool enabled,bool included)=>(string)mask.Invoke(null,[pattern,enabled,included])!;
+        if(Mask("{Personen}-{Nummer}",true,false)!="{Personen}"||
+           Mask("{Personen}-",true,false)!="{Personen}"||
+           Mask("{Personen}-{Nummer}-{Datum}",true,false)!="{Personen}-{Datum}"||
+           Mask("{Personen}-",true,true)!="{Personen}-{Nummer}"||
+           Mask("{Originalname}",false,false)!="{Originalname}")
+            throw new Exception("Conditional numbering changed explicit separators or left orphan separators.");
+    }
+
     private static void VerifyDevelopmentBadgeProjection()
     {
         BrowseThumbnailIndexEntry Row(long id,string filename) =>
@@ -956,6 +974,7 @@ internal static class Program
                 "PASS: Photo/video thumbnail refresh honors selected IDs and preserves unrelated index entries.");
             VerifyDevelopmentBadgeProjection();
             VerifyAlpha250RenameAndAngleRules();
+            VerifyConditionalInfoRenameNumbers();
             Console.WriteLine("PASS: Multi-image derivation status preserves pixels and renders only RAW development badges.");
 
             // The five editors use identically sized ICON buttons with

@@ -29,7 +29,7 @@ public partial class MainWindow
     private sealed record DateBatchOptions(int Mode,int?[] Parts,bool Capture,bool Digitalized,
         bool ExifModified,bool Created,bool Modified,ExifDateMetadata.Fields? Exact=null);
     private sealed record RenameBatchOptions(string Pattern,string Prefix,string Suffix,string Search,
-        string Replace,bool Regex,int RemoveAt,int RemoveCount,int Case,int Start,int Digits,bool Pair,bool Numbering=false,int DateSource=0,string ExtensionFrom="",string ExtensionTo="");
+        string Replace,bool Regex,int RemoveAt,int RemoveCount,int Case,int Start,int Digits,bool Pair,bool Numbering=false,int DateSource=0,string ExtensionFrom="",string ExtensionTo="",bool NumberOnlyDuplicates=false);
     private const string InfoBatchRecipeType="info-batch-edit-v1";
 
     // Read the same revision-qualified local catalog as the compact sidebar.
@@ -288,6 +288,69 @@ public partial class MainWindow
         return !Regex.IsMatch(first,@"^(CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])$",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
     }
 
+    // Numbered pairs are one logical filename, not two independent photos.
+    private static string InfoRenameGroup(InfoBatchRow row,RenameBatchOptions options)
+        => options.Pair&&PairImage(row.Path)
+            ?Path.Combine(Path.GetDirectoryName(row.Path)!,Path.GetFileNameWithoutExtension(row.Path)):row.Path;
+
+    internal static string InfoRenameMask(string pattern,bool numbering,bool includeNumber)
+    {
+        if(!numbering)return pattern;
+        var mask=pattern.Contains("{Nummer}",StringComparison.Ordinal)?pattern:pattern+"{Nummer}";
+        if(includeNumber)return mask;
+        // A separator next to an omitted number belongs to that number.
+        // Leave other literal characters and the separate prefix/suffix fields intact.
+        mask=Regex.Replace(mask,@"([-_ .]+)\{Nummer\}([-_ .]+)","$1");
+        mask=Regex.Replace(mask,@"[-_ .]+\{Nummer\}$|^\{Nummer\}[-_ .]+","");
+        return mask.Replace("{Nummer}","",StringComparison.Ordinal);
+    }
+
+    internal static Dictionary<string,int?> ConditionalInfoRenameNumbers(
+        IReadOnlyDictionary<string,string> baseNames,int start)
+    {
+        var counts=baseNames.Values.GroupBy(name=>name,StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g=>g.Key,g=>g.Count(),StringComparer.OrdinalIgnoreCase);
+        var next=new Dictionary<string,long>(StringComparer.OrdinalIgnoreCase);
+        var result=new Dictionary<string,int?>(StringComparer.OrdinalIgnoreCase);
+        foreach(var (group,name) in baseNames)
+        {
+            if(counts[name]==1){result[group]=null;continue;}
+            long number=next.GetValueOrDefault(name,start);
+            result[group]=checked((int)number);
+            next[name]=number+1;
+        }
+        return result;
+    }
+
+    private static string RenderInfoRenameName(InfoBatchRow row,RenameBatchOptions options,
+        IReadOnlySet<string>? personTags,Regex? searchRegex,int? sequence)
+    {
+        var mask=InfoRenameMask(options.Pattern,options.Numbering,sequence.HasValue);
+        var stem=Path.GetFileNameWithoutExtension(row.Path);
+        var name=Regex.Replace(mask,@"\{([^{}]+)\}",m=>m.Groups[1].Value switch
+        {
+            "Originalname"=>stem,
+            "Personen"=>FormatRenamePersonTags(row.Keywords,personTags!),
+            "Datum"=>FormatRenameDateToken(InfoDateSourceValue(row,options.DateSource),false),
+            "Uhrzeit"=>FormatRenameDateToken(InfoDateSourceValue(row,options.DateSource),true),
+            "Ordner"=>Path.GetFileName(Path.GetDirectoryName(row.Path)),
+            "Kamera"=>row.Camera.Length>0?row.Camera:throw new FormatException("Kameramodell fehlt."),
+            "Nummer" when options.Numbering&&sequence is int number=>number.ToString("D"+options.Digits,CultureInfo.InvariantCulture),
+            _=>throw new FormatException("Unbekannter Namensbaustein: "+m.Value)
+        });
+        if(name.Contains('{')||name.Contains('}'))throw new FormatException("Ungültiges Namensmuster.");
+        if(options.Search.Length>0)
+            name=searchRegex is null?name.Replace(options.Search,options.Replace,StringComparison.Ordinal):
+                searchRegex.Replace(name,options.Replace);
+        if(options.RemoveCount>0)
+        {
+            int at=options.RemoveAt-1;
+            if(at<0||at>name.Length-options.RemoveCount)throw new FormatException("Zeichenbereich außerhalb des Namens.");
+            name=name.Remove(at,options.RemoveCount);
+        }
+        return ApplyInfoNameCase(options.Prefix+name+options.Suffix,options.Case);
+    }
+
     private InfoBatchPreview[] PlanInfoRename(InfoBatchRow[] source,RenameBatchOptions options,CancellationToken token)
     {
         var rows=options.Pair?AddInfoRenamePairs(source,token):source;
@@ -298,44 +361,43 @@ public partial class MainWindow
         int sequence=options.Start;
         Regex? searchRegex=options.Regex&&options.Search.Length>0?
             new Regex(options.Search,RegexOptions.CultureInvariant,TimeSpan.FromMilliseconds(100)):null;
+        var bases=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+        var baseErrors=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+        bool conditional=options.Numbering&&options.NumberOnlyDuplicates;
+        Dictionary<string,int?>? conditionalNumbers=null;
+        if(conditional)
+        {
+            foreach(var row in rows)
+            {
+                token.ThrowIfCancellationRequested();
+                var key=InfoRenameGroup(row,options);
+                if(bases.ContainsKey(key)||baseErrors.ContainsKey(key))continue;
+                try{bases[key]=RenderInfoRenameName(row,options,personTags,searchRegex,null);}
+                catch(Exception ex) when(ex is FormatException or ArgumentException or OverflowException or RegexMatchTimeoutException or IOException)
+                {baseErrors[key]=ex.Message;}
+            }
+            conditionalNumbers=ConditionalInfoRenameNumbers(bases,options.Start);
+        }
         foreach(var row in rows)
         {
             token.ThrowIfCancellationRequested();
             string file=Path.GetFileName(row.Path);
             try
             {
-                var stem=Path.GetFileNameWithoutExtension(row.Path);
-                var group=options.Pair&&PairImage(row.Path)?Path.Combine(Path.GetDirectoryName(row.Path)!,stem):row.Path;
+                var group=InfoRenameGroup(row,options);
                 if(!names.TryGetValue(group,out var name))
                 {
-
-                    var mask=options.Numbering&&!options.Pattern.Contains("{Nummer}",StringComparison.Ordinal) ? options.Pattern+"{Nummer}" : options.Pattern;
-                    name=Regex.Replace(mask,@"\{([^{}]+)\}",m=>m.Groups[1].Value switch
+                    if(conditional)
                     {
-                        "Originalname"=>stem,
-                        "Personen"=>FormatRenamePersonTags(row.Keywords,personTags!),
-                        "Datum"=>FormatRenameDateToken(InfoDateSourceValue(row,options.DateSource),false),
-                        "Uhrzeit"=>FormatRenameDateToken(InfoDateSourceValue(row,options.DateSource),true),
-                        "Ordner"=>Path.GetFileName(Path.GetDirectoryName(row.Path)),
-                        "Kamera"=>row.Camera.Length>0?row.Camera:throw new FormatException("Kameramodell fehlt."),
-                        "Nummer" when options.Numbering=>sequence.ToString("D"+options.Digits,CultureInfo.InvariantCulture),
-                        _=>throw new FormatException("Unbekannter Namensbaustein: "+m.Value)
-                    });
-                    if(name.Contains('{')||name.Contains('}'))throw new FormatException("Ungültiges Namensmuster.");
-                    if(options.Search.Length>0)
-                        name=searchRegex is null?name.Replace(options.Search,options.Replace,StringComparison.Ordinal):
-                            searchRegex.Replace(name,options.Replace);
-                    if(options.RemoveCount>0)
-                    {
-                        int at=options.RemoveAt-1;
-                        if(at<0||at>name.Length-options.RemoveCount)throw new FormatException("Zeichenbereich außerhalb des Namens.");
-                        name=name.Remove(at,options.RemoveCount);
+                        if(baseErrors.TryGetValue(group,out var error))throw new FormatException(error);
+                        var number=conditionalNumbers![group];
+                        name=number.HasValue?RenderInfoRenameName(row,options,personTags,searchRegex,number):bases[group];
                     }
-                    name=options.Prefix+name+options.Suffix;
-                    name=ApplyInfoNameCase(name,options.Case);
+                    else
+                        name=RenderInfoRenameName(row,options,personTags,searchRegex,options.Numbering?sequence:null);
                     if(!ValidBatchName(name))throw new FormatException("Ungültiger Name.");
                     names.Add(group,name);
-                    if(options.Numbering)sequence=checked(sequence+1);
+                    if(options.Numbering&&!conditional)sequence=checked(sequence+1);
                 }
                 string target=Path.Combine(Path.GetDirectoryName(row.Path)!,name+RenameExtension(row.Path,options.ExtensionFrom,options.ExtensionTo));
                 if(string.Equals(target,row.Path,StringComparison.Ordinal))
@@ -890,6 +952,8 @@ public partial class MainWindow
         int CaseIndex()=>Array.FindIndex(cases,c=>c.IsChecked==true);
         var numbers=NumericOptions("Nummerierung","Ab","1",49,"Stellen","3",38);
         numbering=numbers.Enabled;var start=numbers.First;var digits=numbers.Second;
+        var numberDuplicates=Check(rename,"Nur gleichnamige Dateien nummerieren");
+        Register(numberDuplicates,"InfoBatchNumberOnlyDuplicates");
         var extensions=Check(rename,"Dateiendung ändern");
         var extensionFields=Two(rename);
         var extensionFrom=Entry(extensionFields.Left,"Von");
@@ -976,7 +1040,7 @@ public partial class MainWindow
         {
             pattern.Text="{Originalname}";prefix.Clear();suffix.Clear();search.Clear();replace.Clear();
             removeAt.Text="1";removeCount.Text="0";cases[0].IsChecked=true;removeEnabled.IsChecked=numbering.IsChecked=false;
-            start.Text="1";digits.Text="3";regex.IsChecked=pair.IsChecked=extensions.IsChecked=false;extensionFrom.Clear();extensionTo.Clear();renameDate.SelectedIndex=0;
+            start.Text="1";digits.Text="3";numberDuplicates.IsChecked=false;regex.IsChecked=pair.IsChecked=extensions.IsChecked=false;extensionFrom.Clear();extensionTo.Clear();renameDate.SelectedIndex=0;
         }
         void ResetInputs(int tab)
         {
@@ -1005,12 +1069,14 @@ public partial class MainWindow
             removeEnabled.IsChecked==true?Number(removeCount,0,10000):0,CaseIndex(),
             numbering.IsChecked==true?Number(start,0,int.MaxValue-1):1,
             numbering.IsChecked==true?Number(digits,1,10):3,pair.IsChecked==true,numbering.IsChecked==true,renameDate.SelectedIndex,
-            extensions.IsChecked==true?extensionFrom.Text:"",extensions.IsChecked==true?extensionTo.Text:"");
+            extensions.IsChecked==true?extensionFrom.Text:"",extensions.IsChecked==true?extensionTo.Text:"",
+            numbering.IsChecked==true&&numberDuplicates.IsChecked==true);
         }
         void EnableNameOptions()
         {
             remove.Inputs.IsEnabled=removeEnabled.IsChecked==true;
             numbers.Inputs.IsEnabled=numbering.IsChecked==true;
+            numberDuplicates.IsEnabled=numbering.IsChecked==true;
             extensionFields.Left.IsEnabled=extensionFields.Right.IsEnabled=extensions.IsChecked==true;
         }
         void RefreshTemplates(string? selected=null)
@@ -1043,6 +1109,7 @@ public partial class MainWindow
                     search.Text=o.Search;replace.Text=o.Replace;regex.IsChecked=o.Regex;
                     removeEnabled.IsChecked=o.RemoveCount>0;removeAt.Text=o.RemoveAt.ToString();removeCount.Text=o.RemoveCount.ToString();
                     cases[Math.Clamp(o.Case,0,cases.Length-1)].IsChecked=true;numbering.IsChecked=o.Numbering;
+                    numberDuplicates.IsChecked=o.NumberOnlyDuplicates;
                     start.Text=o.Start.ToString();digits.Text=o.Digits.ToString();pair.IsChecked=o.Pair;renameDate.SelectedIndex=Math.Clamp(o.DateSource,0,4);
                     extensionFrom.Text=o.ExtensionFrom??"";extensionTo.Text=o.ExtensionTo??"";extensions.IsChecked=extensionFrom.Text.Length>0||extensionTo.Text.Length>0;
                     EnableNameOptions();
@@ -1133,6 +1200,8 @@ public partial class MainWindow
         removeEnabled.Unchecked+=(_,_)=>{EnableNameOptions();Schedule();};
         extensions.Checked+=(_,_)=>{EnableNameOptions();Schedule();};
         extensions.Unchecked+=(_,_)=>{EnableNameOptions();Schedule();};
+        numberDuplicates.Checked+=(_,_)=>Schedule();
+        numberDuplicates.Unchecked+=(_,_)=>Schedule();
         numbering.Checked+=(_,_)=>{EnableNameOptions();Schedule();};
         numbering.Unchecked+=(_,_)=>{
             if(!updating)pattern.Text=pattern.Text.Replace("{Nummer}","",StringComparison.Ordinal);
