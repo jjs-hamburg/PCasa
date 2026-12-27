@@ -549,6 +549,10 @@ public sealed class LocalDatabase
                     completed INTEGER NOT NULL DEFAULT 0,
                     queue_order INTEGER NOT NULL,
                     PRIMARY KEY(monitored_folder_id,directory));
+                CREATE TABLE IF NOT EXISTS pixel_hashes (
+                    source_sha256 BLOB PRIMARY KEY CHECK(length(source_sha256)=32),
+                    pixel_sha256 BLOB NOT NULL CHECK(length(pixel_sha256)=32)
+                ) WITHOUT ROWID;
                 CREATE TABLE IF NOT EXISTS metadata_hash_verification (
                     image_id INTEGER PRIMARY KEY REFERENCES images(id) ON DELETE CASCADE);
                 CREATE TRIGGER IF NOT EXISTS clear_metadata_hash_verification
@@ -1333,4 +1337,5 @@ public sealed class LocalDatabase
         return false;
     }
 }
+
 

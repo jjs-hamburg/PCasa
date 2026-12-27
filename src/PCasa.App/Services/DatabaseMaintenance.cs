@@ -927,6 +927,12 @@ public sealed class DatabaseMaintenance
             imageColumns["thumbnail_path"]="pcasa_import_thumb(s.thumbnail_path)";
             Import("images",imageColumns);
             Run(derivationTrigger);
+            Run("""
+                INSERT OR IGNORE INTO main.pixel_hashes(source_sha256,pixel_sha256)
+                SELECT p.source_sha256,p.pixel_sha256 FROM donor.pixel_hashes p
+                WHERE EXISTS(SELECT 1 FROM donor.images i WHERE i.content_sha256=p.source_sha256);
+                """);
+
             foreach(var table in new[]{"image_favorites","raw_gps_overrides","image_exif","image_tags",
                 "metadata_hash_verification","face_manual_removals","face_analysis","face_manual_analysis",
                 "face_explicit_reset_generation","face_generated_tags","face_manual_tags"})
@@ -1648,5 +1654,6 @@ public sealed class DatabaseMaintenance
         catch (UnauthorizedAccessException) { }
     }
 }
+
 
 

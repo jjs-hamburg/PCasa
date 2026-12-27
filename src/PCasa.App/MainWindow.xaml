@@ -819,6 +819,7 @@
                                                     <RadioButton x:Name="DuplicateRootChoice" GroupName="DuplicateScope" Content="{loc:Tr Key='Gesamter Baum ab Wurzel'}" Margin="3,3" Click="GalleryDuplicateChoice_Click"/>
                                                     <RadioButton x:Name="DuplicateTreeChoice" GroupName="DuplicateScope" Content="{loc:Tr Key='Ordner mit Unterordnern'}" Margin="3,3" Click="GalleryDuplicateChoice_Click"/>
                                                     <RadioButton x:Name="DuplicateFolderChoice" GroupName="DuplicateScope" Content="{loc:Tr Key='Nur aktueller Ordner'}" Margin="3,3" Click="GalleryDuplicateChoice_Click"/>
+                                                    <RadioButton x:Name="DuplicateCompareChoice" GroupName="DuplicateScope" Content="{loc:Tr Key='Zwei Verzeichnisse vergleichen'}" Margin="3,3" Click="GalleryDuplicateChoice_Click"/>
                                                     <Button x:Name="DuplicateSearchButton" Content="{loc:Tr Key='Suchen'}" Margin="3,8,3,3" Click="GalleryDuplicateSearch_Click"/>
                                                 </StackPanel>
                                             </MenuItem.Header>

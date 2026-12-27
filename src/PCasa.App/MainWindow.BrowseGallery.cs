@@ -256,6 +256,7 @@ public partial class MainWindow
         _ = ReconcilePersistedExclusionsAsync();
         _ = CompleteBrowseStartupMaintenanceAsync();
         StartTagBackfill();
+        StartPixelHashBackfill();
         _startupRecoveryComplete = true;
         _=ResumeFaceMatchingFollowUpAsync();
         StartUiLatencyMonitoring();
@@ -2533,5 +2534,6 @@ public partial class MainWindow
         _browsePageCache?.Dispose();
     }
 }
+
 
 

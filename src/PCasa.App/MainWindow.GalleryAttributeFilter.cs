@@ -15,6 +15,23 @@ public partial class MainWindow
     private readonly DuplicateGallery _duplicateGallery = new();
     private bool _duplicateSessionActive;
     private string? _duplicateScopePath;
+    private (string Source,string Target,bool Recursive)? _duplicateComparison;
+    private Window? _duplicateComparisonWindow;
+    private async void StartPixelHashBackfill()
+    {
+        const string key="pixels:backfill";
+        try
+        {
+            await _scheduler.EnqueueAsync(key,SchedulerPriority.Idle,token=>
+            {
+                _duplicateGallery.Backfill(_database,_scheduler.SourceAvailability,token,
+                    done=>{if(done%64==0)_scheduler.ReportProgress(key,"Pixel-Hashes",done,0);});
+                return Task.CompletedTask;
+            });
+        }
+        catch(OperationCanceledException){}
+        catch(Exception ex){PCasaDiagnostics.Write("Pixels.Backfill",ex);}
+    }
     private static bool IsDuplicateAttribute(string filter) =>
         filter == "Duplicates";
 
@@ -121,7 +138,8 @@ public partial class MainWindow
         DuplicateFilesChoice.IsChecked=_appearance.DuplicateFiles;
         DuplicatePixelsChoice.IsChecked=_appearance.DuplicatePixels;
         DuplicateNamesChoice.IsChecked=_appearance.DuplicateNames;
-        DuplicateCatalogChoice.IsChecked=_appearance.DuplicateScope is not ("Root" or "Tree" or "Folder");
+        DuplicateCatalogChoice.IsChecked=_appearance.DuplicateScope is not ("Root" or "Tree" or "Folder" or "Compare");
+        DuplicateCompareChoice.IsChecked=_appearance.DuplicateScope=="Compare";
         DuplicateRootChoice.IsChecked=_appearance.DuplicateScope=="Root";
         DuplicateTreeChoice.IsChecked=_appearance.DuplicateScope=="Tree";
         DuplicateFolderChoice.IsChecked=_appearance.DuplicateScope=="Folder";
@@ -140,16 +158,76 @@ public partial class MainWindow
         e.Handled=true;
         if(_peopleWorkspace||_manualFaceMutating||
             (DuplicateFilesChoice.IsChecked!=true&&DuplicatePixelsChoice.IsChecked!=true&&DuplicateNamesChoice.IsChecked!=true))return;
-        _appearance.DuplicateFiles=DuplicateFilesChoice.IsChecked==true;
-        _appearance.DuplicatePixels=DuplicatePixelsChoice.IsChecked==true;
-        _appearance.DuplicateNames=DuplicateFolderChoice.IsChecked!=true&&DuplicateNamesChoice.IsChecked==true;
-        _appearance.DuplicateScope=DuplicateFolderChoice.IsChecked==true?"Folder":
-            DuplicateTreeChoice.IsChecked==true?"Tree":DuplicateRootChoice.IsChecked==true?"Root":"Catalog";
+        var files=DuplicateFilesChoice.IsChecked==true;
+        var pixels=DuplicatePixelsChoice.IsChecked==true;
+        var names=DuplicateFolderChoice.IsChecked!=true&&DuplicateNamesChoice.IsChecked==true;
+        var scope=DuplicateFolderChoice.IsChecked==true?"Folder":
+            DuplicateTreeChoice.IsChecked==true?"Tree":DuplicateRootChoice.IsChecked==true?"Root":
+            DuplicateCompareChoice.IsChecked==true?"Compare":"Catalog";
         if(GalleryAttributeFilterSelectorButton.ContextMenu is { } menu)menu.IsOpen=false;
         if(_manualFaceReviewImages is not null)await CloseManualFaceReviewAsync();
+        if(scope=="Compare")
+        {
+            var source=SelectedDevelopmentDirectory()??_photoFolders.FirstOrDefault(x=>x.Id==_activePhotoFolderId)?.LocalPath;
+            if(source is not null)OpenDuplicateComparison(source,files,pixels,names);
+            return;
+        }
+        _appearance.DuplicateFiles=files;_appearance.DuplicatePixels=pixels;_appearance.DuplicateNames=names;
+        _appearance.DuplicateScope=scope;
+        _duplicateComparison=null;
         await ChangeGalleryAttributeFilterAsync("Duplicates",false);
         // Keep choices, but not an expensive active search, across restart.
         SaveAppearance();
+    }
+
+    private void OpenDuplicateComparison(string source,bool files,bool pixels,bool names)
+    {
+        if(_duplicateComparisonWindow is { } existing){existing.Activate();return;}
+        var dialog=new Window {Owner=this,Title=UiLanguage.T("Zwei Verzeichnisse vergleichen"),
+            Width=530,SizeToContent=SizeToContent.Height,ResizeMode=ResizeMode.NoResize,
+            WindowStartupLocation=WindowStartupLocation.CenterOwner,ShowInTaskbar=false};
+        dialog.SetResourceReference(BackgroundProperty,"PcasaPanelBrush");
+        dialog.SetResourceReference(ForegroundProperty,"PcasaTextBrush");
+        var panel=new StackPanel{Margin=new Thickness(16)};dialog.Content=panel;
+        panel.Children.Add(new TextBlock{Text=UiLanguage.T("Quellverzeichnis")});
+        panel.Children.Add(new TextBlock{Text=source,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,4,0,10)});
+        panel.Children.Add(new TextBlock{Text=UiLanguage.T("Vergleichsverzeichnis")});
+        var target=new TextBlock{Text=UiLanguage.T("Zielverzeichnis im Ordnerbaum auswählen."),
+            TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,4,0,10)};
+        panel.Children.Add(target);
+        var recursive=new CheckBox{Content=UiLanguage.T("Ordner mit Unterordnern"),Margin=new Thickness(0,0,0,10)};
+        panel.Children.Add(recursive);
+        var buttons=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right};
+        var ok=new Button{Content=UiLanguage.T("Suchen"),IsEnabled=false,MinWidth=100,IsDefault=true};
+        var cancel=new Button{Content=UiLanguage.T("Abbrechen"),MinWidth=100,Margin=new Thickness(8,0,0,0)};
+        buttons.Children.Add(ok);buttons.Children.Add(cancel);panel.Children.Add(buttons);
+        string? destination=null;
+        void Validate()
+        {
+            ok.IsEnabled=destination is not null&&!string.Equals(source,destination,StringComparison.OrdinalIgnoreCase)&&
+                (recursive.IsChecked!=true||(!IsPathWithinTagSearchRoot(destination,source)&&!IsPathWithinTagSearchRoot(source,destination)));
+            target.Text=destination??UiLanguage.T("Zielverzeichnis im Ordnerbaum auswählen.");
+        }
+        RoutedPropertyChangedEventHandler<object> selectionChanged=(sender,e)=>
+        {
+            if(!ReferenceEquals(sender,SelectedGalleryNavigationTree))return;
+            destination=(e.NewValue as TreeViewItem)?.Tag is FolderTreeTag tag&&System.IO.Path.IsPathFullyQualified(tag.FullPath)?tag.FullPath:null;
+            Validate();
+        };
+        recursive.Checked+=(_,_)=>Validate();recursive.Unchecked+=(_,_)=>Validate();
+        FoldersTree.SelectedItemChanged+=selectionChanged;FlatFoldersTree.SelectedItemChanged+=selectionChanged;
+        dialog.Closed+=(_,_)=>{FoldersTree.SelectedItemChanged-=selectionChanged;FlatFoldersTree.SelectedItemChanged-=selectionChanged;_duplicateComparisonWindow=null;};
+        cancel.Click+=(_,_)=>dialog.Close();
+        ok.Click+=async (_,_)=>{
+            if(destination is not { } output||!ok.IsEnabled)return;
+            _appearance.DuplicateFiles=files;_appearance.DuplicatePixels=pixels;_appearance.DuplicateNames=names;
+            _appearance.DuplicateScope="Compare";
+            _duplicateComparison=(source,output,recursive.IsChecked==true);dialog.Close();
+            try{await ChangeGalleryAttributeFilterAsync("Duplicates",false);SaveAppearance();}
+            catch(OperationCanceledException){}
+            catch(Exception ex){ShowFileActionError(ex);}
+        };
+        _duplicateComparisonWindow=dialog;dialog.Show();
     }
 
     private async void GalleryAttributeFilterOption_Click(object sender, RoutedEventArgs e)
@@ -267,6 +345,7 @@ public partial class MainWindow
         _tagSearchCancellation?.Cancel();
         ResetDuplicateKeep();
         _duplicateSessionActive=IsDuplicateAttribute(next);
+        if(!_duplicateSessionActive)_duplicateComparison=null;
         _duplicateScopePath=null;
         if(_duplicateSessionActive)
         {
@@ -418,5 +497,6 @@ public partial class MainWindow
         catch (Exception ex) { PCasaDiagnostics.Write("Gallery.Navigate", ex); }
     }
 }
+
 
 

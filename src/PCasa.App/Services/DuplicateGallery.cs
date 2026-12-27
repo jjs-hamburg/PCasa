@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
@@ -14,10 +13,8 @@ namespace PCasa.App.Services;
 // pixel identity. Keep verified pixel digests by whole-source SHA-256.
 internal sealed class DuplicateGallery
 {
-    internal sealed record Source(long Id,string Path,long Size,long Modified,string? Hash);
+    internal sealed record Source(long Id,string Path,long Size,long Modified,string? Hash,string? PixelHash=null);
     internal sealed record Result(IReadOnlyList<BrowseThumbnailIndexEntry> Entries,int Groups,long ReclaimableBytes,int Unverified, int? FileUnverified=null);
-    private readonly ConcurrentDictionary<string,string> _pixels=new(StringComparer.Ordinal);
-    private readonly SemaphoreSlim _worker=new(1,1);
 
     // One scoped SQL grouping over indexed source revisions. No original
     // file access, SHA calculation, or per-image SQL query in this path.
@@ -105,8 +102,10 @@ internal sealed class DuplicateGallery
         using var command=connection.CreateCommand();
         command.CommandText="""
             SELECT i.id,i.local_path,i.file_size,i.modified_utc_ticks,
-                   CASE WHEN length(i.content_sha256)=32 THEN hex(i.content_sha256) END
+                   CASE WHEN length(i.content_sha256)=32 THEN hex(i.content_sha256) END,
+                   CASE WHEN p.pixel_sha256 IS NOT NULL THEN hex(p.pixel_sha256) END
             FROM json_each($ids) j CROSS JOIN images i ON i.id=j.value
+            LEFT JOIN pixel_hashes p ON p.source_sha256=i.content_sha256
             WHERE photo_folder_id IS NOT NULL AND import_error IS NULL
             AND NOT EXISTS(SELECT 1 FROM metadata_hash_verification v WHERE v.image_id=i.id);
             """;
@@ -119,7 +118,7 @@ internal sealed class DuplicateGallery
             token.ThrowIfCancellationRequested();
             long id=reader.GetInt64(0);
             result.Add(id,new(id,reader.GetString(1),reader.GetInt64(2),reader.GetInt64(3),
-                reader.IsDBNull(4)?null:reader.GetString(4)));
+                reader.IsDBNull(4)?null:reader.GetString(4),reader.IsDBNull(5)?null:reader.GetString(5)));
         }
         return result;
     }
@@ -207,8 +206,6 @@ internal sealed class DuplicateGallery
             matches.AddGroups(named.Entries.GroupBy(e=>e.DuplicateGroupId));
         }
         if(!pixels)return matches.Finish(exact?.Unverified??0);
-        _worker.Wait(token);
-        try
         {
             var sources=ReadPixels(database,entries,token);
             
@@ -226,7 +223,7 @@ internal sealed class DuplicateGallery
                     if(!sources.TryGetValue(entry.ImageId,out var source)||
                         source.Size!=entry.FileSize||source.Modified!=entry.ModifiedUtcTicks)
                     {unverified++;continue;}
-                    var digest=Fingerprint(source,availability,token);
+                    var digest=Fingerprint(database,source,availability,token);
                     if(digest is null){unverified++;continue;}
                     if(first.TryGetValue(digest,out var prior))
                         matches.Link(prior with {DuplicateDetail=sources[prior.ImageId].Path},
@@ -245,7 +242,13 @@ internal sealed class DuplicateGallery
             }
             return matches.Finish(unverified) with {FileUnverified=exact?.Unverified};
         }
-        finally{_worker.Release();}
+    }
+
+    internal static Result CrossDirectories(Result result,IReadOnlySet<long> source,IReadOnlySet<long> target)
+    {
+        return Group(result.Entries.GroupBy(e=>e.DuplicateGroupId)
+            .Where(g=>g.Any(e=>source.Contains(e.PhotoFolderId))&&g.Any(e=>target.Contains(e.PhotoFolderId)))
+            .Select(g=>g.ToList()),result.Unverified) with {FileUnverified=result.FileUnverified};
     }
 
     internal static Result RetainVerifiedResults(IReadOnlyList<BrowseThumbnailIndexEntry> previous,
@@ -272,24 +275,76 @@ internal sealed class DuplicateGallery
         var matches=new Matches();matches.AddGroups(groups);return matches.Finish(unverified);
     }
 
-    private string? Fingerprint(Source source,SourceAvailabilityGate availability,CancellationToken token)
+    private static string? Fingerprint(LocalDatabase database,Source source,SourceAvailabilityGate availability,CancellationToken token)
     {
         var hash=source.Hash;
-        if(hash is not null&&_pixels.TryGetValue(hash,out var cached))return cached;
+        if(source.PixelHash is not null)return source.PixelHash;
         if(!availability.CanAccess(source.Path,token))return null;
         using var lease=SourceFileLocks.Enter(source.Path,token);
         var before=new FileInfo(source.Path);
         if(!before.Exists||before.Length!=source.Size||before.LastWriteTimeUtc.Ticks!=source.Modified)return null;
         using var input=new FileStream(source.Path,FileMode.Open,FileAccess.Read,FileShare.Read);
-        var actual=Convert.ToHexString(ContentHashService.Hash(input,token));
-        if(hash is not null&&!string.Equals(hash,actual,StringComparison.Ordinal))return null;
-        string digest;
-        if(_pixels.TryGetValue(actual,out var verified))digest=verified;
-        else {input.Position=0;digest=PixelFingerprint(input,token);}
+        var actual=ContentHashService.Hash(input,token);
+        if(hash is not null&&!string.Equals(hash,Convert.ToHexString(actual),StringComparison.Ordinal))return null;
+        byte[]? digest;
+        using(var db=database.OpenConnection())digest=PixelHashCatalog.Read(db,actual);
+        if(digest is null){input.Position=0;digest=TryPixelFingerprint(input,token);}
+        if(digest is null)return null;
         before.Refresh();
         if(!before.Exists||before.Length!=source.Size||before.LastWriteTimeUtc.Ticks!=source.Modified)return null;
-        _pixels.TryAdd(actual,digest);
-        return digest;
+        using(var db=database.OpenConnection())
+        using(LocalDatabase.EnterCatalogWriteForConnection(db,token:token))
+            PixelHashCatalog.Record(db,null,actual,digest);
+        return Convert.ToHexString(digest);
+    }
+
+    // Unsupported formats are not failed photo imports. Never use a preview
+    // or a partial frame as evidence of original pixel identity.
+    internal static byte[]? TryPixelFingerprint(Stream input,CancellationToken token)
+    {
+        try{return Convert.FromHexString(PixelFingerprint(input,token));}
+        catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or NotSupportedException
+            or FormatException or ArgumentException or System.Runtime.InteropServices.COMException or InvalidOperationException
+            or OverflowException or OutOfMemoryException){return null;}
+    }
+
+    internal void Backfill(LocalDatabase database,SourceAvailabilityGate availability,CancellationToken token,
+        Action<int> progress)
+    {
+        long after=0;int done=0;
+        while(true)
+        {
+            token.ThrowIfCancellationRequested();
+            var batch=new List<Source>();
+            using(var db=database.OpenConnection())
+            using(var cmd=db.CreateCommand())
+            {
+                cmd.CommandText="""
+                    SELECT i.id,i.local_path,i.file_size,i.modified_utc_ticks,hex(i.content_sha256)
+                    FROM images i LEFT JOIN pixel_hashes p ON p.source_sha256=i.content_sha256
+                    WHERE i.id>$after AND i.photo_folder_id IS NOT NULL AND i.import_error IS NULL
+                      AND length(i.content_sha256)=32 AND p.source_sha256 IS NULL
+                      AND NOT EXISTS(SELECT 1 FROM metadata_hash_verification v WHERE v.image_id=i.id)
+                    ORDER BY i.id LIMIT 64;
+                    """;
+                cmd.Parameters.AddWithValue("$after",after);
+                using var reader=cmd.ExecuteReader();
+                while(reader.Read())batch.Add(new(reader.GetInt64(0),reader.GetString(1),reader.GetInt64(2),reader.GetInt64(3),reader.GetString(4)));
+            }
+            if(batch.Count==0)return;
+            foreach(var source in batch)
+            {
+                token.ThrowIfCancellationRequested();
+                if(!RawImageSource.IsRawPath(source.Path)&&!VideoFormats.IsVideo(source.Path)&&
+                    !source.Path.EndsWith(".psd",StringComparison.OrdinalIgnoreCase))
+                {
+                    try{Fingerprint(database,source,availability,token);}
+                    catch(Exception ex) when(ex is IOException or UnauthorizedAccessException or NotSupportedException)
+                    {}
+                }
+                after=source.Id;progress(++done);
+            }
+        }
     }
 
     internal static string PixelFingerprint(Stream input,CancellationToken token)
@@ -334,4 +389,5 @@ internal sealed class DuplicateGallery
         return Convert.ToHexString(digest.GetHashAndReset());
     }
 }
+
 

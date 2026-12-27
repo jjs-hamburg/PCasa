@@ -119,16 +119,19 @@ public sealed class FolderScanner
     private readonly Func<IImportExifReader> _exifReaderFactory;
     private readonly FolderRepository _folderRepository;
     private readonly BrowseThumbnailProfileRepository _browseProfile;
+    private readonly Func<Stream,CancellationToken,byte[]?>? _pixelFingerprint;
 
     public FolderScanner(
         ImageCatalogRepository catalog,
         IFolderImportMedia thumbnailCache,
         FolderRepository? folderRepository = null,
         BrowseThumbnailProfileRepository? profileRepository = null,
-        Func<IImportExifReader>? exifReaderFactory = null)
+        Func<IImportExifReader>? exifReaderFactory = null,
+        Func<Stream,CancellationToken,byte[]?>? pixelFingerprint = null)
     {
         _browseProfile = profileRepository ?? new BrowseThumbnailProfileRepository(new LocalDatabase());
         _catalog = catalog;
+        _pixelFingerprint=pixelFingerprint;
         _thumbnailCache = thumbnailCache;
         _exifReaderFactory = exifReaderFactory ?? (() => new ImageExifReader());
         _folderRepository = folderRepository ?? new FolderRepository(new LocalDatabase());
@@ -913,6 +916,23 @@ public sealed class FolderScanner
                                 != FilePresence.ConfirmedMissing)
                             derivationMove = null;
                         cancellationToken.ThrowIfCancellationRequested();
+                        byte[]? pixels=null;
+                        if(_pixelFingerprint is not null&&fingerprint is {Length:32}&&
+                            !_thumbnailCache.IsRawPath(localPath)&&!VideoFormats.IsVideo(localPath)&&
+                            !extension.Equals(".psd",StringComparison.OrdinalIgnoreCase)&&
+                            !scanSession.HasPixelHash(fingerprint))
+                        {
+                            if(staged is not null)
+                            {
+                                using var pixelInput=File.OpenRead(mediaPath);
+                                pixels=_pixelFingerprint(pixelInput,cancellationToken);
+                            }
+                            else
+                            {
+                                sourceBytes.Position=0;
+                                pixels=_pixelFingerprint(sourceBytes,cancellationToken);
+                            }
+                        }
                         lock (CatalogRemovalService.CacheLock)
                         {
                             cancellationToken.ThrowIfCancellationRequested();
@@ -924,6 +944,7 @@ public sealed class FolderScanner
                                 file.Name, extension.ToLowerInvariant(), fileLength,
                                 modifiedUtcTicks, thumbnail.Width, thumbnail.Height,
                                 thumbnail.Path, createdUtcTicks), fingerprint, derivationMove);
+                            if(fingerprint is {Length:32}&&pixels is {Length:32})scanSession.SavePixelHash(fingerprint,pixels);
                             scanSession.SaveExif(canonicalPath, modifiedUtcTicks, fileLength, exif);
                             if (keywords is not null)
                                 scanSession.SaveTags(canonicalPath, modifiedUtcTicks, keywords, mergeExternalTags);
@@ -1584,3 +1605,4 @@ public sealed class FolderScanner
     internal static string ResolveCanonicalFullPath(MonitoredFolder folder, string fullLocalPath)
         => CatalogPathPolicy.ResolveCanonicalFullPath(folder, fullLocalPath);
 }
+

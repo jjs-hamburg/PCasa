@@ -426,6 +426,7 @@ public partial class MainWindow
         DuplicateGallery.Result? duplicateResult=null;
         bool duplicateFiles=_appearance.DuplicateFiles,duplicatePixels=_appearance.DuplicatePixels,duplicateNames=_appearance.DuplicateNames&&_appearance.DuplicateScope!="Folder";
         string duplicateScope=_appearance.DuplicateScope;
+        var duplicateComparison=_duplicateComparison;
         var projectionToken=cancellationToken;
         bool reuseDuplicates=duplicateActive&&!foreground&&_duplicateResultPublished;
         int previousUnverified=_duplicateUnverified;
@@ -454,6 +455,20 @@ public partial class MainWindow
         {
             cancellationToken.ThrowIfCancellationRequested();
             IReadOnlyList<BrowseThumbnailIndexEntry> scope=indexSnapshot;
+            HashSet<long>? comparisonSource=null,comparisonTarget=null;
+            if(duplicateActive&&duplicateScope=="Compare"&&duplicateComparison is { } comparison)
+            {
+                HashSet<long> FolderIds(string path)=>folderSnapshot.Where(f=>comparison.Recursive
+                    ?IsPathWithinTagSearchRoot(f.LocalPath,path)||IsPathWithinTagSearchRoot(f.CanonicalPath,path)
+                    :string.Equals(FolderExclusionRules.Normalize(f.LocalPath),FolderExclusionRules.Normalize(path),StringComparison.OrdinalIgnoreCase)||
+                     string.Equals(FolderExclusionRules.Normalize(f.CanonicalPath),FolderExclusionRules.Normalize(path),StringComparison.OrdinalIgnoreCase))
+                    .Select(f=>f.Id).ToHashSet();
+                comparisonSource=FolderIds(comparison.Source);comparisonTarget=FolderIds(comparison.Target);
+                // Ambiguous aliases must not create matches within the same folder.
+                var overlap=comparisonSource.Intersect(comparisonTarget).ToArray();
+                comparisonSource.ExceptWith(overlap);comparisonTarget.ExceptWith(overlap);
+                scope=scope.Where(e=>comparisonSource.Contains(e.PhotoFolderId)||comparisonTarget.Contains(e.PhotoFolderId)).ToArray();
+            }
             if(transferRows is null&&manualReview is null)
             {
             if(duplicateActive&&(duplicateScope is "Root" or "Tree" or "Folder"))
@@ -522,6 +537,8 @@ public partial class MainWindow
                             PublishPassiveStatus(UiLanguage.Format("{0}: {1:N0} / {2:N0} geprüft · {3:N0} Gruppen · {4:N0} Kopien · {5:N0} ungeprüft",
                                 UiLanguage.T(pixelPhase?"Identische Bilder":"Identische Dateien"),done,total,groups,copies,unverified));
                     })));
+                if(comparisonSource is not null&&comparisonTarget is not null)
+                    duplicateResult=DuplicateGallery.CrossDirectories(duplicateResult,comparisonSource,comparisonTarget);
                 desired=duplicateResult.Entries;
             }
             if(!duplicateActive&&transferRows is null&&manualReview is null&&!peopleWorkspace&&countOnly is null)

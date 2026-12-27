@@ -900,6 +900,19 @@ public sealed class CatalogScanSession : IDisposable
         return MediaDerivationRepository.FindMoveCandidate(_connection,_transaction,fingerprint);
     }
 
+    internal bool HasPixelHash(byte[] source)
+    {
+        FlushPending();
+        return PixelHashCatalog.Read(_connection,source) is not null;
+    }
+
+    internal void SavePixelHash(byte[] source,byte[] pixels)
+    {
+        EnsureTransaction();
+        PixelHashCatalog.Record(_connection,_transaction,source,pixels);
+        RegisterWrite();
+    }
+
     public void Upsert(CatalogImageData image, byte[]? fingerprint = null)
         => Upsert(image,fingerprint,null);
 
@@ -1157,3 +1170,4 @@ public sealed class CatalogScanSession : IDisposable
         _disposed = true;
     }
 }
+

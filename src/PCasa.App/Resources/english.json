@@ -1677,5 +1677,7 @@
   "RAW-Ordner kennzeichnen": "Mark RAW folders",
   "Nur gleichnamige Dateien nummerieren": "Number only files with the same name",
   "Suchsyntax": "Search syntax",
-  "AND: beide Begriffe. OR: mindestens einer. NOT: ohne den folgenden Begriff. Klammern gruppieren. Anführungszeichen fassen Begriffe zusammen. Reihenfolge: NOT, AND, OR. Beispiel: Portugal AND (Strand OR Meer) AND NOT Winter.": "AND: both terms. OR: at least one. NOT: exclude the next term. Parentheses group expressions. Quotes enclose phrases. Precedence: NOT, AND, OR. Example: Portugal AND (Beach OR Sea) AND NOT Winter."
+  "AND: beide Begriffe. OR: mindestens einer. NOT: ohne den folgenden Begriff. Klammern gruppieren. Anführungszeichen fassen Begriffe zusammen. Reihenfolge: NOT, AND, OR. Beispiel: Portugal AND (Strand OR Meer) AND NOT Winter.": "AND: both terms. OR: at least one. NOT: exclude the next term. Parentheses group expressions. Quotes enclose phrases. Precedence: NOT, AND, OR. Example: Portugal AND (Beach OR Sea) AND NOT Winter.",
+  "Zwei Verzeichnisse vergleichen": "Compare two directories",
+  "Vergleichsverzeichnis": "Comparison directory"
 }

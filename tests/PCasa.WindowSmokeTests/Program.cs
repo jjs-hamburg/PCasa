@@ -156,6 +156,11 @@ internal static class Program
             entries.Skip(3).Any(x=>x.DuplicateGroupId!=5)||
             (long)result.GetType().GetProperty("ReclaimableBytes")!.GetValue(result)!=260)
             throw new Exception("Duplicate grouping or conservative storage total is incorrect.");
+        var cross=type.GetMethod("CrossDirectories",System.Reflection.BindingFlags.NonPublic|
+            System.Reflection.BindingFlags.Static)!.Invoke(null,new object[]{result,new HashSet<long>{10},new HashSet<long>{30}})!;
+        var crossEntries=(IReadOnlyList<BrowseThumbnailIndexEntry>)cross.GetType().GetProperty("Entries")!.GetValue(cross)!;
+        if(crossEntries.Count!=3||crossEntries.Any(x=>x.DuplicateGroupId!=1))
+            throw new Exception("Cross-directory search retained an unrelated duplicate group.");
         // Known whole-source hashes can be grouped without opening even one
         // original; these deliberately nonexistent paths prove that contract.
         using var db=new Microsoft.Data.Sqlite.SqliteConnection("Data Source=:memory:");
@@ -6854,6 +6859,7 @@ public sealed class FolderLayoutSmokeTag
     public long? PhotoFolderId { get; init; }
     public string StatusCode { get; init; } = "Unknown";
 }
+
 
 
 
