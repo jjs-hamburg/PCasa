@@ -363,7 +363,8 @@ public partial class MainWindow
                         if (CatalogImageIdAtPath(receipt.Destination) != imageId &&
                             !_imageCatalog.RelocateImage(imageId,
                                 receipt.Source, receipt.Destination, root,
-                                CancellationToken.None, receipt.RelocationId) &&
+                                CancellationToken.None, receipt.RelocationId,
+                                replaceCatalogImageId:receipt.Replace?receipt.ReplacedImageId:null) &&
                             CatalogImageIdAtPath(receipt.Destination) != imageId)
                             throw new IOException(
                                 "Verschiebung nicht im Katalog bestätigt: " +

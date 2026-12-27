@@ -232,6 +232,8 @@ public partial class MainWindow
             targetPresence == FilePresence.ConfirmedMissing &&
             CatalogImageIdAtPath(source) == request.ImageId)
         {
+            if(_imageCatalog.HasRelocationTargetConflict(request.ImageId,target,root))
+                throw new IOException("Datei bereits vorhanden: "+target);
             var hash = WriteHash(source);
             if (request.OriginalHash is not null && hash != request.OriginalHash)
                 throw new IOException("Rename source changed after preparation.");

@@ -47,11 +47,38 @@ public sealed class ImageCatalogRepository
     public bool RelocateImage(long imageId, string sourcePath,
         string destinationPath, MonitoredFolder targetRoot,
         CancellationToken cancellationToken = default,
-        string? relocationIntentId = null)
+        string? relocationIntentId = null,long? replaceCatalogImageId = null)
     {
         using var session = CreateScanSession(cancellationToken: cancellationToken);
         return session.RelocateImage(imageId, sourcePath, destinationPath,
-            targetRoot, relocationIntentId);
+            targetRoot, relocationIntentId,replaceCatalogImageId);
+    }
+
+    // Before touching an original, check the same local AND canonical
+    // identity the final catalog transaction will enforce.
+    public bool HasRelocationTargetConflict(long imageId,string destinationPath,MonitoredFolder targetRoot)
+    {
+        using var connection=_database.OpenConnection();
+        return RelocationConflicts(connection,null,imageId,destinationPath,
+            CatalogPathPolicy.ResolveCanonicalFullPath(targetRoot,destinationPath)).Count!=0;
+    }
+
+    internal static IReadOnlyList<long> RelocationConflicts(SqliteConnection connection,
+        SqliteTransaction? transaction,long imageId,string destinationPath,string canonicalDestination)
+    {
+        using var query=connection.CreateCommand();
+        query.Transaction=transaction;
+        query.CommandText="""
+            SELECT id FROM images WHERE id<>$imageId
+                AND (canonical_path=$canonical COLLATE NOCASE OR local_path=$destination COLLATE NOCASE);
+            """;
+        query.Parameters.AddWithValue("$imageId",imageId);
+        query.Parameters.AddWithValue("$canonical",canonicalDestination);
+        query.Parameters.AddWithValue("$destination",destinationPath);
+        using var reader=query.ExecuteReader();
+        var ids=new List<long>();
+        while(reader.Read())ids.Add(reader.GetInt64(0));
+        return ids;
     }
 
     public void BeginRelocationIntent(string operationId, long imageId,
@@ -645,7 +672,7 @@ public sealed class CatalogScanSession : IDisposable
     // transaction, including a replaced target's stale catalog row.
     public bool RelocateImage(long imageId, string sourcePath,
         string destinationPath, MonitoredFolder targetRoot,
-        string? relocationIntentId = null)
+        string? relocationIntentId = null,long? replaceCatalogImageId = null)
     {
         ThrowIfDisposed();
         _cancellationToken.ThrowIfCancellationRequested();
@@ -678,22 +705,26 @@ public sealed class CatalogScanSession : IDisposable
             targetRoot.Id, directory, canonicalDirectory, name);
         EnsureTransaction();
 
-        // Physical replacement and old catalog identity must never leave
-        // two image rows claiming the same destination. Foreign-key cleanup
-        // removes only the replaced image's metadata/cache references.
-        var replaced = 0;
-        using (var conflict = _connection.CreateCommand())
+        // Renames and ordinary moves may never remove another image ID.
+        // Only a transfer that explicitly authorized replacement of this
+        // exact catalog identity can retire it. Check again in the same
+        // transaction: a conflict appearing after physical move is unresolved,
+        // not permission to discard someone else's metadata.
+        var conflicts=ImageCatalogRepository.RelocationConflicts(_connection,_transaction,
+            imageId,destinationPath,canonicalDestination);
+        if(conflicts.Any(id=>id!=replaceCatalogImageId))
         {
-            conflict.Transaction = _transaction;
-            conflict.CommandText = """
-                DELETE FROM images WHERE id <> $imageId
-                  AND (canonical_path = $canonical COLLATE NOCASE
-                    OR local_path = $destination COLLATE NOCASE);
-                """;
-            conflict.Parameters.AddWithValue("$imageId", imageId);
-            conflict.Parameters.AddWithValue("$canonical", canonicalDestination);
-            conflict.Parameters.AddWithValue("$destination", destinationPath);
-            replaced = conflict.ExecuteNonQuery();
+            RollbackPending();
+            return false;
+        }
+        var replaced=0;
+        if(conflicts.Count!=0&&replaceCatalogImageId is long approved)
+        {
+            using var conflict=_connection.CreateCommand();
+            conflict.Transaction=_transaction;
+            conflict.CommandText="DELETE FROM images WHERE id=$approved;";
+            conflict.Parameters.AddWithValue("$approved",approved);
+            replaced=conflict.ExecuteNonQuery();
         }
 
         using (var relocate = _connection.CreateCommand())
