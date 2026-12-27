@@ -229,13 +229,14 @@ internal static class ManualFaceReviewFlow
             // to both transfer overloads; none may admit even a pending job.
             type.GetMethod("BrowseSurface_ImagesDragRequested",flags)!.Invoke(main,
                 new object[]{surface,new BrowseImageClickedEventArgs(42,System.Windows.Input.ModifierKeys.Control)});
-            foreach(var method in new[]{"CopyGalleryFilesToClipboardAsync","PasteGalleryFilesAsync","DeleteSelectedImagesAsync","RenameImageAsync"})
+            foreach(var method in new[]{"CopyGalleryFilesToClipboardAsync","PasteGalleryFilesAsync","DeleteSelectedImagesAsync","RenameImageAsync","RenameImageWithNameAsync"})
             {
                 object?[] parameters=method switch
                 {
                     "CopyGalleryFilesToClipboardAsync"=>new object?[]{false},
                     "DeleteSelectedImagesAsync"=>new object?[]{new[]{42L},null},
                     "RenameImageAsync"=>new object?[]{42L},
+                    "RenameImageWithNameAsync"=>new object?[]{42L,"renamed"},
                     _=>Array.Empty<object?>()
                 };
                 if(type.GetMethod(method,flags)!.Invoke(main,parameters) is not Task {IsCompletedSuccessfully:true})

@@ -120,12 +120,14 @@ public partial class MainWindow
                 return;
             }
             popup.IsOpen=false;
-            await RenameImageAsync(id,candidate);
+            await RenameImageWithNameAsync(id,candidate);
         };
         popup.IsOpen=true;
     }
 
-    private async Task RenameImageAsync(long imageId,string? requestedName=null)
+    private Task RenameImageAsync(long imageId) => RenameImageWithNameAsync(imageId,null);
+
+    private async Task RenameImageWithNameAsync(long imageId,string? requestedName)
     {
         if (_imageRenameInProgress || RejectFaceFileOperation("RenameImage",imageId.ToString())) return;
         _imageRenameInProgress=true;
