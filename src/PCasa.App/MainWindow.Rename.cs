@@ -14,52 +14,6 @@ public partial class MainWindow
         text.IndexOfAny(Path.GetInvalidFileNameChars()) < 0 &&
         !text.EndsWith(' ') && !text.EndsWith('.');
 
-    private string? AskImageRename(string original, string extension)
-    {
-        var dialog = new Window {
-            Owner = _viewerFullscreenWindow ?? this, Width = 460, Height = 182,
-            MinWidth = 380, ResizeMode = ResizeMode.NoResize,
-            WindowStartupLocation = WindowStartupLocation.CenterOwner,
-            Title = UiLanguage.T("Bild umbenennen")
-        };
-        dialog.SetResourceReference(BackgroundProperty, "PcasaPanelBrush");
-        dialog.SetResourceReference(ForegroundProperty, "PcasaTextBrush");
-        var root = new StackPanel { Margin = new Thickness(14) };
-        root.Children.Add(new TextBlock {
-            Text = UiLanguage.T("Neuer Name"), Margin = new Thickness(0,0,0,5)
-        });
-        var text = new TextBox { Text = original, MinHeight = 28 };
-        root.Children.Add(text);
-        root.Children.Add(new TextBlock {
-                Text = UiLanguage.T("Dateiendung bleibt unverändert: ") + extension,
-                FontSize = 11, Margin = new Thickness(0,5,0,0)
-            });
-        var row = new StackPanel {
-            Orientation = Orientation.Horizontal,
-            HorizontalAlignment = HorizontalAlignment.Right,
-            Margin = new Thickness(0,13,0,0)
-        };
-        var cancel = new Button { Content = UiLanguage.T("Abbrechen"),
-            Width = 90, MinHeight = 28, IsCancel = true, Margin = new Thickness(0,0,8,0) };
-        cancel.Click += (_, _) => dialog.DialogResult = false;
-        var accept = new Button { Content = UiLanguage.T("Umbenennen"),
-            Width = 106, MinHeight = 28, IsDefault = true };
-        accept.Click += (_, _) => dialog.DialogResult = true;
-        row.Children.Add(cancel); row.Children.Add(accept);
-        root.Children.Add(row);
-        dialog.Content = root;
-        text.Loaded += (_, _) => { text.Focus(); text.SelectAll(); };
-        if (dialog.ShowDialog() != true) return null;
-        var candidate = text.Text.Trim();
-        if (!ValidRenamePart(candidate))
-        {
-            PcasaDialog.Show(this, UiLanguage.T("Ungültiger Name."), "PCasa",
-                MessageBoxButton.OK, MessageBoxImage.Warning);
-            return null;
-        }
-        return candidate;
-    }
-
     private async Task<bool> ImageRenameAvailableAsync(long imageId)
     {
         try
@@ -96,17 +50,29 @@ public partial class MainWindow
 
     private System.Windows.Controls.Primitives.Popup? _inlineImageRenamePopup;
     private void BeginImageInlineRename(long id,string filename,Rect bounds)
+        => OpenImageInlineRename(id,filename,BrowseSurface,bounds);
+
+    private void OpenImageInlineRename(long id,string filename,FrameworkElement target,Rect bounds)
     {
         if(_imageRenameInProgress||RejectFaceFileOperation("RenameImage",id.ToString())||string.IsNullOrWhiteSpace(filename))return;
         if(_inlineImageRenamePopup is { } old)old.IsOpen=false;
         var text=new TextBox{Text=Path.GetFileNameWithoutExtension(filename),MinWidth=Math.Max(100,bounds.Width),MinHeight=23};
         var popup=new System.Windows.Controls.Primitives.Popup
         {
-            PlacementTarget=BrowseSurface,Placement=System.Windows.Controls.Primitives.PlacementMode.Relative,
+            PlacementTarget=target,Placement=System.Windows.Controls.Primitives.PlacementMode.Relative,
             HorizontalOffset=bounds.X,VerticalOffset=bounds.Y,StaysOpen=false,Child=text
         };
         _inlineImageRenamePopup=popup;
-        popup.Closed+=(_,_)=>{if(ReferenceEquals(_inlineImageRenamePopup,popup))_inlineImageRenamePopup=null;};
+        ScrollChangedEventHandler closeOnScroll=(_,e)=>
+        {
+            if(e.HorizontalChange!=0||e.VerticalChange!=0)popup.IsOpen=false;
+        };
+        bool gallery=ReferenceEquals(target,BrowseSurface);
+        if(gallery)BrowseScrollViewer.ScrollChanged+=closeOnScroll;
+        popup.Closed+=(_,_)=>{
+            if(gallery)BrowseScrollViewer.ScrollChanged-=closeOnScroll;
+            if(ReferenceEquals(_inlineImageRenamePopup,popup))_inlineImageRenamePopup=null;
+        };
         text.Loaded+=(_,_)=>{text.Focus();text.SelectAll();};
         text.PreviewKeyDown+=async (_,e)=>
         {
@@ -114,7 +80,7 @@ public partial class MainWindow
             if(e.Key!=System.Windows.Input.Key.Enter)return;
             e.Handled=true;
             var candidate=text.Text.Trim();
-            if(!ValidRenamePart(candidate))
+            if(!ValidBatchName(candidate))
             {
                 PcasaDialog.Show(this,UiLanguage.T("Ungültiger Name."),"PCasa",MessageBoxButton.OK,MessageBoxImage.Warning);
                 return;
@@ -125,17 +91,45 @@ public partial class MainWindow
         popup.IsOpen=true;
     }
 
-    private Task RenameImageAsync(long imageId) => RenameImageWithNameAsync(imageId,null);
-
-    private async Task RenameImageWithNameAsync(long imageId,string? requestedName)
+    private Task RenameImageAsync(long imageId)
     {
-        if (_imageRenameInProgress || RejectFaceFileOperation("RenameImage",imageId.ToString())) return;
+        if(_imageRenameInProgress||RejectFaceFileOperation("RenameImage",imageId.ToString()))
+            return Task.CompletedTask;
+        if(_viewerOpen&&_viewerImageInfo is { } info&&info.Id==imageId)
+        {
+            if(_viewerFullscreenWindow?.Content is FrameworkElement fullscreen)
+                OpenImageInlineRename(imageId,info.FileName,fullscreen,
+                    new Rect(16,Math.Max(0,fullscreen.ActualHeight-40),Math.Min(360,Math.Max(100,fullscreen.ActualWidth-32)),24));
+            else
+                OpenImageInlineRename(imageId,info.FileName,ViewerToolbarImageTitle,
+                    new Rect(0,0,Math.Min(360,Math.Max(100,ViewerToolbarImageTitle.ActualWidth)),24));
+            return Task.CompletedTask;
+        }
+        if(BrowseSurface.TryGetFilenameRenameBounds(imageId,out var filename,out var bounds))
+        {
+            var top=BrowseScrollViewer.VerticalOffset;
+            var height=BrowseScrollViewer.ViewportHeight;
+            if(bounds.Top<top||bounds.Bottom>top+height)
+            {
+                BrowseScrollViewer.ScrollToVerticalOffset(Math.Max(0,bounds.Top-height/2));
+                BrowseScrollViewer.UpdateLayout();
+                if(!BrowseSurface.TryGetFilenameRenameBounds(imageId,out filename,out bounds))
+                    return Task.CompletedTask;
+            }
+            BeginImageInlineRename(imageId,filename,bounds);
+        }
+        return Task.CompletedTask;
+    }
+
+    private async Task RenameImageWithNameAsync(long imageId,string requestedName)
+    {
+        if (_imageRenameInProgress || RejectFaceFileOperation("RenameImage",imageId.ToString()) || !ValidBatchName(requestedName)) return;
         _imageRenameInProgress=true;
         try { await RenameImageCoreAsync(imageId,requestedName); }
         finally { _imageRenameInProgress=false; }
     }
 
-    private async Task RenameImageCoreAsync(long imageId,string? requestedName)
+    private async Task RenameImageCoreAsync(long imageId,string requestedName)
     {
         if(RejectFaceFileOperation("RenameImage",imageId.ToString()))return;
         string source;
@@ -149,12 +143,12 @@ public partial class MainWindow
         catch (Exception ex) { ShowFileActionError(ex); return; }
         var ext = Path.GetExtension(source);
         var currentName = Path.GetFileNameWithoutExtension(source);
-        var name = requestedName ?? AskImageRename(currentName, ext);
-        if (name is null || name == currentName) return;
+        var name = requestedName;
+        if (name == currentName) return;
         var target = Path.Combine(Path.GetDirectoryName(source)!, name + ext);
         if (string.Equals(source, target, StringComparison.OrdinalIgnoreCase))
             return; // No overwrite or ambiguous case-only rename.
-        if(RejectFaceFileOperation("RenameImageAfterDialog",source))return;
+        if(RejectFaceFileOperation("RenameImageBeforeCommit",source))return;
         var identity=imageId+"|"+source+"|"+target;
         if(!_renameAdmissions.Add(identity))return;
         var key = "image:rename:" + Guid.NewGuid().ToString("N");

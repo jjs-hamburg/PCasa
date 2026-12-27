@@ -1612,6 +1612,52 @@ public sealed class BrowseGallerySurface : FrameworkElement
             .Contains(point);
     }
 
+    private Rect FilenameCaptionBounds(SectionLayout section,int index)
+    {
+        if(section.Cards is { } cards)
+        {
+            var card=cards.First(c=>index>=c.Start&&index<c.Start+c.Count);
+            int local=index-card.Start;
+            const double checkboxSpace=20;
+            var textWidth=card.Versions is { } versions
+                ?Math.Max(1,versions[local].Width-checkboxSpace):Math.Max(1,card.ListWidth-checkboxSpace);
+            var position=card.Versions is { } cells
+                ?new Point(cells[local].X+checkboxSpace,cells[local].Y+_thumbnailHeight+4)
+                :new Point(card.ListLeft+checkboxSpace,card.Preview.Top+card.Offsets[local]);
+            var caption=DuplicateName(index,textWidth,VisualTreeHelper.GetDpi(this).PixelsPerDip);
+            return new Rect(position,new Size(textWidth,Math.Max(1,caption.Height)));
+        }
+        var relative=index-section.StartImageIndex;
+        int row=relative/section.ColumnCount,column=relative%section.ColumnCount;
+        var x=ImageColumnLeft(section,column);
+        var entry=_index[index];
+        var box=new Rect(x,section.ImagesTop+section.RowOffsets[row],_thumbnailWidth,section.RowImageHeights[row]);
+        var image=FitInto(box,entry.PixelWidth,entry.PixelHeight);
+        if(_pageCache is not null&&_pageCache.TryGet(index,out var cached)&&cached is not null)
+            image=FitInto(box,cached.PixelWidth,cached.PixelHeight);
+        var label=GetFilenameCaption(DisplayFilename(entry.FileName??""),VisualTreeHelper.GetDpi(this).PixelsPerDip);
+        var y=ShowFileLabels?CaptionTop(image):Math.Max(image.Top,image.Bottom-label.Height);
+        return new Rect(x+(_thumbnailWidth-label.Width)/2,y,Math.Max(1,label.Width),Math.Max(1,label.Height));
+    }
+
+    // Keyboard and context-menu rename use the same rendered caption geometry
+    // as the slow click, including when labels are hidden or in a duplicate card.
+    internal bool TryGetFilenameRenameBounds(long imageId,out string filename,out Rect bounds)
+    {
+        EnsureLayout();filename="";bounds=Rect.Empty;
+        if(CaptureTransferMode)return false;
+        for(int i=0;i<_index.Count;i++)
+        {
+            if(_index[i].ImageId!=imageId)continue;
+            var section=_sections.FirstOrDefault(item=>i>=item.StartImageIndex&&i<item.StartImageIndex+item.ImageCount);
+            if(section is null||string.IsNullOrWhiteSpace(_index[i].FileName))return false;
+            filename=_index[i].FileName!;
+            bounds=FilenameCaptionBounds(section,i);
+            return true;
+        }
+        return false;
+    }
+
     private bool TryFilenameCaption(Point point,out int index,out Rect bounds)
     {
         index=-1;bounds=Rect.Empty;
@@ -1626,14 +1672,8 @@ public sealed class BrowseGallerySurface : FrameworkElement
             int local=row*section.ColumnCount+column;
             if(local>=section.ImageCount)return false;
             index=section.StartImageIndex+local;
-            var entry=_index[index];
-            if(string.IsNullOrEmpty(entry.FileName))return false;
-            var box=new Rect(x,section.ImagesTop+section.RowOffsets[row],_thumbnailWidth,section.RowImageHeights[row]);
-            var image=FitInto(box,entry.PixelWidth,entry.PixelHeight);
-            if(_pageCache is not null&&_pageCache.TryGet(index,out var cached)&&cached is not null)
-                image=FitInto(box,cached.PixelWidth,cached.PixelHeight);
-            var caption=GetFilenameCaption(DisplayFilename(entry.FileName),VisualTreeHelper.GetDpi(this).PixelsPerDip);
-            bounds=new Rect(x+(_thumbnailWidth-caption.Width)/2,CaptionTop(image),Math.Max(1,caption.Width),caption.Height);
+            if(string.IsNullOrEmpty(_index[index].FileName))return false;
+            bounds=FilenameCaptionBounds(section,index);
             return bounds.Contains(point);
         }
         return false;

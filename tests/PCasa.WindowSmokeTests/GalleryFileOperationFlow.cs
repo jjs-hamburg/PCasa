@@ -266,6 +266,24 @@ internal static class GalleryFileOperationFlow
                 throw new Exception("Clicking empty gallery failed to clear selection.");
             Console.WriteLine("PASS: Clicking gallery background clears multi-selection.");
 
+            // F2 opens the same nonmodal editor used by the filename gesture.
+            var displayed=(IReadOnlyList<BrowseThumbnailIndexEntry>)typeof(PCasa.App.MainWindow)
+                .GetField("_displayedBrowseIndex",BindingFlags.NonPublic|BindingFlags.Instance)!.GetValue(window)!;
+            var renameEntry=displayed.First(entry=>!string.IsNullOrEmpty(entry.FileName));
+            var renameCommand=typeof(PCasa.App.MainWindow).GetMethod("RenameImageAsync",BindingFlags.NonPublic|BindingFlags.Instance)!;
+            var renamePopupField=typeof(PCasa.App.MainWindow).GetField("_inlineImageRenamePopup",BindingFlags.NonPublic|BindingFlags.Instance)!;
+            ((Task)renameCommand.Invoke(window,[renameEntry.ImageId])!).GetAwaiter().GetResult();
+            if(renamePopupField.GetValue(window) is not System.Windows.Controls.Primitives.Popup
+                {IsOpen:true,Child:TextBox renameText} inlinePopup ||
+                !ReferenceEquals(inlinePopup.PlacementTarget,surface) ||
+                renameText.Text!=Path.GetFileNameWithoutExtension(renameEntry.FileName))
+                throw new Exception("F2 did not open the gallery filename editor.");
+            inlinePopup.IsOpen=false;
+            if(renameEntry.FileName is null||!File.Exists(original))
+                throw new Exception("Opening or cancelling inline rename changed a source file.");
+            Console.WriteLine("PASS: F2 uses the existing in-place filename editor without writing until confirmed.");
+
+
             // The actual tree has nested WPF TreeViewItem containers. An
             // eligible folder must resolve as the destination itself, not as
             // its top-level drive or monitoring ancestor.
