@@ -90,9 +90,9 @@ public partial class MainWindow
     {
         if (FlatFoldersTree is null) return;
         UpdateFlatCollapsedPathsFromTree();
-        var previousId = (FlatFoldersTree.SelectedItem as TreeViewItem)?.Tag
+        var previousId = _activePhotoFolderId ?? ((FlatFoldersTree.SelectedItem as TreeViewItem)?.Tag
             is FolderTreeTag { PhotoFolderId: long selectedId }
-                ? selectedId : _activePhotoFolderId;
+                ? selectedId : null);
         var oldScroll = FindTreeScrollViewer(FlatFoldersTree)?.VerticalOffset;
         var roots = _dropTargetProjection
             .Where(root => !IsPendingFolderRemovalHidden(root.Folder.LocalPath)
@@ -100,10 +100,11 @@ public partial class MainWindow
                     root.ExcludedPaths, root.IncludedPaths))
             .ToArray();
         var monitored = roots.Select(root => root.Folder.Id).ToHashSet();
+        bool structureChanged=false;
         _syncingFolderSelection = true;
         try
         {
-            PopulateFlatFolderList(monitored, roots);
+            structureChanged=PopulateFlatFolderList(monitored, roots);
             if (previousId is long id)
             {
                 var selection = FlatFoldersTree.Items.OfType<TreeViewItem>()
@@ -116,8 +117,7 @@ public partial class MainWindow
             }
         }
         finally { _syncingFolderSelection = false; }
-        ApplyMatchingFolderProjection();
-        if (oldScroll is double offset && offset > 0)
+        if (structureChanged && oldScroll is double offset && offset > 0)
             _ = Dispatcher.BeginInvoke(new Action(() =>
                 FindTreeScrollViewer(FlatFoldersTree)?.ScrollToVerticalOffset(offset)),
                 System.Windows.Threading.DispatcherPriority.Loaded);
@@ -151,7 +151,7 @@ public partial class MainWindow
         SearchFolderToolbarColumn.Width = new GridLength(Math.Max(required,width));
     }
 
-    private void PopulateFlatFolderList(
+    private bool PopulateFlatFolderList(
         HashSet<long> monitoredIds,
         IReadOnlyList<(MonitoredFolder Folder, IReadOnlyList<string> ExcludedPaths,
             IReadOnlyList<string> IncludedPaths)> roots)
@@ -222,6 +222,7 @@ public partial class MainWindow
             }
             var header=$"{label} ({(_matchingFolderCounts is not null?_matchingFolderCounts.GetValueOrDefault(folder.Id):folder.ImageCount):N0})";
             if(!Equals(item.Header,header))item.Header=header;
+            item.Visibility=_matchingFolderCounts is not null&&_peopleWorkspace&&_matchingFolderCounts.GetValueOrDefault(folder.Id)==0?Visibility.Collapsed:Visibility.Visible;
             desired.Add(item);
             if(_favoriteFolders.TryGetValue(folder.Id,out var definition)&&definition.Mode=="Virtual"&&definition.Placement!="Custom")
             {
@@ -238,6 +239,7 @@ public partial class MainWindow
                 var name=Path.GetFileName(definition.TargetPath!)!;
                 desired.Add(VirtualRow(definition.SourceId,name,name+" — "+group.Key));
             }
+        if(existing.SequenceEqual(desired))return false;
         var keep=desired.ToHashSet();
         for(int i=FlatFoldersTree.Items.Count-1;i>=0;i--)
             if(FlatFoldersTree.Items[i] is TreeViewItem row&&!keep.Contains(row))FlatFoldersTree.Items.RemoveAt(i);
@@ -247,6 +249,7 @@ public partial class MainWindow
             if(FlatFoldersTree.Items.Contains(desired[i]))FlatFoldersTree.Items.Remove(desired[i]);
             FlatFoldersTree.Items.Insert(i,desired[i]);
         }
+        return true;
     }
 
     private void RefreshFlatFolderCounts()

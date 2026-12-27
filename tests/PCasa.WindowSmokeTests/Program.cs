@@ -12,6 +12,28 @@ using PCasa.App.Services;
 
 internal static class Program
 {
+    private static void VerifyAlpha250RenameAndAngleRules()
+    {
+        const System.Reflection.BindingFlags flags=System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Static;
+        var angle=typeof(MainWindow).GetMethod("StraightenAngleFromSlider",flags)!;
+        var slider=typeof(MainWindow).GetMethod("StraightenSliderFromAngle",flags)!;
+        foreach(double value in new[]{-45d,-31.5,-5d,0d,5d,31.5,45d})
+        {
+            double degrees=(double)angle.Invoke(null,[value,true])!;
+            double roundtrip=(double)slider.Invoke(null,[degrees,true])!;
+            if(Math.Abs(value-roundtrip)>1e-9)throw new Exception("Wide angle round-trip failed.");
+        }
+        if((double)angle.Invoke(null,[31.5,true])! != 10 ||
+           (double)angle.Invoke(null,[-31.5,true])! != -10 ||
+           (double)angle.Invoke(null,[5d,false])! != 5)
+            throw new Exception("Fine center or ordinary range changed.");
+        var person=typeof(MainWindow).GetMethod("FormatRenamePersonTags",flags)!;
+        var tags=new HashSet<string>(StringComparer.OrdinalIgnoreCase){"Christina","Jens-Jürgen"};
+        if((string)person.Invoke(null,["Jens-Jürgen\nLandscape\nChristina\nJens-Jürgen",tags])!="Christina-Jens-Jürgen" ||
+           (string)person.Invoke(null,["Landscape",tags])!="")
+            throw new Exception("Person rename tokens must use exact classified tags, sorted and unique.");
+    }
+
     private static void VerifyDevelopmentBadgeProjection()
     {
         BrowseThumbnailIndexEntry Row(long id,string filename) =>
@@ -933,6 +955,7 @@ internal static class Program
             Console.WriteLine(
                 "PASS: Photo/video thumbnail refresh honors selected IDs and preserves unrelated index entries.");
             VerifyDevelopmentBadgeProjection();
+            VerifyAlpha250RenameAndAngleRules();
             Console.WriteLine("PASS: Multi-image derivation status preserves pixels and renders only RAW development badges.");
 
             // The five editors use identically sized ICON buttons with
@@ -5528,8 +5551,8 @@ internal static class Program
                             angleSlider.Value = 45;
                             if(viewerType.GetField("_straightenAngle",reflectFlags)!.GetValue(window) is not double fullAngle||fullAngle!=-45)
                                 throw new Exception("Full straighten range was clamped.");
-                            angleSlider.Value = 4.5;
-                            if (viewerType.GetField("_straightenAngle",reflectFlags)!.GetValue(window) is not double previewAngle||previewAngle!=-4.5)
+                            angleSlider.Value = 31.5;
+                            if (viewerType.GetField("_straightenAngle",reflectFlags)!.GetValue(window) is not double previewAngle||previewAngle!=-10)
                                 throw new Exception("Straighten slider direction is not reversed in the live preview.");
                             if (!AllEnabled() || rotationEdit.HasChanges || !compareSplit.IsEnabled)
                                 throw new Exception("Straighten slider did not unlock live decisions.");

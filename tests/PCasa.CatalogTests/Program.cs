@@ -7058,6 +7058,18 @@ internal static class Program
         if (sourceFolderId != expectedFolder.Id ||
             catalog.GetPhotoFolderSummary(expectedFolder.Id) != expectedFolder)
             throw new Exception("Targeted folder summary differed from full folder catalog.");
+        if(expectedFolder.IsRawFolder)throw new Exception("Ordinary JPEG directory was marked RAW.");
+        using(var conn=db.OpenConnection())using(var cmd=conn.CreateCommand())
+        {
+            cmd.CommandText="UPDATE images SET extension='.ARW' WHERE id=$id";
+            cmd.Parameters.AddWithValue("$id",full.ImageId);cmd.ExecuteNonQuery();
+            if(catalog.GetPhotoFolderSummary(expectedFolder.Id)?.IsRawFolder!=true||
+                !catalog.GetPhotoFolders().Single().IsRawFolder)throw new Exception("RAW directory was not projected.");
+            cmd.CommandText="UPDATE images SET extension='.jpg' WHERE id=$id";cmd.ExecuteNonQuery();
+            cmd.CommandText="UPDATE photo_folders SET is_raw_original=1 WHERE id=(SELECT photo_folder_id FROM images WHERE id=$id)";cmd.ExecuteNonQuery();
+            if(catalog.GetPhotoFolderSummary(expectedFolder.Id)?.IsRawFolder!=true||
+                !catalog.GetPhotoFolders().Single().IsRawFolder)throw new Exception("Defined RAW directory was not projected.");
+        }
     }
 
     private static void ExclusionServiceRoundTrip()

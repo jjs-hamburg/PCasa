@@ -94,15 +94,46 @@ public partial class MainWindow
 
     private bool _imageRenameInProgress;
 
-    private async Task RenameImageAsync(long imageId)
+    private System.Windows.Controls.Primitives.Popup? _inlineImageRenamePopup;
+    private void BeginImageInlineRename(long id,string filename,Rect bounds)
+    {
+        if(_imageRenameInProgress||RejectFaceFileOperation("RenameImage",id.ToString())||string.IsNullOrWhiteSpace(filename))return;
+        if(_inlineImageRenamePopup is { } old)old.IsOpen=false;
+        var text=new TextBox{Text=Path.GetFileNameWithoutExtension(filename),MinWidth=Math.Max(100,bounds.Width),MinHeight=23};
+        var popup=new System.Windows.Controls.Primitives.Popup
+        {
+            PlacementTarget=BrowseSurface,Placement=System.Windows.Controls.Primitives.PlacementMode.Relative,
+            HorizontalOffset=bounds.X,VerticalOffset=bounds.Y,StaysOpen=false,Child=text
+        };
+        _inlineImageRenamePopup=popup;
+        popup.Closed+=(_,_)=>{if(ReferenceEquals(_inlineImageRenamePopup,popup))_inlineImageRenamePopup=null;};
+        text.Loaded+=(_,_)=>{text.Focus();text.SelectAll();};
+        text.PreviewKeyDown+=async (_,e)=>
+        {
+            if(e.Key==System.Windows.Input.Key.Escape){e.Handled=true;popup.IsOpen=false;return;}
+            if(e.Key!=System.Windows.Input.Key.Enter)return;
+            e.Handled=true;
+            var candidate=text.Text.Trim();
+            if(!ValidRenamePart(candidate))
+            {
+                PcasaDialog.Show(this,UiLanguage.T("Ungültiger Name."),"PCasa",MessageBoxButton.OK,MessageBoxImage.Warning);
+                return;
+            }
+            popup.IsOpen=false;
+            await RenameImageAsync(id,candidate);
+        };
+        popup.IsOpen=true;
+    }
+
+    private async Task RenameImageAsync(long imageId,string? requestedName=null)
     {
         if (_imageRenameInProgress || RejectFaceFileOperation("RenameImage",imageId.ToString())) return;
         _imageRenameInProgress=true;
-        try { await RenameImageCoreAsync(imageId); }
+        try { await RenameImageCoreAsync(imageId,requestedName); }
         finally { _imageRenameInProgress=false; }
     }
 
-    private async Task RenameImageCoreAsync(long imageId)
+    private async Task RenameImageCoreAsync(long imageId,string? requestedName)
     {
         if(RejectFaceFileOperation("RenameImage",imageId.ToString()))return;
         string source;
@@ -116,7 +147,7 @@ public partial class MainWindow
         catch (Exception ex) { ShowFileActionError(ex); return; }
         var ext = Path.GetExtension(source);
         var currentName = Path.GetFileNameWithoutExtension(source);
-        var name = AskImageRename(currentName, ext);
+        var name = requestedName ?? AskImageRename(currentName, ext);
         if (name is null || name == currentName) return;
         var target = Path.Combine(Path.GetDirectoryName(source)!, name + ext);
         if (string.Equals(source, target, StringComparison.OrdinalIgnoreCase))

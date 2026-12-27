@@ -41,7 +41,7 @@ public partial class MainWindow
         var result=new List<InfoBatchRow>();
         var chunks=paths is null?ids.Select(id=>id.ToString(CultureInfo.InvariantCulture)).Chunk(400):
             paths.Distinct(StringComparer.OrdinalIgnoreCase).Chunk(400);
-        bool details=paths is null&&ids.Length==1;
+        
         foreach(var chunk in chunks)
         {
             token.ThrowIfCancellationRequested();
@@ -50,11 +50,11 @@ public partial class MainWindow
                 SELECT i.id,i.local_path,i.file_size,i.width,i.height,i.modified_utc_ticks,
                        i.created_utc_ticks,x.exif_json,x.date_time_original,x.camera_model,
                        x.camera_make,x.gps_latitude,x.gps_longitude,
-                """+(details?"t.keywords":"NULL")+"""
-                
+                t.keywords
                 FROM images i LEFT JOIN image_exif x ON x.image_id=i.id
                   AND x.source_modified_utc_ticks=i.modified_utc_ticks AND x.source_file_size=i.file_size
-                """+(details?" LEFT JOIN image_tags t ON t.image_id=i.id ":"")+" WHERE "+(paths is null?" i.id":" i.local_path COLLATE NOCASE")+" IN ("+
+                LEFT JOIN image_tags t ON t.image_id=i.id
+                """+" WHERE "+(paths is null?" i.id":" i.local_path COLLATE NOCASE")+" IN ("+
                 string.Join(",",chunk.Select((_,i)=>"$v"+i))+");";
             for(int i=0;i<chunk.Length;i++)cmd.Parameters.AddWithValue("$v"+i,
                 paths is null?(object)long.Parse(chunk[i],CultureInfo.InvariantCulture):chunk[i]);
@@ -291,6 +291,8 @@ public partial class MainWindow
     private InfoBatchPreview[] PlanInfoRename(InfoBatchRow[] source,RenameBatchOptions options,CancellationToken token)
     {
         var rows=options.Pair?AddInfoRenamePairs(source,token):source;
+        var personTags=options.Pattern.Contains("{Personen}",StringComparison.Ordinal)
+            ?new PersonTagOperations(_database).ReadTags():null;
         var list=new List<InfoBatchPreview>(rows.Length);
         var names=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
         int sequence=options.Start;
@@ -311,6 +313,7 @@ public partial class MainWindow
                     name=Regex.Replace(mask,@"\{([^{}]+)\}",m=>m.Groups[1].Value switch
                     {
                         "Originalname"=>stem,
+                        "Personen"=>FormatRenamePersonTags(row.Keywords,personTags!),
                         "Datum"=>FormatRenameDateToken(InfoDateSourceValue(row,options.DateSource),false),
                         "Uhrzeit"=>FormatRenameDateToken(InfoDateSourceValue(row,options.DateSource),true),
                         "Ordner"=>Path.GetFileName(Path.GetDirectoryName(row.Path)),
@@ -356,6 +359,10 @@ public partial class MainWindow
         return list.Select(row=>row.Item?.Destination is string dest&&duplicates.Contains(dest)?
             row with {Item=null,Status=UiLanguage.T("Datei bereits vorhanden")}:row).ToArray();
     }
+
+    internal static string FormatRenamePersonTags(string? keywords,IReadOnlySet<string> personTags)
+        => string.Join("-", (keywords??"").Split(['\r','\n'],StringSplitOptions.RemoveEmptyEntries|StringSplitOptions.TrimEntries)
+            .Where(personTags.Contains).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(name=>name,StringComparer.CurrentCultureIgnoreCase));
 
     internal static string RenameExtension(string path,string? from,string? to)
     {
@@ -822,7 +829,7 @@ public partial class MainWindow
         var pattern=Clearable(rename,"Namensmuster","{Originalname}");Register(pattern,"InfoBatchNamePattern");
         var tokens=new WrapPanel();rename.Children.Add(tokens);
         CheckBox numbering=null!;
-        foreach(var name in new[]{"Originalname","Datum","Uhrzeit","Nummer","Ordner","Kamera"})
+        foreach(var name in new[]{"Originalname","Datum","Uhrzeit","Nummer","Ordner","Kamera","Personen"})
         {
             var token=ButtonFor(name,tokens);
             token.Click+=(_,_)=>{if(name=="Nummer"&&numbering is not null)numbering.IsChecked=true;var at=pattern.SelectionStart;pattern.Text=pattern.Text.Remove(at,pattern.SelectionLength).Insert(at,"{"+name+"}");pattern.CaretIndex=at+name.Length+2;pattern.Focus();};

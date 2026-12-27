@@ -2248,6 +2248,7 @@ public partial class MainWindow
                 .OrderBy(existing => existing.CanonicalPath,
                     StringComparer.OrdinalIgnoreCase)
                 .ToArray();
+            RefreshRawFolderMarkers();
             _dragPublishedFolders[folder.Id] = folder.LocalPath;
             if (!HasCatalogTreeFolder(folder.Id))
                 ShowScannedPhotoFolder(new ScanProgress(0, 0, 0, 0, null,

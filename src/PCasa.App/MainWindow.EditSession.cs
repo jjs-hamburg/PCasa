@@ -84,25 +84,60 @@ public partial class MainWindow
         };
         StraightenAngleSlider.ValueChanged += (_, _) =>
         {
-            if (!_straightenActive) return;
+            if (!_straightenActive || _straightenRangeChanging) return;
             // Match Picasa's correction direction. Preview and saved steps
             // consume the same signed angle; quarter-turn buttons are unchanged.
-            _straightenAngle = -StraightenAngleSlider.Value;
+            _straightenAngle = -StraightenAngleFromSlider(StraightenAngleSlider.Value, StraightenWideRangeCheckBox.IsChecked==true);
             QueueStraightenPreview();
         };
-        StraightenWideRangeCheckBox.Checked += (_, _) =>
+        StraightenAngleSlider.PreviewKeyDown += (_, e) =>
         {
-            StraightenAngleSlider.Minimum = -45;
-            StraightenAngleSlider.Maximum = 45;
+            if(StraightenWideRangeCheckBox.IsChecked!=true)return;
+            double direction=e.Key switch
+            {
+                System.Windows.Input.Key.Left or System.Windows.Input.Key.Down => -1,
+                System.Windows.Input.Key.Right or System.Windows.Input.Key.Up => 1,
+                _=>0
+            };
+            if(direction==0)return;
+            var angle=StraightenAngleFromSlider(StraightenAngleSlider.Value,true);
+            StraightenAngleSlider.Value=StraightenSliderFromAngle(Math.Clamp(angle+direction*.05,-45,45),true);
+            e.Handled=true;
         };
-        StraightenWideRangeCheckBox.Unchecked += (_, _) =>
-        {
-            // Keep the selected angle while returning to fine mode.
-            // A value outside the fine range is explicitly clamped.
-            StraightenAngleSlider.Minimum = -10;
-            StraightenAngleSlider.Maximum = 10;
-        };
+        StraightenWideRangeCheckBox.Checked += (_, _) => ChangeStraightenRange(true);
+        StraightenWideRangeCheckBox.Unchecked += (_, _) => ChangeStraightenRange(false);
+        ChangeStraightenRange(StraightenWideRangeCheckBox.IsChecked==true);
         UpdateEditControls();
+    }
+
+    private bool _straightenRangeChanging;
+    // 70% of the slider covers the usual +/-10 degrees; the outer 30%
+    // remains available for corrections up to +/-45 degrees.
+    internal static double StraightenAngleFromSlider(double value,bool wide)
+    {
+        if(!wide)return value;
+        var magnitude=Math.Abs(value);
+        return Math.Sign(value)*(magnitude<=31.5?magnitude*10/31.5:10+(magnitude-31.5)*35/13.5);
+    }
+    internal static double StraightenSliderFromAngle(double angle,bool wide)
+    {
+        if(!wide)return Math.Clamp(angle,-10,10);
+        var magnitude=Math.Abs(angle);
+        return Math.Sign(angle)*(magnitude<=10?magnitude*31.5/10:31.5+(magnitude-10)*13.5/35);
+    }
+    private void ChangeStraightenRange(bool wide)
+    {
+        _straightenRangeChanging=true;
+        try
+        {
+            StraightenAngleSlider.Minimum=wide?-45:-10;
+            StraightenAngleSlider.Maximum=wide?45:10;
+            var clamped=Math.Clamp(_straightenAngle,wide?-45:-10,wide?45:10);
+            StraightenAngleSlider.Value=StraightenSliderFromAngle(-clamped,wide);
+            _straightenAngle=clamped;
+        }
+        finally{_straightenRangeChanging=false;}
+        QueueStraightenPreview();
     }
 
     private void BeginStraighten()

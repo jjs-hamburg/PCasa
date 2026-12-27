@@ -237,6 +237,9 @@ public sealed class BrowseGallerySurface : FrameworkElement
     public event EventHandler<BrowseImageClickedEventArgs>? ImageClicked;
     public event EventHandler? EmptyAreaClicked;
     public event EventHandler<BrowseImageClickedEventArgs>? ImageOpened;
+    public event Action<long,string,Rect>? ImageRenameRequested;
+    private (long Id,long Time)? _captionClick;
+    private (long Id,long Time,Point Press,bool Rename)? _captionPress;
     public event EventHandler<BrowseImageClickedEventArgs>? ImageContextRequested;
     public event EventHandler<BrowseImageClickedEventArgs>? ImagesDragRequested;
 
@@ -246,6 +249,7 @@ public sealed class BrowseGallerySurface : FrameworkElement
         _dragStartingPoint=null;_dragStartingImageId=null;
         _rightDragStartingPoint=null;_rightDragStartingImageId=null;
         _pendingSimpleClickImageId=null;
+        _captionPress=null;
     }
     public event Action<object?, (long ImageId, double RelativeY)>? LayoutReflowed;
 
@@ -1048,6 +1052,30 @@ public sealed class BrowseGallerySurface : FrameworkElement
             if(e.ClickCount==1)DuplicateDeleteAllClicked?.Invoke(groupId);
             e.Handled=true;return;
         }
+        var pointOnSurface=e.GetPosition(this);
+        _captionPress=null;
+        if(!DuplicateMode&&ShowFileLabels&&Keyboard.Modifiers==ModifierKeys.None&&
+            TryFilenameCaption(pointOnSurface,out var captionIndex,out var captionBounds))
+        {
+            var id=_index[captionIndex].ImageId;
+            var now=System.Diagnostics.Stopwatch.GetTimestamp();
+            var rename=_selectedImageIds.Count==1&&_selectedImageIds.Contains(id)&&
+                _captionClick is { } previous&&previous.Id==id&&
+                MainWindow.IsSlowRenameClick(System.Diagnostics.Stopwatch.GetElapsedTime(previous.Time,now).TotalMilliseconds,e.ClickCount);
+            ResetFileGesture();Focus();
+            if(e.ClickCount==1)
+            {
+                _captionPress=(id,now,pointOnSurface,rename);
+                if(!rename)ImageClicked?.Invoke(this,new BrowseImageClickedEventArgs(id,ModifierKeys.None));
+            }
+            else
+            {
+                _captionClick=null;
+                ImageOpened?.Invoke(this,new BrowseImageClickedEventArgs(id,ModifierKeys.None));
+            }
+            e.Handled=true;return;
+        }
+        _captionClick=null;
         var imageIndex = HitTestImageIndex(e.GetPosition(this));
         if (imageIndex is null || imageIndex.Value < 0 || imageIndex.Value >= _index.Count)
         {
@@ -1108,6 +1136,22 @@ public sealed class BrowseGallerySurface : FrameworkElement
     {
         _dragStartingPoint = null;
         _dragStartingImageId = null;
+        if(_captionPress is { } press)
+        {
+            _captionPress=null;
+            var point=e.GetPosition(this);
+            if(!PassedDragThreshold(press.Press,point)&&TryFilenameCaption(point,out var index,out var bounds)&&_index[index].ImageId==press.Id)
+            {
+                if(press.Rename)
+                {
+                    _captionClick=null;
+                    ImageRenameRequested?.Invoke(press.Id,_index[index].FileName??"",bounds);
+                }
+                else _captionClick=(press.Id,press.Time);
+            }
+            else _captionClick=null;
+            e.Handled=true;
+        }
         if (_pendingSimpleClickImageId is long clicked)
         {
             _pendingSimpleClickImageId = null;
@@ -1566,6 +1610,33 @@ public sealed class BrowseGallerySurface : FrameworkElement
         // The recycling glyph occupies the rightmost 12x12 status slot.
         return new Rect(bounds.Right - 15, bounds.Bottom - 16, 16, 16)
             .Contains(point);
+    }
+
+    private bool TryFilenameCaption(Point point,out int index,out Rect bounds)
+    {
+        index=-1;bounds=Rect.Empty;
+        var section=FindSectionAt(point.Y);
+        if(section is null||point.Y<section.ImagesTop)return false;
+        int row=RowAt(section,point.Y-section.ImagesTop);
+        if(row<0||row>=section.RowCount)return false;
+        for(int column=0;column<section.ColumnCount;column++)
+        {
+            var x=ImageColumnLeft(section,column);
+            if(point.X<x||point.X>x+_thumbnailWidth)continue;
+            int local=row*section.ColumnCount+column;
+            if(local>=section.ImageCount)return false;
+            index=section.StartImageIndex+local;
+            var entry=_index[index];
+            if(string.IsNullOrEmpty(entry.FileName))return false;
+            var box=new Rect(x,section.ImagesTop+section.RowOffsets[row],_thumbnailWidth,section.RowImageHeights[row]);
+            var image=FitInto(box,entry.PixelWidth,entry.PixelHeight);
+            if(_pageCache is not null&&_pageCache.TryGet(index,out var cached)&&cached is not null)
+                image=FitInto(box,cached.PixelWidth,cached.PixelHeight);
+            var caption=GetFilenameCaption(DisplayFilename(entry.FileName),VisualTreeHelper.GetDpi(this).PixelsPerDip);
+            bounds=new Rect(x+(_thumbnailWidth-caption.Width)/2,CaptionTop(image),Math.Max(1,caption.Width),caption.Height);
+            return bounds.Contains(point);
+        }
+        return false;
     }
 
     private int? HitTestImageIndex(Point point, bool includeCaption = false)

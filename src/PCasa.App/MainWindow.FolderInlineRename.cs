@@ -36,6 +36,9 @@ public partial class MainWindow
         => clickCount == 1 && elapsedMs > doubleClickMs &&
            elapsedMs <= doubleClickMs + 3000d;
 
+    internal static bool IsSlowRenameClick(double elapsedMs,int clickCount)
+        => IsSlowFolderRenameClick(elapsedMs,GetDoubleClickTime(),clickCount);
+
     private void ResetFolderRenameGesture()
     {
         _folderRenamePress = null;
@@ -90,8 +93,7 @@ public partial class MainWindow
         bool rename=item.IsSelected && _folderRenameClick is { } previous &&
             ReferenceEquals(previous.Tree,tree)&&
             string.Equals(previous.Path,tag.FullPath,StringComparison.OrdinalIgnoreCase)&&
-            IsSlowFolderRenameClick(Stopwatch.GetElapsedTime(previous.Timestamp,now).TotalMilliseconds,
-                GetDoubleClickTime(),e.ClickCount);
+            IsSlowRenameClick(Stopwatch.GetElapsedTime(previous.Timestamp,now).TotalMilliseconds,e.ClickCount);
         _folderRenamePress=new(tree,tag.FullPath,e.GetPosition(tree),now,rename);
         return rename;
     }
