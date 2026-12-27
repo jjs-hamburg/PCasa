@@ -499,18 +499,50 @@ internal static class Program
             Consume(key,"folder-filesystem-delete-v1",payload)||
             !Consume(key,kind,payload)||Consume(key,kind,payload))
             throw new Exception("Deletion authorization was not single-use and bound to the exact recipe.");
-        var scheduler=(PCasaScheduler)typeof(MainWindow).GetField("_scheduler",flags)!.GetValue(owner)!;
         void Rejected(Func<Task<Task>> action)
         {
             try{action().GetAwaiter().GetResult();}
             catch(InvalidOperationException ex) when(ex.Message.Contains("requires its own confirmed dialog",StringComparison.Ordinal)){return;}
             throw new Exception("Unconfirmed durable delete was admitted.");
         }
-        Rejected(()=>scheduler.AdmitDurableRecipeAsync(key,kind,payload,SchedulerPriority.ManualAction));
-        Rejected(()=>scheduler.AdmitDurablePackageAsync(new SchedulerTaskPackage(key),kind,payload,SchedulerPriority.ManualAction));
-        Rejected(()=>scheduler.AdmitDurableRecipeAsync("folder:filesystem-delete:window-smoke",
-            "folder-filesystem-delete-v1","{}",SchedulerPriority.ManualAction));
-        Console.WriteLine("PASS: Real deletion dialog defaults to cancel, rejects an unarmed click, binds a one-use approval and refuses generic scheduler admissions.");
+        var sandbox=Path.Combine(Path.GetTempPath(),"pcasa-delete-approval-"+Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(sandbox);
+        var scheduler=new PCasaScheduler();
+        try
+        {
+            var database=new PCasa.App.Data.LocalDatabase(Path.Combine(sandbox,"test.db"));
+            database.Initialize();
+            scheduler.EnableDurablePackages(database);
+            int executions=0;
+            scheduler.RegisterDurablePackageType(kind,(k,_)=>{
+                var package=new SchedulerTaskPackage(k);
+                package.AddStep(token=>{Interlocked.Increment(ref executions);return Task.CompletedTask;});
+                return package;
+            });
+            Rejected(()=>scheduler.AdmitDurableRecipeAsync(key,kind,payload,SchedulerPriority.ManualAction));
+            Rejected(()=>scheduler.AdmitDurablePackageAsync(new SchedulerTaskPackage(key),kind,payload,SchedulerPriority.ManualAction));
+            Rejected(()=>scheduler.AdmitDurableRecipeAsync("folder:filesystem-delete:window-smoke",
+                "folder-filesystem-delete-v1","{}",SchedulerPriority.ManualAction));
+            var authorized=Confirm(true)??throw new Exception("Second explicit approval missing.");
+            var admit=typeof(PCasaScheduler).GetMethod("AdmitConfirmedDeletionAsync",flags,null,
+                new[]{typeof(string),typeof(string),typeof(string),type},null)!;
+            Task<Task> Admit(string k,string t,string p)=>(Task<Task>)admit.Invoke(scheduler,[k,t,p,authorized])!;
+            Rejected(()=>Admit(key,kind,"[{}]"));
+            Rejected(()=>Admit(key+"-other",kind,payload));
+            Admit(key,kind,payload).GetAwaiter().GetResult().GetAwaiter().GetResult();
+            Rejected(()=>Admit(key,kind,payload));
+            var journal=DurablePackageJournal.OpenExisting(database);
+            if(executions!=1||journal.CompletedPayload(key)!=payload||
+                journal.Pending().Any(row=>row.Key.StartsWith("gallery:delete:",StringComparison.Ordinal)))
+                throw new Exception("Confirmed deletion did not execute exactly its one durable fixture job.");
+        }
+        finally
+        {
+            scheduler.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            Directory.Delete(sandbox,true);
+        }
+        Console.WriteLine("PASS: Real deletion dialog defaults to cancel, rejects an unarmed click, and admits exactly one authorized durable fixture job.");
     }
 
     private static void VerifyDialogInteraction(Application app)
