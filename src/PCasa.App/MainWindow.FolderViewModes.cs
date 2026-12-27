@@ -70,8 +70,8 @@ public partial class MainWindow
         // pixel position measured while only the flat list receives clicks.
         bool register=PeopleRegisterVisible;
         FoldersTree.Visibility = register||_appearance.FlatFolderView ? Visibility.Hidden : Visibility.Visible;
-        FlatFoldersTree.Visibility = !register&&_appearance.FlatFolderView ? Visibility.Visible :
-            FlatFoldersTree.Items.Count>0 ? Visibility.Hidden : Visibility.Collapsed;
+        // Retain the flat collection, but remove its viewport from layout while inactive.
+        FlatFoldersTree.Visibility = !register&&_appearance.FlatFolderView ? Visibility.Visible : Visibility.Collapsed;
         if(PeopleRegisterHost is not null)PeopleRegisterHost.Visibility=register?Visibility.Visible:Visibility.Collapsed;
         if(FolderSidebarHeader is not null)FolderSidebarHeader.Visibility=register?Visibility.Collapsed:Visibility.Visible;
         if(PeopleFolderSelectionRows is not null)PeopleFolderSelectionRows.Visibility=_peopleWorkspace&&!register?Visibility.Visible:Visibility.Collapsed;

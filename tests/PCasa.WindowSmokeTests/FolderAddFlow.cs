@@ -233,6 +233,19 @@ internal static class FolderAddFlow
                     Math.Abs((treeScroll?.VerticalOffset ?? 0) - originalOffset) > 0.5)
                     throw new Exception(
                         "Flat/tree radio changed actual tree identity, expansion, focus or scroll.");
+                var flatRows=flatTree.Items.OfType<TreeViewItem>().ToArray();
+                flatRadio.IsChecked=true;
+                window.UpdateLayout();
+                if(!flatTree.Items.OfType<TreeViewItem>().SequenceEqual(flatRows))
+                    throw new Exception("Unchanged flat folder projection recreated its rows.");
+                treeRadio.IsChecked=true;
+                window.UpdateLayout();
+                if(flatTree.Visibility!=Visibility.Collapsed ||
+                    !tree.Items.OfType<TreeViewItem>().SequenceEqual(treeRoots) ||
+                    !ReferenceEquals(tree.SelectedItem, originalSelected) ||
+                    originalExpanded.Any(entry=>entry.Key.IsExpanded!=entry.Value) ||
+                    Math.Abs((treeScroll?.VerticalOffset??0)-originalOffset)>0.5)
+                    throw new Exception("Second flat/tree round trip changed the persistent tree.");
                 Console.WriteLine(
                     "PASS: Alpha.59 flat/tree radio round trip preserves populated tree items, " +
                     "all expanded flags, selected folder and scroll offset.");
