@@ -1510,8 +1510,15 @@ internal static class GalleryFileOperationFlow
                 var deleteKey="folder:filesystem-delete:"+Guid.NewGuid().ToString("N");
                 var deletePayload=System.Text.Json.JsonSerializer.Serialize(new
                     {FolderId=0L,Path=physicalDelete,RemoveRoot=false});
-                var deleteAdmission=scheduler.AdmitDurableRecipeAsync(deleteKey,
-                    "folder-filesystem-delete-v1",deletePayload,SchedulerPriority.ManualAction);
+                // This worker integration fixture explicitly authorizes its own
+                // deletion. The real WPF confirmation is exercised separately
+                // by VerifyDeletionApproval; never bypass scheduler admission.
+                const string deleteType="folder-filesystem-delete-v1";
+                var deleteApproval=ConfirmedDeletion.Request(deleteKey,deleteType,deletePayload,
+                    "PhysicalDirectoryDeletionTest",()=>true)
+                    ??throw new Exception("Fixture deletion approval was not issued.");
+                var deleteAdmission=scheduler.AdmitConfirmedDeletionAsync(deleteKey,
+                    deleteType,deletePayload,deleteApproval);
                 Until(window,()=>deleteAdmission.IsCompleted,"Physical delete admission did not finish.");
                 var deleteCompletion=deleteAdmission.GetAwaiter().GetResult();
                 Until(window,()=>deleteCompletion.IsCompleted,"Physical delete did not finish.");
