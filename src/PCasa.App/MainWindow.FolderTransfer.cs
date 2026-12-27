@@ -27,6 +27,8 @@ public partial class MainWindow
     private string? _folderDragScrollSource;
     private DragDropKeyStates _folderDragScrollKeys;
     private DragDropEffects _folderDragScrollAllowed;
+    private TreeView? _folderDragTargetTree;
+    private DragDropEffects _folderDragResolvedEffect;
 
     [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
     private struct FolderDragCursorPoint { public int X; public int Y; }
@@ -108,7 +110,7 @@ public partial class MainWindow
         // may have moved the row. Expand only the still-hovered real folder.
         if(!_folderDragActive||path is null||_shutdownStarted||
            FolderDragCursorRelativeTo(FoldersTree) is not Point point||
-           TreeDropItemAt(point,requireMonitored:false) is not {IsExpanded:false,HasItems:true,Tag:FolderTreeTag tag} item||
+           TreeDropItemAt(FoldersTree,point,requireMonitored:false) is not {IsExpanded:false,HasItems:true,Tag:FolderTreeTag tag} item||
            !string.Equals(path,tag.FullPath,StringComparison.OrdinalIgnoreCase))return;
         item.IsExpanded=true;
     }
@@ -136,9 +138,9 @@ public partial class MainWindow
         }
         // At a stationary pointer the row can still change as the list
         // scrolls. Hit-test the current view; the drop also hit-tests again.
-        if (FolderDragCursorRelativeTo(FoldersTree) is Point treePointer)
-            ResolveFolderTransferDropTarget(treePointer, source,
-                _folderDragScrollKeys, _folderDragScrollAllowed);
+        if (_folderDragTargetTree is { } tree && FolderDragCursorRelativeTo(tree) is Point treePointer)
+            _folderDragResolvedEffect=ResolveFolderTransferDropTarget(tree,treePointer,source,
+                _folderDragScrollKeys,_folderDragScrollAllowed);
     }
 
     private static bool FolderTransferSourceAllowed(string path)
@@ -163,6 +165,26 @@ public partial class MainWindow
         if(ctrl&&shift)return DragDropEffects.None; // no link creation
         return shift||!ctrl&&string.Equals(Path.GetPathRoot(source),Path.GetPathRoot(target),StringComparison.OrdinalIgnoreCase)
             ?DragDropEffects.Move:DragDropEffects.Copy;
+    }
+
+    // Native FileDrop remains COPY-only so Explorer never moves a monitored
+    // folder outside the durable PCasa transfer. The semantic move decision
+    // is nevertheless shown with Windows' plain move arrow, not the plus.
+    internal static DragDropEffects FolderNativeTransportEffect(DragDropEffects resolved)
+        => resolved==DragDropEffects.None?DragDropEffects.None:DragDropEffects.Copy;
+
+    internal static bool FolderUsesMoveCursor(DragDropEffects resolved,DragDropEffects native)
+        => resolved==DragDropEffects.Move&&(native&(DragDropEffects.Copy|DragDropEffects.Move))==DragDropEffects.Copy;
+
+    private void FolderTransfer_GiveFeedback(object sender,GiveFeedbackEventArgs e)
+    {
+        if(_folderDragTargetTree is not null&&FolderUsesMoveCursor(_folderDragResolvedEffect,e.Effects))
+        {
+            e.UseDefaultCursors=false;
+            Mouse.SetCursor(Cursors.Arrow);
+        }
+        else e.UseDefaultCursors=true;
+        e.Handled=true;
     }
 
     private void FolderTransfer_PreviewMouseLeftButtonUp(object sender,MouseButtonEventArgs e)
@@ -209,7 +231,9 @@ public partial class MainWindow
         _folderDragSource=null;_folderDragActive=true;
         _folderRightDrop=null;
         _folderDropHighlightTimer?.Stop();
+        _folderDragTargetTree=null;_folderDragResolvedEffect=DragDropEffects.None;
         using var interaction=_scheduler.BeginNativeDragInteraction();
+        tree.GiveFeedback+=FolderTransfer_GiveFeedback;
         try
         {
             // Explorer receives real file paths, but only the catalog's own
@@ -221,6 +245,8 @@ public partial class MainWindow
         catch(Exception ex){_folderRightDrop=null;PCasaDiagnostics.Write("Folder.TransferDrag",ex);}
         finally
         {
+            tree.GiveFeedback-=FolderTransfer_GiveFeedback;
+            _folderDragTargetTree=null;_folderDragResolvedEffect=DragDropEffects.None;
             _folderDragActive=false;
             _folderDragRight=false;
             StopFolderDragExpansion();
@@ -244,26 +270,31 @@ public partial class MainWindow
     {
         if(!e.Data.GetDataPresent(FolderTransferFormat,false))return false;
         e.Handled=true;e.Effects=DragDropEffects.None;
-        if(sender!=FoldersTree||!_folderDragActive||
-           e.Data.GetData(FolderTransferFormat,false) is not string source)
-        {StopFolderDragAutoScroll();StopFolderDragExpansion();HighlightDropFolder(null);return true;}
-        if(FindTreeScrollViewer(FoldersTree) is { } scroller)
-            UpdateFolderDragAutoScroll(scroller,e.GetPosition(scroller),source,e.KeyStates,DragDropEffects.Copy|DragDropEffects.Move);
+        if(sender is not TreeView tree||(!ReferenceEquals(tree,FoldersTree)&&!ReferenceEquals(tree,FlatFoldersTree))||
+           !_folderDragActive||e.Data.GetData(FolderTransferFormat,false) is not string source)
+        {
+            _folderDragTargetTree=null;_folderDragResolvedEffect=DragDropEffects.None;
+            StopFolderDragAutoScroll();StopFolderDragExpansion();HighlightDropFolder(null);return true;
+        }
+        _folderDragTargetTree=tree;
+        const DragDropEffects operations=DragDropEffects.Copy|DragDropEffects.Move;
+        if(FindTreeScrollViewer(tree) is { } scroller)
+            UpdateFolderDragAutoScroll(scroller,e.GetPosition(scroller),source,e.KeyStates,operations);
         else StopFolderDragAutoScroll();
-        e.Effects=ResolveFolderTransferDropTarget(e.GetPosition(FoldersTree),source,e.KeyStates,DragDropEffects.Copy|DragDropEffects.Move)==DragDropEffects.None
-            ?DragDropEffects.None:DragDropEffects.Copy;
+        _folderDragResolvedEffect=ResolveFolderTransferDropTarget(tree,e.GetPosition(tree),source,e.KeyStates,operations);
+        e.Effects=FolderNativeTransportEffect(_folderDragResolvedEffect);
         return true;
     }
 
-    private DragDropEffects ResolveFolderTransferDropTarget(Point pointer,string source,
+    private DragDropEffects ResolveFolderTransferDropTarget(TreeView tree,Point pointer,string source,
         DragDropKeyStates keys,DragDropEffects allowed)
     {
-        var item=TreeDropItemAt(pointer,requireMonitored:false);
+        var item=TreeDropItemAt(tree,pointer,requireMonitored:false);
         if(item?.Tag is FolderTreeTag tag)
         {
             // The immediate row may reject a drop (e.g. the source's parent),
             // while one of its children is a valid destination.
-            if(!FolderExclusionRules.IsAtOrBelow(tag.FullPath,source))
+            if(ReferenceEquals(tree,FoldersTree)&&!FolderExclusionRules.IsAtOrBelow(tag.FullPath,source))
                 UpdateFolderDragExpansion(item);
             else StopFolderDragExpansion();
             var effect=_folderDragRight
@@ -284,9 +315,10 @@ public partial class MainWindow
         TryFolderTransferDragOver(sender,e);
         StopFolderDragExpansion();
         StopFolderDragAutoScroll();
-        if(e.Effects==DragDropEffects.None||_highlightedDropFolder?.Tag is not FolderTreeTag target||
+        var resolved=_folderDragResolvedEffect;
+        if(resolved==DragDropEffects.None||_highlightedDropFolder?.Tag is not FolderTreeTag target||
            e.Data.GetData(FolderTransferFormat,false) is not string source)return true;
-        bool move=FolderDropEffect(source,target.FullPath,e.KeyStates)==DragDropEffects.Move;
+        bool move=resolved==DragDropEffects.Move;
         if (_folderDragRight)
         {
             var choices=FolderDropOperations(source,target.FullPath,DragDropEffects.Copy|DragDropEffects.Move);

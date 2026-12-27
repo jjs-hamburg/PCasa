@@ -82,8 +82,14 @@ public partial class MainWindow
     private void DragTarget_Leave(object sender, DragEventArgs e)
     {
         _dragTargetValidity.Clear();
-        if (ReferenceEquals(sender, FoldersTree))
+        if (sender is TreeView tree && (ReferenceEquals(tree,FoldersTree)||ReferenceEquals(tree,FlatFoldersTree)))
         {
+            if(ReferenceEquals(_folderDragTargetTree,tree))
+            {
+                _folderDragResolvedEffect=DragDropEffects.None;
+                if(FolderDragCursorRelativeTo(tree) is not Point p||p.X<0||p.Y<0||p.X>tree.ActualWidth||p.Y>tree.ActualHeight)
+                    _folderDragTargetTree=null;
+            }
             // Routed DragLeave can come from a child row changing under
             // the pointer. Keep the timer until the actual pointer leaves
             // the edge (validated again at each tick).
@@ -92,8 +98,8 @@ public partial class MainWindow
                 pointer.X < 0 || pointer.X > scroller.ActualWidth ||
                 FolderDragScrollDelta(pointer.Y,scroller.ViewportHeight)==0)
                 StopFolderDragAutoScroll();
-            if(FolderDragCursorRelativeTo(FoldersTree) is not Point treePoint||
-               treePoint.X<0||treePoint.Y<0||treePoint.X>FoldersTree.ActualWidth||treePoint.Y>FoldersTree.ActualHeight)
+            if(FolderDragCursorRelativeTo(tree) is not Point treePoint||
+               treePoint.X<0||treePoint.Y<0||treePoint.X>tree.ActualWidth||treePoint.Y>tree.ActualHeight)
                 StopFolderDragExpansion();
             if (_folderDropHighlightTimer?.IsEnabled != true)
                 HighlightDropFolder(null);
@@ -401,39 +407,41 @@ public partial class MainWindow
     {
         var item = FindAncestor<TreeViewItem>(element);
         if (item?.Tag is not FolderTreeTag tag ||
-            !ReferenceEquals(FindAncestor<TreeView>(item), FoldersTree))
+            FindAncestor<TreeView>(item) is not TreeView tree ||
+            (!ReferenceEquals(tree,FoldersTree)&&!ReferenceEquals(tree,FlatFoldersTree)))
             return null;
         return ValidDragTarget(tag.FullPath) ? tag.FullPath : null;
     }
 
-    private TreeViewItem? TreeDropItem(DragEventArgs e,bool requireMonitored=true)
-        => TreeDropItemAt(e.GetPosition(FoldersTree),requireMonitored);
+    private TreeViewItem? TreeDropItem(TreeView tree,DragEventArgs e,bool requireMonitored=true)
+        => TreeDropItemAt(tree,e.GetPosition(tree),requireMonitored);
 
-    private TreeViewItem? TreeDropItemAt(Point pointer,bool requireMonitored=true)
+    private TreeViewItem? TreeDropItemAt(TreeView tree,Point pointer,bool requireMonitored=true)
     {
         if(FaceFileOperationsBlocked)return null;
         // Use the innermost tree item directly under the pointer.
-        var hit = FoldersTree.InputHitTest(pointer) as DependencyObject;
+        var hit = tree.InputHitTest(pointer) as DependencyObject;
         var item = FindAncestor<TreeViewItem>(hit);
         if (item?.Tag is not FolderTreeTag tag ||
-            !ReferenceEquals(FindAncestor<TreeView>(item), FoldersTree) ||
+            !ReferenceEquals(FindAncestor<TreeView>(item), tree) ||
             (requireMonitored&&!ValidDragTarget(tag.FullPath)))
             return null;
         return item;
     }
 
-    private string? TreeDropTarget(DragEventArgs e)
-        => (TreeDropItem(e)?.Tag as FolderTreeTag)?.FullPath;
+    private string? TreeDropTarget(TreeView tree,DragEventArgs e)
+        => (TreeDropItem(tree,e)?.Tag as FolderTreeTag)?.FullPath;
 
     private void FolderTreeFiles_DragOver(object sender, DragEventArgs e)
     {
         if(TryFolderTransferDragOver(sender,e))return;
-        if (FoldersTree.Template.FindName("PART_ScrollViewer", FoldersTree)
+        if(sender is not TreeView tree){e.Effects=DragDropEffects.None;e.Handled=true;return;}
+        if (tree.Template.FindName("PART_ScrollViewer", tree)
             is ScrollViewer scroller)
             AutoScrollOnDrag(scroller, e.GetPosition(scroller));
         e.Effects = DragDropEffects.None;
         var files = DropFiles(e);
-        var item = TreeDropItem(e);
+        var item = TreeDropItem(tree,e);
         if (item?.Tag is FolderTreeTag tag &&
             TryResolveDropEffect(e, files, tag.FullPath, out var effect))
         {
@@ -451,7 +459,8 @@ public partial class MainWindow
         {e.Effects=DragDropEffects.None;e.Handled=true;HighlightDropFolder(null);return;}
         // Capture the drop hit-test while the highlighted TreeViewItem is
         // still laid out. Clearing its border may change the hit-test target.
-        var target = TreeDropTarget(e);
+        if(sender is not TreeView tree){e.Effects=DragDropEffects.None;e.Handled=true;return;}
+        var target = TreeDropTarget(tree,e);
         HighlightDropFolder(null);
         var files = DropFiles(e);
         if (target is null ||
@@ -472,9 +481,9 @@ public partial class MainWindow
         {
             // Right-drag shows the choice ONLY after DoDragDrop returns.
             // Left-drag and Explorer drops still commit their own effect.
-            var dropItem = FindFolderTreeItemByPath(FoldersTree, target);
+            var dropItem = FindFolderTreeItemByPath(tree,target);
             _pendingRightDropChoice =
-                ((FrameworkElement?)dropItem ?? FoldersTree, files, target);
+                ((FrameworkElement?)dropItem ?? tree, files, target);
         }
         else
             _ = TransferGalleryFilesFromAsync(files, target,

@@ -3555,6 +3555,25 @@ internal static class Program
                Effect(@"C:\Album",@"S:\Other",DragDropKeyStates.ControlKey|DragDropKeyStates.ShiftKey)!=DragDropEffects.None)
                 throw new Exception("Folder drop effect does not follow Explorer modifier and volume rules.");
             Console.WriteLine("PASS: Folder drop effect uses Explorer volume/modifier rules; links are not offered.");
+            var transport=typeof(MainWindow).GetMethod("FolderNativeTransportEffect",
+                System.Reflection.BindingFlags.Static|System.Reflection.BindingFlags.NonPublic)!;
+            var moveCursor=typeof(MainWindow).GetMethod("FolderUsesMoveCursor",
+                System.Reflection.BindingFlags.Static|System.Reflection.BindingFlags.NonPublic)!;
+            foreach(var (source,target,keys,expected) in new[]{
+                (@"C:\Album",@"C:\Other",DragDropKeyStates.None,DragDropEffects.Move),
+                (@"C:\Album",@"S:\Other",DragDropKeyStates.None,DragDropEffects.Copy),
+                (@"C:\Album",@"C:\Other",DragDropKeyStates.ControlKey,DragDropEffects.Copy),
+                (@"C:\Album",@"S:\Other",DragDropKeyStates.ShiftKey,DragDropEffects.Move),
+                (@"C:\Album",@"C:\Other",DragDropKeyStates.ControlKey|DragDropKeyStates.ShiftKey,DragDropEffects.None)})
+            {
+                var semantic=Effect(source,target,keys);
+                var native=(DragDropEffects)transport.Invoke(null,[semantic])!;
+                bool arrow=(bool)moveCursor.Invoke(null,[semantic,native])!;
+                if(semantic!=expected||arrow!=(expected==DragDropEffects.Move)||
+                    native!=(expected==DragDropEffects.None?DragDropEffects.None:DragDropEffects.Copy))
+                    throw new Exception("Folder feedback disagrees with semantic operation or permits a native external move.");
+            }
+
             var dropMenuFactory=typeof(MainWindow).GetMethod("CreateTransferDropChoiceMenu",
                 System.Reflection.BindingFlags.Static|System.Reflection.BindingFlags.NonPublic)!;
             var rightDragFeedback=typeof(MainWindow).GetMethod("FolderRightDragFeedback",
