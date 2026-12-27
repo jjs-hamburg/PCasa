@@ -2730,7 +2730,6 @@
                                                         HasTags="{Binding HasTags}"
                                                         IsRaw="{Binding IsRaw}"
                                                         IsPsd="{Binding IsPsd}"
-                                                        FileName="{Binding FileName}"
                                                         RawDeveloped="{Binding RawDeveloped}"
                                                         PanoramaSource="{Binding PanoramaSource}"
                                                         PanoramaResult="{Binding PanoramaResult}"

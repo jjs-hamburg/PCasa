@@ -49,35 +49,24 @@ internal static class Program
             throw new Exception("A metadata-only badge update evicted the existing preview.");
 
         var renderer=typeof(ThumbnailStatusIconOverlay).Assembly.GetType("PCasa.App.Controls.ThumbnailStatusIconRenderer")!;
-        var label=renderer.GetMethod("FormatBadgeLabel",System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Static)!;
-        string? Label(bool isRaw,bool psd,bool developed,string name)
-            => (string?)label.Invoke(null,new object[]{isRaw,psd,developed,name});
         var draw=renderer.GetMethod("Draw",System.Reflection.BindingFlags.Public|System.Reflection.BindingFlags.Static)!;
         bool Green(Drawing drawing)
             => drawing is GeometryDrawing geometry&&geometry.Brush is SolidColorBrush brush&&brush.Color==Color.FromRgb(37,139,57)
                 ||drawing is DrawingGroup group&&group.Children.Any(Green);
-        bool RendersGreen(bool isRaw,bool psd,bool developed,string name)
+        bool RendersGreen(bool isRaw,bool psd,bool developed)
         {
             var visual=new DrawingVisual();
             using(var dc=visual.RenderOpen())
-                draw.Invoke(null,new object[]{dc,new Rect(0,0,100,100),false,false,isRaw,1d,false,psd,false,developed,false,false,name});
+                draw.Invoke(null,new object[]{dc,new Rect(0,0,100,100),false,false,isRaw,1d,false,psd,false,developed,false,false});
             return Green(visual.Drawing);
         }
-        foreach(var (name,expected,isRaw,psd) in new[]{
-            ("a.jpg","JPG",false,false),("a.jpeg","JPG",false,false),
-            ("a.png","PNG",false,false),("a.tiff","TIFF",false,false),
-            ("a.psd","PSD",false,true),("a.arw","RAW",true,false)})
-        {
-            if(Label(isRaw,psd,true,name)!=expected||!RendersGreen(isRaw,psd,true,name)||
-                RendersGreen(isRaw,psd,false,name))
-                throw new Exception("Incorrect format-independent development badge: "+name);
-        }
-        if(Label(false,false,false,"ordinary.jpg") is not null)
-            throw new Exception("Unlinked JPEG received an unnecessary format badge.");
-        var filmstrip=new MainWindow.GpsFilmstripEntry{Id=original.ImageId,Name="caption"};
-        filmstrip.UpdateStatus(patched[0]);
-        if(!filmstrip.RawDeveloped||filmstrip.FileName!="original.jpg")
-            throw new Exception("GPS filmstrip did not reuse the original format and status.");
+        if(!RendersGreen(true,false,true)||RendersGreen(true,false,false)||
+            RendersGreen(false,false,true)||RendersGreen(false,true,true))
+            throw new Exception("Only linked RAW originals may receive a green format badge.");
+        var filmstrip=new MainWindow.GpsFilmstripEntry{Id=raw.ImageId,Name="caption"};
+        filmstrip.UpdateStatus(patched[3]);
+        if(!filmstrip.RawDeveloped||!filmstrip.IsRaw)
+            throw new Exception("GPS filmstrip did not reuse the RAW development status.");
         filmstrip.UpdateStatus(patched[0],showDeveloped:false);
         if(filmstrip.RawDeveloped)throw new Exception("Show-developed option failed.");
     }
@@ -944,7 +933,7 @@ internal static class Program
             Console.WriteLine(
                 "PASS: Photo/video thumbnail refresh honors selected IDs and preserves unrelated index entries.");
             VerifyDevelopmentBadgeProjection();
-            Console.WriteLine("PASS: Multi-image derivation status preserves pixels and marks every linked original format.");
+            Console.WriteLine("PASS: Multi-image derivation status preserves pixels and renders only RAW development badges.");
 
             // The five editors use identically sized ICON buttons with
             // captions outside them; the three autos form their own row.
