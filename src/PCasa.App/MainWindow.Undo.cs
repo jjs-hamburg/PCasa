@@ -9,7 +9,7 @@ namespace PCasa.App;
 public partial class MainWindow
 {
     private sealed record UndoRestoreRecipe(string Path, Guid VersionId,
-        long ImageId, long MonitoredFolderId, WriteFingerprint? Fingerprint = null);
+        long ImageId, long MonitoredFolderId, WriteFingerprint? Fingerprint = null,FaceGeometryCatalog.Transition? FaceGeometry=null);
 
     private long CurrentRestoreImageId =>
         _viewerOpen && _viewerSequence is not null
@@ -104,6 +104,8 @@ public partial class MainWindow
         package.AddStep(token =>
         {
             token.ThrowIfCancellationRequested();
+            if(FaceGeometryCatalog.EarlierRegionWrite(_database,key,request.ImageId) is string regionBlocker)
+                throw new DurablePackageRetryException("Warte auf vorherigen XMP-Gesichtsauftrag: "+regionBlocker,fileDependency:true);
             _scheduler.ReportProgress(key,UiLanguage.T("Bild wiederherstellen"),0,1,request.Path);
             PublishDurableImage(request.Path, request.Path, request.Fingerprint,
                 fingerprint =>
@@ -111,8 +113,17 @@ public partial class MainWindow
                     request = request with { Fingerprint = fingerprint };
                     PersistWriteRecipe(key, request);
                 },
-                beforePublish => new UndoHistoryService(UndoOptions.Load()).Restore(
-                    request.Path, request.VersionId, token, beforePublish), token);
+                beforePublish =>
+                {
+                    var current=FaceGeometryCatalog.Read(_database,request.ImageId);
+                    new UndoHistoryService(UndoOptions.Load()).Restore(request.Path,request.VersionId,token,beforePublish,current,
+                        (archived,staged)=>
+                        {
+                            if(archived.FaceGeometry is { } previous&&previous.ImageId==current.ImageId&&current.Fingerprint is not null)
+                                request=request with{FaceGeometry=FaceGeometryCatalog.Restore(current,previous,VipsFaceInference.CurrentPixelFingerprint(staged,token))};
+                        });
+                },token);
+            if(request.FaceGeometry is { } geometry)FaceGeometryCatalog.Apply(_database,geometry);
             ReindexDurableImage(request.ImageId, request.MonitoredFolderId, request.Path, token);
             _scheduler.ReportProgress(key,UiLanguage.T("Bild wiederherstellen"),1,1,request.Path);
             return Task.CompletedTask;
@@ -180,3 +191,4 @@ public partial class MainWindow
         }
     }
 }
+
