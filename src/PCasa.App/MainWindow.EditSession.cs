@@ -15,7 +15,8 @@ public partial class MainWindow
 {
     private sealed record EditWriteRecipe(
         long ImageId, long FolderId, string Path, PhotoEditStep[] Steps,
-        string? CopyPath = null, WriteFingerprint? Fingerprint = null, string? ExistingCopyHash = null);
+        string? CopyPath = null, WriteFingerprint? Fingerprint = null, string? ExistingCopyHash = null,
+        FaceGeometryCatalog.Transition? FaceGeometry=null);
 
     private PhotoEditSession? _photoEditSession;
     private PhotoEditStep? _pendingAutomaticEdit;
@@ -804,6 +805,8 @@ public partial class MainWindow
         package.AddStep(token =>
         {
             RequireEarlierImageFileOperations(key,request.Path,request.CopyPath??request.Path);
+            if(FaceGeometryCatalog.EarlierRegionWrite(_database,key,request.ImageId) is string regionBlocker)
+                throw new DurablePackageRetryException("Warte auf vorherigen XMP-Gesichtsauftrag: "+regionBlocker,fileDependency:true);
             _scheduler.ReportProgress(key, UiLanguage.T("Bildbearbeitung speichern"),
                 0, request.CopyPath is null ? 1 : 2, request.Path);
             PublishDurableImage(request.Path, request.CopyPath ?? request.Path,
@@ -815,14 +818,29 @@ public partial class MainWindow
                 },
                 beforePublish =>
                 {
+                    // No geometry can be inferred for externally rendered pixels.
+                    // For internal edits capture the catalog positions before
+                    // publication, then use the exact full-resolution render.
+                    FaceGeometryCatalog.Snapshot? faces=request.Steps.Any(s=>s.Kind=="external")?null:
+                        FaceGeometryCatalog.Read(_database,request.ImageId);
+                    var confirmed=faces?.Confirmed();
+                    void GeometryReady(ImageGeometry geometry,string staged)
+                    {
+                        if(request.CopyPath is not null||faces?.Fingerprint is null||geometry.Unknown)return;
+                        var receipt=FaceGeometryCatalog.Map(faces,geometry,VipsFaceInference.CurrentPixelFingerprint(staged,token));
+                        request=request with{FaceGeometry=receipt};
+                    }
                     if (request.CopyPath is { Length: > 0 } destination)
                         JpegCropWriter.SaveAsCopy(request.Path, destination,
-                            request.Steps, token, beforePublish, request.ExistingCopyHash);
+                            request.Steps, token, beforePublish, request.ExistingCopyHash,confirmed,GeometryReady);
                     else
-                        JpegCropWriter.Save(request.Path, request.Steps, token, beforePublish);
+                        JpegCropWriter.Save(request.Path, request.Steps, token, beforePublish,confirmed,GeometryReady,faces);
                 }, token, request.ExistingCopyHash);
             if (request.CopyPath is null)
+            {
+                if(request.FaceGeometry is { } geometry)FaceGeometryCatalog.Apply(_database,geometry);
                 ReindexDurableImage(request.ImageId, request.FolderId, request.Path, token);
+            }
             _scheduler.ReportProgress(key, request.CopyPath is null
                     ? UiLanguage.T("Bildbearbeitung speichern")
                     : UiLanguage.T("Kopie katalogisieren"),
@@ -1007,4 +1025,5 @@ public partial class MainWindow
     }
 
 }
+
 
