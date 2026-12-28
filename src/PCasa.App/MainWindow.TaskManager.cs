@@ -244,7 +244,7 @@ public partial class MainWindow
             moveGlobalTask: MoveGlobalTaskAsync,
             moveGlobalTasks: MoveGlobalTasksAsync,
             stopFilePackages: StopAutomaticFilePackagesAsync,
-            showWriteErrors: () => ShowWriteErrorsDialog(_taskManagerWindow),
+            createWriteErrorsView: CreateWriteErrorsView,
             externalBatch: SnapshotExternalBatchTask,
             deleteDurableTask: async key =>
             {
@@ -285,3 +285,4 @@ public partial class MainWindow
         manager.Show();
     }
 }
+

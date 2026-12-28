@@ -1038,7 +1038,7 @@ internal static class Program
                 {
                     "Ordnermanager", "Sprache", "CardDAV", "GEDCOM", "Gesichtserkennung", "Externe Bildbearbeitung", "Virtuelle Ordner", "RAW / Panorama", "Teilen",
                     "GPX Import", "Slideshow", "Taskmanager...",
-                    "Datenbankverwaltung...", "Schreibfehler (GPS/Tags)"
+                    "Datenbankverwaltung..."
                 }))
                 throw new Exception("Incorrect Options menu order: " +
                     string.Join(", ", optionLabels));

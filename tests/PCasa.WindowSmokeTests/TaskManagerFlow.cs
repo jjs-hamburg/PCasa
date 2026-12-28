@@ -110,9 +110,10 @@ internal static class TaskManagerFlow
                 idle.Show();
                 var views=(TabControl)typeof(PCasa.App.TaskManagerWindow).GetField("_views",
                     System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Instance)!.GetValue(idle)!;
-                if(views.Items.Count!=2||views.Items.Cast<object>().Any(item=>item is not TabItem)||views.SelectedIndex!=0)
+                if(views.Items.Count!=3||views.Items.Cast<object>().Any(item=>item is not TabItem)||views.SelectedIndex!=0)
                     throw new Exception("Taskmanager must expose tasks and errors as distinct tabs.");
                 views.SelectedIndex=1;Pump(idle);
+                views.SelectedIndex=2;Pump(idle);
                 views.SelectedIndex=0;Pump(idle);
 
                 var statusField = typeof(PCasa.App.TaskManagerWindow)
@@ -335,9 +336,8 @@ internal static class TaskManagerFlow
             Pump(manager);
             var checks = Descendants<CheckBox>(manager).ToArray();
             var labels = checks.Select(box => box.Content?.ToString()).ToArray();
-            if (!labels.SequenceEqual(new[] { "Läuft", "Wartet", "Abgeschlossen" }) ||
-                checks.Where((_, index) => index < 2).Any(box => box.IsChecked != true) ||
-                checks[2].IsChecked != false)
+            if (!labels.SequenceEqual(new[] { "Läuft", "Wartet" }) ||
+                checks.Any(box => box.IsChecked != true))
                 throw new Exception("Task status filters do not use the requested compact default.");
             var grid = Descendants<DataGrid>(manager).Single();
             string TaskKey(object row)=>row.GetType().GetProperty("Key")?.GetValue(row)?.ToString()??"";
@@ -591,7 +591,7 @@ internal static class TaskManagerFlow
                 throw new Exception("Parked failure leaked into ordinary work view.");
             var taskViews=Descendants<TabControl>(manager).Single();
             var errorView=taskViews.Items.OfType<TabItem>().Single(tab=>
-                Equals(tab.Header,"Fehler (1)"));
+                Equals(tab.Header,"Schreibfehler (GPS/Tags) (1)"));
             taskViews.SelectedItem=errorView;
             Until(manager, () => grid.Items.Cast<object>().Any(item =>
                     item.GetType().GetProperty("Key")?.GetValue(item)?.ToString()
@@ -635,14 +635,8 @@ internal static class TaskManagerFlow
                     SchedulerPriority.ManualAction,SchedulerWorkKind.Catalog);
                 journal.Defer(failedCopyKey,0,"Copy destination collision",manualOnly:true);
                 scheduler.NotifyTaskViewChanged();
-                var copyViews=Descendants<TabControl>(copyManager).Single();
-                var copyErrorTab=copyViews.Items.OfType<TabItem>().Single(tab=>
-                    tab.Header is string title&&title.StartsWith("Fehler (",StringComparison.Ordinal));
-                Until(copyManager,()=>!Equals(copyErrorTab.Header,"Fehler (0)"),
-                    "Newly parked copy did not refresh the error count.");
-                copyViews.SelectedItem=copyErrorTab;
                 Until(copyManager,()=>copyGrid.Items.Cast<object>().Any(row=>TaskKey(row)==failedCopyKey),
-                    "Newly parked folder copy is missing in the actual error view.");
+                    "A failed folder copy must remain actionable in the active task view.");
                 var copyRow=copyGrid.Items.Cast<object>().Single(row=>TaskKey(row)==failedCopyKey);
                 copyGrid.SelectedItem=copyRow;
                 Pump(copyManager);
@@ -1003,3 +997,4 @@ internal static class TaskManagerFlow
         Dispatcher.PushFrame(frame);
     }
 }
+

@@ -1733,5 +1733,7 @@
   "Sicherung läuft …": "Backup in progress …",
   "Die PCasa-Datenbank wurde wiederhergestellt. Vorschaudaten werden neu aufgebaut.": "The PCasa database has been restored. Preview data will be rebuilt.",
   "Vorschaudaten neu aufbauen": "Rebuild preview data",
-  "Datenbank und Einstellungen entpacken": "Extract database and settings"
+  "Datenbank und Einstellungen entpacken": "Extract database and settings",
+  "Laufende Aufträge": "Active tasks",
+  "Abgearbeitete Aufträge": "Completed tasks"
 }

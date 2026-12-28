@@ -41,12 +41,18 @@ public sealed class TaskManagerWindow : Window
     private readonly DataGrid _list = new();
     private readonly ObservableCollection<TaskRow> _visible = new();
     private readonly DispatcherTimer _refreshTimer;
-    private readonly CheckBox _running = new(), _waiting = new(), _completed = new();
+    private readonly CheckBox _running = new(), _waiting = new();
     private readonly TabControl _views = new();
     private readonly TabItem _errorView = new();
-    private readonly Button _writeErrors = new();
-    private readonly Action? _showWriteErrors;
-    private bool _showErrors => _views.SelectedIndex==1;
+    private readonly TabItem _completedView=new();
+    private readonly Action? _refreshWriteErrors;
+    private readonly FrameworkElement? _writeErrorPanel;
+    private readonly FrameworkElement _taskListFrame;
+    private readonly FrameworkElement _taskDetailFrame;
+    private readonly FrameworkElement _taskFilterFrame;
+    private readonly Button[] _taskButtons;
+    private bool _showErrors => _views.SelectedIndex==2;
+    private bool _showCompleted => _views.SelectedIndex==1;
     private readonly Button _up = new(), _down = new(),
         _startNow = new(), _pauseResume = new(), _delete = new();
     private readonly TextBlock _detail = new();
@@ -101,7 +107,7 @@ public sealed class TaskManagerWindow : Window
         Func<string,Task<bool>>? deleteDurableTask = null,
         Func<IReadOnlyCollection<string>,string,IReadOnlyList<SchedulerTaskOrderItem>,Task<bool>>? moveGlobalTasks = null,
         Func<IReadOnlyCollection<string>,Task<bool>>? stopFilePackages=null,
-        Action? showWriteErrors=null,
+        Func<Window,(FrameworkElement View,Action Refresh)>? createWriteErrorsView=null,
         Func<SchedulerTaskViewItem?>? externalBatch=null)
     {
         _scheduler = scheduler;
@@ -111,7 +117,6 @@ public sealed class TaskManagerWindow : Window
             discardFailedFile is not null);
         _retryFailedFile = retryFailedFile;
         _discardFailedFile = discardFailedFile;
-        _showWriteErrors = showWriteErrors;
         _automaticScans = automaticScans;
         _externalBatch=externalBatch;
         _stopAutomaticScan = stopAutomaticScan;
@@ -152,18 +157,19 @@ public sealed class TaskManagerWindow : Window
         var filters = new WrapPanel { Margin = new Thickness(12, 7, 8, 7) };
         ConfigureFilter(_running, "Läuft", true, filters);
         ConfigureFilter(_waiting, "Wartet", true, filters);
-        ConfigureFilter(_completed, "Abgeschlossen", false, filters);
         _views.SetResourceReference(StyleProperty,"PcasaSectionTabsStyle");
-        var normalView=new TabItem{Header=UiLanguage.T("Taskmanager")};
+        var normalView=new TabItem{Header=UiLanguage.T("Laufende Aufträge")};
+        _completedView.Header=UiLanguage.T("Abgearbeitete Aufträge");
+        _completedView.SetResourceReference(StyleProperty,"PcasaSectionTabItemStyle");
         normalView.SetResourceReference(StyleProperty,"PcasaSectionTabItemStyle");
         _errorView.SetResourceReference(StyleProperty,"PcasaSectionTabItemStyle");
         _views.Items.Add(normalView);
-        _errorView.Header=UiLanguage.T("Fehler")+" (0)";
+        _views.Items.Add(_completedView);
+        _errorView.Header=UiLanguage.T("Schreibfehler (GPS/Tags)")+" (0)";
         _views.Items.Add(_errorView);
         _views.Height=38;_views.SelectedIndex=0;
-        Button(_writeErrors, "Schreibfehler", () => _showWriteErrors?.Invoke(), filters);
-        _writeErrors.Visibility = Visibility.Collapsed;
         var filterFrame = Frame(filters);
+        _taskFilterFrame=filterFrame;
         var selector=new StackPanel();
         selector.Children.Add(_views);selector.Children.Add(filterFrame);
         Grid.SetRow(selector, 1);
@@ -216,6 +222,7 @@ public sealed class TaskManagerWindow : Window
         _list.DragOver += TaskDragOver;
         _list.Drop += TaskDrop;
         var listFrame = Frame(_list);
+        _taskListFrame=listFrame;
         Grid.SetRow(listFrame, 2);
         outer.Children.Add(listFrame);
 
@@ -228,6 +235,7 @@ public sealed class TaskManagerWindow : Window
         _detail.Margin = new Thickness(8, 5, 8, 5);
         _detail.SetResourceReference(TextBlock.ForegroundProperty, "PcasaTextBrush");
         var detailFrame = Frame(_detail);
+        _taskDetailFrame=detailFrame;
         detailFrame.MinHeight = 30;
         Grid.SetRow(detailFrame, 3);
         outer.Children.Add(detailFrame);
@@ -253,6 +261,15 @@ public sealed class TaskManagerWindow : Window
         footer.Children.Add(actions);
         Grid.SetRow(footer, 4);
         outer.Children.Add(footer);
+        _taskButtons=[_up,_down,_startNow,_pauseResume,_delete];
+        if(createWriteErrorsView is not null)
+        {
+            var view=createWriteErrorsView(this);
+            _writeErrorPanel=view.View;_refreshWriteErrors=view.Refresh;
+            _writeErrorPanel.Visibility=Visibility.Collapsed;
+            Grid.SetRow(_writeErrorPanel,2);Grid.SetRowSpan(_writeErrorPanel,2);
+            outer.Children.Add(_writeErrorPanel);
+        }
 
         _refreshTimer = new DispatcherTimer(DispatcherPriority.Background)
         {
@@ -594,20 +611,25 @@ public sealed class TaskManagerWindow : Window
         var keys=SelectedRows().Select(row=>row.Key).ToHashSet(StringComparer.Ordinal);
         // A separate view over the same scheduler-owned projection. Parked
         // errors never enter the ordinary work list or its ordering commands.
-        var errorCount = _all.Where(row => row.Status == "Fehler")
-            .Sum(row => _failedRows.TryGetValue(row.Key, out var files) ? files.Count : 1);
-        _errorView.Header = UiLanguage.T("Fehler") + $" ({errorCount:N0})";
-        _running.IsEnabled = _waiting.IsEnabled = _completed.IsEnabled = !_showErrors;
-        _writeErrors.Visibility = _showErrors && _showWriteErrors is not null &&
-            _failedRows.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-        var filtered = _all.Where(row => _showErrors ? row.Status == "Fehler" :
-            IsContinuousReview(row) || (row.Status switch
-        {
-            "Läuft" or "Pause angefordert" => _running.IsChecked == true,
-            "Wartet" or "Angehalten" or "Nicht erreichbar" => _waiting.IsChecked == true,
-            "Abgeschlossen" => _completed.IsChecked == true,
-            _ => false
-        })).ToArray();
+        var errorCount = _failedRows.Values.Sum(files=>files.Count);
+        _errorView.Header = UiLanguage.T("Schreibfehler (GPS/Tags)") + $" ({errorCount:N0})";
+        bool embedded=_showErrors&&_writeErrorPanel is not null;
+        _taskFilterFrame.Visibility=!_showErrors&&!_showCompleted?Visibility.Visible:Visibility.Collapsed;
+        _taskListFrame.Visibility=_taskDetailFrame.Visibility=embedded?Visibility.Collapsed:Visibility.Visible;
+        if(_writeErrorPanel is not null)
+            _writeErrorPanel.Visibility=embedded?Visibility.Visible:Visibility.Collapsed;
+        foreach(var button in _taskButtons)button.Visibility=embedded?Visibility.Collapsed:Visibility.Visible;
+        var filtered = _all.Where(row => _showErrors
+            ? row.Status=="Fehler"&&_failedRows.ContainsKey(row.Key)
+            : _showCompleted ? row.Status=="Abgeschlossen"
+            : IsContinuousReview(row) || (row.Status switch
+            {
+                "Läuft" or "Pause angefordert" => _running.IsChecked == true,
+                "Wartet" or "Angehalten" or "Nicht erreichbar" => _waiting.IsChecked == true,
+                "Fehler" => !_failedRows.ContainsKey(row.Key),
+                _ => false
+            })).ToArray();
+        if(embedded)_refreshWriteErrors?.Invoke();
 
         // Preserve the DataGrid's scroll position and row selection when
         // only the progress or error text changes. Reassigning ItemsSource
@@ -686,7 +708,7 @@ public sealed class TaskManagerWindow : Window
             // filters only. No independent journal/scan/error joins here.
             var automaticScans = _automaticScans?.Invoke() ??
                 Array.Empty<AutomaticScanTask>();
-            var showCompleted = _completed.IsChecked == true;
+            var showCompleted = _showCompleted;
             var batch=_externalBatch?.Invoke();
             var prepared = await Task.Run(() =>
                 _taskView.Snapshot(automaticScans, showCompleted,batch));
@@ -927,3 +949,4 @@ public sealed class TaskManagerWindow : Window
         finally { _acting = true; }
     }
 }
+

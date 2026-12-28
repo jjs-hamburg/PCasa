@@ -93,22 +93,11 @@ public partial class MainWindow
         }
     }
 
-    private void WriteErrorsMenu_Click(object sender, RoutedEventArgs e)
-        => ShowWriteErrorsDialog();
-
-    private void ShowWriteErrorsDialog(Window? owner = null)
+    // One existing error list and action implementation, hosted in the
+    // taskmanager instead of a separate modal window.
+    private (FrameworkElement View,Action Refresh) CreateWriteErrorsView(Window dialog)
     {
         var errors = _originalWriteFailures;
-        var dialog = new Window
-        {
-            Owner = owner ?? this,
-            Title = UiLanguage.T("Schreibfehler"),
-            Width = 1280, Height = 600,
-            MinWidth = 850, MinHeight = 360,
-            WindowStartupLocation = WindowStartupLocation.CenterOwner
-        };
-        dialog.SetResourceReference(Window.BackgroundProperty, "PcasaWindowBrush");
-        dialog.SetResourceReference(Window.ForegroundProperty, "PcasaTextBrush");
         var root = new Grid { Margin = new Thickness(15) };
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
@@ -199,18 +188,16 @@ public partial class MainWindow
         retryAll = Add("Alle erneut versuchen");
         discardSelected = Add("Ausgewählte verwerfen");
         discardAll = Add("Alle verwerfen");
-        var close = Add("Schließen");
-        close.Click += (_,_) => dialog.Close();
         Grid.SetRow(buttons, 2);
         root.Children.Add(buttons);
-        dialog.Content = root;
 
+        bool acting=false;
         void UpdateButtons()
         {
-            var selected = table.SelectedItems
+            var selected=!acting&& table.SelectedItems
                 .Cast<OriginalWriteFailureRepository.FailedFile>()
                 .Any(entry => entry.Attempts >= OriginalWriteFailureRepository.MaximumAttempts);
-            var all = errors.Unresolved()
+            var all = !acting&&errors.Unresolved()
                 .Any(entry => entry.Attempts >= OriginalWriteFailureRepository.MaximumAttempts);
             retrySelected.IsEnabled = discardSelected.IsEnabled = selected;
             retryAll.IsEnabled = discardAll.IsEnabled = all;
@@ -224,7 +211,15 @@ public partial class MainWindow
                 if (!list.Any(entry => entry.Kind == deferred.Kind &&
                     entry.ImageId == deferred.ImageId))
                     list.Add(deferred);
-            table.ItemsSource = list;
+            if(table.ItemsSource is not IEnumerable<OriginalWriteFailureRepository.FailedFile> previous||
+                !previous.SequenceEqual(list))
+            {
+                var selected=table.SelectedItems.Cast<OriginalWriteFailureRepository.FailedFile>()
+                    .Select(entry=>(entry.Kind,entry.ImageId,entry.PackageKey)).ToHashSet();
+                table.ItemsSource = list;
+                foreach(var entry in list.Where(e=>selected.Contains((e.Kind,e.ImageId,e.PackageKey))))
+                    table.SelectedItems.Add(entry);
+            }
             caption.Text = UiLanguage.Format("{0} Schreibfehler (GPS und Tags)", list.Count) +
                 " · " + UiLanguage.T("Zurückgestellte Fehler: Erneut oder Verwerfen direkt in der Zeile wählen.");
             UpdateButtons();
@@ -238,6 +233,7 @@ public partial class MainWindow
         async Task Perform(bool retry, bool all,
             OriginalWriteFailureRepository.FailedFile[]? individual = null)
         {
+            if(acting)return;
             var selected = individual ?? Selected(all);
             if (selected.Length == 0) return;
             if (!retry && PcasaDialog.Show(dialog,
@@ -245,8 +241,9 @@ public partial class MainWindow
                     UiLanguage.T("Schreibfehler"), MessageBoxButton.YesNo,
                     MessageBoxImage.Warning) != MessageBoxResult.Yes)
                 return;
-            retrySelected.IsEnabled = retryAll.IsEnabled =
-                discardSelected.IsEnabled = discardAll.IsEnabled = false;
+            acting=true;
+            UpdateButtons();
+            table.IsEnabled=false;
             var errorsDuringReview = new List<string>();
             foreach (var entry in selected)
             {
@@ -261,6 +258,7 @@ public partial class MainWindow
                     errorsDuringReview.Add(entry.Path + ": " + ex.Message);
                 }
             }
+            acting=false;table.IsEnabled=true;
             Refresh();
             if (errorsDuringReview.Count > 0)
                 PcasaDialog.Show(dialog,
@@ -272,8 +270,7 @@ public partial class MainWindow
         retryAll.Click += async (_,_) => await Perform(true,true);
         discardSelected.Click += async (_,_) => await Perform(false,false);
         discardAll.Click += async (_,_) => await Perform(false,true);
-        Refresh();
-        dialog.ShowDialog();
+        return (root,Refresh);
     }
 
     private sealed class OriginalWriteActionEnabledConverter :
@@ -363,3 +360,4 @@ public partial class MainWindow
         await Task.Run(()=>errors.ClearIfOwned(issue.Kind, issue.ImageId, issue.PackageKey));
     }
 }
+

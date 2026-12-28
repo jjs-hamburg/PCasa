@@ -662,8 +662,6 @@
                         <MenuItem x:Name="DatabaseManagementMenuItem"
                                   Header="{loc:Tr Key='Datenbankverwaltung...'}"
                                   Click="DatabaseManagementMenu_Click"/>
-                        <MenuItem Header="{loc:Tr Key='Schreibfehler (GPS/Tags)'}"
-                                  Click="WriteErrorsMenu_Click"/>
                     </MenuItem>
                     <MenuItem Header="{loc:Tr Key='Hilfe'}" Margin="0,0,12,0"
                               HorizontalAlignment="Left">
