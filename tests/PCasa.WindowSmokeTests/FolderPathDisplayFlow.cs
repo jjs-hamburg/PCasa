@@ -12,6 +12,24 @@ internal static class FolderPathDisplayFlow
 {
     internal static void Run(MainWindow main)
     {
+        // A genuine Shell directory data object must expose both Windows
+        // FileDrop and our internal virtual identity, without originals.
+        var staging=Directory.CreateDirectory(Path.Combine(Path.GetTempPath(),"pcasa-shell-test-"+Guid.NewGuid().ToString("N")));
+        try
+        {
+            var album=staging.CreateSubdirectory("Album");
+            File.WriteAllText(Path.Combine(album.FullName,"copy.jpg"),"independent copy");
+            var type=typeof(MainWindow).Assembly.GetType("PCasa.App.Services.ShellFolderDrag",true)!;
+            var id=Guid.NewGuid().ToString("N");
+            using var shell=(IDisposable)Activator.CreateInstance(type,album.FullName,new DataObject("PCasa.VirtualFolderId",id))!;
+            var data=(DataObject)type.GetProperty("Data")!.GetValue(shell)!;
+            if(data.GetData(DataFormats.FileDrop) is not string[] paths||paths.Length!=1||
+                !string.Equals(paths[0],album.FullName,StringComparison.OrdinalIgnoreCase)||
+                !Equals(data.GetData("PCasa.VirtualFolderId",false),id)||
+                (bool)type.GetProperty("ConfirmedMove")!.GetValue(shell)!)
+                throw new Exception("Native virtual directory drag has no correct FileDrop/internal identity or fabricated move receipt.");
+        }
+        finally{staging.Delete(true);}
         var culture=CultureInfo.GetCultureInfo("de-DE");
         const string path=@"S:\Orte\Malediven (2014)";
         if(FolderPathDisplay.Format("Malediven (2014) (1.234)",path,true,culture)!=path+" (1.234)"||
