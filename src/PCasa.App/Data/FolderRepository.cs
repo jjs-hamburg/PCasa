@@ -1801,7 +1801,22 @@ public sealed class FolderRepository
         cmd.Parameters.AddWithValue("$file", (object?)fileName ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$completed", completed ? 1 : 0);
         cmd.Parameters.AddWithValue("$now", DateTime.UtcNow.ToString("O"));
-        return cmd.ExecuteNonQuery() == 1;
+        if (cmd.ExecuteNonQuery() == 1) return true;
+        // Diagnose a genuine source supersession without weakening its fence.
+        cmd.Parameters.Clear();
+        cmd.CommandText = """
+            SELECT s.generation, s.desired_present
+              FROM monitored_folders m LEFT JOIN scheduler_sources s
+                ON s.canonical_path=m.canonical_path WHERE m.id=$id;
+            """;
+        cmd.Parameters.AddWithValue("$id", folderId);
+        using var rejected = cmd.ExecuteReader();
+        var live = rejected.Read() && !rejected.IsDBNull(0)
+            ? $"generation={rejected.GetInt64(0)}; desired={rejected.GetInt64(1)}"
+            : "source absent";
+        PCasaDiagnostics.WriteMessage("Scan.FirstPassRejected",
+            $"RootId={folderId}; Directory={directory}; ExpectedGeneration={generation}; {live}");
+        return false;
     }
 
     // Upgrade ALL unfinished old scans belonging to the same monitored

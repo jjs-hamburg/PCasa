@@ -174,6 +174,18 @@ public partial class MainWindow
         }
     }
 
+    private async Task<bool> FinishInitialImportActivityAsync(MonitoredFolder folder, string remainingCode)
+    {
+        var stillPending = await Task.Run(() =>
+            _folderRepository.GetPendingInitialImportPath(folder.Id)) is not null;
+        // A stop/delete requested while the read was in flight must win
+        // over a late scanner progress notification.
+        var showActivity = stillPending && !_initialScanStopRequested;
+        _folderScanStatuses.FinishActivity(folder.LocalPath,
+            showActivity ? remainingCode : null, recursive: true);
+        return showActivity;
+    }
+
     private async Task RunPendingInitialScanAsync(MonitoredFolder folder, long queueOrder)
     {
         using var cancellation = new CancellationTokenSource();
@@ -267,8 +279,7 @@ public partial class MainWindow
             scanActive = false;
             if (result is null)
             {
-                _folderScanStatuses.FinishActivity(folder.LocalPath,
-                    _initialScanStopRequested || await Task.Run(() => _folderRepository.GetPendingInitialImportPath(folder.Id)) is null ? null : "Pending", recursive: true);
+                await FinishInitialImportActivityAsync(folder, "Pending");
                 return;
             }
             // A completed first-import obligation must not leave a one-shot
@@ -326,18 +337,13 @@ public partial class MainWindow
                     $"Key={scanKey}; Root={folder.LocalPath}; No producer cancellation requested");
                 StatusText.Text = $"Ordner unvollständig: {folder.LocalPath}";
             }
-            var stillPending = await Task.Run(() => _folderRepository.GetPendingInitialImportPath(folder.Id)) is not null;
-            _folderScanStatuses.FinishActivity(folder.LocalPath,
-                !stillPending || _initialScanStopRequested ? null : cancellation.IsCancellationRequested ? "Pending" : "Failed",
-                recursive: true);
+            await FinishInitialImportActivityAsync(folder, cancellation.IsCancellationRequested ? "Pending" : "Failed");
         }
         catch (DurablePackageRetryException ex)
         {
             scanActive = false;
-            _folderScanStatuses.FinishActivity(folder.LocalPath,
-                await Task.Run(() => _folderRepository.GetPendingInitialImportPath(folder.Id)) is null ? null : "Pending",
-                recursive: true);
-            _initialScanAwaitingReconnect.Add(folder.Id);
+            if (await FinishInitialImportActivityAsync(folder, "Pending"))
+                _initialScanAwaitingReconnect.Add(folder.Id);
             PCasaDiagnostics.Write("Catalog.InitialScanDeferred", ex);
             // Reconnection monitor re-arms the persistent import, not a tight retry loop.
         }

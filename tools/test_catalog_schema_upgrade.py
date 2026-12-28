@@ -29,6 +29,11 @@ def main():
         fixture = temp / "released.db"
         run("git", "worktree", "add", "--detach", previous, tag)
         try:
+            # Published releases from Alpha.255 already contain the harness.
+            # Replace only the test harness in the disposable previous tree;
+            # the released production assemblies remain untouched.
+            if (previous / PROBE).exists():
+                shutil.rmtree(previous / PROBE)
             shutil.copytree(ROOT / PROBE, previous / PROBE,
                             ignore=shutil.ignore_patterns("bin", "obj"))
             run("dotnet", "run", "--project", previous / PROBE,
