@@ -95,6 +95,42 @@ internal static class DatabaseBackupSettingsTests
                 throw new Exception("Selective restore lost source/destination metadata, IDs or preview bytes.");
         }
         if(rows.Read())throw new Exception("Unexpected image after selective restore.");
+        rows.Dispose();check.Dispose();db.Dispose();
+        var catalogOnly=Path.Combine(root,"catalog-only.zip");
+        source.Backup(catalogOnly,includeGalleryPreviews:false);
+        if(source.InspectBackupDetails(catalogOnly).HasGalleryPreviews||!source.InspectBackupDetails(zip).HasGalleryPreviews)
+            throw new Exception("Preview availability did not follow archived entries.");
+        using(var archive=ZipFile.OpenRead(catalogOnly))
+            if(archive.Entries.Any(e=>e.FullName.StartsWith("thumbnails/")||e.FullName.StartsWith("browse-cache/")))
+                throw new Exception("Catalog-only backup included preview files.");
+        foreach(var archive in new[]{catalogOnly,zip})
+        {
+            var withoutPreviews=Directory.CreateDirectory(Path.Combine(root,"without-"+Path.GetFileNameWithoutExtension(archive))).FullName;
+            var destinationDb=new LocalDatabase(Path.Combine(withoutPreviews,"pcasa.db"));
+            Seed(destinationDb,withoutPreviews,local,"LocalPerson",9);
+            var maintenance=new DatabaseMaintenance(withoutPreviews,withoutPreviews,work);
+            if(!maintenance.Restore(archive,choices,includeGalleryPreviews:archive==catalogOnly))
+                throw new Exception("Missing or unchecked previews did not request regeneration.");
+            using var connection=destinationDb.OpenConnection();using var verify=connection.CreateCommand();
+            verify.CommandText="""
+                SELECT i.thumbnail_path, (SELECT count(*) FROM thumbnail_entries t WHERE t.image_id=i.id),
+                    EXISTS(SELECT 1 FROM image_favorites f WHERE f.image_id=i.id),
+                    EXISTS(SELECT 1 FROM face_observations o WHERE o.image_id=i.id),
+                    EXISTS(SELECT 1 FROM image_tags k WHERE k.image_id=i.id AND k.keywords=$tag)
+                FROM images i WHERE i.local_path=$path;
+                """;
+            verify.Parameters.AddWithValue("$tag","NasPerson");
+            verify.Parameters.AddWithValue("$path",Path.Combine(selected,"photo.jpg"));
+            using(var donor=verify.ExecuteReader())
+                if(!donor.Read()||donor.GetString(0)!=""||donor.GetInt32(1)!=0||
+                    donor.GetInt32(2)!=1||donor.GetInt32(3)!=1||donor.GetInt32(4)!=1)
+                    throw new Exception("Regenerating previews lost catalog metadata or retained stale preview references.");
+            verify.Parameters["$tag"].Value="LocalPerson";
+            verify.Parameters["$path"].Value=Path.Combine(local,"photo.jpg");
+            using(var retained=verify.ExecuteReader())
+                if(!retained.Read()||retained.GetInt32(1)!=1||!File.ReadAllBytes(retained.GetString(0)).SequenceEqual(new byte[]{9}))
+                    throw new Exception("Regeneration affected an unrelated destination preview.");
+        }
     }
 
     private static void RawLinkRestore(string root,string work)
@@ -353,12 +389,15 @@ internal static class DatabaseBackupSettingsTests
         const string raw = "{\"RawExtension\":\".jpg\"}";
         const string undo = "{\"MaximumVersionsPerImage\":8}";
         const string localValue = "{\"Local\":true}";
+        const string mergedAppearance = "{\"Local\":true,\"Theme\":\"Light\"}";
         File.WriteAllText(Path.Combine(profile, "appearance.json"), program);
         File.WriteAllText(Path.Combine(profile, "external-editors.json"), external);
         File.WriteAllText(Path.Combine(profile, "raw-output.json"), raw);
         File.WriteAllText(Path.Combine(data, "undo-options.json"), undo);
         File.WriteAllText(Path.Combine(profile, "carddav.json"), "{\"ProtectedPassword\":\"never-export\"}");
         File.WriteAllText(Path.Combine(profile, "session.json"), "{}");
+        foreach(var name in new[]{"scan-settings.json","raw-preview-cache.json","ui-settings.json","folder-tree.json"})
+            File.WriteAllText(Path.Combine(profile,name),"{}");
 
         var previews = Directory.CreateDirectory(Path.Combine(data, "thumbnails")).FullName;
         var browse = Directory.CreateDirectory(Path.Combine(data, "browse-cache")).FullName;
@@ -381,7 +420,9 @@ internal static class DatabaseBackupSettingsTests
                 !names.Contains("settings/external/external-editors.json") ||
                 !names.Contains("settings/external/raw-output.json") ||
                 names.Any(name => name.Contains("carddav", StringComparison.OrdinalIgnoreCase) ||
-                                  name.Contains("session.json", StringComparison.OrdinalIgnoreCase)))
+                                  name.Contains("session.json", StringComparison.OrdinalIgnoreCase) ||
+                                  name.EndsWith("scan-settings.json")||name.EndsWith("raw-preview-cache.json")||
+                                  name.EndsWith("ui-settings.json")||name.EndsWith("folder-tree.json")))
                 throw new Exception("Backup violated the settings allowlist.");
         }
         if (DatabaseMaintenance.CompareLocation(true,"volume:A","volume:a") != DatabaseMaintenance.RestoreLocation.Matching ||
@@ -420,7 +461,7 @@ internal static class DatabaseBackupSettingsTests
             restored.Restore(archive, choices, settings: selection);
             if (restored.ReadSummary().Roots != 1 ||
                 File.ReadAllText(Path.Combine(targetProfile, "appearance.json")) !=
-                    (selection.ProgramSettings ? program : localValue) ||
+                    (selection.ProgramSettings ? mergedAppearance : localValue) ||
                 File.ReadAllText(Path.Combine(target, "undo-options.json")) !=
                     (selection.ProgramSettings ? undo : localValue) ||
                 File.ReadAllText(Path.Combine(targetProfile, "external-editors.json")) !=
@@ -450,23 +491,28 @@ internal static class DatabaseBackupSettingsTests
         var oldArchive = Path.Combine(root, "settings-False-False.zip");
         restored.Restore(oldArchive, choices, settings: both);
         if (File.ReadAllText(Path.Combine(targetProfile, "external-editors.json")) != external ||
-            File.ReadAllText(Path.Combine(targetProfile, "appearance.json")) != program)
+            File.ReadAllText(Path.Combine(targetProfile, "appearance.json")) != mergedAppearance)
             throw new Exception("Catalog-only backup modified settings.");
 
         // A granular archive strips runtime navigation state and can
         // restore a single preference group without replacing the catalog.
         var granularArchive=Path.Combine(root,"granular-settings.zip");
         File.WriteAllText(Path.Combine(profile,"appearance.json"),
-            """{"Theme":"Dark","InfoRenameTemplates":{"Person":"{Personen}"},"SelectedTreePath":"source","LastVisibleImageId":42}""");
+            """{"Theme":"Dark","InfoRenameTemplates":{"Person":"{Personen}"},"SelectedTreePath":"source","LastVisibleImageId":42,"Language":"en","DuplicateScope":1}""");
         File.WriteAllText(Path.Combine(profile,"carddav.json"),
             """{"Enabled":false,"SyncMinutes":30,"ProtectedPassword":"never-export"}""");
+        File.WriteAllText(Path.Combine(profile,"viewer-settings.json"),"""{"Zoom":true}""");
         service.Backup(granularArchive,settings:DatabaseMaintenance.SettingsSelection.Granular(
             new[]{"Darstellung","Namensvorlagen","CardDAV (Synchronisation)"}));
         using(var z=ZipFile.OpenRead(granularArchive))
         {
+            if(z.GetEntry("settings/program/viewer-settings.json") is null)
+                throw new Exception("Display settings omitted viewer preferences.");
             using var appearance=System.Text.Json.JsonDocument.Parse(z.GetEntry("settings/program/appearance.json")!.Open());
             if(appearance.RootElement.TryGetProperty("SelectedTreePath",out _)||
-                appearance.RootElement.TryGetProperty("LastVisibleImageId",out _))
+                appearance.RootElement.TryGetProperty("LastVisibleImageId",out _)||
+                appearance.RootElement.TryGetProperty("Language",out _)||
+                appearance.RootElement.TryGetProperty("DuplicateScope",out _))
                 throw new Exception("Granular backup exported session state.");
             using var carddav=System.Text.Json.JsonDocument.Parse(z.GetEntry("settings/program/carddav.json")!.Open());
             if(carddav.RootElement.TryGetProperty("ProtectedPassword",out _))

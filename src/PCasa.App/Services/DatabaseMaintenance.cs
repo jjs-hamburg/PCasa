@@ -40,7 +40,6 @@ public sealed class DatabaseMaintenance
     // property-level restore. Runtime navigation and scheduler state omitted.
     private static readonly Dictionary<string,string[]> AppearanceCategories=new(StringComparer.Ordinal)
     {
-        ["Sprache"]=["Language"],
         ["Darstellung"]=["Theme","Background","PngPattern","TextureFileName","GallerySortBy","GallerySortDescending",
             "FolderStatusMode","HideCollapsedFolders","HideCollapsedInFlatView","FlatFolderView","SearchGalleryViewOnly",
             "TooltipsEnabled","ThumbnailSpacing","ThumbnailWidth","ShowThumbnailShadows","ThumbnailShadowStrength",
@@ -54,18 +53,16 @@ public sealed class DatabaseMaintenance
         ["Gesichtserkennung"]=["FaceRecognitionEnabled","ShowFaceReviewBounds","GroupFaceReview","FaceWorkspaceFraction",
             "FaceTileSize","FaceReviewSort","FaceReviewDescending","PersonIndexByFamilyName"],
         ["GEDCOM"]=["GedcomFitToScreen","GedcomZoom","GedcomSpacing"],
-        ["GPS / GPX"]=["ActiveGpsProviderId","GpsProviders"],
-        ["Duplikate"]=["DuplicateFiles","DuplicateNames","DuplicatePixels","DuplicateScope"]
+        ["GPS / GPX"]=["ActiveGpsProviderId","GpsProviders"]
     };
     public static IReadOnlyList<string> SettingCategories {get;}=new[]{
-        "Sprache","Darstellung","Namensvorlagen","Einzelbildanzeige","Diashow","Gesichtserkennung",
-        "CardDAV (Synchronisation)","GEDCOM","Externe Programme","Virtuelle Ordner","RAW / Panorama",
-        "Teilen","GPS / GPX","Bestandsüberwachung","Undo-Einstellungen","RAW-Vorschau-Cache (GB)","Duplikate"};
+        "Darstellung","Namensvorlagen","CardDAV (Synchronisation)","GEDCOM","Gesichtserkennung",
+        "Externe Programme","Virtuelle Ordner","RAW / Panorama","Teilen","GPS / GPX","Diashow","Undo-Einstellungen"};
     private static readonly string[] CardDavProperties=["Enabled","SyncMinutes"];
 
     public sealed record Request(string Operation, string? Archive,
         FolderChoice[] Folders, int ParentProcessId, bool RebuildDamagedPreviews = false,
-        SettingsSelection Settings = default, bool RestoreCatalog=true);
+        SettingsSelection Settings = default, bool RestoreCatalog=true, bool IncludeGalleryPreviews=true);
 
     public enum RestoreLocation { Matching, Missing, Different, Unknown }
     public sealed record FolderInfo(long Id, string LocalPath, string CanonicalPath,
@@ -129,7 +126,7 @@ public sealed class DatabaseMaintenance
         return result;
     }
     public sealed record BackupInfo(IReadOnlyList<FolderInfo> Folders, SettingsSelection AvailableSettings,
-        IReadOnlyList<string>? AvailableCategories=null);
+        IReadOnlyList<string>? AvailableCategories=null, bool HasGalleryPreviews=true);
     public sealed record OptimizationResult(long DatabaseBefore,long WalBefore,long DatabaseAfter,long WalAfter,long ElapsedTicks)
     {
         public long Before=>DatabaseBefore+WalBefore;
@@ -157,14 +154,14 @@ public sealed class DatabaseMaintenance
         public bool Selected(SettingsSelection selection)
         {
             if(selection.Categories is null)
-                return Name!="carddav.json"&&(External?selection.ExternalPrograms:selection.ProgramSettings);
+                return (Name=="appearance.json"||Category is not null&&Name!="carddav.json")&&
+                    (External?selection.ExternalPrograms:selection.ProgramSettings);
             return Name=="appearance.json"?AppearanceCategories.Keys.Any(selection.Includes):
                 Category is not null&&selection.Includes(Category);
         }
         public string[]? Properties(SettingsSelection selection)
         {
-            if(selection.Categories is null)return null;
-            return Name=="appearance.json"?AppearanceCategories.Where(p=>selection.Includes(p.Key)).SelectMany(p=>p.Value).ToArray():
+            return Name=="appearance.json"?AppearanceCategories.Where(p=>selection.Categories is null||selection.Includes(p.Key)).SelectMany(p=>p.Value).ToArray():
                 Name=="carddav.json"?CardDavProperties:null;
         }
     }
@@ -172,13 +169,13 @@ public sealed class DatabaseMaintenance
     private static readonly SettingFile[] SettingFiles =
     [
         new("appearance.json"), new("ui-settings.json"), new("folder-tree.json"),
-        new("viewer-settings.json",Category:"Einzelbildanzeige"),
+        new("viewer-settings.json",Category:"Darstellung"),
         new("slideshow-settings.json",Category:"Diashow"),
-        new("scan-settings.json",Category:"Bestandsüberwachung"),
+        new("scan-settings.json"),
         new("gedcom.json",Category:"GEDCOM"), new("gpx-options.json",Category:"GPS / GPX"),
         new("photo-share.json",Category:"Teilen"),
         new("undo-options.json", Shared: true,Category:"Undo-Einstellungen"),
-        new("raw-preview-cache.json",Category:"RAW-Vorschau-Cache (GB)"),
+        new("raw-preview-cache.json"),
         new("external-editors.json", External: true,Category:"Externe Programme"),
         new("raw-output.json", External: true,Category:"RAW / Panorama"),
         new("carddav.json",Category:"CardDAV (Synchronisation)")
@@ -278,7 +275,7 @@ public sealed class DatabaseMaintenance
     public BackupInfo InspectBackupDetails(string archivePath)
     {
         using var zip = ZipFile.OpenRead(archivePath);
-        var identities = VerifyArchive(zip);
+        var archive = VerifyArchive(zip);
         var temp = CreateWorkDir();
         try
         {
@@ -297,14 +294,14 @@ public sealed class DatabaseMaintenance
                 var local = reader.GetString(1);
                 var canonical = reader.GetString(2);
                 var current = ReadLocationIdentity(local);
-                var saved = identities.GetValueOrDefault(id) ?? SavedUnc(canonical);
+                var saved = archive.Identities.GetValueOrDefault(id) ?? SavedUnc(canonical);
                 folders.Add(new FolderInfo(id, local, canonical,
                     CompareLocation(true, saved, current), current, reader.GetBoolean(3)));
             }
             return new BackupInfo(folders, new SettingsSelection(
-                SettingFiles.Any(file => !file.External && zip.GetEntry(file.Entry) is not null),
+                SettingFiles.Any(file => !file.External && (file.Name=="appearance.json"||file.Category is not null) && zip.GetEntry(file.Entry) is not null),
                 SettingFiles.Any(file => file.External && zip.GetEntry(file.Entry) is not null)),
-                DiscoverCategories(zip));
+                DiscoverCategories(zip), archive.HasGalleryPreviews);
         }
         finally
         {
@@ -385,16 +382,16 @@ public sealed class DatabaseMaintenance
             case "backup":
                 if (string.IsNullOrWhiteSpace(request.Archive))
                     throw new InvalidDataException("Sicherungsziel fehlt.");
-                maintenance.Backup(request.Archive, settings: request.Settings);
+                maintenance.Backup(request.Archive, settings: request.Settings, includeGalleryPreviews:request.IncludeGalleryPreviews);
                 return new("Die PCasa-Sicherung wurde erfolgreich erstellt.");
             case "restore":
                 if (string.IsNullOrWhiteSpace(request.Archive))
                     throw new InvalidDataException("Sicherung fehlt.");
                 var rebuildPreviews = maintenance.Restore(request.Archive, request.Folders,
-                    progress, request.RebuildDamagedPreviews, request.Settings,request.RestoreCatalog);
+                    progress, request.RebuildDamagedPreviews, request.Settings,request.RestoreCatalog,request.IncludeGalleryPreviews);
                 if(!request.RestoreCatalog)return new("Die PCasa-Einstellungen wurden wiederhergestellt.");
                 return new(rebuildPreviews
-                    ? "Die PCasa-Datenbank wurde wiederhergestellt. Beschädigte Vorschaudaten werden neu aufgebaut."
+                    ? "Die PCasa-Datenbank wurde wiederhergestellt. Vorschaudaten werden neu aufgebaut."
                     : "Die PCasa-Datenbank wurde wiederhergestellt. Neue Bestandsprüfungen können beginnen.");
             case "optimize":
                 return new("Die PCasa-Datenbank wurde optimiert.",maintenance.Optimize(progress));
@@ -411,7 +408,7 @@ public sealed class DatabaseMaintenance
     public void Backup(string destination,
         IProgress<DatabaseBackupProgress>? progress = null,
         CancellationToken cancellationToken = default,
-        SettingsSelection settings = default)
+        SettingsSelection settings = default, bool includeGalleryPreviews=true)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var fullDestination = Path.GetFullPath(destination);
@@ -526,7 +523,7 @@ public sealed class DatabaseMaintenance
                 cancellationToken.ThrowIfCancellationRequested();
 
                 cacheFiles = new[] { "thumbnails", "browse-cache" }
-                    .Where(name => Directory.Exists(Path.Combine(_directory, name)))
+                    .Where(name => includeGalleryPreviews && Directory.Exists(Path.Combine(_directory, name)))
                     .SelectMany(name => Directory.EnumerateFiles(
                         Path.Combine(_directory, name), "*",
                         SearchOption.AllDirectories).Select(file =>
@@ -589,7 +586,8 @@ public sealed class DatabaseMaintenance
                 var info = zip.CreateEntry(ArchiveManifest, CompressionLevel.Fastest);
                 using (var writer = new StreamWriter(info.Open()))
                     writer.Write(JsonSerializer.Serialize(new {
-                        Format = "PCasa-local-backup", Version = 3,
+                        Format = "PCasa-local-backup", Version = 4,
+                        IncludesGalleryPreviews = includeGalleryPreviews,
                         RootIdentities = SnapshotLocationIdentities(snapshot),
                         CreatedUtc = DateTimeOffset.UtcNow
                     }));
@@ -642,7 +640,7 @@ public sealed class DatabaseMaintenance
 
     public bool Restore(string archivePath, IReadOnlyList<FolderChoice> choices,
         IProgress<DatabaseMaintenanceOperationProgress>? progress = null,
-        bool rebuildDamagedPreviews = false, SettingsSelection settings = default,bool restoreCatalog=true)
+        bool rebuildDamagedPreviews = false, SettingsSelection settings = default,bool restoreCatalog=true,bool includeGalleryPreviews=true)
     {
         if(!restoreCatalog)
         {
@@ -651,12 +649,13 @@ public sealed class DatabaseMaintenance
         }
         progress?.Report(new("Sicherungsarchiv öffnen und prüfen"));
         var work = CreateWorkDir();
-        var previewsDamaged = false;
+        var rebuildPreviews = !includeGalleryPreviews;
         try
         {
             using (var zip = ZipFile.OpenRead(archivePath))
             {
-                VerifyArchive(zip);
+                var archive = VerifyArchive(zip);
+                rebuildPreviews |= !archive.HasGalleryPreviews;
                 // Validate the selected mapping against the archived catalog
                 // BEFORE extracting potentially millions of preview files.
                 var catalogPath = Path.Combine(work, CatalogName);
@@ -701,14 +700,14 @@ public sealed class DatabaseMaintenance
                             VerifySettingsJson(target);
                         }
                     }
-                    else if (!preview || !previewsDamaged)
+                    else if (!preview || !rebuildPreviews)
                     {
                         Directory.CreateDirectory(Path.GetDirectoryName(target)!);
                         try { ExtractVerifiedEntry(entry, target); }
                         catch (InvalidDataException ex) when (preview && rebuildDamagedPreviews)
                         {
                             PCasaDiagnostics.Write("Database.RestorePreview", ex);
-                            previewsDamaged = true;
+                            rebuildPreviews = true;
                         }
                     }
                     processedFiles++;
@@ -724,9 +723,9 @@ public sealed class DatabaseMaintenance
             var restored = Path.Combine(work, CatalogName);
             var db = new LocalDatabase(restored);
             db.Initialize(); // additive migrations on the staged DB, not the live catalog
-            if (previewsDamaged)
+            if (rebuildPreviews)
             {
-                progress?.Report(new("Beschädigte Vorschaudaten neu aufbauen"));
+                progress?.Report(new("Vorschaudaten neu aufbauen"));
                 // Do not publish a mixture of partial files and packed index
                 // locations. The original catalogue remains untouched until
                 // the fresh staged database and derived cache are consistent.
@@ -739,7 +738,7 @@ public sealed class DatabaseMaintenance
             progress?.Report(new("Ordnerzuordnung und Katalog vorbereiten"));
             var partial = choices.Any(choice => !choice.Include);
             var detachedPaths=partial ? ReadExcludedDerivationPaths(restored,choices) : new Dictionary<long,string>();
-            PrepareRestoredDatabase(restored, choices, previewsDamaged, partial ? work : _directory);
+            PrepareRestoredDatabase(restored, choices, rebuildPreviews, partial ? work : _directory);
             try
             {
                 if (new FolderManagerSelectionService(db).ConsolidateExistingRoots())
@@ -747,7 +746,7 @@ public sealed class DatabaseMaintenance
             }
             catch (Exception ex) when (ex is DurablePackageRetryException or InvalidDataException)
             { PCasaDiagnostics.Write("Database.RestoreConsolidationDeferred",ex); }
-            if (partial && !previewsDamaged)
+            if (partial && !rebuildPreviews)
             {
                 progress?.Report(new("Nicht ausgewählte Vorschaudaten entfernen"));
                 var cleanup = new CatalogRemovalService(db, work);
@@ -768,7 +767,7 @@ public sealed class DatabaseMaintenance
             SavePreRestoreDatabase();
             Publish(publication, replaceCache: true, settings: settings);
             progress?.Report(new("Wiederherstellung abgeschlossen"));
-            return previewsDamaged;
+            return rebuildPreviews;
         }
         finally { DeleteWorkDir(work); }
     }
@@ -1687,7 +1686,9 @@ public sealed class DatabaseMaintenance
         ReadVerifiedEntry(entry, output);
     }
 
-    private static Dictionary<long,string> VerifyArchive(ZipArchive zip)
+    private sealed record ArchiveContents(Dictionary<long,string> Identities, bool HasGalleryPreviews);
+
+    private static ArchiveContents VerifyArchive(ZipArchive zip)
     {
         var manifest = zip.GetEntry(ArchiveManifest)
             ?? throw new InvalidDataException("Dies ist keine PCasa-Datenbanksicherung.");
@@ -1698,7 +1699,7 @@ public sealed class DatabaseMaintenance
         if (!json.RootElement.TryGetProperty("Format", out var format) ||
             format.GetString() != "PCasa-local-backup" ||
             !json.RootElement.TryGetProperty("Version", out var version) ||
-            version.GetInt32() is not (1 or 2 or 3) ||
+            version.GetInt32() is not (1 or 2 or 3 or 4) ||
             zip.GetEntry(CatalogName) is null)
             throw new InvalidDataException("Nicht unterstütztes PCasa-Sicherungsformat.");
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -1716,9 +1717,17 @@ public sealed class DatabaseMaintenance
                  !(version.GetInt32() >= 2 && entry.FullName == name && FindSetting(name) is not null)))
                 throw new InvalidDataException("Ungültiger Sicherungseintrag: " + name);
         }
-        return json.RootElement.TryGetProperty("RootIdentities", out var identities) && version.GetInt32() == 3
+        var hasPreviews = names.Any(name => !name.EndsWith("/",StringComparison.Ordinal) &&
+            (name.StartsWith("thumbnails/",StringComparison.Ordinal)||name.StartsWith("browse-cache/",StringComparison.Ordinal)));
+        if(version.GetInt32()==4 &&
+            (!json.RootElement.TryGetProperty("IncludesGalleryPreviews",out var included) ||
+             included.ValueKind is not (JsonValueKind.True or JsonValueKind.False) ||
+             (!included.GetBoolean()&&hasPreviews)))
+            throw new InvalidDataException("Nicht unterstütztes PCasa-Sicherungsformat.");
+        var rootIdentities = json.RootElement.TryGetProperty("RootIdentities", out var identities) && version.GetInt32() >= 3
             ? identities.Deserialize<Dictionary<long,string>>() ?? throw new InvalidDataException("Ungültige Laufwerksidentitäten.")
             : new Dictionary<long,string>();
+        return new(rootIdentities,hasPreviews);
     }
 
     private static SqliteConnection OpenReadOnly(string path)
