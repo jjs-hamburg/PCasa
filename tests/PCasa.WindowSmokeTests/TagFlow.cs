@@ -4079,72 +4079,85 @@ internal static class TagFlow
                 writeErrors.Clear(OriginalWriteFailureRepository.Gps,gpsA);
             }
 
-            // Real modal error review: BOTH actions must be available for
-            // a selected three-attempt failure, and not for a transient one.
-            // This guards the previously unusable "Write errors" dialog.
+            // Real taskmanager: GPS/tag write errors live only in its third
+            // tab. Preserve the actual per-file Retry/Discard binding checks.
             var sharedErrors = new OriginalWriteFailureRepository(db);
             const string reviewKey = "gps:test:review-buttons";
             sharedErrors.RecordFailure(OriginalWriteFailureRepository.Gps,
                 reviewKey, gpsA, new TimeoutException("Synthetic GPS write timed out"),
                 permanent: true);
-            Exception? reviewFailure = null;
+            TaskManagerWindow? review = null;
             try
             {
-                window.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle,
-                    new Action(() =>
-                    {
-                        var review = Application.Current.Windows.Cast<Window>()
-                            .FirstOrDefault(w => w.Title == UiLanguage.T("Schreibfehler"));
-                        try
-                        {
-                            if (review?.Content is not Grid reviewRoot)
-                                throw new Exception("Write errors modal is not open.");
-                            var table = reviewRoot.Children.OfType<DataGrid>().Single();
-                            var row = table.Items.Cast<OriginalWriteFailureRepository.FailedFile>()
-                                .FirstOrDefault(item => item.PackageKey == reviewKey)
-                                ?? throw new Exception("Parked GPS original is missing from error table.");
-                            var templates = table.Columns.OfType<DataGridTemplateColumn>().ToArray();
-                            if (templates.Length != 2)
-                                throw new Exception("Write errors has no explicit row Retry/Discard actions.");
-                            // Attach the template to a real WPF visual tree:
-                            // detached buttons have no reliable DataContext
-                            // binding and previously produced a false failure.
-                            var probeHost = new StackPanel();
-                            Grid.SetRow(probeHost,0);
-                            reviewRoot.Children.Add(probeHost);
-                            try
-                            {
-                                foreach (var template in templates)
-                                {
-                                    var button = (Button?)template.CellTemplate.LoadContent()
-                                        ?? throw new Exception("Review action button missing.");
-                                    probeHost.Children.Add(button);
-                                    button.DataContext = row;
-                                    probeHost.UpdateLayout();
-                                    System.Windows.Data.BindingOperations.GetBindingExpression(
-                                        button, Button.IsEnabledProperty)?.UpdateTarget();
-                                    if (!button.IsEnabled)
-                                        throw new Exception("A three-attempt error cannot be decided.");
-                                    button.DataContext = row with { Attempts = 1 };
-                                    probeHost.UpdateLayout();
-                                    System.Windows.Data.BindingOperations.GetBindingExpression(
-                                        button, Button.IsEnabledProperty)?.UpdateTarget();
-                                    if (button.IsEnabled)
-                                        throw new Exception("A transient failure allows premature discard.");
-                                }
-                            }
-                            finally { reviewRoot.Children.Remove(probeHost); }
-                        }
-                        catch (Exception ex) { reviewFailure = ex; }
-                        finally { review?.Close(); }
-                    }));
-                typeof(PCasa.App.MainWindow).GetMethod("ShowWriteErrorsDialog",
+                const System.Reflection.BindingFlags reviewFlags =
                     System.Reflection.BindingFlags.NonPublic |
-                    System.Reflection.BindingFlags.Instance)!.Invoke(window,new object[] { window });
-                if (reviewFailure is not null) throw reviewFailure;
+                    System.Reflection.BindingFlags.Instance;
+                typeof(PCasa.App.MainWindow).GetMethod("TaskManagerMenu_Click", reviewFlags)!
+                    .Invoke(window, new object[] { window, new RoutedEventArgs() });
+                review = typeof(PCasa.App.MainWindow).GetField("_taskManagerWindow", reviewFlags)!
+                    .GetValue(window) as TaskManagerWindow
+                    ?? throw new Exception("Taskmanager did not open.");
+                var tabs = (TabControl)typeof(TaskManagerWindow).GetField("_views", reviewFlags)!
+                    .GetValue(review)!;
+                var reviewRoot = typeof(TaskManagerWindow).GetField("_writeErrorPanel", reviewFlags)!
+                    .GetValue(review) as Grid
+                    ?? throw new Exception("Taskmanager has no embedded write-error view.");
+                if (tabs.Items.Count != 3 ||
+                    tabs.Items[2] is not TabItem errorTab ||
+                    errorTab.Header is not string header ||
+                    !header.StartsWith(UiLanguage.T("Schreibfehler (GPS/Tags)"), StringComparison.Ordinal))
+                    throw new Exception("Write errors must be the third taskmanager tab.");
+                foreach (int taskTab in new[] { 0, 1 })
+                {
+                    tabs.SelectedIndex = taskTab;
+                    if (reviewRoot.Visibility != Visibility.Collapsed)
+                        throw new Exception("Write errors leaked into an ordinary task list.");
+                }
+                tabs.SelectedIndex = 2;
+                review.UpdateLayout();
+                if (reviewRoot.Visibility != Visibility.Visible)
+                    throw new Exception("The third taskmanager tab did not display write errors.");
+                var table = reviewRoot.Children.OfType<DataGrid>().Single();
+                var row = table.Items.Cast<OriginalWriteFailureRepository.FailedFile>()
+                    .FirstOrDefault(item => item.PackageKey == reviewKey)
+                    ?? throw new Exception("Parked GPS original is missing from error table.");
+                var templates = table.Columns.OfType<DataGridTemplateColumn>().ToArray();
+                if (templates.Length != 2)
+                    throw new Exception("Write errors has no explicit row Retry/Discard actions.");
+                // Attach templates to the real WPF visual tree, so bindings
+                // have a valid DataContext and inherited enabled state.
+                var probeHost = new StackPanel();
+                Grid.SetRow(probeHost,0);
+                reviewRoot.Children.Add(probeHost);
+                try
+                {
+                    foreach (var template in templates)
+                    {
+                        var button = (Button?)template.CellTemplate.LoadContent()
+                            ?? throw new Exception("Review action button missing.");
+                        probeHost.Children.Add(button);
+                        button.DataContext = row;
+                        probeHost.UpdateLayout();
+                        System.Windows.Data.BindingOperations.GetBindingExpression(
+                            button, Button.IsEnabledProperty)?.UpdateTarget();
+                        if (!button.IsEnabled)
+                            throw new Exception("A three-attempt error cannot be decided.");
+                        button.DataContext = row with { Attempts = 1 };
+                        probeHost.UpdateLayout();
+                        System.Windows.Data.BindingOperations.GetBindingExpression(
+                            button, Button.IsEnabledProperty)?.UpdateTarget();
+                        if (button.IsEnabled)
+                            throw new Exception("A transient failure allows premature discard.");
+                    }
+                }
+                finally { reviewRoot.Children.Remove(probeHost); }
             }
-            finally { sharedErrors.Clear(OriginalWriteFailureRepository.Gps,gpsA); }
-            Console.WriteLine("PASS: Write errors modal offers working per-file decisions after third attempt.");
+            finally
+            {
+                review?.Close();
+                sharedErrors.Clear(OriginalWriteFailureRepository.Gps,gpsA);
+            }
+            Console.WriteLine("PASS: Taskmanager third tab offers working per-file decisions after third attempt.");
 
             // Reproduce a truly large selected set through the SAME WPF
             // catalog projection, without creating thousands of source files.
