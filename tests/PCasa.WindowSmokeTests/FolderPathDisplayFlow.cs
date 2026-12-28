@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.IO;
 using PCasa.App.Data;
+using PCasa.App.Models;
 using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
@@ -68,23 +69,33 @@ internal static class FolderPathDisplayFlow
         var hide=appearance.GetType().GetProperty("HideCollapsedFolders")!;
         var virtualId=type.GetField("_virtualFolderId",flags)!;
         var favorite=type.GetField("_virtualFavoriteFolder",flags)!;
-        var hidden=type.GetMethod("GetGalleryHiddenFolderIds",flags)!;
+        var hidden=type.GetMethod("GetHiddenFolderIdsFor",flags)!;
+        var flat=appearance.GetType().GetProperty("FlatFolderView")!;
+        var collapsed=type.GetField("_collapsedTreePathsForFlat",flags)!;
+        var priorFlat=flat.GetValue(appearance);var priorCollapsed=collapsed.GetValue(main);
+        var path=Path.Combine(Path.GetTempPath(),"pcasa-mask-parent");
+        var child=Path.Combine(path,"child");
+        var scope=new[]{new PhotoFolderSummary(987654,1,child,child,"child",1)};
         var gap=type.GetMethod("VirtualRootGapPlacement",BindingFlags.Static|BindingFlags.NonPublic)!;
         var prior=hide.GetValue(appearance);var priorVirtual=virtualId.GetValue(main);var priorFavorite=favorite.GetValue(main);
         try
         {
-            hide.SetValue(appearance,true);
+            hide.SetValue(appearance,true);flat.SetValue(appearance,true);
+            collapsed.SetValue(main,new HashSet<string>(StringComparer.OrdinalIgnoreCase){FolderExclusionRules.Normalize(path)});
+            virtualId.SetValue(main,null);favorite.SetValue(main,null);
+            if(!((IReadOnlySet<long>)hidden.Invoke(main,new object[]{scope})!).Contains(987654))
+                throw new Exception("Test must exercise a genuinely hidden physical source folder.");
             virtualId.SetValue(main,"test");favorite.SetValue(main,null);
-            if(((IReadOnlySet<long>)hidden.Invoke(main,null)!).Count!=0)
+            if(((IReadOnlySet<long>)hidden.Invoke(main,new object[]{scope})!).Count!=0)
                 throw new Exception("Collapsed physical folders hid virtual collection membership.");
             virtualId.SetValue(main,null);favorite.SetValue(main,1L);
-            if(((IReadOnlySet<long>)hidden.Invoke(main,null)!).Count!=0)
+            if(((IReadOnlySet<long>)hidden.Invoke(main,new object[]{scope})!).Count!=0)
                 throw new Exception("Collapsed physical folders hid virtual favorites.");
             object? Place(double y,bool expanded=false)=>gap.Invoke(null,new object[]{y,20d,expanded});
             if(!Equals(Place(2),"Before")||Place(10) is not null||!Equals(Place(19),"After")||Place(19,true) is not null)
                 throw new Exception("Virtual root placement accepted a row body or child target.");
         }
-        finally {hide.SetValue(appearance,prior);virtualId.SetValue(main,priorVirtual);favorite.SetValue(main,priorFavorite);}
+        finally {hide.SetValue(appearance,prior);virtualId.SetValue(main,priorVirtual);favorite.SetValue(main,priorFavorite);flat.SetValue(appearance,priorFlat);collapsed.SetValue(main,priorCollapsed);}
     }
 
     private static void VerifyVirtualRootPlacement(MainWindow main)
@@ -143,7 +154,7 @@ internal static class FolderPathDisplayFlow
             Verify("Bottom","Before",2);
             Verify("Free","Before",0);
             Verify("Free","After",1);
-            Verify("Free","Child",0,child:true);
+            Verify("Free","Child",1);
             Verify("Free","Child",2,missing:true);
             Verify("Top","After",0,visible:false);
             Verify("Top","After",0); // Re-enable without losing hierarchy.

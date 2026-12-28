@@ -604,7 +604,7 @@ public sealed class SchedulerTaskView
             using var json = JsonDocument.Parse(recipe);
             var root = json.RootElement;
             return root.ValueKind == JsonValueKind.Object &&
-                   root.TryGetProperty(type=="info-batch-edit-v1"?"Items":type=="development-link-v1"?"Pairs":"ImageIds", out var ids) &&
+                   root.TryGetProperty(type=="info-batch-edit-v1"?"Items":type=="development-link-v1"?"Pairs":type==FaceRegionJournal.RecipeType?"Changes":"ImageIds", out var ids) &&
                    ids.ValueKind == JsonValueKind.Array
                 ? ids.GetArrayLength() : 0;
         }
@@ -639,6 +639,7 @@ public sealed class SchedulerTaskView
             "tag-recovery-v1" or "tag-recovery-v2" => "★ "+UiLanguage.T("Tags schreiben"),
             "manual-folder-scan-v1" => UiLanguage.T("Ordner aktualisieren"),
             FaceAnalysisScheduler.RecipeType => UiLanguage.T("Gesichtserkennung"),
+            FaceRegionJournal.RecipeType => UiLanguage.T("Gesichtspositionen in XMP schreiben"),
             "face-preview-v2" or "face-preview-v3" => UiLanguage.T("Gesichtsvorschauen"),
             "face-regroup-v1" => UiLanguage.T("Gesichter gruppieren"),
             "import-error-retry-v1" => UiLanguage.T("Erneut einlesen"),

@@ -109,13 +109,14 @@ public static class FaceRegionJournal
     {
         using var db=database.OpenConnection();using var cmd=db.CreateCommand();
         cmd.CommandText="""
-            WITH current AS (SELECT sequence FROM scheduler_packages WHERE package_key=$key)
-            SELECT p.sequence>current.sequence,p.state,j.value
-            FROM current JOIN scheduler_packages p ON p.package_type=$type AND p.sequence<>current.sequence
-            JOIN json_each(CASE WHEN json_valid(p.payload_json) THEN p.payload_json ELSE '{}' END,'$.Changes') j
-            WHERE (p.sequence>current.sequence OR p.state IN ('queued','running','deferred','paused'))
-              AND json_extract(j.value,'$.ImageId')=$id
-            ORDER BY p.sequence
+            WITH current AS (SELECT sequence FROM scheduler_packages WHERE package_key=$key),
+            candidates AS MATERIALIZED(
+                SELECT p.sequence,p.state,p.payload_json,p.sequence>current.sequence AS newer
+                FROM current JOIN scheduler_packages p ON p.package_type=$type AND p.sequence<>current.sequence
+                WHERE p.sequence>current.sequence OR p.state IN ('queued','running','deferred','paused'))
+            SELECT p.newer,p.state,j.value
+            FROM candidates p JOIN json_each(CASE WHEN json_valid(p.payload_json) THEN p.payload_json ELSE '{}' END,'$.Changes') j
+            WHERE json_extract(j.value,'$.ImageId')=$id ORDER BY p.sequence
             """;
         cmd.Parameters.AddWithValue("$type",RecipeType);
         cmd.Parameters.AddWithValue("$key",key);

@@ -125,10 +125,9 @@ public partial class MainWindow
             (ReferenceEquals(tree,FlatFoldersTree)||!IsPathKnownOffline(_appearance.VirtualFolderAnchorPath))&&
             FindFolderTreeItemByPath(tree,_appearance.VirtualFolderAnchorPath) is { } anchor)
         {
-            if(_appearance.VirtualFolderAnchorPlacement=="Child"&&!ReferenceEquals(tree,FlatFoldersTree))
-            {
-                MaterializeFolderChildren(anchor);anchor.Items.Add(root);return;
-            }
+            // Older "Child" anchors are now rendered in the gap after the
+            // physical row, just like the flat projection. Never create a
+            // child-drop placement again.
             if(FindTreeRowParent(tree,anchor) is { } parent)
             {
                 int index=parent.Items.IndexOf(anchor);
