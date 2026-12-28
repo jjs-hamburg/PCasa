@@ -1719,5 +1719,19 @@
   "Virtuellen Zielordner auswählen": "Select virtual destination folder",
   "Virtuelle Ordner importieren": "Import virtual folders",
   "{0:N0} virtuelle Ordner mit {1:N0} Bildreferenzen exportiert.": "Exported {0:N0} virtual folders with {1:N0} image references.",
-  "{0:N0} neue virtuelle Ordner, {1:N0} Bildreferenzen verarbeitet. Offene Zuordnungen: {2:N0}": "Imported {0:N0} new virtual folders; processed {1:N0} image references. Unresolved references: {2:N0}"
+  "{0:N0} neue virtuelle Ordner, {1:N0} Bildreferenzen verarbeitet. Offene Zuordnungen: {2:N0}": "Imported {0:N0} new virtual folders; processed {1:N0} image references. Unresolved references: {2:N0}",
+  "Daten": "Data",
+  "Einstellungen": "Settings",
+  "Katalogdatenbank": "Catalog database",
+  "Bildinformationen, Tags, GPS, Personen, Gesichter, Favoriten, virtuelle Ordner und Zuordnungen": "Photo information, tags, GPS, people, faces, favorites, virtual folders and assignments",
+  "Vorschaubilder der Galerie": "Gallery thumbnails",
+  "Darstellung und Einzelbildanzeige": "Appearance and single-image view",
+  "CardDAV – Synchronisation": "CardDAV – synchronization",
+  "Keine Vorschaubilder in der Sicherung vorhanden. Sie werden neu aufgebaut.": "No gallery thumbnails are present in the backup. They will be rebuilt.",
+  "Ohne Vorschaubilder werden diese nach der Wiederherstellung neu aufgebaut.": "If thumbnails are omitted, they will be rebuilt after restoration.",
+  "Sichern …": "Back up …",
+  "Sicherung läuft …": "Backup in progress …",
+  "Die PCasa-Datenbank wurde wiederhergestellt. Vorschaudaten werden neu aufgebaut.": "The PCasa database has been restored. Preview data will be rebuilt.",
+  "Vorschaudaten neu aufbauen": "Rebuild preview data",
+  "Datenbank und Einstellungen entpacken": "Extract database and settings"
 }

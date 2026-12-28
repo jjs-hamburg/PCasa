@@ -19,7 +19,7 @@ public partial class MainWindow
         dialog.ShowDialog();
     }
 
-    private bool StartDatabaseBackup(string destination, DatabaseMaintenance.SettingsSelection settings)
+    private bool StartDatabaseBackup(string destination, DatabaseMaintenance.SettingsSelection settings,bool includeGalleryPreviews)
     {
         if (_shutdownStarted || _databaseMaintenancePending) return false;
         if (_databaseBackupTask is { IsCompleted: false })
@@ -42,7 +42,7 @@ public partial class MainWindow
         {
             // Admission and execution belong to the same scheduler identity.
             // The backup work kind already excludes other catalog mutations.
-            var execution = RunDatabaseBackupAsync(key, destination, progress, settings);
+            var execution = RunDatabaseBackupAsync(key, destination, progress, settings,includeGalleryPreviews);
             _databaseBackupTask = execution;
             _taskManagerWindow?.RequestRefresh();
             _ = CompleteDatabaseBackupAsync(
@@ -66,7 +66,7 @@ public partial class MainWindow
     }
 
     private async Task RunDatabaseBackupAsync(string key, string destination,
-        IProgress<DatabaseBackupProgress> progress, DatabaseMaintenance.SettingsSelection settings)
+        IProgress<DatabaseBackupProgress> progress, DatabaseMaintenance.SettingsSelection settings,bool includeGalleryPreviews)
     {
         var completion = await _scheduler.AdmitDatabaseBackupAsync(key, destination, token =>
         {
@@ -76,7 +76,7 @@ public partial class MainWindow
                     value.TotalFiles, destination);
                 progress.Report(value);
             });
-            new DatabaseMaintenance().Backup(destination, report, token, settings);
+            new DatabaseMaintenance().Backup(destination, report, token, settings,includeGalleryPreviews);
             return Task.CompletedTask;
         });
         await completion;

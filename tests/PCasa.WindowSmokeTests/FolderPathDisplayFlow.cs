@@ -55,6 +55,7 @@ internal static class FolderPathDisplayFlow
         VerifyInlineRenameKeyboard(main);
         VerifyCustomFavoriteProjection(main);
         VerifyVirtualRootPlacement(main);
+        BackupRestoreOptionsFlow.Run();
         Console.WriteLine("PASS: Full path labels are a pure presentation flag; expansion and selection unchanged.");
     }
 

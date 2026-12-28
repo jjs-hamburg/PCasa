@@ -16,8 +16,7 @@ public sealed class DatabaseManagementWindow : Window
 {
     private readonly DatabaseMaintenance _maintenance;
     private readonly Func<DatabaseMaintenance.Request, bool> _startMaintenance;
-    private readonly Func<string,DatabaseMaintenance.SettingsSelection,bool>? _startBackup;
-    private readonly BackupSettingsChoices _backupSettings=new(DatabaseMaintenance.SettingCategories);
+    private readonly Func<string,DatabaseMaintenance.SettingsSelection,bool,bool>? _startBackup;
     private readonly TextBlock _status;
     private bool _busy;
     private bool _backupBusy;
@@ -25,7 +24,7 @@ public sealed class DatabaseManagementWindow : Window
 
     public DatabaseManagementWindow(DatabaseMaintenance maintenance,
         Func<DatabaseMaintenance.Request, bool> startMaintenance,
-        Func<string,DatabaseMaintenance.SettingsSelection,bool>? startBackup = null)
+        Func<string,DatabaseMaintenance.SettingsSelection,bool,bool>? startBackup = null)
     {
         _maintenance = maintenance;
         _startMaintenance = startMaintenance;
@@ -68,13 +67,6 @@ public sealed class DatabaseManagementWindow : Window
         Add(right, "Datenbank wiederherstellen …", Restore);
         Add(left, "Datenbank optimieren", Optimize);
         Add(right, "Datenbank zurücksetzen …", Reset);
-        var backupChoices = new StackPanel { Margin = new Thickness(0, 3, 0, 0) };
-        backupChoices.Children.Add(new TextBlock
-        {
-            Text = UiLanguage.T("Zusätzlich sichern"), Margin = new Thickness(0, 0, 0, 6)
-        });
-        backupChoices.Children.Add(_backupSettings);
-        root.Children.Add(backupChoices);
         var storage=new Grid{Margin=new Thickness(0,8,0,0)};
         storage.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});
         storage.ColumnDefinitions.Add(new ColumnDefinition{Width=GridLength.Auto});
@@ -194,6 +186,8 @@ public sealed class DatabaseManagementWindow : Window
     private async void Backup()
     {
         if (_busy) return;
+        var options = new DatabaseBackupOptionsWindow { Owner = this };
+        if(options.ShowDialog()!=true)return;
         var picker = new SaveFileDialog
         {
             Title = UiLanguage.T("PCasa-Datenbank sichern"),
@@ -203,33 +197,32 @@ public sealed class DatabaseManagementWindow : Window
             OverwritePrompt = true
         };
         if (picker.ShowDialog(this) != true) return;
-        await BackupToAsync(picker.FileName);
+        await BackupToAsync(picker.FileName,options.Settings,options.IncludeGalleryPreviews);
     }
 
     // A backup is READ-ONLY and runs with PCasa open. The SQLite online
     // backup and thumbnail archive share the existing cache lock, so the
     // referenced thumbnail packs cannot be compacted away mid-snapshot.
     // Restore/reset still require the separate offline maintenance process.
-    internal async Task BackupToAsync(string destination)
+    internal async Task BackupToAsync(string destination, DatabaseMaintenance.SettingsSelection settings, bool includeGalleryPreviews)
     {
         if (_busy) return;
-        var settings = _backupSettings.Selection;
         if (_startBackup is not null)
         {
             // The owner registers the job in the ONE scheduler, then this
             // dialog closes. The existing shared progress presenter remains
             // visible (or user-hidden) for the entire backup lifetime.
-            if (_startBackup(destination, settings)) Close();
+            if (_startBackup(destination, settings,includeGalleryPreviews)) Close();
             return;
         }
         // Keep the standalone fallback for callers without a MainWindow.
         _busy = _backupBusy = true;
         if (_operationButtons is not null) _operationButtons.IsEnabled = false;
         _status.Text = UiLanguage.T(
-            "Sicherung läuft: Datenbank und Vorschaudaten werden konsistent gespeichert …");
+            "Sicherung läuft …");
         try
         {
-            await Task.Run(() => _maintenance.Backup(destination, settings: settings));
+            await Task.Run(() => _maintenance.Backup(destination, settings: settings,includeGalleryPreviews:includeGalleryPreviews));
             _status.Text = UiLanguage.T("Sicherung erfolgreich erstellt: ") + destination;
             PcasaDialog.Show(this, UiLanguage.T("Sicherung erfolgreich erstellt.") +
                 Environment.NewLine + destination,
@@ -265,7 +258,7 @@ public sealed class DatabaseManagementWindow : Window
         try
         {
             var backup = await Task.Run(() => _maintenance.InspectBackupDetails(picker.FileName));
-            var select = new DatabaseRestoreFoldersWindow(backup.Folders, backup.AvailableSettings,backup.AvailableCategories) { Owner = this };
+            var select = new DatabaseRestoreFoldersWindow(backup.Folders, backup.AvailableSettings,backup.AvailableCategories,backup.HasGalleryPreviews) { Owner = this };
             if (select.ShowDialog() == true)
             {
                 var pending = select.Selections;
@@ -283,7 +276,7 @@ public sealed class DatabaseManagementWindow : Window
                     _busy = false;
                     Begin(new DatabaseMaintenance.Request(
                         "restore", picker.FileName, pending, 0,
-                        select.RebuildDamagedPreviews, select.Settings,select.RestoreCatalog));
+                        select.RebuildDamagedPreviews, select.Settings,select.RestoreCatalog,select.IncludeGalleryPreviews));
                     return;
                 }
             }
@@ -341,11 +334,11 @@ public sealed class DatabaseRestoreFoldersWindow : Window
     private readonly List<Entry> _entries;
     private readonly CheckBox _rebuildDamagedPreviews;
     private readonly BackupSettingsChoices _restoreSettings;
-    private readonly CheckBox _restoreCatalog=new(){Content=UiLanguage.T("Datenbank und Vorschaudaten wiederherstellen"),IsChecked=true,
-        Margin=new Thickness(4,0,4,8)};
+    private readonly BackupDataChoices _data;
     public DatabaseMaintenance.SettingsSelection Settings=>_restoreSettings.Selection;
-    public bool RestoreCatalog=>_restoreCatalog.IsChecked==true;
-    public bool RebuildDamagedPreviews => _rebuildDamagedPreviews.IsChecked == true;
+    public bool RestoreCatalog=>_data.IncludeCatalog;
+    public bool IncludeGalleryPreviews=>_data.IncludeGalleryPreviews;
+    public bool RebuildDamagedPreviews => IncludeGalleryPreviews && _rebuildDamagedPreviews.IsChecked == true;
     public DatabaseMaintenance.FolderChoice[] Selections =>
         _entries.Select(e => new DatabaseMaintenance.FolderChoice(
             e.Folder.Id, e.Folder.LocalPath, e.Folder.CanonicalPath,
@@ -353,15 +346,14 @@ public sealed class DatabaseRestoreFoldersWindow : Window
 
     public DatabaseRestoreFoldersWindow(
         IReadOnlyList<DatabaseMaintenance.FolderInfo> folders,
-        DatabaseMaintenance.SettingsSelection availableSettings = default,IReadOnlyList<string>? availableCategories=null)
+        DatabaseMaintenance.SettingsSelection availableSettings = default,IReadOnlyList<string>? availableCategories=null,bool hasGalleryPreviews=true)
     {
         _entries = folders.Select(f => new Entry(f)).ToList();
-        Title = "PCasa – " + UiLanguage.T("Verzeichnisse wiederherstellen");
+        Title = "PCasa – " + UiLanguage.T("Datenbank wiederherstellen");
         Width = 900;
-        // A single restored folder should not occupy a full-size list dialog.
-        // Keep the large, scrollable workspace only for substantial backups.
+        // Keep the footer fixed while data, settings and paths scroll together.
         Height = Math.Min(SystemParameters.WorkArea.Height - 70,
-            Math.Clamp(425 + folders.Count * 50, 520, 800));
+            Math.Clamp(610 + folders.Count * 50, 660, 850));
         MinWidth = 740;
         MinHeight = 365;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
@@ -377,9 +369,6 @@ public sealed class DatabaseRestoreFoldersWindow : Window
             TextWrapping = TextWrapping.Wrap,
             Margin = new Thickness(4, 2, 4, 15)
         };
-        DockPanel.SetDock(heading, Dock.Top);
-        body.Children.Add(heading);
-        DockPanel.SetDock(_restoreCatalog,Dock.Top);body.Children.Add(_restoreCatalog);
         var bottom = new StackPanel
         {
             Orientation = Orientation.Horizontal,
@@ -412,36 +401,37 @@ public sealed class DatabaseRestoreFoldersWindow : Window
         bottom.Children.Add(accept);
         DockPanel.SetDock(bottom, Dock.Bottom);
         body.Children.Add(bottom);
-        var restoreChoices = new StackPanel { Margin = new Thickness(4, 8, 4, 0) };
-        restoreChoices.Children.Add(new TextBlock{Text=UiLanguage.T("Einstellungen wiederherstellen"),Margin=new Thickness(0,0,0,4)});
         var available=availableCategories??DatabaseMaintenance.SettingCategories.Where(category=>
             category is "Externe Programme" or "RAW / Panorama"?availableSettings.ExternalPrograms:availableSettings.ProgramSettings).ToArray();
         _restoreSettings=new BackupSettingsChoices(available);
-        restoreChoices.Children.Add(_restoreSettings);
-        DockPanel.SetDock(restoreChoices, Dock.Bottom);
-        body.Children.Add(restoreChoices);
+        _data=new BackupDataChoices(restore:true,hasGalleryPreviews:hasGalleryPreviews);
         _rebuildDamagedPreviews = new CheckBox
         {
             Content = UiLanguage.T("Bei beschädigten Vorschaudaten nur den Katalog retten und Vorschauen neu aufbauen"),
-            Margin = new Thickness(4, 8, 4, 0),
+            Margin = new Thickness(4, 8, 4, 8),
             IsChecked = false
         };
-        DockPanel.SetDock(_rebuildDamagedPreviews, Dock.Bottom);
-        body.Children.Add(_rebuildDamagedPreviews);
         var scroller = new ScrollViewer {
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
         };
         body.Children.Add(scroller);
-        var items = new StackPanel();
-        scroller.Content = items;
+        var content = new StackPanel();
+        scroller.Content = content;
         CalmDialogScroll.Attach(scroller);
+        content.Children.Add(_data);
+        content.Children.Add(_rebuildDamagedPreviews);
+        content.Children.Add(BackupDataChoices.Heading("Einstellungen"));
+        content.Children.Add(_restoreSettings);
+        var items = new StackPanel { Margin=new Thickness(0,12,0,0) };
+        content.Children.Add(items);
+        items.Children.Add(heading);
         void SyncRestoreCatalog()
         {
-            scroller.IsEnabled=RestoreCatalog;
-            _rebuildDamagedPreviews.IsEnabled=RestoreCatalog;
+            items.IsEnabled=RestoreCatalog;
+            _rebuildDamagedPreviews.IsEnabled=IncludeGalleryPreviews;
         }
-        _restoreCatalog.Checked+=(_,_)=>SyncRestoreCatalog();_restoreCatalog.Unchecked+=(_,_)=>SyncRestoreCatalog();
+        _data.SelectionChanged+=SyncRestoreCatalog;
         SyncRestoreCatalog();
         foreach (var entry in _entries)
             AddEntry(items, entry);
@@ -546,19 +536,103 @@ public sealed class DatabaseRestoreFoldersWindow : Window
 
 // The same category catalog drives both backup and restore, without a
 // separate set of checkbox-specific flags or archive entry names.
-internal sealed class BackupSettingsChoices : WrapPanel
+internal sealed class BackupSettingsChoices : System.Windows.Controls.Primitives.UniformGrid
 {
     private readonly Dictionary<string,CheckBox> _choices=new(StringComparer.Ordinal);
     public BackupSettingsChoices(IEnumerable<string> available)
     {
+        Columns=2;
         var enabled=available.ToHashSet(StringComparer.Ordinal);
         foreach(var category in DatabaseMaintenance.SettingCategories)
         {
-            var choice=new CheckBox{Content=UiLanguage.T(category),IsEnabled=enabled.Contains(category),
+            var label=category switch
+            {
+                "Darstellung"=>UiLanguage.T("Darstellung und Einzelbildanzeige"),
+                "CardDAV (Synchronisation)"=>UiLanguage.T("CardDAV – Synchronisation"),
+                "Externe Programme"=>UiLanguage.T("Externe Bildbearbeitung"),
+                _=>UiLanguage.T(category)
+            };
+            var choice=new CheckBox{Content=label,IsEnabled=enabled.Contains(category),
                 IsChecked=enabled.Contains(category),Margin=new Thickness(0,0,8,5),MinWidth=185};
             _choices.Add(category,choice);Children.Add(choice);
         }
     }
     public DatabaseMaintenance.SettingsSelection Selection=>DatabaseMaintenance.SettingsSelection.Granular(
         _choices.Where(pair=>pair.Value.IsEnabled&&pair.Value.IsChecked==true).Select(pair=>pair.Key));
+}
+
+internal sealed class BackupDataChoices : StackPanel
+{
+    private readonly CheckBox _catalog;
+    private readonly CheckBox _previews;
+    private readonly bool _hasGalleryPreviews;
+    public event Action? SelectionChanged;
+    public bool IncludeCatalog=>_catalog.IsChecked==true;
+    public bool IncludeGalleryPreviews=>IncludeCatalog&&_hasGalleryPreviews&&_previews.IsChecked==true;
+    public static TextBlock Heading(string title)=>new()
+    {
+        Text=UiLanguage.T(title),FontWeight=FontWeights.SemiBold,FontSize=16,
+        Margin=new Thickness(0,0,0,7)
+    };
+    public BackupDataChoices(bool restore,bool hasGalleryPreviews=true)
+    {
+        _hasGalleryPreviews=hasGalleryPreviews;
+        Children.Add(Heading("Daten"));
+        _catalog=new CheckBox{Content=UiLanguage.T("Katalogdatenbank"),IsChecked=true,IsEnabled=restore};
+        Children.Add(_catalog);
+        Children.Add(new TextBlock
+        {
+            Text=UiLanguage.T("Bildinformationen, Tags, GPS, Personen, Gesichter, Favoriten, virtuelle Ordner und Zuordnungen"),
+            Margin=new Thickness(22,3,0,10),TextWrapping=TextWrapping.Wrap
+        });
+        _previews=new CheckBox{Content=UiLanguage.T("Vorschaubilder der Galerie"),IsChecked=hasGalleryPreviews};
+        Children.Add(_previews);
+        var note=new TextBlock{Margin=new Thickness(22,3,0,12),TextWrapping=TextWrapping.Wrap};
+        Children.Add(note);
+        void Sync()
+        {
+            _previews.IsEnabled=IncludeCatalog&&_hasGalleryPreviews;
+            note.Text=!_hasGalleryPreviews?UiLanguage.T("Keine Vorschaubilder in der Sicherung vorhanden. Sie werden neu aufgebaut."):
+                UiLanguage.T("Ohne Vorschaubilder werden diese nach der Wiederherstellung neu aufgebaut.");
+            SelectionChanged?.Invoke();
+        }
+        _catalog.Checked+=(_,_)=>Sync();_catalog.Unchecked+=(_,_)=>Sync();
+        _previews.Checked+=(_,_)=>Sync();_previews.Unchecked+=(_,_)=>Sync();
+        Sync();
+    }
+}
+
+internal sealed class DatabaseBackupOptionsWindow : Window
+{
+    private readonly BackupDataChoices _data=new(restore:false);
+    private readonly BackupSettingsChoices _settings=new(DatabaseMaintenance.SettingCategories);
+    public bool IncludeGalleryPreviews=>_data.IncludeGalleryPreviews;
+    public DatabaseMaintenance.SettingsSelection Settings=>_settings.Selection;
+
+    public DatabaseBackupOptionsWindow()
+    {
+        Title="PCasa – "+UiLanguage.T("Datenbank sichern");
+        Width=740;MinWidth=650;SizeToContent=SizeToContent.Height;
+        MaxHeight=SystemParameters.WorkArea.Height-70;
+        WindowStartupLocation=WindowStartupLocation.CenterOwner;ShowInTaskbar=false;
+        SetResourceReference(BackgroundProperty,"PcasaPanelBrush");
+        SetResourceReference(ForegroundProperty,"PcasaTextBrush");
+        var body=new DockPanel{Margin=new Thickness(16)};
+        Content=body;
+        var footer=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right,
+            Margin=new Thickness(0,12,0,0)};
+        DockPanel.SetDock(footer,Dock.Bottom);body.Children.Add(footer);
+        var cancel=new Button{Content=UiLanguage.T("Abbrechen"),IsCancel=true,MinWidth=100,Height=32,Margin=new Thickness(8,0,0,0)};
+        var accept=new Button{Content=UiLanguage.T("Sichern …"),IsDefault=true,MinWidth=100,Height=32,Margin=new Thickness(8,0,0,0)};
+        accept.Click+=(_,_)=>DialogResult=true;
+        footer.Children.Add(cancel);footer.Children.Add(accept);
+        var content=new StackPanel();
+        var scroll=new ScrollViewer{Content=content,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled};
+        CalmDialogScroll.Attach(scroll);
+        body.Children.Add(scroll);
+        content.Children.Add(_data);
+        content.Children.Add(BackupDataChoices.Heading("Einstellungen"));
+        content.Children.Add(_settings);
+    }
 }

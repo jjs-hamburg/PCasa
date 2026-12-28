@@ -548,7 +548,7 @@ public sealed class DatabaseMaintenance
                     throw new IOException(
                         "Zu wenig lokaler Speicherplatz für die konsistente Cache-Sicherung.");
 
-                Report("Vorschaudaten sichern", force: true);
+                if(cacheFiles.Length>0)Report("Vorschaudaten sichern", force: true);
                 foreach (var file in cacheFiles)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
@@ -671,7 +671,8 @@ public sealed class DatabaseMaintenance
                     !entry.FullName.EndsWith("/", StringComparison.Ordinal));
                 var processedFiles = 1;
                 long lastProgressTick = 0;
-                progress?.Report(new("Datenbank und Vorschaudaten entpacken",
+                var extractionPhase=rebuildPreviews?"Datenbank und Einstellungen entpacken":"Datenbank und Vorschaudaten entpacken";
+                progress?.Report(new(extractionPhase,
                     CatalogName, processedFiles, totalFiles));
                 foreach (var entry in zip.Entries.OrderBy(entry => entry.FullName == CatalogName ? 0 : 1))
                 {
@@ -715,7 +716,7 @@ public sealed class DatabaseMaintenance
                     if (processedFiles == totalFiles || now - lastProgressTick >= 150)
                     {
                         lastProgressTick = now;
-                        progress?.Report(new("Datenbank und Vorschaudaten entpacken",
+                        progress?.Report(new(extractionPhase,
                             name, processedFiles, totalFiles));
                     }
                 }
