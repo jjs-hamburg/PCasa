@@ -67,6 +67,12 @@ public sealed class VipsFaceInference(IntelFacePipeline pipeline,
         return false;
     }
 
+    public static byte[] CurrentPixelFingerprint(string path,CancellationToken token)
+    {
+        using var resident=VipsFacePixels.Load(path,path,token);
+        return IntelFacePipeline.PixelFingerprint(resident.WriteToMemory<byte>(),resident.Width,resident.Height);
+    }
+
     private static T SourceStep<T>(Func<T> operation)
     {
         try{return operation();}
