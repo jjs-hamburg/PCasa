@@ -2058,6 +2058,13 @@ internal static class TagFlow
                     Child: TextBlock { Text: "i", Foreground: SolidColorBrush white } } ||
                     green.Color.G<=green.Color.R||green.Color.G<=green.Color.B||white.Color!=Colors.White)
                     throw new Exception("Regex info button must show a white i on a green circle.");
+                regexHelpButton.ApplyTemplate();
+                regexHelpButton.BringIntoView();
+                window.UpdateLayout();
+                var hit=window.InputHitTest(regexHelpButton.TranslatePoint(new Point(regexHelpButton.ActualWidth/2,regexHelpButton.ActualHeight/2),window)) as DependencyObject;
+                while(hit is not null&&!ReferenceEquals(hit,regexHelpButton))hit=VisualTreeHelper.GetParent(hit);
+                if(!ReferenceEquals(hit,regexHelpButton)||!regexHelpButton.IsEnabled)
+                    throw new Exception("Bare Regex information icon is not a native input target.");
                 Window? regexDialog=null;
                 try
                 {
