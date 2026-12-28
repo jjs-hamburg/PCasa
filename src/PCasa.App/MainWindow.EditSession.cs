@@ -417,7 +417,8 @@ public partial class MainWindow
             SwitchEditorPanel("Quick");
         // With no detected external result, a deliberate click on another
         // editor automatically discards the unchanged working copy.
-        var canChooseAnotherEditor = !_externalEditLaunchPending && !editingTool &&
+        var canChooseAnotherEditor = !_externalEditLaunchPending && !_panoramaLaunchPending &&
+            !_stoppingExternalSession && !_discardingExternalSession && !editingTool &&
             (noExternalEdit ||
              (_viewerImageInfo is { } panoramaImage && CanStartPanoramaFollowup(panoramaImage.Id)) ||
              _externalEditReview is { Ready: true, Busy: false, ResultPath: null } ||

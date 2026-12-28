@@ -41,7 +41,7 @@ public partial class MainWindow
         _discardingExternalSession = true;
         try
         {
-            var journal = new DurablePackageJournal(_database);
+            var journal = DurablePackageJournal.OpenExisting(_database);
             var owned = await Task.Run(() => journal.Pending()
                 .Where(row => row.Type == ExternalCommitType &&
                     JsonSerializer.Deserialize<ExternalCommitRecipe>(row.Payload)?.Snapshot.Id == sessionId)
@@ -63,40 +63,37 @@ public partial class MainWindow
                 }
                 await _scheduler.DeleteDurableTaskAsync(row.Key);
             }
-            if (journal.Pending().Any(row => row.Type == ExternalCommitType &&
-                JsonSerializer.Deserialize<ExternalCommitRecipe>(row.Payload)?.Snapshot.Id == sessionId))
+            if (await Task.Run(() => journal.Pending().Any(row => row.Type == ExternalCommitType &&
+                JsonSerializer.Deserialize<ExternalCommitRecipe>(row.Payload)?.Snapshot.Id == sessionId)))
                 return false;
-            var discarded = await _scheduler.RunAsync(
-                "external:discard:" + Guid.NewGuid().ToString("N"),
-                SchedulerPriority.ManualAction, token =>
+            // The unaccepted exchange is local-only. Its transaction gate,
+            // not an unrelated NAS scan or catalog job, serializes cleanup.
+            var discarded = await Task.Run(() =>
+            {
+                var session = ExternalEditTransaction.FindPending();
+                if (session is null) return true;
+                if (session.Id != sessionId) return false;
+                // Only a previously accepted publication can have changed
+                // an original. Ordinary Cancel must not rescan or refresh it.
+                if (session.Finalizing is not null)
                 {
-                    var session = ExternalEditTransaction.FindPending();
-                    if (session is null) return true; // writer already completed
-                    if (session.Id != sessionId) return false;
                     affectedPaths.Add(session.OriginalPath);
                     if (session.FinalTarget is string target) affectedPaths.Add(target);
-                    ExternalEditTransaction.Commit(session, null, ExternalEditDecision.Cancel, token);
-                    return true;
-                }, workKind: SchedulerWorkKind.Catalog);
+                }
+                ExternalEditTransaction.Commit(session, null, ExternalEditDecision.Cancel);
+                return true;
+            });
             if (!discarded) return false;
             if (_externalEditReview is { } review && review.Snapshot.Id == sessionId)
             {
-                _externalEditReview = null;
-                _photoEditSession = null;
-                if (_cropActive) EndCrop();
-                if (_straightenActive) LeaveStraighten();
-                if (_advancedToneActive) LeaveAdvancedTone();
-                _photoEditSession = null;
-                _latestExternalComparison = null;
-                _externalComparisonUnavailableImageId = null;
-                ResetEditComparison();
-                _externalVideoReviewDialog?.Close();
-                _externalVideoReviewDialog = null;
+                var original = review.Combined && _photoEditSession?.ImageId == review.ImageId
+                    ? _photoEditSession.Original
+                    : review.ResultPath is null && _viewerHasOriginal && _viewerImageInfo?.Id == review.ImageId
+                        ? PhotoViewerImage.Source as System.Windows.Media.Imaging.BitmapSource : null;
+                ClearExternalReviewPresentation(review);
                 _cropSavePending = false;
-                _viewerOriginalCache.Remove(review.ImageId);
                 if (returnToGallery && _viewerOpen) ClosePhotoViewer();
-                else if (_viewerOpen && _viewerImageInfo?.Id == review.ImageId)
-                    ShowViewerImage();
+                else RestoreViewerAfterExternalDiscard(review.ImageId, original, affectedPaths.Count != 0);
             }
             ResumeSchedulerAfterExternalEdit();
             // Reconcile actual files, not intended outputs. This also covers
@@ -118,7 +115,8 @@ public partial class MainWindow
                         }
                         return true;
                     }, workKind: SchedulerWorkKind.Catalog);
-            await RefreshBrowseGalleryAsync(forceIndexReload: true, warmViewport: false);
+            if (affectedPaths.Count != 0)
+                await RefreshBrowseGalleryAsync(forceIndexReload: true, warmViewport: false);
             return true;
         }
         catch (Exception ex)

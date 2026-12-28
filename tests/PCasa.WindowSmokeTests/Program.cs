@@ -5665,6 +5665,71 @@ internal static class Program
                             !internalTabs.IsEnabled)
                             throw new Exception(
                                 "Returning from Topaz failed to restore JPEG edit tools.");
+                        // Exercise the real discard action on a private external
+                        // workspace while the single-image viewer remains open.
+                        var stopRoot=Path.Combine(Path.GetTempPath(),"pcasa-stop-relaunch-"+Guid.NewGuid().ToString("N"));
+                        Directory.CreateDirectory(stopRoot);
+                        var refreshOwner=viewerType.GetField("_externalReviewRefreshOwner",reflectFlags)!;
+                        var releaseRefresh=viewerType.GetMethod("ReleaseExternalReviewRefresh",reflectFlags)!;
+                        var refreshing=viewerType.GetProperty("_externalReviewRefreshing",reflectFlags)!;
+                        var oldRefreshOwner=refreshOwner.GetValue(window);
+                        try
+                        {
+                            using var exchange=ExternalEditTransaction.UseTestDirectory(Path.Combine(stopRoot,"exchange"));
+                            var originalPath=Path.Combine(stopRoot,"same.jpg");
+                            using(var output=File.Create(originalPath))
+                            {
+                                var encoder=new JpegBitmapEncoder();
+                                encoder.Frames.Add(BitmapFrame.Create(originalPixels));
+                                encoder.Save(output);
+                            }
+                            var originalBytes=File.ReadAllBytes(originalPath);
+                            var live=ExternalEditTransaction.Begin(originalPath);
+                            var liveReview=externalCtor.Invoke([live,999L,"Topaz",false]);
+                            externalType.GetProperty("Combined")!.SetValue(liveReview,true);
+                            readyProp.SetValue(liveReview,true);
+                            externalField.SetValue(window,liveReview);
+                            refreshOwner.SetValue(window,liveReview); // old activation still unwinding
+                            var originalInfo=viewerInfoField.GetValue(window);
+                            editStateFixture.SetValue(window,new PhotoEditSession(999,originalPixels));
+                            viewerImage.Source=editedPixels;
+                            var discard=(Task<bool>)viewerType.GetMethod("DiscardExternalSessionAsync",reflectFlags)!
+                                .Invoke(window,[live.Id,false])!;
+                            Until(window,()=>discard.IsCompleted,"External stop waited on an unrelated catalog refresh.");
+                            if(!discard.GetAwaiter().GetResult() || externalField.GetValue(window) is not null ||
+                               refreshing.GetValue(window) is true || viewerRefinedField.GetValue(window) is not true ||
+                               !ReferenceEquals(viewerInfoField.GetValue(window),originalInfo) ||
+                               !SameComparisonPixels(viewerImage.Source,originalPixels) ||
+                               !originalBytes.SequenceEqual(File.ReadAllBytes(originalPath)) ||
+                               ExternalEditTransaction.FindPending() is not null)
+                                throw new Exception("Stop failed to restore the current original and release the external workspace.");
+                            // The identical source may now be staged again. An
+                            // old activation completion cannot unlock/clear
+                            // the new review's independent refresh ownership.
+                            var next=ExternalEditTransaction.Begin(originalPath);
+                            try
+                            {
+                                var nextReview=externalCtor.Invoke([next,999L,"Topaz",false]);
+                                externalField.SetValue(window,nextReview);
+                                refreshOwner.SetValue(window,nextReview);
+                                releaseRefresh.Invoke(window,[liveReview]);
+                                if(refreshing.GetValue(window) is not true)
+                                    throw new Exception("Retired external activation corrupted the new session.");
+                            }
+                            finally
+                            {
+                                ExternalEditTransaction.Commit(next,null,ExternalEditDecision.Cancel);
+                                externalField.SetValue(window,null);
+                            }
+                        }
+                        finally
+                        {
+                            refreshOwner.SetValue(window,oldRefreshOwner);
+                            externalField.SetValue(window,null);
+                            editStateFixture.SetValue(window,null);
+                            try { Directory.Delete(stopRoot,true); } catch(IOException) { }
+                        }
+                        Console.WriteLine("PASS: Real external discard retains viewer original and permits immediate same-source relaunch.");
                     }
                     finally
                     {

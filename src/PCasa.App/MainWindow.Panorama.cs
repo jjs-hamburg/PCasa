@@ -919,8 +919,7 @@ public partial class MainWindow
                 ReleasePanoramaEditorProcess();
                 ResumeSchedulerAfterExternalEdit();
                 PanoramaTransaction.Cleanup(session);
-                if (_viewerOpen && _viewerImageInfo?.Id == session.ImageIds[0])
-                    ShowViewerImage();
+                RestoreViewerAfterExternalDiscard(session.ImageIds[0]);
                 StatusText.Text = UiLanguage.T("Externe Bearbeitung abgebrochen.");
                 UpdateEditControls();
                 return true;

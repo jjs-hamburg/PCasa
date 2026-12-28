@@ -247,7 +247,15 @@ public partial class MainWindow
     // inferred from Process.Exited, since launchers can hand off to another
     // process or to an already-running instance.
     private bool _externalReviewActivationHooked;
-    private bool _externalReviewRefreshing;
+    private ExternalEditReview? _externalReviewRefreshOwner;
+    private bool _externalReviewRefreshing => _externalReviewRefreshOwner is not null &&
+        ReferenceEquals(_externalReviewRefreshOwner, _externalEditReview);
+
+    private void ReleaseExternalReviewRefresh(ExternalEditReview review)
+    {
+        if (ReferenceEquals(_externalReviewRefreshOwner, review))
+            _externalReviewRefreshOwner = null;
+    }
     private DispatcherTimer? _externalResultRetryTimer;
     private ExternalVideoReviewWindow? _externalVideoReviewDialog;
 
@@ -303,7 +311,7 @@ public partial class MainWindow
     private async Task StartExternalEditorAsync(long id, ExternalEditorProgram? editor)
     {
         if(RejectFaceFileOperation("ExternalEditor",id.ToString()))return;
-        if (_externalEditLaunchPending || _panoramaLaunchPending || _stoppingExternalSession) return;
+        if (_externalEditLaunchPending || _panoramaLaunchPending || _stoppingExternalSession || _discardingExternalSession) return;
         if (HasInteractiveExternalBatch)
         {
             if (editor is not null && CanStartPanoramaFollowup(id))
@@ -340,7 +348,8 @@ public partial class MainWindow
                 throw new InvalidOperationException(UiLanguage.T(
                     "Bitte die laufende externe Bearbeitung zuerst abschließen."));
             var source = previous?.Snapshot.OriginalPath ??
-                (await SelectedGalleryPathsAsync([id])).FirstOrDefault();
+                (_viewerOpen && _viewerImageInfo is { } visible && visible.Id == id
+                    ? visible.LocalPath : (await SelectedGalleryPathsAsync([id])).FirstOrDefault());
             if (string.IsNullOrWhiteSpace(source)) return;
             var edit = _photoEditSession?.ImageId == id ? _photoEditSession : null;
             if (_viewerOpen && (!_viewerHasOriginal || _viewerImageInfo?.Id != id)) return;
@@ -549,8 +558,8 @@ public partial class MainWindow
     private async Task PresentExternalResultAsync(ExternalEditReview review)
     {
         if (!ReferenceEquals(_externalEditReview, review) ||
-            review.Busy || _externalReviewRefreshing) return;
-        _externalReviewRefreshing = true;
+            review.Busy || _externalReviewRefreshing || _discardingExternalSession) return;
+        _externalReviewRefreshOwner = review;
         // session.json, not the external process lifetime, owns the decision.
         // Resume a durably chosen Save/Copy/Cancel rather than offering an
         // invalid new Cancel after the commit has already started.
@@ -563,25 +572,26 @@ public partial class MainWindow
         catch (Exception ex)
         {
             PCasaDiagnostics.Write("ExternalEdit.Manifest", ex);
-            StatusText.Text = UiLanguage.T("Externe Bearbeitung: ") + ex.Message;
-            _externalReviewRefreshing = false;
+            if (ReferenceEquals(_externalEditReview, review))
+                StatusText.Text = UiLanguage.T("Externe Bearbeitung: ") + ex.Message;
+            ReleaseExternalReviewRefresh(review);
             return;
         }
-        if (!ReferenceEquals(_externalEditReview, review) || review.Busy)
+        if (!ReferenceEquals(_externalEditReview, review) || review.Busy || _discardingExternalSession)
         {
-            _externalReviewRefreshing = false;
+            ReleaseExternalReviewRefresh(review);
             return;
         }
         if (persisted is null)
         {
             ClearExternalReviewPresentation(review);
             ResumeSchedulerAfterExternalEdit();
-            _externalReviewRefreshing = false;
+            ReleaseExternalReviewRefresh(review);
             return;
         }
         if (persisted.Finalizing is { } pendingDecision)
         {
-            _externalReviewRefreshing = false;
+            ReleaseExternalReviewRefresh(review);
             // Accepted saves are owned by the durable scheduler, not by a
             // window-activation callback. A failed intent can be discarded.
             if (!HasPendingExternalWrites() && pendingDecision == ExternalEditDecision.Cancel)
@@ -602,12 +612,13 @@ public partial class MainWindow
                 // The editor may still have its output open. Cancel remains
                 // available and the next activation will recheck.
                 PCasaDiagnostics.Write("ExternalEdit.Output", ex);
+                if (!ReferenceEquals(_externalEditReview, review)) return;
                 // A transient read error never means that the old result is current.
                 review.PreviewReady = false;
                 UpdateEditControls();
                 return;
             }
-            if (!ReferenceEquals(_externalEditReview, review) || review.Busy) return;
+            if (!ReferenceEquals(_externalEditReview, review) || review.Busy || _discardingExternalSession) return;
             var metadata = result is not null ? await Task.Run(() =>
             {
                 var f = new FileInfo(result);
@@ -617,7 +628,7 @@ public partial class MainWindow
             }) : (Length: 0L, Time: DateTime.MinValue, Hash: (string?)null);
             // An active tool owns its live preview. Delay newly arriving exports
             // until that tool has been accepted or canceled.
-            if (!ReferenceEquals(_externalEditReview, review) || review.Busy ||
+            if (!ReferenceEquals(_externalEditReview, review) || review.Busy || _discardingExternalSession ||
                 (review.Combined && GetPendingLiveEditStep() is not null)) return;
             review.AwaitingReturn = false;
             var changed = !string.Equals(result, review.ResultPath,
@@ -711,7 +722,7 @@ public partial class MainWindow
                             });
                         var originalInfo = _viewerImageInfo ?? await Task.Run(() =>
                             new PhotoViewerImageRepository(_database).Get(review.ImageId));
-                        if (!ReferenceEquals(_externalEditReview, review) || review.Busy || !_viewerOpen ||
+                        if (!ReferenceEquals(_externalEditReview, review) || review.Busy || _discardingExternalSession || !_viewerOpen ||
                             _viewerSequence is null || _viewerCurrentIndex < 0 ||
                             _viewerSequence.At(_viewerCurrentIndex).ImageId != review.ImageId) return;
                         _viewerDecodeCancellation?.Cancel();
@@ -743,11 +754,13 @@ public partial class MainWindow
                         // actions; commit will validate the file independently.
                         // Cancel remains available until finalization begins.
                         PCasaDiagnostics.Write("ExternalEdit.Preview", ex);
+                        if (!ReferenceEquals(_externalEditReview, review)) return;
                         previewFailed = true;
                         review.PreviewReady = false; // Retry; never change the session architecture.
                     }
                 }
             }
+            if (!ReferenceEquals(_externalEditReview, review)) return;
             if (review.Combined && result is null && _viewerHasOriginal &&
                 _viewerImageInfo?.Id == review.ImageId)
                 review.PreviewReady = true;
@@ -766,6 +779,7 @@ public partial class MainWindow
             // Alpha.33 could remove session.json before a locked photo.jpg.
             // The completed decision must not trap the viewer or crash WPF.
             PCasaDiagnostics.Write("ExternalEdit.Review", ex);
+            if (!ReferenceEquals(_externalEditReview, review)) return;
             bool missing = false;
             try { missing = ExternalEditTransaction.FindPending() is null; }
             catch (Exception pendingError)
@@ -781,17 +795,16 @@ public partial class MainWindow
             else
                 StatusText.Text = UiLanguage.T("Externe Bearbeitung: ") + ex.Message;
         }
-        finally { _externalReviewRefreshing = false; }
+        finally { ReleaseExternalReviewRefresh(review); }
     }
 
     private void ClearExternalReviewPresentation(ExternalEditReview review)
     {
         if(!ReferenceEquals(_externalEditReview,review))return;
         _externalEditReview=null;
+        ReleaseExternalReviewRefresh(review);
         _photoEditSession=null;
-        if(_cropActive)EndCrop();
-        if(_straightenActive)LeaveStraighten();
-        if(_advancedToneActive)LeaveAdvancedTone();
+        DiscardLiveEditTool();
         _photoEditSession=null;
         _latestExternalComparison=null;
         _externalComparisonUnavailableImageId=null;
@@ -799,6 +812,29 @@ public partial class MainWindow
         _externalVideoReviewDialog?.Close();
         _externalVideoReviewDialog=null;
         UpdateEditControls();
+    }
+
+    // Cancel changes no original file. Restore already decoded original
+    // pixels and retain viewer metadata; a second NAS read is unnecessary.
+    private void RestoreViewerAfterExternalDiscard(long imageId, BitmapSource? original = null,
+        bool originalMayHaveChanged = false)
+    {
+        if (!_viewerOpen || _viewerImageInfo?.Id != imageId) return;
+        if (!originalMayHaveChanged && (TryGetViewerOriginal(imageId, 1, out var cached) || original is not null))
+        {
+            _viewerDecodeCancellation?.Cancel();
+            _viewerZoomCancellation?.Cancel();
+            ++_viewerImageRequest;
+            _viewerPendingOriginalImageId = null;
+            _viewerPendingOriginalPixels = 0;
+            SetViewerBitmap(cached ?? original);
+            _viewerHasOriginal = true;
+            SetViewerQualityMessage(null);
+            ApplyViewerImageLayout();
+            UpdateEditControls();
+            return;
+        }
+        ShowViewerImage(keepCurrentAsPlaceholder: true, forceOriginalReload: originalMayHaveChanged);
     }
 
     private void DetachAcceptedExternalReview(ExternalEditReview review)
