@@ -5683,7 +5683,7 @@ internal static class Program
                                 encoder.Frames.Add(BitmapFrame.Create(originalPixels));
                                 encoder.Save(output);
                             }
-                            var originalBytes=File.ReadAllBytes(originalPath);
+                            var stopFixtureOriginalBytes=File.ReadAllBytes(originalPath);
                             var live=ExternalEditTransaction.Begin(originalPath);
                             var liveReview=externalCtor.Invoke([live,999L,"Topaz",false]);
                             externalType.GetProperty("Combined")!.SetValue(liveReview,true);
@@ -5700,7 +5700,7 @@ internal static class Program
                                refreshing.GetValue(window) is true || viewerRefinedField.GetValue(window) is not true ||
                                !ReferenceEquals(viewerInfoField.GetValue(window),originalInfo) ||
                                !SameComparisonPixels(viewerImage.Source,originalPixels) ||
-                               !originalBytes.SequenceEqual(File.ReadAllBytes(originalPath)) ||
+                               !stopFixtureOriginalBytes.SequenceEqual(File.ReadAllBytes(originalPath)) ||
                                ExternalEditTransaction.FindPending() is not null)
                                 throw new Exception("Stop failed to restore the current original and release the external workspace.");
                             // The identical source may now be staged again. An
