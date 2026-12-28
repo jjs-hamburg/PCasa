@@ -151,11 +151,11 @@ public partial class MainWindow
         };
         if(dialog.ShowDialog()!=true)return;
         var enable=enabled[0].IsChecked==true;
-        var position=(string)positions.Single(button=>button.IsChecked==true).Tag;
-        bool treeChanged=enable!=_appearance.VirtualFoldersEnabled||position!=_appearance.VirtualFolderPosition;
+        var selectedPosition=(string)positions.Single(button=>button.IsChecked==true).Tag;
+        bool treeChanged=enable!=_appearance.VirtualFoldersEnabled||selectedPosition!=_appearance.VirtualFolderPosition;
         bool leftVirtual=!enable&&VirtualCollectionActive;
         _appearance.VirtualFoldersEnabled=enable;
-        _appearance.VirtualFolderPosition=position;
+        _appearance.VirtualFolderPosition=selectedPosition;
         if(leftVirtual)ClearVirtualFavoriteScope();
         _appearance.FavoriteFolderMode=(string)modes.Single(button=>button.IsChecked==true).Tag;
         _appearance.FavoriteFolderPlacement=(string)placements.Single(button=>button.IsChecked==true).Tag;
