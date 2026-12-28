@@ -36,14 +36,14 @@ public static class JpegCropWriter
     // JPEG quarter-turns use EXIF orientation; the compressed image data
     // remains untouched. Stage and verify before replacing the source.
     public static void RotateGalleryImage(string originalPath, int turns, CancellationToken token,
-        Action<string>? beforePublish = null)
+        Action<string>? beforePublish = null,IReadOnlyList<XmpFaceRegions.Region>? confirmed=null)
     {
         turns = ((turns % 4) + 4) % 4;
         if (turns == 0) return;
         if (Path.GetExtension(originalPath).ToLowerInvariant() is not (".jpg" or ".jpeg"))
         {
             SaveCore(originalPath, null, [new PhotoEditStep("rotate", Degrees: turns * 90)],
-                token, captureUndo: false, beforePublish: beforePublish);
+                token, captureUndo: false, beforePublish: beforePublish,confirmed:confirmed);
             return;
         }
         using var lease = SourceFileLocks.Enter(originalPath, token);
