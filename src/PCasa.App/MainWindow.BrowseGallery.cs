@@ -601,7 +601,7 @@ public partial class MainWindow
         IReadOnlyList<string> createdDirectories = Array.Empty<string>();
         // Durable first-import completion is the only existing proof of a
         // previously FULL root inventory. Read it in the SAME catalog job.
-        HashSet<long> pendingInitialRootIds = new();
+        HashSet<long> completedInitialRootIds = new();
         IReadOnlyList<string> verifiedInitialDirectories = Array.Empty<string>();
         imageCount = 0;
         long initialFolderSqlMs = 0, initialConfigurationSqlMs = 0, initialTreeModelMs = 0;
@@ -623,8 +623,7 @@ public partial class MainWindow
                 imageCount = _imageCatalog.CountAll();
                 initialFolderSqlMs = watch.ElapsedMilliseconds;
                 initialConfiguration = ReadFolderTreeConfigurationSnapshot();
-                pendingInitialRootIds = _folderRepository.GetPendingInitialScans()
-                    .Select(root => root.Id).ToHashSet();
+                completedInitialRootIds = _folderRepository.GetCompletedInitialImportRootIds();
                 verifiedInitialDirectories = _folderRepository
                     .GetVerifiedPendingInitialDirectories();
                 createdDirectories = _folderRepository.GetCreatedDirectories();
@@ -652,7 +651,7 @@ public partial class MainWindow
         _dropTargetProjection = initialConfiguration;
         foreach (var (root, _, _) in initialConfiguration)
         {
-            if (!pendingInitialRootIds.Contains(root.Id))
+            if (completedInitialRootIds.Contains(root.Id))
                 _folderScanStatuses.SeedCompletedInitialImport(root.LocalPath);
         }
         foreach (var directory in verifiedInitialDirectories)

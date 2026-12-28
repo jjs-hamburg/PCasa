@@ -406,6 +406,33 @@ public sealed class FolderRepository
         return cmd.ExecuteNonQuery() == 1;
     }
 
+    // Queue membership is not proof of completed inventory. A deleted or
+    // paused first import still has its durable incomplete marker.
+    public HashSet<long> GetCompletedInitialImportRootIds()
+    {
+        using var db = _database.OpenConnection();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = "SELECT id FROM monitored_folders WHERE initial_scan_pending=0;";
+        using var reader = cmd.ExecuteReader();
+        var ids = new HashSet<long>();
+        while (reader.Read()) ids.Add(reader.GetInt64(0));
+        return ids;
+    }
+
+    public string? GetPendingInitialImportPath(long folderId)
+    {
+        using var db = _database.OpenConnection();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = """
+            SELECT m.local_path FROM monitored_folders m
+            JOIN scheduler_sources s ON s.canonical_path=m.canonical_path
+            WHERE m.id=$id AND m.initial_scan_pending=1 AND m.initial_scan_deleted=0
+              AND s.desired_present=1;
+            """;
+        cmd.Parameters.AddWithValue("$id", folderId);
+        return cmd.ExecuteScalar() as string;
+    }
+
     // A manually requested complete root scan can continue and acknowledge
     // the same import even after its automatic task has been deleted.
     // Task-list visibility and completion state are different properties.
@@ -1708,8 +1735,7 @@ public sealed class FolderRepository
                  WHERE m.id=$id AND s.desired_present=1 AND s.generation=$generation)
             ON CONFLICT(monitored_folder_id,scan_root) DO UPDATE SET
                 source_generation=excluded.source_generation,
-                pending_json=excluded.pending_json
-            WHERE excluded.source_generation >= scan_import_frontier.source_generation;
+                pending_json=excluded.pending_json;
             """;
         cmd.Parameters.AddWithValue("$id", folderId);
         cmd.Parameters.AddWithValue("$generation", generation);
@@ -1721,17 +1747,20 @@ public sealed class FolderRepository
     // A monotonic prefix may advance only after a file's catalog commit (or
     // an explicitly logged skipped-file failure) and the regular scan receipt.
     // A change in source membership always invalidates the old frontier.
+    // The INSERT SELECT is fenced by the live source generation. A restored
+    // source may have a lower generation than a retired receipt; only equal
+    // generations share progress, regardless of the numeric ordering.
     private const string FirstPassUpsert = """
         ON CONFLICT(monitored_folder_id,local_directory) DO UPDATE SET
             source_generation=excluded.source_generation,
             completed=CASE
-                WHEN excluded.source_generation >
+                WHEN excluded.source_generation <>
                      scan_directory_first_pass.source_generation
                 THEN excluded.completed
                 ELSE MAX(scan_directory_first_pass.completed,excluded.completed)
             END,
             last_file_name=CASE
-                WHEN excluded.source_generation >
+                WHEN excluded.source_generation <>
                      scan_directory_first_pass.source_generation
                 THEN excluded.last_file_name
                 WHEN scan_directory_first_pass.completed=1 OR excluded.completed=1
@@ -1746,8 +1775,6 @@ public sealed class FolderRepository
                 ELSE scan_directory_first_pass.last_file_name
             END,
             updated_utc=excluded.updated_utc
-        WHERE excluded.source_generation >=
-              scan_directory_first_pass.source_generation
         """;
 
     public bool SaveDirectoryFirstPass(long folderId, long generation,

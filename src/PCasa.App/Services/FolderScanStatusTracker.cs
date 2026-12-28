@@ -84,6 +84,17 @@ public sealed class FolderScanStatusTracker
         _aggregateDirty = true;
     }
 
+    // End the exact activity, without erasing independently confirmed child
+    // receipts or treating a stopped scan as a successful recursive check.
+    public void FinishActivity(string path, string? remainingCode, bool recursive = false)
+    {
+        var normalized = Normalize(path);
+        _current.Remove(normalized);
+        if (remainingCode is not null)
+            _current[normalized] = new State(remainingCode, DateTime.UtcNow, recursive, ++_revision);
+        _aggregateDirty = true;
+    }
+
     public void Forget(string path)
     {
         var normalized = Normalize(path);

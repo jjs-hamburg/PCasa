@@ -39,6 +39,7 @@ try
         throw new Exception("Largest-thumbnail profile regression.");
     LargestThumbnailMigrationTests.Run(directory);
     PixelHashMigrationTests.Run(directory);
+    InitialImportCheckpointTests.Run(directory);
     MediaDerivationFlow.Run(directory);
     {
         var rawCacheRoot=Path.Combine(directory,"raw-preview-test");

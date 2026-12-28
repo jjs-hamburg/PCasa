@@ -265,7 +265,12 @@ public partial class MainWindow
                 queueOrder: queueOrder);
 
             scanActive = false;
-            if(result is null)return;
+            if (result is null)
+            {
+                _folderScanStatuses.FinishActivity(folder.LocalPath,
+                    _initialScanStopRequested || await Task.Run(() => _folderRepository.GetPendingInitialImportPath(folder.Id)) is null ? null : "Pending", recursive: true);
+                return;
+            }
             // A completed first-import obligation must not leave a one-shot
             // P0 rank attached to this root's next (unrelated) import.
             if (!await Task.Run(() => _folderRepository.GetPendingFirstImportQueue(includeTransferOwned:true)
@@ -321,12 +326,17 @@ public partial class MainWindow
                     $"Key={scanKey}; Root={folder.LocalPath}; No producer cancellation requested");
                 StatusText.Text = $"Ordner unvollständig: {folder.LocalPath}";
             }
-            TrackFolderActivity(folder.LocalPath, "Pending", recursive: true);
+            var stillPending = await Task.Run(() => _folderRepository.GetPendingInitialImportPath(folder.Id)) is not null;
+            _folderScanStatuses.FinishActivity(folder.LocalPath,
+                !stillPending || _initialScanStopRequested ? null : cancellation.IsCancellationRequested ? "Pending" : "Failed",
+                recursive: true);
         }
         catch (DurablePackageRetryException ex)
         {
             scanActive = false;
-            TrackFolderActivity(folder.LocalPath, "Pending", recursive: true);
+            _folderScanStatuses.FinishActivity(folder.LocalPath,
+                await Task.Run(() => _folderRepository.GetPendingInitialImportPath(folder.Id)) is null ? null : "Pending",
+                recursive: true);
             _initialScanAwaitingReconnect.Add(folder.Id);
             PCasaDiagnostics.Write("Catalog.InitialScanDeferred", ex);
             // Reconnection monitor re-arms the persistent import, not a tight retry loop.

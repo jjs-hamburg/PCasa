@@ -1107,6 +1107,7 @@ public partial class MainWindow
         if (TryInitialTaskId(key, out var initialFolderId))
         {
             _initialScanAttempted.Add(initialFolderId);
+            _initialScanOrderVersion++;
             if (_initialScanActive &&
                 _initialScanTaskKey == key &&
                 _initialScanCancellation is
@@ -1119,16 +1120,23 @@ public partial class MainWindow
                 try { await activeImport.CancelAsync(); }
                 catch (ObjectDisposedException) { }
             }
-            var deleted = await _scheduler.RunAsync(
+            var deletion = await _scheduler.RunAsync(
                 $"taskmanager:first-import-delete:{Guid.NewGuid():N}",
                 SchedulerPriority.UserAction,
                 token =>
                 {
                     token.ThrowIfCancellationRequested();
-                    return _folderRepository.DeletePendingFirstImport(initialFolderId);
+                    var path = _folderRepository.GetPendingInitialImportPath(initialFolderId);
+                    return (Deleted: _folderRepository.DeletePendingFirstImport(initialFolderId), Path: path);
                 }, workKind: SchedulerWorkKind.CatalogRead);
-            if (deleted)
+            if (deletion.Deleted)
             {
+                if (deletion.Path is { } path)
+                {
+                    _folderScanStatuses.FinishActivity(path, null);
+                    RefreshFolderStatusVisuals();
+                }
+                _initialScanAwaitingReconnect.Remove(initialFolderId);
                 await _scheduler.CompleteTaskPromotionAsync(key);
                 // Release any other pending work through the same scheduler
                 // owners. The deleted root is no longer a queued import.
@@ -1136,7 +1144,7 @@ public partial class MainWindow
                 if (_backgroundScanInitialized && !_backgroundMonitorClosing)
                     RefreshBackgroundMonitor();
             }
-            return deleted;
+            return deletion.Deleted;
         }
         if (!key.StartsWith("automatic:", StringComparison.Ordinal))
             return false;
