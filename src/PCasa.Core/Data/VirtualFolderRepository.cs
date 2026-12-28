@@ -384,34 +384,44 @@ public sealed class VirtualFolderRepository(LocalDatabase database)
     // fingerprint, but never while another root's first import is incomplete.
     public void ResolvePendingAfterInventory()
     {
-        using(var c=database.OpenConnection())using(var check=c.CreateCommand())
-        {
-            check.CommandText="""
-                SELECT EXISTS(SELECT 1 FROM virtual_folder_pending_images WHERE sha256 IS NOT NULL)
-                AND NOT EXISTS(SELECT 1 FROM monitored_folders WHERE initial_scan_pending=1)
-                """;
-            if(Convert.ToInt32(check.ExecuteScalar())==0)return;
-        }
+        using(var c=database.OpenConnection())
+            if(!CanResolvePendingHashes(c,null))return;
         ResolvePending();
+    }
+
+    private static bool CanResolvePendingHashes(SqliteConnection c,SqliteTransaction? tx)
+    {
+        using var check=c.CreateCommand();check.Transaction=tx;
+        check.CommandText="""
+            SELECT EXISTS(SELECT 1 FROM virtual_folder_pending_images WHERE sha256 IS NOT NULL)
+            AND NOT EXISTS(SELECT 1 FROM monitored_folders WHERE initial_scan_pending=1)
+            """;
+        return Convert.ToInt32(check.ExecuteScalar())!=0;
+    }
+
+    // Used by import, explicit retry and catalog restore. Resolve only
+    // stored canonical catalog identities, not local drive-letter aliases.
+    public static void ResolvePendingPaths(SqliteConnection c,SqliteTransaction tx)
+    {
+        using var cmd=c.CreateCommand();cmd.Transaction=tx;
+        cmd.CommandText="""
+            INSERT OR IGNORE INTO main.virtual_folder_images(folder_id,image_id)
+              SELECT p.folder_id,i.id FROM main.virtual_folder_pending_images p
+              JOIN main.images i ON i.canonical_path=p.canonical_path;
+            DELETE FROM main.virtual_folder_pending_images
+              WHERE EXISTS(SELECT 1 FROM main.images i WHERE i.canonical_path=virtual_folder_pending_images.canonical_path);
+            """;
+        cmd.ExecuteNonQuery();
     }
 
     private static void ResolvePendingCore(SqliteConnection c,SqliteTransaction tx)
     {
+        ResolvePendingPaths(c,tx);
         using var cmd=c.CreateCommand();cmd.Transaction=tx;
-        // Exact canonical paths (including UNC identity) take precedence.
-        // Never match a different NAS merely because it uses the same letter.
-        cmd.CommandText="""
-            INSERT OR IGNORE INTO virtual_folder_images(folder_id,image_id)
-              SELECT p.folder_id,i.id FROM virtual_folder_pending_images p
-              JOIN images i ON i.canonical_path=p.canonical_path;
-            DELETE FROM virtual_folder_pending_images
-              WHERE EXISTS(SELECT 1 FROM images i WHERE i.canonical_path=virtual_folder_pending_images.canonical_path);
-            """;
-        cmd.ExecuteNonQuery();
-        // One set-based catalog pass for all remaining hashes. Only a
-        // unique existing fingerprint is accepted; ambiguous references stay open.
-        cmd.CommandText="SELECT EXISTS(SELECT 1 FROM virtual_folder_pending_images WHERE sha256 IS NOT NULL)";
-        if(Convert.ToInt32(cmd.ExecuteScalar())==0)return;
+        // A fingerprint that is currently unique may become ambiguous during
+        // a first inventory. Check again INSIDE the write transaction, also
+        // for imports and manual retries, before binding any path aliases.
+        if(!CanResolvePendingHashes(c,tx))return;
         cmd.CommandText="""
             CREATE TEMP TABLE IF NOT EXISTS virtual_unique_hashes(sha256 BLOB PRIMARY KEY,image_id INTEGER NOT NULL);
             DELETE FROM virtual_unique_hashes;

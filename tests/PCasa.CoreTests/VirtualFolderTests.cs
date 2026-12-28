@@ -88,6 +88,59 @@ internal static class VirtualFolderTests
         var importedAgain=receivingRepo.Import(portable,target);
         if(importedAgain.Folders!=0||importedAgain.Pending!=0||receivingRepo.ReadTree().Counts[target]!=1)
             throw new Exception("Repeat resolved import duplicated membership.");
+        // Preserve local edits and unrelated memberships when merging the
+        // same archive again. The incoming folder identity does not override
+        // a rename performed in the receiving catalog.
+        var existingOther=receivingRepo.ReadFolders().Single(f=>f.Id==other);
+        receivingRepo.Rename(existingOther.Id,"Locally renamed");
+        var local=receivingRepo.Create(target,"Local only");
+        receivingRepo.Assign(local,new[]{received});
+        receivingRepo.Import(portable,target);
+        if(receivingRepo.ReadFolders().Single(f=>f.Id==other).Name!="Locally renamed"||
+            !receivingRepo.ReadDirectIds(local).SetEquals(new[]{received})||
+            receivingRepo.ReadTree().Counts[target]!=1)
+            throw new Exception("Album import overwrote existing definitions or memberships.");
+
+        // A path alias may match a currently unique fingerprint while
+        // another root is still being indexed. Never attach it prematurely.
+        var duplicateRoot=Directory.CreateDirectory(Path.Combine(root,"duplicates")).FullName;
+        var duplicatePath=Path.Combine(duplicateRoot,"duplicate.jpg");
+        File.Copy(path,duplicatePath);
+        receivingFolders.Add(duplicateRoot);
+        var hash=System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(path));
+        using(var c=receiver.OpenConnection())using(var cmd=c.CreateCommand())
+        {
+            cmd.CommandText="UPDATE images SET content_sha256=$hash WHERE id=$id";
+            cmd.Parameters.AddWithValue("$hash",hash);cmd.Parameters.AddWithValue("$id",received);cmd.ExecuteNonQuery();
+        }
+        var aliasFolder=Guid.NewGuid().ToString("N");
+        var aliasPath=Path.Combine(root,"not-indexed.jpg");
+        var alias=new VirtualFolderRepository.PortableAlbum(1,
+            new[]{new VirtualFolderRepository.Folder(aliasFolder,null,"Alias")},
+            new[]{new VirtualFolderRepository.PortableImage(aliasFolder,aliasPath,aliasPath,Convert.ToHexString(hash))});
+        var aliasResult=receivingRepo.Import(alias,target);
+        if(aliasResult.Pending!=1||receivingRepo.ReadIds(aliasFolder).Count!=0||
+           receivingRepo.ResolvePending()!=1)
+            throw new Exception("An incomplete inventory allowed an uncertain hash match.");
+        var duplicateOwner=receivingFolders.GetAll().Single(f=>f.LocalPath==duplicateRoot);
+        if(receivingScanner.Scan(duplicateOwner).Failed!=0)throw new Exception("Could not scan duplicate fixture.");
+        var duplicate=receivingCatalog.GetImageId(duplicatePath)??throw new Exception("Missing duplicate fixture.");
+        using(var c=receiver.OpenConnection())using(var cmd=c.CreateCommand())
+        {
+            cmd.CommandText="UPDATE images SET content_sha256=$hash WHERE id=$id";
+            cmd.Parameters.AddWithValue("$hash",hash);cmd.Parameters.AddWithValue("$id",duplicate);cmd.ExecuteNonQuery();
+        }
+        if(receivingRepo.ResolvePending()!=1||receivingRepo.ReadIds(aliasFolder).Count!=0)
+            throw new Exception("Ambiguous imported fingerprint was bound to an arbitrary photo.");
+        // An authoritative catalog path is sufficient even with identical
+        // content elsewhere; the update trigger must bind the correct ID.
+        using(var c=receiver.OpenConnection())using(var cmd=c.CreateCommand())
+        {
+            cmd.CommandText="UPDATE images SET canonical_path=$path WHERE id=$id";
+            cmd.Parameters.AddWithValue("$path",aliasPath);cmd.Parameters.AddWithValue("$id",duplicate);cmd.ExecuteNonQuery();
+        }
+        if(receivingRepo.PendingCount()!=0||!receivingRepo.ReadDirectIds(aliasFolder).SetEquals(new[]{duplicate}))
+            throw new Exception("Exact path did not take precedence over ambiguous fingerprints.");
         repo.Delete(album);
         if(repo.ReadFolders().Any(f=>f.Id==child)||catalog.GetImageId(path)!=image||!File.Exists(path))
             throw new Exception("Virtual removal deleted an original or left a descendant.");

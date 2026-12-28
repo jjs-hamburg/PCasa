@@ -157,7 +157,8 @@ public partial class MainWindow
                 if(!_appearance.VirtualFoldersEnabled||_shutdownStarted)return;
                 bool general=_virtualHasFolders;
                 bool favorites=_favoriteFolders.Values.Any(f=>f.Mode=="Virtual");
-                if(!general&&!favorites)return;
+                // Empty folders/favorites are meaningful: apply an empty snapshot
+                // too, so removal of the final album clears its root counter.
                 var version=++_virtualCountVersion;
                 var snapshot=await Task.Run(()=>(
                     General:general?new VirtualFolderRepository(_database).ReadTree().Counts:new Dictionary<string,int>(StringComparer.Ordinal),
@@ -218,6 +219,7 @@ public partial class MainWindow
         ++_virtualCountVersion;
         var folders=_appearance.VirtualFoldersEnabled?new VirtualFolderRepository(_database).ReadFolders():Array.Empty<VirtualFolderRepository.Folder>();
         _virtualHasFolders=folders.Length>0;
+        if(!_virtualHasFolders)_virtualFolderCounts.Clear();
         _syncingFolderSelection=true;
         try
         {
@@ -500,7 +502,7 @@ public partial class MainWindow
             RebuildVirtualTrees();
             if(_virtualFolderId is not null)await ApplyTagFilterAsync();
         }
-        PcasaDialog.Show(owner,UiLanguage.Format("{0:N0} neue virtuelle Ordner, {1:N0} Bildreferenzen importiert. Offene Zuordnungen: {2:N0}",result.Folders,result.References,result.Pending),
+        PcasaDialog.Show(owner,UiLanguage.Format("{0:N0} neue virtuelle Ordner, {1:N0} Bildreferenzen verarbeitet. Offene Zuordnungen: {2:N0}",result.Folders,result.References,result.Pending),
             "PCasa",MessageBoxButton.OK,MessageBoxImage.Information);
     }
 

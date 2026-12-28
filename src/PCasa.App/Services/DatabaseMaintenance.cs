@@ -1064,12 +1064,8 @@ public sealed class DatabaseMaintenance
             Run("""
                 INSERT OR IGNORE INTO main.virtual_folder_pending_images(folder_id,canonical_path,local_path,sha256)
                 SELECT folder_id,canonical_path,local_path,sha256 FROM donor.virtual_folder_pending_images;
-                INSERT OR IGNORE INTO main.virtual_folder_images(folder_id,image_id)
-                SELECT p.folder_id,i.id FROM main.virtual_folder_pending_images p
-                JOIN main.images i ON i.canonical_path=p.canonical_path;
-                DELETE FROM main.virtual_folder_pending_images
-                WHERE EXISTS(SELECT 1 FROM main.images i WHERE i.canonical_path=virtual_folder_pending_images.canonical_path);
                 """);
+            VirtualFolderRepository.ResolvePendingPaths(db,tx);
             Run(derivationTrigger);
             Run("""
                 INSERT OR IGNORE INTO main.pixel_hashes(source_sha256,pixel_sha256)

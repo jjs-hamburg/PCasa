@@ -47,7 +47,7 @@ public partial class MainWindow
             return radioButtons;
         }
         var enabled=Choices("VirtualEnabled",_appearance.VirtualFoldersEnabled?"On":"Off",
-            new[]{("On","Ein"),("Off","Aus")},horizontal:true);
+            new[]{("On","Ein"),("Off","Aus (nur ausblenden)")},horizontal:true);
         panel.Children.Add(new TextBlock{Text=UiLanguage.T("Position im Ordnerbaum"),Margin=new Thickness(0,12,0,5)});
         var positions=Choices("VirtualPosition",_appearance.VirtualFolderPosition,
             new[]{("Top","Oben"),("Bottom","Unten"),("Free","Verschiebbar")},horizontal:true);

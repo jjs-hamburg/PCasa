@@ -38,6 +38,11 @@ static Manifest Create(string file)
             VALUES(1701,$folder,$path,$path,'schema-fixture.jpg','.jpg',7,1,100,100,'','now');
             INSERT INTO image_tags(image_id,keywords,source_modified_utc_ticks) VALUES(1701,'SchemaUpgradeFixture',1);
             INSERT INTO image_favorites(image_id) VALUES(1701);
+            INSERT INTO virtual_folders(id,parent_id,name)
+            VALUES('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',NULL,'Schema parent'),
+                  ('bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb','aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','Schema child');
+            INSERT INTO virtual_folder_images(folder_id,image_id)
+            VALUES('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',1701),('bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',1701);
             """;
         cmd.Parameters.AddWithValue("$folder",root.Id);
         cmd.Parameters.AddWithValue("$path",image);
@@ -123,6 +128,32 @@ static void MigrateAndCheck(string file,Manifest old,Manifest current)
     InitializeServices(db);db.Initialize();
     AssertSchema(db,current.AllObjects,old.AllObjects.Except(current.AllObjects).ToArray());
     AssertFixture(db);
+    // Exercise the new behavior on the genuine upgraded catalog, not
+    // merely the separately-created fresh CoreTests fixture. The API for
+    // direct removal already exists in the predecessor, so the shared
+    // probe still compiles against both versions.
+    var virtualFolders=new VirtualFolderRepository(db);
+    const string parent="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",child="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    virtualFolders.Remove(parent,new long[]{1701});
+    if(!virtualFolders.ReadIds(parent).SetEquals(new long[]{1701})||
+       !virtualFolders.ReadIds(child).SetEquals(new long[]{1701}))
+        throw new Exception("Upgraded virtual parent removal removed child membership.");
+    virtualFolders.Assign(parent,new long[]{1701});
+    // Exercise the new pending-reference relocation trigger on the actual
+    // migrated table; the original catalog identity and metadata must stay.
+    Execute(db,"""
+        INSERT INTO virtual_folders(id,parent_id,name) VALUES('cccccccccccccccccccccccccccccccc',NULL,'Schema pending');
+        INSERT INTO virtual_folder_pending_images(folder_id,canonical_path,local_path)
+          SELECT 'cccccccccccccccccccccccccccccccc',canonical_path,local_path FROM images WHERE id=1701;
+        UPDATE images SET canonical_path=canonical_path WHERE id=1701;
+        """);
+    if(!virtualFolders.ReadIds("cccccccccccccccccccccccccccccccc").SetEquals(new long[]{1701}))
+        throw new Exception("Upgraded pending path trigger did not preserve catalog identity.");
+    using(var connection=db.OpenConnection())using(var cmd=connection.CreateCommand())
+    {
+        cmd.CommandText="SELECT COUNT(*) FROM virtual_folder_pending_images";
+        if(Convert.ToInt32(cmd.ExecuteScalar())!=0)throw new Exception("Resolved reference remained pending.");
+    }
     var cookie=Cookie(db);
     db.Initialize();
     if(Cookie(db)!=cookie||ReadyGeneration(db)!=current.Generation)
@@ -204,7 +235,9 @@ static void AssertFixture(LocalDatabase db)
         WHERE i.id=1701 AND i.file_name='schema-fixture.jpg' AND t.keywords='SchemaUpgradeFixture';
         """;
     if(Convert.ToInt32(cmd.ExecuteScalar())!=1||
-       !new DurablePackageJournal(db).Pending().Any(row=>row.Key=="schema-upgrade:fixture"))
+       !new DurablePackageJournal(db).Pending().Any(row=>row.Key=="schema-upgrade:fixture")||
+       !new VirtualFolderRepository(db).ReadIds("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa").SetEquals(new long[]{1701})||
+       !new VirtualFolderRepository(db).ReadIds("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb").SetEquals(new long[]{1701}))
         throw new Exception("Schema migration lost image identity, tags, favorites or a durable request.");
 }
 
