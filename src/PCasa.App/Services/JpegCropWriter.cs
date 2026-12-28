@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using System.Windows.Media.Imaging;
+using PCasa.App.Data;
 
 namespace PCasa.App.Services;
 
@@ -25,8 +26,8 @@ public static class JpegCropWriter
     public static void Save(string originalPath,
         IReadOnlyList<PhotoEditStep> operations, CancellationToken token,
         Action<string>? beforePublish = null, IReadOnlyList<XmpFaceRegions.Region>? confirmed = null,
-        Action<ImageGeometry,string>? geometryReady = null)
-        => SaveCore(originalPath, null, operations, token, beforePublish: beforePublish,confirmed:confirmed,geometryReady:geometryReady);
+        Action<ImageGeometry,string>? geometryReady = null,FaceGeometryCatalog.Snapshot? faceSnapshot=null)
+        => SaveCore(originalPath, null, operations, token, beforePublish: beforePublish,confirmed:confirmed,geometryReady:geometryReady,faceSnapshot:faceSnapshot);
 
     // The destination name is picked outside the UI dispatcher and persisted
     // in the same durable edit recipe as the source image and the steps.
@@ -191,7 +192,7 @@ public static class JpegCropWriter
     private static void SaveCore(string originalPath, string? copyPath,
         IReadOnlyList<PhotoEditStep> operations, CancellationToken token,
         bool captureUndo = true, Action<string>? beforePublish = null, string? existingCopyHash = null,
-        IReadOnlyList<XmpFaceRegions.Region>? confirmed=null,Action<ImageGeometry,string>? geometryReady=null)
+        IReadOnlyList<XmpFaceRegions.Region>? confirmed=null,Action<ImageGeometry,string>? geometryReady=null,FaceGeometryCatalog.Snapshot? faceSnapshot=null)
     {
         var extension = Path.GetExtension(originalPath);
         if (!EditableImageFormats.Supports(originalPath))
@@ -311,7 +312,7 @@ public static class JpegCropWriter
                     try
                     {
                         new UndoHistoryService(UndoOptions.Load())
-                            .CaptureBeforeSave(fullPath, token);
+                            .CaptureBeforeSave(fullPath, token,faceSnapshot);
                     }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                     {
