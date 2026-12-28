@@ -207,16 +207,16 @@ public partial class MainWindow
     {
         if(sender is not TreeView tree)return false;
         var hit=FindInlineRenameAncestor<TreeViewItem>(tree.InputHitTest(e.GetPosition(tree)) as DependencyObject);
-        if(hit?.Tag is FolderTreeTag physical&&e.Data.GetData(VirtualFolderDragFormat) is string exportId)
+        if(hit?.Tag is FolderTreeTag && e.Data.GetData(VirtualFolderDragFormat) is string)
         {
-            e.Handled=true;e.Effects=DragDropEffects.Copy;HighlightDropFolder(hit);
+            e.Handled=true;e.Effects=FaceFileOperationsBlocked?DragDropEffects.None:DragDropEffects.Copy;HighlightDropFolder(hit);
             return true;
         }
         if(hit?.Tag is not VirtualFolderTag tag)return false;
         e.Effects=DragDropEffects.None;e.Handled=true;
         if(FaceFileOperationsBlocked)return true;
         if(e.Data.GetData(VirtualFolderDragFormat) is string source&&source!=tag.Id)
-            e.Effects=DragDropEffects.Move;
+            e.Effects=e.KeyStates.HasFlag(DragDropKeyStates.ControlKey)?DragDropEffects.Copy:DragDropEffects.Move;
         else if(tag.Id.Length>0&&(e.Data.GetDataPresent(VirtualImageDragFormat)||e.Data.GetDataPresent(DataFormats.FileDrop)))
             e.Effects=DragDropEffects.Copy;
         return true;
@@ -224,13 +224,23 @@ public partial class MainWindow
 
     private bool TryVirtualDrop(object sender,DragEventArgs e)
     {
-        if(sender is not TreeView tree||TreeDropItem(tree,e)?.Tag is not VirtualFolderTag tag)return false;
+        if(sender is not TreeView tree)return false;
+        var hit=FindInlineRenameAncestor<TreeViewItem>(tree.InputHitTest(e.GetPosition(tree)) as DependencyObject);
+        if(hit?.Tag is FolderTreeTag physical&&e.Data.GetData(VirtualFolderDragFormat) is string exportId)
+        {
+            e.Handled=true;e.Effects=DragDropEffects.Copy;HighlightDropFolder(null);
+            if(!FaceFileOperationsBlocked)_=AdmitVirtualExportAsync(exportId,physical.FullPath,false);
+            else e.Effects=DragDropEffects.None;
+            return true;
+        }
+        if(hit?.Tag is not VirtualFolderTag tag)return false;
         e.Handled=true;e.Effects=DragDropEffects.None;
         HighlightDropFolder(null);
         if(FaceFileOperationsBlocked)return true;
         if(e.Data.GetData(VirtualFolderDragFormat) is string source&&source!=tag.Id)
         {
-            e.Effects=DragDropEffects.Move;_=MoveVirtualFolderAsync(source,tag.Id);return true;
+            var copy=e.KeyStates.HasFlag(DragDropKeyStates.ControlKey);
+            e.Effects=copy?DragDropEffects.Copy:DragDropEffects.Move;_=MoveVirtualFolderAsync(source,tag.Id,copy);return true;
         }
         if(tag.Id.Length==0)return true;
         var ids=ParseVirtualImageIds(e.Data.GetData(VirtualImageDragFormat));
@@ -277,14 +287,28 @@ public partial class MainWindow
         var request=JsonSerializer.Deserialize<VirtualExportRecipe>(payload)??throw new InvalidDataException("Invalid virtual export recipe.");
         var package=new SchedulerTaskPackage(key);
         var repo=new VirtualFolderRepository(_database);
-        var stage=Path.Combine(Path.GetDirectoryName(request.Target)!,".pcasa-virtual-"+key.Split(':')[^1]+".tmp");
+        var stageName="PCasa-FolderCopy-"+key.Split(':')[^1];
+        var stage=Path.Combine(Path.GetDirectoryName(request.Target)!,stageName+".pending");
+        string Marker(string path)=>Path.Combine(path,stageName+".receipt");
+        bool Owns(string path)=>Directory.Exists(path)&&File.Exists(Marker(path))&&File.ReadAllText(Marker(path))==key;
         var folders=request.Plan.Folders.ToDictionary(f=>f.Id);
         string Relative(string id)=>id==request.Root?"":Path.Combine(Relative(folders[id].ParentId!),folders[id].Name);
         package.AddStep(token=>
         {
             token.ThrowIfCancellationRequested();
+            FolderTreeCopyService.RejectLinkedAncestors(Path.GetDirectoryName(request.Target)!);
             if(Directory.Exists(request.Target)||File.Exists(request.Target))throw new IOException("Destination already exists: "+request.Target);
-            Directory.CreateDirectory(stage);
+            if(Directory.Exists(stage))
+            {
+                FolderTreeCopyService.RejectLinkedAncestors(stage);
+                if(!Owns(stage))throw new IOException("Unowned export stage: "+stage);
+            }
+            else
+            {
+                Directory.CreateDirectory(stage);
+                using var marker=new FileStream(Marker(stage),FileMode.CreateNew,FileAccess.Write,FileShare.None);
+                using var writer=new StreamWriter(marker);writer.Write(key);
+            }
             foreach(var folder in request.Plan.Folders)Directory.CreateDirectory(Path.Combine(stage,Relative(folder.Id)));
             return Task.CompletedTask;
         });
@@ -296,6 +320,8 @@ public partial class MainWindow
                 token.ThrowIfCancellationRequested();
                 var source=repo.ImagePath(entry.ImageId);
                 var dest=Path.Combine(stage,entry.RelativeDirectory,entry.FileName);
+                if(!Owns(stage))throw new IOException("Unowned export stage: "+stage);
+                FolderTreeCopyService.RejectLinkedAncestors(Path.GetDirectoryName(dest)!);
                 using var pair=SourceFileLocks.EnterPair(source,dest,token);
                 if(File.Exists(dest))
                 {
@@ -317,11 +343,17 @@ public partial class MainWindow
         {
             token.ThrowIfCancellationRequested();
             // The final directory appears only after every file was verified.
+            if(!Directory.Exists(stage)&&Owns(request.Target))return Task.CompletedTask;
+            if(!Owns(stage))throw new IOException("Unowned export stage: "+stage);
+            FolderTreeCopyService.RejectLinkedAncestors(stage);
             Directory.Move(stage,request.Target);
             return Task.CompletedTask;
         });
         package.AddStep(async token=>
         {
+            token.ThrowIfCancellationRequested();
+            if(!Owns(request.Target))throw new IOException("Unowned export destination: "+request.Target);
+            FolderTreeCopyService.RejectLinkedAncestors(request.Target);
             var covering=FolderExclusionRules.FindOwner(request.Target,_folderRepository.GetAll());
             if(covering is null&&!IsRemovableFolderTarget(request.Target))
                 new FolderManagerSelectionService(_database).EnsureMonitoredFolder(request.Target,token);
@@ -329,18 +361,21 @@ public partial class MainWindow
             if(owner is not null)
             {
                 foreach(var folder in request.Plan.Folders)
-                    _folderRepository.RegisterCreatedDirectory(owner.Id,Path.Combine(request.Target,Relative(folder.Id)));
+                {
+                    var directory=Path.Combine(request.Target,Relative(folder.Id));
+                    if(!string.Equals(FolderExclusionRules.Normalize(owner.LocalPath),FolderExclusionRules.Normalize(directory),StringComparison.OrdinalIgnoreCase))
+                        _folderRepository.RegisterCreatedDirectory(owner.Id,directory);
+                }
                 using var scan=new CompleteFolderScanStep(this,request.Target,null,expectedMonitoredFolderId:owner.Id,
                     acknowledgeTargetedPending:string.Equals(FolderExclusionRules.Normalize(owner.LocalPath),FolderExclusionRules.Normalize(request.Target),StringComparison.OrdinalIgnoreCase),durableScanKey:key);
                 await scan.ExecuteAsync(token);
                 if(scan.Result is {Failed:>0})throw new IOException("Virtual folder catalog reconciliation failed.");
             }
-            if(request.Convert)
+            if(request.Convert&&repo.ReadFolders().Any(f=>f.Id==request.Root))
             {
-                var current=repo.ReadPlan(request.Root);
-                if(current.Folders.SequenceEqual(request.Plan.Folders)&&current.Entries.SequenceEqual(request.Plan.Entries))
-                    repo.Delete(request.Root);
+                if(!repo.DeleteIfUnchanged(request.Root,request.Plan))throw new IOException("Virtual folder changed during copying; the virtual folder was retained.");
             }
+            if(Owns(request.Target))File.Delete(Marker(request.Target));
             if(!Dispatcher.HasShutdownStarted)
                 _=Dispatcher.BeginInvoke(new Action(async ()=>
                 {
@@ -356,11 +391,11 @@ public partial class MainWindow
         return package;
     }
 
-    private async Task MoveVirtualFolderAsync(string source,string parent)
+    private async Task MoveVirtualFolderAsync(string source,string parent,bool copy)
     {
         try
         {
-            await Task.Run(()=>new VirtualFolderRepository(_database).Move(source,parent));
+            await Task.Run(()=>{var repository=new VirtualFolderRepository(_database);if(copy)repository.Copy(source,parent);else repository.Move(source,parent);});
             _expandedVirtualFolders.Add(parent);
             RebuildVirtualTrees();
             if(_virtualFolderId is not null)await ApplyTagFilterAsync();

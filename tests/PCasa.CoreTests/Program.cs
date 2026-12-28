@@ -32,6 +32,7 @@ try
         throw new Exception("Original tag format capability regression.");
     await FaceFolderPolicyTests.Run(directory);
     IntelFacePipelineTests.Run();
+    VirtualFolderTests.Run(directory);
     PhotoShareSettingsTests.Run(directory);
     await DatabaseBackupSettingsTests.Run(directory);
     if (!BrowseThumbnailProfile.Default.Tiers.SequenceEqual(new[] { 384 }) ||

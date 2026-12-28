@@ -1142,6 +1142,8 @@ public sealed class LocalDatabase
         if(Convert.ToInt32(cmd.ExecuteScalar())!=35)return false;
         cmd.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name IN ('ux_virtual_folders_siblings','ix_virtual_folder_images_image')";
         if(Convert.ToInt32(cmd.ExecuteScalar())!=2)return false;
+        cmd.CommandText = "SELECT (SELECT COUNT(*) FROM pragma_table_info('virtual_folders') WHERE name IN ('id','parent_id','name'))=3 AND (SELECT COUNT(*) FROM pragma_table_info('virtual_folder_images') WHERE name IN ('folder_id','image_id'))=2";
+        if(Convert.ToInt32(cmd.ExecuteScalar())==0)return false;
         cmd.CommandText = """
             SELECT COUNT(*)=2 FROM pragma_table_info('pixel_hashes')
              WHERE (name='source_sha256' AND type='BLOB' AND "notnull"=1 AND pk=1)

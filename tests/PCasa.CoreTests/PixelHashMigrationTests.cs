@@ -42,8 +42,8 @@ internal static class PixelHashMigrationTests
         if(originalFaces==0)throw new Exception("Face preservation fixture is empty.");
         // Alpha.252 and upgraded Alpha.253/.254 catalogs could have a
         // matching v37 marker but no pixel_hashes table. Also test a
-        // falsely stamped current v38 catalog with this object missing.
-        foreach(var generation in new[]{37,38})
+        // falsely stamped current v39 catalog with this object missing.
+        foreach(var generation in new[]{37,39})
         {
             using(var connection=db.OpenConnection())
             using(var command=connection.CreateCommand())

@@ -68,6 +68,39 @@ public sealed class VirtualFolderRepository(LocalDatabase database)
         tx.Commit();
     }
 
+    public string Copy(string id,string? parent)
+    {
+        using var gate=database.EnterCatalogWrite(manual:true);
+        using var c=database.OpenConnection();using var tx=c.BeginTransaction();
+        using var cmd=c.CreateCommand();cmd.Transaction=tx;
+        cmd.CommandText=Subtree+" SELECT f.id,f.parent_id,f.name FROM virtual_folders f JOIN tree ON f.id=tree.id";
+        cmd.Parameters.AddWithValue("$root",id);
+        var folders=new List<Folder>();
+        using(var rd=cmd.ExecuteReader())while(rd.Read())folders.Add(new(rd.GetString(0),rd.IsDBNull(1)?null:rd.GetString(1),rd.GetString(2)));
+        if(folders.Count==0)throw new InvalidOperationException("Virtual folder removed.");
+        if(folders.Any(f=>f.Id==parent))throw new InvalidOperationException("A folder cannot contain itself.");
+        var ids=folders.ToDictionary(f=>f.Id,f=>Guid.NewGuid().ToString("N"));
+        var lookup=folders.ToLookup(f=>f.ParentId??"");
+        var root=folders.Single(f=>f.Id==id);
+        var newParent=string.IsNullOrEmpty(parent)?null:parent;
+        cmd.Parameters.Clear();
+        cmd.CommandText="SELECT name FROM virtual_folders WHERE COALESCE(parent_id,'')=COALESCE($parent,'')";
+        cmd.Parameters.AddWithValue("$parent",(object?)newParent??DBNull.Value);
+        var names=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        using(var rd=cmd.ExecuteReader())while(rd.Read())names.Add(rd.GetString(0));
+        var name=root.Name;int n=0;while(names.Contains(name))name=root.Name+" ("+ ++n +")";
+        void Clone(Folder folder,string? parentId,string folderName)
+        {
+            cmd.Parameters.Clear();cmd.CommandText="INSERT INTO virtual_folders(id,parent_id,name) VALUES($id,$parent,$name)";
+            cmd.Parameters.AddWithValue("$id",ids[folder.Id]);cmd.Parameters.AddWithValue("$parent",(object?)parentId??DBNull.Value);
+            cmd.Parameters.AddWithValue("$name",folderName);cmd.ExecuteNonQuery();
+            cmd.Parameters.Clear();cmd.CommandText="INSERT INTO virtual_folder_images(folder_id,image_id) SELECT $id,image_id FROM virtual_folder_images WHERE folder_id=$old";
+            cmd.Parameters.AddWithValue("$id",ids[folder.Id]);cmd.Parameters.AddWithValue("$old",folder.Id);cmd.ExecuteNonQuery();
+            foreach(var child in lookup[folder.Id])Clone(child,ids[folder.Id],child.Name);
+        }
+        Clone(root,newParent,name);tx.Commit();return ids[id];
+    }
+
     public void Delete(string id) { if(id.Length!=0)Write("DELETE FROM virtual_folders WHERE id=$id",("$id",id)); }
 
     public HashSet<long> ReadIds(string root)
@@ -105,6 +138,12 @@ public sealed class VirtualFolderRepository(LocalDatabase database)
         if(root.Length==0)throw new ArgumentException("Select a virtual folder.");
         using var c=database.OpenConnection();
         using var tx=c.BeginTransaction();
+        var result=ReadPlanCore(root,c,tx);
+        tx.Commit();return result;
+    }
+
+    private static Plan ReadPlanCore(string root,SqliteConnection c,SqliteTransaction tx)
+    {
         using var cmd=c.CreateCommand();cmd.Transaction=tx;
         cmd.CommandText=Subtree+" SELECT f.id,f.parent_id,f.name FROM virtual_folders f JOIN tree ON f.id=tree.id ORDER BY f.id";
         cmd.Parameters.AddWithValue("$root",root);
@@ -127,7 +166,18 @@ public sealed class VirtualFolderRepository(LocalDatabase database)
                 while(!names.Add(candidate))candidate=Path.GetFileNameWithoutExtension(name)+" ("+ ++number +")"+Path.GetExtension(name);
                 entries.Add(new(image,Relative(folder),candidate));
             }
-        tx.Commit();return new(folders.ToArray(),entries.ToArray());
+        return new(folders.ToArray(),entries.ToArray());
+    }
+
+    public bool DeleteIfUnchanged(string root,Plan expected)
+    {
+        using var gate=database.EnterCatalogWrite(manual:true);
+        using var c=database.OpenConnection();using var tx=c.BeginTransaction();
+        var current=ReadPlanCore(root,c,tx);
+        if(!current.Folders.SequenceEqual(expected.Folders)||!current.Entries.SequenceEqual(expected.Entries))return false;
+        using var cmd=c.CreateCommand();cmd.Transaction=tx;
+        cmd.CommandText="DELETE FROM virtual_folders WHERE id=$id";
+        cmd.Parameters.AddWithValue("$id",root);cmd.ExecuteNonQuery();tx.Commit();return true;
     }
 
     public string ImagePath(long id)

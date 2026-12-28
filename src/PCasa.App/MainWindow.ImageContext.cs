@@ -203,7 +203,7 @@ public partial class MainWindow
             _ = EnableImageRenameIfAvailableAsync(menu, rename, id);
         }
         AddContextAction(menu, "Duplizieren", () => DuplicateImage(id));
-        if (!IsDuplicateAttribute(CurrentAttributeFilter))
+        if (_virtualFolderId is null && !IsDuplicateAttribute(CurrentAttributeFilter))
             AddContextAction(menu, "Löschen", () => _ = DeleteSelectedImagesAsync("GalleryContextMenu"));
         menu.IsOpen = true;
     }

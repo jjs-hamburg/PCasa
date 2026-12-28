@@ -223,19 +223,14 @@ public sealed class FavoriteRepository(LocalDatabase database)
         var temp=Path.Combine(targetDirectory,".pcasa-favorite-"+Guid.NewGuid().ToString("N")+".tmp");
         try
         {
-            using(var src=File.Open(file.Path,FileMode.Open,FileAccess.Read,FileShare.Read))
-            using(var dst=File.Open(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None))
-            {
-                var buffer=new byte[128*1024];
-                int n;
-                while((n=src.Read(buffer,0,buffer.Length))>0)
-                {token.ThrowIfCancellationRequested();dst.Write(buffer,0,n);}
-                dst.Flush(true);
-            }
-            File.SetLastWriteTimeUtc(temp,File.GetLastWriteTimeUtc(file.Path));
+            FolderTreeCopyService.CopyVerifiedFile(file.Path,temp,"favorite-copy",token);
             return temp;
         }
-        catch{if(File.Exists(temp))File.Delete(temp);throw;}
+        catch
+        {
+            if(File.Exists(temp)){File.SetAttributes(temp,FileAttributes.Normal);File.Delete(temp);}
+            throw;
+        }
     }
 
     // Only the explicit operation updates physical folders. Never infer ownership
@@ -298,14 +293,13 @@ public sealed class FavoriteRepository(LocalDatabase database)
                 try
                 {
                     var hash=Digest(temp);
-                    if(hash!=Digest(file.Path))throw new IOException("Favorites copy verification failed: "+file.Path);
                     // The atomic no-overwrite move must succeed before the
                     // catalog can claim the copy. A crash before the receipt
                     // leaves an unmanaged collision, never permission to delete.
                     File.Move(temp,dest,false);
                     Write("INSERT INTO favorite_folder_copies(source_folder_id,file_name,sha256) VALUES($id,$name,$hash) ON CONFLICT(source_folder_id,file_name) DO UPDATE SET sha256=excluded.sha256",id,file.Name,hash);
                 }
-                finally{if(File.Exists(temp))File.Delete(temp);}
+                finally{if(File.Exists(temp)){File.SetAttributes(temp,FileAttributes.Normal);File.Delete(temp);}}
             }
             else if(!copies.TryGetValue(file.Name,out var existingHash)||Digest(dest)!=existingHash)
                 throw new IOException("Destination ownership changed during favorites update: "+dest);
@@ -366,7 +360,7 @@ public sealed class FavoriteRepository(LocalDatabase database)
             using var sourceLock=SourceFileLocks.Enter(file.Path,token);
             var temp=CopyToTemporary(file,target,token);
             try{File.Move(temp,Child(target,file.Name),false);}
-            finally{if(File.Exists(temp))File.Delete(temp);}
+            finally{if(File.Exists(temp)){File.SetAttributes(temp,FileAttributes.Normal);File.Delete(temp);}}
         }
         return target;
     }
