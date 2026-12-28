@@ -161,7 +161,7 @@ public partial class MainWindow
                 // too, so removal of the final album clears its root counter.
                 var version=++_virtualCountVersion;
                 var snapshot=await Task.Run(()=>(
-                    General:general?new VirtualFolderRepository(_database).ReadTree().Counts:new Dictionary<string,int>(StringComparer.Ordinal),
+                    General:general?new VirtualFolderRepository(_database).ReadCounts():new Dictionary<string,int>(StringComparer.Ordinal),
                     Favorites:favorites?new FavoriteRepository(_database).ReadVirtualFolderCounts():new Dictionary<long,int>()));
                 if(version!=_virtualCountVersion||_shutdownStarted||!_appearance.VirtualFoldersEnabled)continue;
                 _virtualFolderCounts=snapshot.General;_virtualFavoriteCounts=snapshot.Favorites;

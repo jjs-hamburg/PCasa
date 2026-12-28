@@ -11,7 +11,6 @@ public sealed class VirtualFolderRepository(LocalDatabase database)
     public sealed record PortableImage(string FolderId,string CanonicalPath,string LocalPath,string? Sha256);
     public sealed record PortableAlbum(int Version,Folder[] Folders,PortableImage[] Images);
     public sealed record ImportResult(int Folders,int References,int Pending);
-    public sealed record TreeSnapshot(Folder[] Folders,Dictionary<string,int> Counts);
 
     private const string Subtree = """
         WITH RECURSIVE tree(id) AS (
@@ -129,11 +128,10 @@ public sealed class VirtualFolderRepository(LocalDatabase database)
 
     // One recursive aggregation for the entire tree. A photo occurring in
     // both a parent and a child counts once in the parent's gallery.
-    public TreeSnapshot ReadTree()
+    public Dictionary<string,int> ReadCounts()
     {
-        using var c=database.OpenConnection();using var tx=c.BeginTransaction(deferred:true);
-        using var cmd=c.CreateCommand();cmd.Transaction=tx;
-        var folders=ReadFolders(cmd);
+        using var c=database.OpenConnection();
+        using var cmd=c.CreateCommand();
         cmd.CommandText="""
             WITH RECURSIVE memberships(folder_id,image_id) AS (
                 SELECT folder_id,image_id FROM virtual_folder_images
@@ -146,7 +144,7 @@ public sealed class VirtualFolderRepository(LocalDatabase database)
             """;
         var counts=new Dictionary<string,int>(StringComparer.Ordinal);
         using(var rd=cmd.ExecuteReader())while(rd.Read())counts[rd.GetString(0)]=rd.GetInt32(1);
-        tx.Commit();return new(folders,counts);
+        return counts;
     }
 
     private static Folder[] ReadFolders(SqliteCommand cmd)
@@ -401,7 +399,7 @@ public sealed class VirtualFolderRepository(LocalDatabase database)
 
     // Used by import, explicit retry and catalog restore. Resolve only
     // stored canonical catalog identities, not local drive-letter aliases.
-    public static void ResolvePendingPaths(SqliteConnection c,SqliteTransaction tx)
+    internal static void ResolvePendingPaths(SqliteConnection c,SqliteTransaction tx)
     {
         using var cmd=c.CreateCommand();cmd.Transaction=tx;
         cmd.CommandText="""

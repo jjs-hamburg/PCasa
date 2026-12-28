@@ -54,7 +54,77 @@ internal static class FolderPathDisplayFlow
         }
         VerifyInlineRenameKeyboard(main);
         VerifyCustomFavoriteProjection(main);
+        VerifyVirtualRootPlacement(main);
         Console.WriteLine("PASS: Full path labels are a pure presentation flag; expansion and selection unchanged.");
+    }
+
+    private static void VerifyVirtualRootPlacement(MainWindow main)
+    {
+        const BindingFlags flags=BindingFlags.Instance|BindingFlags.NonPublic;
+        var type=typeof(MainWindow);
+        var appearance=type.GetField("_appearance",flags)!.GetValue(main)!;
+        var enabled=appearance.GetType().GetProperty("VirtualFoldersEnabled")!;
+        var position=appearance.GetType().GetProperty("VirtualFolderPosition")!;
+        var anchor=appearance.GetType().GetProperty("VirtualFolderAnchorPath")!;
+        var placement=appearance.GetType().GetProperty("VirtualFolderAnchorPlacement")!;
+        var settings=new[]{enabled,position,anchor,placement};
+        var prior=settings.Select(p=>p.GetValue(appearance)).ToArray();
+        var hasFolders=type.GetField("_virtualHasFolders",flags)!;
+        var hadFolders=hasFolders.GetValue(main);
+        var place=type.GetMethod("PlaceVirtualRoot",flags)!;
+        var flatIndex=type.GetMethod("FlatVirtualRootIndex",flags)!;
+        var physicalTag=type.Assembly.GetType("PCasa.App.Models.FolderTreeTag",true)!;
+        var basePath=Path.TrimEndingDirectorySeparator(Path.GetTempPath());
+        var firstPath=Path.Combine(basePath,"pcasa-placement-"+Guid.NewGuid().ToString("N"));
+        var secondPath=firstPath+"-second";
+        TreeViewItem Physical(string path)=>new(){Header=path,Tag=Activator.CreateInstance(physicalTag,new object?[]{path,null})};
+        var id=Guid.NewGuid().ToString("N");
+        var folders=new[]{new VirtualFolderRepository.Folder(id,null,"Album")};
+        TreeViewItem[] Rows(ItemsControl root)=>root.Items.OfType<TreeViewItem>().ToArray();
+        bool IsVirtual(TreeViewItem row)=>row.Tag?.GetType().Name=="VirtualFolderTag";
+        void Verify(string mode,string relation,int expectedIndex,bool child=false,bool visible=true,bool missing=false)
+        {
+            enabled.SetValue(appearance,visible);position.SetValue(appearance,mode);
+            anchor.SetValue(appearance,missing?firstPath+"-missing":firstPath);
+            placement.SetValue(appearance,relation);
+            var tree=new TreeView();var first=Physical(firstPath);var second=Physical(secondPath);
+            tree.Items.Add(first);tree.Items.Add(second);
+            place.Invoke(main,new object[]{tree,folders});
+            if(!Rows(tree).Where(row=>!IsVirtual(row)).SequenceEqual(new[]{first,second}))
+                throw new Exception("Virtual root placement changed physical tree order or identity.");
+            var rows=Rows(child?first:tree);
+            if(!visible)
+            {
+                if(rows.Any(IsVirtual)||Rows(first).Any(IsVirtual))
+                    throw new Exception("Virtual folder option did not hide the root.");
+                return;
+            }
+            if(rows.Length<=expectedIndex||!IsVirtual(rows[expectedIndex])||
+               !IsVirtual(Rows(rows[expectedIndex]).Single()))
+                throw new Exception("Virtual root placement lost its hierarchy.");
+            if(folders[0].Id!=id||folders[0].ParentId is not null||Directory.Exists(firstPath))
+                throw new Exception("Moving virtual root edited virtual or physical content.");
+            int flatExpected=mode=="Top"?0:mode=="Bottom"||missing?2:relation=="Before"?0:1;
+            if((int)flatIndex.Invoke(main,new object[]{new List<TreeViewItem>{first,second}})!=flatExpected)
+                throw new Exception("Flat virtual root placement diverged from selected setting.");
+        }
+        try
+        {
+            Verify("Top","After",0);
+            Verify("Bottom","Before",2);
+            Verify("Free","Before",0);
+            Verify("Free","After",1);
+            Verify("Free","Child",0,child:true);
+            Verify("Free","Child",2,missing:true);
+            Verify("Top","After",0,visible:false);
+            Verify("Top","After",0); // Re-enable without losing hierarchy.
+        }
+        finally
+        {
+            for(int i=0;i<settings.Length;i++)settings[i].SetValue(appearance,prior[i]);
+            hasFolders.SetValue(main,hadFolders);
+        }
+        Console.WriteLine("PASS: virtual folder root placement is presentation only, including hidden and flat views.");
     }
 
     private static void VerifyCustomFavoriteProjection(MainWindow main)

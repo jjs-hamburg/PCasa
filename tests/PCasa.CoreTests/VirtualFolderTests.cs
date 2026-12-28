@@ -54,7 +54,7 @@ internal static class VirtualFolderTests
         repo.Remove(album,new[]{image});
         if(repo.ReadDirectIds(album).Count!=0||!repo.ReadIds(album).Contains(image)||!repo.ReadDirectIds(child).Contains(image)||!repo.ReadIds(other).Contains(image)||!repo.ReadIds(copy).Contains(image))
             throw new Exception("Virtual membership removal affected other folders.");
-        var counts=repo.ReadTree().Counts;
+        var counts=repo.ReadCounts();
         if(counts[album]!=1||counts[child]!=1||counts[""]!=1)
             throw new Exception("Virtual folder counts duplicate shared references.");
         var portable=repo.Export(new[]{album,other});
@@ -86,7 +86,7 @@ internal static class VirtualFolderTests
         if(received==image||receivingRepo.PendingCount()!=0||!receivingRepo.ReadIds(target).SetEquals(new[]{received}))
             throw new Exception("Pending references were not mapped to destination image identity.");
         var importedAgain=receivingRepo.Import(portable,target);
-        if(importedAgain.Folders!=0||importedAgain.Pending!=0||receivingRepo.ReadTree().Counts[target]!=1)
+        if(importedAgain.Folders!=0||importedAgain.Pending!=0||receivingRepo.ReadCounts()[target]!=1)
             throw new Exception("Repeat resolved import duplicated membership.");
         // Preserve local edits and unrelated memberships when merging the
         // same archive again. The incoming folder identity does not override
@@ -98,7 +98,7 @@ internal static class VirtualFolderTests
         receivingRepo.Import(portable,target);
         if(receivingRepo.ReadFolders().Single(f=>f.Id==other).Name!="Locally renamed"||
             !receivingRepo.ReadDirectIds(local).SetEquals(new[]{received})||
-            receivingRepo.ReadTree().Counts[target]!=1)
+            receivingRepo.ReadCounts()[target]!=1)
             throw new Exception("Album import overwrote existing definitions or memberships.");
 
         // A path alias may match a currently unique fingerprint while

@@ -232,7 +232,9 @@ static void AssertFixture(LocalDatabase db)
     cmd.CommandText="""
         SELECT COUNT(*) FROM images i JOIN image_tags t ON t.image_id=i.id
         JOIN image_favorites f ON f.image_id=i.id
-        WHERE i.id=1701 AND i.file_name='schema-fixture.jpg' AND t.keywords='SchemaUpgradeFixture';
+        WHERE i.id=1701 AND i.file_name='schema-fixture.jpg' AND t.keywords='SchemaUpgradeFixture'
+        AND (SELECT COUNT(*) FROM virtual_folder_images m WHERE m.image_id=i.id AND
+             m.folder_id IN ('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'))=2;
         """;
     if(Convert.ToInt32(cmd.ExecuteScalar())!=1||
        !new DurablePackageJournal(db).Pending().Any(row=>row.Key=="schema-upgrade:fixture")||
