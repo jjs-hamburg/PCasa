@@ -111,7 +111,7 @@ public sealed class PhotoEditSession
 
     public static BitmapSource Render(BitmapSource original,
         IEnumerable<PhotoEditStep> steps, CancellationToken token = default,
-        int? previewSize = null)
+        int? previewSize = null, ImageGeometry? geometry = null)
     {
         BitmapSource bitmap = original;
         foreach (var step in steps)
@@ -130,6 +130,7 @@ public sealed class PhotoEditSession
             }
             else if (step.Kind == "external")
             {
+                geometry?.External();
                 var path = step.ExternalPath ?? throw new InvalidDataException("External history file missing.");
                 if (previewSize is int size)
                 {
@@ -156,6 +157,7 @@ public sealed class PhotoEditSession
                     1, bitmap.PixelWidth - x);
                 var height = Math.Clamp((int)Math.Round(step.Height * bitmap.PixelHeight),
                     1, bitmap.PixelHeight - y);
+                geometry?.Crop(x,y,width,height);
                 bitmap = new CroppedBitmap(bitmap, new Int32Rect(x, y, width, height));
             }
             else if (step.Kind == "rotate")
@@ -166,6 +168,7 @@ public sealed class PhotoEditSession
                 var fine = step.Degrees - 90 * quarters;
                 if (quarters != 0)
                 {
+                    geometry?.RotateQuarter(quarters);
                     bitmap = new TransformedBitmap(bitmap,
                         new RotateTransform(90 * quarters));
                     bitmap.Freeze();
@@ -179,7 +182,7 @@ public sealed class PhotoEditSession
                     // rendered into the inscribed, border-free rectangle.
                     // Run this also on scheduler MTA workers: no DrawingVisual
                     // or dispatcher-bound RenderTargetBitmap is required.
-                    bitmap = RotateAndAutoCrop(bitmap, fine);
+                    bitmap = RotateAndAutoCrop(bitmap, fine,geometry);
                 }
             }
             else if (step.Kind is "auto-fix" or "auto-contrast" or
@@ -604,7 +607,7 @@ public sealed class PhotoEditSession
     /// thread and the durable scheduler MTA worker. The crop avoids
     /// transparent/black triangles and avoids allocating an expanded canvas.
     /// </summary>
-    private static BitmapSource RotateAndAutoCrop(BitmapSource source, double degrees)
+    private static BitmapSource RotateAndAutoCrop(BitmapSource source, double degrees,ImageGeometry? geometry=null)
     {
         var width = source.PixelWidth;
         var height = source.PixelHeight;
@@ -622,6 +625,7 @@ public sealed class PhotoEditSession
             (int)Math.Floor(ratio * safeHeight) - 2, 1, width);
         var targetHeight = Math.Clamp(
             (int)Math.Floor(safeHeight) - 2, 1, height);
+        geometry?.Straighten(targetWidth,targetHeight,sin,cos);
         var input = new FormatConvertedBitmap(source, PixelFormats.Bgra32, null, 0);
         var inputStride = checked(width * 4);
         var sourcePixels = new byte[checked(inputStride * height)];
