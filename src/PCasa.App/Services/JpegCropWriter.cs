@@ -24,8 +24,9 @@ public static class JpegCropWriter
     /// </summary>
     public static void Save(string originalPath,
         IReadOnlyList<PhotoEditStep> operations, CancellationToken token,
-        Action<string>? beforePublish = null)
-        => SaveCore(originalPath, null, operations, token, beforePublish: beforePublish);
+        Action<string>? beforePublish = null, IReadOnlyList<XmpFaceRegions.Region>? confirmed = null,
+        Action<ImageGeometry,string>? geometryReady = null)
+        => SaveCore(originalPath, null, operations, token, beforePublish: beforePublish,confirmed:confirmed,geometryReady:geometryReady);
 
     // The destination name is picked outside the UI dispatcher and persisted
     // in the same durable edit recipe as the source image and the steps.
@@ -100,8 +101,9 @@ public static class JpegCropWriter
 
     public static void SaveAsCopy(string originalPath, string copyPath,
         IReadOnlyList<PhotoEditStep> operations, CancellationToken token,
-        Action<string>? beforePublish = null, string? existingCopyHash = null)
-        => SaveCore(originalPath, copyPath, operations, token, beforePublish: beforePublish, existingCopyHash: existingCopyHash);
+        Action<string>? beforePublish = null, string? existingCopyHash = null,
+        IReadOnlyList<XmpFaceRegions.Region>? confirmed=null,Action<ImageGeometry,string>? geometryReady=null)
+        => SaveCore(originalPath, copyPath, operations, token, beforePublish: beforePublish, existingCopyHash: existingCopyHash,confirmed:confirmed,geometryReady:geometryReady);
 
     // An external editor has not yet committed its result to the gallery.
     // Apply approved internal adjustments to that EXISTING isolated output,
@@ -188,7 +190,8 @@ public static class JpegCropWriter
 
     private static void SaveCore(string originalPath, string? copyPath,
         IReadOnlyList<PhotoEditStep> operations, CancellationToken token,
-        bool captureUndo = true, Action<string>? beforePublish = null, string? existingCopyHash = null)
+        bool captureUndo = true, Action<string>? beforePublish = null, string? existingCopyHash = null,
+        IReadOnlyList<XmpFaceRegions.Region>? confirmed=null,Action<ImageGeometry,string>? geometryReady=null)
     {
         var extension = Path.GetExtension(originalPath);
         if (!EditableImageFormats.Supports(originalPath))
@@ -233,14 +236,24 @@ public static class JpegCropWriter
                     Path.GetFileName(destination));
             EditableImageFormats.ValidateStillImage(fullPath);
             var pixels = EditableImageFormats.DecodeForEdit(fullPath);
-            var result = PhotoEditSession.Render(pixels, operations, token);
+            var geometry=new ImageGeometry(pixels.PixelWidth,pixels.PixelHeight);
+            var result = PhotoEditSession.Render(pixels, operations, token,geometry:geometry);
             var width = result.PixelWidth;
             var height = result.PixelHeight;
             token.ThrowIfCancellationRequested();
             EditableImageFormats.Encode(result, staged);
             // Preserve EXIF/IPTC/XMP/GPS from the original in BOTH modes.
             // Pixels are already upright; EXIF Orientation must reset to 1.
-            CopyMetadata(fullPath, staged, width, height, token);
+            System.Text.Json.Nodes.JsonObject? regions=null;
+            bool verifyRegions=false;
+            if(XmpFaceRegions.SupportsPath(fullPath)&&!geometry.Unknown)
+            {
+                using var reader=MetadataWriteScope.RentReader();
+                var metadata=reader.Value.Read(fullPath,token);
+                verifyRegions=XmpFaceRegions.Structure(metadata.Json) is not null||confirmed is {Count:>0};
+                if(verifyRegions)regions=XmpFaceRegions.Transform(metadata.Json,geometry,width,height,confirmed);
+            }
+            CopyMetadata(fullPath, staged, width, height, token,verifyRegions?XmpFaceRegions.Command(regions):null);
             // The generic ExifTool -TagsFromFile/-all:all transfer does not
             // always reproduce every camera's date-group and subsecond tag
             // verbatim (and the image encoder may have supplied its own).
@@ -252,6 +265,14 @@ public static class JpegCropWriter
             // Validate before the atomic original replacement. No internal
             // crop, adjustment or duplicate may rewrite camera dates.
             ExifDateMetadata.VerifyUnchanged(fullPath, staged, token);
+            if(verifyRegions)
+            {
+                using var reader=MetadataWriteScope.RentReader();
+                var actual=reader.Value.Read(staged,token);
+                if(!XmpFaceRegions.Equivalent(regions,XmpFaceRegions.Structure(actual.Json)))
+                    throw new InvalidDataException("Transformed XMP regions could not be verified.");
+            }
+            geometryReady?.Invoke(geometry,staged);
             var savedDimensions = EditableImageFormats.Dimensions(staged);
             if (savedDimensions.Width != width || savedDimensions.Height != height)
                 throw new InvalidDataException(
@@ -397,7 +418,7 @@ public static class JpegCropWriter
     }
 
     private static void CopyMetadata(string original, string candidate,
-        int width, int height, CancellationToken token)
+        int width, int height, CancellationToken token,string? regionCommand=null)
     {
         var exifTool = Environment.GetEnvironmentVariable("PCASA_EXIFTOOL_PATH");
         if (string.IsNullOrWhiteSpace(exifTool))
@@ -415,10 +436,11 @@ public static class JpegCropWriter
             "-overwrite_original", "-P", "-q", "-q",
             "-TagsFromFile", original, "-all:all",
             "-Orientation#=1", "-ExifImageWidth=" + width,
-            "-ExifImageHeight=" + height,
-            candidate
+            "-ExifImageHeight=" + height
         })
             start.ArgumentList.Add(value);
+        if(regionCommand is not null)start.ArgumentList.Add(regionCommand);
+        start.ArgumentList.Add(candidate);
         using var child = ExifToolProcessRegistry.Start(start);
         try
         {
@@ -448,3 +470,4 @@ public static class JpegCropWriter
         finally { ExifToolProcessRegistry.Retire(child); }
     }
 }
+
