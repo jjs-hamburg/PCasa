@@ -146,7 +146,7 @@ public partial class MainWindow
 
     private async Task CopyGalleryFilesToClipboardAsync(bool cut)
     {
-        if(_virtualFavoriteFolder is not null)cut=false;
+        if(VirtualCollectionActive)cut=false;
         if(RejectFaceFileOperation(cut ? "ClipboardCut" : "ClipboardCopy"))return;
         var selected = _selectedImageIds.ToArray();
         if (selected.Length == 0) return;
@@ -156,6 +156,7 @@ public partial class MainWindow
             if (paths.Length == 0 || Dispatcher.HasShutdownStarted ||
                 RejectFaceFileOperation(cut ? "ClipboardCutAfterLookup" : "ClipboardCopyAfterLookup")) return;
             var data = new DataObject(DataFormats.FileDrop, paths);
+            data.SetData(VirtualImageDragFormat,string.Join(",",selected));
             data.SetData("Preferred DropEffect",
                 new MemoryStream(BitConverter.GetBytes(cut ? 2 : 1)));
             Clipboard.SetDataObject(data, true);
@@ -173,8 +174,15 @@ public partial class MainWindow
 
     private async Task PasteGalleryFilesAsync()
     {
-        if(_virtualFavoriteFolder is not null)return;
         if(RejectFaceFileOperation("ClipboardPaste"))return;
+        if(_virtualFolderId is {Length:>0} folder)
+        {
+            var ids=ParseVirtualImageIds(Clipboard.GetData(VirtualImageDragFormat));
+            if(ids.Length==0&&Clipboard.ContainsFileDropList())ids=Clipboard.GetFileDropList().Cast<string>().Select(CatalogImageIdAtPath).OfType<long>().ToArray();
+            await AssignVirtualImagesAsync(folder,ids);
+            return;
+        }
+        if(VirtualCollectionActive)return;
         if (!Clipboard.ContainsFileDropList()) return;
         if (SelectedGalleryDirectory() is not string target)
         {
@@ -1071,6 +1079,11 @@ public partial class MainWindow
     private async Task DeleteSelectedImagesCoreAsync(object request,string trigger,long[]? imageIds,
         DuplicateKeepSelection.Deletion[]? duplicatePlan)
     {
+        if(_virtualFolderId is string collection&&!ReviewGalleryReadOnly)
+        {
+            await RemoveVirtualImagesAsync(collection,imageIds??_selectedImageIds.ToArray());
+            return;
+        }
         // Viewer Delete always operates on the displayed photo, not on
         // a potentially stale multi-selection in the hidden gallery.
         if (duplicatePlan is null && IsDuplicateAttribute(CurrentAttributeFilter))

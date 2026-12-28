@@ -106,6 +106,7 @@ public partial class MainWindow : Window
         _scheduler.RegisterDurablePackageType("folder-rename-v1", BuildFolderRenamePackage);
         _scheduler.RegisterDurablePackageType("folder-copy-v1",BuildFolderCopyPackage);
         _scheduler.RegisterDurablePackageType(FavoriteSyncRecipeType,BuildFavoriteSyncPackage);
+        _scheduler.RegisterDurablePackageType(VirtualExportRecipeType,BuildVirtualExportPackage);
         _scheduler.RegisterDurablePackageType("folder-copy-v2",BuildProgressiveFolderCopyPackage);
         _scheduler.RegisterDurablePackageType("folder-move-v1",BuildFolderMovePackage);
         _scheduler.ReconcileCanceledFolderMove=ReconcileCanceledFolderMove;
@@ -532,6 +533,7 @@ public partial class MainWindow : Window
 
 
         AppendCustomVirtualFavorites(FoldersTree,false);
+        FoldersTree.Items.Add(BuildVirtualTree());
         if (startupTreeClock is not null)
             LogStartupStage($"folder-tree-items: {startupTreeClock.ElapsedMilliseconds} ms cumulative");
         // Flat rows have a different visual owner: rebuilding them never
@@ -546,6 +548,8 @@ public partial class MainWindow : Window
 
         var selectedItem = selectedPath is string path
             ? FindVisibleFolderTreeItemByPath(FoldersTree, path) : null;
+        if(_virtualFolderId is string collectionId)
+            selectedItem=FindVirtualFolderNode(FoldersTree,collectionId)??selectedItem;
         if(_virtualFavoriteFolder is long virtualId)
             selectedItem=FindVirtualFavoriteNode(FoldersTree,virtualId)??selectedItem;
         if (selectedItem is null && _activePhotoFolderId is long activeId&&
@@ -1128,7 +1132,7 @@ public partial class MainWindow : Window
         // Active folder is highlighted in the folder tree itself.
         // No duplicate "Galerie / Sortierung" header occupies image space.
 
-        if (_virtualFavoriteFolder is not null || _appearance.FlatFolderView || !updateTreeSelection ||
+        if (VirtualCollectionActive || _appearance.FlatFolderView || !updateTreeSelection ||
             FindVisibleFolderTreeItemByPath(FoldersTree,folder.LocalPath) is not { } treeItem)
         {
             return;

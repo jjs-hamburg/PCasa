@@ -241,12 +241,13 @@ public sealed class FavoriteRepository(LocalDatabase database)
     // Only the explicit operation updates physical folders. Never infer ownership
     // of an existing directory or of files not recorded in the catalog.
     // The scheduler serializes this service with ordinary catalog file work.
-    public string SynchronizePhysical(long id,CancellationToken token,Action<int,int,string>? progress=null)
+    public string SynchronizePhysical(long id,CancellationToken token,Action<int,int,string>? progress=null,bool convertVirtual=false)
     {
         var definition=ReadFolders().GetValueOrDefault(id)??throw new IOException("Favorites folder removed.");
-        if(definition.Mode!="Physical"||definition.TargetPath is not string target)
+        if(definition.Mode!="Physical"&&!(convertVirtual&&definition.Mode=="Virtual"))
             throw new InvalidOperationException("Not a physical favorites folder.");
         var snapshot=ReadSource(id);
+        var target=definition.TargetPath??TargetPath(snapshot.SourcePath,definition.Suffix,definition.Placement,definition.CustomRoot);
         if(!string.Equals(target,TargetPath(snapshot.SourcePath,definition.Suffix,definition.Placement,definition.CustomRoot),StringComparison.OrdinalIgnoreCase))
             throw new IOException("The source folder was moved; the recorded export is no longer at its configured destination.");
         if(!Directory.Exists(snapshot.SourcePath))throw new IOException("Source folder is unavailable.");
@@ -297,6 +298,7 @@ public sealed class FavoriteRepository(LocalDatabase database)
                 try
                 {
                     var hash=Digest(temp);
+                    if(hash!=Digest(file.Path))throw new IOException("Favorites copy verification failed: "+file.Path);
                     // The atomic no-overwrite move must succeed before the
                     // catalog can claim the copy. A crash before the receipt
                     // leaves an unmanaged collision, never permission to delete.
@@ -334,6 +336,13 @@ public sealed class FavoriteRepository(LocalDatabase database)
             }
             Write("DELETE FROM favorite_folder_copies WHERE source_folder_id=$id AND file_name=$name",id,pair.Key);
             progress?.Invoke(++done,total,dest);
+        }
+        if(convertVirtual)
+        {
+            using var gate=database.EnterCatalogWrite(manual:true);
+            using var c=database.OpenConnection();using var cmd=c.CreateCommand();
+            cmd.CommandText="UPDATE favorite_folders SET mode='Physical',target_path=$target WHERE source_folder_id=$id AND mode='Virtual'";
+            cmd.Parameters.AddWithValue("$id",id);cmd.Parameters.AddWithValue("$target",target);cmd.ExecuteNonQuery();
         }
         return target;
     }

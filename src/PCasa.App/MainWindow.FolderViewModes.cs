@@ -39,6 +39,11 @@ public partial class MainWindow
             RefreshFlatFolderList();
         }
         _appearance.FlatFolderView = flat;
+        if(_virtualFolderId is string collectionId&&FindVirtualFolderNode(flat?FlatFoldersTree:FoldersTree,collectionId) is { } collectionRow)
+        {
+            _syncingFolderSelection=true;
+            try{collectionRow.IsSelected=true;}finally{_syncingFolderSelection=false;}
+        }
         if(_virtualFavoriteFolder is long virtualId&&FindVirtualFavoriteNode(flat?FlatFoldersTree:FoldersTree,virtualId) is { } favoriteRow)
         {
             _syncingFolderSelection=true;
@@ -106,7 +111,9 @@ public partial class MainWindow
         try
         {
             structureChanged=PopulateFlatFolderList(monitored, roots);
-            if (previousId is long id)
+            if(_virtualFolderId is string collectionId&&FindVirtualFolderNode(FlatFoldersTree,collectionId) is { } collectionRow)
+                collectionRow.IsSelected=true;
+            else if (previousId is long id)
             {
                 var selection = FlatFoldersTree.Items.OfType<TreeViewItem>()
                     .FirstOrDefault(item =>
@@ -240,6 +247,7 @@ public partial class MainWindow
                 var name=Path.GetFileName(definition.TargetPath!)!;
                 desired.Add(VirtualRow(definition.SourceId,name,name+" — "+group.Key));
             }
+        desired.Add(existing.FirstOrDefault(row=>row.Tag is VirtualFolderTag {Id:""})??BuildVirtualTree());
         if(existing.SequenceEqual(desired))return false;
         var keep=desired.ToHashSet();
         var present=existing.ToHashSet();

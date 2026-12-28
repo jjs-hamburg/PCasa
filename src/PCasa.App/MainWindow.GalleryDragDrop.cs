@@ -144,13 +144,15 @@ public partial class MainWindow
         if (_viewerOpen || RejectFaceFileOperation("NativeDrag",e.ImageId.ToString()) ||
             !_selectedImageIds.Contains(e.ImageId)) return;
         var selected = _selectedImageIds.ToArray();
-        if(_virtualFavoriteFolder is not null)
+        if(VirtualCollectionActive)
         {
             var paths=PreparedDragFilesOrQueueLookup(selected);
             if(paths is {Length:>0})
             {
                 using var interaction=_scheduler.BeginNativeDragInteraction();
-                DragDrop.DoDragDrop(BrowseSurface,new DataObject(DataFormats.FileDrop,paths),DragDropEffects.Copy);
+                var virtualData=new DataObject(DataFormats.FileDrop,paths);
+                virtualData.SetData(VirtualImageDragFormat,string.Join(",",selected));
+                DragDrop.DoDragDrop(BrowseSurface,virtualData,DragDropEffects.Copy);
             }
             return;
         }
@@ -172,6 +174,7 @@ public partial class MainWindow
                 $"Button={e.DragButton}; Image={e.ImageId}; Files={files.Length}; {FaceFileOperationContext()}");
             var data = new DataObject(DataFormats.FileDrop, files);
             data.SetData(InternalGalleryDragFormat, true);
+            data.SetData(VirtualImageDragFormat,string.Join(",",selected));
             if (e.DragButton == MouseButton.Right)
                 data.SetData(InternalGalleryRightDragFormat, true);
             DragDropEffects effect;
@@ -434,7 +437,7 @@ public partial class MainWindow
 
     private void FolderTreeFiles_DragOver(object sender, DragEventArgs e)
     {
-        if(TryFolderTransferDragOver(sender,e))return;
+        if(TryVirtualDragOver(sender,e)||TryFolderTransferDragOver(sender,e))return;
         if(sender is not TreeView tree){e.Effects=DragDropEffects.None;e.Handled=true;return;}
         if (tree.Template.FindName("PART_ScrollViewer", tree)
             is ScrollViewer scroller)
@@ -454,7 +457,7 @@ public partial class MainWindow
 
     private void FolderTreeFiles_Drop(object sender, DragEventArgs e)
     {
-        if(TryFolderTransferDrop(sender,e))return;
+        if(TryVirtualDrop(sender,e)||TryFolderTransferDrop(sender,e))return;
         if(RejectFaceFileOperation("FolderDrop"))
         {e.Effects=DragDropEffects.None;e.Handled=true;HighlightDropFolder(null);return;}
         // Capture the drop hit-test while the highlighted TreeViewItem is

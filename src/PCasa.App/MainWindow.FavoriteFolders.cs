@@ -20,7 +20,7 @@ public partial class MainWindow
     private readonly HashSet<string> _collapsedVirtualFavoritePaths=new(StringComparer.OrdinalIgnoreCase);
     private long? _virtualFavoriteFolder;
     private const string FavoriteSyncRecipeType="favorite-folder-sync-v1";
-    private sealed record FavoriteSyncRecipe(long SourceId,string Source,string Target);
+    private sealed record FavoriteSyncRecipe(long SourceId,string Source,string Target,bool ConvertVirtual=false);
     private bool _favoriteFolderCommandActive,_favoriteFolderExportActive;
 
     private void FavoriteFolderOptions_Click(object sender,RoutedEventArgs e)
@@ -185,11 +185,11 @@ public partial class MainWindow
         finally{_favoriteFolderCommandActive=false;}
     }
 
-    private async Task AdmitFavoriteFolderSyncAsync(FavoriteRepository.Folder definition)
+    private async Task AdmitFavoriteFolderSyncAsync(FavoriteRepository.Folder definition,bool convertVirtual=false)
     {
         var source=await Task.Run(()=>new FavoriteRepository(_database).ReadSource(definition.SourceId).SourcePath);
-        var target=definition.TargetPath??throw new IOException("Favorites destination missing.");
-        var request=new FavoriteSyncRecipe(definition.SourceId,source,target);
+        var target=definition.TargetPath??(convertVirtual?FavoriteRepository.TargetPath(source,definition.Suffix,definition.Placement,definition.CustomRoot):throw new IOException("Favorites destination missing."));
+        var request=new FavoriteSyncRecipe(definition.SourceId,source,target,convertVirtual);
         // Retry the same accepted operation rather than queue duplicates.
         var existing=await Task.Run(()=>DurablePackageJournal.OpenExisting(_database).Pending()
             .Where(row=>row.Type==FavoriteSyncRecipeType)
@@ -223,10 +223,10 @@ public partial class MainWindow
             token.ThrowIfCancellationRequested();
             var store=new FavoriteRepository(_database);
             var definition=store.ReadFolders().GetValueOrDefault(request.SourceId);
-            if(definition?.TargetPath!=request.Target)throw new IOException("Favorites definition changed.");
+            if(definition is null||(definition.TargetPath??(request.ConvertVirtual?FavoriteRepository.TargetPath(request.Source,definition.Suffix,definition.Placement,definition.CustomRoot):null))!=request.Target)throw new IOException("Favorites definition changed.");
             using var own=OriginalFileMutationReceipts.Begin(request.Target);
             store.SynchronizePhysical(request.SourceId,token,(done,total,path)=>
-                _scheduler.ReportProgress(key,"Favoritenverzeichnis aktualisieren",done,total,path));
+                _scheduler.ReportProgress(key,"Favoritenverzeichnis aktualisieren",done,total,path),request.ConvertVirtual);
             var covering=FolderExclusionRules.FindOwner(request.Target,_folderRepository.GetAll());
             if(covering is null&&!IsRemovableFolderTarget(request.Target))
                 new FolderManagerSelectionService(_database).EnsureMonitoredFolder(request.Target,token);
@@ -256,6 +256,7 @@ public partial class MainWindow
                     try
                     {
                         _favoriteFolders=await Task.Run(()=>new FavoriteRepository(_database).ReadFolders());
+                        if(request.ConvertVirtual&&_virtualFavoriteFolder==request.SourceId)ClearVirtualFavoriteScope();
                         await RefreshFolderMutationProjectionAsync(copiedTarget:request.Target);
                     }
                     catch(Exception ex){PCasaDiagnostics.Write("Favorite.FolderProjection",ex);}
@@ -292,7 +293,10 @@ public partial class MainWindow
         var menu=new ContextMenu();
         var remove=new MenuItem{Header=UiLanguage.T("Favoritenverzeichnis entfernen")};
         remove.Click+=async (_,_)=>await RemoveVirtualFavoriteAsync(id);
-        menu.Items.Add(remove);row.ContextMenu=menu;
+        menu.Items.Add(remove);
+        var convert=new MenuItem{Header=UiLanguage.T("In physischen Ordner umwandeln")};
+        convert.Click+=async (_,_)=>{try{if(_favoriteFolders.TryGetValue(id,out var definition))await AdmitFavoriteFolderSyncAsync(definition,true);}catch(Exception ex){ShowFileActionError(ex);}};
+        menu.Items.Add(convert);row.ContextMenu=menu;
         // A virtual folder is only a leaf in the existing navigation tree.
         // Capture the original press, not a recycled/changed selection.
         Point start=default;bool pressed=false;
@@ -429,6 +433,7 @@ public partial class MainWindow
     private async Task OpenVirtualFavoriteAsync(VirtualFavoriteTag tag)
     {
         if(_peopleWorkspace||_manualFaceReviewImages is not null||_viewerOpen)return;
+        _virtualFolderId=null;
         _virtualFavoriteFolder=tag.SourceId;
         MarkExplicitGalleryNavigation();
         _activePhotoFolderId=tag.SourceId;
@@ -462,7 +467,8 @@ public partial class MainWindow
 
     private bool ClearVirtualFavoriteScope()
     {
-        if(_virtualFavoriteFolder is null)return false;
+        if(!VirtualCollectionActive)return false;
+        _virtualFolderId=null;
         _virtualFavoriteFolder=null;
         return true;
     }

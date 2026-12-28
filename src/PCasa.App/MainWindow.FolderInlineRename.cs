@@ -84,17 +84,17 @@ public partial class MainWindow
 
     private bool TrackFolderRenamePress(object sender, TreeViewItem? item, MouseButtonEventArgs e)
     {
-        if (sender is not TreeView tree || item?.Tag is not FolderTreeTag tag ||
+        if (sender is not TreeView tree || item is null || FolderRenameIdentity(item) is not string identity ||
             FolderRenameLabelAt(tree,item,e.GetPosition(tree)) is null ||
-            !FolderTransferSourceAllowed(tag.FullPath) || FaceFileOperationsBlocked ||
+            (item.Tag is FolderTreeTag tag&&!FolderTransferSourceAllowed(tag.FullPath)) || FaceFileOperationsBlocked ||
             Keyboard.Modifiers != ModifierKeys.None || e.ClickCount != 1)
         { ResetFolderRenameGesture(); return false; }
         var now=Stopwatch.GetTimestamp();
         bool rename=item.IsSelected && _folderRenameClick is { } previous &&
             ReferenceEquals(previous.Tree,tree)&&
-            string.Equals(previous.Path,tag.FullPath,StringComparison.OrdinalIgnoreCase)&&
+            string.Equals(previous.Path,identity,StringComparison.OrdinalIgnoreCase)&&
             IsSlowRenameClick(Stopwatch.GetElapsedTime(previous.Timestamp,now).TotalMilliseconds,e.ClickCount);
-        _folderRenamePress=new(tree,tag.FullPath,e.GetPosition(tree),now,rename);
+        _folderRenamePress=new(tree,identity,e.GetPosition(tree),now,rename);
         return rename;
     }
 
@@ -105,8 +105,8 @@ public partial class MainWindow
         var point=e.GetPosition(press.Tree);
         var item=FindInlineRenameAncestor<TreeViewItem>(press.Tree.InputHitTest(point) as DependencyObject);
         if(!ReferenceEquals(sender,press.Tree)||_folderDragActive||
-           item is not {IsSelected:true,Tag:FolderTreeTag tag}||
-           !string.Equals(tag.FullPath,press.Path,StringComparison.OrdinalIgnoreCase)||
+           item is not {IsSelected:true}||
+           !string.Equals(FolderRenameIdentity(item),press.Path,StringComparison.OrdinalIgnoreCase)||
            FolderRenameLabelAt(press.Tree,item,point) is not { } label||
            Math.Abs(point.X-press.Position.X)>=Math.Max(20,SystemParameters.MinimumHorizontalDragDistance)||
            Math.Abs(point.Y-press.Position.Y)>=Math.Max(20,SystemParameters.MinimumVerticalDragDistance))
@@ -120,13 +120,21 @@ public partial class MainWindow
         else _folderRenameClick=new(press.Tree,press.Path,press.Timestamp);
     }
 
+    private static string? FolderRenameIdentity(TreeViewItem item) => item.Tag switch
+    {
+        FolderTreeTag tag=>tag.FullPath,
+        VirtualFolderTag {Id.Length:>0} tag=>"virtual:"+tag.Id,
+        _=>null
+    };
+
     private void BeginFolderInlineRename(TreeViewItem item, TextBlock label)
     {
-        if (item.Tag is not FolderTreeTag tag || !FolderTransferSourceAllowed(tag.FullPath) ||
+        if (FolderRenameIdentity(item) is not string identity ||
+            (item.Tag is FolderTreeTag tag&&!FolderTransferSourceAllowed(tag.FullPath)) ||
             FaceFileOperationsBlocked || label.Parent is not Grid grid) return;
         EndFolderInlineRename(focusItem:false);
-        var source=Path.TrimEndingDirectorySeparator(tag.FullPath);
-        var name=Path.GetFileName(source);
+        var source=item.Tag is VirtualFolderTag?identity:Path.TrimEndingDirectorySeparator(identity);
+        var name=item.Tag is VirtualFolderTag v?v.Name:Path.GetFileName(source);
         if (string.IsNullOrEmpty(name)) return;
         var editor=new TextBox
         {
@@ -216,6 +224,18 @@ public partial class MainWindow
         var name=session.Editor.Text;
         if (!ValidInlineFolderName(name))
         { FolderInlineRenameError(session,UiLanguage.T("Ungültiger Ordnername.")); return; }
+        if(session.Item.Tag is VirtualFolderTag virtualTag)
+        {
+            session.Validating=true;
+            try
+            {
+                await Task.Run(()=>new PCasa.App.Data.VirtualFolderRepository(_database).Rename(virtualTag.Id,name));
+                EndFolderInlineRename(focusItem:false);RebuildVirtualTrees();
+            }
+            catch(Exception ex){FolderInlineRenameError(session,ex.Message);}
+            finally{session.Validating=false;}
+            return;
+        }
         if (string.Equals(name,Path.GetFileName(session.Source),StringComparison.Ordinal))
         { EndFolderInlineRename(focusItem:true); return; }
         var parent=Path.GetDirectoryName(session.Source);

@@ -439,6 +439,7 @@ public partial class MainWindow
         var copySources=_galleryCopySources.ToDictionary(pair=>pair.Key,pair=>pair.Value);
         var invertSearch=_invertFilterResults;
         var virtualId=manualReview is null&&!_peopleWorkspace?_virtualFavoriteFolder:null;
+        var generalId=manualReview is null&&!_peopleWorkspace?_virtualFolderId:null;
         var favorites=_favoriteIds;
         string? virtualName=null;
         if(virtualId is long vid&&_favoriteFolders.TryGetValue(vid,out var definition))
@@ -483,9 +484,14 @@ public partial class MainWindow
                     .Select(f=>f.Id).ToHashSet();
                 scope=scope.Where(image=>folders.Contains(image.PhotoFolderId)).ToArray();
             }
+            if(generalId is not null)
+            {
+                var members=new VirtualFolderRepository(_database).ReadIds(generalId);
+                scope=scope.Where(image=>members.Contains(image.ImageId)).ToArray();
+            }
             if(virtualId is long vf)
                 scope=scope.Where(image=>image.PhotoFolderId==vf&&favorites.Contains(image.ImageId)).ToArray();
-            if(query.Length>0&&withinTree)
+            if(query.Length>0&&withinTree&&generalId is null)
             {
                 if(rootPath is not null)
                 {
@@ -605,7 +611,7 @@ public partial class MainWindow
         BrowseSurface.SetFaceReviewBounds(reviewBounds);
         BrowseSurface.SetEmptyNavigationFolder(null);
         BrowseSurface.SetVirtualFavoritePresentation(virtualName);
-        BrowseSurface.SetFilteredCounts(virtualId.HasValue||manualReview is not null||_peopleWorkspace||query.Length>0||AttributeFilterActive||DateFilterActive||_gpsAreaFilterIds is not null);
+        BrowseSurface.SetFilteredCounts(generalId is not null||virtualId.HasValue||manualReview is not null||_peopleWorkspace||query.Length>0||AttributeFilterActive||DateFilterActive||_gpsAreaFilterIds is not null);
         EmptyFolderManagerLink.Visibility = _lastCatalogImageCount == 0
             ? Visibility.Visible : Visibility.Collapsed;
         if(preserveFaceAnchor&&!projectionChanged)

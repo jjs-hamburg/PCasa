@@ -100,6 +100,44 @@ public sealed class VirtualFolderRepository(LocalDatabase database)
         tx.Commit();
     }
 
+    public Plan ReadPlan(string root)
+    {
+        if(root.Length==0)throw new ArgumentException("Select a virtual folder.");
+        using var c=database.OpenConnection();
+        using var tx=c.BeginTransaction();
+        using var cmd=c.CreateCommand();cmd.Transaction=tx;
+        cmd.CommandText=Subtree+" SELECT f.id,f.parent_id,f.name FROM virtual_folders f JOIN tree ON f.id=tree.id ORDER BY f.id";
+        cmd.Parameters.AddWithValue("$root",root);
+        var folders=new List<Folder>();
+        using(var rd=cmd.ExecuteReader())
+            while(rd.Read())folders.Add(new(rd.GetString(0),rd.IsDBNull(1)?null:rd.GetString(1),rd.GetString(2)));
+        if(folders.Count==0)throw new InvalidOperationException("Virtual folder removed.");
+        var map=folders.ToDictionary(f=>f.Id);
+        string Relative(string id)=>id==root?"":Path.Combine(Relative(map[id].ParentId!),map[id].Name);
+        cmd.CommandText=Subtree+" SELECT m.folder_id,i.id,i.file_name FROM virtual_folder_images m JOIN tree ON tree.id=m.folder_id JOIN images i ON i.id=m.image_id ORDER BY m.folder_id,i.id";
+        var entries=new List<Entry>();
+        var used=folders.GroupBy(f=>f.ParentId??"").ToDictionary(g=>g.Key,g=>g.Select(f=>f.Name).ToHashSet(StringComparer.OrdinalIgnoreCase));
+        using(var rd=cmd.ExecuteReader())
+            while(rd.Read())
+            {
+                var folder=rd.GetString(0);var image=rd.GetInt64(1);var name=rd.GetString(2);
+                if(!ValidName(name))throw new IOException("Invalid catalog file name: "+name);
+                if(!used.TryGetValue(folder,out var names))used[folder]=names=new(StringComparer.OrdinalIgnoreCase);
+                var candidate=name;int number=0;
+                while(!names.Add(candidate))candidate=Path.GetFileNameWithoutExtension(name)+" ("+ ++number +")"+Path.GetExtension(name);
+                entries.Add(new(image,Relative(folder),candidate));
+            }
+        tx.Commit();return new(folders.ToArray(),entries.ToArray());
+    }
+
+    public string ImagePath(long id)
+    {
+        using var c=database.OpenConnection();using var cmd=c.CreateCommand();
+        cmd.CommandText="SELECT local_path FROM images WHERE id=$id";
+        cmd.Parameters.AddWithValue("$id",id);
+        return (string?)cmd.ExecuteScalar()??throw new IOException("Catalog image removed: "+id);
+    }
+
     private void Write(string sql,params (string Name,object Value)[] parameters)
     {
         using var gate=database.EnterCatalogWrite(manual:true);

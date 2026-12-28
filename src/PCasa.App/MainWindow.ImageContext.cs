@@ -60,6 +60,7 @@ public partial class MainWindow
         var thumbnailIds = SelectThumbnailIds(id, _selectedImageIds,
             _displayedBrowseIndex);
         var selectedSet = thumbnailIds.ToHashSet();
+        AddVirtualAssignmentMenu(menu,thumbnailIds);
         if(thumbnailIds.Length>0)
             AddPhotoShareMenu(menu,thumbnailIds);
         if (FaceRecognitionEnabled&&thumbnailIds.Length>0)

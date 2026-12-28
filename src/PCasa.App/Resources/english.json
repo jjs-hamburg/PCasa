@@ -1690,5 +1690,16 @@
   "Die PCasa-Einstellungen wurden wiederhergestellt.": "PCasa settings have been restored.",
   "Diashow": "Slideshow",
   "GPS / GPX": "GPS / GPX",
-  "Pixel-Hashes": "Pixel hashes"
+  "Pixel-Hashes": "Pixel hashes",
+  "Neuer virtueller Ordner": "New virtual folder",
+  "Virtuellen Ordner entfernen": "Remove virtual folder",
+  "Virtuelle Ordner": "Virtual folders",
+  "Virtuellen Ordner einschließlich seiner Unterordner entfernen? Originaldateien bleiben erhalten.": "Remove the virtual folder and its subfolders? Original files will be retained.",
+  "Zu virtuellem Ordner hinzufügen": "Add to virtual folder",
+  "Hier hinzufügen": "Add here",
+  "Aus virtuellem Ordner entfernen": "Remove from virtual folder",
+  "In physischen Ordner umwandeln": "Convert to physical folder",
+  "Virtuellen Ordner kopieren": "Copy virtual folder",
+  "Zielordner auswählen": "Select destination folder",
+  "Neuer Ordner": "New folder"
 }

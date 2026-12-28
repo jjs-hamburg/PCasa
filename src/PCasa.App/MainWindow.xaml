@@ -16,6 +16,15 @@
         Closed="BackgroundScan_WindowClosed"
         PreviewKeyDown="PhotoViewerWindow_PreviewKeyDown">
     <Window.Resources>
+        <DataTemplate x:Key="VirtualFolderHeaderTemplate">
+            <Grid Height="20">
+                <Grid.ColumnDefinitions><ColumnDefinition Width="19"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                <Path Width="16" Height="13" VerticalAlignment="Center" Fill="#649EB9" Stroke="#37667F" StrokeThickness="0.7" Stretch="Fill"
+                      Data="M 0.5,3.5 L 5,3.5 L 6.3,1.5 L 10.2,1.5 L 11.5,3.5 L 14.5,3.5 L 14.5,12.5 L 0.5,12.5 Z"/>
+                <TextBlock Name="FolderNameText" Grid.Column="1" Text="{Binding}" FontSize="12.5" VerticalAlignment="Center"
+                           TextTrimming="CharacterEllipsis" Foreground="{DynamicResource PcasaTextBrush}"/>
+            </Grid>
+        </DataTemplate>
         <DataTemplate x:Key="VirtualFavoriteHeaderTemplate">
             <Grid Height="20">
                 <Grid.ColumnDefinitions><ColumnDefinition Width="19"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>

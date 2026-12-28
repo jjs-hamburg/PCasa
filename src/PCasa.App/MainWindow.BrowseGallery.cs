@@ -1869,6 +1869,11 @@ public partial class MainWindow
         RoutedPropertyChangedEventArgs<object> e)
     {
         if (_syncingFolderSelection||_rebuildingFolderTree||e.NewValue is not TreeViewItem item)return;
+        if(item.Tag is VirtualFolderTag collection)
+        {
+            await OpenVirtualFolderAsync(collection);
+            return;
+        }
         if(item.Tag is VirtualFavoriteTag favorite)
         {
             await OpenVirtualFavoriteAsync(favorite);

@@ -1048,6 +1048,19 @@ public sealed class DatabaseMaintenance
             var imageColumns=Ids(("id",images),("folder_id",roots),("photo_folder_id",folders));
             imageColumns["thumbnail_path"]="pcasa_import_thumb(s.thumbnail_path)";
             Import("images",imageColumns);
+            // Stable virtual folder IDs survive cross-computer restores.
+            // Retain destination definitions, importing only new identities.
+            Run("""
+                INSERT INTO main.virtual_folders(id,parent_id,name)
+                SELECT s.id,s.parent_id,
+                  CASE WHEN EXISTS(SELECT 1 FROM main.virtual_folders t
+                      WHERE COALESCE(t.parent_id,'')=COALESCE(s.parent_id,'')
+                      AND t.name=s.name COLLATE NOCASE)
+                  THEN s.name||' ('||s.id||')' ELSE s.name END
+                FROM donor.virtual_folders s
+                WHERE NOT EXISTS(SELECT 1 FROM main.virtual_folders t WHERE t.id=s.id);
+                """);
+            Run($"INSERT OR IGNORE INTO main.virtual_folder_images(folder_id,image_id) SELECT folder_id,image_id+{images} FROM donor.virtual_folder_images;");
             Run(derivationTrigger);
             Run("""
                 INSERT OR IGNORE INTO main.pixel_hashes(source_sha256,pixel_sha256)
