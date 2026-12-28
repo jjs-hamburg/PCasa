@@ -204,6 +204,27 @@ internal static class CropFlow
                 "-GPSLongitudeRef=E", "-Keywords=PCasaCropSmoke", path);
             var original = File.ReadAllBytes(path);
 
+            // Real encoded output, not merely a coordinate-unit test: native
+            // ExifTool must confirm the new dimensions and clipped region.
+            var faceSource=Path.Combine(root,"face-geometry.jpg");
+            File.Copy(path,faceSource);
+            using(var faceReader=new ImageExifReader())
+            {
+                var originalRegions=new[]{new XmpFaceRegions.Region("Partial",.1,.2,.3,.2),
+                    new XmpFaceRegions.Region("Outside",.8,.8,.1,.1)};
+                var structure=XmpFaceRegions.Apply(faceReader.Read(faceSource).Json,[],originalRegions);
+                RunExif(exif,"-overwrite_original",XmpFaceRegions.Command(structure),faceSource);
+                var sourceBytes=File.ReadAllBytes(faceSource);
+                var copied=JpegCropWriter.GetAvailableCopyPath(faceSource);
+                Task.Run(()=>JpegCropWriter.SaveAsCopy(faceSource,copied,
+                    [new PhotoEditStep("crop",.2,.1,.5,.5)],CancellationToken.None)).GetAwaiter().GetResult();
+                var actual=XmpFaceRegions.Read(faceReader.Read(copied).Json);
+                if(!sourceBytes.SequenceEqual(File.ReadAllBytes(faceSource))||actual.Length!=1||
+                    !XmpFaceRegions.Same(actual[0],new("Partial",0,.2,.4,.4)))
+                    throw new Exception("Native crop did not preserve the source and verify the clipped XMP region.");
+            }
+            Console.WriteLine("PASS: native full-resolution crop writes exact clipped portable face geometry.");
+
             // Restoring older pixels must not restore older descriptive metadata.
             foreach (var extension in new[] { ".jpg", ".png" })
             {
@@ -399,7 +420,7 @@ internal static class CropFlow
                 EditableImageFormats.Encode(rendered, untreatedStage);
                 copyMetadataMethod.Invoke(null,
                     [scanner, untreatedStage, rendered.PixelWidth,
-                        rendered.PixelHeight, CancellationToken.None]);
+                        rendered.PixelHeight, CancellationToken.None, null]);
             }).GetAwaiter().GetResult();
             ExifDateMetadata.Preserve(scanner, untreatedStage);
             ExifDateMetadata.VerifyUnchanged(scanner, untreatedStage);
@@ -953,3 +974,4 @@ internal static class CropFlow
     private static void RunExif(string exe, params string[] args)
         => _ = ReadExif(exe, args);
 }
+
