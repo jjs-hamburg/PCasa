@@ -11,7 +11,25 @@ internal static class VirtualFolderTests
         File.WriteAllText(path,"original-photo");
         var db=new LocalDatabase(Path.Combine(root,"catalog.db"));
         db.Initialize();
+        // Fresh and repaired catalogs must initialize the shared scheduler
+        // sequence without relying on the first job or monitored root.
+        long AcceptanceSequence()
+        {
+            using var c=db.OpenConnection();using var cmd=c.CreateCommand();
+            cmd.CommandText="SELECT last_value FROM scheduler_acceptance_sequence WHERE id=1";
+            return Convert.ToInt64(cmd.ExecuteScalar()??throw new Exception("Missing scheduler sequence."));
+        }
+        var initial=AcceptanceSequence();
         var folders=new FolderRepository(db);folders.Add(photos);
+        var accepted=AcceptanceSequence();
+        if(accepted<=initial)throw new Exception("Folder admission did not advance scheduler sequence.");
+        using(var c=db.OpenConnection())using(var cmd=c.CreateCommand())
+        {
+            cmd.CommandText="DROP INDEX ix_virtual_folder_images_image";
+            cmd.ExecuteNonQuery();
+        }
+        db.Initialize();
+        if(AcceptanceSequence()!=accepted)throw new Exception("Schema repair reset scheduler sequence.");
         var owner=folders.GetAll().Single();
         var catalog=new ImageCatalogRepository(db);
         var scanner=new FolderScanner(catalog,new TestImportMedia(root),folders,

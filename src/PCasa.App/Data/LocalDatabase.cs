@@ -137,11 +137,9 @@ public sealed class LocalDatabase
     // One persistent acceptance sequence for all user jobs, including
     // monitored-root admission. Values above the legacy sequence range
     // ensure new LIFO requests precede all previously accepted defaults.
-    internal static long NextSchedulerAcceptanceSequence(
-        SqliteConnection connection, SqliteTransaction transaction)
+    private static void EnsureSchedulerAcceptanceSequence(SqliteConnection connection)
     {
         using var command = connection.CreateCommand();
-        command.Transaction = transaction;
         command.CommandText = """
             CREATE TABLE IF NOT EXISTS scheduler_acceptance_sequence (
                 id INTEGER PRIMARY KEY CHECK(id=1), last_value INTEGER NOT NULL);
@@ -149,11 +147,19 @@ public sealed class LocalDatabase
                 VALUES (1,1000000000000);
             """;
         command.ExecuteNonQuery();
+    }
+
+    internal static long NextSchedulerAcceptanceSequence(
+        SqliteConnection connection, SqliteTransaction transaction)
+    {
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
         command.CommandText = """
             UPDATE scheduler_acceptance_sequence SET last_value=last_value+1
             WHERE id=1 RETURNING last_value;
             """;
-        return Convert.ToInt64(command.ExecuteScalar());
+        return Convert.ToInt64(command.ExecuteScalar()
+            ?? throw new InvalidDataException("Scheduler acceptance sequence is missing."));
     }
 
     public void Initialize()
@@ -171,6 +177,7 @@ public sealed class LocalDatabase
 
         if (HasCurrentSchema(connection)) return;
 
+        EnsureSchedulerAcceptanceSequence(connection);
         using (var command = connection.CreateCommand())
         {
             command.CommandText =
@@ -1136,10 +1143,10 @@ public sealed class LocalDatabase
                 'face_source_failures','face_observations',
                 'face_vector_buckets','face_rejected_assignments','face_external_links',
                 'face_named_reference_progress','face_named_similarity','scan_review_frontier','face_named_dirty_pairs','face_person_portraits','person_contact_data','automatic_file_package_progress','metadata_hash_verification','face_manual_analysis','face_explicit_reset_generation','face_manual_removals',
-                'face_analysis_request','face_request_results','legacy_exif_audit_pending','derivation_assets','media_derivations','image_favorites','favorite_folders','favorite_folder_copies','pixel_hashes','virtual_folders','virtual_folder_images');
+                'face_analysis_request','face_request_results','legacy_exif_audit_pending','derivation_assets','media_derivations','image_favorites','favorite_folders','favorite_folder_copies','pixel_hashes','virtual_folders','virtual_folder_images','scheduler_acceptance_sequence');
             """;
         cmd.Parameters.Clear();
-        if(Convert.ToInt32(cmd.ExecuteScalar())!=35)return false;
+        if(Convert.ToInt32(cmd.ExecuteScalar())!=36)return false;
         cmd.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name IN ('ux_virtual_folders_siblings','ix_virtual_folder_images_image')";
         if(Convert.ToInt32(cmd.ExecuteScalar())!=2)return false;
         cmd.CommandText = "SELECT (SELECT COUNT(*) FROM pragma_table_info('virtual_folders') WHERE name IN ('id','parent_id','name'))=3 AND (SELECT COUNT(*) FROM pragma_table_info('virtual_folder_images') WHERE name IN ('folder_id','image_id'))=2";
@@ -1184,6 +1191,7 @@ public sealed class LocalDatabase
                AND EXISTS(SELECT 1 FROM cache_maintenance WHERE id=1)
                AND EXISTS(SELECT 1 FROM scan_review_cycle WHERE id=1)
                AND EXISTS(SELECT 1 FROM catalog_check_sequence WHERE id=1)
+               AND EXISTS(SELECT 1 FROM scheduler_acceptance_sequence WHERE id=1 AND last_value>=1000000000000)
                AND EXISTS(SELECT 1 FROM catalog_migrations WHERE migration_key='gallery-projection-v3')
                AND EXISTS(SELECT 1 FROM catalog_migrations WHERE migration_key='gallery-tag-identity-v1')
                AND EXISTS(SELECT 1 FROM catalog_migrations WHERE migration_key='alpha64-task-reset')
