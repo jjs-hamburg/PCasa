@@ -103,6 +103,10 @@ public partial class MainWindow
                 StopFolderDragExpansion();
             if (_folderDropHighlightTimer?.IsEnabled != true)
                 HighlightDropFolder(null);
+            if(e.Data.GetDataPresent(VirtualRootDragFormat,false)&&
+               (FolderDragCursorRelativeTo(tree) is not Point position||position.X<0||position.Y<0||
+                position.X>tree.ActualWidth||position.Y>tree.ActualHeight))
+                ClearVirtualRootInsertion();
         }
     }
 

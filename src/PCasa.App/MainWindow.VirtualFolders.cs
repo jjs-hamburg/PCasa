@@ -6,6 +6,8 @@ using PCasa.App.Services;
 using PCasa.App.Models;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Documents;
+using System.Windows.Media;
 using PCasa.App.Data;
 
 namespace PCasa.App;
@@ -71,7 +73,10 @@ public partial class MainWindow
                     pressed=false;e.Handled=true;
                     ResetFolderRenameGesture();
                     if(id.Length==0)
-                        DragDrop.DoDragDrop(row,new DataObject(VirtualRootDragFormat,true),DragDropEffects.Move);
+                    {
+                        try{DragDrop.DoDragDrop(row,new DataObject(VirtualRootDragFormat,true),DragDropEffects.Move);}
+                        finally{ClearVirtualRootInsertion();}
+                    }
                     else
                         DragDrop.DoDragDrop(row,new DataObject(VirtualFolderDragFormat,id),DragDropEffects.Move|DragDropEffects.Copy);
                 };
@@ -113,7 +118,9 @@ public partial class MainWindow
     {
         if(!_appearance.VirtualFoldersEnabled)return;
         var root=BuildVirtualTree(folders);
-        if(_appearance.VirtualFolderPosition=="Top"){tree.Items.Insert(0,root);return;}
+        if(_appearance.VirtualFolderPosition=="Top"||(_appearance.VirtualFolderPosition=="Free"&&
+            string.IsNullOrEmpty(_appearance.VirtualFolderAnchorPath)&&_appearance.VirtualFolderAnchorPlacement=="Before"))
+        {tree.Items.Insert(0,root);return;}
         if(_appearance.VirtualFolderPosition=="Free"&&!string.IsNullOrEmpty(_appearance.VirtualFolderAnchorPath)&&
             (ReferenceEquals(tree,FlatFoldersTree)||!IsPathKnownOffline(_appearance.VirtualFolderAnchorPath))&&
             FindFolderTreeItemByPath(tree,_appearance.VirtualFolderAnchorPath) is { } anchor)
@@ -134,7 +141,8 @@ public partial class MainWindow
 
     private int FlatVirtualRootIndex(List<TreeViewItem> rows)
     {
-        if(_appearance.VirtualFolderPosition=="Top")return 0;
+        if(_appearance.VirtualFolderPosition=="Top"||(_appearance.VirtualFolderPosition=="Free"&&
+            string.IsNullOrEmpty(_appearance.VirtualFolderAnchorPath)&&_appearance.VirtualFolderAnchorPlacement=="Before"))return 0;
         if(_appearance.VirtualFolderPosition=="Free")
         {
             int anchor=rows.FindIndex(row=>row.Tag is FolderTreeTag tag&&
@@ -339,30 +347,58 @@ public partial class MainWindow
         }
     }
 
-    private string RootDropPlacement(TreeView tree,TreeViewItem row,DragEventArgs e)
+    private VirtualRootInsertionAdorner? _virtualRootInsertion;
+    private AdornerLayer? _virtualRootInsertionLayer;
+
+    private sealed class VirtualRootInsertionAdorner(FrameworkElement target,bool before):Adorner(target)
     {
-        if(row.Template?.FindName("PART_Header",row) is FrameworkElement header&&header.ActualHeight>0)
+        internal bool Before=>before;
+        protected override void OnRender(DrawingContext dc)
         {
-            var y=e.GetPosition(header).Y/header.ActualHeight;
-            if(y<.3)return "Before";
-            if(y>.7)return "After";
+            var y=before?0:AdornedElement.RenderSize.Height;
+            var pen=new Pen(new SolidColorBrush(Color.FromRgb(57,164,218)),2);
+            dc.DrawLine(pen,new Point(0,y),new Point(AdornedElement.RenderSize.Width,y));
         }
-        return ReferenceEquals(tree,FlatFoldersTree)?"After":"Child";
+    }
+
+    private void ClearVirtualRootInsertion()
+    {
+        if(_virtualRootInsertion is not null)_virtualRootInsertionLayer?.Remove(_virtualRootInsertion);
+        _virtualRootInsertion=null;_virtualRootInsertionLayer=null;
+    }
+
+    private void ShowVirtualRootInsertion(FrameworkElement header,bool before)
+    {
+        if(_virtualRootInsertion?.AdornedElement==header&&_virtualRootInsertion.Before==before)return;
+        ClearVirtualRootInsertion();
+        if(AdornerLayer.GetAdornerLayer(header) is not { } layer)return;
+        _virtualRootInsertion=new VirtualRootInsertionAdorner(header,before){IsHitTestVisible=false};
+        _virtualRootInsertionLayer=layer;layer.Add(_virtualRootInsertion);
+    }
+
+    internal static string? VirtualRootGapPlacement(double y,double height,bool expandedWithChildren)
+    {
+        if(height<=0||y<0||y>height)return null;
+        if(y<=height*.25)return "Before";
+        if(y>=height*.75&&!expandedWithChildren)return "After";
+        return null;
     }
 
     private bool TryVirtualRootDrop(TreeView tree,TreeViewItem? hit,DragEventArgs e,bool drop)
     {
         if(!e.Data.GetDataPresent(VirtualRootDragFormat,false))return false;
         e.Handled=true;e.Effects=DragDropEffects.None;
-        if(FaceFileOperationsBlocked||!_appearance.VirtualFoldersEnabled||
-            _appearance.VirtualFolderPosition!="Free"||hit?.Tag is not FolderTreeTag physical)
-        {HighlightDropFolder(null);return true;}
-        e.Effects=DragDropEffects.Move;
-        if(!drop){HighlightDropFolder(hit);return true;}
         HighlightDropFolder(null);
+        if(FaceFileOperationsBlocked||!_appearance.VirtualFoldersEnabled||
+            _appearance.VirtualFolderPosition!="Free"||hit?.Tag is not FolderTreeTag physical||
+            hit.Template?.FindName("PART_Header",hit) is not FrameworkElement header||
+            VirtualRootGapPlacement(e.GetPosition(header).Y,header.ActualHeight,hit.IsExpanded&&hit.HasItems) is not { } placement)
+        {ClearVirtualRootInsertion();return true;}
+        e.Effects=DragDropEffects.Move;
+        if(!drop){ShowVirtualRootInsertion(header,placement=="Before");return true;}
+        ClearVirtualRootInsertion();
         _appearance.VirtualFolderAnchorPath=physical.FullPath;
-        _appearance.VirtualFolderAnchorPlacement=RootDropPlacement(tree,hit,e);
-        if(_appearance.VirtualFolderAnchorPlacement=="Child")hit.IsExpanded=true;
+        _appearance.VirtualFolderAnchorPlacement=placement;
         SaveAppearance();
         RebuildVirtualTrees();
         return true;
@@ -655,3 +691,4 @@ public partial class MainWindow
         catch(Exception ex){ShowFileActionError(ex);}
     }
 }
+

@@ -156,6 +156,13 @@ public partial class MainWindow
         bool leftVirtual=!enable&&VirtualCollectionActive;
         _appearance.VirtualFoldersEnabled=enable;
         _appearance.VirtualFolderPosition=selectedPosition;
+        // Returning the root to an endpoint is also a deliberate reset of
+        // its free position; switching back to Free keeps that endpoint.
+        if(selectedPosition is "Top" or "Bottom")
+        {
+            _appearance.VirtualFolderAnchorPath="";
+            _appearance.VirtualFolderAnchorPlacement=selectedPosition=="Top"?"Before":"After";
+        }
         if(leftVirtual)ClearVirtualFavoriteScope();
         _appearance.FavoriteFolderMode=(string)modes.Single(button=>button.IsChecked==true).Tag;
         _appearance.FavoriteFolderPlacement=(string)placements.Single(button=>button.IsChecked==true).Tag;
@@ -640,3 +647,4 @@ public partial class MainWindow
         }
     }
 }
+

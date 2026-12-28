@@ -55,8 +55,36 @@ internal static class FolderPathDisplayFlow
         VerifyInlineRenameKeyboard(main);
         VerifyCustomFavoriteProjection(main);
         VerifyVirtualRootPlacement(main);
+        VerifyVirtualScopeVisibility(main);
         BackupRestoreOptionsFlow.Run();
         Console.WriteLine("PASS: Full path labels are a pure presentation flag; expansion and selection unchanged.");
+    }
+
+    private static void VerifyVirtualScopeVisibility(MainWindow main)
+    {
+        const BindingFlags flags=BindingFlags.Instance|BindingFlags.NonPublic;
+        var type=typeof(MainWindow);
+        var appearance=type.GetField("_appearance",flags)!.GetValue(main)!;
+        var hide=appearance.GetType().GetProperty("HideCollapsedFolders")!;
+        var virtualId=type.GetField("_virtualFolderId",flags)!;
+        var favorite=type.GetField("_virtualFavoriteFolder",flags)!;
+        var hidden=type.GetMethod("GetGalleryHiddenFolderIds",flags)!;
+        var gap=type.GetMethod("VirtualRootGapPlacement",BindingFlags.Static|BindingFlags.NonPublic)!;
+        var prior=hide.GetValue(appearance);var priorVirtual=virtualId.GetValue(main);var priorFavorite=favorite.GetValue(main);
+        try
+        {
+            hide.SetValue(appearance,true);
+            virtualId.SetValue(main,"test");favorite.SetValue(main,null);
+            if(((IReadOnlySet<long>)hidden.Invoke(main,null)!).Count!=0)
+                throw new Exception("Collapsed physical folders hid virtual collection membership.");
+            virtualId.SetValue(main,null);favorite.SetValue(main,1L);
+            if(((IReadOnlySet<long>)hidden.Invoke(main,null)!).Count!=0)
+                throw new Exception("Collapsed physical folders hid virtual favorites.");
+            object? Place(double y,bool expanded=false)=>gap.Invoke(null,new object[]{y,20d,expanded});
+            if(!Equals(Place(2),"Before")||Place(10) is not null||!Equals(Place(19),"After")||Place(19,true) is not null)
+                throw new Exception("Virtual root placement accepted a row body or child target.");
+        }
+        finally {hide.SetValue(appearance,prior);virtualId.SetValue(main,priorVirtual);favorite.SetValue(main,priorFavorite);}
     }
 
     private static void VerifyVirtualRootPlacement(MainWindow main)
@@ -254,3 +282,4 @@ internal static class FolderPathDisplayFlow
         finally{field.SetValue(main,prior);}
     }
 }
+

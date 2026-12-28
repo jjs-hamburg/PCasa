@@ -911,6 +911,13 @@ public partial class MainWindow
                 Child=new TextBlock{Text="i",Foreground=Brushes.White,FontFamily=new FontFamily("Segoe UI"),
                     FontSize=16,FontWeight=FontWeights.SemiBold,HorizontalAlignment=HorizontalAlignment.Center,
                     VerticalAlignment=VerticalAlignment.Center,TextAlignment=TextAlignment.Center}}};
+        // A button remains keyboard accessible, but only its round icon is painted.
+        var iconTemplate=new ControlTemplate(typeof(Button));
+        var presenter=new FrameworkElementFactory(typeof(ContentPresenter));
+        presenter.SetValue(FrameworkElement.HorizontalAlignmentProperty,HorizontalAlignment.Center);
+        presenter.SetValue(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center);
+        iconTemplate.VisualTree=presenter;
+        regexHelp.Template=iconTemplate;
         regexHelp.SetBinding(FrameworkElement.ToolTipProperty,UiLanguage.BindingFor("Reguläre Ausdrücke – Hilfe und Beispiele"));
         Register(regexHelp,"InfoBatchRegexHelp");
         regexHelp.Click+=HelpRegex_Click;
@@ -1369,4 +1376,5 @@ public partial class MainWindow
         RefreshActions();ClearPreview();
     }
 }
+
 
