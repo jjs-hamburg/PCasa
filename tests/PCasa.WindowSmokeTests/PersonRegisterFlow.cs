@@ -71,16 +71,16 @@ internal static class PersonRegisterFlow
             load.GetAwaiter().GetResult();
             if(!Letter("A").IsEnabled||alphabet.Children.OfType<Button>().Any(b=>Equals(b.Content,"?")))
                 throw new Exception("Named register must not expose the old unknown-face queue.");
-            // Alpha.145 separates view filters from workflows. Check both
-            // the removal of the old entries and their new root commands.
+            // Alpha.260 keeps recognition admission and durable open work only.
+            // Old global workflow commands must NOT reappear in the root or filters.
             foreach(var name in new[]{"GalleryAttributeFacesUnknownMenu","GalleryAttributeFacesPendingMenu","GalleryAttributeFacesIgnoredMenu","GalleryAttributeResumeFacesMenu"})
                 if(main.FindName(name) is not null)throw new Exception("Workflow still exposed as gallery filter: "+name);
             if(main.FindName("GalleryAttributeFacesMenu") is not MenuItem {Tag:"Faces"}||
                 main.FindName("FaceRecognitionRootMenu") is not MenuItem faceMenu||
-                !faceMenu.Items.OfType<MenuItem>().Select(item=>item.Tag).OfType<string>().ToHashSet()
-                    .SetEquals(new[]{"Recognize","FacesUnknown","FacesPending","Faces","FacesIgnored"})||
-                main.FindName("FaceOpenRequestsMenu") is not MenuItem requests||!faceMenu.Items.Contains(requests))
-                throw new Exception("Face work menu must expose every workflow and open requests; retain the Faces view filter.");
+                main.FindName("FaceRecognizeMenuItem") is not MenuItem {Tag:"Recognize"} recognize||
+                main.FindName("FaceOpenRequestsMenu") is not MenuItem requests||
+                !faceMenu.Items.OfType<MenuItem>().SequenceEqual(new[]{recognize,requests}))
+                throw new Exception("Face work menu must contain only recognition and open requests; retain the Faces view filter.");
             var allButton=Letter(PCasa.App.Services.UiLanguage.T("Alle"));
             if(!allButton.IsEnabled)throw new Exception("All-person directory missing.");
             allButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
