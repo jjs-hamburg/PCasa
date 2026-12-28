@@ -1,0 +1,112 @@
+using Microsoft.Data.Sqlite;
+
+namespace PCasa.App.Data;
+
+// Virtual membership is independent of paths and never owns physical files.
+public sealed class VirtualFolderRepository(LocalDatabase database)
+{
+    public sealed record Folder(string Id, string? ParentId, string Name);
+    public sealed record Entry(long ImageId, string RelativeDirectory, string FileName);
+    public sealed record Plan(Folder[] Folders, Entry[] Entries);
+
+    private const string Subtree = """
+        WITH RECURSIVE tree(id) AS (
+          SELECT id FROM virtual_folders WHERE id=$root OR ($root='' AND parent_id IS NULL)
+          UNION ALL SELECT f.id FROM virtual_folders f JOIN tree t ON f.parent_id=t.id
+        )
+        """;
+
+    public static bool ValidName(string name) =>
+        !string.IsNullOrWhiteSpace(name) && name==name.Trim() && name!="." && name!=".." &&
+        !name.EndsWith('.') && name.IndexOfAny("<>:\"/\\|?*".ToCharArray())<0 &&
+        !name.Any(char.IsControl) &&
+        !new[]{"CON","PRN","AUX","NUL","COM1","COM2","COM3","COM4","COM5","COM6","COM7","COM8","COM9","LPT1","LPT2","LPT3","LPT4","LPT5","LPT6","LPT7","LPT8","LPT9"}.Contains(name.Split('.')[0],StringComparer.OrdinalIgnoreCase);
+
+    private static void Validate(string name)
+    {
+        if(!ValidName(name)) throw new ArgumentException("Invalid folder name.",nameof(name));
+    }
+
+    public Folder[] ReadFolders()
+    {
+        using var c=database.OpenConnection();
+        using var cmd=c.CreateCommand();
+        cmd.CommandText="SELECT id,parent_id,name FROM virtual_folders ORDER BY name COLLATE NOCASE,id";
+        using var rd=cmd.ExecuteReader();
+        var result=new List<Folder>();
+        while(rd.Read())result.Add(new(rd.GetString(0),rd.IsDBNull(1)?null:rd.GetString(1),rd.GetString(2)));
+        return result.ToArray();
+    }
+
+    public string Create(string? parent,string name)
+    {
+        Validate(name);
+        string id=Guid.NewGuid().ToString("N");
+        Write("INSERT INTO virtual_folders(id,parent_id,name) VALUES($id,$parent,$name)",("$id",id),("$parent",string.IsNullOrEmpty(parent)?DBNull.Value:parent),("$name",name));
+        return id;
+    }
+
+    public void Rename(string id,string name)
+    {
+        Validate(name);
+        Write("UPDATE virtual_folders SET name=$name WHERE id=$id",("$id",id),("$name",name));
+    }
+
+    public void Move(string id,string? parent)
+    {
+        using var gate=database.EnterCatalogWrite(manual:true);
+        using var c=database.OpenConnection();
+        using var tx=c.BeginTransaction();
+        using var cmd=c.CreateCommand();
+        cmd.Transaction=tx;
+        cmd.CommandText=Subtree+" SELECT EXISTS(SELECT 1 FROM tree WHERE id=$parent)";
+        cmd.Parameters.AddWithValue("$root",id);
+        cmd.Parameters.AddWithValue("$parent",string.IsNullOrEmpty(parent)?DBNull.Value:parent);
+        if(Convert.ToInt32(cmd.ExecuteScalar())!=0)throw new InvalidOperationException("A folder cannot contain itself.");
+        cmd.CommandText="UPDATE virtual_folders SET parent_id=$parent WHERE id=$root";
+        cmd.ExecuteNonQuery();
+        tx.Commit();
+    }
+
+    public void Delete(string id) { if(id.Length!=0)Write("DELETE FROM virtual_folders WHERE id=$id",("$id",id)); }
+
+    public HashSet<long> ReadIds(string root)
+    {
+        using var c=database.OpenConnection();
+        using var cmd=c.CreateCommand();
+        cmd.CommandText=Subtree+" SELECT DISTINCT image_id FROM virtual_folder_images JOIN tree ON tree.id=folder_id";
+        cmd.Parameters.AddWithValue("$root",root);
+        using var rd=cmd.ExecuteReader();
+        var result=new HashSet<long>();
+        while(rd.Read())result.Add(rd.GetInt64(0));
+        return result;
+    }
+
+    public void Assign(string folder,IEnumerable<long> ids) => ChangeMembership(folder,ids,false);
+    public void Remove(string folder,IEnumerable<long> ids) => ChangeMembership(folder,ids,true);
+    private void ChangeMembership(string folder,IEnumerable<long> ids,bool remove)
+    {
+        if(!remove && folder.Length==0)throw new ArgumentException("Select a virtual folder.");
+        using var gate=database.EnterCatalogWrite(manual:true);
+        using var c=database.OpenConnection();
+        using var tx=c.BeginTransaction();
+        using var cmd=c.CreateCommand();
+        cmd.Transaction=tx;
+        cmd.CommandText=remove?Subtree+" DELETE FROM virtual_folder_images WHERE folder_id IN (SELECT id FROM tree) AND image_id=$id":
+            "INSERT OR IGNORE INTO virtual_folder_images(folder_id,image_id) SELECT $root,id FROM images WHERE id=$id";
+        cmd.Parameters.AddWithValue("$root",folder);
+        var parameter=cmd.Parameters.Add("$id",SqliteType.Integer);
+        foreach(long id in ids.Distinct()){parameter.Value=id;cmd.ExecuteNonQuery();}
+        tx.Commit();
+    }
+
+    private void Write(string sql,params (string Name,object Value)[] parameters)
+    {
+        using var gate=database.EnterCatalogWrite(manual:true);
+        using var c=database.OpenConnection();
+        using var cmd=c.CreateCommand();
+        cmd.CommandText=sql;
+        foreach(var p in parameters)cmd.Parameters.AddWithValue(p.Name,p.Value);
+        cmd.ExecuteNonQuery();
+    }
+}
