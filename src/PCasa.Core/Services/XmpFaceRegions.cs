@@ -162,6 +162,39 @@ public static class XmpFaceRegions
         return list.Count==0&&info.Count==2?null:info;
     }
 
+    // Geometry belongs to the actual pixel recipe, not to thumbnail sizes or
+    // nominal percentages. Keep all other region fields (including external
+    // owners and non-face regions) intact when their normalized rectangle is
+    // understood. An unknown shape blocks publication rather than corrupting it.
+    public static JsonObject? Transform(string json,ImageGeometry geometry,int width,int height,
+        IReadOnlyList<Region>? confirmed=null)
+    {
+        var obj=Object(json);
+        var info=confirmed is {Count:>0}?Apply(json,[],confirmed):obj[Tag]?.DeepClone().AsObject();
+        if(info is null)return null;
+        CheckDimensions(obj,info);
+        int orientation=Orientation(obj);
+        if(info["RegionList"] is not JsonArray list)throw new InvalidDataException("Unsupported XMP region list.");
+        if(geometry.Unknown)throw new InvalidDataException("Cannot transform XMP regions through unknown external image geometry.");
+        for(int i=list.Count-1;i>=0;i--)
+        {
+            if(list[i] is not JsonObject item||item["Area"] is not JsonObject area||Scalar(area["Unit"])!="normalized"||
+                item["Rotation"] is not null&&Number(item["Rotation"])!=0)
+                throw new InvalidDataException("Unsupported XMP region geometry.");
+            double w=Number(area["W"]),h=Number(area["H"]);
+            var old=new Region("geometry",Number(area["X"])-w/2,Number(area["Y"])-h/2,w,h);
+            if(!Valid(old))throw new InvalidDataException("Invalid XMP region bounds.");
+            var mapped=geometry.Map(Orient(old,orientation));
+            if(mapped is null){list.RemoveAt(i);continue;}
+            area["X"]=Real(mapped.X+mapped.Width/2);area["Y"]=Real(mapped.Y+mapped.Height/2);
+            area["W"]=Real(mapped.Width);area["H"]=Real(mapped.Height);
+        }
+        if(list.Count==0&&info.Count==2)return null;
+        var dims=info["AppliedToDimensions"]!.AsObject();
+        dims["W"]=width.ToString(CultureInfo.InvariantCulture);dims["H"]=height.ToString(CultureInfo.InvariantCulture);
+        return info;
+    }
+
     public static JsonNode? Structure(string json)=>Object(json)[Tag]?.DeepClone();
 
     // ExifTool's structured assignment syntax; its pipe escape is required
