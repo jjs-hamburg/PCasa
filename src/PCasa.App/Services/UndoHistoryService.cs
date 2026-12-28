@@ -2,6 +2,7 @@ using System.Globalization;
 using System.IO;
 using System.Text;
 using System.Text.Json;
+using PCasa.App.Data;
 
 namespace PCasa.App.Services;
 
@@ -54,7 +55,7 @@ public sealed class UndoOptions
 }
 
 public sealed record UndoVersion(Guid Id, string SourcePath, string SnapshotPath,
-    DateTimeOffset SavedAtUtc, long ByteCount, string Sha256);
+    DateTimeOffset SavedAtUtc, long ByteCount, string Sha256, FaceGeometryCatalog.Snapshot? FaceGeometry=null);
 
 // Single central archive. No sidecars and no hidden folders beside originals.
 // A version is a complete pre-save file state, never an individual edit step.
@@ -185,7 +186,7 @@ public sealed class UndoHistoryService
 
     // Must run with SourceFileLocks held by the writer BEFORE any image mutation.
     // Failure is fatal to the edit: never modify an image without a verified backup.
-    public UndoVersion CaptureBeforeSave(string originalPath, CancellationToken token)
+    public UndoVersion CaptureBeforeSave(string originalPath, CancellationToken token,FaceGeometryCatalog.Snapshot? faceGeometry=null)
     {
         if (!IsEditableImage(originalPath))
             throw new NotSupportedException(UiLanguage.T("RAW und andere Nicht-JPEG-Dateien können nicht bearbeitet werden."));
@@ -221,7 +222,7 @@ public sealed class UndoHistoryService
                 if (!string.Equals(Convert.ToHexString(ContentHashService.Hash(verified,token)),
                         hash,StringComparison.OrdinalIgnoreCase))
                     throw new IOException(UiLanguage.T("Die Undo-Sicherung hat eine ungültige Prüfsumme."));
-                var version = new UndoVersion(id,path,data,DateTimeOffset.UtcNow,size,hash);
+                var version = new UndoVersion(id,path,data,DateTimeOffset.UtcNow,size,hash,faceGeometry);
                 File.WriteAllText(meta,JsonSerializer.Serialize(version));
                 Prune(protectedId:id);
                 return version;
@@ -265,7 +266,8 @@ public sealed class UndoHistoryService
     }
 
     public void Restore(string originalPath, Guid versionId, CancellationToken token,
-        Action<string>? beforePublish = null)
+        Action<string>? beforePublish = null,FaceGeometryCatalog.Snapshot? currentGeometry=null,
+        Action<UndoVersion,string>? geometryReady=null)
     {
         var path = Path.GetFullPath(originalPath);
         if (!IsEditableImage(path))
@@ -278,7 +280,7 @@ public sealed class UndoHistoryService
                 if (Convert.ToHexString(ContentHashService.Hash(data,token)) != version.Sha256)
                     throw new InvalidDataException(UiLanguage.T("Die Undo-Sicherung hat eine ungültige Prüfsumme."));
             // Restoration itself becomes undoable.
-            CaptureBeforeSave(path,token);
+            CaptureBeforeSave(path,token,currentGeometry);
             var temp = Path.Combine(Path.GetDirectoryName(path)!,
                 ".pcasa-undo-"+Guid.NewGuid().ToString("N")+Path.GetExtension(path));
             try
@@ -289,6 +291,23 @@ public sealed class UndoHistoryService
                 // write; metadata-free formats need no ExifTool mutation.
                 PreserveCurrentGpsAndTags(path,temp,token);
                 ExifDateMetadata.Preserve(path,temp,token);
+                // Older catalog-only confirmed boxes may not have been embedded
+                // in the archived bytes yet. The exact archived coordinates
+                // can be restored independently of detector state. Do not
+                // resurrect an old person name removed from current keywords.
+                if(version.FaceGeometry is { } geometry&&XmpFaceRegions.SupportsPath(temp))
+                {
+                    using var lease=MetadataWriteScope.RentWriter();
+                    var writer=lease.Value;
+                    var tags=writer.ReadSnapshot(temp,token).Combined.ToHashSet(StringComparer.OrdinalIgnoreCase);
+                    var regions=geometry.Confirmed().Where(r=>tags.Contains(r.Name)).ToArray();
+                    if(regions.Length>0)
+                    {
+                        var pixels=VipsFaceInference.CurrentPixelFingerprint(temp,token);
+                        writer.WriteFaceRegions(temp,[],regions,local=>VipsFaceInference.MatchesPixelFingerprint(local,local,pixels,token),token);
+                    }
+                }
+                geometryReady?.Invoke(version,temp);
                 token.ThrowIfCancellationRequested();
                 beforePublish?.Invoke(temp);
                 token.ThrowIfCancellationRequested();
@@ -363,3 +382,4 @@ public sealed class UndoHistoryService
         finally { ExifToolProcessRegistry.Retire(child); }
     }
 }
+
