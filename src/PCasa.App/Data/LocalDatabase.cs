@@ -250,6 +250,31 @@ public sealed class LocalDatabase
                 );
                 CREATE INDEX IF NOT EXISTS ix_virtual_folder_images_image ON virtual_folder_images(image_id);
 
+                CREATE TABLE IF NOT EXISTS virtual_folder_pending_images (
+                    folder_id TEXT NOT NULL REFERENCES virtual_folders(id) ON DELETE CASCADE,
+                    canonical_path TEXT NOT NULL COLLATE NOCASE,
+                    local_path TEXT NOT NULL,
+                    sha256 BLOB NULL CHECK(sha256 IS NULL OR length(sha256)=32),
+                    PRIMARY KEY(folder_id,canonical_path)
+                );
+                CREATE INDEX IF NOT EXISTS ix_virtual_pending_path ON virtual_folder_pending_images(canonical_path);
+                CREATE TRIGGER IF NOT EXISTS virtual_pending_image_insert
+                    AFTER INSERT ON images
+                    WHEN EXISTS(SELECT 1 FROM virtual_folder_pending_images WHERE canonical_path=NEW.canonical_path)
+                    BEGIN
+                        INSERT OR IGNORE INTO virtual_folder_images(folder_id,image_id)
+                            SELECT folder_id,NEW.id FROM virtual_folder_pending_images WHERE canonical_path=NEW.canonical_path;
+                        DELETE FROM virtual_folder_pending_images WHERE canonical_path=NEW.canonical_path;
+                    END;
+                CREATE TRIGGER IF NOT EXISTS virtual_pending_image_relocate
+                    AFTER UPDATE OF canonical_path ON images
+                    WHEN EXISTS(SELECT 1 FROM virtual_folder_pending_images WHERE canonical_path=NEW.canonical_path)
+                    BEGIN
+                        INSERT OR IGNORE INTO virtual_folder_images(folder_id,image_id)
+                            SELECT folder_id,NEW.id FROM virtual_folder_pending_images WHERE canonical_path=NEW.canonical_path;
+                        DELETE FROM virtual_folder_pending_images WHERE canonical_path=NEW.canonical_path;
+                    END;
+
                 CREATE TABLE IF NOT EXISTS favorite_folders (
                     source_folder_id INTEGER PRIMARY KEY,
                     mode TEXT NOT NULL CHECK(mode IN ('Physical','Virtual')),
@@ -1116,7 +1141,7 @@ public sealed class LocalDatabase
     {
         using var cmd = connection.CreateCommand();
         cmd.CommandText = "PRAGMA schema_version;";
-        return "catalog-schema-ready-v39:" + Convert.ToInt64(cmd.ExecuteScalar());
+        return "catalog-schema-ready-v40:" + Convert.ToInt64(cmd.ExecuteScalar());
     }
 
     private static bool HasCurrentSchema(SqliteConnection connection)
@@ -1143,12 +1168,16 @@ public sealed class LocalDatabase
                 'face_source_failures','face_observations',
                 'face_vector_buckets','face_rejected_assignments','face_external_links',
                 'face_named_reference_progress','face_named_similarity','scan_review_frontier','face_named_dirty_pairs','face_person_portraits','person_contact_data','automatic_file_package_progress','metadata_hash_verification','face_manual_analysis','face_explicit_reset_generation','face_manual_removals',
-                'face_analysis_request','face_request_results','legacy_exif_audit_pending','derivation_assets','media_derivations','image_favorites','favorite_folders','favorite_folder_copies','pixel_hashes','virtual_folders','virtual_folder_images','scheduler_acceptance_sequence');
+                'face_analysis_request','face_request_results','legacy_exif_audit_pending','derivation_assets','media_derivations','image_favorites','favorite_folders','favorite_folder_copies','pixel_hashes','virtual_folders','virtual_folder_images','virtual_folder_pending_images','scheduler_acceptance_sequence');
             """;
         cmd.Parameters.Clear();
-        if(Convert.ToInt32(cmd.ExecuteScalar())!=36)return false;
-        cmd.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name IN ('ux_virtual_folders_siblings','ix_virtual_folder_images_image')";
+        if(Convert.ToInt32(cmd.ExecuteScalar())!=37)return false;
+        cmd.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name IN ('ux_virtual_folders_siblings','ix_virtual_folder_images_image','ix_virtual_pending_path')";
+        if(Convert.ToInt32(cmd.ExecuteScalar())!=3)return false;
+        cmd.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name IN ('virtual_pending_image_insert','virtual_pending_image_relocate')";
         if(Convert.ToInt32(cmd.ExecuteScalar())!=2)return false;
+        cmd.CommandText = "SELECT (SELECT COUNT(*) FROM pragma_table_info('virtual_folder_pending_images') WHERE name IN ('folder_id','canonical_path','local_path','sha256'))=4";
+        if(Convert.ToInt32(cmd.ExecuteScalar())==0)return false;
         cmd.CommandText = "SELECT (SELECT COUNT(*) FROM pragma_table_info('virtual_folders') WHERE name IN ('id','parent_id','name'))=3 AND (SELECT COUNT(*) FROM pragma_table_info('virtual_folder_images') WHERE name IN ('folder_id','image_id'))=2";
         if(Convert.ToInt32(cmd.ExecuteScalar())==0)return false;
         cmd.CommandText = """

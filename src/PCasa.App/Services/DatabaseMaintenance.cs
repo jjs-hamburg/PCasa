@@ -1061,6 +1061,15 @@ public sealed class DatabaseMaintenance
                 WHERE NOT EXISTS(SELECT 1 FROM main.virtual_folders t WHERE t.id=s.id);
                 """);
             Run($"INSERT OR IGNORE INTO main.virtual_folder_images(folder_id,image_id) SELECT folder_id,image_id+{images} FROM donor.virtual_folder_images;");
+            Run("""
+                INSERT OR IGNORE INTO main.virtual_folder_pending_images(folder_id,canonical_path,local_path,sha256)
+                SELECT folder_id,canonical_path,local_path,sha256 FROM donor.virtual_folder_pending_images;
+                INSERT OR IGNORE INTO main.virtual_folder_images(folder_id,image_id)
+                SELECT p.folder_id,i.id FROM main.virtual_folder_pending_images p
+                JOIN main.images i ON i.canonical_path=p.canonical_path;
+                DELETE FROM main.virtual_folder_pending_images
+                WHERE EXISTS(SELECT 1 FROM main.images i WHERE i.canonical_path=virtual_folder_pending_images.canonical_path);
+                """);
             Run(derivationTrigger);
             Run("""
                 INSERT OR IGNORE INTO main.pixel_hashes(source_sha256,pixel_sha256)

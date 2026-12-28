@@ -1294,6 +1294,8 @@ public sealed class FolderScanner
         {
             cancellationToken.ThrowIfCancellationRequested();
             _folderRepository.CompleteInitialScan(folder.Id, generation, scanEpoch);
+            if(updated>0||removed>0||catalogImport)
+                new VirtualFolderRepository(_catalog.Database).ResolvePendingAfterInventory();
         }
 
         // A fully enumerated scan is complete even if a picture was skipped.

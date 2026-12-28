@@ -8,6 +8,10 @@ public sealed class VirtualFolderRepository(LocalDatabase database)
     public sealed record Folder(string Id, string? ParentId, string Name);
     public sealed record Entry(long ImageId, string RelativeDirectory, string FileName);
     public sealed record Plan(Folder[] Folders, Entry[] Entries);
+    public sealed record PortableImage(string FolderId,string CanonicalPath,string LocalPath,string? Sha256);
+    public sealed record PortableAlbum(int Version,Folder[] Folders,PortableImage[] Images);
+    public sealed record ImportResult(int Folders,int References,int Pending);
+    public sealed record TreeSnapshot(Folder[] Folders,Dictionary<string,int> Counts);
 
     private const string Subtree = """
         WITH RECURSIVE tree(id) AS (
@@ -31,11 +35,7 @@ public sealed class VirtualFolderRepository(LocalDatabase database)
     {
         using var c=database.OpenConnection();
         using var cmd=c.CreateCommand();
-        cmd.CommandText="SELECT id,parent_id,name FROM virtual_folders ORDER BY name COLLATE NOCASE,id";
-        using var rd=cmd.ExecuteReader();
-        var result=new List<Folder>();
-        while(rd.Read())result.Add(new(rd.GetString(0),rd.IsDBNull(1)?null:rd.GetString(1),rd.GetString(2)));
-        return result.ToArray();
+        return ReadFolders(cmd);
     }
 
     public string Create(string? parent,string name)
@@ -96,6 +96,8 @@ public sealed class VirtualFolderRepository(LocalDatabase database)
             cmd.Parameters.AddWithValue("$name",folderName);cmd.ExecuteNonQuery();
             cmd.Parameters.Clear();cmd.CommandText="INSERT INTO virtual_folder_images(folder_id,image_id) SELECT $id,image_id FROM virtual_folder_images WHERE folder_id=$old";
             cmd.Parameters.AddWithValue("$id",ids[folder.Id]);cmd.Parameters.AddWithValue("$old",folder.Id);cmd.ExecuteNonQuery();
+            cmd.CommandText="INSERT INTO virtual_folder_pending_images(folder_id,canonical_path,local_path,sha256) SELECT $id,canonical_path,local_path,sha256 FROM virtual_folder_pending_images WHERE folder_id=$old";
+            cmd.ExecuteNonQuery();
             foreach(var child in lookup[folder.Id])Clone(child,ids[folder.Id],child.Name);
         }
         Clone(root,newParent,name);tx.Commit();return ids[id];
@@ -115,17 +117,61 @@ public sealed class VirtualFolderRepository(LocalDatabase database)
         return result;
     }
 
+    public HashSet<long> ReadDirectIds(string folder)
+    {
+        using var c=database.OpenConnection();using var cmd=c.CreateCommand();
+        cmd.CommandText="SELECT image_id FROM virtual_folder_images WHERE folder_id=$id";
+        cmd.Parameters.AddWithValue("$id",folder);
+        using var rd=cmd.ExecuteReader();var ids=new HashSet<long>();
+        while(rd.Read())ids.Add(rd.GetInt64(0));
+        return ids;
+    }
+
+    // One recursive aggregation for the entire tree. A photo occurring in
+    // both a parent and a child counts once in the parent's gallery.
+    public TreeSnapshot ReadTree()
+    {
+        using var c=database.OpenConnection();using var tx=c.BeginTransaction(deferred:true);
+        using var cmd=c.CreateCommand();cmd.Transaction=tx;
+        var folders=ReadFolders(cmd);
+        cmd.CommandText="""
+            WITH RECURSIVE memberships(folder_id,image_id) AS (
+                SELECT folder_id,image_id FROM virtual_folder_images
+                UNION
+                SELECT f.parent_id,m.image_id FROM memberships m
+                JOIN virtual_folders f ON f.id=m.folder_id WHERE f.parent_id IS NOT NULL
+            )
+            SELECT folder_id,COUNT(*) FROM memberships GROUP BY folder_id
+            UNION ALL SELECT '',COUNT(DISTINCT image_id) FROM virtual_folder_images
+            """;
+        var counts=new Dictionary<string,int>(StringComparer.Ordinal);
+        using(var rd=cmd.ExecuteReader())while(rd.Read())counts[rd.GetString(0)]=rd.GetInt32(1);
+        tx.Commit();return new(folders,counts);
+    }
+
+    private static Folder[] ReadFolders(SqliteCommand cmd)
+    {
+        cmd.CommandText="SELECT id,parent_id,name FROM virtual_folders ORDER BY name COLLATE NOCASE,id";
+        using var rd=cmd.ExecuteReader();var result=new List<Folder>();
+        while(rd.Read())result.Add(new(rd.GetString(0),rd.IsDBNull(1)?null:rd.GetString(1),rd.GetString(2)));
+        return result.ToArray();
+    }
+
     public void Assign(string folder,IEnumerable<long> ids) => ChangeMembership(folder,ids,false);
     public void Remove(string folder,IEnumerable<long> ids) => ChangeMembership(folder,ids,true);
     private void ChangeMembership(string folder,IEnumerable<long> ids,bool remove)
     {
-        if(!remove && folder.Length==0)throw new ArgumentException("Select a virtual folder.");
+        if(folder.Length==0)
+        {
+            if(remove)return; // The synthetic root has no direct memberships.
+            throw new ArgumentException("Select a virtual folder.");
+        }
         using var gate=database.EnterCatalogWrite(manual:true);
         using var c=database.OpenConnection();
         using var tx=c.BeginTransaction();
         using var cmd=c.CreateCommand();
         cmd.Transaction=tx;
-        cmd.CommandText=remove?Subtree+" DELETE FROM virtual_folder_images WHERE folder_id IN (SELECT id FROM tree) AND image_id=$id":
+        cmd.CommandText=remove?"DELETE FROM virtual_folder_images WHERE folder_id=$root AND image_id=$id":
             "INSERT OR IGNORE INTO virtual_folder_images(folder_id,image_id) SELECT $root,id FROM images WHERE id=$id";
         cmd.Parameters.AddWithValue("$root",folder);
         var parameter=cmd.Parameters.Add("$id",SqliteType.Integer);
@@ -151,6 +197,8 @@ public sealed class VirtualFolderRepository(LocalDatabase database)
         using(var rd=cmd.ExecuteReader())
             while(rd.Read())folders.Add(new(rd.GetString(0),rd.IsDBNull(1)?null:rd.GetString(1),rd.GetString(2)));
         if(folders.Count==0)throw new InvalidOperationException("Virtual folder removed.");
+        cmd.CommandText=Subtree+" SELECT EXISTS(SELECT 1 FROM virtual_folder_pending_images p JOIN tree ON tree.id=p.folder_id)";
+        if(Convert.ToInt32(cmd.ExecuteScalar())!=0)throw new IOException("Virtual folder contains unresolved image references.");
         var map=folders.ToDictionary(f=>f.Id);
         string Relative(string id)=>id==root?"":Path.Combine(Relative(map[id].ParentId!),map[id].Name);
         cmd.CommandText=Subtree+" SELECT m.folder_id,i.id,i.file_name FROM virtual_folder_images m JOIN tree ON tree.id=m.folder_id JOIN images i ON i.id=m.image_id ORDER BY m.folder_id,i.id";
@@ -186,6 +234,192 @@ public sealed class VirtualFolderRepository(LocalDatabase database)
         cmd.CommandText="SELECT local_path FROM images WHERE id=$id";
         cmd.Parameters.AddWithValue("$id",id);
         return (string?)cmd.ExecuteScalar()??throw new IOException("Catalog image removed: "+id);
+    }
+
+    // Portable archives carry only catalog references and virtual structure,
+    // never source bytes, credentials or per-database numeric image IDs.
+    public PortableAlbum Export(IEnumerable<string> selected)
+    {
+        var roots=selected.ToHashSet(StringComparer.Ordinal);
+        using var c=database.OpenConnection();using var tx=c.BeginTransaction(deferred:true);
+        using var cmd=c.CreateCommand();cmd.Transaction=tx;
+        var all=ReadFolders(cmd);
+        var map=all.ToDictionary(f=>f.Id);
+        if(roots.Any(id=>id.Length!=0&&!map.ContainsKey(id)))throw new InvalidOperationException("Virtual folder removed.");
+        bool Included(Folder f)
+        {
+            if(roots.Contains(""))return true;
+            for(Folder? current=f;current is not null;)
+            {
+                if(roots.Contains(current.Id))return true;
+                current=current.ParentId is string parent?map.GetValueOrDefault(parent):null;
+            }
+            return false;
+        }
+        var included=all.Where(Included).ToArray();
+        var ids=included.Select(f=>f.Id).ToHashSet(StringComparer.Ordinal);
+        var folders=included.Select(f=>f.ParentId is string parent&&!ids.Contains(parent)?f with {ParentId=null}:f).ToArray();
+        cmd.CommandText="""
+            SELECT m.folder_id,i.canonical_path,i.local_path,i.content_sha256
+            FROM virtual_folder_images m JOIN images i ON i.id=m.image_id
+            UNION ALL SELECT folder_id,canonical_path,local_path,sha256 FROM virtual_folder_pending_images
+            ORDER BY 1,2
+            """;
+        var refs=new List<PortableImage>();
+        using(var rd=cmd.ExecuteReader())
+            while(rd.Read())
+                if(ids.Contains(rd.GetString(0)))
+                    refs.Add(new(rd.GetString(0),rd.GetString(1),rd.GetString(2),
+                        rd.IsDBNull(3)?null:Convert.ToHexString((byte[])rd.GetValue(3))));
+        tx.Commit();return new(1,folders,refs.ToArray());
+    }
+
+    public ImportResult Import(PortableAlbum album,string target)
+    {
+        if(album.Version!=1||album.Folders is null||album.Images is null)
+            throw new InvalidDataException("Unsupported virtual folder archive.");
+        var source=new Dictionary<string,Folder>(StringComparer.Ordinal);
+        foreach(var f in album.Folders)
+        {
+            if(f is null||!Guid.TryParseExact(f.Id,"N",out _)||!ValidName(f.Name)||!source.TryAdd(f.Id,f))
+                throw new InvalidDataException("Invalid virtual folder definition.");
+        }
+        // Validate the graph before the catalog transaction. Nothing in an
+        // imported path is ever accessed on disk.
+        foreach(var f in source.Values)
+        {
+            var trail=new HashSet<string>(StringComparer.Ordinal){f.Id};
+            for(var parent=f.ParentId;parent is not null;parent=source[parent].ParentId)
+                if(!source.ContainsKey(parent)||!trail.Add(parent))throw new InvalidDataException("Invalid virtual folder hierarchy.");
+        }
+        foreach(var image in album.Images)
+        {
+            if(image is null||image.FolderId is null||!source.ContainsKey(image.FolderId)||
+                string.IsNullOrWhiteSpace(image.CanonicalPath)||string.IsNullOrWhiteSpace(image.LocalPath)||
+                image.CanonicalPath.Any(char.IsControl)||image.LocalPath.Any(char.IsControl)||
+                (image.Sha256 is string hash&&(hash.Length!=64||!hash.All(Uri.IsHexDigit))))
+                throw new InvalidDataException("Invalid virtual image reference.");
+        }
+
+        using var gate=database.EnterCatalogWrite(manual:true);
+        using var c=database.OpenConnection();using var tx=c.BeginTransaction();
+        using var cmd=c.CreateCommand();cmd.Transaction=tx;
+        var destination=ReadFolders(cmd).ToDictionary(f=>f.Id);
+        if(target.Length!=0&&!destination.ContainsKey(target))throw new InvalidOperationException("Virtual destination removed.");
+        var children=album.Folders.ToLookup(f=>f.ParentId??"");
+        var remap=new Dictionary<string,string>(StringComparer.Ordinal);
+        var siblingNames=destination.Values.ToLookup(f=>f.ParentId??"")
+            .ToDictionary(g=>g.Key,g=>g.GroupBy(f=>f.Name,StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(n=>n.Key,n=>n.First().Id,StringComparer.OrdinalIgnoreCase));
+        int created=0;
+        void Merge(string sourceParent,string destinationParent)
+        {
+            if(!siblingNames.TryGetValue(destinationParent,out var names))
+                siblingNames[destinationParent]=names=new(StringComparer.OrdinalIgnoreCase);
+            foreach(var folder in children[sourceParent])
+            {
+                if(!names.TryGetValue(folder.Name,out var id))
+                {
+                    id=destination.ContainsKey(folder.Id)?Guid.NewGuid().ToString("N"):folder.Id;
+                    cmd.Parameters.Clear();cmd.CommandText="INSERT INTO virtual_folders(id,parent_id,name) VALUES($id,$parent,$name)";
+                    cmd.Parameters.AddWithValue("$id",id);
+                    cmd.Parameters.AddWithValue("$parent",destinationParent.Length==0?DBNull.Value:destinationParent);
+                    cmd.Parameters.AddWithValue("$name",folder.Name);cmd.ExecuteNonQuery();
+                    destination.Add(id,new(id,destinationParent.Length==0?null:destinationParent,folder.Name));
+                    names.Add(folder.Name,id);created++;
+                }
+                remap.Add(folder.Id,id);
+                Merge(folder.Id,id);
+            }
+        }
+        Merge("",target);
+        cmd.Parameters.Clear();
+        cmd.CommandText="""
+            INSERT INTO virtual_folder_pending_images(folder_id,canonical_path,local_path,sha256)
+            VALUES($folder,$canonical,$local,$hash)
+            ON CONFLICT(folder_id,canonical_path) DO UPDATE SET
+                sha256=COALESCE(virtual_folder_pending_images.sha256,excluded.sha256)
+            """;
+        var folderParam=cmd.Parameters.Add("$folder",SqliteType.Text);
+        var pathParam=cmd.Parameters.Add("$canonical",SqliteType.Text);
+        var localParam=cmd.Parameters.Add("$local",SqliteType.Text);
+        var hashParam=cmd.Parameters.Add("$hash",SqliteType.Blob);
+        foreach(var image in album.Images)
+        {
+            folderParam.Value=remap[image.FolderId];pathParam.Value=image.CanonicalPath;localParam.Value=image.LocalPath;
+            hashParam.Value=image.Sha256 is string hex?Convert.FromHexString(hex):DBNull.Value;
+            cmd.ExecuteNonQuery();
+        }
+        ResolvePendingCore(c,tx);
+        int pending=PendingCount(c,tx);
+        tx.Commit();return new(created,album.Images.Length,pending);
+    }
+
+    public int PendingCount()
+    {
+        using var c=database.OpenConnection();return PendingCount(c,null);
+    }
+
+    private static int PendingCount(SqliteConnection c,SqliteTransaction? tx)
+    {
+        using var cmd=c.CreateCommand();cmd.Transaction=tx;
+        cmd.CommandText="SELECT COUNT(*) FROM virtual_folder_pending_images";
+        return Convert.ToInt32(cmd.ExecuteScalar());
+    }
+
+    public int ResolvePending()
+    {
+        using var gate=database.EnterCatalogWrite(manual:true);
+        using var c=database.OpenConnection();using var tx=c.BeginTransaction();
+        ResolvePendingCore(c,tx);
+        int remaining=PendingCount(c,tx);tx.Commit();return remaining;
+    }
+
+    // A completed full inventory may resolve remaining path aliases by
+    // fingerprint, but never while another root's first import is incomplete.
+    public void ResolvePendingAfterInventory()
+    {
+        using(var c=database.OpenConnection())using(var check=c.CreateCommand())
+        {
+            check.CommandText="""
+                SELECT EXISTS(SELECT 1 FROM virtual_folder_pending_images WHERE sha256 IS NOT NULL)
+                AND NOT EXISTS(SELECT 1 FROM monitored_folders WHERE initial_scan_pending=1)
+                """;
+            if(Convert.ToInt32(check.ExecuteScalar())==0)return;
+        }
+        ResolvePending();
+    }
+
+    private static void ResolvePendingCore(SqliteConnection c,SqliteTransaction tx)
+    {
+        using var cmd=c.CreateCommand();cmd.Transaction=tx;
+        // Exact canonical paths (including UNC identity) take precedence.
+        // Never match a different NAS merely because it uses the same letter.
+        cmd.CommandText="""
+            INSERT OR IGNORE INTO virtual_folder_images(folder_id,image_id)
+              SELECT p.folder_id,i.id FROM virtual_folder_pending_images p
+              JOIN images i ON i.canonical_path=p.canonical_path;
+            DELETE FROM virtual_folder_pending_images
+              WHERE EXISTS(SELECT 1 FROM images i WHERE i.canonical_path=virtual_folder_pending_images.canonical_path);
+            """;
+        cmd.ExecuteNonQuery();
+        // One set-based catalog pass for all remaining hashes. Only a
+        // unique existing fingerprint is accepted; ambiguous references stay open.
+        cmd.CommandText="SELECT EXISTS(SELECT 1 FROM virtual_folder_pending_images WHERE sha256 IS NOT NULL)";
+        if(Convert.ToInt32(cmd.ExecuteScalar())==0)return;
+        cmd.CommandText="""
+            CREATE TEMP TABLE IF NOT EXISTS virtual_unique_hashes(sha256 BLOB PRIMARY KEY,image_id INTEGER NOT NULL);
+            DELETE FROM virtual_unique_hashes;
+            INSERT INTO virtual_unique_hashes
+              SELECT content_sha256,MIN(id) FROM images
+              WHERE content_sha256 IN (SELECT sha256 FROM virtual_folder_pending_images WHERE sha256 IS NOT NULL)
+              GROUP BY content_sha256 HAVING COUNT(*)=1;
+            INSERT OR IGNORE INTO virtual_folder_images(folder_id,image_id)
+              SELECT p.folder_id,h.image_id FROM virtual_folder_pending_images p JOIN virtual_unique_hashes h ON h.sha256=p.sha256;
+            DELETE FROM virtual_folder_pending_images WHERE sha256 IN (SELECT sha256 FROM virtual_unique_hashes);
+            DROP TABLE virtual_unique_hashes;
+            """;
+        cmd.ExecuteNonQuery();
     }
 
     private void Write(string sql,params (string Name,object Value)[] parameters)

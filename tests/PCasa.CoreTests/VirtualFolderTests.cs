@@ -52,8 +52,42 @@ internal static class VirtualFolderTests
         var copy=repo.Copy(album,null);
         if(!repo.ReadIds(copy).SetEquals(new[]{image}))throw new Exception("Virtual subtree copy lost membership.");
         repo.Remove(album,new[]{image});
-        if(repo.ReadIds(album).Count!=0||!repo.ReadIds(other).Contains(image)||!repo.ReadIds(copy).Contains(image))
+        if(repo.ReadDirectIds(album).Count!=0||!repo.ReadIds(album).Contains(image)||!repo.ReadDirectIds(child).Contains(image)||!repo.ReadIds(other).Contains(image)||!repo.ReadIds(copy).Contains(image))
             throw new Exception("Virtual membership removal affected other folders.");
+        var counts=repo.ReadTree().Counts;
+        if(counts[album]!=1||counts[child]!=1||counts[""]!=1)
+            throw new Exception("Virtual folder counts duplicate shared references.");
+        var portable=repo.Export(new[]{album,other});
+        if(portable.Folders.Length!=3||portable.Images.Length!=2)
+            throw new Exception("Portable album contains incorrect hierarchy or direct memberships.");
+        var receiver=new LocalDatabase(Path.Combine(root,"receiver.db"));receiver.Initialize();
+        var receivingRepo=new VirtualFolderRepository(receiver);
+        var target=receivingRepo.Create(null,"Incoming");
+        var first=receivingRepo.Import(portable,target);
+        if(first.Folders!=3||first.Pending!=2||receivingRepo.ReadIds(target).Count!=0)
+            throw new Exception("Unindexed portable references were not retained.");
+        var again=receivingRepo.Import(portable,target);
+        if(again.Folders!=0||again.Pending!=2)
+            throw new Exception("Repeated portable import created duplicate folders or references.");
+        // A later catalog scan resolves the canonical reference to the
+        // destination's own image ID, not the exporting database's ID.
+        using(var c=receiver.OpenConnection())using(var cmd=c.CreateCommand())
+        {
+            cmd.CommandText="INSERT INTO sqlite_sequence(name,seq) VALUES('images',1000)";
+            cmd.ExecuteNonQuery();
+        }
+        var receivingFolders=new FolderRepository(receiver);receivingFolders.Add(photos);
+        var receivingCatalog=new ImageCatalogRepository(receiver);
+        var receivingScanner=new FolderScanner(receivingCatalog,new TestImportMedia(root),receivingFolders,
+            new BrowseThumbnailProfileRepository(receiver),()=>new TestExifReader());
+        if(receivingScanner.Scan(receivingFolders.GetAll().Single()).Failed!=0)
+            throw new Exception("Portable import receiving scan failed.");
+        var received=receivingCatalog.GetImageId(path)??throw new Exception("Missing receiver catalog image.");
+        if(received==image||receivingRepo.PendingCount()!=0||!receivingRepo.ReadIds(target).SetEquals(new[]{received}))
+            throw new Exception("Pending references were not mapped to destination image identity.");
+        var importedAgain=receivingRepo.Import(portable,target);
+        if(importedAgain.Folders!=0||importedAgain.Pending!=0||receivingRepo.ReadTree().Counts[target]!=1)
+            throw new Exception("Repeat resolved import duplicated membership.");
         repo.Delete(album);
         if(repo.ReadFolders().Any(f=>f.Id==child)||catalog.GetImageId(path)!=image||!File.Exists(path))
             throw new Exception("Virtual removal deleted an original or left a descendant.");
@@ -70,6 +104,6 @@ internal static class VirtualFolderTests
             throw new Exception("Virtual membership lost on restart.");
         if(VirtualFolderRepository.ValidName("..")||VirtualFolderRepository.ValidName("CON.jpg")||VirtualFolderRepository.ValidName("x/y"))
             throw new Exception("Unsafe virtual folder name accepted.");
-        Console.WriteLine("Virtual folder hierarchy, stable membership, export snapshot, copying and safe removal passed.");
+        Console.WriteLine("Virtual folder hierarchy, counts, independent membership, portable import, pending references and safe removal passed.");
     }
 }
