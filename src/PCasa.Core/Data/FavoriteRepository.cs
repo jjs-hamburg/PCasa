@@ -18,6 +18,20 @@ public sealed class FavoriteRepository(LocalDatabase database)
         return ids;
     }
 
+    public Dictionary<long,int> ReadVirtualFolderCounts()
+    {
+        using var c=database.OpenConnection();using var cmd=c.CreateCommand();
+        cmd.CommandText="""
+            SELECT i.photo_folder_id,COUNT(*) FROM image_favorites f
+            JOIN images i ON i.id=f.image_id
+            JOIN favorite_folders a ON a.source_folder_id=i.photo_folder_id AND a.mode='Virtual'
+            GROUP BY i.photo_folder_id
+            """;
+        using var rd=cmd.ExecuteReader();var counts=new Dictionary<long,int>();
+        while(rd.Read())counts[rd.GetInt64(0)]=rd.GetInt32(1);
+        return counts;
+    }
+
     // Direct folder membership, independent of gallery filters or a partial
     // thumbnail projection. EXISTS stops at the first matching catalog image.
     public bool HasFavoritesInFolder(long id)

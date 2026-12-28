@@ -1701,5 +1701,22 @@
   "In physischen Ordner umwandeln": "Convert to physical folder",
   "Virtuellen Ordner kopieren": "Copy virtual folder",
   "Zielordner auswählen": "Select destination folder",
-  "Neuer Ordner": "New folder"
+  "Neuer Ordner": "New folder",
+  "Ein": "On",
+  "Position im Ordnerbaum": "Position in folder tree",
+  "Oben": "Top",
+  "Unten": "Bottom",
+  "Verschiebbar": "Movable",
+  "Exportieren …": "Export …",
+  "Importieren …": "Import …",
+  "Offene Zuordnungen erneut prüfen": "Retry unresolved references",
+  "Offene Zuordnungen: {0:N0}": "Unresolved references: {0:N0}",
+  "Physisches Favoritenverzeichnis erstellen?": "Create a physical favorites folder?",
+  "Keine direkte Zuordnung zum ausgewählten virtuellen Ordner.": "No direct membership in the selected virtual folder.",
+  "Alle virtuellen Ordner": "All virtual folders",
+  "Virtuelle Ordner exportieren": "Export virtual folders",
+  "Virtuellen Zielordner auswählen": "Select virtual destination folder",
+  "Virtuelle Ordner importieren": "Import virtual folders",
+  "{0:N0} virtuelle Ordner mit {1:N0} Bildreferenzen exportiert.": "Exported {0:N0} virtual folders with {1:N0} image references.",
+  "{0:N0} neue virtuelle Ordner, {1:N0} Bildreferenzen importiert. Offene Zuordnungen: {2:N0}": "Imported {0:N0} new virtual folders and {1:N0} image references. Unresolved references: {2:N0}"
 }

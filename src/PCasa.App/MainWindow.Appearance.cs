@@ -18,6 +18,10 @@ public partial class MainWindow
     {
         public string Theme { get; set; } = "Dark";
         public Dictionary<string,string> InfoRenameTemplates { get; set; } = new();
+        public bool VirtualFoldersEnabled { get; set; } = true;
+        public string VirtualFolderPosition { get; set; } = "Bottom";
+        public string VirtualFolderAnchorPath { get; set; } = "";
+        public string VirtualFolderAnchorPlacement { get; set; } = "After";
         public string FavoriteFolderMode { get; set; } = "Ask";
         public string FavoriteFolderSuffix { get; set; } = "-Best of";
         public string FavoriteFolderPlacement { get; set; } = "Parallel";

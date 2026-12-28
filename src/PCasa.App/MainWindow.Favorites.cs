@@ -105,6 +105,7 @@ public partial class MainWindow
             });
             _favoriteIds=result;
             BrowseSurface.SetFavoriteIds(result);
+            _=RefreshVirtualCountsAsync();
             if(_virtualFavoriteFolder is not null)
             {
                 _selectedImageIds.IntersectWith(result);

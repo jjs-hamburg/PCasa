@@ -204,7 +204,8 @@ public partial class MainWindow
         {
             if(!virtualRows.TryGetValue(id,out var row)||row.Tag is not VirtualFavoriteTag tag||tag.Name!=name)
                 row=CreateVirtualFavoriteRow(id,name);
-            if(!Equals(row.Header,header))row.Header=header;
+            var caption=VirtualFolderHeader(header,_virtualFavoriteCounts.GetValueOrDefault(id));
+            if(!Equals(row.Header,caption))row.Header=caption;
             return row;
         }
         foreach (var folder in folders
@@ -232,14 +233,14 @@ public partial class MainWindow
             if(!Equals(item.Header,header))item.Header=header;
             item.Visibility=_matchingFolderCounts is not null&&_peopleWorkspace&&_matchingFolderCounts.GetValueOrDefault(folder.Id)==0?Visibility.Collapsed:Visibility.Visible;
             desired.Add(item);
-            if(_favoriteFolders.TryGetValue(folder.Id,out var definition)&&definition.Mode=="Virtual"&&definition.Placement!="Custom")
+            if(_appearance.VirtualFoldersEnabled&&_favoriteFolders.TryGetValue(folder.Id,out var definition)&&definition.Mode=="Virtual"&&definition.Placement!="Custom")
             {
                 var favoriteName=Path.GetFileName(FavoriteRepository.TargetPath(folder.LocalPath,definition.Suffix,definition.Placement));
                 desired.Add(VirtualRow(folder.Id,favoriteName,favoriteName));
             }
         }
         foreach(var group in _favoriteFolders.Values
-            .Where(f=>f.Mode=="Virtual"&&f.Placement=="Custom"&&f.CustomRoot is not null&&f.TargetPath is not null)
+            .Where(f=>_appearance.VirtualFoldersEnabled&&f.Mode=="Virtual"&&f.Placement=="Custom"&&f.CustomRoot is not null&&f.TargetPath is not null)
             .GroupBy(f=>f.CustomRoot!,StringComparer.OrdinalIgnoreCase)
             .OrderBy(g=>g.Key,StringComparer.CurrentCultureIgnoreCase))
             foreach(var definition in group.OrderBy(f=>f.TargetPath,StringComparer.CurrentCultureIgnoreCase))
@@ -247,7 +248,8 @@ public partial class MainWindow
                 var name=Path.GetFileName(definition.TargetPath!)!;
                 desired.Add(VirtualRow(definition.SourceId,name,name+" — "+group.Key));
             }
-        desired.Add(existing.FirstOrDefault(row=>row.Tag is VirtualFolderTag {Id:""})??BuildVirtualTree());
+        if(_appearance.VirtualFoldersEnabled)
+            desired.Insert(FlatVirtualRootIndex(desired),existing.FirstOrDefault(row=>row.Tag is VirtualFolderTag {Id:""})??BuildVirtualTree());
         if(existing.SequenceEqual(desired))return false;
         var keep=desired.ToHashSet();
         var present=existing.ToHashSet();

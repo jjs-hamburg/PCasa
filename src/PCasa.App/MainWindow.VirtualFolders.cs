@@ -17,15 +17,22 @@ public partial class MainWindow
     private bool VirtualCollectionActive => _virtualFolderId is not null || _virtualFavoriteFolder is not null;
     private const string VirtualImageDragFormat="PCasa.VirtualImageIds";
     private const string VirtualFolderDragFormat="PCasa.VirtualFolderId";
+    private const string VirtualRootDragFormat="PCasa.VirtualRootPlacement";
+    private long _virtualCountVersion;
+    private Dictionary<string,int> _virtualFolderCounts=new(StringComparer.Ordinal);
+    private Dictionary<long,int> _virtualFavoriteCounts=new();
+    private bool _virtualCountRunning,_virtualCountRequested;
+    private bool _virtualHasFolders;
     private readonly HashSet<string> _expandedVirtualFolders=new(StringComparer.Ordinal);
 
-    private TreeViewItem BuildVirtualTree()
+    private TreeViewItem BuildVirtualTree(VirtualFolderRepository.Folder[]? folders=null)
     {
-        var folders=new VirtualFolderRepository(_database).ReadFolders();
+        folders??=new VirtualFolderRepository(_database).ReadFolders();
+        _virtualHasFolders=folders.Length>0;
         var children=folders.ToLookup(f=>f.ParentId??"");
         TreeViewItem Build(string id,string name)
         {
-            var row=new TreeViewItem{Tag=new VirtualFolderTag(id,name),Header=name,AllowDrop=true,
+            var row=new TreeViewItem{Tag=new VirtualFolderTag(id,name),Header=VirtualFolderHeader(name,_virtualFolderCounts.GetValueOrDefault(id)),AllowDrop=true,
                 HeaderTemplate=(DataTemplate)FindResource("VirtualFolderHeaderTemplate"),
                 IsExpanded=id.Length==0||_expandedVirtualFolders.Contains(id)};
             var menu=new ContextMenu();
@@ -43,6 +50,9 @@ public partial class MainWindow
                 var remove=new MenuItem{Header=UiLanguage.T("Virtuellen Ordner entfernen")};
                 remove.Click+=async (_,_)=>await DeleteVirtualFolderAsync(id);
                 menu.Items.Add(remove);
+            }
+            if(id.Length>0||_appearance.VirtualFolderPosition=="Free")
+            {
                 Point start=default;bool pressed=false;
                 row.PreviewMouseLeftButtonDown+=(_,e)=>
                 {
@@ -60,7 +70,10 @@ public partial class MainWindow
                        Math.Abs(point.Y-start.Y)<SystemParameters.MinimumVerticalDragDistance)return;
                     pressed=false;e.Handled=true;
                     ResetFolderRenameGesture();
-                    DragDrop.DoDragDrop(row,new DataObject(VirtualFolderDragFormat,id),DragDropEffects.Move|DragDropEffects.Copy);
+                    if(id.Length==0)
+                        DragDrop.DoDragDrop(row,new DataObject(VirtualRootDragFormat,true),DragDropEffects.Move);
+                    else
+                        DragDrop.DoDragDrop(row,new DataObject(VirtualFolderDragFormat,id),DragDropEffects.Move|DragDropEffects.Copy);
                 };
             }
             row.ContextMenu=menu;
@@ -70,6 +83,112 @@ public partial class MainWindow
             return row;
         }
         return Build("",UiLanguage.T("Virtuelle Ordner"));
+    }
+
+    private static string VirtualFolderHeader(string name,int count)=>count>0?$"{name} ({count:N0})":name;
+
+    private static (ItemsControl Parent,TreeViewItem Row)? FindVirtualRoot(ItemsControl parent)
+    {
+        foreach(var row in parent.Items.OfType<TreeViewItem>())
+        {
+            if(row.Tag is VirtualFolderTag {Id:""})return (parent,row);
+            if(row.Tag is FolderTreeTag&&FindVirtualRoot(row) is { } nested)return nested;
+        }
+        return null;
+    }
+
+    private static ItemsControl? FindTreeRowParent(ItemsControl parent,TreeViewItem target)
+    {
+        foreach(var row in parent.Items.OfType<TreeViewItem>())
+        {
+            if(ReferenceEquals(row,target))return parent;
+            if(FindTreeRowParent(row,target) is { } found)return found;
+        }
+        return null;
+    }
+
+    // Only the presentation row is inserted/reparented. The anchor is a
+    // stored catalog path; it is never probed on the filesystem.
+    private void PlaceVirtualRoot(TreeView tree,VirtualFolderRepository.Folder[]? folders=null)
+    {
+        if(!_appearance.VirtualFoldersEnabled)return;
+        var root=BuildVirtualTree(folders);
+        if(_appearance.VirtualFolderPosition=="Top"){tree.Items.Insert(0,root);return;}
+        if(_appearance.VirtualFolderPosition=="Free"&&!string.IsNullOrEmpty(_appearance.VirtualFolderAnchorPath)&&
+            (ReferenceEquals(tree,FlatFoldersTree)||!IsPathKnownOffline(_appearance.VirtualFolderAnchorPath))&&
+            FindFolderTreeItemByPath(tree,_appearance.VirtualFolderAnchorPath) is { } anchor)
+        {
+            if(_appearance.VirtualFolderAnchorPlacement=="Child"&&!ReferenceEquals(tree,FlatFoldersTree))
+            {
+                MaterializeFolderChildren(anchor);anchor.Items.Add(root);return;
+            }
+            if(FindTreeRowParent(tree,anchor) is { } parent)
+            {
+                int index=parent.Items.IndexOf(anchor);
+                parent.Items.Insert(index+(_appearance.VirtualFolderAnchorPlacement=="Before"?0:1),root);return;
+            }
+        }
+        // Keep the saved anchor even if the drive is absent from the model.
+        tree.Items.Add(root);
+    }
+
+    private int FlatVirtualRootIndex(List<TreeViewItem> rows)
+    {
+        if(_appearance.VirtualFolderPosition=="Top")return 0;
+        if(_appearance.VirtualFolderPosition=="Free")
+        {
+            int anchor=rows.FindIndex(row=>row.Tag is FolderTreeTag tag&&
+                string.Equals(tag.FullPath,_appearance.VirtualFolderAnchorPath,StringComparison.OrdinalIgnoreCase));
+            if(anchor>=0)return anchor+(_appearance.VirtualFolderAnchorPlacement=="Before"?0:1);
+        }
+        return rows.Count;
+    }
+
+    private async Task RefreshVirtualCountsAsync()
+    {
+        _virtualCountRequested=true;
+        if(_virtualCountRunning)return;
+        _virtualCountRunning=true;
+        try
+        {
+            do
+            {
+                _virtualCountRequested=false;
+                if(!_appearance.VirtualFoldersEnabled||_shutdownStarted)return;
+                bool general=_virtualHasFolders;
+                bool favorites=_favoriteFolders.Values.Any(f=>f.Mode=="Virtual");
+                if(!general&&!favorites)return;
+                var version=++_virtualCountVersion;
+                var snapshot=await Task.Run(()=>(
+                    General:general?new VirtualFolderRepository(_database).ReadTree().Counts:new Dictionary<string,int>(StringComparer.Ordinal),
+                    Favorites:favorites?new FavoriteRepository(_database).ReadVirtualFolderCounts():new Dictionary<long,int>()));
+                if(version!=_virtualCountVersion||_shutdownStarted||!_appearance.VirtualFoldersEnabled)continue;
+                _virtualFolderCounts=snapshot.General;_virtualFavoriteCounts=snapshot.Favorites;
+                void Apply(ItemsControl parent,bool flat)
+                {
+                    foreach(var row in parent.Items.OfType<TreeViewItem>())
+                    {
+                        if(row.Tag is VirtualFolderTag tag)
+                        {
+                            var header=VirtualFolderHeader(tag.Name,_virtualFolderCounts.GetValueOrDefault(tag.Id));
+                            if(!Equals(row.Header,header))row.Header=header;
+                        }
+                        else if(row.Tag is VirtualFavoriteTag favorite)
+                        {
+                            var name=favorite.Name;
+                            if(flat&&_favoriteFolders.GetValueOrDefault(favorite.SourceId)?.CustomRoot is string custom)
+                                name+=" — "+custom;
+                            var header=VirtualFolderHeader(name,_virtualFavoriteCounts.GetValueOrDefault(favorite.SourceId));
+                            if(!Equals(row.Header,header))row.Header=header;
+                        }
+                        Apply(row,flat);
+                    }
+                }
+                Apply(FoldersTree,false);Apply(FlatFoldersTree,true);
+            }while(_virtualCountRequested);
+        }
+        catch(Exception ex){if(!_shutdownStarted)PCasaDiagnostics.Write("VirtualFolder.Counts",ex);}
+        finally{_virtualCountRunning=false;}
     }
 
     private static TreeViewItem? FindVirtualFolderNode(ItemsControl parent,string id)
@@ -84,7 +203,7 @@ public partial class MainWindow
 
     private async Task OpenVirtualFolderAsync(VirtualFolderTag tag)
     {
-        if(_peopleWorkspace||_manualFaceReviewImages is not null||_viewerOpen)return;
+        if(!_appearance.VirtualFoldersEnabled||_peopleWorkspace||_manualFaceReviewImages is not null||_viewerOpen)return;
         _virtualFavoriteFolder=null;_virtualFolderId=tag.Id;
         MarkExplicitGalleryNavigation();
         _activePhotoFolderId=null;_searchRootPath=null;
@@ -96,19 +215,25 @@ public partial class MainWindow
 
     private void RebuildVirtualTrees()
     {
+        ++_virtualCountVersion;
+        var folders=_appearance.VirtualFoldersEnabled?new VirtualFolderRepository(_database).ReadFolders():Array.Empty<VirtualFolderRepository.Folder>();
+        _virtualHasFolders=folders.Length>0;
         _syncingFolderSelection=true;
         try
         {
             foreach(var tree in new[]{FoldersTree,FlatFoldersTree})
             {
-                var old=tree.Items.OfType<TreeViewItem>().FirstOrDefault(row=>row.Tag is VirtualFolderTag);
-                if(old is not null)tree.Items.Remove(old);
-                tree.Items.Add(BuildVirtualTree());
+                if(FindVirtualRoot(tree) is { } old)old.Parent.Items.Remove(old.Row);
+                PlaceVirtualRoot(tree,folders);
                 if(_virtualFolderId is string id&&FindVirtualFolderNode(tree,id) is { } selection)
+                {
+                    FolderTreeNavigation.ExpandAncestors(tree,selection);
                     selection.IsSelected=true;
+                }
             }
         }
         finally{_syncingFolderSelection=false;}
+        _=RefreshVirtualCountsAsync();
     }
 
     private async Task CreateVirtualFolderAsync(string parent)
@@ -157,6 +282,7 @@ public partial class MainWindow
         try
         {
             await Task.Run(()=>new VirtualFolderRepository(_database).Assign(folder,ids));
+            await RefreshVirtualCountsAsync();
             if(_virtualFolderId is not null)await ApplyTagFilterAsync();
         }
         catch(Exception ex){ShowFileActionError(ex);}
@@ -166,7 +292,14 @@ public partial class MainWindow
     {
         try
         {
-            await Task.Run(()=>new VirtualFolderRepository(_database).Remove(folder,ids));
+            if(folder.Length==0)
+            {StatusText.Text=UiLanguage.T("Keine direkte Zuordnung zum ausgewählten virtuellen Ordner.");return;}
+            var repo=new VirtualFolderRepository(_database);
+            var direct=await Task.Run(()=>repo.ReadDirectIds(folder));
+            if(!ids.Any(direct.Contains))
+            {StatusText.Text=UiLanguage.T("Keine direkte Zuordnung zum ausgewählten virtuellen Ordner.");return;}
+            await Task.Run(()=>repo.Remove(folder,ids));
+            await RefreshVirtualCountsAsync();
             _selectedImageIds.Clear();_gallerySelection.Reset();ApplyGallerySelection();
             await ApplyTagFilterAsync();
         }
@@ -175,6 +308,7 @@ public partial class MainWindow
 
     private void AddVirtualAssignmentMenu(ContextMenu menu,long[] ids)
     {
+        if(!_appearance.VirtualFoldersEnabled)return;
         var folders=new VirtualFolderRepository(_database).ReadFolders();
         if(folders.Length==0||ids.Length==0)return;
         var children=folders.ToLookup(f=>f.ParentId??"");
@@ -195,7 +329,7 @@ public partial class MainWindow
             }
         }
         Add(root,"");menu.Items.Add(root);
-        if(_virtualFolderId is string current)
+        if(_virtualFolderId is {Length:>0} current&&new VirtualFolderRepository(_database).ReadDirectIds(current).Overlaps(ids))
         {
             var remove=new MenuItem{Header=UiLanguage.T("Aus virtuellem Ordner entfernen")};
             remove.Click+=async (_,_)=>await RemoveVirtualImagesAsync(current,ids);
@@ -203,10 +337,40 @@ public partial class MainWindow
         }
     }
 
+    private string RootDropPlacement(TreeView tree,TreeViewItem row,DragEventArgs e)
+    {
+        if(row.Template?.FindName("PART_Header",row) is FrameworkElement header&&header.ActualHeight>0)
+        {
+            var y=e.GetPosition(header).Y/header.ActualHeight;
+            if(y<.3)return "Before";
+            if(y>.7)return "After";
+        }
+        return ReferenceEquals(tree,FlatFoldersTree)?"After":"Child";
+    }
+
+    private bool TryVirtualRootDrop(TreeView tree,TreeViewItem? hit,DragEventArgs e,bool drop)
+    {
+        if(!e.Data.GetDataPresent(VirtualRootDragFormat,false))return false;
+        e.Handled=true;e.Effects=DragDropEffects.None;
+        if(FaceFileOperationsBlocked||!_appearance.VirtualFoldersEnabled||
+            _appearance.VirtualFolderPosition!="Free"||hit?.Tag is not FolderTreeTag physical)
+        {HighlightDropFolder(null);return true;}
+        e.Effects=DragDropEffects.Move;
+        if(!drop){HighlightDropFolder(hit);return true;}
+        HighlightDropFolder(null);
+        _appearance.VirtualFolderAnchorPath=physical.FullPath;
+        _appearance.VirtualFolderAnchorPlacement=RootDropPlacement(tree,hit,e);
+        if(_appearance.VirtualFolderAnchorPlacement=="Child")hit.IsExpanded=true;
+        SaveAppearance();
+        RebuildVirtualTrees();
+        return true;
+    }
+
     private bool TryVirtualDragOver(object sender,DragEventArgs e)
     {
         if(sender is not TreeView tree)return false;
         var hit=FindInlineRenameAncestor<TreeViewItem>(tree.InputHitTest(e.GetPosition(tree)) as DependencyObject);
+        if(TryVirtualRootDrop(tree,hit,e,false))return true;
         if(hit?.Tag is FolderTreeTag && e.Data.GetData(VirtualFolderDragFormat) is string)
         {
             e.Handled=true;e.Effects=FaceFileOperationsBlocked?DragDropEffects.None:DragDropEffects.Copy;HighlightDropFolder(hit);
@@ -226,6 +390,7 @@ public partial class MainWindow
     {
         if(sender is not TreeView tree)return false;
         var hit=FindInlineRenameAncestor<TreeViewItem>(tree.InputHitTest(e.GetPosition(tree)) as DependencyObject);
+        if(TryVirtualRootDrop(tree,hit,e,true))return true;
         if(hit?.Tag is FolderTreeTag physical&&e.Data.GetData(VirtualFolderDragFormat) is string exportId)
         {
             e.Handled=true;e.Effects=DragDropEffects.Copy;HighlightDropFolder(null);
@@ -252,6 +417,91 @@ public partial class MainWindow
             _=AssignVirtualImagesAsync(tag.Id,ids);
         }
         return true;
+    }
+
+    private sealed record VirtualFolderChoice(string Id,string Display);
+
+    private async Task<string[]?> ChooseVirtualAlbumFoldersAsync(Window owner,bool export)
+    {
+        var folders=await Task.Run(()=>new VirtualFolderRepository(_database).ReadFolders());
+        var children=folders.ToLookup(f=>f.ParentId??"");
+        var choices=new List<VirtualFolderChoice>{new("",UiLanguage.T(export?"Alle virtuellen Ordner":"Virtuelle Ordner"))};
+        void Add(string parent,string prefix)
+        {
+            foreach(var folder in children[parent])
+            {
+                var label=prefix+folder.Name;
+                choices.Add(new(folder.Id,label));
+                Add(folder.Id,label+" / ");
+            }
+        }
+        Add("","");
+        var picker=new Window{Owner=owner,Title=UiLanguage.T(export?"Virtuelle Ordner exportieren":"Virtuellen Zielordner auswählen"),
+            Width=480,Height=440,MinWidth=320,MinHeight=240,WindowStartupLocation=WindowStartupLocation.CenterOwner,
+            ShowInTaskbar=false};
+        picker.SetResourceReference(Window.BackgroundProperty,"PcasaPanelBrush");
+        picker.SetResourceReference(Window.ForegroundProperty,"PcasaTextBrush");
+        var panel=new DockPanel{Margin=new Thickness(16)};
+        var buttons=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,12,0,0)};
+        DockPanel.SetDock(buttons,Dock.Bottom);panel.Children.Add(buttons);
+        var ok=new Button{Content=UiLanguage.T(export?"Exportieren …":"Importieren …"),IsDefault=true,MinWidth=100,Margin=new Thickness(0,0,6,0)};
+        var cancel=new Button{Content=UiLanguage.T("Abbrechen"),IsCancel=true,MinWidth=90};
+        buttons.Children.Add(ok);buttons.Children.Add(cancel);
+        var list=new ListBox{ItemsSource=choices,DisplayMemberPath=nameof(VirtualFolderChoice.Display),
+            SelectionMode=export?SelectionMode.Multiple:SelectionMode.Single};
+        list.SelectedItem=choices.FirstOrDefault(c=>c.Id==_virtualFolderId)??choices[0];
+        panel.Children.Add(list);picker.Content=panel;
+        list.SelectionChanged+=(_,_)=>ok.IsEnabled=list.SelectedItems.Count>0;
+        ok.Click+=(_,_)=>picker.DialogResult=true;
+        return picker.ShowDialog()==true?list.SelectedItems.Cast<VirtualFolderChoice>().Select(c=>c.Id).ToArray():null;
+    }
+
+    private async Task ExportVirtualAlbumAsync(Window owner)
+    {
+        var selected=await ChooseVirtualAlbumFoldersAsync(owner,true);
+        if(selected is not {Length:>0})return;
+        var dialog=new Microsoft.Win32.SaveFileDialog{Title=UiLanguage.T("Virtuelle Ordner exportieren"),
+            Filter="PCasa (*.pcasa-album.json)|*.pcasa-album.json|JSON (*.json)|*.json",
+            DefaultExt=".pcasa-album.json",FileName="PCasa-VirtualFolders.pcasa-album.json",AddExtension=true,OverwritePrompt=true};
+        if(dialog.ShowDialog(owner)!=true)return;
+        var album=await Task.Run(()=>new VirtualFolderRepository(_database).Export(selected));
+        var target=dialog.FileName;
+        await Task.Run(async ()=>
+        {
+            var temp=target+"."+Guid.NewGuid().ToString("N")+".tmp";
+            try
+            {
+                await using(var stream=new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None))
+                    await JsonSerializer.SerializeAsync(stream,album,new JsonSerializerOptions{WriteIndented=true});
+                File.Move(temp,target,true);
+            }
+            finally{if(File.Exists(temp))File.Delete(temp);}
+        });
+        PcasaDialog.Show(owner,UiLanguage.Format("{0:N0} virtuelle Ordner mit {1:N0} Bildreferenzen exportiert.",album.Folders.Length,album.Images.Length),
+            "PCasa",MessageBoxButton.OK,MessageBoxImage.Information);
+    }
+
+    private async Task ImportVirtualAlbumAsync(Window owner)
+    {
+        var dialog=new Microsoft.Win32.OpenFileDialog{Title=UiLanguage.T("Virtuelle Ordner importieren"),
+            Filter="PCasa (*.pcasa-album.json)|*.pcasa-album.json|JSON (*.json)|*.json",CheckFileExists=true};
+        if(dialog.ShowDialog(owner)!=true)return;
+        var destination=await ChooseVirtualAlbumFoldersAsync(owner,false);
+        if(destination is not {Length:1})return;
+        var result=await Task.Run(async ()=>
+        {
+            await using var stream=File.OpenRead(dialog.FileName);
+            var album=await JsonSerializer.DeserializeAsync<VirtualFolderRepository.PortableAlbum>(stream)
+                ??throw new InvalidDataException("Invalid virtual folder archive.");
+            return new VirtualFolderRepository(_database).Import(album,destination[0]);
+        });
+        if(_appearance.VirtualFoldersEnabled)
+        {
+            RebuildVirtualTrees();
+            if(_virtualFolderId is not null)await ApplyTagFilterAsync();
+        }
+        PcasaDialog.Show(owner,UiLanguage.Format("{0:N0} neue virtuelle Ordner, {1:N0} Bildreferenzen importiert. Offene Zuordnungen: {2:N0}",result.Folders,result.References,result.Pending),
+            "PCasa",MessageBoxButton.OK,MessageBoxImage.Information);
     }
 
     private const string VirtualExportRecipeType="virtual-folder-export-v1";

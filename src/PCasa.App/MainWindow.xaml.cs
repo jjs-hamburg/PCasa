@@ -533,7 +533,8 @@ public partial class MainWindow : Window
 
 
         AppendCustomVirtualFavorites(FoldersTree,false);
-        FoldersTree.Items.Add(BuildVirtualTree());
+        PlaceVirtualRoot(FoldersTree);
+        if(_virtualFolderCounts.Count==0)_=RefreshVirtualCountsAsync();
         if (startupTreeClock is not null)
             LogStartupStage($"folder-tree-items: {startupTreeClock.ElapsedMilliseconds} ms cumulative");
         // Flat rows have a different visual owner: rebuilding them never
@@ -558,7 +559,9 @@ public partial class MainWindow : Window
         if (selectedItem is null)
             selectedItem = FirstPhotoFolderTreeItem(FoldersTree)
                 ?? FoldersTree.Items.OfType<TreeViewItem>().FirstOrDefault();
-        if (selectedItem is not null)
+        if (selectedItem?.Tag is VirtualFolderTag&&_virtualFolderId is not null)
+            FolderTreeNavigation.ExpandAncestors(FoldersTree,selectedItem);
+        else if (selectedItem is not null)
             selectedItem=FolderTreeNavigation.VisibleAncestor(FoldersTree,selectedItem);
         if (selectedItem is not null)
         {

@@ -50,7 +50,7 @@ public sealed class DatabaseMaintenance
             "ViewerEditingSidebarFraction","ViewerEditingSidebarWidth","RightSidebarWidth","SidebarFraction",
             "ExpandedGpsFraction","GpsExpanded","ShowGpsFilmstrip","ShowGpxImport"],
         ["Namensvorlagen"]=["InfoRenameTemplates"],
-        ["Favoritenordner"]=["FavoriteFolderMode","FavoriteFolderSuffix","FavoriteFolderPlacement","FavoriteFolderCustomRoot"],
+        ["Virtuelle Ordner"]=["VirtualFoldersEnabled","VirtualFolderPosition","VirtualFolderAnchorPath","VirtualFolderAnchorPlacement","FavoriteFolderMode","FavoriteFolderSuffix","FavoriteFolderPlacement","FavoriteFolderCustomRoot"],
         ["Gesichtserkennung"]=["FaceRecognitionEnabled","ShowFaceReviewBounds","GroupFaceReview","FaceWorkspaceFraction",
             "FaceTileSize","FaceReviewSort","FaceReviewDescending","PersonIndexByFamilyName"],
         ["GEDCOM"]=["GedcomFitToScreen","GedcomZoom","GedcomSpacing"],
@@ -59,7 +59,7 @@ public sealed class DatabaseMaintenance
     };
     public static IReadOnlyList<string> SettingCategories {get;}=new[]{
         "Sprache","Darstellung","Namensvorlagen","Einzelbildanzeige","Diashow","Gesichtserkennung",
-        "CardDAV (Synchronisation)","GEDCOM","Externe Programme","Favoritenordner","RAW / Panorama",
+        "CardDAV (Synchronisation)","GEDCOM","Externe Programme","Virtuelle Ordner","RAW / Panorama",
         "Teilen","GPS / GPX","Bestandsüberwachung","Undo-Einstellungen","RAW-Vorschau-Cache (GB)","Duplikate"};
     private static readonly string[] CardDavProperties=["Enabled","SyncMinutes"];
 

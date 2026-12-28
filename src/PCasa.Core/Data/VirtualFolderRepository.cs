@@ -318,7 +318,12 @@ public sealed class VirtualFolderRepository(LocalDatabase database)
                 siblingNames[destinationParent]=names=new(StringComparer.OrdinalIgnoreCase);
             foreach(var folder in children[sourceParent])
             {
-                if(!names.TryGetValue(folder.Name,out var id))
+                string id;
+                if(destination.TryGetValue(folder.Id,out var same)&&
+                    string.Equals(same.ParentId??"",destinationParent,StringComparison.Ordinal))
+                    id=same.Id; // Keep a destination-side rename of the same stable folder.
+                else if(names.TryGetValue(folder.Name,out var existing))id=existing;
+                else
                 {
                     id=destination.ContainsKey(folder.Id)?Guid.NewGuid().ToString("N"):folder.Id;
                     cmd.Parameters.Clear();cmd.CommandText="INSERT INTO virtual_folders(id,parent_id,name) VALUES($id,$parent,$name)";
