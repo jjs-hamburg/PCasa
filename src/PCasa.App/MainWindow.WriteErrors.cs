@@ -130,6 +130,7 @@ public partial class MainWindow
         // Declared before DataTemplate's routed handlers capture Perform().
         Button retrySelected = null!, retryAll = null!;
         Button discardSelected = null!, discardAll = null!;
+        bool acting=false;
         // Actions belong visibly to the individual failed file, not only to
         // an ambiguously enabled toolbar at the bottom of a large dialog.
         DataTemplate ActionTemplate(string caption, bool retry)
@@ -191,7 +192,6 @@ public partial class MainWindow
         Grid.SetRow(buttons, 2);
         root.Children.Add(buttons);
 
-        bool acting=false;
         void UpdateButtons()
         {
             var selected=!acting&& table.SelectedItems
