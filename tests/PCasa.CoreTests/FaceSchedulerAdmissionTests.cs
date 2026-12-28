@@ -503,6 +503,24 @@ internal static class FaceSchedulerAdmissionTests
         Check(FaceRegionJournal.RemoveSuperseded(db,export.Key,oldRegion).Added.Length==0,
             "An old confirmation cannot resurrect a subsequently renamed face");
 
+        var beforeGeometry=FaceGeometryCatalog.Read(db,1);
+        var oldFace=beforeGeometry.Faces.Single();
+        var cropGeometry=new ImageGeometry(1000,1000);
+        // Crop strictly through the left half of this confirmed rectangle.
+        var left=(int)Math.Round((oldFace.Box.X+oldFace.Box.Width/2)*1000);
+        cropGeometry.Crop(left,0,1000-left,1000);
+        var newFingerprint=Enumerable.Repeat((byte)93,32).ToArray();
+        var geometryReceipt=FaceGeometryCatalog.Map(beforeGeometry,cropGeometry,newFingerprint);
+        FaceGeometryCatalog.Apply(db,geometryReceipt);
+        FaceGeometryCatalog.Apply(db,geometryReceipt); // durable replay
+        var mappedFace=ops.ImageFaces(1).Single();
+        Check(mappedFace.Id==oldFace.Id&&mappedFace.X<.002&&mappedFace.State==(FaceAssignmentState)oldFace.State&&
+            mappedFace.PersonId==oldFace.PersonId&&FaceGeometryCatalog.Read(db,1).Fingerprint!.SequenceEqual(newFingerprint),
+            "Geometry receipt clips a face, retains identity and advances fingerprint exactly once");
+        var restoreReceipt=FaceGeometryCatalog.Restore(FaceGeometryCatalog.Read(db,1),beforeGeometry,beforeGeometry.Fingerprint!);
+        FaceGeometryCatalog.Apply(db,restoreReceipt);
+        Check(ops.ImageFaces(1).Single().X==oldFace.Box.X,"Undo restores the exact earlier observation geometry");
+
         var followUpDb=new LocalDatabase(Path.Combine(parent,"face-matching-followup.db"));
         followUpDb.Initialize();
         var matching=new FaceRegrouping(followUpDb);
