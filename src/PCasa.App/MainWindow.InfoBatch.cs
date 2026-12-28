@@ -913,10 +913,17 @@ public partial class MainWindow
                     VerticalAlignment=VerticalAlignment.Center,TextAlignment=TextAlignment.Center}}};
         // A button remains keyboard accessible, but only its round icon is painted.
         var iconTemplate=new ControlTemplate(typeof(Button));
+        // A transparent full-size border supplies the native hit-test surface.
+        // The circular decoration is not itself an input target.
+        var hitArea=new FrameworkElementFactory(typeof(Border));
+        hitArea.SetValue(Border.BackgroundProperty,Brushes.Transparent);
         var presenter=new FrameworkElementFactory(typeof(ContentPresenter));
+        presenter.SetValue(ContentPresenter.ContentSourceProperty,"Content");
         presenter.SetValue(FrameworkElement.HorizontalAlignmentProperty,HorizontalAlignment.Center);
         presenter.SetValue(FrameworkElement.VerticalAlignmentProperty,VerticalAlignment.Center);
-        iconTemplate.VisualTree=presenter;
+        presenter.SetValue(UIElement.IsHitTestVisibleProperty,false);
+        hitArea.AppendChild(presenter);
+        iconTemplate.VisualTree=hitArea;
         regexHelp.Template=iconTemplate;
         regexHelp.SetBinding(FrameworkElement.ToolTipProperty,UiLanguage.BindingFor("Reguläre Ausdrücke – Hilfe und Beispiele"));
         Register(regexHelp,"InfoBatchRegexHelp");
