@@ -15,7 +15,8 @@ public partial class MainWindow
     private readonly Dictionary<string, long[]> _rotationJobImages = new(StringComparer.Ordinal);
     private const string RotationRecipeType = "gallery-rotation-v1";
     private sealed record RotationPreparation(string Path, long Size, long ModifiedTicks,
-        int? TargetOrientation, string? OriginalHash, string? CandidateHash);
+        int? TargetOrientation, string? OriginalHash, string? CandidateHash,
+        FaceGeometryCatalog.Snapshot? FaceSnapshot=null);
     private sealed record RotationRecipe(long[] ImageIds, int[] Turns, RotationPreparation?[] Prepared);
 
     private bool CanRotateGalleryImage(long id) =>
@@ -175,6 +176,8 @@ public partial class MainWindow
             {
                 token.ThrowIfCancellationRequested();
                 var id = recipe.ImageIds[index];
+                if(FaceGeometryCatalog.EarlierRegionWrite(_database,key,id) is string regionBlocker)
+                    throw new DurablePackageRetryException("Warte auf vorherigen XMP-Gesichtsauftrag: "+regionBlocker,fileDependency:true);
                 string path; long folderId;
                 using (var db = _database.OpenConnection())
                 using (var command = db.CreateCommand())
@@ -206,7 +209,7 @@ public partial class MainWindow
                 {
                     prepared = new RotationPreparation(path, before.Length, before.LastWriteTimeUtc.Ticks,
                         jpeg ? ExifOrientation.RotateQuarterTurns(MetadataFileWriter.Orientation(current!),
-                            recipe.Turns[index]) : null, jpeg ? null : Hash(path), null);
+                            recipe.Turns[index]) : null, jpeg ? null : Hash(path), null,FaceGeometryCatalog.Read(_database,id));
                     Persist(prepared);
                 }
                 if (!string.Equals(prepared.Path, path, StringComparison.OrdinalIgnoreCase))
@@ -223,7 +226,28 @@ public partial class MainWindow
                         JpegCropWriter.SetGalleryOrientation(path, target, token, current);
                     else
                         JpegCropWriter.RotateGalleryImage(path, recipe.Turns[index], token,
-                            candidate => Persist(prepared with { CandidateHash = Hash(candidate) }));
+                            candidate => Persist(prepared with { CandidateHash = Hash(candidate) }),prepared.FaceSnapshot?.Confirmed());
+                }
+                // EXIF-only rotation retains the stored XMP rectangles; the
+                // catalog's upright rectangles rotate with the display instead.
+                if(prepared.FaceSnapshot is { Fingerprint:not null } snapshot)
+                {
+                    var geometry=new ImageGeometry(1,1);
+                    geometry.RotateQuarter(recipe.Turns[index]);
+                    var fingerprint=VipsFaceInference.CurrentPixelFingerprint(path,token);
+                    var receipt=FaceGeometryCatalog.Map(snapshot,geometry,fingerprint);
+                    if(jpeg)
+                    {
+                        var confirmed=receipt.After.Where(f=>(f.State is 1 or 2)&&f.Name is not null)
+                            .Select(f=>f.Box with{Name=f.Name!}).ToArray();
+                        if(confirmed.Length>0)
+                        {
+                            using var writer=MetadataWriteScope.RentWriter();
+                            writer.Value.WriteFaceRegions(path,[],confirmed,
+                                local=>VipsFaceInference.MatchesPixelFingerprint(local,local,fingerprint,token),token);
+                        }
+                    }
+                    FaceGeometryCatalog.Apply(_database,receipt);
                 }
                 // Reconcile even after a crash between replacement and the
                 // package checkpoint. Never repeat a relative rotation.
@@ -267,4 +291,5 @@ public partial class MainWindow
             PcasaDialog.Show(this, failure.Message, title, MessageBoxButton.OK, MessageBoxImage.Error);
     }
 }
+
 
