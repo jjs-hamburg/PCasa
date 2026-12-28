@@ -618,15 +618,6 @@
                               SubmenuOpened="FaceRecognitionRoot_Opened">
                         <MenuItem x:Name="FaceRecognizeMenuItem" Header="{loc:Tr Key='Gesichter erkennen'}" Tag="Recognize"
                                   Click="FaceRecognitionRootAction_Click"/>
-                        <Separator/>
-                        <MenuItem Header="{loc:Tr Key='Nicht zugeordnete Gesichter bearbeiten'}" Tag="FacesUnknown"
-                                  Click="FaceRecognitionRootAction_Click"/>
-                        <MenuItem Header="{loc:Tr Key='Gesichtsvorschläge bestätigen'}" Tag="FacesPending"
-                                  Click="FaceRecognitionRootAction_Click"/>
-                        <MenuItem Header="{loc:Tr Key='Gesichter korrigieren'}" Tag="Faces"
-                                  Click="FaceRecognitionRootAction_Click"/>
-                        <MenuItem Header="{loc:Tr Key='Ignorierte Gesichter bearbeiten'}" Tag="FacesIgnored"
-                                  Click="FaceRecognitionRootAction_Click"/>
                         <Separator x:Name="FaceOpenRequestsSeparator" Visibility="Collapsed"/>
                         <MenuItem x:Name="FaceOpenRequestsMenu" Header="{loc:Tr Key='Offene Aufträge'}"
                                   Visibility="Collapsed"/>

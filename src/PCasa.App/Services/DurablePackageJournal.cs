@@ -622,7 +622,7 @@ public sealed class DurablePackageJournal
             SELECT package_key,package_type,payload_json,priority,work_kind,
                    sequence,completed_steps,state,error,COALESCE(queue_order,CASE WHEN priority=0 THEN -sequence ELSE sequence END)
             FROM requests q
-            WHERE state!='completed' OR EXISTS(
+            WHERE state!='completed' OR COALESCE(json_extract(q.payload_json,'$.KeepUntilDeleted'),0)=1 OR EXISTS(
                 SELECT 1 FROM json_each(q.payload_json,'$.Images') j
                 JOIN face_analysis a ON a.image_id=j.value
                 LEFT JOIN face_analysis_request o ON o.image_id=a.image_id
@@ -646,9 +646,18 @@ public sealed class DurablePackageJournal
         return rows;
     }
 
-    // Caller has canceled/settled the actual scheduler owner. No timestamp
-    // heuristic can authorize deletion. Accepted tags remain ordinary tags
-    // even if all face-derived data of this request is removed.
+    // Exact receipt ownership is required for cleanup. A named, confirmed
+    // observation is durable reference data, not temporary review data.
+    internal const string TemporaryFacePredicate = """
+        NOT (f.assignment_state IN(1,2) AND EXISTS(
+            SELECT 1 FROM face_people p WHERE p.id=f.person_id AND p.tag_key IS NOT NULL))
+        """;
+    internal const string UnresolvedFacePredicate = """
+        f.assignment_state!=3
+        AND (f.assignment_state=0 OR EXISTS(SELECT 1 FROM face_people p WHERE p.id=f.person_id AND p.tag_key IS NULL))
+        AND NOT EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=f.person_id)
+        """;
+
     public bool DiscardFaceReviewRequest(string key,bool whole,CancellationToken token=default)
     {
         token.ThrowIfCancellationRequested();
@@ -665,29 +674,29 @@ public sealed class DurablePackageJournal
         cmd.CommandText="SELECT DISTINCT person_id FROM face_observations WHERE person_id IS NOT NULL AND image_id IN(SELECT image_id FROM face_analysis_request WHERE package_key=$key)";
         var people=new List<long>();
         using(var rows=cmd.ExecuteReader())while(rows.Read())people.Add(rows.GetInt64(0));
-        cmd.CommandText=whole?"""
-            INSERT OR IGNORE INTO face_manual_tags(image_id,tag_key)
-                SELECT image_id,tag_key FROM face_generated_tags WHERE image_id IN(SELECT image_id FROM face_analysis_request WHERE package_key=$key);
-            DELETE FROM face_generated_tags WHERE image_id IN(SELECT image_id FROM face_analysis_request WHERE package_key=$key);
-            DELETE FROM face_analysis WHERE image_id IN(SELECT image_id FROM face_analysis_request WHERE package_key=$key);
-            DELETE FROM face_request_results WHERE package_key=$key;
-            """:"""
-            DELETE FROM face_observations
-            WHERE image_id IN(SELECT image_id FROM face_analysis_request WHERE package_key=$key)
-              AND assignment_state!=3
-              AND (assignment_state=0 OR EXISTS(SELECT 1 FROM face_people p WHERE p.id=face_observations.person_id AND p.tag_key IS NULL))
-              AND NOT EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=face_observations.person_id);
-            """;
+        cmd.CommandText="DELETE FROM face_observations AS f WHERE f.image_id IN(SELECT image_id FROM face_analysis_request WHERE package_key=$key) AND "+
+            (whole?TemporaryFacePredicate:UnresolvedFacePredicate);
         cmd.ExecuteNonQuery();
+        if(whole)
+        {
+            cmd.CommandText="""
+                DELETE FROM face_analysis WHERE image_id IN(SELECT image_id FROM face_analysis_request WHERE package_key=$key)
+                    AND NOT EXISTS(SELECT 1 FROM face_observations f WHERE f.image_id=face_analysis.image_id);
+                DELETE FROM face_analysis_request WHERE package_key=$key;
+                DELETE FROM face_request_results WHERE package_key=$key;
+                """;
+            cmd.ExecuteNonQuery();
+        }
         // Empty anonymous groups have no value; preserve ignored identities,
         // external links and registered people.
         cmd.CommandText="""
-            DELETE FROM face_people WHERE tag_key IS NULL
+            DELETE FROM face_people WHERE tag_key IS NULL AND id IN(SELECT value FROM json_each($people))
               AND NOT EXISTS(SELECT 1 FROM face_observations f WHERE f.person_id=face_people.id)
               AND NOT EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=face_people.id)
               AND NOT EXISTS(SELECT 1 FROM face_external_links l WHERE l.person_id=face_people.id)
               AND NOT EXISTS(SELECT 1 FROM person_contact_data c WHERE c.person_id=face_people.id);
             """;
+        cmd.Parameters.AddWithValue("$people",System.Text.Json.JsonSerializer.Serialize(people));
         cmd.ExecuteNonQuery();
         FaceRegrouping.InvalidateSuggestions(db,tx);
         token.ThrowIfCancellationRequested();tx.Commit();

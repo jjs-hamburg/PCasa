@@ -56,12 +56,9 @@ public partial class MainWindow
                 open.Click+=async (_,_)=>await ResumeFaceWorkRequestAsync(request,recipe);
                 item.Items.Add(open);
                 item.Items.Add(new Separator());
-                var remaining=new MenuItem{Header=UiLanguage.T("Verbleibenden Auftrag verwerfen")};
-                remaining.Click+=async (_,_)=>await DiscardFaceWorkRequestAsync(request,recipe,false,c.Legacy);
-                item.Items.Add(remaining);
-                var all=new MenuItem{Header=UiLanguage.T("Gesamten Auftrag verwerfen")};
-                all.Click+=async (_,_)=>await DiscardFaceWorkRequestAsync(request,recipe,true,c.Legacy);
-                item.Items.Add(all);
+                var delete=new MenuItem{Header=UiLanguage.T("Auftrag löschen")};
+                delete.Click+=async (_,_)=>await DiscardFaceWorkRequestAsync(request,recipe,c.Legacy);
+                item.Items.Add(delete);
                 FaceOpenRequestsMenu.Items.Add(item);
             }
             if(FaceOpenRequestsMenu.Items.Count>0)
@@ -71,12 +68,11 @@ public partial class MainWindow
         catch(Exception ex){PCasaDiagnostics.Write("Face.WorkMenu",ex);}
     }
 
-    private async Task DiscardFaceWorkRequestAsync(DurablePackageRecord request,FaceAnalysisScheduler.Recipe recipe,bool whole,bool legacy)
+    private async Task DiscardFaceWorkRequestAsync(DurablePackageRecord request,FaceAnalysisScheduler.Recipe recipe,bool legacy)
     {
         if(_shutdownStarted||_manualFaceMutating||!FaceRecognitionEnabled)return;
-        if(whole||legacy)
         {
-            var prompt=UiLanguage.T(whole?"Gesamten Auftrag verwerfen? Personentags und Originalbilder bleiben erhalten.":"Verbleibenden Auftrag verwerfen?");
+            var prompt=UiLanguage.T("Auftrag löschen? Bestätigte Personenzuordnungen und Gesichtspositionen bleiben erhalten.");
             if(legacy)prompt+="\n"+UiLanguage.T("Altauftrag: Nicht eindeutig zugehörige Gesichtsdaten bleiben erhalten.");
             if(PcasaDialog.Show(this,prompt,"PCasa",MessageBoxButton.YesNo,MessageBoxImage.Warning)!=MessageBoxResult.Yes)return;
         }
@@ -91,7 +87,7 @@ public partial class MainWindow
             var completion=await _scheduler.AdmitSessionWriteAsync("face:discard:"+request.Key,token=>
             {
                 using var reader=new FacePreviewReader(_database);
-                removed=reader.DiscardRequestAndPreviews(request.Key,whole,token);
+                removed=reader.DiscardRequestAndPreviews(request.Key,true,token);
                 return Task.CompletedTask;
             },title:"Gesichtserkennung",total:1,localFaceDecision:true);
             await completion;
@@ -138,18 +134,8 @@ public partial class MainWindow
            _manualFaceMutating||_viewerOpen)return;
         try
         {
-            if(action=="Recognize")
-            {
-                if(_manualFaceReviewImages is null)await RecognizeSelectedFacesAsync(_selectedImageIds.ToArray());
-                return;
-            }
-            if(action is not ("Faces" or "FacesUnknown" or "FacesPending" or "FacesIgnored"))return;
-            if(_manualFaceReviewImages is not null)await CloseManualFaceReviewAsync();
-            // These are workflows over the catalog, not mutations of the
-            // gallery attribute filter or the user's current photo selection.
-            var scope=await _galleryCatalogReader.ReadAsync(token=>new FacePersonFilter(_database).ImagesWithFaces(token,action));
-            if(scope.Count>0)await OpenManualFaceWorkspaceAsync(scope,action,correction:action=="Faces");
-            else StatusText.Text=UiLanguage.T("Keine Bilder mit diesen Eigenschaften gefunden");
+            if(action=="Recognize"&&_manualFaceReviewImages is null)
+                await RecognizeSelectedFacesAsync(_selectedImageIds.ToArray());
         }
         catch(OperationCanceledException){}
         catch(Exception ex)
@@ -159,3 +145,4 @@ public partial class MainWindow
         }
     }
 }
+

@@ -465,6 +465,23 @@ internal static class FaceSchedulerAdmissionTests
         Check(ops.ImageFaces(1).Single().PersonId==registered&&ops.ImageFaces(1).Single().State==FaceAssignmentState.Confirmed,
             "Group confirmation must persist the proposed name");
 
+        using(var c=db.OpenConnection())using(var cmd=c.CreateCommand())
+        {
+            cmd.CommandText="""
+                INSERT INTO face_observations(image_id,person_id,x,y,width,height,detection_score,embedding,assignment_state)
+                SELECT image_id,NULL,.6,.6,.2,.2,detection_score,embedding,3 FROM face_observations WHERE image_id=1;
+                UPDATE scheduler_packages SET payload_json=json_set(payload_json,'$.KeepUntilDeleted',1) WHERE package_key=$key;
+                """;
+            cmd.Parameters.AddWithValue("$key",nextKey);cmd.ExecuteNonQuery();
+        }
+        Check(journal.OpenFaceReviewRequests().Single().Key==nextKey,
+            "New work remains visible after all decisions until explicitly deleted");
+        Check(journal.DiscardFaceReviewRequest(nextKey,true)&&journal.OpenFaceReviewRequests().Count==0,
+            "Explicit deletion retires the request");
+        Check(ops.ImageFaces(1).Single().State==FaceAssignmentState.Confirmed&&
+            new FacePersonFilter(db).ConfirmedBounds(1,"Manual Target").Length==1,
+            "Deleting work removes ignored observations, preserves confirmed face reference and position");
+
         var followUpDb=new LocalDatabase(Path.Combine(parent,"face-matching-followup.db"));
         followUpDb.Initialize();
         var matching=new FaceRegrouping(followUpDb);

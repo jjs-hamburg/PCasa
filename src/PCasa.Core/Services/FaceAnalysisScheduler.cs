@@ -41,7 +41,7 @@ public sealed class FaceAnalysisScheduler
     private readonly Action<CancellationToken>? _finishSelected;
 
     public sealed record Recipe(string? Directory, bool Recursive,
-        long PolicyRevision, bool Manual,long[]? Images=null,string? RequestedUtc=null,bool AllowDisabledFolder=false,bool OwnedResults=false);
+        long PolicyRevision, bool Manual,long[]? Images=null,string? RequestedUtc=null,bool AllowDisabledFolder=false,bool OwnedResults=false,bool KeepUntilDeleted=false);
 
     public FaceAnalysisScheduler(PCasaScheduler scheduler,
         FaceCatalogRepository catalog, IFaceInference inference,Action<long,CancellationToken>? previews=null,bool selectedOnly=false,Action<CancellationToken>? finishSelected=null)
@@ -100,7 +100,7 @@ public sealed class FaceAnalysisScheduler
             var policy=_catalog.ReadPolicy();
             if((!allowDisabledFolder&&!policy.HasEnabledRules)||ids.Length==0)return null;
             if(!_catalog.HasEligibleSelection(ids,token,allowDisabledFolder))return null;
-            var recipe=new Recipe(null,false,policy.Revision,true,ids,requested,allowDisabledFolder,OwnedResults:true);
+            var recipe=new Recipe(null,false,policy.Revision,true,ids,requested,allowDisabledFolder,OwnedResults:true,KeepUntilDeleted:true);
             var key=KeyPrefix+Guid.NewGuid().ToString("N");
             return new PCasaScheduler.PreparedDurableRecipe(key,RecipeType,JsonSerializer.Serialize(recipe),
                 SchedulerPriority.ManualAction,SchedulerWorkKind.CatalogScan);
@@ -273,3 +273,4 @@ public sealed class FaceAnalysisScheduler
             throw new OperationCanceledException(token);
     }
 }
+

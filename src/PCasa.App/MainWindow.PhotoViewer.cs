@@ -24,6 +24,9 @@ public partial class MainWindow
     private long[]? _gpsSelectionBeforeViewer;
     private long[]? _peopleSelectionBeforeViewer;
     private IReadOnlyDictionary<long,FacePersonFilter.Bounds[]>? _viewerFaceReviewBounds;
+    private (long ImageId,string Tag)? _viewerPersonFocus;
+    private FacePersonFilter.Bounds[] _viewerPersonBounds=[];
+    private long _viewerPersonFocusVersion;
     private const string ViewerFaceOverlayTag="face-review-viewer-overlay";
 
     private int _viewerCurrentIndex = -1;
@@ -751,11 +754,47 @@ public partial class MainWindow
             height * dpi.DpiScaleY / logicalHeight);
     }
 
+    private void ClearViewerPersonFocus()
+    {
+        ++_viewerPersonFocusVersion;
+        _viewerPersonFocus=null;
+        _viewerPersonBounds=[];
+    }
+
+    private async Task ToggleViewerPersonFocusAsync(string tag)
+    {
+        if(!_viewerOpen||_viewerSequence is null||_viewerCurrentIndex<0||_viewerCurrentIndex>=_viewerSequence.Count)return;
+        long id=_viewerSequence.At(_viewerCurrentIndex).ImageId;
+        if(_viewerPersonFocus is { } current&&current.ImageId==id&&StringComparer.OrdinalIgnoreCase.Equals(current.Tag,tag))
+        {ClearViewerPersonFocus();ApplyViewerImageLayout();return;}
+        ClearViewerPersonFocus();
+        _viewerPersonFocus=(id,tag);
+        long version=_viewerPersonFocusVersion;
+        try
+        {
+            var bounds=await _galleryCatalogReader.ReadAsync(token=>new FacePersonFilter(_database).ConfirmedBounds(id,tag,token));
+            if(!_viewerOpen||version!=_viewerPersonFocusVersion)return;
+            _viewerPersonBounds=bounds;
+            ApplyViewerImageLayout();
+        }
+        catch(OperationCanceledException){}
+        catch(Exception ex){PCasaDiagnostics.Write("Viewer.PersonFocus",ex);}
+    }
+
     private void ApplyViewerFaceReviewOverlay(Grid canvas,double width,double height)
     {
         foreach(var old in canvas.Children.OfType<Canvas>().Where(c=>Equals(c.Tag,ViewerFaceOverlayTag)).ToArray())canvas.Children.Remove(old);
-        if((_manualFaceReviewImages is not null&&ManualFaceBoundsToggle.IsChecked!=true)||_viewerFaceReviewBounds is null||_viewerSequence is null||_viewerCurrentIndex<0||_viewerCurrentIndex>=_viewerSequence.Count||
-            !_viewerFaceReviewBounds.TryGetValue(_viewerSequence.At(_viewerCurrentIndex).ImageId,out var bounds))return;
+        if(_viewerSequence is null||_viewerCurrentIndex<0||_viewerCurrentIndex>=_viewerSequence.Count)return;
+        long imageId=_viewerSequence.At(_viewerCurrentIndex).ImageId;
+        FacePersonFilter.Bounds[] bounds;
+        if(_viewerPersonFocus is { } focus&&focus.ImageId==imageId)
+        {
+            if(_photoEditSession?.HasChanges==true||_cropActive||_straightenActive)return;
+            bounds=_viewerPersonBounds;
+        }
+        else if((_manualFaceReviewImages is not null&&ManualFaceBoundsToggle.IsChecked!=true)||
+            _viewerFaceReviewBounds is null||!_viewerFaceReviewBounds.TryGetValue(imageId,out bounds!))return;
+        if(bounds.Length==0)return;
         var overlay=new Canvas{Tag=ViewerFaceOverlayTag,Width=width,Height=height,HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center,IsHitTestVisible=false,ClipToBounds=true};
         Panel.SetZIndex(overlay,1);
         foreach(var face in bounds)
@@ -1190,6 +1229,7 @@ public partial class MainWindow
         if (next == _viewerCurrentIndex) return;
 
         _viewerNavigationDirection=direction;
+        ClearViewerPersonFocus();
         _viewerCurrentIndex = next;
         SelectViewerImage(sequence.At(next).ImageId);
         ShowViewerImage();
@@ -1764,6 +1804,7 @@ public partial class MainWindow
         var fallbackOffset = _viewerOpeningScrollOffset;
         var navigationVersion = _explicitGalleryNavigationVersion;
         _viewerOpen = false;
+        ClearViewerPersonFocus();
         _viewerFaceReviewBounds=null;
         if(_manualFaceReviewImages is not null)_=RefreshManualFaceReviewAsync();
         foreach(var old in PhotoViewerCanvas.Children.OfType<Canvas>().Where(c=>Equals(c.Tag,ViewerFaceOverlayTag)).ToArray())PhotoViewerCanvas.Children.Remove(old);
@@ -1932,4 +1973,5 @@ public partial class MainWindow
     }
 
 }
+
 

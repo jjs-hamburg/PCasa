@@ -1372,6 +1372,8 @@
   "GPS-Koordinaten einfügen": "Paste GPS coordinates",
   "Bildquelle nicht erreichbar:": "Image source unavailable:",
   "Offene Aufträge": "Open requests",
+  "Auftrag löschen": "Delete request",
+  "Auftrag löschen? Bestätigte Personenzuordnungen und Gesichtspositionen bleiben erhalten.": "Delete request? Confirmed person assignments and face positions will be preserved.",
   "{0:N0}/{1:N0} Bilder · {2:N0}/{3:N0} Gesichter (gesamt/offen)": "{0:N0}/{1:N0} photos · {2:N0}/{3:N0} faces (total/open)",
   "Erkennung": "Recognition",
   "Wartend": "Waiting",

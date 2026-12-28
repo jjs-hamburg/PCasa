@@ -933,7 +933,12 @@ public partial class MainWindow
                 TextTrimming = TextTrimming.CharacterEllipsis,
                 ToolTip = pair.Key
             };
-            if(FaceReviewActive&&!_viewerOpen&&IsPersonTag(pair.Key))
+            if(_viewerOpen&&(_faceAssignedTagKeys.Contains(pair.Key)||IsPersonTag(pair.Key)))
+            {
+                label.Cursor=System.Windows.Input.Cursors.Hand;
+                label.MouseLeftButtonUp+=async (_,e)=>{e.Handled=true;await ToggleViewerPersonFocusAsync(pair.Key);};
+            }
+            else if(FaceReviewActive&&!_viewerOpen&&IsPersonTag(pair.Key))
             {
                 label.Cursor=System.Windows.Input.Cursors.Hand;
                 label.MouseLeftButtonUp+=async (_,e)=>{e.Handled=true;await AssignReviewSelectionAsync(pair.Key);};
@@ -1774,5 +1779,6 @@ public partial class MainWindow
         // the cancellation source while WaitHandle is still in use.
     }
 }
+
 
 

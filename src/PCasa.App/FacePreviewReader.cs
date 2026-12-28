@@ -121,13 +121,9 @@ internal sealed class FacePreviewReader : IDisposable
                     JOIN face_analysis_request o ON o.image_id=f.image_id
                     JOIN face_analysis a ON a.image_id=f.image_id
                     JOIN face_explicit_reset_generation g ON g.image_id=f.image_id
-                    WHERE o.package_key=$key AND ($whole=1 OR (
-                        f.assignment_state!=3
-                        AND (f.assignment_state=0 OR EXISTS(SELECT 1 FROM face_people p WHERE p.id=f.person_id AND p.tag_key IS NULL))
-                        AND NOT EXISTS(SELECT 1 FROM face_ignored_people i WHERE i.person_id=f.person_id)))
-                    """;
+                    WHERE o.package_key=$key AND
+                    """+" "+(whole?DurablePackageJournal.TemporaryFacePredicate:DurablePackageJournal.UnresolvedFacePredicate);
                 cmd.Parameters.AddWithValue("$key",key);
-                cmd.Parameters.AddWithValue("$whole",whole?1:0);
                 using var rows=cmd.ExecuteReader();
                 while(rows.Read())
                 {

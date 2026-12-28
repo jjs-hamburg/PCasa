@@ -243,6 +243,25 @@ public sealed class FacePersonFilter(LocalDatabase database)
         public long FaceId {get;init;}
     }
 
+    public Bounds[] ConfirmedBounds(long imageId,string tag,CancellationToken token=default)
+    {
+        token.ThrowIfCancellationRequested();
+        using var db=database.OpenConnection();using var cmd=db.CreateCommand();
+        cmd.CommandText="""
+            SELECT f.x,f.y,f.width,f.height FROM face_observations f
+            JOIN face_people p ON p.id=f.person_id
+            WHERE f.image_id=$id AND p.tag_key=$key AND f.assignment_state IN(1,2)
+            ORDER BY f.id
+            """;
+        cmd.Parameters.AddWithValue("$id",imageId);
+        cmd.Parameters.AddWithValue("$key",tag.Trim().ToUpperInvariant());
+        using var rows=cmd.ExecuteReader();
+        var result=new List<Bounds>();
+        while(rows.Read())
+        {token.ThrowIfCancellationRequested();result.Add(new(rows.GetDouble(0),rows.GetDouble(1),rows.GetDouble(2),rows.GetDouble(3)));}
+        return result.ToArray();
+    }
+
     public IReadOnlyDictionary<long,Bounds[]> ReviewBounds(IReadOnlyCollection<long> people,CancellationToken token=default)
     {
         if(people.Count==0)return new Dictionary<long,Bounds[]>();
