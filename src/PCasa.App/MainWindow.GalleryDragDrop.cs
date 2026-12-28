@@ -371,6 +371,9 @@ public partial class MainWindow
 
     private void GalleryFiles_DragOver(object sender, DragEventArgs e)
     {
+        // A virtual directory drag is not an ordinary gallery file transfer.
+        if(e.Data.GetDataPresent(VirtualFolderDragFormat,false))
+        {e.Effects=DragDropEffects.None;e.Handled=true;return;}
         AutoScrollOnDrag(BrowseScrollViewer, e.GetPosition(BrowseScrollViewer));
         e.Effects = DragDropEffects.None;
         var files = DropFiles(e);
@@ -382,6 +385,9 @@ public partial class MainWindow
 
     private void GalleryFiles_Drop(object sender, DragEventArgs e)
     {
+        // A virtual directory drag is not an ordinary gallery file transfer.
+        if(e.Data.GetDataPresent(VirtualFolderDragFormat,false))
+        {e.Effects=DragDropEffects.None;e.Handled=true;return;}
         if(RejectFaceFileOperation("GalleryDrop"))
         {e.Effects=DragDropEffects.None;e.Handled=true;return;}
         var files = DropFiles(e);
