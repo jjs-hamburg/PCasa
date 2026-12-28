@@ -1,0 +1,208 @@
+using System.Globalization;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+namespace PCasa.App.Services;
+
+// MWG region areas are normalized centre coordinates on the stored (not
+// EXIF-oriented) picture. Catalog observations are upright left/top boxes.
+// No detector data, embeddings or rejected/ignored observations enter XMP.
+public static class XmpFaceRegions
+{
+    public const string Tag = "XMP-mwg-rs:RegionInfo";
+    private const string Owner = "PCasa confirmed face";
+    public sealed record Region(string Name,double X,double Y,double Width,double Height);
+    public sealed record Change(long ImageId,byte[] PixelFingerprint,Region[] Removed,Region[] Added);
+    public sealed record Recipe(Change[] Changes);
+
+    public static bool SupportsPath(string path) =>
+        Path.GetExtension(path).ToLowerInvariant() is ".jpg" or ".jpeg" or ".png" or ".gif";
+
+    public static bool Same(Region a,Region b) =>
+        string.Equals(a.Name,b.Name,StringComparison.Ordinal)&&SameBox(a,b);
+    internal static bool SameBox(Region a,Region b) =>
+        Math.Abs(a.X-b.X)<.000001&&Math.Abs(a.Y-b.Y)<.000001&&
+        Math.Abs(a.Width-b.Width)<.000001&&Math.Abs(a.Height-b.Height)<.000001;
+
+    private static bool Valid(Region r) => !string.IsNullOrWhiteSpace(r.Name)&&
+        !r.Name.Contains('\r')&&!r.Name.Contains('\n')&&
+        double.IsFinite(r.X)&&double.IsFinite(r.Y)&&double.IsFinite(r.Width)&&double.IsFinite(r.Height)&&
+        r.X>=-.000001&&r.Y>=-.000001&&r.Width>0&&r.Height>0&&
+        r.X+r.Width<=1.000001&&r.Y+r.Height<=1.000001;
+
+    // EXIF orientations 5 through 8 swap axes. The inverse of 6 is 8;
+    // all other operations are involutions. Transform all rectangle corners.
+    public static Region Orient(Region r,int orientation,bool toStored=false)
+    {
+        if(toStored)orientation=orientation switch{6=>8,8=>6,_=>orientation};
+        (double X,double Y) Point(double x,double y)=>orientation switch
+        {
+            1=>(x,y),2=>(1-x,y),3=>(1-x,1-y),4=>(x,1-y),
+            5=>(y,x),6=>(1-y,x),7=>(1-y,1-x),8=>(y,1-x),
+            _=>throw new InvalidDataException("Invalid EXIF orientation.")
+        };
+        var a=Point(r.X,r.Y);var b=Point(r.X+r.Width,r.Y+r.Height);
+        static double Clamp(double x)=>Math.Clamp(x,0,1);
+        double x=Clamp(Math.Min(a.X,b.X)),y=Clamp(Math.Min(a.Y,b.Y));
+        return r with {X=x,Y=y,Width=Clamp(Math.Max(a.X,b.X))-x,Height=Clamp(Math.Max(a.Y,b.Y))-y};
+    }
+
+    private static string? Scalar(JsonNode? n) => n is JsonValue v?
+        v.TryGetValue<string>(out var text)?text:v.ToJsonString():null;
+    private static double Number(JsonNode? n) =>
+        double.TryParse(Scalar(n),NumberStyles.Float,CultureInfo.InvariantCulture,out var d)&&double.IsFinite(d)
+            ?d:double.NaN;
+    private static int Orientation(JsonObject obj)
+    {
+        if(obj["IFD0:Orientation"] is null)return 1;
+        double n=Number(obj["IFD0:Orientation"]);
+        if(n>=1&&n<=8&&n==Math.Truncate(n))return (int)n;
+        throw new InvalidDataException("Invalid EXIF orientation.");
+    }
+
+    private static (int Width,int Height) Dimensions(JsonObject obj)
+    {
+        // Only native container dimensions, never thumbnail/EXIF dimensions.
+        foreach(string group in new[]{"File","PNG","GIF"})
+        {
+            double w=Number(obj[group+":ImageWidth"]),h=Number(obj[group+":ImageHeight"]);
+            if(w>0&&h>0&&w<=int.MaxValue&&h<=int.MaxValue&&w==Math.Truncate(w)&&h==Math.Truncate(h))
+                return ((int)w,(int)h);
+        }
+        throw new InvalidDataException("Unknown stored image dimensions.");
+    }
+
+    private static JsonObject Object(string json)=>JsonNode.Parse(json) as JsonObject??
+        throw new InvalidDataException("Invalid EXIF record.");
+
+    private static Region? Decode(JsonNode? node)
+    {
+        if(node is not JsonObject item||Scalar(item["Type"])!="Face"||
+            item["Area"] is not JsonObject area||Scalar(area["Unit"])!="normalized")return null;
+        // A rotated region is not the axis-aligned rectangle of our viewer.
+        if(item["Rotation"] is not null&&Number(item["Rotation"])!=0)return null;
+        var name=Scalar(item["Name"]);
+        var w=Number(area["W"]);var h=Number(area["H"]);
+        var r=new Region(name??"",Number(area["X"])-w/2,Number(area["Y"])-h/2,w,h);
+        return Valid(r)?r:null;
+    }
+
+    private static void CheckDimensions(JsonObject obj,JsonObject info)
+    {
+        var (w,h)=Dimensions(obj);
+        if(info["AppliedToDimensions"] is not JsonObject dims||Scalar(dims["Unit"])!="pixel"||
+            Number(dims["W"])!=w||Number(dims["H"])!=h)
+            throw new InvalidDataException("XMP region dimensions do not match the stored picture.");
+    }
+
+    public static Region[] Read(string? json)
+    {
+        if(string.IsNullOrEmpty(json))return [];
+        try
+        {
+            var obj=Object(json);
+            if(obj[Tag] is not JsonObject info||info["RegionList"] is not JsonArray list)return [];
+            CheckDimensions(obj,info);
+            int orientation=Orientation(obj);
+            return list.Select(Decode).Where(x=>x is not null).Select(x=>Orient(x!,orientation)).ToArray();
+        }
+        catch(Exception ex) when(ex is JsonException or InvalidDataException or InvalidOperationException)
+        {return [];} // unsupported external regions are kept, but never guessed
+    }
+
+    private static string Real(double value)=>Math.Round(value,9).ToString("0.#########",CultureInfo.InvariantCulture);
+    private static JsonObject Encode(Region r) => new()
+    {
+        ["Name"]=r.Name,["Type"]="Face",["Description"]=Owner,
+        ["Area"]=new JsonObject{["Unit"]="normalized",["X"]=Real(r.X+r.Width/2),
+            ["Y"]=Real(r.Y+r.Height/2),["W"]=Real(r.Width),["H"]=Real(r.Height)}
+    };
+
+    // Return the entire desired structure, preserving all other existing
+    // regions and fields. Only exact, PCasa-owned confirmed regions can be
+    // removed by a later explicit correction. No full-catalog overwrite.
+    public static JsonObject? Apply(string json,IReadOnlyList<Region> removed,IReadOnlyList<Region> added)
+    {
+        var obj=Object(json);
+        var original=obj[Tag];
+        if(original is not null&&original is not JsonObject)
+            throw new InvalidDataException("Unsupported XMP region structure.");
+        if(original is null&&added.Count==0)return null;
+        int orientation=Orientation(obj);
+        var info=original?.DeepClone().AsObject();
+        if(info is null)
+        {
+            var (w,h)=Dimensions(obj);
+            info=new JsonObject{["AppliedToDimensions"]=new JsonObject{
+                ["W"]=w.ToString(CultureInfo.InvariantCulture),["H"]=h.ToString(CultureInfo.InvariantCulture),["Unit"]="pixel"},
+                ["RegionList"]=new JsonArray()};
+        }
+        CheckDimensions(obj,info);
+        if(info["RegionList"] is not JsonArray list)
+            throw new InvalidDataException("Unsupported XMP region list.");
+        foreach(var r in removed)
+        {
+            if(!Valid(r))throw new InvalidDataException("Invalid removed face region.");
+            var stored=Orient(r,orientation,true);
+            for(int i=list.Count-1;i>=0;i--)
+                if(list[i] is JsonObject e&&Scalar(e["Description"])==Owner&&Decode(e) is { } known&&Same(known,stored))
+                    list.RemoveAt(i);
+        }
+        foreach(var r in added)
+        {
+            if(!Valid(r))throw new InvalidDataException("Invalid confirmed face region.");
+            var stored=Orient(r,orientation,true);
+            if(list.Any(n=>Decode(n) is { } existing&&Same(existing,stored)))continue;
+            // Do not silently rename a third-party face on the same area.
+            if(list.Any(n=>Decode(n) is { } existing&&SameBox(existing,stored)))
+                throw new InvalidDataException("Conflicting existing XMP face region.");
+            list.Add(Encode(stored));
+        }
+        return list.Count==0&&info.Count==2?null:info;
+    }
+
+    public static JsonNode? Structure(string json)=>Object(json)[Tag]?.DeepClone();
+
+    // ExifTool's structured assignment syntax; its pipe escape is required
+    // for commas, braces, brackets, pipe and leading whitespace.
+    public static string Command(JsonObject? regionInfo)=>"-"+Tag+"="+
+        (regionInfo is null?"":Serialize(regionInfo));
+    private static string Serialize(JsonNode? node)=>node switch
+    {
+        JsonObject obj=>"{"+string.Join(",",obj.Select(x=>Escape(x.Key)+"="+Serialize(x.Value)))+"}",
+        JsonArray array=>"["+string.Join(",",array.Select(Serialize))+"]",
+        JsonValue value=>Escape(Scalar(value)??throw new InvalidDataException("Invalid structured XMP scalar.")),
+        _=>throw new InvalidDataException("Unsupported null structured XMP field.")
+    };
+    private static string Escape(string value)
+    {
+        if(value.Contains('\r')||value.Contains('\n'))throw new InvalidDataException("Line break in structured XMP.");
+        var result=new StringBuilder();
+        for(int i=0;i<value.Length;i++)
+        {
+            char c=value[i];
+            if(c is '|' or ',' or '{' or '}' or '[' or ']' or '='||i==0&&char.IsWhiteSpace(c))result.Append('|');
+            result.Append(c);
+        }
+        return result.ToString();
+    }
+
+    // JSONQ keeps numeric-looking names exact. Only known numeric fields
+    // may round to an equivalent numeric representation on native readback.
+    public static bool Equivalent(JsonNode? a,JsonNode? b,string? field=null)
+    {
+        if(a is null||b is null)return a is null&&b is null;
+        if(a is JsonObject ao&&b is JsonObject bo)
+            return ao.Count==bo.Count&&ao.All(p=>bo.ContainsKey(p.Key)&&Equivalent(p.Value,bo[p.Key],p.Key));
+        if(a is JsonArray aa&&b is JsonArray ba)
+            return aa.Count==ba.Count&&aa.Zip(ba).All(p=>Equivalent(p.First,p.Second,field));
+        if(a is not JsonValue||b is not JsonValue)return false;
+        if(field is "X" or "Y" or "W" or "H" or "D" or "Rotation")
+        {
+            var x=Number(a);var y=Number(b);
+            if(double.IsFinite(x)&&double.IsFinite(y))return Math.Abs(x-y)<.0000001;
+        }
+        return string.Equals(Scalar(a),Scalar(b),StringComparison.Ordinal);
+    }
+}

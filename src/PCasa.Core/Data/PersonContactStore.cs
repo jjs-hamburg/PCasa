@@ -4,8 +4,9 @@ using PCasa.App.Services;
 
 namespace PCasa.App.Data;
 
-public sealed class PersonContactStore(LocalDatabase database)
+public sealed class PersonContactStore(LocalDatabase database,bool recordFaceRegions=false)
 {
+    public List<FaceRegionJournal.Recorded> RegionWrites {get;}=new();
     public sealed record State
     {
         public long Revision {get;init;}
@@ -54,6 +55,7 @@ public sealed class PersonContactStore(LocalDatabase database)
             var links=new List<PersonRegister.Link>();using(var rows=cmd.ExecuteReader())while(rows.Read())links.Add(new(rows.GetString(0),rows.GetString(1),rows.GetString(2)));
             if(!links.SequenceEqual(expected.Links))return false;
         }
+        var regionCapture=rename is not null&&recordFaceRegions?FaceRegionJournal.People(db,tx,new[]{id}):null;
         if(rename is { } parts)FacePersonOperations.RenameInTransaction(db,tx,id,PersonName.Compose(parts.Given,parts.Family),parts.Given,parts.Family,token);
         cmd.CommandText="""
             INSERT INTO person_contact_data(person_id,revision,data)
@@ -63,7 +65,9 @@ public sealed class PersonContactStore(LocalDatabase database)
             """;
         cmd.Parameters.AddWithValue("$revision",state.Revision+1);
         cmd.Parameters.AddWithValue("$data",JsonSerializer.Serialize(state with {Revision=0}));
-        bool changed=cmd.ExecuteNonQuery()>0;if(!changed)return false;token.ThrowIfCancellationRequested();tx.Commit();
+        bool changed=cmd.ExecuteNonQuery()>0;if(!changed)return false;token.ThrowIfCancellationRequested();
+        var regions=regionCapture?.Record(db,tx);tx.Commit();
+        if(regions is not null)RegionWrites.Add(regions);
         admission.Dispose();
         if(rename is not null)database.NotifyFaceMembershipCommitted(new[]{id});
         return true;

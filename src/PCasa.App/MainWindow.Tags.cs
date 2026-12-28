@@ -1500,8 +1500,9 @@ public partial class MainWindow
             token.ThrowIfCancellationRequested();
             // ONE atomic SQLite intent/projection commit for the entire
             // multi-selection draft. Only then begin per-original write steps.
-            var count = new ImageTagRepository(_database)
-                .QueueTagEdits(perImage, ownerKey: key, personTags: request.PersonTags);
+            var repository=new ImageTagRepository(_database);
+            var count=repository.QueueTagEdits(perImage,ownerKey:key,personTags:request.PersonTags,recordFaceRegions:true);
+            FaceDecisionCommitter.ActivateRegionWrites(_scheduler,repository.RegionWrites);
             _scheduler.ReportProgress(key, "Tags lokal gesichert", 0,
                 request.ImageIds.Length);
             if (!Dispatcher.HasShutdownStarted)

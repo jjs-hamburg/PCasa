@@ -67,6 +67,36 @@ internal static class PortableNativeImagingRegression
         }
         if(Directory.GetFiles(metadataFixtures).Length!=2)
             throw new Exception("GIF/PNG metadata write left a sidecar or temporary file.");
+        // Actual native MWG structured read/write on every protected
+        // container, including an escaped name and an already-existing tag.
+        var regionJpeg=Path.Combine(metadataFixtures,"regions.jpg");File.Copy(jpeg,regionJpeg);
+        foreach(var file in new[]{regionJpeg,pngMetadata,gif})
+        {
+            var face=new XmpFaceRegions.Region("0012, Müller | [Jr.]",.12,.21,.23,.31);
+            using var session=new ExifToolKeywordWriter.Session();
+            using var reader=new ImageExifReader();
+            session.Write(file,["photograph"]);
+            session.WriteFaceRegions(file,[],[face],_=>true);
+            var recovered=XmpFaceRegions.Read(reader.Read(file).Json);
+            if(recovered.Length!=1||!XmpFaceRegions.Same(face,recovered[0])||
+                !session.Read(file).Contains("photograph"))
+                throw new Exception("Native MWG face region readback failed: "+file);
+            var bytes=File.ReadAllBytes(file);
+            session.WriteFaceRegions(file,[],[face],_=>true);
+            if(!bytes.SequenceEqual(File.ReadAllBytes(file)))
+                throw new Exception("Idempotent face region replay rewrote the original.");
+            bool blocked=false;
+            try{session.WriteFaceRegions(file,[face],[],_=>false);}
+            catch(InvalidDataException){blocked=true;}
+            if(!blocked||!bytes.SequenceEqual(File.ReadAllBytes(file)))
+                throw new Exception("Unverified pixel identity allowed a face region write.");
+            session.Write(file,["photograph","other keyword"]);
+            if(!XmpFaceRegions.Same(face,XmpFaceRegions.Read(reader.Read(file).Json).Single()))
+                throw new Exception("An ordinary keyword edit lost the face region.");
+            session.WriteFaceRegions(file,[face],[],_=>true);
+            if(XmpFaceRegions.Read(reader.Read(file).Json).Length!=0)
+                throw new Exception("Confirmed face region removal failed: "+file);
+        }
         // Real selective sharing uses the same bundled metadata executable.
         // Validate that removing one category preserves the other and
         // does not modify the source bytes.

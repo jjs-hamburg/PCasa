@@ -458,6 +458,35 @@ public static class ExifToolKeywordWriter
             }
         }
 
+        // A region edit is computed on the verified private candidate, not on
+        // earlier remote metadata. The same staged transport owns publication.
+        public void WriteFaceRegions(string path,
+            IReadOnlyList<XmpFaceRegions.Region> removed,IReadOnlyList<XmpFaceRegions.Region> added,
+            Func<string,bool> verifiedPixels,CancellationToken token=default)
+        {
+            if(!XmpFaceRegions.SupportsPath(path))
+                throw new NotSupportedException("No verified lossless face-region writer for this format.");
+            lock(_operationGate)
+            {
+                ObjectDisposedException.ThrowIf(_disposed,this);
+                Interlocked.Increment(ref _activeWrites);
+                try
+                {
+                    LastVerifiedExif=null;LastMetadataHash=null;
+                    LastVerifiedExif=MetadataFileWriter.WriteStagedJpeg(path,[],this,
+                        (local,commands)=>ExecuteNativeMetadataEdit(local,commands,token),
+                        token,true,out var proof,(local,before)=>
+                        {
+                            if(!verifiedPixels(local))
+                                throw new InvalidDataException("Image pixels no longer match the confirmed face position.");
+                            return XmpFaceRegions.Apply(before.Json,removed,added);
+                        });
+                    LastMetadataHash=proof;
+                }
+                finally{Interlocked.Decrement(ref _activeWrites);}
+            }
+        }
+
         // Shared native write lifecycle: a scheduler yield can interrupt
         // BEFORE the request, never during ExifTool's temporary-file swap.
         // All native metadata edits use this single transport policy. Non-JPEG
@@ -644,3 +673,4 @@ public static class ExifToolKeywordWriter
         }
     }
 }
+

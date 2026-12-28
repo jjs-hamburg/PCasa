@@ -73,6 +73,7 @@ try
     }
     FaceGroupingTests.Run(directory);
     FacePersonOperationsTests.Run(directory);
+    XmpFaceRegionTests.Run();
     PersonCatalogUpgradeTests.Run(directory);
     // Reproduce a completed but empty Alpha.141 catalog, then upgrade
     // without replacing its source or starting a second import identity.

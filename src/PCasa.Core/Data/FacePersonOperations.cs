@@ -1,4 +1,5 @@
 using Microsoft.Data.Sqlite;
+using PCasa.App.Services;
 
 namespace PCasa.App.Data;
 
@@ -8,13 +9,19 @@ public enum FaceAssignmentState { Automatic=0, Confirmed=1, Corrected=2, Ignored
 // catalog transactions. The regular tag service remains the sole writer of
 // image tags. A registered person may exist without a single detected face.
 public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirmed=false,
-    string? tagOwnerKey=null,Action<SqliteConnection,SqliteTransaction>? beforeCommit=null)
+    string? tagOwnerKey=null,Action<SqliteConnection,SqliteTransaction>? beforeCommit=null,bool recordFaceRegions=false)
 {
     public sealed record Person(long Id,string? Tag,string? GivenName,string? FamilyName,
         long FaceCount,long ImageCount,long? RepresentativeFaceId);
     public sealed record Face(long Id,long ImageId,long? PersonId,FaceAssignmentState State,
         double X,double Y,double Width,double Height);
     public sealed record Selection(long FaceId,long? ExpectedPersonId,FaceAssignmentState ExpectedState);
+
+    public List<FaceRegionJournal.Recorded> RegionWrites {get;}=new();
+    private void CommitRegions(SqliteConnection db,SqliteTransaction tx,FaceRegionJournal.Capture? capture,long[]? ensureFaces=null)
+    {
+        if(capture?.Record(db,tx,ensureFaces) is { } recorded)RegionWrites.Add(recorded);
+    }
 
     // Name an unknown group or register a person without photos. The same
     // case-insensitive tag always maps to one registered identity. Naming
@@ -29,6 +36,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
         using var admission=database.EnterCatalogWrite(manual:true);
         using var db=database.OpenConnection();
         using var tx=db.BeginTransaction();
+        var regionCapture=recordFaceRegions?FaceRegionJournal.People(db,tx,unknownGroupId is long regionGroup?new[]{regionGroup}:Array.Empty<long>()):null;
         using var cmd=Command(db,tx,"SELECT id FROM face_people WHERE tag_key=$key",("$key",key));
         var existing=cmd.ExecuteScalar();
         if(existing is not null)
@@ -37,7 +45,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
             if(unknownGroupId is not null&&unknownGroupId!=id)
                 throw new InvalidOperationException("Person already exists; use explicit merge.");
             PersonTagOperations.Set(db,tx,tag,true);
-            beforeCommit?.Invoke(db,tx);tx.Commit();return id;
+            CommitRegions(db,tx,regionCapture);beforeCommit?.Invoke(db,tx);tx.Commit();return id;
         }
         cmd.Parameters.Clear();
         cmd.CommandText=unknownGroupId is null
@@ -57,7 +65,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
             QueueConfirmedTags(db,tx,personId,null);
             FaceRegrouping.InvalidateSuggestions(db,tx);
         }
-        beforeCommit?.Invoke(db,tx);tx.Commit();return personId;
+        CommitRegions(db,tx,regionCapture);beforeCommit?.Invoke(db,tx);tx.Commit();return personId;
     }
 
     public bool SetNameParts(long personId,string? givenName,string? familyName)
@@ -74,8 +82,9 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
         token.ThrowIfCancellationRequested();
         using var admission=database.EnterCatalogWrite(manual:true,token:token);
         using var db=database.OpenConnection();using var tx=db.BeginTransaction();
+        var regionCapture=recordFaceRegions?FaceRegionJournal.People(db,tx,new[]{personId}):null;
         RenameInTransaction(db,tx,personId,tag,given,family,token,tagOwnerKey);
-        token.ThrowIfCancellationRequested();beforeCommit?.Invoke(db,tx);tx.Commit();
+        token.ThrowIfCancellationRequested();CommitRegions(db,tx,regionCapture);beforeCommit?.Invoke(db,tx);tx.Commit();
         admission.Dispose();
         database.NotifyFaceMembershipCommitted(new[]{personId});
     }
@@ -106,6 +115,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
         token.ThrowIfCancellationRequested();
         using var admission=database.EnterCatalogWrite(manual:true,token:token);
         using var db=database.OpenConnection();using var tx=db.BeginTransaction();
+        var regionCapture=recordFaceRegions?FaceRegionJournal.People(db,tx,new[]{personId}):null;
         using var read=Command(db,tx,"SELECT tag_key FROM face_people WHERE id=$id AND tag_key IS NOT NULL",("$id",personId));
         if(read.ExecuteScalar() is not string key)throw new InvalidOperationException("Person no longer exists.");
         long? unknown=null;
@@ -130,7 +140,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
             DELETE FROM face_people WHERE id=$id;
             """,("$key",key),("$id",personId)))delete.ExecuteNonQuery();
         FaceRegrouping.InvalidateSuggestions(db,tx);
-        token.ThrowIfCancellationRequested();beforeCommit?.Invoke(db,tx);tx.Commit();
+        token.ThrowIfCancellationRequested();CommitRegions(db,tx,regionCapture);beforeCommit?.Invoke(db,tx);tx.Commit();
         admission.Dispose();
         database.NotifyFaceMembershipCommitted(unknown is long id?new[]{personId,id}:new[]{personId});
     }
@@ -140,6 +150,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
         token.ThrowIfCancellationRequested();
         using var admission=database.EnterCatalogWrite(manual:true,token:token);
         using var db=database.OpenConnection();using var tx=db.BeginTransaction();
+        var regionCapture=recordFaceRegions?FaceRegionJournal.People(db,tx,sources.Append(target)):null;
         RequirePerson(db,tx,target);
         using var targetName=Command(db,tx,"SELECT tag FROM face_people WHERE id=$id",("$id",target));
         var tag=targetName.ExecuteScalar() as string;
@@ -179,7 +190,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
         }
         if(tagConfirmed)QueueConfirmedTags(db,tx,target,null);
         FaceRegrouping.InvalidateSuggestions(db,tx);
-        token.ThrowIfCancellationRequested();beforeCommit?.Invoke(db,tx);tx.Commit();
+        token.ThrowIfCancellationRequested();CommitRegions(db,tx,regionCapture);beforeCommit?.Invoke(db,tx);tx.Commit();
         admission.Dispose();
         database.NotifyFaceMembershipCommitted(sources.Append(target).Distinct().ToArray());
     }
@@ -494,6 +505,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
         tag=canonical.Tag;given=canonical.Given;family=canonical.Family;
         using var admission=database.EnterCatalogWrite(manual:true,token:token);
         using var db=database.OpenConnection();using var tx=db.BeginTransaction();
+        var regionCapture=recordFaceRegions?FaceRegionJournal.Images(db,tx,images):null;
         using var read=Command(db,tx,"""
             SELECT DISTINCT f.id,f.person_id,f.image_id FROM face_observations f JOIN face_people p ON p.id=f.person_id
             JOIN json_each($images) j ON j.value=f.image_id
@@ -531,7 +543,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
         foreach(var source in sources.Distinct())
             if(source!=target)DeleteEmptyUnknown(db,tx,source);
         FaceRegrouping.InvalidateSuggestions(db,tx);
-        token.ThrowIfCancellationRequested();beforeCommit?.Invoke(db,tx);tx.Commit();
+        token.ThrowIfCancellationRequested();CommitRegions(db,tx,regionCapture);beforeCommit?.Invoke(db,tx);tx.Commit();
         admission.Dispose();
         database.NotifyFaceMembershipCommitted(sources.Append(target).Distinct().ToArray());
         return target;
@@ -572,6 +584,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
         using var admission=database.EnterCatalogWrite(manual:true,token:token);
         using var db=database.OpenConnection();
         using var tx=db.BeginTransaction();
+        var regionCapture=recordFaceRegions?FaceRegionJournal.Faces(db,tx,selection.Select(f=>f.FaceId)):null;
         if(confirmTargets is not null)
             foreach(var confirmationPersonId in confirmTargets.Values.Distinct())
             {
@@ -702,7 +715,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
         // Ignoring a confirmed reference can also change the margin.
         FaceRegrouping.InvalidateSuggestions(db,tx);
         token.ThrowIfCancellationRequested();
-        beforeCommit?.Invoke(db,tx);tx.Commit();
+        CommitRegions(db,tx,regionCapture,mode is Mode.Confirm or Mode.Assign?selection.Select(f=>f.FaceId).ToArray():null);beforeCommit?.Invoke(db,tx);tx.Commit();
         admission.Dispose();
         database.NotifyFaceMembershipCommitted(selection.Where(x=>x.ExpectedPersonId.HasValue)
             .Select(x=>x.ExpectedPersonId!.Value).Concat(target is long id?new[]{id}:Array.Empty<long>()).Concat(confirmTargets?.Values??Array.Empty<long>()).Distinct().ToArray());
@@ -719,6 +732,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
         using var admission=database.EnterCatalogWrite(manual:true,token:token);
         using var db=database.OpenConnection();
         using var tx=db.BeginTransaction();
+        var regionCapture=recordFaceRegions?FaceRegionJournal.People(db,tx,new[]{sourceId,targetId}):null;
         RequirePerson(db,tx,targetId);
         using(var source=Command(db,tx,
             "SELECT EXISTS(SELECT 1 FROM face_people WHERE id=$id AND tag_key IS NULL)",("$id",sourceId)))
@@ -758,7 +772,7 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
             if(tagConfirmed)QueueConfirmedTags(db,tx,null,movedFaces.ToArray());
             FaceRegrouping.InvalidateSuggestions(db,tx);
             token.ThrowIfCancellationRequested();
-            beforeCommit?.Invoke(db,tx);tx.Commit();return count;
+            CommitRegions(db,tx,regionCapture);beforeCommit?.Invoke(db,tx);tx.Commit();return count;
         }
     }
 
@@ -941,3 +955,4 @@ public sealed class FacePersonOperations(LocalDatabase database,bool tagConfirme
         if(limit is <1 or >1024)throw new ArgumentOutOfRangeException(nameof(limit));
     }
 }
+

@@ -482,6 +482,27 @@ internal static class FaceSchedulerAdmissionTests
             new FacePersonFilter(db).ConfirmedBounds(1,"Manual Target").Length==1,
             "Deleting work removes ignored observations, preserves confirmed face reference and position");
 
+        var regionOps=new FacePersonOperations(db,tagConfirmed:true,recordFaceRegions:true);
+        var confirmed=regionOps.ImageFaces(1).Single();
+        regionOps.Confirm(new[]{new FacePersonOperations.Selection(confirmed.Id,confirmed.PersonId,confirmed.State)});
+        var export=regionOps.RegionWrites.Single();
+        var oldRegion=System.Text.Json.JsonSerializer.Deserialize<XmpFaceRegions.Recipe>(export.Payload)!.Changes.Single();
+        Check(oldRegion.Removed.Length==0&&oldRegion.Added.Single().Name=="Manual Target",
+            "Explicit confirmation records a portable position even when the keyword already exists");
+        regionOps.RenamePerson(registered,"Renamed A",null,null);
+        var firstRename=regionOps.RegionWrites.Last();
+        regionOps.RenamePerson(registered,"Renamed B",null,null);
+        var latestRename=regionOps.RegionWrites.Last();
+        var firstChange=System.Text.Json.JsonSerializer.Deserialize<XmpFaceRegions.Recipe>(firstRename.Payload)!.Changes.Single();
+        var latestChange=System.Text.Json.JsonSerializer.Deserialize<XmpFaceRegions.Recipe>(latestRename.Payload)!.Changes.Single();
+        var activeFirst=FaceRegionJournal.RemoveSuperseded(db,firstRename.Key,firstChange);
+        var activeLatest=FaceRegionJournal.RemoveSuperseded(db,latestRename.Key,latestChange);
+        Check(activeFirst.Added.Length==0&&activeFirst.Removed.Single().Name=="Manual Target"&&
+            activeLatest.Added.Single().Name=="Renamed B"&&activeLatest.Removed.Any(x=>x.Name=="Manual Target"),
+            "LIFO correction must not resurrect old names or overwrite unrelated regions");
+        Check(FaceRegionJournal.RemoveSuperseded(db,export.Key,oldRegion).Added.Length==0,
+            "An old confirmation cannot resurrect a subsequently renamed face");
+
         var followUpDb=new LocalDatabase(Path.Combine(parent,"face-matching-followup.db"));
         followUpDb.Initialize();
         var matching=new FaceRegrouping(followUpDb);

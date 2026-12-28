@@ -80,7 +80,9 @@ public partial class MainWindow
                 // repeat a successful transaction against its old revision.
                 if(!finished)
                 {
-                    committed=new PersonContactStore(_database).Write(id,state,original,rename,t);
+                    var store=new PersonContactStore(_database,recordFaceRegions:true);
+                    committed=store.Write(id,state,original,rename,t);
+                    if(committed)FaceDecisionCommitter.ActivateRegionWrites(_scheduler,store.RegionWrites);
                     finished=true;
                 }
                 return Task.CompletedTask;

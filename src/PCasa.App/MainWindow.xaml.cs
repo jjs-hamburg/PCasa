@@ -88,6 +88,7 @@ public partial class MainWindow : Window
         _scheduler.RegisterDurablePackageType("tag-recovery-v1", BuildTagRecoveryPackage);
         _scheduler.RegisterDurablePackageType("tag-recovery-v2", BuildTagRecoveryPackageV2);
         _scheduler.RegisterDurablePackageType(FaceDecisionCommitter.TagWriteRecipeType,BuildManualFaceTagWritePackage);
+        _scheduler.RegisterDurablePackageType(FaceRegionJournal.RecipeType,BuildFaceRegionWritePackage);
         _scheduler.RegisterDurablePackageType("tag-edit-v1", BuildTagEditPackage);
         _scheduler.RegisterDurablePackageType("tag-edit-v2", BuildTagEditPackage);
         _scheduler.RegisterDurablePackageType("gps-edit-v1", BuildGpsEditPackage);
@@ -1157,4 +1158,5 @@ public partial class MainWindow : Window
 
 
 }
+
 

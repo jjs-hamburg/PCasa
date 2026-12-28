@@ -12,6 +12,7 @@ namespace PCasa.App.Data;
 public class TagCatalogOperations
 {
     private readonly LocalDatabase _database;
+    public List<FaceRegionJournal.Recorded> RegionWrites {get;}=new();
     private readonly Func<string, string?>? _readKeywords;
     private readonly Func<string, IReadOnlyList<string>, ExifToolKeywordWriter.Session,
         CancellationToken, bool>? _optimizedWrite;
@@ -414,16 +415,19 @@ public class TagCatalogOperations
     // not another job queue or an additional metadata writer.
     public int QueueTagEdits(IReadOnlyList<(
         long ImageId, IReadOnlyList<(string Tag, bool Remove)> Edits)> editsByImage,
-        string? ownerKey = null, IReadOnlyCollection<string>? personTags = null)
+        string? ownerKey = null, IReadOnlyCollection<string>? personTags = null,bool recordFaceRegions=false)
     {
         using var admission=_database.EnterCatalogWrite(manual:true);
         using var db = _database.OpenConnection();
         using var tx = db.BeginTransaction();
         var affected=new HashSet<long>();
+        var regionCapture=recordFaceRegions?FaceRegionJournal.Images(db,tx,editsByImage.Where(x=>x.Edits.Any(e=>e.Remove)).Select(x=>x.ImageId)):null;
         var count = QueueTagEdits(db,tx,editsByImage,ownerKey,personTags,manualFaces:affected);
         if(affected.Count>0)FaceRegrouping.InvalidateSuggestions(db,tx);
         var changedFolders=count>0?CatalogChanges.AffectedPhotoFolders(db,tx,editsByImage.Select(x=>x.ImageId)):[];
+        var regions=regionCapture?.Record(db,tx);
         tx.Commit();
+        if(regions is not null)RegionWrites.Add(regions);
         admission.Dispose();
         CatalogChanges.PublishPhotoFoldersChanged(changedFolders);
         if(affected.Count>0)_database.NotifyFaceMembershipCommitted(affected.ToArray());
@@ -1021,6 +1025,19 @@ public class TagCatalogOperations
         var result=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         using var rows=cmd.ExecuteReader();
         while(rows.Read()){token.ThrowIfCancellationRequested();result.Add(rows.GetString(0));}
+        rows.Close();
+        // After catalog reconstruction an embedded named region is still a
+        // person tag in the single-image sidebar, without inventing vectors.
+        if(ids.Count==1)
+        {
+            cmd.Parameters.Clear();
+            cmd.CommandText="""
+                SELECT e.exif_json FROM image_exif e JOIN images i ON i.id=e.image_id
+                WHERE e.image_id=$id AND e.source_file_size=i.file_size AND e.source_modified_utc_ticks=i.modified_utc_ticks
+                """;
+            cmd.Parameters.AddWithValue("$id",ids.Single());
+            foreach(var region in XmpFaceRegions.Read(cmd.ExecuteScalar() as string))result.Add(region.Name);
+        }
         return result;
     }
 

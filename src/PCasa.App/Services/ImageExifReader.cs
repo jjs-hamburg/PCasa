@@ -32,7 +32,6 @@ public sealed class ImageExifReader : IImportExifReader
 
         StartIfNeeded();
         var process = _process!;
-        var request = ++_nextRequestId;
         try
         {
             using var cancellation = cancellationToken.Register(() =>
@@ -44,7 +43,9 @@ public sealed class ImageExifReader : IImportExifReader
             // Every response carries the request identity. A timeout may
             // leave an outstanding ReadLineAsync and a delayed ExifTool reply;
             // NEVER allow that reply to be stored under the next photo ID.
-            var arguments = new List<string> { "-j", "-G1", "-n", "-File:FileType", "-EXIF:All",
+            var arguments = new List<string> { "-j", "-G1", "-n", "-struct", "-File:FileType", "-EXIF:All",
+                "-File:ImageWidth", "-File:ImageHeight", "-PNG:ImageWidth", "-PNG:ImageHeight",
+                "-GIF:ImageWidth", "-GIF:ImageHeight", "-"+XmpFaceRegions.Tag,
                 "-GPS:All", "-XMP:GPSLatitude", "-XMP:GPSLongitude",
                 "-XMP:Make", "-XMP:Model", "-IPTC:DateCreated",
                 "-IPTC:TimeCreated", "-XMP-exif:DateTimeOriginal",
@@ -57,34 +58,46 @@ public sealed class ImageExifReader : IImportExifReader
                     "-QuickTime:All", "-Matroska:All", "-RIFF:All",
                     "-Composite:Duration", "-Composite:GPSLatitude",
                     "-Composite:GPSLongitude" });
-            arguments.Add(path);
-            arguments.Add("-execute" + request);
-            foreach (var arg in arguments)
-                process.StandardInput.WriteLine(arg);
-            process.StandardInput.Flush();
-
-            var buffer = new StringBuilder();
-            while (true)
+            var result=Parse(Request(arguments));
+            // Numeric-looking face names must remain exact, e.g. "0012".
+            // Request JSONQ only for structured regions; changing the raw
+            // types of the rest of the catalog EXIF dictionary is not safe.
+            if(result.Json.Contains("\""+XmpFaceRegions.Tag+"\"",StringComparison.Ordinal))
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                var line = process.StandardOutput.ReadLineAsync(cancellationToken)
-                    .AsTask().WaitAsync(TimeSpan.FromSeconds(30), cancellationToken)
-                    .GetAwaiter().GetResult();
-                if (line is null)
-                    throw new IOException("ExifTool: Der Metadatenprozess wurde beendet.");
-                if (line.Trim() == "{ready" + request + "}") break;
-                if (line.TrimStart().StartsWith("{ready", StringComparison.Ordinal))
-                    throw new InvalidDataException(
-                        "ExifTool-Antwort gehört zu einer anderen Bildanfrage.");
-                buffer.AppendLine(line);
-                if (buffer.Length > 4_000_000)
-                    throw new InvalidDataException("Zu große EXIF-Ausgabe.");
+                var obj=System.Text.Json.Nodes.JsonNode.Parse(result.Json)!.AsObject();
+                var precise=Parse(Request(new List<string>{"-j","-G1","-n","-struct",
+                    "-api","StructFormat=JSONQ","-"+XmpFaceRegions.Tag}));
+                var region=System.Text.Json.Nodes.JsonNode.Parse(precise.Json)!.AsObject()[XmpFaceRegions.Tag];
+                if(region is null)throw new InvalidDataException("XMP region disappeared during metadata read.");
+                obj[XmpFaceRegions.Tag]=region.DeepClone();
+                result=result with {Json=obj.ToJsonString()};
             }
-            var response = buffer.ToString();
-            if (!SourceFileMatches(response, path, requireSource: true))
-                throw new InvalidDataException(
-                    "ExifTool lieferte EXIF-Daten für eine andere Originaldatei: " + path);
-            return Parse(response);
+            return result;
+
+            string Request(List<string> args)
+            {
+                var request=++_nextRequestId;
+                args.Add(path);args.Add("-execute"+request);
+                foreach(var arg in args)process.StandardInput.WriteLine(arg);
+                process.StandardInput.Flush();
+                var buffer=new StringBuilder();
+                while(true)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var line=process.StandardOutput.ReadLineAsync(cancellationToken)
+                        .AsTask().WaitAsync(TimeSpan.FromSeconds(30),cancellationToken).GetAwaiter().GetResult();
+                    if(line is null)throw new IOException("ExifTool: Der Metadatenprozess wurde beendet.");
+                    if(line.Trim()=="{ready"+request+"}")break;
+                    if(line.TrimStart().StartsWith("{ready",StringComparison.Ordinal))
+                        throw new InvalidDataException("ExifTool-Antwort gehört zu einer anderen Bildanfrage.");
+                    buffer.AppendLine(line);
+                    if(buffer.Length>4_000_000)throw new InvalidDataException("Zu große EXIF-Ausgabe.");
+                }
+                var response=buffer.ToString();
+                if(!SourceFileMatches(response,path,requireSource:true))
+                    throw new InvalidDataException("ExifTool lieferte EXIF-Daten für eine andere Originaldatei: "+path);
+                return response;
+            }
         }
         catch
         {
@@ -297,3 +310,4 @@ public sealed class ImageExifReader : IImportExifReader
     }
 
 }
+

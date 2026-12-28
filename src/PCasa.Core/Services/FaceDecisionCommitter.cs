@@ -34,6 +34,18 @@ public static class FaceDecisionCommitter
         try{await completion.ConfigureAwait(false);}
         catch(Exception ex){PCasaDiagnostics.Write("Face.DecisionFollowUp",ex);}
     }
+    public static void ActivateRegionWrites(PCasaScheduler scheduler,IEnumerable<FaceRegionJournal.Recorded> writes)
+    {
+        foreach(var recorded in writes)
+        {
+            Task Queue()=>scheduler.ActivateCommittedDurableRecipeAsync(recorded.Key,FaceRegionJournal.RecipeType,recorded.Payload).Unwrap();
+            Task write;
+            if(ExecutionContext.IsFlowSuppressed())write=Queue();
+            else {using(ExecutionContext.SuppressFlow())write=Queue();}
+            _=ObserveFollowUpAsync(write);
+        }
+    }
+
     private static async Task CommitCoreAsync(PCasaScheduler scheduler,LocalDatabase database,
         Action<FacePersonOperations,CancellationToken> mutation,Action<CancellationToken>? followUp,
         TaskCompletionSource<bool>? receipt)
@@ -52,7 +64,7 @@ public static class FaceDecisionCommitter
             {
                 PCasaDiagnostics.WriteMessage("Face.Decision",$"{key}: executing after {clock.ElapsedMilliseconds} ms");
                 bool tagWriteRecorded=false;
-                mutation(new FacePersonOperations(database,tagConfirmed:true,
+                var operations=new FacePersonOperations(database,tagConfirmed:true,
                     tagOwnerKey:ownsTagWrite?tagKey:null,
                     beforeCommit:ownsTagWrite?(db,tx)=>
                     {
@@ -63,7 +75,8 @@ public static class FaceDecisionCommitter
                         DurablePackageJournal.PutInTransaction(db,tx,tagKey,TagWriteRecipeType,
                             TagWriteRecipePayload,SchedulerPriority.ManualAction,SchedulerWorkKind.Catalog);
                         tagWriteRecorded=true;
-                    }:null),token);
+                    }:null,recordFaceRegions:scheduler.HasRegisteredDurablePackageType(FaceRegionJournal.RecipeType));
+                mutation(operations,token);
                 Interlocked.Exchange(ref committed,1);
                 if(tagWriteRecorded)
                 {
@@ -76,6 +89,7 @@ public static class FaceDecisionCommitter
                     else {using(ExecutionContext.SuppressFlow())write=Queue();}
                     _=ObserveFollowUpAsync(write);
                 }
+                ActivateRegionWrites(scheduler,operations.RegionWrites);
                 receipt?.TrySetResult(true);
                 PCasaDiagnostics.WriteMessage("Face.Decision",$"{key}: catalog committed after {clock.ElapsedMilliseconds} ms");
             }

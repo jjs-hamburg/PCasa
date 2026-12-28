@@ -190,7 +190,8 @@ internal static class MetadataFileWriter
 
     internal static ImageExifData WriteStagedJpeg(string source, IReadOnlyList<string> commands,
         ExifToolKeywordWriter.Session session, Action<string,IReadOnlyList<string>> edit, CancellationToken token,
-        bool captureHash,out OriginalFileMutationReceipts.MetadataHashProof? proof)
+        bool captureHash,out OriginalFileMutationReceipts.MetadataHashProof? proof,
+        Func<string,ImageExifData,JsonObject?>? regionEdit=null)
     {
         proof=null;
         token.ThrowIfCancellationRequested();
@@ -235,6 +236,23 @@ internal static class MetadataFileWriter
             var before = reader.Read(local, token);
             var beforeTags = session.ReadSnapshot(local, token);
             token.ThrowIfCancellationRequested();
+            JsonObject? expectedRegions=null;
+            if(regionEdit is not null)
+            {
+                expectedRegions=regionEdit(local,before);
+                if(XmpFaceRegions.Equivalent(XmpFaceRegions.Structure(before.Json),expectedRegions))
+                {
+                    // Idempotent replay: no physical replacement. Recover
+                    // the catalog projection using the verified source bytes.
+                    var unchanged=new FileInfo(source);
+                    if(unchanged.Length!=size||unchanged.LastWriteTimeUtc!=modified)
+                        throw new IOException("Metadata original changed during verification.");
+                    if(beforeHash is not null)
+                        proof=new OriginalFileMutationReceipts.MetadataHashProof(source,beforeHash,beforeHash);
+                    return ImageExifReader.RebindSnapshotSource(before,local,source);
+                }
+                commands=[XmpFaceRegions.Command(expectedRegions)];
+            }
             // The signature, not the filename, decides the metadata fields.
             // Remove legacy IPTC keywords only when present; never create
             // nonstandard IPTC in PNG/GIF. Existing keywords migrate to XMP.
@@ -289,7 +307,7 @@ internal static class MetadataFileWriter
             }
             else if(beforeGif is null||!beforeGif.SequenceEqual(InspectGif(local,token)))
                 throw new InvalidDataException("GIF frames or protected blocks changed.");
-            Verify(commands, before, after, beforeTags, afterTags);
+            Verify(commands, before, after, beforeTags, afterTags,regionEdit is not null,expectedRegions);
             validationPhase=null;
             validation = timer.ElapsedMilliseconds - download - native;
             token.ThrowIfCancellationRequested();
@@ -443,7 +461,7 @@ internal static class MetadataFileWriter
 
     private static void Verify(IReadOnlyList<string> commands, ImageExifData before,
         ImageExifData after, ExifToolKeywordWriter.Session.KeywordSnapshot beforeTags,
-        ExifToolKeywordWriter.Session.KeywordSnapshot afterTags)
+        ExifToolKeywordWriter.Session.KeywordSnapshot afterTags,bool regionEdit=false,JsonObject? expectedRegions=null)
     {
         var old = Fields(before);
         var next = Fields(after);
@@ -456,6 +474,9 @@ internal static class MetadataFileWriter
             if (!requested.TryGetValue(key,out var values)) requested[key] = values = new();
             values.Add(command[(at+1)..]);
         }
+        if(!XmpFaceRegions.Equivalent(XmpFaceRegions.Structure(after.Json),
+            regionEdit?expectedRegions:XmpFaceRegions.Structure(before.Json)))
+            throw new InvalidDataException("XMP face region verification failed.");
         bool relations=requested.TryGetValue("XMP-dc:Relation",out var relationValues);
         if(!PortableMediaRelations.Values(after.Json).ToHashSet(StringComparer.Ordinal)
             .SetEquals(relations?relationValues!.Where(x=>x.Length>0):PortableMediaRelations.Values(before.Json)))
@@ -499,7 +520,7 @@ internal static class MetadataFileWriter
         // change and structural offsets which ExifTool must relocate.
         foreach (var (key,value) in old)
         {
-            if (dates.ContainsKey(key) || relations && key=="XMP-dc:Relation" || orientation && key=="IFD0:Orientation" ||
+            if (key==XmpFaceRegions.Tag || dates.ContainsKey(key) || relations && key=="XMP-dc:Relation" || orientation && key=="IFD0:Orientation" ||
                 gps && (key.StartsWith("GPS:",StringComparison.Ordinal) || key.StartsWith("XMP-exif:GPS",StringComparison.Ordinal)) ||
                 key.EndsWith(":ThumbnailOffset",StringComparison.Ordinal) ||
                 key.EndsWith(":ThumbnailLength",StringComparison.Ordinal) ||
@@ -613,3 +634,4 @@ internal static class MetadataFileWriter
         return result;
     }
 }
+

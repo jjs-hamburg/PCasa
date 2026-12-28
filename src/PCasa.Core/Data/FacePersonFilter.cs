@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
+using PCasa.App.Services;
 
 namespace PCasa.App.Data;
 
@@ -247,6 +248,18 @@ public sealed class FacePersonFilter(LocalDatabase database)
     {
         token.ThrowIfCancellationRequested();
         using var db=database.OpenConnection();using var cmd=db.CreateCommand();
+        cmd.CommandText="""
+            SELECT e.exif_json FROM image_exif e JOIN images i ON i.id=e.image_id
+            WHERE e.image_id=$id AND e.source_file_size=i.file_size AND e.source_modified_utc_ticks=i.modified_utc_ticks
+            """;
+        cmd.Parameters.AddWithValue("$id",imageId);
+        var portable=XmpFaceRegions.Read(cmd.ExecuteScalar() as string)
+            .Where(x=>string.Equals(x.Name,tag,StringComparison.OrdinalIgnoreCase)).ToArray();
+        // Embedded coordinates are authoritative after an EXIF orientation
+        // change or catalog rebuild. Do not draw stale detector rectangles
+        // alongside the already-confirmed portable projection.
+        if(portable.Length>0)return portable.Select(x=>new Bounds(x.X,x.Y,x.Width,x.Height)).ToArray();
+        cmd.Parameters.Clear();
         cmd.CommandText="""
             SELECT f.x,f.y,f.width,f.height FROM face_observations f
             JOIN face_people p ON p.id=f.person_id
