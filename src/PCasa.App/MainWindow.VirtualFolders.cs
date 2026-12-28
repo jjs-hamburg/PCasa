@@ -91,6 +91,7 @@ public partial class MainWindow
     }
 
     private bool _virtualFolderShellDragActive;
+    private bool _virtualFolderInternalDropAccepted;
 
     // Explorer receives a real directory containing independent verified copies,
     // never a list of original paths or links to the originals. The same plan
@@ -99,6 +100,7 @@ public partial class MainWindow
     {
         if(_virtualFolderShellDragActive||FaceFileOperationsBlocked||!row.CaptureMouse())return;
         _virtualFolderShellDragActive=true;
+        _virtualFolderInternalDropAccepted=false;
         var root=Path.Combine(FavoriteExportRoot,Guid.NewGuid().ToString("N"));
         string? staged=null;
         VirtualFolderRepository.Plan? plan=null;
@@ -118,6 +120,7 @@ public partial class MainWindow
             {
                 (staged,plan)=await Task.Run(()=>
                 {
+                    ExpireFavoriteExports();
                     var snapshot=repo.ReadPlan(id);
                     var target=Path.Combine(root,snapshot.Folders.Single(f=>f.Id==id).Name);
                     Directory.CreateDirectory(root);
@@ -142,16 +145,18 @@ public partial class MainWindow
             row.PreviewMouseLeftButtonUp-=Released;
             row.LostMouseCapture-=Lost;
             if(row.IsMouseCaptured)row.ReleaseMouseCapture();
-            using var interaction=_scheduler.BeginNativeDragInteraction();
             var data=new DataObject(VirtualFolderDragFormat,id);
             if(staged is null||plan is null)
             {
+                using var interaction=_scheduler.BeginNativeDragInteraction();
                 DragDrop.DoDragDrop(row,data,DragDropEffects.Copy|DragDropEffects.Move);
                 return;
             }
             using var shell=new ShellFolderDrag(staged,data);
             handedToShell=true;
-            DragDrop.DoDragDrop(row,shell.Data,DragDropEffects.Copy|DragDropEffects.Move);
+            using(_scheduler.BeginNativeDragInteraction())
+                DragDrop.DoDragDrop(row,shell.Data,DragDropEffects.Copy|DragDropEffects.Move);
+            if(_virtualFolderInternalDropAccepted){handedToShell=false;return;}
             // Optimized Explorer moves may return NONE from DoDragDrop. Only
             // the logical shell receipt AND complete disappearance of the
             // staged directory authorize removing virtual assignments.
@@ -529,7 +534,7 @@ public partial class MainWindow
         if(hit?.Tag is FolderTreeTag physical&&e.Data.GetData(VirtualFolderDragFormat) is string exportId)
         {
             e.Handled=true;e.Effects=VirtualPhysicalDropEffect(e.KeyStates);HighlightDropFolder(null);
-            if(!FaceFileOperationsBlocked)_=AdmitVirtualExportAsync(exportId,physical.FullPath,e.Effects==DragDropEffects.Move);
+            if(!FaceFileOperationsBlocked){_virtualFolderInternalDropAccepted=true;_=AdmitVirtualExportAsync(exportId,physical.FullPath,e.Effects==DragDropEffects.Move);}
             else e.Effects=DragDropEffects.None;
             return true;
         }
@@ -544,6 +549,7 @@ public partial class MainWindow
         if(e.Data.GetData(VirtualFolderDragFormat) is string source&&source!=tag.Id)
         {
             var copy=e.KeyStates.HasFlag(DragDropKeyStates.ControlKey);
+            _virtualFolderInternalDropAccepted=true;
             e.Effects=copy?DragDropEffects.Copy:DragDropEffects.Move;_=MoveVirtualFolderAsync(source,tag.Id,copy);return true;
         }
         if(tag.Id.Length==0||e.Data.GetDataPresent(VirtualFolderDragFormat,false))return true;
