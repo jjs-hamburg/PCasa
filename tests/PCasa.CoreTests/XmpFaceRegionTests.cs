@@ -33,6 +33,30 @@ internal static class XmpFaceRegionTests
             if(XmpFaceRegions.Read(metadata.ToJsonString()).Length!=0)
                 throw new Exception("Mismatched applied dimensions must never be guessed.");
         }
+        // A crop uses the actual integer render bounds, not the requested
+        // fractional UI rectangle; retain only the intersecting face area.
+        var source=new JsonObject{["File:ImageWidth"]=1000,["File:ImageHeight"]=800,["IFD0:Orientation"]=1};
+        var inside=new XmpFaceRegions.Region("Inside",.3,.3,.2,.2);
+        var partial=new XmpFaceRegions.Region("Partial",.1,.2,.2,.2);
+        var outside=new XmpFaceRegions.Region("Outside",.8,.8,.1,.1);
+        source[XmpFaceRegions.Tag]=XmpFaceRegions.Apply(source.ToJsonString(),[],[inside,partial,outside]);
+        var crop=new ImageGeometry(1000,800);crop.Crop(200,160,400,400);
+        var transformed=XmpFaceRegions.Transform(source.ToJsonString(),crop,400,400)!;
+        var output=new JsonObject{["File:ImageWidth"]=400,["File:ImageHeight"]=400,[XmpFaceRegions.Tag]=transformed};
+        var mapped=XmpFaceRegions.Read(output.ToJsonString());
+        if(mapped.Length!=2||!XmpFaceRegions.Same(mapped.Single(r=>r.Name=="Inside"),new("Inside",.25,.2,.5,.4))||
+            !XmpFaceRegions.Same(mapped.Single(r=>r.Name=="Partial"),new("Partial",0,0,.25,.4)))
+            throw new Exception("Crop must clip partial face regions, discard outside regions and update applied dimensions.");
+        var rotate=new ImageGeometry(1000,800);rotate.RotateQuarter(1);
+        if(!XmpFaceRegions.Same(rotate.Map(inside)!,XmpFaceRegions.Orient(inside,6)))
+            throw new Exception("Renderer quarter-turn geometry disagrees with EXIF orientation.");
+        var straighten=new ImageGeometry(1000,800);straighten.Straighten(600,480,Math.Sin(Math.PI/6),Math.Cos(Math.PI/6));
+        if(straighten.Map(new("Corner",0,0,.01,.01)) is not null||straighten.Map(new("Centre",.45,.45,.1,.1)) is not { } centre||
+            Math.Abs(centre.X+centre.Width/2-.5)>1e-8||Math.Abs(centre.Y+centre.Height/2-.5)>1e-8)
+            throw new Exception("Straighten geometry must clip cropped corners and preserve the centre.");
+        crop.RotateQuarter(3);
+        if(crop.Map(outside) is not null)throw new Exception("Subsequent rotation resurrected clipped pixels.");
+
         // Independent expected orientation (round-trips alone could both
         // use the wrong transform). Rotate a stored asymmetric rectangle 90° CW.
         var box=new XmpFaceRegions.Region("A",.1,.2,.3,.4);
