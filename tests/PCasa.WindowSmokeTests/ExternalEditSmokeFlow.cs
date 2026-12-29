@@ -35,6 +35,30 @@ internal static class ExternalEditSmokeFlow
             // run its orchestration without the UI context, as no window is involved.
             Task.Run(() => VerifyIndependentStaging(root, photo, original))
                 .GetAwaiter().GetResult();
+            // New AI images reuse the independent external publication path,
+            // but must never copy the anchor's bytes or capture dates/keywords.
+            var generatedResult=Path.Combine(root,"ai-output.jpg");
+            var generatedTarget=Path.Combine(root,"20261229_Model_Prompt.jpg");
+            WriteJpeg(generatedResult,191);
+            var expectedOutput=File.ReadAllBytes(generatedResult);
+            var generatedInfo=new FileInfo(generatedResult);
+            var aiSnapshot=new ExternalEditSnapshot(Guid.NewGuid(),photo,"","",0,
+                DateTime.UtcNow,DateTime.UtcNow,[]){GeneratedImage=true};
+            var aiStaticPrivate=System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Static;
+            var aiClaim=typeof(ExternalEditTransaction).GetMethod("ClaimIndependentResult",aiStaticPrivate)
+                ??throw new Exception("Independent AI result staging missing.");
+            var aiAccepted=(ExternalEditSnapshot)aiClaim.Invoke(null,[aiSnapshot,generatedResult,
+                generatedInfo.Length,generatedInfo.LastWriteTimeUtc,"external:commit:"+Guid.NewGuid().ToString("N")])!;
+            var aiCommit=typeof(ExternalEditTransaction).GetMethod("CommitAcceptedResult",aiStaticPrivate)
+                ??throw new Exception("Independent AI result publication missing.");
+            var aiPublished=(string?)aiCommit.Invoke(null,[aiAccepted,aiAccepted.BackupPath,ExternalEditDecision.SaveCopy,
+                CancellationToken.None,null,(Action<string,string>)((_,_)=>{}),generatedTarget,null]);
+            if(aiPublished!=generatedTarget||!File.ReadAllBytes(generatedTarget).SequenceEqual(expectedOutput)||
+                !File.ReadAllBytes(photo).SequenceEqual(original)||Directory.Exists(aiAccepted.DirectoryPath)||
+                File.GetCreationTimeUtc(generatedTarget)==originalCreation)
+                throw new Exception("AI generation inherited anchor data or modified the source.");
+            Console.WriteLine("PASS: new AI image uses durable copy publication without anchor metadata.");
+
 
             // Windows ReplaceFile may return ERROR_UNABLE_TO_REMOVE_REPLACED
             // while a short-lived image reader lacks FILE_SHARE_DELETE.

@@ -1,5 +1,8 @@
 using System.Net;
 using System.Text;
+using System.IO.Compression;
+using PCasa.App.Data;
+using PCasa.App.Services;
 using PCasa.App.Services.Ai;
 
 internal static class AiIntegrationTests
@@ -31,6 +34,27 @@ internal static class AiIntegrationTests
         if (restored.Groups.Count != 2 || restored.AllGroups().SelectMany(g => g.Prompts).Count() != 2)
             throw new Exception("Prompt import replaced existing data.");
         restored.Validate();
+        restored.MoveGroupBefore(restored.Groups[1].Id,restored.Groups[0].Id);
+        if(restored.Groups[1].Id!=theme.Id)throw new Exception("Topic reorder failed.");
+        if(AiPricing.ImageOutputUsd(AiProvider.Gemini,"gemini-nano-banana-3","4K")!=.113m ||
+            AiPricing.ImageOutputUsd(AiProvider.OpenAI,"unknown",null) is not null)
+            throw new Exception("AI price estimate regression.");
+        var catalog=Directory.CreateDirectory(Path.Combine(directory,"ai-backup")).FullName;
+        var profile=Directory.CreateDirectory(Path.Combine(directory,"ai-profile")).FullName;
+        var work=Directory.CreateDirectory(Path.Combine(directory,"ai-work")).FullName;
+        new LocalDatabase(Path.Combine(catalog,"pcasa.db")).Initialize();
+        library.Save(Path.Combine(profile,"ai-prompts.json"));
+        File.WriteAllText(Path.Combine(profile,"ai-settings.json"),"""{"ProtectedKey":"not-a-real-key"}""");
+        var maintenance=new DatabaseMaintenance(catalog,profile,work);
+        var archive=Path.Combine(directory,"ai-backup.zip");
+        maintenance.Backup(archive,settings:DatabaseMaintenance.SettingsSelection.Granular(["KI-Prompt-Bibliothek"]));
+        using(var zip=ZipFile.OpenRead(archive))
+            if(zip.GetEntry("settings/program/ai-prompts.json") is null||
+                zip.Entries.Any(e=>e.FullName.Contains("ai-settings.json")))
+                throw new Exception("AI library backup or credential exclusion failed.");
+        using(var usage=System.Text.Json.JsonDocument.Parse("""{"input_tokens_details":{"image_tokens":100,"text_tokens":20},"output_tokens":1000}"""))
+            if(AiPricing.FromUsage(AiProvider.OpenAI,"gpt-image-2.6-flare",usage.RootElement)!=.0309m)
+                throw new Exception("Usage estimate rate regression.");
         var generated = AiFileName.Suggest(null, "NanoBanana", "Aquarell", "png", new DateTime(2026, 12, 29));
         if (generated != "20261229_NanoBanana_Aquarell.png") throw new Exception("AI naming failed.");
         var count = 0;
@@ -40,9 +64,14 @@ internal static class AiIntegrationTests
             var body = await request.Content!.ReadAsStringAsync();
             if (request.RequestUri!.Host == "api.openai.com")
             {
-                if (request.Headers.Authorization?.Parameter != "test-key" ||
-                    request.RequestUri.AbsolutePath != "/v1/images/generations" || body.Contains("image\":"))
-                    throw new Exception("Generation must not send source image.");
+                if (request.Headers.Authorization?.Parameter != "test-key")throw new Exception("OpenAI auth failed.");
+                if(request.RequestUri.AbsolutePath=="/v1/images/generations")
+                {
+                    if(body.Contains("image\":"))throw new Exception("Generation must not send source image.");
+                }
+                else if(request.RequestUri.AbsolutePath!="/v1/images/edits"||
+                    !body.Contains("input.png")||request.Content!.Headers.ContentType?.MediaType!="multipart/form-data")
+                    throw new Exception("OpenAI edit transport mismatch.");
                 return Reply("""{"data":[{"b64_json":"AQID"}],"usage":{"total_tokens":1}}""");
             }
             if (!request.Headers.Contains("x-goog-api-key") || request.RequestUri.Query.Length != 0 ||
@@ -57,6 +86,9 @@ internal static class AiIntegrationTests
         output = await client.ExecuteAsync(new(AiProvider.Gemini, "gemini-nano-banana-3", "edit",
             new(new byte[] {1,2,3}, "image/png")), "test-key", null, default);
         if (output.Bytes.Length != 3 || count != 2) throw new Exception("Gemini response decode failed.");
+        await client.ExecuteAsync(new(AiProvider.OpenAI,"gpt-image-2.6-flare","edit",new(new byte[]{1,2,3},"image/png")),
+            "test-key",null,default);
+        if(count!=3)throw new Exception("OpenAI edit not sent once.");
         var attempts = 0;
         using var failedHttp = new HttpClient(new Transport(_ =>
         {

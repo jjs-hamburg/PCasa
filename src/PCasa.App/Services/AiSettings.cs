@@ -43,7 +43,7 @@ internal sealed record AiSettings(Dictionary<AiProvider,AiProviderSettings> Prov
 // retry or release it merely because no image was received.
 internal sealed record AiUsageEntry(Guid Id, DateTimeOffset Accepted, AiProvider Provider,
     string Model, string Prompt, string? PromptTitle, bool Generated, decimal? ReservedUsd,
-    string State, JsonElement? Usage = null);
+    string State, JsonElement? Usage = null, decimal? EstimatedUsageUsd = null);
 
 internal static class AiUsageLedger
 {
@@ -62,14 +62,17 @@ internal static class AiUsageLedger
     private static bool Current(AiUsageEntry entry, AiProvider provider)
         => entry.Provider == provider && entry.Accepted.LocalDateTime.Year == DateTime.Now.Year &&
             entry.Accepted.LocalDateTime.Month == DateTime.Now.Month;
-    public static (int Count, decimal Reserved, int Unknown) Summary(AiProvider provider)
+    public static (int Count, decimal Reserved, int Unknown, decimal Estimated, int Unpriced) Summary(AiProvider provider)
     {
         lock (Gate)
         {
             var rows = Read().Where(r => Current(r, provider)).ToArray();
-            return (rows.Length, rows.Sum(r => r.ReservedUsd ?? 0), rows.Count(r => r.ReservedUsd is null));
+            return (rows.Length, rows.Sum(r => Reserved(r) ?? 0), rows.Count(r => Reserved(r) is null),
+                rows.Sum(r=>r.EstimatedUsageUsd??0),rows.Count(r=>r.EstimatedUsageUsd is null));
         }
     }
+    private static decimal? Reserved(AiUsageEntry entry) => entry.EstimatedUsageUsd is decimal actual
+        ? Math.Max(entry.ReservedUsd??0,actual) : entry.ReservedUsd;
     public static void Reserve(AiUsageEntry entry, decimal? limit)
     {
         lock (Gate)
@@ -79,8 +82,8 @@ internal static class AiUsageLedger
             {
                 var current = rows.Where(r => Current(r, entry.Provider)).ToArray();
                 if (entry.ReservedUsd is not decimal reserve || reserve <= 0 ||
-                    current.Any(r => r.ReservedUsd is null) ||
-                    current.Sum(r => r.ReservedUsd ?? 0) + reserve > cap)
+                    current.Any(r => Reserved(r) is null) ||
+                    current.Sum(r => Reserved(r) ?? 0) + reserve > cap)
                     throw new InvalidOperationException("KI-Ausgabenlimit erreicht oder keine belastbare Kostenreserve konfiguriert.");
             }
             rows.Add(entry);
@@ -95,7 +98,9 @@ internal static class AiUsageLedger
             var index = rows.FindIndex(r => r.Id == id);
             if (index >= 0)
             {
-                rows[index] = rows[index] with { State = state, Usage = usage };
+                var entry=rows[index];
+                rows[index] = entry with { State = state, Usage = usage,
+                    EstimatedUsageUsd=usage is JsonElement value?AiPricing.FromUsage(entry.Provider,entry.Model,value):null };
                 Save(rows);
             }
         }

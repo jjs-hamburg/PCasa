@@ -114,9 +114,9 @@ internal sealed class AiPromptWindow : Window
             _model=models.Any(m=>m.Id==_settings.For(provider).LastModel)?_settings.For(provider).LastModel:models.FirstOrDefault()?.Id;
             var row=Row(_models,"Modell");
             foreach(var m in models)
-                Radio(row,"model",m.Name,m.Id==_model,()=>{_model=m.Id;RefreshParameters();UpdateExecute();});
-            _status.Text=models.Count==0?"Keine unterstützten Bildmodelle verfügbar.":CostText();
+                Radio(row,"model",m.Name,m.Id==_model,()=>{_model=m.Id;RefreshParameters();_status.Text=CostText();UpdateExecute();});
             RefreshParameters();
+            _status.Text=models.Count==0?"Keine unterstützten Bildmodelle verfügbar.":CostText();
         }
         catch(Exception ex){if(revision==_modelRevision)_status.Text=ex.Message;}
         UpdateExecute();
@@ -132,7 +132,7 @@ internal sealed class AiPromptWindow : Window
             foreach(var size in new[]{"auto","1024x1024","1536x1024","1024x1536"})
                 Radio(_parameters,"size",size,size=="auto",()=>_resolution=size);
             _parameters.Children.Add(new TextBlock{Text="Qualität",Margin=new Thickness(6,2,3,0)});
-            foreach(var quality in new[]{"auto","low","medium","high"})
+            foreach(var quality in (_model.StartsWith("gpt-image-2.6-",StringComparison.Ordinal)||_model.StartsWith("gpt-image-2.5-",StringComparison.Ordinal)?new[]{"auto","low","medium","high","xhigh","max"}:new[]{"auto","low","medium","high"}))
                 Radio(_parameters,"quality",quality,quality=="auto",()=>_quality=quality);
         }
         else
@@ -140,15 +140,21 @@ internal sealed class AiPromptWindow : Window
             _parameters.Children.Add(new TextBlock{Text="Format",Margin=new Thickness(0,2,5,0)});
             foreach(var aspect in new[]{"Auto","1:1","4:3","3:4","16:9","9:16"})
                 Radio(_parameters,"aspect",aspect,aspect=="Auto",()=>_aspect=aspect=="Auto"?null:aspect);
-            if(_model.Contains("nano-banana",StringComparison.Ordinal)||_model.Contains("3.1-flash-image",StringComparison.Ordinal)||_model.Contains("3-pro-image",StringComparison.Ordinal))
-                foreach(var size in new[]{"1K","2K","4K"})
-                    Radio(_parameters,"resolution",size,size=="1K",()=>_resolution=size);
+            var sizes=AiPricing.GeminiSizes(_model);
+            if(sizes.Length>0)_resolution=sizes[0];
+            foreach(var size in sizes)
+                Radio(_parameters,"resolution",size,size==_resolution,()=>{_resolution=size;_status.Text=CostText();});
         }
     }
 
-    private string CostText()=>_settings.For(_provider).RequestReserveUsd is decimal estimate
-        ? $"Kostenreserve: {estimate:F2} USD (keine Preisgarantie)"
-        : "Kosten nicht verlässlich ermittelbar; Abrechnung durch den Anbieter.";
+    private string CostText()
+    {
+        var output=_model is null?null:AiPricing.ImageOutputUsd(_provider,_model,_resolution);
+        var reserve=_settings.For(_provider).RequestReserveUsd;
+        return (output is decimal price?$"Bild-Ausgabe ca. {price:0.0000} USD + Eingabe/Text (Stand {AiPricing.PriceDate})."
+            :"Gesamtkosten nicht vorab verlässlich ermittelbar.")+
+            (reserve is decimal amount?$" · Kostenreserve {amount:F2} USD":"");
+    }
     private string CurrentText=>_draftOpen?_text.Text:_selected?.Text??"";
     private void UpdateExecute()=>_execute.IsEnabled=_model is not null&&!string.IsNullOrWhiteSpace(CurrentText);
     private void ToggleEditor()
@@ -174,10 +180,11 @@ internal sealed class AiPromptWindow : Window
             ("Neues Unterthema",()=>AddGroup(group.Id)),
             ("Umbenennen",()=>{if(Ask("Thema",group.Title) is string name)Mutate(()=>_library.RenameGroup(group.Id,name));}),
             ("Exportieren",()=>Export(new([group]))),
+            ("Auf oberste Ebene",()=>Mutate(()=>_library.MoveGroup(group.Id,null,_library.Groups.Count))),
             ("Löschen",()=>{if(Confirm("Thema einschließlich enthaltener Prompts löschen?"))Mutate(()=>_library.RemoveGroup(group.Id));}));
         Drag(header,group.Id,true);
-        header.AllowDrop=true;
-        header.Drop+=(_,e)=>Drop(e,group.Id);
+        header.AllowDrop=true;header.ToolTip="Thema ziehen: sortieren; Umschalt+Ziehen: als Unterthema verschieben.";
+        header.Drop+=(_,e)=>HandleDrop(e,group.Id);
         parent.Children.Add(header);
         if(!_expanded.Contains(group.Id))return;
         var row=new WrapPanel{Margin=new Thickness(depth*10+12,0,0,2)};
@@ -189,14 +196,14 @@ internal sealed class AiPromptWindow : Window
                 else {_selected=prompt;_selectedGroup=group.Id;if(prompt.PreferredProvider is { } p && _providerRadios.TryGetValue(p,out var preferred))preferred.IsChecked=true;}
                 _draftOpen=false;_editor.Visibility=Visibility.Collapsed;RefreshGroups();
             });
-            if(_selected?.Id==prompt.Id)tile.Background=System.Windows.SystemColors.HighlightBrush;
+            if(_selected?.Id==prompt.Id){tile.Background=SystemColors.HighlightBrush;tile.Foreground=SystemColors.HighlightTextBrush;}
             tile.ContextMenu=Menu(
                 ("Bearbeiten",()=>{_selected=prompt;_selectedGroup=group.Id;_draftOpen=false;_editor.Visibility=Visibility.Collapsed;ToggleEditor();RefreshGroups();}),
                 ("Duplizieren",()=>Mutate(()=>_library.AddPrompt(group.Id,prompt.Title+" – Kopie",prompt.Text,prompt.PreferredProvider))),
                 ("Favorit",()=>Mutate(()=>_library.ReplacePrompt(prompt with { Favorite=!prompt.Favorite }))),
                 ("Löschen",()=>{if(Confirm("Prompt löschen?"))Mutate(()=>_library.RemovePrompt(prompt.Id));}));
             Drag(tile,prompt.Id,false);tile.AllowDrop=true;
-            tile.Drop+=(_,e)=>Drop(e,group.Id,group.Prompts.FindIndex(p=>p.Id==prompt.Id));
+            tile.Drop+=(_,e)=>HandleDrop(e,group.Id,group.Prompts.FindIndex(p=>p.Id==prompt.Id));
             row.Children.Add(tile);
         }
         parent.Children.Add(row);
@@ -221,12 +228,14 @@ internal sealed class AiPromptWindow : Window
             DragDrop.DoDragDrop(item,new DataObject(group?"PCasa.AiGroup":"PCasa.AiPrompt",id.ToString()),DragDropEffects.Move);
         };
     }
-    private void Drop(DragEventArgs e,Guid group,int? index=null)
+    private void HandleDrop(DragEventArgs e,Guid group,int? index=null)
     {
         if(e.Data.GetData("PCasa.AiPrompt") is string p&&Guid.TryParse(p,out var prompt))
             Mutate(()=>_library.MovePrompt(prompt,group,index??_library.FindGroup(group).Prompts.Count));
         else if(e.Data.GetData("PCasa.AiGroup") is string g&&Guid.TryParse(g,out var source)&&source!=group)
-            Mutate(()=>_library.MoveGroup(source,group,_library.FindGroup(group).Groups.Count));
+            Mutate(()=>{if((e.KeyStates&DragDropKeyStates.ShiftKey)!=0)
+                _library.MoveGroup(source,group,_library.FindGroup(group).Groups.Count);
+                else _library.MoveGroupBefore(source,group);});
         e.Handled=true;
     }
     private void Mutate(Action action)
@@ -304,6 +313,9 @@ internal sealed class AiPromptWindow : Window
     private void Accept()
     {
         if(_model is null||string.IsNullOrWhiteSpace(CurrentText))return;
+        if(_settings.For(_provider) is {MonthlyLimitUsd:not null,RequestReserveUsd:decimal reserve}&&
+            AiPricing.ImageOutputUsd(_provider,_model,_resolution) is decimal cost&&reserve<cost)
+        {_status.Text="Die konfigurierte Kostenreserve liegt unter den voraussichtlichen Bild-Ausgabekosten.";return;}
         Selection=new(new(_provider,_model,CurrentText,null,_aspect,_resolution,_quality),_selected?.Title,_generated);
         DialogResult=true;
     }

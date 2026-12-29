@@ -92,6 +92,16 @@ public sealed record AiPromptLibrary(List<AiPromptGroup> Groups)
         destination.Insert(Math.Clamp(index, 0, destination.Count), group);
     }
 
+    public void MoveGroupBefore(Guid source, Guid target)
+    {
+        if (source == target) return;
+        var owner = GroupOwner(target);
+        var parent = AllGroups().FirstOrDefault(g => ReferenceEquals(g.Groups, owner));
+        var index = owner.FindIndex(g => g.Id == target);
+        if (ReferenceEquals(GroupOwner(source), owner) && owner.FindIndex(g => g.Id == source) < index) index--;
+        MoveGroup(source, parent?.Id, index);
+    }
+
     private List<AiPromptGroup> GroupOwner(Guid id) => Groups.Any(g => g.Id == id)
         ? Groups : AllGroups().Single(g => g.Groups.Any(c => c.Id == id)).Groups;
 

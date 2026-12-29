@@ -20,7 +20,7 @@ public partial class MainWindow
     private bool AiEnabled()
     {
         try { return _aiEnabled ??= AiSettings.Load().AnyEnabled; }
-        catch (Exception ex) { PCasaDiagnostics.Write("AI.Settings",ex);return false; }
+        catch (Exception ex) { PCasaDiagnostics.Write("AI.Settings",ex);_aiEnabled=false;return false; }
     }
 
     private void AiOptions_Click(object sender,RoutedEventArgs e)
@@ -65,11 +65,14 @@ public partial class MainWindow
         var workId=Guid.NewGuid();
         var key="ai:request:"+workId.ToString("N");
         string? temporary=null;
+        bool discardTemporary=false;
         Window? progressWindow=null;
         using var cancel = new CancellationTokenSource();
         bool finished=false;
         try
         {
+            if(await HasUnfinishedImageEditAsync(imageId))
+                throw new InvalidOperationException("Für dieses Bild ist ein Speicherauftrag noch nicht abgeschlossen.");
             var settings=AiSettings.Load();
             if(!settings.AnyEnabled)return;
             var library=AiPromptLibrary.Load(AiSettings.LibraryPath);
@@ -134,21 +137,27 @@ public partial class MainWindow
                         _=>"Ergebnis wird empfangen …"
                     }));
                     result=await client.ExecuteAsync(request,apiKey,updates,token).ConfigureAwait(false);
-                    AiUsageLedger.Finish(workId,"received",result.Usage);
                 }
-                catch{AiUsageLedger.Finish(workId,"unknown",null);throw;}
+                catch
+                {
+                    try{AiUsageLedger.Finish(workId,"unknown",null);}catch(Exception ex){PCasaDiagnostics.Write("AI.Usage",ex);}
+                    throw;
+                }
+                // A failed accounting write must not discard a paid image.
+                // The original reservation remains available for reconciliation.
+                try{AiUsageLedger.Finish(workId,"received",result.Usage);}catch(Exception ex){PCasaDiagnostics.Write("AI.Usage",ex);}
                 Phase("Ergebnis wird angezeigt …");
             },cancellationToken:cancel.Token,workKind:SchedulerWorkKind.ExternalStaging,
                 sessionWrite:true,sessionTitle:"KI – "+request.Model,sessionPath:original,sessionTotal:0);
             finished=true;progressWindow.Close();progressWindow=null;
-            if(result is null||snapshot is null||_shutdownStarted)return;
+            if(result is null||snapshot is null||_shutdownStarted||cancel.IsCancellationRequested)return;
             temporary=Path.Combine(AiSettings.Profile,"AiResult-"+workId.ToString("N")+"."+AiImageClient.Extension(result.MimeType));
             await Task.Run(()=>File.WriteAllBytes(temporary,result.Bytes));
             string proposed=AiFileName.Suggest(selected.Generated?null:original,request.Model,selected.PromptTitle,
                 AiImageClient.Extension(result.MimeType),DateTime.Today);
             var review=new AiResultWindow(temporary,original,proposed,selected.Generated,request.Prompt,
                 selected.PromptTitle,request.Provider,library){Owner=this};
-            if(review.ShowDialog()!=true||review.Target is not { } target)return;
+            if(review.ShowDialog()!=true||review.Target is not { } target){discardTemporary=true;return;}
             if(review.Decision==ExternalEditDecision.Save && (_pendingEditImageIds.Contains(imageId)||
                 _externalEditReview?.ImageId==imageId||(_photoEditSession?.ImageId==imageId&&_photoEditSession.AppliedSteps.Count>0)||
                 await HasUnfinishedImageEditAsync(imageId)))
@@ -173,17 +182,28 @@ public partial class MainWindow
                     ExternalEditTransaction.CleanupAcceptedResult(claimed);
                 throw;
             }
+            // From here on the durable external recipe owns the exact bytes.
+            discardTemporary=true;
             _taskManagerWindow?.RequestRefresh();
             await accepted;
             if(review.Decision==ExternalEditDecision.Save&&_viewerOpen&&_viewerImageInfo?.Id==imageId)
                 ShowViewerImage(keepCurrentAsPlaceholder:true);
         }
         catch(OperationCanceledException){if(!_shutdownStarted)StatusText.Text="KI-Auftrag abgebrochen; API-Kosten können entstanden sein.";}
-        catch(Exception ex){if(!_shutdownStarted)PcasaDialog.Show(this,ex.Message,"KI-Bildbearbeitung",MessageBoxButton.OK,MessageBoxImage.Error);}
+        catch(Exception ex)
+        {
+            if(!_shutdownStarted)
+            {
+                var message=ex.Message;
+                if(!discardTemporary&&temporary is not null&&File.Exists(temporary))
+                    message+="\n\nKI-Ergebnis lokal erhalten: "+temporary;
+                PcasaDialog.Show(this,message,"KI-Bildbearbeitung",MessageBoxButton.OK,MessageBoxImage.Error);
+            }
+        }
         finally
         {
             finished=true;progressWindow?.Close();
-            if(temporary is not null)try{File.Delete(temporary);}catch(IOException){}
+            if(discardTemporary&&temporary is not null)try{File.Delete(temporary);}catch(IOException){}
             _aiBusy=false;
         }
     }

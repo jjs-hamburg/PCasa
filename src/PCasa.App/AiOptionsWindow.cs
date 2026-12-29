@@ -48,7 +48,7 @@ internal sealed class AiOptionsWindow : Window
             panel.Children.Add(new TextBlock { Text = "Monatliches PCasa-Limit USD (leer = kein Limit)" }); panel.Children.Add(limit);
             panel.Children.Add(new TextBlock { Text = "Kostenreserve je Auftrag USD (benutzerdefiniert, keine Preisgarantie)" }); panel.Children.Add(reserve);
             var usage = AiUsageLedger.Summary(provider);
-            panel.Children.Add(new TextBlock { Text = $"Diesen Monat: {usage.Count} Aufträge · {usage.Reserved:F2} USD reserviert · {usage.Unknown} ohne Kostenschätzung", TextWrapping = TextWrapping.Wrap });
+            panel.Children.Add(new TextBlock { Text = $"Diesen Monat: {usage.Count} Aufträge · {usage.Reserved:F2} USD reserviert · {usage.Unknown} ohne Reserve. API-Verbrauch geschätzt: {usage.Estimated:F4} USD ({usage.Unpriced} Aufträge nicht bepreisbar).", TextWrapping = TextWrapping.Wrap });
             root.Children.Add(panel);
             _controls[provider] = (active,key,limit,reserve);
         }
