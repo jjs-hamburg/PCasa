@@ -9,8 +9,10 @@ public static class AiPricing
 {
     // Checked 2026-12-29 against https://ai.google.dev/gemini-api/docs/pricing.
     public const string PriceDate = "29.12.2026";
-    public static decimal? ImageOutputUsd(AiProvider provider, string model, string? resolution)
+    public static decimal? ImageOutputUsd(AiProvider provider, string model, string? resolution, string? quality = null)
     {
+        if (provider == AiProvider.OpenAI)
+            return OpenAiOutput(model,resolution,quality);
         if (provider != AiProvider.Gemini) return null;
         return (model, resolution ?? "1K") switch
         {
@@ -30,6 +32,46 @@ public static class AiPricing
         };
     }
 
+    // Published OpenAI calculator (image generation guide, 29.12.2026).
+    // Explicit size and quality are required; auto is not a fixed price.
+    public static decimal? OpenAiOutput(string model,string? resolution,string? quality)
+    {
+        var family=AiModelCatalog.Family(model);
+        bool old=family=="gpt-image-2";
+        bool current=family is "gpt-image-2.6-flare" or "gpt-image-2.6-sunburst";
+        if(!old&&!current&&family is not ("gpt-image-2.5-flare" or "gpt-image-2.5-sunburst"))return null;
+        int grid=quality switch {"low"=>16,"medium"=>old?48:24,"high"=>old?96:48,"xhigh" when !old=>64,"max" when !old=>96,_=>0};
+        var dimensions=resolution?.Split('x');
+        if(grid==0||dimensions?.Length!=2||!int.TryParse(dimensions[0],out int width)||!int.TryParse(dimensions[1],out int height)||width<=0||height<=0)return null;
+        long pixels=(long)width*height;
+        if(width%16!=0||height%16!=0||pixels<655360||pixels>8294400||Math.Max(width,height)>3840||Math.Max(width,height)>3L*Math.Min(width,height))return null;
+        var shortGrid=Math.Round((decimal)grid*Math.Min(width,height)/Math.Max(width,height),MidpointRounding.ToEven);
+        var tokens=Math.Ceiling(grid*shortGrid*(2000000m+pixels)/4000000m);
+        if(current)tokens=Math.Ceiling(tokens*(quality switch {"low"=>4.2m,"medium"=>3.3m,_=>1m}));
+        return tokens*30m/1000000m;
+    }
+
+    public static string OutputDescription(AiProvider provider,string model,string? size,string? quality)
+    {
+        var price=ImageOutputUsd(provider,model,size,quality);
+        if(price is decimal p)return $"Bild-Ausgabe ca. {p:0.00000} USD + Eingabe/Text";
+        if(provider==AiProvider.OpenAI)
+        {
+            var referenceSize=string.IsNullOrEmpty(size)||size=="auto"?"1024x1024":size;
+            var referenceQuality=string.IsNullOrEmpty(quality)||quality=="auto"?"medium":quality;
+            if(OpenAiOutput(model,referenceSize,referenceQuality) is decimal reference)
+                return $"Auto: Referenz {referenceSize}/{referenceQuality} ca. {reference:0.00000} USD + Eingabe/Text; tatsächlicher Preis offen.";
+        }
+        return "Preis nicht zuverlässig vorab ermittelbar.";
+    }
+
+    public static decimal? ReservationEstimate(AiImageRequest request)
+    {
+        if(request.Provider==AiProvider.OpenAI)
+            return OpenAiOutput(request.Model,request.Resolution,request.Quality);
+        return ImageOutputUsd(request.Provider,request.Model,request.Resolution);
+    }
+
     // Estimates only when all required billed modalities can be identified.
     // Unknown rates, missing token breakdowns or nonstandard service tiers
     // are deliberately not priced as zero.
@@ -41,7 +83,7 @@ public static class AiPricing
             v.ValueKind==JsonValueKind.Number&&v.TryGetInt64(out long n)&&n>=0?n:null;
         if(provider==AiProvider.OpenAI)
         {
-            if(model is not ("gpt-image-2.6-flare" or "gpt-image-2.6-sunburst" or "gpt-image-2.5-flare" or "gpt-image-2.5-sunburst"))
+            if(AiModelCatalog.Family(model) is not ("gpt-image-2.6-flare" or "gpt-image-2.6-sunburst" or "gpt-image-2.5-flare" or "gpt-image-2.5-sunburst"))
                 return null;
             if(!usage.TryGetProperty("input_tokens_details",out var input)||
                 Count(input,"image_tokens") is not long image||Count(input,"text_tokens") is not long text||

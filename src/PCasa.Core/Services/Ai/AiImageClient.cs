@@ -32,7 +32,7 @@ public sealed class AiImageClient(HttpClient http)
             var path = "models" + (page is null ? "" : "?pageToken=" + Uri.EscapeDataString(page));
             using var request = Create(provider, key, HttpMethod.Get, path);
             using var response = await http.SendAsync(request, token).ConfigureAwait(false);
-            using var json = await ReadAsync(response, token).ConfigureAwait(false);
+            using var json = await ReadAsync(response, provider, key, null, null, token).ConfigureAwait(false);
             if (provider == AiProvider.OpenAI)
             {
                 foreach (var model in json.RootElement.GetProperty("data").EnumerateArray())
@@ -60,7 +60,7 @@ public sealed class AiImageClient(HttpClient http)
                 page = json.RootElement.TryGetProperty("nextPageToken", out var next) ? next.GetString() : null;
             }
         } while (!string.IsNullOrEmpty(page));
-        return models.DistinctBy(m => m.Id).OrderBy(m => m.Name).ToArray();
+        return AiModelCatalog.Present(provider, models);
     }
 
     public async Task<AiImageResult> ExecuteAsync(AiImageRequest job, string key,
@@ -86,7 +86,7 @@ public sealed class AiImageClient(HttpClient http)
         using var response = await http.SendAsync(request,
             HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
         progress?.Report(AiPhase.Receiving);
-        using var json = await ReadAsync(response, token).ConfigureAwait(false);
+        using var json = await ReadAsync(response, job.Provider, key, job.Model, job.Prompt, token).ConfigureAwait(false);
         return job.Provider == AiProvider.OpenAI ? ParseOpenAi(json.RootElement) : ParseGemini(json.RootElement);
     }
 
@@ -170,12 +170,42 @@ public sealed class AiImageClient(HttpClient http)
         return request;
     }
 
-    private static async Task<JsonDocument> ReadAsync(HttpResponseMessage response, CancellationToken token)
+    private static async Task<JsonDocument> ReadAsync(HttpResponseMessage response, AiProvider provider,
+        string key, string? model, string? prompt, CancellationToken token)
     {
-        // Do not surface arbitrary response bodies: they may contain private
-        // prompts, original images, or credentials from intermediaries.
         if (!response.IsSuccessStatusCode)
-            throw new HttpRequestException($"KI-API: HTTP {(int)response.StatusCode}.", null, response.StatusCode);
+        {
+            var detail = "";
+            // Only bounded, structured error fields; never echo the raw HTTP body.
+            try
+            {
+                await using var errorStream = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
+                var buffer = new byte[65537];
+                int count = 0, read;
+                while (count < buffer.Length && (read = await errorStream.ReadAsync(buffer.AsMemory(count), token)) > 0) count += read;
+                if (count < buffer.Length)
+                {
+                    using var error = JsonDocument.Parse(buffer.AsMemory(0,count));
+                    if (error.RootElement.TryGetProperty("error", out var fields) && fields.ValueKind == JsonValueKind.Object)
+                    {
+                        string Get(string field) => fields.TryGetProperty(field,out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : "";
+                        string Clean(string value)
+                        {
+                            foreach(var secret in new[]{key,prompt is {Length: > 12}?prompt:null})
+                                if(!string.IsNullOrEmpty(secret)) value=value.Replace(secret,"[entfernt]",StringComparison.Ordinal);
+                            value=System.Text.RegularExpressions.Regex.Replace(value,@"(?i)sk-[a-z0-9_.*-]+|AIza[a-zA-Z0-9_.*-]+|Bearer\s+\S+|data:[^\s]+|[A-Za-z0-9+/=_-]{40,}","[entfernt]");
+                            return new string(value.Where(c=>!char.IsControl(c)||c==' ').Take(700).ToArray());
+                        }
+                        var code=Clean(Get(provider==AiProvider.OpenAI?"code":"status"));
+                        var message=Clean(Get("message"));
+                        detail=string.Join(" – ",new[]{code,message}.Where(x=>x.Length>0));
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is JsonException or IOException or InvalidOperationException) { }
+            throw new HttpRequestException($"{provider} · {model ?? "Modellliste"} · HTTP {(int)response.StatusCode}"+
+                (detail.Length>0?": "+detail:"."), null, response.StatusCode);
+        }
         await using var stream = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
         return await JsonDocument.ParseAsync(stream, cancellationToken: token).ConfigureAwait(false);
     }

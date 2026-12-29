@@ -177,6 +177,7 @@ public partial class MainWindow
         public long ImageId { get; } = imageId;
         public string Name { get; } = name;
         public bool IsVideo { get; } = video;
+        public AiReviewInfo? Ai {get;set;}
         public string? ResultPath { get; set; }
         public DateTime ResultWriteUtc { get; set; }
         public long ResultSize { get; set; }
@@ -558,7 +559,7 @@ public partial class MainWindow
 
     private async Task PresentExternalResultAsync(ExternalEditReview review)
     {
-        if (!ReferenceEquals(_externalEditReview, review) ||
+        if (review.Ai is not null || !ReferenceEquals(_externalEditReview, review) ||
             review.Busy || _externalReviewRefreshing || _discardingExternalSession) return;
         _externalReviewRefreshOwner = review;
         // session.json, not the external process lifetime, owns the decision.
@@ -803,6 +804,7 @@ public partial class MainWindow
     {
         if(!ReferenceEquals(_externalEditReview,review))return;
         _externalEditReview=null;
+        if(review.Ai is not null)TryDeleteAiDirectory(review.Snapshot.DirectoryPath);
         ReleaseExternalReviewRefresh(review);
         _photoEditSession=null;
         DiscardLiveEditTool();
@@ -845,7 +847,7 @@ public partial class MainWindow
         ClearExternalReviewPresentation(review);
         // The durable package now owns the private workspace. This releases
         // only presentation/background suspension, never the accepted write.
-        ResumeSchedulerAfterExternalEdit();
+        if(review.Ai is null)ResumeSchedulerAfterExternalEdit();
     }
 
     private async Task<bool> CompleteExternalReviewAsync(
@@ -854,7 +856,17 @@ public partial class MainWindow
         var review = _externalEditReview;
         if (review is null || _discardingExternalSession) return false;
         if (decision == ExternalEditDecision.Cancel)
+        {
+            if(review.Ai is not null&&!review.SaveAccepted&&!review.Busy)
+            {
+                ClearExternalReviewPresentation(review);
+                RestoreViewerAfterExternalDiscard(review.ImageId);
+                if(returnToGalleryAfterCancel)ClosePhotoViewer();
+                return true;
+            }
             return await DiscardExternalSessionAsync(review.Snapshot.Id, returnToGalleryAfterCancel);
+        }
+        if(review.Ai is not null&&review.Snapshot.GeneratedImage)decision=ExternalEditDecision.SaveCopy;
         if (!review.Ready || review.Busy) return false;
         // A durable decision is immutable. Retry only this session's own
         // recipe, including a catalog-only remainder; another session's
@@ -926,7 +938,7 @@ public partial class MainWindow
             // (The previous Alpha.41 post-Save snapshot is intentionally gone.)
             // Re-evaluate the local working folder at commit time:
             // an export may have finished AFTER the last window activation.
-            var saveKey = "external:commit:" + Guid.NewGuid().ToString("N");
+            var saveKey = "external:commit:" + (review.Ai is not null?review.Snapshot.Id:Guid.NewGuid()).ToString("N");
             BeginVisibleManualOperation(saveKey,
                 decision == ExternalEditDecision.Cancel
                     ? UiLanguage.T("Abbrechen")
@@ -946,7 +958,23 @@ public partial class MainWindow
                 else
                 {
                     ExternalCommitRecipe request;
-                    if (review.Combined)
+                    if(review.Ai is { } ai)
+                    {
+                        var source=review.Combined?(_photoEditSession?.LatestExternalPath??review.Snapshot.OriginalPath):review.ResultPath!;
+                        var extension=Path.GetExtension(source);
+                        string? target=decision==ExternalEditDecision.SaveCopy?ChooseAiCopyTarget(review,extension):review.Snapshot.OriginalPath;
+                        if(target is null)return false;
+                        request=await Task.Run(()=>
+                        {
+                            var staged=source;
+                            // Use the common full-resolution cursor writer; unchanged AI bytes need no re-encode.
+                            if(internalSteps.Any(step=>step.Kind!="external"))
+                                staged=JpegCropWriter.MaterializeWorkingImage(review.Combined?review.Snapshot.OriginalPath:source,review.Snapshot.DirectoryPath,"save-"+Guid.NewGuid().ToString("N"),internalSteps,CancellationToken.None);
+                            var info=new FileInfo(staged);
+                            return new ExternalCommitRecipe(review.ImageId,review.Snapshot,decision,staged,info.Length,info.LastWriteTimeUtc,[],StagedPath:staged,ChosenTarget:target,AiModel:ai.Selection.Request.Model,AiPrompt:ai.Selection.Request.Prompt);
+                        });
+                    }
+                    else if (review.Combined)
                     {
                         // Resolve the current cursor into ONE private full-resolution
                         // result before the durable final-save admission. No history
@@ -979,7 +1007,8 @@ public partial class MainWindow
                     // An explicit Save Copy has already made the conflict
                     // decision. The durable writer selects and journals a free
                     // -Kopie name without asking or overwriting anything.
-                    var claimed=await Task.Run(()=>ExternalEditTransaction.ClaimAcceptedResult(
+                    var claimed=await Task.Run(()=>review.Ai is not null?ExternalEditTransaction.ClaimIndependentResult(
+                        request.Snapshot,request.ResultPath,request.ResultSize,request.ResultWriteUtc,saveKey):ExternalEditTransaction.ClaimAcceptedResult(
                         request.Snapshot,request.ResultPath,request.ResultSize,request.ResultWriteUtc,saveKey));
                     var claimedInfo=new FileInfo(claimed.BackupPath);
                     request=request with {Snapshot=claimed,ResultPath=claimed.BackupPath,
@@ -1002,7 +1031,7 @@ public partial class MainWindow
                     ownsPendingImage=ExternalSaveBlocksImage(decision,review.ImageId,review.ImageId)&&_pendingEditImageIds.Add(review.ImageId);
                     // The journal now owns a verified private copy. Release
                     // the flat exchange and the current UI before any NAS write.
-                    ExternalEditTransaction.FinishPublished(review.Snapshot);
+                    if(review.Ai is null)ExternalEditTransaction.FinishPublished(review.Snapshot);
                     _cropSavePending = false;
                     DetachAcceptedExternalReview(review);
                     // Save as Copy leaves the original intact. Restore its

@@ -5,7 +5,7 @@ using PCasa.App.Services.Ai;
 namespace PCasa.App.Services;
 
 internal sealed record AiProviderSettings(bool Enabled = false, string ProtectedKey = "",
-    string? LastModel = null, decimal? MonthlyLimitUsd = null, decimal? RequestReserveUsd = null)
+    string? LastModel = null, decimal? MonthlyLimitUsd = null)
 {
     public string ReadKey() => WindowsUserSecret.Unprotect(ProtectedKey);
 }
@@ -43,7 +43,7 @@ internal sealed record AiSettings(Dictionary<AiProvider,AiProviderSettings> Prov
 // retry or release it merely because no image was received.
 internal sealed record AiUsageEntry(Guid Id, DateTimeOffset Accepted, AiProvider Provider,
     string Model, string Prompt, string? PromptTitle, bool Generated, decimal? ReservedUsd,
-    string State, JsonElement? Usage = null, decimal? EstimatedUsageUsd = null);
+    string State, JsonElement? Usage = null, decimal? EstimatedUsageUsd = null, bool AutomaticEstimate = false);
 
 internal static class AiUsageLedger
 {
@@ -52,6 +52,7 @@ internal static class AiUsageLedger
     private static List<AiUsageEntry> Read() => File.Exists(PathName)
         ? JsonSerializer.Deserialize<List<AiUsageEntry>>(File.ReadAllText(PathName))
             ?? throw new InvalidDataException("Ungültige KI-Verbrauchsdaten.") : [];
+    public static AiUsageEntry[] Entries(){lock(Gate)return Read().ToArray();}
     private static void Save(List<AiUsageEntry> rows)
     {
         Directory.CreateDirectory(AiSettings.Profile);
@@ -67,27 +68,36 @@ internal static class AiUsageLedger
         lock (Gate)
         {
             var rows = Read().Where(r => Current(r, provider)).ToArray();
-            return (rows.Length, rows.Sum(r => Reserved(r) ?? 0), rows.Count(r => Reserved(r) is null),
-                rows.Sum(r=>r.EstimatedUsageUsd??0),rows.Count(r=>r.EstimatedUsageUsd is null));
+            return (rows.Length, rows.Sum(r => Reserved(r) ?? 0), rows.Count(Uncertain),
+                rows.Sum(r=>r.EstimatedUsageUsd??0),rows.Count(Uncertain));
         }
     }
-    private static decimal? Reserved(AiUsageEntry entry) => entry.EstimatedUsageUsd is decimal actual
-        ? Math.Max(entry.ReservedUsd??0,actual) : entry.ReservedUsd;
-    public static void Reserve(AiUsageEntry entry, decimal? limit)
+    // Actual provider usage supersedes the provisional estimate. Old manually
+    // reserved sums never masquerade as incurred costs. Unknown charges remain visible.
+    private static decimal? Reserved(AiUsageEntry entry) => entry.EstimatedUsageUsd ?? (entry.AutomaticEstimate ? entry.ReservedUsd : null);
+    private static bool Uncertain(AiUsageEntry entry)=>entry.EstimatedUsageUsd is null && entry.State!="rejected";
+    public static string? CheckBudget(AiProvider provider,decimal? limit,decimal? estimate,out bool uncertain)
+    {
+        lock(Gate)
+        {
+            var current=Read().Where(r=>Current(r,provider)).ToArray();
+            var spent=current.Sum(r=>Reserved(r)??0);
+            // Published output-only estimates do not include input charges.
+            uncertain=current.Any(Uncertain)||estimate is null;
+            if(limit is decimal cap&&(spent>=cap||spent+(estimate??0)>cap))
+                return $"PCasa-Monatslimit {cap:F2} USD: erfasster Verbrauch/Schätzung {spent:F4} USD, aktuelle Bild-Ausgabe {(estimate is decimal cost?cost.ToString("F4")+" USD":"unbekannt")}.";
+            return null;
+        }
+    }
+    public static void Reserve(AiUsageEntry entry, decimal? limit, bool uncertaintyAccepted)
     {
         lock (Gate)
         {
-            var rows = Read();
-            if (limit is { } cap)
-            {
-                var current = rows.Where(r => Current(r, entry.Provider)).ToArray();
-                if (entry.ReservedUsd is not decimal reserve || reserve <= 0 ||
-                    current.Any(r => Reserved(r) is null) ||
-                    current.Sum(r => Reserved(r) ?? 0) + reserve > cap)
-                    throw new InvalidOperationException("KI-Ausgabenlimit erreicht oder keine belastbare Kostenreserve konfiguriert.");
-            }
-            rows.Add(entry);
-            Save(rows);
+            var blocked=CheckBudget(entry.Provider,limit,entry.ReservedUsd,out bool uncertain);
+            if(blocked is not null)throw new InvalidOperationException(blocked);
+            if(limit is not null&&uncertain&&!uncertaintyAccepted)
+                throw new InvalidOperationException("Kosten nicht vollständig bekannt; bitte Auftrag mit Kostenhinweis neu bestätigen.");
+            var rows=Read();rows.Add(entry);Save(rows);
         }
     }
     public static void Finish(Guid id, string state, JsonElement? usage)
@@ -100,7 +110,7 @@ internal static class AiUsageLedger
             {
                 var entry=rows[index];
                 rows[index] = entry with { State = state, Usage = usage,
-                    EstimatedUsageUsd=usage is JsonElement value?AiPricing.FromUsage(entry.Provider,entry.Model,value):null };
+                    EstimatedUsageUsd=state=="rejected"?0m:usage is JsonElement value?AiPricing.FromUsage(entry.Provider,entry.Model,value):null };
                 Save(rows);
             }
         }

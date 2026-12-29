@@ -4,12 +4,14 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using Microsoft.Win32;
+using PCasa.App.Controls;
+using System.Windows.Controls.Primitives;
 using PCasa.App.Services;
 using PCasa.App.Services.Ai;
 
 namespace PCasa.App;
 
-internal sealed record AiSelection(AiImageRequest Request, string? PromptTitle, bool Generated);
+internal sealed record AiSelection(AiImageRequest Request, string? PromptTitle, bool Generated, Guid? PromptId, Guid? GroupId, bool UncertaintyAccepted);
 
 internal sealed class AiPromptWindow : Window
 {
@@ -17,7 +19,7 @@ internal sealed class AiPromptWindow : Window
     private readonly AiPromptLibrary _library;
     private readonly AiImageClient _client;
     private readonly StackPanel _models = new(), _groups = new(), _editor = new();
-    private readonly WrapPanel _parameters = new();
+    private readonly StackPanel _parameters = new();
     private readonly TextBox _text = new() { AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 95 };
     private readonly TextBlock _status = new() { TextWrapping = TextWrapping.Wrap };
     private readonly Button _execute = new() { Content = "Ausführen", IsDefault = true };
@@ -112,9 +114,17 @@ internal sealed class AiPromptWindow : Window
             var models=await _client.ListModelsAsync(provider,_settings.For(provider).ReadKey(),default);
             if(revision!=_modelRevision)return;
             _model=models.Any(m=>m.Id==_settings.For(provider).LastModel)?_settings.For(provider).LastModel:models.FirstOrDefault()?.Id;
-            var row=Row(_models,"Modell");
+            var heading=new DockPanel{Margin=new Thickness(0,2,0,0)};
+            heading.Children.Add(new TextBlock{Text="Modell",VerticalAlignment=VerticalAlignment.Center});
+            var info=Button("i",ShowModelInfo);info.Background=System.Windows.Media.Brushes.ForestGreen;info.Foreground=System.Windows.Media.Brushes.White;info.Width=22;info.Height=22;info.Padding=new Thickness(0);info.HorizontalAlignment=HorizontalAlignment.Right;heading.Children.Add(info);
+            _models.Children.Add(heading);
+            var grid=new UniformGrid{Columns=2,Margin=new Thickness(0,1,0,2)};_models.Children.Add(grid);
             foreach(var m in models)
-                Radio(row,"model",m.Name,m.Id==_model,()=>{_model=m.Id;RefreshParameters();_status.Text=CostText();UpdateExecute();});
+            {
+                var label=new TextBlock{Text=m.Name,TextTrimming=TextTrimming.CharacterEllipsis,FontSize=12};
+                var radio=Radio(grid,"model",m.Name,m.Id==_model,()=>{_model=m.Id;RefreshParameters();_status.Text=CostText();UpdateExecute();});
+                radio.Content=label;radio.ToolTip=m.Id;radio.Margin=new Thickness(2,1,3,1);
+            }
             RefreshParameters();
             _status.Text=models.Count==0?"Keine unterstützten Bildmodelle verfügbar.":CostText();
         }
@@ -128,32 +138,34 @@ internal sealed class AiPromptWindow : Window
         // Only parameters supported by the selected API/model family.
         if(_provider==AiProvider.OpenAI)
         {
-            _parameters.Children.Add(new TextBlock{Text="Größe",Margin=new Thickness(0,2,5,0)});
+            var sizeRow=Row(_parameters,"Größe");_resolution="auto";_quality="auto";
             foreach(var size in new[]{"auto","1024x1024","1536x1024","1024x1536"})
-                Radio(_parameters,"size",size,size=="auto",()=>_resolution=size);
-            _parameters.Children.Add(new TextBlock{Text="Qualität",Margin=new Thickness(6,2,3,0)});
+                Radio(sizeRow,"size",size,size=="auto",()=>{_resolution=size;_status.Text=CostText();});
+            var qualityRow=Row(_parameters,"Qualität");
             foreach(var quality in (_model.StartsWith("gpt-image-2.6-",StringComparison.Ordinal)||_model.StartsWith("gpt-image-2.5-",StringComparison.Ordinal)?new[]{"auto","low","medium","high","xhigh","max"}:new[]{"auto","low","medium","high"}))
-                Radio(_parameters,"quality",quality,quality=="auto",()=>_quality=quality);
+                Radio(qualityRow,"quality",quality,quality=="auto",()=>{_quality=quality;_status.Text=CostText();});
         }
         else
         {
-            _parameters.Children.Add(new TextBlock{Text="Format",Margin=new Thickness(0,2,5,0)});
+            var aspectRow=Row(_parameters,"Format");
             foreach(var aspect in new[]{"Auto","1:1","4:3","3:4","16:9","9:16"})
-                Radio(_parameters,"aspect",aspect,aspect=="Auto",()=>_aspect=aspect=="Auto"?null:aspect);
+                Radio(aspectRow,"aspect",aspect,aspect=="Auto",()=>{_aspect=aspect=="Auto"?null:aspect;_status.Text=CostText();});
             var sizes=AiPricing.GeminiSizes(_model);
-            if(sizes.Length>0)_resolution=sizes[0];
+            if(sizes.Length==0)return;
+            _resolution=sizes[0];
+            var resolutionRow=Row(_parameters,"Größe");
             foreach(var size in sizes)
-                Radio(_parameters,"resolution",size,size==_resolution,()=>{_resolution=size;_status.Text=CostText();});
+                Radio(resolutionRow,"resolution",size,size==_resolution,()=>{_resolution=size;_status.Text=CostText();});
         }
     }
 
-    private string CostText()
+    private string CostText()=>_model is null?"":AiPricing.OutputDescription(_provider,_model,_resolution,_quality)+$" (Stand {AiPricing.PriceDate})";
+    private void ShowModelInfo()
     {
-        var output=_model is null?null:AiPricing.ImageOutputUsd(_provider,_model,_resolution);
-        var reserve=_settings.For(_provider).RequestReserveUsd;
-        return (output is decimal price?$"Bild-Ausgabe ca. {price:0.0000} USD + Eingabe/Text (Stand {AiPricing.PriceDate})."
-            :"Gesamtkosten nicht vorab verlässlich ermittelbar.")+
-            (reserve is decimal amount?$" · Kostenreserve {amount:F2} USD":"");
+        if(_model is not { } model)return;
+        var message=model+"\n\n"+AiModelCatalog.Description(_provider,model)+"\n\n"+CostText()+"\n\n"+
+            (_provider==AiProvider.OpenAI?"Auflösungen und Qualitätsstufen siehe Auswahl.":"Auflösungen: "+string.Join(", ",AiPricing.GeminiSizes(model)))+"\n\n"+AiModelCatalog.Documentation(_provider);
+        PcasaDialog.Show(this,message,"Modellinformationen",MessageBoxButton.OK,MessageBoxImage.Information);
     }
     private string CurrentText=>_draftOpen?_text.Text:_selected?.Text??"";
     private void UpdateExecute()=>_execute.IsEnabled=_model is not null&&!string.IsNullOrWhiteSpace(CurrentText);
@@ -190,13 +202,14 @@ internal sealed class AiPromptWindow : Window
         var row=new WrapPanel{Margin=new Thickness(depth*10+12,0,0,2)};
         foreach(var prompt in group.Prompts)
         {
-            var tile=Button((prompt.Favorite?"★ ":"")+prompt.Title,()=>
+            var tile=new PcasaCapsuleButton{Content=(prompt.Favorite?"★ ":"")+prompt.Title,IsSelected=_selected?.Id==prompt.Id};
+            tile.SetResourceReference(StyleProperty,"PcasaCapsuleButtonStyle");
+            tile.Click+=(_,_)=>
             {
                 if(_selected?.Id==prompt.Id){_selected=null;_selectedGroup=null;}
                 else {_selected=prompt;_selectedGroup=group.Id;if(prompt.PreferredProvider is { } p && _providerRadios.TryGetValue(p,out var preferred))preferred.IsChecked=true;}
                 _draftOpen=false;_editor.Visibility=Visibility.Collapsed;RefreshGroups();
-            });
-            if(_selected?.Id==prompt.Id){tile.Background=SystemColors.HighlightBrush;tile.Foreground=SystemColors.HighlightTextBrush;}
+            };
             tile.ContextMenu=Menu(
                 ("Bearbeiten",()=>{_selected=prompt;_selectedGroup=group.Id;_draftOpen=false;_editor.Visibility=Visibility.Collapsed;ToggleEditor();RefreshGroups();}),
                 ("Duplizieren",()=>Mutate(()=>_library.AddPrompt(group.Id,prompt.Title+" – Kopie",prompt.Text,prompt.PreferredProvider))),
@@ -256,19 +269,52 @@ internal sealed class AiPromptWindow : Window
     }
     private void SaveDraft(bool copy)
     {
-        if(string.IsNullOrWhiteSpace(_text.Text))return;
-        if(!copy&&_selected is not null)
+        try
         {
-            var updated=_selected with {Text=_text.Text};
-            Mutate(()=>_library.ReplacePrompt(updated));_selected=updated;
+            var stored=StoreDraft(this,_library,_selected,_selectedGroup,_text.Text,_provider,copy);
+            if(stored is not { } target)return;
+            _selected=target.Prompt;_selectedGroup=target.Group;_expanded.Add(target.Group);
+            _draftOpen=false;_editor.Visibility=Visibility.Collapsed;RefreshGroups();
+        }
+        catch(Exception ex){_status.Text=ex.Message;}
+    }
+
+    private static (AiPrompt Prompt,Guid Group)? StoreDraft(Window owner,AiPromptLibrary library,AiPrompt? selected,Guid? group,string text,AiProvider provider,bool copy)
+    {
+        if(string.IsNullOrWhiteSpace(text))return null;
+        AiPrompt result;Guid targetGroup;
+        if(!copy&&selected is not null&&group is Guid existing)
+        {
+            result=selected with {Text=text};targetGroup=existing;
+            library.ReplacePrompt(result);
         }
         else
         {
-            var accepted=ChoosePromptTarget(this,_library,_selected?.Title??"",_selectedGroup);
-            if(accepted is not { } target)return;
-            Mutate(()=>{_selected=_library.AddPrompt(target.Group,target.Title,_text.Text,_provider);_selectedGroup=target.Group;_expanded.Add(target.Group);});
+            var accepted=ChoosePromptTarget(owner,library,selected?.Title??"",group);
+            if(accepted is not { } target)return null;
+            result=library.AddPrompt(target.Group,target.Title,text,provider);targetGroup=target.Group;
         }
-        _draftOpen=false;_editor.Visibility=Visibility.Collapsed;RefreshGroups();
+        library.Save(AiSettings.LibraryPath);
+        return (result,targetGroup);
+    }
+
+    internal static void EditExecutedPrompt(Window owner,AiPromptLibrary library,AiSelection selection)
+    {
+        var selected=library.AllGroups().SelectMany(g=>g.Prompts).FirstOrDefault(p=>p.Id==selection.PromptId);
+        var dialog=new Window{Title="Prompt-Editor",Owner=owner,Width=520,SizeToContent=SizeToContent.Height,WindowStartupLocation=WindowStartupLocation.CenterOwner,ShowInTaskbar=false};
+        dialog.SetResourceReference(BackgroundProperty,"PcasaPanelBrush");dialog.SetResourceReference(ForegroundProperty,"PcasaTextBrush");
+        var panel=new StackPanel{Margin=new Thickness(10)};dialog.Content=panel;
+        var editor=new TextBox{Text=selection.Request.Prompt,AcceptsReturn=true,TextWrapping=TextWrapping.Wrap,Height=130,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};panel.Children.Add(editor);
+        var actions=new WrapPanel{HorizontalAlignment=HorizontalAlignment.Right};panel.Children.Add(actions);
+        void Save(bool copy)
+        {
+            try{if(StoreDraft(dialog,library,selected,selection.GroupId,editor.Text,selection.Request.Provider,copy) is not null)dialog.DialogResult=true;}
+            catch(Exception ex){PcasaDialog.Show(dialog,ex.Message,dialog.Title,MessageBoxButton.OK,MessageBoxImage.Error);}
+        }
+        actions.Children.Add(Button("Speichern",()=>Save(false)));
+        actions.Children.Add(Button("Als Kopie speichern",()=>Save(true)));
+        actions.Children.Add(Button("Nicht speichern",()=>dialog.Close()));
+        dialog.ShowDialog();
     }
     internal static (Guid Group,string Title)? ChoosePromptTarget(Window owner,AiPromptLibrary library,string title,Guid? selected=null)
     {
@@ -313,10 +359,14 @@ internal sealed class AiPromptWindow : Window
     private void Accept()
     {
         if(_model is null||string.IsNullOrWhiteSpace(CurrentText))return;
-        if(_settings.For(_provider) is {MonthlyLimitUsd:not null,RequestReserveUsd:decimal reserve}&&
-            AiPricing.ImageOutputUsd(_provider,_model,_resolution) is decimal cost&&reserve<cost)
-        {_status.Text="Die konfigurierte Kostenreserve liegt unter den voraussichtlichen Bild-Ausgabekosten.";return;}
-        Selection=new(new(_provider,_model,CurrentText,null,_aspect,_resolution,_quality),_selected?.Title,_generated);
+        var request=new AiImageRequest(_provider,_model,CurrentText,null,_aspect,_resolution,_quality);
+        var limit=_settings.For(_provider).MonthlyLimitUsd;
+        var estimate=AiPricing.ReservationEstimate(request);
+        var blocked=AiUsageLedger.CheckBudget(_provider,limit,estimate,out bool uncertain);
+        if(blocked is not null){_status.Text=blocked;return;}
+        var accepted=limit is not null&&uncertain;
+        if(accepted&&!Confirm("Die Gesamtkosten sind nicht vollständig bekannt (Auto, Eingabe oder frühere Aufträge). Das PCasa-Limit ist eine Schätzung, kein hartes Anbieterlimit. Trotzdem ausführen?"))return;
+        Selection=new(request,_selected?.Title,_generated,_selected?.Id,_selectedGroup,accepted);
         DialogResult=true;
     }
     private void SaveSettings()

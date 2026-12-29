@@ -9,7 +9,7 @@ namespace PCasa.App;
 
 internal sealed class AiOptionsWindow : Window
 {
-    private readonly Dictionary<AiProvider,(CheckBox Enabled,PasswordBox Key,TextBox Limit,TextBox Reserve)> _controls = [];
+    private readonly Dictionary<AiProvider,(CheckBox Enabled,PasswordBox Key,TextBox Limit)> _controls = [];
     public AiSettings? SavedSettings { get; private set; }
 
     public AiOptionsWindow(AiSettings settings)
@@ -26,7 +26,6 @@ internal sealed class AiOptionsWindow : Window
             var active = new CheckBox { Content = provider == AiProvider.OpenAI ? "ChatGPT" : "Gemini", IsChecked = value.Enabled };
             var key = new PasswordBox { Margin = new Thickness(0,3,0,3) };
             var limit = new TextBox { Text = value.MonthlyLimitUsd?.ToString(CultureInfo.CurrentCulture) ?? "" };
-            var reserve = new TextBox { Text = value.RequestReserveUsd?.ToString(CultureInfo.CurrentCulture) ?? "" };
             var test = new Button { Content = "Verbindung testen", HorizontalAlignment = HorizontalAlignment.Right };
             test.Click += async (_,_) =>
             {
@@ -46,11 +45,23 @@ internal sealed class AiOptionsWindow : Window
             panel.Children.Add(new TextBlock { Text = value.ProtectedKey.Length > 0 ? "API-Schlüssel (leer = beibehalten)" : "API-Schlüssel" });
             panel.Children.Add(key); panel.Children.Add(test);
             panel.Children.Add(new TextBlock { Text = "Monatliches PCasa-Limit USD (leer = kein Limit)" }); panel.Children.Add(limit);
-            panel.Children.Add(new TextBlock { Text = "Kostenreserve je Auftrag USD (benutzerdefiniert, keine Preisgarantie)" }); panel.Children.Add(reserve);
             var usage = AiUsageLedger.Summary(provider);
-            panel.Children.Add(new TextBlock { Text = $"Diesen Monat: {usage.Count} Aufträge · {usage.Reserved:F2} USD reserviert · {usage.Unknown} ohne Reserve. API-Verbrauch geschätzt: {usage.Estimated:F4} USD ({usage.Unpriced} Aufträge nicht bepreisbar).", TextWrapping = TextWrapping.Wrap });
+            var budget = new ProgressBar { Height=7,Minimum=0,Maximum=100,Margin=new Thickness(0,4,0,2) };
+            var budgetText = new TextBlock { TextWrapping=TextWrapping.Wrap };
+            void UpdateBudget()
+            {
+                decimal? cap=null;
+                try{cap=Parse(limit.Text);}catch(FormatException){}
+                budget.Visibility=cap is null?Visibility.Collapsed:Visibility.Visible;
+                budget.Value=cap is decimal max?(double)Math.Clamp(100*usage.Reserved/max,0,100):0;
+                budgetText.Text=$"Diesen Monat: {usage.Count} Aufträge · erfasster Verbrauch {usage.Estimated:F4} USD · mit Schätzungen {usage.Reserved:F4} USD"+
+                    (cap is decimal c?$" · verbleibend ca. {Math.Max(0,c-usage.Reserved):F4} USD":"")+
+                    (usage.Unknown>0?$" · {usage.Unknown} nicht vollständig bepreist":"")+". Keine Anbieterabrechnung.";
+            }
+            limit.TextChanged+=(_,_)=>UpdateBudget();UpdateBudget();
+            panel.Children.Add(budget);panel.Children.Add(budgetText);
             root.Children.Add(panel);
-            _controls[provider] = (active,key,limit,reserve);
+            _controls[provider] = (active,key,limit);
         }
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
         var cancel = new Button { Content = "Abbrechen", IsCancel = true, Margin = new Thickness(4) };
@@ -69,10 +80,8 @@ internal sealed class AiOptionsWindow : Window
                     var enabled = control.Enabled.IsChecked == true;
                     if (enabled && encrypted.Length == 0) throw new InvalidOperationException("API-Schlüssel fehlt.");
                     var cap = Parse(control.Limit.Text);
-                    var reserve = Parse(control.Reserve.Text);
-                    if (cap is not null && reserve is null) throw new InvalidOperationException("Für ein Ausgabenlimit ist eine Kostenreserve erforderlich.");
                     providers[provider] = existing with { Enabled = enabled, ProtectedKey = encrypted,
-                        MonthlyLimitUsd = cap, RequestReserveUsd = reserve };
+                        MonthlyLimitUsd = cap };
                 }
                 SavedSettings = settings with { Providers = providers };
                 SavedSettings.Save(); DialogResult = true;

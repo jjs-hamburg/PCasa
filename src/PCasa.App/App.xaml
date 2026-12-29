@@ -1,10 +1,36 @@
 <Application x:Class="PCasa.App.App"
         xmlns:loc="clr-namespace:PCasa.App.Services"
+        xmlns:controls="clr-namespace:PCasa.App.Controls"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:po="http://schemas.microsoft.com/winfx/2006/xaml/presentation/options"
              ThemeMode="Dark">
     <Application.Resources>
+        <Style x:Key="PcasaCapsuleButtonStyle" TargetType="{x:Type controls:PcasaCapsuleButton}">
+            <Setter Property="Height" Value="25"/>
+            <Setter Property="Padding" Value="10,1,10,3"/>
+            <Setter Property="Margin" Value="2,2,2,2"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="FontWeight" Value="Normal"/>
+            <Setter Property="Foreground" Value="#F2FAFF"/>
+            <Setter Property="BorderBrush" Value="#73C4E7"/>
+            <Setter Property="SelectedEdge" Value="#E4FAFF"/>
+            <Setter Property="Background"><Setter.Value><LinearGradientBrush StartPoint="0,0" EndPoint="0,1"><GradientStop Color="#237FA9" Offset="0"/><GradientStop Color="#165C83" Offset="0.48"/><GradientStop Color="#094569" Offset="1"/></LinearGradientBrush></Setter.Value></Setter>
+            <Setter Property="ChromeShadow"><Setter.Value><DropShadowEffect Color="#000000" BlurRadius="4" ShadowDepth="2" Opacity="0.45" Direction="270"/></Setter.Value></Setter>
+            <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="{x:Type controls:PcasaCapsuleButton}">
+                <Grid>
+                    <Border Background="#07334F" CornerRadius="{TemplateBinding Radius}" Effect="{TemplateBinding ChromeShadow}"/>
+                    <Border x:Name="Chrome" Margin="{TemplateBinding Depth}" Background="{TemplateBinding Background}" CornerRadius="{TemplateBinding Radius}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1"/>
+                    <ContentPresenter x:Name="Caption" Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="True"/>
+                </Grid>
+                <ControlTemplate.Triggers>
+                    <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Chrome" Property="BorderThickness" Value="2"/></Trigger>
+                    <Trigger Property="IsSelected" Value="True"><Setter TargetName="Chrome" Property="BorderBrush" Value="{Binding SelectedEdge,RelativeSource={RelativeSource TemplatedParent}}"/><Setter TargetName="Chrome" Property="BorderThickness" Value="2"/></Trigger>
+                    <Trigger Property="IsPressed" Value="True"><Setter TargetName="Chrome" Property="Margin" Value="0,2,0,0"/></Trigger>
+                    <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Chrome" Property="Opacity" Value="0.40"/><Setter TargetName="Caption" Property="Opacity" Value="0.55"/></Trigger>
+                </ControlTemplate.Triggers>
+            </ControlTemplate></Setter.Value></Setter>
+        </Style>
         <!-- One tab chrome and equal-width header layout for editor and Info sidebar. -->
         <Style x:Key="PcasaSectionTabItemStyle" TargetType="{x:Type TabItem}">
                                         <Setter Property="HorizontalAlignment" Value="Stretch"/>

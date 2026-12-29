@@ -418,7 +418,7 @@ public partial class MainWindow
             SwitchEditorPanel("Quick");
         // With no detected external result, a deliberate click on another
         // editor automatically discards the unchanged working copy.
-        var canChooseAnotherEditor = !_externalEditLaunchPending && !_panoramaLaunchPending &&
+        var canChooseAnotherEditor = _externalEditReview?.Ai is null && !_aiBusy && !_externalEditLaunchPending && !_panoramaLaunchPending &&
             !_stoppingExternalSession && !_discardingExternalSession && !editingTool &&
             (noExternalEdit ||
              (_viewerImageInfo is { } panoramaImage && CanStartPanoramaFollowup(panoramaImage.Id)) ||
@@ -453,6 +453,7 @@ public partial class MainWindow
             CropCancelButton.IsEnabled=false;
         }
         ViewerCropFooter.Visibility = Visibility.Visible;
+        UpdateAiReviewControls();
         UpdateEditComparisonAvailability();
         UpdateEditComparisonFromSession();
     }

@@ -13,6 +13,9 @@ namespace PCasa.App;
 public partial class MainWindow
 {
     private bool _aiBusy;
+    private sealed record AiReviewInfo(AiSelection Selection, AiPromptLibrary Library, decimal? Cost);
+    private Button? _aiPromptSaveButton;
+    private ColumnDefinition? _aiPromptSaveColumn;
     private bool? _aiEnabled;
     private static readonly HttpClient AiHttp = new(new HttpClientHandler { AllowAutoRedirect = false })
         { Timeout = TimeSpan.FromMinutes(10) };
@@ -65,7 +68,8 @@ public partial class MainWindow
         var workId=Guid.NewGuid();
         var key="ai:request:"+workId.ToString("N");
         string? temporary=null;
-        bool discardTemporary=false;
+        string? reviewDirectory=null;
+        bool presented=false;
         Window? progressWindow=null;
         using var cancel = new CancellationTokenSource();
         bool finished=false;
@@ -93,6 +97,7 @@ public partial class MainWindow
             progressWindow.SetResourceReference(BackgroundProperty,"PcasaPanelBrush");progressWindow.SetResourceReference(ForegroundProperty,"PcasaTextBrush");
             progressWindow.Closing+=(_,e)=>{if(!finished){e.Cancel=true;cancel.Cancel();cancelButton.IsEnabled=false;}};
             progressWindow.Show();
+            IsEnabled=false;
             ExternalEditSnapshot? snapshot=null;
             AiImageResult? result=null;
             void Phase(string phase)
@@ -127,7 +132,7 @@ public partial class MainWindow
                     DateTime.UtcNow,[]){GeneratedImage=selected.Generated};
                 token.ThrowIfCancellationRequested();
                 AiUsageLedger.Reserve(new(workId,DateTimeOffset.Now,request.Provider,request.Model,request.Prompt,
-                    selected.PromptTitle,selected.Generated,provider.RequestReserveUsd,"submitted"),provider.MonthlyLimitUsd);
+                    selected.PromptTitle,selected.Generated,AiPricing.ReservationEstimate(request),"submitted",AutomaticEstimate:true),provider.MonthlyLimitUsd,selected.UncertaintyAccepted);
                 try
                 {
                     var updates=new InlineAiProgress(phase=>Phase(phase switch
@@ -138,9 +143,10 @@ public partial class MainWindow
                     }));
                     result=await client.ExecuteAsync(request,apiKey,updates,token).ConfigureAwait(false);
                 }
-                catch
+                catch(Exception failure)
                 {
-                    try{AiUsageLedger.Finish(workId,"unknown",null);}catch(Exception ex){PCasaDiagnostics.Write("AI.Usage",ex);}
+                    var rejected=failure is HttpRequestException {StatusCode:System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden or System.Net.HttpStatusCode.NotFound};
+                    try{AiUsageLedger.Finish(workId,rejected?"rejected":"unknown",null);}catch(Exception ex){PCasaDiagnostics.Write("AI.Usage",ex);}
                     throw;
                 }
                 // A failed accounting write must not discard a paid image.
@@ -151,51 +157,57 @@ public partial class MainWindow
                 sessionWrite:true,sessionTitle:"KI – "+request.Model,sessionPath:original,sessionTotal:0);
             finished=true;progressWindow.Close();progressWindow=null;
             if(result is null||snapshot is null||_shutdownStarted||cancel.IsCancellationRequested)return;
-            temporary=Path.Combine(AiSettings.Profile,"AiResult-"+workId.ToString("N")+"."+AiImageClient.Extension(result.MimeType));
+            reviewDirectory=Path.Combine(AiSettings.Profile,"AiReview",workId.ToString("N"));
+            Directory.CreateDirectory(reviewDirectory);
+            temporary=Path.Combine(reviewDirectory,"result."+AiImageClient.Extension(result.MimeType));
             await Task.Run(()=>File.WriteAllBytes(temporary,result.Bytes));
-            string proposed=AiFileName.Suggest(selected.Generated?null:original,request.Model,selected.PromptTitle,
-                AiImageClient.Extension(result.MimeType),DateTime.Today);
-            var review=new AiResultWindow(temporary,original,proposed,selected.Generated,request.Prompt,
-                selected.PromptTitle,request.Provider,library){Owner=this};
-            if(review.ShowDialog()!=true||review.Target is not { } target){discardTemporary=true;return;}
-            if(review.Decision==ExternalEditDecision.Save && (_pendingEditImageIds.Contains(imageId)||
-                _externalEditReview?.ImageId==imageId||(_photoEditSession?.ImageId==imageId&&_photoEditSession.AppliedSteps.Count>0)||
-                await HasUnfinishedImageEditAsync(imageId)))
-                throw new InvalidOperationException("Für das Ausgangsbild läuft bereits eine andere Bearbeitung.");
-            var saveKey="external:commit:"+workId.ToString("N");
+            string? before=null;
+            if(!selected.Generated&&request.Input is { } input)
+            {
+                before=Path.Combine(reviewDirectory,"before."+AiImageClient.Extension(input.MimeType));
+                await Task.Run(()=>File.WriteAllBytes(before,input.Bytes));
+            }
+            snapshot=snapshot with {BackupPath=temporary,BeforeSnapshotPath=before};
+            if(!_viewerOpen||_viewerImageInfo?.Id!=imageId||_externalEditReview is not null)
+                throw new InvalidOperationException("Ausgangsbild nicht mehr in der Einzelbildansicht; Ergebnis lokal erhalten.");
+            var size=GetViewerRequiredPixelSize();
+            BitmapSource Load(string path)
+            {
+                var (w,h)=EditableImageFormats.Dimensions(path);
+                return PhotoViewerImageLoader.Load(new PhotoViewerImageInfo(imageId,path,Path.GetFileName(path),w,h),size,CancellationToken.None);
+            }
+            var output=await Task.Run(()=>Load(temporary));
+            var inputPixels=before is null?null:await Task.Run(()=>Load(before));
+            if(!_viewerOpen||_viewerImageInfo?.Id!=imageId||_externalEditReview is not null)
+                throw new InvalidOperationException("Ausgangsbild nicht mehr in der Einzelbildansicht; Ergebnis lokal erhalten.");
             var stamp=new FileInfo(temporary);
-            var claimed=await Task.Run(()=>ExternalEditTransaction.ClaimIndependentResult(snapshot,temporary,stamp.Length,stamp.LastWriteTimeUtc,saveKey));
-            var claimedInfo=new FileInfo(claimed.BackupPath);
-            var recipe=new ExternalCommitRecipe(imageId,claimed,review.Decision,claimed.BackupPath,
-                claimedInfo.Length,claimedInfo.LastWriteTimeUtc,[],StagedPath:claimed.BackupPath,
-                ChosenTarget:target,IndependentWorkspace:true,AiModel:request.Model,AiPrompt:request.Prompt);
-            Task accepted;
-            try
+            var review=new ExternalEditReview(snapshot,imageId,request.Model,false)
             {
-                accepted=await _scheduler.AdmitDurableRecipeAsync(saveKey,ExternalCommitType,
-                    JsonSerializer.Serialize(recipe),SchedulerPriority.ManualAction);
-            }
-            catch
+                Ai=new AiReviewInfo(selected,library,result.Usage is JsonElement consumption?AiPricing.FromUsage(request.Provider,request.Model,consumption):null),
+                ResultPath=temporary,ResultSize=stamp.Length,ResultWriteUtc=stamp.LastWriteTimeUtc,
+                Ready=true,PreviewReady=true,Combined=!selected.Generated
+            };
+            _viewerDecodeCancellation?.Cancel();_viewerZoomCancellation?.Cancel();++_viewerImageRequest;
+            _viewerPendingOriginalImageId=null;_viewerPendingOriginalPixels=0;
+            if(inputPixels is not null)
             {
-                var journal=DurablePackageJournal.OpenExisting(_database);
-                if(!journal.Pending().Any(row=>row.Key==saveKey)&&journal.CompletedPayload(saveKey) is null)
-                    ExternalEditTransaction.CleanupAcceptedResult(claimed);
-                throw;
+                _photoEditSession=new PhotoEditSession(imageId,inputPixels);
+                _photoEditSession.Apply(new PhotoEditStep("external",ExternalPath:temporary,ExternalName:request.Model));
             }
-            // From here on the durable external recipe owns the exact bytes.
-            discardTemporary=true;
-            _taskManagerWindow?.RequestRefresh();
-            await accepted;
-            if(review.Decision==ExternalEditDecision.Save&&_viewerOpen&&_viewerImageInfo?.Id==imageId)
-                ShowViewerImage(keepCurrentAsPlaceholder:true);
+            else _photoEditSession=null;
+            _externalEditReview=review;presented=true;
+            ResetEditComparison();SetViewerBitmap(output);_viewerHasOriginal=true;
+            SetViewerQualityMessage(null);ApplyViewerImageLayout();UpdateEditControls();
+            StatusText.Text=$"KI · {request.Model} · "+(review.Ai.Cost is decimal cost?$"Verbrauch geschätzt {cost:F5} USD":"Verbrauch nicht vollständig ermittelbar");
         }
         catch(OperationCanceledException){if(!_shutdownStarted)StatusText.Text="KI-Auftrag abgebrochen; API-Kosten können entstanden sein.";}
         catch(Exception ex)
         {
             if(!_shutdownStarted)
             {
+                finished=true;progressWindow?.Close();progressWindow=null;IsEnabled=true;
                 var message=ex.Message;
-                if(!discardTemporary&&temporary is not null&&File.Exists(temporary))
+                if(!presented&&temporary is not null&&File.Exists(temporary))
                     message+="\n\nKI-Ergebnis lokal erhalten: "+temporary;
                 PcasaDialog.Show(this,message,"KI-Bildbearbeitung",MessageBoxButton.OK,MessageBoxImage.Error);
             }
@@ -203,10 +215,82 @@ public partial class MainWindow
         finally
         {
             finished=true;progressWindow?.Close();
-            if(discardTemporary&&temporary is not null)try{File.Delete(temporary);}catch(IOException){}
+            IsEnabled=true;
+            // If paid output could not be presented, retain it and report its path.
+            if(!presented&&temporary is null&&reviewDirectory is not null)TryDeleteAiDirectory(reviewDirectory);
             _aiBusy=false;
+            if(!_shutdownStarted&&_viewerOpen)UpdateEditControls();
         }
     }
+    private static void TryDeleteAiDirectory(string directory)
+    {
+        try{if(Directory.Exists(directory))Directory.Delete(directory,true);}
+        catch(Exception ex) when(ex is IOException or UnauthorizedAccessException){PCasaDiagnostics.Write("AI.Cleanup",ex);}
+    }
+
+    private void UpdateAiReviewControls()
+    {
+        var review=_externalEditReview;
+        if(review?.Ai is not { } ai)
+        {
+            if(_aiPromptSaveButton is not null){ViewerCropFooter.Children.Remove(_aiPromptSaveButton);_aiPromptSaveButton=null;}
+            if(_aiPromptSaveColumn is not null){ViewerCropFooter.ColumnDefinitions.Remove(_aiPromptSaveColumn);_aiPromptSaveColumn=null;}
+            return;
+        }
+        if(_aiPromptSaveButton is null)
+        {
+            _aiPromptSaveColumn=new ColumnDefinition{Width=GridLength.Auto};ViewerCropFooter.ColumnDefinitions.Add(_aiPromptSaveColumn);
+            _aiPromptSaveButton=new Button{Content="Prompt",Margin=new Thickness(3,0,0,0),ToolTip="Prompt speichern"};
+            _aiPromptSaveButton.SetResourceReference(StyleProperty,"PcasaActionButtonStyle");
+            Grid.SetColumn(_aiPromptSaveButton,ViewerCropFooter.ColumnDefinitions.Count-1);ViewerCropFooter.Children.Add(_aiPromptSaveButton);
+            _aiPromptSaveButton.Click+=(_,_)=>{if(_externalEditReview?.Ai is { } active)AiPromptWindow.EditExecutedPrompt(this,active.Library,active.Selection);};
+        }
+        _aiPromptSaveButton.IsEnabled=!review.Busy;
+        ExternalSessionStopButton.Visibility=Visibility.Collapsed;
+        if(review.Snapshot.GeneratedImage){CropSaveButton.IsEnabled=CropSaveCopyButton.IsEnabled;CropSaveCopyButton.IsEnabled=false;}
+    }
+
+    private string? ChooseAiCopyTarget(ExternalEditReview review,string extension)
+    {
+        var ai=review.Ai!;var original=review.Snapshot.OriginalPath;
+        var stem=ai.Selection.Generated?null:OriginalAiName(original);
+        var suggested=AiFileName.Suggest(stem,ai.Selection.Request.Model,ai.Selection.PromptTitle,extension.TrimStart('.'),DateTime.Today);
+        var dialog=new Window{Title="Dateiname",Owner=this,Width=480,SizeToContent=SizeToContent.Height,WindowStartupLocation=WindowStartupLocation.CenterOwner,ShowInTaskbar=false};
+        dialog.SetResourceReference(BackgroundProperty,"PcasaPanelBrush");dialog.SetResourceReference(ForegroundProperty,"PcasaTextBrush");
+        var panel=new StackPanel{Margin=new Thickness(12)};dialog.Content=panel;
+        var name=new TextBox{Text=suggested,Margin=new Thickness(0,0,0,8)};panel.Children.Add(name);
+        var save=new Button{Content="Speichern",IsDefault=true};panel.Children.Add(save);
+        string? target=null;
+        save.Click+=(_,_)=>
+        {
+            var value=name.Text.Trim();
+            if(value.Length==0||value!=Path.GetFileName(value)||value.IndexOfAny(Path.GetInvalidFileNameChars())>=0||!Path.GetExtension(value).Equals(extension,StringComparison.OrdinalIgnoreCase))
+            {PcasaDialog.Show(dialog,"Bitte einen gültigen Dateinamen mit "+extension+" wählen.",dialog.Title,MessageBoxButton.OK,MessageBoxImage.Warning);return;}
+            var path=Path.Combine(Path.GetDirectoryName(original)!,value);
+            if(File.Exists(path)||Directory.Exists(path)){name.Text=Path.GetFileName(ExternalCopyNames.NextAvailable(path));return;}
+            target=path;dialog.DialogResult=true;
+        };
+        return dialog.ShowDialog()==true?target:null;
+    }
+
+    // Only strip a suffix for a positively identified completed AI output;
+    // never parse arbitrary user filenames as if they were PCasa metadata.
+    private string OriginalAiName(string original)
+    {
+        var current=original;
+        var journal=DurablePackageJournal.OpenExisting(_database);
+        foreach(var entry in AiUsageLedger.Entries().Reverse())
+        {
+            var receipt=journal.CompletedPayload("external:commit:"+entry.Id.ToString("N"));
+            if(receipt is null)continue;
+            var recipe=JsonSerializer.Deserialize<ExternalCommitRecipe>(receipt);
+            if(recipe?.AiModel is null||recipe.Target is not string target||!string.Equals(target,current,StringComparison.OrdinalIgnoreCase)||recipe.Decision!=ExternalEditDecision.SaveCopy)continue;
+            if(recipe.Snapshot.GeneratedImage)return entry.Accepted.LocalDateTime.ToString("yyyyMMdd",System.Globalization.CultureInfo.InvariantCulture)+Path.GetExtension(original);
+            current=recipe.Snapshot.OriginalPath;
+        }
+        return current;
+    }
+
     private sealed class InlineAiProgress(Action<AiPhase> report):IProgress<AiPhase>
     {public void Report(AiPhase value)=>report(value);}
 }

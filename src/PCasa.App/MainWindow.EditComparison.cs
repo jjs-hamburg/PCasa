@@ -119,7 +119,7 @@ public partial class MainWindow
         // A before/after decision exists ONLY while an unsaved changed edit
         // is active. Recycle/Undo versions are NOT editing sessions and
         // finishing Save/Cancel revokes this mode immediately.
-        var eligible = _viewerOpen && !_comparisonActive &&
+        var eligible = _viewerOpen && !_comparisonActive && _externalEditReview?.Snapshot.GeneratedImage!=true &&
             imageId is long id &&
             (_externalBatchReview is null || CanEditPendingPanorama(id)) &&
             EffectiveViewerEditPath(id, _viewerImageInfo!.LocalPath) is { } editPath &&
