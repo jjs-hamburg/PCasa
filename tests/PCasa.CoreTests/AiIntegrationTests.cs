@@ -82,6 +82,13 @@ internal static class AiIntegrationTests
         var generated = AiFileName.Suggest(null, "NanoBanana", "Aquarell", "png", new DateTime(2026, 12, 29));
         if (!AiFileName.HasSuggestedSuffix(generated,"NanoBanana","Aquarell") || AiFileName.HasSuggestedSuffix("manueller-Name.png","NanoBanana","Aquarell"))throw new Exception("AI filename provenance failed.");
         if (generated != "20261229_NanoBanana_Aquarell.png") throw new Exception("AI naming failed.");
+        var occupied=Path.Combine(directory,generated);
+        File.WriteAllText(occupied,"collision");
+        var nextName=AiFileName.NextAvailable(occupied);
+        if(Path.GetFileName(nextName)!="20261229_NanoBanana_Aquarell-2.png"||
+            !AiFileName.HasSuggestedSuffix(nextName,"NanoBanana","Aquarell")||
+            !AiFileName.HasSuggestedSuffix("20261229_NanoBanana_Aquarell-Kopie-2.png","NanoBanana","Aquarell"))
+            throw new Exception("AI collision names must use numbers, never -Kopie.");
         var count = 0;
         using var http = new HttpClient(new Transport(async request =>
         {

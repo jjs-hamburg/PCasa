@@ -161,7 +161,28 @@ public static class AiFileName
     // Provenance is supplied by the completed journal, not guessed from a
     // filename. A manually chosen name that does not contain this suffix stays intact.
     public static bool HasSuggestedSuffix(string path,string model,string? promptTitle)
-        => Path.GetFileNameWithoutExtension(path).EndsWith("_"+Clean(model)+"_"+Clean(promptTitle??"FreierPrompt"),StringComparison.OrdinalIgnoreCase);
+    {
+        var stem=Path.GetFileNameWithoutExtension(path);
+        var suffix="_"+Clean(model)+"_"+Clean(promptTitle??"FreierPrompt");
+        // This is invoked only for a proven completed AI receipt; accept
+        // both Alpha.263 collision names and the new numeric-only copies.
+        return System.Text.RegularExpressions.Regex.IsMatch(stem,
+            System.Text.RegularExpressions.Regex.Escape(suffix)+@"(?:-Kopie(?:-[2-9][0-9]*|-1[0-9]+)?|-(?:[2-9][0-9]*|1[0-9]+))?$",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase|System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+    }
+
+    public static string NextAvailable(string desired)
+    {
+        var folder=Path.GetDirectoryName(desired)??"";
+        var stem=Path.GetFileNameWithoutExtension(desired);
+        var extension=Path.GetExtension(desired);
+        for(int i=1;i<100000;i++)
+        {
+            var candidate=i==1?desired:Path.Combine(folder,stem+"-"+i.ToString(System.Globalization.CultureInfo.InvariantCulture)+extension);
+            if(!File.Exists(candidate)&&!Directory.Exists(candidate))return candidate;
+        }
+        throw new IOException("Kein freier KI-Dateiname.");
+    }
 
     private static string Clean(string value)
     {

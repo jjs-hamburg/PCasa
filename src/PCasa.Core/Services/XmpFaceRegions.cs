@@ -11,6 +11,8 @@ namespace PCasa.App.Services;
 public static class XmpFaceRegions
 {
     public const string Tag = "XMP-mwg-rs:RegionInfo";
+    public const string HistoryTag = "XMP-xmpMM:History";
+    private const string ArchivePrefix = "PCasa unverified MWG RegionInfo (base64 JSON): ";
     private const string Owner = "PCasa confirmed face";
     public sealed record Region(string Name,double X,double Y,double Width,double Height);
     public sealed record Change(long ImageId,byte[] PixelFingerprint,Region[] Removed,Region[] Added);
@@ -88,12 +90,72 @@ public static class XmpFaceRegions
         return Valid(r)?r:null;
     }
 
-    private static void CheckDimensions(JsonObject obj,JsonObject info)
+    private static bool DimensionsMatch(JsonObject obj,JsonObject info)
     {
         var (w,h)=Dimensions(obj);
-        if(info["AppliedToDimensions"] is not JsonObject dims||Scalar(dims["Unit"])!="pixel"||
-            Number(dims["W"])!=w||Number(dims["H"])!=h)
+        return info["AppliedToDimensions"] is JsonObject dims&&Scalar(dims["Unit"])=="pixel"&&
+            Number(dims["W"])==w&&Number(dims["H"])==h;
+    }
+
+    private static void CheckDimensions(JsonObject obj,JsonObject info)
+    {
+        if(!DimensionsMatch(obj,info))
             throw new InvalidDataException("XMP region dimensions do not match the stored picture.");
+    }
+
+    public static bool HasMismatchedDimensions(string json)
+    {
+        var obj=Object(json);
+        return obj[Tag] is JsonObject info&&!DimensionsMatch(obj,info);
+    }
+
+    // A stale coordinate space cannot be repaired by scaling or relabeling
+    // dimensions. Preserve its complete original structure in the XMP edit
+    // history, and publish only independently verified current-pixel regions.
+    // The archive is non-active data, so it cannot become a false face import
+    // even if the cropped output happens to match the old AppliedToDimensions.
+    public sealed record PreparedRegions(JsonObject? Regions,JsonArray? History);
+    public static PreparedRegions PrepareTransform(string json,ImageGeometry geometry,int width,int height,
+        IReadOnlyList<Region>? verifiedConfirmed=null)
+    {
+        var obj=Object(json);
+        if(obj[Tag] is not JsonObject info||DimensionsMatch(obj,info))
+            return new(Transform(json,geometry,width,height,verifiedConfirmed),null);
+        var history=ArchiveInvalidRegions(obj);
+        return new(Transform(obj.ToJsonString(),geometry,width,height,verifiedConfirmed),history);
+    }
+
+    public static PreparedRegions PrepareApply(string json,IReadOnlyList<Region> removed,IReadOnlyList<Region> verifiedAdded)
+    {
+        var obj=Object(json);
+        if(obj[Tag] is not JsonObject info||DimensionsMatch(obj,info))
+            return new(Apply(json,removed,verifiedAdded),null);
+        var history=ArchiveInvalidRegions(obj);
+        return new(Apply(obj.ToJsonString(),[],verifiedAdded),history);
+    }
+
+    private static JsonArray ArchiveInvalidRegions(JsonObject obj)
+    {
+        var original=obj[Tag]!.DeepClone();
+        var history=obj[HistoryTag] switch
+        {
+            null=>new JsonArray(),
+            JsonArray existing=>existing.DeepClone().AsArray(),
+            _=>throw new InvalidDataException("Unsupported XMP edit history.")
+        };
+        var parameters=ArchivePrefix+Convert.ToBase64String(Encoding.UTF8.GetBytes(original.ToJsonString()));
+        history.Add(new JsonObject{["Action"]="edited",["SoftwareAgent"]="PCasa",["Parameters"]=parameters});
+        obj.Remove(Tag);
+        return history;
+    }
+
+    public static string HistoryCommand(JsonArray history)=>"-"+HistoryTag+"="+Serialize(history);
+    public static JsonNode? HistoryStructure(string json)=>Object(json)[HistoryTag]?.DeepClone();
+    public static JsonNode? ArchivedRegion(JsonNode? historyEntry)
+    {
+        if(historyEntry is not JsonObject entry||Scalar(entry["SoftwareAgent"])!="PCasa"||
+            Scalar(entry["Parameters"]) is not string parameters||!parameters.StartsWith(ArchivePrefix,StringComparison.Ordinal))return null;
+        return JsonNode.Parse(Encoding.UTF8.GetString(Convert.FromBase64String(parameters[ArchivePrefix.Length..])));
     }
 
     public static Region[] Read(string? json)

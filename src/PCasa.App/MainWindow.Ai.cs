@@ -22,7 +22,7 @@ public partial class MainWindow
 
     private bool AiEnabled()
     {
-        try { return _aiEnabled ??= AiSettings.Load().AnyEnabled; }
+        try { return _aiEnabled ??= AiSettings.Load().Enabled; }
         catch (Exception ex) { PCasaDiagnostics.Write("AI.Settings",ex);_aiEnabled=false;return false; }
     }
 
@@ -32,29 +32,37 @@ public partial class MainWindow
         {
             var dialog=new AiOptionsWindow(AiSettings.Load()){Owner=this};
             dialog.ShowDialog();
-            if(dialog.SavedSettings is not null)_aiEnabled=dialog.SavedSettings.AnyEnabled;
+            if(dialog.SavedSettings is not null)_aiEnabled=dialog.SavedSettings.Enabled;
             if(dialog.SavedSettings is not null&&_externalEditorDisplayedImageId>0&&
                 _externalEditorDisplayedFileName is { } file)
                 RefreshExternalEditorToolButtons(_externalEditorDisplayedImageId,file);
+            if(_cropToolsReady)UpdateEditControls();
         }
         catch(Exception ex){PcasaDialog.Show(this,ex.Message,"KI-Bildbearbeitung",MessageBoxButton.OK,MessageBoxImage.Error);}
     }
 
-    private void AddAiTool(long id)
+    private StackPanel? _aiToolCard;
+    private void InitializeAiTool()
     {
-        if(!AiEnabled())return;
-        var button=new Button{Width=64,Height=43,Padding=new Thickness(2),HorizontalAlignment=HorizontalAlignment.Center,
-            Content=new TextBlock{Text="✦",FontSize=26},ToolTip=UiLanguage.T("KI-Bildbearbeitung")};
-        button.Click+=(_,_)=>_=StartAiAsync(id);
-        var caption=new TextBlock{Text="KI",Width=76,Height=26,FontSize=10,TextAlignment=TextAlignment.Center,Margin=new Thickness(0,3,0,0)};
-        caption.SetResourceReference(TextBlock.ForegroundProperty,"PcasaTextBrush");
-        var card=new StackPanel{Width=80,Margin=new Thickness(1,1,1,2)};
-        card.Children.Add(button);card.Children.Add(caption);ExternalEditorToolsList.Children.Add(card);
+        _aiToolCard=AddEditorTool(new TextBlock{Text="✦",FontSize=26},"KI","KI-Bildbearbeitung",
+            ()=>{if(_viewerImageInfo is { } image)_=StartAiAsync(image.Id);},automatic:true);
+        _aiToolCard.Visibility=AiEnabled()?Visibility.Visible:Visibility.Collapsed;
+    }
+
+    private void UpdateAiTool(bool internalToolsVisible,bool canChooseAnotherEditor)
+    {
+        bool visible=AiEnabled();
+        foreach(var card in ViewerAutoToolsList.Children.OfType<StackPanel>())
+            card.Visibility=(ReferenceEquals(card,_aiToolCard)?visible:internalToolsVisible)?Visibility.Visible:Visibility.Collapsed;
+        ViewerAutoToolsList.Visibility=visible||internalToolsVisible?Visibility.Visible:Visibility.Collapsed;
+        if(_aiToolCard?.Children[0] is Button button)
+            button.IsEnabled=visible&&_viewerHasOriginal&&canChooseAnotherEditor&&_viewerImageInfo is { } current&&
+                !_pendingEditImageIds.Contains(current.Id)&&!_cropSavePending;
     }
 
     private async Task StartAiAsync(long imageId)
     {
-        if(_aiBusy||!_viewerOpen||_viewerImageInfo is not { } visible||visible.Id!=imageId||
+        if(!AiEnabled()||_aiBusy||!_viewerOpen||_viewerImageInfo is not { } visible||visible.Id!=imageId||
             !_viewerHasOriginal||_externalEditLaunchPending||_externalEditReview is not null||
             HasInteractiveExternalBatch||_cropSavePending||_pendingEditImageIds.Contains(imageId))return;
         if(RejectFaceFileOperation("AI",imageId.ToString()))return;
@@ -78,7 +86,7 @@ public partial class MainWindow
             if(await HasUnfinishedImageEditAsync(imageId))
                 throw new InvalidOperationException("Für dieses Bild ist ein Speicherauftrag noch nicht abgeschlossen.");
             var settings=AiSettings.Load();
-            if(!settings.AnyEnabled)return;
+            if(!settings.AnyEnabled){if(settings.Enabled)AiOptions_Click(this,new RoutedEventArgs());return;}
             var library=AiPromptLibrary.Load(AiSettings.LibraryPath);
             var client=new AiImageClient(AiHttp);
             var selector=new AiPromptWindow(settings,library,client){Owner=this};
@@ -267,7 +275,7 @@ public partial class MainWindow
             if(value.Length==0||value!=Path.GetFileName(value)||value.IndexOfAny(Path.GetInvalidFileNameChars())>=0||!Path.GetExtension(value).Equals(extension,StringComparison.OrdinalIgnoreCase))
             {PcasaDialog.Show(dialog,"Bitte einen gültigen Dateinamen mit "+extension+" wählen.",dialog.Title,MessageBoxButton.OK,MessageBoxImage.Warning);return;}
             var path=Path.Combine(Path.GetDirectoryName(original)!,value);
-            if(File.Exists(path)||Directory.Exists(path)){name.Text=Path.GetFileName(ExternalCopyNames.NextAvailable(path));PcasaDialog.Show(dialog,"Dieser Name existiert bereits. Bitte den neuen Vorschlag prüfen.",dialog.Title,MessageBoxButton.OK,MessageBoxImage.Warning);return;}
+            if(File.Exists(path)||Directory.Exists(path)){name.Text=Path.GetFileName(AiFileName.NextAvailable(path));PcasaDialog.Show(dialog,"Dieser Name existiert bereits. Bitte den neuen Vorschlag prüfen.",dialog.Title,MessageBoxButton.OK,MessageBoxImage.Warning);return;}
             target=path;dialog.DialogResult=true;
         };
         return dialog.ShowDialog()==true?target:null;

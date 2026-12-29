@@ -1305,13 +1305,27 @@
                                             Orientation="Horizontal" HorizontalAlignment="Left"/>
                                 <!-- The configured editors use the same icon/card geometry
                                      as Crop and Straighten. No generic launch dropdown. -->
-                                <ScrollViewer x:Name="ExternalEditorToolsScroll" Grid.Row="2"
-                                              VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
-                                              VerticalAlignment="Top"
-                                              Visibility="{Binding Visibility, ElementName=ExternalEditorToolsList}">
-                                    <WrapPanel x:Name="ExternalEditorToolsList"
-                                               HorizontalAlignment="Left" Margin="0,9,0,0"/>
-                                </ScrollViewer>
+                                <Grid x:Name="ExternalEditorsSection" Grid.Row="2" Margin="0,6,0,0">
+                                    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+                                    <StackPanel>
+                                        <TextBlock Text="{loc:Tr Key='Externe Programme'}" FontSize="10" Foreground="{DynamicResource PcasaMutedTextBrush}"/>
+                                        <Border Height="1" Background="{DynamicResource PcasaDividerBrush}" HorizontalAlignment="Stretch"/>
+                                    </StackPanel>
+                                    <ScrollViewer x:Name="ExternalEditorToolsScroll" Grid.Row="1"
+                                                  VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" VerticalAlignment="Top">
+                                        <StackPanel>
+                                            <WrapPanel x:Name="ExternalEditorToolsList" HorizontalAlignment="Left" Margin="0,3,0,0"/>
+                                            <StackPanel x:Name="ExternalEditorsEmpty" Visibility="Collapsed" Margin="0,4,0,0">
+                                                <TextBlock Text="{loc:Tr Key='Keine externen Programme eingerichtet.'}" Foreground="{DynamicResource PcasaMutedTextBrush}" TextWrapping="Wrap" HorizontalAlignment="Center"/>
+                                                <TextBlock HorizontalAlignment="Center">
+                                                    <Hyperlink Click="ExternalEditorsOptions_Click" Foreground="{DynamicResource PcasaTextBrush}">
+                                                        <Run Text="{loc:Tr Key='Externe Programme einrichten'}"/>
+                                                    </Hyperlink>
+                                                </TextBlock>
+                                            </StackPanel>
+                                        </StackPanel>
+                                    </ScrollViewer>
+                                </Grid>
                             </Grid>
                             <StackPanel x:Name="ViewerPanelLight" Visibility="Collapsed" Margin="1,6,0,0">
 <Grid x:Name="ViewerBrightnessOptions" Margin="0,5,0,6">

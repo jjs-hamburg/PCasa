@@ -1159,9 +1159,9 @@ internal static class Program
             var manualTools = (WrapPanel)window.FindName("ViewerToolsList")!;
             var automaticTools = (StackPanel)window.FindName("ViewerAutoToolsList")!;
             if (manualTools.Children.Count != 2 ||
-                automaticTools.Children.Count != 3 ||
+                automaticTools.Children.Count != 4 ||
                 automaticTools.Orientation != Orientation.Horizontal)
-                throw new Exception("Expected two manual tools and three autos in one row.");
+                throw new Exception("Expected two manual tools, three autos and the optional AI card in one row.");
             // Automatic sharpening belongs next to its radius/detail
             // controls, not as a fourth icon overflowing the auto row.
             var sharpenAuto = (Button)window.FindName("SharpenAutoButton")!;
@@ -1188,7 +1188,7 @@ internal static class Program
             }
             if (!EditorScrolls(editPanel).SequenceEqual(new[] { externalScroll }) ||
                 externalScroll is null ||
-                !ReferenceEquals(externalScroll.Content, window.FindName("ExternalEditorToolsList")) ||
+                externalScroll.Content is not StackPanel externalContent || !externalContent.Children.Contains((UIElement)window.FindName("ExternalEditorToolsList")) ||
                 externalScroll.VerticalScrollBarVisibility != ScrollBarVisibility.Auto ||
                 externalScroll.HorizontalScrollBarVisibility != ScrollBarVisibility.Disabled)
                 throw new Exception("Only external program cards should have an automatic vertical scrollbar.");
@@ -1466,14 +1466,24 @@ internal static class Program
                     ((StackPanel)externalCards.Children[0]).Children
                         .OfType<TextBlock>().Single().Text != "Topaz Video")
                     throw new Exception("Video editor cards showed photo applications.");
-                // The AI card is independent of external programs and does not
-                // require real credentials or a paid network request in this test.
+                // The AI card is independent of external programs; it belongs
+                // beside automatic Color and obeys the global feature toggle.
                 aiToolEnabledField.SetValue(window,true);
                 refreshCards.Invoke(window,[1001L,"picture.jpg"]);
-                if(externalCards.Children.Count!=3||externalCards.Children[2] is not StackPanel aiCard||
-                    aiCard.Children.OfType<TextBlock>().Single().Text!="KI"||
+                var updateAi=typeof(MainWindow).GetMethod("UpdateAiTool",System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Instance)!;
+                updateAi.Invoke(window,[true,true]);
+                if(externalCards.Children.Count!=2||automaticTools.Children[3] is not StackPanel aiCard||
+                    aiCard.Visibility!=Visibility.Visible||
+                    aiCard.Children.OfType<TextBlock>().Single().Text!=UiLanguage.T("KI")||
                     !Equals(aiCard.Children.OfType<Button>().Single().ToolTip,UiLanguage.T("KI-Bildbearbeitung")))
-                    throw new Exception("Enabled AI tool is not appended to the external editor cards.");
+                    throw new Exception("Enabled AI tool is not next to automatic Color.");
+                aiToolEnabledField.SetValue(window,false);
+                updateAi.Invoke(window,[true,true]);
+                if(aiCard.Visibility!=Visibility.Collapsed)throw new Exception("Global AI disable did not hide tool.");
+                configuredField.SetValue(window,new ExternalEditorSettings());
+                refreshCards.Invoke(window,[1001L,"picture.jpg"]);
+                if(externalCards.Children.Count!=0||((StackPanel)window.FindName("ExternalEditorsEmpty")!).Visibility!=Visibility.Visible)
+                    throw new Exception("Empty external program setup link is missing.");
             }
             finally
             {

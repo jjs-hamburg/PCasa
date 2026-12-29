@@ -384,10 +384,9 @@ public partial class MainWindow
         if(_aiBusy)return false;
         // External original may already be modified on disk. A normal
         // viewer close/navigate must not discard its recoverable snapshot.
-        // Navigation/close handles a ready unchanged session asynchronously
-        // and resumes the SAME requested action only after output re-check.
-        // A changed result still requires an explicit Save/Copy/Cancel.
-        if (_externalEditReview is not null || _externalBatchReview is { PreviewReady: true })
+        // Even a session without an export is still active; navigation or
+        // focus cannot cancel it. Only explicit Save/Copy/Cancel releases it.
+        if (_externalEditReview is not null || HasInteractiveExternalBatch || _externalEditLaunchPending || _panoramaLaunchPending)
             return false;
         // Saving is a durable manual job, not an editor modal state. The
         // already submitted recipe owns its pixels and continues after

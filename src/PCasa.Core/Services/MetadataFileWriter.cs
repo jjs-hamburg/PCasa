@@ -191,7 +191,7 @@ internal static class MetadataFileWriter
     internal static ImageExifData WriteStagedJpeg(string source, IReadOnlyList<string> commands,
         ExifToolKeywordWriter.Session session, Action<string,IReadOnlyList<string>> edit, CancellationToken token,
         bool captureHash,out OriginalFileMutationReceipts.MetadataHashProof? proof,
-        Func<string,ImageExifData,JsonObject?>? regionEdit=null)
+        Func<string,ImageExifData,XmpFaceRegions.PreparedRegions>? regionEdit=null)
     {
         proof=null;
         token.ThrowIfCancellationRequested();
@@ -237,10 +237,14 @@ internal static class MetadataFileWriter
             var beforeTags = session.ReadSnapshot(local, token);
             token.ThrowIfCancellationRequested();
             JsonObject? expectedRegions=null;
+            JsonArray? expectedHistory=null;
             if(regionEdit is not null)
             {
-                expectedRegions=regionEdit(local,before);
-                if(XmpFaceRegions.Equivalent(XmpFaceRegions.Structure(before.Json),expectedRegions))
+                if(XmpFaceRegions.HasMismatchedDimensions(before.Json))
+                    before=reader.Read(local,token,includeRegionHistory:true);
+                var prepared=regionEdit(local,before);
+                expectedRegions=prepared.Regions;expectedHistory=prepared.History;
+                if(expectedHistory is null&&XmpFaceRegions.Equivalent(XmpFaceRegions.Structure(before.Json),expectedRegions))
                 {
                     // Idempotent replay: no physical replacement. Recover
                     // the catalog projection using the verified source bytes.
@@ -251,7 +255,8 @@ internal static class MetadataFileWriter
                         proof=new OriginalFileMutationReceipts.MetadataHashProof(source,beforeHash,beforeHash);
                     return ImageExifReader.RebindSnapshotSource(before,local,source);
                 }
-                commands=[XmpFaceRegions.Command(expectedRegions)];
+                commands=expectedHistory is null?[XmpFaceRegions.Command(expectedRegions)]:
+                    [XmpFaceRegions.Command(expectedRegions),XmpFaceRegions.HistoryCommand(expectedHistory)];
             }
             // The signature, not the filename, decides the metadata fields.
             // Remove legacy IPTC keywords only when present; never create
@@ -286,7 +291,7 @@ internal static class MetadataFileWriter
             }
             validationPhase=null;
             native = timer.ElapsedMilliseconds - download;
-            var after = reader.Read(local, token);
+            var after = reader.Read(local, token,includeRegionHistory:expectedHistory is not null);
             var afterTags = session.ReadSnapshot(local, token);
             validationPhase="Edited candidate validation";
             if(beforePicture is not null)
@@ -307,7 +312,7 @@ internal static class MetadataFileWriter
             }
             else if(beforeGif is null||!beforeGif.SequenceEqual(InspectGif(local,token)))
                 throw new InvalidDataException("GIF frames or protected blocks changed.");
-            Verify(commands, before, after, beforeTags, afterTags,regionEdit is not null,expectedRegions);
+            Verify(commands, before, after, beforeTags, afterTags,regionEdit is not null,expectedRegions,expectedHistory);
             validationPhase=null;
             validation = timer.ElapsedMilliseconds - download - native;
             token.ThrowIfCancellationRequested();
@@ -461,7 +466,7 @@ internal static class MetadataFileWriter
 
     private static void Verify(IReadOnlyList<string> commands, ImageExifData before,
         ImageExifData after, ExifToolKeywordWriter.Session.KeywordSnapshot beforeTags,
-        ExifToolKeywordWriter.Session.KeywordSnapshot afterTags,bool regionEdit=false,JsonObject? expectedRegions=null)
+        ExifToolKeywordWriter.Session.KeywordSnapshot afterTags,bool regionEdit=false,JsonObject? expectedRegions=null,JsonArray? expectedHistory=null)
     {
         var old = Fields(before);
         var next = Fields(after);
@@ -477,6 +482,8 @@ internal static class MetadataFileWriter
         if(!XmpFaceRegions.Equivalent(XmpFaceRegions.Structure(after.Json),
             regionEdit?expectedRegions:XmpFaceRegions.Structure(before.Json)))
             throw new InvalidDataException("XMP face region verification failed.");
+        if(expectedHistory is not null&&!XmpFaceRegions.Equivalent(expectedHistory,XmpFaceRegions.HistoryStructure(after.Json)))
+            throw new InvalidDataException("Archived XMP regions could not be verified.");
         bool relations=requested.TryGetValue("XMP-dc:Relation",out var relationValues);
         if(!PortableMediaRelations.Values(after.Json).ToHashSet(StringComparer.Ordinal)
             .SetEquals(relations?relationValues!.Where(x=>x.Length>0):PortableMediaRelations.Values(before.Json)))
@@ -520,7 +527,7 @@ internal static class MetadataFileWriter
         // change and structural offsets which ExifTool must relocate.
         foreach (var (key,value) in old)
         {
-            if (key==XmpFaceRegions.Tag || dates.ContainsKey(key) || relations && key=="XMP-dc:Relation" || orientation && key=="IFD0:Orientation" ||
+            if (key==XmpFaceRegions.Tag || expectedHistory is not null&&key==XmpFaceRegions.HistoryTag || dates.ContainsKey(key) || relations && key=="XMP-dc:Relation" || orientation && key=="IFD0:Orientation" ||
                 gps && (key.StartsWith("GPS:",StringComparison.Ordinal) || key.StartsWith("XMP-exif:GPS",StringComparison.Ordinal)) ||
                 key.EndsWith(":ThumbnailOffset",StringComparison.Ordinal) ||
                 key.EndsWith(":ThumbnailLength",StringComparison.Ordinal) ||

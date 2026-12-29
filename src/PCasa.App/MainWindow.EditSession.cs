@@ -334,7 +334,7 @@ public partial class MainWindow
             CropSaveButton.IsEnabled = CropSaveCopyButton.IsEnabled &&
                 !ExternalEditTransaction.RequiresNewFile(
                     external.Snapshot.OriginalPath, external.ResultPath!);
-            CropCancelButton.IsEnabled = !_externalEditLaunchPending && !_discardingExternalSession;
+            CropCancelButton.IsEnabled = !external.Busy && !external.SaveAccepted && !_externalEditLaunchPending && !_discardingExternalSession;
             var canEditResult = CanEditPendingExternalResult(external.ImageId);
             CropApplyButton.IsEnabled = ready && canEditResult &&
                 (editingTool);
@@ -416,13 +416,12 @@ public partial class MainWindow
         // independently compatible external editors remain accessible.
         if (!editable)
             SwitchEditorPanel("Quick");
-        // With no detected external result, a deliberate click on another
-        // editor automatically discards the unchanged working copy.
+        // An external session without a returned result remains owned by
+        // the user until explicitly cancelled.
         var canChooseAnotherEditor = _externalEditReview?.Ai is null && !_aiBusy && !_externalEditLaunchPending && !_panoramaLaunchPending &&
             !_stoppingExternalSession && !_discardingExternalSession && !editingTool &&
             (noExternalEdit ||
              (_viewerImageInfo is { } panoramaImage && CanStartPanoramaFollowup(panoramaImage.Id)) ||
-             _externalEditReview is { Ready: true, Busy: false, ResultPath: null } ||
              _externalEditReview is { Combined: true, Ready: true, Busy: false, PreviewReady: true, AwaitingReturn: false });
         if (_viewerImageInfo is { } viewer && currentFile is not null)
         {
@@ -432,7 +431,9 @@ public partial class MainWindow
         }
         foreach (var card in ExternalEditorToolsList.Children.OfType<StackPanel>())
             foreach (var button in card.Children.OfType<Button>())
-                button.IsEnabled = _viewerHasOriginal && canChooseAnotherEditor;
+                button.IsEnabled = _viewerHasOriginal && canChooseAnotherEditor && !_cropSavePending &&
+                    (_viewerImageInfo is null||!_pendingEditImageIds.Contains(_viewerImageInfo.Id));
+        UpdateAiTool(internalToolsVisible,canChooseAnotherEditor);
         // Undo/Redo are internal actions too: show each only when it can
         // actually operate. Low-contrast disabled arrow glyphs are not a
         // usable availability cue for everyone.
@@ -476,6 +477,7 @@ public partial class MainWindow
                 // Detach only the presentation. The accepted recipe retains
                 // its workspace and owns completion, including after restart.
                 DetachAcceptedExternalReview(accepted);
+                if(_viewerOpen&&_viewerImageInfo?.Id==accepted.ImageId)ShowViewerImage(keepCurrentAsPlaceholder:true);
                 StatusText.Text=UiLanguage.T("Für dieses Bild ist ein Speicherauftrag noch nicht abgeschlossen. Bitte im Taskmanager prüfen.");
                 return;
             }
@@ -824,10 +826,14 @@ public partial class MainWindow
                     // publication, then use the exact full-resolution render.
                     FaceGeometryCatalog.Snapshot? faces=request.Steps.Any(s=>s.Kind=="external")?null:
                         FaceGeometryCatalog.Read(_database,request.ImageId);
-                    var confirmed=faces?.Confirmed();
+                    // A stored detector observation is authoritative only
+                    // for the exact current upright pixel fingerprint.
+                    var verified=faces?.Fingerprint is { } sourceFingerprint&&
+                        VipsFaceInference.MatchesPixelFingerprint(request.Path,request.Path,sourceFingerprint,token);
+                    var confirmed=verified?faces!.Confirmed():null;
                     void GeometryReady(ImageGeometry geometry,string staged)
                     {
-                        if(request.CopyPath is not null||faces?.Fingerprint is null||geometry.Unknown)return;
+                        if(request.CopyPath is not null||!verified||faces is null||geometry.Unknown)return;
                         var receipt=FaceGeometryCatalog.Map(faces,geometry,VipsFaceInference.CurrentPixelFingerprint(staged,token));
                         request=request with{FaceGeometry=receipt};
                     }
@@ -890,7 +896,7 @@ public partial class MainWindow
     }
 
     private async Task ActivateSavedCopyAsync(EditWriteRecipe request,
-        bool linkToSourceForComparison = true)
+        bool linkToSourceForComparison = true,Func<bool>? stillEligible=null,Action? beforeActivate=null)
     {
         var copy = request.CopyPath
             ?? throw new InvalidOperationException("Kein Kopiepfad vorhanden.");
@@ -926,8 +932,8 @@ public partial class MainWindow
         }
 
         await RefreshCommittedGalleryImagesAsync(new[]{newId},
-            new Dictionary<long,long>{{newId,request.ImageId}});
-        if (!_viewerOpen || _viewerSequence is null ||
+            linkToSourceForComparison?new Dictionary<long,long>{{newId,request.ImageId}}:null);
+        if (stillEligible?.Invoke()==false||!_viewerOpen || _viewerSequence is null ||
             _viewerCurrentIndex < 0 ||
             _viewerSequence.At(_viewerCurrentIndex).ImageId != request.ImageId)
             return; // User already navigated away; never hijack that viewer.
@@ -953,6 +959,10 @@ public partial class MainWindow
             next = sequence.IndexOfImage(newId);
         }
 
+        // The asynchronous fallback above may have yielded to navigation.
+        if(stillEligible?.Invoke()==false||!_viewerOpen||_viewerSequence is null||_viewerCurrentIndex<0||
+            _viewerSequence.At(_viewerCurrentIndex).ImageId!=request.ImageId)return;
+        beforeActivate?.Invoke();
         // Clear the old undo/crop state without restoring the original photo
         // as the selected viewer identity.
         _photoEditSession = null;
@@ -962,7 +972,7 @@ public partial class MainWindow
         _viewerSequence = sequence;
         _viewerCurrentIndex = next;
         SelectViewerImage(newId);
-        ShowViewerImage();
+        ShowViewerImage(keepCurrentAsPlaceholder:true);
     }
 
     private async Task ObserveEditCommitAsync(

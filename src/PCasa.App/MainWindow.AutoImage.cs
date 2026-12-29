@@ -13,7 +13,7 @@ public partial class MainWindow
     private readonly List<(TextBlock Caption, Button Button,
         string Key, string TooltipKey)> _editorToolLabels = [];
 
-    private void AddEditorTool(UIElement icon, string label, string tooltip,
+    private StackPanel AddEditorTool(UIElement icon, string label, string tooltip,
         Action action, bool automatic = false)
     {
         var button = new Button
@@ -46,6 +46,7 @@ public partial class MainWindow
             .Add(item);
         _editorToolLabels.Add((caption, button, label, tooltip));
         RefreshEditorToolLabels();
+        return item;
     }
 
     private void RefreshEditorToolLabels()
@@ -66,8 +67,7 @@ public partial class MainWindow
             "Kontrast automatisch optimieren");
         AddAutoImageButton("◉", "Farbe (automatisch)", "auto-color",
             "Farbstich automatisch korrigieren");
-
-
+        InitializeAiTool();
     }
 
     private void AddAutoImageButton(string symbol, string label,

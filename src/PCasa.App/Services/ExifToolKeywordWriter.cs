@@ -479,7 +479,7 @@ public static class ExifToolKeywordWriter
                         {
                             if(!verifiedPixels(local))
                                 throw new InvalidDataException("Image pixels no longer match the confirmed face position.");
-                            return XmpFaceRegions.Apply(before.Json,removed,added);
+                            return XmpFaceRegions.PrepareApply(before.Json,removed,added);
                         });
                     LastMetadataHash=proof;
                 }

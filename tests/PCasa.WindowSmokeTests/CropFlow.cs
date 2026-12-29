@@ -222,6 +222,25 @@ internal static class CropFlow
                 if(!sourceBytes.SequenceEqual(File.ReadAllBytes(faceSource))||actual.Length!=1||
                     !XmpFaceRegions.Same(actual[0],new("Partial",0,.2,.4,.4)))
                     throw new Exception("Native crop did not preserve the source and verify the clipped XMP region.");
+                var staleSource=Path.Combine(root,"stale-face-geometry.jpg");
+                File.Copy(faceSource,staleSource);
+                var stale=XmpFaceRegions.Structure(faceReader.Read(staleSource).Json)!.AsObject();
+                stale["AppliedToDimensions"]!["W"]="1234";
+                var previous=new System.Text.Json.Nodes.JsonObject{["Action"]="created",["SoftwareAgent"]="Other editor"};
+                RunExif(exif,"-overwrite_original",XmpFaceRegions.Command(stale),
+                    XmpFaceRegions.HistoryCommand(new System.Text.Json.Nodes.JsonArray(previous.DeepClone())),staleSource);
+                var staleBytes=File.ReadAllBytes(staleSource);
+                var staleCopy=JpegCropWriter.GetAvailableCopyPath(staleSource);
+                Task.Run(()=>JpegCropWriter.SaveAsCopy(staleSource,staleCopy,
+                    [new PhotoEditStep("crop",.2,.1,.5,.5)],CancellationToken.None,confirmed:[originalRegions[0]])).GetAwaiter().GetResult();
+                var repaired=faceReader.Read(staleCopy,CancellationToken.None,includeRegionHistory:true);
+                var archived=XmpFaceRegions.HistoryStructure(repaired.Json)!.AsArray();
+                var repairedFaces=XmpFaceRegions.Read(repaired.Json);
+                if(!staleBytes.SequenceEqual(File.ReadAllBytes(staleSource))||archived.Count!=2||
+                    !XmpFaceRegions.Equivalent(previous,archived[0])||
+                    !XmpFaceRegions.Equivalent(stale,XmpFaceRegions.ArchivedRegion(archived[1]))||
+                    repairedFaces.Length!=1||!XmpFaceRegions.Same(repairedFaces[0],new("Partial",0,.2,.4,.4)))
+                    throw new Exception("Native stale region recovery lost metadata or guessed positions.");
             }
             Console.WriteLine("PASS: native full-resolution crop writes exact clipped portable face geometry.");
 

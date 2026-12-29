@@ -1741,6 +1741,10 @@
   "Abgearbeitete Aufträge": "Completed tasks",
   "KI-Bildbearbeitung": "AI image editing",
   "Prompt speichern": "Save prompt",
+  "KI": "AI",
+  "KI-Bildbearbeitung aktivieren": "Enable AI image editing",
+  "Keine externen Programme eingerichtet.": "No external programs configured.",
+  "Externe Programme einrichten": "Configure external programs",
   "KI-Prompt-Bibliothek": "AI prompt library",
   "Thema ziehen: sortieren; Umschalt+Ziehen: als Unterthema verschieben.": "Drag a topic to reorder; Shift+drag to move as a subtopic."
 }

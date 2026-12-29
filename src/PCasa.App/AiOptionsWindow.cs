@@ -20,6 +20,8 @@ internal sealed class AiOptionsWindow : Window
         SetResourceReference(BackgroundProperty,"PcasaPanelBrush");
         SetResourceReference(ForegroundProperty,"PcasaTextBrush");
         var root = new StackPanel { Margin = new Thickness(14) }; Content = root;
+        var global=new CheckBox{Content=UiLanguage.T("KI-Bildbearbeitung aktivieren"),IsChecked=settings.Enabled,Margin=new Thickness(0,0,0,8)};
+        root.Children.Add(global);
         foreach (var provider in Enum.GetValues<AiProvider>())
         {
             var value = settings.For(provider);
@@ -83,7 +85,7 @@ internal sealed class AiOptionsWindow : Window
                     providers[provider] = existing with { Enabled = enabled, ProtectedKey = encrypted,
                         MonthlyLimitUsd = cap };
                 }
-                SavedSettings = settings with { Providers = providers };
+                SavedSettings = settings with { Providers = providers, Enabled=global.IsChecked==true };
                 SavedSettings.Save(); DialogResult = true;
             }
             catch (Exception ex) { PcasaDialog.Show(this, ex.Message, Title, MessageBoxButton.OK, MessageBoxImage.Error); }

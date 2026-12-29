@@ -24,7 +24,6 @@ internal sealed class AiPromptWindow : Window
     private readonly TextBlock _status = new() { TextWrapping = TextWrapping.Wrap };
     private readonly Button _execute = new() { Content = "Ausführen", IsDefault = true };
     private readonly HashSet<Guid> _expanded;
-    private readonly Dictionary<AiProvider,RadioButton> _providerRadios = [];
     private AiProvider _provider;
     private string? _model, _aspect, _resolution, _quality;
     private AiPrompt? _selected;
@@ -59,7 +58,7 @@ internal sealed class AiPromptWindow : Window
             settings.For(p).ProtectedKey.Length>0).ToArray();
         _provider = available.Contains(settings.LastProvider)?settings.LastProvider:available.First();
         foreach(var provider in available)
-            _providerRadios[provider]=Radio(providers,"provider",provider==AiProvider.OpenAI?"ChatGPT":"Gemini",provider==_provider,
+            Radio(providers,"provider",provider==AiProvider.OpenAI?"ChatGPT":"Gemini",provider==_provider,
                 ()=>{if(_model is not null)_settings.Providers[_provider]=_settings.For(_provider) with {LastModel=_model};_provider=provider;_=LoadModelsAsync();});
         root.Children.Add(_models); root.Children.Add(_parameters);
         root.Children.Add(new Separator());
@@ -207,12 +206,12 @@ internal sealed class AiPromptWindow : Window
             tile.Click+=(_,_)=>
             {
                 if(_selected?.Id==prompt.Id){_selected=null;_selectedGroup=null;}
-                else {_selected=prompt;_selectedGroup=group.Id;if(prompt.PreferredProvider is { } p && _providerRadios.TryGetValue(p,out var preferred))preferred.IsChecked=true;}
+                else {_selected=prompt;_selectedGroup=group.Id;}
                 _draftOpen=false;_editor.Visibility=Visibility.Collapsed;RefreshGroups();
             };
             tile.ContextMenu=Menu(
                 ("Bearbeiten",()=>{_selected=prompt;_selectedGroup=group.Id;_draftOpen=false;_editor.Visibility=Visibility.Collapsed;ToggleEditor();RefreshGroups();}),
-                ("Duplizieren",()=>Mutate(()=>_library.AddPrompt(group.Id,prompt.Title+" – Kopie",prompt.Text,prompt.PreferredProvider))),
+                ("Duplizieren",()=>Mutate(()=>_library.AddPrompt(group.Id,prompt.Title+" – Kopie",prompt.Text))),
                 ("Favorit",()=>Mutate(()=>_library.ReplacePrompt(prompt with { Favorite=!prompt.Favorite }))),
                 ("Löschen",()=>{if(Confirm("Prompt löschen?"))Mutate(()=>_library.RemovePrompt(prompt.Id));}));
             Drag(tile,prompt.Id,false);tile.AllowDrop=true;
@@ -271,7 +270,7 @@ internal sealed class AiPromptWindow : Window
     {
         try
         {
-            var stored=StoreDraft(this,_library,_selected,_selectedGroup,_text.Text,_provider,copy);
+            var stored=StoreDraft(this,_library,_selected,_selectedGroup,_text.Text,copy);
             if(stored is not { } target)return;
             _selected=target.Prompt;_selectedGroup=target.Group;_expanded.Add(target.Group);
             _draftOpen=false;_editor.Visibility=Visibility.Collapsed;RefreshGroups();
@@ -279,20 +278,20 @@ internal sealed class AiPromptWindow : Window
         catch(Exception ex){_status.Text=ex.Message;}
     }
 
-    private static (AiPrompt Prompt,Guid Group)? StoreDraft(Window owner,AiPromptLibrary library,AiPrompt? selected,Guid? group,string text,AiProvider provider,bool copy)
+    private static (AiPrompt Prompt,Guid Group)? StoreDraft(Window owner,AiPromptLibrary library,AiPrompt? selected,Guid? group,string text,bool copy)
     {
         if(string.IsNullOrWhiteSpace(text))return null;
         AiPrompt result;Guid targetGroup;
         if(!copy&&selected is not null&&group is Guid existing)
         {
-            result=selected with {Text=text};targetGroup=existing;
+            result=selected with {Text=text,PreferredProvider=null};targetGroup=existing;
             library.ReplacePrompt(result);
         }
         else
         {
             var accepted=ChoosePromptTarget(owner,library,selected?.Title??"",group);
             if(accepted is not { } target)return null;
-            result=library.AddPrompt(target.Group,target.Title,text,provider);targetGroup=target.Group;
+            result=library.AddPrompt(target.Group,target.Title,text);targetGroup=target.Group;
         }
         library.Save(AiSettings.LibraryPath);
         return (result,targetGroup);
@@ -308,7 +307,7 @@ internal sealed class AiPromptWindow : Window
         var actions=new WrapPanel{HorizontalAlignment=HorizontalAlignment.Right};panel.Children.Add(actions);
         void Save(bool copy)
         {
-            try{if(StoreDraft(dialog,library,selected,selection.GroupId,editor.Text,selection.Request.Provider,copy) is not null)dialog.DialogResult=true;}
+            try{if(StoreDraft(dialog,library,selected,selection.GroupId,editor.Text,copy) is not null)dialog.DialogResult=true;}
             catch(Exception ex){PcasaDialog.Show(dialog,ex.Message,dialog.Title,MessageBoxButton.OK,MessageBoxImage.Error);}
         }
         actions.Children.Add(Button("Speichern",()=>Save(false)));

@@ -12,7 +12,7 @@ internal sealed record AiProviderSettings(bool Enabled = false, string Protected
 
 internal sealed record AiSettings(Dictionary<AiProvider,AiProviderSettings> Providers,
     AiProvider LastProvider = AiProvider.Gemini, Guid[]? ExpandedGroups = null,
-    double? Left = null, double? Top = null, double? Width = null)
+    double? Left = null, double? Top = null, double? Width = null, bool Enabled = true)
 {
     internal static string Profile => Path.Combine(Environment.GetFolderPath(
         Environment.SpecialFolder.LocalApplicationData), "PCasa");
@@ -21,10 +21,10 @@ internal sealed record AiSettings(Dictionary<AiProvider,AiProviderSettings> Prov
     public static AiSettings Load()
         => File.Exists(PathName) ? JsonSerializer.Deserialize<AiSettings>(File.ReadAllText(PathName))
             ?? throw new InvalidDataException("Ungültige KI-Einstellungen.")
-            : new([]);
+            : new([],Enabled:false);
     public AiProviderSettings For(AiProvider provider)
         => Providers.TryGetValue(provider, out var setting) ? setting : new();
-    public bool AnyEnabled => Providers.Values.Any(p => p.Enabled && !string.IsNullOrWhiteSpace(p.ProtectedKey));
+    public bool AnyEnabled => Enabled && Providers.Values.Any(p => p.Enabled && !string.IsNullOrWhiteSpace(p.ProtectedKey));
     public void Save()
     {
         Directory.CreateDirectory(Profile);

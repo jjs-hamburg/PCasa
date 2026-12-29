@@ -69,7 +69,8 @@ public partial class MainWindow
             card.Children.Add(caption);
             ExternalEditorToolsList.Children.Add(card);
         }
-        AddAiTool(imageId);
+        ExternalEditorsEmpty.Visibility=_externalEditors.Programs.Count==0?Visibility.Visible:Visibility.Collapsed;
+        ExternalEditorsSection.Visibility=ExternalEditorToolsList.Children.Count>0||_externalEditors.Programs.Count==0?Visibility.Visible:Visibility.Collapsed;
     }
 
     private UIElement CreateExternalEditorIcon(string executable)
@@ -340,8 +341,7 @@ public partial class MainWindow
                 }
                 if (!previous.Combined)
                 {
-                    if (!await CompleteExternalReviewAsync(ExternalEditDecision.Cancel)) return;
-                    previous = null;
+                    throw new InvalidOperationException(UiLanguage.T("Bitte die laufende externe Bearbeitung zuerst abschließen."));
                 }
             }
             if ((previous is not null && (!previous.Combined || previous.ImageId != id ||
@@ -505,61 +505,9 @@ public partial class MainWindow
         }
     }
 
-    private bool _unchangedExternalReleasePending;
-
-    private async Task ReleaseUnchangedExternalEditorAsync(
-        ExternalEditReview review, Action continueAfterRelease)
-    {
-        if (review.Combined && _photoEditSession?.HasChanges == true) return;
-        if (_unchangedExternalReleasePending ||
-            !ReferenceEquals(_externalEditReview, review) ||
-            !review.Ready || review.Busy || review.ResultPath is not null)
-            return;
-
-        _unchangedExternalReleasePending = true;
-        try
-        {
-            // A focus change may race a late external export. Never release
-            // an actual result without giving Save/Copy/Cancel priority.
-            var output = await Task.Run(() =>
-                ExternalEditTransaction.DetectResult(review.Snapshot));
-            if (!ReferenceEquals(_externalEditReview, review)) return;
-            if (output is not null)
-            {
-                await PresentExternalResultAsync(review);
-                return;
-            }
-
-            if (await CompleteExternalReviewAsync(ExternalEditDecision.Cancel))
-            {
-                PCasaDiagnostics.WriteMessage("ExternalEdit.UnchangedRelease",
-                    "Unchanged session released by viewer action.");
-                // Resume the actual original click/key action, but only while
-                // its source photo is still the active viewer identity.
-                // Cancel starts a new asynchronous original decode and
-                // clears _viewerImageInfo before this continuation resumes.
-                // The sequence, not transient metadata, owns viewer identity.
-                if (_viewerOpen && _viewerSequence is not null &&
-                    _viewerCurrentIndex >= 0 &&
-                    _viewerCurrentIndex < _viewerSequence.Count &&
-                    _viewerSequence.At(_viewerCurrentIndex).ImageId == review.ImageId)
-                    continueAfterRelease();
-            }
-        }
-        catch (Exception ex)
-        {
-            PCasaDiagnostics.Write("ExternalEdit.UnchangedRelease", ex);
-            StatusText.Text = UiLanguage.T("Externe Bearbeitung: ") + ex.Message;
-        }
-        finally
-        {
-            _unchangedExternalReleasePending = false;
-        }
-    }
-
     private async Task PresentExternalResultAsync(ExternalEditReview review)
     {
-        if (review.Ai is not null || !ReferenceEquals(_externalEditReview, review) ||
+        if (review.Ai is not null || review.SaveAccepted || !ReferenceEquals(_externalEditReview, review) ||
             review.Busy || _externalReviewRefreshing || _discardingExternalSession) return;
         _externalReviewRefreshOwner = review;
         // session.json, not the external process lifetime, owns the decision.
@@ -857,6 +805,7 @@ public partial class MainWindow
         if (review is null || _discardingExternalSession) return false;
         if (decision == ExternalEditDecision.Cancel)
         {
+            if(review.SaveAccepted||review.Busy)return false;
             if(review.Ai is not null)
             {
                 if(review.SaveAccepted||review.Busy)return false;
@@ -1034,11 +983,14 @@ public partial class MainWindow
                     // the flat exchange and the current UI before any NAS write.
                     if(review.Ai is null)ExternalEditTransaction.FinishPublished(review.Snapshot);
                     _cropSavePending = false;
-                    DetachAcceptedExternalReview(review);
-                    // Save as Copy leaves the original intact. Restore its
-                    // viewer pixels, never edit the external preview as the original.
+                    // Keep the accepted copy preview as the current read-only
+                    // cursor while the durable writer publishes its new identity.
+                    // A deliberate gallery return can still detach the review.
                     if(decision==ExternalEditDecision.SaveCopy&&_viewerOpen&&_viewerImageInfo?.Id==review.ImageId)
-                        ShowViewerImage(keepCurrentAsPlaceholder:true);
+                    {
+                        if(review.Ai is null)ResumeSchedulerAfterExternalEdit();
+                    }
+                    else DetachAcceptedExternalReview(review);
                     UpdateEditControls();
                     _taskManagerWindow?.RequestRefresh();
                     ReplayGalleryReturnAfterEditAdmission();
@@ -1055,13 +1007,19 @@ public partial class MainWindow
                     if (_discardingExternalSession || (!review.ViewerDetached&&!ReferenceEquals(_externalEditReview, review)))
                         return false;
                     if (_shutdownStarted || Dispatcher.HasShutdownStarted) return true;
-                    committed = ReadWriteRecipe<ExternalCommitRecipe>(saveKey).Target;
+                    var completed=DurablePackageJournal.OpenExisting(_database).CompletedPayload(saveKey);
+                    if(completed is null)return false;
+                    committed=System.Text.Json.JsonSerializer.Deserialize<ExternalCommitRecipe>(completed)?.Target
+                        ??throw new IOException("Accepted external copy receipt has no target.");
                 }
             }
             finally { EndVisibleManualOperation(saveKey); }
             // The file transaction is now complete, even if a subsequent
             // catalog refresh fails. It must not be submitted a second time.
-            ClearExternalReviewPresentation(review);
+            // Keep the accepted copy review until the shared identity switch
+            // has resolved the indexed copy. No zoom/refresh can reveal the
+            // old source during that asynchronous catalog read.
+            if(decision!=ExternalEditDecision.SaveCopy)ClearExternalReviewPresentation(review);
 
             try
             {
@@ -1071,15 +1029,17 @@ public partial class MainWindow
             catch (Exception ex)
             {
                 PCasaDiagnostics.Write("ExternalEdit.CatalogRefresh", ex);
+                if(ReferenceEquals(_externalEditReview,review)){ClearExternalReviewPresentation(review);RestoreViewerAfterExternalDiscard(review.ImageId);}
                 PcasaDialog.Show(this, UiLanguage.T(
                     "Die Dateientscheidung wurde gespeichert, aber die Galerieaktualisierung ist fehlgeschlagen: ") +
                     ex.Message, UiLanguage.T("Externe Bearbeitung"),
                     MessageBoxButton.OK, MessageBoxImage.Warning);
             }
+            ClearExternalReviewPresentation(review);
             // Once Save/Copy/Cancel has committed, internal tools belong
             // to the current (possibly newly activated) image again.
             // Do not leave them disabled from the completed Topaz review.
-            if(!review.ViewerDetached)ResumeSchedulerAfterExternalEdit();
+            if(!review.ViewerDetached&&!review.SaveAccepted&&review.Ai is null)ResumeSchedulerAfterExternalEdit();
             if (_viewerOpen) UpdateEditControls();
             if (decision == ExternalEditDecision.Cancel &&
                 returnToGalleryAfterCancel && _viewerOpen &&
@@ -1167,7 +1127,9 @@ public partial class MainWindow
         {
             // The same viewer activation path as Crop -> Save as Copy.
             await ActivateSavedCopyAsync(new EditWriteRecipe(review.ImageId,
-                folderId, original, [], copyPath));
+                folderId, original, [], copyPath),linkToSourceForComparison:!review.Snapshot.GeneratedImage,
+                stillEligible:()=>ReferenceEquals(_externalEditReview,review)&&!review.ViewerDetached,
+                beforeActivate:()=>{ResetEditComparison();_viewerHasOriginal=false;ClearExternalReviewPresentation(review);});
         }
         else
         {

@@ -24,6 +24,9 @@ public sealed class ImageExifReader : IImportExifReader
     public static void StopAll() => ExifToolProcessRegistry.StopAll();
 
     public ImageExifData Read(string path, CancellationToken cancellationToken = default)
+        =>Read(path,cancellationToken,includeRegionHistory:false);
+
+    public ImageExifData Read(string path, CancellationToken cancellationToken, bool includeRegionHistory)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         cancellationToken.ThrowIfCancellationRequested();
@@ -51,6 +54,7 @@ public sealed class ImageExifReader : IImportExifReader
                 "-IPTC:TimeCreated", "-XMP-exif:DateTimeOriginal",
                 "-XMP-exif:DateTimeDigitized", "-XMP-xmp:CreateDate",
                 "-XMP-xmp:ModifyDate", "-XMP-photoshop:DateCreated", "-XMP-dc:Relation" };
+            if(includeRegionHistory)arguments.Add("-"+XmpFaceRegions.HistoryTag);
             // ExifTool video metadata lives in container groups rather than
             // EXIF. Preserve the native raw tags in the SAME catalog column.
             if (VideoFormats.IsVideo(path))
@@ -62,14 +66,16 @@ public sealed class ImageExifReader : IImportExifReader
             // Numeric-looking face names must remain exact, e.g. "0012".
             // Request JSONQ only for structured regions; changing the raw
             // types of the rest of the catalog EXIF dictionary is not safe.
-            if(result.Json.Contains("\""+XmpFaceRegions.Tag+"\"",StringComparison.Ordinal))
+            var structuredTags=new[]{XmpFaceRegions.Tag,XmpFaceRegions.HistoryTag}
+                .Where(tag=>result.Json.Contains("\""+tag+"\"",StringComparison.Ordinal)).ToArray();
+            if(structuredTags.Length>0)
             {
                 var obj=System.Text.Json.Nodes.JsonNode.Parse(result.Json)!.AsObject();
-                var precise=Parse(Request(new List<string>{"-j","-G1","-n","-struct",
-                    "-api","StructFormat=JSONQ","-"+XmpFaceRegions.Tag}));
-                var region=System.Text.Json.Nodes.JsonNode.Parse(precise.Json)!.AsObject()[XmpFaceRegions.Tag];
-                if(region is null)throw new InvalidDataException("XMP region disappeared during metadata read.");
-                obj[XmpFaceRegions.Tag]=region.DeepClone();
+                var preciseArgs=new List<string>{"-j","-G1","-n","-struct","-api","StructFormat=JSONQ"};
+                preciseArgs.AddRange(structuredTags.Select(tag=>"-"+tag));
+                var precise=System.Text.Json.Nodes.JsonNode.Parse(Parse(Request(preciseArgs)).Json)!.AsObject();
+                foreach(var tag in structuredTags)
+                    obj[tag]=precise[tag]?.DeepClone()??throw new InvalidDataException("Structured XMP disappeared during metadata read.");
                 result=result with {Json=obj.ToJsonString()};
             }
             return result;

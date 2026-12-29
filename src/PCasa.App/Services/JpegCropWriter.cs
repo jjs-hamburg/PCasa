@@ -246,15 +246,23 @@ public static class JpegCropWriter
             // Preserve EXIF/IPTC/XMP/GPS from the original in BOTH modes.
             // Pixels are already upright; EXIF Orientation must reset to 1.
             System.Text.Json.Nodes.JsonObject? regions=null;
+            System.Text.Json.Nodes.JsonArray? regionHistory=null;
             bool verifyRegions=false;
             if(XmpFaceRegions.SupportsPath(fullPath)&&!geometry.Unknown)
             {
                 using var reader=MetadataWriteScope.RentReader();
                 var metadata=reader.Value.Read(fullPath,token);
                 verifyRegions=XmpFaceRegions.Structure(metadata.Json) is not null||confirmed is {Count:>0};
-                if(verifyRegions)regions=XmpFaceRegions.Transform(metadata.Json,geometry,width,height,confirmed);
+                if(verifyRegions)
+                {
+                    if(XmpFaceRegions.HasMismatchedDimensions(metadata.Json))
+                        metadata=reader.Value.Read(fullPath,token,includeRegionHistory:true);
+                    var prepared=XmpFaceRegions.PrepareTransform(metadata.Json,geometry,width,height,confirmed);
+                    regions=prepared.Regions;regionHistory=prepared.History;
+                    if(regionHistory is not null)PCasaDiagnostics.WriteMessage("Image.Edit.XmpRegionArchive","Unverified source region geometry archived in XMP history: "+fullPath);
+                }
             }
-            CopyMetadata(fullPath, staged, width, height, token,verifyRegions?XmpFaceRegions.Command(regions):null);
+            CopyMetadata(fullPath, staged, width, height, token,verifyRegions?XmpFaceRegions.Command(regions):null,regionHistory is null?null:XmpFaceRegions.HistoryCommand(regionHistory));
             // The generic ExifTool -TagsFromFile/-all:all transfer does not
             // always reproduce every camera's date-group and subsecond tag
             // verbatim (and the image encoder may have supplied its own).
@@ -269,9 +277,11 @@ public static class JpegCropWriter
             if(verifyRegions)
             {
                 using var reader=MetadataWriteScope.RentReader();
-                var actual=reader.Value.Read(staged,token);
+                var actual=reader.Value.Read(staged,token,includeRegionHistory:regionHistory is not null);
                 if(!XmpFaceRegions.Equivalent(regions,XmpFaceRegions.Structure(actual.Json)))
                     throw new InvalidDataException("Transformed XMP regions could not be verified.");
+                if(regionHistory is not null&&!XmpFaceRegions.Equivalent(regionHistory,XmpFaceRegions.HistoryStructure(actual.Json)))
+                    throw new InvalidDataException("Archived XMP regions could not be verified.");
             }
             geometryReady?.Invoke(geometry,staged);
             var savedDimensions = EditableImageFormats.Dimensions(staged);
@@ -419,7 +429,7 @@ public static class JpegCropWriter
     }
 
     private static void CopyMetadata(string original, string candidate,
-        int width, int height, CancellationToken token,string? regionCommand=null)
+        int width, int height, CancellationToken token,string? regionCommand=null,string? historyCommand=null)
     {
         var exifTool = Environment.GetEnvironmentVariable("PCASA_EXIFTOOL_PATH");
         if (string.IsNullOrWhiteSpace(exifTool))
@@ -441,6 +451,7 @@ public static class JpegCropWriter
         })
             start.ArgumentList.Add(value);
         if(regionCommand is not null)start.ArgumentList.Add(regionCommand);
+        if(historyCommand is not null)start.ArgumentList.Add(historyCommand);
         start.ArgumentList.Add(candidate);
         using var child = ExifToolProcessRegistry.Start(start);
         try

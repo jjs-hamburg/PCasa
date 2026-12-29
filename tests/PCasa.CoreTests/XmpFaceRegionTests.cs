@@ -47,6 +47,24 @@ internal static class XmpFaceRegionTests
         if(mapped.Length!=2||!XmpFaceRegions.Same(mapped.Single(r=>r.Name=="Inside"),new("Inside",.25,.2,.5,.4))||
             !XmpFaceRegions.Same(mapped.Single(r=>r.Name=="Partial"),new("Partial",0,0,.25,.4)))
             throw new Exception("Crop must clip partial face regions, discard outside regions and update applied dimensions.");
+        // A stale coordinate space must be archived, not applied as if it
+        // were the current picture. Even when the result dimensions equal
+        // the stale dimensions, only independently verified faces are active.
+        var stale=source.DeepClone().AsObject();
+        var staleInfo=stale[XmpFaceRegions.Tag]!.AsObject();
+        staleInfo["AppliedToDimensions"]!["W"]="400";staleInfo["AppliedToDimensions"]!["H"]="400";
+        var priorHistory=new JsonObject{["Action"]="created",["SoftwareAgent"]="Other editor"};
+        stale[XmpFaceRegions.HistoryTag]=new JsonArray(priorHistory.DeepClone());
+        var recovered=XmpFaceRegions.PrepareTransform(stale.ToJsonString(),crop,400,400,[inside]);
+        if(recovered.History?.Count!=2||!XmpFaceRegions.Equivalent(priorHistory,recovered.History[0])||
+            !XmpFaceRegions.Equivalent(staleInfo,XmpFaceRegions.ArchivedRegion(recovered.History[1]))||
+            recovered.Regions is null)
+            throw new Exception("Stale XMP geometry archive did not preserve original metadata.");
+        var safeOutput=new JsonObject{["File:ImageWidth"]=400,["File:ImageHeight"]=400,[XmpFaceRegions.Tag]=recovered.Regions};
+        if(!XmpFaceRegions.Same(XmpFaceRegions.Read(safeOutput.ToJsonString()).Single(),new("Inside",.25,.2,.5,.4)))
+            throw new Exception("Unverified stale region became an active face.");
+        if(XmpFaceRegions.PrepareTransform(stale.ToJsonString(),crop,400,400).Regions is not null)
+            throw new Exception("Stale positions were guessed without a verified observation.");
         var rotate=new ImageGeometry(1000,800);rotate.RotateQuarter(1);
         if(!XmpFaceRegions.Same(rotate.Map(inside)!,XmpFaceRegions.Orient(inside,6)))
             throw new Exception("Renderer quarter-turn geometry disagrees with EXIF orientation.");

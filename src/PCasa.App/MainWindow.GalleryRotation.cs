@@ -207,9 +207,12 @@ public partial class MainWindow
                 var prepared = recipe.Prepared[index];
                 if (prepared is null)
                 {
+                    var capturedFaces=FaceGeometryCatalog.Read(_database,id);
+                    var verified=capturedFaces.Fingerprint is { } sourceFingerprint&&
+                        VipsFaceInference.MatchesPixelFingerprint(path,path,sourceFingerprint,token);
                     prepared = new RotationPreparation(path, before.Length, before.LastWriteTimeUtc.Ticks,
                         jpeg ? ExifOrientation.RotateQuarterTurns(MetadataFileWriter.Orientation(current!),
-                            recipe.Turns[index]) : null, jpeg ? null : Hash(path), null,FaceGeometryCatalog.Read(_database,id));
+                            recipe.Turns[index]) : null, jpeg ? null : Hash(path), null,verified?capturedFaces:null);
                     Persist(prepared);
                 }
                 if (!string.Equals(prepared.Path, path, StringComparison.OrdinalIgnoreCase))
