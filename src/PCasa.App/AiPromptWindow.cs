@@ -183,7 +183,7 @@ internal sealed class AiPromptWindow : Window
             ("Auf oberste Ebene",()=>Mutate(()=>_library.MoveGroup(group.Id,null,_library.Groups.Count))),
             ("Löschen",()=>{if(Confirm("Thema einschließlich enthaltener Prompts löschen?"))Mutate(()=>_library.RemoveGroup(group.Id));}));
         Drag(header,group.Id,true);
-        header.AllowDrop=true;header.ToolTip="Thema ziehen: sortieren; Umschalt+Ziehen: als Unterthema verschieben.";
+        header.AllowDrop=true;header.ToolTip=UiLanguage.T("Thema ziehen: sortieren; Umschalt+Ziehen: als Unterthema verschieben.");
         header.Drop+=(_,e)=>HandleDrop(e,group.Id);
         parent.Children.Add(header);
         if(!_expanded.Contains(group.Id))return;

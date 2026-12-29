@@ -41,7 +41,7 @@ public partial class MainWindow
     {
         if(!AiEnabled())return;
         var button=new Button{Width=64,Height=43,Padding=new Thickness(2),HorizontalAlignment=HorizontalAlignment.Center,
-            Content=new TextBlock{Text="✦",FontSize=26},ToolTip="KI-Bildbearbeitung"};
+            Content=new TextBlock{Text="✦",FontSize=26},ToolTip=UiLanguage.T("KI-Bildbearbeitung")};
         button.Click+=(_,_)=>_=StartAiAsync(id);
         var caption=new TextBlock{Text="KI",Width=76,Height=26,FontSize=10,TextAlignment=TextAlignment.Center,Margin=new Thickness(0,3,0,0)};
         caption.SetResourceReference(TextBlock.ForegroundProperty,"PcasaTextBrush");

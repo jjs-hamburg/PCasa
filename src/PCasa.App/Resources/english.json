@@ -1738,5 +1738,7 @@
   "Vorschaudaten neu aufbauen": "Rebuild preview data",
   "Datenbank und Einstellungen entpacken": "Extract database and settings",
   "Laufende Aufträge": "Active tasks",
-  "Abgearbeitete Aufträge": "Completed tasks"
+  "Abgearbeitete Aufträge": "Completed tasks",
+  "KI-Bildbearbeitung": "AI image editing",
+  "Thema ziehen: sortieren; Umschalt+Ziehen: als Unterthema verschieben.": "Drag a topic to reorder; Shift+drag to move as a subtopic."
 }
