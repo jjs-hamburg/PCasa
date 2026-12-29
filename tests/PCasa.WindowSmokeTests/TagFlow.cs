@@ -2061,9 +2061,9 @@ internal static class TagFlow
                 regexHelpButton.ApplyTemplate();
                 regexHelpButton.BringIntoView();
                 window.UpdateLayout();
-                var hit=window.InputHitTest(regexHelpButton.TranslatePoint(new Point(regexHelpButton.ActualWidth/2,regexHelpButton.ActualHeight/2),window)) as DependencyObject;
-                while(hit is not null&&!ReferenceEquals(hit,regexHelpButton))hit=VisualTreeHelper.GetParent(hit);
-                if(!ReferenceEquals(hit,regexHelpButton)||!regexHelpButton.IsEnabled)
+                var regexHit=window.InputHitTest(regexHelpButton.TranslatePoint(new Point(regexHelpButton.ActualWidth/2,regexHelpButton.ActualHeight/2),window)) as DependencyObject;
+                while(regexHit is not null&&!ReferenceEquals(regexHit,regexHelpButton))regexHit=VisualTreeHelper.GetParent(regexHit);
+                if(!ReferenceEquals(regexHit,regexHelpButton)||!regexHelpButton.IsEnabled)
                     throw new Exception("Bare Regex information icon is not a native input target.");
                 Window? regexDialog=null;
                 try
