@@ -279,7 +279,11 @@ public static class JpegCropWriter
                 using var reader=MetadataWriteScope.RentReader();
                 var actual=reader.Value.Read(staged,token,includeRegionHistory:regionHistory is not null);
                 if(!XmpFaceRegions.Equivalent(regions,XmpFaceRegions.Structure(actual.Json)))
-                    throw new InvalidDataException("Transformed XMP regions could not be verified.");
+                    {
+                    var difference=XmpFaceRegions.Difference(regions,XmpFaceRegions.Structure(actual.Json));
+                    PCasaDiagnostics.WriteMessage("Image.Edit.XmpRegionVerification",difference??"Unknown structural difference");
+                    throw new InvalidDataException("Transformed XMP regions could not be verified: "+difference);
+                }
                 if(regionHistory is not null&&!XmpFaceRegions.Equivalent(regionHistory,XmpFaceRegions.HistoryStructure(actual.Json)))
                     throw new InvalidDataException("Archived XMP regions could not be verified.");
             }
@@ -453,6 +457,9 @@ public static class JpegCropWriter
         // History is a list: ExifTool merges copied list entries with explicit
         // assignments in the same invocation. The replacement already includes
         // every original entry, so exclude only this tag from -TagsFromFile.
+        // RegionInfo contains a list as well. Never copy the superseded
+        // source structure when the complete transformed structure is supplied.
+        if(regionCommand is not null)start.ArgumentList.Add("--"+XmpFaceRegions.Tag);
         if(historyCommand is not null)start.ArgumentList.Add("--"+XmpFaceRegions.HistoryTag);
         if(regionCommand is not null)start.ArgumentList.Add(regionCommand);
         if(historyCommand is not null)start.ArgumentList.Add(historyCommand);

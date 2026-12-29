@@ -222,6 +222,26 @@ internal static class CropFlow
                 if(!sourceBytes.SequenceEqual(File.ReadAllBytes(faceSource))||actual.Length!=1||
                     !XmpFaceRegions.Same(actual[0],new("Partial",0,.2,.4,.4)))
                     throw new Exception("Native crop did not preserve the source and verify the clipped XMP region.");
+                // Fractional straightening produces nontrivial normalized
+                // geometry and more than one surviving face. Verify native
+                // roundtrip, not just the previously tested exact crop fractions.
+                var straightenSource=Path.Combine(root,"straighten-regions.jpg");
+                File.Copy(faceSource,straightenSource);
+                var straightenBytes=File.ReadAllBytes(straightenSource);
+                var straightenCopy=JpegCropWriter.GetAvailableCopyPath(straightenSource);
+                var straightenSteps=new[]{new PhotoEditStep("rotate",Degrees:7.3)};
+                var pixels=EditableImageFormats.DecodeForEdit(straightenSource);
+                var geometry=new ImageGeometry(pixels.PixelWidth,pixels.PixelHeight);
+                var rotated=PhotoEditSession.Render(pixels,straightenSteps,CancellationToken.None,geometry:geometry);
+                var expected=XmpFaceRegions.PrepareTransform(faceReader.Read(straightenSource).Json,geometry,
+                    rotated.PixelWidth,rotated.PixelHeight).Regions;
+                Task.Run(()=>JpegCropWriter.SaveAsCopy(straightenSource,straightenCopy,straightenSteps,CancellationToken.None)).GetAwaiter().GetResult();
+                if(!straightenBytes.SequenceEqual(File.ReadAllBytes(straightenSource))||
+                    !XmpFaceRegions.Equivalent(expected,XmpFaceRegions.Structure(faceReader.Read(straightenCopy).Json)))
+                    throw new Exception("Native straightening failed the full region roundtrip.");
+                Task.Run(()=>JpegCropWriter.Save(straightenSource,straightenSteps,CancellationToken.None)).GetAwaiter().GetResult();
+                if(!XmpFaceRegions.Equivalent(expected,XmpFaceRegions.Structure(faceReader.Read(straightenSource).Json)))
+                    throw new Exception("Native in-place straightening failed the full region roundtrip.");
                 var undefinedSource=Path.Combine(root,"undefined-exif-orientation.jpg");
                 File.Copy(faceSource,undefinedSource);
                 RunExif(exif,"-overwrite_original","-IFD0:Orientation#=0",undefinedSource);

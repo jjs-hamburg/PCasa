@@ -288,6 +288,27 @@ public static class XmpFaceRegions
 
     // JSONQ keeps numeric-looking names exact. Only known numeric fields
     // may round to an equivalent numeric representation on native readback.
+    // Report the structural path, never the person's name or metadata value.
+    public static string? Difference(JsonNode? expected,JsonNode? actual,string path="RegionInfo",string? field=null)
+    {
+        if(Equivalent(expected,actual,field))return null;
+        if(expected is JsonObject a&&actual is JsonObject b)
+        {
+            foreach(var key in a.Select(p=>p.Key).Union(b.Select(p=>p.Key)))
+            {
+                if(!a.ContainsKey(key)||!b.ContainsKey(key))return path+"."+key+" (missing or unexpected field)";
+                if(Difference(a[key],b[key],path+"."+key,key) is { } difference)return difference;
+            }
+        }
+        if(expected is JsonArray aa&&actual is JsonArray ba)
+        {
+            if(aa.Count!=ba.Count)return path+" (count "+aa.Count+" / "+ba.Count+")";
+            for(int i=0;i<aa.Count;i++)
+                if(Difference(aa[i],ba[i],path+"["+i+"]",field) is { } difference)return difference;
+        }
+        return path+" (value or type differs)";
+    }
+
     public static bool Equivalent(JsonNode? a,JsonNode? b,string? field=null)
     {
         if(a is null||b is null)return a is null&&b is null;
