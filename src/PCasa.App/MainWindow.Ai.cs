@@ -240,7 +240,7 @@ public partial class MainWindow
         if(_aiPromptSaveButton is null)
         {
             _aiPromptSaveColumn=new ColumnDefinition{Width=GridLength.Auto};ViewerCropFooter.ColumnDefinitions.Add(_aiPromptSaveColumn);
-            _aiPromptSaveButton=new Button{Content="Prompt",Margin=new Thickness(3,0,0,0),ToolTip="Prompt speichern"};
+            _aiPromptSaveButton=new Button{Content="Prompt",Margin=new Thickness(3,0,0,0),ToolTip=UiLanguage.T("Prompt speichern")};
             _aiPromptSaveButton.SetResourceReference(StyleProperty,"PcasaActionButtonStyle");
             Grid.SetColumn(_aiPromptSaveButton,ViewerCropFooter.ColumnDefinitions.Count-1);ViewerCropFooter.Children.Add(_aiPromptSaveButton);
             _aiPromptSaveButton.Click+=(_,_)=>{if(_externalEditReview?.Ai is { } active)AiPromptWindow.EditExecutedPrompt(this,active.Library,active.Selection);};

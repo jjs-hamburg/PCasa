@@ -78,7 +78,8 @@ internal static class LocalizationFlow
             UiLanguage.Current.Select("en");
             if (UiLanguage.T("Zurücksetzen") != "Reset" ||
                 UiLanguage.T("Keine GPX-Dateien.") != "No GPX files." ||
-                UiLanguage.T("Großer Bereich ±45°") != "Extended range ±45°")
+                UiLanguage.T("Großer Bereich ±45°") != "Extended range ±45°" ||
+                UiLanguage.T("Prompt speichern") != "Save prompt")
                 throw new Exception("Central language switch did not translate editor/GPS text.");
         }
         finally
