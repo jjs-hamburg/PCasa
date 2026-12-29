@@ -22,6 +22,83 @@ internal static class CropFlow
         return aa.AsSpan().SequenceEqual(bb);
     }
 
+    internal static int DiagnoseUnicodeRegionTransport()
+    {
+        var root=Path.Combine(Path.GetTempPath(),"PCasa-Xmp-Transport-"+Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var exif=Environment.GetEnvironmentVariable("PCASA_EXIFTOOL_PATH")!;
+            const string name="Müller Bäcker";
+            var source=Path.Combine(root,"synthetic.jpg");
+            var bitmap=BitmapSource.Create(900,926,96,96,PixelFormats.Bgr24,null,new byte[900*926*3],900*3);
+            var encoder=new JpegBitmapEncoder{QualityLevel=90};
+            encoder.Frames.Add(BitmapFrame.Create(bitmap));
+            using(var output=File.Create(source))encoder.Save(output);
+            var confirmed=new[]{new XmpFaceRegions.Region(name,.12,.12,.11,.105),
+                new XmpFaceRegions.Region(name,.76,.69,.113,.107),
+                new XmpFaceRegions.Region(name,.72,.18,.094,.089)};
+            using var reader=new ImageExifReader();
+            var seed=XmpFaceRegions.Apply(reader.Read(source).Json,[],confirmed)!;
+            seed["AppliedToDimensions"]!["W"]="2424";
+            seed["AppliedToDimensions"]!["H"]="3066";
+            void Utf8Write(string path,params string[] commands)
+            {
+                var argfile=Path.Combine(root,"utf8-args.txt");
+                File.WriteAllLines(argfile,commands.Append(path),new UTF8Encoding(false));
+                RunExif(exif,"-charset","filename=UTF8","-@",argfile);
+            }
+            Utf8Write(source,"-overwrite_original",XmpFaceRegions.Command(seed));
+            var original=reader.Read(source);
+            if(!XmpFaceRegions.Equivalent(seed,XmpFaceRegions.Structure(original.Json))||
+                !XmpFaceRegions.HasMismatchedDimensions(original.Json))
+                throw new Exception("Stale UTF-8 fixture was not created faithfully.");
+            var pixels=EditableImageFormats.DecodeForEdit(source);
+            var geometry=new ImageGeometry(pixels.PixelWidth,pixels.PixelHeight);
+            var steps=new[]{new PhotoEditStep("rotate",Degrees:7.3)};
+            var rotated=PhotoEditSession.Render(pixels,steps,CancellationToken.None,geometry:geometry);
+            var prepared=XmpFaceRegions.PrepareTransform(original.Json,geometry,rotated.PixelWidth,rotated.PixelHeight,confirmed);
+            var command=XmpFaceRegions.Command(prepared.Regions);
+            var history=XmpFaceRegions.HistoryCommand(prepared.History!);
+            var direct=Path.Combine(root,"direct.jpg");
+            var utf8=Path.Combine(root,"utf8.jpg");
+            EditableImageFormats.Encode(rotated,direct);
+            File.Copy(direct,utf8);
+            var copyArgs=new[]{"-overwrite_original","-P","-q","-q","-TagsFromFile",source,"-all:all",
+                "-Orientation#=1","-ExifImageWidth="+rotated.PixelWidth,"-ExifImageHeight="+rotated.PixelHeight,
+                "--"+XmpFaceRegions.Tag,"--"+XmpFaceRegions.HistoryTag};
+            var secondArgs=new[]{"-execute","-overwrite_original","-P","-q","-q",command,history};
+            RunExif(exif,copyArgs.Append(direct).Concat(secondArgs).Append(direct).ToArray());
+            Utf8Write(utf8,copyArgs.Append(utf8).Concat(secondArgs).ToArray());
+            string Report(string path)
+            {
+                var actual=XmpFaceRegions.Structure(reader.Read(path).Json);
+                var value=actual?["RegionList"]?[0]?["Name"]?.ToString()??"(missing)";
+                return "name utf8="+Convert.ToHexString(Encoding.UTF8.GetBytes(value))+
+                    "; difference="+(XmpFaceRegions.Difference(prepared.Regions,actual)??"none");
+            }
+            Console.WriteLine("Expected name utf8="+Convert.ToHexString(Encoding.UTF8.GetBytes(name)));
+            Console.WriteLine("Direct argv: "+Report(direct));
+            Console.WriteLine("UTF8 argfile: "+Report(utf8));
+            var originalBytes=File.ReadAllBytes(source);
+            var result=Path.Combine(root,"production-copy.jpg");
+            try
+            {
+                Task.Run(()=>JpegCropWriter.SaveAsCopy(source,result,steps,CancellationToken.None,confirmed:confirmed)).GetAwaiter().GetResult();
+                Console.WriteLine("Production SaveAsCopy: "+Report(result));
+            }
+            catch(Exception ex)
+            {
+                Console.WriteLine("Production SaveAsCopy exception: "+ex);
+                if(!originalBytes.SequenceEqual(File.ReadAllBytes(source)))throw new Exception("Failed save modified source.");
+                throw;
+            }
+            if(!originalBytes.SequenceEqual(File.ReadAllBytes(source)))throw new Exception("Copy changed source.");
+            return 0;
+        }
+        finally{Directory.Delete(root,true);}
+    }
+
     internal static int Run()
     {
         var root = Path.Combine(Path.GetTempPath(), "PCasa-Crop-Smoke-" + Guid.NewGuid().ToString("N"));

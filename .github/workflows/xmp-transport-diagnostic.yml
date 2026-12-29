@@ -1,0 +1,29 @@
+name: Isolated XMP transport diagnosis
+on:
+  push:
+    branches: [diagnostic-alpha266-xmp-transport]
+permissions:
+  contents: read
+env:
+  PCASA_EXIFTOOL_PATH: ${{ github.workspace }}/tools/exiftool/exiftool.exe
+jobs:
+  diagnose:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - name: Install pinned ExifTool
+        shell: pwsh
+        run: ./.github/scripts/install-exiftool.ps1 -Destination "$env:GITHUB_WORKSPACE/tools/exiftool"
+      - name: Supply pinned native image decoder
+        shell: pwsh
+        run: |
+          $nativeDir = Join-Path $env:RUNNER_TEMP 'pcasa-native-wpf'
+          New-Item -ItemType Directory -Force -Path $nativeDir | Out-Null
+          ./tools/prepare-dynamic-libvips.ps1 -PublishDir $nativeDir -EvidenceDir license-audit/test-native
+          $nativeDir >> $env:GITHUB_PATH
+      - name: Diagnose Windows transport and full original save path (synthetic data)
+        run: dotnet run --project tests/PCasa.WindowSmokeTests/PCasa.WindowSmokeTests.csproj --configuration Release -- --xmp-transport-diagnostic
