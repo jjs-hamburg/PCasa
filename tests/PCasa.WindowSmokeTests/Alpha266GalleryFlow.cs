@@ -20,10 +20,19 @@ internal static class Alpha266GalleryFlow
         surface.Measure(new Size(450,10000));surface.Arrange(new Rect(0,0,450,10000));
         var hits=type.GetMethod("RectangleHits",instance)!;
         HashSet<long> Select(Rect r)=>(HashSet<long>)hits.Invoke(surface,[r])!;
-        if(!Select(new Rect(0,0,450,10000)).SetEquals(images.Select(x=>x.ImageId))||
-            Select(new Rect(0,0,450,15)).Count!=0||
-            Select(new Rect(0,42,225,180)).Count!=1)
-            throw new Exception("Gallery rectangle did not follow row geometry across the full gallery.");
+        void Expect(Rect rectangle,params long[] expectedIds)
+        {
+            var actual=Select(rectangle);
+            if(!actual.SetEquals(expectedIds))
+                throw new Exception($"Gallery rectangle {rectangle}: expected IDs [{string.Join(",",expectedIds)}], actual [{string.Join(",",actual.Order())}].");
+        }
+        // 180-wide square thumbnails fit into 129.6-high rows. With
+        // filename captions and the row gap, row two begins at Y=197.6.
+        // The rectangle ending at Y=222 touches both left-column images.
+        Expect(new Rect(0,0,450,10000),images.Select(x=>x.ImageId).ToArray());
+        Expect(new Rect(0,0,450,15));
+        Expect(new Rect(0,42,225,100),1);
+        Expect(new Rect(0,42,225,180),1,3);
 
         // Actual two-frame GIF with cropped second frame, transparency,
         // disposal=restore background and unequal frame delays.
