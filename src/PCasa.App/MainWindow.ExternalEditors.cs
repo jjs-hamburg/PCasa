@@ -69,6 +69,7 @@ public partial class MainWindow
             card.Children.Add(caption);
             ExternalEditorToolsList.Children.Add(card);
         }
+        AddAiTool(imageId);
     }
 
     private UIElement CreateExternalEditorIcon(string executable)

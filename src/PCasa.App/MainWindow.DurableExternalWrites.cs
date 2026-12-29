@@ -152,7 +152,7 @@ public partial class MainWindow
         DateTime ResultWriteUtc, PhotoEditStep[] InternalSteps,
         string? StagedPath = null, string? Target = null, string? CandidateHash = null,
         string? ChosenTarget = null, string? ExistingTargetHash = null,
-        bool IndependentWorkspace = false);
+        bool IndependentWorkspace = false, string? AiModel = null, string? AiPrompt = null);
 
     private SchedulerTaskPackage BuildExternalCommitPackage(string key, string payload)
     {
@@ -162,8 +162,12 @@ public partial class MainWindow
         package.AddStep(token =>
         {
             token.ThrowIfCancellationRequested();
-            RequireEarlierImageFileOperations(key,request.Snapshot.OriginalPath,
-                request.ChosenTarget??request.Target??request.Snapshot.OriginalPath);
+            if(request.Snapshot.GeneratedImage)
+                RequireEarlierImageFileOperations(key,request.ChosenTarget??request.Target
+                    ??throw new IOException("Zielname für neues KI-Bild fehlt."));
+            else
+                RequireEarlierImageFileOperations(key,request.Snapshot.OriginalPath,
+                    request.ChosenTarget??request.Target??request.Snapshot.OriginalPath);
             _scheduler.ReportProgress(key, UiLanguage.T("Externe Bearbeitung"), 0, 100,
                 request.Snapshot.OriginalPath);
             if (request.Target is { } published && request.CandidateHash is { } hash &&
@@ -244,7 +248,7 @@ public partial class MainWindow
             // The physical result, its thumbnails and catalog are committed
             // here. Publish without a second scan or a global gallery reload.
             PublishCommittedGalleryImage(_activeBrowseTier,publishedId,null,
-                copySourceId:publishedId!=request.ImageId?request.ImageId:null);
+                copySourceId:!request.Snapshot.GeneratedImage&&publishedId!=request.ImageId?request.ImageId:null);
             return Task.CompletedTask;
         });
         return package;

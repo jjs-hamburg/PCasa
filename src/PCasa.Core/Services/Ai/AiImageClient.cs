@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
@@ -75,14 +76,46 @@ public sealed class AiImageClient(HttpClient http)
         using var request = job.Provider == AiProvider.OpenAI
             ? OpenAiRequest(job, key) : GeminiRequest(job, key);
         progress?.Report(AiPhase.Sending);
-        // No resilience handler or automatic paid-request retry. ResponseHeadersRead
-        // marks the real transition from waiting to receiving the response.
-        progress?.Report(AiPhase.Processing);
+        if (request.Content is { } content)
+            request.Content = new UploadContent(content, () => progress?.Report(AiPhase.Processing));
+        // No automatic paid-request retry. Headers mark the real transition
+        // from waiting for the API to receiving its response.
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        timeout.CancelAfter(TimeSpan.FromMinutes(10));
+        token = timeout.Token;
         using var response = await http.SendAsync(request,
             HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
         progress?.Report(AiPhase.Receiving);
         using var json = await ReadAsync(response, token).ConfigureAwait(false);
         return job.Provider == AiProvider.OpenAI ? ParseOpenAi(json.RootElement) : ParseGemini(json.RootElement);
+    }
+
+    private sealed class UploadContent : HttpContent
+    {
+        private readonly HttpContent _inner;
+        private readonly Action _sent;
+        public UploadContent(HttpContent inner, Action sent)
+        {
+            _inner = inner; _sent = sent;
+            foreach (var header in inner.Headers) Headers.TryAddWithoutValidation(header.Key, header.Value);
+        }
+        protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context)
+            => SerializeToStreamAsync(stream, context, CancellationToken.None);
+        protected override async Task SerializeToStreamAsync(Stream stream, TransportContext? context, CancellationToken cancellationToken)
+        {
+            await _inner.CopyToAsync(stream, context, cancellationToken).ConfigureAwait(false);
+            _sent();
+        }
+        protected override bool TryComputeLength(out long length)
+        {
+            length = _inner.Headers.ContentLength ?? 0;
+            return _inner.Headers.ContentLength is not null;
+        }
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) _inner.Dispose();
+            base.Dispose(disposing);
+        }
     }
 
     private static HttpRequestMessage Create(AiProvider provider, string key, HttpMethod method, string path)

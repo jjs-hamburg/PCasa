@@ -28,6 +28,8 @@ public sealed record ExternalEditSnapshot(
     public string? ConfiguredWorkspaceRoot { get; init; }
     public string? BeforeSnapshotPath { get; init; }
     public string? InputSha256 { get; init; }
+    // New AI output has no source-photo metadata or catalog derivation.
+    public bool GeneratedImage { get; init; }
 }
 
 public static class ExternalEditTransaction
@@ -665,6 +667,13 @@ public static class ExternalEditTransaction
         lock(Gate)
         {
             CheckIdentity(session);
+            return ClaimIndependentResult(session,result,length,modified,key);
+        }
+    }
+
+    internal static ExternalEditSnapshot ClaimIndependentResult(ExternalEditSnapshot session,
+        string result,long length,DateTime modified,string key)
+    {
             var id=key[(key.LastIndexOf(':')+1)..];
             if(!Guid.TryParseExact(id,"N",out _))throw new InvalidDataException("Invalid external write identity.");
             var directory=Path.Combine(Path.GetDirectoryName(DirectoryPath)!,"ExternalEditRecovery","single-job-"+id);
@@ -684,7 +693,6 @@ public static class ExternalEditTransaction
                 TryCleanupFolder(directory);
                 throw;
             }
-        }
     }
 
     internal static void CleanupAcceptedResult(ExternalEditSnapshot session)
@@ -753,7 +761,9 @@ public static class ExternalEditTransaction
                     "Das externe Programm hat kein Ergebnis gespeichert."), source);
             source = Path.GetFullPath(source);
             var sourceModifiedUtc = File.GetLastWriteTimeUtc(source);
-            var originalCreatedUtc = File.GetCreationTimeUtc(session.OriginalPath);
+            var originalCreatedUtc = session.GeneratedImage ? DateTime.UtcNow : File.GetCreationTimeUtc(session.OriginalPath);
+            if(session.GeneratedImage && (decision != ExternalEditDecision.SaveCopy || string.IsNullOrWhiteSpace(chosenTarget)))
+                throw new InvalidOperationException("Neues Bild benötigt einen eigenen Dateinamen.");
             // A layered PSD exported from a JPEG is always a NEW photo. Never
             // replace the JPEG, even if the user clicked ordinary Save.
             if (decision == ExternalEditDecision.Save &&
@@ -771,7 +781,7 @@ public static class ExternalEditTransaction
                     StringComparison.OrdinalIgnoreCase) && !privateResult)
                 throw new InvalidOperationException(
                     "ExternalEdit: Ergebnis liegt nicht im Arbeitsverzeichnis.");
-            if (VideoFormats.IsVideo(session.OriginalPath)
+            if (!session.GeneratedImage && VideoFormats.IsVideo(session.OriginalPath)
                     ? !VideoFormats.IsVideo(source)
                     : !EditableImageFormats.SupportsExternalResult(source) &&
                       !(RawImageSource.IsRawPath(session.OriginalPath) &&
@@ -789,9 +799,9 @@ public static class ExternalEditTransaction
             else if (!VideoFormats.IsVideo(source))
                 EditableImageFormats.ValidateStillImage(source);
 
-            using (SourceFileLocks.Enter(session.OriginalPath, token))
+            using (session.GeneratedImage ? null : SourceFileLocks.Enter(session.OriginalPath, token))
             {
-                if (!VideoFormats.IsVideo(source))
+                if (!session.GeneratedImage && !VideoFormats.IsVideo(source))
                 {
                     // Only an unaccepted private candidate may be repaired.
                     // Keep the accepted candidate unchanged on durable replay.
