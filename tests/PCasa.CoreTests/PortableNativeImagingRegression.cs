@@ -36,6 +36,24 @@ internal static class PortableNativeImagingRegression
             using var flat = color.Flatten(background: new[] { 255.0, 255.0, 255.0 });
             flat.Jpegsave(jpeg, q: 90);
         }
+        // AI uploads must preserve PNG even without transparency; JPEG stays
+        // JPEG. Decode the actual payload to verify dimensions and alpha.
+        var opaquePng=Path.Combine(sandbox,"opaque.png");
+        using(var opaque=Image.NewFromFile(jpeg))opaque.Pngsave(opaquePng);
+        foreach(var (file,mime,alpha) in new[]{(png,"image/png",true),(opaquePng,"image/png",false),(jpeg,"image/jpeg",false)})
+        {
+            var sourceBytes=File.ReadAllBytes(file);
+            var input=PhotoExport.ReadAiInput(file);
+            using var decoded=Image.NewFromBuffer(input.Bytes);
+            if(input.MimeType!=mime||decoded.Width!=width||decoded.Height!=height||decoded.HasAlpha()!=alpha||
+                mime=="image/png"&&!input.Bytes.AsSpan(0,8).SequenceEqual(new byte[]{137,80,78,71,13,10,26,10})||
+                mime=="image/jpeg"&&(input.Bytes[0]!=255||input.Bytes[1]!=216))
+                throw new Exception("AI upload format, dimensions or alpha changed: "+file);
+            if(alpha&&decoded.Getpoint(width/2,height/2)[3]!=192)
+                throw new Exception("AI upload changed the PNG alpha value.");
+            if(!sourceBytes.SequenceEqual(File.ReadAllBytes(file)))
+                throw new Exception("AI upload changed the original file.");
+        }
         File.Copy(Path.Combine(directory, "fixture-0.psd"), psd);
 
         // Native ExifTool write/read, followed by the real portable scanner.

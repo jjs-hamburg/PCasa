@@ -70,12 +70,12 @@ internal static class AiIntegrationTests
                     if(body.Contains("image\":"))throw new Exception("Generation must not send source image.");
                 }
                 else if(request.RequestUri.AbsolutePath!="/v1/images/edits"||
-                    !body.Contains("input.png")||request.Content!.Headers.ContentType?.MediaType!="multipart/form-data")
+                    !body.Contains("input.png")||!body.Contains("Content-Type: image/png",StringComparison.OrdinalIgnoreCase)||request.Content!.Headers.ContentType?.MediaType!="multipart/form-data")
                     throw new Exception("OpenAI edit transport mismatch.");
                 return Reply("""{"data":[{"b64_json":"AQID"}],"usage":{"total_tokens":1}}""");
             }
             if (!request.Headers.Contains("x-goog-api-key") || request.RequestUri.Query.Length != 0 ||
-                !body.Contains("inlineData") || !body.Contains("AQID"))
+                !body.Contains("inlineData") || !body.Contains("image/png") || !body.Contains("AQID"))
                 throw new Exception("Gemini edit transport mismatch.");
             return Reply("""{"candidates":[{"content":{"parts":[{"inlineData":{"mimeType":"image/png","data":"AQID"}}]}}]}""");
         }));

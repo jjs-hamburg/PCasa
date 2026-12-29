@@ -117,10 +117,10 @@ public partial class MainWindow
                         originalHash=WriteHash(original);
                         info.Refresh();
                     }
-                    var bytes=PhotoExport.ReadJpeg(original,0,true,token,95);
+                    var input=PhotoExport.ReadAiInput(original,token);
                     using(SourceFileLocks.Enter(original,token))
                         if(WriteHash(original)!=originalHash)throw new IOException("Ausgangsbild wurde während der Vorbereitung verändert.");
-                    request=request with {Input=new(bytes,"image/jpeg")};
+                    request=request with {Input=input};
                 }
                 snapshot=new ExternalEditSnapshot(workId,original,"",originalHash,
                     selected.Generated?0:info.Length,selected.Generated?DateTime.UtcNow:info.LastWriteTimeUtc,

@@ -15,7 +15,10 @@ Import ergänzt die Bibliothek mit unabhängigen IDs. Export und
 Datensicherung enthalten nur die Bibliothek, keine API-Schlüssel.
 
 Bei Bildbearbeitung wird der vorhandene orientierte Fotoexport
-verwendet; Metadaten werden vor der Übertragung entfernt. Bei
+verwendet; Metadaten werden vor der Übertragung entfernt. JPEG ohne
+Alphakanal wird als JPEG übertragen. PNG bleibt PNG (auch ohne
+Transparenz); andere dekodierte Formate werden als PNG übertragen.
+Der Alphakanal wird nicht auf einen Hintergrund reduziert. Bei
 Generierung wird überhaupt kein Ausgangsbild übertragen. Die
 Originaldatei wird vor einer ausdrücklichen Speicherentscheidung
 nicht verändert. Ein anderes Ausgabeformat wird als neue Datei

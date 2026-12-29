@@ -1,4 +1,5 @@
 using NetVips;
+using PCasa.App.Services.Ai;
 
 namespace PCasa.App.Services;
 
@@ -11,11 +12,34 @@ public static class PhotoExport
     {
         if(maxEdge<0)throw new ArgumentOutOfRangeException(nameof(maxEdge));
         if(quality is <1 or >100)throw new ArgumentOutOfRangeException(nameof(quality));
+        return ReadDisplayPixels(path,maxEdge,token,image=>Encode(image,removeMetadata,token,quality));
+    }
+
+    // Only a JPEG source without alpha uses JPEG. Keep PNG sources PNG,
+    // and use lossless PNG for all other decoded formats (including alpha).
+    // As with the previous AI export, strip private metadata and orient pixels.
+    public static AiImageInput ReadAiInput(string path,CancellationToken token=default)
+        => ReadDisplayPixels(path,0,token,image=>
+        {
+            var extension=Path.GetExtension(path).ToLowerInvariant();
+            if((extension is ".jpg" or ".jpeg" or ".jpe" or ".jfif")&&!image.HasAlpha())
+                return new AiImageInput(Encode(image,true,token,95),"image/jpeg");
+            using var srgb=image.Colourspace(Enums.Interpretation.Srgb);
+            using var pixels=srgb.Cast(Enums.BandFormat.Uchar,shift:true);
+            pixels.SetProgress(new Progress<int>(_=>{}),token);
+            token.ThrowIfCancellationRequested();
+            var bytes=pixels.PngsaveBuffer(keep:Enums.ForeignKeep.None);
+            token.ThrowIfCancellationRequested();
+            return new AiImageInput(bytes,"image/png");
+        });
+
+    private static T ReadDisplayPixels<T>(string path,int maxEdge,CancellationToken token,Func<Image,T> encode)
+    {
         using var lease=SourceFileLocks.Enter(path,token);
         using var rendered=VipsImageSource.Resolve(path,token);
         if(maxEdge==0){var size=VipsImageSource.ReadDimensions(rendered.Path);maxEdge=Math.Max(size.Width,size.Height);}
         using var image=VipsImageSource.LoadDisplayThumbnail(rendered.Path,path,maxEdge,maxEdge,token);
-        return Encode(image,removeMetadata,token,quality);
+        return encode(image);
     }
 
     public static byte[] CropContactPhoto(byte[] source,ContactPhotoCrop crop,CancellationToken token=default)
