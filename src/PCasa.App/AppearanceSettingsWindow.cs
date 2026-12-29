@@ -16,7 +16,7 @@ public sealed record AppearanceDialogValues(
     string Theme, string Background, string? Texture,
     string FolderStatus, bool RestorePosition, bool HideCollapsed,
     bool HideCollapsedInFlat, bool FileNames, bool BoldFileNames, bool Icons, bool Shadows,
-    bool Tooltips, string SequenceScope, int CaptionSize, string ShadowStrength = "Aus", bool WheelNavigates = false, bool PngPattern=false);
+    bool Tooltips, string SequenceScope, int CaptionSize, string ShadowStrength = "Aus", bool WheelNavigates = false, bool PngPattern=false, bool AnimatedGifs=false);
 
 public sealed class AppearanceSettingsWindow : Window
 {
@@ -33,6 +33,7 @@ public sealed class AppearanceSettingsWindow : Window
     public CheckBox FileNamesCheck { get; } = new();
     public CheckBox BoldFileNamesCheck { get; } = new();
     public CheckBox IconsCheck { get; } = new();
+    public CheckBox AnimatedGifsCheck { get; } = new();
     public event Action<AppearanceDialogValues>? PreviewChanged;
     public event Action<AppearanceDialogValues>? ApplyRequested;
     public CheckBox TooltipsCheck { get; } = new();
@@ -201,6 +202,7 @@ public sealed class AppearanceSettingsWindow : Window
             FontSize = 12, Margin = new Thickness(0, 3, 0, 2) });
         options.Children.Add(shadows);
         AddCheck(options, IconsCheck, "GPS-, Tag- und RAW-Symbole", values.Icons);
+        AddCheck(options, AnimatedGifsCheck, "Animierte GIFs in Galerie", values.AnimatedGifs);
         AddCheck(options, TooltipsCheck, "Tooltips", values.Tooltips);
         options.Children.Add(new TextBlock{Text=UiLanguage.T("Mausrad in der Einzelbildansicht"),
             Margin=new Thickness(0,6,0,2)});
@@ -457,6 +459,7 @@ public sealed class AppearanceSettingsWindow : Window
         FileNamesCheck.IsChecked = true;
         BoldFileNamesCheck.IsChecked = false;
         IconsCheck.IsChecked = true;
+        AnimatedGifsCheck.IsChecked = false;
         _choices["shadow:Aus"].IsChecked = true;
         TooltipsCheck.IsChecked = true;
     }
@@ -509,6 +512,6 @@ public sealed class AppearanceSettingsWindow : Window
             Choice("sequence", "CurrentFolder", "Gallery"),
             int.Parse(Choice("caption", "10", "12", "14")),
             Choice("shadow", "Aus", "Dezent", "Normal", "Stark"),
-            Choice("viewerwheel","Zoom","Navigate")=="Navigate",Choice("png","Transparent","Pattern")=="Pattern");
+            Choice("viewerwheel","Zoom","Navigate")=="Navigate",Choice("png","Transparent","Pattern")=="Pattern",AnimatedGifsCheck.IsChecked==true);
     }
 }

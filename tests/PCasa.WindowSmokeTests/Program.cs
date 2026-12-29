@@ -808,6 +808,7 @@ internal static class Program
                     "_startupGalleryPresented", startupFlags)!.GetValue(window) is not true)
                 throw new Exception("First gallery frame was not presented.");
             Alpha58WindowSmoke.Run(window);
+            Alpha266GalleryFlow.Run();
             PersonRegisterFlow.Run(window);
             ManualFaceReviewFlow.Run(window);
             FolderPathDisplayFlow.Run(window);

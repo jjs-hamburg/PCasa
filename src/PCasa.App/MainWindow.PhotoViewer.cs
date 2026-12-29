@@ -264,6 +264,7 @@ public partial class MainWindow
             _browsePageCache?.InvalidateImage(wanted);
         }
         ResetEditComparison();
+        StopViewerGif();
         _viewerDecodeCancellation?.Cancel();
         _viewerDecodeCancellation?.Dispose();
         _viewerDecodeCancellation = new CancellationTokenSource();
@@ -362,6 +363,7 @@ public partial class MainWindow
             SetViewerBitmap(decoded);
             SetViewerQualityMessage(null);
             if (_cropToolsReady) UpdateEditControls();
+            if(_viewerImageInfo is { } cachedInfo)_=StartViewerGifAsync(cachedInfo,size,version,token);
             return;
         }
 
@@ -429,6 +431,7 @@ public partial class MainWindow
 
     private void SetViewerBitmap(BitmapSource? bitmap)
     {
+        StopViewerGif();
         // The catalog may contain the physical, unrotated dimensions of a
         // JPEG with EXIF Orientation 5-8. An oriented decoder bitmap then has
         // the opposite aspect ratio. Correct the VIEW geometry before assigning
@@ -571,6 +574,7 @@ public partial class MainWindow
                     SetViewerBitmap(bitmap);
                 SetViewerQualityMessage(null);
                 if (_cropToolsReady) UpdateEditControls();
+                _=StartViewerGifAsync(info,requiredSize,version,token);
                 _=PrefetchAdjacentViewerAsync(requiredSize,version,token);
             }
         }
@@ -1792,6 +1796,7 @@ public partial class MainWindow
         var fallbackOffset = _viewerOpeningScrollOffset;
         var navigationVersion = _explicitGalleryNavigationVersion;
         _viewerOpen = false;
+        StopViewerGif();
         ClearViewerPersonFocus();
         _viewerFaceReviewBounds=null;
         if(_manualFaceReviewImages is not null)_=RefreshManualFaceReviewAsync();

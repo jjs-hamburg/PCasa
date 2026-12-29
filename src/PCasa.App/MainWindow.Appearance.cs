@@ -29,6 +29,7 @@ public partial class MainWindow
         public string Language { get; set; } = "de";
         public string Background { get; set; } = "Auto";
         public bool PngPattern { get; set; }
+        public bool AnimatedGifs { get; set; }
         // Only the JPG filename, never an absolute path. The folder is beside
         // PCasa.App.exe so the user's textures remain portable.
         public string? TextureFileName { get; set; }
@@ -635,7 +636,7 @@ public partial class MainWindow
             _appearance.ThumbnailFilenameFontSize is 10 or 12 or 14
                 ? _appearance.ThumbnailFilenameFontSize : 10,
             _appearance.ShowThumbnailShadows == true ? _appearance.ThumbnailShadowStrength : "Aus",
-            _viewerSettings.WheelNavigates,_appearance.PngPattern);
+            _viewerSettings.WheelNavigates,_appearance.PngPattern,_appearance.AnimatedGifs);
         var dialog = new AppearanceSettingsWindow(current)
         {
             Owner = this
@@ -652,7 +653,7 @@ public partial class MainWindow
             bool galleryOptionsChanged=geometryChanged||candidate.FolderStatus!=_appearance.FolderStatusMode||
                 candidate.BoldFileNames!=_appearance.BoldThumbnailFileNames||
                 candidate.Icons!=_appearance.ShowThumbnailIcons||candidate.Shadows!=(_appearance.ShowThumbnailShadows==true)||
-                candidate.ShadowStrength!=_appearance.ThumbnailShadowStrength||candidate.PngPattern!=_appearance.PngPattern;
+                candidate.ShadowStrength!=_appearance.ThumbnailShadowStrength||candidate.PngPattern!=_appearance.PngPattern||candidate.AnimatedGifs!=_appearance.AnimatedGifs;
             bool layoutChanged=themeChanged||geometryChanged;
             bool tooltipsChanged=candidate.Tooltips!=_appearance.TooltipsEnabled;
             var visibilityChanged = candidate.HideCollapsed != _appearance.HideCollapsedFolders;
@@ -664,6 +665,7 @@ public partial class MainWindow
                 _restoringGalleryLayoutAnchor = true;
             }
             _appearance.PngPattern=candidate.PngPattern;
+            _appearance.AnimatedGifs=candidate.AnimatedGifs;
             _appearance.Theme = candidate.Theme;
             _appearance.Background = candidate.Background;
             _appearance.TextureFileName = candidate.Texture;
@@ -762,6 +764,7 @@ public partial class MainWindow
         UpdateAllFoldersButtonState();
         BrowseSurface.SetThumbnailAnnotations(_appearance.ShowThumbnailFileNames, _appearance.ShowThumbnailIcons);
         BrowseSurface.SetPngPattern(_appearance.PngPattern);
+        BrowseSurface.SetAnimatedGifs(_appearance.AnimatedGifs);
         UpdateViewerPngBackground();
         // The GPS filmstrip uses the same global thumbnail-icon preference.
         foreach (var item in _gpsFilmstripEntries)

@@ -382,7 +382,7 @@ public partial class MainWindow
             _viewerCurrentIndex >= 0 && _viewerCurrentIndex < activeSequence.Count &&
             activeSequence.At(_viewerCurrentIndex).ImageId == pendingImage.Id)
             currentFile = EffectiveViewerEditPath(pendingImage.Id, currentFile);
-        var editable = currentFile is not null && EditableImageFormats.Supports(currentFile);
+        var editable = currentFile is not null && EditableImageFormats.Supports(currentFile) && !ViewerGifAnimated;
         var noExternalEdit = _externalEditReview is null && !HasInteractiveExternalBatch;
         // The user must not have to decode low-contrast disabled icons.
         // Internal tools follow the same visibility rule as configured

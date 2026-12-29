@@ -232,6 +232,8 @@ public sealed partial class BrowseGallerySurface : FrameworkElement
         Focusable = true;
         SnapsToDevicePixels = true;
         RenderOptions.SetBitmapScalingMode(this, BitmapScalingMode.LowQuality);
+        IsVisibleChanged+=(_,_)=>{if(!IsVisible)ClearVisibleGifs();else base.InvalidateVisual();};
+        Unloaded+=(_,_)=>ClearVisibleGifs();
     }
 
     public event EventHandler<BrowseImageClickedEventArgs>? ImageClicked;
@@ -575,6 +577,7 @@ public sealed partial class BrowseGallerySurface : FrameworkElement
         }
 
         QueueViewportPages();
+        SyncVisibleGifs();
         base.InvalidateVisual();
     }
 
@@ -989,6 +992,7 @@ public sealed partial class BrowseGallerySurface : FrameworkElement
         base.OnRender(drawingContext);
         var renderWatch=System.Diagnostics.Stopwatch.StartNew();
         EnsureLayout();
+        SyncVisibleGifs();
         drawingContext.DrawRectangle(_galleryBackground, null,
             new Rect(0, Math.Max(0, _viewportTop), Math.Max(1, ActualWidth),
                 Math.Max(1, _viewportHeight)));
@@ -1356,7 +1360,7 @@ public sealed partial class BrowseGallerySurface : FrameworkElement
             }
             var pixels = new System.Windows.Media.Imaging.BitmapSource?[count];
             for (int i = 0; i < count; i++)
-                if (_pageCache is not null) _pageCache.TryGet(firstIndex + i, out pixels[i]);
+                pixels[i]=GalleryPixels(firstIndex+i);
             var drawing = new DrawingGroup();
             using (var rowContext = drawing.Open())
                 DrawImageRow(rowContext, section, row, pixels, pixelsPerDip);
@@ -1470,7 +1474,7 @@ public sealed partial class BrowseGallerySurface : FrameworkElement
         if (_pageCache is null) return false;
         for (int i = 0; i < row.Pixels.Length; i++)
         {
-            _pageCache.TryGet(first + i, out var current);
+            var current=GalleryPixels(first+i);
             if (!ReferenceEquals(current, row.Pixels[i])) return false;
         }
         return true;

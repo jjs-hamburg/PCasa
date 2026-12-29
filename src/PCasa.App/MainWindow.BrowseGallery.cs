@@ -157,6 +157,8 @@ public partial class MainWindow
             _browseCacheRepository,
             _browseProfileRepository);
         _browsePageCache = new BrowseThumbnailPageCache(locations: _browseCacheRepository);
+        BrowseSurface.GifPath=entry=>_dragPublishedFolders.TryGetValue(entry.PhotoFolderId,out var folder)
+            && !IsPathKnownOffline(folder)?Path.Combine(folder,entry.FileName):null;
         BrowseSurface.ImageClicked += BrowseSurface_ImageClicked;
         BrowseSurface.DuplicateKeepClicked = ToggleDuplicateKeep;
         BrowseSurface.DuplicateDeleteAllClicked = ToggleDuplicateDeleteAll;
