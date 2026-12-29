@@ -158,6 +158,11 @@ public static class AiFileName
         return Clean(stem) + "_" + Clean(model) + "_" + Clean(promptTitle ?? "FreierPrompt") + "." + extension;
     }
 
+    // Provenance is supplied by the completed journal, not guessed from a
+    // filename. A manually chosen name that does not contain this suffix stays intact.
+    public static bool HasSuggestedSuffix(string path,string model,string? promptTitle)
+        => Path.GetFileNameWithoutExtension(path).EndsWith("_"+Clean(model)+"_"+Clean(promptTitle??"FreierPrompt"),StringComparison.OrdinalIgnoreCase);
+
     private static string Clean(string value)
     {
         var chars = value.Where(c => !char.IsControl(c) && !"<>:\"/\\|?*".Contains(c)).ToArray();

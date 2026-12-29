@@ -857,8 +857,9 @@ public partial class MainWindow
         if (review is null || _discardingExternalSession) return false;
         if (decision == ExternalEditDecision.Cancel)
         {
-            if(review.Ai is not null&&!review.SaveAccepted&&!review.Busy)
+            if(review.Ai is not null)
             {
+                if(review.SaveAccepted||review.Busy)return false;
                 ClearExternalReviewPresentation(review);
                 RestoreViewerAfterExternalDiscard(review.ImageId);
                 if(returnToGalleryAfterCancel)ClosePhotoViewer();

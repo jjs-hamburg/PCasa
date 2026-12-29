@@ -82,7 +82,6 @@ internal static class AiUsageLedger
         {
             var current=Read().Where(r=>Current(r,provider)).ToArray();
             var spent=current.Sum(r=>Reserved(r)??0);
-            // Published output-only estimates do not include input charges.
             uncertain=current.Any(Uncertain)||estimate is null;
             if(limit is decimal cap&&(spent>=cap||spent+(estimate??0)>cap))
                 return $"PCasa-Monatslimit {cap:F2} USD: erfasster Verbrauch/Schätzung {spent:F4} USD, aktuelle Bild-Ausgabe {(estimate is decimal cost?cost.ToString("F4")+" USD":"unbekannt")}.";

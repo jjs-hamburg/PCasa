@@ -531,7 +531,7 @@ public partial class MainWindow
 
     private bool TryBeginEditOriginalHold(MouseButtonEventArgs e)
     {
-        if (e.ClickCount != 1 || _editCompareMode != EditCompareMode.Single ||
+        if (_externalEditReview?.Snapshot.GeneratedImage==true || e.ClickCount != 1 || _editCompareMode != EditCompareMode.Single ||
             _comparisonActive ||
             _cropActive || _straightenActive || _viewerImageInfo is not { } info ||
             (_externalBatchReview is not null && !CanEditPendingPanorama(info.Id)) ||

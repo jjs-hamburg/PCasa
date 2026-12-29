@@ -71,7 +71,16 @@ internal static class AiIntegrationTests
         using(var usage=System.Text.Json.JsonDocument.Parse("""{"input_tokens_details":{"image_tokens":100,"text_tokens":20},"output_tokens":1000}"""))
             if(AiPricing.FromUsage(AiProvider.OpenAI,"gpt-image-2.6-flare",usage.RootElement)!=.0309m)
                 throw new Exception("Usage estimate rate regression.");
+        if(AiPricing.OpenAiOutput("gpt-image-2.6-flare","1024x1024","low")!=.02472m ||
+           AiPricing.OpenAiOutput("gpt-image-2.5-sunburst-2026-09-08","1024x1024","low")!=.00588m ||
+           AiPricing.OpenAiOutput("unverified","1024x1024","low") is not null ||
+           AiPricing.OpenAiOutput("gpt-image-2.6-flare","auto","low") is not null)
+            throw new Exception("OpenAI published calculator or unknown-rate regression.");
+        var modelCatalog=AiModelCatalog.Present(AiProvider.Gemini,[new("one","Nano Banana 2.0"),new("two","Nano Banana 2.0"),new("one","Nano Banana 2.0")]);
+        if(modelCatalog.Count!=2||modelCatalog.Select(m=>m.Name).Distinct().Count()!=2)
+            throw new Exception("Model identity deduplication/disambiguation failed.");
         var generated = AiFileName.Suggest(null, "NanoBanana", "Aquarell", "png", new DateTime(2026, 12, 29));
+        if (!AiFileName.HasSuggestedSuffix(generated,"NanoBanana","Aquarell") || AiFileName.HasSuggestedSuffix("manueller-Name.png","NanoBanana","Aquarell"))throw new Exception("AI filename provenance failed.");
         if (generated != "20261229_NanoBanana_Aquarell.png") throw new Exception("AI naming failed.");
         var count = 0;
         using var http = new HttpClient(new Transport(async request =>
@@ -118,6 +127,18 @@ internal static class AiIntegrationTests
         }
         catch (HttpRequestException) { }
         if (attempts != 1) throw new Exception("Paid API call retried.");
+        using var rejectedHttp=new HttpClient(new Transport(_=>Task.FromResult(Reply(
+            """{"error":{"message":"Incorrect API key: test-key; try again","code":"invalid_api_key"}}""",HttpStatusCode.Unauthorized))));
+        try
+        {
+            await new AiImageClient(rejectedHttp).ExecuteAsync(new(AiProvider.OpenAI,"gpt-image-2.6-flare","new",null),"test-key",null,default);
+            throw new Exception("Expected provider error.");
+        }
+        catch(HttpRequestException ex)
+        {
+            if(ex.StatusCode!=HttpStatusCode.Unauthorized||!ex.Message.Contains("Incorrect API key")||!ex.Message.Contains("invalid_api_key")||ex.Message.Contains("test-key"))
+                throw new Exception("Provider error detail/redaction failed: "+ex.Message);
+        }
         Console.WriteLine("AI prompt library, naming, transport and no-retry regressions passed.");
     }
 }

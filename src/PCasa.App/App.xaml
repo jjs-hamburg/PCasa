@@ -19,7 +19,7 @@
             <Setter Property="ChromeShadow"><Setter.Value><DropShadowEffect Color="#000000" BlurRadius="4" ShadowDepth="2" Opacity="0.45" Direction="270"/></Setter.Value></Setter>
             <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="{x:Type controls:PcasaCapsuleButton}">
                 <Grid>
-                    <Border Background="#07334F" CornerRadius="{TemplateBinding Radius}" Effect="{TemplateBinding ChromeShadow}"/>
+                    <Border x:Name="CapsuleDepth" Background="#07334F" CornerRadius="{TemplateBinding Radius}" Effect="{TemplateBinding ChromeShadow}"/>
                     <Border x:Name="Chrome" Margin="{TemplateBinding Depth}" Background="{TemplateBinding Background}" CornerRadius="{TemplateBinding Radius}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1"/>
                     <ContentPresenter x:Name="Caption" Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="True"/>
                 </Grid>

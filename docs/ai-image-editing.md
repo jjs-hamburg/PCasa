@@ -7,7 +7,7 @@ verschlüsselt; die Schlüsseldatei gehört nicht zur Datensicherung.
 
 In der Einzelbildansicht öffnet das KI-Werkzeug den kompakten Dialog.
 Die Bildmodelle werden über den jeweiligen Anbieter ermittelt. Es gibt
-einen Prompt-Editor für Bibliotheks- und freie Prompts. Themen lassen
+einen Prompt-Editor für Bibliotheks- und freie Prompts. Modelle stehen in zwei kompakten Spalten; die Info-Schaltfläche nennt die genaue Modell-ID und geprüfte Preis-/Funktionsinformationen. Prompt-Schaltflächen verwenden einen zentralen, parametrisierbaren Kapselstil. Themen lassen
 sich aufklappen, Prompts auswählen und direkt ausführen. Rechtsklick
 bietet Verwaltungsfunktionen; Ziehen sortiert Themen bzw. verschiebt
 Prompts. Umschalt+Ziehen verschachtelt ein Thema.
@@ -25,7 +25,7 @@ nicht verändert. Ein anderes Ausgabeformat wird als neue Datei
 gespeichert; RAW-Originale bleiben geschützt. Bei Generierung wird
 der physische Ordner des ausgewählten Bildes als Ziel verwendet,
 jedoch keine Originalmetadaten oder Personenbezüge übertragen.
-Der Dateinamensvorschlag enthält Modell und Prompt-Überschrift.
+Die Ausgabe erscheint in der normalen Einzelbildansicht; bei Bearbeitung steht der vorhandene Vorher/Nachher-Vergleich zur Verfügung. Beim neu erzeugten Bild entfällt der Vergleich. Die Prompt-Schaltfläche erlaubt das Speichern des ausgeführten Prompts, als Kopie oder unverändert/verwerfen. Der Dateinamensvorschlag enthält das tatsächlich verwendete Modell und die Prompt-Überschrift.
 Bei Namenskollisionen muss der neue Vorschlag bestätigt werden.
 
 KI-Aufrufe werden über den bestehenden Scheduler ausgeführt.
@@ -44,7 +44,7 @@ Standardtarife (Stand 29.12.2026). Bild-Ausgabe allein ist nicht
 der Gesamtpreis. Die Verbrauchsanzeige berücksichtigt die
 vom Anbieter gelieferten Nutzungsdaten, soweit bepreisbar.
 Ein optionales lokales Monatslimit prüft vor jeder Übergabe
-die konfigurierte Kostenreserve und bisherige Reservierungen.
+die automatisch geschätzten Ausgabekosten und den bisher erfassten Verbrauch. Bei nicht vollständig bekannten Kosten ist eine ausdrückliche Bestätigung nötig; keine manuell eingestellte Kostenreserve.
 Es ist kein hartes anbieterseitiges Kostenlimit. Andere
 API-Verwendungen, Steuern, Preisänderungen oder zusätzliche
 Anbieterkosten kann PCasa nicht kontrollieren. Unklare

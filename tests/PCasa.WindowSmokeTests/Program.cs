@@ -2446,7 +2446,8 @@ internal static class Program
             {
                 (new Button { Content="Probe",Style=(Style)app.FindResource("PcasaStatusButtonStyle") },"ButtonBorder"),
                 (new ToggleButton { Content="Probe",Style=(Style)app.FindResource(typeof(ToggleButton)) },"ToggleBorder"),
-                (new RepeatButton { Content="Probe",Style=(Style)app.FindResource("PcasaGalleryArrowStyle") },"ArrowBorder")
+                (new RepeatButton { Content="Probe",Style=(Style)app.FindResource("PcasaGalleryArrowStyle") },"ArrowBorder"),
+                (new PCasa.App.Controls.PcasaCapsuleButton { Content="Probe",Style=(Style)app.FindResource("PcasaCapsuleButtonStyle"),IsSelected=true },"CapsuleDepth")
             })
             {
                 probe.ApplyTemplate();

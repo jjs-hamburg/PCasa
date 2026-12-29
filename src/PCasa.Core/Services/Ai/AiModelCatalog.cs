@@ -20,7 +20,14 @@ public static class AiModelCatalog
             if(family is "gpt-image-2.6-flare" or "gpt-image-2.5-flare")return "Schnelle Bildgenerierung und interaktive Bearbeitung.";
             if(family=="gpt-image-2")return "Bildgenerierung und Bearbeitung mit flexibler Bildgröße und hoher Eingabetreue; ältere Modellgeneration.";
         }
-        else if(family=="gemini-2.5-flash-image")return "Schnelle kreative Bildbearbeitung und Generierung mit geringer Latenz.";
+        else
+        {
+            if(family=="gemini-2.5-flash-image")return "Schnelle kreative Bildbearbeitung und Generierung mit geringer Latenz.";
+            if(family=="gemini-3.1-flash-image")return "Allround-Modell für Bildgenerierung und Bearbeitung mit ausgewogenem Verhältnis von Qualität, Kosten und Latenz.";
+            if(family=="gemini-3-pro-image")return "Professionelle Bildproduktion und komplexe Anweisungen.";
+            if(family=="gemini-nano-banana-3")return "Bildgenerierung und Bearbeitung, Ausgabe bis 8K.";
+            if(family=="gemini-nano-banana-2.1")return "Bildgenerierung und Bearbeitung, Ausgabe bis 4K.";
+        }
         return "Keine geprüfte Kurzbeschreibung für diese Modell-ID verfügbar. Siehe Herstellerdokumentation.";
     }
     public static string Documentation(AiProvider provider)=>provider==AiProvider.OpenAI?

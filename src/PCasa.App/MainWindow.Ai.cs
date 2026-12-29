@@ -267,7 +267,7 @@ public partial class MainWindow
             if(value.Length==0||value!=Path.GetFileName(value)||value.IndexOfAny(Path.GetInvalidFileNameChars())>=0||!Path.GetExtension(value).Equals(extension,StringComparison.OrdinalIgnoreCase))
             {PcasaDialog.Show(dialog,"Bitte einen gültigen Dateinamen mit "+extension+" wählen.",dialog.Title,MessageBoxButton.OK,MessageBoxImage.Warning);return;}
             var path=Path.Combine(Path.GetDirectoryName(original)!,value);
-            if(File.Exists(path)||Directory.Exists(path)){name.Text=Path.GetFileName(ExternalCopyNames.NextAvailable(path));return;}
+            if(File.Exists(path)||Directory.Exists(path)){name.Text=Path.GetFileName(ExternalCopyNames.NextAvailable(path));PcasaDialog.Show(dialog,"Dieser Name existiert bereits. Bitte den neuen Vorschlag prüfen.",dialog.Title,MessageBoxButton.OK,MessageBoxImage.Warning);return;}
             target=path;dialog.DialogResult=true;
         };
         return dialog.ShowDialog()==true?target:null;
@@ -285,6 +285,7 @@ public partial class MainWindow
             if(receipt is null)continue;
             var recipe=JsonSerializer.Deserialize<ExternalCommitRecipe>(receipt);
             if(recipe?.AiModel is null||recipe.Target is not string target||!string.Equals(target,current,StringComparison.OrdinalIgnoreCase)||recipe.Decision!=ExternalEditDecision.SaveCopy)continue;
+            if(!AiFileName.HasSuggestedSuffix(target,entry.Model,entry.PromptTitle))return current;
             if(recipe.Snapshot.GeneratedImage)return entry.Accepted.LocalDateTime.ToString("yyyyMMdd",System.Globalization.CultureInfo.InvariantCulture)+Path.GetExtension(original);
             current=recipe.Snapshot.OriginalPath;
         }
