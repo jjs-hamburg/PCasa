@@ -222,6 +222,22 @@ internal static class CropFlow
                 if(!sourceBytes.SequenceEqual(File.ReadAllBytes(faceSource))||actual.Length!=1||
                     !XmpFaceRegions.Same(actual[0],new("Partial",0,.2,.4,.4)))
                     throw new Exception("Native crop did not preserve the source and verify the clipped XMP region.");
+                var undefinedSource=Path.Combine(root,"undefined-exif-orientation.jpg");
+                File.Copy(faceSource,undefinedSource);
+                RunExif(exif,"-overwrite_original","-IFD0:Orientation#=0",undefinedSource);
+                var undefinedExif=faceReader.Read(undefinedSource);
+                if(System.Text.Json.Nodes.JsonNode.Parse(undefinedExif.Json)?["IFD0:Orientation"]?.ToString()!="0")
+                    throw new Exception("Invalid orientation fixture not created.");
+                var undefinedBytes=File.ReadAllBytes(undefinedSource);
+                var undefinedCopy=JpegCropWriter.GetAvailableCopyPath(undefinedSource);
+                Task.Run(()=>JpegCropWriter.SaveAsCopy(undefinedSource,undefinedCopy,
+                    [new PhotoEditStep("crop",.2,.1,.5,.5)],CancellationToken.None)).GetAwaiter().GetResult();
+                var repairedOrientation=faceReader.Read(undefinedCopy);
+                var repairedRegions=XmpFaceRegions.Read(repairedOrientation.Json);
+                if(!undefinedBytes.SequenceEqual(File.ReadAllBytes(undefinedSource))||
+                    System.Text.Json.Nodes.JsonNode.Parse(repairedOrientation.Json)?["IFD0:Orientation"]?.ToString()!="1"||
+                    repairedRegions.Length!=1||!XmpFaceRegions.Same(repairedRegions[0],new("Partial",0,.2,.4,.4)))
+                    throw new Exception("Undefined EXIF orientation prevented correct crop or changed the source.");
                 var staleSource=Path.Combine(root,"stale-face-geometry.jpg");
                 File.Copy(faceSource,staleSource);
                 var stale=XmpFaceRegions.Structure(faceReader.Read(staleSource).Json)!.AsObject();

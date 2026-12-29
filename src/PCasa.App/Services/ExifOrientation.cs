@@ -66,8 +66,8 @@ public static class ExifOrientation
             return orientation is >= 1 and <= 8 ? orientation : 1;
         }
         catch (Exception exception) when (exception is NotSupportedException or
-            FileFormatException or IOException or ArgumentException or
-            System.Runtime.InteropServices.COMException)
+            FileFormatException or IOException or ArgumentException or FormatException or
+            InvalidCastException or OverflowException or System.Runtime.InteropServices.COMException)
         {
             // Metadata is optional: preserve the normal image even when an
             // unusual or corrupt metadata block cannot be decoded by WIC.

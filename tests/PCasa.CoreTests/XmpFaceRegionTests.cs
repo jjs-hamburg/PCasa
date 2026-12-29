@@ -65,6 +65,16 @@ internal static class XmpFaceRegionTests
             throw new Exception("Unverified stale region became an active face.");
         if(XmpFaceRegions.PrepareTransform(stale.ToJsonString(),crop,400,400).Regions is not null)
             throw new Exception("Stale positions were guessed without a verified observation.");
+        // Undefined EXIF flags have no pixel transform, exactly as the
+        // viewer decodes them. Valid stored regions still map correctly.
+        foreach(JsonNode? undefined in new JsonNode?[]{null,JsonValue.Create(0),JsonValue.Create(9),JsonValue.Create(-1),JsonValue.Create("invalid")})
+        {
+            var invalid=source.DeepClone().AsObject();
+            invalid["IFD0:Orientation"]=undefined;
+            var corrected=XmpFaceRegions.PrepareTransform(invalid.ToJsonString(),crop,400,400);
+            if(corrected.History is not null||!XmpFaceRegions.Equivalent(transformed,corrected.Regions))
+                throw new Exception("Undefined orientation changed the actual decoded coordinate space.");
+        }
         var rotate=new ImageGeometry(1000,800);rotate.RotateQuarter(1);
         if(!XmpFaceRegions.Same(rotate.Map(inside)!,XmpFaceRegions.Orient(inside,6)))
             throw new Exception("Renderer quarter-turn geometry disagrees with EXIF orientation.");

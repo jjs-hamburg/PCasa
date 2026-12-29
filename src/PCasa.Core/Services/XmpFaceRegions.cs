@@ -59,8 +59,11 @@ public static class XmpFaceRegions
     {
         if(obj["IFD0:Orientation"] is null)return 1;
         double n=Number(obj["IFD0:Orientation"]);
-        if(n>=1&&n<=8&&n==Math.Truncate(n))return (int)n;
-        throw new InvalidDataException("Invalid EXIF orientation.");
+        // The pixel decoder (ExifOrientation.Read/Apply) and native
+        // orientation writer already treat absent/undefined EXIF values
+        // as no transform. Use the same stored coordinate space; a bad
+        // flag must not prevent a verified pixel edit from being saved.
+        return n>=1&&n<=8&&n==Math.Truncate(n)?(int)n:1;
     }
 
     private static (int Width,int Height) Dimensions(JsonObject obj)
