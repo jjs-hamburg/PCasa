@@ -36,6 +36,7 @@ try
     PhotoShareSettingsTests.Run(directory);
     await DatabaseBackupSettingsTests.Run(directory);
     await AiIntegrationTests.Run(directory);
+    await ImageSaveFailureTests.Run(directory);
     if (!BrowseThumbnailProfile.Default.Tiers.SequenceEqual(new[] { 384 }) ||
         !BrowseThumbnailProfile.LargestOnly(new[] { 96, 192, 384 }).Tiers.SequenceEqual(new[] { 384 }))
         throw new Exception("Largest-thumbnail profile regression.");

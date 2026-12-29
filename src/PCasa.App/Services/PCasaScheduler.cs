@@ -400,6 +400,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
         _sessionAcceptanceDatabase = database;
         _durableJournal.NormalizeLegacyJobPriorities();
         _durableJournal.ReleaseStartupPauses();
+        _durableJournal.RetireLegacyFailedImageSaves();
         // Capture identities before the first UI interaction. Recovery may
         // run after the initial asynchronous gallery frame; jobs accepted
         // meanwhile already have a live scheduler owner, not a restart recipe.
@@ -901,9 +902,8 @@ public sealed class PCasaScheduler : IAsyncDisposable
                 }
                 catch (Exception ex)
                 {
-                    // An unreadable recipe is not a completed operation.
-                    journal.Defer(record.Key, record.CompletedSteps, ex.Message, manualOnly: true);
-                    unresolved.Add(record);
+                    SettleDurableFailure(record,record.CompletedSteps,ex,manualOnly:true);
+                    if(!IsSessionImageSave(record.Type))unresolved.Add(record);
                 }
             }
         }
@@ -1200,8 +1200,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
             }
             catch (Exception ex)
             {
-                journal.Defer(key, record.CompletedSteps, ex.Message, manualOnly: true);
-                PCasaDiagnostics.Write("Scheduler.RetryRecipe:" + key, ex);
+                SettleDurableFailure(record,record.CompletedSteps,ex,manualOnly:true);
                 continue;
             }
             var activated = probe.Reconnected.Contains(key)
@@ -1469,7 +1468,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
             {
                 // The executor records execution failures and their cursor.
                 // This boundary owns only recipe construction errors.
-                journal.Defer(record.Key, record.CompletedSteps, ex.Message, manualOnly: true);
+                SettleDurableFailure(record,record.CompletedSteps,ex,manualOnly:true);
                 NotifyTaskViewChanged();
                 throw;
             }
@@ -1569,7 +1568,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
             journal.Defer(record.Key, package.CompletedSteps, ex.Message);
             throw;
         }
-        catch (Exception ex) when (record.Type!="image-edit-v1"&&SourceAvailabilityGate.IsTemporaryFileLock(ex))
+        catch (Exception ex) when (!IsSessionImageSave(record.Type)&&SourceAvailabilityGate.IsTemporaryFileLock(ex))
         {
             // Preserve the same identity and cursor. The existing timer
             // reactivates the task; the executor is free for other work.
@@ -1579,25 +1578,8 @@ public sealed class PCasaScheduler : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            // An image edit is a session-bound original write, NOT a background
-            // replay recipe. On a sharing violation (or any failed edit), a
-            // fresh user Save must be possible after the error. Keep the
-            // failure and cursor for diagnostics, but never leave a deferred
-            // image-edit task that blocks the same image indefinitely.
-            if (record.Type == "image-edit-v1")
-            {
-                PCasaDiagnostics.Write("Scheduler.ImageEditFailed:" + record.Key, ex);
-                journal.SetState(record.Key, "failed", package.CompletedSteps, ex.Message);
-            }
-            else
-            {
-                PCasaDiagnostics.Write("Scheduler.PackageDeferred:" + record.Key, ex);
-                // Explicit retry exceptions and recognized transport errors
-                // have a retry policy. Other failures retain the exact durable
-                // intent but require a deliberate retry or discard.
-                journal.Defer(record.Key, package.CompletedSteps, ex.Message,
-                    manualOnly: !SourceAvailabilityGate.IsTransientNetworkError(ex));
-            }
+            SettleDurableFailure(record,package.CompletedSteps,ex,
+                manualOnly:!SourceAvailabilityGate.IsTransientNetworkError(ex));
             throw;
         }
         finally
@@ -1611,6 +1593,28 @@ public sealed class PCasaScheduler : IAsyncDisposable
             // journal commits completion/defer only in this continuation.
             // Notify after that commit so the task view never stays stale.
             NotifyTaskViewChanged();
+        }
+    }
+
+    private static bool IsSessionImageSave(string type)=>type is "image-edit-v1" or "image-edit-v2";
+
+    private void SettleDurableFailure(DurablePackageRecord record,int completed,Exception error,bool manualOnly)
+    {
+        var journal=_durableJournal!;
+        // A failed manual pixel save ends in the journal before the UI
+        // receives the exception. Both generations use the same policy.
+        // Explicit dependency waits and post-publication recovery arrive
+        // through DurablePackageRetryException, not this terminal boundary.
+        if(IsSessionImageSave(record.Type))
+        {
+            journal.SetState(record.Key,"failed",completed,error.Message);
+            PCasaDiagnostics.Write("Scheduler.ImageEditFailed:"+record.Key,error);
+            CompleteTaskPromotion(record.Key);
+        }
+        else
+        {
+            PCasaDiagnostics.Write("Scheduler.PackageDeferred:"+record.Key,error);
+            journal.Defer(record.Key,completed,error.Message,manualOnly:manualOnly);
         }
     }
 

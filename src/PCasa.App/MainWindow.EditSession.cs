@@ -845,8 +845,18 @@ public partial class MainWindow
                 }, token, request.ExistingCopyHash);
             if (request.CopyPath is null)
             {
-                if(request.FaceGeometry is { } geometry)FaceGeometryCatalog.Apply(_database,geometry);
-                ReindexDurableImage(request.ImageId, request.FolderId, request.Path, token);
+                // Publication already succeeded (or its hash was verified
+                // on replay). Do not report a failed pixel save and allow a
+                // second relative edit if only catalog reconciliation failed.
+                try
+                {
+                    if(request.FaceGeometry is { } geometry)FaceGeometryCatalog.Apply(_database,geometry);
+                    ReindexDurableImage(request.ImageId, request.FolderId, request.Path, token);
+                }
+                catch(Exception ex) when(ex is not OperationCanceledException)
+                {
+                    throw new DurablePackageRetryException("Bild gespeichert; Katalogisierung ausstehend: "+request.Path,ex);
+                }
             }
             _scheduler.ReportProgress(key, request.CopyPath is null
                     ? UiLanguage.T("Bildbearbeitung speichern")
@@ -862,30 +872,37 @@ public partial class MainWindow
             package.AddStep(token =>
             {
                 token.ThrowIfCancellationRequested();
-                var root = _folderRepository.GetAll().FirstOrDefault(folder =>
-                    folder.Id == request.FolderId)
-                    ?? throw new InvalidOperationException(
-                        "Der Überwachungsordner der Bildkopie fehlt.");
-                var result = _folderScanner.ScanFile(root, copy,
-                    cancellationToken: token, publishCatalogChange: false,
-                    forceExifRefresh: true, forceContentRefresh: true, imageEditPublication: true);
-                // ScanResult reports the number of files inspected, not
-                // an Added property. Zero means the saved copy was not
-                // available/eligible for catalog import.
-                if (result.Failed > 0 || result.ImageFilesSeen == 0)
-                    throw new IOException(
-                        "Die gespeicherte Bildkopie konnte nicht katalogisiert werden.");
-                // ScanFile already commits every configured tier. Verify
-                // the new catalog identity without decoding the image twice.
-                using (var db = _database.OpenConnection())
-                using (var command = db.CreateCommand())
+                try
                 {
-                    command.CommandText =
-                        "SELECT id FROM images WHERE local_path=$path COLLATE NOCASE LIMIT 1;";
-                    command.Parameters.AddWithValue("$path", copy);
-                    if (command.ExecuteScalar() is null)
+                    var root = _folderRepository.GetAll().FirstOrDefault(folder =>
+                        folder.Id == request.FolderId)
+                        ?? throw new InvalidOperationException(
+                            "Der Überwachungsordner der Bildkopie fehlt.");
+                    var result = _folderScanner.ScanFile(root, copy,
+                        cancellationToken: token, publishCatalogChange: false,
+                        forceExifRefresh: true, forceContentRefresh: true, imageEditPublication: true);
+                    // ScanResult reports the number of files inspected, not
+                    // an Added property. Zero means the saved copy was not
+                    // available/eligible for catalog import.
+                    if (result.Failed > 0 || result.ImageFilesSeen == 0)
                         throw new IOException(
-                            "Die gespeicherte Bildkopie fehlt im Katalog.");
+                            "Die gespeicherte Bildkopie konnte nicht katalogisiert werden.");
+                    // ScanFile already commits every configured tier. Verify
+                    // the new catalog identity without decoding the image twice.
+                    using (var db = _database.OpenConnection())
+                    using (var command = db.CreateCommand())
+                    {
+                        command.CommandText =
+                            "SELECT id FROM images WHERE local_path=$path COLLATE NOCASE LIMIT 1;";
+                        command.Parameters.AddWithValue("$path", copy);
+                        if (command.ExecuteScalar() is null)
+                            throw new IOException(
+                                "Die gespeicherte Bildkopie fehlt im Katalog.");
+                    }
+                }
+                catch(Exception ex) when(ex is not OperationCanceledException)
+                {
+                    throw new DurablePackageRetryException("Bild gespeichert; Katalogisierung ausstehend: "+copy,ex);
                 }
                 _scheduler.ReportProgress(key, UiLanguage.T("Kopie katalogisieren"),
                     2, 2, copy);
@@ -1018,7 +1035,7 @@ public partial class MainWindow
         catch (Exception ex)
         {
             PCasaDiagnostics.Write("Image.Edit", ex);
-            if (ex is DurablePackageRetryException { IsFileWait:true })return;
+            if (ex is DurablePackageRetryException)return; // active wait/recovery, not a failed save
             if (!Dispatcher.HasShutdownStarted)
                 PcasaDialog.Show(this, ex.Message,
                     UiLanguage.T("Bildbearbeitung speichern"),

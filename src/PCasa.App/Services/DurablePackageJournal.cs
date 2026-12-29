@@ -492,6 +492,30 @@ public sealed class DurablePackageJournal
         return null;
     }
 
+    // Older v2 saves with a terminal error were wrongly left deferred.
+    // Only retire known pre-publication failures. A candidate receipt or
+    // completed step may already represent published pixels: keep that
+    // recovery intent, never discard it by guessing from the error string.
+    internal void RetireLegacyFailedImageSaves()
+    {
+        using var admission=_database.EnterCatalogWrite();
+        using var db=_database.OpenConnection();
+        using var cmd=db.CreateCommand();
+        cmd.CommandText="""
+            UPDATE scheduler_packages
+               SET state='failed', updated_utc=$now
+             WHERE package_type='image-edit-v2' AND state='deferred'
+               AND retry_after_utc IS NULL AND error IS NOT NULL AND completed_steps=0
+               AND CASE WHEN json_valid(payload_json)
+                        THEN json_extract(payload_json,'$.Fingerprint.CandidateHash') IS NULL
+                        ELSE 0 END;
+            """;
+        cmd.Parameters.AddWithValue("$now",DateTime.UtcNow.ToString("O"));
+        int retired=cmd.ExecuteNonQuery();
+        if(retired>0)PCasaDiagnostics.WriteMessage("Scheduler.LegacyImageSaveFailure",
+            $"Retired {retired} pre-publication failed image saves.");
+    }
+
     public IReadOnlyList<DurablePackageRecord> Pending()
     {
         using var db = _database.OpenConnection();

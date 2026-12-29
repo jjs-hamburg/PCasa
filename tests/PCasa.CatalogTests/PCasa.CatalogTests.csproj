@@ -10,5 +10,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/PCasa.App/PCasa.App.csproj" />
+    <Compile Include="../PCasa.CoreTests/ImageSaveFailureTests.cs" Link="ImageSaveFailureTests.cs" />
   </ItemGroup>
 </Project>
