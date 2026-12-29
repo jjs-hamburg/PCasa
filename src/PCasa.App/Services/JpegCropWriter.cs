@@ -461,9 +461,19 @@ public static class JpegCropWriter
         // source structure when the complete transformed structure is supplied.
         if(regionCommand is not null)start.ArgumentList.Add("--"+XmpFaceRegions.Tag);
         if(historyCommand is not null)start.ArgumentList.Add("--"+XmpFaceRegions.HistoryTag);
-        if(regionCommand is not null)start.ArgumentList.Add(regionCommand);
-        if(historyCommand is not null)start.ArgumentList.Add(historyCommand);
         start.ArgumentList.Add(candidate);
+        // Keep native tag copy and explicit structured replacements in
+        // separate ExifTool transactions, even though we start one process.
+        // This also avoids list aggregation if a flattened source tag was
+        // copied by an ExifTool version despite the structured exclusion.
+        if(regionCommand is not null||historyCommand is not null)
+        {
+            foreach(var value in new[]{"-execute","-overwrite_original","-P","-q","-q"})
+                start.ArgumentList.Add(value);
+            if(regionCommand is not null)start.ArgumentList.Add(regionCommand);
+            if(historyCommand is not null)start.ArgumentList.Add(historyCommand);
+            start.ArgumentList.Add(candidate);
+        }
         using var child = ExifToolProcessRegistry.Start(start);
         try
         {

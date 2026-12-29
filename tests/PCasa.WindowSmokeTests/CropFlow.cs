@@ -230,10 +230,10 @@ internal static class CropFlow
                 var straightenBytes=File.ReadAllBytes(straightenSource);
                 var straightenCopy=JpegCropWriter.GetAvailableCopyPath(straightenSource);
                 var straightenSteps=new[]{new PhotoEditStep("rotate",Degrees:7.3)};
-                var pixels=EditableImageFormats.DecodeForEdit(straightenSource);
-                var geometry=new ImageGeometry(pixels.PixelWidth,pixels.PixelHeight);
-                var rotated=PhotoEditSession.Render(pixels,straightenSteps,CancellationToken.None,geometry:geometry);
-                var expected=XmpFaceRegions.PrepareTransform(faceReader.Read(straightenSource).Json,geometry,
+                var straightenPixels=EditableImageFormats.DecodeForEdit(straightenSource);
+                var straightenGeometry=new ImageGeometry(straightenPixels.PixelWidth,straightenPixels.PixelHeight);
+                var rotated=PhotoEditSession.Render(straightenPixels,straightenSteps,CancellationToken.None,geometry:straightenGeometry);
+                var expected=XmpFaceRegions.PrepareTransform(faceReader.Read(straightenSource).Json,straightenGeometry,
                     rotated.PixelWidth,rotated.PixelHeight).Regions;
                 Task.Run(()=>JpegCropWriter.SaveAsCopy(straightenSource,straightenCopy,straightenSteps,CancellationToken.None)).GetAwaiter().GetResult();
                 if(!straightenBytes.SequenceEqual(File.ReadAllBytes(straightenSource))||

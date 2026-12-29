@@ -53,6 +53,7 @@ internal sealed class GifPlayback
         int[] delays=header.Contains("delay")&&header.Get("delay") is int[] durations?durations: [];
         int loops=header.Contains("loop")?Convert.ToInt32(header.Get("loop")):1;
         double scale=Math.Min(1,Math.Min(size/(double)Math.Max(w,h),Math.Sqrt(budget/(4.0*w*h*count))));
+        if(scale*Math.Min(w,h)<1)return null;
         using var stack=NetVips.Image.GifloadBuffer(bytes,n:-1,access:Enums.Access.Random);
         using var resident=stack.CopyMemory();
         if(resident.Height!=(long)h*count||resident.Width!=w)return null;
@@ -61,7 +62,7 @@ internal sealed class GifPlayback
         {
             token.ThrowIfCancellationRequested();
             using var frame=resident.Crop(0,i*h,w,h);
-            using var scaled=scale<1?frame.Resize(Math.Max(scale,1.0/Math.Min(w,h))):frame.Copy();
+            using var scaled=scale<1?frame.Resize(scale):frame.Copy();
             using var rgb=scaled.Colourspace(Enums.Interpretation.Srgb);
             using var eight=rgb.Cast(Enums.BandFormat.Uchar);
             var pixels=eight.WriteToMemory<byte>();
