@@ -2,8 +2,8 @@ using System.Text.Json;
 
 namespace PCasa.App.Services.Ai;
 
-public sealed record AiPrompt(Guid Id, string Title, string Text, AiProvider? PreferredProvider = null,
-    bool Favorite = false);
+// Legacy PreferredProvider JSON fields are intentionally ignored by deserialization.
+public sealed record AiPrompt(Guid Id, string Title, string Text, bool Favorite = false);
 public sealed record AiPromptGroup(Guid Id, string Title, List<AiPromptGroup> Groups, List<AiPrompt> Prompts);
 public sealed record AiPromptLibrary(List<AiPromptGroup> Groups)
 {
@@ -52,11 +52,11 @@ public sealed record AiPromptLibrary(List<AiPromptGroup> Groups)
         return group;
     }
 
-    public AiPrompt AddPrompt(Guid group, string title, string text, AiProvider? preferred = null)
+    public AiPrompt AddPrompt(Guid group, string title, string text)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(title);
         ArgumentException.ThrowIfNullOrWhiteSpace(text);
-        var prompt = new AiPrompt(Guid.NewGuid(), title.Trim(), text, preferred);
+        var prompt = new AiPrompt(Guid.NewGuid(), title.Trim(), text);
         FindGroup(group).Prompts.Add(prompt);
         return prompt;
     }
@@ -140,8 +140,7 @@ public sealed record AiPromptLibrary(List<AiPromptGroup> Groups)
                     throw new InvalidDataException("Ungültiges Prompt-Thema.");
                 foreach (var p in g.Prompts)
                     if (p is null || p.Id == Guid.Empty || !ids.Add(p.Id) ||
-                        string.IsNullOrWhiteSpace(p.Title) || string.IsNullOrWhiteSpace(p.Text) ||
-                        (p.PreferredProvider is { } provider && !Enum.IsDefined(provider)))
+                        string.IsNullOrWhiteSpace(p.Title) || string.IsNullOrWhiteSpace(p.Text))
                         throw new InvalidDataException("Ungültiger Prompt.");
                 ValidateGroups(g.Groups, depth + 1);
             }

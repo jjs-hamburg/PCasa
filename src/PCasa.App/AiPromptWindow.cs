@@ -284,7 +284,7 @@ internal sealed class AiPromptWindow : Window
         AiPrompt result;Guid targetGroup;
         if(!copy&&selected is not null&&group is Guid existing)
         {
-            result=selected with {Text=text,PreferredProvider=null};targetGroup=existing;
+            result=selected with {Text=text};targetGroup=existing;
             library.ReplacePrompt(result);
         }
         else

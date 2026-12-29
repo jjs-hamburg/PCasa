@@ -1377,7 +1377,8 @@ internal static class GalleryFileOperationFlow
                 File.Exists(expectedEditCopy) &&
                 CatalogContains(db, expectedEditCopy) &&
                 viewerInfoField.GetValue(window) is PhotoViewerImageInfo loaded &&
-                loaded.Id == CatalogIdAt(db, expectedEditCopy),
+                loaded.Id == CatalogIdAt(db, expectedEditCopy) &&
+                (bool)typeof(PCasa.App.MainWindow).GetField("_viewerHasOriginal", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(window)!,
                 "Save as copy did not import and select the new JPEG in the viewer.");
             if (!File.ReadAllBytes(editSource).SequenceEqual(originalEditBytes) ||
                 ((PhotoViewerImageInfo)viewerInfoField.GetValue(window)!).Id ==
@@ -1389,87 +1390,119 @@ internal static class GalleryFileOperationFlow
             // Real external recipe and real viewer: hold the executor
             // AFTER durable acceptance, so the click cannot be satisfied by
             // merely finishing the save quickly.
-            var externalOriginal=expectedEditCopy;
-            var externalOriginalBytes=File.ReadAllBytes(externalOriginal);
-            var occupiedCopy=ExternalCopyNames.Candidate(externalOriginal,1);
-            WriteJpeg(occupiedCopy);
-            var occupiedCopyBytes=File.ReadAllBytes(occupiedCopy);
-            var externalId=CatalogIdAt(db,externalOriginal);
-            var externalSnapshot=ExternalEditTransaction.Begin(externalOriginal);
-            var externalResult=Path.Combine(externalSnapshot.DirectoryPath,"regression-export.jpg");
-            WriteJpeg(externalResult);
-            var resultInfo=new FileInfo(externalResult);
             var mainType=typeof(PCasa.App.MainWindow);
             const BindingFlags privateInstance=BindingFlags.Instance|BindingFlags.NonPublic;
-            var reviewType=mainType.GetNestedType("ExternalEditReview",BindingFlags.NonPublic)!;
-            var review=Activator.CreateInstance(reviewType,BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic,
-                null,new object[]{externalSnapshot,externalId,"Regression",false},null)!;
-            void SetReview(string name,object value)=>reviewType.GetProperty(name)!.SetValue(review,value);
-            SetReview("Ready",true);SetReview("PreviewReady",true);
-            SetReview("ResultPath",externalResult);SetReview("ResultSize",resultInfo.Length);
-            SetReview("ResultWriteUtc",resultInfo.LastWriteTimeUtc);
-            mainType.GetField("_externalEditReview",privateInstance)!.SetValue(window,review);
-            var viewerOpenField=mainType.GetField("_viewerOpen",privateInstance)!;
-            using(var releaseExternal=new ManualResetEventSlim(false))
-            using(var enteredExternal=new ManualResetEventSlim(false))
+            var currentExternalSource=expectedEditCopy;
+            foreach(var leaveViewer in new[]{false,true})
             {
-                void BlockExternal(SchedulerJobSnapshot snapshot)
+                var externalOriginal=currentExternalSource;
+                var externalOriginalBytes=File.ReadAllBytes(externalOriginal);
+                var occupiedCopy=ExternalCopyNames.Candidate(externalOriginal,1);
+                WriteJpeg(occupiedCopy);
+                var occupiedCopyBytes=File.ReadAllBytes(occupiedCopy);
+                var externalId=CatalogIdAt(db,externalOriginal);
+                var externalSnapshot=ExternalEditTransaction.Begin(externalOriginal);
+                var externalResult=Path.Combine(externalSnapshot.DirectoryPath,"regression-export.jpg");
+                var reviewType=mainType.GetNestedType("ExternalEditReview",BindingFlags.NonPublic)!;
+                var review=Activator.CreateInstance(reviewType,BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic,
+                    null,new object[]{externalSnapshot,externalId,"Regression",false},null)!;
+                void SetReview(string name,object value)=>reviewType.GetProperty(name)!.SetValue(review,value);
+                SetReview("Ready",true);
+                var reviewField=mainType.GetField("_externalEditReview",privateInstance)!;
+                reviewField.SetValue(window,review);
+                var viewerOpenField=mainType.GetField("_viewerOpen",privateInstance)!;
+                mainType.GetMethod("ClosePhotoViewer",privateInstance)!.Invoke(window,null);
+                mainType.GetMethod("ViewerNavigate",privateInstance)!.Invoke(window,[1]);
+                var protectionEnd=DateTime.UtcNow.AddMilliseconds(350);
+                Until(window,()=>DateTime.UtcNow>=protectionEnd,"Check that an unchanged external exchange is not cancelled on viewer click.");
+                if(!(bool)viewerOpenField.GetValue(window)!||!ReferenceEquals(reviewField.GetValue(window),review)||
+                    ExternalEditTransaction.FindPending(externalOriginal)?.Id!=externalSnapshot.Id)
+                    throw new Exception("A viewer click/navigation discarded the active external session.");
+                WriteJpeg(externalResult);
+                var resultInfo=new FileInfo(externalResult);
+                SetReview("PreviewReady",true);
+                SetReview("ResultPath",externalResult);SetReview("ResultSize",resultInfo.Length);
+                SetReview("ResultWriteUtc",resultInfo.LastWriteTimeUtc);
+                var resultPreview=EditableImageFormats.DecodeForEdit(externalResult);
+                mainType.GetMethod("SetViewerBitmap",privateInstance)!.Invoke(window,[resultPreview]);
+                using(var releaseExternal=new ManualResetEventSlim(false))
+                using(var enteredExternal=new ManualResetEventSlim(false))
                 {
-                    if(!snapshot.Key.StartsWith("external:commit:",StringComparison.Ordinal)||snapshot.Total!=100||snapshot.Processed!=0)return;
-                    enteredExternal.Set();
-                    releaseExternal.Wait(TimeSpan.FromSeconds(35));
-                }
-                scheduler.ProgressChanged+=BlockExternal;
-                Task<bool>? save=null;
-                // Explicit Save Copy has an occupied original and first
-                // copy. No conflict dialog is permitted. Close any unexpected
-                // modal window to fail the test rather than hang headless CI.
-                string? unexpectedDialog=null;
-                var dialogDriver=new DispatcherTimer(DispatcherPriority.Input,window.Dispatcher)
-                {Interval=TimeSpan.FromMilliseconds(50)};
-                void DriveDialog(object? sender,EventArgs args)
-                {
-                    if(!System.Windows.Interop.ComponentDispatcher.IsThreadModal)return;
-                    var dialog=Application.Current.Windows.OfType<Window>().FirstOrDefault(w=>
-                        !ReferenceEquals(w,window)&&w.IsVisible&&w.IsActive&&
-                        w is not PCasa.App.BrowseCacheProgressWindow);
-                    if(dialog is null)return;
-                    unexpectedDialog=dialog.Title;
-                    Console.Error.WriteLine("FAIL: Unexpected modal dialog in external save: "+dialog.Title);
-                    dialog.Close();
-                    releaseExternal.Set();
-                }
-                dialogDriver.Tick+=DriveDialog;
-                dialogDriver.Start();
-                try
-                {
-                    save=(Task<bool>)mainType.GetMethod("CompleteExternalReviewAsync",privateInstance)!
-                        .Invoke(window,new object[]{ExternalEditDecision.SaveCopy,false})!;
-                    Until(window,()=>unexpectedDialog is not null||save.IsCompleted||
-                        enteredExternal.IsSet&&(bool)reviewType.GetProperty("SaveAccepted")!.GetValue(review)!,
-                        "External save did not reach its durable acceptance boundary.");
-                    if(unexpectedDialog is not null||save.IsCompleted||
-                        !enteredExternal.IsSet||!(bool)reviewType.GetProperty("SaveAccepted")!.GetValue(review)!)
-                        throw new Exception("External save copy did not reach acceptance without a conflict dialog: "+unexpectedDialog);
-                    mainType.GetMethod("ClosePhotoViewer",privateInstance)!.Invoke(window,null);
-                    if((bool)viewerOpenField.GetValue(window)!||save.IsCompleted)
-                        throw new Exception("External save prevented gallery return while executor was blocked.");
-                    releaseExternal.Set();
-                    Until(window,()=>save.IsCompleted,"Detached external save never completed.");
-                    var externalCopy=ExternalCopyNames.Candidate(externalOriginal,2);
-                    if(unexpectedDialog is not null||!save.GetAwaiter().GetResult()||(bool)viewerOpenField.GetValue(window)!||
-                        !File.Exists(externalCopy)||!CatalogContains(db,externalCopy)||
-                        !File.ReadAllBytes(externalOriginal).SequenceEqual(externalOriginalBytes)||
-                        !File.ReadAllBytes(occupiedCopy).SequenceEqual(occupiedCopyBytes))
-                        throw new Exception("Detached external save lost the copy, changed an existing file or reopened viewer.");
-                }
-                finally
-                {
-                    dialogDriver.Stop();dialogDriver.Tick-=DriveDialog;
-                    releaseExternal.Set();scheduler.ProgressChanged-=BlockExternal;
+                    void BlockExternal(SchedulerJobSnapshot snapshot)
+                    {
+                        if(!snapshot.Key.StartsWith("external:commit:",StringComparison.Ordinal)||snapshot.Total!=100||snapshot.Processed!=0)return;
+                        enteredExternal.Set();
+                        releaseExternal.Wait(TimeSpan.FromSeconds(35));
+                    }
+                    scheduler.ProgressChanged+=BlockExternal;
+                    Task<bool>? save=null;
+                    // Explicit Save Copy has an occupied original and first
+                    // copy. No conflict dialog is permitted. Close any unexpected
+                    // modal window to fail the test rather than hang headless CI.
+                    string? unexpectedDialog=null;
+                    var dialogDriver=new DispatcherTimer(DispatcherPriority.Input,window.Dispatcher)
+                    {Interval=TimeSpan.FromMilliseconds(50)};
+                    void DriveDialog(object? sender,EventArgs args)
+                    {
+                        if(!System.Windows.Interop.ComponentDispatcher.IsThreadModal)return;
+                        var dialog=Application.Current.Windows.OfType<Window>().FirstOrDefault(w=>
+                            !ReferenceEquals(w,window)&&w.IsVisible&&w.IsActive&&
+                            w is not PCasa.App.BrowseCacheProgressWindow);
+                        if(dialog is null)return;
+                        unexpectedDialog=dialog.Title;
+                        Console.Error.WriteLine("FAIL: Unexpected modal dialog in external save: "+dialog.Title);
+                        dialog.Close();
+                        releaseExternal.Set();
+                    }
+                    dialogDriver.Tick+=DriveDialog;
+                    dialogDriver.Start();
+                    try
+                    {
+                        save=(Task<bool>)mainType.GetMethod("CompleteExternalReviewAsync",privateInstance)!
+                            .Invoke(window,new object[]{ExternalEditDecision.SaveCopy,false})!;
+                        Until(window,()=>unexpectedDialog is not null||save.IsCompleted||
+                            enteredExternal.IsSet&&(bool)reviewType.GetProperty("SaveAccepted")!.GetValue(review)!,
+                            "External save did not reach its durable acceptance boundary.");
+                        if(unexpectedDialog is not null||save.IsCompleted||
+                            !enteredExternal.IsSet||!(bool)reviewType.GetProperty("SaveAccepted")!.GetValue(review)!)
+                            throw new Exception("External save copy did not reach acceptance without a conflict dialog: "+unexpectedDialog);
+                        if(leaveViewer)
+                        {
+                            mainType.GetMethod("ClosePhotoViewer",privateInstance)!.Invoke(window,null);
+                            if((bool)viewerOpenField.GetValue(window)!||save.IsCompleted)
+                                throw new Exception("External save prevented deliberate gallery return while executor was blocked.");
+                        }
+                        else if(!(bool)viewerOpenField.GetValue(window)!||!ReferenceEquals(viewerImage.Source,resultPreview)||
+                            !ReferenceEquals(reviewField.GetValue(window),review))
+                            throw new Exception("External save copy replaced its edited preview before publication.");
+                        releaseExternal.Set();
+                        Until(window,()=>save.IsCompleted,"External copy save never completed.");
+                        var externalCopy=ExternalCopyNames.Candidate(externalOriginal,2);
+                        if(unexpectedDialog is not null||!save.GetAwaiter().GetResult()||
+                            !File.Exists(externalCopy)||!CatalogContains(db,externalCopy)||
+                            !File.ReadAllBytes(externalOriginal).SequenceEqual(externalOriginalBytes)||
+                            !File.ReadAllBytes(occupiedCopy).SequenceEqual(occupiedCopyBytes))
+                            throw new Exception("External save lost the copy or changed an existing file.");
+                        if(leaveViewer)
+                        {
+                            if((bool)viewerOpenField.GetValue(window)!)
+                                throw new Exception("Detached copy reopened the viewer.");
+                        }
+                        else
+                        {
+                            Until(window,()=>viewerInfoField.GetValue(window) is PhotoViewerImageInfo info&&
+                                info.Id==CatalogIdAt(db,externalCopy)&&(bool)mainType.GetField("_viewerHasOriginal",privateInstance)!.GetValue(window)!,"External save copy did not activate its new catalog identity.");
+                            currentExternalSource=externalCopy;
+                        }
+                    }
+                    finally
+                    {
+                        dialogDriver.Stop();dialogDriver.Tick-=DriveDialog;
+                        releaseExternal.Set();scheduler.ProgressChanged-=BlockExternal;
+                    }
                 }
             }
-            Console.WriteLine("PASS: Real accepted external copy returns immediately to gallery while writer is blocked.");
+            Console.WriteLine("PASS: External copy retains preview, selects new identity, and still allows deliberate gallery return after acceptance.");
 
             // A real directory outside the monitored root must be a valid
             // copy destination without being added to the catalog.

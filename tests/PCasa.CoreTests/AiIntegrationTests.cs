@@ -20,13 +20,20 @@ internal static class AiIntegrationTests
         var library = AiPromptLibrary.Empty();
         var theme = library.AddGroup("Optimierung");
         var child = library.AddGroup("Farbe", theme.Id);
-        var prompt = library.AddPrompt(theme.Id, "Titel", "Text", AiProvider.Gemini);
+        var prompt = library.AddPrompt(theme.Id, "Titel", "Text");
         library.MovePrompt(prompt.Id, child.Id, 0);
         library.ReplacePrompt(prompt with { Favorite = true });
         try { library.MoveGroup(theme.Id, child.Id, 0); throw new Exception("Cycle accepted."); }
         catch (InvalidOperationException) { }
         var path = Path.Combine(directory, "ai-prompts-test.json");
         library.Save(path);
+        // Old exported libraries may contain an obsolete provider hint.
+        // It must neither constrain the prompt nor survive a new export.
+        var oldJson=File.ReadAllText(path).Replace("\"Favorite\": true","\"PreferredProvider\": 1, \"Favorite\": true");
+        var oldLibrary=AiPromptLibrary.Parse(oldJson);
+        if(!oldLibrary.FindPrompt(prompt.Id).Favorite||
+            System.Text.Json.JsonSerializer.Serialize(oldLibrary).Contains("PreferredProvider"))
+            throw new Exception("Legacy prompt provider hint was not discarded safely.");
         var restored = AiPromptLibrary.Load(path);
         if (!restored.FindPrompt(prompt.Id).Favorite || restored.FindGroup(child.Id).Prompts.Count != 1)
             throw new Exception("Prompt persistence or move failed.");

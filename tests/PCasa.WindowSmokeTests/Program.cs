@@ -688,6 +688,7 @@ internal static class Program
             ExternalEditSmokeFlow.Run();
             PsdCompositeSmokeFlow.Run();
             LocalizationFlow.Run();
+            AiDialogFlow.Run();
             VerifyInfoBatchRules();
             VerifyCaptureTransferRules();
             VerifyDuplicateRules();

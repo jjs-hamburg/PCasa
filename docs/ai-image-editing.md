@@ -2,13 +2,13 @@
 
 Unter **Optionen → KI-Bildbearbeitung** können ChatGPT (OpenAI Images
 API) und Gemini (Gemini Developer API) unabhängig aktiviert werden.
-API-Schlüssel werden mit dem vorhandenen Windows-Benutzer-DPAPI-Dienst
+Ein globaler Schalter aktiviert die KI unabhängig von den gespeicherten Anbietern. Der KI-Button steht bei den internen Schnellwerkzeugen. API-Schlüssel werden mit dem vorhandenen Windows-Benutzer-DPAPI-Dienst
 verschlüsselt; die Schlüsseldatei gehört nicht zur Datensicherung.
 
 In der Einzelbildansicht öffnet das KI-Werkzeug den kompakten Dialog.
 Die Bildmodelle werden über den jeweiligen Anbieter ermittelt. Es gibt
 einen Prompt-Editor für Bibliotheks- und freie Prompts. Modelle stehen in zwei kompakten Spalten; die Info-Schaltfläche nennt die genaue Modell-ID und geprüfte Preis-/Funktionsinformationen. Prompt-Schaltflächen verwenden einen zentralen, parametrisierbaren Kapselstil. Themen lassen
-sich aufklappen, Prompts auswählen und direkt ausführen. Rechtsklick
+sich aufklappen, Prompts auswählen und direkt ausführen. Die Auswahl eines Prompts ändert ausschließlich den Prompt; Anbieter, Modell, Format und Qualität bleiben unabhängig davon. Alte Anbieterhinweise in Bibliotheken werden beim Laden ignoriert. Rechtsklick
 bietet Verwaltungsfunktionen; Ziehen sortiert Themen bzw. verschiebt
 Prompts. Umschalt+Ziehen verschachtelt ein Thema.
 Import ergänzt die Bibliothek mit unabhängigen IDs. Export und
@@ -26,7 +26,7 @@ gespeichert; RAW-Originale bleiben geschützt. Bei Generierung wird
 der physische Ordner des ausgewählten Bildes als Ziel verwendet,
 jedoch keine Originalmetadaten oder Personenbezüge übertragen.
 Die Ausgabe erscheint in der normalen Einzelbildansicht; bei Bearbeitung steht der vorhandene Vorher/Nachher-Vergleich zur Verfügung. Beim neu erzeugten Bild entfällt der Vergleich. Die Prompt-Schaltfläche erlaubt das Speichern des ausgeführten Prompts, als Kopie oder unverändert/verwerfen. Der Dateinamensvorschlag enthält das tatsächlich verwendete Modell und die Prompt-Überschrift.
-Bei Namenskollisionen muss der neue Vorschlag bestätigt werden.
+Bei Namenskollisionen wird nur eine Zahl ergänzt, nicht -Kopie. Der neue Vorschlag muss bestätigt werden. Nach dem Speichern einer Kopie bleibt das Ergebnis in der Einzelbildansicht und wird zur aktiven Datei.
 
 KI-Aufrufe werden über den bestehenden Scheduler ausgeführt.
 Der Fortschrittsbalken ist indeterminate; die Phasen Übergabe,
