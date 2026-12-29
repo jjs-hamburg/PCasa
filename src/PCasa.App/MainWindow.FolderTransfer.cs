@@ -24,9 +24,7 @@ public partial class MainWindow
     private DispatcherTimer? _folderDragExpandTimer;
     private string? _folderDragExpandPath;
     private ScrollViewer? _folderDragScroller;
-    private string? _folderDragScrollSource;
-    private DragDropKeyStates _folderDragScrollKeys;
-    private DragDropEffects _folderDragScrollAllowed;
+    private Action? _folderDragScrollRefresh;
     private TreeView? _folderDragTargetTree;
     private DragDropEffects _folderDragResolvedEffect;
 
@@ -53,7 +51,7 @@ public partial class MainWindow
         return (y < edge ? -1 : 1) * (2 + 94 * depth * depth);
     }
 
-    private void UpdateFolderDragAutoScroll(ScrollViewer scroller, Point pointer, string source, DragDropKeyStates keys, DragDropEffects allowed)
+    private void UpdateFolderDragAutoScroll(ScrollViewer scroller, Point pointer, Action refreshTarget)
     {
         if (pointer.X < 0 || pointer.X > scroller.ActualWidth ||
             FolderDragScrollDelta(pointer.Y, scroller.ViewportHeight) == 0)
@@ -62,9 +60,7 @@ public partial class MainWindow
             return;
         }
         _folderDragScroller = scroller;
-        _folderDragScrollSource = source;
-        _folderDragScrollKeys = keys;
-        _folderDragScrollAllowed = allowed;
+        _folderDragScrollRefresh = refreshTarget;
         if (_folderDragScrollTimer is null)
         {
             _folderDragScrollTimer = new DispatcherTimer(DispatcherPriority.Background)
@@ -78,7 +74,7 @@ public partial class MainWindow
     {
         _folderDragScrollTimer?.Stop();
         _folderDragScroller = null;
-        _folderDragScrollSource = null;
+        _folderDragScrollRefresh = null;
     }
 
     private void UpdateFolderDragExpansion(TreeViewItem? item)
@@ -117,9 +113,9 @@ public partial class MainWindow
 
     private void FolderDragAutoScrollTick(object? sender, EventArgs e)
     {
-        if (!_folderDragActive || _shutdownStarted ||
+        if ((!_folderDragActive && !_nativeGalleryDragInProgress) || _shutdownStarted ||
             _folderDragScroller is not { IsVisible: true } scroller ||
-            _folderDragScrollSource is not string source ||
+            _folderDragScrollRefresh is not { } refreshTarget ||
             FolderDragCursorRelativeTo(scroller) is not Point pointer)
         {
             StopFolderDragAutoScroll();
@@ -138,9 +134,7 @@ public partial class MainWindow
         }
         // At a stationary pointer the row can still change as the list
         // scrolls. Hit-test the current view; the drop also hit-tests again.
-        if (_folderDragTargetTree is { } tree && FolderDragCursorRelativeTo(tree) is Point treePointer)
-            _folderDragResolvedEffect=ResolveFolderTransferDropTarget(tree,treePointer,source,
-                _folderDragScrollKeys,_folderDragScrollAllowed);
+        refreshTarget();
     }
 
     private static bool FolderTransferSourceAllowed(string path)
@@ -279,7 +273,14 @@ public partial class MainWindow
         _folderDragTargetTree=tree;
         const DragDropEffects operations=DragDropEffects.Copy|DragDropEffects.Move;
         if(FindTreeScrollViewer(tree) is { } scroller)
-            UpdateFolderDragAutoScroll(scroller,e.GetPosition(scroller),source,e.KeyStates,operations);
+        {
+            var keys=e.KeyStates;
+            UpdateFolderDragAutoScroll(scroller,e.GetPosition(scroller),()=>
+            {
+                if(ReferenceEquals(_folderDragTargetTree,tree)&&FolderDragCursorRelativeTo(tree) is Point pointer)
+                    _folderDragResolvedEffect=ResolveFolderTransferDropTarget(tree,pointer,source,keys,operations);
+            });
+        }
         else StopFolderDragAutoScroll();
         _folderDragResolvedEffect=ResolveFolderTransferDropTarget(tree,e.GetPosition(tree),source,e.KeyStates,operations);
         e.Effects=FolderNativeTransportEffect(_folderDragResolvedEffect);

@@ -198,6 +198,7 @@ public partial class MainWindow
                 choice = _pendingRightDropChoice;
                 _pendingRightDropChoice = null;
                 _nativeGalleryDragInProgress = false;
+                StopFolderDragAutoScroll();
                 _internalGalleryDropAccepted = false;
                 HighlightDropFolder(null);
             }
@@ -301,10 +302,16 @@ public partial class MainWindow
         DragEventArgs e, string[] paths, string target,
         out DragDropEffects effect)
     {
+        return ResolveFileDropEffect(paths,target,e.KeyStates,e.AllowedEffects,
+            e.Data.GetDataPresent(InternalGalleryDragFormat, autoConvert:false),out effect);
+    }
+
+    private static bool ResolveFileDropEffect(string[] paths,string target,DragDropKeyStates states,
+        DragDropEffects allowed,bool internalDrag,out DragDropEffects effect)
+    {
         effect = DragDropEffects.None;
         paths=FilesOutsideDropDestination(paths,target);
         if (paths.Length == 0) return false;
-        var states = e.KeyStates;
         var control = (states & DragDropKeyStates.ControlKey) != 0;
         var shift = (states & DragDropKeyStates.ShiftKey) != 0;
         // Repeated drag-over events must not probe the same NAS for each
@@ -319,10 +326,8 @@ public partial class MainWindow
             !string.IsNullOrEmpty(volume) &&
             string.Equals(volume, targetVolume,
                 StringComparison.OrdinalIgnoreCase));
-        var internalDrag = e.Data.GetDataPresent(
-            InternalGalleryDragFormat, autoConvert: false);
         effect = PreferredDropEffect(
-            internalDrag, control, shift, sameRoot, e.AllowedEffects);
+            internalDrag, control, shift, sameRoot, allowed);
         return effect != DragDropEffects.None;
     }
 
@@ -449,24 +454,45 @@ public partial class MainWindow
     {
         if(TryVirtualDragOver(sender,e)||TryFolderTransferDragOver(sender,e))return;
         if(sender is not TreeView tree){e.Effects=DragDropEffects.None;e.Handled=true;return;}
-        if (tree.Template.FindName("PART_ScrollViewer", tree)
-            is ScrollViewer scroller)
-            AutoScrollOnDrag(scroller, e.GetPosition(scroller));
-        e.Effects = DragDropEffects.None;
         var files = DropFiles(e);
-        var item = TreeDropItem(tree,e);
-        if (item?.Tag is FolderTreeTag tag &&
-            TryResolveDropEffect(e, files, tag.FullPath, out var effect))
+        var keys=e.KeyStates;
+        var allowed=e.AllowedEffects;
+        var internalDrag=e.Data.GetDataPresent(InternalGalleryDragFormat,false);
+        if (FindTreeScrollViewer(tree) is { } scroller)
         {
-            e.Effects = effect;
-            HighlightDropFolder(item);
+            if(_nativeGalleryDragInProgress&&internalDrag&&files.Length>0)
+                UpdateFolderDragAutoScroll(scroller,e.GetPosition(scroller),()=>
+                {
+                    if(FolderDragCursorRelativeTo(tree) is Point pointer)
+                        ResolveGalleryTreeDragTarget(tree,pointer,files,keys,allowed,internalDrag);
+                });
+            else
+            {
+                StopFolderDragAutoScroll();
+                AutoScrollOnDrag(scroller,e.GetPosition(scroller));
+            }
         }
-        else HighlightDropFolder(null);
+        else StopFolderDragAutoScroll();
+        e.Effects=ResolveGalleryTreeDragTarget(tree,e.GetPosition(tree),files,keys,allowed,internalDrag);
         e.Handled = true;
+    }
+
+    private DragDropEffects ResolveGalleryTreeDragTarget(TreeView tree,Point pointer,string[] files,
+        DragDropKeyStates keys,DragDropEffects allowed,bool internalDrag)
+    {
+        var item=TreeDropItemAt(tree,pointer);
+        if(item?.Tag is FolderTreeTag tag&&ResolveFileDropEffect(files,tag.FullPath,keys,allowed,internalDrag,out var effect))
+        {
+            HighlightDropFolder(item);
+            return effect;
+        }
+        HighlightDropFolder(null);
+        return DragDropEffects.None;
     }
 
     private void FolderTreeFiles_Drop(object sender, DragEventArgs e)
     {
+        StopFolderDragAutoScroll();
         if(TryVirtualDrop(sender,e)||TryFolderTransferDrop(sender,e))return;
         if(RejectFaceFileOperation("FolderDrop"))
         {e.Effects=DragDropEffects.None;e.Handled=true;HighlightDropFolder(null);return;}
