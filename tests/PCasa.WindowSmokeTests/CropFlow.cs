@@ -439,7 +439,7 @@ internal static class CropFlow
                 EditableImageFormats.Encode(rendered, untreatedStage);
                 copyMetadataMethod.Invoke(null,
                     [scanner, untreatedStage, rendered.PixelWidth,
-                        rendered.PixelHeight, CancellationToken.None, null]);
+                        rendered.PixelHeight, CancellationToken.None, null, null]);
             }).GetAwaiter().GetResult();
             ExifDateMetadata.Preserve(scanner, untreatedStage);
             ExifDateMetadata.VerifyUnchanged(scanner, untreatedStage);
