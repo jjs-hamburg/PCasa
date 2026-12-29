@@ -1,0 +1,91 @@
+using System.Net.Http;
+using System.Globalization;
+using System.Windows;
+using System.Windows.Controls;
+using PCasa.App.Services;
+using PCasa.App.Services.Ai;
+
+namespace PCasa.App;
+
+internal sealed class AiOptionsWindow : Window
+{
+    private readonly Dictionary<AiProvider,(CheckBox Enabled,PasswordBox Key,TextBox Limit,TextBox Reserve)> _controls = [];
+    public AiSettings? SavedSettings { get; private set; }
+
+    public AiOptionsWindow(AiSettings settings)
+    {
+        Title = "PCasa – KI-Bildbearbeitung";
+        Width = 530; SizeToContent = SizeToContent.Height; WindowStartupLocation = WindowStartupLocation.CenterOwner;
+        ShowInTaskbar = false;
+        SetResourceReference(BackgroundProperty,"PcasaPanelBrush");
+        SetResourceReference(ForegroundProperty,"PcasaTextBrush");
+        var root = new StackPanel { Margin = new Thickness(14) }; Content = root;
+        foreach (var provider in Enum.GetValues<AiProvider>())
+        {
+            var value = settings.For(provider);
+            var active = new CheckBox { Content = provider == AiProvider.OpenAI ? "ChatGPT" : "Gemini", IsChecked = value.Enabled };
+            var key = new PasswordBox { Margin = new Thickness(0,3,0,3) };
+            var limit = new TextBox { Text = value.MonthlyLimitUsd?.ToString(CultureInfo.CurrentCulture) ?? "" };
+            var reserve = new TextBox { Text = value.RequestReserveUsd?.ToString(CultureInfo.CurrentCulture) ?? "" };
+            var test = new Button { Content = "Verbindung testen", HorizontalAlignment = HorizontalAlignment.Right };
+            test.Click += async (_,_) =>
+            {
+                test.IsEnabled = false;
+                try
+                {
+                    using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
+                    var models = await new AiImageClient(http).ListModelsAsync(provider,
+                        string.IsNullOrWhiteSpace(key.Password) ? value.ReadKey() : key.Password.Trim(), default);
+                    PcasaDialog.Show(this, $"{models.Count} Bildmodelle verfügbar.", Title, MessageBoxButton.OK, MessageBoxImage.Information);
+                }
+                catch (Exception ex) { PcasaDialog.Show(this, ex.Message, Title, MessageBoxButton.OK, MessageBoxImage.Error); }
+                finally { test.IsEnabled = true; }
+            };
+            var panel = new StackPanel { Margin = new Thickness(0,0,0,8) };
+            panel.Children.Add(active);
+            panel.Children.Add(new TextBlock { Text = value.ProtectedKey.Length > 0 ? "API-Schlüssel (leer = beibehalten)" : "API-Schlüssel" });
+            panel.Children.Add(key); panel.Children.Add(test);
+            panel.Children.Add(new TextBlock { Text = "Monatliches PCasa-Limit USD (leer = kein Limit)" }); panel.Children.Add(limit);
+            panel.Children.Add(new TextBlock { Text = "Kostenreserve je Auftrag USD (benutzerdefiniert, keine Preisgarantie)" }); panel.Children.Add(reserve);
+            var usage = AiUsageLedger.Summary(provider);
+            panel.Children.Add(new TextBlock { Text = $"Diesen Monat: {usage.Count} Aufträge · {usage.Reserved:F2} USD reserviert · {usage.Unknown} ohne Kostenschätzung", TextWrapping = TextWrapping.Wrap });
+            root.Children.Add(panel);
+            _controls[provider] = (active,key,limit,reserve);
+        }
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+        var cancel = new Button { Content = "Abbrechen", IsCancel = true, Margin = new Thickness(4) };
+        var save = new Button { Content = "Speichern", IsDefault = true, Margin = new Thickness(4) };
+        buttons.Children.Add(cancel); buttons.Children.Add(save); root.Children.Add(buttons);
+        save.Click += (_,_) =>
+        {
+            try
+            {
+                var providers = new Dictionary<AiProvider,AiProviderSettings>();
+                foreach (var (provider, control) in _controls)
+                {
+                    var existing = settings.For(provider);
+                    var encrypted = string.IsNullOrWhiteSpace(control.Key.Password) ? existing.ProtectedKey
+                        : WindowsUserSecret.Protect(control.Key.Password.Trim());
+                    var enabled = control.Enabled.IsChecked == true;
+                    if (enabled && encrypted.Length == 0) throw new InvalidOperationException("API-Schlüssel fehlt.");
+                    var cap = Parse(control.Limit.Text);
+                    var reserve = Parse(control.Reserve.Text);
+                    if (cap is not null && reserve is null) throw new InvalidOperationException("Für ein Ausgabenlimit ist eine Kostenreserve erforderlich.");
+                    providers[provider] = existing with { Enabled = enabled, ProtectedKey = encrypted,
+                        MonthlyLimitUsd = cap, RequestReserveUsd = reserve };
+                }
+                SavedSettings = settings with { Providers = providers };
+                SavedSettings.Save(); DialogResult = true;
+            }
+            catch (Exception ex) { PcasaDialog.Show(this, ex.Message, Title, MessageBoxButton.OK, MessageBoxImage.Error); }
+        };
+    }
+
+    private static decimal? Parse(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        if (!decimal.TryParse(text, NumberStyles.Number, CultureInfo.CurrentCulture, out var value) || value <= 0)
+            throw new FormatException("Bitte einen positiven Betrag eingeben.");
+        return value;
+    }
+}
