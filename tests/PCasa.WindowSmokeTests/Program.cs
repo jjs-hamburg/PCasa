@@ -1036,7 +1036,7 @@ internal static class Program
                 .Select(item => item.Header?.ToString()).ToArray();
             if (!optionLabels.SequenceEqual(new[]
                 {
-                    "Ordnermanager", "Sprache", "CardDAV", "GEDCOM", "Gesichtserkennung", "Externe Bildbearbeitung", "Virtuelle Ordner", "RAW / Panorama", "Teilen",
+                    "Ordnermanager", "Sprache", "CardDAV", "GEDCOM", "Gesichtserkennung", "Externe Bildbearbeitung", "KI-Bildbearbeitung", "Virtuelle Ordner", "RAW / Panorama", "Teilen",
                     "GPX Import", "Slideshow", "Taskmanager...",
                     "Datenbankverwaltung..."
                 }))
@@ -1426,6 +1426,9 @@ internal static class Program
                 "_externalEditors", System.Reflection.BindingFlags.NonPublic |
                 System.Reflection.BindingFlags.Instance)!;
             var originalSettings = configuredField.GetValue(window);
+            var aiToolEnabledField=typeof(MainWindow).GetField("_aiEnabled",System.Reflection.BindingFlags.NonPublic|
+                System.Reflection.BindingFlags.Instance)!;
+            var originalAiToolEnabled=aiToolEnabledField.GetValue(window);
             var refreshCards = typeof(PCasa.App.MainWindow).GetMethod(
                 "RefreshExternalEditorToolButtons",
                 System.Reflection.BindingFlags.NonPublic |
@@ -1435,6 +1438,7 @@ internal static class Program
                 ?? throw new Exception("Test process has no executable path.");
             try
             {
+                aiToolEnabledField.SetValue(window,false);
                 configuredField.SetValue(window, new ExternalEditorSettings
                 {
                     Programs =
@@ -1462,9 +1466,18 @@ internal static class Program
                     ((StackPanel)externalCards.Children[0]).Children
                         .OfType<TextBlock>().Single().Text != "Topaz Video")
                     throw new Exception("Video editor cards showed photo applications.");
+                // The AI card is independent of external programs and does not
+                // require real credentials or a paid network request in this test.
+                aiToolEnabledField.SetValue(window,true);
+                refreshCards.Invoke(window,[1001L,"picture.jpg"]);
+                if(externalCards.Children.Count!=3||externalCards.Children[2] is not StackPanel aiCard||
+                    aiCard.Children.OfType<TextBlock>().Single().Text!="KI"||
+                    !Equals(aiCard.Children.OfType<Button>().Single().ToolTip,UiLanguage.T("KI-Bildbearbeitung")))
+                    throw new Exception("Enabled AI tool is not appended to the external editor cards.");
             }
             finally
             {
+                aiToolEnabledField.SetValue(window,originalAiToolEnabled);
                 configuredField.SetValue(window, originalSettings);
                 refreshCards.Invoke(window, [0L, "none.jpg"]);
             }
@@ -1636,6 +1649,9 @@ internal static class Program
             {
                 UiLanguage.Current.Select("en");
                 Flush(window);
+                if(UiLanguage.T("KI-Prompt-Bibliothek")!="AI prompt library"||
+                    !optionsMenu.Items.OfType<MenuItem>().Any(item=>Equals(item.Header,"AI image editing")))
+                    throw new Exception("AI menu or backup category retained German labels.");
                 var translatedAuto = (TextBlock)
                     ((StackPanel)automaticTools.Children[1]).Children[1];
                 if (translatedAuto.Text != "Contrast (automatic)")

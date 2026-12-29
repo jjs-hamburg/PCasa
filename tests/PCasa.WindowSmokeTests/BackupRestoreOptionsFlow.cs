@@ -17,7 +17,7 @@ internal static class BackupRestoreOptionsFlow
                 foreach(var nested in Checkboxes(content.Content))yield return nested;
         }
         var expected=new[]{"Darstellung","Namensvorlagen","CardDAV (Synchronisation)","GEDCOM","Gesichtserkennung",
-            "Externe Programme","Virtuelle Ordner","RAW / Panorama","Teilen","GPS / GPX","Diashow","Undo-Einstellungen"};
+            "Externe Programme","Virtuelle Ordner","RAW / Panorama","Teilen","GPS / GPX","Diashow","Undo-Einstellungen","KI-Prompt-Bibliothek"};
         if(!DatabaseMaintenance.SettingCategories.SequenceEqual(expected))
             throw new Exception("Backup category order or scope changed.");
         var backupType=typeof(DatabaseManagementWindow).Assembly.GetType("PCasa.App.DatabaseBackupOptionsWindow",true)!;
@@ -34,6 +34,14 @@ internal static class BackupRestoreOptionsFlow
                 throw new Exception("Backup ignored independent preview selection.");
             if(!Find(backup,"Darstellung und Einzelbildanzeige").IsEnabled)
                 throw new Exception("Display and viewer preferences were not combined.");
+            var prompts=Find(backup,"KI-Prompt-Bibliothek");
+            DatabaseMaintenance.SettingsSelection Settings()=>
+                (DatabaseMaintenance.SettingsSelection)backupType.GetProperty("Settings")!.GetValue(backup)!;
+            if(!prompts.IsEnabled||prompts.IsChecked!=true||!Settings().Includes("KI-Prompt-Bibliothek"))
+                throw new Exception("AI prompt library is not selected in the backup dialog.");
+            prompts.IsChecked=false;
+            if(Settings().Includes("KI-Prompt-Bibliothek")||!Settings().Includes("Darstellung"))
+                throw new Exception("AI prompt library backup selection is not independent.");
         }
         finally { backup.Close(); }
         var restore=new DatabaseRestoreFoldersWindow(Array.Empty<DatabaseMaintenance.FolderInfo>(),
@@ -42,13 +50,27 @@ internal static class BackupRestoreOptionsFlow
         {
             if(Find(restore,"Vorschaubilder der Galerie").IsEnabled||restore.IncludeGalleryPreviews||
                 !restore.RestoreCatalog||!restore.Settings.Includes("Darstellung")||
-                Find(restore,"Gesichtserkennung").IsEnabled)
+                Find(restore,"Gesichtserkennung").IsEnabled||Find(restore,"KI-Prompt-Bibliothek").IsEnabled||
+                Find(restore,"KI-Prompt-Bibliothek").IsChecked==true)
                 throw new Exception("Restore did not reflect the archive's available data and settings.");
             Find(restore,"Katalogdatenbank").IsChecked=false;
             if(restore.RestoreCatalog||restore.IncludeGalleryPreviews||!restore.Settings.Includes("Darstellung"))
                 throw new Exception("Settings-only restore is not independent of catalog data.");
         }
         finally { restore.Close(); }
+        var promptsRestore=new DatabaseRestoreFoldersWindow(Array.Empty<DatabaseMaintenance.FolderInfo>(),
+            availableCategories:new[]{"KI-Prompt-Bibliothek"},hasGalleryPreviews:false);
+        try
+        {
+            var prompts=Find(promptsRestore,"KI-Prompt-Bibliothek");
+            if(!prompts.IsEnabled||prompts.IsChecked!=true||!promptsRestore.Settings.Includes("KI-Prompt-Bibliothek")||
+                Find(promptsRestore,"Darstellung und Einzelbildanzeige").IsEnabled)
+                throw new Exception("Restore did not expose the available AI prompt library independently.");
+            Find(promptsRestore,"Katalogdatenbank").IsChecked=false;
+            if(promptsRestore.RestoreCatalog||!promptsRestore.Settings.Includes("KI-Prompt-Bibliothek"))
+                throw new Exception("AI prompt library cannot be restored without the catalog.");
+        }
+        finally { promptsRestore.Close(); }
         var full=new DatabaseRestoreFoldersWindow(Array.Empty<DatabaseMaintenance.FolderInfo>(),hasGalleryPreviews:true);
         try
         {

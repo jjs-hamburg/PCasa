@@ -52,6 +52,22 @@ internal static class AiIntegrationTests
             if(zip.GetEntry("settings/program/ai-prompts.json") is null||
                 zip.Entries.Any(e=>e.FullName.Contains("ai-settings.json")))
                 throw new Exception("AI library backup or credential exclusion failed.");
+        if(!maintenance.InspectBackupDetails(archive).AvailableCategories!.SequenceEqual(new[]{"KI-Prompt-Bibliothek"}))
+            throw new Exception("AI library archive category discovery failed.");
+        var promptsPath=Path.Combine(profile,"ai-prompts.json");
+        var credentialsPath=Path.Combine(profile,"ai-settings.json");
+        AiPromptLibrary.Empty().Save(promptsPath);
+        const string localCredentials="{\"ProtectedKey\":\"local-credential\"}";
+        File.WriteAllText(credentialsPath,localCredentials);
+        maintenance.Restore(archive,[],settings:DatabaseMaintenance.SettingsSelection.Granular([]),restoreCatalog:false);
+        if(AiPromptLibrary.Load(promptsPath).Groups.Count!=0)
+            throw new Exception("Unchecked AI library was restored.");
+        maintenance.Restore(archive,[],settings:DatabaseMaintenance.SettingsSelection.Granular(["KI-Prompt-Bibliothek"]),restoreCatalog:false);
+        var restoredBackup=AiPromptLibrary.Load(promptsPath);
+        if(restoredBackup.FindPrompt(prompt.Id)!=library.FindPrompt(prompt.Id)||
+            restoredBackup.FindGroup(child.Id).Prompts.Single().Id!=prompt.Id||
+            File.ReadAllText(credentialsPath)!=localCredentials)
+            throw new Exception("AI library restore lost prompts or changed local credentials.");
         using(var usage=System.Text.Json.JsonDocument.Parse("""{"input_tokens_details":{"image_tokens":100,"text_tokens":20},"output_tokens":1000}"""))
             if(AiPricing.FromUsage(AiProvider.OpenAI,"gpt-image-2.6-flare",usage.RootElement)!=.0309m)
                 throw new Exception("Usage estimate rate regression.");
