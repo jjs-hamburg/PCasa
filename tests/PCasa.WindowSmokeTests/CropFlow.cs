@@ -233,14 +233,14 @@ internal static class CropFlow
                 var straightenPixels=EditableImageFormats.DecodeForEdit(straightenSource);
                 var straightenGeometry=new ImageGeometry(straightenPixels.PixelWidth,straightenPixels.PixelHeight);
                 var rotated=PhotoEditSession.Render(straightenPixels,straightenSteps,CancellationToken.None,geometry:straightenGeometry);
-                var expected=XmpFaceRegions.PrepareTransform(faceReader.Read(straightenSource).Json,straightenGeometry,
+                var expectedStraightenRegions=XmpFaceRegions.PrepareTransform(faceReader.Read(straightenSource).Json,straightenGeometry,
                     rotated.PixelWidth,rotated.PixelHeight).Regions;
                 Task.Run(()=>JpegCropWriter.SaveAsCopy(straightenSource,straightenCopy,straightenSteps,CancellationToken.None)).GetAwaiter().GetResult();
                 if(!straightenBytes.SequenceEqual(File.ReadAllBytes(straightenSource))||
-                    !XmpFaceRegions.Equivalent(expected,XmpFaceRegions.Structure(faceReader.Read(straightenCopy).Json)))
+                    !XmpFaceRegions.Equivalent(expectedStraightenRegions,XmpFaceRegions.Structure(faceReader.Read(straightenCopy).Json)))
                     throw new Exception("Native straightening failed the full region roundtrip.");
                 Task.Run(()=>JpegCropWriter.Save(straightenSource,straightenSteps,CancellationToken.None)).GetAwaiter().GetResult();
-                if(!XmpFaceRegions.Equivalent(expected,XmpFaceRegions.Structure(faceReader.Read(straightenSource).Json)))
+                if(!XmpFaceRegions.Equivalent(expectedStraightenRegions,XmpFaceRegions.Structure(faceReader.Read(straightenSource).Json)))
                     throw new Exception("Native in-place straightening failed the full region roundtrip.");
                 var undefinedSource=Path.Combine(root,"undefined-exif-orientation.jpg");
                 File.Copy(faceSource,undefinedSource);
