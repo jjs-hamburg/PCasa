@@ -23,7 +23,7 @@ public sealed class BrowseImageClickedEventArgs : EventArgs
     public MouseButton DragButton { get; }
 }
 
-public sealed class BrowseGallerySurface : FrameworkElement
+public sealed partial class BrowseGallerySurface : FrameworkElement
 {
     private const double HorizontalMargin = 10;
     private const double HeaderHeight = 42;
@@ -246,6 +246,7 @@ public sealed class BrowseGallerySurface : FrameworkElement
     public Func<bool>? FileDragAllowed { get; set; }
     public void ResetFileGesture()
     {
+        CancelRectangleSelection();
         _dragStartingPoint=null;_dragStartingImageId=null;
         _rightDragStartingPoint=null;_rightDragStartingImageId=null;
         _pendingSimpleClickImageId=null;
@@ -382,7 +383,7 @@ public sealed class BrowseGallerySurface : FrameworkElement
             _pageCache.PageReady += PageCache_PageReady;
         }
 
-        if (!sameIndex) _hoveredImageIndex = null;
+        if (!sameIndex) { CancelRectangleSelection(); _hoveredImageIndex = null; }
         if (_emptyNavigationFolderId is long emptyId &&
             index.Any(image => image.PhotoFolderId == emptyId))
         {
@@ -1025,6 +1026,7 @@ public sealed class BrowseGallerySurface : FrameworkElement
         // Expanded filename is rendered in the gallery itself, never as a
         // transient WPF tooltip. Draw it over adjacent cells.
         DrawHoveredFilenameOverlay(drawingContext, pixelsPerDip);
+        DrawRectangleSelection(drawingContext);
         if(renderWatch.ElapsedMilliseconds>=32)
             PCasaDiagnostics.WriteMessage("Gallery.SlowRender",
                 $"UiMs={renderWatch.ElapsedMilliseconds}; Index={_index.Count}; Offset={_viewportTop:F0}");
@@ -1081,6 +1083,9 @@ public sealed class BrowseGallerySurface : FrameworkElement
         {
             _dragStartingPoint = null;
             _dragStartingImageId = null;
+            if(!DuplicateMode&&RectangleSelectionAllowed?.Invoke()==true&&e.ClickCount==1&&
+                BeginRectangleSelection(pointOnSurface,Keyboard.Modifiers))
+            {e.Handled=true;return;}
             if ((Keyboard.Modifiers & (ModifierKeys.Control | ModifierKeys.Shift)) == 0)
             {
                 Focus();
@@ -1134,6 +1139,7 @@ public sealed class BrowseGallerySurface : FrameworkElement
 
     protected override void OnMouseLeftButtonUp(MouseButtonEventArgs e)
     {
+        if(FinishRectangleSelection(e.GetPosition(this))){e.Handled=true;return;}
         _dragStartingPoint = null;
         _dragStartingImageId = null;
         if(_captionPress is { } press)
@@ -1173,6 +1179,12 @@ public sealed class BrowseGallerySurface : FrameworkElement
     protected override void OnMouseMove(MouseEventArgs e)
     {
         base.OnMouseMove(e);
+        if(_rectangleOrigin is not null)
+        {
+            if(e.LeftButton==MouseButtonState.Pressed)UpdateRectangleSelection(e.GetPosition(this));
+            else CancelRectangleSelection();
+            e.Handled=true;return;
+        }
         EnsureLayout();
         var hovered = ShowFileLabels
             ? HitTestImageIndex(e.GetPosition(this), includeCaption: true)
@@ -1229,7 +1241,7 @@ public sealed class BrowseGallerySurface : FrameworkElement
     protected override void OnMouseLeave(MouseEventArgs e)
     {
         base.OnMouseLeave(e);
-        ResetFileGesture();
+        if(_rectangleOrigin is null)ResetFileGesture();
         ToolTip = null;
         if (_hoveredImageIndex is not null)
         {

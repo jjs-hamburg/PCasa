@@ -162,6 +162,16 @@ public partial class MainWindow
         BrowseSurface.DuplicateDeleteAllClicked = ToggleDuplicateDeleteAll;
         BrowseSurface.CaptureTransferClicked=(id,accept)=>_=DecideCaptureTransferAsync(id,accept);
         BrowseSurface.EmptyAreaClicked += BrowseSurface_EmptyAreaClicked;
+        BrowseSurface.RectangleSelectionAllowed=()=>!_viewerOpen&&_manualFaceReviewImages is null&&!_shutdownStarted;
+        BrowseSurface.RectangleSelectionCommitted+=ids=>
+        {
+            if(_viewerOpen||_manualFaceReviewImages is not null||_shutdownStarted)return;
+            MarkExplicitGalleryNavigation();
+            _selectedImageIds.Clear();_selectedImageIds.UnionWith(ids);
+            _gallerySelection.Reset();
+            if(ids.Count>0)_gallerySelection.SetFocus(ids.First());
+            ApplyGallerySelection();
+        };
         BrowseSurface.ImageOpened += BrowseSurface_ImageOpened;
         BrowseSurface.ImageRenameRequested += BeginImageInlineRename;
         BrowseSurface.ImageContextRequested += BrowseSurface_ImageContextRequested;
