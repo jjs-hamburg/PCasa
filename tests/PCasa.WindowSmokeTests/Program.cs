@@ -1556,6 +1556,10 @@ internal static class Program
                 System.Reflection.BindingFlags.Instance |
                 System.Reflection.BindingFlags.NonPublic)!;
             var oldRefined = refinedField.GetValue(window);
+            // AI has its own global toggle and requires loaded image metadata.
+            // Its independent availability was verified above.
+            var internalToolButtons = toolCards.Where(card => !ReferenceEquals(card, automaticTools.Children[3]))
+                .Select(card => card.Children.OfType<Button>().Single()).ToArray();
             try
             {
                 // A fully decoded RAW must still reject all internal editing.
@@ -1565,7 +1569,7 @@ internal static class Program
                     new HashSet<long>(), 12L, PhotoSequenceScope.Gallery));
                 indexField.SetValue(window, 0);
                 controlsMethod.Invoke(window, null);
-                if (tabs.IsEnabled || toolButtons.Any(btn => btn.IsEnabled))
+                if (tabs.IsEnabled || internalToolButtons.Any(btn => btn.IsEnabled))
                     throw new Exception("RAW editor remains clickable.");
 
                 var jpegIndex = new[] { thumbEntries[2] };
@@ -1573,11 +1577,11 @@ internal static class Program
                     new HashSet<long>(), 12L, PhotoSequenceScope.Gallery));
                 refinedField.SetValue(window, false);
                 controlsMethod.Invoke(window, null);
-                if (tabs.IsEnabled || toolButtons.Any(btn => btn.IsEnabled))
+                if (tabs.IsEnabled || internalToolButtons.Any(btn => btn.IsEnabled))
                     throw new Exception("JPEG thumbnail unlocked editing before refined decode.");
                 refinedField.SetValue(window, true);
                 controlsMethod.Invoke(window, null);
-                if (!tabs.IsEnabled || toolButtons.Any(btn => !btn.IsEnabled))
+                if (!tabs.IsEnabled || internalToolButtons.Any(btn => !btn.IsEnabled))
                     throw new Exception("Refined JPEG editor did not become available.");
                 var decisionRow = (StackPanel)window.FindName("ViewerToolDecisionRow")!;
                 var apply = (Button)window.FindName("CropApplyButton")!;
