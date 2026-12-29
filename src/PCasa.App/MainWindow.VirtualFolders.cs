@@ -518,11 +518,12 @@ public partial class MainWindow
             e.Handled=true;e.Effects=DragDropEffects.None;HighlightDropFolder(null);return true;
         }
         e.Effects=DragDropEffects.None;e.Handled=true;
-        if(FaceFileOperationsBlocked)return true;
+        if(FaceFileOperationsBlocked){HighlightDropFolder(null);return true;}
         if(e.Data.GetData(VirtualFolderDragFormat) is string source&&source!=tag.Id)
             e.Effects=e.KeyStates.HasFlag(DragDropKeyStates.ControlKey)?DragDropEffects.Copy:DragDropEffects.Move;
         else if(!e.Data.GetDataPresent(VirtualFolderDragFormat,false)&&tag.Id.Length>0&&(e.Data.GetDataPresent(VirtualImageDragFormat)||e.Data.GetDataPresent(DataFormats.FileDrop)))
             e.Effects=DragDropEffects.Copy;
+        HighlightDropFolder(e.Effects==DragDropEffects.None?null:hit);
         return true;
     }
 
@@ -545,7 +546,7 @@ public partial class MainWindow
         }
         e.Handled=true;e.Effects=DragDropEffects.None;
         HighlightDropFolder(null);
-        if(FaceFileOperationsBlocked)return true;
+        if(FaceFileOperationsBlocked){HighlightDropFolder(null);return true;}
         if(e.Data.GetData(VirtualFolderDragFormat) is string source&&source!=tag.Id)
         {
             var copy=e.KeyStates.HasFlag(DragDropKeyStates.ControlKey);

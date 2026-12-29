@@ -51,9 +51,9 @@ public partial class MainWindow
         // The Header must remain a string for the existing icon/name template.
         if (_highlightedDropFolder is { } previous)
         {
-            previous.Background = Brushes.Transparent;
-            previous.BorderBrush = Brushes.Transparent;
-            previous.BorderThickness = new Thickness(0);
+            previous.ClearValue(TreeViewItem.BackgroundProperty);
+            previous.ClearValue(TreeViewItem.BorderBrushProperty);
+            previous.ClearValue(TreeViewItem.BorderThicknessProperty);
         }
         _highlightedDropFolder = target;
         if (target is not null)
@@ -98,11 +98,15 @@ public partial class MainWindow
                 pointer.X < 0 || pointer.X > scroller.ActualWidth ||
                 FolderDragScrollDelta(pointer.Y,scroller.ViewportHeight)==0)
                 StopFolderDragAutoScroll();
+            // A routed DragLeave also fires when moving between the image,
+            // caption and border of ONE row. Only a genuine tree exit may
+            // erase the drop mark; DragOver/timer owns the next valid row.
             if(FolderDragCursorRelativeTo(tree) is not Point treePoint||
                treePoint.X<0||treePoint.Y<0||treePoint.X>tree.ActualWidth||treePoint.Y>tree.ActualHeight)
+            {
                 StopFolderDragExpansion();
-            if (_folderDropHighlightTimer?.IsEnabled != true)
-                HighlightDropFolder(null);
+                if (_folderDropHighlightTimer?.IsEnabled != true)HighlightDropFolder(null);
+            }
             if(e.Data.GetDataPresent(VirtualRootDragFormat,false)&&
                (FolderDragCursorRelativeTo(tree) is not Point position||position.X<0||position.Y<0||
                 position.X>tree.ActualWidth||position.Y>tree.ActualHeight))
