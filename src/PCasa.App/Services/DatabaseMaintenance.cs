@@ -57,7 +57,7 @@ public sealed class DatabaseMaintenance
     };
     public static IReadOnlyList<string> SettingCategories {get;}=new[]{
         "Darstellung","Namensvorlagen","CardDAV (Synchronisation)","GEDCOM","Gesichtserkennung",
-        "Externe Programme","Virtuelle Ordner","RAW / Panorama","Teilen","GPS / GPX","Diashow","Undo-Einstellungen"};
+        "Externe Programme","Virtuelle Ordner","RAW / Panorama","Teilen","GPS / GPX","Diashow","Undo-Einstellungen","KI-Prompt-Bibliothek"};
     private static readonly string[] CardDavProperties=["Enabled","SyncMinutes"];
 
     public sealed record Request(string Operation, string? Archive,
@@ -178,7 +178,8 @@ public sealed class DatabaseMaintenance
         new("raw-preview-cache.json"),
         new("external-editors.json", External: true,Category:"Externe Programme"),
         new("raw-output.json", External: true,Category:"RAW / Panorama"),
-        new("carddav.json",Category:"CardDAV (Synchronisation)")
+        new("carddav.json",Category:"CardDAV (Synchronisation)"),
+        new("ai-prompts.json",Category:"KI-Prompt-Bibliothek")
     ];
 
     private static Dictionary<string,JsonElement> ReadSettingsObject(string path)
