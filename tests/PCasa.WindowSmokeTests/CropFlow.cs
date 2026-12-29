@@ -81,7 +81,7 @@ internal static class CropFlow
             Console.WriteLine("Direct argv: "+Report(direct));
             Console.WriteLine("UTF8 argfile: "+Report(utf8));
             var originalBytes=File.ReadAllBytes(source);
-            var result=Path.Combine(root,"production-copy.jpg");
+            var result=JpegCropWriter.GetAvailableCopyPath(source);
             try
             {
                 Task.Run(()=>JpegCropWriter.SaveAsCopy(source,result,steps,CancellationToken.None,confirmed:confirmed)).GetAwaiter().GetResult();
