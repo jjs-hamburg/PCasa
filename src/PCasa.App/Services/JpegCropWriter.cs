@@ -450,6 +450,10 @@ public static class JpegCropWriter
             "-ExifImageHeight=" + height
         })
             start.ArgumentList.Add(value);
+        // History is a list: ExifTool merges copied list entries with explicit
+        // assignments in the same invocation. The replacement already includes
+        // every original entry, so exclude only this tag from -TagsFromFile.
+        if(historyCommand is not null)start.ArgumentList.Add("--"+XmpFaceRegions.HistoryTag);
         if(regionCommand is not null)start.ArgumentList.Add(regionCommand);
         if(historyCommand is not null)start.ArgumentList.Add(historyCommand);
         start.ArgumentList.Add(candidate);
