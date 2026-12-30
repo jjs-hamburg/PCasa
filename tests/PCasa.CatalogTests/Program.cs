@@ -9814,12 +9814,17 @@ internal static class Program
            !filter.ImageIds(new[]{first},includePersonTags:true).Contains(id)||
            catalog.TryBegin(id) is not null)
             throw new Exception("First name write invalidated the other face or its photo.");
+        var firstTicks=File.GetLastWriteTimeUtc(path).Ticks;
         foreach(var tier in tiers)
         {
+            // The existing compact projection predates the new physical
+            // revision. It must still resolve the identical immutable pixels.
             var resolved=cache.ResolveThumbnailLocations(new[]{projections[tier]});
-            if(!resolved.TryGetValue(id,out var entry)||entry.PackFile!=locations[tier].PackFile||
+            if(firstTicks==projections[tier].ModifiedUtcTicks||
+                !resolved.TryGetValue(id,out var entry)||entry.ModifiedUtcTicks!=firstTicks||
+                entry.PackFile!=locations[tier].PackFile||
                 entry.ByteOffset!=locations[tier].ByteOffset||entry.ByteLength!=locations[tier].ByteLength)
-                throw new Exception("First name write lost a cached thumbnail tier.");
+                throw new Exception("First name write lost a cached thumbnail tier or failed to advance its source stamp.");
         }
         long second=ops.NameSelected(people[1].Id,new[]{id},"Second test name","Second","test name",default);
         tags.ApplyPendingImageEdits(id,tags.PendingEditsForImage(id),writer,default);
@@ -9830,13 +9835,33 @@ internal static class Program
             !filter.ImageIds(new[]{first},includePersonTags:true).Contains(id)||
             !filter.ImageIds(new[]{second},includePersonTags:true).Contains(id))
             throw new Exception("Second name write changed face identity or membership.");
+        var secondTicks=File.GetLastWriteTimeUtc(path).Ticks;
         foreach(var tier in tiers)
         {
             var resolved=cache.ResolveThumbnailLocations(new[]{projections[tier]});
-            if(!resolved.TryGetValue(id,out var entry)||entry.PackFile!=locations[tier].PackFile||
+            if(secondTicks==firstTicks||!resolved.TryGetValue(id,out var entry)||
+                entry.ModifiedUtcTicks!=secondTicks||entry.PackFile!=locations[tier].PackFile||
                 entry.ByteOffset!=locations[tier].ByteOffset||entry.ByteLength!=locations[tier].ByteLength)
-                throw new Exception("Second name write lost a cached thumbnail tier.");
+                throw new Exception("Second name write lost a cached thumbnail tier or failed to advance its source stamp.");
+            // A generic page token or mismatched packed identity cannot
+            // use metadata as permission to accept a different revision.
+            if(cache.ResolveThumbnailLocations(new[]{projections[tier] with {DeferredLocationSnapshot=1}}).Count!=0||
+               cache.ResolveThumbnailLocations(new[]{projections[tier] with {DeferredLocationSnapshot=projections[tier].DeferredLocationSnapshot==long.MinValue?long.MinValue+1:long.MinValue}}).Count!=0)
+                throw new Exception("Unproven preview identity bypassed source revision validation.");
         }
+        // Simulate a later replacement of the physical packed span using
+        // the real cache-revision trigger, even though a metadata receipt
+        // is still current. Old gallery rows must never cross that boundary.
+        using(var conn=db.OpenConnection())using(var cmd=conn.CreateCommand())
+        {
+            cmd.CommandText="UPDATE thumbnail_entries SET byte_offset=byte_offset WHERE image_id=$id;";
+            cmd.Parameters.AddWithValue("$id",id);
+            cmd.ExecuteNonQuery();
+        }
+        foreach(var tier in tiers)
+            if(cache.ResolveThumbnailLocations(new[]{projections[tier]}).Count!=0)
+                throw new Exception("A metadata receipt allowed a replaced packed span to resolve.");
+
     }
 
     private static void SamePhotoFacesAndBmpRepair()

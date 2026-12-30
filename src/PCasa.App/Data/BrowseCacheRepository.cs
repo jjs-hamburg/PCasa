@@ -177,7 +177,8 @@ public sealed class BrowseCacheRepository
 
     // One local indexed lookup per page/tier, not per photograph. Match the
     // source stamp and dimensions of the immutable gallery row before using
-    // any current cache data. No original or network path is opened here.
+    // current cache data. A confirmed metadata-only stamp transition can
+    // reuse the same immutable packed span. No original or network I/O.
     public IReadOnlyDictionary<long, BrowseThumbnailIndexEntry> ResolveThumbnailLocations(
         IReadOnlyList<BrowseThumbnailIndexEntry> entries,
         CancellationToken cancellationToken = default)
@@ -223,13 +224,24 @@ public sealed class BrowseCacheRepository
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var entry = requested[reader.GetInt64(0)];
-                if (entry.ModifiedUtcTicks != reader.GetInt64(1) ||
-                    (entry.FileSize != reader.GetInt64(2) && reader.GetInt32(9)==0) ||
-                    entry.PixelWidth != reader.GetInt32(6) ||
-                    entry.PixelHeight != reader.GetInt32(7) ||
-                    (entry.DeferredLocationSnapshot<0&&entry.DeferredLocationSnapshot!=reader.GetInt64(10))) continue;
+                var currentTicks=reader.GetInt64(1);
+                var confirmedMetadata=reader.GetInt32(9)!=0;
+                var packedRevision=reader.GetInt64(10);
+                // Only an identical immutable packed-span receipt can bridge
+                // a changed source timestamp. The metadata receipt by itself
+                // would also match a later edit of different image pixels.
+                // Legacy fallback paths and generic page tokens cannot prove
+                // that identity and must still match the exact source stamp.
+                var samePackedRevision=entry.DeferredLocationSnapshot<0&&
+                    entry.DeferredLocationSnapshot==packedRevision;
+                if ((entry.ModifiedUtcTicks!=currentTicks&&!(confirmedMetadata&&samePackedRevision)) ||
+                    (entry.FileSize!=reader.GetInt64(2)&&!confirmedMetadata) ||
+                    entry.PixelWidth!=reader.GetInt32(6) ||
+                    entry.PixelHeight!=reader.GetInt32(7) ||
+                    (entry.DeferredLocationSnapshot<0&&!samePackedRevision)) continue;
                 result[entry.ImageId] = entry with
                 {
+                    ModifiedUtcTicks=currentTicks,
                     FileSize = reader.GetInt64(2),
                     PackFile = reader.GetString(3),
                     ByteOffset = reader.GetInt64(4),
