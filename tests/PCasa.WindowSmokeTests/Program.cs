@@ -1073,9 +1073,9 @@ internal static class Program
                 throw new Exception("Unexpected top-level menu labels: " +
                     string.Join(", ", labels));
             var fileMenu = items.Single(item => Equals(item.Header, "Datei"));
-            if (fileMenu.Items.OfType<MenuItem>().Count() != 1 ||
-                !Equals(fileMenu.Items.OfType<MenuItem>().Single().Header, "Beenden"))
-                throw new Exception("File menu must contain only Exit.");
+            if (!fileMenu.Items.OfType<MenuItem>().Select(item=>item.Header?.ToString())
+                .SequenceEqual(new[]{"Neues Fenster","Beenden"}))
+                throw new Exception("File menu must contain New window and Exit.");
             var optionsMenu = items.Single(item => Equals(item.Header, "Optionen"));
             var optionLabels = optionsMenu.Items.OfType<MenuItem>()
                 .Select(item => item.Header?.ToString()).ToArray();
