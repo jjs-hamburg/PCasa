@@ -343,10 +343,12 @@ internal static class CropFlow
             // Restoring older pixels must not restore older descriptive metadata.
             foreach (var extension in new[] { ".jpg", ".png" })
             {
-                var annotated = Path.Combine(root, "restore-annotations" + extension);
-                EditableImageFormats.Encode(bitmap, annotated);
+                var annotated = Path.Combine(root, "Wiederherstellung-ä" + extension);
+                var asciiSeed=Path.Combine(root,"restore-annotations-seed"+extension);
+                EditableImageFormats.Encode(bitmap, asciiSeed);
                 RunExif(exif, "-overwrite_original", "-XMP-dc:Subject=archived-tag",
-                    "-EXIF:DateTimeOriginal=2024:01:02 03:04:05", annotated);
+                    "-EXIF:DateTimeOriginal=2024:01:02 03:04:05", asciiSeed);
+                File.Move(asciiSeed,annotated);
                 var annotationUndo = new UndoHistoryService(new UndoOptions
                 {
                     DirectoryPath = Path.Combine(root, "annotation-undo-" + extension.TrimStart('.')),
@@ -357,9 +359,9 @@ internal static class CropFlow
                 var editedAnnotation = Path.Combine(root, "restore-annotations-edited" + extension);
                 EditableImageFormats.Encode(new CroppedBitmap(bitmap,
                     new Int32Rect(0, 0, 240, 160)), editedAnnotation);
-                File.Move(editedAnnotation, annotated, overwrite: true);
                 RunExif(exif, "-overwrite_original", "-XMP-dc:Subject=current-tag",
-                    "-EXIF:DateTimeOriginal=2025:02:03 04:05:06", annotated);
+                    "-EXIF:DateTimeOriginal=2025:02:03 04:05:06", editedAnnotation);
+                File.Move(editedAnnotation, annotated, overwrite: true);
                 Task.Run(() => annotationUndo.Restore(annotated, archived.Id,
                     CancellationToken.None)).GetAwaiter().GetResult();
                 using var keywordReader = new ExifToolKeywordWriter.Session();

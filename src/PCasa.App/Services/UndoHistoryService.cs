@@ -336,50 +336,14 @@ public sealed class UndoHistoryService
             SameKeywords(current, archived) && SameGps(currentExif, archivedExif))
             return;
 
-        var exifTool = Environment.GetEnvironmentVariable("PCASA_EXIFTOOL_PATH");
-        if (string.IsNullOrWhiteSpace(exifTool))
-            exifTool = Path.Combine(AppContext.BaseDirectory,"exiftool","exiftool.exe");
-        if (!File.Exists(exifTool))
-            throw new FileNotFoundException(UiLanguage.T("Zum Erhalten der Metadaten wird ExifTool benötigt."),
-                exifTool);
-        var start = new System.Diagnostics.ProcessStartInfo(exifTool)
-        {
-            UseShellExecute = false, CreateNoWindow = true,
-            RedirectStandardOutput = true, RedirectStandardError = true
-        };
         // Clear archived GPS/keywords before copying the CURRENT values.
-        foreach (var arg in new[] { "-overwrite_original", "-P",
-                     "-GPS:all=", "-XMP-exif:GPSLatitude=", "-XMP-exif:GPSLongitude=",
-                     "-IPTC:Keywords=", "-XMP:Subject=",
-                     "-XMP:HierarchicalSubject=", "-TagsFromFile", source,
-                     "-GPS:all", "-XMP-exif:GPSLatitude", "-XMP-exif:GPSLongitude",
-                     "-IPTC:Keywords", "-XMP:Subject",
-                     "-XMP:HierarchicalSubject", restoredCopy })
-            start.ArgumentList.Add(arg);
-        using var child = ExifToolProcessRegistry.Start(start);
-        try
-        {
-            using var cancelled = token.Register(() =>
-            {
-                try { if (!child.HasExited) child.Kill(entireProcessTree:true); }
-                catch (InvalidOperationException) { }
-            });
-            var output = child.StandardOutput.ReadToEndAsync();
-            var errors = child.StandardError.ReadToEndAsync();
-            if (!child.WaitForExit(120000))
-            {
-                try { child.Kill(entireProcessTree:true); } catch (InvalidOperationException) { }
-                throw new IOException(UiLanguage.T("ExifTool konnte GPS und Tags nicht erhalten."));
-            }
-            token.ThrowIfCancellationRequested();
-            _ = output.GetAwaiter().GetResult();
-            _ = errors.GetAwaiter().GetResult();
-            if (child.ExitCode != 0 ||
-                !SameKeywords(current, keywords.ReadSnapshot(restoredCopy, token)) ||
-                !SameGps(currentExif, exif.Read(restoredCopy, token)))
-                throw new IOException(UiLanguage.T("ExifTool konnte GPS und Tags nicht erhalten."));
-        }
-        finally { ExifToolProcessRegistry.Retire(child); }
+        keywords.WritePrivateCandidateMetadata(source,restoredCopy,token,
+            new string[]{ "-GPS:all=", "-XMP-exif:GPSLatitude=", "-XMP-exif:GPSLongitude=",
+                "-IPTC:Keywords=", "-XMP:Subject=", "-XMP:HierarchicalSubject=",
+                "-TagsFromFile", source, "-GPS:all", "-XMP-exif:GPSLatitude", "-XMP-exif:GPSLongitude",
+                "-IPTC:Keywords", "-XMP:Subject", "-XMP:HierarchicalSubject" });
+        if(!SameKeywords(current,keywords.ReadSnapshot(restoredCopy,token))||
+            !SameGps(currentExif,exif.Read(restoredCopy,token)))
+            throw new IOException(UiLanguage.T("ExifTool konnte GPS und Tags nicht erhalten."));
     }
 }
-

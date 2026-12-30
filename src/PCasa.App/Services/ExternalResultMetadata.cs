@@ -1,5 +1,3 @@
-using System.Diagnostics;
-using System.Globalization;
 using System.IO;
 
 namespace PCasa.App.Services;
@@ -21,23 +19,12 @@ public static class ExternalResultMetadata
         if (Path.GetFullPath(original).Equals(Path.GetFullPath(result),
             StringComparison.OrdinalIgnoreCase))
             return;
-        var program = Environment.GetEnvironmentVariable("PCASA_EXIFTOOL_PATH");
-        if (string.IsNullOrWhiteSpace(program))
-            program = Path.Combine(AppContext.BaseDirectory, "exiftool", "exiftool.exe");
-        if (!File.Exists(program))
-            throw new FileNotFoundException("ExifTool für Panorama-/PSD-Metadaten fehlt.", program);
-
         using var reader = new ImageExifReader();
         var before = reader.Read(original, token);
 
-        var start = new ProcessStartInfo(program)
+        using var writer=new ExifToolKeywordWriter.Session();
+        var commands=new[]
         {
-            UseShellExecute = false, CreateNoWindow = true,
-            RedirectStandardError = true, RedirectStandardOutput = true
-        };
-        foreach (var arg in new[]
-        {
-            "-overwrite_original", "-P",
             "-TagsFromFile", original,
             "-EXIF:All", "-IPTC:All", "-XMP:All",
             // Orientation and dimensions describe the rendered result, not
@@ -56,32 +43,9 @@ public static class ExternalResultMetadata
             "-XMP-tiff:Make<EXIF:Make",
             "-XMP-tiff:Model<EXIF:Model",
             "-XMP-exif:GPSLatitude<Composite:GPSLatitude",
-            "-XMP-exif:GPSLongitude<Composite:GPSLongitude",
-            result
-        })
-            if(arg is not null)start.ArgumentList.Add(arg);
-        using var process = ExifToolProcessRegistry.Start(start);
-        using var cancellation = token.Register(() =>
-        {
-            try { if (!process.HasExited) process.Kill(entireProcessTree: true); }
-            catch (InvalidOperationException) { }
-        });
-        var stdout = process.StandardOutput.ReadToEndAsync();
-        var stderr = process.StandardError.ReadToEndAsync();
-        try
-        {
-            if (!process.WaitForExit(120000))
-            {
-                process.Kill(entireProcessTree: true);
-                throw new TimeoutException("Metadatenübernahme überschreitet 120 Sekunden.");
-            }
-            token.ThrowIfCancellationRequested();
-            var output = stdout.GetAwaiter().GetResult();
-            var errors = stderr.GetAwaiter().GetResult();
-            if (process.ExitCode != 0)
-                throw new IOException("ExifTool: " + errors + " " + output);
-        }
-        finally { ExifToolProcessRegistry.Retire(process); }
+            "-XMP-exif:GPSLongitude<Composite:GPSLongitude"
+        }.OfType<string>().ToArray();
+        writer.WritePrivateCandidateMetadata(original,result,token,commands);
 
         var after = reader.Read(result, token);
         if (!string.IsNullOrWhiteSpace(before.DateTimeOriginal) &&

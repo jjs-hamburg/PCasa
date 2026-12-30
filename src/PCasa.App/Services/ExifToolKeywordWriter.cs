@@ -509,35 +509,41 @@ public static class ExifToolKeywordWriter
             LastMetadataHash=result.Proof;
         }
 
-        // A rendered candidate is already private and owned by the editor's
-        // source lease. Reuse the UTF-8 native session, not a second process
-        // transport or a metadata-only pixel-preservation transaction.
-        internal void CopyEditedImageMetadata(string original,string candidate,int width,int height,
-            string? regionCommand,string? historyCommand,CancellationToken token)
+        // A staged result is already private and owned by the caller's
+        // transaction. Reuse the UTF-8 native session rather than a second
+        // process transport or a metadata-only pixel-preservation transaction.
+        internal void WritePrivateCandidateMetadata(string original,string candidate,
+            CancellationToken token,params IReadOnlyList<string>[] transactions)
         {
             if(Path.GetFullPath(original).Equals(Path.GetFullPath(candidate),StringComparison.OrdinalIgnoreCase))
                 throw new ArgumentException("Metadata copy requires a private candidate.");
-            if(original.Contains('\r')||original.Contains('\n'))
-                throw new ArgumentException("Dateipfade dürfen keine Zeilenumbrüche enthalten.");
+            if(original.Contains('\r')||original.Contains('\n')||
+                transactions.SelectMany(x=>x).Any(command=>command.Contains('\r')||command.Contains('\n')))
+                throw new ArgumentException("ExifTool-Argumente dürfen keine Zeilenumbrüche enthalten.");
             lock(_operationGate)
             {
                 Interlocked.Increment(ref _activeWrites);
                 try
                 {
-                    var copy=new List<string>{"-TagsFromFile",original,"-all:all",
-                        "-Orientation#=1","-ExifImageWidth="+width,"-ExifImageHeight="+height};
-                    // Exclude the replaced lists, then assign them in a second
-                    // native transaction. Copying and assigning in one request
-                    // can aggregate list entries rather than replace them.
-                    if(regionCommand is not null)copy.Add("--"+XmpFaceRegions.Tag);
-                    if(historyCommand is not null)copy.Add("--"+XmpFaceRegions.HistoryTag);
-                    ExecuteNativeMetadataEdit(candidate,copy,token,allowUnchanged:true);
-                    var replacements=new[]{regionCommand,historyCommand}.OfType<string>().ToArray();
-                    if(replacements.Length>0)
-                        ExecuteNativeMetadataEdit(candidate,replacements,token,allowUnchanged:true);
+                    foreach(var commands in transactions)
+                        if(commands.Count>0)ExecuteNativeMetadataEdit(candidate,commands,token,allowUnchanged:true);
                 }
                 finally{Interlocked.Decrement(ref _activeWrites);}
             }
+        }
+
+        internal void CopyEditedImageMetadata(string original,string candidate,int width,int height,
+            string? regionCommand,string? historyCommand,CancellationToken token)
+        {
+            var copy=new List<string>{"-TagsFromFile",original,"-all:all",
+                "-Orientation#=1","-ExifImageWidth="+width,"-ExifImageHeight="+height};
+            // Exclude the replaced lists, then assign them in a second
+            // native transaction. Copying and assigning in one request
+            // can aggregate list entries rather than replace them.
+            if(regionCommand is not null)copy.Add("--"+XmpFaceRegions.Tag);
+            if(historyCommand is not null)copy.Add("--"+XmpFaceRegions.HistoryTag);
+            var replacements=new[]{regionCommand,historyCommand}.OfType<string>().ToArray();
+            WritePrivateCandidateMetadata(original,candidate,token,copy,replacements);
         }
 
         private void ExecuteNativeMetadataEdit(string imagePath,
