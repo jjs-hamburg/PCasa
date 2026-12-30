@@ -71,6 +71,7 @@ public partial class MainWindow
                        Math.Abs(point.Y-start.Y)<SystemParameters.MinimumVerticalDragDistance)return;
                     pressed=false;e.Handled=true;
                     ResetFolderRenameGesture();
+                    if(GroupVirtualFolders&&(Keyboard.Modifiers&ModifierKeys.Alt)==0)return;
                     if(id.Length==0)
                     {
                         try{DragDrop.DoDragDrop(row,new DataObject(VirtualRootDragFormat,true),DragDropEffects.Move);}
@@ -504,6 +505,7 @@ public partial class MainWindow
     private bool TryVirtualRootDrop(TreeView tree,TreeViewItem? hit,DragEventArgs e,bool drop)
     {
         if(!e.Data.GetDataPresent(VirtualRootDragFormat,false))return false;
+        if(GroupVirtualFolders){e.Handled=true;e.Effects=DragDropEffects.None;return true;}
         e.Handled=true;e.Effects=DragDropEffects.None;
         HighlightDropFolder(null);
         if(FaceFileOperationsBlocked||!_appearance.VirtualFoldersEnabled||

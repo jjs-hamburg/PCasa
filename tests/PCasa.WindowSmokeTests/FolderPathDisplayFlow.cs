@@ -196,6 +196,30 @@ internal static class FolderPathDisplayFlow
                     !IsVirtual(Rows(second).Single()))
                     throw new Exception("Independent album placement lost the physical order or virtual hierarchy.");
                 if(Directory.Exists(firstPath)||Directory.Exists(secondPath))throw new Exception("Virtual placement created a physical directory.");
+                var mode=appearance.GetType().GetProperty("VirtualFolderDisplayMode")!;
+                var priorMode=mode.GetValue(appearance);
+                try
+                {
+                    foreach(var display in new[]{"Top","Bottom","Free"})
+                    {
+                        mode.SetValue(appearance,display);
+                        var model=new TreeView();var a=Physical(firstPath);var b=Physical(secondPath);
+                        model.Items.Add(a);model.Items.Add(b);place.Invoke(main,new object[]{model,independent});
+                        var projected=Rows(model);
+                        if(display=="Free")
+                        {
+                            if(!IsVirtual(projected[1])||!IsVirtual(Rows(b).Single()))
+                                throw new Exception("Free positions lost after grouped mode.");
+                        }
+                        else
+                        {
+                            var grouped=display=="Top"?projected[0]:projected[^1];
+                            if(!IsVirtual(grouped)||Rows(grouped).Count(IsVirtual)!=2)
+                                throw new Exception("Grouped mode failed to collect independent virtual folders.");
+                        }
+                    }
+                }
+                finally{mode.SetValue(appearance,priorMode);}
                 var serialized=System.Text.Json.JsonSerializer.Serialize(positionsProperty.GetValue(appearance));
                 var restored=System.Text.Json.JsonSerializer.Deserialize<Dictionary<string,VirtualAlbumPlacement>>(serialized)!;
                 if(restored[id].Kind!="After"||restored[secondId].AnchorPath!=secondPath)

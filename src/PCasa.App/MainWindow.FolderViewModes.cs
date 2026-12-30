@@ -64,6 +64,7 @@ public partial class MainWindow
         {
             FolderTreeViewRadio.IsChecked = !_appearance.FlatFolderView;
             FolderFlatViewRadio.IsChecked = _appearance.FlatFolderView;
+            SyncVirtualDisplayButtons();
         }
         finally { _updatingFolderViewButtons = false; }
     }
@@ -113,6 +114,8 @@ public partial class MainWindow
             structureChanged=PopulateFlatFolderList(monitored, roots);
             if(_virtualFolderId is string collectionId&&FindVirtualFolderNode(FlatFoldersTree,collectionId) is { } collectionRow)
                 collectionRow.IsSelected=true;
+            else if(_virtualFavoriteFolder is long favoriteId&&FindVirtualFavoriteNode(FlatFoldersTree,favoriteId) is { } favoriteRow)
+                favoriteRow.IsSelected=true;
             else if (previousId is long id)
             {
                 var selection = FlatFoldersTree.Items.OfType<TreeViewItem>()
@@ -233,14 +236,14 @@ public partial class MainWindow
             if(!Equals(item.Header,header))item.Header=header;
             item.Visibility=_matchingFolderCounts is not null&&_peopleWorkspace&&_matchingFolderCounts.GetValueOrDefault(folder.Id)==0?Visibility.Collapsed:Visibility.Visible;
             desired.Add(item);
-            if(_appearance.VirtualFoldersEnabled&&_favoriteFolders.TryGetValue(folder.Id,out var definition)&&definition.Mode=="Virtual"&&!_appearance.VirtualAlbumPlacements.ContainsKey("favorite:"+folder.Id)&&definition.Placement!="Custom")
+            if(_appearance.VirtualFoldersEnabled&&!GroupVirtualFolders&&_favoriteFolders.TryGetValue(folder.Id,out var definition)&&definition.Mode=="Virtual"&&!_appearance.VirtualAlbumPlacements.ContainsKey("favorite:"+folder.Id)&&definition.Placement!="Custom")
             {
                 var favoriteName=Path.GetFileName(FavoriteRepository.TargetPath(folder.LocalPath,definition.Suffix,definition.Placement));
                 desired.Add(VirtualRow(folder.Id,favoriteName,favoriteName));
             }
         }
         foreach(var group in _favoriteFolders.Values
-            .Where(f=>_appearance.VirtualFoldersEnabled&&f.Mode=="Virtual"&&!_appearance.VirtualAlbumPlacements.ContainsKey("favorite:"+f.SourceId)&&f.Placement=="Custom"&&f.CustomRoot is not null&&f.TargetPath is not null)
+            .Where(f=>_appearance.VirtualFoldersEnabled&&!GroupVirtualFolders&&f.Mode=="Virtual"&&!_appearance.VirtualAlbumPlacements.ContainsKey("favorite:"+f.SourceId)&&f.Placement=="Custom"&&f.CustomRoot is not null&&f.TargetPath is not null)
             .GroupBy(f=>f.CustomRoot!,StringComparer.OrdinalIgnoreCase)
             .OrderBy(g=>g.Key,StringComparer.CurrentCultureIgnoreCase))
             foreach(var definition in group.OrderBy(f=>f.TargetPath,StringComparer.CurrentCultureIgnoreCase))

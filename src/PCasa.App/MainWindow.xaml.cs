@@ -560,7 +560,7 @@ public partial class MainWindow : Window
         if (selectedItem is null)
             selectedItem = FirstPhotoFolderTreeItem(FoldersTree)
                 ?? FoldersTree.Items.OfType<TreeViewItem>().FirstOrDefault();
-        if (selectedItem?.Tag is VirtualFolderTag&&_virtualFolderId is not null)
+        if (selectedItem?.Tag is VirtualFolderTag or VirtualFavoriteTag&&VirtualCollectionActive)
             FolderTreeNavigation.ExpandAncestors(FoldersTree,selectedItem);
         else if (selectedItem is not null)
             selectedItem=FolderTreeNavigation.VisibleAncestor(FoldersTree,selectedItem);

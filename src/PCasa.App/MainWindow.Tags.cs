@@ -446,6 +446,7 @@ public partial class MainWindow
         var generalId=manualReview is null&&!_peopleWorkspace?_virtualFolderId:null;
         var favorites=_favoriteIds;
         bool integratedVirtual=IntegratedVirtualGallery&&transferRows is null;
+        var displayMode=_appearance.VirtualFolderDisplayMode;
         var virtualPosition=_appearance.VirtualFolderPosition;
         var virtualAnchor=_appearance.VirtualFolderAnchorPath;
         var virtualPlacement=_appearance.VirtualFolderAnchorPlacement;
@@ -560,7 +561,7 @@ public partial class MainWindow
                 desired=GalleryFolderOrdering.PlaceCopiesBesideSources(desired,copySources);
             if(integratedVirtual&&countOnly is null)
                 desired=ProjectVirtualGallery(desired,folderSnapshot,hasVirtualFolders,virtualFavorites,favorites,
-                    virtualPosition,virtualAnchor,virtualPlacement,albumPlacements,projectionToken);
+                    displayMode,virtualPosition,virtualAnchor,virtualPlacement,albumPlacements,projectionToken);
             if(integratedVirtual&&countOnly is null)
             {
                 if(scopedVirtualFolder is not null)
@@ -577,7 +578,7 @@ public partial class MainWindow
                 else if(scopedPhysicalFolders is not null)
                 {
                     var virtualSections=new HashSet<long>();
-                    if(!onlyCurrentFolder&&rootPath is not null)
+                    if(!onlyCurrentFolder&&rootPath is not null&&displayMode is not ("Top" or "Bottom"))
                     {
                         var paths=folderSnapshot.ToDictionary(f=>f.Id,f=>f.LocalPath);
                         var albums=new VirtualFolderRepository(_database).ReadFolders().ToLookup(f=>f.ParentId??"");

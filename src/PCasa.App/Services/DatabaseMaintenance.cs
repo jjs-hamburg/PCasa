@@ -49,7 +49,7 @@ public sealed class DatabaseMaintenance
             "ViewerEditingSidebarFraction","ViewerEditingSidebarWidth","RightSidebarWidth","SidebarFraction",
             "ExpandedGpsFraction","GpsExpanded","ShowGpsFilmstrip","ShowGpxImport"],
         ["Namensvorlagen"]=["InfoRenameTemplates"],
-        ["Virtuelle Ordner"]=["VirtualFoldersEnabled","VirtualFolderPosition","VirtualFolderAnchorPath","VirtualFolderAnchorPlacement","VirtualFolderPlacement","VirtualFolderCustomRoot","VirtualFolderSuffix","VirtualAlbumPlacements","FavoriteFolderMode","FavoriteFolderSuffix","FavoriteFolderPlacement","FavoriteFolderCustomRoot"],
+        ["Virtuelle Ordner"]=["VirtualFoldersEnabled","VirtualFolderDisplayMode","VirtualFolderPosition","VirtualFolderAnchorPath","VirtualFolderAnchorPlacement","VirtualFolderPlacement","VirtualFolderCustomRoot","VirtualFolderSuffix","VirtualAlbumPlacements","FavoriteFolderMode","FavoriteFolderSuffix","FavoriteFolderPlacement","FavoriteFolderCustomRoot"],
         ["Gesichtserkennung"]=["FaceRecognitionEnabled","ShowFaceReviewBounds","GroupFaceReview","FaceWorkspaceFraction",
             "FaceTileSize","FaceReviewSort","FaceReviewDescending","PersonIndexByFamilyName"],
         ["GEDCOM"]=["GedcomFitToScreen","GedcomZoom","GedcomSpacing"],

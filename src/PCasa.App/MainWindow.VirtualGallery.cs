@@ -99,7 +99,7 @@ public partial class MainWindow
     private IReadOnlyList<BrowseThumbnailIndexEntry> ProjectVirtualGallery(
         IReadOnlyList<BrowseThumbnailIndexEntry> physical,IReadOnlyList<PhotoFolderSummary> folders,
         bool hasGeneral,FavoriteRepository.Folder[] favoriteFolders,IReadOnlySet<long> favorites,
-        string position,string? anchor,string placement,IReadOnlyDictionary<string,VirtualAlbumPlacement> albumPlacements,CancellationToken token)
+        string displayMode,string position,string? anchor,string placement,IReadOnlyDictionary<string,VirtualAlbumPlacement> albumPlacements,CancellationToken token)
     {
         if(!hasGeneral&&favoriteFolders.Length==0)return physical;
         var general=new List<(string Id,List<BrowseThumbnailIndexEntry> Rows)>();
@@ -149,7 +149,7 @@ public partial class MainWindow
         foreach(var (id,rows) in general)
         {
             var album=albumPlacements.GetValueOrDefault(id);
-            int at=album is not null&&album.Kind!="Legacy"?Gap(album.ResolvePath(paths),album.Kind=="Before"):
+            int at=displayMode=="Top"?0:displayMode=="Bottom"?groups.Length:album is not null&&album.Kind!="Legacy"?Gap(album.ResolvePath(paths),album.Kind=="Before"):
                 position=="Top"?0:position=="Free"?Gap(anchor,placement=="Before"):groups.Length;
             virtualRuns.Add((at,album?.Order??0,rows));
         }
@@ -164,7 +164,8 @@ public partial class MainWindow
                 Path.GetFileName(Path.TrimEndingDirectorySeparator(source))+favorite.Suffix;
             var section=VirtualGalleryId("favorite:"+favorite.SourceId);
             var pos=albumPlacements.GetValueOrDefault("favorite:"+favorite.SourceId);
-            virtualRuns.Add((Gap(pos?.ResolvePath(paths)??favorite.CustomRoot??source,pos?.Kind=="Before"),pos?.Order??long.MaxValue,
+            virtualRuns.Add((displayMode=="Top"?0:displayMode=="Bottom"?groups.Length:Gap(pos?.ResolvePath(paths)??favorite.CustomRoot??source,pos?.Kind=="Before"),
+                displayMode is "Top" or "Bottom"?long.MaxValue:pos?.Order??long.MaxValue,
                 rows.Where(e=>favorites.Contains(e.ImageId)).Select(e=>e with
                 {VirtualSectionId=section,VirtualSectionTitle=name,VirtualFavorite=true}).ToList()));
         }

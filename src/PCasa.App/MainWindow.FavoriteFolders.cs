@@ -371,7 +371,7 @@ public partial class MainWindow
     private void AddFolderWithFavorite(ItemsControl parent,TreeViewItem physical)
     {
         parent.Items.Add(physical);
-        if(!_appearance.VirtualFoldersEnabled)return;
+        if(!_appearance.VirtualFoldersEnabled||GroupVirtualFolders)return;
         if(physical.Tag is not FolderTreeTag {PhotoFolderId:long id} tag||
             !_favoriteFolders.TryGetValue(id,out var definition)||definition.Mode!="Virtual")return;
         if(definition.Placement=="Custom"||_appearance.VirtualAlbumPlacements.ContainsKey("favorite:"+id))return; // appended once at its chosen virtual destination
@@ -405,7 +405,7 @@ public partial class MainWindow
                Math.Abs(point.Y-start.Y)<SystemParameters.MinimumVerticalDragDistance)return;
             pressed=false;args.Handled=true;
             if((Keyboard.Modifiers&ModifierKeys.Alt)!=0)await ExportVirtualFavoriteDragAsync(row,virtualTag);
-            else {try{DragDrop.DoDragDrop(row,new DataObject(VirtualFolderDragFormat,"favorite:"+id),DragDropEffects.Move);}finally{ClearVirtualRootInsertion();HighlightDropFolder(null);}}
+            else if(!GroupVirtualFolders){try{DragDrop.DoDragDrop(row,new DataObject(VirtualFolderDragFormat,"favorite:"+id),DragDropEffects.Move);}finally{ClearVirtualRootInsertion();HighlightDropFolder(null);}}
         };
         return row;
     }
@@ -414,7 +414,7 @@ public partial class MainWindow
     // projection is not a second admission test for saved virtual albums.
     private void AppendCustomVirtualFavorites(ItemsControl tree,bool flat)
     {
-        if(!_appearance.VirtualFoldersEnabled)return;
+        if(!_appearance.VirtualFoldersEnabled||GroupVirtualFolders)return;
         var groups=_favoriteFolders.Values
             .Where(f=>f.Mode=="Virtual"&&!_appearance.VirtualAlbumPlacements.ContainsKey("favorite:"+f.SourceId)&&f.Placement=="Custom"&&f.CustomRoot is not null&&f.TargetPath is not null)
             .GroupBy(f=>f.CustomRoot!,StringComparer.OrdinalIgnoreCase)

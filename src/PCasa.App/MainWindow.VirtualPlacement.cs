@@ -8,6 +8,54 @@ namespace PCasa.App;
 
 public partial class MainWindow
 {
+    private bool GroupVirtualFolders => _appearance.VirtualFolderDisplayMode is "Top" or "Bottom";
+
+    private void AddGroupedFavorites(TreeViewItem root)
+    {
+        foreach(var favorite in _favoriteFolders.Values.Where(f=>f.Mode=="Virtual"&&f.TargetPath is not null)
+            .OrderBy(f=>f.TargetPath,StringComparer.CurrentCultureIgnoreCase))
+            root.Items.Add(CreateVirtualFavoriteRow(favorite.SourceId,System.IO.Path.GetFileName(favorite.TargetPath!)));
+    }
+
+    private void SyncVirtualDisplayButtons()
+    {
+        if(VirtualDisplayModes is null)return;
+        VirtualDisplayModes.Visibility=_appearance.VirtualFoldersEnabled?Visibility.Visible:Visibility.Collapsed;
+        VirtualDisplayTop.Tag=_appearance.VirtualFolderDisplayMode=="Top"?"Active":null;
+        VirtualDisplayFree.Tag=!GroupVirtualFolders?"Active":null;
+        VirtualDisplayBottom.Tag=_appearance.VirtualFolderDisplayMode=="Bottom"?"Active":null;
+    }
+
+    private async void VirtualDisplayMode_Click(object sender,RoutedEventArgs e)
+    {
+        var mode=ReferenceEquals(sender,VirtualDisplayTop)?"Top":ReferenceEquals(sender,VirtualDisplayBottom)?"Bottom":"Free";
+        if(!_appearance.VirtualFoldersEnabled||_appearance.VirtualFolderDisplayMode==mode)return;
+        var folder=_virtualFolderId;
+        var favorite=_virtualFavoriteFolder;
+        _appearance.VirtualFolderDisplayMode=mode;
+        SaveAppearance();
+        RefreshFolderTree(preserveGalleryAnchor:true);
+        try
+        {
+            await ApplyTagFilterAsync(scrollToTop:false);
+            var tree=_appearance.FlatFolderView?FlatFoldersTree:FoldersTree;
+            var row=folder is not null?FindVirtualFolderNode(tree,folder):
+                favorite is long id?FindVirtualFavoriteNode(tree,id):null;
+            if(row is null||(folder!=_virtualFolderId||favorite!=_virtualFavoriteFolder))return;
+            _syncingFolderSelection=true;
+            try
+            {
+                FolderTreeNavigation.ExpandAncestors(tree,row);
+                row.IsSelected=true;tree.UpdateLayout();row.BringIntoView();
+                if(folder is not null)ScrollToVirtualFolderTree(row);
+                else if(favorite is long source)ScrollToVirtualGallerySection("favorite:"+source);
+            }
+            finally{_syncingFolderSelection=false;}
+        }
+        catch(OperationCanceledException){}
+        catch(Exception ex){ShowFileActionError(ex);}
+    }
+
     private sealed record VirtualPlacementContainerTag(string Path);
     private long NextVirtualOrder()=>_appearance.VirtualAlbumPlacements.Values.Select(p=>p.Order).DefaultIfEmpty(0).Max()+1;
     private void PruneVirtualPlacements(VirtualFolderRepository.Folder[] folders)
@@ -22,7 +70,7 @@ public partial class MainWindow
     {
         foreach(var row in parent.Items.OfType<TreeViewItem>().ToArray())
         {
-            if(row.Tag is VirtualFolderTag or VirtualPlacementContainerTag||row.Tag is VirtualFavoriteTag favorite&&_appearance.VirtualAlbumPlacements.ContainsKey("favorite:"+favorite.SourceId))parent.Items.Remove(row);
+            if(row.Tag is VirtualFolderTag or VirtualPlacementContainerTag||row.Tag is VirtualFavoriteTag favorite&&(GroupVirtualFolders||_appearance.VirtualAlbumPlacements.ContainsKey("favorite:"+favorite.SourceId)))parent.Items.Remove(row);
             else RemoveGeneralVirtualRows(row);
         }
     }
@@ -31,6 +79,12 @@ public partial class MainWindow
     {
         if(!_appearance.VirtualFoldersEnabled)return;
         var root=BuildVirtualTree(folders);
+        if(GroupVirtualFolders)
+        {
+            AddGroupedFavorites(root);
+            tree.Items.Insert(_appearance.VirtualFolderDisplayMode=="Top"?0:tree.Items.Count,root);
+            return;
+        }
         var placed=DetachPlacedAlbums(root);
         AddPlacedFavorites(placed);
         if(root.HasItems||!_virtualHasFolders)PlaceLegacyVirtualRoot(tree,root);
@@ -82,14 +136,20 @@ public partial class MainWindow
 
     private void InsertFlatVirtualAlbums(List<TreeViewItem> desired)
     {
-        var root=BuildVirtualTree();
-        var placed=DetachPlacedAlbums(root);
-        AddPlacedFavorites(placed);
         var existing=FlatFoldersTree.Items.OfType<TreeViewItem>().Where(row=>VirtualPlacementKey(row) is not null)
             .ToDictionary(row=>VirtualPlacementKey(row)!,StringComparer.Ordinal);
         bool Same(TreeViewItem a,TreeViewItem b)=>Equals(a.Tag,b.Tag)&&a.Items.Count==b.Items.Count&&
             a.Items.OfType<TreeViewItem>().Zip(b.Items.OfType<TreeViewItem>()).All(pair=>Same(pair.First,pair.Second));
         TreeViewItem Stable(TreeViewItem row)=>existing.TryGetValue(VirtualPlacementKey(row)!,out var previous)&&Same(previous,row)?previous:row;
+        var root=BuildVirtualTree();
+        if(GroupVirtualFolders)
+        {
+            AddGroupedFavorites(root);
+            desired.Insert(_appearance.VirtualFolderDisplayMode=="Top"?0:desired.Count,Stable(root));
+            return;
+        }
+        var placed=DetachPlacedAlbums(root);
+        AddPlacedFavorites(placed);
         root=Stable(root);
         if(root.HasItems||!_virtualHasFolders)desired.Insert(FlatVirtualRootIndex(desired),root);
         var paths=_photoFolders.ToDictionary(f=>f.Id,f=>f.LocalPath);
@@ -122,7 +182,7 @@ public partial class MainWindow
 
     private bool TryIndividualVirtualPlacement(TreeView tree,TreeViewItem? hit,DragEventArgs e,bool drop)
     {
-        if(_virtualFolderShellDragActive||e.Data.GetData(VirtualFolderDragFormat) is not string source||
+        if(GroupVirtualFolders||_virtualFolderShellDragActive||e.Data.GetData(VirtualFolderDragFormat) is not string source||
             hit?.Template?.FindName("PART_Header",hit) is not FrameworkElement header)return false;
         var gap=VirtualRootGapPlacement(e.GetPosition(header).Y,header.ActualHeight,hit.IsExpanded&&hit.HasItems);
         if(hit.Tag is not FolderTreeTag&&!(VirtualPlacementKey(hit) is {Length:>0}&&gap is not null))
