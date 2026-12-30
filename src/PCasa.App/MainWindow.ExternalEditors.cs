@@ -162,12 +162,14 @@ public partial class MainWindow
         // discards other unsaved changes in this same dialog.
         if (dialog.SavedSettings is { } saved)
         {
-            _externalEditors = saved;
-            _externalEditorIconCache.Clear();
-            if (_externalEditorDisplayedImageId > 0 &&
-                _externalEditorDisplayedFileName is { } fileName)
-                RefreshExternalEditorToolButtons(_externalEditorDisplayedImageId,
-                    fileName);
+            foreach (var window in WorkspaceWindows)
+            {
+                window._externalEditors = saved;
+                window._externalEditorIconCache.Clear();
+                if (window._externalEditorDisplayedImageId > 0 &&
+                    window._externalEditorDisplayedFileName is { } fileName)
+                    window.RefreshExternalEditorToolButtons(window._externalEditorDisplayedImageId,fileName);
+            }
         }
     }
 

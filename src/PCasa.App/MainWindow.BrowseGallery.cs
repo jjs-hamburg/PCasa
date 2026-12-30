@@ -715,6 +715,7 @@ public partial class MainWindow
         } // Initial tree and gallery projection already published on startup.
 
         if (_manualScanRunning || imageCount == 0) return;
+        if (!IsWorkspaceHost) return;
 
         var profile = await _galleryCatalogReader.ReadAsync(
             _ => _browseProfileRepository.Get());

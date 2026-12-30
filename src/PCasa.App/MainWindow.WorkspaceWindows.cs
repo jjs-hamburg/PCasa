@@ -61,7 +61,7 @@ public partial class MainWindow
 
     private void NewWorkspaceWindow_Click(object sender, RoutedEventArgs e)
     {
-        if (_workspaceHost._shutdownStarted || !_workspaceHost._startupRecoveryComplete) return;
+        if (_workspaceHost._shutdownStarted || !_workspaceHost._startupRecoveryComplete || _workspaceHost._databaseMaintenancePending) return;
         _workspaceHost.RestoreWorkspacePlacement();
         if (!_workspaceHost.IsVisible)
         {
@@ -82,6 +82,7 @@ public partial class MainWindow
             window._browsePageCache?.SetWorkspaceShare(WorkspaceWindows.Count);
             if (window.WorkspaceTileButton is null) continue;
             window.WorkspaceTileButton.IsEnabled = count > 1;
+            window.DatabaseManagementMenuItem.IsEnabled = WorkspaceWindows.Count == 1 && window.IsWorkspaceHost;
             window.WorkspaceTileButton.ToolTip = UiLanguage.T(_workspaceHost._workspacePlacements is null
                 ? "PCasa-Fenster nebeneinander anordnen" : "Ursprüngliche Fensterpositionen wiederherstellen");
         }

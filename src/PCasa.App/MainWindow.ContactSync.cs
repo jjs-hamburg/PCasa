@@ -44,7 +44,7 @@ public partial class MainWindow
     {
         _cardDavTimer?.Stop();_cardDavLifetime.Cancel();
     }
-    private void ResetCardDavSchedule()=>_nextCardDavSync=DateTime.MinValue;
+    private void ResetCardDavSchedule()=>_workspaceHost._nextCardDavSync=DateTime.MinValue;
     private async Task PollCardDavAsync()
     {
         if(_cardDavPolling||_shutdownStarted||DateTime.UtcNow<_nextCardDavSync)return;

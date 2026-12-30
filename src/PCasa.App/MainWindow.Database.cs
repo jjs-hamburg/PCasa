@@ -12,7 +12,7 @@ public partial class MainWindow
 
     private void DatabaseManagementMenu_Click(object sender, RoutedEventArgs e)
     {
-        if (_databaseMaintenancePending) return;
+        if (!IsWorkspaceHost || WorkspaceWindows.Count > 1 || _databaseMaintenancePending) return;
         var dialog = new DatabaseManagementWindow(
             new DatabaseMaintenance(), StartDatabaseMaintenance,
             StartDatabaseBackup) { Owner = this };

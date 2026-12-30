@@ -68,6 +68,7 @@ public partial class MainWindow
 
     private void PauseBackgroundForExternalEdit()
     {
+        if (!IsWorkspaceHost) { _workspaceHost.PauseBackgroundForExternalEdit(); return; }
         _externalEditPauseActive = true;
         _backgroundDebounceTimer?.Stop();
         _backgroundCurrentScanCancellation?.Cancel();
@@ -80,6 +81,7 @@ public partial class MainWindow
 
     private void ResumeBackgroundAfterExternalEdit()
     {
+        if (!IsWorkspaceHost) { _workspaceHost.ResumeBackgroundAfterExternalEdit(); return; }
         if (!_externalEditPauseActive) return;
         _externalEditPauseActive = false;
         if (!_backgroundMonitorClosing && _backgroundPending.Count > 0 &&
