@@ -1,4 +1,7 @@
 {
+  "Thema „{0}“ einschließlich aller enthaltenen Prompts und Unterthemen wirklich löschen?": "Delete topic “{0}” including all contained prompts and subtopics?",
+  "Prompt „{0}“ wirklich löschen?": "Delete prompt “{0}”?",
+  "Nicht speichern": "Don't save",
   "Ordner nicht verfügbar.": "Folder unavailable.",
   "In neuem Fenster öffnen": "Open in new window",
   "Alle offenen Aufträge löschen": "Delete all open requests",

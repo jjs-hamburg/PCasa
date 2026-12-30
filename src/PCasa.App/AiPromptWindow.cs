@@ -100,11 +100,12 @@ internal sealed class AiPromptWindow : Window
         root.Children.Add(tools);
         _editor.Visibility=Visibility.Collapsed;
         AddPromptFields(_editor,_promptTitle,_description,_text);
-        var editorButtons=new WrapPanel();
-        editorButtons.Children.Add(Button("Speichern",()=>SaveDraft(false)));
-        editorButtons.Children.Add(Button("Als Kopie speichern",()=>SaveDraft(true)));
-        editorButtons.Children.Add(Button("Nicht speichern",()=>{_draftOpen=true;_editor.Visibility=Visibility.Collapsed;}));
-        _editor.Children.Add(editorButtons);root.Children.Add(_editor);
+        var editorButtons=PromptSaveButtons(()=>SaveDraft(false),()=>SaveDraft(true),
+            ()=>{_draftOpen=true;_editor.Visibility=Visibility.Collapsed;});
+        editorButtons.SetBinding(VisibilityProperty,new System.Windows.Data.Binding(nameof(Visibility)){Source=_editor});
+        editorButtons.Name="PromptSaveButtons";
+        bottom.Children.Add(editorButtons);
+        root.Children.Add(_editor);
         _text.Height=95;_text.VerticalScrollBarVisibility=ScrollBarVisibility.Auto;
         bottom.Children.Add(_status);
         var footer=new WrapPanel { HorizontalAlignment=HorizontalAlignment.Right };
@@ -235,13 +236,18 @@ internal sealed class AiPromptWindow : Window
             ("Umbenennen",()=>{if(Ask("Thema",group.Title) is string name)Mutate(()=>_library.RenameGroup(group.Id,name));}),
             ("Exportieren",()=>Export(new([group]))),
             ("Auf oberste Ebene",()=>Mutate(()=>_library.MoveGroup(group.Id,null,_library.Groups.Count))),
-            ("Löschen",()=>{if(Confirm("Thema einschließlich enthaltener Prompts löschen?"))Mutate(()=>_library.RemoveGroup(group.Id));}));
+            ("Löschen",()=>{if(Confirm(UiLanguage.Format("Thema „{0}“ einschließlich aller enthaltenen Prompts und Unterthemen wirklich löschen?",group.Title)))Mutate(()=>_library.RemoveGroup(group.Id));}));
         Drag(header,group.Id,true);
         header.AllowDrop=true;header.ToolTip=UiLanguage.T("Thema ziehen: sortieren; Umschalt+Ziehen: als Unterthema verschieben.");
         header.Drop+=(_,e)=>HandleDrop(e,group.Id);
         parent.Children.Add(header);
         if(!_expanded.Contains(group.Id))return;
-        var row=new WrapPanel{Margin=new Thickness(depth*10+12,0,0,2)};
+        // Make the entire expanded section hit-testable, including blank
+        // space and an empty theme. Tiles retain their precise insertion slot.
+        var row=new WrapPanel{Margin=new Thickness(depth*10+12,0,0,2),
+            Background=System.Windows.Media.Brushes.Transparent,MinHeight=22,AllowDrop=true};
+        row.Drop+=(_,e)=>HandleDrop(e,group.Id);
+        Drag(row,group.Id,true,backgroundOnly:true);
         foreach(var prompt in group.Prompts)
         {
             var tile=new PcasaCapsuleButton{Content=(prompt.Favorite?"★ ":"")+prompt.Title,IsSelected=_selected?.Id==prompt.Id,ToolTip=string.IsNullOrWhiteSpace(prompt.Description)?null:prompt.Description};
@@ -256,7 +262,7 @@ internal sealed class AiPromptWindow : Window
                 ("Bearbeiten",()=>{_selected=prompt;_selectedGroup=group.Id;_draftOpen=false;_editor.Visibility=Visibility.Collapsed;ToggleEditor();RefreshGroups();}),
                 ("Duplizieren",()=>Mutate(()=>_library.AddPrompt(group.Id,prompt.Title+" – Kopie",prompt.Text,prompt.Description))),
                 ("Favorit",()=>Mutate(()=>_library.ReplacePrompt(prompt with { Favorite=!prompt.Favorite }))),
-                ("Löschen",()=>{if(Confirm("Prompt löschen?"))Mutate(()=>_library.RemovePrompt(prompt.Id));}));
+                ("Löschen",()=>{if(Confirm(UiLanguage.Format("Prompt „{0}“ wirklich löschen?",prompt.Title)))Mutate(()=>_library.RemovePrompt(prompt.Id));}));
             Drag(tile,prompt.Id,false);tile.AllowDrop=true;
             tile.Drop+=(_,e)=>HandleDrop(e,group.Id,group.Prompts.FindIndex(p=>p.Id==prompt.Id));
             row.Children.Add(tile);
@@ -264,6 +270,15 @@ internal sealed class AiPromptWindow : Window
         parent.Children.Add(row);
         foreach(var child in group.Groups)AddGroupView(parent,child,depth+1);
     }
+    private static WrapPanel PromptSaveButtons(Action save,Action copy,Action discard)
+    {
+        var buttons=new WrapPanel{HorizontalAlignment=HorizontalAlignment.Right};
+        buttons.Children.Add(Button(UiLanguage.T("Speichern"),save));
+        buttons.Children.Add(Button(UiLanguage.T("Als Kopie speichern"),copy));
+        buttons.Children.Add(Button(UiLanguage.T("Nicht speichern"),discard));
+        return buttons;
+    }
+
     private static ContextMenu Menu(params (string Title,Action Run)[] items)
     {
         var menu=new ContextMenu();
@@ -271,22 +286,39 @@ internal sealed class AiPromptWindow : Window
         {var item=new MenuItem{Header=title};item.Click+=(_,_)=>action();menu.Items.Add(item);}
         return menu;
     }
-    private static void Drag(UIElement item,Guid id,bool group)
+    private static void Drag(UIElement item,Guid id,bool group,bool backgroundOnly=false)
     {
-        Point start=default;item.PreviewMouseLeftButtonDown+=(_,e)=>start=e.GetPosition(item);
+        Point start=default;bool pressed=false;
+        item.PreviewMouseLeftButtonDown+=(_,e)=>
+        {
+            // The row's tunneling event also sees clicks on its children.
+            // Only empty section space starts a theme drag there.
+            pressed=!backgroundOnly||ReferenceEquals(e.OriginalSource,item);
+            if(pressed)start=e.GetPosition(item);
+        };
+        item.PreviewMouseLeftButtonUp+=(_,_)=>pressed=false;
         item.PreviewMouseMove+=(_,e)=>
         {
-            if(e.LeftButton!=MouseButtonState.Pressed)return;
+            if(!pressed||e.LeftButton!=MouseButtonState.Pressed){pressed=false;return;}
             var point=e.GetPosition(item);
             if(Math.Abs(point.X-start.X)<SystemParameters.MinimumHorizontalDragDistance&&
                 Math.Abs(point.Y-start.Y)<SystemParameters.MinimumVerticalDragDistance)return;
+            pressed=false;
             DragDrop.DoDragDrop(item,new DataObject(group?"PCasa.AiGroup":"PCasa.AiPrompt",id.ToString()),DragDropEffects.Move);
         };
     }
     private void HandleDrop(DragEventArgs e,Guid group,int? index=null)
     {
+        if(e.Handled)return;
         if(e.Data.GetData("PCasa.AiPrompt") is string p&&Guid.TryParse(p,out var prompt))
-            Mutate(()=>_library.MovePrompt(prompt,group,index??_library.FindGroup(group).Prompts.Count));
+            Mutate(()=>
+            {
+                var destination=_library.FindGroup(group).Prompts;
+                int target=index??destination.Count;
+                int previous=destination.FindIndex(p=>p.Id==prompt);
+                if(previous>=0&&previous<target)target--;
+                _library.MovePrompt(prompt,group,target);
+            });
         else if(e.Data.GetData("PCasa.AiGroup") is string g&&Guid.TryParse(g,out var source)&&source!=group)
             Mutate(()=>{if((e.KeyStates&DragDropKeyStates.ShiftKey)!=0)
                 _library.MoveGroup(source,group,_library.FindGroup(group).Groups.Count);
@@ -348,13 +380,16 @@ internal sealed class AiPromptWindow : Window
         try{library=AiPromptLibrary.Load(AiSettings.LibraryPath);}
         catch(Exception ex){PcasaDialog.Show(owner,ex.Message,UiLanguage.T("Prompt-Editor"),MessageBoxButton.OK,MessageBoxImage.Error);return;}
         var selected=library.AllGroups().SelectMany(g=>g.Prompts).FirstOrDefault(p=>p.Id==selection.PromptId);
-        var dialog=new Window{Title="Prompt-Editor",Owner=owner,Width=520,SizeToContent=SizeToContent.Height,WindowStartupLocation=WindowStartupLocation.CenterOwner,ShowInTaskbar=false};
+        var dialog=new Window{Title=UiLanguage.T("Prompt-Editor"),Owner=owner,Width=520,MinWidth=440,MinHeight=240,
+            MaxHeight=Math.Max(260,SystemParameters.WorkArea.Height-70),SizeToContent=SizeToContent.Height,
+            ResizeMode=ResizeMode.CanResizeWithGrip,WindowStartupLocation=WindowStartupLocation.CenterOwner,ShowInTaskbar=false};
         dialog.SetResourceReference(BackgroundProperty,"PcasaPanelBrush");dialog.SetResourceReference(ForegroundProperty,"PcasaTextBrush");
-        var panel=new StackPanel{Margin=new Thickness(10)};dialog.Content=panel;
+        var layout=new DockPanel{Margin=new Thickness(10)};
+        dialog.Content=layout;
+        var panel=new StackPanel();
         var title=new TextBox{Text=selection.PromptTitle??""};
         var description=new TextBox{Text=selection.PromptDescription??selected?.Description??"",AcceptsReturn=true,TextWrapping=TextWrapping.Wrap,MaxHeight=80,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};
         var editor=new TextBox{Text=selection.PromptTemplate??selection.Request.Prompt,AcceptsReturn=true,TextWrapping=TextWrapping.Wrap,Height=130,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};AddPromptFields(panel,title,description,editor);
-        var actions=new WrapPanel{HorizontalAlignment=HorizontalAlignment.Right};panel.Children.Add(actions);
         void Save(bool copy)
         {
             try
@@ -365,9 +400,9 @@ internal sealed class AiPromptWindow : Window
             }
             catch(Exception ex){PcasaDialog.Show(dialog,ex.Message,dialog.Title,MessageBoxButton.OK,MessageBoxImage.Error);}
         }
-        actions.Children.Add(Button("Speichern",()=>Save(false)));
-        actions.Children.Add(Button("Als Kopie speichern",()=>Save(true)));
-        actions.Children.Add(Button("Nicht speichern",()=>dialog.Close()));
+        var actions=PromptSaveButtons(()=>Save(false),()=>Save(true),()=>dialog.Close());
+        DockPanel.SetDock(actions,Dock.Bottom);layout.Children.Add(actions);
+        layout.Children.Add(new ScrollViewer{Content=panel,VerticalScrollBarVisibility=ScrollBarVisibility.Auto});
         dialog.ShowDialog();
     }
     internal static (Guid Group,string Title)? ChoosePromptTarget(Window owner,AiPromptLibrary library,string title,Guid? selected=null)
@@ -454,7 +489,9 @@ internal sealed class AiPromptWindow : Window
             MaxHeight=SystemParameters.WorkArea.Height-70,Owner=this,WindowStartupLocation=WindowStartupLocation.CenterOwner,ShowInTaskbar=false};
         dialog.SetResourceReference(BackgroundProperty,"PcasaPanelBrush");dialog.SetResourceReference(ForegroundProperty,"PcasaTextBrush");
         var panel=new StackPanel{Margin=new Thickness(10)};
-        dialog.Content=new ScrollViewer{Content=panel,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};
+        var layout=new DockPanel{Margin=new Thickness(10)};
+        panel.Margin=new Thickness(0);
+        dialog.Content=layout;
         var inputs=new Dictionary<string,TextBox>(StringComparer.Ordinal);
         foreach(var (name,value) in values)
         {
@@ -474,14 +511,16 @@ internal sealed class AiPromptWindow : Window
         var actions=new WrapPanel{HorizontalAlignment=HorizontalAlignment.Right};
         var confirm=new Button{Content=UiLanguage.T("Ausführen"),IsDefault=true,Margin=new Thickness(2)};
         actions.Children.Add(new Button{Content=UiLanguage.T("Abbrechen"),IsCancel=true,Margin=new Thickness(2)});
-        actions.Children.Add(confirm);panel.Children.Add(actions);
+        actions.Children.Add(confirm);
+        DockPanel.SetDock(actions,Dock.Bottom);layout.Children.Add(actions);
+        layout.Children.Add(new ScrollViewer{Content=panel,VerticalScrollBarVisibility=ScrollBarVisibility.Auto});
         void Refresh()
         {
             var current=inputs.ToDictionary(p=>p.Key,p=>p.Value.Text,StringComparer.Ordinal);
-            confirm.IsEnabled=current.Values.All(v=>!string.IsNullOrWhiteSpace(v));
-            // Keep the unresolved placeholder visible until a value is entered.
-            var shown=current.ToDictionary(p=>p.Key,p=>string.IsNullOrWhiteSpace(p.Value)?"%"+p.Key+"%":p.Value,StringComparer.Ordinal);
-            preview.Text=AiPromptParameters.Expand(template,shown);
+            // The optional preview is the exact prompt that will be sent,
+            // including deliberately omitted placeholder values.
+            preview.Text=AiPromptParameters.Expand(template,current);
+            confirm.IsEnabled=!string.IsNullOrWhiteSpace(preview.Text);
         }
         foreach(var input in inputs.Values)input.TextChanged+=(_,_)=>Refresh();
         confirm.Click+=(_,_)=>{if(confirm.IsEnabled)dialog.DialogResult=true;};

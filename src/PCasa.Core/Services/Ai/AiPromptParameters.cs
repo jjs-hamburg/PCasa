@@ -14,7 +14,8 @@ public static partial class AiPromptParameters
 
     public static string Expand(string template,IReadOnlyDictionary<string,string> values)
         => Pattern().Replace(template,m=>values.TryGetValue(m.Groups[1].Value,out var value)&&
-            !string.IsNullOrWhiteSpace(value)?value:throw new ArgumentException("Prompt-Parameter fehlt: "+m.Groups[1].Value));
+            value is not null ? (string.IsNullOrWhiteSpace(value) ? "" : value) :
+            throw new ArgumentException("Prompt-Parameter fehlt: "+m.Groups[1].Value));
 
     public static Dictionary<string,string> EmptyValues(string template)
         => Names(template).ToDictionary(n=>n,_=>"",StringComparer.Ordinal);

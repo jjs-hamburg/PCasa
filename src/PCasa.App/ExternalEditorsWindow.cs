@@ -622,6 +622,10 @@ public sealed class ExternalEditorsWindow : Window
         {
             var settings=SaveConfiguration();
             SavedSettings = settings;
+            // The list is bound to immutable program records. Replacing a
+            // List<T> element does not notify WPF: republish the list now,
+            // keeping the edited program selected.
+            RefreshList(_editingIndex);
             // Icon extraction occurs only at configuration or startup.
             // Existing packaged definitions may predate Shell icon support;
             // EnsureCaptured retries missing icons without re-extracting hits.
