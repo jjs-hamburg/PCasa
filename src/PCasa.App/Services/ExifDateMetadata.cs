@@ -212,8 +212,7 @@ public static class ExifDateMetadata
         var tags = new Dictionary<string, string?>(StringComparer.Ordinal);
         foreach (var (writeTag, readTag) in ProtectedTags)
         {
-            var alternate = readTag.StartsWith("ExifIFD:", StringComparison.Ordinal)
-                ? "IFD0:" + readTag["ExifIFD:".Length..] : readTag;
+            var alternate = ProtectedExifDateTags.AlternateReadTag(readTag);
             JsonElement field;
             if (!o.TryGetProperty(readTag, out field) &&
                 !o.TryGetProperty(alternate, out field))
@@ -244,65 +243,8 @@ public static class ExifDateMetadata
     // recognizable, fully valid date can be normalized; missing dates,
     // different clock times, zone offsets, subseconds and unrecognized
     // values continue to be compared EXACTLY. No local timezone conversion.
-    internal static bool SameProtectedTag(string tag, string? original,
-        string? candidate)
-    {
-        if (string.Equals(original, candidate, StringComparison.Ordinal))
-            return true;
-        if (original is null || candidate is null)
-            return false;
-        if (tag.StartsWith("XMP-", StringComparison.Ordinal) &&
-            PartialPhotoDate.TryParse(original, out var a) && PartialPhotoDate.TryParse(candidate, out var b))
-            return a == b;
-        return TryNormalizeProtectedDate(tag, original, out var left) &&
-            TryNormalizeProtectedDate(tag, candidate, out var right) &&
-            string.Equals(left, right, StringComparison.Ordinal);
-    }
-
-    private static readonly string[] DateSeparators =
-        ["yyyy:MM:dd", "yyyy/MM/dd", "yyyy-MM-dd", "yyyy.MM.dd"];
-
-    private static readonly Regex ValidOptionalTimestampSuffix = new(
-        @"^(?:\.\d+)?(?:Z|[+-](?:0\d|1\d|2[0-3]):[0-5]\d)?$",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant);
-
-    private static bool TryNormalizeProtectedDate(string tag, string raw,
-        out string normalized)
-    {
-        normalized = "";
-        if (tag == "IPTC:DateCreated")
-        {
-            if (!DateOnly.TryParseExact(raw, DateSeparators,
-                    CultureInfo.InvariantCulture, DateTimeStyles.None,
-                    out var dateOnly)) return false;
-            normalized = dateOnly.ToString("yyyy-MM-dd",
-                CultureInfo.InvariantCulture);
-            return true;
-        }
-        // EXIF timestamps do not contain timezone information; its
-        // dedicated OffsetTime* and SubSecTime* tags must stay exact.
-        var isExif = tag.StartsWith("EXIF:", StringComparison.Ordinal);
-        if (isExif && tag is not ("EXIF:DateTimeOriginal" or
-            "EXIF:CreateDate" or "EXIF:ModifyDate")) return false;
-        if (tag.StartsWith("IPTC:", StringComparison.Ordinal)) return false;
-        if (!isExif && !tag.StartsWith("XMP-", StringComparison.Ordinal))
-            return false;
-        if (raw.Length < 19 || raw[10] is not (' ' or 'T'))
-            return false;
-        if (!DateOnly.TryParseExact(raw[..10], DateSeparators,
-                CultureInfo.InvariantCulture, DateTimeStyles.None,
-                out var date)) return false;
-        if (!TimeOnly.TryParseExact(raw.Substring(11, 8), "HH:mm:ss",
-                CultureInfo.InvariantCulture, DateTimeStyles.None,
-                out var time)) return false;
-        var suffix = raw[19..];
-        if (isExif && suffix.Length != 0) return false;
-        if (!ValidOptionalTimestampSuffix.IsMatch(suffix)) return false;
-        normalized = date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
-            + "T" + time.ToString("HH:mm:ss", CultureInfo.InvariantCulture)
-            + suffix;
-        return true;
-    }
+    internal static bool SameProtectedTag(string tag,string? original,string? candidate)
+        => ProtectedExifDateTags.SameProtectedTag(tag,original,candidate);
 
     private static bool SameTags(IReadOnlyDictionary<string, string?> a,
         IReadOnlyDictionary<string, string?> b) =>

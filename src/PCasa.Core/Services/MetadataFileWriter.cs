@@ -516,18 +516,22 @@ internal static class MetadataFileWriter
                 !Same(Coordinate("GPSLongitude","GPSLongitudeRef","W"),after.GpsLongitude))
                 throw new InvalidDataException("JPEG GPS verification failed.");
         }
-        foreach (var (key,value) in dates)
-            if ((next.GetValueOrDefault(key) ?? "") != value &&
-                !(key.StartsWith("XMP-", StringComparison.Ordinal) &&
-                  PartialPhotoDate.TryParse(value, out var expectedPartial) &&
-                  PartialPhotoDate.TryParse(next.GetValueOrDefault(key), out var actualPartial) &&
-                  expectedPartial == actualPartial))
-                throw new InvalidDataException("Requested JPEG date not confirmed: "+key);
+        foreach (var (writeTag,readTag) in ProtectedExifDateTags.ProtectedTags)
+        {
+            if (!dates.TryGetValue(readTag,out var value)) continue;
+            var observed=next.GetValueOrDefault(readTag) ??
+                next.GetValueOrDefault(ProtectedExifDateTags.AlternateReadTag(readTag));
+            if (!ProtectedExifDateTags.SameProtectedTag(writeTag,
+                value.Length==0?null:value, observed))
+                throw new InvalidDataException("Requested image date not confirmed: "+readTag);
+        }
+        var explicitlyChangedDates=dates.Keys.SelectMany(key=>new[]{key,
+            ProtectedExifDateTags.AlternateReadTag(key)}).ToHashSet(StringComparer.Ordinal);
         // Preserve all original EXIF fields except the specific requested
         // change and structural offsets which ExifTool must relocate.
         foreach (var (key,value) in old)
         {
-            if (key==XmpFaceRegions.Tag || expectedHistory is not null&&key==XmpFaceRegions.HistoryTag || dates.ContainsKey(key) || relations && key=="XMP-dc:Relation" || orientation && key=="IFD0:Orientation" ||
+            if (key==XmpFaceRegions.Tag || expectedHistory is not null&&key==XmpFaceRegions.HistoryTag || explicitlyChangedDates.Contains(key) || relations && key=="XMP-dc:Relation" || orientation && key=="IFD0:Orientation" ||
                 gps && (key.StartsWith("GPS:",StringComparison.Ordinal) || key.StartsWith("XMP-exif:GPS",StringComparison.Ordinal)) ||
                 key.EndsWith(":ThumbnailOffset",StringComparison.Ordinal) ||
                 key.EndsWith(":ThumbnailLength",StringComparison.Ordinal) ||
