@@ -184,7 +184,7 @@ public sealed class FolderScanner
         CancellationToken cancellationToken = default,
         bool publishCatalogChange = true,
         bool forceExifRefresh = false, bool forceContentRefresh = false,
-        IImportExifReader? sharedExifReader = null, bool imageEditPublication = false, string? moveOperationId=null)
+        IImportExifReader? sharedExifReader = null, bool imageEditPublication = false, string? moveOperationId=null,bool restoreMetadata=false)
     {
         if (!IsSupportedImagePath(localFile) || !File.Exists(localFile))
             return new ScanResult(0, 0, 0, 0);
@@ -193,7 +193,7 @@ public sealed class FolderScanner
             progress, cancellationToken, localFile,
             publishCatalogChange: publishCatalogChange,
             forceExifRefresh: forceExifRefresh, forceContentRefresh: forceContentRefresh,
-            sharedExifReader:sharedExifReader, imageEditPublication:imageEditPublication, moveOperationId:moveOperationId);
+            sharedExifReader:sharedExifReader, imageEditPublication:imageEditPublication, moveOperationId:moveOperationId,restoreMetadata:restoreMetadata);
     }
 
     private ScanResult ScanDirectoryLocked(
@@ -213,6 +213,7 @@ public sealed class FolderScanner
         bool retryFailedFiles = false, bool forceContentRefresh = false,
         bool prioritizeImportFrontier = false,IImportExifReader? sharedExifReader=null,
         bool imageEditPublication = false,
+        bool restoreMetadata=false,
         Func<bool>? shouldYieldAtCheckpoint = null, string? moveOperationId=null)
     {
         var scanRoot = CatalogPathPolicy.NormalizeSeparators(Path.GetFullPath(localDirectory));
@@ -905,13 +906,13 @@ public sealed class FolderScanner
                                     fileLength,modifiedUtcTicks,createdUtcTicks));
                         bool mergeExternalTags=!imageEditPublication&&hasTagRecord&&changedSource;
                         bool initialTags=existing is null||!imageEditPublication&&!hasTagRecord;
-                        var keywords=initialTags||mergeExternalTags
+                        var keywords=initialTags||mergeExternalTags||restoreMetadata
                             ? _thumbnailCache.ReadKeywords(mediaPath,keywordReader,cancellationToken)
                             : null;
                         // Do not advance the old image revision on a failed
                         // external keyword read: existing inventory/retry
                         // can inspect this changed source again. No tag is lost.
-                        if(mergeExternalTags&&keywords is null)
+                        if((mergeExternalTags||restoreMetadata)&&keywords is null)
                             throw new IOException("ExifTool lieferte keine lesbaren Metadaten.");
                         var exif = exifReader.Read(mediaPath, cancellationToken);
                         if (staged is not null)
@@ -958,7 +959,7 @@ public sealed class FolderScanner
                             if(fingerprint is {Length:32}&&pixels is {Length:32})scanSession.SavePixelHash(fingerprint,pixels);
                             scanSession.SaveExif(canonicalPath, modifiedUtcTicks, fileLength, exif);
                             if (keywords is not null)
-                                scanSession.SaveTags(canonicalPath, modifiedUtcTicks, keywords, mergeExternalTags);
+                                scanSession.SaveTags(canonicalPath, modifiedUtcTicks, keywords, mergeExternalTags,restoreMetadata);
                             scanSession.SaveBrowseLocations(
                                 canonicalPath, modifiedUtcTicks, locations, profile.Tiers.Count);
                             // The lock covers durable SQLite commit as well as

@@ -55,13 +55,13 @@ public partial class MainWindow
         });
     }
 
-    private void ReindexDurableImage(long imageId, long folderId, string path, CancellationToken token)
+    private void ReindexDurableImage(long imageId, long folderId, string path, CancellationToken token,bool restoreMetadata=false)
     {
         var root = _folderRepository.GetAll().FirstOrDefault(folder => folder.Id == folderId)
             ?? throw new IOException("Monitored folder unavailable.");
         var result = _folderScanner.ScanFile(root, path, cancellationToken: token,
             publishCatalogChange: false, forceExifRefresh: true, forceContentRefresh: true,
-            imageEditPublication: true);
+            imageEditPublication: true,restoreMetadata:restoreMetadata);
         if (result.Failed > 0 || result.ImageFilesSeen == 0)
             throw new IOException("Image catalog reconciliation failed: " + path);
     }

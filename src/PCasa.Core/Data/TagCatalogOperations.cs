@@ -57,8 +57,28 @@ public class TagCatalogOperations
     // Backfill never changes an established record. A pending explicit
     // removal wins over native metadata that has not yet been rewritten.
     internal static void PublishImportedTags(SqliteConnection db,SqliteTransaction tx,
-        long imageId,long ticks,string words,bool mergeExisting,string? expectedLocalPath=null)
+        long imageId,long ticks,string words,bool mergeExisting,string? expectedLocalPath=null,bool restoreMetadata=false)
     {
+        if(restoreMetadata)
+        {
+            // This is an explicit user-selected restoration, not an ordinary
+            // rescan. Keep newer queued tag decisions authoritative.
+            using var restore=db.CreateCommand();
+            restore.Transaction=tx;
+            restore.CommandText="""
+                INSERT INTO image_tags(image_id,keywords,source_modified_utc_ticks)
+                SELECT id,$words,$ticks FROM images
+                WHERE id=$id AND modified_utc_ticks=$ticks
+                  AND NOT EXISTS(SELECT 1 FROM pending_tag_edits p WHERE p.image_id=images.id)
+                ON CONFLICT(image_id) DO UPDATE SET keywords=excluded.keywords,
+                   source_modified_utc_ticks=excluded.source_modified_utc_ticks;
+                """;
+            restore.Parameters.AddWithValue("$id",imageId);
+            restore.Parameters.AddWithValue("$words",words);
+            restore.Parameters.AddWithValue("$ticks",ticks);
+            restore.ExecuteNonQuery();
+            return;
+        }
         if(!mergeExisting)
         {
             // The common initial/backfill path remains a single short

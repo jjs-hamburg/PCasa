@@ -968,7 +968,7 @@ public sealed class CatalogScanSession : IDisposable
     }
 
     public void SaveTags(string canonicalPath,long modifiedUtcTicks,string keywords,
-        bool mergeExisting=false)
+        bool mergeExisting=false,bool restoreMetadata=false)
     {
         ThrowIfDisposed();
         EnsureTransaction();
@@ -979,7 +979,7 @@ public sealed class CatalogScanSession : IDisposable
         command.Parameters.AddWithValue("$ticks",modifiedUtcTicks);
         if(command.ExecuteScalar() is long imageId)
             TagCatalogOperations.PublishImportedTags(_connection,_transaction!,imageId,
-                modifiedUtcTicks,keywords,mergeExisting);
+                modifiedUtcTicks,keywords,mergeExisting,restoreMetadata:restoreMetadata);
         RegisterWrite();
     }
 

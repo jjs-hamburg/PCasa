@@ -9,7 +9,7 @@ namespace PCasa.App;
 public partial class MainWindow
 {
     private sealed record UndoRestoreRecipe(string Path, Guid VersionId,
-        long ImageId, long MonitoredFolderId, WriteFingerprint? Fingerprint = null,FaceGeometryCatalog.Transition? FaceGeometry=null);
+        long ImageId, long MonitoredFolderId, WriteFingerprint? Fingerprint = null,FaceGeometryCatalog.Transition? FaceGeometry=null,bool RestoreMetadata=false);
 
     private long CurrentRestoreImageId =>
         _viewerOpen && _viewerSequence is not null
@@ -77,7 +77,7 @@ public partial class MainWindow
         if (dialog.ShowDialog() != true ||
             dialog.SelectedVersion is not { } selected) return;
         if(RejectFaceFileOperation("UndoRestoreAfterDialog",path))return;
-        var request = new UndoRestoreRecipe(path,selected.Id,imageId,monitoredId);
+        var request = new UndoRestoreRecipe(path,selected.Id,imageId,monitoredId,RestoreMetadata:dialog.RestoreMetadata);
         var key = "undo:restore:" + Guid.NewGuid().ToString("N");
         BeginVisibleManualOperation(key,UiLanguage.T("Bild wiederherstellen"),1);
         Task task;
@@ -121,10 +121,10 @@ public partial class MainWindow
                         {
                             if(archived.FaceGeometry is { } previous&&previous.ImageId==current.ImageId&&current.Fingerprint is not null)
                                 request=request with{FaceGeometry=FaceGeometryCatalog.Restore(current,previous,VipsFaceInference.CurrentPixelFingerprint(staged,token))};
-                        });
+                        },restoreMetadata:request.RestoreMetadata);
                 },token);
             if(request.FaceGeometry is { } geometry)FaceGeometryCatalog.Apply(_database,geometry);
-            ReindexDurableImage(request.ImageId, request.MonitoredFolderId, request.Path, token);
+            ReindexDurableImage(request.ImageId, request.MonitoredFolderId, request.Path, token,restoreMetadata:request.RestoreMetadata);
             _scheduler.ReportProgress(key,UiLanguage.T("Bild wiederherstellen"),1,1,request.Path);
             return Task.CompletedTask;
         });

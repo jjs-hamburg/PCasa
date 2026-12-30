@@ -267,7 +267,7 @@ public sealed class UndoHistoryService
 
     public void Restore(string originalPath, Guid versionId, CancellationToken token,
         Action<string>? beforePublish = null,FaceGeometryCatalog.Snapshot? currentGeometry=null,
-        Action<UndoVersion,string>? geometryReady=null)
+        Action<UndoVersion,string>? geometryReady=null,bool restoreMetadata=false)
     {
         var path = Path.GetFullPath(originalPath);
         if (!IsEditableImage(path))
@@ -289,13 +289,16 @@ public sealed class UndoHistoryService
                 // Undo restores image pixels, not newer annotation edits.
                 // Compare native metadata before attempting a format-specific
                 // write; metadata-free formats need no ExifTool mutation.
-                PreserveCurrentGpsAndTags(path,temp,token);
-                ExifDateMetadata.Preserve(path,temp,token);
+                if(!restoreMetadata)
+                {
+                    PreserveCurrentGpsAndTags(path,temp,token);
+                    ExternalResultMetadata.CopyAll(path,temp,token,preserveProtectedDates:true,preserveResultRegions:true);
+                }
                 // Older catalog-only confirmed boxes may not have been embedded
                 // in the archived bytes yet. The exact archived coordinates
                 // can be restored independently of detector state. Do not
                 // resurrect an old person name removed from current keywords.
-                if(version.FaceGeometry is { } geometry&&XmpFaceRegions.SupportsPath(temp))
+                if(!restoreMetadata&&version.FaceGeometry is { } geometry&&XmpFaceRegions.SupportsPath(temp))
                 {
                     using var lease=MetadataWriteScope.RentWriter();
                     var writer=lease.Value;

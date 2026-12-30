@@ -11,7 +11,7 @@ namespace PCasa.App.Services;
 public static class ExternalResultMetadata
 {
     public static void CopyAll(string original, string result,
-        CancellationToken token = default,bool preserveProtectedDates=false)
+        CancellationToken token = default,bool preserveProtectedDates=false,bool preserveResultRegions=false)
     {
         token.ThrowIfCancellationRequested();
         if (!File.Exists(original) || !File.Exists(result))
@@ -26,15 +26,15 @@ public static class ExternalResultMetadata
         var commands=ExifToolKeywordWriter.Session.EditMetadataCopyCommands(original);
         // No known external pixel transform: archive the source rectangles
         // rather than copying invalid active face regions into the result.
-        var regions=XmpFaceRegions.PrepareUnmapped(before.Json);
+        var regions=preserveResultRegions?new XmpFaceRegions.PreparedRegions(null,null):XmpFaceRegions.PrepareUnmapped(before.Json);
         commands.Add("--"+XmpFaceRegions.Tag);
-        if(regions.History is not null)commands.Add("--"+XmpFaceRegions.HistoryTag);
+        if(preserveResultRegions||regions.History is not null)commands.Add("--"+XmpFaceRegions.HistoryTag);
         if(!preserveProtectedDates)
             commands.AddRange(["-XMP-exif:DateTimeOriginal<EXIF:DateTimeOriginal",
                 "-XMP-tiff:Make<EXIF:Make","-XMP-tiff:Model<EXIF:Model",
                 "-XMP-exif:GPSLatitude<Composite:GPSLatitude","-XMP-exif:GPSLongitude<Composite:GPSLongitude"]);
         var replacements=new List<string>();
-        if(XmpFaceRegions.Structure(reader.Read(result,token).Json) is not null)
+        if(!preserveResultRegions&&XmpFaceRegions.Structure(reader.Read(result,token).Json) is not null)
             replacements.Add(XmpFaceRegions.Command(null));
         if(regions.History is not null)replacements.Add(XmpFaceRegions.HistoryCommand(regions.History));
         writer.WritePrivateCandidateMetadata(original,result,token,commands,replacements);
@@ -45,8 +45,8 @@ public static class ExternalResultMetadata
             ExifDateMetadata.PreserveReadMetadata(before,after,result,reader,token);
             after=reader.Read(result,token,includeRegionHistory:regions.History is not null);
         }
-        if(XmpFaceRegions.Structure(after.Json) is not null ||
-            regions.History is not null&&!XmpFaceRegions.Equivalent(regions.History,XmpFaceRegions.HistoryStructure(after.Json)))
+        if(!preserveResultRegions&&(XmpFaceRegions.Structure(after.Json) is not null ||
+            regions.History is not null&&!XmpFaceRegions.Equivalent(regions.History,XmpFaceRegions.HistoryStructure(after.Json))))
             throw new InvalidDataException("Externe XMP-Gesichtsregionen konnten nicht sicher archiviert werden.");
         if (!string.IsNullOrWhiteSpace(before.DateTimeOriginal) &&
             !string.Equals(before.DateTimeOriginal, after.DateTimeOriginal,

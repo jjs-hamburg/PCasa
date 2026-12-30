@@ -42,6 +42,8 @@ internal sealed class UndoCompareWindow : Window
     private int _index;
     private double _zoom = 1;
 
+    internal bool RestoreMetadata { get; private set; }
+
     internal UndoVersion? SelectedVersion =>
         DialogResult == true ? _versions[_index] : null;
 
@@ -64,6 +66,7 @@ internal sealed class UndoCompareWindow : Window
         var root = new Grid { Margin = new Thickness(10) };
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1,GridUnitType.Star) });
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         Content = root;
 
@@ -185,7 +188,12 @@ internal sealed class UndoCompareWindow : Window
         SetCompareMode(1);
 
         var footer = new DockPanel { Margin = new Thickness(0,10,0,0) };
-        Grid.SetRow(footer,2);
+        var restoreModes=new WrapPanel{Margin=new Thickness(4,8,0,0)};
+        restoreModes.Children.Add(new RadioButton{Content=english?"Restore image only":"Nur Bild wiederherstellen",GroupName="restoreMetadata",IsChecked=true,Margin=new Thickness(0,0,12,0)});
+        var full=new RadioButton{Content=english?"Restore image including metadata":"Bild einschließlich Metadaten wiederherstellen",GroupName="restoreMetadata"};
+        full.Checked+=(_,_)=>RestoreMetadata=true;full.Unchecked+=(_,_)=>RestoreMetadata=false;
+        restoreModes.Children.Add(full);Grid.SetRow(restoreModes,2);root.Children.Add(restoreModes);
+        Grid.SetRow(footer,3);
         root.Children.Add(footer);
         var actions = new StackPanel { Orientation = Orientation.Horizontal,
             HorizontalAlignment = HorizontalAlignment.Right };
