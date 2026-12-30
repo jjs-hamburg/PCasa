@@ -336,7 +336,7 @@ internal static class TaskManagerFlow
             Pump(manager);
             var checks = Descendants<CheckBox>(manager).ToArray();
             var labels = checks.Select(box => box.Content?.ToString()).ToArray();
-            if (!labels.SequenceEqual(new[] { "Läuft", "Wartet" }) ||
+            if (!labels.SequenceEqual(new[] { "Läuft", "Wartet", "Fehler" }) ||
                 checks.Any(box => box.IsChecked != true))
                 throw new Exception("Task status filters do not use the requested compact default.");
             var grid = Descendants<DataGrid>(manager).Single();
@@ -619,8 +619,8 @@ internal static class TaskManagerFlow
             manager = null;
             journal.Cancel("taskmanager:path-check");
 
-            // The real error view must include a newly parked folder copy,
-            // not just file-level write failures. Drive the normal
+            // The ordinary task view must include a newly parked folder copy
+            // through its failure filter, independent of GPS/tag errors. Drive the normal
             // notification/filter path while a taskmanager is already open.
             const string failedCopyKey="folder:copy:taskmanager-projection";
             var copySource=Path.Combine(dir,"copy-source");
@@ -637,11 +637,19 @@ internal static class TaskManagerFlow
                 scheduler.NotifyTaskViewChanged();
                 Until(copyManager,()=>copyGrid.Items.Cast<object>().Any(row=>TaskKey(row)==failedCopyKey),
                     "A failed folder copy must remain actionable in the active task view.");
+                var failureFilter=Descendants<CheckBox>(copyManager).Single(box=>Equals(box.Content,"Fehler"));
+                failureFilter.IsChecked=false;
+                Until(copyManager,()=>!copyGrid.Items.Cast<object>().Any(row=>TaskKey(row)==failedCopyKey),
+                    "Disabling the failure filter must hide parked folder-copy errors.");
+                failureFilter.IsChecked=true;
+                Until(copyManager,()=>copyGrid.Items.Cast<object>().Any(row=>TaskKey(row)==failedCopyKey),
+                    "Re-enabling the failure filter must restore parked folder-copy errors.");
                 var copyRow=copyGrid.Items.Cast<object>().Single(row=>TaskKey(row)==failedCopyKey);
                 copyGrid.SelectedItem=copyRow;
                 Pump(copyManager);
                 var copyRetry=Descendants<Button>(copyManager).Single(button=>Equals(button.Content,"Jetzt ausführen"));
-                if(!copyRetry.IsEnabled||
+                var copyDelete=Descendants<Button>(copyManager).Single(button=>Equals(button.Content,"Löschen"));
+                if(!copyRetry.IsEnabled||!copyDelete.IsEnabled||
                     copyRow.GetType().GetProperty("Directory")?.GetValue(copyRow) is not string copyPath||
                     !copyPath.Contains(copyTarget,StringComparison.OrdinalIgnoreCase))
                     throw new Exception("Folder copy failure is not actionable or lost its target.");
