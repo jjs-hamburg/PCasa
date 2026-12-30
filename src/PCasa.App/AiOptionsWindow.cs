@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net.Http;
 using System.Globalization;
 using System.Windows;
@@ -15,20 +16,33 @@ internal sealed class AiOptionsWindow : Window
     public AiOptionsWindow(AiSettings settings)
     {
         Title = "PCasa – KI-Bildbearbeitung";
-        Width = 530; SizeToContent = SizeToContent.Height; WindowStartupLocation = WindowStartupLocation.CenterOwner;
+        Width = 530; SizeToContent = SizeToContent.Height; MaxHeight=SystemParameters.WorkArea.Height-70; WindowStartupLocation = WindowStartupLocation.CenterOwner;
         ShowInTaskbar = false;
         SetResourceReference(BackgroundProperty,"PcasaPanelBrush");
         SetResourceReference(ForegroundProperty,"PcasaTextBrush");
-        var root = new StackPanel { Margin = new Thickness(14) }; Content = root;
+        var root = new StackPanel { Margin = new Thickness(12,9,12,9) };
+        Content = new ScrollViewer{Content=root,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};
         var global=new CheckBox{Content=UiLanguage.T("KI-Bildbearbeitung aktivieren"),IsChecked=settings.Enabled,Margin=new Thickness(0,0,0,8)};
-        root.Children.Add(global);
+        root.Children.Add(global);root.Children.Add(Divider());
+        var setup=new TextBlock{Text=UiLanguage.T("Für die KI-Bildbearbeitung benötigst du ein API-Konto mit aktivierter Abrechnung und einen API-Schlüssel. Kein kostenpflichtiges Chat-Abonnement erforderlich. Die Abrechnung erfolgt nach Verbrauch."),
+            TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,2,0,6),Name="AiSetupHint"};
+        root.Children.Add(setup);
+        void UpdateSetup()=>setup.Visibility=Enum.GetValues<AiProvider>().Any(p=>
+            !string.IsNullOrWhiteSpace(settings.For(p).ProtectedKey)||
+            (_controls.TryGetValue(p,out var control)&&!string.IsNullOrWhiteSpace(control.Key.Password)))
+            ?Visibility.Collapsed:Visibility.Visible;
+        bool first=true;
         foreach (var provider in Enum.GetValues<AiProvider>())
         {
+            if(!first)root.Children.Add(Divider());first=false;
             var value = settings.For(provider);
-            var active = new CheckBox { Content = provider == AiProvider.OpenAI ? "ChatGPT" : "Gemini", IsChecked = value.Enabled };
-            var key = new PasswordBox { Margin = new Thickness(0,3,0,3) };
+            var name=provider==AiProvider.OpenAI?"ChatGPT":"Gemini";
+            bool configured=!string.IsNullOrWhiteSpace(value.ProtectedKey);
+            var active = new CheckBox { Content = UiLanguage.T("Anbieter aktivieren"), IsChecked = value.Enabled,VerticalAlignment=VerticalAlignment.Center };
+            var key = new PasswordBox { Margin = new Thickness(0,2,0,2),Visibility=Visibility.Collapsed,Name=provider+"KeyInput" };
+            key.PasswordChanged+=(_,_)=>UpdateSetup();
             var limit = new TextBox { Text = value.MonthlyLimitUsd?.ToString(CultureInfo.CurrentCulture) ?? "" };
-            var test = new Button { Content = "Verbindung testen", HorizontalAlignment = HorizontalAlignment.Right };
+            var test = new Button { Content = UiLanguage.T("Verbindung testen"), HorizontalAlignment = HorizontalAlignment.Right };
             test.Click += async (_,_) =>
             {
                 test.IsEnabled = false;
@@ -42,10 +56,35 @@ internal sealed class AiOptionsWindow : Window
                 catch (Exception ex) { PcasaDialog.Show(this, ex.Message, Title, MessageBoxButton.OK, MessageBoxImage.Error); }
                 finally { test.IsEnabled = true; }
             };
-            var panel = new StackPanel { Margin = new Thickness(0,0,0,8) };
-            panel.Children.Add(active);
-            panel.Children.Add(new TextBlock { Text = value.ProtectedKey.Length > 0 ? "API-Schlüssel (leer = beibehalten)" : "API-Schlüssel" });
-            panel.Children.Add(key); panel.Children.Add(test);
+            var panel = new StackPanel { Margin = new Thickness(0,2,0,3) };
+            var heading=new DockPanel{Margin=new Thickness(0,0,0,4)};
+            DockPanel.SetDock(active,Dock.Right);heading.Children.Add(active);
+            heading.Children.Add(new TextBlock{Text=name,FontSize=14,FontWeight=FontWeights.SemiBold,VerticalAlignment=VerticalAlignment.Center});
+            panel.Children.Add(heading);
+            var keyRow=new DockPanel{Margin=new Thickness(0,0,0,3)};
+            var enter=new Button{Content=UiLanguage.T(configured?"Schlüssel ersetzen":"Vorhandenen Schlüssel eingeben"),
+                Margin=new Thickness(4,0,0,0),Name=provider+"EnterKey"};
+            DockPanel.SetDock(enter,Dock.Right);keyRow.Children.Add(enter);
+            if(configured)
+            {
+                // Never assign the mask (or decrypted credential) to PasswordBox.
+                // A blank replacement field leaves the original DPAPI blob intact.
+                var mask=new TextBox{Text="••••••••••••••••",IsReadOnly=true,IsTabStop=false,
+                    Name=provider+"StoredKey",ToolTip=UiLanguage.T("API-Schlüssel gespeichert")};
+                keyRow.Children.Add(mask);
+            }
+            else
+            {
+                var create=new Button{Content=name+" – "+UiLanguage.T("API-Schlüssel erstellen"),Name=provider+"CreateKey"};
+                create.Click+=(_,_)=>{RevealKey();OpenKeyPage(provider);};
+                keyRow.Children.Add(create);
+            }
+            void RevealKey()
+            {
+                keyRow.Visibility=Visibility.Collapsed;key.Visibility=Visibility.Visible;key.Focus();
+            }
+            enter.Click+=(_,_)=>RevealKey();
+            panel.Children.Add(keyRow);panel.Children.Add(key);panel.Children.Add(test);
             panel.Children.Add(new TextBlock { Text = "Monatliches PCasa-Limit USD (leer = kein Limit)" }); panel.Children.Add(limit);
             var usage = AiUsageLedger.Summary(provider);
             var budget = new ProgressBar { Height=7,Minimum=0,Maximum=100,Margin=new Thickness(0,4,0,2) };
@@ -65,9 +104,11 @@ internal sealed class AiOptionsWindow : Window
             root.Children.Add(panel);
             _controls[provider] = (active,key,limit);
         }
+        UpdateSetup();
+        root.Children.Add(Divider());
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
-        var cancel = new Button { Content = "Abbrechen", IsCancel = true, Margin = new Thickness(4) };
-        var save = new Button { Content = "Speichern", IsDefault = true, Margin = new Thickness(4) };
+        var cancel = new Button { Content = UiLanguage.T("Abbrechen"), IsCancel = true, Margin = new Thickness(4) };
+        var save = new Button { Content = UiLanguage.T("Speichern"), IsDefault = true, Margin = new Thickness(4) };
         buttons.Children.Add(cancel); buttons.Children.Add(save); root.Children.Add(buttons);
         save.Click += (_,_) =>
         {
@@ -90,6 +131,23 @@ internal sealed class AiOptionsWindow : Window
             }
             catch (Exception ex) { PcasaDialog.Show(this, ex.Message, Title, MessageBoxButton.OK, MessageBoxImage.Error); }
         };
+    }
+
+    private static Border Divider()
+    {
+        var line=new Border{BorderThickness=new Thickness(0,0,0,1),Margin=new Thickness(0,4,0,5)};
+        line.SetResourceReference(Border.BorderBrushProperty,"PcasaDividerBrush");
+        return line;
+    }
+
+    private void OpenKeyPage(AiProvider provider)
+    {
+        try
+        {
+            var url=provider==AiProvider.OpenAI?"https://platform.openai.com/api-keys":"https://aistudio.google.com/apikey";
+            Process.Start(new ProcessStartInfo(url){UseShellExecute=true});
+        }
+        catch(Exception ex){PcasaDialog.Show(this,ex.Message,Title,MessageBoxButton.OK,MessageBoxImage.Error);}
     }
 
     private static decimal? Parse(string text)

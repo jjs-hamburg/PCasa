@@ -39,6 +39,8 @@ internal static class AiDialogFlow
         if(!Equals(settingsType.GetProperty("AnyEnabled")!.GetValue(disabled),false))
             throw new Exception("Global AI disable must override configured providers.");
 
+        VerifyOptions(assembly,settingsType);
+
         // Neither the dialog nor a prompt click is allowed to make a paid
         // network call. Show/Loaded are unnecessary for this selection flow.
         using var http=new HttpClient(new NoNetwork());
@@ -68,6 +70,53 @@ internal static class AiDialogFlow
             else File.WriteAllBytes(settingsPath,original);
         }
         Console.WriteLine("PASS: Legacy prompt selection does not switch providers/models, and global AI enable is independent.");
+    }
+
+    private static void VerifyOptions(Assembly assembly,Type settingsType)
+    {
+        var optionsType=assembly.GetType("PCasa.App.AiOptionsWindow")!;
+        static IEnumerable<FrameworkElement> Elements(object node)
+        {
+            if(node is FrameworkElement element)yield return element;
+            if(node is DependencyObject dependency)
+                foreach(var child in LogicalTreeHelper.GetChildren(dependency).OfType<DependencyObject>())
+                    foreach(var nested in Elements(child))yield return nested;
+        }
+        for(int count=0;count<=2;count++)
+        {
+            var providers=new Dictionary<string,object>();
+            if(count>=1)providers["OpenAI"]=new {Enabled=true,ProtectedKey="not-a-real-key",MonthlyLimitUsd=20};
+            if(count>=2)providers["Gemini"]=new {Enabled=true,ProtectedKey="not-a-real-key",MonthlyLimitUsd=5};
+            var settings=JsonSerializer.Deserialize(JsonSerializer.Serialize(new{Providers=providers}),settingsType)!;
+            var options=(Window)Activator.CreateInstance(optionsType,settings)!;
+            try
+            {
+                var elements=Elements(options.Content).ToArray();
+                FrameworkElement Find(string name)=>elements.Single(e=>e.Name==name);
+                if(Find("AiSetupHint").Visibility!=(count==0?Visibility.Visible:Visibility.Collapsed))
+                    throw new Exception("AI setup hint visibility does not match configured providers.");
+                foreach(var provider in Enum.GetValues<AiProvider>())
+                {
+                    bool configured=provider==AiProvider.OpenAI?count>=1:count>=2;
+                    var key=(PasswordBox)Find(provider+"KeyInput");
+                    if(key.Visibility!=Visibility.Collapsed||key.Password.Length!=0)
+                        throw new Exception("Unentered API key field must not expose a credential or mask as a password.");
+                    if(configured)
+                    {
+                        if(Find(provider+"StoredKey") is not TextBox mask||!mask.IsReadOnly||mask.Text.Length==0||mask.Text.Any(c=>c!='•')||
+                            elements.Any(e=>e.Name==provider+"CreateKey"))
+                            throw new Exception("Configured API key is not safely masked.");
+                    }
+                    else if(Find(provider+"CreateKey") is not Button)
+                        throw new Exception("Missing provider key creation link.");
+                    ((Button)Find(provider+"EnterKey")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    if(key.Visibility!=Visibility.Visible||key.Password.Length!=0)
+                        throw new Exception("Existing/replacement key cannot be entered.");
+                }
+            }
+            finally{options.Close();}
+        }
+        Console.WriteLine("PASS: AI options zero, one and two configured provider layouts; masked keys and replacement.");
     }
 
     private sealed class NoNetwork : HttpMessageHandler
