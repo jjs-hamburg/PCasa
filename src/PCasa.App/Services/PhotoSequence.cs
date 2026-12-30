@@ -44,6 +44,33 @@ public sealed class PhotoSequence
         return (int)(((long)position + direction % Count + Count) % Count);
     }
 
+    // Resolve the *occurrence* of a photo, not just its catalog ID. A
+    // virtual album and the physical gallery may reference the same image.
+    public static (PhotoSequence Sequence,int StartIndex) CreateSlideshow(
+        IReadOnlyList<BrowseThumbnailIndexEntry> gallery,IReadOnlySet<long> hidden,
+        long? focusedId,long? section,bool virtualRoot,PhotoSequenceScope scope,
+        IEnumerable<(int First,int Last)> visibleRanges)
+    {
+        bool Available(BrowseThumbnailIndexEntry entry)=>
+            !hidden.Contains(entry.GallerySectionId)&&!VideoFormats.IsVideo(entry.FileName)&&
+            (section is long id?entry.GallerySectionId==id:
+                virtualRoot?entry.VirtualSectionId.HasValue&&!entry.VirtualFavorite:entry.VirtualSectionId is null);
+        var seed=gallery.FirstOrDefault(e=>e.ImageId==focusedId&&Available(e));
+        if(seed is null)
+        {
+            foreach(var (first,last) in visibleRanges)
+            {
+                for(int i=Math.Max(0,first);i<=last&&i<gallery.Count;i++)
+                    if(Available(gallery[i])){seed=gallery[i];break;}
+                if(seed is not null)break;
+            }
+        }
+        seed??=gallery.FirstOrDefault(Available);
+        if(seed is null)return (new PhotoSequence(gallery,[]),-1);
+        var sequence=Create(gallery,hidden,seed.ImageId,scope,seed.GallerySectionId);
+        return (sequence,sequence.IndexOfImage(seed.ImageId));
+    }
+
     public static PhotoSequence Create(
         IReadOnlyList<BrowseThumbnailIndexEntry> displayedGallery,
         IReadOnlySet<long> hiddenFolderIds,
