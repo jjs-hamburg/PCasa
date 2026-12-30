@@ -369,6 +369,14 @@ internal static class CropFlow
                     ExifDateMetadata.ReadFields(annotated).DateTimeOriginal != "2025:02:03 04:05:06" ||
                     EditableImageFormats.Dimensions(annotated) != (480, 320))
                     throw new Exception("Restore changed current metadata or failed to restore pixels: " + extension);
+                var archivedBytes=File.ReadAllBytes(archived.SnapshotPath);
+                Task.Run(()=>annotationUndo.Restore(annotated,archived.Id,CancellationToken.None,
+                    restoreMetadata:true)).GetAwaiter().GetResult();
+                if(!File.ReadAllBytes(annotated).SequenceEqual(archivedBytes)||
+                    ExifDateMetadata.ReadFields(annotated).DateTimeOriginal!="2024:01:02 03:04:05"||
+                    !keywordReader.Read(annotated).SequenceEqual(new[]{"archived-tag"}))
+                    throw new Exception("Full Undo failed to restore exact archived bytes and metadata: "+extension);
+
             }
 
             // Alpha.61 regression: a COLOR-ONLY edit must save normally

@@ -220,15 +220,6 @@ internal static class ExternalEditSmokeFlow
             var png = Path.Combine(changedFormat.DirectoryPath, "photo.png");
             WritePng(png, 92);
             File.SetLastWriteTimeUtc(png, externalEditTime);
-            try
-            {
-                ExternalEditTransaction.Commit(changedFormat, png,
-                    ExternalEditDecision.Save, undoOptions: undoOptions);
-                throw new Exception("Format change was silently treated as Save Copy.");
-            }
-            catch (NotSupportedException) { }
-            if (ExternalEditTransaction.FindPending()?.Id != changedFormat.Id)
-                throw new Exception("Rejected Save destroyed the editing session.");
             var firstPng = ExternalEditTransaction.Commit(changedFormat, png,
                 ExternalEditDecision.SaveCopy, undoOptions: undoOptions);
             if (firstPng is null ||
@@ -251,6 +242,45 @@ internal static class ExternalEditSmokeFlow
                 !File.ReadAllBytes(photo).SequenceEqual(original))
                 throw new Exception("Explicit Save Copy overwrote a previous copy or the original.");
             VerifyDates(secondPng, originalCreation, externalEditTime);
+
+            // The very same PNG output may replace a JPEG as an actual
+            // JPEG, without touching the result format in the copy workflow.
+            var convertPhoto=Path.Combine(root,"format-conversion.jpg");
+            WriteJpeg(convertPhoto,36);
+            using(var dateWriter=new ExifToolKeywordWriter.Session())
+                dateWriter.WriteExactExifDates(convertPhoto,new Dictionary<string,string?>
+                {
+                    ["EXIF:DateTimeOriginal"]="2011:03:27 06:56:30",
+                    ["EXIF:CreateDate"]="2011:03:27 06:56:30",
+                    ["EXIF:ModifyDate"]="2011:03:27 06:56:30",
+                    ["EXIF:SubSecTimeOriginal"]="50",
+                    ["EXIF:SubSecTimeDigitized"]="50",
+                    ["EXIF:SubSecTime"]="50"
+                });
+            using(var tags=new ExifToolKeywordWriter.Session())tags.Write(convertPhoto,["original-tag"]);
+            var convertOriginal=File.ReadAllBytes(convertPhoto);
+            var copyFormat=ExternalEditTransaction.Begin(convertPhoto);
+            var pngResult=Path.Combine(copyFormat.DirectoryPath,"render.png");
+            WritePng(pngResult,170);
+            var convertedCopy=ExternalEditTransaction.Commit(copyFormat,pngResult,ExternalEditDecision.SaveCopy,
+                undoOptions:undoOptions)!;
+            if(MetadataFileWriter.ImageContainer(convertedCopy)!=".png"||
+                !File.ReadAllBytes(convertPhoto).SequenceEqual(convertOriginal))
+                throw new Exception("Cross-container copy modified source or result format.");
+            ExifDateMetadata.VerifyUnchanged(convertPhoto,convertedCopy);
+            var replaceFormat=ExternalEditTransaction.Begin(convertPhoto);
+            pngResult=Path.Combine(replaceFormat.DirectoryPath,"render.png");
+            WritePng(pngResult,180);
+            if(ExternalEditTransaction.Commit(replaceFormat,pngResult,ExternalEditDecision.Save,
+                undoOptions:undoOptions)!=convertPhoto||MetadataFileWriter.ImageContainer(convertPhoto)!=".jpg")
+                throw new Exception("Ordinary Save did not encode the original container.");
+            ExifDateMetadata.VerifyUnchanged(convertedCopy,convertPhoto);
+            using(var tags=new ExifToolKeywordWriter.Session())
+                if(!tags.Read(convertPhoto).SequenceEqual(new[]{"original-tag"}))
+                    throw new Exception("Cross-container replacement lost original tags.");
+            if(!new UndoHistoryService(undoOptions).GetVersions(convertPhoto)
+                .Any(v=>File.ReadAllBytes(v.SnapshotPath).SequenceEqual(convertOriginal)))
+                throw new Exception("Cross-container replacement has no exact Undo snapshot.");
 
             var save = ExternalEditTransaction.Begin(photo);
             WriteJpeg(save.BackupPath, 225);
