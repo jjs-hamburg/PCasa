@@ -213,7 +213,7 @@ public sealed class PhotoEditSession
     internal static void RenderTonePixels(byte[] pixels, int width, int height,
         string kind, double amount, CancellationToken token, double radius, double detail,
         string maskMode, PhotoMaskStroke[]? maskStrokes,
-        byte[,]? whiteBalance = null, byte[]? contrast = null)
+        byte[,]? whiteBalance = null, byte[]? contrast = null, byte[]? globalMask = null)
     {
         if (kind == "auto-sharpen")
         {
@@ -260,7 +260,7 @@ public sealed class PhotoEditSession
 
         if (beforeMask is not null)
         {
-            var weights = PhotoEditMasks.Compute(beforeMask,
+            var weights = globalMask ?? PhotoEditMasks.Compute(beforeMask,
                 width, height, maskMode, token, maskStrokes);
             for (var i = 0; i < weights.Length; i++)
             {

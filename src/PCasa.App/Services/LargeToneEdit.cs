@@ -17,8 +17,8 @@ internal static class LargeToneEdit
             throw new InvalidDataException("Unbekannte Bildbearbeitung: " + step.Kind);
         if (!double.IsFinite(step.Amount) || Math.Abs(step.Amount) > 3)
             throw new InvalidDataException("Ungültige Helligkeitskorrektur.");
-        if (step.Mask is not ("all" or "mask-highlights" or "mask-shadows"))
-            throw new InvalidDataException("Diese globale Motivmaske benötigt bei sehr großen Bildern noch eine eigene speicherschonende Verarbeitung.");
+        if (!PhotoEditMasks.Modes.Contains(step.Mask,StringComparer.Ordinal))
+            throw new InvalidDataException("Unknown edit mask: "+step.Mask);
 
         using var color = source.Colourspace(Enums.Interpretation.Srgb);
         using var rgb = color.Cast(Enums.BandFormat.Uchar);
@@ -37,6 +37,9 @@ internal static class LargeToneEdit
             }
             return result;
         }
+        var global=PhotoEditMasks.IsGlobal(step.Mask)
+            ? PhotoEditMasks.BuildGlobal(width,height,step.Mask,y=>Read(y,1),step.MaskStrokes,token)
+            : null;
         byte[,]? balance=null;
         byte[]? contrast=null;
         if(step.Kind is "auto-color" or "auto-fix")
@@ -64,7 +67,8 @@ internal static class LargeToneEdit
                 int count=Math.Min(rows,height-y),top=Math.Max(0,y-halo),bottom=Math.Min(height,y+count+halo);
                 var pixels=Read(top,bottom-top);
                 PhotoEditSession.RenderTonePixels(pixels,width,bottom-top,step.Kind,step.Amount,
-                    token,step.Radius,step.Detail,step.Mask,step.MaskStrokes,balance,contrast);
+                    token,step.Radius,step.Detail,step.Mask,step.MaskStrokes,balance,contrast,
+                    global?.Band(pixels,top,bottom-top,token));
                 var result=new byte[checked(width*count*3)];
                 int offset=checked((y-top)*width*4);
                 for(int j=0,i=offset;j<result.Length;j+=3,i+=4)
