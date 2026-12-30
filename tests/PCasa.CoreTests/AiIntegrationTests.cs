@@ -17,6 +17,23 @@ internal static class AiIntegrationTests
 
     public static async Task Run(string directory)
     {
+        const string template="20% mehr %Hintergrund%; %Licht Stimmung% und %Hintergrund%.";
+        var fields=AiPromptParameters.Names(template);
+        if(!fields.SequenceEqual(new[]{"Hintergrund","Licht Stimmung"})||
+            AiPromptParameters.Names("20% mehr Kontrast, 40% weniger").Length!=0)
+            throw new Exception("Prompt placeholder detection changed ordinary percentages or duplicate order.");
+        var defaults=AiPromptParameters.Defaults(template,new Dictionary<string,string>{{"Hintergrund","%Nicht rekursiv%"},{"Alt","x"}});
+        if(defaults.Count!=2||defaults["Licht Stimmung"]!=""||defaults.ContainsKey("Alt"))
+            throw new Exception("Prompt parameter defaults not scoped to current template.");
+        defaults["Licht Stimmung"]="Morgen";
+        if(AiPromptParameters.Expand(template,defaults)!="20% mehr %Nicht rekursiv%; Morgen und %Nicht rekursiv%.")
+            throw new Exception("Prompt substitution must be literal and single pass.");
+        try{AiPromptParameters.Expand("%Fehlt%",defaults);throw new Exception("Missing parameter accepted.");}
+        catch(ArgumentException){}
+        var identity=Guid.NewGuid();
+        if(AiPromptParameters.HistoryKey(identity,template)!=AiPromptParameters.HistoryKey(identity,"changed")||
+           AiPromptParameters.HistoryKey(null,template)==AiPromptParameters.HistoryKey(null,"changed"))
+            throw new Exception("Prompt default history identity not stable or isolated.");
         var library = AiPromptLibrary.Empty();
         var theme = library.AddGroup("Optimierung");
         var child = library.AddGroup("Farbe", theme.Id);

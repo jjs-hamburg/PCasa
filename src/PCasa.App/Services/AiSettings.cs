@@ -12,7 +12,8 @@ internal sealed record AiProviderSettings(bool Enabled = false, string Protected
 
 internal sealed record AiSettings(Dictionary<AiProvider,AiProviderSettings> Providers,
     AiProvider LastProvider = AiProvider.Gemini, Guid[]? ExpandedGroups = null,
-    double? Left = null, double? Top = null, double? Width = null, bool Enabled = true)
+    double? Left = null, double? Top = null, double? Width = null, bool Enabled = true,
+    Dictionary<string,Dictionary<string,string>>? PromptParameters = null)
 {
     internal static string Profile => Path.Combine(Environment.GetFolderPath(
         Environment.SpecialFolder.LocalApplicationData), "PCasa");

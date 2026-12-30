@@ -11,7 +11,8 @@ using PCasa.App.Services.Ai;
 
 namespace PCasa.App;
 
-internal sealed record AiSelection(AiImageRequest Request, string? PromptTitle, bool Generated, Guid? PromptId, Guid? GroupId, bool UncertaintyAccepted);
+internal sealed record AiSelection(AiImageRequest Request, string? PromptTitle, bool Generated, Guid? PromptId, Guid? GroupId, bool UncertaintyAccepted,
+    string? PromptTemplate=null, Dictionary<string,string>? ParameterValues=null);
 
 internal sealed class AiPromptWindow : Window
 {
@@ -24,6 +25,7 @@ internal sealed class AiPromptWindow : Window
     private readonly TextBlock _status = new() { TextWrapping = TextWrapping.Wrap };
     private readonly Button _execute = new() { Content = "Ausführen", IsDefault = true };
     private readonly HashSet<Guid> _expanded;
+    private readonly Dictionary<string,Dictionary<string,string>> _parameterValues;
     private AiProvider _provider;
     private string? _model, _aspect, _resolution, _quality;
     private AiPrompt? _selected;
@@ -36,6 +38,7 @@ internal sealed class AiPromptWindow : Window
     {
         _settings = settings; _library = library; _client = client;
         _expanded = new(settings.ExpandedGroups ?? []);
+        _parameterValues = new(settings.PromptParameters ?? [],StringComparer.Ordinal);
         Title = "PCasa – KI-Bildbearbeitung";
         Width = settings.Width is >= 450 and <= 1200 ? settings.Width.Value : 620;
         MinWidth = 440; SizeToContent = SizeToContent.Height;
@@ -303,11 +306,26 @@ internal sealed class AiPromptWindow : Window
         var dialog=new Window{Title="Prompt-Editor",Owner=owner,Width=520,SizeToContent=SizeToContent.Height,WindowStartupLocation=WindowStartupLocation.CenterOwner,ShowInTaskbar=false};
         dialog.SetResourceReference(BackgroundProperty,"PcasaPanelBrush");dialog.SetResourceReference(ForegroundProperty,"PcasaTextBrush");
         var panel=new StackPanel{Margin=new Thickness(10)};dialog.Content=panel;
-        var editor=new TextBox{Text=selection.Request.Prompt,AcceptsReturn=true,TextWrapping=TextWrapping.Wrap,Height=130,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};panel.Children.Add(editor);
+        var editor=new TextBox{Text=selection.PromptTemplate??selection.Request.Prompt,AcceptsReturn=true,TextWrapping=TextWrapping.Wrap,Height=130,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};panel.Children.Add(editor);
         var actions=new WrapPanel{HorizontalAlignment=HorizontalAlignment.Right};panel.Children.Add(actions);
         void Save(bool copy)
         {
-            try{if(StoreDraft(dialog,library,selected,selection.GroupId,editor.Text,copy) is not null)dialog.DialogResult=true;}
+            try
+            {
+                if(StoreDraft(dialog,library,selected,selection.GroupId,editor.Text,copy) is not { } target)return;
+                if(selection.ParameterValues is { } values)
+                {
+                    var settings=AiSettings.Load();
+                    var history=settings.PromptParameters??new Dictionary<string,Dictionary<string,string>>();
+                    var defaults=AiPromptParameters.Defaults(editor.Text,values);
+                    if(defaults.Count>0)
+                    {
+                        history[AiPromptParameters.HistoryKey(target.Prompt.Id,editor.Text)]=defaults;
+                        (settings with {PromptParameters=history}).Save();
+                    }
+                }
+                dialog.DialogResult=true;
+            }
             catch(Exception ex){PcasaDialog.Show(dialog,ex.Message,dialog.Title,MessageBoxButton.OK,MessageBoxImage.Error);}
         }
         actions.Children.Add(Button("Speichern",()=>Save(false)));
@@ -358,22 +376,68 @@ internal sealed class AiPromptWindow : Window
     private void Accept()
     {
         if(_model is null||string.IsNullOrWhiteSpace(CurrentText))return;
-        var request=new AiImageRequest(_provider,_model,CurrentText,null,_aspect,_resolution,_quality);
+        var template=CurrentText;
+        var historyKey=AiPromptParameters.HistoryKey(_selected?.Id,template);
+        var values=AiPromptParameters.Defaults(template,_parameterValues.GetValueOrDefault(historyKey));
+        if(values.Count>0&&!AskParameters(template,values))return;
+        var expanded=AiPromptParameters.Expand(template,values);
+        var request=new AiImageRequest(_provider,_model,expanded,null,_aspect,_resolution,_quality);
         var limit=_settings.For(_provider).MonthlyLimitUsd;
         var estimate=AiPricing.ReservationEstimate(request);
         var blocked=AiUsageLedger.CheckBudget(_provider,limit,estimate,out bool uncertain);
         if(blocked is not null){_status.Text=blocked;return;}
         var accepted=limit is not null&&uncertain;
         if(accepted&&!Confirm("Die Gesamtkosten sind nicht vollständig bekannt (Auto, Eingabe oder frühere Aufträge). Das PCasa-Limit ist eine Schätzung, kein hartes Anbieterlimit. Trotzdem ausführen?"))return;
-        Selection=new(request,_selected?.Title,_generated,_selected?.Id,_selectedGroup,accepted);
+        if(values.Count>0)_parameterValues[historyKey]=values;
+        Selection=new(request,_selected?.Title,_generated,_selected?.Id,_selectedGroup,accepted,template,values);
         DialogResult=true;
     }
+    private bool AskParameters(string template,Dictionary<string,string> values)
+    {
+        var dialog=new Window{Title=UiLanguage.T("Prompt-Parameter"),Width=480,SizeToContent=SizeToContent.Height,
+            MaxHeight=SystemParameters.WorkArea.Height-70,Owner=this,WindowStartupLocation=WindowStartupLocation.CenterOwner,ShowInTaskbar=false};
+        dialog.SetResourceReference(BackgroundProperty,"PcasaPanelBrush");dialog.SetResourceReference(ForegroundProperty,"PcasaTextBrush");
+        var panel=new StackPanel{Margin=new Thickness(10)};
+        dialog.Content=new ScrollViewer{Content=panel,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};
+        var inputs=new Dictionary<string,TextBox>(StringComparer.Ordinal);
+        foreach(var (name,value) in values)
+        {
+            panel.Children.Add(new TextBlock{Text=name,Margin=new Thickness(0,2,0,1)});
+            var input=new TextBox{Text=value,TextWrapping=TextWrapping.Wrap,AcceptsReturn=true,MaxHeight=100,
+                VerticalScrollBarVisibility=ScrollBarVisibility.Auto,Margin=new Thickness(0,0,0,3)};
+            inputs[name]=input;panel.Children.Add(input);
+        }
+        panel.Children.Add(new Separator());
+        panel.Children.Add(new TextBlock{Text=UiLanguage.T("Resultierender Prompt")});
+        var preview=new TextBlock{TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,2,0,5)};
+        panel.Children.Add(preview);
+        var actions=new WrapPanel{HorizontalAlignment=HorizontalAlignment.Right};
+        var confirm=new Button{Content=UiLanguage.T("Ausführen"),IsDefault=true,Margin=new Thickness(2)};
+        actions.Children.Add(new Button{Content=UiLanguage.T("Abbrechen"),IsCancel=true,Margin=new Thickness(2)});
+        actions.Children.Add(confirm);panel.Children.Add(actions);
+        void Refresh()
+        {
+            var current=inputs.ToDictionary(p=>p.Key,p=>p.Value.Text,StringComparer.Ordinal);
+            confirm.IsEnabled=current.Values.All(v=>!string.IsNullOrWhiteSpace(v));
+            // Keep the unresolved placeholder visible until a value is entered.
+            var shown=current.ToDictionary(p=>p.Key,p=>string.IsNullOrWhiteSpace(p.Value)?"%"+p.Key+"%":p.Value,StringComparer.Ordinal);
+            preview.Text=AiPromptParameters.Expand(template,shown);
+        }
+        foreach(var input in inputs.Values)input.TextChanged+=(_,_)=>Refresh();
+        confirm.Click+=(_,_)=>{if(confirm.IsEnabled)dialog.DialogResult=true;};
+        dialog.Loaded+=(_,_)=>inputs.Values.First().Focus();
+        Refresh();
+        if(dialog.ShowDialog()!=true)return false;
+        foreach(var (name,input) in inputs)values[name]=input.Text;
+        return true;
+    }
+
     private void SaveSettings()
     {
         try
         {
             if(_model is not null)_settings.Providers[_provider]=_settings.For(_provider) with {LastModel=_model};
-            (_settings with {LastProvider=_provider,ExpandedGroups=_expanded.ToArray(),Left=Left,Top=Top,Width=Width}).Save();
+            (_settings with {LastProvider=_provider,ExpandedGroups=_expanded.ToArray(),Left=Left,Top=Top,Width=Width,PromptParameters=_parameterValues}).Save();
         }
         catch(Exception ex){PCasaDiagnostics.Write("AI.Settings",ex);}
     }
