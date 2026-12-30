@@ -256,8 +256,8 @@ public partial class MainWindow
                 {
                     var recipe = ReadWriteRecipe<ExternalCommitRecipe>(key);
                     if(!recipe.IndependentWorkspace)return await DiscardExternalSessionAsync(recipe.Snapshot.Id);
-                    var canceled=await Task.Run(()=>_scheduler.DeleteDurableTaskAsync(key));
-                    if(canceled)
+                    var externalCanceled=await Task.Run(()=>_scheduler.DeleteDurableTaskAsync(key));
+                    if(externalCanceled)
                     {
                         // The independent accepted save no longer belongs to
                         // the interactive editor; discard only its own workspace.
@@ -270,7 +270,7 @@ public partial class MainWindow
                             RestoreViewerAfterExternalDiscard(review.ImageId);
                         }
                     }
-                    return canceled;
+                    return externalCanceled;
                 }
                 var move=key.StartsWith("folder:move:",StringComparison.Ordinal)
                     ?ReadWriteRecipe<FolderMoveRecipe>(key):null;
