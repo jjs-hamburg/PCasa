@@ -1,4 +1,12 @@
 {
+  "In neuem Fenster öffnen": "Open in new window",
+  "Alle offenen Aufträge löschen": "Delete all open requests",
+  "Alle offenen Aufträge löschen? Bestätigte Personenzuordnungen und Gesichtspositionen bleiben erhalten.": "Delete all open requests? Confirmed person assignments and face positions will be preserved.",
+  "Prompt-Editor": "Prompt editor",
+  "Neuer Prompt": "New prompt",
+  "Standard-Prompts importieren": "Import standard prompts",
+  "Möchten Sie die mitgelieferten Standard-Prompts importieren? Eigene Prompts bleiben unverändert.": "Would you like to import the supplied standard prompts? Your own prompts remain unchanged.",
+  "{0} Standard-Prompts hinzugefügt.": "{0} standard prompts added.",
   "Bildinfo": "Image info",
   "Datum bearbeiten": "Edit date",
   "Vorherige Seitenleiste": "Previous sidebar",

@@ -18,7 +18,8 @@ internal sealed class AiPromptWindow : Window
 {
     private readonly AiSettings _settings;
     private readonly AiPromptLibrary _library;
-    private readonly AiImageClient _client;
+    private readonly AiImageClient? _client;
+    private bool LibraryOnly => _client is null;
     private readonly StackPanel _models = new(), _groups = new(), _editor = new();
     private readonly StackPanel _parameters = new();
     private readonly TextBox _promptTitle=new(), _description=new(){TextWrapping=TextWrapping.Wrap,AcceptsReturn=true,MaxHeight=80,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};
@@ -35,12 +36,15 @@ internal sealed class AiPromptWindow : Window
     private bool _showPromptPreview;
     public AiSelection? Selection { get; private set; }
 
-    public AiPromptWindow(AiSettings settings, AiPromptLibrary library, AiImageClient client)
+    public AiPromptWindow(AiPromptLibrary library) : this(new AiSettings([]),library,null) { }
+
+    public AiPromptWindow(AiSettings settings, AiPromptLibrary library, AiImageClient? client)
     {
         _settings = settings; _library = library; _client = client;
         _showPromptPreview=settings.ShowPromptPreview;
         _expanded = new(settings.ExpandedGroups ?? []);
-        Title = "PCasa – KI-Bildbearbeitung";
+        Title = LibraryOnly ? "PCasa – "+UiLanguage.T("Prompt-Editor") : "PCasa – KI-Bildbearbeitung";
+        if(LibraryOnly)foreach(var group in library.AllGroups())_expanded.Add(group.Id);
         Width = settings.Width is double width && double.IsFinite(width) && width>=440
             ? Math.Min(width,Math.Max(440,SystemParameters.WorkArea.Width-30)) : 620;
         MinWidth = 440; MinHeight = 260; ResizeMode = ResizeMode.CanResizeWithGrip;
@@ -63,6 +67,8 @@ internal sealed class AiPromptWindow : Window
         Grid.SetRow(bottom,1);layout.Children.Add(bottom);
         var scroll=new ScrollViewer { Content = root, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,ClipToBounds=true };
         layout.Children.Add(scroll);
+        if(!LibraryOnly)
+        {
         var task = Row(root,"Aufgabe");
         Radio(task,"task","Bild bearbeiten",true,()=>{_generated=false;RefreshParameters();});
         Radio(task,"task","Bild generieren",false,()=>{_generated=true;RefreshParameters();});
@@ -79,12 +85,18 @@ internal sealed class AiPromptWindow : Window
         }
         root.Children.Add(_models); root.Children.Add(_parameters);
         root.Children.Add(new Separator());
+        }
         root.Children.Add(_groups);
         var tools = new WrapPanel();
         tools.Children.Add(Button("+ Thema",()=>AddGroup(null)));
-        tools.Children.Add(Button("Prompt-Editor",ToggleEditor));
+        tools.Children.Add(LibraryOnly?Button(UiLanguage.T("Neuer Prompt"),()=>
+        {
+            _selected=null;_selectedGroup=null;_draftOpen=false;_editor.Visibility=Visibility.Collapsed;
+            ToggleEditor();RefreshGroups();
+        }):Button("Prompt-Editor",ToggleEditor));
         tools.Children.Add(Button("Importieren",Import));
         tools.Children.Add(Button("Exportieren",()=>Export(_library)));
+        tools.Children.Add(Button(UiLanguage.T("Standard-Prompts importieren"),()=>ImportStandardPrompts()));
         root.Children.Add(tools);
         _editor.Visibility=Visibility.Collapsed;
         AddPromptFields(_editor,_promptTitle,_description,_text);
@@ -96,17 +108,19 @@ internal sealed class AiPromptWindow : Window
         _text.Height=95;_text.VerticalScrollBarVisibility=ScrollBarVisibility.Auto;
         bottom.Children.Add(_status);
         var footer=new WrapPanel { HorizontalAlignment=HorizontalAlignment.Right };
-        footer.Children.Add(Button("Abbrechen",()=>Close()));
-        footer.Children.Add(_execute);bottom.Children.Add(footer);
+        footer.Children.Add(Button(LibraryOnly?UiLanguage.T("Schließen"):"Abbrechen",()=>Close()));
+        if(!LibraryOnly)footer.Children.Add(_execute);
+        bottom.Children.Add(footer);
         _execute.Click+=(_,_)=>Accept();
         _text.TextChanged+=(_,_)=>UpdateExecute();
         Loaded+=async (_,_)=>{
-            await LoadModelsAsync();
+            OfferStandardPrompts();
+            if(!LibraryOnly)await LoadModelsAsync();
             if(settings.Height is double h && double.IsFinite(h) && h>=MinHeight)
             {SizeToContent=SizeToContent.Manual;Height=Math.Min(h,MaxHeight);}
         };
         scroll.SizeChanged+=(_,_)=>{if(SizeToContent==SizeToContent.Manual)_text.Height=Math.Clamp(scroll.ViewportHeight-125,95,Math.Max(95,scroll.ViewportHeight));};
-        Closed+=(_,_)=>{_modelRevision++;SaveSettings();};
+        Closed+=(_,_)=>{_modelRevision++;if(!LibraryOnly)SaveSettings();};
         RefreshGroups();UpdateExecute();
     }
 
@@ -128,6 +142,7 @@ internal sealed class AiPromptWindow : Window
     }
     private async Task LoadModelsAsync()
     {
+        if(_client is null)return;
         int revision=++_modelRevision;
         var provider=_provider; _model=null;_models.Children.Clear();_parameters.Children.Clear();
         _status.Text="Bildmodelle werden ermittelt …";UpdateExecute();
@@ -233,9 +248,9 @@ internal sealed class AiPromptWindow : Window
             tile.SetResourceReference(StyleProperty,"PcasaCapsuleButtonStyle");
             tile.Click+=(_,_)=>
             {
-                if(_selected?.Id==prompt.Id){_selected=null;_selectedGroup=null;}
+                if(!LibraryOnly&&_selected?.Id==prompt.Id){_selected=null;_selectedGroup=null;}
                 else {_selected=prompt;_selectedGroup=group.Id;}
-                _draftOpen=false;_editor.Visibility=Visibility.Collapsed;RefreshGroups();
+                _draftOpen=false;_editor.Visibility=Visibility.Collapsed;if(LibraryOnly)ToggleEditor();RefreshGroups();
             };
             tile.ContextMenu=Menu(
                 ("Bearbeiten",()=>{_selected=prompt;_selectedGroup=group.Id;_draftOpen=false;_editor.Visibility=Visibility.Collapsed;ToggleEditor();RefreshGroups();}),
@@ -327,8 +342,11 @@ internal sealed class AiPromptWindow : Window
         return (result,targetGroup);
     }
 
-    internal static void EditExecutedPrompt(Window owner,AiPromptLibrary library,AiSelection selection)
+    internal static void EditExecutedPrompt(Window owner,AiSelection selection)
     {
+        AiPromptLibrary library;
+        try{library=AiPromptLibrary.Load(AiSettings.LibraryPath);}
+        catch(Exception ex){PcasaDialog.Show(owner,ex.Message,UiLanguage.T("Prompt-Editor"),MessageBoxButton.OK,MessageBoxImage.Error);return;}
         var selected=library.AllGroups().SelectMany(g=>g.Prompts).FirstOrDefault(p=>p.Id==selection.PromptId);
         var dialog=new Window{Title="Prompt-Editor",Owner=owner,Width=520,SizeToContent=SizeToContent.Height,WindowStartupLocation=WindowStartupLocation.CenterOwner,ShowInTaskbar=false};
         dialog.SetResourceReference(BackgroundProperty,"PcasaPanelBrush");dialog.SetResourceReference(ForegroundProperty,"PcasaTextBrush");
@@ -341,7 +359,8 @@ internal sealed class AiPromptWindow : Window
         {
             try
             {
-                if(StoreDraft(dialog,library,selected,selection.GroupId,title.Text,description.Text,editor.Text,copy) is null)return;
+                var currentGroup=selected is null?null:library.AllGroups().FirstOrDefault(g=>g.Prompts.Any(p=>p.Id==selected.Id))?.Id;
+                if(StoreDraft(dialog,library,selected,currentGroup,title.Text,description.Text,editor.Text,copy) is null)return;
                 dialog.DialogResult=true;
             }
             catch(Exception ex){PcasaDialog.Show(dialog,ex.Message,dialog.Title,MessageBoxButton.OK,MessageBoxImage.Error);}
@@ -381,6 +400,33 @@ internal sealed class AiPromptWindow : Window
         return dialog.ShowDialog()==true?box.Text.Trim():null;
     }
     private bool Confirm(string message)=>PcasaDialog.Show(this,message,Title,MessageBoxButton.YesNo,MessageBoxImage.Question)==MessageBoxResult.Yes;
+    private void OfferStandardPrompts()
+    {
+        var marker=AiSettings.LibraryPath+".standard-offered";
+        try
+        {
+            if(File.Exists(marker))return;
+            if(Confirm(UiLanguage.T("Möchten Sie die mitgelieferten Standard-Prompts importieren? Eigene Prompts bleiben unverändert."))&&!ImportStandardPrompts())return;
+            Directory.CreateDirectory(AiSettings.Profile);
+            File.WriteAllText(marker,"1");
+        }
+        catch(Exception ex){_status.Text=ex.Message;}
+    }
+
+    private bool ImportStandardPrompts()
+    {
+        try
+        {
+            var added=AiStandardPrompts.ImportInto(_library);
+            _library.Save(AiSettings.LibraryPath);
+            foreach(var group in _library.AllGroups())_expanded.Add(group.Id);
+            RefreshGroups();
+            if(LibraryOnly)_status.Text=UiLanguage.Format("{0} Standard-Prompts hinzugefügt.",added);
+            return true;
+        }
+        catch(Exception ex){_status.Text=ex.Message;return false;}
+    }
+
     private void Import()
     {
         var picker=new OpenFileDialog{Filter="Prompt-Bibliothek (*.json)|*.json"};

@@ -715,6 +715,7 @@
                                   Header="{loc:Tr Key='Externe Bildbearbeitung'}"
                                   Click="ExternalEditorsOptions_Click"/>
                         <MenuItem Header="{loc:Tr Key='KI-Bildbearbeitung'}" Click="AiOptions_Click"/>
+                        <MenuItem Header="{loc:Tr Key='Prompt-Editor'}" Click="PromptLibrary_Click"/>
                         <MenuItem Header="{loc:Tr Key='Virtuelle Ordner'}" Click="VirtualFolderOptions_Click"/>
                         <MenuItem Header="{loc:Tr Key='RAW / Panorama'}" Click="RawOutputOptions_Click"/>
                         <MenuItem Header="{loc:Tr Key='Teilen'}" Click="PhotoShareOptions_Click"/>

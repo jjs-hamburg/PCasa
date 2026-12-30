@@ -13,7 +13,7 @@ namespace PCasa.App;
 public partial class MainWindow
 {
     private bool _aiBusy;
-    private sealed record AiReviewInfo(AiSelection Selection, AiPromptLibrary Library, decimal? Cost);
+    private sealed record AiReviewInfo(AiSelection Selection, decimal? Cost);
     private Button? _aiPromptSaveButton;
     private ColumnDefinition? _aiPromptSaveColumn;
     private bool? _aiEnabled;
@@ -44,6 +44,16 @@ public partial class MainWindow
             if(_cropToolsReady)UpdateEditControls();
         }
         catch(Exception ex){PcasaDialog.Show(this,ex.Message,"KI-Bildbearbeitung",MessageBoxButton.OK,MessageBoxImage.Error);}
+    }
+
+    private void PromptLibrary_Click(object sender,RoutedEventArgs e)
+    {
+        try
+        {
+            var dialog=new AiPromptWindow(AiPromptLibrary.Load(AiSettings.LibraryPath)){Owner=this};
+            dialog.ShowDialog();
+        }
+        catch(Exception ex){PcasaDialog.Show(this,ex.Message,UiLanguage.T("Prompt-Editor"),MessageBoxButton.OK,MessageBoxImage.Error);}
     }
 
     private StackPanel? _aiToolCard;
@@ -183,7 +193,7 @@ public partial class MainWindow
             var stamp=new FileInfo(temporary);
             var review=new ExternalEditReview(snapshot,imageId,request.Model,false)
             {
-                Ai=new AiReviewInfo(selected,library,result.Usage is JsonElement consumption?AiPricing.FromUsage(request.Provider,request.Model,consumption):null),
+                Ai=new AiReviewInfo(selected,result.Usage is JsonElement consumption?AiPricing.FromUsage(request.Provider,request.Model,consumption):null),
                 ResultPath=temporary,ResultSize=stamp.Length,ResultWriteUtc=stamp.LastWriteTimeUtc,
                 Ready=true,PreviewReady=true,Combined=!selected.Generated
             };
@@ -243,7 +253,7 @@ public partial class MainWindow
             _aiPromptSaveButton=new Button{Content="Prompt",Margin=new Thickness(3,0,0,0),ToolTip=UiLanguage.T("Prompt speichern")};
             _aiPromptSaveButton.SetResourceReference(StyleProperty,"PcasaActionButtonStyle");
             Grid.SetColumn(_aiPromptSaveButton,ViewerCropFooter.ColumnDefinitions.Count-1);ViewerCropFooter.Children.Add(_aiPromptSaveButton);
-            _aiPromptSaveButton.Click+=(_,_)=>{if(_externalEditReview?.Ai is { } active)AiPromptWindow.EditExecutedPrompt(this,active.Library,active.Selection);};
+            _aiPromptSaveButton.Click+=(_,_)=>{if(_externalEditReview?.Ai is { } active)AiPromptWindow.EditExecutedPrompt(this,active.Selection);};
         }
         _aiPromptSaveButton.IsEnabled=!review.Busy;
         ExternalSessionStopButton.Visibility=Visibility.Collapsed;
