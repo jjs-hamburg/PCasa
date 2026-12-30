@@ -541,7 +541,7 @@ public static class ExifToolKeywordWriter
             string? regionCommand,string? historyCommand,CancellationToken token)
         {
             var copy=EditMetadataCopyCommands(original);
-            copy.AddRange(["-Orientation#=1","-ExifImageWidth="+width,"-ExifImageHeight="+height]);
+            copy.AddRange(["-ICC_Profile","-Orientation#=1","-ExifImageWidth="+width,"-ExifImageHeight="+height]);
             // Exclude the replaced lists, then assign them in a second
             // native transaction. Copying and assigning in one request
             // can aggregate list entries rather than replace them.

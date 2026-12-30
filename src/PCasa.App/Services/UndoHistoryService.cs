@@ -291,8 +291,13 @@ public sealed class UndoHistoryService
                 // write; metadata-free formats need no ExifTool mutation.
                 if(!restoreMetadata)
                 {
-                    PreserveCurrentGpsAndTags(path,temp,token);
-                    ExternalResultMetadata.CopyAll(path,temp,token,preserveProtectedDates:true,preserveResultRegions:true);
+                    if(VideoFormats.IsVideo(path))
+                    {
+                        PreserveCurrentGpsAndTags(path,temp,token);
+                        ExifDateMetadata.Preserve(path,temp,token);
+                    }
+                    else
+                        ExternalResultMetadata.CopyAll(path,temp,token,preserveProtectedDates:true,preserveResultRegions:true);
                 }
                 // Older catalog-only confirmed boxes may not have been embedded
                 // in the archived bytes yet. The exact archived coordinates

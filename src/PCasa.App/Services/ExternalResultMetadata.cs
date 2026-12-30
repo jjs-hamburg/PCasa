@@ -22,7 +22,23 @@ public static class ExternalResultMetadata
         using var reader = new ImageExifReader();
         var before = reader.Read(original, token,includeRegionHistory:true);
 
+        var existing=reader.Read(result,token);
         using var writer=new ExifToolKeywordWriter.Session();
+        // Copying a group does not remove a value absent from the source.
+        // Clear conflicting capture-only fields before copying their original
+        // values, including the case where the original never had GPS.
+        var clear=new List<string>();
+        if(before.GpsLatitude!=existing.GpsLatitude||before.GpsLongitude!=existing.GpsLongitude||
+            before.GpsAltitude!=existing.GpsAltitude)
+            clear.AddRange(["-GPS:all=","-XMP-exif:GPSLatitude=","-XMP-exif:GPSLongitude=",
+                "-XMP-exif:GPSAltitude=","-XMP-exif:GPSAltitudeRef="]);
+        if(before.CameraMake is null&&existing.CameraMake is not null)
+            clear.AddRange(["-EXIF:Make=","-XMP-tiff:Make="]);
+        if(before.CameraModel is null&&existing.CameraModel is not null)
+            clear.AddRange(["-EXIF:Model=","-XMP-tiff:Model="]);
+        var relations=PortableMediaRelations.Values(before.Json);
+        if(!relations.ToHashSet(StringComparer.Ordinal).SetEquals(PortableMediaRelations.Values(existing.Json)))
+            clear.Add("-XMP-dc:Relation=");
         var commands=ExifToolKeywordWriter.Session.EditMetadataCopyCommands(original);
         // No known external pixel transform: archive the source rectangles
         // rather than copying invalid active face regions into the result.
@@ -34,10 +50,10 @@ public static class ExternalResultMetadata
                 "-XMP-tiff:Make<EXIF:Make","-XMP-tiff:Model<EXIF:Model",
                 "-XMP-exif:GPSLatitude<Composite:GPSLatitude","-XMP-exif:GPSLongitude<Composite:GPSLongitude"]);
         var replacements=new List<string>();
-        if(!preserveResultRegions&&XmpFaceRegions.Structure(reader.Read(result,token).Json) is not null)
+        if(!preserveResultRegions&&XmpFaceRegions.Structure(existing.Json) is not null)
             replacements.Add(XmpFaceRegions.Command(null));
         if(regions.History is not null)replacements.Add(XmpFaceRegions.HistoryCommand(regions.History));
-        writer.WritePrivateCandidateMetadata(original,result,token,commands,replacements);
+        writer.WritePrivateCandidateMetadata(original,result,token,clear,commands,replacements);
 
         var after = reader.Read(result, token,includeRegionHistory:regions.History is not null);
         if(preserveProtectedDates)
@@ -61,13 +77,14 @@ public static class ExternalResultMetadata
             !string.Equals(before.CameraModel, after.CameraModel,
                 StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("Kameramodell wurde nicht übertragen.");
-        if (before.GpsLatitude is double latitude &&
-            before.GpsLongitude is double longitude &&
-            (after.GpsLatitude is not double resultLat ||
-             after.GpsLongitude is not double resultLon ||
-             Math.Abs(latitude - resultLat) > .00001 ||
-             Math.Abs(longitude - resultLon) > .00001))
+        static bool SameCoordinate(double? a,double? b)=>a is null?b is null:
+            b is double value&&Math.Abs(a.Value-value)<.00001;
+        if(!SameCoordinate(before.GpsLatitude,after.GpsLatitude)||
+            !SameCoordinate(before.GpsLongitude,after.GpsLongitude)||
+            !SameCoordinate(before.GpsAltitude,after.GpsAltitude))
             throw new InvalidDataException("GPS-Koordinaten wurden nicht übertragen.");
-        ExifToolKeywordWriter.PreserveImageKeywords(original, result, token);
+        if(!relations.ToHashSet(StringComparer.Ordinal).SetEquals(PortableMediaRelations.Values(after.Json)))
+            throw new InvalidDataException("Originale XMP-Verknüpfungen wurden nicht übertragen.");
+        writer.PreserveImageKeywords(original,result,token,verifyOnly:false);
     }
 }

@@ -43,7 +43,8 @@ internal sealed class AiPromptWindow : Window
         _expanded = new(settings.ExpandedGroups ?? []);
         _parameterValues = new(settings.PromptParameters ?? [],StringComparer.Ordinal);
         Title = "PCasa – KI-Bildbearbeitung";
-        Width = settings.Width is >= 450 and <= 1200 ? settings.Width.Value : 620;
+        Width = settings.Width is double width && double.IsFinite(width) && width>=440
+            ? Math.Min(width,Math.Max(440,SystemParameters.WorkArea.Width-30)) : 620;
         MinWidth = 440; MinHeight = 260; ResizeMode = ResizeMode.CanResizeWithGrip;
         SizeToContent = SizeToContent.Height;
         MaxHeight = Math.Max(350, SystemParameters.WorkArea.Height - 70);
