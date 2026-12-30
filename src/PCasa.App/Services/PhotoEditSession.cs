@@ -142,30 +142,13 @@ public sealed class PhotoEditSession
             }
             else if (step.Kind == "crop")
             {
-                if (!double.IsFinite(step.X) || !double.IsFinite(step.Y) ||
-                    !double.IsFinite(step.Width) || !double.IsFinite(step.Height) ||
-                    step.Width < .01 || step.Height < .01 ||
-                    step.X < 0 || step.Y < 0 ||
-                    step.X + step.Width > 1.000001 ||
-                    step.Y + step.Height > 1.000001)
-                    throw new InvalidDataException("Ungültiger Crop-Bereich.");
-                var x = Math.Clamp((int)Math.Floor(step.X * bitmap.PixelWidth),
-                    0, bitmap.PixelWidth - 1);
-                var y = Math.Clamp((int)Math.Floor(step.Y * bitmap.PixelHeight),
-                    0, bitmap.PixelHeight - 1);
-                var width = Math.Clamp((int)Math.Round(step.Width * bitmap.PixelWidth),
-                    1, bitmap.PixelWidth - x);
-                var height = Math.Clamp((int)Math.Round(step.Height * bitmap.PixelHeight),
-                    1, bitmap.PixelHeight - y);
+                var (x,y,width,height)=EditCropRectangle(step,bitmap.PixelWidth,bitmap.PixelHeight);
                 geometry?.Crop(x,y,width,height);
                 bitmap = new CroppedBitmap(bitmap, new Int32Rect(x, y, width, height));
             }
             else if (step.Kind == "rotate")
             {
-                if (!double.IsFinite(step.Degrees) || Math.Abs(step.Degrees) > 360)
-                    throw new InvalidDataException("Ungültiger Rotationswinkel.");
-                var quarters = (int)Math.Round(step.Degrees / 90);
-                var fine = step.Degrees - 90 * quarters;
+                var (quarters,fine)=EditRotation(step);
                 if (quarters != 0)
                 {
                     geometry?.RotateQuarter(quarters);
@@ -200,8 +183,7 @@ public sealed class PhotoEditSession
             }
             else throw new InvalidDataException(
                 "Unbekannte Bildbearbeitung: " + step.Kind);
-            if (bitmap.PixelWidth < 16 || bitmap.PixelHeight < 16)
-                throw new InvalidDataException("Das bearbeitete Bild ist zu klein.");
+            VerifyEditDimensions(bitmap.PixelWidth,bitmap.PixelHeight);
             bitmap.Freeze();
         }
         return bitmap;
@@ -607,24 +589,49 @@ public sealed class PhotoEditSession
     /// thread and the durable scheduler MTA worker. The crop avoids
     /// transparent/black triangles and avoids allocating an expanded canvas.
     /// </summary>
+    internal static (int X,int Y,int Width,int Height) EditCropRectangle(PhotoEditStep step,int sourceWidth,int sourceHeight)
+    {
+        if (!double.IsFinite(step.X) || !double.IsFinite(step.Y) ||
+            !double.IsFinite(step.Width) || !double.IsFinite(step.Height) ||
+            step.Width < .01 || step.Height < .01 || step.X < 0 || step.Y < 0 ||
+            step.X + step.Width > 1.000001 || step.Y + step.Height > 1.000001)
+            throw new InvalidDataException("Ungültiger Crop-Bereich.");
+        var x=Math.Clamp((int)Math.Floor(step.X*sourceWidth),0,sourceWidth-1);
+        var y=Math.Clamp((int)Math.Floor(step.Y*sourceHeight),0,sourceHeight-1);
+        return (x,y,Math.Clamp((int)Math.Round(step.Width*sourceWidth),1,sourceWidth-x),
+            Math.Clamp((int)Math.Round(step.Height*sourceHeight),1,sourceHeight-y));
+    }
+
+    internal static (int Quarters,double Fine) EditRotation(PhotoEditStep step)
+    {
+        if (!double.IsFinite(step.Degrees) || Math.Abs(step.Degrees)>360)
+            throw new InvalidDataException("Ungültiger Rotationswinkel.");
+        var quarters=(int)Math.Round(step.Degrees/90);
+        return (quarters,step.Degrees-90*quarters);
+    }
+
+    internal static void VerifyEditDimensions(int width,int height)
+    {
+        if(width<16||height<16)
+            throw new InvalidDataException($"Das bearbeitete Bild ist zu klein ({width} × {height} px; mindestens 16 × 16 px).");
+    }
+
+    internal static (int Width,int Height,double Sin,double Cos) StraightenRectangle(int width,int height,double degrees)
+    {
+        var rad=degrees*Math.PI/180.0;
+        var sin=Math.Sin(rad);var cos=Math.Cos(rad);
+        var absSin=Math.Abs(sin);var absCos=Math.Abs(cos);
+        var ratio=width/(double)height;
+        var safeHeight=Math.Min(width/(ratio*absCos+absSin),height/(ratio*absSin+absCos));
+        // Two-pixel safety inset also covers edge rounding in interpolation.
+        return (Math.Clamp((int)Math.Floor(ratio*safeHeight)-2,1,width),
+            Math.Clamp((int)Math.Floor(safeHeight)-2,1,height),sin,cos);
+    }
+
     private static BitmapSource RotateAndAutoCrop(BitmapSource source, double degrees,ImageGeometry? geometry=null)
     {
-        var width = source.PixelWidth;
-        var height = source.PixelHeight;
-        var rad = degrees * Math.PI / 180.0;
-        var sin = Math.Sin(rad);
-        var cos = Math.Cos(rad);
-        var absSin = Math.Abs(sin);
-        var absCos = Math.Abs(cos);
-        var ratio = width / (double)height;
-        var safeHeight = Math.Min(
-            width / (ratio * absCos + absSin),
-            height / (ratio * absSin + absCos));
-        // Two-pixel safety inset also covers edge rounding in interpolation.
-        var targetWidth = Math.Clamp(
-            (int)Math.Floor(ratio * safeHeight) - 2, 1, width);
-        var targetHeight = Math.Clamp(
-            (int)Math.Floor(safeHeight) - 2, 1, height);
+        var width=source.PixelWidth;var height=source.PixelHeight;
+        var (targetWidth,targetHeight,sin,cos)=StraightenRectangle(width,height,degrees);
         geometry?.Straighten(targetWidth,targetHeight,sin,cos);
         var input = new FormatConvertedBitmap(source, PixelFormats.Bgra32, null, 0);
         var inputStride = checked(width * 4);

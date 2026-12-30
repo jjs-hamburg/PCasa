@@ -81,6 +81,33 @@ internal static class CropFlow
         finally{Directory.Delete(root,true);}
     }
 
+    private static void VerifyGigapixelPanorama(string root)
+    {
+        const int width=63576,height=19502;
+        var source=Path.Combine(root,"gigapixel.jpg");
+        NativeImageCachePolicy.EnsureConfigured();
+        using(var image=NetVips.Image.Black(width,height,bands:3))
+            image.Jpegsave(source,q:90,keep:NetVips.Enums.ForeignKeep.None);
+        var original=ContentHashService.HashFile(source,CancellationToken.None);
+        var copy=JpegCropWriter.GetAvailableCopyPath(source);
+        var crop=new PhotoEditStep("crop",X:.2,Y:.2,Width:.1,Height:.1);
+        // Keep the original over 4GB in BGRA terms; test full-resolution
+        // geometry, both publication modes and the shared native metadata path.
+        Task.Run(()=>JpegCropWriter.SaveAsCopy(source,copy,[crop],CancellationToken.None)).GetAwaiter().GetResult();
+        var expected=((int)Math.Round(width*.1),(int)Math.Round(height*.1));
+        if(VipsImageSource.ReadDimensions(copy)!=expected||
+            !original.SequenceEqual(ContentHashService.HashFile(source,CancellationToken.None)))
+            throw new Exception("Gigapixel crop changed the original or reduced the result resolution.");
+        Task.Run(()=>JpegCropWriter.Save(source,[crop,new PhotoEditStep("rotate",Degrees:3)],CancellationToken.None)).GetAwaiter().GetResult();
+        var radians=3*Math.PI/180;
+        double ratio=expected.Item1/(double)expected.Item2;
+        double safe=Math.Min(expected.Item1/(ratio*Math.Cos(radians)+Math.Sin(radians)),
+            expected.Item2/(ratio*Math.Sin(radians)+Math.Cos(radians)));
+        if(VipsImageSource.ReadDimensions(source)!=((int)Math.Floor(ratio*safe)-2,(int)Math.Floor(safe)-2))
+            throw new Exception("Gigapixel straighten did not preserve the expected crop geometry.");
+        Console.WriteLine("PASS: 63,576 × 19,502 JPEG crop and straighten use full-resolution native geometry.");
+    }
+
     internal static int Run()
     {
         var root = Path.Combine(Path.GetTempPath(), "PCasa-Crop-Smoke-" + Guid.NewGuid().ToString("N"));
@@ -655,6 +682,7 @@ internal static class CropFlow
                 !panoramaExif.Contains("PCasaCropSmoke"))
                 throw new Exception("Autopano import lost inherited tags/GPS: " + panoramaExif);
             Console.WriteLine("PASS: Arbitrary Autopano export path imports safely with tags and GPS.");
+            VerifyGigapixelPanorama(root);
 
             // Alpha.35: verifying an ordinary JPEG's still-image format must
             // NOT leave a native libvips loader holding the source open before

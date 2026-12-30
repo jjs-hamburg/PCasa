@@ -235,13 +235,22 @@ public static class JpegCropWriter
                 throw new IOException("Die Bildkopie existiert bereits: " +
                     Path.GetFileName(destination));
             EditableImageFormats.ValidateStillImage(fullPath);
-            var pixels = EditableImageFormats.DecodeForEdit(fullPath);
-            var geometry=new ImageGeometry(pixels.PixelWidth,pixels.PixelHeight);
-            var result = PhotoEditSession.Render(pixels, operations, token,geometry:geometry);
-            var width = result.PixelWidth;
-            var height = result.PixelHeight;
-            token.ThrowIfCancellationRequested();
-            EditableImageFormats.Encode(result, staged);
+            ImageGeometry geometry;
+            int width,height;
+            if(LargeGeometryEdit.TryRender(fullPath,staged,operations,token,out var nativeGeometry))
+            {
+                geometry=nativeGeometry!;
+                width=geometry.Width;height=geometry.Height;
+            }
+            else
+            {
+                var pixels=EditableImageFormats.DecodeForEdit(fullPath);
+                geometry=new ImageGeometry(pixels.PixelWidth,pixels.PixelHeight);
+                var result=PhotoEditSession.Render(pixels,operations,token,geometry:geometry);
+                width=result.PixelWidth;height=result.PixelHeight;
+                token.ThrowIfCancellationRequested();
+                EditableImageFormats.Encode(result,staged);
+            }
             // Preserve EXIF/IPTC/XMP/GPS from the original in BOTH modes.
             // Pixels are already upright; EXIF Orientation must reset to 1.
             System.Text.Json.Nodes.JsonObject? regions=null;
@@ -287,7 +296,7 @@ public static class JpegCropWriter
                     throw new InvalidDataException("Archived XMP regions could not be verified.");
             }
             geometryReady?.Invoke(geometry,staged);
-            var savedDimensions = EditableImageFormats.Dimensions(staged);
+            var savedDimensions = nativeGeometry is not null?VipsImageSource.ReadDimensions(staged):EditableImageFormats.Dimensions(staged);
             if (savedDimensions.Width != width || savedDimensions.Height != height)
                 throw new InvalidDataException(
                     UiLanguage.T("Die bearbeitete Bilddatei ist nicht vollständig."));
