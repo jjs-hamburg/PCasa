@@ -287,7 +287,7 @@ internal static class Program
         }, failures);
         Run("JPEG gallery rotation preserves compressed picture and EXIF dates", GalleryRotationPreservesBytes, failures);
         Run("External metadata transfer preserves rendered EXIF/XMP orientation and dimensions", ExternalResultGeometryPreserved, failures);
-        Run("Edited candidate discards foreign EXIF and XMP in JPEG and transparent PNG", EditedCandidateMetadataReplaced, failures);
+        Run("Edited candidate discards foreign EXIF and XMP in JPEG and transparent PNG, including C2PA JUMBF", EditedCandidateMetadataReplaced, failures);
         Run("JPEG EXIF orientation 6/8 is honored by viewer without altering original", JpegExifOrientationViewer, failures);
         Run("Viewer uses decoded EXIF axes at original pixel size", ViewerDecodedGeometry, failures);
         Run("RAW preview applies container orientation exactly once", RawPreviewOrientation, failures);
@@ -10916,9 +10916,13 @@ internal static class Program
                     "-EXIF:OffsetTimeOriginal=+01:00","-EXIF:SubSecTimeOriginal=123",
                     "-XMP-exif:DateTimeOriginal=2024:01:02 03:04:05+01:00",original);
             var originalHash=SHA256.HashData(File.ReadAllBytes(original));
-            foreach(string extension in new[]{".jpg",".png"})
+            // Both chunk orders from upstream ExifTool 13.60 PNG.t test 8.
+            // A minimal synthetic C2PA JUMBF descriptor, not a real signature.
+            // Before the upstream fix, caBX before eXIf hides the EXIF IFD.
+            foreach(var (extension,jumbfAfter) in new[]{(".jpg",""),(".png",""),
+                (".png","IHDR"),(".png","eXIf")})
             {
-                var result=Path.Combine(sandbox.Images,"dirty-"+sourceHasDates+extension);
+                var result=Path.Combine(sandbox.Images,"dirty-"+sourceHasDates+jumbfAfter+extension);
                 if(extension==".jpg")WriteJpeg(result);
                 else
                 {
@@ -10935,6 +10939,30 @@ internal static class Program
                     "-EXIF:Model=Foreign model","-EXIF:UserComment=Foreign comment",
                     "-XMP-exif:DateTimeOriginal=2031:03:04 05:06:07",
                     "-XMP-dc:Subject=Editor tag","-XMP-dc:Description=Editor description",result);
+                byte[] jumbfChunk=Convert.FromBase64String("AAAAJmNhQlgAAAAmanVtYgAAAB5qdW1kYzJwYQARABCAAACqADibcQNjMnBhAOMyX1k=");
+                if(jumbfAfter.Length!=0)
+                {
+                    var bytes=File.ReadAllBytes(result);
+                    int position=8;
+                    bool inserted=false;
+                    while(position+12<=bytes.Length)
+                    {
+                        int length=System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(bytes.AsSpan(position,4));
+                        if(length<0||length>bytes.Length-position-12)
+                            throw new Exception("Invalid PNG fixture chunk length.");
+                        string type=System.Text.Encoding.ASCII.GetString(bytes,position+4,4);
+                        position+=length+12;
+                        if(type!=jumbfAfter)continue;
+                        using var output=new MemoryStream();
+                        output.Write(bytes,0,position);
+                        output.Write(jumbfChunk);
+                        output.Write(bytes,position,bytes.Length-position);
+                        File.WriteAllBytes(result,output.ToArray());
+                        inserted=true;
+                        break;
+                    }
+                    if(!inserted)throw new Exception("PNG fixture lacks "+jumbfAfter+" chunk.");
+                }
                 byte[] PixelBytes()
                 {
                     using var stream=File.OpenRead(result);
@@ -10961,6 +10989,8 @@ internal static class Program
                         throw new Exception("Foreign metadata survived source transfer.");
                     if(!before.SequenceEqual(PixelBytes())||!originalHash.SequenceEqual(SHA256.HashData(File.ReadAllBytes(original))))
                         throw new Exception("Metadata replacement changed rendered pixels, alpha, or source bytes.");
+                    if(jumbfAfter.Length!=0&&File.ReadAllBytes(result).AsSpan().IndexOf(jumbfChunk)<0)
+                        throw new Exception("Metadata replacement removed or modified the PNG JUMBF chunk.");
                 }
             }
         }
