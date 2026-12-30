@@ -52,10 +52,19 @@ public partial class MainWindow
         }
         if(ctrl&&treeHasFocus&&(e.Key is Key.C or Key.X or Key.V)&&
            Keyboard.FocusedElement is DependencyObject folderFocus&&
-           FindAncestor<TreeView>(folderFocus)==FoldersTree)
+           FindAncestor<TreeView>(folderFocus) is { } folderTree&&
+           (folderTree==FoldersTree||folderTree==FlatFoldersTree))
         {
-            if(e.Key==Key.V)_=PasteFolderAsync();
-            else CopyFolderToClipboard(e.Key==Key.X);
+            if(folderTree.SelectedItem is TreeViewItem {Tag:FolderTreeTag physical})
+            {
+                if(e.Key==Key.V)_=PasteFolderAsync(physical);
+                else CopyFolderToClipboard(e.Key==Key.X,physical);
+            }
+            else if(folderTree.SelectedItem is TreeViewItem {Tag:VirtualFolderTag virtualFolder})
+            {
+                if(e.Key==Key.V)_=PasteVirtualFolderAsync(virtualFolder.Id);
+                else if(virtualFolder.Id.Length>0)CopyVirtualFolderToClipboard(virtualFolder.Id,e.Key==Key.X);
+            }
             e.Handled=true;return;
         }
         // Folder-tree Ctrl+A deliberately selects that folder's gallery images.

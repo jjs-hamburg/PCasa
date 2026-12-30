@@ -34,6 +34,8 @@ internal static class Program
             if(Field(child,"_backgroundScanInitialized") is true ||
                 Field(child,"_startupRecoveryComplete") is true)
                 throw new Exception("Secondary window repeated process startup.");
+            if(host.FindName("WorkspaceNewButton") is not Button newWindow||!newWindow.IsEnabled)
+                throw new Exception("New workspace caption button missing.");
             var button=(Button)host.FindName("WorkspaceTileButton");
             if(!button.IsEnabled)throw new Exception("Window tiling disabled with two windows.");
             var original=host.WindowState;
@@ -1081,7 +1083,7 @@ internal static class Program
                 .Select(item => item.Header?.ToString()).ToArray();
             if (!optionLabels.SequenceEqual(new[]
                 {
-                    "Ordnermanager", "Sprache", "CardDAV", "GEDCOM", "Gesichtserkennung", "Externe Bildbearbeitung", "KI-Bildbearbeitung", "Virtuelle Ordner", "RAW / Panorama", "Teilen",
+                    "Ordnermanager", "Sprache", "CardDAV", "GEDCOM", "Gesichtserkennung", "Externe Bildbearbeitung", "KI-Bildbearbeitung", "Prompt-Editor", "Virtuelle Ordner", "RAW / Panorama", "Teilen",
                     "GPX Import", "Slideshow", "Taskmanager...",
                     "Datenbankverwaltung..."
                 }))

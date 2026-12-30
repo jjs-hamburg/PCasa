@@ -183,7 +183,7 @@ public partial class MainWindow
 
     private bool TryIndividualVirtualPlacement(TreeView tree,TreeViewItem? hit,DragEventArgs e,bool drop)
     {
-        if(GroupVirtualFolders||_virtualFolderShellDragActive||e.Data.GetData(VirtualFolderDragFormat) is not string source||
+        if(GroupVirtualFolders||WorkspaceWindows.Any(window=>window._virtualFolderShellDragActive)||e.Data.GetData(VirtualFolderDragFormat) is not string source||
             hit?.Template?.FindName("PART_Header",hit) is not FrameworkElement header)return false;
         var gap=VirtualRootGapPlacement(e.GetPosition(header).Y,header.ActualHeight,hit.IsExpanded&&hit.HasItems);
         if(hit.Tag is not FolderTreeTag&&!(VirtualPlacementKey(hit) is {Length:>0}&&gap is not null))
@@ -240,7 +240,7 @@ public partial class MainWindow
             }
             else if(position is not null)_appearance.VirtualAlbumPlacements[source]=position;
             SaveAppearance();
-            RefreshFolderTree(preserveGalleryAnchor:true);
+            RebuildVirtualTrees();
             await ApplyTagFilterAsync(scrollToTop:false);
         }
         catch(Exception ex){ShowFileActionError(ex);}

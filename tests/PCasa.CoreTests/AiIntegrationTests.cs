@@ -33,6 +33,20 @@ internal static class AiIntegrationTests
             throw new Exception("Prompt values leaked into the next execution.");
         try{AiPromptParameters.Expand("%Fehlt%",defaults);throw new Exception("Missing parameter accepted.");}
         catch(ArgumentException){}
+        var standard=AiPromptLibrary.Empty();
+        var personal=standard.AddGroup("Meine Prompts");
+        var custom=standard.AddPrompt(personal.Id,"Eigener Prompt","Mein Text");
+        int count=AiStandardPrompts.ImportInto(standard);
+        if(count!=21||standard.Groups.Count!=8||AiStandardPrompts.ImportInto(standard)!=0)
+            throw new Exception("Standard prompt import is not idempotent.");
+        var supplied=standard.Groups[1].Prompts[0];
+        standard.ReplacePrompt(supplied with {Title="Meine Restaurierung",Text="Mein Ersatz"});
+        standard.MovePrompt(supplied.Id,personal.Id,0);
+        if(AiStandardPrompts.ImportInto(standard)!=0||standard.FindPrompt(supplied.Id).Text!="Mein Ersatz"||
+            standard.FindPrompt(custom.Id).Text!="Mein Text")
+            throw new Exception("Standard prompts overwrite personal edits or moved prompts.");
+        standard.RemovePrompt(supplied.Id);
+        if(AiStandardPrompts.ImportInto(standard)!=1)throw new Exception("Missing starter prompt not restored.");
         var library = AiPromptLibrary.Empty();
         var theme = library.AddGroup("Optimierung");
         var child = library.AddGroup("Farbe", theme.Id);

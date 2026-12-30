@@ -77,6 +77,20 @@ internal static class AiDialogFlow
             if(original is null)File.Delete(settingsPath);
             else File.WriteAllBytes(settingsPath,original);
         }
+        var standalone=(Window)Activator.CreateInstance(dialogType,BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic,
+            null,[library],null)!;
+        try
+        {
+            if(dialogType.GetField("_client",instance)!.GetValue(standalone) is not null||
+                ((Button)dialogType.GetField("_execute",instance)!.GetValue(standalone)!).Parent is not null)
+                throw new Exception("Standalone editor contains API or execution controls.");
+            var groups=(StackPanel)dialogType.GetField("_groups",instance)!.GetValue(standalone)!;
+            var tile=groups.Children.OfType<WrapPanel>().SelectMany(row=>row.Children.OfType<PcasaCapsuleButton>()).Single();
+            tile.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            if(((TextBox)dialogType.GetField("_text",instance)!.GetValue(standalone)!).Text!="test")
+                throw new Exception("Standalone editor does not open selected prompt.");
+        }
+        finally{standalone.Close();}
         Console.WriteLine("PASS: Legacy prompt selection does not switch providers/models, and global AI enable is independent.");
     }
 

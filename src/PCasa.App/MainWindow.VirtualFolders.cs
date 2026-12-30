@@ -73,7 +73,7 @@ public partial class MainWindow
                        Math.Abs(point.Y-start.Y)<SystemParameters.MinimumVerticalDragDistance)return;
                     pressed=false;e.Handled=true;
                     ResetFolderRenameGesture();
-                    if(GroupVirtualFolders&&(Keyboard.Modifiers&ModifierKeys.Alt)==0)return;
+                    if(id.Length==0&&GroupVirtualFolders)return;
                     if(id.Length==0)
                     {
                         try{DragDrop.DoDragDrop(row,new DataObject(VirtualRootDragFormat,true),DragDropEffects.Move);}
@@ -198,7 +198,7 @@ public partial class MainWindow
             row.LostMouseCapture-=Lost;
             if(row.IsMouseCaptured)row.ReleaseMouseCapture();
             _virtualFolderShellDragActive=false;
-            HighlightDropFolder(null);
+            ClearWorkspaceVirtualDrag();
             // Explorer may consume a successful copy after OLE returns.
             // Use the existing expiring staging root instead of removing its
             // contents while the native target might still be reading them.
@@ -908,8 +908,7 @@ public partial class MainWindow
             if(!copy){_appearance.VirtualAlbumPlacements.Remove(source);SaveAppearance();}
             _expandedVirtualFolders.Add(parent);
             RebuildVirtualTrees();
-            foreach(var window in WorkspaceWindows.ToArray())
-                if(window._appearance.VirtualFoldersEnabled)await window.ApplyTagFilterAsync();
+            if(_appearance.VirtualFoldersEnabled)await ApplyTagFilterAsync();
             return true;
         }
         catch(Exception ex){ShowFileActionError(ex);return false;}

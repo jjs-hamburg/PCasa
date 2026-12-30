@@ -219,7 +219,20 @@ public partial class MainWindow
             link.Click+=(_,_)=>OpenDevelopmentLinkDialog(tag.FullPath);
             menu.Items.Add(link);
         }
-        menu.Opened+=(_,_)=>ConfigureFavoriteFolderMenuItem(menu,item,tag.PhotoFolderId);
+        menu.Items.Add(new Separator());
+        var cut=new MenuItem{Header=UiLanguage.T("Ausschneiden")};
+        var copy=new MenuItem{Header=UiLanguage.T("Kopieren")};
+        var paste=new MenuItem{Header=UiLanguage.T("Einfügen")};
+        cut.Click+=(_,_)=>CopyFolderToClipboard(true,tag);
+        copy.Click+=(_,_)=>CopyFolderToClipboard(false,tag);
+        paste.Click+=async (_,_)=>await PasteFolderAsync(tag);
+        menu.Items.Add(cut);menu.Items.Add(copy);menu.Items.Add(paste);
+        menu.Items.Add(new Separator());menu.Items.Add(WorkspaceFolderMenuItem(tag));
+        menu.Opened+=(_,_)=>{
+            ConfigureFavoriteFolderMenuItem(menu,item,tag.PhotoFolderId);
+            var state=FolderTransferMenuState(tag);
+            cut.IsEnabled=state.Cut;copy.IsEnabled=state.Copy;paste.IsEnabled=state.Paste;
+        };
         return menu;
     }
 

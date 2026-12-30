@@ -63,7 +63,7 @@ public sealed class VirtualFolderRepository(LocalDatabase database)
         cmd.Parameters.AddWithValue("$parent",string.IsNullOrEmpty(parent)?DBNull.Value:parent);
         if(Convert.ToInt32(cmd.ExecuteScalar())!=0)throw new InvalidOperationException("A folder cannot contain itself.");
         cmd.CommandText="UPDATE virtual_folders SET parent_id=$parent WHERE id=$root";
-        cmd.ExecuteNonQuery();
+        if(cmd.ExecuteNonQuery()!=1)throw new InvalidOperationException("Virtual folder removed.");
         tx.Commit();
     }
 

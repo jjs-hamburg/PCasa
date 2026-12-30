@@ -424,9 +424,9 @@ public partial class MainWindow
         return type==DriveType.Removable;
     }
 
-    private void CopyFolderToClipboard(bool cut)
+    private void CopyFolderToClipboard(bool cut,FolderTreeTag? selected=null)
     {
-        if(RejectFaceFileOperation("FolderClipboard")||ContextFolder() is not { } folder||
+        if(RejectFaceFileOperation("FolderClipboard")||(selected??ContextFolder()) is not { } folder||
            !FolderTransferSourceAllowed(folder.FullPath))return;
         try
         {
@@ -450,9 +450,9 @@ public partial class MainWindow
         return null;
     }
 
-    private async Task PasteFolderAsync()
+    private async Task PasteFolderAsync(FolderTreeTag? selected=null)
     {
-        if(RejectFaceFileOperation("FolderPaste")||ContextFolder() is not { } target)return;
+        if(RejectFaceFileOperation("FolderPaste")||(selected??ContextFolder()) is not { } target)return;
         if(ReadFolderClipboard() is not { } request)return;
         if(await TransferFolderCoreAsync(request.Path,target.FullPath,request.Move,
             request.Monitor??FolderCopyMonitoringRequested(request.Path))&&request.Move)
@@ -468,15 +468,21 @@ public partial class MainWindow
 
     private void UpdateFolderTransferMenu(FolderTreeTag? tag)
     {
+        var state=FolderTransferMenuState(tag);
+        ContextCopyFolderMenuItem.IsEnabled=state.Copy;
+        ContextCutFolderMenuItem.IsEnabled=state.Cut;
+        ContextPasteFolderMenuItem.IsEnabled=state.Paste;
+    }
+
+    private (bool Copy,bool Cut,bool Paste) FolderTransferMenuState(FolderTreeTag? tag)
+    {
         var path=tag?.FullPath;
         bool source=path is not null&&!FaceFileOperationsBlocked&&FolderTransferSourceAllowed(path);
-        ContextCopyFolderMenuItem.IsEnabled=source;
         var owner=path is not null?DisplayedMonitoredRoot(path):null;
-        ContextCutFolderMenuItem.IsEnabled=source&&
-            !_dropTargetProjection.Any(entry=>entry.Folder.Id!=owner?.Id&&
-                FolderExclusionRules.IsAtOrBelow(entry.Folder.LocalPath,path!));
-        ContextPasteFolderMenuItem.IsEnabled=path is not null&&ReadFolderClipboard() is { } request&&
-            FolderTransferTargetAllowed(request.Path,path,request.Move);
+        bool cut=source&&!_dropTargetProjection.Any(entry=>entry.Folder.Id!=owner?.Id&&
+            FolderExclusionRules.IsAtOrBelow(entry.Folder.LocalPath,path!));
+        bool paste=path is not null&&ReadFolderClipboard() is { } request&&FolderTransferTargetAllowed(request.Path,path,request.Move);
+        return (source,cut,paste);
     }
 
     private Task<bool> TransferFolderAsync(string source,string parent,bool move)

@@ -6,6 +6,7 @@ using System.Windows.Input;
 using System.IO;
 using System.Windows.Threading;
 using PCasa.App.Services;
+using PCasa.App.Models;
 
 namespace PCasa.App;
 
@@ -61,7 +62,16 @@ public partial class MainWindow
             _ => null
         };
         var row = Find(tree);
-        if (row is null) return;
+        if (row is null && tree == FlatFoldersTree && Find(FoldersTree) is { } physicalRow)
+        {
+            FolderTreeViewRadio.IsChecked = true;
+            tree = FoldersTree; row = physicalRow;
+        }
+        if (row is null)
+        {
+            PublishPassiveStatus(UiLanguage.T("Ordner nicht verfügbar."));
+            return;
+        }
         FolderTreeNavigation.ExpandAncestors(tree, row);
         if (row.IsSelected)
             BrowseFoldersTree_SelectedItemChanged(tree, new RoutedPropertyChangedEventArgs<object>(null!, row));
