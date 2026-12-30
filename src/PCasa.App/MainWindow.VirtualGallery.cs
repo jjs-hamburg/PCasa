@@ -89,6 +89,7 @@ public partial class MainWindow
     {
         if(row is null)return false;
         if(row.Tag is VirtualFolderTag tag&&tag.Id.Length>0&&ScrollToVirtualGallerySection("folder:"+tag.Id))return true;
+        if(row.Tag is VirtualFavoriteTag favorite&&ScrollToVirtualGallerySection("favorite:"+favorite.SourceId))return true;
         foreach(var child in row.Items.OfType<TreeViewItem>())
             if(ScrollToVirtualFolderTree(child))return true;
         return false;

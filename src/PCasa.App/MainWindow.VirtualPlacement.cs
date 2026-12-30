@@ -24,6 +24,7 @@ public partial class MainWindow
         VirtualDisplayTop.Tag=_appearance.VirtualFolderDisplayMode=="Top"?"Active":null;
         VirtualDisplayFree.Tag=!GroupVirtualFolders?"Active":null;
         VirtualDisplayBottom.Tag=_appearance.VirtualFolderDisplayMode=="Bottom"?"Active":null;
+        LayoutFolderHeader();
     }
 
     private async void VirtualDisplayMode_Click(object sender,RoutedEventArgs e)

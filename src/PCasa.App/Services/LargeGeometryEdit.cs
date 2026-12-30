@@ -11,6 +11,17 @@ internal static class LargeGeometryEdit
     internal static bool RequiresNative(int width,int height)=>
         (long)width*height*4>int.MaxValue;
 
+    internal static (int Width,int Height) VerifyOutput(string path,CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        using var image=Image.NewFromFile(path,access:Enums.Access.Sequential,failOn:Enums.FailOn.Error);
+        // Force complete streaming decode, not merely a header check. The
+        // original must remain untouched if the staged JPEG is truncated.
+        _=image.Avg();
+        token.ThrowIfCancellationRequested();
+        return (image.Width,image.Height);
+    }
+
     internal static bool TryRender(string source,string staged,IReadOnlyList<PhotoEditStep> steps,
         CancellationToken token,out ImageGeometry? geometry)
     {

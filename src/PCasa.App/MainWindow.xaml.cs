@@ -609,6 +609,7 @@ public partial class MainWindow : Window
         if (FolderImageTotalText is not null)
             FolderImageTotalText.Text =
                 $"({(_liveCatalogImageCount ?? _lastCatalogImageCount):N0})";
+        LayoutFolderHeader();
     }
 
     private void RefreshVisibleFolderCounts() => RefreshVisibleFolderCountsCore(null);

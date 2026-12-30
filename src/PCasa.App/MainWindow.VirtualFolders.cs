@@ -283,7 +283,7 @@ public partial class MainWindow
                         else if(row.Tag is VirtualFavoriteTag favorite)
                         {
                             var name=favorite.Name;
-                            if(flat&&_favoriteFolders.GetValueOrDefault(favorite.SourceId)?.CustomRoot is string custom)
+                            if(flat&&!GroupVirtualFolders&&_favoriteFolders.GetValueOrDefault(favorite.SourceId)?.CustomRoot is string custom)
                                 name+=" — "+custom;
                             var header=VirtualFolderHeader(name,_virtualFavoriteCounts.GetValueOrDefault(favorite.SourceId));
                             if(!Equals(row.Header,header))row.Header=header;

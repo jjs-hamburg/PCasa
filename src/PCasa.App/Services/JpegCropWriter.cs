@@ -296,7 +296,7 @@ public static class JpegCropWriter
                     throw new InvalidDataException("Archived XMP regions could not be verified.");
             }
             geometryReady?.Invoke(geometry,staged);
-            var savedDimensions = nativeGeometry is not null?VipsImageSource.ReadDimensions(staged):EditableImageFormats.Dimensions(staged);
+            var savedDimensions = nativeGeometry is not null?LargeGeometryEdit.VerifyOutput(staged,token):EditableImageFormats.Dimensions(staged);
             if (savedDimensions.Width != width || savedDimensions.Height != height)
                 throw new InvalidDataException(
                     UiLanguage.T("Die bearbeitete Bilddatei ist nicht vollständig."));

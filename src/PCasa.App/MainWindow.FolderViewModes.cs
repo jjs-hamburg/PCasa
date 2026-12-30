@@ -135,7 +135,27 @@ public partial class MainWindow
     }
 
     private void FolderSidebarPanel_SizeChanged(object sender, SizeChangedEventArgs e)
-        => UpdateSearchFolderToolbarWidth();
+    {
+        UpdateSearchFolderToolbarWidth();
+        LayoutFolderHeader();
+    }
+
+    private void LayoutFolderHeader()
+    {
+        if(FolderHeaderCaption is null||FolderHeaderButtons is null||FolderSidebarPanel.ActualWidth<=0)return;
+        var available=new Size(double.PositiveInfinity,double.PositiveInfinity);
+        FolderHeaderCaption.Measure(available);
+        FolderHeaderButtons.Measure(available);
+        bool wrap=FolderHeaderCaption.DesiredSize.Width+FolderHeaderButtons.DesiredSize.Width>FolderSidebarPanel.ActualWidth;
+        // Keep the entire right-aligned tool group together even at the
+        // minimum sidebar width; the folder total must never be clipped.
+        FolderSidebarHeader.Height=wrap?54:34;
+        FolderHeaderSecondRow.Height=new GridLength(wrap?30:0);
+        Grid.SetColumnSpan(FolderHeaderCaption,wrap?2:1);
+        Grid.SetRow(FolderHeaderButtons,wrap?1:0);
+        Grid.SetColumn(FolderHeaderButtons,wrap?0:1);
+        Grid.SetColumnSpan(FolderHeaderButtons,wrap?2:1);
+    }
 
     private void UpdateSearchFolderToolbarWidth()
     {
