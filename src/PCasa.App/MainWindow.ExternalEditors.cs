@@ -885,6 +885,7 @@ public partial class MainWindow
         if (review.Combined && decision != ExternalEditDecision.Cancel && internalSteps.Length == 0) return false;
         review.Busy = true;
         bool ownsPendingImage=false;
+var saveKey = "external:commit:" + (review.Ai is not null?review.Snapshot.Id:Guid.NewGuid()).ToString("N");
         // No shutdown may discard an external result while its immutable
         // save recipe is being admitted to SQLite.
         _cropSavePending = decision != ExternalEditDecision.Cancel;
@@ -901,7 +902,7 @@ public partial class MainWindow
             // (The previous Alpha.41 post-Save snapshot is intentionally gone.)
             // Re-evaluate the local working folder at commit time:
             // an export may have finished AFTER the last window activation.
-            var saveKey = "external:commit:" + (review.Ai is not null?review.Snapshot.Id:Guid.NewGuid()).ToString("N");
+
             BeginVisibleManualOperation(saveKey,
                 decision == ExternalEditDecision.Cancel
                     ? UiLanguage.T("Abbrechen")

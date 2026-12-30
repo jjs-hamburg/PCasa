@@ -258,7 +258,7 @@ public sealed class FacePersonFilter(LocalDatabase database)
         // Embedded coordinates are authoritative after an EXIF orientation
         // change or catalog rebuild. Do not draw stale detector rectangles
         // alongside the already-confirmed portable projection.
-        if(portable.Length>0)return portable.Select(x=>new Bounds(x.X,x.Y,x.Width,x.Height)).ToArray();
+        if(portable.Length>0)return DistinctPersonBounds(portable.Select(x=>new Bounds(x.X,x.Y,x.Width,x.Height)));
         cmd.Parameters.Clear();
         cmd.CommandText="""
             SELECT f.x,f.y,f.width,f.height FROM face_observations f
@@ -272,6 +272,29 @@ public sealed class FacePersonFilter(LocalDatabase database)
         var result=new List<Bounds>();
         while(rows.Read())
         {token.ThrowIfCancellationRequested();result.Add(new(rows.GetDouble(0),rows.GetDouble(1),rows.GetDouble(2),rows.GetDouble(3)));}
+        return DistinctPersonBounds(result);
+    }
+
+    internal static Bounds[] DistinctPersonBounds(IEnumerable<Bounds> values)
+    {
+        // A legacy MWG region and a later confirmed detector region can
+        // describe the same face at different sizes. Keep the tighter box
+        // only for near-coincident, substantially overlapping observations.
+        var result=new List<Bounds>();
+        foreach(var box in values.OrderBy(b=>b.Width*b.Height))
+        {
+            bool SameFace(Bounds other)
+            {
+                double intersection=Math.Max(0,Math.Min(box.X+box.Width,other.X+other.Width)-Math.Max(box.X,other.X))*
+                    Math.Max(0,Math.Min(box.Y+box.Height,other.Y+other.Height)-Math.Max(box.Y,other.Y));
+                double area=box.Width*box.Height,otherArea=other.Width*other.Height;
+                if(area<=0||otherArea<=0)return false;
+                return intersection/(area+otherArea-intersection)>=.75||
+                    (intersection/Math.Min(area,otherArea)>=.9&&Math.Abs(box.X+box.Width/2-other.X-other.Width/2)<=Math.Min(box.Width,other.Width)*.25&&
+                     Math.Abs(box.Y+box.Height/2-other.Y-other.Height/2)<=Math.Min(box.Height,other.Height)*.25);
+            }
+            if(!result.Any(SameFace))result.Add(box);
+        }
         return result.ToArray();
     }
 
