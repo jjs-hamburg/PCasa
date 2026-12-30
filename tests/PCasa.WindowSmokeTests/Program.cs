@@ -12,6 +12,48 @@ using PCasa.App.Services;
 
 internal static class Program
 {
+    private static void VerifyWorkspaceWindows(MainWindow host)
+    {
+        const System.Reflection.BindingFlags flags=System.Reflection.BindingFlags.Instance|
+            System.Reflection.BindingFlags.NonPublic;
+        var type=typeof(MainWindow);
+        object? Field(MainWindow window,string name)=>type.GetField(name,flags)!.GetValue(window);
+        Until(host,()=>Field(host,"_startupRecoveryComplete") is true,"Shared service recovery did not complete.");
+        var child=(MainWindow)type.GetConstructor(flags,null,[type],null)!.Invoke([host]);
+        try
+        {
+            child.Show();
+            Until(child,()=>Field(child,"_startupGalleryPresented") is true,"Secondary gallery did not open.");
+            foreach(var name in new[]{"_scheduler","_database","_folderRepository","_imageCatalog",
+                "_foregroundReadService","_galleryCatalogReader","_faceJobs","_folderScanner","_browseCacheBuilder"})
+                if(!ReferenceEquals(Field(host,name),Field(child,name)))
+                    throw new Exception("Secondary window duplicated shared service: "+name);
+            foreach(var name in new[]{"_selectedImageIds","_folderTreeItems","_browsePageCache"})
+                if(ReferenceEquals(Field(host,name),Field(child,name)))
+                    throw new Exception("Secondary window shares local selection/index state: "+name);
+            if(Field(child,"_backgroundScanInitialized") is true ||
+                Field(child,"_startupRecoveryComplete") is true)
+                throw new Exception("Secondary window repeated process startup.");
+            var button=(Button)host.FindName("WorkspaceTileButton");
+            if(!button.IsEnabled)throw new Exception("Window tiling disabled with two windows.");
+            var original=host.WindowState;
+            var min=host.MinWidth;
+            button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Flush(host);
+            if(host.WindowState!=WindowState.Normal||child.WindowState!=WindowState.Normal||
+                Math.Abs(host.Left+host.Width-child.Left)>2||Math.Abs(host.Height-child.Height)>2)
+                throw new Exception("Workspace tiling does not create adjoining full-height windows.");
+            button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            if(host.WindowState!=original||host.MinWidth!=min)
+                throw new Exception("Workspace undo lost original state or minimum width.");
+        }
+        finally { child.Close();Flush(host); }
+        if(!host.IsVisible||Field(host,"_shutdownStarted") is true||
+            ((Button)host.FindName("WorkspaceTileButton")).IsEnabled)
+            throw new Exception("Closing a secondary window shut down the service owner or left tiling enabled.");
+        Console.WriteLine("PASS: secondary workspace reuses process services, independently tracks selection and toggles window arrangement.");
+    }
+
     private static void VerifyAlpha250RenameAndAngleRules()
     {
         const System.Reflection.BindingFlags flags=System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Static;
@@ -807,6 +849,7 @@ internal static class Program
             if (typeof(PCasa.App.MainWindow).GetField(
                     "_startupGalleryPresented", startupFlags)!.GetValue(window) is not true)
                 throw new Exception("First gallery frame was not presented.");
+            VerifyWorkspaceWindows(window);
             Alpha58WindowSmoke.Run(window);
             Alpha266GalleryFlow.Run();
             PersonRegisterFlow.Run(window);
