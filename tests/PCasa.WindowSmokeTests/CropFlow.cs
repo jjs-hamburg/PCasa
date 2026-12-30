@@ -81,6 +81,45 @@ internal static class CropFlow
         finally{Directory.Delete(root,true);}
     }
 
+    private static void VerifyLargeToneBands(string root)
+    {
+        const int width=37,height=531;
+        var rgb=new byte[width*height*3];
+        var bgra=new byte[width*height*4];
+        for(int i=0;i<width*height;i++)
+        {
+            rgb[i*3]=(byte)(i*13%256);
+            rgb[i*3+1]=(byte)(i*7%256);
+            rgb[i*3+2]=(byte)(i*3%256);
+            bgra[i*4]=rgb[i*3+2];bgra[i*4+1]=rgb[i*3+1];
+            bgra[i*4+2]=rgb[i*3];bgra[i*4+3]=255;
+        }
+        var original=BitmapSource.Create(width,height,96,96,PixelFormats.Bgra32,null,bgra,width*4);
+        NativeImageCachePolicy.EnsureConfigured();
+        using var native=NetVips.Image.NewFromMemory(rgb,width,height,3,NetVips.Enums.BandFormat.Uchar);
+        using var source=native.Copy(interpretation:NetVips.Enums.Interpretation.Srgb);
+        var render=typeof(PhotoEditSession).Assembly.GetType("PCasa.App.Services.LargeToneEdit")!
+            .GetMethod("Render",System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Static)!;
+        foreach(var step in new[]{new PhotoEditStep("auto-fix"),new PhotoEditStep("auto-color"),
+            new PhotoEditStep("auto-contrast"),new PhotoEditStep("brightness",Amount:.5),
+            new PhotoEditStep("sharpen",Amount:.65,Radius:3),
+            new PhotoEditStep("denoise-chroma",Amount:.4,Mask:"mask-shadows")})
+        {
+            var path=Path.Combine(root,"band-"+step.Kind+".raw");
+            using(var output=(NetVips.Image)render.Invoke(null,[source,step,path,CancellationToken.None])!)
+            {
+                var actual=output.WriteToMemory<byte>();
+                var expected=PhotoEditSession.Render(original,[step]);
+                var pixels=new byte[bgra.Length];expected.CopyPixels(pixels,width*4,0);
+                for(int i=0;i<width*height;i++)
+                    if(actual[i*3]!=pixels[i*4+2]||actual[i*3+1]!=pixels[i*4+1]||actual[i*3+2]!=pixels[i*4])
+                        throw new Exception($"Native tone mismatch at {i%width},{i/width}: {step.Kind}");
+            }
+            File.Delete(path);
+        }
+        Console.WriteLine("PASS: native row bands match full raster tone edits including spatial boundaries.");
+    }
+
     private static void VerifyGigapixelPanorama(string root)
     {
         const int width=63576,height=19502;
@@ -682,6 +721,7 @@ internal static class CropFlow
                 !panoramaExif.Contains("PCasaCropSmoke"))
                 throw new Exception("Autopano import lost inherited tags/GPS: " + panoramaExif);
             Console.WriteLine("PASS: Arbitrary Autopano export path imports safely with tags and GPS.");
+            VerifyLargeToneBands(root);
             VerifyGigapixelPanorama(root);
 
             // Alpha.35: verifying an ordinary JPEG's still-image format must

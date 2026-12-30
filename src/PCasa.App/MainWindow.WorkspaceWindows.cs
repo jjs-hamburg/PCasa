@@ -79,6 +79,7 @@ public partial class MainWindow
         int count = WorkspaceWindows.Count(window => window.IsVisible);
         foreach (var window in WorkspaceWindows)
         {
+            window._browsePageCache?.SetWorkspaceShare(WorkspaceWindows.Count);
             if (window.WorkspaceTileButton is null) continue;
             window.WorkspaceTileButton.IsEnabled = count > 1;
             window.WorkspaceTileButton.ToolTip = UiLanguage.T(_workspaceHost._workspacePlacements is null

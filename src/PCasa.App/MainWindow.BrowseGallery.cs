@@ -157,6 +157,7 @@ public partial class MainWindow
             _browseCacheRepository,
             _browseProfileRepository);
         _browsePageCache = new BrowseThumbnailPageCache(locations: _browseCacheRepository);
+        _browsePageCache.SetWorkspaceShare(WorkspaceWindows.Count);
         BrowseSurface.GifPath=entry=>_dragPublishedFolders.TryGetValue(entry.PhotoFolderId,out var folder)
             && !IsPathKnownOffline(folder)?Path.Combine(folder,entry.FileName):null;
         BrowseSurface.GallerySectionActivated=ActivateGallerySection;

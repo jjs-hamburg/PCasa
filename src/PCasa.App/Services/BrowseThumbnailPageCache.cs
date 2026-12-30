@@ -7,11 +7,11 @@ namespace PCasa.App.Services;
 public sealed class BrowseThumbnailPageCache : IDisposable
 {
     private const int PageSize = 32;
-    private const long MaximumDecodedBytes = 512L * 1024 * 1024;
+    private long MaximumDecodedBytes = 512L * 1024 * 1024;
     // During an index reflow, unchanged photos retain a small, bounded
     // bitmap bridge keyed by durable thumbnail identity. Their old page
     // numbers may have shifted because other photos were moved.
-    private const long MaximumRetainedBytes = 128L * 1024 * 1024;
+    private long MaximumRetainedBytes = 128L * 1024 * 1024;
     private static readonly int PageLoadConcurrency =
         Math.Clamp(Environment.ProcessorCount / 2, 2, 6);
 
@@ -25,6 +25,16 @@ public sealed class BrowseThumbnailPageCache : IDisposable
         _locations = locations;
         _reader = new PackedThumbnailReader(locations);
     }
+    internal void SetWorkspaceShare(int windowCount)
+    {
+        lock (_sync)
+        {
+            MaximumDecodedBytes = 512L * 1024 * 1024 / Math.Max(1,windowCount);
+            MaximumRetainedBytes = 128L * 1024 * 1024 / Math.Max(1,windowCount);
+            EvictIfNeeded(-1);
+        }
+    }
+
     private readonly PackedThumbnailReader _reader;
     private readonly SemaphoreSlim _pageLoadGate =
         new(PageLoadConcurrency, PageLoadConcurrency);
