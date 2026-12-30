@@ -11,7 +11,7 @@ namespace PCasa.App.Services;
 public static class ExternalResultMetadata
 {
     public static void CopyAll(string original, string result,
-        CancellationToken token = default,bool preserveProtectedDates=false,bool preserveResultRegions=false)
+        CancellationToken token = default,bool preserveProtectedDates=true,bool preserveResultRegions=false)
     {
         token.ThrowIfCancellationRequested();
         if (!File.Exists(original) || !File.Exists(result))
@@ -22,23 +22,8 @@ public static class ExternalResultMetadata
         using var reader = new ImageExifReader();
         var before = reader.Read(original, token,includeRegionHistory:true);
 
-        var existing=reader.Read(result,token);
         using var writer=new ExifToolKeywordWriter.Session();
-        // Copying a group does not remove a value absent from the source.
-        // Clear conflicting capture-only fields before copying their original
-        // values, including the case where the original never had GPS.
-        var clear=new List<string>();
-        if(before.GpsLatitude!=existing.GpsLatitude||before.GpsLongitude!=existing.GpsLongitude||
-            before.GpsAltitude!=existing.GpsAltitude)
-            clear.AddRange(["-GPS:all=","-XMP-exif:GPSLatitude=","-XMP-exif:GPSLongitude=",
-                "-XMP-exif:GPSAltitude=","-XMP-exif:GPSAltitudeRef="]);
-        if(before.CameraMake is null&&existing.CameraMake is not null)
-            clear.AddRange(["-EXIF:Make=","-XMP-tiff:Make="]);
-        if(before.CameraModel is null&&existing.CameraModel is not null)
-            clear.AddRange(["-EXIF:Model=","-XMP-tiff:Model="]);
         var relations=PortableMediaRelations.Values(before.Json);
-        if(!relations.ToHashSet(StringComparer.Ordinal).SetEquals(PortableMediaRelations.Values(existing.Json)))
-            clear.Add("-XMP-dc:Relation=");
         var commands=ExifToolKeywordWriter.Session.EditMetadataCopyCommands(original);
         // No known external pixel transform: archive the source rectangles
         // rather than copying invalid active face regions into the result.
@@ -50,10 +35,8 @@ public static class ExternalResultMetadata
                 "-XMP-tiff:Make<EXIF:Make","-XMP-tiff:Model<EXIF:Model",
                 "-XMP-exif:GPSLatitude<Composite:GPSLatitude","-XMP-exif:GPSLongitude<Composite:GPSLongitude"]);
         var replacements=new List<string>();
-        if(!preserveResultRegions&&XmpFaceRegions.Structure(existing.Json) is not null)
-            replacements.Add(XmpFaceRegions.Command(null));
         if(regions.History is not null)replacements.Add(XmpFaceRegions.HistoryCommand(regions.History));
-        writer.WritePrivateCandidateMetadata(original,result,token,clear,commands,replacements);
+        writer.ReplaceEditedMetadata(original,result,commands,replacements,token,preserveResultRegions);
 
         var after = reader.Read(result, token,includeRegionHistory:regions.History is not null);
         if(preserveProtectedDates)
@@ -64,17 +47,14 @@ public static class ExternalResultMetadata
         if(!preserveResultRegions&&(XmpFaceRegions.Structure(after.Json) is not null ||
             regions.History is not null&&!XmpFaceRegions.Equivalent(regions.History,XmpFaceRegions.HistoryStructure(after.Json))))
             throw new InvalidDataException("Externe XMP-Gesichtsregionen konnten nicht sicher archiviert werden.");
-        if (!string.IsNullOrWhiteSpace(before.DateTimeOriginal) &&
-            !string.Equals(before.DateTimeOriginal, after.DateTimeOriginal,
-                StringComparison.Ordinal))
+        if (!ProtectedExifDateTags.SameProtectedTag("XMP-exif:DateTimeOriginal",
+            before.DateTimeOriginal, after.DateTimeOriginal))
             throw new InvalidDataException(
                 "Originales Aufnahmedatum wurde nicht vollständig übertragen.");
-        if (!string.IsNullOrWhiteSpace(before.CameraMake) &&
-            !string.Equals(before.CameraMake, after.CameraMake,
+        if (!string.Equals(before.CameraMake, after.CameraMake,
                 StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("Kamerahersteller wurde nicht übertragen.");
-        if (!string.IsNullOrWhiteSpace(before.CameraModel) &&
-            !string.Equals(before.CameraModel, after.CameraModel,
+        if (!string.Equals(before.CameraModel, after.CameraModel,
                 StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("Kameramodell wurde nicht übertragen.");
         static bool SameCoordinate(double? a,double? b)=>a is null?b is null:

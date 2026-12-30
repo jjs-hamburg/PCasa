@@ -532,6 +532,27 @@ public static class ExifToolKeywordWriter
             }
         }
 
+        // An edited image is a new pixel payload, not a metadata authority.
+        // Clear descriptive metadata before importing the original. The
+        // target's own rendering geometry (and, for pixel-only Undo, its
+        // archived regions) is the only metadata read back from the target.
+        // ExifTool's @ source is the file *before* this native edit.
+        // Do not touch ICC, PNG pixel/alpha data, Photoshop layer resources,
+        // or other container groups.
+        internal void ReplaceEditedMetadata(string original,string candidate,
+            IReadOnlyList<string> copy,IReadOnlyList<string> replacements,
+            CancellationToken token,bool preserveResultRegions=false)
+        {
+            var reset=new List<string>{"-EXIF:all=","-IPTC:all=","-XMP:all=",
+                "-TagsFromFile","@","-EXIF:Orientation","-EXIF:ImageWidth","-EXIF:ImageHeight",
+                "-EXIF:ExifImageWidth","-EXIF:ExifImageHeight",
+                "-XMP-tiff:Orientation","-XMP-tiff:ImageWidth","-XMP-tiff:ImageHeight",
+                "-XMP-exif:ExifImageWidth","-XMP-exif:ExifImageHeight"};
+            if(preserveResultRegions)
+                reset.AddRange(["-"+XmpFaceRegions.Tag,"-"+XmpFaceRegions.HistoryTag]);
+            WritePrivateCandidateMetadata(original,candidate,token,reset,copy,replacements);
+        }
+
         internal static List<string> EditMetadataCopyCommands(string original)
             => ["-TagsFromFile",original,"-EXIF:All","-IPTC:All","-XMP:All",
                 "--Orientation","--ImageWidth","--ImageHeight","--ExifImageWidth","--ExifImageHeight",
@@ -548,7 +569,7 @@ public static class ExifToolKeywordWriter
             if(regionCommand is not null)copy.Add("--"+XmpFaceRegions.Tag);
             if(historyCommand is not null)copy.Add("--"+XmpFaceRegions.HistoryTag);
             var replacements=new[]{regionCommand,historyCommand}.OfType<string>().ToArray();
-            WritePrivateCandidateMetadata(original,candidate,token,copy,replacements);
+            ReplaceEditedMetadata(original,candidate,copy,replacements,token);
         }
 
         private void ExecuteNativeMetadataEdit(string imagePath,
