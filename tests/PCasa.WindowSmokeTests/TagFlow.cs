@@ -2788,15 +2788,21 @@ internal static class TagFlow
                 ?? throw new Exception("Shared image info reader missing.");
             var infoRows = (Array)(infoGetter.Invoke(window,[new long[]{editorIds[0]},null,CancellationToken.None])
                 ?? throw new Exception("Image info was empty."));
-            var imageInfo = typeof(MainWindow).GetMethod("FormatInfoBatchSummary",
-                System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Instance)!
-                .Invoke(window,[infoRows]) as string ?? throw new Exception("Image info text was empty.");
+            var renderInfo=typeof(MainWindow).GetMethod("ShowInfoSummary",
+                System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Instance)
+                ?? throw new Exception("Shared image info renderer missing.");
+            renderInfo.Invoke(window,[infoRows]);
             var rowType=infoRows.GetType().GetElementType()!;
             if (rowType.GetProperty("Latitude") is null||rowType.GetProperty("Longitude") is null)
                 throw new Exception("Shared image info GPS fields missing.");
-            if (!imageInfo.Contains("Tags:", StringComparison.Ordinal) ||
-                !imageInfo.Contains(editableTag, StringComparison.Ordinal))
-                throw new Exception("Image information does not include stored tags.");
+            var imageInfo=window.FindName("InfoSummaryGrid") as Grid
+                ?? throw new Exception("Image info grid missing.");
+            var tagCaption=imageInfo.Children.OfType<TextBlock>().SingleOrDefault(x=>
+                Grid.GetColumn(x)==0&&x.Text==UiLanguage.T("Tags")+":");
+            if(tagCaption is null||!imageInfo.Children.OfType<TextBlock>().Any(x=>
+                Grid.GetColumn(x)==1&&Grid.GetRow(x)==Grid.GetRow(tagCaption)&&
+                x.Text.Contains(editableTag,StringComparison.Ordinal)))
+                throw new Exception("Image information does not include stored tags in its value column.");
             Console.WriteLine("PASS: Image info displays current SQLite keywords.");
 
             Until(window, () => tagRows.Children.OfType<DockPanel>()
