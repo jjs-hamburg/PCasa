@@ -32,16 +32,20 @@ internal sealed class AiPromptWindow : Window
     private Guid? _selectedGroup;
     private bool _generated, _draftOpen;
     private int _modelRevision;
+    private bool _showPromptPreview;
+    private double _compactHeight;
     public AiSelection? Selection { get; private set; }
 
     public AiPromptWindow(AiSettings settings, AiPromptLibrary library, AiImageClient client)
     {
         _settings = settings; _library = library; _client = client;
+        _showPromptPreview=settings.ShowPromptPreview;
         _expanded = new(settings.ExpandedGroups ?? []);
         _parameterValues = new(settings.PromptParameters ?? [],StringComparer.Ordinal);
         Title = "PCasa – KI-Bildbearbeitung";
         Width = settings.Width is >= 450 and <= 1200 ? settings.Width.Value : 620;
-        MinWidth = 440; SizeToContent = SizeToContent.Height;
+        MinWidth = 440; MinHeight = 260; ResizeMode = ResizeMode.CanResizeWithGrip;
+        SizeToContent = SizeToContent.Height;
         MaxHeight = Math.Max(350, SystemParameters.WorkArea.Height - 70);
         WindowStartupLocation = WindowStartupLocation.CenterOwner; ShowInTaskbar = false;
         if (settings.Left is double left && settings.Top is double top
@@ -52,7 +56,11 @@ internal sealed class AiPromptWindow : Window
         SetResourceReference(BackgroundProperty,"PcasaPanelBrush");
         SetResourceReference(ForegroundProperty,"PcasaTextBrush");
         var root = new StackPanel { Margin = new Thickness(12,8,12,8) };
-        Content = new ScrollViewer { Content = root, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        var layout=new DockPanel { Margin=new Thickness(0,0,0,4) };
+        Content=layout;
+        var bottom=new StackPanel{Margin=new Thickness(12,0,12,4)};
+        DockPanel.SetDock(bottom,Dock.Bottom);layout.Children.Add(bottom);
+        layout.Children.Add(new ScrollViewer { Content = root, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
         var task = Row(root,"Aufgabe");
         Radio(task,"task","Bild bearbeiten",true,()=>{_generated=false;RefreshParameters();});
         Radio(task,"task","Bild generieren",false,()=>{_generated=true;RefreshParameters();});
@@ -79,13 +87,23 @@ internal sealed class AiPromptWindow : Window
         editorButtons.Children.Add(Button("Als Kopie speichern",()=>SaveDraft(true)));
         editorButtons.Children.Add(Button("Nicht speichern",()=>{_draftOpen=true;_editor.Visibility=Visibility.Collapsed;}));
         _editor.Children.Add(editorButtons);root.Children.Add(_editor);
-        root.Children.Add(_status);
+        _text.Height=95;_text.VerticalScrollBarVisibility=ScrollBarVisibility.Auto;
+        bottom.Children.Add(_status);
         var footer=new WrapPanel { HorizontalAlignment=HorizontalAlignment.Right };
         footer.Children.Add(Button("Abbrechen",()=>Close()));
-        footer.Children.Add(_execute);root.Children.Add(footer);
+        footer.Children.Add(_execute);bottom.Children.Add(footer);
         _execute.Click+=(_,_)=>Accept();
         _text.TextChanged+=(_,_)=>UpdateExecute();
-        Loaded+=async (_,_)=>await LoadModelsAsync();
+        Loaded+=async (_,_)=>{
+            await LoadModelsAsync();
+            _compactHeight=ActualHeight;
+            if(settings.Height is double h && double.IsFinite(h) && h>=MinHeight)
+            {SizeToContent=SizeToContent.Manual;Height=Math.Min(h,MaxHeight);}
+        };
+        SizeChanged+=(_,_)=>{
+            if(_compactHeight>0 && SizeToContent==SizeToContent.Manual)
+                _text.Height=Math.Max(95,95+ActualHeight-_compactHeight);
+        };
         Closed+=(_,_)=>{_modelRevision++;SaveSettings();};
         RefreshGroups();UpdateExecute();
     }
@@ -408,9 +426,13 @@ internal sealed class AiPromptWindow : Window
             inputs[name]=input;panel.Children.Add(input);
         }
         panel.Children.Add(new Separator());
-        panel.Children.Add(new TextBlock{Text=UiLanguage.T("Resultierender Prompt")});
-        var preview=new TextBlock{TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,2,0,5)};
+        var show=new CheckBox{Content=UiLanguage.Current.Code=="en"?"Show prompt":"Prompt zeigen",IsChecked=_showPromptPreview};
+        panel.Children.Add(show);
+        var preview=new TextBlock{TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,2,0,5),
+            Visibility=_showPromptPreview?Visibility.Visible:Visibility.Collapsed};
         panel.Children.Add(preview);
+        void ChangePreview(){_showPromptPreview=show.IsChecked==true;preview.Visibility=_showPromptPreview?Visibility.Visible:Visibility.Collapsed;}
+        show.Checked+=(_,_)=>ChangePreview();show.Unchecked+=(_,_)=>ChangePreview();
         var actions=new WrapPanel{HorizontalAlignment=HorizontalAlignment.Right};
         var confirm=new Button{Content=UiLanguage.T("Ausführen"),IsDefault=true,Margin=new Thickness(2)};
         actions.Children.Add(new Button{Content=UiLanguage.T("Abbrechen"),IsCancel=true,Margin=new Thickness(2)});
@@ -437,7 +459,7 @@ internal sealed class AiPromptWindow : Window
         try
         {
             if(_model is not null)_settings.Providers[_provider]=_settings.For(_provider) with {LastModel=_model};
-            (_settings with {LastProvider=_provider,ExpandedGroups=_expanded.ToArray(),Left=Left,Top=Top,Width=Width,PromptParameters=_parameterValues}).Save();
+            (_settings with {LastProvider=_provider,ExpandedGroups=_expanded.ToArray(),Left=Left,Top=Top,Width=ActualWidth,Height=ActualHeight,ShowPromptPreview=_showPromptPreview,PromptParameters=_parameterValues}).Save();
         }
         catch(Exception ex){PCasaDiagnostics.Write("AI.Settings",ex);}
     }
