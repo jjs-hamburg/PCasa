@@ -29,6 +29,8 @@ public partial class MainWindow
     private string CurrentGallerySearch=>NormalizeGallerySearch(TagSearchBox?.Text??string.Empty,_searchFileNames);
     private bool _invertFilterResults;
     private string? _searchRootPath;
+    private string? _searchVirtualFolderId;
+    private long? _searchVirtualFavoriteId;
 
     private void StartTagBackfill()
     {
@@ -386,7 +388,7 @@ public partial class MainWindow
             !string.Equals(query, CurrentGallerySearch, StringComparison.Ordinal))
             return false;
 
-        if (countOnly is null && _searchWithinTree && (_searchRootPath is null ||
+        if (countOnly is null && _searchWithinTree && ((_searchRootPath is null&&_searchVirtualFolderId is null&&_searchVirtualFavoriteId is null) ||
             (_lastAppliedTagQuery.Length == 0 && query.Length > 0)))
             CaptureTagSearchRoot();
 
@@ -416,6 +418,8 @@ public partial class MainWindow
         var withinTree=_searchWithinTree;
         var onlyCurrentFolder=_searchCurrentFolderOnly;
         var rootPath=_searchRootPath;
+        var scopedVirtualFolder=query.Length>0&&withinTree?_searchVirtualFolderId:null;
+        var scopedVirtualFavorite=query.Length>0&&withinTree?_searchVirtualFavoriteId:null;
         var invertAttribute=_appearance.GalleryAttributeFilterInverted;
         var invertPeople=!_peopleWorkspace&&invertAttribute;
         var dateActive=DateFilterActive;
@@ -491,14 +495,15 @@ public partial class MainWindow
                     .Select(f=>f.Id).ToHashSet();
                 scope=scope.Where(image=>folders.Contains(image.PhotoFolderId)).ToArray();
             }
-            if(generalId is not null&&!integratedVirtual)
+            if(scopedVirtualFolder is not null)
             {
-                var members=new VirtualFolderRepository(_database).ReadIds(generalId);
+                var repository=new VirtualFolderRepository(_database);
+                var members=onlyCurrentFolder?repository.ReadDirectIds(scopedVirtualFolder):repository.ReadIds(scopedVirtualFolder);
                 scope=scope.Where(image=>members.Contains(image.ImageId)).ToArray();
             }
-            if(virtualId is long vf&&!integratedVirtual)
+            if(scopedVirtualFavorite is long vf)
                 scope=scope.Where(image=>image.PhotoFolderId==vf&&favorites.Contains(image.ImageId)).ToArray();
-            if(query.Length>0&&withinTree&&generalId is null)
+            if(query.Length>0&&withinTree&&scopedVirtualFolder is null&&scopedVirtualFavorite is null)
             {
                 if(rootPath is not null)
                 {
@@ -523,7 +528,7 @@ public partial class MainWindow
             else if(attribute is not ("None" or "People")&&!IsFaceAttribute(attribute)&&!duplicateActive)
                 scope=scope.Where(image=>AttributeFilterMatches(image,attribute,invertAttribute)).ToArray();
             if(gpsArea is not null)scope=scope.Where(image=>gpsArea.Contains(image.ImageId)).ToArray();
-            if(hiddenGalleryFolders is {Count:>0})
+            if(!integratedVirtual&&hiddenGalleryFolders is {Count:>0})
                 scope=scope.Where(image=>!hiddenGalleryFolders.Contains(image.PhotoFolderId)).ToArray();
             }
             IReadOnlyList<BrowseThumbnailIndexEntry> desired=transferRows??(manualReview is not null?indexSnapshot.Where(image=>manualRemaining!.Contains(image.ImageId)).ToArray():query.Length==0?scope:
@@ -561,6 +566,21 @@ public partial class MainWindow
             if(integratedVirtual&&countOnly is null)
                 desired=ProjectVirtualGallery(desired,folderSnapshot,hasVirtualFolders,virtualFavorites,favorites,
                     virtualPosition,virtualAnchor,virtualPlacement,projectionToken);
+            if(integratedVirtual&&countOnly is null)
+            {
+                if(scopedVirtualFolder is not null)
+                {
+                    var folders=new VirtualFolderRepository(_database).ReadFolders();
+                    var allowed=new HashSet<string>(StringComparer.Ordinal){scopedVirtualFolder};
+                    if(!onlyCurrentFolder)
+                    {bool changed;do{changed=false;foreach(var folder in folders)if(allowed.Contains(folder.ParentId??"")&&allowed.Add(folder.Id))changed=true;}while(changed);}
+                    var sections=allowed.Where(id=>id.Length>0).Select(id=>VirtualGalleryId("folder:"+id)).ToHashSet();
+                    desired=desired.Where(e=>e.VirtualSectionId is long id&&sections.Contains(id)).ToArray();
+                }
+                else if(scopedVirtualFavorite is long favorite)
+                    desired=desired.Where(e=>e.VirtualSectionId==VirtualGalleryId("favorite:"+favorite)).ToArray();
+                if(hiddenGalleryFolders is {Count:>0})desired=desired.Where(e=>e.VirtualSectionId.HasValue||!hiddenGalleryFolders.Contains(e.PhotoFolderId)).ToArray();
+            }
             if(countOnly is not null)return (desired,false,false);
             bool changed=!ReferenceEquals(oldProjection,desired)&&
                 (oldProjection.Count!=desired.Count||!oldProjection.SequenceEqual(desired));
@@ -620,7 +640,7 @@ public partial class MainWindow
         RenderPeopleFolderSelection(folderPeople);
         BrowseSurface.SetFaceReviewBounds(reviewBounds);
         BrowseSurface.SetEmptyNavigationFolder(null);
-        BrowseSurface.SetVirtualFavoritePresentation(integratedVirtual?null:virtualName??(generalId is not null?UiLanguage.T("Virtuelle Ordner"):null),virtualId.HasValue);
+        BrowseSurface.SetVirtualFavoritePresentation(null,false);
         BrowseSurface.SetFilteredCounts(!integratedVirtual&&(generalId is not null||virtualId.HasValue)||manualReview is not null||_peopleWorkspace||query.Length>0||AttributeFilterActive||DateFilterActive||_gpsAreaFilterIds is not null);
         EmptyFolderManagerLink.Visibility = _lastCatalogImageCount == 0
             ? Visibility.Visible : Visibility.Collapsed;
@@ -775,6 +795,13 @@ public partial class MainWindow
 
     private void CaptureTagSearchRoot()
     {
+        _searchVirtualFolderId=null;_searchVirtualFavoriteId=null;
+        if(SelectedGalleryNavigationTree?.SelectedItem is TreeViewItem selected)
+        {
+            if(selected.Tag is VirtualFolderTag virtualFolder){_searchVirtualFolderId=virtualFolder.Id;_searchRootPath=null;return;}
+            if(selected.Tag is VirtualFavoriteTag favorite){_searchVirtualFavoriteId=favorite.SourceId;_searchRootPath=null;return;}
+        }
+        if(VirtualCollectionActive){_searchVirtualFolderId=_virtualFolderId;_searchVirtualFavoriteId=_virtualFavoriteFolder;_searchRootPath=null;return;}
         if (SelectedGalleryNavigationTree?.SelectedItem is TreeViewItem item &&
             item.Tag is PCasa.App.Models.FolderTreeTag folder)
             _searchRootPath = folder.FullPath;

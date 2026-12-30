@@ -31,8 +31,7 @@ public partial class MainWindow
             ?VirtualGalleryId("favorite:"+favorite):null;
 
     private bool IntegratedVirtualGallery => _appearance.VirtualFoldersEnabled&&
-        !_peopleWorkspace&&_manualFaceReviewImages is null&&!CaptureTransferActive&&CurrentAttributeFilter=="None"&&
-        !DateFilterActive&&_gpsAreaFilterIds is null&&string.IsNullOrWhiteSpace(TagSearchBox?.Text);
+        !_peopleWorkspace&&_manualFaceReviewImages is null&&!CaptureTransferActive&&CurrentAttributeFilter!="People"&&!IsDuplicateAttribute(CurrentAttributeFilter);
 
     private void ActivateGallerySection(long section)
     {
