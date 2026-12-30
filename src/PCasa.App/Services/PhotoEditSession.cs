@@ -197,6 +197,24 @@ public sealed class PhotoEditSession
         double radius, double detail, string maskMode,
         PhotoMaskStroke[]? maskStrokes)
     {
+        var argb = new FormatConvertedBitmap(source, PixelFormats.Bgra32, null, 0);
+        int width = argb.PixelWidth, height = argb.PixelHeight;
+        var stride = checked(width * 4);
+        var pixels = new byte[checked(stride * height)];
+        argb.CopyPixels(pixels, stride, 0);
+        RenderTonePixels(pixels, width, height, kind, amount, token, radius, detail, maskMode, maskStrokes);
+        var result = BitmapSource.Create(width, height,
+            source.DpiX, source.DpiY, PixelFormats.Bgra32,
+            null, pixels, stride);
+        result.Freeze();
+        return result;
+    }
+
+    internal static void RenderTonePixels(byte[] pixels, int width, int height,
+        string kind, double amount, CancellationToken token, double radius, double detail,
+        string maskMode, PhotoMaskStroke[]? maskStrokes,
+        byte[,]? whiteBalance = null, byte[]? contrast = null)
+    {
         if (kind == "auto-sharpen")
         {
             kind = "sharpen";
@@ -206,20 +224,15 @@ public sealed class PhotoEditSession
             radius = 2;
             detail = .65;
         }
-        var argb = new FormatConvertedBitmap(source, PixelFormats.Bgra32, null, 0);
-        int width = argb.PixelWidth, height = argb.PixelHeight;
-        var stride = checked(width * 4);
-        var pixels = new byte[checked(stride * height)];
-        argb.CopyPixels(pixels, stride, 0);
         // The immutable edit step owns its mask selection, not a mutable UI
         // state. Undo, preview and the durable full-resolution replay agree.
         var masked = !string.Equals(maskMode, "all", StringComparison.Ordinal);
         var beforeMask = masked ? (byte[])pixels.Clone() : null;
 
         if (kind is "auto-color" or "auto-fix")
-            AdjustWhiteBalance(pixels);
+            ApplyWhiteBalance(pixels, whiteBalance ?? WhiteBalanceTable(pixels));
         if (kind is "auto-contrast" or "auto-fix")
-            StretchLuminance(pixels);
+            ApplyLuminanceTable(pixels, contrast ?? LuminanceTable(pixels));
         if (kind == "brightness" && Math.Abs(amount) > .0001)
         {
             // Signed exposure-like correction; 0 is EXACT identity.
@@ -270,11 +283,6 @@ public sealed class PhotoEditSession
             }
         }
 
-        var result = BitmapSource.Create(width, height,
-            source.DpiX, source.DpiY, PixelFormats.Bgra32,
-            null, pixels, stride);
-        result.Freeze();
-        return result;
     }
 
     // All 8-bit manual adjustments operate on the same immutable Bgra32
@@ -496,89 +504,77 @@ public sealed class PhotoEditSession
             (byte)Math.Clamp((int)Math.Round(value), 0, 255);
     }
 
-    private static void StretchLuminance(byte[] pixels)
+    internal sealed class ToneStatistics
     {
-        // Ignore transparent pixels. One shared luminance histogram gives a
-        // single black/white mapping and avoids arbitrary color shifts.
-        var histogram = new long[256];
-        long count = 0;
-        for (var i = 0; i < pixels.Length; i += 4)
+        private readonly long[] _histogram = new long[256];
+        private long _count, _midCount;
+        private double _red, _green, _blue;
+        internal void Add(byte[] pixels)
         {
-            if (pixels[i + 3] == 0) continue;
-            var luminance = (54 * pixels[i + 2] +
-                183 * pixels[i + 1] + 19 * pixels[i] + 128) >> 8;
-            histogram[luminance]++;
-            count++;
+            for (int i = 0; i < pixels.Length; i += 4)
+            {
+                if (pixels[i + 3] == 0) continue;
+                int r = pixels[i + 2], g = pixels[i + 1], b = pixels[i];
+                int lum = 54*r + 183*g + 19*b;
+                _histogram[(lum + 128) >> 8]++;
+                _count++;
+                if ((lum >> 8) is < 32 or > 225) continue;
+                _red += r; _green += g; _blue += b; _midCount++;
+            }
         }
-        if (count == 0) return;
-        long lowTarget = Math.Max(1, count / 100);
-        long highTarget = Math.Max(1, count / 100);
-        long total = 0;
-        int low = 0, high = 255;
-        for (; low < 255; low++)
+        internal byte[,] WhiteBalance()
         {
-            total += histogram[low];
-            if (total >= lowTarget) break;
+            double neutral = (_red + _green + _blue) / 3;
+            double[] gains = _midCount == 0 ? [1,1,1] :
+                [Math.Clamp(neutral/Math.Max(1,_blue),.8,1.25),
+                 Math.Clamp(neutral/Math.Max(1,_green),.8,1.25),
+                 Math.Clamp(neutral/Math.Max(1,_red),.8,1.25)];
+            var table = new byte[3,256];
+            for(int c=0;c<3;c++)
+                for(int v=0;v<256;v++)
+                    table[c,v]=(byte)Math.Clamp((int)Math.Round(v*gains[c]),0,255);
+            return table;
         }
-        total = 0;
-        for (; high > 0; high--)
+        internal byte[] Luminance()
         {
-            total += histogram[high];
-            if (total >= highTarget) break;
-        }
-        if (high - low < 12) return; // Flat solid image: no amplification.
-        var lut = new byte[256];
-        var scale = 255.0 / (high - low);
-        for (var value = 0; value < 256; value++)
-            lut[value] = (byte)Math.Clamp(
-                (int)Math.Round((value - low) * scale), 0, 255);
-        for (var i = 0; i < pixels.Length; i += 4)
-        {
-            if (pixels[i + 3] == 0) continue;
-            pixels[i] = lut[pixels[i]];
-            pixels[i + 1] = lut[pixels[i + 1]];
-            pixels[i + 2] = lut[pixels[i + 2]];
+            long target=Math.Max(1,_count/100), total=0;
+            int low=0,high=255;
+            for(;low<255;low++){total+=_histogram[low];if(total>=target)break;}
+            total=0;
+            for(;high>0;high--){total+=_histogram[high];if(total>=target)break;}
+            var table=new byte[256];
+            for(int v=0;v<256;v++)
+                table[v]=(byte)(_count==0||high-low<12?v:
+                    Math.Clamp((int)Math.Round((v-low)*(255.0/(high-low))),0,255));
+            return table;
         }
     }
 
-    private static void AdjustWhiteBalance(byte[] pixels)
+    private static byte[,] WhiteBalanceTable(byte[] pixels)
     {
-        // Gray-world estimate calculated on usable mid-tones; highlights
-        // and near-black regions are excluded. Limit gains to avoid
-        // extreme shifts in strongly single-colored scenes.
-        double red = 0, green = 0, blue = 0;
-        long count = 0;
-        for (var i = 0; i < pixels.Length; i += 4)
+        var statistics=new ToneStatistics();statistics.Add(pixels);return statistics.WhiteBalance();
+    }
+
+    private static byte[] LuminanceTable(byte[] pixels)
+    {
+        var statistics=new ToneStatistics();statistics.Add(pixels);return statistics.Luminance();
+    }
+
+    internal static void ApplyWhiteBalance(byte[] pixels, byte[,] table)
+    {
+        for(int i=0;i<pixels.Length;i+=4)
         {
-            if (pixels[i + 3] == 0) continue;
-            var r = pixels[i + 2];
-            var g = pixels[i + 1];
-            var b = pixels[i];
-            var lum = (54 * r + 183 * g + 19 * b) >> 8;
-            if (lum < 32 || lum > 225) continue;
-            red += r;
-            green += g;
-            blue += b;
-            count++;
+            if(pixels[i+3]==0)continue;
+            for(int c=0;c<3;c++)pixels[i+c]=table[c,pixels[i+c]];
         }
-        if (count == 0) return;
-        var neutral = (red + green + blue) / 3;
-        var gains = new[] {
-            Math.Clamp(neutral / Math.Max(1, blue), .8, 1.25),
-            Math.Clamp(neutral / Math.Max(1, green), .8, 1.25),
-            Math.Clamp(neutral / Math.Max(1, red), .8, 1.25)
-        };
-        var table = new byte[3, 256];
-        for (var channel = 0; channel < 3; channel++)
-        for (var value = 0; value < 256; value++)
-            table[channel, value] = (byte)Math.Clamp(
-                (int)Math.Round(value * gains[channel]), 0, 255);
-        for (var i = 0; i < pixels.Length; i += 4)
+    }
+
+    private static void ApplyLuminanceTable(byte[] pixels, byte[] table)
+    {
+        for(int i=0;i<pixels.Length;i+=4)
         {
-            if (pixels[i + 3] == 0) continue;
-            pixels[i] = table[0, pixels[i]];
-            pixels[i + 1] = table[1, pixels[i + 1]];
-            pixels[i + 2] = table[2, pixels[i + 2]];
+            if(pixels[i+3]==0)continue;
+            for(int c=0;c<3;c++)pixels[i+c]=table[pixels[i+c]];
         }
     }
 

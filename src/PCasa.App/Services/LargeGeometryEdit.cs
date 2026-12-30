@@ -31,8 +31,9 @@ internal static class LargeGeometryEdit
         // Header only: no WPF full-size BitmapImage or contiguous pixel array.
         using(var header=Image.NewFromFile(source,access:Enums.Access.Sequential))
             if(!RequiresNative(header.Width,header.Height))return false;
-        if(steps.Any(step=>step.Kind is not ("crop" or "rotate")))
-            throw new InvalidDataException("Das Bild überschreitet die Speichergrenze der internen Tonwertbearbeitung. Zuschneiden und Begradigen sind in voller Auflösung möglich.");
+        var flattened = steps.SelectMany(step => step.Kind == "tone-group"
+            ? step.ToneSteps ?? throw new InvalidDataException("Ungültige Bildbearbeitung.")
+            : new[] { step }).ToArray();
         token.ThrowIfCancellationRequested();
         using var original=Image.NewFromFile(source,access:steps.All(s=>s.Kind=="crop")?Enums.Access.Sequential:Enums.Access.Random);
         using var oriented=original.Autorot();
@@ -40,11 +41,12 @@ internal static class LargeGeometryEdit
         // Keep the entire lazy operation graph alive until the output is
         // evaluated, then release all file handles before metadata/publication.
         var images=new List<Image>();
+        var rasters=new List<string>();
         Image current=oriented;
         void Next(Image image){images.Add(image);current=image;}
         try
         {
-            foreach(var step in steps)
+            foreach(var step in flattened)
             {
                 token.ThrowIfCancellationRequested();
                 if(step.Kind=="crop")
@@ -53,7 +55,7 @@ internal static class LargeGeometryEdit
                     geometry.Crop(x,y,w,h);
                     Next(current.Crop(x,y,w,h));
                 }
-                else
+                else if(step.Kind=="rotate")
                 {
                     var (quarters,fine)=PhotoEditSession.EditRotation(step);
                     var turns=(quarters%4+4)%4;
@@ -73,6 +75,12 @@ internal static class LargeGeometryEdit
                             idx:-cx,idy:-cy,odx:(w-1)/2d,ody:(h-1)/2d));
                     }
                 }
+                else
+                {
+                    var raster=Path.Combine(Path.GetTempPath(),"pcasa-tone-"+Guid.NewGuid().ToString("N")+".raw");
+                    rasters.Add(raster);
+                    Next(LargeToneEdit.Render(current,step,raster,token));
+                }
                 PhotoEditSession.VerifyEditDimensions(current.Width,current.Height);
             }
             token.ThrowIfCancellationRequested();
@@ -83,6 +91,8 @@ internal static class LargeGeometryEdit
         finally
         {
             for(int i=images.Count-1;i>=0;i--)images[i].Dispose();
+            foreach(var raster in rasters)
+                try { File.Delete(raster); } catch(IOException ex) { PCasaDiagnostics.Write("LargeTone.Cleanup",ex); }
         }
     }
 }
