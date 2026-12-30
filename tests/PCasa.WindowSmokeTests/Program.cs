@@ -47,7 +47,7 @@ internal static class Program
             if(host.WindowState!=original||host.MinWidth!=min)
                 throw new Exception("Workspace undo lost original state or minimum width.");
         }
-        finally { child.Close();Flush(host); }
+        finally { child.Close();Until(host,()=>!child.IsVisible,"Secondary window did not finish its asynchronous close."); }
         if(!host.IsVisible||Field(host,"_shutdownStarted") is true||
             ((Button)host.FindName("WorkspaceTileButton")).IsEnabled)
             throw new Exception("Closing a secondary window shut down the service owner or left tiling enabled.");

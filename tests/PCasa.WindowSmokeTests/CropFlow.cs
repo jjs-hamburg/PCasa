@@ -83,7 +83,7 @@ internal static class CropFlow
 
     private static void VerifyLargeToneBands(string root)
     {
-        const int width=37,height=531;
+        const int width=37,height=2081;
         var rgb=new byte[width*height*3];
         var bgra=new byte[width*height*4];
         for(int i=0;i<width*height;i++)
@@ -103,9 +103,12 @@ internal static class CropFlow
         foreach(var step in new[]{new PhotoEditStep("auto-fix"),new PhotoEditStep("auto-color"),
             new PhotoEditStep("auto-contrast"),new PhotoEditStep("brightness",Amount:.5),
             new PhotoEditStep("sharpen",Amount:.65,Radius:3),
-            new PhotoEditStep("denoise-chroma",Amount:.4,Mask:"mask-shadows")})
+            new PhotoEditStep("denoise-chroma",Amount:.4,Mask:"mask-shadows"),
+            new PhotoEditStep("brightness",Amount:.5,Mask:"sky",MaskStrokes:[new(.5,.4,.15)]),
+            new PhotoEditStep("brightness",Amount:.5,Mask:"subject",MaskStrokes:[new(.5,.5,.15)]),
+            new PhotoEditStep("brightness",Amount:.5,Mask:"background",MaskStrokes:[new(.5,.5,.15)])})
         {
-            var path=Path.Combine(root,"band-"+step.Kind+".raw");
+            var path=Path.Combine(root,"band-"+step.Kind+"-"+step.Mask+".raw");
             using(var output=(NetVips.Image)render.Invoke(null,[source,step,path,CancellationToken.None])!)
             {
                 var actual=output.WriteToMemory<byte>();
