@@ -77,7 +77,7 @@ public partial class MainWindow
     {
         // Every editor icon is captured at configuration (or once during
         // migration for an existing profile). Viewer navigation must NEVER
-        // touch the executable; only a 32px PNG from PCasa's user profile.
+        // touch the executable; only a locally cached PNG from PCasa's user profile.
         if (!_externalEditorIconCache.TryGetValue(executable, out var image))
         {
             image = ExternalEditorIconStore.Load(executable)!;
@@ -85,7 +85,7 @@ public partial class MainWindow
                 _externalEditorIconCache[executable] = image;
         }
         if (image is not null)
-            return new Image { Source = image, Width = 30, Height = 30,
+            return new Image { Source = image, Width = 39, Height = 39,
                 Stretch = Stretch.Uniform, IsHitTestVisible = false };
         var fallback = new TextBlock {
             Text = "↗", FontSize = 24,

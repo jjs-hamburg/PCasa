@@ -86,12 +86,18 @@ internal static class PackagedExternalProgram
     internal static BitmapSource CaptureIcon(string target)
     {
         var normalized=Normalize(target)??throw new InvalidDataException("Invalid package application identity.");
-        if(Thread.CurrentThread.GetApartmentState()==ApartmentState.STA)
-            return CaptureAppsFolderIcon(normalized);
+        return CaptureOnSta(()=>CaptureAppsFolderIcon(normalized));
+    }
+
+    internal static BitmapSource CaptureExecutableIcon(string executable)=>CaptureOnSta(()=>CaptureShellIcon(executable));
+
+    private static BitmapSource CaptureOnSta(Func<BitmapSource> capture)
+    {
+        if(Thread.CurrentThread.GetApartmentState()==ApartmentState.STA)return capture();
         var completion=new TaskCompletionSource<BitmapSource>(TaskCreationOptions.RunContinuationsAsynchronously);
         var worker=new Thread(()=>
         {
-            try{completion.SetResult(CaptureAppsFolderIcon(normalized));}
+            try{completion.SetResult(capture());}
             catch(Exception ex){completion.SetException(ex);}
         }){IsBackground=true};
         worker.SetApartmentState(ApartmentState.STA);
@@ -170,7 +176,7 @@ internal static class PackagedExternalProgram
         try
         {
             const uint iconOnly=0x4; // SIIGBF_ICONONLY
-            Marshal.ThrowExceptionForHR(factory.GetImage(new NativeSize{Width=32,Height=32},iconOnly,out bitmap));
+            Marshal.ThrowExceptionForHR(factory.GetImage(new NativeSize{Width=64,Height=64},iconOnly,out bitmap));
             if(bitmap==IntPtr.Zero)throw new InvalidDataException("Shell returned no application icon.");
             var image=Imaging.CreateBitmapSourceFromHBitmap(bitmap,IntPtr.Zero,Int32Rect.Empty,
                 BitmapSizeOptions.FromEmptyOptions());

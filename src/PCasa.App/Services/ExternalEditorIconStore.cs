@@ -20,7 +20,7 @@ internal static class ExternalEditorIconStore
     {
         var normalized = (PackagedExternalProgram.Normalize(executable)??Path.GetFullPath(executable)).ToUpperInvariant();
         var hash = SHA256.HashData(Encoding.UTF8.GetBytes(normalized));
-        return Path.Combine(CacheDirectory, Convert.ToHexString(hash) + ".png");
+        return Path.Combine(CacheDirectory, Convert.ToHexString(hash) + ".64.png");
     }
 
     public static bool IsCached(string executable)
@@ -35,6 +35,7 @@ internal static class ExternalEditorIconStore
         try
         {
             var path = CachePath(executable);
+            if (!File.Exists(path))path=path.Replace(".64.png",".png",StringComparison.Ordinal);
             if (!File.Exists(path)) return null;
             using var stream = File.OpenRead(path);
             var image = new BitmapImage();
@@ -61,24 +62,29 @@ internal static class ExternalEditorIconStore
 
     public static void Capture(string executable)
     {
+        BitmapSource image;
         if(PackagedExternalProgram.Normalize(executable) is { } packaged)
+            image=PackagedExternalProgram.CaptureIcon(packaged);
+        else
         {
-            var image=PackagedExternalProgram.CaptureIcon(packaged);
-            SavePng(executable,tmp=>
+            if (!File.Exists(executable))throw new FileNotFoundException("Editor executable missing",executable);
+            try{image=PackagedExternalProgram.CaptureExecutableIcon(executable);}
+            catch(System.Runtime.InteropServices.COMException)
             {
-                var png=new PngBitmapEncoder();
-                png.Frames.Add(BitmapFrame.Create(image));
-                using var stream=File.Create(tmp);
-                png.Save(stream);
-            });
-            return;
+                using var icon=System.Drawing.Icon.ExtractAssociatedIcon(executable);
+                if(icon is null)return;
+                using var bitmap=icon.ToBitmap();
+                SavePng(executable,tmp=>bitmap.Save(tmp,System.Drawing.Imaging.ImageFormat.Png));
+                return;
+            }
         }
-        if (!File.Exists(executable))
-            throw new FileNotFoundException("Editor executable missing", executable);
-        using var icon = System.Drawing.Icon.ExtractAssociatedIcon(executable);
-        if (icon is null) return;
-        using var bitmap = icon.ToBitmap();
-        SavePng(executable,tmp=>bitmap.Save(tmp,System.Drawing.Imaging.ImageFormat.Png));
+        SavePng(executable,tmp=>
+        {
+            var png=new PngBitmapEncoder();
+            png.Frames.Add(BitmapFrame.Create(image));
+            using var stream=File.Create(tmp);
+            png.Save(stream);
+        });
     }
 
     private static void SavePng(string executable,Action<string> write)
@@ -97,7 +103,7 @@ internal static class ExternalEditorIconStore
     public static void RemoveUnused(IReadOnlyCollection<ExternalEditorProgram> programs)
     {
         if (!Directory.Exists(CacheDirectory)) return;
-        var keep = programs.Select(program => CachePath(program.ExecutablePath))
+        var keep = programs.SelectMany(program => {var path=CachePath(program.ExecutablePath);return new[]{path,path.Replace(".64.png",".png",StringComparison.Ordinal)};})
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var file in Directory.EnumerateFiles(CacheDirectory, "*.png"))
         {

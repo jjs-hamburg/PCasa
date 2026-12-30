@@ -61,6 +61,9 @@ internal sealed class AiOptionsWindow : Window
             var providerHeader=new StackPanel{Orientation=Orientation.Horizontal};
             providerHeader.Children.Add(new TextBlock{Text=name,FontSize=14,FontWeight=FontWeights.SemiBold,VerticalAlignment=VerticalAlignment.Center});
             var balance=AiBalanceButton.Create(this,provider);
+            balance.Width=balance.Height=19;
+            balance.FontSize=10;
+            balance.Margin=new Thickness(7,0,0,0);
             balance.Visibility=configured?Visibility.Visible:Visibility.Collapsed;
             key.PasswordChanged+=(_,_)=>balance.Visibility=configured||!string.IsNullOrWhiteSpace(key.Password)?Visibility.Visible:Visibility.Collapsed;
             providerHeader.Children.Add(balance);heading.Children.Add(providerHeader);
