@@ -253,6 +253,9 @@
                BasedOn="{StaticResource PcasaFooterIconButtonStyle}">
             <Setter Property="Width" Value="30"/>
             <Setter Property="Height" Value="27"/>
+            <!-- The 19px glyph must fit inside the 23px compact button even
+                 with its 2px selected outline. Do not inherit footer padding. -->
+            <Setter Property="Padding" Value="0"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
@@ -2457,18 +2460,16 @@
  <Button x:Name="GpsFullscreenButton" Width="30" Height="27" Padding="0" Margin="0,0,3,0" VerticalAlignment="Center" Visibility="Collapsed" ToolTip="{loc:Tr Key='GPS-Vollbild'}" Style="{StaticResource PcasaStatusButtonStyle}" Click="GpsFullscreen_Click">
  <Viewbox Width="20" Height="20"><Canvas Width="32" Height="32"><Path x:Name="GpsFullscreenCorners" Data="M12,4 L4,4 L4,12 M20,4 L28,4 L28,12 M28,20 L28,28 L20,28 M12,28 L4,28 L4,20" Stroke="{DynamicResource PcasaTextBrush}" Fill="Transparent" StrokeThickness="1.65" StrokeStartLineCap="Square" StrokeEndLineCap="Square"/></Canvas></Viewbox>
  </Button>
+ <Button x:Name="PreviousSidebarButton" Width="24" Height="27" Padding="0" Margin="0,0,2,0" VerticalAlignment="Center" Style="{StaticResource PcasaStatusButtonStyle}" ToolTip="{loc:Tr Key='Vorherige Seitenleiste'}" Click="CycleSidebar_Click">
+     <Viewbox Width="16" Height="16"><Path Data="M 10,2 L 4,8 L 10,14" Stroke="{DynamicResource PcasaTextBrush}" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/></Viewbox>
+ </Button>
+ <Button x:Name="NextSidebarButton" Width="24" Height="27" Padding="0" Margin="0,0,5,0" VerticalAlignment="Center" Style="{StaticResource PcasaStatusButtonStyle}" ToolTip="{loc:Tr Key='Nächste Seitenleiste'}" Click="CycleSidebar_Click">
+     <Viewbox Width="16" Height="16"><Path Data="M 4,2 L 10,8 L 4,14" Stroke="{DynamicResource PcasaTextBrush}" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/></Viewbox>
+ </Button>
  <Button x:Name="CloseSidebarButton" Width="30" Height="27" VerticalAlignment="Center" Padding="0" Style="{StaticResource PcasaStatusButtonStyle}" ToolTip="{loc:Tr Key='Seitenleiste schließen'}" Click="CloseSidebar_Click"><ContentControl Template="{StaticResource PcasaCloseGlyphTemplate}" Width="19" Height="19"/></Button>
  </StackPanel></Grid>
-                    <DockPanel x:Name="GeneralSidebarScroll" Grid.Row="1" LastChildFill="True">
-                        <ScrollViewer DockPanel.Dock="Top" MaxHeight="240" VerticalScrollBarVisibility="Auto">
-                            <StackPanel>
-                                <TextBlock x:Name="SidePanelText" TextWrapping="Wrap" FontSize="12"/>
-                            </StackPanel>
-                        </ScrollViewer>
-                        <ContentControl x:Name="InfoBatchSidebarHost" Visibility="Collapsed"
-                                        Margin="0,8,0,0" HorizontalContentAlignment="Stretch"
-                                        VerticalContentAlignment="Stretch"/>
-                    </DockPanel>
+                    <ContentControl x:Name="InfoBatchSidebarHost" Grid.Row="1" Visibility="Collapsed"
+                                    HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
                     <Grid x:Name="GpsMapPanel" Grid.Row="1" Visibility="Collapsed">
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto"/>

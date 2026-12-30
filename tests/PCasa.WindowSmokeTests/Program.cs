@@ -2311,6 +2311,15 @@ internal static class Program
                 if (!textStrokePaths.Any())
                     throw new Exception("Light folder expand icons contain invisible white strokes: " + buttonName);
             }
+            foreach(var name in new[]{"VirtualDisplayTop","VirtualDisplayFree","VirtualDisplayBottom",
+                "FolderExpandAllButton","FolderCollapseAllButton","FolderTreeToggleButton","ShowAllFilesystemFoldersButton"})
+            {
+                var button=(Button)window.FindName(name)!;
+                if(button.Content is not Viewbox glyph||
+                   glyph.Width+button.Padding.Left+button.Padding.Right+4>button.Width||
+                   glyph.Height+button.Padding.Top+button.Padding.Bottom+4>button.Height)
+                    throw new Exception("Compact folder icon clips against its content padding: "+name);
+            }
             Console.WriteLine("PASS: Folder expand/collapse symbols use theme-aware strokes.");
             Console.WriteLine("PASS: Sort selector lives only in the search toolbar beside NOT.");
 
@@ -2938,6 +2947,27 @@ internal static class Program
             var physicalSequence=PhotoSequence.Create(virtualRows,new HashSet<long>(),synthetic[0].ImageId,PhotoSequenceScope.Gallery);
             if(physicalSequence.Count!=2||physicalSequence.At(0).VirtualSectionId is not null)
                 throw new Exception("Physical navigation must not duplicate virtual references.");
+
+            // The public slideshow admission must select the exact virtual
+            // occurrence even if the physical original occurs first.
+            var slideshowRows=new[]{synthetic[0],synthetic[240],virtualRows[0],virtualRows[1],
+                virtualRows[0] with {VirtualSectionId=-2,VirtualFavorite=true},
+                virtualRows[1] with {VirtualSectionId=-2,VirtualFavorite=true}};
+            foreach(var section in new[]{-1L,-2L})
+            foreach(var scope in new[]{PhotoSequenceScope.Gallery,PhotoSequenceScope.CurrentFolder})
+            {
+                var (albumShow,start)=PhotoSequence.CreateSlideshow(slideshowRows,new HashSet<long>{100},
+                    synthetic[0].ImageId,section,false,scope,[(0,1)]);
+                if(start!=0||albumShow.Count!=2||albumShow.At(start).VirtualSectionId!=section||
+                   albumShow.At(SlideshowWindow.NextStillIndex(albumShow,start,+1)).VirtualSectionId!=section||
+                   albumShow.At(SlideshowWindow.NextStillIndex(albumShow,start,-1)).VirtualSectionId!=section||
+                   albumShow.GalleryPositionAt(start)<2)
+                    throw new Exception("Slideshow escaped its virtual album or lost gallery cache positions.");
+                var (hiddenShow,hiddenStart)=PhotoSequence.CreateSlideshow(slideshowRows,new HashSet<long>{section},
+                    synthetic[0].ImageId,section,false,scope,[(0,1)]);
+                if(hiddenStart!=-1||hiddenShow.Count!=0)
+                    throw new Exception("An empty virtual slideshow fell back to the physical gallery.");
+            }
 
             var filteredResults = new[] { synthetic[240], synthetic[241] };
             var filteredSequence = PCasa.App.Services.PhotoSequence.Create(
@@ -4781,7 +4811,7 @@ internal static class Program
                 ?? throw new Exception("Sidebar not found.");
             var tagsPanel = (FrameworkElement?)window.FindName("TagSidebar")
                 ?? throw new Exception("Tags panel not found.");
-            var infoPanel = (FrameworkElement?)window.FindName("GeneralSidebarScroll")
+            var infoPanel = (FrameworkElement?)window.FindName("InfoBatchSidebarHost")
                 ?? throw new Exception("Info panel not found.");
             var gpsPanel = (FrameworkElement?)window.FindName("GpsMapPanel")
                 ?? throw new Exception("GPS map panel not found.");
@@ -4808,6 +4838,27 @@ internal static class Program
                 if (originalIndex < visible.First || originalIndex > visible.Last)
                     throw new Exception("Opening " + mode +
                         " jumped to unrelated thumbnails.");
+            }
+            var cyclingSelection=(HashSet<long>)typeof(MainWindow).GetField("_selectedImageIds",
+                System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Instance)!.GetValue(window)!;
+            var cyclingBefore=cyclingSelection.ToHashSet();
+            foreach(var (buttonName,expected) in new[]{
+                ("PreviousSidebarButton","Info"),("PreviousSidebarButton","GPS"),
+                ("PreviousSidebarButton","Tags"),("NextSidebarButton","GPS"),
+                ("NextSidebarButton","Info"),("NextSidebarButton","Tags")})
+            {
+                var arrow=(Button)window.FindName(buttonName)!;
+                arrow.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent,arrow));
+                Flush(window);
+                if(!cyclingSelection.SetEquals(cyclingBefore)||
+                   infoPanel.Visibility!=(expected=="Info"?Visibility.Visible:Visibility.Collapsed)||
+                   gpsPanel.Visibility!=(expected=="GPS"?Visibility.Visible:Visibility.Collapsed)||
+                   tagsPanel.Visibility!=(expected=="Tags"?Visibility.Visible:Visibility.Collapsed))
+                    throw new Exception("Sidebar cycle changed the selection or opened the wrong mode.");
+                surface.SetViewport(scroller.VerticalOffset,Math.Max(1,scroller.ViewportHeight));
+                var range=surface.GetVisibleIndexRange();
+                if(range is null||originalIndex<range.Value.First||originalIndex>range.Value.Last)
+                    throw new Exception("Sidebar cycle lost the gallery anchor.");
             }
             Console.WriteLine("PASS: Tag/Info/GPS sidebar modes preserve actual gallery image.");
             // The overlay scrollbar must not cover the circular regex help icon,

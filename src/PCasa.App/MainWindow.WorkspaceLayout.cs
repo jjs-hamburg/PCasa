@@ -260,8 +260,9 @@ public partial class MainWindow
         });
         TagSidebar.Visibility = _sidebarMode == "Tags"
             ? Visibility.Visible : Visibility.Collapsed;
-        GeneralSidebarScroll.Visibility = _sidebarMode is "Tags" or "GPS"
-            ? Visibility.Collapsed : Visibility.Visible;
+        InfoBatchSidebarHost.Visibility = _sidebarMode=="Info"
+            ? Visibility.Visible : Visibility.Collapsed;
+        PreviousSidebarButton.IsEnabled=NextSidebarButton.IsEnabled=!_manualReviewLayoutActive;
         GpsMapPanel.Visibility = gps ? Visibility.Visible : Visibility.Collapsed;
         // Leaving GPS also closes its temporary search/edit context.
         // The map camera and gallery/filmstrip selection are not changed.

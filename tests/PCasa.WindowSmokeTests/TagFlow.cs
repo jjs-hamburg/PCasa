@@ -2015,17 +2015,25 @@ internal static class TagFlow
                     window.FindName("InfoBatchTimeInput") is TextBox time&&time.IsEnabled,
                     "Inline info editor did not load selected image.");
                 var infoTabs=(TabControl)window.FindName("InfoBatchTabs")!;
-                if(infoTabs.Items.Count!=2||window.FindName("InfoBatchEditorButton") is not null)
-                    throw new Exception("Info editor is not a two-register inline surface.");
+                if(infoTabs.Items.Count!=3||infoTabs.SelectedIndex!=0||window.FindName("InfoBatchEditorButton") is not null)
+                    throw new Exception("Info editor must open its new read-only summary register first.");
                 window.UpdateLayout();
                 var tabItems=infoTabs.Items.OfType<TabItem>().ToArray();
-                if(tabItems.Length!=2||tabItems.Any(t=>t.ActualWidth<=0)||
-                   Math.Abs(tabItems[0].ActualWidth-tabItems[1].ActualWidth)>1||
+                if(tabItems.Length!=3||tabItems.Any(t=>t.ActualWidth<=0||t.ActualHeight>26)||
+                   tabItems.Max(t=>t.ActualWidth)-tabItems.Min(t=>t.ActualWidth)>1||
+                   !tabItems.Select(t=>t.Header?.ToString()).SequenceEqual(new[]{"Bildinfo","Datum bearbeiten","Dateinamen bearbeiten"}.Select(UiLanguage.T))||
                    Math.Abs(tabItems.Sum(t=>t.ActualWidth)-infoTabs.ActualWidth)>2)
                     throw new Exception("Info tabs do not equally fill the sidebar.");
                 var editorTabs=(TabControl)window.FindName("EditorToolTabs")!;
                 if(!ReferenceEquals(infoTabs.Style,editorTabs.Style))
                     throw new Exception("Info and editor do not use the same section tab style.");
+                var summaryText=(TextBlock)window.FindName("SidePanelText")!;
+                if(!summaryText.IsVisible||!summaryText.Text.Contains("Name:",StringComparison.Ordinal)||
+                   ((Button)window.FindName("InfoBatchReset")!).IsVisible)
+                    throw new Exception("Read-only first tab must own the visible summary without editing buttons.");
+                infoTabs.SelectedIndex=1;
+                window.UpdateLayout();
+                if(summaryText.IsVisible)throw new Exception("Info summary still consumes editing space.");
                 var dateField=(TextBox)window.FindName("InfoBatchDateInput")!;
                 var timeField=(TextBox)window.FindName("InfoBatchTimeInput")!;
                 var dateSources=(StackPanel)window.FindName("InfoBatchDateSources")!;
@@ -2045,7 +2053,7 @@ internal static class TagFlow
                 if(dateApply.IsEnabled)throw new Exception("An empty date draft enabled Apply.");
                 dateField.Text="2023";
                 timeField.Text="14:30";
-                infoTabs.SelectedIndex=1;
+                infoTabs.SelectedIndex=2;
                 window.UpdateLayout();
                 var presetName=(TextBox)window.FindName("InfoBatchTemplateName")!;
                 var presetList=(ComboBox)window.FindName("InfoBatchTemplateList")!;
@@ -2093,9 +2101,11 @@ internal static class TagFlow
                 if(pattern.Parent is not Grid patternRow||patternRow.Children.OfType<Button>().SingleOrDefault() is not Button clear||
                    !ReferenceEquals(clear.Style,Application.Current.FindResource("PcasaSearchClearButtonStyle")))
                     throw new Exception("Name pattern lacks the shared circled clear action.");
-                if(!infoText.Text.Contains("Name:",StringComparison.Ordinal)||dateField.Text!="2023"||timeField.Text!="14:30")
-                    throw new Exception("Register switch hid the image information or discarded the date draft.");
-                infoTabs.SelectedIndex=0;
+                if(infoText.IsVisible||!infoText.Text.Contains("Name:",StringComparison.Ordinal)||dateField.Text!="2023"||timeField.Text!="14:30")
+                    throw new Exception("Register switch duplicated the summary or discarded the date draft.");
+                infoTabs.SelectedIndex=0;window.UpdateLayout();
+                if(!infoText.IsVisible)throw new Exception("Summary did not return on its own tab.");
+                infoTabs.SelectedIndex=1;
                 var refreshInfo=typeof(MainWindow).GetMethod("UpdateSidebarContentAsync",
                     System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Instance)!;
                 var refreshTask=(Task)refreshInfo.Invoke(window,null)!;

@@ -598,6 +598,10 @@ public partial class MainWindow
     private CancellationTokenSource? _infoSidebarLoad;
     private Action<bool>? _invalidateInfoBatchView;
     private Action<InfoBatchRow[]>? _bindInfoBatchView;
+    private TabControl? _infoBatchTabs;
+    // The existing summary has exactly one visual owner: the first tab.
+    private readonly TextBlock SidePanelText=new(){TextWrapping=TextWrapping.Wrap,FontSize=12};
+
     private bool _infoSidebarDirty,_infoSidebarBusy;
 
     private bool InfoSelectionMatches(long[] ids)=>
@@ -609,6 +613,7 @@ public partial class MainWindow
     {
         if(_sidebarMode!="Info"||InfoSelectionMatches(_infoSidebarIds))return;
         ClearInfoBatchSidebar();
+        if(_infoBatchTabs is not null)InfoBatchSidebarHost.Visibility=Visibility.Visible;
         SidePanelText.Text=_selectedImageIds.Count==0?UiLanguage.T("Ein Bild auswählen."):
             UiLanguage.T("Bildinformationen laden …");
     }
@@ -733,7 +738,8 @@ public partial class MainWindow
         }
         var undo=ButtonFor("Rückgängig",footer);undo.IsEnabled=false;
         var reset=ButtonFor("Zurücksetzen",footer);
-        var tabs=new TabControl{Padding=new Thickness(0),BorderThickness=new Thickness(0)};
+        var tabs=new TabControl{Padding=new Thickness(0),BorderThickness=new Thickness(0),Tag="Compact"};
+        _infoBatchTabs=tabs;
         tabs.SetResourceReference(FrameworkElement.StyleProperty,"PcasaSectionTabsStyle");
         tabs.SetResourceReference(Control.BackgroundProperty,"PcasaPanelBrush");
         tabs.SetResourceReference(Control.ForegroundProperty,"PcasaTextBrush");
@@ -748,11 +754,12 @@ public partial class MainWindow
         {
             var panel=new StackPanel{Margin=new Thickness(3,6,3,3)};
             panel.SetValue(System.Windows.Documents.TextElement.FontWeightProperty,FontWeights.Normal);
-            var tab=new TabItem{HorizontalContentAlignment=HorizontalAlignment.Stretch,
+            var tab=new TabItem{Tag="Compact",HorizontalContentAlignment=HorizontalAlignment.Stretch,
                 VerticalContentAlignment=VerticalAlignment.Stretch,Content=new ScrollViewer{
                 Content=panel,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled}};
             tab.SetResourceReference(FrameworkElement.StyleProperty,"PcasaSectionTabItemStyle");
             tab.SetBinding(HeaderedContentControl.HeaderProperty,UiLanguage.BindingFor(header));
+            tab.SetBinding(FrameworkElement.ToolTipProperty,UiLanguage.BindingFor(header));
             tab.SetResourceReference(Control.ForegroundProperty,"PcasaTextBrush");
             tab.SetResourceReference(Control.BackgroundProperty,"PcasaPanelAltBrush");
             tabs.Items.Add(tab);return panel;
@@ -811,7 +818,10 @@ public partial class MainWindow
                     ElementStyle=wrap,Width=new DataGridLength(width,DataGridLengthUnitType.Star)});
             parent.Children.Add(table);return table;
         }
-        var dateTab=Tab("Datum");
+        var summary=Tab("Bildinfo");
+        Register(SidePanelText,"SidePanelText");
+        summary.Children.Add(SidePanelText);
+        var dateTab=Tab("Datum bearbeiten");
         var dates=new StackPanel();dateTab.Children.Add(dates);
         var mode=Choices(dates,"Datum/Uhrzeit setzen","Datum/Uhrzeit verschieben","Datum aus Dateinamen","EXIF-Datumsfelder einzeln setzen");
         Register(mode,"InfoBatchDateMode");
@@ -889,7 +899,7 @@ public partial class MainWindow
         var transfer=ButtonFor("Aufnahmedatum übertragen",dateActions);Register(transfer,"InfoBatchDateTransfer");
         foreach(var button in new[]{paste,dateApply,transfer})button.MinHeight=27;
         transfer.Click+=async (_,_)=>await OpenCaptureTransferAsync();
-        var rename=Tab("Dateinamen");
+        var rename=Tab("Dateinamen bearbeiten");
         var pattern=Clearable(rename,"Namensmuster","{Originalname}");Register(pattern,"InfoBatchNamePattern");
         var tokens=new WrapPanel();rename.Children.Add(tokens);
         CheckBox numbering=null!;
@@ -992,6 +1002,7 @@ public partial class MainWindow
         var deleteTemplate=ButtonFor("Löschen",templateButtons);
         Register(reset,"InfoBatchReset");
         tabs.SelectedIndex=0;
+        footer.Visibility=Visibility.Collapsed;
 
         InfoBatchRow[] rows=[];
         InfoBatchPreview[] plan=[];
@@ -1153,7 +1164,8 @@ public partial class MainWindow
         timer.Tick+=async (_,_)=>{
             timer.Stop();
             if(!ready||_infoSidebarBusy||!InfoSelectionMatches(_infoSidebarIds))return;
-            bool date=tabs.SelectedIndex==0;
+            if(tabs.SelectedIndex<=0)return; // summary is read-only
+            bool date=tabs.SelectedIndex==1;
             if(date&&!DateDraft())return;
             var mine=version;var snapshot=rows;
             var cancellation=new CancellationTokenSource();previewCancellation=cancellation;
@@ -1227,8 +1239,12 @@ public partial class MainWindow
         };
         pattern.TextChanged+=(_,_)=>{if(!updating&&pattern.Text.Contains("{Nummer}",StringComparison.Ordinal))numbering.IsChecked=true;};
         EnableNameOptions();
-        tabs.SelectionChanged+=(sender,e)=>{if(ReferenceEquals(e.Source,tabs))Schedule();};
-        reset.Click+=(_,_)=>ResetInputs(tabs.SelectedIndex);
+        tabs.SelectionChanged+=(sender,e)=>{
+            if(!ReferenceEquals(e.Source,tabs))return;
+            footer.Visibility=tabs.SelectedIndex>0?Visibility.Visible:Visibility.Collapsed;
+            Schedule();
+        };
+        reset.Click+=(_,_)=>{if(tabs.SelectedIndex>0)ResetInputs(tabs.SelectedIndex-1);};
 
         void RefreshActions()
         {

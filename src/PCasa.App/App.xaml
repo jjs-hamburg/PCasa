@@ -54,6 +54,11 @@
                                                                    VerticalAlignment="Center"/>
                                                     </Border>
                                                     <ControlTemplate.Triggers>
+                                                        <Trigger Property="Tag" Value="Compact">
+                                                            <Setter TargetName="TabChrome" Property="Padding" Value="3,2,3,2"/>
+                                                            <Setter TargetName="TabCaption" Property="FontSize" Value="11"/>
+                                                            <Setter TargetName="TabCaption" Property="TextTrimming" Value="CharacterEllipsis"/>
+                                                        </Trigger>
                                                         <Trigger Property="IsSelected" Value="True">
                                                             <Setter TargetName="TabChrome" Property="Background"
                                                                     Value="{DynamicResource PcasaSelectionBrush}"/>
@@ -92,7 +97,7 @@
                 <Setter.Value>
                     <ControlTemplate TargetType="{x:Type TabControl}">
                         <Grid>
-                            <Grid.RowDefinitions><RowDefinition Height="42"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+                            <Grid.RowDefinitions><RowDefinition x:Name="SectionHeaderRow" Height="42"/><RowDefinition Height="*"/></Grid.RowDefinitions>
                             <ItemsPresenter Grid.Row="0"/>
                             <Border x:Name="SectionContent" Grid.Row="1" BorderBrush="{DynamicResource PcasaDividerBrush}"
                                     BorderThickness="1,0,1,1" CornerRadius="0,0,5,5"
@@ -101,6 +106,9 @@
                             </Border>
                         </Grid>
                         <ControlTemplate.Triggers>
+                            <Trigger Property="Tag" Value="Compact">
+                                <Setter TargetName="SectionHeaderRow" Property="Height" Value="25"/>
+                            </Trigger>
                             <Trigger Property="SelectedContent" Value="{x:Null}">
                                 <Setter TargetName="SectionContent" Property="Visibility" Value="Collapsed"/>
                             </Trigger>

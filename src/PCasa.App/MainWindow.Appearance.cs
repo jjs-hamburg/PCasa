@@ -1017,16 +1017,33 @@ public partial class MainWindow
     {
         if (sender is not Button { Tag: string mode }) return;
         if(_manualReviewLayoutActive&&mode!="Tags")return;
-        QueueGalleryAnchorRestore();
         if (_sidebarMode == mode)
         {
             CloseSidebar_Click(sender, e);
             return;
         }
 
+        await SetSidebarModeAsync(mode);
+    }
+
+    private static readonly string[] SidebarModes=["Tags","GPS","Info"];
+
+    private async void CycleSidebar_Click(object sender,RoutedEventArgs e)
+    {
+        if(_manualReviewLayoutActive||_sidebarMode is null)return;
+        var index=Array.IndexOf(SidebarModes,_sidebarMode);
+        if(index<0)return;
+        var direction=ReferenceEquals(sender,PreviousSidebarButton)?-1:1;
+        await SetSidebarModeAsync(SidebarModes[(index+direction+SidebarModes.Length)%SidebarModes.Length]);
+    }
+
+    private async Task SetSidebarModeAsync(string mode)
+    {
+        if(_sidebarMode==mode)return;
         if(_sidebarMode=="Tags")InvalidateTagSidebarSelection();
         _sidebarMode = mode;
         if(mode!="Info")ClearInfoBatchSidebar();
+        else if(_infoBatchTabs is not null)_infoBatchTabs.SelectedIndex=0;
         // Switching modes always opens the shared normal sidebar width.
         // Explicit GPS expand/fullscreen remains available within GPS.
         _gpsExpanded = false;

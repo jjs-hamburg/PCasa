@@ -34,7 +34,7 @@ public partial class MainWindow
         // viewer occurrence or active virtual section before resolving a seed.
         var viewed=_viewerOpen&&_viewerSequence is { } current&&
             _viewerCurrentIndex>=0&&_viewerCurrentIndex<current.Count?current.At(_viewerCurrentIndex):null;
-        var section=viewed?.VirtualSectionId??(IntegratedVirtualGallery?CurrentVirtualGallerySection:null);
+        var section=viewed is not null?viewed.VirtualSectionId:IntegratedVirtualGallery?CurrentVirtualGallerySection:null;
         var virtualRoot=viewed is null&&IntegratedVirtualGallery&&VirtualCollectionActive&&section is null;
         var (sequence,startIndex)=PhotoSequence.CreateSlideshow(_displayedBrowseIndex,
             BrowseSurface.HiddenFolderIds,viewed?.ImageId??_gallerySelection.FocusedId,
