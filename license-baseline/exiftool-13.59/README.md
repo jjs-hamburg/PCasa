@@ -1,6 +1,6 @@
 # ExifTool 13.59 / Strawberry Perl — fixed original rights material
 
-PCasa uses the **unmodified ExifTool 13.59 Windows x64 bundle** from
+PCasa uses the **verified ExifTool 13.59 Windows x64 bundle**, with one source-only PNG reader backport from
 https://exiftool.org/ and its packaged portable Strawberry Perl.
 This directory freezes the upstream 13.59 `LICENSE` and `README`
 from https://github.com/exiftool/exiftool/tree/13.59.
@@ -10,6 +10,18 @@ distributed* by PCasa beside ExifTool, at:
 `exiftool/exiftool_files/Licenses_Strawberry_Perl.zip`.
 The original ExifTool package's `exiftool_files/LICENSE` is also
 distributed unchanged. Neither should be replaced by an abbreviated summary.
+
+## Source-only backport (PCasa Alpha.277)
+
+The installer applies the exact two added lines in upstream ExifTool
+13.60 `lib/Image/ExifTool/PNG.pm`, fixing independent PNG embedded-directory
+offset tracking (ExifTool issues #452/#453).
+Upstream source and test: https://github.com/exiftool/exiftool/compare/13.59...13.60.
+See `.github/scripts/install-exiftool.ps1` for the guarded patch, which
+is applied only after the original archive SHA-256 is verified.
+The patched Perl source is itself shipped in `exiftool_files/lib/Image/ExifTool/PNG.pm`;
+the executables, other modules and rights materials remain unchanged.
+The ExifTool version string continues to report 13.59.
 
 ## Frozen verified binary and archive evidence
 

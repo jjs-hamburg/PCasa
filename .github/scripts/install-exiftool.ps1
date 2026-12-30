@@ -31,6 +31,24 @@ try {
     if (-not (Test-Path (Join-Path $source 'exiftool(-k).exe'))) {
         throw 'ExifTool Windows executable was not found in verified archive.'
     }
+    # Backport the exact two-line PNG.pm fix from ExifTool 13.60 (github453).
+    # Independent eXIf/caBX offsets otherwise collide in the directory cache.
+    # The source archive and all native binaries/license files remain pinned.
+    $pngModule = Join-Path $source 'exiftool_files/lib/Image/ExifTool/PNG.pm'
+    $encoding = [Text.Encoding]::Latin1
+    $pngText = [IO.File]::ReadAllText($pngModule, $encoding)
+    $newline = if ($pngText.Contains("`r`n")) { "`r`n" } else { "`n" }
+    $old = '                } else {' + $newline +
+        '                    $processed = $et->ProcessDirectory(\%subdirInfo, $subTable, $processProc);'
+    $fixed = '                } else {' + $newline +
+        '                    # embedded directories use offsets relative to their own PNG chunk (github453)' + $newline +
+        '                    local $$et{PROCESSED} = { };' + $newline +
+        '                    $processed = $et->ProcessDirectory(\%subdirInfo, $subTable, $processProc);'
+    if ([regex]::Matches($pngText, [regex]::Escape($old)).Count -ne 1) {
+        throw 'Verified ExifTool 13.59 PNG module does not match the upstream backport context.'
+    }
+    [IO.File]::WriteAllText($pngModule, $pngText.Replace($old, $fixed), $encoding)
+    Write-Host "ExifTool 13.59 PNG backport SHA256: $((Get-FileHash -LiteralPath $pngModule -Algorithm SHA256).Hash)"
     New-Item -ItemType Directory -Force -Path $Destination | Out-Null
     Copy-Item -Path (Join-Path $source 'exiftool_files') -Destination (Join-Path $Destination 'exiftool_files') -Recurse -Force
     Copy-Item -LiteralPath (Join-Path $source 'exiftool(-k).exe') -Destination (Join-Path $Destination 'exiftool.exe') -Force

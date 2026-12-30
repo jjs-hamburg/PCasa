@@ -71,6 +71,8 @@ The complete LGPL-3.0 text is in `Licenses/LGPL-3.0.txt`.
 The `Licenses/NuGet-license-inventory.csv` file records resolved NuGet
 package versions, declared licenses and package copyright metadata.
 
+The ExifTool 13.59 package includes the upstream 13.60 PNG directory-offset fix
+(backported as two source lines; see the bundled baseline README).
 The ExifTool 13.59 original license and upstream README are additionally
 shipped at `Licenses/Native/exiftool-13.59/`. The original bundle still
 carries `exiftool/exiftool_files/LICENSE` and the complete
