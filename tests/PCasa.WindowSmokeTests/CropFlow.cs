@@ -22,6 +22,65 @@ internal static class CropFlow
         return aa.AsSpan().SequenceEqual(bb);
     }
 
+    private static void VerifyUnicodeRegionRoundtrip()
+    {
+        var root=Path.Combine(Path.GetTempPath(),"PCasa-Xmp-Transport-"+Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var exif=Environment.GetEnvironmentVariable("PCASA_EXIFTOOL_PATH")!;
+            const string name="Müller Bäcker";
+            var source=Path.Combine(root,"synthetisch-ä.jpg");
+            var bitmap=BitmapSource.Create(900,926,96,96,PixelFormats.Bgr24,null,new byte[900*926*3],900*3);
+            var encoder=new JpegBitmapEncoder{QualityLevel=90};
+            encoder.Frames.Add(BitmapFrame.Create(bitmap));
+            using(var output=File.Create(source))encoder.Save(output);
+            var confirmed=new[]{new XmpFaceRegions.Region(name,.12,.12,.11,.105),
+                new XmpFaceRegions.Region(name,.76,.69,.113,.107),
+                new XmpFaceRegions.Region(name,.72,.18,.094,.089)};
+            using var reader=new ImageExifReader();
+            var seed=XmpFaceRegions.Apply(reader.Read(source).Json,[],confirmed)!;
+            seed["AppliedToDimensions"]!["W"]="2424";
+            seed["AppliedToDimensions"]!["H"]="3066";
+            void Utf8Write(string path,params string[] commands)
+            {
+                var argfile=Path.Combine(root,"utf8-args.txt");
+                File.WriteAllLines(argfile,commands.Append(path),new UTF8Encoding(false));
+                RunExif(exif,"-charset","filename=UTF8","-@",argfile);
+            }
+            var prior=new System.Text.Json.Nodes.JsonObject{["Action"]="created",["SoftwareAgent"]="Other editor"};
+            Utf8Write(source,"-overwrite_original",XmpFaceRegions.Command(seed),
+                XmpFaceRegions.HistoryCommand(new System.Text.Json.Nodes.JsonArray(prior.DeepClone())));
+            var original=reader.Read(source,CancellationToken.None,includeRegionHistory:true);
+            if(!XmpFaceRegions.Equivalent(seed,XmpFaceRegions.Structure(original.Json))||
+                !XmpFaceRegions.HasMismatchedDimensions(original.Json))
+                throw new Exception("Stale UTF-8 fixture was not created faithfully.");
+            var pixels=EditableImageFormats.DecodeForEdit(source);
+            var geometry=new ImageGeometry(pixels.PixelWidth,pixels.PixelHeight);
+            var steps=new[]{new PhotoEditStep("rotate",Degrees:7.3)};
+            var rotated=PhotoEditSession.Render(pixels,steps,CancellationToken.None,geometry:geometry);
+            var prepared=XmpFaceRegions.PrepareTransform(original.Json,geometry,rotated.PixelWidth,rotated.PixelHeight,confirmed);
+            void Verify(string path)
+            {
+                var actual=reader.Read(path,CancellationToken.None,includeRegionHistory:true);
+                if(!XmpFaceRegions.Equivalent(prepared.Regions,XmpFaceRegions.Structure(actual.Json))||
+                    !XmpFaceRegions.Equivalent(prepared.History,XmpFaceRegions.HistoryStructure(actual.Json))||
+                    XmpFaceRegions.Read(actual.Json).Length!=3||
+                    XmpFaceRegions.Read(actual.Json).Any(r=>r.Name!=name))
+                    throw new Exception("Unicode region geometry, names or archived history changed.");
+            }
+            var originalBytes=File.ReadAllBytes(source);
+            var result=JpegCropWriter.GetAvailableCopyPath(source);
+            Task.Run(()=>JpegCropWriter.SaveAsCopy(source,result,steps,CancellationToken.None,confirmed:confirmed)).GetAwaiter().GetResult();
+            Verify(result);
+            if(!originalBytes.SequenceEqual(File.ReadAllBytes(source)))throw new Exception("Copy changed source.");
+            Task.Run(()=>JpegCropWriter.Save(source,steps,CancellationToken.None,confirmed:confirmed)).GetAwaiter().GetResult();
+            Verify(source);
+            Console.WriteLine("PASS: native Unicode stale-region straightening; copy and in-place save preserve names and complete history.");
+        }
+        finally{Directory.Delete(root,true);}
+    }
+
     internal static int Run()
     {
         var root = Path.Combine(Path.GetTempPath(), "PCasa-Crop-Smoke-" + Guid.NewGuid().ToString("N"));
@@ -279,6 +338,7 @@ internal static class CropFlow
                     throw new Exception("Native stale region recovery lost metadata or guessed positions.");
             }
             Console.WriteLine("PASS: native full-resolution crop writes exact clipped portable face geometry.");
+            VerifyUnicodeRegionRoundtrip();
 
             // Restoring older pixels must not restore older descriptive metadata.
             foreach (var extension in new[] { ".jpg", ".png" })

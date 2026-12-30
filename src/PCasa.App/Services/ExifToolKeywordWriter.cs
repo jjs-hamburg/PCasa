@@ -509,9 +509,40 @@ public static class ExifToolKeywordWriter
             LastMetadataHash=result.Proof;
         }
 
+        // A rendered candidate is already private and owned by the editor's
+        // source lease. Reuse the UTF-8 native session, not a second process
+        // transport or a metadata-only pixel-preservation transaction.
+        internal void CopyEditedImageMetadata(string original,string candidate,int width,int height,
+            string? regionCommand,string? historyCommand,CancellationToken token)
+        {
+            if(Path.GetFullPath(original).Equals(Path.GetFullPath(candidate),StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException("Metadata copy requires a private candidate.");
+            if(original.Contains('\r')||original.Contains('\n'))
+                throw new ArgumentException("Dateipfade dürfen keine Zeilenumbrüche enthalten.");
+            lock(_operationGate)
+            {
+                Interlocked.Increment(ref _activeWrites);
+                try
+                {
+                    var copy=new List<string>{"-TagsFromFile",original,"-all:all",
+                        "-Orientation#=1","-ExifImageWidth="+width,"-ExifImageHeight="+height};
+                    // Exclude the replaced lists, then assign them in a second
+                    // native transaction. Copying and assigning in one request
+                    // can aggregate list entries rather than replace them.
+                    if(regionCommand is not null)copy.Add("--"+XmpFaceRegions.Tag);
+                    if(historyCommand is not null)copy.Add("--"+XmpFaceRegions.HistoryTag);
+                    ExecuteNativeMetadataEdit(candidate,copy,token,allowUnchanged:true);
+                    var replacements=new[]{regionCommand,historyCommand}.OfType<string>().ToArray();
+                    if(replacements.Length>0)
+                        ExecuteNativeMetadataEdit(candidate,replacements,token,allowUnchanged:true);
+                }
+                finally{Interlocked.Decrement(ref _activeWrites);}
+            }
+        }
+
         private void ExecuteNativeMetadataEdit(string imagePath,
             IReadOnlyList<string> commands, CancellationToken cancellationToken,
-            long? knownSourceLengthBytes = null)
+            long? knownSourceLengthBytes = null, bool allowUnchanged = false)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             cancellationToken.ThrowIfCancellationRequested();
@@ -565,8 +596,8 @@ public static class ExifToolKeywordWriter
             try { stderr = diagnostics.Finished.Task.WaitAsync(TimeSpan.FromSeconds(3)).GetAwaiter().GetResult(); }
             catch (TimeoutException) { PCasaDiagnostics.WriteMessage("ExifTool.StderrBoundary", "Native diagnostic boundary not received."); }
             finally { _nativeCapture = null; }
-            if (!response.Contains("1 image files updated",
-                StringComparison.Ordinal))
+            if (!response.Contains("1 image files updated",StringComparison.Ordinal) &&
+                !(allowUnchanged && response.Contains("1 image files unchanged",StringComparison.Ordinal)))
             {
                 if (!temporaryExistedBeforeWrite)
                     TryRemoveAbandonedTemporaryOutput(imagePath, TimeSpan.Zero);

@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using System.Windows.Media.Imaging;
@@ -435,72 +434,7 @@ public static class JpegCropWriter
     private static void CopyMetadata(string original, string candidate,
         int width, int height, CancellationToken token,string? regionCommand=null,string? historyCommand=null)
     {
-        var exifTool = Environment.GetEnvironmentVariable("PCASA_EXIFTOOL_PATH");
-        if (string.IsNullOrWhiteSpace(exifTool))
-            exifTool = Path.Combine(AppContext.BaseDirectory, "exiftool", "exiftool.exe");
-        if (!File.Exists(exifTool))
-            throw new FileNotFoundException(UiLanguage.T("ExifTool fehlt – Original nicht verändert."),
-                exifTool);
-        var start = new ProcessStartInfo(exifTool)
-        {
-            UseShellExecute = false, CreateNoWindow = true,
-            RedirectStandardOutput = true, RedirectStandardError = true
-        };
-        foreach (var value in new[]
-        {
-            "-overwrite_original", "-P", "-q", "-q",
-            "-TagsFromFile", original, "-all:all",
-            "-Orientation#=1", "-ExifImageWidth=" + width,
-            "-ExifImageHeight=" + height
-        })
-            start.ArgumentList.Add(value);
-        // History is a list: ExifTool merges copied list entries with explicit
-        // assignments in the same invocation. The replacement already includes
-        // every original entry, so exclude only this tag from -TagsFromFile.
-        // RegionInfo contains a list as well. Never copy the superseded
-        // source structure when the complete transformed structure is supplied.
-        if(regionCommand is not null)start.ArgumentList.Add("--"+XmpFaceRegions.Tag);
-        if(historyCommand is not null)start.ArgumentList.Add("--"+XmpFaceRegions.HistoryTag);
-        start.ArgumentList.Add(candidate);
-        // Keep native tag copy and explicit structured replacements in
-        // separate ExifTool transactions, even though we start one process.
-        // This also avoids list aggregation if a flattened source tag was
-        // copied by an ExifTool version despite the structured exclusion.
-        if(regionCommand is not null||historyCommand is not null)
-        {
-            foreach(var value in new[]{"-execute","-overwrite_original","-P","-q","-q"})
-                start.ArgumentList.Add(value);
-            if(regionCommand is not null)start.ArgumentList.Add(regionCommand);
-            if(historyCommand is not null)start.ArgumentList.Add(historyCommand);
-            start.ArgumentList.Add(candidate);
-        }
-        using var child = ExifToolProcessRegistry.Start(start);
-        try
-        {
-            using var cancelled = token.Register(() =>
-            {
-                try { if (!child.HasExited) child.Kill(entireProcessTree: true); }
-                catch (InvalidOperationException) { }
-            });
-            var output = child.StandardOutput.ReadToEndAsync();
-            var errors = child.StandardError.ReadToEndAsync();
-            var finished = child.WaitForExit(120000);
-            if (!finished)
-            {
-                try { child.Kill(entireProcessTree: true); }
-                catch (InvalidOperationException) { }
-            }
-            token.ThrowIfCancellationRequested();
-            var detail = errors.GetAwaiter().GetResult().Trim();
-            if (string.IsNullOrWhiteSpace(detail))
-                detail = output.GetAwaiter().GetResult().Trim();
-            if (!finished || child.ExitCode != 0)
-                throw new IOException(
-                    UiLanguage.T("ExifTool konnte die Metadaten nicht vollständig übertragen.") +
-                    (string.IsNullOrWhiteSpace(detail) ? "" :
-                        Environment.NewLine + detail[..Math.Min(detail.Length, 900)]));
-        }
-        finally { ExifToolProcessRegistry.Retire(child); }
+        using var session = new ExifToolKeywordWriter.Session();
+        session.CopyEditedImageMetadata(original,candidate,width,height,regionCommand,historyCommand,token);
     }
 }
-
