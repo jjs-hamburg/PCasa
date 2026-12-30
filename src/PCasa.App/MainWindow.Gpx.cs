@@ -75,8 +75,11 @@ public partial class MainWindow
     {
         var dialog = new GpxOptionsWindow(this, _gpxOptions);
         if (dialog.ShowDialog() != true || dialog.Result is null) return;
-        _gpxOptions = dialog.Result;
-        if (_appearance.ShowGpxImport) RefreshGpxFiles();
+        foreach(var window in WorkspaceWindows)
+        {
+            window._gpxOptions=dialog.Result;
+            if(window._appearance.ShowGpxImport)window.RefreshGpxFiles();
+        }
     }
 
     private void RefreshGpxFiles()

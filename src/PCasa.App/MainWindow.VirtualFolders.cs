@@ -330,7 +330,7 @@ public partial class MainWindow
         catch(Exception ex){ShowFileActionError(ex);}
     }
 
-    private void RebuildVirtualTrees()
+    private void RebuildVirtualTrees(bool publishToWorkspaces=true)
     {
         ++_virtualCountVersion;
         var folders=_appearance.VirtualFoldersEnabled?new VirtualFolderRepository(_database).ReadFolders():Array.Empty<VirtualFolderRepository.Folder>();
@@ -352,6 +352,23 @@ public partial class MainWindow
         }
         finally{_syncingFolderSelection=false;}
         _=RefreshVirtualCountsAsync();
+        if(publishToWorkspaces)
+            foreach(var window in WorkspaceWindows.Where(w=>w!=this&&w._browseInitialized&&!w._shutdownStarted).ToArray())
+            {
+                if(window._virtualFolderId is {Length:>0} current&&!folders.Any(f=>f.Id==current))
+                    window._virtualFolderId="";
+                window.RebuildVirtualTrees(false);
+                if(window._appearance.VirtualFoldersEnabled)_=window.ApplyTagFilterAsync(scrollToTop:false);
+            }
+    }
+
+    private async Task RefreshOtherVirtualMembershipAsync()
+    {
+        foreach(var window in WorkspaceWindows.Where(w=>w!=this&&w._browseInitialized&&!w._shutdownStarted).ToArray())
+        {
+            await window.RefreshVirtualCountsAsync();
+            if(window._appearance.VirtualFoldersEnabled)await window.ApplyTagFilterAsync(scrollToTop:false);
+        }
     }
 
     private async Task CreateVirtualFolderAsync(string parent,FolderTreeTag? physical=null)
@@ -411,6 +428,7 @@ public partial class MainWindow
         {
             await Task.Run(()=>new VirtualFolderRepository(_database).Assign(folder,ids));
             await RefreshVirtualCountsAsync();
+            await RefreshOtherVirtualMembershipAsync();
             if(_appearance.VirtualFoldersEnabled)await ApplyTagFilterAsync();
         }
         catch(Exception ex){ShowFileActionError(ex);}
@@ -428,6 +446,7 @@ public partial class MainWindow
             {StatusText.Text=UiLanguage.T("Keine direkte Zuordnung zum ausgewählten virtuellen Ordner.");return;}
             await Task.Run(()=>repo.Remove(folder,ids));
             await RefreshVirtualCountsAsync();
+            await RefreshOtherVirtualMembershipAsync();
             _selectedImageIds.Clear();_gallerySelection.Reset();ApplyGallerySelection();
             await ApplyTagFilterAsync();
         }

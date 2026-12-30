@@ -517,8 +517,11 @@ public partial class MainWindow
                         TimeSpan.FromSeconds(offlineRoots.Length > 0 ? 10 : 30);
                 // Only touch WPF TreeViewItems when reachability actually changes.
                 // Iterating a large folder tree every 30 seconds would stutter.
-                ApplyFolderAvailabilityToTree();
-                RefreshFolderStatusVisuals();
+                foreach(var window in WorkspaceWindows)
+                {
+                    window.ApplyFolderAvailabilityToTree();
+                    window.RefreshFolderStatusVisuals();
+                }
             }
 
             if (!enabled || _backgroundScanSettings?.Enabled != true)
@@ -757,7 +760,7 @@ public partial class MainWindow
     }
 
     private bool IsPathKnownOffline(string path)
-        => _backgroundOfflineRootPaths.Any(root => PathIsAtOrUnderRoot(path, root));
+        => _workspaceHost._backgroundOfflineRootPaths.Any(root => PathIsAtOrUnderRoot(path, root));
 
     private static bool PathIsAtOrUnderRoot(string path, string root)
     {

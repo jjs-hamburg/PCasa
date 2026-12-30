@@ -32,7 +32,7 @@ public partial class MainWindow
     private int _viewerCurrentIndex = -1;
     private int _viewerNavigationDirection = 1;
     private PhotoSequence? _viewerSequence;
-    private readonly PhotoViewerSettings _viewerSettings = PhotoViewerSettings.Load();
+    private readonly PhotoViewerSettings _viewerSettings;
     private double _viewerOpeningScrollOffset;
     // Preserve the IMAGE identities of the pre-viewer gallery position/focus.
     // Background imports may insert rows and make the old pixel offset stale.

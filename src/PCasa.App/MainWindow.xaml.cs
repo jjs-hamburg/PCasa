@@ -54,6 +54,7 @@ public partial class MainWindow : Window
         _galleryCatalogReader = host?._galleryCatalogReader ?? new();
         _filterCatalogReader = host?._filterCatalogReader ?? new();
         _foregroundReadService = host?._foregroundReadService ?? new();
+        _viewerSettings = host?._viewerSettings ?? PhotoViewerSettings.Load();
         if (host is null) ExifToolProcessRegistry.BeginSession();
         InitializeComponent();
         BrowseSurface.SetDerivationIconOptions(_rawOutputOptions.ShowDeveloped,_rawOutputOptions.ShowPanoramaSources);

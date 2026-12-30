@@ -10,7 +10,8 @@ namespace PCasa.App;
 public partial class MainWindow
 {
     private HashSet<long> _favoriteIds=new();
-    private bool _favoriteWriteActive;
+    private bool _favoriteWriteInProgress;
+    private bool _favoriteWriteActive { get=>_workspaceHost._favoriteWriteInProgress; set=>_workspaceHost._favoriteWriteInProgress=value; }
 
     private void ReloadFavorites()
     {
@@ -94,7 +95,7 @@ public partial class MainWindow
     {
         if(_favoriteWriteActive)return;
         _favoriteWriteActive=true;
-        SyncFavoriteToggle();
+        foreach(var window in WorkspaceWindows)window.SyncFavoriteToggle();
         try
         {
             var result=await Task.Run(()=>
@@ -103,14 +104,17 @@ public partial class MainWindow
                 mutate(store);
                 return store.ReadIds();
             });
-            _favoriteIds=result;
-            BrowseSurface.SetFavoriteIds(result);
-            _=RefreshVirtualCountsAsync();
-            if(_virtualFavoriteFolder is not null||(_appearance.VirtualFoldersEnabled&&_favoriteFolders.Values.Any(f=>f.Mode=="Virtual")))
+            foreach(var window in WorkspaceWindows.ToArray())
             {
-                if(_virtualFavoriteFolder is not null)_selectedImageIds.IntersectWith(result);
-                await ApplyTagFilterAsync();
-                ApplyGallerySelection();
+                window._favoriteIds=result;
+                window.BrowseSurface.SetFavoriteIds(result);
+                _=window.RefreshVirtualCountsAsync();
+                if(window._virtualFavoriteFolder is not null||(window._appearance.VirtualFoldersEnabled&&window._favoriteFolders.Values.Any(f=>f.Mode=="Virtual")))
+                {
+                    if(window._virtualFavoriteFolder is not null)window._selectedImageIds.IntersectWith(result);
+                    await window.ApplyTagFilterAsync(scrollToTop:false);
+                    window.ApplyGallerySelection();
+                }
             }
         }
         catch(Exception ex)
@@ -118,6 +122,6 @@ public partial class MainWindow
             PCasaDiagnostics.Write("Gallery.Favorite",ex);
             PcasaDialog.Show(this,ex.Message,"PCasa",MessageBoxButton.OK,MessageBoxImage.Warning);
         }
-        finally{_favoriteWriteActive=false;SyncFavoriteToggle();}
+        finally{_favoriteWriteActive=false;foreach(var window in WorkspaceWindows)window.SyncFavoriteToggle();}
     }
 }
