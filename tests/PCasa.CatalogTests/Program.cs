@@ -111,6 +111,7 @@ internal static class Program
         Run("Paused folder move cancellation releases only its own receipts and preserves files", CancelFolderMoveRegression, failures);
         Run("Live native and WPF previews do not lock mutable originals", OriginalPreviewReleasesFile, failures);
         Run("Portable XMP relations preserve tags and unrelated relations", PortableXmpRoundTrip, failures);
+        Run("Portable RAW hash relations reach a second catalog through the normal scan", PortableRelationsSecondCatalog, failures);
         Run("Scheduler cancels stale source work", SchedulerRejectsStaleGeneration, failures);
         Run("Scheduler coalesces duplicate pending work", SchedulerCoalescesPendingWork, failures);
         Run("Running scan identity and rank survive a legitimate interruption without ping-pong", SchedulerStableScanIdentityAndRank, failures);
@@ -680,12 +681,49 @@ internal static class Program
         var actual=PortableMediaRelations.Values(reader.Read(path).Json);
         if(!actual.ToHashSet(StringComparer.Ordinal).SetEquals(values) ||
             PortableMediaRelations.Identity(actual)!=identity ||
-            File.GetLastWriteTimeUtc(path)!=originalTime)
-            throw new Exception("Portable XMP relation or original timestamp was not retained.");
+            File.GetLastWriteTimeUtc(path)==originalTime)
+            throw new Exception("Portable XMP relation or new timestamp was not published.");
         writer.Write(path,["Existing Tag","New Tag"]);
         if(!PortableMediaRelations.Values(reader.Read(path).Json).ToHashSet(StringComparer.Ordinal).SetEquals(values) ||
             !writer.ReadSnapshot(path,CancellationToken.None).Xmp.Contains("New Tag"))
             throw new Exception("Tag edit changed the portable metadata.");
+    }
+
+    private static void PortableRelationsSecondCatalog()
+    {
+        using var sandbox=new Sandbox();
+        var original=Path.Combine(sandbox.Images,"source.jpg");
+        var output=Path.Combine(sandbox.Images,"output.jpg");
+        WriteJpeg(original);WriteJpeg(output);
+        // Distinct bytes: SHA identities must resolve uniquely, as for RAW.
+        using var writer=new ExifToolKeywordWriter.Session{ForceStagedJpegWrites=true};
+        writer.Write(output,["Output"]);
+        var rawHash=ContentHashService.HashFile(original,CancellationToken.None);
+        var sourceStamp=File.GetLastWriteTimeUtc(original);
+        var (db,root,scanner)=sandbox.Prepare();
+        var secondDb=new LocalDatabase(Path.Combine(Path.GetDirectoryName(sandbox.Images)!,"second.db"));
+        secondDb.Initialize();
+        var secondFolders=new FolderRepository(secondDb);secondFolders.Add(sandbox.Images);
+        var secondRoot=secondFolders.GetAll().Single();
+        var secondScanner=new FolderScanner(new ImageCatalogRepository(secondDb),new ThumbnailCache(),
+            secondFolders,new BrowseThumbnailProfileRepository(secondDb));
+        scanner.Scan(root);secondScanner.Scan(secondRoot);
+        var index=new ImageCatalogRepository(secondDb);
+        var sourceId=index.GetImageId(original)!.Value;
+        var outputId=index.GetImageId(output)!.Value;
+        var oldStamp=File.GetLastWriteTimeUtc(output);
+        writer.WritePortableRelations(output,[PortableMediaRelations.Asset(PortableMediaRelations.NewIdentity()),
+            PortableMediaRelations.Relation(PortableMediaRelations.HashIdentity(Convert.ToHexString(rawHash))!,false)],CancellationToken.None);
+        if(File.GetLastWriteTimeUtc(output)==oldStamp)
+            throw new Exception("New XMP revision was invisible to the other catalog.");
+        secondScanner.Scan(secondRoot);
+        if(!new MediaDerivationRepository(secondDb).Related(outputId).Any(x=>x.ImageId==sourceId&&x.IsSource))
+            throw new Exception("Ordinary scan did not reconstruct the portable hash relationship.");
+        if(secondScanner.Scan(secondRoot).Updated!=0)
+            throw new Exception("Unchanged catalog did unnecessary import work.");
+        if(File.GetLastWriteTimeUtc(original)!=sourceStamp||
+            !ContentHashService.HashFile(original,CancellationToken.None).SequenceEqual(rawHash))
+            throw new Exception("Portable linking changed its source.");
     }
 
     private static void OriginalPreviewReleasesFile()
@@ -9720,8 +9758,8 @@ internal static class Program
         if (!writer.ReadSnapshot(jpeg).Combined.Contains("2025") ||
             !writer.ReadSnapshot(jpeg).Combined.Contains("La Palma"))
             throw new Exception("MPF tags did not survive native edit.");
-        if (File.GetLastWriteTimeUtc(jpeg) != modificationTime)
-            throw new Exception("MPF editing did not preserve timestamp.");
+        if (File.GetLastWriteTimeUtc(jpeg) == modificationTime)
+            throw new Exception("MPF editing did not advance timestamp.");
         if (Directory.GetFiles(sandbox.Images).Length != 1)
             throw new Exception("MPF editing leaked local candidate in image folder.");
 
@@ -9881,7 +9919,7 @@ internal static class Program
             throw new Exception("Disguised PNG metadata not verified.");
         writer.Write(path,Array.Empty<string>());
         if(writer.ReadSnapshot(path).Combined.Count!=0||
-            File.GetLastWriteTimeUtc(path)!=stamp||Directory.GetFiles(sandbox.Images).Length!=1)
+            File.GetLastWriteTimeUtc(path)==stamp||Directory.GetFiles(sandbox.Images).Length!=1)
             throw new Exception("PNG metadata deletion, timestamp or cleanup failed.");
     }
 
@@ -9927,7 +9965,7 @@ internal static class Program
                 throw new Exception("Optimized original Tag deletion failed.");
         }
         if (!before.SequenceEqual(JpegGpsPatchPrototype.CompressedImageHash(path)) ||
-            File.GetLastWriteTimeUtc(path) != stamp ||
+            File.GetLastWriteTimeUtc(path) == stamp ||
             RunExifTool("-s3", "-EXIF:Make", "-EXIF:Model",
                 "-EXIF:Artist", "-EXIF:DateTimeOriginal", path) != standard)
             throw new Exception("Fast original JPEG edits changed pixels, timestamp or camera EXIF.");
@@ -10289,7 +10327,7 @@ internal static class Program
                 !keywords.Iptc.SequenceEqual(originalKeywords.Iptc)||
                 ExifDateMetadata.ReadFields(path)!=originalDates)
                 throw new Exception("GPS modification changed native keywords or capture dates.");
-            if (File.GetLastWriteTimeUtc(path) != originalTime ||
+            if (File.GetLastWriteTimeUtc(path) == originalTime ||
                 !pixels.SequenceEqual(PixelHash(path)))
                 throw new Exception("GPS modification changed pixels or source timestamp.");
             if (Directory.EnumerateFiles(sandbox.Images).Any(file =>
@@ -10373,8 +10411,10 @@ internal static class Program
         var originalWriteTime = File.GetLastWriteTimeUtc(path);
         void AssertMetadataOnlyWrite()
         {
-            if (File.GetLastWriteTimeUtc(path) != originalWriteTime)
-                throw new Exception("Tag write changed source mtime and will retrigger thumbnail import.");
+            var currentWriteTime=File.GetLastWriteTimeUtc(path);
+            if (currentWriteTime == originalWriteTime)
+                throw new Exception("Tag write did not publish a new source revision.");
+            originalWriteTime=currentWriteTime;
             using var stateDb = db.OpenConnection();
             using var state = stateDb.CreateCommand();
             state.CommandText = """
@@ -11096,7 +11136,7 @@ internal static class Program
         var after = Read(path);
         if (after.Id != before.Id || after.Thumb != before.Thumb ||
             after.Date != "2024:05:25 10:20:30" || after.Size != new FileInfo(path).Length ||
-            File.GetLastWriteTimeUtc(path) != stamp || File.GetCreationTimeUtc(path) != created ||
+            File.GetLastWriteTimeUtc(path) == stamp || File.GetCreationTimeUtc(path) != created ||
             !pixels.SequenceEqual(PixelHash(path)) ||
             RunExifTool("-s3", "-EXIF:CreateDate", path).Trim() != "2020:03:04 05:06:07" ||
             RunExifTool("-s3", "-EXIF:ModifyDate", path).Trim() != "2021:03:04 05:06:07" ||

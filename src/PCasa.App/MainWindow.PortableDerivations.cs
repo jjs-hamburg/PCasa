@@ -129,7 +129,26 @@ public partial class MainWindow
                 .Distinct(StringComparer.Ordinal).ToArray();
             if(old.ToHashSet(StringComparer.Ordinal).SetEquals(values))
             {
-                PublishExistingPortableExif(outputId,output.LocalPath,exif);
+                // Explicitly recreating an existing pair republishes its revision
+                // for other catalogs which may have missed the original XMP write.
+                // No second metadata rewrite and no change to the RAW source.
+                var info=new FileInfo(output.LocalPath);
+                var size=info.Length;var ticks=info.LastWriteTimeUtc.Ticks;
+                var hash=ContentHashService.HashFile(output.LocalPath,token);
+                using var mutation=OriginalFileMutationReceipts.Begin(output.LocalPath);
+                SourceRevisionPolicy.MarkWritten(output.LocalPath,info.LastWriteTimeUtc);
+                var after=new FileInfo(output.LocalPath);
+                using var admission=_database.EnterCatalogWrite();
+                using var db=_database.OpenConnection();using var tx=db.BeginTransaction();
+                if(!MetadataCatalogRevision.TryAdvanceStamp(db,tx,outputId,output.LocalPath,size,ticks,after))
+                    return PortableLinkOutcome.Failed;
+                MetadataCatalogRevision.PublishExif(db,tx,outputId,after,exif,exif.DateTimeOriginal);
+                MetadataCatalogRevision.RecordVerifiedWrite(db,tx,outputId,after,
+                    new OriginalFileMutationReceipts.MetadataHashProof(output.LocalPath,hash,hash));
+                var folders=CatalogChanges.AffectedPhotoFolders(db,tx,[outputId]);
+                tx.Commit();admission.Dispose();
+                mutation.Confirm(after.Length,after.LastWriteTimeUtc.Ticks);
+                CatalogChanges.PublishPhotoFoldersChanged(folders);
                 return Confirmed()?PortableLinkOutcome.Existing:PortableLinkOutcome.Failed;
             }
             return WriteCatalogPortableRelations(outputId,output.LocalPath,values,reader,token)&&Confirmed()
