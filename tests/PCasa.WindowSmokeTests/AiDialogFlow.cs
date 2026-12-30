@@ -68,6 +68,15 @@ internal static class AiDialogFlow
             dialogType.GetMethod("ToggleEditor",instance)!.Invoke(dialog,null);
             var edit=(TextBox)Read("_text")!;
             if(edit.IsReadOnly||edit.Text!="test"||((TextBox)Read("_description")!).Text!="Tooltip")throw new Exception("Selected prompt not editable.");
+            var layout=(Grid)dialog.Content;
+            var footer=layout.Children.OfType<StackPanel>().Single(p=>Grid.GetRow(p)==1);
+            var promptActions=footer.Children.OfType<WrapPanel>().Single(p=>p.Name=="PromptSaveButtons");
+            if(promptActions.Children.Count!=3||promptActions.Visibility!=Visibility.Visible)
+                throw new Exception("Prompt actions not pinned outside the scrollable editor.");
+            var dropSection=groups.Children.OfType<WrapPanel>().Single();
+            if(!dropSection.AllowDrop||dropSection.Background is null)
+                throw new Exception("Prompt section does not accept drops outside tiles.");
+
             edit.Text="Changed for execution";
             if(prompt.Text!="test")throw new Exception("Draft changed library before saving.");
         }

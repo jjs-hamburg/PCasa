@@ -40,10 +40,7 @@ public static class ExternalResultMetadata
 
         var after = reader.Read(result, token,includeRegionHistory:regions.History is not null);
         if(preserveProtectedDates)
-        {
-            ExifDateMetadata.PreserveReadMetadata(before,after,result,reader,token);
-            after=reader.Read(result,token,includeRegionHistory:regions.History is not null);
-        }
+            after=ExifDateMetadata.PreserveReadMetadata(before,after,result,reader,token,regions.History is not null);
         if(!preserveResultRegions&&(XmpFaceRegions.Structure(after.Json) is not null ||
             regions.History is not null&&!XmpFaceRegions.Equivalent(regions.History,XmpFaceRegions.HistoryStructure(after.Json))))
             throw new InvalidDataException("Externe XMP-Gesichtsregionen konnten nicht sicher archiviert werden.");

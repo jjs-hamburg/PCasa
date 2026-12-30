@@ -25,6 +25,11 @@ internal static class AiIntegrationTests
         var defaults=AiPromptParameters.EmptyValues(template);
         if(defaults.Count!=2||defaults.Values.Any(v=>v.Length!=0))
             throw new Exception("Prompt parameters must start empty.");
+        if(AiPromptParameters.Expand(template,defaults)!="20% mehr ;  und .")
+            throw new Exception("Empty prompt parameter was not replaced with empty text.");
+        defaults["Hintergrund"]="   ";
+        if(AiPromptParameters.Expand("%Hintergrund%",defaults)!="")
+            throw new Exception("Whitespace-only prompt parameter was not omitted.");
         defaults["Hintergrund"]="%Nicht rekursiv%";
         defaults["Licht Stimmung"]="Morgen";
         if(AiPromptParameters.Expand(template,defaults)!="20% mehr %Nicht rekursiv%; Morgen und %Nicht rekursiv%.")
@@ -37,8 +42,14 @@ internal static class AiIntegrationTests
         var personal=standard.AddGroup("Meine Prompts");
         var custom=standard.AddPrompt(personal.Id,"Eigener Prompt","Mein Text");
         int importedCount=AiStandardPrompts.ImportInto(standard);
-        if(importedCount!=21||standard.Groups.Count!=8||AiStandardPrompts.ImportInto(standard)!=0)
+        if(importedCount!=35||standard.Groups.Count!=9||AiStandardPrompts.ImportInto(standard)!=0)
             throw new Exception("Standard prompt import is not idempotent.");
+        var fun=standard.Groups.Single(g=>g.Title=="Fun");
+        if(fun.Prompts.Count!=14||fun.Prompts.Any(p=>string.IsNullOrWhiteSpace(p.Description)))
+            throw new Exception("Incomplete Fun prompt collection.");
+        standard.RemoveGroup(fun.Id);
+        if(AiStandardPrompts.ImportInto(standard)!=14||AiStandardPrompts.ImportInto(standard)!=0)
+            throw new Exception("Upgrade from previous standard library did not append Fun exactly once.");
         var supplied=standard.Groups[1].Prompts[0];
         standard.ReplacePrompt(supplied with {Title="Meine Restaurierung",Text="Mein Ersatz"});
         standard.MovePrompt(supplied.Id,personal.Id,0);

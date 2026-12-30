@@ -82,8 +82,8 @@ public static class ExifDateMetadata
 
     // CopyAll has already read both files. Use those exact observations
     // instead of starting two more ExifTool reads for the same dates.
-    internal static void PreserveReadMetadata(ImageExifData source,ImageExifData observed,
-        string result,ImageExifReader reader,CancellationToken token)
+    internal static ImageExifData PreserveReadMetadata(ImageExifData source,ImageExifData observed,
+        string result,ImageExifReader reader,CancellationToken token,bool includeRegionHistory=false)
     {
         token.ThrowIfCancellationRequested();
         var sourceTags = ParseJson(source.Json);
@@ -96,7 +96,7 @@ public static class ExifDateMetadata
                 sourceTags[tag.WriteTag], resultTags[tag.WriteTag]))
             .ToDictionary(tag => tag.WriteTag,
                 tag => sourceTags[tag.WriteTag], StringComparer.Ordinal);
-        if (different.Count == 0) return;
+        if (different.Count == 0) return observed;
         if (RawImageSource.IsRawPath(result))
             throw new InvalidDataException(
                 "Externes RAW-Ergebnis hat das ursprüngliche Aufnahmedatum verändert.");
@@ -111,7 +111,8 @@ public static class ExifDateMetadata
 
         // Reject before publication if the native writer failed, ignored a
         // format-specific tag, or unintentionally changed another date field.
-        var verified = ParseJson(reader.Read(result, token).Json);
+        var verifiedExif=reader.Read(result,token,includeRegionHistory);
+        var verified = ParseJson(verifiedExif.Json);
         if (!SameTags(sourceTags, verified))
         {
             ReportDateDifferences("Image.Edit.ExifDateRepairRemaining",
@@ -119,6 +120,7 @@ public static class ExifDateMetadata
             throw new InvalidDataException(
                 "Exif-Aufnahmedaten des Originals konnten nicht vollständig wiederhergestellt werden.");
         }
+        return verifiedExif;
     }
 
     public static void VerifyUnchanged(string original, string result,

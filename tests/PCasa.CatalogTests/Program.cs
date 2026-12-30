@@ -287,6 +287,7 @@ internal static class Program
         }, failures);
         Run("JPEG gallery rotation preserves compressed picture and EXIF dates", GalleryRotationPreservesBytes, failures);
         Run("External metadata transfer preserves rendered EXIF/XMP orientation and dimensions", ExternalResultGeometryPreserved, failures);
+        Run("Edited candidate discards foreign EXIF and XMP in JPEG and transparent PNG", EditedCandidateMetadataReplaced, failures);
         Run("JPEG EXIF orientation 6/8 is honored by viewer without altering original", JpegExifOrientationViewer, failures);
         Run("Viewer uses decoded EXIF axes at original pixel size", ViewerDecodedGeometry, failures);
         Run("RAW preview applies container orientation exactly once", RawPreviewOrientation, failures);
@@ -10894,6 +10895,74 @@ internal static class Program
                     $"{decoded.Width}x{decoded.Height} != {expectedWidth}x{expectedHeight}.");
             if (!sha.SequenceEqual(SHA256.HashData(File.ReadAllBytes(original))))
                 throw new Exception("RAW preview orientation modified its source.");
+        }
+    }
+
+    private static void EditedCandidateMetadataReplaced()
+    {
+        using var sandbox=new Sandbox();
+        using var reader=new ImageExifReader();
+        foreach(bool sourceHasDates in new[]{false,true})
+        {
+            var original=Path.Combine(sandbox.Images,"source-"+sourceHasDates+".jpg");
+            WriteJpeg(original);
+            // Set an explicit source metadata contract, including absent
+            // fields. Source without a date must not inherit the editor date.
+            RunExifTool("-overwrite_original","-EXIF:all=","-XMP:all=","-IPTC:all=",
+                "-EXIF:Artist=Original photographer","-XMP-dc:Subject=Original tag",original);
+            if(sourceHasDates)
+                RunExifTool("-overwrite_original","-EXIF:DateTimeOriginal=2024:01:02 03:04:05",
+                    "-EXIF:CreateDate=2024:01:02 04:04:05","-EXIF:ModifyDate=2024:02:03 05:06:07",
+                    "-EXIF:OffsetTimeOriginal=+01:00","-EXIF:SubSecTimeOriginal=123",
+                    "-XMP-exif:DateTimeOriginal=2024:01:02 03:04:05+01:00",original);
+            var originalHash=SHA256.HashData(File.ReadAllBytes(original));
+            foreach(string extension in new[]{".jpg",".png"})
+            {
+                var result=Path.Combine(sandbox.Images,"dirty-"+sourceHasDates+extension);
+                if(extension==".jpg")WriteJpeg(result);
+                else
+                {
+                    var pixels=new byte[]{0,0,0,0,40,60,80,128,100,120,140,255,1,2,3,200};
+                    var bitmap=BitmapSource.Create(2,2,96,96,PixelFormats.Bgra32,null,pixels,8);
+                    var encoder=new PngBitmapEncoder();
+                    encoder.Frames.Add(BitmapFrame.Create(bitmap));
+                    using var stream=File.Create(result);encoder.Save(stream);
+                }
+                RunExifTool("-overwrite_original","-EXIF:DateTimeOriginal=2030:03:04 05:06:07",
+                    "-EXIF:CreateDate=2030:03:04 05:06:07","-EXIF:ModifyDate=2030:03:04 05:06:07",
+                    "-EXIF:OffsetTimeOriginal=-05:00","-EXIF:SubSecTimeOriginal=999",
+                    "-EXIF:Artist=Other artist","-EXIF:Make=Foreign camera",
+                    "-EXIF:Model=Foreign model","-EXIF:UserComment=Foreign comment",
+                    "-XMP-exif:DateTimeOriginal=2031:03:04 05:06:07",
+                    "-XMP-dc:Subject=Editor tag","-XMP-dc:Description=Editor description",result);
+                byte[] PixelBytes()
+                {
+                    using var stream=File.OpenRead(result);
+                    var frame=BitmapDecoder.Create(stream,BitmapCreateOptions.PreservePixelFormat,BitmapCacheOption.OnLoad).Frames[0];
+                    var bitmap=new FormatConvertedBitmap(frame,PixelFormats.Bgra32,null,0);
+                    var pixels=new byte[bitmap.PixelWidth*bitmap.PixelHeight*4];bitmap.CopyPixels(pixels,bitmap.PixelWidth*4,0);
+                    return pixels;
+                }
+                var before=PixelBytes();
+                if(extension==".png"&&!before.Where((_,index)=>index%4==3).Any(alpha=>alpha<255))
+                    throw new Exception("Transparent PNG fixture lacks alpha.");
+                var dirty=reader.Read(result);
+                if(dirty.DateTimeOriginal!="2030:03:04 05:06:07"||dirty.CameraMake!="Foreign camera")
+                    throw new Exception("Dirty external metadata fixture was not established.");
+                // Exercise both initial preparation and an unaccepted retry.
+                for(int attempt=0;attempt<2;attempt++)
+                {
+                    ExternalResultMetadata.CopyAll(original,result);
+                    ExifDateMetadata.VerifyUnchanged(original,result);
+                    var actual=reader.Read(result);
+                    if(actual.CameraMake is not null||actual.CameraModel is not null||
+                        RunExifTool("-s3","-EXIF:Artist",result).Trim()!="Original photographer"||
+                        RunExifTool("-s3","-EXIF:UserComment","-XMP-dc:Description",result).Trim().Length!=0)
+                        throw new Exception("Foreign metadata survived source transfer.");
+                    if(!before.SequenceEqual(PixelBytes())||!originalHash.SequenceEqual(SHA256.HashData(File.ReadAllBytes(original))))
+                        throw new Exception("Metadata replacement changed rendered pixels, alpha, or source bytes.");
+                }
+            }
         }
     }
 

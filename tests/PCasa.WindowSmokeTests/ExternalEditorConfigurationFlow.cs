@@ -38,6 +38,16 @@ internal static class ExternalEditorConfigurationFlow
                     list.SelectedIndex=index;
                     var field=(TextBox)typeof(ExternalEditorsWindow).GetField("_exe",flags)!.GetValue(dialog)!;
                     field.Text=path;
+                    var name=(TextBox)typeof(ExternalEditorsWindow).GetField("_name",flags)!.GetValue(dialog)!;
+                    var editedName=name.Text;
+                    name.Text=editedName+" test";
+                    var saved=(ExternalEditorSettings)typeof(ExternalEditorsWindow)
+                        .GetMethod("SaveConfiguration",flags)!.Invoke(dialog,null)!;
+                    if(list.SelectedIndex!=index||list.SelectedItem is not ExternalEditorProgram visible||
+                        visible.Name!=editedName+" test"||visible.ExecutablePath!=path)
+                        throw new Exception("Applying editor fields did not refresh the visible selected entry.");
+                    // Keep the existing downstream fixture's program names.
+                    name.Text=editedName;
                     return (ExternalEditorSettings)typeof(ExternalEditorsWindow)
                         .GetMethod("SaveConfiguration",flags)!.Invoke(dialog,null)!;
                 }

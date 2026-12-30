@@ -609,6 +609,9 @@ public sealed class ExternalEditorsWindow : Window
             throw new InvalidDataException(UiLanguage.T("Bitte einen Programmnamen eingeben."));
         var settings = new ExternalEditorSettings { Programs = _programs.ToList() };
         settings.Save();
+        // Replacing an immutable List<T> entry does not notify WPF.
+        // Republish the list immediately, retaining the current selection.
+        RefreshList(_editingIndex);
         return settings;
     }
 
@@ -622,10 +625,6 @@ public sealed class ExternalEditorsWindow : Window
         {
             var settings=SaveConfiguration();
             SavedSettings = settings;
-            // The list is bound to immutable program records. Replacing a
-            // List<T> element does not notify WPF: republish the list now,
-            // keeping the edited program selected.
-            RefreshList(_editingIndex);
             // Icon extraction occurs only at configuration or startup.
             // Existing packaged definitions may predate Shell icon support;
             // EnsureCaptured retries missing icons without re-extracting hits.
