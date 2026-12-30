@@ -36,8 +36,8 @@ internal static class AiIntegrationTests
         var standard=AiPromptLibrary.Empty();
         var personal=standard.AddGroup("Meine Prompts");
         var custom=standard.AddPrompt(personal.Id,"Eigener Prompt","Mein Text");
-        int count=AiStandardPrompts.ImportInto(standard);
-        if(count!=21||standard.Groups.Count!=8||AiStandardPrompts.ImportInto(standard)!=0)
+        int importedCount=AiStandardPrompts.ImportInto(standard);
+        if(importedCount!=21||standard.Groups.Count!=8||AiStandardPrompts.ImportInto(standard)!=0)
             throw new Exception("Standard prompt import is not idempotent.");
         var supplied=standard.Groups[1].Prompts[0];
         standard.ReplacePrompt(supplied with {Title="Meine Restaurierung",Text="Mein Ersatz"});
