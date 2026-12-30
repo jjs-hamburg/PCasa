@@ -152,7 +152,7 @@ public partial class MainWindow
         DateTime ResultWriteUtc, PhotoEditStep[] InternalSteps,
         string? StagedPath = null, string? Target = null, string? CandidateHash = null,
         string? ChosenTarget = null, string? ExistingTargetHash = null,
-        bool IndependentWorkspace = false, string? AiModel = null, string? AiPrompt = null);
+        bool IndependentWorkspace = false, string? AiModel = null, string? AiPrompt = null,string? AiPromptTitle=null);
 
     private SchedulerTaskPackage BuildExternalCommitPackage(string key, string payload)
     {

@@ -767,6 +767,22 @@ public sealed class DurablePackageJournal
         return cmd.ExecuteScalar() as string;
     }
 
+    public string? CompletedAiOutput(string target)
+    {
+        using var db=_database.OpenConnection();using var cmd=db.CreateCommand();
+        cmd.CommandText="""
+            SELECT payload_json FROM scheduler_packages
+            WHERE state='completed' AND package_key LIKE 'external:commit:%'
+            AND json_valid(payload_json)
+            AND json_extract(payload_json,'$.AiModel') IS NOT NULL
+            AND json_extract(payload_json,'$.Target')=$target COLLATE NOCASE
+            AND json_extract(payload_json,'$.Decision')=1
+            ORDER BY sequence DESC LIMIT 1
+            """;
+        cmd.Parameters.AddWithValue("$target",target);
+        return cmd.ExecuteScalar() as string;
+    }
+
     // The durable journal is the only owner of recipe payload writes.
     // Preparation and candidate hashes must commit before native mutation.
     public void UpdateActivePayload(string key,string payload)

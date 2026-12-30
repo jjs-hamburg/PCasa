@@ -139,27 +139,13 @@ public partial class MainWindow
                     selected.Generated?0:info.Length,selected.Generated?DateTime.UtcNow:info.LastWriteTimeUtc,
                     DateTime.UtcNow,[]){GeneratedImage=selected.Generated};
                 token.ThrowIfCancellationRequested();
-                AiUsageLedger.Reserve(new(workId,DateTimeOffset.Now,request.Provider,request.Model,request.Prompt,
-                    selected.PromptTitle,selected.Generated,AiPricing.ReservationEstimate(request),"submitted",AutomaticEstimate:true),provider.MonthlyLimitUsd,selected.UncertaintyAccepted);
-                try
+                var updates=new InlineAiProgress(phase=>Phase(phase switch
                 {
-                    var updates=new InlineAiProgress(phase=>Phase(phase switch
-                    {
-                        AiPhase.Sending=>"Bild/Prompt wird übertragen …",
-                        AiPhase.Processing=>"KI verarbeitet die Anfrage …",
-                        _=>"Ergebnis wird empfangen …"
-                    }));
-                    result=await client.ExecuteAsync(request,apiKey,updates,token).ConfigureAwait(false);
-                }
-                catch(Exception failure)
-                {
-                    var rejected=failure is HttpRequestException {StatusCode:System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden or System.Net.HttpStatusCode.NotFound};
-                    try{AiUsageLedger.Finish(workId,rejected?"rejected":"unknown",null);}catch(Exception ex){PCasaDiagnostics.Write("AI.Usage",ex);}
-                    throw;
-                }
-                // A failed accounting write must not discard a paid image.
-                // The original reservation remains available for reconciliation.
-                try{AiUsageLedger.Finish(workId,"received",result.Usage);}catch(Exception ex){PCasaDiagnostics.Write("AI.Usage",ex);}
+                    AiPhase.Sending=>"Bild/Prompt wird übertragen …",
+                    AiPhase.Processing=>"KI verarbeitet die Anfrage …",
+                    _=>"Ergebnis wird empfangen …"
+                }));
+                result=await client.ExecuteAsync(request,apiKey,updates,token).ConfigureAwait(false);
                 Phase("Ergebnis wird angezeigt …");
             },cancellationToken:cancel.Token,workKind:SchedulerWorkKind.ExternalStaging,
                 sessionWrite:true,sessionTitle:"KI – "+request.Model,sessionPath:original,sessionTotal:0);
@@ -287,14 +273,14 @@ public partial class MainWindow
     {
         var current=original;
         var journal=DurablePackageJournal.OpenExisting(_database);
-        foreach(var entry in AiUsageLedger.Entries().Reverse())
+        var visited=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        while(visited.Add(current)&&journal.CompletedAiOutput(current) is string receipt)
         {
-            var receipt=journal.CompletedPayload("external:commit:"+entry.Id.ToString("N"));
-            if(receipt is null)continue;
             var recipe=JsonSerializer.Deserialize<ExternalCommitRecipe>(receipt);
-            if(recipe?.AiModel is null||recipe.Target is not string target||!string.Equals(target,current,StringComparison.OrdinalIgnoreCase)||recipe.Decision!=ExternalEditDecision.SaveCopy)continue;
-            if(!AiFileName.HasSuggestedSuffix(target,entry.Model,entry.PromptTitle))return current;
-            if(recipe.Snapshot.GeneratedImage)return entry.Accepted.LocalDateTime.ToString("yyyyMMdd",System.Globalization.CultureInfo.InvariantCulture)+Path.GetExtension(original);
+            if(recipe?.AiModel is null||recipe.Target is not string target||recipe.Decision!=ExternalEditDecision.SaveCopy)break;
+            var title=recipe.AiPromptTitle??LegacyAiNames.ReadTitle(recipe.Snapshot.Id);
+            if(!AiFileName.HasSuggestedSuffix(target,recipe.AiModel,title))break;
+            if(recipe.Snapshot.GeneratedImage)return recipe.Snapshot.StartedUtc.ToLocalTime().ToString("yyyyMMdd",System.Globalization.CultureInfo.InvariantCulture)+Path.GetExtension(original);
             current=recipe.Snapshot.OriginalPath;
         }
         return current;

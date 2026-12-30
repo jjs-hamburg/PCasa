@@ -11,7 +11,7 @@ using PCasa.App.Services.Ai;
 
 namespace PCasa.App;
 
-internal sealed record AiSelection(AiImageRequest Request, string? PromptTitle, bool Generated, Guid? PromptId, Guid? GroupId, bool UncertaintyAccepted,
+internal sealed record AiSelection(AiImageRequest Request, string? PromptTitle, bool Generated, Guid? PromptId, Guid? GroupId,
     string? PromptTemplate=null, Dictionary<string,string>? ParameterValues=null);
 
 internal sealed class AiPromptWindow : Window
@@ -72,6 +72,31 @@ internal sealed class AiPromptWindow : Window
         foreach(var provider in available)
             Radio(providers,"provider",provider==AiProvider.OpenAI?"ChatGPT":"Gemini",provider==_provider,
                 ()=>{if(_model is not null)_settings.Providers[_provider]=_settings.For(_provider) with {LastModel=_model};_provider=provider;_=LoadModelsAsync();});
+        // A provider-owned billing page, not another local estimate.
+        var balance=new Button{Name="AiBalanceButton",Width=25,Height=25,Padding=new Thickness(0),
+            Margin=new Thickness(3,0,0,0),Content=UiLanguage.Current.Code=="en"?"$":"€",
+            Foreground=System.Windows.Media.Brushes.White,FontWeight=FontWeights.SemiBold,
+            ToolTip=UiLanguage.Current.Code=="en"?"View API credit balance":"API-Guthaben anzeigen"};
+        var template=new ControlTemplate(typeof(Button));
+        var ring=new FrameworkElementFactory(typeof(Border));
+        ring.SetValue(Border.CornerRadiusProperty,new CornerRadius(14));
+        ring.SetValue(Border.BorderThicknessProperty,new Thickness(1));
+        ring.SetValue(Border.BorderBrushProperty,new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(72,159,83)));
+        ring.SetValue(Border.BackgroundProperty,new System.Windows.Media.LinearGradientBrush(
+            System.Windows.Media.Color.FromRgb(57,146,69),System.Windows.Media.Color.FromRgb(23,91,36),90));
+        var glyph=new FrameworkElementFactory(typeof(ContentPresenter));
+        glyph.SetValue(HorizontalAlignmentProperty,HorizontalAlignment.Center);
+        glyph.SetValue(VerticalAlignmentProperty,VerticalAlignment.Center);
+        ring.AppendChild(glyph);template.VisualTree=ring;balance.Template=template;
+        balance.Click+=(_,_)=>{
+            try
+            {
+                var url=_provider==AiProvider.OpenAI?"https://platform.openai.com/settings/organization/billing/overview":"https://aistudio.google.com/billing";
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url){UseShellExecute=true});
+            }
+            catch(Exception ex){PcasaDialog.Show(this,ex.Message,Title,MessageBoxButton.OK,MessageBoxImage.Error);}
+        };
+        providers.Children.Add(balance);
         root.Children.Add(_models); root.Children.Add(_parameters);
         root.Children.Add(new Separator());
         root.Children.Add(_groups);
@@ -401,14 +426,8 @@ internal sealed class AiPromptWindow : Window
         if(values.Count>0&&!AskParameters(template,values))return;
         var expanded=AiPromptParameters.Expand(template,values);
         var request=new AiImageRequest(_provider,_model,expanded,null,_aspect,_resolution,_quality);
-        var limit=_settings.For(_provider).MonthlyLimitUsd;
-        var estimate=AiPricing.ReservationEstimate(request);
-        var blocked=AiUsageLedger.CheckBudget(_provider,limit,estimate,out bool uncertain);
-        if(blocked is not null){_status.Text=blocked;return;}
-        var accepted=limit is not null&&uncertain;
-        if(accepted&&!Confirm("Die Gesamtkosten sind nicht vollständig bekannt (Auto, Eingabe oder frühere Aufträge). Das PCasa-Limit ist eine Schätzung, kein hartes Anbieterlimit. Trotzdem ausführen?"))return;
         if(values.Count>0)_parameterValues[historyKey]=values;
-        Selection=new(request,_selected?.Title,_generated,_selected?.Id,_selectedGroup,accepted,template,values);
+        Selection=new(request,_selected?.Title,_generated,_selected?.Id,_selectedGroup,template,values);
         DialogResult=true;
     }
     private bool AskParameters(string template,Dictionary<string,string> values)

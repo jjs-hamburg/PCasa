@@ -934,7 +934,7 @@ public partial class MainWindow
                             if(internalSteps.Any(step=>step.Kind!="external"))
                                 staged=JpegCropWriter.MaterializeWorkingImage(review.Combined?review.Snapshot.OriginalPath:source,review.Snapshot.DirectoryPath,"save-"+Guid.NewGuid().ToString("N"),internalSteps,CancellationToken.None);
                             var info=new FileInfo(staged);
-                            return new ExternalCommitRecipe(review.ImageId,review.Snapshot,decision,staged,info.Length,info.LastWriteTimeUtc,[],StagedPath:staged,ChosenTarget:target,AiModel:ai.Selection.Request.Model,AiPrompt:ai.Selection.Request.Prompt);
+                            return new ExternalCommitRecipe(review.ImageId,review.Snapshot,decision,staged,info.Length,info.LastWriteTimeUtc,[],StagedPath:staged,ChosenTarget:target,AiModel:ai.Selection.Request.Model,AiPrompt:ai.Selection.Request.Prompt,AiPromptTitle:ai.Selection.PromptTitle);
                         });
                     }
                     else if (review.Combined)
