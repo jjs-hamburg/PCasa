@@ -102,22 +102,6 @@ public sealed class ImageCatalogRepository
         command.ExecuteNonQuery();
     }
 
-    // Auto inventory must never create a second catalog identity between the
-    // file publication and the durable relocation commit. The path lock is
-    // held by the caller so an intent cannot be created after this test.
-    internal bool IsPendingRelocationEndpoint(string path)
-    {
-        using var connection = _database.OpenConnection();
-        using var command = connection.CreateCommand();
-        command.CommandText = """
-            SELECT 1 FROM file_transfer_intents
-             WHERE source_path=$path COLLATE NOCASE OR destination_path=$path COLLATE NOCASE
-             LIMIT 1;
-            """;
-        command.Parameters.AddWithValue("$path",path);
-        return command.ExecuteScalar() is not null;
-    }
-
     public IReadOnlyList<string> PendingRelocationIds()
     {
         using var connection = _database.OpenConnection();
@@ -686,6 +670,22 @@ public sealed class CatalogScanSession : IDisposable
     // the path/folder identity and leave thumbnail_entries/image_exif/
     // image_tags attached to the stable image ID. Runs inside ONE SQLite
     // transaction, including a replaced target's stale catalog row.
+    // Auto inventory must never create a second catalog identity between the
+    // file publication and the durable relocation commit. The path lock is
+    // held by the caller so an intent cannot be created after this test.
+    internal bool IsPendingRelocationEndpoint(string path)
+    {
+        using var command = _connection.CreateCommand();
+        command.Transaction = _transaction;
+        command.CommandText = """
+            SELECT 1 FROM file_transfer_intents
+             WHERE source_path=$path COLLATE NOCASE OR destination_path=$path COLLATE NOCASE
+             LIMIT 1;
+            """;
+        command.Parameters.AddWithValue("$path",path);
+        return command.ExecuteScalar() is not null;
+    }
+
     public bool RelocateImage(long imageId, string sourcePath,
         string destinationPath, MonitoredFolder targetRoot,
         string? relocationIntentId = null,long? replaceCatalogImageId = null)
