@@ -3,7 +3,7 @@ using System.Text.Json;
 namespace PCasa.App.Services.Ai;
 
 // Legacy PreferredProvider JSON fields are intentionally ignored by deserialization.
-public sealed record AiPrompt(Guid Id, string Title, string Text, bool Favorite = false);
+public sealed record AiPrompt(Guid Id, string Title, string Text, bool Favorite = false, string? Description = null);
 public sealed record AiPromptGroup(Guid Id, string Title, List<AiPromptGroup> Groups, List<AiPrompt> Prompts);
 public sealed record AiPromptLibrary(List<AiPromptGroup> Groups)
 {
@@ -52,11 +52,11 @@ public sealed record AiPromptLibrary(List<AiPromptGroup> Groups)
         return group;
     }
 
-    public AiPrompt AddPrompt(Guid group, string title, string text)
+    public AiPrompt AddPrompt(Guid group, string title, string text, string? description=null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(title);
         ArgumentException.ThrowIfNullOrWhiteSpace(text);
-        var prompt = new AiPrompt(Guid.NewGuid(), title.Trim(), text);
+        var prompt = new AiPrompt(Guid.NewGuid(), title.Trim(), text, Description:description);
         FindGroup(group).Prompts.Add(prompt);
         return prompt;
     }

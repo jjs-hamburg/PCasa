@@ -18,7 +18,7 @@ internal static class AiDialogFlow
         var dialogType=assembly.GetType("PCasa.App.AiPromptWindow")!;
         var library=AiPromptLibrary.Empty();
         var group=library.AddGroup("Regression");
-        var prompt=library.AddPrompt(group.Id,"Legacy Gemini prompt","test");
+        var prompt=library.AddPrompt(group.Id,"Legacy Gemini prompt","test","Tooltip");
         // Verify old libraries migrate without any executable model preference.
         var legacy=JsonSerializer.Serialize(library).Replace("\"Favorite\":false","\"PreferredProvider\":1,\"Favorite\":false");
         library=AiPromptLibrary.Parse(legacy);
@@ -59,11 +59,17 @@ internal static class AiDialogFlow
                 throw new Exception("Obsolete local monthly limit is still configured.");
             var groups=(StackPanel)Read("_groups")!;
             var tile=groups.Children.OfType<WrapPanel>().SelectMany(row=>row.Children.OfType<PcasaCapsuleButton>()).Single();
+            if(!Equals(tile.ToolTip,"Tooltip"))throw new Exception("Prompt description missing from tile.");
             tile.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             if(!Equals(Read("_provider"),AiProvider.OpenAI)||!Equals(Read("_model"),"gpt-image-2.6-flare")||
                 !Equals(Read("_resolution"),"1536x1024")||!Equals(Read("_quality"),"high")||
                 Read("_selected") is not AiPrompt selected||selected.Id!=prompt.Id)
                 throw new Exception("Prompt selection changed AI provider, model or output parameters.");
+            dialogType.GetMethod("ToggleEditor",instance)!.Invoke(dialog,null);
+            var edit=(TextBox)Read("_text")!;
+            if(edit.IsReadOnly||edit.Text!="test"||((TextBox)Read("_description")!).Text!="Tooltip")throw new Exception("Selected prompt not editable.");
+            edit.Text="Changed for execution";
+            if(prompt.Text!="test")throw new Exception("Draft changed library before saving.");
         }
         finally
         {
@@ -103,6 +109,7 @@ internal static class AiDialogFlow
                     var key=(PasswordBox)Find(provider+"KeyInput");
                     if(key.Visibility!=Visibility.Collapsed||key.Password.Length!=0)
                         throw new Exception("Unentered API key field must not expose a credential or mask as a password.");
+                    if(Find(provider+"BalanceButton").Visibility!=(configured?Visibility.Visible:Visibility.Collapsed))throw new Exception("Provider billing button visibility incorrect.");
                     if(configured)
                     {
                         if(Find(provider+"StoredKey") is not TextBox mask||!mask.IsReadOnly||mask.Text.Length==0||mask.Text.Any(c=>c!='•')||

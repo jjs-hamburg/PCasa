@@ -3,6 +3,7 @@ using System.Net.Http;
 using System.Windows;
 using System.Windows.Controls;
 using PCasa.App.Services;
+using PCasa.App.Controls;
 using PCasa.App.Services.Ai;
 
 namespace PCasa.App;
@@ -57,7 +58,12 @@ internal sealed class AiOptionsWindow : Window
             var panel = new StackPanel { Margin = new Thickness(0,2,0,3) };
             var heading=new DockPanel{Margin=new Thickness(0,0,0,4)};
             DockPanel.SetDock(active,Dock.Right);heading.Children.Add(active);
-            heading.Children.Add(new TextBlock{Text=name,FontSize=14,FontWeight=FontWeights.SemiBold,VerticalAlignment=VerticalAlignment.Center});
+            var providerHeader=new StackPanel{Orientation=Orientation.Horizontal};
+            providerHeader.Children.Add(new TextBlock{Text=name,FontSize=14,FontWeight=FontWeights.SemiBold,VerticalAlignment=VerticalAlignment.Center});
+            var balance=AiBalanceButton.Create(this,provider);
+            balance.Visibility=configured?Visibility.Visible:Visibility.Collapsed;
+            key.PasswordChanged+=(_,_)=>balance.Visibility=configured||!string.IsNullOrWhiteSpace(key.Password)?Visibility.Visible:Visibility.Collapsed;
+            providerHeader.Children.Add(balance);heading.Children.Add(providerHeader);
             panel.Children.Add(heading);
             var keyRow=new DockPanel{Margin=new Thickness(0,0,0,3)};
             var enter=new Button{Content=UiLanguage.T(configured?"Schlüssel ersetzen":"Vorhandenen Schlüssel eingeben"),

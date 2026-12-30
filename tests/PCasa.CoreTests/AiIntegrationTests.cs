@@ -37,7 +37,7 @@ internal static class AiIntegrationTests
         var library = AiPromptLibrary.Empty();
         var theme = library.AddGroup("Optimierung");
         var child = library.AddGroup("Farbe", theme.Id);
-        var prompt = library.AddPrompt(theme.Id, "Titel", "Text");
+        var prompt = library.AddPrompt(theme.Id, "Titel", "Text", "Nur Beschreibung");
         library.MovePrompt(prompt.Id, child.Id, 0);
         library.ReplacePrompt(prompt with { Favorite = true });
         try { library.MoveGroup(theme.Id, child.Id, 0); throw new Exception("Cycle accepted."); }
@@ -52,10 +52,10 @@ internal static class AiIntegrationTests
             System.Text.Json.JsonSerializer.Serialize(oldLibrary).Contains("PreferredProvider"))
             throw new Exception("Legacy prompt provider hint was not discarded safely.");
         var restored = AiPromptLibrary.Load(path);
-        if (!restored.FindPrompt(prompt.Id).Favorite || restored.FindGroup(child.Id).Prompts.Count != 1)
+        if (!restored.FindPrompt(prompt.Id).Favorite || restored.FindGroup(child.Id).Prompts.Count != 1 || restored.FindPrompt(prompt.Id).Description!="Nur Beschreibung")
             throw new Exception("Prompt persistence or move failed.");
         restored.Import(library);
-        if (restored.Groups.Count != 2 || restored.AllGroups().SelectMany(g => g.Prompts).Count() != 2)
+        if (restored.Groups.Count != 2 || restored.AllGroups().SelectMany(g => g.Prompts).Count() != 2 || restored.AllGroups().SelectMany(g=>g.Prompts).Any(p=>p.Description!="Nur Beschreibung"))
             throw new Exception("Prompt import replaced existing data.");
         restored.Validate();
         restored.MoveGroupBefore(restored.Groups[1].Id,restored.Groups[0].Id);

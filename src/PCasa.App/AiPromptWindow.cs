@@ -12,7 +12,7 @@ using PCasa.App.Services.Ai;
 namespace PCasa.App;
 
 internal sealed record AiSelection(AiImageRequest Request, string? PromptTitle, bool Generated, Guid? PromptId, Guid? GroupId,
-    string? PromptTemplate=null, Dictionary<string,string>? ParameterValues=null);
+    string? PromptTemplate=null, Dictionary<string,string>? ParameterValues=null, string? PromptDescription=null);
 
 internal sealed class AiPromptWindow : Window
 {
@@ -21,11 +21,11 @@ internal sealed class AiPromptWindow : Window
     private readonly AiImageClient _client;
     private readonly StackPanel _models = new(), _groups = new(), _editor = new();
     private readonly StackPanel _parameters = new();
+    private readonly TextBox _promptTitle=new(), _description=new(){TextWrapping=TextWrapping.Wrap,AcceptsReturn=true,MaxHeight=80,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};
     private readonly TextBox _text = new() { AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 95 };
     private readonly TextBlock _status = new() { TextWrapping = TextWrapping.Wrap };
     private readonly Button _execute = new() { Content = "Ausführen", IsDefault = true };
     private readonly HashSet<Guid> _expanded;
-    private readonly Dictionary<string,Dictionary<string,string>> _parameterValues;
     private AiProvider _provider;
     private string? _model, _aspect, _resolution, _quality;
     private AiPrompt? _selected;
@@ -33,7 +33,6 @@ internal sealed class AiPromptWindow : Window
     private bool _generated, _draftOpen;
     private int _modelRevision;
     private bool _showPromptPreview;
-    private double _compactHeight;
     public AiSelection? Selection { get; private set; }
 
     public AiPromptWindow(AiSettings settings, AiPromptLibrary library, AiImageClient client)
@@ -41,7 +40,6 @@ internal sealed class AiPromptWindow : Window
         _settings = settings; _library = library; _client = client;
         _showPromptPreview=settings.ShowPromptPreview;
         _expanded = new(settings.ExpandedGroups ?? []);
-        _parameterValues = new(settings.PromptParameters ?? [],StringComparer.Ordinal);
         Title = "PCasa – KI-Bildbearbeitung";
         Width = settings.Width is double width && double.IsFinite(width) && width>=440
             ? Math.Min(width,Math.Max(440,SystemParameters.WorkArea.Width-30)) : 620;
@@ -57,11 +55,14 @@ internal sealed class AiPromptWindow : Window
         SetResourceReference(BackgroundProperty,"PcasaPanelBrush");
         SetResourceReference(ForegroundProperty,"PcasaTextBrush");
         var root = new StackPanel { Margin = new Thickness(12,8,12,8) };
-        var layout=new DockPanel { Margin=new Thickness(0,0,0,4) };
+        var layout=new Grid { Margin=new Thickness(0,0,5,8),ClipToBounds=true };
+        layout.RowDefinitions.Add(new RowDefinition{Height=new GridLength(1,GridUnitType.Star)});
+        layout.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});
         Content=layout;
         var bottom=new StackPanel{Margin=new Thickness(12,0,12,4)};
-        DockPanel.SetDock(bottom,Dock.Bottom);layout.Children.Add(bottom);
-        layout.Children.Add(new ScrollViewer { Content = root, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
+        Grid.SetRow(bottom,1);layout.Children.Add(bottom);
+        var scroll=new ScrollViewer { Content = root, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,ClipToBounds=true };
+        layout.Children.Add(scroll);
         var task = Row(root,"Aufgabe");
         Radio(task,"task","Bild bearbeiten",true,()=>{_generated=false;RefreshParameters();});
         Radio(task,"task","Bild generieren",false,()=>{_generated=true;RefreshParameters();});
@@ -70,33 +71,12 @@ internal sealed class AiPromptWindow : Window
             settings.For(p).ProtectedKey.Length>0).ToArray();
         _provider = available.Contains(settings.LastProvider)?settings.LastProvider:available.First();
         foreach(var provider in available)
-            Radio(providers,"provider",provider==AiProvider.OpenAI?"ChatGPT":"Gemini",provider==_provider,
+        {
+            var pair=new StackPanel{Orientation=Orientation.Horizontal,VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(0,0,6,0)};
+            Radio(pair,"provider",provider==AiProvider.OpenAI?"ChatGPT":"Gemini",provider==_provider,
                 ()=>{if(_model is not null)_settings.Providers[_provider]=_settings.For(_provider) with {LastModel=_model};_provider=provider;_=LoadModelsAsync();});
-        // A provider-owned billing page, not another local estimate.
-        var balance=new Button{Name="AiBalanceButton",Width=25,Height=25,Padding=new Thickness(0),
-            Margin=new Thickness(3,0,0,0),Content=UiLanguage.Current.Code=="en"?"$":"€",
-            Foreground=System.Windows.Media.Brushes.White,FontWeight=FontWeights.SemiBold,
-            ToolTip=UiLanguage.Current.Code=="en"?"View API credit balance":"API-Guthaben anzeigen"};
-        var template=new ControlTemplate(typeof(Button));
-        var ring=new FrameworkElementFactory(typeof(Border));
-        ring.SetValue(Border.CornerRadiusProperty,new CornerRadius(14));
-        ring.SetValue(Border.BorderThicknessProperty,new Thickness(1));
-        ring.SetValue(Border.BorderBrushProperty,new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(72,159,83)));
-        ring.SetValue(Border.BackgroundProperty,new System.Windows.Media.LinearGradientBrush(
-            System.Windows.Media.Color.FromRgb(57,146,69),System.Windows.Media.Color.FromRgb(23,91,36),90));
-        var glyph=new FrameworkElementFactory(typeof(ContentPresenter));
-        glyph.SetValue(HorizontalAlignmentProperty,HorizontalAlignment.Center);
-        glyph.SetValue(VerticalAlignmentProperty,VerticalAlignment.Center);
-        ring.AppendChild(glyph);template.VisualTree=ring;balance.Template=template;
-        balance.Click+=(_,_)=>{
-            try
-            {
-                var url=_provider==AiProvider.OpenAI?"https://platform.openai.com/settings/organization/billing/overview":"https://aistudio.google.com/billing";
-                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url){UseShellExecute=true});
-            }
-            catch(Exception ex){PcasaDialog.Show(this,ex.Message,Title,MessageBoxButton.OK,MessageBoxImage.Error);}
-        };
-        providers.Children.Add(balance);
+            pair.Children.Add(AiBalanceButton.Create(this,provider));providers.Children.Add(pair);
+        }
         root.Children.Add(_models); root.Children.Add(_parameters);
         root.Children.Add(new Separator());
         root.Children.Add(_groups);
@@ -107,7 +87,7 @@ internal sealed class AiPromptWindow : Window
         tools.Children.Add(Button("Exportieren",()=>Export(_library)));
         root.Children.Add(tools);
         _editor.Visibility=Visibility.Collapsed;
-        _editor.Children.Add(_text);
+        AddPromptFields(_editor,_promptTitle,_description,_text);
         var editorButtons=new WrapPanel();
         editorButtons.Children.Add(Button("Speichern",()=>SaveDraft(false)));
         editorButtons.Children.Add(Button("Als Kopie speichern",()=>SaveDraft(true)));
@@ -122,14 +102,10 @@ internal sealed class AiPromptWindow : Window
         _text.TextChanged+=(_,_)=>UpdateExecute();
         Loaded+=async (_,_)=>{
             await LoadModelsAsync();
-            _compactHeight=ActualHeight;
             if(settings.Height is double h && double.IsFinite(h) && h>=MinHeight)
             {SizeToContent=SizeToContent.Manual;Height=Math.Min(h,MaxHeight);}
         };
-        SizeChanged+=(_,_)=>{
-            if(_compactHeight>0 && SizeToContent==SizeToContent.Manual)
-                _text.Height=Math.Max(95,95+ActualHeight-_compactHeight);
-        };
+        scroll.SizeChanged+=(_,_)=>{if(SizeToContent==SizeToContent.Manual)_text.Height=Math.Clamp(scroll.ViewportHeight-125,95,Math.Max(95,scroll.ViewportHeight));};
         Closed+=(_,_)=>{_modelRevision++;SaveSettings();};
         RefreshGroups();UpdateExecute();
     }
@@ -215,11 +191,16 @@ internal sealed class AiPromptWindow : Window
     }
     private string CurrentText=>_draftOpen?_text.Text:_selected?.Text??"";
     private void UpdateExecute()=>_execute.IsEnabled=_model is not null&&!string.IsNullOrWhiteSpace(CurrentText);
+    private static void AddPromptFields(Panel panel,TextBox title,TextBox description,TextBox text)
+    {
+        foreach(var field in new[]{(Label:"Name",Box:title),(Label:"Beschreibung (optional)",Box:description),(Label:"Prompt",Box:text)})
+        {panel.Children.Add(new TextBlock{Text=UiLanguage.T(field.Label),Margin=new Thickness(0,3,0,1)});panel.Children.Add(field.Box);}
+    }
     private void ToggleEditor()
     {
         if(_editor.Visibility==Visibility.Visible){_editor.Visibility=Visibility.Collapsed;return;}
-        if(!_draftOpen)_text.Text=_selected?.Text??"";
-        _draftOpen=true;_editor.Visibility=Visibility.Visible;UpdateExecute();
+        if(!_draftOpen){_promptTitle.Text=_selected?.Title??"";_description.Text=_selected?.Description??"";_text.Text=_selected?.Text??"";}
+        _draftOpen=true;_editor.Visibility=Visibility.Visible;_text.IsReadOnly=false;_text.Focus();UpdateExecute();
     }
 
     private void RefreshGroups()
@@ -248,7 +229,7 @@ internal sealed class AiPromptWindow : Window
         var row=new WrapPanel{Margin=new Thickness(depth*10+12,0,0,2)};
         foreach(var prompt in group.Prompts)
         {
-            var tile=new PcasaCapsuleButton{Content=(prompt.Favorite?"★ ":"")+prompt.Title,IsSelected=_selected?.Id==prompt.Id};
+            var tile=new PcasaCapsuleButton{Content=(prompt.Favorite?"★ ":"")+prompt.Title,IsSelected=_selected?.Id==prompt.Id,ToolTip=string.IsNullOrWhiteSpace(prompt.Description)?null:prompt.Description};
             tile.SetResourceReference(StyleProperty,"PcasaCapsuleButtonStyle");
             tile.Click+=(_,_)=>
             {
@@ -258,7 +239,7 @@ internal sealed class AiPromptWindow : Window
             };
             tile.ContextMenu=Menu(
                 ("Bearbeiten",()=>{_selected=prompt;_selectedGroup=group.Id;_draftOpen=false;_editor.Visibility=Visibility.Collapsed;ToggleEditor();RefreshGroups();}),
-                ("Duplizieren",()=>Mutate(()=>_library.AddPrompt(group.Id,prompt.Title+" – Kopie",prompt.Text))),
+                ("Duplizieren",()=>Mutate(()=>_library.AddPrompt(group.Id,prompt.Title+" – Kopie",prompt.Text,prompt.Description))),
                 ("Favorit",()=>Mutate(()=>_library.ReplacePrompt(prompt with { Favorite=!prompt.Favorite }))),
                 ("Löschen",()=>{if(Confirm("Prompt löschen?"))Mutate(()=>_library.RemovePrompt(prompt.Id));}));
             Drag(tile,prompt.Id,false);tile.AllowDrop=true;
@@ -304,6 +285,8 @@ internal sealed class AiPromptWindow : Window
             action();_library.Save(AiSettings.LibraryPath);
             if(_selected is not null&&!_library.AllGroups().SelectMany(g=>g.Prompts).Any(p=>p.Id==_selected.Id))
             {_selected=null;_selectedGroup=null;_draftOpen=false;_editor.Visibility=Visibility.Collapsed;}
+            else if(_selected is not null)
+            {var group=_library.AllGroups().Single(g=>g.Prompts.Any(p=>p.Id==_selected.Id));_selectedGroup=group.Id;_selected=group.Prompts.Single(p=>p.Id==_selected.Id);}
             RefreshGroups();
         }
         catch(Exception ex){_status.Text=ex.Message;}
@@ -317,7 +300,7 @@ internal sealed class AiPromptWindow : Window
     {
         try
         {
-            var stored=StoreDraft(this,_library,_selected,_selectedGroup,_text.Text,copy);
+            var stored=StoreDraft(this,_library,_selected,_selectedGroup,_promptTitle.Text,_description.Text,_text.Text,copy);
             if(stored is not { } target)return;
             _selected=target.Prompt;_selectedGroup=target.Group;_expanded.Add(target.Group);
             _draftOpen=false;_editor.Visibility=Visibility.Collapsed;RefreshGroups();
@@ -325,20 +308,20 @@ internal sealed class AiPromptWindow : Window
         catch(Exception ex){_status.Text=ex.Message;}
     }
 
-    private static (AiPrompt Prompt,Guid Group)? StoreDraft(Window owner,AiPromptLibrary library,AiPrompt? selected,Guid? group,string text,bool copy)
+    private static (AiPrompt Prompt,Guid Group)? StoreDraft(Window owner,AiPromptLibrary library,AiPrompt? selected,Guid? group,string title,string? description,string text,bool copy)
     {
         if(string.IsNullOrWhiteSpace(text))return null;
         AiPrompt result;Guid targetGroup;
         if(!copy&&selected is not null&&group is Guid existing)
         {
-            result=selected with {Text=text};targetGroup=existing;
+            result=selected with {Title=string.IsNullOrWhiteSpace(title)?selected.Title:title.Trim(), Description=description,Text=text};targetGroup=existing;
             library.ReplacePrompt(result);
         }
         else
         {
-            var accepted=ChoosePromptTarget(owner,library,selected?.Title??"",group);
+            var accepted=ChoosePromptTarget(owner,library,title,group);
             if(accepted is not { } target)return null;
-            result=library.AddPrompt(target.Group,target.Title,text);targetGroup=target.Group;
+            result=library.AddPrompt(target.Group,target.Title,text,description);targetGroup=target.Group;
         }
         library.Save(AiSettings.LibraryPath);
         return (result,targetGroup);
@@ -350,24 +333,15 @@ internal sealed class AiPromptWindow : Window
         var dialog=new Window{Title="Prompt-Editor",Owner=owner,Width=520,SizeToContent=SizeToContent.Height,WindowStartupLocation=WindowStartupLocation.CenterOwner,ShowInTaskbar=false};
         dialog.SetResourceReference(BackgroundProperty,"PcasaPanelBrush");dialog.SetResourceReference(ForegroundProperty,"PcasaTextBrush");
         var panel=new StackPanel{Margin=new Thickness(10)};dialog.Content=panel;
-        var editor=new TextBox{Text=selection.PromptTemplate??selection.Request.Prompt,AcceptsReturn=true,TextWrapping=TextWrapping.Wrap,Height=130,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};panel.Children.Add(editor);
+        var title=new TextBox{Text=selection.PromptTitle??""};
+        var description=new TextBox{Text=selection.PromptDescription??selected?.Description??"",AcceptsReturn=true,TextWrapping=TextWrapping.Wrap,MaxHeight=80,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};
+        var editor=new TextBox{Text=selection.PromptTemplate??selection.Request.Prompt,AcceptsReturn=true,TextWrapping=TextWrapping.Wrap,Height=130,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};AddPromptFields(panel,title,description,editor);
         var actions=new WrapPanel{HorizontalAlignment=HorizontalAlignment.Right};panel.Children.Add(actions);
         void Save(bool copy)
         {
             try
             {
-                if(StoreDraft(dialog,library,selected,selection.GroupId,editor.Text,copy) is not { } target)return;
-                if(selection.ParameterValues is { } values)
-                {
-                    var settings=AiSettings.Load();
-                    var history=settings.PromptParameters??new Dictionary<string,Dictionary<string,string>>();
-                    var defaults=AiPromptParameters.Defaults(editor.Text,values);
-                    if(defaults.Count>0)
-                    {
-                        history[AiPromptParameters.HistoryKey(target.Prompt.Id,editor.Text)]=defaults;
-                        (settings with {PromptParameters=history}).Save();
-                    }
-                }
+                if(StoreDraft(dialog,library,selected,selection.GroupId,title.Text,description.Text,editor.Text,copy) is null)return;
                 dialog.DialogResult=true;
             }
             catch(Exception ex){PcasaDialog.Show(dialog,ex.Message,dialog.Title,MessageBoxButton.OK,MessageBoxImage.Error);}
@@ -421,13 +395,11 @@ internal sealed class AiPromptWindow : Window
     {
         if(_model is null||string.IsNullOrWhiteSpace(CurrentText))return;
         var template=CurrentText;
-        var historyKey=AiPromptParameters.HistoryKey(_selected?.Id,template);
-        var values=AiPromptParameters.Defaults(template,_parameterValues.GetValueOrDefault(historyKey));
+        var values=AiPromptParameters.Defaults(template,null);
         if(values.Count>0&&!AskParameters(template,values))return;
         var expanded=AiPromptParameters.Expand(template,values);
         var request=new AiImageRequest(_provider,_model,expanded,null,_aspect,_resolution,_quality);
-        if(values.Count>0)_parameterValues[historyKey]=values;
-        Selection=new(request,_selected?.Title,_generated,_selected?.Id,_selectedGroup,template,values);
+        Selection=new(request,_draftOpen&&!string.IsNullOrWhiteSpace(_promptTitle.Text)?_promptTitle.Text.Trim():_selected?.Title,_generated,_selected?.Id,_selectedGroup,template,values,_draftOpen?_description.Text:_selected?.Description);
         DialogResult=true;
     }
     private bool AskParameters(string template,Dictionary<string,string> values)
@@ -479,7 +451,7 @@ internal sealed class AiPromptWindow : Window
         try
         {
             if(_model is not null)_settings.Providers[_provider]=_settings.For(_provider) with {LastModel=_model};
-            (_settings with {LastProvider=_provider,ExpandedGroups=_expanded.ToArray(),Left=Left,Top=Top,Width=ActualWidth,Height=ActualHeight,ShowPromptPreview=_showPromptPreview,PromptParameters=_parameterValues}).Save();
+            (_settings with {LastProvider=_provider,ExpandedGroups=_expanded.ToArray(),Left=Left,Top=Top,Width=ActualWidth,Height=ActualHeight,ShowPromptPreview=_showPromptPreview}).Save();
         }
         catch(Exception ex){PCasaDiagnostics.Write("AI.Settings",ex);}
     }
