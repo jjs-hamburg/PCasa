@@ -246,13 +246,13 @@ public partial class MainWindow
             moveGlobalTasks: MoveGlobalTasksAsync,
             stopFilePackages: StopAutomaticFilePackagesAsync,
             createWriteErrorsView: CreateWriteErrorsView,
-            externalBatch: SnapshotExternalBatchTask,
+            externalBatch: () => WorkspaceWindows.Select(w => w.SnapshotExternalBatchTask()).FirstOrDefault(task => task is not null),
             deleteDurableTask: async key =>
             {
                 const string sessionPrefix = "external:session:";
                 if (key.StartsWith(sessionPrefix, StringComparison.Ordinal))
                     return Guid.TryParse(key[sessionPrefix.Length..], out var sessionId) &&
-                        await DiscardExternalSessionAsync(sessionId);
+                        await (WorkspaceWindows.FirstOrDefault(w => w._externalEditReview?.Snapshot.Id == sessionId) ?? this).DiscardExternalSessionAsync(sessionId);
                 if (key.StartsWith("external:commit:", StringComparison.Ordinal))
                 {
                     var recipe = ReadWriteRecipe<ExternalCommitRecipe>(key);

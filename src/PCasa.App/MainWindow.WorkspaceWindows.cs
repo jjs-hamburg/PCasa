@@ -22,6 +22,7 @@ public partial class MainWindow
     private void RegisterWorkspaceWindow()
     {
         WorkspaceWindows.Add(this);
+        CaptureAppearanceBaseline();
         IsVisibleChanged += (_, _) => _workspaceHost.RefreshWorkspaceButtons();
         Closed += (_, _) =>
         {

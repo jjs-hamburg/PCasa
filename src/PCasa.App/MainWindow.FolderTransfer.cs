@@ -16,6 +16,8 @@ public partial class MainWindow
     private string? _folderDragSource;
     private Point _folderDragStart;
     private bool _folderDragActive;
+    private MainWindow? NativeFolderDragSource => WorkspaceWindows.FirstOrDefault(w => w._folderDragActive);
+    private MainWindow? _folderRightDropWindow;
     private bool _folderDragRight;
     private (string Source,string Target,DragDropEffects Choices,bool Monitor)? _folderRightDrop;
     private ContextMenu? _folderRightDropMenu;
@@ -79,7 +81,7 @@ public partial class MainWindow
 
     private void UpdateFolderDragExpansion(TreeViewItem? item)
     {
-        if(!_folderDragActive||item is not {IsExpanded:false,HasItems:true,Tag:FolderTreeTag tag})
+        if(NativeFolderDragSource is null||item is not {IsExpanded:false,HasItems:true,Tag:FolderTreeTag tag})
         {StopFolderDragExpansion();return;}
         if(string.Equals(_folderDragExpandPath,tag.FullPath,StringComparison.OrdinalIgnoreCase))return;
         StopFolderDragExpansion();
@@ -104,7 +106,7 @@ public partial class MainWindow
         StopFolderDragExpansion();
         // Re-hit-test at the stationary pointer: a scroll or tree rebuild
         // may have moved the row. Expand only the still-hovered real folder.
-        if(!_folderDragActive||path is null||_shutdownStarted||
+        if(NativeFolderDragSource is null||path is null||_shutdownStarted||
            FolderDragCursorRelativeTo(FoldersTree) is not Point point||
            TreeDropItemAt(FoldersTree,point,requireMonitored:false) is not {IsExpanded:false,HasItems:true,Tag:FolderTreeTag tag} item||
            !string.Equals(path,tag.FullPath,StringComparison.OrdinalIgnoreCase))return;
@@ -113,7 +115,7 @@ public partial class MainWindow
 
     private void FolderDragAutoScrollTick(object? sender, EventArgs e)
     {
-        if ((!_folderDragActive && !_nativeGalleryDragInProgress) || _shutdownStarted ||
+        if ((NativeFolderDragSource is null && NativeGalleryDragSource is null) || _shutdownStarted ||
             _folderDragScroller is not { IsVisible: true } scroller ||
             _folderDragScrollRefresh is not { } refreshTarget ||
             FolderDragCursorRelativeTo(scroller) is not Point pointer)
@@ -224,6 +226,7 @@ public partial class MainWindow
         ResetFolderRenameGesture();
         _folderDragSource=null;_folderDragActive=true;
         _folderRightDrop=null;
+        _folderRightDropWindow=null;
         _folderDropHighlightTimer?.Stop();
         _folderDragTargetTree=null;_folderDragResolvedEffect=DragDropEffects.None;
         using var interaction=_scheduler.BeginNativeDragInteraction();
@@ -254,7 +257,8 @@ public partial class MainWindow
             _=Dispatcher.BeginInvoke(new Action(()=>
             {
                 _folderRightDrop=null;
-                ShowFolderRightDropMenu(choice.Source,choice.Target,choice.Choices,choice.Monitor);
+                (_folderRightDropWindow ?? this).ShowFolderRightDropMenu(choice.Source,choice.Target,choice.Choices,choice.Monitor);
+                _folderRightDropWindow=null;
             }),DispatcherPriority.Input);
         }
         e.Handled=true;
@@ -265,7 +269,7 @@ public partial class MainWindow
         if(!e.Data.GetDataPresent(FolderTransferFormat,false))return false;
         e.Handled=true;e.Effects=DragDropEffects.None;
         if(sender is not TreeView tree||(!ReferenceEquals(tree,FoldersTree)&&!ReferenceEquals(tree,FlatFoldersTree))||
-           !_folderDragActive||e.Data.GetData(FolderTransferFormat,false) is not string source)
+           NativeFolderDragSource is null||e.Data.GetData(FolderTransferFormat,false) is not string source)
         {
             _folderDragTargetTree=null;_folderDragResolvedEffect=DragDropEffects.None;
             StopFolderDragAutoScroll();StopFolderDragExpansion();HighlightDropFolder(null);return true;
@@ -298,7 +302,7 @@ public partial class MainWindow
             if(ReferenceEquals(tree,FoldersTree)&&!FolderExclusionRules.IsAtOrBelow(tag.FullPath,source))
                 UpdateFolderDragExpansion(item);
             else StopFolderDragExpansion();
-            var effect=_folderDragRight
+            var effect=NativeFolderDragSource?._folderDragRight==true
                 ? FolderRightDragFeedback(FolderDropOperations(source,tag.FullPath,allowed))
                 : FolderDropEffect(source,tag.FullPath,keys);
             if(effect!=DragDropEffects.None&&(allowed&effect)!=0&&
@@ -320,11 +324,14 @@ public partial class MainWindow
         if(resolved==DragDropEffects.None||_highlightedDropFolder?.Tag is not FolderTreeTag target||
            e.Data.GetData(FolderTransferFormat,false) is not string source)return true;
         bool move=resolved==DragDropEffects.Move;
-        if (_folderDragRight)
+        if (NativeFolderDragSource is { _folderDragRight: true } dragSource)
         {
             var choices=FolderDropOperations(source,target.FullPath,DragDropEffects.Copy|DragDropEffects.Move);
             if (choices!=DragDropEffects.None)
-                _folderRightDrop=(source,target.FullPath,choices,FolderCopyMonitoringRequested(source));
+            {
+                dragSource._folderRightDrop=(source,target.FullPath,choices,FolderCopyMonitoringRequested(source));
+                dragSource._folderRightDropWindow=this;
+            }
             return true;
         }
         _folderDropHighlightTimer??=new DispatcherTimer{Interval=TimeSpan.FromMilliseconds(650)};

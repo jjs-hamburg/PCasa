@@ -315,6 +315,7 @@ public partial class MainWindow
             ClearInfoBatchSidebar();
             StopUiLatencyMonitoring();
             _faceMatchingCancellation?.Cancel();
+            _shutdownStarted = true;
             _shutdownFinished = true;
             e.Cancel = false;
             return;
@@ -324,6 +325,8 @@ public partial class MainWindow
             // The durable package factories still belong to this window.
             // Keep their dispatcher and services alive until the final view.
             if (WorkspaceExternalActive(this)) return;
+            ClearInfoBatchSidebar();
+            CancelEditSession();
             Hide();
             RefreshWorkspaceButtons();
             return;
@@ -589,13 +592,58 @@ public partial class MainWindow
         _ = Dispatcher.BeginInvoke(ApplyAppearance);
     }
 
+    private AppearanceState? _workspaceAppearanceBaseline;
+    private static readonly HashSet<string> LocalWorkspaceAppearance = new(StringComparer.Ordinal)
+    {
+        "GallerySortBy", "GallerySortDescending", "GalleryAttributeFilter", "GalleryAttributeFilterInverted",
+        "DuplicateScope", "FlatFolderView", "SearchGalleryViewOnly", "ThumbnailWidth", "ThumbnailSpacing",
+        "LastScrollOffset", "LastFolderCanonicalPath", "LastFolderRelativeOffset", "LastVisibleImageId",
+        "LastVisibleImageRelativeY", "StartupViewport", "LastFocusedImageId", "LastFocusedImageWasSoleSelection",
+        "SelectedTreePath", "FolderExpansionsSaved", "ExpandedTreePaths", "WindowLeft", "WindowTop",
+        "WindowWidth", "WindowHeight", "WindowMaximized", "FolderSidebarVisible", "FolderSidebarFraction",
+        "FolderSidebarWidth", "ViewerEditingSidebarVisible", "ViewerEditingSidebarFraction",
+        "ViewerEditingSidebarWidth", "RightSidebarWidth", "SidebarFraction", "ExpandedGpsFraction",
+        "GpsExpanded", "ShowGpsFilmstrip", "GpsMapCenterLat", "GpsMapCenterLon", "GpsMapZoom",
+        "ActiveSidebarMode", "GedcomFitToScreen", "GedcomZoom", "GedcomSpacing", "FaceWorkspaceFraction",
+        "FaceTileSize", "FaceReviewSort", "FaceReviewDescending"
+    };
+
+    private void CaptureAppearanceBaseline() =>
+        _workspaceAppearanceBaseline = JsonSerializer.Deserialize<AppearanceState>(JsonSerializer.Serialize(_appearance));
+
+    private bool MergeWorkspaceAppearance()
+    {
+        if (_workspaceAppearanceBaseline is null) return IsWorkspaceHost;
+        if (_workspaceHost._mergingWorkspaceAppearance) return false;
+        _workspaceHost._mergingWorkspaceAppearance = true;
+        try
+        {
+            var changed = typeof(AppearanceState).GetProperties().Where(property =>
+                !LocalWorkspaceAppearance.Contains(property.Name) &&
+                JsonSerializer.Serialize(property.GetValue(_appearance)) !=
+                JsonSerializer.Serialize(property.GetValue(_workspaceAppearanceBaseline))).ToArray();
+            if (changed.Length != 0)
+                foreach (var other in WorkspaceWindows.Where(w => w != this).ToArray())
+                {
+                    var copy=JsonSerializer.Deserialize<AppearanceState>(JsonSerializer.Serialize(_appearance))!;
+                    foreach (var property in changed) property.SetValue(other._appearance,property.GetValue(copy));
+                    other.CaptureAppearanceBaseline();
+                    other.ApplyAppearance();
+                }
+            CaptureAppearanceBaseline();
+            return true;
+        }
+        finally { _workspaceHost._mergingWorkspaceAppearance = false; }
+    }
+    private bool _mergingWorkspaceAppearance;
+
     private void SaveAppearance()
     {
-        if (!IsWorkspaceHost) return;
+        if (!MergeWorkspaceAppearance()) return;
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(_appearanceFile)!);
-            File.WriteAllText(_appearanceFile, JsonSerializer.Serialize(_appearance));
+            File.WriteAllText(_appearanceFile, JsonSerializer.Serialize(_workspaceHost._appearance));
         }
         catch (Exception ex) { PCasaDiagnostics.Write("Appearance.Save", ex); }
     }

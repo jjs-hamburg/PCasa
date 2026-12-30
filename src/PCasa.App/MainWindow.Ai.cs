@@ -32,7 +32,12 @@ public partial class MainWindow
         {
             var dialog=new AiOptionsWindow(AiSettings.Load()){Owner=this};
             dialog.ShowDialog();
-            if(dialog.SavedSettings is not null)_aiEnabled=dialog.SavedSettings.Enabled;
+            if(dialog.SavedSettings is not null)
+                foreach(var window in WorkspaceWindows)
+                {
+                    window._aiEnabled=dialog.SavedSettings.Enabled;
+                    if(window!=this&&window._cropToolsReady)window.UpdateEditControls();
+                }
             if(dialog.SavedSettings is not null&&_externalEditorDisplayedImageId>0&&
                 _externalEditorDisplayedFileName is { } file)
                 RefreshExternalEditorToolButtons(_externalEditorDisplayedImageId,file);
