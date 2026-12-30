@@ -500,6 +500,11 @@
     <DockPanel LastChildFill="True">
         <DockPanel DockPanel.Dock="Top" Height="34" Background="{DynamicResource PcasaTopBrush}">
             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                <Button x:Name="WorkspaceNewButton" Style="{StaticResource WorkspaceCaptionButton}"
+                        Click="NewWorkspaceWindow_Click" ToolTip="{loc:Tr Key='Neues Fenster'}" AutomationProperties.Name="{loc:Tr Key='Neues Fenster'}">
+                    <Path Width="16" Height="14" Stretch="Uniform" Stroke="#60ACE1" StrokeThickness="1.5"
+                          Data="M 0,0 L 16,0 16,14 0,14 Z M 8,3 L 8,11 M 4,7 L 12,7"/>
+                </Button>
                 <Button x:Name="WorkspaceTileButton" Style="{StaticResource WorkspaceCaptionButton}" IsEnabled="False"
                         Click="TileWorkspaceWindows_Click" ToolTip="{loc:Tr Key='PCasa-Fenster nebeneinander anordnen'}"
                         AutomationProperties.Name="{loc:Tr Key='PCasa-Fenster nebeneinander anordnen'}">
@@ -1281,6 +1286,7 @@
                                 <Separator />
                                 <MenuItem Header="{loc:Tr Key='Neuen Unterordner anlegen …'}"
                                           Click="FolderContext_CreateDirectory_Click"/>
+                                <MenuItem Header="{loc:Tr Key='In neuem Fenster öffnen'}" Click="FolderContext_OpenWorkspace_Click"/>
                                 <MenuItem Header="{loc:Tr Key='In Windows Explorer öffnen'}"
                                           Click="FolderContext_OpenExplorer_Click" />
                                 <MenuItem Header="{loc:Tr Key='Ordner auf Datenträger löschen …'}"

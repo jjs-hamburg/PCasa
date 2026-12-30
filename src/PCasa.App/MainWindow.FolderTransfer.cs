@@ -174,7 +174,7 @@ public partial class MainWindow
 
     private void FolderTransfer_GiveFeedback(object sender,GiveFeedbackEventArgs e)
     {
-        if(_folderDragTargetTree is not null&&FolderUsesMoveCursor(_folderDragResolvedEffect,e.Effects))
+        if(WorkspaceWindows.Any(window=>window._folderDragTargetTree is not null&&FolderUsesMoveCursor(window._folderDragResolvedEffect,e.Effects)))
         {
             e.UseDefaultCursors=false;
             Mouse.SetCursor(Cursors.Arrow);
@@ -243,12 +243,15 @@ public partial class MainWindow
         finally
         {
             tree.GiveFeedback-=FolderTransfer_GiveFeedback;
-            _folderDragTargetTree=null;_folderDragResolvedEffect=DragDropEffects.None;
             _folderDragActive=false;
             _folderDragRight=false;
-            StopFolderDragExpansion();
-            StopFolderDragAutoScroll();
-            if(_folderDropHighlightTimer?.IsEnabled!=true)HighlightDropFolder(null);
+            foreach(var window in WorkspaceWindows.ToArray())
+            {
+                window._folderDragTargetTree=null;window._folderDragResolvedEffect=DragDropEffects.None;
+                window.StopFolderDragExpansion();
+                window.StopFolderDragAutoScroll();
+                if(window._folderDropHighlightTimer?.IsEnabled!=true)window.HighlightDropFolder(null);
+            }
         }
         // Open the choice menu only after the nested native drag loop ends.
         // Neither the native drop effect nor dismissing the menu moves files.
@@ -567,7 +570,8 @@ public partial class MainWindow
             if(!_shutdownStarted&&!Dispatcher.HasShutdownStarted)
             {
                 if(newRegistration)await RefreshFolderMutationProjectionAsync(copiedTarget:target);
-                else await RefreshProgressiveFolderCopyProjectionAsync(target);
+                else foreach(var window in WorkspaceWindows.ToArray())
+                    await window.RefreshProgressiveFolderCopyProjectionAsync(target);
             }
             completed=true;
             return true;

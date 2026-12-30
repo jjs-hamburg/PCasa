@@ -1,6 +1,9 @@
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Interop;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.IO;
 using System.Windows.Threading;
 using PCasa.App.Services;
 
@@ -17,11 +20,74 @@ public partial class MainWindow
     private DispatcherTimer? _workspaceRefreshTimer;
     private MainWindow? _lastWorkspaceExternalOwner;
 
+    private object? _pendingWorkspaceFolder;
+    private event Action<string?>? WorkspaceFolderPicked;
+
+    private void SubscribeWorkspaceFolderPicker(Window dialog, Action<string?> picked)
+    {
+        _workspaceHost.WorkspaceFolderPicked += picked;
+        dialog.Closed += (_, _) => _workspaceHost.WorkspaceFolderPicked -= picked;
+    }
+
+    private void PublishWorkspaceFolderPick(object sender, object? item)
+    {
+        if (_syncingFolderSelection || _rebuildingFolderTree || !ReferenceEquals(sender, SelectedGalleryNavigationTree)) return;
+        _workspaceHost.WorkspaceFolderPicked?.Invoke(item is TreeViewItem { Tag: FolderTreeTag tag }
+            && Path.IsPathFullyQualified(tag.FullPath) ? tag.FullPath : null);
+    }
+
+    private void RegisterWorkspaceFolderPicker(TreeView tree)
+    {
+        tree.SelectedItemChanged += (sender, e) => PublishWorkspaceFolderPick(sender, e.NewValue);
+        tree.PreviewMouseLeftButtonDown += (sender, e) =>
+        {
+            var row = FindInlineRenameAncestor<TreeViewItem>(e.OriginalSource as DependencyObject);
+            if (row is not null && row.IsSelected &&
+                FindInlineRenameAncestor<System.Windows.Controls.Primitives.ToggleButton>(e.OriginalSource as DependencyObject) is null)
+                PublishWorkspaceFolderPick(sender, row);
+        };
+    }
+
+    private void OpenPendingWorkspaceFolder()
+    {
+        if (_pendingWorkspaceFolder is not { } target) return;
+        _pendingWorkspaceFolder = null;
+        var tree = SelectedGalleryNavigationTree;
+        TreeViewItem? Find(TreeView t) => target switch
+        {
+            FolderTreeTag physical => FindFolderTreeItemByPath(t, physical.FullPath),
+            VirtualFolderTag collection => FindVirtualFolderNode(t, collection.Id),
+            VirtualFavoriteTag favorite => FindVirtualFavoriteNode(t, favorite.SourceId),
+            _ => null
+        };
+        var row = Find(tree);
+        if (row is null) return;
+        FolderTreeNavigation.ExpandAncestors(tree, row);
+        if (row.IsSelected)
+            BrowseFoldersTree_SelectedItemChanged(tree, new RoutedPropertyChangedEventArgs<object>(null!, row));
+        else row.IsSelected = true;
+        if (FindTreeScrollViewer(tree) is { } scroll) FolderTreeNavigation.RevealHeader(tree, row, scroll);
+    }
+
+    private void FolderContext_OpenWorkspace_Click(object sender, RoutedEventArgs e)
+    {
+        if (ContextFolder() is { } folder) OpenWorkspaceWindow(folder);
+    }
+
+    private MenuItem WorkspaceFolderMenuItem(object tag)
+    {
+        var item = new MenuItem { Header = UiLanguage.T("In neuem Fenster öffnen") };
+        item.Click += (_, _) => OpenWorkspaceWindow(tag);
+        return item;
+    }
+
     private sealed record WindowPlacement(Rect Bounds, WindowState State, double MinWidth, double MinHeight);
 
     private void RegisterWorkspaceWindow()
     {
         WorkspaceWindows.Add(this);
+        RegisterWorkspaceFolderPicker(FoldersTree);
+        RegisterWorkspaceFolderPicker(FlatFoldersTree);
         // The approved application icon is restored by packaging CI; source
         // builds without the optional resource must still open normally.
         try
@@ -75,17 +141,19 @@ public partial class MainWindow
     private bool ExternalOwnedByOtherWorkspace =>
         WorkspaceWindows.Any(window => window != this && WorkspaceExternalActive(window));
 
-    private void NewWorkspaceWindow_Click(object sender, RoutedEventArgs e)
+    private void NewWorkspaceWindow_Click(object sender, RoutedEventArgs e) => OpenWorkspaceWindow();
+
+    private void OpenWorkspaceWindow(object? folder = null)
     {
         if (_workspaceHost._shutdownStarted || !_workspaceHost._startupRecoveryComplete || _workspaceHost._databaseMaintenancePending) return;
         _workspaceHost.RestoreWorkspacePlacement();
-        if (!_workspaceHost.IsVisible)
+        if (folder is null && !_workspaceHost.IsVisible)
         {
             _workspaceHost.Show();
             _workspaceHost.Activate();
             return;
         }
-        var window = new MainWindow(_workspaceHost);
+        var window = new MainWindow(_workspaceHost) { _pendingWorkspaceFolder = folder };
         window.Show();
         window.Activate();
     }

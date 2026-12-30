@@ -209,15 +209,9 @@ public partial class MainWindow
                 (recursive.IsChecked!=true||(!IsPathWithinTagSearchRoot(destination,source)&&!IsPathWithinTagSearchRoot(source,destination)));
             target.Text=destination??UiLanguage.T("Zielverzeichnis im Ordnerbaum auswählen.");
         }
-        RoutedPropertyChangedEventHandler<object> selectionChanged=(sender,e)=>
-        {
-            if(!ReferenceEquals(sender,SelectedGalleryNavigationTree))return;
-            destination=(e.NewValue as TreeViewItem)?.Tag is FolderTreeTag tag&&System.IO.Path.IsPathFullyQualified(tag.FullPath)?tag.FullPath:null;
-            Validate();
-        };
+        SubscribeWorkspaceFolderPicker(dialog,path=>{destination=path;Validate();});
         recursive.Checked+=(_,_)=>Validate();recursive.Unchecked+=(_,_)=>Validate();
-        FoldersTree.SelectedItemChanged+=selectionChanged;FlatFoldersTree.SelectedItemChanged+=selectionChanged;
-        dialog.Closed+=(_,_)=>{FoldersTree.SelectedItemChanged-=selectionChanged;FlatFoldersTree.SelectedItemChanged-=selectionChanged;_duplicateComparisonWindow=null;};
+        dialog.Closed+=(_,_)=>_duplicateComparisonWindow=null;
         cancel.Click+=(_,_)=>dialog.Close();
         ok.Click+=async (_,_)=>{
             if(destination is not { } output||!ok.IsEnabled)return;

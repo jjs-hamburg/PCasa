@@ -391,6 +391,7 @@ public partial class MainWindow
         menu.Items.Add(remove);
         var convert=new MenuItem{Header=UiLanguage.T("In physischen Ordner umwandeln")};
         convert.Click+=async (_,_)=>{try{if(_favoriteFolders.TryGetValue(id,out var definition))await AdmitFavoriteFolderSyncAsync(definition,true);}catch(Exception ex){ShowFileActionError(ex);}};
+        menu.Items.Add(WorkspaceFolderMenuItem(virtualTag));
         menu.Items.Add(convert);row.ContextMenu=menu;
         // A virtual folder is only a leaf in the existing navigation tree.
         // Capture the original press, not a recycled/changed selection.

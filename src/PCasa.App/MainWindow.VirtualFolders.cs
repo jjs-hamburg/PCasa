@@ -48,6 +48,7 @@ public partial class MainWindow
                 menu.Items.Add(rename);
                 var convert=new MenuItem{Header=UiLanguage.T("In physischen Ordner umwandeln")};
                 convert.Click+=async (_,_)=>await ChooseVirtualExportAsync(id);
+                menu.Items.Add(WorkspaceFolderMenuItem(row.Tag));
                 menu.Items.Add(convert);
                 var remove=new MenuItem{Header=UiLanguage.T("Virtuellen Ordner entfernen")};
                 remove.Click+=async (_,_)=>await DeleteVirtualFolderAsync(id);

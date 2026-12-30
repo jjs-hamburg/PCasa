@@ -232,6 +232,7 @@ public partial class MainWindow
             }
         }
 
+        OpenPendingWorkspaceFolder();
         if (!IsWorkspaceHost) return;
 
         // Restore presenters before admitting the persistent recipes.

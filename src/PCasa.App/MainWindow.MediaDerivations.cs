@@ -74,18 +74,15 @@ public partial class MainWindow
         var cancel=new Button {Content=UiLanguage.T("Abbrechen"),MinWidth=100,Margin=new Thickness(8,0,0,0)};
         buttons.Children.Add(ok);buttons.Children.Add(cancel);panel.Children.Add(buttons);
         string? destination=null;
-        RoutedPropertyChangedEventHandler<object> selectionChanged=(sender,e)=>
+        SubscribeWorkspaceFolderPicker(dialog,path=>
         {
-            if(!ReferenceEquals(sender,SelectedGalleryNavigationTree))return;
-            destination=(e.NewValue as TreeViewItem)?.Tag is FolderTreeTag tag&&Path.IsPathFullyQualified(tag.FullPath)
-                &&!string.Equals(Path.TrimEndingDirectorySeparator(tag.FullPath),Path.TrimEndingDirectorySeparator(source),StringComparison.OrdinalIgnoreCase)
-                ?tag.FullPath:null;
+            destination=path is not null
+                &&!string.Equals(Path.TrimEndingDirectorySeparator(path),Path.TrimEndingDirectorySeparator(source),StringComparison.OrdinalIgnoreCase)
+                ?path:null;
             target.Text=destination??UiLanguage.T("Zielverzeichnis im Ordnerbaum auswählen.");
             ok.IsEnabled=destination is not null;
-        };
-        FoldersTree.SelectedItemChanged+=selectionChanged;
-        FlatFoldersTree.SelectedItemChanged+=selectionChanged;
-        dialog.Closed+=(_,_)=>{FoldersTree.SelectedItemChanged-=selectionChanged;FlatFoldersTree.SelectedItemChanged-=selectionChanged;_developmentLinkDialog=null;};
+        });
+        dialog.Closed+=(_,_)=>_developmentLinkDialog=null;
         cancel.Click+=(_,_)=>dialog.Close();
         ok.Click+=(_,_)=>{if(destination is not { } output)return;dialog.Close();LinkDevelopedFolders(source,output);};
         _developmentLinkDialog=dialog;
