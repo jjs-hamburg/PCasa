@@ -10448,6 +10448,26 @@ internal static class Program
         value = ImageTagRepository.ReadKeywords(path);
         if (value is null || value.Contains("PCasaRegressionKeyword", StringComparison.Ordinal))
             throw new Exception("Removing a tag did not update original JPEG metadata.");
+
+        // A genuine repair request predating a metadata write must survive.
+        // Its original scheduler receipt must not be replaced by the trigger.
+        using(var pending=db.OpenConnection())using(var job=pending.CreateCommand())
+        {
+            job.CommandText="""
+                INSERT INTO browse_cache_jobs(image_id,state,updated_utc)
+                VALUES($id,'PENDING','2000-01-01T00:00:00.000Z');
+                """;
+            job.Parameters.AddWithValue("$id",id);
+            job.ExecuteNonQuery();
+        }
+        tags.ChangeKeywords(id,"ExistingRepairMustSurvive",remove:false);
+        using(var pending=db.OpenConnection())using(var job=pending.CreateCommand())
+        {
+            job.CommandText="SELECT updated_utc FROM browse_cache_jobs WHERE image_id=$id;";
+            job.Parameters.AddWithValue("$id",id);
+            if(!Equals(job.ExecuteScalar(),"2000-01-01T00:00:00.000Z"))
+                throw new Exception("Metadata-only write discarded or replaced an existing cache repair.");
+        }
     }
 
     private static void CatalogCleanupIndexesExist()

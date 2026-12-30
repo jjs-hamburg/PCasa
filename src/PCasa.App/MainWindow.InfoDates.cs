@@ -131,26 +131,18 @@ public partial class MainWindow
         using var db=_database.OpenConnection();using var tx=db.BeginTransaction();
         using var cmd=db.CreateCommand();cmd.Transaction=tx;
         cmd.CommandText="""
-            UPDATE images SET file_size=$size,modified_utc_ticks=$ticks,created_utc_ticks=$created
+            SELECT file_size FROM images
             WHERE id=$id AND local_path=$path COLLATE NOCASE AND modified_utc_ticks=$old
                 AND content_sha256=$before AND import_error IS NULL;
             """;
-        cmd.Parameters.AddWithValue("$size",after.Length);
-        cmd.Parameters.AddWithValue("$ticks",after.LastWriteTimeUtc.Ticks);
-        cmd.Parameters.AddWithValue("$created",after.CreationTimeUtc.Ticks);
         cmd.Parameters.AddWithValue("$id",request.ImageId);
         cmd.Parameters.AddWithValue("$path",request.Path);
         cmd.Parameters.AddWithValue("$old",request.SourceWriteUtc.Ticks);
         cmd.Parameters.AddWithValue("$before",proof.Before);
-        if(cmd.ExecuteNonQuery()!=1||
+        if(cmd.ExecuteScalar() is not long oldSize||
+            !MetadataCatalogRevision.TryAdvanceStamp(db,tx,request.ImageId,request.Path,
+                oldSize,request.SourceWriteUtc.Ticks,after)||
             !ContentHashService.RecordVerifiedHash(db,tx,request.ImageId,after,proof))return false;
-        cmd.CommandText="""
-            UPDATE thumbnail_entries SET source_modified_utc_ticks=$ticks
-            WHERE image_id=$id AND source_modified_utc_ticks=$old;
-            UPDATE image_tags SET source_modified_utc_ticks=$ticks
-            WHERE image_id=$id AND source_modified_utc_ticks=$old;
-            """;
-        cmd.ExecuteNonQuery();
         MetadataCatalogRevision.PublishExif(db,tx,request.ImageId,after,exif,exif.DateTimeOriginal);
         OriginalFileMutationReceipts.RecordConfirmed(db,tx,request.ImageId,after);
         var changedFolders=CatalogChanges.AffectedPhotoFolders(db,tx,[request.ImageId]);

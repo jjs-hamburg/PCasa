@@ -16,6 +16,20 @@ internal static class MetadataCatalogRevision
         if(!string.Equals(Path.GetFullPath(path),after.FullName,StringComparison.OrdinalIgnoreCase))
             return false;
         using var cmd=db.CreateCommand();cmd.Transaction=tx;
+        cmd.Parameters.AddWithValue("$id",imageId);
+        // The general images-revision trigger queues a pixel-cache rebuild.
+        // Metadata-only writes must preserve any *previous* repair request,
+        // but must not manufacture a new one for already-verified pixels.
+        string? pendingState=null,pendingUpdated=null;
+        cmd.CommandText="SELECT state,updated_utc FROM browse_cache_jobs WHERE image_id=$id;";
+        using(var pending=cmd.ExecuteReader())
+        {
+            if(pending.Read())
+            {
+                pendingState=pending.GetString(0);
+                pendingUpdated=pending.GetString(1);
+            }
+        }
         cmd.CommandText="""
             UPDATE images SET file_size=$size,modified_utc_ticks=$newTicks,created_utc_ticks=$created
             WHERE id=$id AND local_path=$path COLLATE NOCASE
@@ -24,7 +38,6 @@ internal static class MetadataCatalogRevision
         cmd.Parameters.AddWithValue("$size",after.Length);
         cmd.Parameters.AddWithValue("$newTicks",after.LastWriteTimeUtc.Ticks);
         cmd.Parameters.AddWithValue("$created",after.CreationTimeUtc.Ticks);
-        cmd.Parameters.AddWithValue("$id",imageId);
         cmd.Parameters.AddWithValue("$path",path);
         cmd.Parameters.AddWithValue("$old",oldSize);
         cmd.Parameters.AddWithValue("$ticks",ticks);
@@ -39,6 +52,20 @@ internal static class MetadataCatalogRevision
             WHERE image_id=$id AND source_file_size=$old AND source_modified_utc_ticks=$ticks;
             """;
         cmd.ExecuteNonQuery();
+        if(after.LastWriteTimeUtc.Ticks!=ticks)
+        {
+            if(pendingState is null)
+                cmd.CommandText="DELETE FROM browse_cache_jobs WHERE image_id=$id;";
+            else
+            {
+                cmd.CommandText="UPDATE browse_cache_jobs SET state=$state,updated_utc=$updated WHERE image_id=$id;";
+                cmd.Parameters.AddWithValue("$state",pendingState);
+                cmd.Parameters.AddWithValue("$updated",pendingUpdated!);
+            }
+            cmd.ExecuteNonQuery();
+        }
+        // Missing/stale thumbnail tiers remain independently discoverable by
+        // BrowseCacheRepository even if no explicit repair was pending.
         return true;
     }
 
