@@ -347,7 +347,7 @@ internal static class MetadataFileWriter
             // Once published do not observe a scheduler cancellation until
             // the caller has confirmed the catalog transaction.
             File.SetCreationTimeUtc(source, created);
-            File.SetLastWriteTimeUtc(source, writeTime);
+            SourceRevisionPolicy.MarkWritten(source, modified);
             var obj = JsonNode.Parse(after.Json)!.AsObject();
             obj["SourceFile"] = source;
             var verified = after with { Json = obj.ToJsonString() };

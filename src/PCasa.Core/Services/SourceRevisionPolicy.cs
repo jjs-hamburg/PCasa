@@ -14,7 +14,14 @@ internal static class SourceRevisionPolicy
     }
 
     internal static void MarkWritten(string path,DateTime previous)
-        => File.SetLastWriteTimeUtc(path,NextWriteTime(previous));
+    {
+        File.SetLastWriteTimeUtc(path,NextWriteTime(previous));
+        // Some shares round to coarse ticks. Confirm an observable revision.
+        if(File.GetLastWriteTimeUtc(path)==previous)
+            File.SetLastWriteTimeUtc(path,previous.AddSeconds(2));
+        if(File.GetLastWriteTimeUtc(path)==previous)
+            throw new IOException("File modification timestamp did not change: "+path);
+    }
 
     internal static bool CreationChanged(bool network,long? indexed,long actual,bool requireKnown=false)
         => !network && (requireKnown ? indexed!=actual : indexed is >0 && indexed!=actual);

@@ -196,7 +196,7 @@ public static class JpegMpfStagedWriter
             verify = clock.ElapsedMilliseconds - download - edit - upload;
 
             File.Replace(remote, path, destinationBackupFileName: null);
-            File.SetLastWriteTimeUtc(path, writeTime);
+            SourceRevisionPolicy.MarkWritten(path, modified);
             Log("VerifiedMpfStage");
             return true;
         }

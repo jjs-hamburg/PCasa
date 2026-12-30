@@ -709,8 +709,8 @@ internal static class Program
             secondFolders,new BrowseThumbnailProfileRepository(secondDb));
         scanner.Scan(root);secondScanner.Scan(secondRoot);
         var index=new ImageCatalogRepository(secondDb);
-        var sourceId=index.GetImageId(original)!.Value;
-        var outputId=index.GetImageId(output)!.Value;
+        var sourceId=index.GetImageId(FolderScanner.ResolveCanonicalFullPath(secondRoot,original))!.Value;
+        var outputId=index.GetImageId(FolderScanner.ResolveCanonicalFullPath(secondRoot,output))!.Value;
         var oldStamp=File.GetLastWriteTimeUtc(output);
         writer.WritePortableRelations(output,[PortableMediaRelations.Asset(PortableMediaRelations.NewIdentity()),
             PortableMediaRelations.Relation(PortableMediaRelations.HashIdentity(Convert.ToHexString(rawHash))!,false)],CancellationToken.None);
@@ -11286,7 +11286,7 @@ internal static class Program
             videoReader.Read(video).DateTimeOriginal != "2026:07:20 16:10:31" ||
             videoAfter.Thumb != videoBefore.Thumb ||
             videoAfter.Size != new FileInfo(video).Length ||
-            File.GetLastWriteTimeUtc(video) != videoStamp ||
+            File.GetLastWriteTimeUtc(video) == videoStamp ||
             !media.SequenceEqual(MediaPayload(video)) ||
             RunExifTool("-s3", "-QuickTime:CreateDate", video).Trim() != "2026:07:20 14:10:33")
             throw new Exception("MP4 capture date did not round trip exactly or changed media/other dates.");

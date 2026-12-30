@@ -200,7 +200,7 @@ public static class JpegMetadataOriginalWriter
             JpegCropWriter.ReplaceWithVerifiedSharingRetry(
                 temp, path, token, originalSize, stamp);
             created = false;
-            File.SetLastWriteTimeUtc(path, writeTime);
+            SourceRevisionPolicy.MarkWritten(path, stamp);
             Report("Fast");
             return true;
         }
