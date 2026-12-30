@@ -2027,8 +2027,8 @@ internal static class TagFlow
                 var editorTabs=(TabControl)window.FindName("EditorToolTabs")!;
                 if(!ReferenceEquals(infoTabs.Style,editorTabs.Style))
                     throw new Exception("Info and editor do not use the same section tab style.");
-                var summaryText=(TextBlock)window.FindName("SidePanelText")!;
-                if(!summaryText.IsVisible||!summaryText.Text.Contains("Name:",StringComparison.Ordinal)||
+                var summaryText=(Grid)window.FindName("InfoSummaryGrid")!;
+                if(!summaryText.IsVisible||!summaryText.Children.OfType<TextBlock>().Any(x=>x.Text==UiLanguage.T("Name")+":")||
                    ((Button)window.FindName("InfoBatchReset")!).IsVisible)
                     throw new Exception("Read-only first tab must own the visible summary without editing buttons.");
                 infoTabs.SelectedIndex=1;
@@ -2048,7 +2048,7 @@ internal static class TagFlow
                         throw new Exception("Info editor text has a bitmap effect ancestor.");
                 if(dateField.FontWeight!=FontWeights.Normal||timeField.FontWeight!=FontWeights.Normal)
                     throw new Exception("Info date input inherited bold tab caption typography.");
-                var infoText=(TextBlock)window.FindName("SidePanelText")!;
+                var infoText=(Grid)window.FindName("InfoSummaryGrid")!;
                 var dateApply=(Button)window.FindName("InfoBatchDateApply")!;
                 if(dateApply.IsEnabled)throw new Exception("An empty date draft enabled Apply.");
                 dateField.Text="2023";
@@ -2101,7 +2101,7 @@ internal static class TagFlow
                 if(pattern.Parent is not Grid patternRow||patternRow.Children.OfType<Button>().SingleOrDefault() is not Button clear||
                    !ReferenceEquals(clear.Style,Application.Current.FindResource("PcasaSearchClearButtonStyle")))
                     throw new Exception("Name pattern lacks the shared circled clear action.");
-                if(infoText.IsVisible||!infoText.Text.Contains("Name:",StringComparison.Ordinal)||dateField.Text!="2023"||timeField.Text!="14:30")
+                if(infoText.IsVisible||!infoText.Children.OfType<TextBlock>().Any(x=>x.Text==UiLanguage.T("Name")+":")||dateField.Text!="2023"||timeField.Text!="14:30")
                     throw new Exception("Register switch duplicated the summary or discarded the date draft.");
                 infoTabs.SelectedIndex=0;window.UpdateLayout();
                 if(!infoText.IsVisible)throw new Exception("Summary did not return on its own tab.");

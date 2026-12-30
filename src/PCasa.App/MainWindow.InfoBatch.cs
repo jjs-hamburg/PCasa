@@ -69,8 +69,12 @@ public partial class MainWindow
                     try{dates=ExifDateMetadata.FieldsFromJson(exif);}
                     catch(JsonException ex){PCasaDiagnostics.Write("Sidebar.ExifDates",ex);exif=null;}
                 }
-                result.Add(new InfoBatchRow(rows.GetInt64(0),rows.GetString(1),rows.GetInt64(2),
-                    rows.IsDBNull(3)?0:rows.GetInt32(3),rows.IsDBNull(4)?0:rows.GetInt32(4),new DateTime(rows.GetInt64(5),DateTimeKind.Utc),
+                var path=rows.GetString(1);
+                var dimensions=CatalogMediaFormats.IsRawPath(path)
+                    ? RawInfoDimensions(exif)
+                    : (Width:rows.IsDBNull(3)?0:rows.GetInt32(3),Height:rows.IsDBNull(4)?0:rows.GetInt32(4));
+                result.Add(new InfoBatchRow(rows.GetInt64(0),path,rows.GetInt64(2),
+                    dimensions.Width,dimensions.Height,new DateTime(rows.GetInt64(5),DateTimeKind.Utc),
                     rows.IsDBNull(6)?null:new DateTime(rows.GetInt64(6),DateTimeKind.Utc),
                     dates,exif is not null,
                     rows.IsDBNull(8)?null:rows.GetString(8),rows.IsDBNull(9)?"":rows.GetString(9),
@@ -239,7 +243,8 @@ public partial class MainWindow
                 var after=new ExifDateMetadata.Fields(Exif(old.DateTimeOriginal,options.Capture,options.Exact?.DateTimeOriginal),
                     Exif(old.CreateDate,options.Digitalized,options.Exact?.CreateDate),Exif(old.ModifyDate,options.ExifModified,options.Exact?.ModifyDate));
                 var newCreated=options.Created?LocalStampToUtc(Apply(created.ToLocalTime())):created;
-                var newWrite=options.Modified?LocalStampToUtc(Apply(row.WriteUtc.ToLocalTime())):row.WriteUtc;
+                var newWrite=options.Modified?LocalStampToUtc(Apply(row.WriteUtc.ToLocalTime())):
+                    after!=old?SourceRevisionPolicy.NextWriteTime(row.WriteUtc):row.WriteUtc;
                 var values=new List<string>();
                 if(options.Capture)values.Add(UiLanguage.T("Aufnahmedatum")+": "+ExifDateMetadata.DisplayDate(old.DateTimeOriginal,UiLanguage.Current.Code)+" → "+ExifDateMetadata.DisplayDate(after.DateTimeOriginal,UiLanguage.Current.Code));
                 if(options.Digitalized)values.Add(UiLanguage.T("Digitalisierungsdatum")+": "+ExifDateMetadata.DisplayDate(old.CreateDate,UiLanguage.Current.Code)+" → "+ExifDateMetadata.DisplayDate(after.CreateDate,UiLanguage.Current.Code));
@@ -614,8 +619,8 @@ public partial class MainWindow
         if(_sidebarMode!="Info"||InfoSelectionMatches(_infoSidebarIds))return;
         ClearInfoBatchSidebar();
         if(_infoBatchTabs is not null)InfoBatchSidebarHost.Visibility=Visibility.Visible;
-        SidePanelText.Text=_selectedImageIds.Count==0?UiLanguage.T("Ein Bild auswählen."):
-            UiLanguage.T("Bildinformationen laden …");
+        ShowInfoStatus(_selectedImageIds.Count==0?UiLanguage.T("Ein Bild auswählen."):
+            UiLanguage.T("Bildinformationen laden …"));
     }
 
     private void ClearInfoBatchSidebar()
@@ -636,7 +641,7 @@ public partial class MainWindow
         {
             ClearInfoBatchSidebar();
             InfoBatchSidebarHost.Visibility=Visibility.Visible;
-            SidePanelText.Text=UiLanguage.T("Ein Bild auswählen.");
+            ShowInfoStatus(UiLanguage.T("Ein Bild auswählen."));
             return;
         }
         bool changed=!InfoSelectionMatches(_infoSidebarIds);
@@ -655,7 +660,7 @@ public partial class MainWindow
                 ordered.AddRange(chosen.OrderBy(id=>id));
                 _infoSidebarIds=ordered.ToArray();
             }
-            SidePanelText.Text=UiLanguage.T("Bildinformationen laden …");
+            ShowInfoStatus(UiLanguage.T("Bildinformationen laden …"));
         }
         var ids=_infoSidebarIds;
         var request=_sidebarInfoRequests.Begin("Info",ids);
@@ -671,11 +676,11 @@ public partial class MainWindow
                 var loaded=LoadInfoBatchRows(ids,token:token);
                 if(loaded.Length!=ids.Length)throw new IOException("Bild ist nicht mehr im Katalog.");
                 token.ThrowIfCancellationRequested();
-                return (Rows:loaded,Summary:FormatInfoBatchSummary(loaded));
+                return loaded;
             },cancellationToken:cancellation.Token);
             if(cancellation.IsCancellationRequested||!_sidebarInfoRequests.IsCurrent(request,_sidebarMode,_selectedImageIds)||_shutdownStarted)return;
-            var rows=snapshot.Rows;
-            SidePanelText.Text=snapshot.Summary;
+            var rows=snapshot;
+            ShowInfoSummary(rows);
             _bindInfoBatchView?.Invoke(rows);
         }
         catch(OperationCanceledException){}
@@ -684,7 +689,7 @@ public partial class MainWindow
             PCasaDiagnostics.Write("Sidebar.ReadInfo",ex);
             if(!cancellation.IsCancellationRequested&&_sidebarInfoRequests.IsCurrent(request,_sidebarMode,_selectedImageIds)&&!_shutdownStarted)
             {
-                SidePanelText.Text=UiLanguage.T("Informationen konnten nicht gelesen werden.");
+                ShowInfoStatus(UiLanguage.T("Informationen konnten nicht gelesen werden."));
             }
         }
         finally
@@ -699,25 +704,78 @@ public partial class MainWindow
            double.IsFinite(lat)&&double.IsFinite(lon)&&lat is >=-90 and <=90&&lon is >=-180 and <=180?
            (lat,lon):null;
 
-    private string FormatInfoBatchSummary(InfoBatchRow[] rows)
+    // Catalog dimensions for RAW come from the decoded embedded preview.
+    // Use the physical RAW metadata instead, never present preview size
+    // as the camera image size. Unknown dimensions are shown as unknown.
+    internal static (int Width,int Height) RawInfoDimensions(string? exif)
     {
-        if(rows.Length==1)
+        if(string.IsNullOrEmpty(exif))return (0,0);
+        using var doc=JsonDocument.Parse(exif);
+        var obj=doc.RootElement;
+        if(obj.ValueKind!=JsonValueKind.Object)return (0,0);
+        int Number(string name)=>obj.TryGetProperty(name,out var v)&&
+            v.ValueKind==JsonValueKind.Number&&v.TryGetInt32(out int n)&&n>0?n:0;
+        var candidates=new List<(int Width,int Height)>();
+        void Add(string w,string h)
         {
-            var r=rows[0];var gps=InfoRowGps(r);
-            var camera=string.Join(" ",new[]{r.CameraMake,r.Camera}.Where(v=>!string.IsNullOrWhiteSpace(v)));
-            var tags=string.IsNullOrWhiteSpace(r.Keywords)?"–":"\n  • "+string.Join("\n  • ",
-                r.Keywords.Split(['\r','\n'],StringSplitOptions.RemoveEmptyEntries|StringSplitOptions.TrimEntries));
-            return $"Name: {Path.GetFileName(r.Path)}\nOrdner: {Path.GetDirectoryName(r.Path)}"+
-                $"\nGröße: {r.Size/1048576d:N2} MB\nAbmessungen: {r.Width} × {r.Height}"+
-                $"\nKamera: {(camera.Length==0?"–":camera)}\nGPS: {(gps is { } g?FormatGpsCoordinates(g.Lat,g.Lon):"–")}"+
-                $"\nTags: {tags}";
+            var width=Number(w);var height=Number(h);
+            if(width>0&&height>0)candidates.Add((width,height));
         }
-        var formats=string.Join(", ",rows.Select(r=>Path.GetExtension(r.Path).ToUpperInvariant()).Distinct().Take(8));
-        var dimensions=string.Join(", ",rows.Select(r=>$"{r.Width} × {r.Height}").Distinct().Take(4));
-        var cameras=string.Join(", ",rows.Select(r=>r.Camera).Where(v=>v.Length>0).Distinct().Take(4));
-        return UiLanguage.Format("{0:N0} Bilder ausgewählt",rows.Length)+" · "+formats+" · "+
-            (rows.Sum(r=>(double)r.Size)/1048576).ToString("N1")+" MB"+Environment.NewLine+dimensions+
-            (cameras.Length==0?"":Environment.NewLine+cameras);
+        Add("ExifIFD:ExifImageWidth","ExifIFD:ExifImageHeight");
+        foreach(var property in obj.EnumerateObject())
+        {
+            var group=property.Name.Split(':')[0];
+            if(group.StartsWith("SubIFD",StringComparison.Ordinal)&&property.Name==group+":ImageWidth")
+                Add(property.Name,group+":ImageHeight");
+        }
+        return candidates.OrderByDescending(x=>(long)x.Width*x.Height).FirstOrDefault();
+    }
+
+    private static string InfoDimensions(InfoBatchRow row)
+        => row.Width>0&&row.Height>0?$"{row.Width} × {row.Height}":"–";
+
+    private readonly Grid _infoSummaryGrid=new(){Margin=new Thickness(4,4,4,0)};
+    private void ShowInfoStatus(string message)
+    {
+        _infoSummaryGrid.Visibility=Visibility.Collapsed;
+        SidePanelText.Visibility=Visibility.Visible;
+        SidePanelText.Text=message;
+    }
+
+    private void ShowInfoSummary(InfoBatchRow[] rows)
+    {
+        if(rows.Length!=1)
+        {
+            var formats=string.Join(", ",rows.Select(r=>Path.GetExtension(r.Path).ToUpperInvariant()).Distinct().Take(8));
+            var dimensions=string.Join(", ",rows.Select(InfoDimensions).Distinct().Take(4));
+            var cameras=string.Join(", ",rows.Select(r=>r.Camera).Where(v=>v.Length>0).Distinct().Take(4));
+            ShowInfoStatus(UiLanguage.Format("{0:N0} Bilder ausgewählt",rows.Length)+" · "+formats+" · "+
+                (rows.Sum(r=>(double)r.Size)/1048576).ToString("N1")+" MB"+Environment.NewLine+dimensions+
+                (cameras.Length==0?"":Environment.NewLine+cameras));
+            return;
+        }
+        var r=rows[0];var gps=InfoRowGps(r);
+        var camera=string.Join(" ",new[]{r.CameraMake,r.Camera}.Where(v=>!string.IsNullOrWhiteSpace(v)));
+        var tags=string.IsNullOrWhiteSpace(r.Keywords)?"–":string.Join("\n",r.Keywords.Split(['\r','\n'],
+            StringSplitOptions.RemoveEmptyEntries|StringSplitOptions.TrimEntries));
+        _infoSummaryGrid.Children.Clear();
+        _infoSummaryGrid.RowDefinitions.Clear();
+        _infoSummaryGrid.ColumnDefinitions.Clear();
+        _infoSummaryGrid.ColumnDefinitions.Add(new ColumnDefinition{Width=GridLength.Auto});
+        _infoSummaryGrid.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});
+        foreach(var (label,value) in new[]{("Name",Path.GetFileName(r.Path)),("Ordner",Path.GetDirectoryName(r.Path)??"–"),
+            ("Größe",$"{r.Size/1048576d:N2} MB"),("Abmessungen",InfoDimensions(r)),
+            ("Kamera",camera.Length==0?"–":camera),("GPS",gps is { } g?FormatGpsCoordinates(g.Lat,g.Lon):"–"),("Tags",tags)})
+        {
+            var index=_infoSummaryGrid.RowDefinitions.Count;
+            _infoSummaryGrid.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});
+            var caption=new TextBlock{Text=UiLanguage.T(label)+":",Margin=new Thickness(0,0,12,9),FontSize=14};
+            var detail=new TextBlock{Text=value,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,9),FontSize=14};
+            Grid.SetRow(caption,index);Grid.SetRow(detail,index);Grid.SetColumn(detail,1);
+            _infoSummaryGrid.Children.Add(caption);_infoSummaryGrid.Children.Add(detail);
+        }
+        SidePanelText.Visibility=Visibility.Collapsed;
+        _infoSummaryGrid.Visibility=Visibility.Visible;
     }
 
     private void CreateInfoBatchSidebar()
@@ -821,6 +879,8 @@ public partial class MainWindow
         var summary=Tab("Bildinfo");
         Register(SidePanelText,"SidePanelText");
         summary.Children.Add(SidePanelText);
+        Register(_infoSummaryGrid,"InfoSummaryGrid");
+        summary.Children.Add(_infoSummaryGrid);
         var dateTab=Tab("Datum bearbeiten");
         var dates=new StackPanel();dateTab.Children.Add(dates);
         var mode=Choices(dates,"Datum/Uhrzeit setzen","Datum/Uhrzeit verschieben","Datum aus Dateinamen","EXIF-Datumsfelder einzeln setzen");
