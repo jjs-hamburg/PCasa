@@ -1,4 +1,11 @@
 {
+  "Namenssuffix": "Name suffix",
+  "Virtuelle Ordner aktivieren": "Enable virtual folders",
+  "Virtuellen Ordner erstellen": "Create virtual folder",
+  "Beschreibung (optional)": "Description (optional)",
+  "Prompt": "Prompt",
+  "API-Guthaben anzeigen": "View API credit balance",
+  "Favoritenordner sind eigenständige virtuelle Ordner.": "Favorite folders are independent virtual folders.",
   "Muster": "Checkerboard",
   "Transparent": "Transparent",
   "Transparente PNGs": "Transparent PNGs",

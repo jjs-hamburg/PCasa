@@ -523,7 +523,7 @@ public partial class MainWindow
             else if(attribute is not ("None" or "People")&&!IsFaceAttribute(attribute)&&!duplicateActive)
                 scope=scope.Where(image=>AttributeFilterMatches(image,attribute,invertAttribute)).ToArray();
             if(gpsArea is not null)scope=scope.Where(image=>gpsArea.Contains(image.ImageId)).ToArray();
-            if(!integratedVirtual&&hiddenGalleryFolders is {Count:>0})
+            if((!integratedVirtual||countOnly is not null)&&hiddenGalleryFolders is {Count:>0})
                 scope=scope.Where(image=>!hiddenGalleryFolders.Contains(image.PhotoFolderId)).ToArray();
             }
             IReadOnlyList<BrowseThumbnailIndexEntry> desired=transferRows??(manualReview is not null?indexSnapshot.Where(image=>manualRemaining!.Contains(image.ImageId)).ToArray():query.Length==0?scope:
@@ -594,13 +594,13 @@ public partial class MainWindow
                             var parent=pos.Kind=="Child"?path:System.IO.Path.GetDirectoryName(System.IO.Path.TrimEndingDirectorySeparator(path));
                             if(parent is not null&&IsPathWithinTagSearchRoot(parent,rootPath))Include(album.Id);
                         }
-                        foreach(var favorite in virtualFavorites)
+                        foreach(var definition in virtualFavorites)
                         {
-                            var pos=albumPlacements.GetValueOrDefault("favorite:"+favorite.SourceId);
+                            var pos=albumPlacements.GetValueOrDefault("favorite:"+definition.SourceId);
                             var actual=pos?.ResolvePath(paths);
                             var path=pos is not null&&actual is not null?(pos.Kind=="Child"?actual:System.IO.Path.GetDirectoryName(System.IO.Path.TrimEndingDirectorySeparator(actual))):
-                                favorite.TargetPath is null?null:System.IO.Path.GetDirectoryName(favorite.TargetPath);
-                            if(path is not null&&IsPathWithinTagSearchRoot(path,rootPath))virtualSections.Add(VirtualGalleryId("favorite:"+favorite.SourceId));
+                                definition.TargetPath is null?null:System.IO.Path.GetDirectoryName(definition.TargetPath);
+                            if(path is not null&&IsPathWithinTagSearchRoot(path,rootPath))virtualSections.Add(VirtualGalleryId("favorite:"+definition.SourceId));
                         }
                     }
                     desired=desired.Where(e=>e.VirtualSectionId is long section?virtualSections.Contains(section):scopedPhysicalFolders.Contains(e.PhotoFolderId)).ToArray();
@@ -615,7 +615,7 @@ public partial class MainWindow
                 for(int i=0;i<desired.Count;i++)
                 {
                     var a=oldProjection[i];var b=desired[i];
-                    if(a.ImageId!=b.ImageId||a.GallerySectionId!=b.GallerySectionId||
+                    if(a.ImageId!=b.ImageId||a.GallerySectionId!=b.GallerySectionId||a.VirtualSectionTitle!=b.VirtualSectionTitle||
                         a.PixelWidth!=b.PixelWidth||a.PixelHeight!=b.PixelHeight||a.DuplicateGroupId!=b.DuplicateGroupId||a.DuplicateShowVersions!=b.DuplicateShowVersions)
                     {sameGeometry=false;break;}
                 }

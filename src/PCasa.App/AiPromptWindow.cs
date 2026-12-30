@@ -395,7 +395,7 @@ internal sealed class AiPromptWindow : Window
     {
         if(_model is null||string.IsNullOrWhiteSpace(CurrentText))return;
         var template=CurrentText;
-        var values=AiPromptParameters.Defaults(template,null);
+        var values=AiPromptParameters.EmptyValues(template);
         if(values.Count>0&&!AskParameters(template,values))return;
         var expanded=AiPromptParameters.Expand(template,values);
         var request=new AiImageRequest(_provider,_model,expanded,null,_aspect,_resolution,_quality);
