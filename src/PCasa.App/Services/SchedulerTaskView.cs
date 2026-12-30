@@ -328,7 +328,7 @@ public sealed class SchedulerTaskView
                     !job.Key.StartsWith("external:session:", StringComparison.Ordinal) &&
                     !job.Key.StartsWith("external:cleanup:", StringComparison.Ordinal) &&
                     (job.State is SchedulerJobState.Queued or SchedulerJobState.Running
-                        or SchedulerJobState.YieldRequested or SchedulerJobState.Failed ||
+                        or SchedulerJobState.YieldRequested ||
                      (showCompleted && job.State == SchedulerJobState.Completed))))
                 {
                     var label = job.Key.StartsWith("panorama:stage:", StringComparison.Ordinal)
@@ -363,7 +363,8 @@ public sealed class SchedulerTaskView
                 // and lifecycle as other user work. No separate direct slot.
                 foreach (var job in latest.Values.Where(job => job.SessionWrite &&
                     (job.State is SchedulerJobState.Queued or SchedulerJobState.Running
-                        or SchedulerJobState.YieldRequested or SchedulerJobState.Failed ||
+                        or SchedulerJobState.YieldRequested ||
+                     (job.State==SchedulerJobState.Failed&&job.WorkKind==SchedulerWorkKind.DatabaseBackup) ||
                      (showCompleted && job.State == SchedulerJobState.Completed))))
                 {
                     if (rows.Any(row => row.Key == job.Key)) continue;

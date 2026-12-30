@@ -41,7 +41,7 @@ public sealed class TaskManagerWindow : Window
     private readonly DataGrid _list = new();
     private readonly ObservableCollection<TaskRow> _visible = new();
     private readonly DispatcherTimer _refreshTimer;
-    private readonly CheckBox _running = new(), _waiting = new();
+    private readonly CheckBox _running = new(), _waiting = new(), _failures = new();
     private readonly TabControl _views = new();
     private readonly TabItem _errorView = new();
     private readonly TabItem _completedView=new();
@@ -157,6 +157,7 @@ public sealed class TaskManagerWindow : Window
         var filters = new WrapPanel { Margin = new Thickness(12, 7, 8, 7) };
         ConfigureFilter(_running, "Läuft", true, filters);
         ConfigureFilter(_waiting, "Wartet", true, filters);
+        ConfigureFilter(_failures,"Fehler",true,filters);
         _views.SetResourceReference(StyleProperty,"PcasaSectionTabsStyle");
         var normalView=new TabItem{Header=UiLanguage.T("Laufende Aufträge")};
         _completedView.Header=UiLanguage.T("Abgearbeitete Aufträge");
@@ -626,7 +627,7 @@ public sealed class TaskManagerWindow : Window
             {
                 "Läuft" or "Pause angefordert" => _running.IsChecked == true,
                 "Wartet" or "Angehalten" or "Nicht erreichbar" => _waiting.IsChecked == true,
-                "Fehler" => !_failedRows.ContainsKey(row.Key),
+                "Fehler" => _failures.IsChecked==true&&!_failedRows.ContainsKey(row.Key),
                 _ => false
             })).ToArray();
         if(embedded)_refreshWriteErrors?.Invoke();
@@ -831,6 +832,7 @@ public sealed class TaskManagerWindow : Window
             foreach(var file in failedFiles)await _discardFailedFile!(file);
             return true;
         }
+        if(!selected.Durable&&selected.Status=="Fehler")return await _scheduler.CancelActiveTaskAsync(selected.Key);
         if(selected.Key.StartsWith("external:session:",StringComparison.Ordinal)||
             selected.Durable||_stopAutomaticScan is null)
             return await _deleteDurableTask(selected.Key);

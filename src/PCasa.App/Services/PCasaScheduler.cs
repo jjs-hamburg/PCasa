@@ -903,7 +903,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
                 catch (Exception ex)
                 {
                     SettleDurableFailure(record,record.CompletedSteps,ex,manualOnly:true);
-                    if(!IsSessionImageSave(record.Type))unresolved.Add(record);
+                    if(_durableJournal!.Pending().Any(row=>row.Key==record.Key))unresolved.Add(record);
                 }
             }
         }
@@ -1605,7 +1605,8 @@ public sealed class PCasaScheduler : IAsyncDisposable
         // receives the exception. Both generations use the same policy.
         // Explicit dependency waits and post-publication recovery arrive
         // through DurablePackageRetryException, not this terminal boundary.
-        if(IsSessionImageSave(record.Type))
+        var current=journal.Pending().FirstOrDefault(row=>row.Key==record.Key)??record;
+        if(manualOnly&&DurablePackageJournal.CanRetireImageFailure(current,completed))
         {
             journal.SetState(record.Key,"failed",completed,error.Message);
             PCasaDiagnostics.Write("Scheduler.ImageEditFailed:"+record.Key,error);
@@ -1761,7 +1762,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
             else
             {
                 var index = _history.FindLastIndex(job => job.Key == key &&
-                    job.SessionWrite && job.State == SchedulerJobState.Failed);
+                    job.State == SchedulerJobState.Failed);
                 if (index >= 0)
                 {
                     _history.RemoveAt(index);

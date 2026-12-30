@@ -496,24 +496,42 @@ public sealed class DurablePackageJournal
     // Only retire known pre-publication failures. A candidate receipt or
     // completed step may already represent published pixels: keep that
     // recovery intent, never discard it by guessing from the error string.
+    // A terminal image save is not a deferred job. Retain the audit
+    // record, but never retire a possible publication receipt/cursor.
+    internal static bool IsImagePublication(string type)=>type is
+        "image-edit-v1" or "image-edit-v2" or "image-crop-v1" or
+        "undo-restore-v1" or "undo-restore-v2" or "external-commit-v1" or "external-batch-commit-v1";
+
+    internal static bool CanRetireImageFailure(DurablePackageRecord record,int completed)
+    {
+        if(!IsImagePublication(record.Type)||completed!=0)return false;
+        try
+        {
+            using var doc=JsonDocument.Parse(record.Payload);
+            var root=doc.RootElement;
+            if(root.ValueKind!=JsonValueKind.Object)return false;
+            static bool Has(JsonElement obj,string name)=>obj.TryGetProperty(name,out var v)&&
+                v.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined)&&
+                (v.ValueKind!=JsonValueKind.String||!string.IsNullOrEmpty(v.GetString()));
+            if(Has(root,"CandidateHash")||root.TryGetProperty("Fingerprint",out var fp)&&
+                fp.ValueKind==JsonValueKind.Object&&Has(fp,"CandidateHash"))return false;
+            if(root.TryGetProperty("Prepared",out var prepared)&&prepared.ValueKind==JsonValueKind.Array&&
+                prepared.EnumerateArray().Any(item=>item.ValueKind==JsonValueKind.Object&&Has(item,"Hash")))return false;
+            return true;
+        }
+        catch(JsonException){return record.Type is "image-edit-v1" or "image-edit-v2";}
+    }
+
     internal void RetireLegacyFailedImageSaves()
     {
-        using var admission=_database.EnterCatalogWrite();
-        using var db=_database.OpenConnection();
-        using var cmd=db.CreateCommand();
-        cmd.CommandText="""
-            UPDATE scheduler_packages
-               SET state='failed', updated_utc=$now
-             WHERE package_type='image-edit-v2' AND state='deferred'
-               AND retry_after_utc IS NULL AND error IS NOT NULL AND completed_steps=0
-               AND CASE WHEN json_valid(payload_json)
-                        THEN json_extract(payload_json,'$.Fingerprint.CandidateHash') IS NULL
-                        ELSE 0 END;
-            """;
-        cmd.Parameters.AddWithValue("$now",DateTime.UtcNow.ToString("O"));
-        int retired=cmd.ExecuteNonQuery();
-        if(retired>0)PCasaDiagnostics.WriteMessage("Scheduler.LegacyImageSaveFailure",
-            $"Retired {retired} pre-publication failed image saves.");
+        foreach(var row in Pending().Where(row=>row.State=="deferred"&&row.RetryAfterUtc is null&&row.Error is not null))
+        {
+            // Previous v1 formats do not reliably expose a publication receipt.
+            if(row.Type is not ("image-edit-v2" or "undo-restore-v2" or "external-commit-v1" or "external-batch-commit-v1")||
+                !CanRetireImageFailure(row,row.CompletedSteps))continue;
+            SetState(row.Key,"failed",row.CompletedSteps,row.Error);
+            PCasaDiagnostics.WriteMessage("Scheduler.LegacyImageSaveFailure","Retired pre-publication failed image save: "+row.Key);
+        }
     }
 
     public IReadOnlyList<DurablePackageRecord> Pending()

@@ -1079,7 +1079,22 @@ public partial class MainWindow
             if (_discardingExternalSession || (!review.ViewerDetached&&!ReferenceEquals(_externalEditReview, review)) ||
                 _shutdownStarted || Dispatcher.HasShutdownStarted) return false;
             PCasaDiagnostics.Write("ExternalEdit.Commit", ex);
-            if(review.ViewerDetached)return true; // accepted job remains in Taskmanager
+            var pending=DurablePackageJournal.OpenExisting(_database).Pending().Any(row=>row.Key==saveKey);
+            if(!pending&&review.SaveAccepted)
+            {
+                // A terminal pre-publication failure leaves the original
+                // intact and must not strand the accepted UI or private copy.
+                try
+                {
+                    var failed=ReadWriteRecipe<ExternalCommitRecipe>(saveKey);
+                    if(failed.IndependentWorkspace&&failed.CandidateHash is null)
+                        await Task.Run(()=>ExternalEditTransaction.CleanupAcceptedResult(failed.Snapshot));
+                }
+                catch(Exception cleanup){PCasaDiagnostics.Write("ExternalEdit.FailedCleanup",cleanup);}
+                if(ReferenceEquals(_externalEditReview,review))
+                {ClearExternalReviewPresentation(review);RestoreViewerAfterExternalDiscard(review.ImageId);}
+            }
+            if(review.ViewerDetached&&pending)return true;
             PcasaDialog.Show(this, ex.Message,
                 UiLanguage.T("Externe Bearbeitung"),
                 MessageBoxButton.OK, MessageBoxImage.Error);
