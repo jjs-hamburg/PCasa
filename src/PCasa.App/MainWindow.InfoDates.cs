@@ -84,7 +84,7 @@ public partial class MainWindow
         {
             if(beforeFile.LastWriteTimeUtc!=request.SourceWriteUtc)
                 throw new IOException("Die Datei wurde seit dem Öffnen der Bildinformationen geändert.");
-            var result=ExifDateMetadata.SaveExplicitCore(request.Path,request.Values,token,true,batch);
+            var result=ExifDateMetadata.SaveExplicitCore(request.Path,request.Values,token,true);
             proof=result.Proof;
             observed=result.Exif??reader.Read(request.Path,CancellationToken.None);
         }

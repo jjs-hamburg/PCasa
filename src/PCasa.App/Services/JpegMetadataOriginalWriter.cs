@@ -186,7 +186,8 @@ public static class JpegMetadataOriginalWriter
                 throw new IOException("JPEG-Original während des Schreibens verändert.");
             token.ThrowIfCancellationRequested(); // last safe cancellation point
             File.SetCreationTimeUtc(temp, creation);
-            File.SetLastWriteTimeUtc(temp, stamp);
+            var writeTime=SourceRevisionPolicy.NextWriteTime(stamp);
+            File.SetLastWriteTimeUtc(temp, writeTime);
 
             // Both paths are in the SAME directory. File.Replace either
             // atomically publishes the completed candidate or throws.
@@ -199,8 +200,7 @@ public static class JpegMetadataOriginalWriter
             JpegCropWriter.ReplaceWithVerifiedSharingRetry(
                 temp, path, token, originalSize, stamp);
             created = false;
-            if (File.GetLastWriteTimeUtc(path) != stamp)
-                File.SetLastWriteTimeUtc(path, stamp);
+            File.SetLastWriteTimeUtc(path, writeTime);
             Report("Fast");
             return true;
         }

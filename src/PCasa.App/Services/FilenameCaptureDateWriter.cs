@@ -92,7 +92,6 @@ public sealed class FilenameCaptureDateWriter(LocalDatabase database, UndoOption
             // Once a native mutation has completed, finish verification and
             // catalog publication even if a newer P0 requested a yield.
             File.SetCreationTimeUtc(path, originalCreated);
-            File.SetLastWriteTimeUtc(path, originalModified);
         }
         var after = new FileInfo(path);
         var verified = stagedExif ?? reader.Read(path, CancellationToken.None);
@@ -100,8 +99,7 @@ public sealed class FilenameCaptureDateWriter(LocalDatabase database, UndoOption
         if (!ExifDateMetadata.SameProtectedTag("EXIF:DateTimeOriginal", target,
                 video ? ExplicitVideoCaptureDate(verified.Json) : dates.DateTimeOriginal) ||
             (video && !ExifDateMetadata.SameProtectedTag("EXIF:DateTimeOriginal", target, verified.DateTimeOriginal)) ||
-            dates.CreateDate != current.CreateDate || dates.ModifyDate != current.ModifyDate ||
-            after.LastWriteTimeUtc.Ticks != indexedTicks)
+            dates.CreateDate != current.CreateDate || dates.ModifyDate != current.ModifyDate)
             throw new IOException("Gespeichertes Aufnahmedatum konnte nicht bestätigt werden: " + path);
         _ = after.Length;
         using var admission=database.EnterCatalogWrite();

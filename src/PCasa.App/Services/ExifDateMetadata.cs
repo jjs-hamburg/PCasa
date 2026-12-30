@@ -141,7 +141,7 @@ public static class ExifDateMetadata
         =>SaveExplicitCore(path,updated,token,false);
 
     internal static (OriginalFileMutationReceipts.MetadataHashProof? Proof,ImageExifData? Exif)
-        SaveExplicitCore(string path,Fields updated,CancellationToken token,bool captureHash,bool preserveWriteStamp=false)
+        SaveExplicitCore(string path,Fields updated,CancellationToken token,bool captureHash)
     {
         if (RawImageSource.IsRawPath(path))
             throw new NotSupportedException(
@@ -153,8 +153,6 @@ public static class ExifDateMetadata
         using var lease = SourceFileLocks.Enter(path, token);
         var initial = ReadFields(path, token);
         if (normalized == initial) return default;
-        var beforeModifiedUtc = File.GetLastWriteTimeUtc(path);
-        var beforeCreatedUtc = File.GetCreationTimeUtc(path);
         using var writerLease = MetadataWriteScope.RentWriter();
         var writer = writerLease.Value;
         writer.CaptureMetadataHash=captureHash;
@@ -182,16 +180,6 @@ public static class ExifDateMetadata
         if (verified != normalized)
             throw new InvalidDataException(
                 "Gespeicherte EXIF-Datumsfelder stimmen nicht mit der Eingabe überein.");
-        // ExifTool's -P preserves last-write timestamps by default. An
-        // EXPLICIT metadata edit must advance the file revision so the
-        // catalog cache and file watchers recognize its new EXIF fields.
-        var now = DateTime.UtcNow;
-        // ExifTool replaces the native file through a temporary. Retain the
-        // filesystem CREATION date even though this intentional edit must
-        // advance its LAST MODIFIED revision.
-        File.SetCreationTimeUtc(path, beforeCreatedUtc);
-        File.SetLastWriteTimeUtc(path, preserveWriteStamp?beforeModifiedUtc:now > beforeModifiedUtc
-            ? now : beforeModifiedUtc.AddMilliseconds(1));
         return (writer.LastMetadataHash,writer.LastVerifiedExif);
     }
 

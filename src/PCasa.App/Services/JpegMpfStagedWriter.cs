@@ -191,12 +191,12 @@ public static class JpegMpfStagedWriter
                 throw new IOException("MPF original changed during local metadata edit.");
             token.ThrowIfCancellationRequested(); // final safe cancellation point
             File.SetCreationTimeUtc(remote, created);
-            File.SetLastWriteTimeUtc(remote, modified);
+            var writeTime=SourceRevisionPolicy.NextWriteTime(modified);
+            File.SetLastWriteTimeUtc(remote, writeTime);
             verify = clock.ElapsedMilliseconds - download - edit - upload;
 
             File.Replace(remote, path, destinationBackupFileName: null);
-            if (File.GetLastWriteTimeUtc(path) != modified)
-                File.SetLastWriteTimeUtc(path, modified);
+            File.SetLastWriteTimeUtc(path, writeTime);
             Log("VerifiedMpfStage");
             return true;
         }

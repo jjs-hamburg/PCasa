@@ -80,8 +80,8 @@ internal static class PortableNativeImagingRegression
             if(!snapshot.Xmp.ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(new[]{"Person","portable XMP"})||snapshot.Iptc.Count!=0)
                 throw new Exception("GIF/PNG XMP keyword write failed: "+file);
             session.Write(file,Array.Empty<string>());
-            if(session.ReadSnapshot(file).Combined.Count!=0||File.GetLastWriteTimeUtc(file)!=stamp)
-                throw new Exception("GIF/PNG keyword removal or timestamp preservation failed: "+file);
+            if(session.ReadSnapshot(file).Combined.Count!=0||File.GetLastWriteTimeUtc(file)==stamp)
+                throw new Exception("GIF/PNG keyword removal or timestamp advancement failed: "+file);
         }
         if(Directory.GetFiles(metadataFixtures).Length!=2)
             throw new Exception("GIF/PNG metadata write left a sidecar or temporary file.");

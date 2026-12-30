@@ -792,7 +792,6 @@ public static class ExternalEditTransaction
                 throw new FileNotFoundException(UiLanguage.T(
                     "Das externe Programm hat kein Ergebnis gespeichert."), source);
             source = Path.GetFullPath(source);
-            var sourceModifiedUtc = File.GetLastWriteTimeUtc(source);
             var originalCreatedUtc = session.GeneratedImage ? DateTime.UtcNow : File.GetCreationTimeUtc(session.OriginalPath);
             if(session.GeneratedImage && (decision != ExternalEditDecision.SaveCopy || string.IsNullOrWhiteSpace(chosenTarget)))
                 throw new InvalidOperationException("Neues Bild benötigt einen eigenen Dateinamen.");
@@ -879,7 +878,7 @@ public static class ExternalEditTransaction
                         new UndoHistoryService(undoOptions ?? UndoOptions.Load())
                             .CaptureBeforeSave(session.OriginalPath, token);
                         CopyAtomic(source, session.OriginalPath, replace: true, token,
-                            progress, originalCreatedUtc, sourceModifiedUtc);
+                            progress, originalCreatedUtc, SourceRevisionPolicy.NextWriteTime(File.GetLastWriteTimeUtc(session.OriginalPath)));
                     }
                     if (Hash(session.OriginalPath) != Hash(source))
                         throw new IOException("ExternalEdit: Speichern nicht überprüfbar.");
@@ -906,14 +905,14 @@ public static class ExternalEditTransaction
                     var presence = SourceFilePresence.Probe(destination);
                     if (presence == FilePresence.ConfirmedMissing && existingTargetHash is null)
                         CopyAtomic(source, destination, replace: false, token,
-                            progress, originalCreatedUtc, sourceModifiedUtc);
+                            progress, originalCreatedUtc, DateTime.UtcNow);
                     else if (presence == FilePresence.Present && Hash(destination) == Hash(source)) { }
                     else if (presence == FilePresence.Present && existingTargetHash is not null &&
                         Hash(destination) == existingTargetHash)
                     {
                         new UndoHistoryService(undoOptions ?? UndoOptions.Load()).CaptureBeforeSave(destination, token);
                         CopyAtomic(source, destination, replace: true, token,
-                            progress, originalCreatedUtc, sourceModifiedUtc);
+                            progress, File.GetCreationTimeUtc(destination), SourceRevisionPolicy.NextWriteTime(File.GetLastWriteTimeUtc(destination)));
                     }
                     else throw new IOException("ExternalEdit: Kopie besitzt einen anderen Inhalt.");
                 }

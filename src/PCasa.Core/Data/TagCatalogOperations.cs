@@ -341,7 +341,7 @@ public class TagCatalogOperations
             throw new NotSupportedException($"Schreiben von Tags in {ext} wird nicht unterstützt.");
         // A tag edit must not invalidate pixels, EXIF or packed thumbnails.
         // Retain their cache identity only when the original file matched
-        // the catalog BEFORE the edit and ExifTool preserved its mtime.
+        // the catalog BEFORE the edit.
         var before = new FileInfo(path);
         var oldSize = before.Length;
         var oldTicks = before.LastWriteTimeUtc.Ticks;
@@ -369,12 +369,6 @@ public class TagCatalogOperations
         var optimized=_optimizedWrite?.Invoke(path, original,session,cancellationToken)==true;
         if(!optimized)session.Write(path,original,cancellationToken);
         var hashProof=optimized?null:session.LastMetadataHash;
-        // Even ExifTool -P may round a subsecond file timestamp on Windows.
-        // Restore the EXACT source timestamp under the per-image write lock.
-        // Otherwise the existing file scanner needlessly decodes the same
-        // pixels again and rebuilds all thumbnail tiers after a tag edit.
-        if (File.GetLastWriteTimeUtc(path).Ticks != oldTicks)
-            File.SetLastWriteTimeUtc(path, new DateTime(oldTicks, DateTimeKind.Utc));
         // A successful ExifTool acknowledgment confirms the write. Do not
         // perform a second NAS read merely to verify the same metadata.
         var confirmed = string.Join("\n", original);
@@ -382,8 +376,7 @@ public class TagCatalogOperations
         var after = new FileInfo(path);
         var newSize = after.Length;
         var newTicks = after.LastWriteTimeUtc.Ticks;
-        var metadataOnly = oldSize == indexedSize && oldTicks == indexedTicks &&
-                           newTicks == oldTicks;
+        var metadataOnly = oldSize == indexedSize && oldTicks == indexedTicks;
         // One SQLite transaction publishes the verified keywords and, only
         // for a known metadata-only edit, the changed byte size. This keeps
         // the EXISTING EXIF and thumbnail cache valid without starting a
@@ -394,8 +387,6 @@ public class TagCatalogOperations
         if (metadataOnly)
         {
             metadataOnly=MetadataCatalogRevision.TryAdvanceStamp(db,transaction,imageId,path,oldSize,oldTicks,after);
-            if(metadataOnly)
-                MetadataCatalogRevision.AdvanceExistingExifStamp(db,transaction,imageId,oldSize,oldTicks,newSize);
         }
         using (var update = db.CreateCommand())
         {
@@ -815,9 +806,6 @@ public class TagCatalogOperations
                     writer.Write(path,tags,token,knownSourceLengthBytes:oldSize);
                     hashProof=writer.LastMetadataHash;
                 }
-                if (File.GetLastWriteTimeUtc(path).Ticks != oldTicks)
-                    File.SetLastWriteTimeUtc(path,
-                        new DateTime(oldTicks, DateTimeKind.Utc));
             }
             // The physical ExifTool write is now complete. Even if a
             // higher-priority task requested a yield during those bytes,
@@ -894,14 +882,11 @@ public class TagCatalogOperations
                 projection.Parameters.AddWithValue("$ticks", newTicks);
                 projection.ExecuteNonQuery();
             }
-            // A keyword-only edit preserves the original timestamp. Update
-            // the cached byte length so scans do not rebuild pixel caches.
-            var metadataOnly=oldSize==indexedSize&&oldTicks==indexedTicks&&newTicks==oldTicks;
+            // Advance the metadata-only revision without rebuilding pixel caches.
+            var metadataOnly=oldSize==indexedSize&&oldTicks==indexedTicks;
             if(metadataOnly)
             {
                 metadataOnly=MetadataCatalogRevision.TryAdvanceStamp(db,tx,imageId,path,oldSize,oldTicks,after);
-                if(metadataOnly)
-                    MetadataCatalogRevision.AdvanceExistingExifStamp(db,tx,imageId,oldSize,oldTicks,newSize);
             }
             if(ownMutation is not null&&metadataOnly)
                 MetadataCatalogRevision.RecordVerifiedWrite(db,tx,imageId,after,hashProof);

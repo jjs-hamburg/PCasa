@@ -494,7 +494,7 @@ public static class PanoramaTransaction
             throw new InvalidOperationException(
                 "Unveränderte Arbeitskopie ist kein Panoramaergebnis.");
         EditableImageFormats.ValidateStillImage(fullResult);
-        var externalModifiedUtc = File.GetLastWriteTimeUtc(fullResult);
+
         var originalCreatedUtc = File.GetCreationTimeUtc(session.Sources[0]);
         // Transfer complete capture metadata from the FIRST image. Then use
         // independent first-with-tags and first-with-GPS selections.
@@ -541,7 +541,7 @@ public static class PanoramaTransaction
             }
             token.ThrowIfCancellationRequested();
             File.SetCreationTimeUtc(temp, originalCreatedUtc);
-            File.SetLastWriteTimeUtc(temp, externalModifiedUtc);
+            File.SetLastWriteTimeUtc(temp, DateTime.UtcNow);
             var desired = Path.Combine(folder, stem + extension);
             for (var i = 0; i < 10000; i++)
             {
@@ -608,7 +608,7 @@ public static class PanoramaTransaction
                         session.Directory, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidOperationException("Ungültige Ergebnis-Zuordnung.");
                 var source = session.Sources[output.SourceIndex];
-                var modifiedUtc = File.GetLastWriteTimeUtc(output.Path);
+
                 var createdUtc = File.GetCreationTimeUtc(source);
                 if (RawImageSource.IsRawPath(output.Path))
                     ExternalEditTransaction.ValidateExternalRawResult(output.Path, token);
@@ -648,7 +648,7 @@ public static class PanoramaTransaction
                         throw new IOException("Ein Mehrfachergebnis wurde unvollständig kopiert.");
                 }
                 File.SetCreationTimeUtc(temp, createdUtc);
-                File.SetLastWriteTimeUtc(temp, modifiedUtc);
+                File.SetLastWriteTimeUtc(temp, replaceOriginals?SourceRevisionPolicy.NextWriteTime(File.GetLastWriteTimeUtc(destination)):DateTime.UtcNow);
             }
             token.ThrowIfCancellationRequested();
             if (replaceOriginals)

@@ -135,9 +135,6 @@ public class GpsCatalogOperations(LocalDatabase database,
                 }
                 writeMilliseconds = elapsed.ElapsedMilliseconds - readMilliseconds;
                 // Never cancel between the physical write and catalog commit.
-                if (File.GetLastWriteTimeUtc(path).Ticks != indexedTicks)
-                    File.SetLastWriteTimeUtc(path,
-                        new DateTime(indexedTicks, DateTimeKind.Utc));
             }
             var after = new FileInfo(path);
             var verified = stagedExif ?? reader.Read(path, CancellationToken.None);

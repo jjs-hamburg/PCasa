@@ -1170,8 +1170,8 @@ internal static class ExternalEditSmokeFlow
         DateTime modified)
     {
         if (Math.Abs((File.GetCreationTimeUtc(path) - creation).TotalSeconds) > 2 ||
-            Math.Abs((File.GetLastWriteTimeUtc(path) - modified).TotalSeconds) > 2)
-            throw new Exception("Save Copy did not preserve creation/edit timestamps.");
+            File.GetLastWriteTimeUtc(path) <= modified)
+            throw new Exception("Save Copy did not preserve creation and publish a new modification timestamp.");
     }
 
     private static void WritePng(string path, byte brightness)

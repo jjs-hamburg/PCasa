@@ -37,8 +37,12 @@ internal static class MetadataFileWriter
                 token,capture,out var proof);
             return new WriteResult(verified,proof);
         }
+        var previous=File.GetLastWriteTimeUtc(path);
+        var created=File.GetCreationTimeUtc(path);
         var before=capture?ContentHashService.HashFile(path,token):null;
         nativeEdit(path,commands,knownSourceLengthBytes);
+        File.SetCreationTimeUtc(path,created);
+        SourceRevisionPolicy.MarkWritten(path,previous);
         // Native mutation completed: do not yield before producing its proof.
         return new WriteResult(null,before is null?null:
             new OriginalFileMutationReceipts.MetadataHashProof(path,before,
@@ -324,7 +328,8 @@ internal static class MetadataFileWriter
                 throw new IOException("Uploaded metadata candidate failed SHA-256 verification.");
             transport = timer.ElapsedMilliseconds - download - native - validation - upload;
             File.SetCreationTimeUtc(stage, created);
-            File.SetLastWriteTimeUtc(stage, modified);
+            var writeTime=SourceRevisionPolicy.NextWriteTime(modified);
+            File.SetLastWriteTimeUtc(stage, writeTime);
             for (var retry = 0;; retry++)
             {
                 token.ThrowIfCancellationRequested();
@@ -338,11 +343,11 @@ internal static class MetadataFileWriter
                         token.ThrowIfCancellationRequested();
                 }
             }
-            // ExifTool's -P semantics: keep source identity timestamps.
+            // Preserve creation, publish the new modification revision.
             // Once published do not observe a scheduler cancellation until
             // the caller has confirmed the catalog transaction.
             File.SetCreationTimeUtc(source, created);
-            File.SetLastWriteTimeUtc(source, modified);
+            File.SetLastWriteTimeUtc(source, writeTime);
             var obj = JsonNode.Parse(after.Json)!.AsObject();
             obj["SourceFile"] = source;
             var verified = after with { Json = obj.ToJsonString() };

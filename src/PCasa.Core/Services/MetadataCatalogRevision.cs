@@ -13,40 +13,33 @@ internal static class MetadataCatalogRevision
     internal static bool TryAdvanceStamp(SqliteConnection db,SqliteTransaction tx,
         long imageId,string path,long oldSize,long ticks,FileInfo after)
     {
-        if(after.LastWriteTimeUtc.Ticks!=ticks||
-           !string.Equals(Path.GetFullPath(path),after.FullName,StringComparison.OrdinalIgnoreCase))
+        if(!string.Equals(Path.GetFullPath(path),after.FullName,StringComparison.OrdinalIgnoreCase))
             return false;
         using var cmd=db.CreateCommand();cmd.Transaction=tx;
         cmd.CommandText="""
-            UPDATE images SET file_size=$size,created_utc_ticks=$created
+            UPDATE images SET file_size=$size,modified_utc_ticks=$newTicks,created_utc_ticks=$created
             WHERE id=$id AND local_path=$path COLLATE NOCASE
               AND file_size=$old AND modified_utc_ticks=$ticks;
             """;
         cmd.Parameters.AddWithValue("$size",after.Length);
+        cmd.Parameters.AddWithValue("$newTicks",after.LastWriteTimeUtc.Ticks);
         cmd.Parameters.AddWithValue("$created",after.CreationTimeUtc.Ticks);
         cmd.Parameters.AddWithValue("$id",imageId);
         cmd.Parameters.AddWithValue("$path",path);
         cmd.Parameters.AddWithValue("$old",oldSize);
         cmd.Parameters.AddWithValue("$ticks",ticks);
-        return cmd.ExecuteNonQuery()==1;
-    }
-
-    // Only the already-current EXIF record may inherit the changed length.
-    // A stale record must remain stale, not be made current by a tag edit.
-    internal static void AdvanceExistingExifStamp(SqliteConnection db,SqliteTransaction tx,
-        long imageId,long oldSize,long ticks,long newSize)
-    {
-        using var cmd=db.CreateCommand();cmd.Transaction=tx;
+        if(cmd.ExecuteNonQuery()!=1)return false;
+        // Pixels are unchanged; move only receipts belonging to the old revision.
         cmd.CommandText="""
-            UPDATE image_exif SET source_file_size=$size
-            WHERE image_id=$id AND source_file_size=$old
-              AND source_modified_utc_ticks=$ticks;
+            UPDATE thumbnail_entries SET source_modified_utc_ticks=$newTicks
+            WHERE image_id=$id AND source_modified_utc_ticks=$ticks;
+            UPDATE image_tags SET source_modified_utc_ticks=$newTicks
+            WHERE image_id=$id AND source_modified_utc_ticks=$ticks;
+            UPDATE image_exif SET source_file_size=$size,source_modified_utc_ticks=$newTicks
+            WHERE image_id=$id AND source_file_size=$old AND source_modified_utc_ticks=$ticks;
             """;
-        cmd.Parameters.AddWithValue("$id",imageId);
-        cmd.Parameters.AddWithValue("$size",newSize);
-        cmd.Parameters.AddWithValue("$old",oldSize);
-        cmd.Parameters.AddWithValue("$ticks",ticks);
         cmd.ExecuteNonQuery();
+        return true;
     }
 
     internal static void PublishExif(SqliteConnection db,SqliteTransaction tx,

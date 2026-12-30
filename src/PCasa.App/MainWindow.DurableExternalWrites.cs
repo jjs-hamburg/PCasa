@@ -674,8 +674,8 @@ public partial class MainWindow
                             throw new IOException("External result target is not confirmed free.");
                         // Same-volume publication is the existing central
                         // rename; cross-volume transfer is its verified fallback.
-                        File.SetCreationTimeUtc(item.Staged,item.CreatedUtc);
-                        File.SetLastWriteTimeUtc(item.Staged,item.ModifiedUtc);
+                        File.SetCreationTimeUtc(item.Staged,overwrite?File.GetCreationTimeUtc(item.Target):item.CreatedUtc);
+                        File.SetLastWriteTimeUtc(item.Staged,overwrite?SourceRevisionPolicy.NextWriteTime(File.GetLastWriteTimeUtc(item.Target)):DateTime.UtcNow);
                         ServerSideFileMover.Move(item.Staged,item.Target,overwrite,
                             cancellationToken:token,deferOnSharingViolation:true);
                     }
