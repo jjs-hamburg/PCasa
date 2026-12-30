@@ -27,7 +27,7 @@ internal static class ImageSaveFailureTests
             {
                 if (payload == "locked")
                     throw new IOException("Simulated Windows file sharing violation.",unchecked((int)0x80070020));
-                if(payload=="invalid")throw new InvalidDataException("Invalid EXIF orientation.");
+                if(payload=="invalid"||payload=="{\"invalid\":true}")throw new InvalidDataException("Invalid EXIF orientation.");
                 if(payload=="dependency")throw new DurablePackageRetryException("Earlier file operation",fileDependency:true);
                 successfulSteps++;
                 return Task.CompletedTask;
@@ -36,7 +36,7 @@ internal static class ImageSaveFailureTests
         }
 
         await using var scheduler = new PCasaScheduler();
-        foreach(var type in new[]{"image-edit-v1","image-edit-v2"})
+        foreach(var type in new[]{"image-edit-v1","image-edit-v2","external-commit-v1","external-batch-commit-v1"})
             scheduler.RegisterDurablePackageType(type, BuildImageEdit);
         scheduler.EnableDurablePackages(database);
         if(journal.Pending().Any(row=>row.Key==legacy)||
@@ -64,6 +64,20 @@ internal static class ImageSaveFailureTests
             using var row=command.ExecuteReader();
             if(!row.Read()||row.GetString(0)!="failed"||row.IsDBNull(1))
                 throw new Exception("Failed image save lost its terminal audit record.");
+        }
+
+        foreach(var type in new[]{"external-commit-v1","external-batch-commit-v1"})
+        {
+            var key="external:failed:"+type;
+            try
+            {
+                await scheduler.EnqueueDurableRecipeAsync(key,type,"{\"invalid\":true}",
+                    SchedulerPriority.ManualAction,SchedulerWorkKind.Catalog);
+                throw new Exception("Test external save unexpectedly succeeded.");
+            }
+            catch(InvalidDataException){}
+            if(journal.Pending().Any(row=>row.Key==key))
+                throw new Exception("Failed external publication remained an active durable task.");
         }
 
         // A genuine dependency wait is not a failed save and cannot prevent

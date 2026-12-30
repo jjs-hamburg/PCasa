@@ -55,6 +55,8 @@ internal static class AiDialogFlow
             object? Read(string name)=>dialogType.GetField(name,instance)!.GetValue(dialog);
             Set("_provider",AiProvider.OpenAI);Set("_model","gpt-image-2.6-flare");
             Set("_resolution","1536x1024");Set("_quality","high");
+            if(settingsType.Assembly.GetType("PCasa.App.Services.AiProviderSettings")?.GetProperty("MonthlyLimitUsd") is not null)
+                throw new Exception("Obsolete local monthly limit is still configured.");
             var groups=(StackPanel)Read("_groups")!;
             var tile=groups.Children.OfType<WrapPanel>().SelectMany(row=>row.Children.OfType<PcasaCapsuleButton>()).Single();
             tile.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
