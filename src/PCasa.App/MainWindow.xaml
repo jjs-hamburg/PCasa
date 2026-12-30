@@ -4,6 +4,8 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:controls="clr-namespace:PCasa.App.Controls"
         xmlns:primitives="clr-namespace:System.Windows.Controls.Primitives;assembly=PresentationFramework"
+        xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
+        Icon="Assets/PCasa.ico" WindowStyle="None"
         Title="PCasa"
         Width="1500"
         Height="920"
@@ -15,7 +17,34 @@
         Loaded="BackgroundScan_WindowLoaded"
         Closed="BackgroundScan_WindowClosed"
         PreviewKeyDown="PhotoViewerWindow_PreviewKeyDown">
+    <shell:WindowChrome.WindowChrome>
+        <shell:WindowChrome CaptionHeight="34" ResizeBorderThickness="6"
+                            GlassFrameThickness="0" CornerRadius="0" UseAeroCaptionButtons="False"/>
+    </shell:WindowChrome.WindowChrome>
     <Window.Resources>
+        <Style x:Key="WorkspaceCaptionButton" TargetType="Button">
+            <Setter Property="Width" Value="43"/>
+            <Setter Property="Height" Value="34"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Foreground" Value="{DynamicResource PcasaTextBrush}"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="shell:WindowChrome.IsHitTestVisibleInChrome" Value="True"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="CaptionBackground" Background="{TemplateBinding Background}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="CaptionBackground" Property="Background" Value="{DynamicResource PcasaHoverBrush}"/></Trigger>
+                            <Trigger Property="IsPressed" Value="True"><Setter TargetName="CaptionBackground" Property="Background" Value="{DynamicResource PcasaDividerBrush}"/></Trigger>
+                            <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value=".4"/></Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
         <DataTemplate x:Key="VirtualFolderHeaderTemplate">
             <Grid Height="20">
                 <Grid.ColumnDefinitions><ColumnDefinition Width="19"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
@@ -468,6 +497,33 @@
             </Setter>
         </Style>
     </Window.Resources>
+    <DockPanel LastChildFill="True">
+        <DockPanel DockPanel.Dock="Top" Height="34" Background="{DynamicResource PcasaTopBrush}">
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                <Button x:Name="WorkspaceTileButton" Style="{StaticResource WorkspaceCaptionButton}" IsEnabled="False"
+                        Click="TileWorkspaceWindows_Click" ToolTip="{loc:Tr Key='PCasa-Fenster nebeneinander anordnen'}"
+                        AutomationProperties.Name="{loc:Tr Key='PCasa-Fenster nebeneinander anordnen'}">
+                    <Path Width="16" Height="14" Stretch="Uniform" Stroke="#60ACE1" StrokeThickness="1.5"
+                          Data="M 0,0 L 16,0 16,14 0,14 Z M 8,0 L 8,14 M 2,3 L 6,3 M 10,3 L 14,3"/>
+                </Button>
+                <Button Style="{StaticResource WorkspaceCaptionButton}" Click="WorkspaceMinimize_Click"
+                        ToolTip="{loc:Tr Key='Minimieren'}" AutomationProperties.Name="{loc:Tr Key='Minimieren'}">
+                    <Path Width="10" Height="1" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" Data="M0,0 L10,0"/>
+                </Button>
+                <Button x:Name="WorkspaceMaximizeButton" Style="{StaticResource WorkspaceCaptionButton}" Click="WorkspaceMaximize_Click"
+                        ToolTip="{loc:Tr Key='Maximieren'}" AutomationProperties.Name="{loc:Tr Key='Maximieren'}">
+                    <Path x:Name="WorkspaceMaximizeIcon" Width="10" Height="10" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" Data="M0,0 L10,0 10,10 0,10 Z"/>
+                </Button>
+                <Button Style="{StaticResource WorkspaceCaptionButton}" Click="WorkspaceClose_Click"
+                        ToolTip="{loc:Tr Key='Schließen'}" AutomationProperties.Name="{loc:Tr Key='Schließen'}">
+                    <Path Width="10" Height="10" Stretch="Uniform" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" Data="M0,0 L10,10 M10,0 L0,10"/>
+                </Button>
+            </StackPanel>
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="10,0,0,0">
+                <Image Source="Assets/PCasa.ico" Width="16" Height="16" Margin="0,0,8,0"/>
+                <TextBlock Text="{Binding Title, RelativeSource={RelativeSource AncestorType=Window}}" VerticalAlignment="Center"/>
+            </StackPanel>
+        </DockPanel>
     <Grid x:Name="MainLayout">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
@@ -486,12 +542,6 @@
             <Border Grid.Row="0" MinHeight="42"
                     Background="{DynamicResource PcasaTopBrush}">
                 <DockPanel LastChildFill="True">
-                    <Button x:Name="WorkspaceTileButton" DockPanel.Dock="Right" Width="29" Height="26"
-                            Margin="3,0,9,0" Padding="4" IsEnabled="False"
-                            Click="TileWorkspaceWindows_Click" ToolTip="{loc:Tr Key='PCasa-Fenster nebeneinander anordnen'}">
-                        <Path Width="16" Height="14" Stretch="Uniform" Stroke="#60ACE1" StrokeThickness="1.5"
-                              Data="M 0,0 L 16,0 16,14 0,14 Z M 8,0 L 8,14 M 2,3 L 6,3 M 10,3 L 14,3"/>
-                    </Button>
                     <StackPanel x:Name="SearchSyntaxTools" DockPanel.Dock="Right" Orientation="Horizontal"
                                 Margin="4,0,9,0" VerticalAlignment="Center" Visibility="Collapsed">
                         <StackPanel.Resources>
@@ -3060,6 +3110,7 @@
             </Grid>
         </Border>
     </Grid>
+    </DockPanel>
 </Window>
 
 

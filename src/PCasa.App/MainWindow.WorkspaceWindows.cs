@@ -22,6 +22,8 @@ public partial class MainWindow
     private void RegisterWorkspaceWindow()
     {
         WorkspaceWindows.Add(this);
+        StateChanged += (_, _) => UpdateWorkspaceCaption();
+        UpdateWorkspaceCaption();
         CaptureAppearanceBaseline();
         IsVisibleChanged += (_, _) => _workspaceHost.RefreshWorkspaceButtons();
         Closed += (_, _) =>
@@ -86,6 +88,26 @@ public partial class MainWindow
             window.WorkspaceTileButton.ToolTip = UiLanguage.T(_workspaceHost._workspacePlacements is null
                 ? "PCasa-Fenster nebeneinander anordnen" : "Ursprüngliche Fensterpositionen wiederherstellen");
         }
+    }
+
+    private void WorkspaceMinimize_Click(object sender, RoutedEventArgs e) => SystemCommands.MinimizeWindow(this);
+    private void WorkspaceMaximize_Click(object sender, RoutedEventArgs e)
+    {
+        if (WindowState == WindowState.Maximized) SystemCommands.RestoreWindow(this);
+        else SystemCommands.MaximizeWindow(this);
+    }
+    private void WorkspaceClose_Click(object sender, RoutedEventArgs e) => SystemCommands.CloseWindow(this);
+
+    private void UpdateWorkspaceCaption()
+    {
+        if (WorkspaceMaximizeIcon is null) return;
+        bool maximized = WindowState == WindowState.Maximized;
+        WorkspaceMaximizeIcon.Data = System.Windows.Media.Geometry.Parse(maximized
+            ? "M3,0 L10,0 10,7 M0,3 L7,3 7,10 0,10 Z"
+            : "M0,0 L10,0 10,10 0,10 Z");
+        var caption = UiLanguage.T(maximized ? "Wiederherstellen" : "Maximieren");
+        WorkspaceMaximizeButton.ToolTip = caption;
+        System.Windows.Automation.AutomationProperties.SetName(WorkspaceMaximizeButton,caption);
     }
 
     private void TileWorkspaceWindows_Click(object sender, RoutedEventArgs e)
