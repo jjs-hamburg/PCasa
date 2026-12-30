@@ -5,7 +5,7 @@
         xmlns:controls="clr-namespace:PCasa.App.Controls"
         xmlns:primitives="clr-namespace:System.Windows.Controls.Primitives;assembly=PresentationFramework"
         xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
-        Icon="Assets/PCasa.ico" WindowStyle="None"
+        WindowStyle="None"
         Title="PCasa"
         Width="1500"
         Height="920"
@@ -520,7 +520,11 @@
                 </Button>
             </StackPanel>
             <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="10,0,0,0">
-                <Image Source="Assets/PCasa.ico" Width="16" Height="16" Margin="0,0,8,0"/>
+                <Image Source="{Binding Icon, RelativeSource={RelativeSource AncestorType=Window}}" Width="16" Height="16" Margin="0,0,8,0">
+                    <Image.Style><Style TargetType="Image"><Style.Triggers>
+                        <Trigger Property="Source" Value="{x:Null}"><Setter Property="Visibility" Value="Collapsed"/></Trigger>
+                    </Style.Triggers></Style></Image.Style>
+                </Image>
                 <TextBlock Text="{Binding Title, RelativeSource={RelativeSource AncestorType=Window}}" VerticalAlignment="Center"/>
             </StackPanel>
         </DockPanel>

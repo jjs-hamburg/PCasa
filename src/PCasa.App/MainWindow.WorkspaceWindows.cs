@@ -22,6 +22,20 @@ public partial class MainWindow
     private void RegisterWorkspaceWindow()
     {
         WorkspaceWindows.Add(this);
+        // The approved application icon is restored by packaging CI; source
+        // builds without the optional resource must still open normally.
+        try
+        {
+            var uri=new Uri("pack://application:,,,/PCasa.App;component/Assets/PCasa.ico");
+            if(Application.GetResourceStream(uri) is { } iconResource)
+            {
+                using var stream=iconResource.Stream;
+                Icon=System.Windows.Media.Imaging.BitmapFrame.Create(stream,
+                    System.Windows.Media.Imaging.BitmapCreateOptions.PreservePixelFormat,
+                    System.Windows.Media.Imaging.BitmapCacheOption.OnLoad);
+            }
+        }
+        catch(System.IO.IOException) { }
         StateChanged += (_, _) => UpdateWorkspaceCaption();
         UpdateWorkspaceCaption();
         CaptureAppearanceBaseline();
