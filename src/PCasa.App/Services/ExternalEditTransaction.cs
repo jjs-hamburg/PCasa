@@ -591,13 +591,45 @@ public static class ExternalEditTransaction
         { "ARW", "NEF", "NRW", "CR2", "CR3", "DNG",
           "RAF", "RW2", "ORF", "PEF", "SRW", "CRW" };
 
-    // Same container/extension may be deliberately saved into the original
-    // (with a central Undo snapshot). A format change is ALWAYS a new image.
-    // In particular an exported JPEG/PSD/TIFF cannot overwrite a RAW or
-    // replace a layered PSD under its old extension.
+    public static bool FormatDiffers(string original,string result)
+        => !Path.GetExtension(original).Equals(Path.GetExtension(result),StringComparison.OrdinalIgnoreCase);
+
+    // Ordinary still images can be rendered into the original container.
+    // RAW, video and layered PSD must never be flattened by conversion.
     public static bool RequiresNewFile(string original, string result)
-        => !Path.GetExtension(original).Equals(Path.GetExtension(result),
-            StringComparison.OrdinalIgnoreCase);
+        => FormatDiffers(original,result) &&
+            !(EditableImageFormats.Supports(original)&&EditableImageFormats.Supports(result));
+
+    internal static string PrepareSaveFormat(ExternalEditSnapshot session,string source,
+        ExternalEditDecision decision,CancellationToken token)
+    {
+        if(decision!=ExternalEditDecision.Save||!FormatDiffers(session.OriginalPath,source))return source;
+        if(RequiresNewFile(session.OriginalPath,source))
+            throw new NotSupportedException(UiLanguage.T("Anderes Ausgabeformat: bitte 'Als Kopie speichern' wählen."));
+        EditableImageFormats.ValidateStillImage(session.OriginalPath);
+        EditableImageFormats.ValidateStillImage(source);
+        var directory=Path.Combine(session.DirectoryPath,".pcasa-internal");
+        Directory.CreateDirectory(directory);
+        var target=Path.Combine(directory,"result"+Path.GetExtension(session.OriginalPath).ToLowerInvariant());
+        if(session.Finalizing is not null)
+        {
+            if(!File.Exists(target))throw new IOException("Accepted converted result is missing.");
+            return target;
+        }
+        if(File.Exists(target))File.Delete(target);
+        var modified=File.GetLastWriteTimeUtc(source);
+        try
+        {
+            token.ThrowIfCancellationRequested();
+            // The decoder applies the result orientation, then the encoder
+            // writes actual bytes of the source container (never just a suffix).
+            EditableImageFormats.Encode(EditableImageFormats.DecodeForEdit(source),target);
+            token.ThrowIfCancellationRequested();
+            File.SetLastWriteTimeUtc(target,modified);
+            return target;
+        }
+        catch{if(File.Exists(target))File.Delete(target);throw;}
+    }
 
     private static string UniqueCopyDestination(string source, string original)
     {
@@ -801,6 +833,8 @@ public static class ExternalEditTransaction
 
             using (session.GeneratedImage ? null : SourceFileLocks.Enter(session.OriginalPath, token))
             {
+                source=PrepareSaveFormat(session,source,decision,token);
+
                 if (!session.GeneratedImage && !VideoFormats.IsVideo(source))
                 {
                     // Only an unaccepted private candidate may be repaired.

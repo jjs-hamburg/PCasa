@@ -206,6 +206,18 @@ public partial class MainWindow
                     request = request with { StagedPath = staged };
                     PersistWriteRecipe(key, request);
                 }
+                // Persist the actual converted candidate path before its hash is
+                // accepted. A resumed write must publish those exact bytes.
+                if(request.CandidateHash is null)
+                {
+                    var converted=ExternalEditTransaction.PrepareSaveFormat(request.Snapshot,
+                        request.StagedPath!,request.Decision,token);
+                    if(!string.Equals(converted,request.StagedPath,StringComparison.OrdinalIgnoreCase))
+                    {
+                        request=request with{StagedPath=converted};
+                        PersistWriteRecipe(key,request);
+                    }
+                }
                 void BeforePublish(string target,string candidate)
                 {
                     if (request.Target is not null &&

@@ -818,6 +818,19 @@ public partial class MainWindow
         }
         if(review.Ai is not null&&review.Snapshot.GeneratedImage)decision=ExternalEditDecision.SaveCopy;
         if (!review.Ready || review.Busy) return false;
+        if(decision==ExternalEditDecision.Save&&!review.SaveAccepted)
+        {
+            var result=review.Combined?(_photoEditSession?.LatestExternalPath??review.Snapshot.OriginalPath):review.ResultPath;
+            if(result is not null&&ExternalEditTransaction.FormatDiffers(review.Snapshot.OriginalPath,result))
+            {
+                if(ExternalEditTransaction.RequiresNewFile(review.Snapshot.OriginalPath,result))return false;
+                var english=UiLanguage.Current.Code=="en";
+                var warning=english?"The result will be converted to the original file format. Transparency, colour depth or quality may be lost. Save copy retains the result format. Continue?":
+                    "Das Ergebnis wird in das ursprüngliche Dateiformat umgewandelt. Transparenz, Farbtiefe oder Qualität können verloren gehen. Als Kopie speichern behält das Ergebnisformat. Fortfahren?";
+                if(PcasaDialog.Show(this,warning,UiLanguage.T("Externe Bearbeitung"),MessageBoxButton.YesNo,MessageBoxImage.Warning)!=MessageBoxResult.Yes)return false;
+            }
+        }
+
         // A durable decision is immutable. Retry only this session's own
         // recipe, including a catalog-only remainder; another session's
         // receipt is not a reason to block saving this displayed result.
