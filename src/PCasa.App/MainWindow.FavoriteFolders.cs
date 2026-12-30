@@ -406,7 +406,7 @@ public partial class MainWindow
                Math.Abs(point.Y-start.Y)<SystemParameters.MinimumVerticalDragDistance)return;
             pressed=false;args.Handled=true;
             if((Keyboard.Modifiers&ModifierKeys.Alt)!=0)await ExportVirtualFavoriteDragAsync(row,virtualTag);
-            else if(!GroupVirtualFolders){try{DragDrop.DoDragDrop(row,new DataObject(VirtualFolderDragFormat,"favorite:"+id),DragDropEffects.Move);}finally{ClearVirtualRootInsertion();HighlightDropFolder(null);}}
+            else if(!GroupVirtualFolders){try{DragDrop.DoDragDrop(row,new DataObject(VirtualFolderDragFormat,"favorite:"+id),DragDropEffects.Move);}finally{ClearWorkspaceVirtualDrag();}}
         };
         return row;
     }

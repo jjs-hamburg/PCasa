@@ -68,21 +68,46 @@ public partial class MainWindow
         catch(Exception ex){PCasaDiagnostics.Write("Face.WorkMenu",ex);}
     }
 
-    private async Task DiscardFaceWorkRequestAsync(DurablePackageRecord request,FaceAnalysisScheduler.Recipe recipe,bool legacy)
+    private Task DiscardFaceWorkRequestAsync(DurablePackageRecord request,FaceAnalysisScheduler.Recipe recipe,bool legacy)
+        => DiscardFaceWorkRequestsAsync([(request,recipe,legacy)],false);
+
+    private async void FaceDiscardAllOpenRequests_Click(object sender,RoutedEventArgs e)
     {
-        if(_shutdownStarted||_manualFaceMutating||!FaceRecognitionEnabled)return;
-        {
-            var prompt=UiLanguage.T("Auftrag löschen? Bestätigte Personenzuordnungen und Gesichtspositionen bleiben erhalten.");
-            if(legacy)prompt+="\n"+UiLanguage.T("Altauftrag: Nicht eindeutig zugehörige Gesichtsdaten bleiben erhalten.");
-            if(PcasaDialog.Show(this,prompt,"PCasa",MessageBoxButton.YesNo,MessageBoxImage.Warning)!=MessageBoxResult.Yes)return;
-        }
-        _manualFaceMutating=true;
+        if(_shutdownStarted||WorkspaceWindows.Any(window=>window._manualFaceMutating)||!FaceRecognitionEnabled)return;
         try
         {
-            UpdateManualFaceActionState();
+            var requests=await Task.Run(()=>
+            {
+                var journal=DurablePackageJournal.OpenExisting(_database);
+                return journal.OpenFaceReviewRequests().Select(request=>(request,
+                    JsonSerializer.Deserialize<FaceAnalysisScheduler.Recipe>(request.Payload),
+                    journal.FaceReviewRequestDetails(request.Key).Legacy)).ToArray();
+            });
+            await DiscardFaceWorkRequestsAsync(requests,true);
+        }
+        catch(Exception ex){PCasaDiagnostics.Write("Face.DiscardAll",ex);ShowFileActionError(ex);}
+    }
+
+    private async Task DiscardFaceWorkRequestsAsync((DurablePackageRecord Request,FaceAnalysisScheduler.Recipe? Recipe,bool Legacy)[] requests,bool all)
+    {
+        if(requests.Length==0||_shutdownStarted||WorkspaceWindows.Any(window=>window._manualFaceMutating)||!FaceRecognitionEnabled)return;
+        {
+            var prompt=all?UiLanguage.T("Alle offenen Aufträge löschen? Bestätigte Personenzuordnungen und Gesichtspositionen bleiben erhalten."):
+                UiLanguage.T("Auftrag löschen? Bestätigte Personenzuordnungen und Gesichtspositionen bleiben erhalten.");
+            if(requests.Any(item=>item.Legacy))prompt+="\n"+UiLanguage.T("Altauftrag: Nicht eindeutig zugehörige Gesichtsdaten bleiben erhalten.");
+            if(PcasaDialog.Show(this,prompt,"PCasa",MessageBoxButton.YesNo,MessageBoxImage.Warning)!=MessageBoxResult.Yes)return;
+        }
+        var windows=WorkspaceWindows.ToArray();
+        foreach(var window in windows){window._manualFaceMutating=true;window.UpdateManualFaceActionState();}
+        try
+        {
+            foreach(var (request,recipe,_) in requests)
+            {
             await _scheduler.PauseDurableTaskAsync(request.Key);
             await _scheduler.DeleteDurableTaskAsync(request.Key);
-            if(_manualAnalysisKey==request.Key)await CloseManualFaceReviewAsync();
+            foreach(var window in windows)
+                if(window._manualAnalysisKey==request.Key||recipe?.RequestedUtc is { } requestUtc&&window._manualReviewMinimumCompletedUtc==requestUtc)
+                    await window.CloseManualFaceReviewAsync();
             bool removed=false;
             var completion=await _scheduler.AdmitSessionWriteAsync("face:discard:"+request.Key,token=>
             {
@@ -92,18 +117,19 @@ public partial class MainWindow
             },title:"Gesichtserkennung",total:1,localFaceDecision:true);
             await completion;
             if(!removed)throw new InvalidOperationException(UiLanguage.T("Auftrag konnte nicht verworfen werden."));
-            if(recipe.RequestedUtc is { } utc)
-            {_manualReviewBookmarks.Remove(utc);_manualRequestKeys.Remove(utc);}
-            await RefreshFaceBadgesAsync();
-            if(_manualFaceReviewImages is not null)
+            if(recipe?.RequestedUtc is { } utc)
+                foreach(var window in windows){window._manualReviewBookmarks.Remove(utc);window._manualRequestKeys.Remove(utc);}
+            }
+            foreach(var window in windows)
             {
-                _manualFaceMutating=false;
-                await RefreshManualFaceReviewAsync();
+                await window.RefreshFaceBadgesAsync();
+                window._manualFaceMutating=false;
+                if(window._manualFaceReviewImages is not null)await window.RefreshManualFaceReviewAsync();
             }
         }
         catch(OperationCanceledException){}
         catch(Exception ex){PCasaDiagnostics.Write("Face.DiscardWork",ex);if(!_shutdownStarted)PcasaDialog.Show(this,ex.Message,"PCasa",MessageBoxButton.OK,MessageBoxImage.Warning);}
-        finally{_manualFaceMutating=false;UpdateManualFaceActionState();}
+        finally{foreach(var window in windows){window._manualFaceMutating=false;window.UpdateManualFaceActionState();}}
     }
 
     private async Task ResumeFaceWorkRequestAsync(DurablePackageRecord request,FaceAnalysisScheduler.Recipe recipe)

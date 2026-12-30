@@ -19,6 +19,7 @@ public partial class MainWindow
     private bool VirtualCollectionActive => _virtualFolderId is not null || _virtualFavoriteFolder is not null;
     private const string VirtualImageDragFormat="PCasa.VirtualImageIds";
     private const string VirtualFolderDragFormat="PCasa.VirtualFolderId";
+    private const string VirtualFolderCutFormat="PCasa.VirtualFolderCut";
     private const string VirtualRootDragFormat="PCasa.VirtualRootPlacement";
     private long _virtualCountVersion;
     private Dictionary<string,int> _virtualFolderCounts=new(StringComparer.Ordinal);
@@ -76,17 +77,31 @@ public partial class MainWindow
                     if(id.Length==0)
                     {
                         try{DragDrop.DoDragDrop(row,new DataObject(VirtualRootDragFormat,true),DragDropEffects.Move);}
-                        finally{ClearVirtualRootInsertion();}
+                        finally{ClearWorkspaceVirtualDrag();}
                     }
                     else if((Keyboard.Modifiers&ModifierKeys.Alt)!=0)
                         await DragVirtualFolderAsync(row,id); // explicit Explorer export
                     else
                     {
                         try{DragDrop.DoDragDrop(row,new DataObject(VirtualFolderDragFormat,id),DragDropEffects.Move|DragDropEffects.Copy);}
-                        finally{ClearVirtualRootInsertion();HighlightDropFolder(null);}
+                        finally{ClearWorkspaceVirtualDrag();}
                     }
                 };
             }
+            menu.Items.Add(new Separator());
+            if(id.Length>0)
+            {
+                foreach(bool cut in new[]{true,false})
+                {
+                    var item=new MenuItem{Header=UiLanguage.T(cut?"Ausschneiden":"Kopieren")};
+                    item.Click+=(_,_)=>CopyVirtualFolderToClipboard(id,cut);
+                    menu.Items.Add(item);
+                }
+            }
+            var paste=new MenuItem{Header=UiLanguage.T("Einfügen")};
+            paste.Click+=async (_,_)=>await PasteVirtualFolderAsync(id);
+            menu.Items.Add(paste);
+            menu.Opened+=(_,_)=>paste.IsEnabled=!FaceFileOperationsBlocked&&ReadVirtualFolderClipboard() is { } clip&&clip.Id!=id;
             row.ContextMenu=menu;
             row.Expanded+=(_,e)=>{if(ReferenceEquals(e.Source,row)){_expandedVirtualFolders.Add(id);if(_browseInitialized&&!_syncingFolderSelection&&!_rebuildingFolderTree)UpdateGalleryFolderVisibility();}};
             row.Collapsed+=(_,e)=>{if(ReferenceEquals(e.Source,row)){_expandedVirtualFolders.Remove(id);if(_browseInitialized&&!_syncingFolderSelection&&!_rebuildingFolderTree)UpdateGalleryFolderVisibility();}};
@@ -555,7 +570,7 @@ public partial class MainWindow
         if(TryVirtualRootDrop(tree,hit,e,false)||TryIndividualVirtualPlacement(tree,hit,e,false))return true;
         if(hit?.Tag is FolderTreeTag && e.Data.GetData(VirtualFolderDragFormat) is string)
         {
-            e.Handled=true;e.Effects=FaceFileOperationsBlocked||!_virtualFolderShellDragActive?DragDropEffects.None:VirtualPhysicalDropEffect(e.KeyStates);HighlightDropFolder(hit);
+            e.Handled=true;e.Effects=FaceFileOperationsBlocked||!WorkspaceWindows.Any(window=>window._virtualFolderShellDragActive)?DragDropEffects.None:VirtualPhysicalDropEffect(e.KeyStates);HighlightDropFolder(hit);
             return true;
         }
         if(hit?.Tag is not VirtualFolderTag tag)
@@ -581,7 +596,7 @@ public partial class MainWindow
         if(hit?.Tag is FolderTreeTag physical&&e.Data.GetData(VirtualFolderDragFormat) is string exportId)
         {
             e.Handled=true;e.Effects=VirtualPhysicalDropEffect(e.KeyStates);HighlightDropFolder(null);
-            if(!FaceFileOperationsBlocked&&_virtualFolderShellDragActive){_virtualFolderInternalDropAccepted=true;_=AdmitVirtualExportAsync(exportId,physical.FullPath,e.Effects==DragDropEffects.Move);}
+            if(!FaceFileOperationsBlocked&&WorkspaceWindows.FirstOrDefault(window=>window._virtualFolderShellDragActive) is { } owner){owner._virtualFolderInternalDropAccepted=true;_=AdmitVirtualExportAsync(exportId,physical.FullPath,e.Effects==DragDropEffects.Move);}
             else e.Effects=DragDropEffects.None;
             return true;
         }
@@ -846,7 +861,46 @@ public partial class MainWindow
         return package;
     }
 
-    private async Task MoveVirtualFolderAsync(string source,string parent,bool copy)
+    private void CopyVirtualFolderToClipboard(string id,bool cut)
+    {
+        if(FaceFileOperationsBlocked)return;
+        try
+        {
+            var data=new DataObject(VirtualFolderDragFormat,id);
+            data.SetData(VirtualFolderCutFormat,cut);
+            Clipboard.SetDataObject(data,true);
+        }
+        catch(Exception ex){ShowFileActionError(ex);}
+    }
+
+    private (string Id,bool Cut)? ReadVirtualFolderClipboard()
+    {
+        try
+        {
+            var data=Clipboard.GetDataObject();
+            return data?.GetData(VirtualFolderDragFormat) is string id&&id.Length>0&&
+                data.GetData(VirtualFolderCutFormat) is bool cut ? (id,cut):null;
+        }
+        catch(Exception ex){PCasaDiagnostics.Write("VirtualFolder.Clipboard",ex);return null;}
+    }
+
+    private async Task PasteVirtualFolderAsync(string parent)
+    {
+        if(FaceFileOperationsBlocked||ReadVirtualFolderClipboard() is not { } clip||clip.Id==parent)return;
+        if(await MoveVirtualFolderAsync(clip.Id,parent,!clip.Cut)&&clip.Cut)
+        {
+            try{if(ReadVirtualFolderClipboard()==clip)Clipboard.Clear();}
+            catch(Exception ex){PCasaDiagnostics.Write("VirtualFolder.ClipboardClear",ex);}
+        }
+    }
+
+    private void ClearWorkspaceVirtualDrag()
+    {
+        foreach(var window in WorkspaceWindows.ToArray())
+        {window.ClearVirtualRootInsertion();window.HighlightDropFolder(null);}
+    }
+
+    private async Task<bool> MoveVirtualFolderAsync(string source,string parent,bool copy)
     {
         try
         {
@@ -854,9 +908,11 @@ public partial class MainWindow
             if(!copy){_appearance.VirtualAlbumPlacements.Remove(source);SaveAppearance();}
             _expandedVirtualFolders.Add(parent);
             RebuildVirtualTrees();
-            if(_appearance.VirtualFoldersEnabled)await ApplyTagFilterAsync();
+            foreach(var window in WorkspaceWindows.ToArray())
+                if(window._appearance.VirtualFoldersEnabled)await window.ApplyTagFilterAsync();
+            return true;
         }
-        catch(Exception ex){ShowFileActionError(ex);}
+        catch(Exception ex){ShowFileActionError(ex);return false;}
     }
 }
 

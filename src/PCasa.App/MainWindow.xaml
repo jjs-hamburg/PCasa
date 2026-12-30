@@ -689,7 +689,13 @@
                                   Click="FaceRecognitionRootAction_Click"/>
                         <Separator x:Name="FaceOpenRequestsSeparator" Visibility="Collapsed"/>
                         <MenuItem x:Name="FaceOpenRequestsMenu" Header="{loc:Tr Key='Offene Aufträge'}"
-                                  Visibility="Collapsed"/>
+                                  Visibility="Collapsed">
+                            <MenuItem.ContextMenu>
+                                <ContextMenu>
+                                    <MenuItem Header="{loc:Tr Key='Alle offenen Aufträge löschen'}" Click="FaceDiscardAllOpenRequests_Click"/>
+                                </ContextMenu>
+                            </MenuItem.ContextMenu>
+                        </MenuItem>
                     </MenuItem>
                     <MenuItem Header="{loc:Tr Key='Optionen'}" Margin="0,0,12,0" HorizontalAlignment="Left" SubmenuOpened="OptionalFeaturesMenu_Opened">
                         <MenuItem Header="{loc:Tr Key='Ordnermanager'}"
