@@ -405,7 +405,7 @@ public partial class MainWindow
         _createdEmptyFolderPaths.UnionWith(current);
     }
 
-    private async Task RefreshFolderMutationProjectionAsync(bool refreshMonitor = true, string? copiedTarget = null)
+    private async Task RefreshFolderMutationProjectionAsync(bool refreshMonitor = true, string? copiedTarget = null, bool publishToWorkspaces = true)
     {
         if (_shutdownStarted || Dispatcher.HasShutdownStarted) return;
         var watch=Stopwatch.StartNew();
@@ -423,6 +423,9 @@ public partial class MainWindow
         await RefreshFolderTreeAfterMutationAsync();
         long treeMs=watch.ElapsedMilliseconds-treeStart;
         if (refreshMonitor) RefreshBackgroundMonitor();
+        if (publishToWorkspaces)
+            foreach (var window in WorkspaceWindows.Where(w => w != this && w._browseInitialized && !w._shutdownStarted).ToArray())
+                await window.RefreshFolderMutationProjectionAsync(false, copiedTarget, false);
         PCasaDiagnostics.WriteMessage("Folder.MutationProjectionTiming",
             $"ConfigurationMs={configurationMs}; GalleryMs={galleryMs}; TreeMs={treeMs}; TotalMs={watch.ElapsedMilliseconds}");
     }

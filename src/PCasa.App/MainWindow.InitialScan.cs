@@ -40,6 +40,7 @@ public partial class MainWindow
 
     private void QueuePendingInitialScans()
     {
+        if (!IsWorkspaceHost) { _workspaceHost.QueuePendingInitialScans(); return; }
         _scheduler.NotifyTaskViewChanged();
         if (_shutdownStarted || _updateDownloadActive || _folderManagerOpen ||
             _externalEditPauseActive || _manualFileTransferActive ||

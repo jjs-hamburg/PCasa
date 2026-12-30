@@ -34,6 +34,7 @@ public partial class MainWindow
 
     private void StartTagBackfill()
     {
+        if (!IsWorkspaceHost) { _workspaceHost.StartTagBackfill(); return; }
         if (_tagBackfillCancellation is not null) return;
         _tagBackfillCancellation = new CancellationTokenSource();
         var cancellation = _tagBackfillCancellation.Token;
@@ -1348,6 +1349,7 @@ public partial class MainWindow
 
     private async void StartPendingTagDrain()
     {
+        if (!IsWorkspaceHost) { _workspaceHost.StartPendingTagDrain(); return; }
         if(!CanStartPendingTagDrain())return;
         if(_tagRecoveryAdmissionReading){_tagRecoveryAdmissionDirty=true;return;}
         _tagRecoveryAdmissionReading=true;

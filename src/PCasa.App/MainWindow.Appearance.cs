@@ -136,7 +136,9 @@ public partial class MainWindow
     {
         try
         {
-            if (File.Exists(_appearanceFile))
+            if (!IsWorkspaceHost)
+                _appearance = JsonSerializer.Deserialize<AppearanceState>(JsonSerializer.Serialize(_workspaceHost._appearance))!;
+            else if (File.Exists(_appearanceFile))
                 _appearance = JsonSerializer.Deserialize<AppearanceState>(
                     File.ReadAllText(_appearanceFile)) ?? new AppearanceState();
             else
@@ -287,6 +289,14 @@ public partial class MainWindow
             }
             finally { _shutdownReviewOpen = false; }
         }
+        // An external session remains owned by the initiating window.
+        if (WorkspaceWindows.Count(window => window.IsVisible) > 1 && WorkspaceExternalActive(this))
+        {
+            PcasaDialog.Show(this, UiLanguage.T("Bitte zuerst die laufende externe Bearbeitung abschließen."),
+                UiLanguage.T("Externe Bearbeitung"), MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+        _workspaceHost.RestoreWorkspacePlacement();
         // Accepted work belongs to the journal; only editor drafts are discarded.
         _galleryRotationTimer?.Stop();
         _tagDraft.Clear();
@@ -299,6 +309,25 @@ public partial class MainWindow
         // PCasa, NOT the later Closed event after asynchronous worker cleanup.
         // A running import may still publish/reflow the gallery while waiting.
         SaveGalleryPosition();
+        if (!IsWorkspaceHost)
+        {
+            _tagDraft.Clear();
+            ClearInfoBatchSidebar();
+            StopUiLatencyMonitoring();
+            _faceMatchingCancellation?.Cancel();
+            _shutdownFinished = true;
+            e.Cancel = false;
+            return;
+        }
+        if (WorkspaceWindows.Any(window => window != this && window.IsVisible))
+        {
+            // The durable package factories still belong to this window.
+            // Keep their dispatcher and services alive until the final view.
+            if (WorkspaceExternalActive(this)) return;
+            Hide();
+            RefreshWorkspaceButtons();
+            return;
+        }
         _shutdownStarted = true;
         ClearInfoBatchSidebar();
         StopUiLatencyMonitoring();
@@ -562,6 +591,7 @@ public partial class MainWindow
 
     private void SaveAppearance()
     {
+        if (!IsWorkspaceHost) return;
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(_appearanceFile)!);

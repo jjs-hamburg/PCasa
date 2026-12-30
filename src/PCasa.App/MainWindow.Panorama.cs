@@ -372,6 +372,7 @@ public partial class MainWindow
         long[] imageIds, ExternalEditorProgram program,
         bool isPanorama = true)
     {
+        if (ExternalOwnedByOtherWorkspace) return;
         if (_panoramaLaunchPending || _externalEditReview is not null || _externalEditLaunchPending || _stoppingExternalSession)
         {
             ShowFileActionError(new InvalidOperationException(

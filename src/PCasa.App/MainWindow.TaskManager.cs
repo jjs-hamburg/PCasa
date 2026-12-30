@@ -227,6 +227,7 @@ public partial class MainWindow
 
     private void TaskManagerMenu_Click(object sender, RoutedEventArgs e)
     {
+        if (!IsWorkspaceHost) { _workspaceHost.TaskManagerMenu_Click(sender,e); return; }
         if (_taskManagerWindow is { IsVisible: true } existing)
         {
             existing.Activate();
@@ -289,7 +290,7 @@ public partial class MainWindow
                 return canceled;
             })
         {
-            Owner = this
+            Owner = WorkspaceWindows.FirstOrDefault(w => w.IsActive && w.IsVisible) ?? this
         };
         _taskManagerWindow = manager;
         manager.Closed += (_, _) =>

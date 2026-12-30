@@ -62,6 +62,7 @@ public partial class MainWindow
 
     private async Task StartAiAsync(long imageId)
     {
+        if (ExternalOwnedByOtherWorkspace) return;
         if(!AiEnabled()||_aiBusy||!_viewerOpen||_viewerImageInfo is not { } visible||visible.Id!=imageId||
             !_viewerHasOriginal||_externalEditLaunchPending||_externalEditReview is not null||
             HasInteractiveExternalBatch||_cropSavePending||_pendingEditImageIds.Contains(imageId))return;

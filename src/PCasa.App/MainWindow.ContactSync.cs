@@ -34,6 +34,7 @@ public partial class MainWindow
     private long? _contactPanelId;
     private void StartCardDavSchedule()
     {
+        if (!IsWorkspaceHost) { _workspaceHost.StartCardDavSchedule(); return; }
         if(_cardDavTimer is not null||_shutdownStarted)return;
         _cardDavTimer=new DispatcherTimer(DispatcherPriority.Background){Interval=TimeSpan.FromSeconds(10)};
         _cardDavTimer.Tick+=async (_,_)=>await PollCardDavAsync();

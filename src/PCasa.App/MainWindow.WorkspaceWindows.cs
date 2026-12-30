@@ -1,0 +1,162 @@
+using System.Runtime.InteropServices;
+using System.Windows;
+using System.Windows.Interop;
+using System.Windows.Threading;
+using PCasa.App.Services;
+
+namespace PCasa.App;
+
+public partial class MainWindow
+{
+    // One dispatcher and service owner for every work window.
+    private readonly MainWindow _workspaceHost;
+    private bool IsWorkspaceHost => ReferenceEquals(_workspaceHost, this);
+    private readonly List<MainWindow> _workspaceWindows = new();
+    private List<MainWindow> WorkspaceWindows => _workspaceHost._workspaceWindows;
+    private Dictionary<MainWindow, WindowPlacement>? _workspacePlacements;
+    private DispatcherTimer? _workspaceRefreshTimer;
+    private MainWindow? _lastWorkspaceExternalOwner;
+
+    private sealed record WindowPlacement(Rect Bounds, WindowState State, double MinWidth, double MinHeight);
+
+    private void RegisterWorkspaceWindow()
+    {
+        WorkspaceWindows.Add(this);
+        IsVisibleChanged += (_, _) => _workspaceHost.RefreshWorkspaceButtons();
+        Closed += (_, _) =>
+        {
+            _workspaceHost.RestoreWorkspacePlacement();
+            WorkspaceWindows.Remove(this);
+            _workspaceHost.RefreshWorkspaceButtons();
+            if (!IsWorkspaceHost && !_workspaceHost.IsVisible &&
+                !WorkspaceWindows.Any(window => window != _workspaceHost && window.IsVisible))
+                Dispatcher.BeginInvoke(new Action(_workspaceHost.Close));
+            if (IsWorkspaceHost) _workspaceRefreshTimer?.Stop();
+        };
+        if (IsWorkspaceHost)
+        {
+            _workspaceRefreshTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
+            _workspaceRefreshTimer.Tick += (_, _) =>
+            {
+                var owner = WorkspaceWindows.FirstOrDefault(WorkspaceExternalActive);
+                if (owner == _lastWorkspaceExternalOwner) return;
+                _lastWorkspaceExternalOwner = owner;
+                foreach (var window in WorkspaceWindows.ToArray())
+                    if (window._cropToolsReady) window.UpdateEditControls();
+            };
+            _workspaceRefreshTimer.Start();
+        }
+        _workspaceHost.RefreshWorkspaceButtons();
+    }
+
+    private static bool WorkspaceExternalActive(MainWindow window) =>
+        window._aiBusy || window._externalEditLaunchPending || window._panoramaLaunchPending ||
+        window._externalEditReview is not null || window.HasInteractiveExternalBatch ||
+        window._panoramaSession is not null || window._externalEditSchedulerLease is not null ||
+        window._stoppingExternalSession || window._discardingExternalSession;
+
+    private bool ExternalOwnedByOtherWorkspace =>
+        WorkspaceWindows.Any(window => window != this && WorkspaceExternalActive(window));
+
+    private void NewWorkspaceWindow_Click(object sender, RoutedEventArgs e)
+    {
+        if (_workspaceHost._shutdownStarted || !_workspaceHost._startupRecoveryComplete) return;
+        _workspaceHost.RestoreWorkspacePlacement();
+        if (!_workspaceHost.IsVisible)
+        {
+            _workspaceHost.Show();
+            _workspaceHost.Activate();
+            return;
+        }
+        var window = new MainWindow(_workspaceHost);
+        window.Show();
+        window.Activate();
+    }
+
+    private void RefreshWorkspaceButtons()
+    {
+        int count = WorkspaceWindows.Count(window => window.IsVisible);
+        foreach (var window in WorkspaceWindows)
+        {
+            if (window.WorkspaceTileButton is null) continue;
+            window.WorkspaceTileButton.IsEnabled = count > 1;
+            window.WorkspaceTileButton.ToolTip = UiLanguage.T(_workspaceHost._workspacePlacements is null
+                ? "PCasa-Fenster nebeneinander anordnen" : "Ursprüngliche Fensterpositionen wiederherstellen");
+        }
+    }
+
+    private void TileWorkspaceWindows_Click(object sender, RoutedEventArgs e)
+    {
+        if (_workspaceHost._workspacePlacements is not null)
+        {
+            _workspaceHost.RestoreWorkspacePlacement();
+            return;
+        }
+        var windows = WorkspaceWindows.Where(window => window.IsVisible).ToArray();
+        if (windows.Length < 2) return;
+        var area = WorkspaceWorkArea(this);
+        _workspaceHost._workspacePlacements = windows.ToDictionary(window => window,
+            window => new WindowPlacement(window.WindowState == WindowState.Normal
+                ? new Rect(window.Left, window.Top, window.ActualWidth, window.ActualHeight)
+                : window.RestoreBounds, window.WindowState, window.MinWidth, window.MinHeight));
+        for (int i = 0; i < windows.Length; i++)
+        {
+            var window = windows[i];
+            double left = area.Left + area.Width * i / windows.Length;
+            double right = area.Left + area.Width * (i + 1) / windows.Length;
+            window.WindowState = WindowState.Normal;
+            window.MinWidth = Math.Min(window.MinWidth, right - left);
+            window.MinHeight = Math.Min(window.MinHeight, area.Height);
+            window.Left = left;
+            window.Top = area.Top;
+            window.Width = right - left;
+            window.Height = area.Height;
+        }
+        _workspaceHost.RefreshWorkspaceButtons();
+    }
+
+    private void RestoreWorkspacePlacement()
+    {
+        var placements = _workspaceHost._workspacePlacements;
+        if (placements is null) return;
+        _workspaceHost._workspacePlacements = null;
+        foreach (var (window, placement) in placements)
+        {
+            if (!window.IsVisible) continue;
+            window.WindowState = WindowState.Normal;
+            window.MinWidth = placement.MinWidth;
+            window.MinHeight = placement.MinHeight;
+            window.Left = placement.Bounds.Left;
+            window.Top = placement.Bounds.Top;
+            window.Width = placement.Bounds.Width;
+            window.Height = placement.Bounds.Height;
+            window.WindowState = placement.State;
+        }
+        _workspaceHost.RefreshWorkspaceButtons();
+    }
+
+    private static Rect WorkspaceWorkArea(Window window)
+    {
+        var handle = new WindowInteropHelper(window).Handle;
+        var monitor = MonitorFromWindow(handle, 2);
+        var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
+        var source = PresentationSource.FromVisual(window);
+        if (monitor != IntPtr.Zero && GetMonitorInfo(monitor, ref info) &&
+            source?.CompositionTarget is { } target)
+        {
+            var m = target.TransformFromDevice;
+            return new Rect(m.Transform(new Point(info.Work.Left, info.Work.Top)),
+                m.Transform(new Point(info.Work.Right, info.Work.Bottom)));
+        }
+        return SystemParameters.WorkArea;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeRect { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MonitorInfo { public int Size; public NativeRect Monitor, Work; public int Flags; }
+    [DllImport("user32.dll")] private static extern IntPtr MonitorFromWindow(IntPtr window, uint flags);
+    [DllImport("user32.dll", CharSet = CharSet.Auto)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetMonitorInfo(IntPtr monitor, ref MonitorInfo info);
+}

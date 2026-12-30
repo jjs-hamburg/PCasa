@@ -19,6 +19,7 @@ public partial class MainWindow
     private Window? _duplicateComparisonWindow;
     private async void StartPixelHashBackfill()
     {
+        if (!IsWorkspaceHost) { _workspaceHost.StartPixelHashBackfill(); return; }
         const string key="pixels:backfill";
         try
         {

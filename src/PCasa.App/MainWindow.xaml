@@ -486,6 +486,12 @@
             <Border Grid.Row="0" MinHeight="42"
                     Background="{DynamicResource PcasaTopBrush}">
                 <DockPanel LastChildFill="True">
+                    <Button x:Name="WorkspaceTileButton" DockPanel.Dock="Right" Width="29" Height="26"
+                            Margin="3,0,9,0" Padding="4" IsEnabled="False"
+                            Click="TileWorkspaceWindows_Click" ToolTip="PCasa-Fenster nebeneinander anordnen">
+                        <Path Width="16" Height="14" Stretch="Uniform" Stroke="#60ACE1" StrokeThickness="1.5"
+                              Data="M 0,0 L 16,0 16,14 0,14 Z M 8,0 L 8,14 M 2,3 L 6,3 M 10,3 L 14,3"/>
+                    </Button>
                     <StackPanel x:Name="SearchSyntaxTools" DockPanel.Dock="Right" Orientation="Horizontal"
                                 Margin="4,0,9,0" VerticalAlignment="Center" Visibility="Collapsed">
                         <StackPanel.Resources>
@@ -604,6 +610,7 @@
                          The first caption starts 13+8=21px from the edge.
                          Keep all four menu labels naturally sized in DE/EN. -->
                     <MenuItem Header="{loc:Tr Key='Datei'}" Margin="0,0,12,0" HorizontalAlignment="Left">
+                        <MenuItem Header="{loc:Tr Key='Neues Fenster'}" Click="NewWorkspaceWindow_Click"/>
                         <MenuItem Header="{loc:Tr Key='Beenden'}" Click="FileExit_Click"/>
                     </MenuItem>
                     <MenuItem Header="{loc:Tr Key='Bearbeiten'}" Margin="0,0,12,0"

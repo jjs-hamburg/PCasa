@@ -313,6 +313,7 @@ public partial class MainWindow
 
     private async Task StartExternalEditorAsync(long id, ExternalEditorProgram? editor)
     {
+        if (ExternalOwnedByOtherWorkspace) return;
         if(RejectFaceFileOperation("ExternalEditor",id.ToString()))return;
         if (_externalEditLaunchPending || _panoramaLaunchPending || _stoppingExternalSession || _discardingExternalSession) return;
         if (HasInteractiveExternalBatch)

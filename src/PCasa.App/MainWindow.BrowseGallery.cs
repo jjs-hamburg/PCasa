@@ -151,9 +151,9 @@ public partial class MainWindow
         // Suppress ALL page requests from that provisional viewport; the
         // explicit warm after restore will load only the actual visible pages.
         BrowseSurface.DeferViewportPageRequests(true);
-        _browseProfileRepository = new BrowseThumbnailProfileRepository(_database);
-        _browseCacheRepository = new BrowseCacheRepository(_database);
-        _browseCacheBuilder = new BrowseCacheBuilder(
+        _browseProfileRepository = _workspaceHost._browseProfileRepository ?? new BrowseThumbnailProfileRepository(_database);
+        _browseCacheRepository = _workspaceHost._browseCacheRepository ?? new BrowseCacheRepository(_database);
+        _browseCacheBuilder = _workspaceHost._browseCacheBuilder ?? new BrowseCacheBuilder(
             _browseCacheRepository,
             _browseProfileRepository);
         _browsePageCache = new BrowseThumbnailPageCache(locations: _browseCacheRepository);
@@ -230,6 +230,8 @@ public partial class MainWindow
                 finally { _syncingFolderSelection = false; }
             }
         }
+
+        if (!IsWorkspaceHost) return;
 
         // Restore presenters before admitting the persistent recipes.
         RestoreVisiblePendingManualScans();
@@ -1315,8 +1317,11 @@ public partial class MainWindow
             BrowseSurface.DeferViewportPageRequests(false);
             _=RefreshFaceBadgesAsync();
             if(!_restoreBadgeChecking)_=RefreshRestoreBadgesAsync();
-            StartCardDavSchedule();
-            BeginDeferredBackgroundMonitoring();
+            if (IsWorkspaceHost)
+            {
+                StartCardDavSchedule();
+                BeginDeferredBackgroundMonitoring();
+            }
         }), DispatcherPriority.ContextIdle);
     }
 

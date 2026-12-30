@@ -107,6 +107,7 @@ public partial class MainWindow
 
     private void BackgroundScan_WindowLoaded(object sender, RoutedEventArgs e)
     {
+        if (!IsWorkspaceHost) return;
         // Window.Loaded can occur before the async gallery finishes. Starting
         // monitor reconciliation now would compete with the first thumbnails.
         // BrowseGallery releases this gate only after first paint AND durable
@@ -325,6 +326,7 @@ public partial class MainWindow
 
     private async void RefreshBackgroundMonitor()
     {
+        if (!IsWorkspaceHost) { _workspaceHost.RefreshBackgroundMonitor(); return; }
         if (_updateDownloadActive || !_backgroundScanInitialized ||
             _backgroundMonitorClosing ||
             _backgroundFolderMonitor is null || _backgroundScanSettings is null)

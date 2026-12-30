@@ -22,11 +22,12 @@ public partial class MainWindow
     // These two flags describe ONE synchronous native drag lifetime; they
     // are not an alternative scheduler/task state.
     private bool _nativeGalleryDragInProgress;
+    private MainWindow? NativeGalleryDragSource => WorkspaceWindows.FirstOrDefault(w => w._nativeGalleryDragInProgress);
     private bool _internalGalleryDropAccepted;
     // Pending ONLY during the synchronous native DoDragDrop call. When OLE
     // returns, the choice is shown exactly once and this temporary event
     // payload is discarded; it is not an alternative scheduler operation.
-    private (FrameworkElement Target, string[] Files, string Destination)?
+    private (MainWindow Window, FrameworkElement Target, string[] Files, string Destination)?
         _pendingRightDropChoice;
 
     private static bool NeedsExternalMoveReconciliation(
@@ -35,9 +36,9 @@ public partial class MainWindow
 
     private void RecordAcceptedInternalGalleryDrop(DragEventArgs e)
     {
-        if (_nativeGalleryDragInProgress &&
+        if (NativeGalleryDragSource is { } source &&
             e.Data.GetDataPresent(InternalGalleryDragFormat, autoConvert: false))
-            _internalGalleryDropAccepted = true;
+            source._internalGalleryDropAccepted = true;
     }
 
     private readonly Dictionary<string, bool> _dragTargetValidity =
@@ -190,7 +191,7 @@ public partial class MainWindow
             _internalGalleryDropAccepted = false;
             _pendingRightDropChoice = null;
             bool acceptedInternalDrop;
-            (FrameworkElement Target, string[] Files, string Destination)? choice;
+            (MainWindow Window, FrameworkElement Target, string[] Files, string Destination)? choice;
             try
             {
                 effect = DragDrop.DoDragDrop(BrowseSurface, data,
@@ -211,7 +212,7 @@ public partial class MainWindow
             // OLE must have released mouse capture before the menu opens.
             if (choice is { } requested && !Dispatcher.HasShutdownStarted)
                 _ = Dispatcher.BeginInvoke(new Action(() =>
-                    ShowGalleryTreeDropChoice(requested.Target,
+                    requested.Window.ShowGalleryTreeDropChoice(requested.Target,
                         requested.Files, requested.Destination)),
                     System.Windows.Threading.DispatcherPriority.Input);
 
@@ -414,10 +415,10 @@ public partial class MainWindow
         e.Handled = true;
         RecordAcceptedInternalGalleryDrop(e);
         _dragTargetValidity.Clear();
-        if (RightDragNeedsChoice(e.Data, _nativeGalleryDragInProgress))
+        if (RightDragNeedsChoice(e.Data, NativeGalleryDragSource is not null))
         {
             // Only stage the choice; DoDragDrop must return before it opens.
-            _pendingRightDropChoice = (BrowseSurface, files, target);
+            NativeGalleryDragSource!._pendingRightDropChoice = (this, BrowseSurface, files, target);
         }
         else
             _ = TransferGalleryFilesFromAsync(files, target,
@@ -520,13 +521,13 @@ public partial class MainWindow
         e.Handled = true;
         RecordAcceptedInternalGalleryDrop(e);
         _dragTargetValidity.Clear();
-        if (RightDragNeedsChoice(e.Data, _nativeGalleryDragInProgress))
+        if (RightDragNeedsChoice(e.Data, NativeGalleryDragSource is not null))
         {
             // Right-drag shows the choice ONLY after DoDragDrop returns.
             // Left-drag and Explorer drops still commit their own effect.
             var dropItem = FindFolderTreeItemByPath(tree,target);
-            _pendingRightDropChoice =
-                ((FrameworkElement?)dropItem ?? tree, files, target);
+            NativeGalleryDragSource!._pendingRightDropChoice =
+                (this, (FrameworkElement?)dropItem ?? tree, files, target);
         }
         else
             _ = TransferGalleryFilesFromAsync(files, target,

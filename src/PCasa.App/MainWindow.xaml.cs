@@ -9,9 +9,9 @@ namespace PCasa.App;
 
 public partial class MainWindow : Window
 {
-    private readonly PCasaScheduler _scheduler = new();
-    private readonly GalleryCatalogReader _galleryCatalogReader = new();
-    private readonly ForegroundReadService _foregroundReadService = new();
+    private readonly PCasaScheduler _scheduler;
+    private readonly GalleryCatalogReader _galleryCatalogReader;
+    private readonly ForegroundReadService _foregroundReadService;
     private readonly LocalDatabase _database;
     private readonly FolderRepository _folderRepository;
     private readonly ImageCatalogRepository _imageCatalog;
@@ -45,9 +45,15 @@ public partial class MainWindow : Window
     private bool _folderTreeInitialized;
     private bool _isScanning;
 
-    public MainWindow()
+    public MainWindow() : this(null) { }
+
+    private MainWindow(MainWindow? host)
     {
-        ExifToolProcessRegistry.BeginSession();
+        _workspaceHost = host ?? this;
+        _scheduler = host?._scheduler ?? new();
+        _galleryCatalogReader = host?._galleryCatalogReader ?? new();
+        _foregroundReadService = host?._foregroundReadService ?? new();
+        if (host is null) ExifToolProcessRegistry.BeginSession();
         InitializeComponent();
         BrowseSurface.SetDerivationIconOptions(_rawOutputOptions.ShowDeveloped,_rawOutputOptions.ShowPanoramaSources);
         InitializeGpsClipboard();
@@ -60,6 +66,25 @@ public partial class MainWindow : Window
         BrowseSurface.FaceReviewClick=SelectFaceFromGalleryFrame;
         Closing += MainWindow_Closing;
 
+        if (host is not null)
+        {
+            _database = host._database;
+            _folderRepository = host._folderRepository;
+            _imageCatalog = host._imageCatalog;
+            _originalWriteFailures = host._originalWriteFailures;
+            _durableGalleryTransfers = host._durableGalleryTransfers;
+            _faceCatalog = host._faceCatalog;
+            _faceTensors = host._faceTensors;
+            _faceJobs = host._faceJobs;
+            _faceRuntimeAvailable = host._faceRuntimeAvailable;
+            _folderScanner = host._folderScanner;
+            SubscribeWorkspaceFaceEvents();
+            ReloadFavorites();
+            InitializeAppearance();
+            RegisterWorkspaceWindow();
+            _ = WarmExternalEditorIconsAsync();
+            return;
+        }
         _database = new LocalDatabase();
         _database.Initialize();
         ReloadFavorites();
@@ -130,13 +155,7 @@ public partial class MainWindow : Window
         int discardedFaces=_faceCatalog.ClearUnassignedOnce();
         if(discardedFaces>0)
             PCasaDiagnostics.WriteMessage("Face.UpgradeCleanup",$"Removed {discardedFaces} unassigned observations; retained photos, analysis receipts and confirmed/ignored faces.");
-        _database.FaceMembershipCommitted += OnFaceMembershipCommitted;
-        _database.FaceAnalysisResultCommitted += OnFaceAnalysisResultCommitted;
-        Closed += (_,_) =>
-        {
-            _database.FaceMembershipCommitted -= OnFaceMembershipCommitted;
-            _database.FaceAnalysisResultCommitted -= OnFaceAnalysisResultCommitted;
-        };
+        SubscribeWorkspaceFaceEvents();
         var modelDirectory = Path.Combine(AppContext.BaseDirectory, "face-models");
         var runtimeDirectory = Path.Combine(AppContext.BaseDirectory, "face-runtime");
         _faceRuntimeAvailable = WindowsFaceRuntime.IsPresent(runtimeDirectory) &&
@@ -190,7 +209,19 @@ public partial class MainWindow : Window
             RecoverExternalEditSchedulerLease();
         }
         _ = WarmExternalEditorIconsAsync();
+        RegisterWorkspaceWindow();
         LogStartupStage("window-constructed");
+    }
+
+    private void SubscribeWorkspaceFaceEvents()
+    {
+        _database.FaceMembershipCommitted += OnFaceMembershipCommitted;
+        _database.FaceAnalysisResultCommitted += OnFaceAnalysisResultCommitted;
+        Closed += (_,_) =>
+        {
+            _database.FaceMembershipCommitted -= OnFaceMembershipCommitted;
+            _database.FaceAnalysisResultCommitted -= OnFaceAnalysisResultCommitted;
+        };
     }
 
     private bool _folderRemovalPending;

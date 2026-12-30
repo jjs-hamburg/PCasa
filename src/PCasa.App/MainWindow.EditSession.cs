@@ -418,7 +418,7 @@ public partial class MainWindow
             SwitchEditorPanel("Quick");
         // An external session without a returned result remains owned by
         // the user until explicitly cancelled.
-        var canChooseAnotherEditor = _externalEditReview?.Ai is null && !_aiBusy && !_externalEditLaunchPending && !_panoramaLaunchPending &&
+        var canChooseAnotherEditor = !ExternalOwnedByOtherWorkspace && _externalEditReview?.Ai is null && !_aiBusy && !_externalEditLaunchPending && !_panoramaLaunchPending &&
             !_stoppingExternalSession && !_discardingExternalSession && !editingTool &&
             (noExternalEdit ||
              (_viewerImageInfo is { } panoramaImage && CanStartPanoramaFollowup(panoramaImage.Id)) ||
