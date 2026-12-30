@@ -12,11 +12,13 @@ public partial class MainWindow
 {
     private DispatcherTimer? _cardDavTimer;
     private readonly CancellationTokenSource _cardDavLifetime=new();
-    private readonly SemaphoreSlim _contactSyncGate=new(1,1);
+    private readonly SemaphoreSlim _contactSyncGate;
     // All callers and continuations of the contact coordinator run on the
     // Dispatcher. A manual waiter inherits priority through the gate.
-    private int _foregroundContactWaiters;
-    private string? _gatedContactCommitKey;
+    private int _workspaceForegroundContactWaiters;
+    private int _foregroundContactWaiters {get=>_workspaceHost._workspaceForegroundContactWaiters;set=>_workspaceHost._workspaceForegroundContactWaiters=value;}
+    private string? _workspaceGatedContactCommitKey;
+    private string? _gatedContactCommitKey {get=>_workspaceHost._workspaceGatedContactCommitKey;set=>_workspaceHost._workspaceGatedContactCommitKey=value;}
     private async Task EnterContactGateAsync(bool foreground,CancellationToken token)
     {
         if(!foreground){await _contactSyncGate.WaitAsync(token);return;}

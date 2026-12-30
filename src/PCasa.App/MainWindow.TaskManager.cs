@@ -256,7 +256,8 @@ public partial class MainWindow
                 if (key.StartsWith("external:commit:", StringComparison.Ordinal))
                 {
                     var recipe = ReadWriteRecipe<ExternalCommitRecipe>(key);
-                    if(!recipe.IndependentWorkspace)return await DiscardExternalSessionAsync(recipe.Snapshot.Id);
+                    var owner=WorkspaceWindows.FirstOrDefault(w=>w._externalEditReview?.Snapshot.Id==recipe.Snapshot.Id)??this;
+                    if(!recipe.IndependentWorkspace)return await owner.DiscardExternalSessionAsync(recipe.Snapshot.Id);
                     var externalCanceled=await Task.Run(()=>_scheduler.DeleteDurableTaskAsync(key));
                     if(externalCanceled)
                     {
@@ -265,10 +266,10 @@ public partial class MainWindow
                         var settled=ReadWriteRecipe<ExternalCommitRecipe>(key);
                         if(settled.CandidateHash is null)
                             await Task.Run(()=>ExternalEditTransaction.CleanupAcceptedResult(settled.Snapshot));
-                        if(_externalEditReview?.Snapshot.Id==recipe.Snapshot.Id)
+                        if(owner._externalEditReview?.Snapshot.Id==recipe.Snapshot.Id)
                         {
-                            var review=_externalEditReview;ClearExternalReviewPresentation(review);
-                            RestoreViewerAfterExternalDiscard(review.ImageId);
+                            var review=owner._externalEditReview;owner.ClearExternalReviewPresentation(review);
+                            owner.RestoreViewerAfterExternalDiscard(review.ImageId);
                         }
                     }
                     return externalCanceled;

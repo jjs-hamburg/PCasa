@@ -53,6 +53,7 @@ public partial class MainWindow : Window
         _scheduler = host?._scheduler ?? new();
         _galleryCatalogReader = host?._galleryCatalogReader ?? new();
         _filterCatalogReader = host?._filterCatalogReader ?? new();
+        _contactSyncGate = host?._contactSyncGate ?? new(1,1);
         _foregroundReadService = host?._foregroundReadService ?? new();
         _viewerSettings = host?._viewerSettings ?? PhotoViewerSettings.Load();
         if (host is null) ExifToolProcessRegistry.BeginSession();

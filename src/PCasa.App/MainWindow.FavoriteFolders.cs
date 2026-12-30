@@ -256,7 +256,7 @@ public partial class MainWindow
                 var placement=_appearance.FavoriteFolderPlacement;
                 var customRoot=_appearance.FavoriteFolderCustomRoot;
                 definition=await Task.Run(()=>new FavoriteRepository(_database).CreateFolder(id,mode,suffix,placement,customRoot));
-                _favoriteFolders=await Task.Run(()=>new FavoriteRepository(_database).ReadFolders());
+                await ReloadWorkspaceFavoriteFoldersAsync();
             }
             if(definition.Mode=="Virtual")
             {
@@ -349,7 +349,7 @@ public partial class MainWindow
                     if(_shutdownStarted)return;
                     try
                     {
-                        _favoriteFolders=await Task.Run(()=>new FavoriteRepository(_database).ReadFolders());
+                        await ReloadWorkspaceFavoriteFoldersAsync();
                         if(request.ConvertVirtual&&_virtualFavoriteFolder==request.SourceId)ClearVirtualFavoriteScope();
                         await RefreshFolderMutationProjectionAsync(copiedTarget:request.Target);
                     }
@@ -577,13 +577,29 @@ public partial class MainWindow
         return true;
     }
 
+    private async Task ReloadWorkspaceFavoriteFoldersAsync()
+    {
+        var folders=await Task.Run(()=>new FavoriteRepository(_database).ReadFolders());
+        foreach(var window in WorkspaceWindows.ToArray())
+        {
+            window._favoriteFolders=folders;
+            if(window==this||!window._browseInitialized||window._shutdownStarted)continue;
+            if(window._virtualFavoriteFolder is long id&&!folders.ContainsKey(id))
+                window.ClearVirtualFavoriteScope();
+            window.RefreshFolderTree(preserveGalleryAnchor:true);
+            _=window.RefreshVirtualCountsAsync();
+            if(window._appearance.VirtualFoldersEnabled)
+                await window.ApplyTagFilterAsync(scrollToTop:false);
+        }
+    }
+
     private async Task RemoveVirtualFavoriteAsync(long id)
     {
         try
         {
             await Task.Run(()=>new FavoriteRepository(_database).RemoveVirtualFolder(id));
             _appearance.VirtualAlbumPlacements.Remove("favorite:"+id);SaveAppearance();
-            _favoriteFolders=await Task.Run(()=>new FavoriteRepository(_database).ReadFolders());
+            await ReloadWorkspaceFavoriteFoldersAsync();
             if(_virtualFavoriteFolder==id)
             {
                 ClearVirtualFavoriteScope();
