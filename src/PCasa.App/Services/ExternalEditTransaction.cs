@@ -807,9 +807,7 @@ public static class ExternalEditTransaction
                     // Keep the accepted candidate unchanged on durable replay.
                     if (session.Finalizing is null)
                     {
-                        if (RawImageSource.IsPsdPath(source) ||
-                            (RawImageSource.IsRawPath(session.OriginalPath) &&
-                             !RawImageSource.IsRawPath(source)))
+                        if (!RawImageSource.IsRawPath(source))
                             ExternalResultMetadata.CopyAll(session.OriginalPath, source, token,
                                 preserveProtectedDates: !RawImageSource.IsPsdPath(source));
                         else

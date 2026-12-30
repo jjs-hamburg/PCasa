@@ -128,6 +128,14 @@ public static class XmpFaceRegions
         return new(Transform(obj.ToJsonString(),geometry,width,height,verifiedConfirmed),history);
     }
 
+    // An external render has no reliable coordinate transform. Preserve
+    // the original region structure as history, never as active rectangles.
+    public static PreparedRegions PrepareUnmapped(string json)
+    {
+        var obj=Object(json);
+        return new(null,obj[Tag] is null?null:ArchiveInvalidRegions(obj));
+    }
+
     public static PreparedRegions PrepareApply(string json,IReadOnlyList<Region> removed,IReadOnlyList<Region> verifiedAdded)
     {
         var obj=Object(json);

@@ -532,11 +532,16 @@ public static class ExifToolKeywordWriter
             }
         }
 
+        internal static List<string> EditMetadataCopyCommands(string original)
+            => ["-TagsFromFile",original,"-EXIF:All","-IPTC:All","-XMP:All",
+                "--Orientation","--ImageWidth","--ImageHeight","--ExifImageWidth","--ExifImageHeight",
+                "--ThumbnailImage","--PreviewImage","--JpgFromRaw"];
+
         internal void CopyEditedImageMetadata(string original,string candidate,int width,int height,
             string? regionCommand,string? historyCommand,CancellationToken token)
         {
-            var copy=new List<string>{"-TagsFromFile",original,"-all:all",
-                "-Orientation#=1","-ExifImageWidth="+width,"-ExifImageHeight="+height};
+            var copy=EditMetadataCopyCommands(original);
+            copy.AddRange(["-Orientation#=1","-ExifImageWidth="+width,"-ExifImageHeight="+height]);
             // Exclude the replaced lists, then assign them in a second
             // native transaction. Copying and assigning in one request
             // can aggregate list entries rather than replace them.

@@ -20,34 +20,34 @@ public static class ExternalResultMetadata
             StringComparison.OrdinalIgnoreCase))
             return;
         using var reader = new ImageExifReader();
-        var before = reader.Read(original, token);
+        var before = reader.Read(original, token,includeRegionHistory:true);
 
         using var writer=new ExifToolKeywordWriter.Session();
-        var commands=new[]
-        {
-            "-TagsFromFile", original,
-            "-EXIF:All", "-IPTC:All", "-XMP:All",
-            // Orientation and dimensions describe the rendered result, not
-            // the capture. The editor may have baked the original rotation
-            // into the pixels, cropped, or produced an entirely new panorama.
-            // Exclude the source tags in all groups (including XMP); preserve
-            // the result's existing values or absence. Never rotate pixels.
-            "--Orientation", "--ImageWidth", "--ImageHeight",
-            "--ExifImageWidth", "--ExifImageHeight",
-            // Some PSD writers represent these fields only as XMP. Preserve
-            // the original camera capture even when native EXIF is unavailable.
-            // PSD keeps its explicit native-to-XMP fallback. For ordinary
-            // still images with exact-date preservation, do not manufacture
-            // a new XMP date that must immediately be removed again.
-            preserveProtectedDates?null:"-XMP-exif:DateTimeOriginal<EXIF:DateTimeOriginal",
-            "-XMP-tiff:Make<EXIF:Make",
-            "-XMP-tiff:Model<EXIF:Model",
-            "-XMP-exif:GPSLatitude<Composite:GPSLatitude",
-            "-XMP-exif:GPSLongitude<Composite:GPSLongitude"
-        }.OfType<string>().ToArray();
-        writer.WritePrivateCandidateMetadata(original,result,token,commands);
+        var commands=ExifToolKeywordWriter.Session.EditMetadataCopyCommands(original);
+        // No known external pixel transform: archive the source rectangles
+        // rather than copying invalid active face regions into the result.
+        var regions=XmpFaceRegions.PrepareUnmapped(before.Json);
+        commands.Add("--"+XmpFaceRegions.Tag);
+        if(regions.History is not null)commands.Add("--"+XmpFaceRegions.HistoryTag);
+        if(!preserveProtectedDates)
+            commands.AddRange(["-XMP-exif:DateTimeOriginal<EXIF:DateTimeOriginal",
+                "-XMP-tiff:Make<EXIF:Make","-XMP-tiff:Model<EXIF:Model",
+                "-XMP-exif:GPSLatitude<Composite:GPSLatitude","-XMP-exif:GPSLongitude<Composite:GPSLongitude"]);
+        var replacements=new List<string>();
+        if(XmpFaceRegions.Structure(reader.Read(result,token).Json) is not null)
+            replacements.Add(XmpFaceRegions.Command(null));
+        if(regions.History is not null)replacements.Add(XmpFaceRegions.HistoryCommand(regions.History));
+        writer.WritePrivateCandidateMetadata(original,result,token,commands,replacements);
 
-        var after = reader.Read(result, token);
+        var after = reader.Read(result, token,includeRegionHistory:regions.History is not null);
+        if(preserveProtectedDates)
+        {
+            ExifDateMetadata.PreserveReadMetadata(before,after,result,reader,token);
+            after=reader.Read(result,token,includeRegionHistory:regions.History is not null);
+        }
+        if(XmpFaceRegions.Structure(after.Json) is not null ||
+            regions.History is not null&&!XmpFaceRegions.Equivalent(regions.History,XmpFaceRegions.HistoryStructure(after.Json)))
+            throw new InvalidDataException("Externe XMP-Gesichtsregionen konnten nicht sicher archiviert werden.");
         if (!string.IsNullOrWhiteSpace(before.DateTimeOriginal) &&
             !string.Equals(before.DateTimeOriginal, after.DateTimeOriginal,
                 StringComparison.Ordinal))
@@ -68,8 +68,6 @@ public static class ExternalResultMetadata
              Math.Abs(latitude - resultLat) > .00001 ||
              Math.Abs(longitude - resultLon) > .00001))
             throw new InvalidDataException("GPS-Koordinaten wurden nicht übertragen.");
-        if(preserveProtectedDates)
-            ExifDateMetadata.PreserveReadMetadata(before,after,result,reader,token);
         ExifToolKeywordWriter.PreserveImageKeywords(original, result, token);
     }
 }
