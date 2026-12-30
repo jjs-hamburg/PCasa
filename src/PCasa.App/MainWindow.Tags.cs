@@ -213,7 +213,7 @@ public partial class MainWindow
 
     // One foreground request owns the visible filter until publication.
     // Technical catalog refreshes cannot cancel it or join its completion.
-    private readonly GalleryCatalogReader _filterCatalogReader = new();
+    private readonly GalleryCatalogReader _filterCatalogReader;
     private CancellationTokenSource? _galleryProjectionCancellation;
     private bool _foregroundFilterRunning;
     private bool _backgroundFilterDeferred;

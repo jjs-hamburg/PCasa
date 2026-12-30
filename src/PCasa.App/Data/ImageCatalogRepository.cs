@@ -102,6 +102,22 @@ public sealed class ImageCatalogRepository
         command.ExecuteNonQuery();
     }
 
+    // Auto inventory must never create a second catalog identity between the
+    // file publication and the durable relocation commit. The path lock is
+    // held by the caller so an intent cannot be created after this test.
+    internal bool IsPendingRelocationEndpoint(string path)
+    {
+        using var connection = _database.OpenConnection();
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT 1 FROM file_transfer_intents
+             WHERE source_path=$path COLLATE NOCASE OR destination_path=$path COLLATE NOCASE
+             LIMIT 1;
+            """;
+        command.Parameters.AddWithValue("$path",path);
+        return command.ExecuteScalar() is not null;
+    }
+
     public IReadOnlyList<string> PendingRelocationIds()
     {
         using var connection = _database.OpenConnection();

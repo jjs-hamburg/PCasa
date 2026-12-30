@@ -52,6 +52,7 @@ public partial class MainWindow : Window
         _workspaceHost = host ?? this;
         _scheduler = host?._scheduler ?? new();
         _galleryCatalogReader = host?._galleryCatalogReader ?? new();
+        _filterCatalogReader = host?._filterCatalogReader ?? new();
         _foregroundReadService = host?._foregroundReadService ?? new();
         if (host is null) ExifToolProcessRegistry.BeginSession();
         InitializeComponent();

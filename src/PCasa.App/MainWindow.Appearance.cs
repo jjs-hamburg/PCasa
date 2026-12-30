@@ -290,7 +290,7 @@ public partial class MainWindow
             finally { _shutdownReviewOpen = false; }
         }
         // An external session remains owned by the initiating window.
-        if (WorkspaceWindows.Count(window => window.IsVisible) > 1 && WorkspaceExternalActive(this))
+        if ((!IsWorkspaceHost || WorkspaceWindows.Count(window => window.IsVisible) > 1) && WorkspaceExternalActive(this))
         {
             PcasaDialog.Show(this, UiLanguage.T("Bitte zuerst die laufende externe Bearbeitung abschließen."),
                 UiLanguage.T("Externe Bearbeitung"), MessageBoxButton.OK, MessageBoxImage.Information);
@@ -317,7 +317,7 @@ public partial class MainWindow
             _faceMatchingCancellation?.Cancel();
             _shutdownStarted = true;
             _shutdownFinished = true;
-            e.Cancel = false;
+            Dispatcher.BeginInvoke(new Action(Close));
             return;
         }
         if (WorkspaceWindows.Any(window => window != this && window.IsVisible))

@@ -578,6 +578,9 @@ public sealed class CatalogRemovalService
                         predicate += pathsAreMissing
                             ? " AND EXISTS (SELECT 1 FROM scan_seen_paths s WHERE s.path = images.local_path)"
                             : " AND NOT EXISTS (SELECT 1 FROM scan_seen_paths s WHERE s.path = images.local_path)";
+                        // An automatic missing-file reconciliation must not
+                        // delete the source identity of a durable file move.
+                        predicate += " AND NOT EXISTS (SELECT 1 FROM file_transfer_intents r WHERE r.image_id=images.id)";
                         // A non-recursive enumeration did not inspect child folders.
                         // Restrict its reconciliation to files directly in scanRoot.
                         if (!recursive)

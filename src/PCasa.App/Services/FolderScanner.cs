@@ -661,6 +661,8 @@ public sealed class FolderScanner
                     // file-specific lock, not the global pack/index lock.
                     using (SourceFileLocks.Enter(localPath, cancellationToken))
                     {
+                    if (_catalog.IsPendingRelocationEndpoint(localPath))
+                        throw new DurablePackageRetryException("Pending image relocation protects this file: " + localPath);
                     if (!detectDifferences) observedPaths?.Add(localPath);
                     var file = new FileInfo(localPath);
                     // Read ALL network metadata before opening a SQLite write
