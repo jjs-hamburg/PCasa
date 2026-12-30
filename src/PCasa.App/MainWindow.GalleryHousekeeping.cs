@@ -213,7 +213,7 @@ public partial class MainWindow
     {
         // In the person workspace identities, not tree expansion, define
         // visibility. Normal gallery filters retain the appearance option.
-        if (VirtualCollectionActive || _peopleWorkspace || _manualFaceReviewImages is not null || !_appearance.HideCollapsedFolders)
+        if (VirtualCollectionActive&&!IntegratedVirtualGallery || _peopleWorkspace || _manualFaceReviewImages is not null || !_appearance.HideCollapsedFolders)
             return new HashSet<long>();
         // A flat list has no expandable ancestors. Preserve the ORIGINAL
         // tree's collapsed state independently of the current projection.

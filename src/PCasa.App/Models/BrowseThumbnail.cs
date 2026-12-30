@@ -67,7 +67,10 @@ public sealed record BrowseThumbnailIndexEntry(
     bool IsPanoramaResult = false,
     long DuplicateGroupId = 0,
     string? DuplicateDetail = null,
-    int CaptureDatePrecision = 0, bool DuplicateShowVersions = false, string? CaptureTransferCaption = null);
+    int CaptureDatePrecision = 0, bool DuplicateShowVersions = false, string? CaptureTransferCaption = null, long? VirtualSectionId=null, string? VirtualSectionTitle=null, bool VirtualFavorite=false)
+{
+    public long GallerySectionId=>VirtualSectionId??PhotoFolderId;
+}
 
 public sealed record BrowseCacheCandidate(
     long ImageId,

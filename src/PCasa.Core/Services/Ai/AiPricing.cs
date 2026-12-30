@@ -65,13 +65,6 @@ public static class AiPricing
         return "Preis nicht zuverlässig vorab ermittelbar.";
     }
 
-    public static decimal? ReservationEstimate(AiImageRequest request)
-    {
-        if(request.Provider==AiProvider.OpenAI)
-            return OpenAiOutput(request.Model,request.Resolution,request.Quality);
-        return ImageOutputUsd(request.Provider,request.Model,request.Resolution);
-    }
-
     // Estimates only when all required billed modalities can be identified.
     // Unknown rates, missing token breakdowns or nonstandard service tiers
     // are deliberately not priced as zero.

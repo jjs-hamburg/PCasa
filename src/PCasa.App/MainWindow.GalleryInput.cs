@@ -109,9 +109,9 @@ public partial class MainWindow
         }
         if (ctrl && e.Key == Key.A)
         {
-            if(galleryHasFocus&&(AttributeFilterActive||_lastAppliedTagQuery.Length!=0||_gpsAreaFilterIds is not null))
+            if(galleryHasFocus&&(VirtualCollectionActive||AttributeFilterActive||_lastAppliedTagQuery.Length!=0||_gpsAreaFilterIds is not null))
             {
-                _gallerySelection.SelectAll(_displayedBrowseIndex,_selectedImageIds);
+                _gallerySelection.SelectAll(GalleryActionScope(),_selectedImageIds);
                 ApplyGallerySelection();
                 e.Handled=true;return;
             }
@@ -121,7 +121,7 @@ public partial class MainWindow
                 FolderTreeTag { PhotoFolderId: long folderId })
             {
                 _gallerySelection.SelectFolder(folderId,
-                    _displayedBrowseIndex, _selectedImageIds);
+                    GalleryActionScope(), _selectedImageIds);
                 ApplyGallerySelection();
                 var offset = BrowseSurface.GetFolderOffset(folderId);
                 if (offset.HasValue)
@@ -193,7 +193,7 @@ public partial class MainWindow
                 _ => BrowseSurface.VisibleColumnCount
             };
             var id = _gallerySelection.MoveFocus(delta, shift,
-                _displayedBrowseIndex, _selectedImageIds, BrowseSurface.HiddenFolderIds);
+                GalleryActionScope(), _selectedImageIds, BrowseSurface.HiddenFolderIds);
             if (id is long selected)
             {
                 ApplyGallerySelection();

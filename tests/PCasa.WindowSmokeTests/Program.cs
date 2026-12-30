@@ -2927,6 +2927,18 @@ internal static class Program
                     PhotoSequenceScope.Gallery).Count != 0)
                 throw new Exception("Gallery sequence ignored collapsed-folder visibility.");
 
+            var virtualRows=new[]{synthetic[0] with {VirtualSectionId=-1,VirtualSectionTitle="Album"},
+                synthetic[240] with {VirtualSectionId=-1,VirtualSectionTitle="Album"},
+                synthetic[0],synthetic[240]};
+            var albumSequence=PhotoSequence.Create(virtualRows,new HashSet<long>{100},synthetic[0].ImageId,
+                PhotoSequenceScope.Gallery,-1);
+            if(albumSequence.Count!=2||albumSequence.At(0).PhotoFolderId!=100||
+                albumSequence.At(1).VirtualSectionId!=-1)
+                throw new Exception("Virtual references must retain physical IDs and ignore physical collapse.");
+            var physicalSequence=PhotoSequence.Create(virtualRows,new HashSet<long>(),synthetic[0].ImageId,PhotoSequenceScope.Gallery);
+            if(physicalSequence.Count!=2||physicalSequence.At(0).VirtualSectionId is not null)
+                throw new Exception("Physical navigation must not duplicate virtual references.");
+
             var filteredResults = new[] { synthetic[240], synthetic[241] };
             var filteredSequence = PCasa.App.Services.PhotoSequence.Create(
                 filteredResults, new HashSet<long>(), synthetic[241].ImageId,

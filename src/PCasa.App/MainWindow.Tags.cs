@@ -441,6 +441,13 @@ public partial class MainWindow
         var virtualId=manualReview is null&&!_peopleWorkspace?_virtualFavoriteFolder:null;
         var generalId=manualReview is null&&!_peopleWorkspace?_virtualFolderId:null;
         var favorites=_favoriteIds;
+        bool integratedVirtual=IntegratedVirtualGallery&&transferRows is null;
+        var virtualPosition=_appearance.VirtualFolderPosition;
+        var virtualAnchor=_appearance.VirtualFolderAnchorPath;
+        var virtualPlacement=_appearance.VirtualFolderAnchorPlacement;
+        bool hasVirtualFolders=_virtualHasFolders;
+        var virtualFavorites=integratedVirtual?_favoriteFolders.Values.Where(f=>f.Mode=="Virtual").ToArray():[];
+
         string? virtualName=null;
         if(virtualId is long vid&&_favoriteFolders.TryGetValue(vid,out var definition))
         {
@@ -484,12 +491,12 @@ public partial class MainWindow
                     .Select(f=>f.Id).ToHashSet();
                 scope=scope.Where(image=>folders.Contains(image.PhotoFolderId)).ToArray();
             }
-            if(generalId is not null)
+            if(generalId is not null&&!integratedVirtual)
             {
                 var members=new VirtualFolderRepository(_database).ReadIds(generalId);
                 scope=scope.Where(image=>members.Contains(image.ImageId)).ToArray();
             }
-            if(virtualId is long vf)
+            if(virtualId is long vf&&!integratedVirtual)
                 scope=scope.Where(image=>image.PhotoFolderId==vf&&favorites.Contains(image.ImageId)).ToArray();
             if(query.Length>0&&withinTree&&generalId is null)
             {
@@ -551,6 +558,9 @@ public partial class MainWindow
             }
             if(!duplicateActive&&transferRows is null&&manualReview is null&&!peopleWorkspace&&countOnly is null)
                 desired=GalleryFolderOrdering.PlaceCopiesBesideSources(desired,copySources);
+            if(integratedVirtual&&countOnly is null)
+                desired=ProjectVirtualGallery(desired,folderSnapshot,hasVirtualFolders,virtualFavorites,favorites,
+                    virtualPosition,virtualAnchor,virtualPlacement,projectionToken);
             if(countOnly is not null)return (desired,false,false);
             bool changed=!ReferenceEquals(oldProjection,desired)&&
                 (oldProjection.Count!=desired.Count||!oldProjection.SequenceEqual(desired));
@@ -559,7 +569,7 @@ public partial class MainWindow
                 for(int i=0;i<desired.Count;i++)
                 {
                     var a=oldProjection[i];var b=desired[i];
-                    if(a.ImageId!=b.ImageId||a.PhotoFolderId!=b.PhotoFolderId||
+                    if(a.ImageId!=b.ImageId||a.GallerySectionId!=b.GallerySectionId||
                         a.PixelWidth!=b.PixelWidth||a.PixelHeight!=b.PixelHeight||a.DuplicateGroupId!=b.DuplicateGroupId||a.DuplicateShowVersions!=b.DuplicateShowVersions)
                     {sameGeometry=false;break;}
                 }
@@ -570,7 +580,7 @@ public partial class MainWindow
         cancellationToken.ThrowIfCancellationRequested();
         if(_faceCorrectionDepth>0||version!=_tagSearchVersion||
             (!foreground&&!ReferenceEquals(publishedIndex,_browseIndex))||
-            (virtualId.HasValue&&!ReferenceEquals(favorites,_favoriteIds))||
+            ((virtualId.HasValue||integratedVirtual&&virtualFavorites.Length>0)&&!ReferenceEquals(favorites,_favoriteIds))||
             (!foreground&&!ReferenceEquals(oldProjection,_displayedBrowseIndex)))return false;
         // A catalog commit during an explicit search must not restart it.
         // The next incremental publication will reconcile its snapshot.
@@ -610,8 +620,8 @@ public partial class MainWindow
         RenderPeopleFolderSelection(folderPeople);
         BrowseSurface.SetFaceReviewBounds(reviewBounds);
         BrowseSurface.SetEmptyNavigationFolder(null);
-        BrowseSurface.SetVirtualFavoritePresentation(virtualName);
-        BrowseSurface.SetFilteredCounts(generalId is not null||virtualId.HasValue||manualReview is not null||_peopleWorkspace||query.Length>0||AttributeFilterActive||DateFilterActive||_gpsAreaFilterIds is not null);
+        BrowseSurface.SetVirtualFavoritePresentation(integratedVirtual?null:virtualName??(generalId is not null?UiLanguage.T("Virtuelle Ordner"):null),virtualId.HasValue);
+        BrowseSurface.SetFilteredCounts(!integratedVirtual&&(generalId is not null||virtualId.HasValue)||manualReview is not null||_peopleWorkspace||query.Length>0||AttributeFilterActive||DateFilterActive||_gpsAreaFilterIds is not null);
         EmptyFolderManagerLink.Visibility = _lastCatalogImageCount == 0
             ? Visibility.Visible : Visibility.Collapsed;
         if(preserveFaceAnchor&&!projectionChanged)

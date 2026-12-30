@@ -132,7 +132,7 @@ public partial class MainWindow
         {
             await Task.Run(()=>new VirtualFolderRepository(_database).ResolvePending());
             await RefreshVirtualCountsAsync();
-            if(_virtualFolderId is not null)await ApplyTagFilterAsync();
+            if(_appearance.VirtualFoldersEnabled)await ApplyTagFilterAsync();
         });
         ok.Click+=(_,_) =>
         {
@@ -173,7 +173,7 @@ public partial class MainWindow
         {
             RefreshFolderTree(preserveGalleryAnchor:!leftVirtual);
             await RefreshVirtualCountsAsync();
-            if(leftVirtual)await ApplyTagFilterAsync(scrollToTop:true);
+            if(treeChanged||leftVirtual)await ApplyTagFilterAsync(scrollToTop:false);
         }
     }
 
@@ -269,7 +269,7 @@ public partial class MainWindow
                     if(FindVirtualFavoriteNode(tree,id) is { } row&&FindTreeScrollViewer(tree) is { } scroll)
                         FolderTreeNavigation.RevealHeader(tree,row,scroll);
                 }
-                if(_virtualFavoriteFolder==id)await ApplyTagFilterAsync();
+                if(_appearance.VirtualFoldersEnabled)await ApplyTagFilterAsync();
                 StatusText.Text=UiLanguage.T("Favoritenverzeichnis aktualisiert");
                 return;
             }
@@ -540,6 +540,12 @@ public partial class MainWindow
         var version=_explicitGalleryNavigationVersion;
         try
         {
+            if(IntegratedVirtualGallery)
+            {
+                await ApplyTagFilterAsync(scrollToTop:false);
+                if(version==_explicitGalleryNavigationVersion)ScrollToVirtualGallerySection("favorite:"+tag.SourceId);
+                return;
+            }
             await ApplyTagFilterAsync(scrollToTop:true);
             if(version==_explicitGalleryNavigationVersion&&_virtualFavoriteFolder==tag.SourceId)
             {
@@ -582,6 +588,7 @@ public partial class MainWindow
                 MarkExplicitGalleryNavigation();
                 await ApplyTagFilterAsync();
             }
+            else if(_appearance.VirtualFoldersEnabled)await ApplyTagFilterAsync(scrollToTop:false);
             RefreshFolderTree(preserveGalleryAnchor:true);
         }
         catch(Exception ex){ShowFileActionError(ex);}

@@ -47,15 +47,15 @@ public sealed class PhotoSequence
     public static PhotoSequence Create(
         IReadOnlyList<BrowseThumbnailIndexEntry> displayedGallery,
         IReadOnlySet<long> hiddenFolderIds,
-        long openedImageId, PhotoSequenceScope scope)
+        long openedImageId, PhotoSequenceScope scope,long? openedSectionId=null)
     {
         ArgumentNullException.ThrowIfNull(displayedGallery);
         ArgumentNullException.ThrowIfNull(hiddenFolderIds);
 
         bool duplicates=displayedGallery.Count>0&&displayedGallery[0].DuplicateGroupId!=0;
         var opened = displayedGallery.FirstOrDefault(entry =>
-            entry.ImageId == openedImageId &&
-            (duplicates||!hiddenFolderIds.Contains(entry.PhotoFolderId)));
+            entry.ImageId == openedImageId && (openedSectionId is null?entry.VirtualSectionId is null:entry.GallerySectionId==openedSectionId) &&
+            (duplicates||!hiddenFolderIds.Contains(entry.GallerySectionId)));
         if (opened is null)
             return new PhotoSequence(displayedGallery, []);
 
@@ -63,10 +63,12 @@ public sealed class PhotoSequence
         for (var i = 0; i < displayedGallery.Count; i++)
         {
             var image = displayedGallery[i];
-            if (!duplicates&&hiddenFolderIds.Contains(image.PhotoFolderId)) continue;
+            if (!duplicates&&hiddenFolderIds.Contains(image.GallerySectionId)) continue;
+            if (opened.VirtualSectionId is not null && image.VirtualSectionId!=opened.VirtualSectionId)continue;
+            if(opened.VirtualSectionId is null && image.VirtualSectionId is not null)continue;
             if (scope == PhotoSequenceScope.CurrentFolder &&
                 (duplicates?image.DuplicateGroupId!=opened.DuplicateGroupId:
-                image.PhotoFolderId != opened.PhotoFolderId)) continue;
+                image.GallerySectionId != opened.GallerySectionId)) continue;
             positions.Add(i);
         }
         return new PhotoSequence(displayedGallery, positions.ToArray());

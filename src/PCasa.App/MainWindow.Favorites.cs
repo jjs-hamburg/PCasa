@@ -106,9 +106,9 @@ public partial class MainWindow
             _favoriteIds=result;
             BrowseSurface.SetFavoriteIds(result);
             _=RefreshVirtualCountsAsync();
-            if(_virtualFavoriteFolder is not null)
+            if(_virtualFavoriteFolder is not null||(_appearance.VirtualFoldersEnabled&&_favoriteFolders.Values.Any(f=>f.Mode=="Virtual")))
             {
-                _selectedImageIds.IntersectWith(result);
+                if(_virtualFavoriteFolder is not null)_selectedImageIds.IntersectWith(result);
                 await ApplyTagFilterAsync();
                 ApplyGallerySelection();
             }

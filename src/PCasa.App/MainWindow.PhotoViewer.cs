@@ -93,7 +93,7 @@ public partial class MainWindow
         // Capture the SAME gallery projection as on screen, including search,
         // sorting and collapsed-folder visibility. No second tree traversal.
         _viewerSequence = PhotoSequence.Create(_displayedBrowseIndex,
-            BrowseSurface.HiddenFolderIds, e.ImageId, FaceReviewActive||_manualFaceReviewImages is not null?PhotoSequenceScope.Gallery:_viewerSettings.SequenceScope);
+            BrowseSurface.HiddenFolderIds, e.ImageId, FaceReviewActive||_manualFaceReviewImages is not null?PhotoSequenceScope.Gallery:_viewerSettings.SequenceScope,IntegratedVirtualGallery?CurrentVirtualGallerySection:null);
         var index = _viewerSequence.IndexOfImage(e.ImageId);
         if (index < 0)
         {
@@ -156,7 +156,7 @@ public partial class MainWindow
         if (!_viewerOpen || _viewerSequence is null||FaceReviewActive||_manualFaceReviewImages is not null) return;
         var currentImageId = _viewerSequence.At(_viewerCurrentIndex).ImageId;
         var next = PhotoSequence.Create(_displayedBrowseIndex,
-            BrowseSurface.HiddenFolderIds, currentImageId, requested);
+            BrowseSurface.HiddenFolderIds, currentImageId, requested,IntegratedVirtualGallery?CurrentVirtualGallerySection:null);
         var position = next.IndexOfImage(currentImageId);
         if (position < 0) return;
         _viewerSequence = next;

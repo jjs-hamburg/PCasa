@@ -116,6 +116,22 @@ public sealed class VirtualFolderRepository(LocalDatabase database)
         return result;
     }
 
+    public Dictionary<string,List<long>> ReadGalleryMemberships(CancellationToken token=default)
+    {
+        using var c=database.OpenConnection();using var cmd=c.CreateCommand();
+        cmd.CommandText="SELECT folder_id,image_id FROM virtual_folder_images ORDER BY folder_id,image_id";
+        using var rows=cmd.ExecuteReader();
+        var result=new Dictionary<string,List<long>>(StringComparer.Ordinal);
+        while(rows.Read())
+        {
+            token.ThrowIfCancellationRequested();
+            var id=rows.GetString(0);
+            if(!result.TryGetValue(id,out var list))result[id]=list=[];
+            list.Add(rows.GetInt64(1));
+        }
+        return result;
+    }
+
     public HashSet<long> ReadDirectIds(string folder)
     {
         using var c=database.OpenConnection();using var cmd=c.CreateCommand();

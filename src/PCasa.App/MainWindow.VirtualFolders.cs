@@ -312,7 +312,16 @@ public partial class MainWindow
         MarkExplicitGalleryNavigation();
         _activePhotoFolderId=null;_searchRootPath=null;
         _selectedImageIds.Clear();_gallerySelection.Reset();ApplyGallerySelection();
-        try{await ApplyTagFilterAsync(scrollToTop:true);}
+        try
+        {
+            if(IntegratedVirtualGallery)
+            {
+                await ApplyTagFilterAsync(scrollToTop:false);
+                var tree=_appearance.FlatFolderView?FlatFoldersTree:FoldersTree;
+                ScrollToVirtualFolderTree(FindVirtualFolderNode(tree,tag.Id));
+            }
+            else await ApplyTagFilterAsync(scrollToTop:true);
+        }
         catch(OperationCanceledException){}
         catch(Exception ex){ShowFileActionError(ex);}
     }
@@ -388,7 +397,7 @@ public partial class MainWindow
         {
             await Task.Run(()=>new VirtualFolderRepository(_database).Assign(folder,ids));
             await RefreshVirtualCountsAsync();
-            if(_virtualFolderId is not null)await ApplyTagFilterAsync();
+            if(_appearance.VirtualFoldersEnabled)await ApplyTagFilterAsync();
         }
         catch(Exception ex){ShowFileActionError(ex);}
     }
@@ -496,6 +505,7 @@ public partial class MainWindow
         _appearance.VirtualFolderAnchorPlacement=placement;
         SaveAppearance();
         RebuildVirtualTrees();
+        _=ApplyTagFilterAsync();
         return true;
     }
 
@@ -644,7 +654,7 @@ public partial class MainWindow
         if(_appearance.VirtualFoldersEnabled)
         {
             RebuildVirtualTrees();
-            if(_virtualFolderId is not null)await ApplyTagFilterAsync();
+            await ApplyTagFilterAsync();
         }
         PcasaDialog.Show(owner,UiLanguage.Format("{0:N0} neue virtuelle Ordner, {1:N0} Bildreferenzen verarbeitet. Offene Zuordnungen: {2:N0}",result.Folders,result.References,result.Pending),
             "PCasa",MessageBoxButton.OK,MessageBoxImage.Information);
@@ -807,7 +817,7 @@ public partial class MainWindow
             await Task.Run(()=>{var repository=new VirtualFolderRepository(_database);if(copy)repository.Copy(source,parent);else repository.Move(source,parent);});
             _expandedVirtualFolders.Add(parent);
             RebuildVirtualTrees();
-            if(_virtualFolderId is not null)await ApplyTagFilterAsync();
+            if(_appearance.VirtualFoldersEnabled)await ApplyTagFilterAsync();
         }
         catch(Exception ex){ShowFileActionError(ex);}
     }

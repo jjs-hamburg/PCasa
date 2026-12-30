@@ -33,7 +33,7 @@ public sealed class GallerySelection
         IReadOnlyList<BrowseThumbnailIndexEntry> visible,HashSet<long> selected,
         IReadOnlySet<long>? hiddenFolderIds=null)
     {
-        if(hiddenFolderIds?.Contains(entry.PhotoFolderId)==true)return;
+        if(hiddenFolderIds?.Contains(entry.GallerySectionId)==true)return;
         if(modifiers.HasFlag(System.Windows.Input.ModifierKeys.Shift))
         {Click(entry.ImageId,modifiers,visible,selected,hiddenFolderIds);return;}
         SelectSingle(entry.ImageId,modifiers.HasFlag(System.Windows.Input.ModifierKeys.Control),selected);
@@ -76,7 +76,7 @@ public sealed class GallerySelection
     {
         var position = Position(visible, imageId);
         if (position < 0 ||
-            hiddenFolderIds?.Contains(visible[position].PhotoFolderId) == true)
+            hiddenFolderIds?.Contains(visible[position].GallerySectionId) == true)
             return;
         var ctrl = modifiers.HasFlag(System.Windows.Input.ModifierKeys.Control);
         var shift = modifiers.HasFlag(System.Windows.Input.ModifierKeys.Shift);
@@ -86,14 +86,14 @@ public sealed class GallerySelection
             FollowsScope=false;
             var anchor = AnchorId is long saved ? Position(visible, saved) : -1;
             if (anchor < 0 ||
-                hiddenFolderIds?.Contains(visible[anchor].PhotoFolderId) == true)
+                hiddenFolderIds?.Contains(visible[anchor].GallerySectionId) == true)
                 anchor = position;
             // SHIFT selects a continuous range through the visible gallery,
             // including adjacent photo folders. CTRL+SHIFT adds this range
             // without discarding other selected images.
             if (!ctrl) selected.Clear();
             for (var i = Math.Min(anchor, position); i <= Math.Max(anchor, position); i++)
-                if (hiddenFolderIds?.Contains(visible[i].PhotoFolderId) != true)
+                if (hiddenFolderIds?.Contains(visible[i].GallerySectionId) != true)
                     selected.Add(visible[i].ImageId);
             AnchorId = visible[anchor].ImageId;
         }
@@ -151,7 +151,7 @@ public sealed class GallerySelection
         var next = Math.Clamp(position < 0 ? (delta < 0 ? visible.Count - 1 : 0) :
             position + delta, 0, visible.Count - 1);
         var direction = Math.Sign(delta);
-        while (hiddenFolderIds?.Contains(visible[next].PhotoFolderId) == true)
+        while (hiddenFolderIds?.Contains(visible[next].GallerySectionId) == true)
         {
             next += direction;
             if (direction == 0 || next < 0 || next >= visible.Count)

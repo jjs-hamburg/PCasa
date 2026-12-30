@@ -55,15 +55,19 @@ public sealed partial class BrowseGallerySurface : FrameworkElement
     private static readonly Geometry FavoriteStar=Geometry.Parse("M6,0 L7.7,4 L12,4.6 L8.8,7.6 L9.5,12 L6,9.8 L2.5,12 L3.2,7.6 L0,4.6 L4.3,4 Z");
     private static readonly Pen FavoriteStarOutline=new(Brushes.DarkGoldenrod,.55);
     private string? _virtualFavoriteSectionName;
-    private bool VirtualFavoriteNames=>_virtualFavoriteSectionName is not null;
+    internal Action<long>? GallerySectionActivated {get;set;}
+    private bool VirtualFavoriteNames=>_virtualFavoriteSectionName is not null&&_virtualFavoriteSectionIsFavorite;
+    private bool _virtualFavoriteSectionIsFavorite=true;
     private string? EffectiveSingleSectionName=>_singleSectionName??_virtualFavoriteSectionName;
-    internal void SetVirtualFavoritePresentation(string? name)
+    internal void SetVirtualFavoritePresentation(string? name,bool favorite=true)
     {
-        if(_virtualFavoriteSectionName==name)return;
-        _virtualFavoriteSectionName=name;
+        if(_virtualFavoriteSectionName==name&&_virtualFavoriteSectionIsFavorite==favorite)return;
+        _virtualFavoriteSectionName=name;_virtualFavoriteSectionIsFavorite=favorite;
         _filenameCaptions.Clear();InvalidateLayout();InvalidateContent();
     }
-    private string DisplayFilename(string file)=>VirtualFavoriteNames?"★ "+file:file;
+    private static readonly Brush VirtualTextBrush=new SolidColorBrush(Color.FromRgb(89,171,250));
+    private bool IsVirtual(BrowseThumbnailIndexEntry entry)=>entry.VirtualSectionId.HasValue||EffectiveSingleSectionName is not null&&_virtualFavoriteSectionName is not null;
+    private string DisplayFilename(BrowseThumbnailIndexEntry entry)=>(entry.VirtualFavorite||VirtualFavoriteNames?"★ ":"")+entry.FileName;
     private bool _showFileNames = true;
     private bool _boldFileNames;
     private bool _showStatusIcons = true;
@@ -351,7 +355,7 @@ public sealed partial class BrowseGallerySurface : FrameworkElement
         var count = ranges.Sum(range => range.Last - range.First + 1);
         if (count > limit) return [];
         return ranges.SelectMany(range => Enumerable.Range(range.First,
-            range.Last - range.First + 1).Select(i => _index[i])).ToArray();
+            range.Last - range.First + 1).Select(i => _index[i])).Where(e=>e.VirtualSectionId is null).ToArray();
     }
 
     public void SetData(IReadOnlyList<BrowseThumbnailIndexEntry> index,
@@ -387,7 +391,7 @@ public sealed partial class BrowseGallerySurface : FrameworkElement
 
         if (!sameIndex) { CancelRectangleSelection(); _hoveredImageIndex = null; }
         if (_emptyNavigationFolderId is long emptyId &&
-            index.Any(image => image.PhotoFolderId == emptyId))
+            index.Any(image => image.GallerySectionId == emptyId))
         {
             // A filter change has made this folder visible normally.
             _emptyNavigationFolderId = null;
@@ -1063,6 +1067,7 @@ public sealed partial class BrowseGallerySurface : FrameworkElement
         if(!DuplicateMode&&ShowFileLabels&&Keyboard.Modifiers==ModifierKeys.None&&
             TryFilenameCaption(pointOnSurface,out var captionIndex,out var captionBounds))
         {
+            GallerySectionActivated?.Invoke(_index[captionIndex].GallerySectionId);
             var id=_index[captionIndex].ImageId;
             var now=System.Diagnostics.Stopwatch.GetTimestamp();
             var rename=_selectedImageIds.Count==1&&_selectedImageIds.Contains(id)&&
@@ -1099,6 +1104,7 @@ public sealed partial class BrowseGallerySurface : FrameworkElement
             return;
         }
 
+        GallerySectionActivated?.Invoke(_index[imageIndex.Value].GallerySectionId);
         if(e.ClickCount==1&&TryClickFace(imageIndex.Value,e.GetPosition(this),Keyboard.Modifiers))
         {
             ResetFileGesture();e.Handled=true;return;
@@ -1272,6 +1278,7 @@ public sealed partial class BrowseGallerySurface : FrameworkElement
         if (!_selectedImageIds.Contains(id))
             ImageClicked?.Invoke(this,
                 new BrowseImageClickedEventArgs(id, ModifierKeys.None));
+        if(HitTestImageIndex(e.GetPosition(this)) is int occurrence)GallerySectionActivated?.Invoke(_index[occurrence].GallerySectionId);
         _rightDragStartingPoint = e.GetPosition(null);
         _rightDragStartingImageId = id;
         e.Handled = true;
@@ -1305,7 +1312,7 @@ public sealed partial class BrowseGallerySurface : FrameworkElement
             FlowDirection.LeftToRight,
             PcasaTypography.SemiBold,
             15,
-            _headerBrush,
+            section.Folder.Id<0||_virtualFavoriteSectionName is not null?VirtualTextBrush:_headerBrush,
             pixelsPerDip);
         drawingContext.DrawText(name, new Point(HorizontalMargin, y));
 
@@ -1454,7 +1461,7 @@ public sealed partial class BrowseGallerySurface : FrameworkElement
                 }
                 if (ShowFileLabels && !string.IsNullOrEmpty(entry.FileName))
                 {
-                    var caption=GetFilenameCaption(DisplayFilename(entry.FileName),pixelsPerDip);
+                    var caption=GetFilenameCaption(DisplayFilename(entry),pixelsPerDip,IsVirtual(entry));
                     drawingContext.DrawText(caption,
                         new Point(cellX + (_thumbnailWidth - caption.Width) / 2,
                                   CaptionTop(imageRect)));
@@ -1491,7 +1498,7 @@ public sealed partial class BrowseGallerySurface : FrameworkElement
 
     private readonly Dictionary<string,FormattedText> _filenameCaptions=new(StringComparer.Ordinal);
     private (double Width,double Height,double Dpi,bool Bold,int Font,Brush Brush,string Culture)? _captionStyle;
-    private FormattedText GetFilenameCaption(string filename,double dpi)
+    private FormattedText GetFilenameCaption(string filename,double dpi,bool virtualName=false)
     {
         var style=(_thumbnailWidth,FileLabelHeight,dpi,_boldFileNames,_filenameFontSize,
             _mutedBrush,CultureInfo.CurrentUICulture.Name);
@@ -1499,13 +1506,14 @@ public sealed partial class BrowseGallerySurface : FrameworkElement
         {
             _filenameCaptions.Clear();_captionStyle=style;
         }
-        if(_filenameCaptions.TryGetValue(filename,out var existing))return existing;
+        var cacheKey=(virtualName?"v:":"p:")+filename;
+        if(_filenameCaptions.TryGetValue(cacheKey,out var existing))return existing;
         var text=new FormattedText(filename,CultureInfo.CurrentUICulture,FlowDirection.LeftToRight,
-            _boldFileNames?BoldFilenameTypeface:RegularFilenameTypeface,_filenameFontSize,_mutedBrush,dpi)
+            _boldFileNames?BoldFilenameTypeface:RegularFilenameTypeface,_filenameFontSize,virtualName?VirtualTextBrush:_mutedBrush,dpi)
         {MaxTextWidth=Math.Max(1,_thumbnailWidth),MaxTextHeight=_filenameFontSize+8,Trimming=TextTrimming.CharacterEllipsis};
-        if(VirtualFavoriteNames&&filename.StartsWith("★ ",StringComparison.Ordinal))text.SetForegroundBrush(Brushes.Gold,0,1);
+        if(filename.StartsWith("★ ",StringComparison.Ordinal))text.SetForegroundBrush(Brushes.Gold,0,1);
         if(_filenameCaptions.Count>=2048)_filenameCaptions.Clear();
-        _filenameCaptions[filename]=text;return text;
+        _filenameCaptions[cacheKey]=text;return text;
     }
 
     private void DrawHoveredFilenameOverlay(DrawingContext drawingContext,
@@ -1520,10 +1528,10 @@ public sealed partial class BrowseGallerySurface : FrameworkElement
             index >= item.StartImageIndex &&
             index < item.StartImageIndex + item.ImageCount);
         if (section is null) return;
-        var full = new FormattedText(DisplayFilename(entry.FileName),
+        var full = new FormattedText(DisplayFilename(entry),
             CultureInfo.CurrentUICulture, FlowDirection.LeftToRight,
-            _boldFileNames ? BoldFilenameTypeface : RegularFilenameTypeface, _filenameFontSize, _headerBrush, pixelsPerDip);
-        if(VirtualFavoriteNames)full.SetForegroundBrush(Brushes.Gold,0,1);
+            _boldFileNames ? BoldFilenameTypeface : RegularFilenameTypeface, _filenameFontSize, IsVirtual(entry)?VirtualTextBrush:_headerBrush, pixelsPerDip);
+        if(entry.VirtualFavorite||VirtualFavoriteNames)full.SetForegroundBrush(Brushes.Gold,0,1);
         if (full.WidthIncludingTrailingWhitespace <= _thumbnailWidth)
             return; // The caption is already fully visible.
 
@@ -1651,7 +1659,7 @@ public sealed partial class BrowseGallerySurface : FrameworkElement
         var image=FitInto(box,entry.PixelWidth,entry.PixelHeight);
         if(_pageCache is not null&&_pageCache.TryGet(index,out var cached)&&cached is not null)
             image=FitInto(box,cached.PixelWidth,cached.PixelHeight);
-        var label=GetFilenameCaption(DisplayFilename(entry.FileName??""),VisualTreeHelper.GetDpi(this).PixelsPerDip);
+        var label=GetFilenameCaption(DisplayFilename(entry),VisualTreeHelper.GetDpi(this).PixelsPerDip,IsVirtual(entry));
         var y=ShowFileLabels?CaptionTop(image):Math.Max(image.Top,image.Bottom-label.Height);
         return new Rect(x+(_thumbnailWidth-label.Width)/2,y,Math.Max(1,label.Width),Math.Max(1,label.Height));
     }
@@ -1894,7 +1902,7 @@ public sealed partial class BrowseGallerySurface : FrameworkElement
         var hasEmptyNavigation = _emptyNavigationFolderId is long emptyId &&
             folderById.ContainsKey(emptyId) &&
             !_hiddenFolderIds.Contains(emptyId) &&
-            !_index.Any(image => image.PhotoFolderId == emptyId);
+            !_index.Any(image => image.GallerySectionId == emptyId);
         if (_index.Count == 0 && !hasEmptyNavigation)
         {
             _totalHeight = 1;
@@ -1934,10 +1942,10 @@ public sealed partial class BrowseGallerySurface : FrameworkElement
                 continue;
             }
             if (indexPosition >= _index.Count) break;
-            var folderId = _index[indexPosition].PhotoFolderId;
+            var folderId = _index[indexPosition].GallerySectionId;
             var start = indexPosition;
             while (indexPosition < _index.Count &&
-                (EffectiveSingleSectionName is not null || _index[indexPosition].PhotoFolderId == folderId))
+                (EffectiveSingleSectionName is not null || _index[indexPosition].GallerySectionId == folderId))
             {
                 indexPosition++;
             }
@@ -1951,7 +1959,7 @@ public sealed partial class BrowseGallerySurface : FrameworkElement
                     0,
                     string.Empty,
                     string.Empty,
-                    $"Ordner {folderId}",
+                    _index[start].VirtualSectionTitle??$"Ordner {folderId}",
                     imageCount);
             }
 

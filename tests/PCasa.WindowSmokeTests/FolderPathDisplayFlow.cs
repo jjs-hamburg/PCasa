@@ -104,11 +104,11 @@ internal static class FolderPathDisplayFlow
             if(!((IReadOnlySet<long>)hidden.Invoke(main,new object[]{scope})!).Contains(987654))
                 throw new Exception("Test must exercise a genuinely hidden physical source folder.");
             virtualId.SetValue(main,"test");favorite.SetValue(main,null);
-            if(((IReadOnlySet<long>)hidden.Invoke(main,new object[]{scope})!).Count!=0)
-                throw new Exception("Collapsed physical folders hid virtual collection membership.");
+            if(!((IReadOnlySet<long>)hidden.Invoke(main,new object[]{scope})!).Contains(987654))
+                throw new Exception("Integrated virtual view must retain physical collapse mask.");
             virtualId.SetValue(main,null);favorite.SetValue(main,1L);
-            if(((IReadOnlySet<long>)hidden.Invoke(main,new object[]{scope})!).Count!=0)
-                throw new Exception("Collapsed physical folders hid virtual favorites.");
+            if(!((IReadOnlySet<long>)hidden.Invoke(main,new object[]{scope})!).Contains(987654))
+                throw new Exception("Integrated favorites must retain physical collapse mask.");
             object? Place(double y,bool expanded=false)=>gap.Invoke(null,new object[]{y,20d,expanded});
             if(!Equals(Place(2),"Before")||Place(10) is not null||!Equals(Place(19),"After")||Place(19,true) is not null)
                 throw new Exception("Virtual root placement accepted a row body or child target.");

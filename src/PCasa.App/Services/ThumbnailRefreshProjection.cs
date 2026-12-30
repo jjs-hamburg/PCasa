@@ -21,7 +21,7 @@ public static class ThumbnailRefreshProjection
         // Keep its ID and current list position; normal sort publication
         // may later place it at a different ordinal.
         if(existing.HasImportError&&!rebuilt.HasImportError&&existing.PhotoFolderId==rebuilt.PhotoFolderId)
-            return rebuilt;
+            return rebuilt with {VirtualSectionId=existing.VirtualSectionId,VirtualSectionTitle=existing.VirtualSectionTitle,VirtualFavorite=existing.VirtualFavorite};
         return existing with
         {
             PackFile = rebuilt.PackFile,

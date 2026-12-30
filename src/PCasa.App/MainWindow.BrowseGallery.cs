@@ -159,6 +159,7 @@ public partial class MainWindow
         _browsePageCache = new BrowseThumbnailPageCache(locations: _browseCacheRepository);
         BrowseSurface.GifPath=entry=>_dragPublishedFolders.TryGetValue(entry.PhotoFolderId,out var folder)
             && !IsPathKnownOffline(folder)?Path.Combine(folder,entry.FileName):null;
+        BrowseSurface.GallerySectionActivated=ActivateGallerySection;
         BrowseSurface.ImageClicked += BrowseSurface_ImageClicked;
         BrowseSurface.DuplicateKeepClicked = ToggleDuplicateKeep;
         BrowseSurface.DuplicateDeleteAllClicked = ToggleDuplicateDeleteAll;
@@ -169,7 +170,8 @@ public partial class MainWindow
         {
             if(_viewerOpen||_manualFaceReviewImages is not null||_shutdownStarted)return;
             MarkExplicitGalleryNavigation();
-            _selectedImageIds.Clear();_selectedImageIds.UnionWith(ids);
+            var allowed=GalleryActionScope().Select(e=>e.ImageId).ToHashSet();
+            _selectedImageIds.Clear();_selectedImageIds.UnionWith(ids.Where(allowed.Contains));
             _gallerySelection.Reset();
             if(ids.Count>0)_gallerySelection.SetFocus(ids.First());
             ApplyGallerySelection();
@@ -1969,7 +1971,7 @@ public partial class MainWindow
             return;
         }
 
-        if(leftVirtual)
+        if(leftVirtual&&!IntegratedVirtualGallery)
         {
             try{await ApplyTagFilterAsync(scrollToTop:true);}
             catch(OperationCanceledException){return;}
@@ -2355,6 +2357,12 @@ public partial class MainWindow
             return;
         }
 
+        if(IntegratedVirtualGallery&&folderId.Value<0)
+        {
+            if(_selectedImageIds.Count==0)ActivateGallerySection(folderId.Value);
+            return;
+        }
+        if(IntegratedVirtualGallery&&_selectedImageIds.Count==0)ActivateGallerySection(folderId.Value);
         _activePhotoFolderId = folderId;
         // Scrolling changes only which gallery section is visible. It must
         // NEVER select, expand or scroll the independent folder tree. Only a
@@ -2470,14 +2478,19 @@ public partial class MainWindow
         MarkExplicitGalleryNavigation();
         var watch=System.Diagnostics.Stopwatch.StartNew();
         if(!_dragPublishedImages.TryGetValue(e.ImageId,out var selectedImage))return;
-        _gallerySelection.ClickKnown(selectedImage,e.Modifiers,
-            _displayedBrowseIndex,_selectedImageIds,BrowseSurface.HiddenFolderIds);
+        var scope=GalleryActionScope();
+        if(CurrentVirtualGallerySection is long virtualSection)
+            selectedImage=scope.FirstOrDefault(x=>x.ImageId==e.ImageId)??selectedImage;
+        _gallerySelection.ClickKnown(selectedImage,e.Modifiers,scope,_selectedImageIds,BrowseSurface.HiddenFolderIds);
         ApplyGallerySelection();
 
         // The folder tree is independent; do not reselect and scroll an
         // already selected node for every photo click in the same folder.
-        _activePhotoFolderId=selectedImage.PhotoFolderId;
-        UpdateActiveFolderDisplay(selectedImage.PhotoFolderId,updateTreeSelection:true);
+        if(!VirtualCollectionActive)
+        {
+            _activePhotoFolderId=selectedImage.PhotoFolderId;
+            UpdateActiveFolderDisplay(selectedImage.PhotoFolderId,updateTreeSelection:true);
+        }
         Keyboard.Focus(BrowseSurface);
         if(watch.ElapsedMilliseconds>=32)
             PCasaDiagnostics.WriteMessage("Gallery.SlowSelection",
