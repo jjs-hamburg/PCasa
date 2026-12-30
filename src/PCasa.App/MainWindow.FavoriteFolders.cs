@@ -25,61 +25,63 @@ public partial class MainWindow
 
     private async void VirtualFolderOptions_Click(object sender,RoutedEventArgs e)
     {
-        var dialog=new Window{Owner=this,Title=UiLanguage.T("Virtuelle Ordner"),Width=480,
+        var dialog=new Window{Owner=this,Title=UiLanguage.T("Virtuelle Ordner"),Width=740,
             SizeToContent=SizeToContent.Height,ResizeMode=ResizeMode.NoResize,
             WindowStartupLocation=WindowStartupLocation.CenterOwner,ShowInTaskbar=false};
         dialog.SetResourceReference(Window.BackgroundProperty,"PcasaPanelBrush");
         dialog.SetResourceReference(Window.ForegroundProperty,"PcasaTextBrush");
         var panel=new StackPanel{Margin=new Thickness(16)};
-        panel.Children.Add(new TextBlock{Text=UiLanguage.T("Virtuelle Ordner"),Margin=new Thickness(0,0,0,5)});
-        RadioButton[] Choices(string group,string selected,(string Value,string Label)[] items,bool horizontal=false)
+        var enabled=new CheckBox{Content=UiLanguage.T("Virtuelle Ordner aktivieren"),IsChecked=_appearance.VirtualFoldersEnabled,Margin=new Thickness(0,0,0,8)};
+        panel.Children.Add(enabled);panel.Children.Add(new Separator());
+        var grid=new Grid{Margin=new Thickness(0,8,0,10)};
+        grid.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});
+        grid.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1)});
+        grid.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});
+        for(int i=0;i<5;i++)grid.RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});
+        panel.Children.Add(grid);
+        void Cell(UIElement child,int row,int column)
+        {Grid.SetRow(child,row);Grid.SetColumn(child,column);if(child is FrameworkElement element)element.Margin=new Thickness(8,3,8,3);grid.Children.Add(child);}
+        var line=new Border{BorderThickness=new Thickness(1,0,0,0)};
+        line.SetResourceReference(Border.BorderBrushProperty,"PcasaDividerBrush");
+        Grid.SetColumn(line,1);Grid.SetRowSpan(line,5);grid.Children.Add(line);
+        Cell(new TextBlock{Text=UiLanguage.T("Favoritenordner"),FontWeight=FontWeights.SemiBold},0,0);
+        Cell(new TextBlock{Text=UiLanguage.T("Virtuelle Ordner"),FontWeight=FontWeights.SemiBold},0,2);
+        RadioButton[] Choices(Panel target,string group,string selected,(string Value,string Label)[] items)
         {
             var radioButtons=items.Select(item=>new RadioButton{GroupName=group,Tag=item.Value,
                 Content=UiLanguage.T(item.Label),IsChecked=item.Value==selected,Margin=new Thickness(0,3,0,3)}).ToArray();
-            if(horizontal)
-            {
-                var row=new StackPanel{Orientation=Orientation.Horizontal};
-                foreach(var button in radioButtons){button.Margin=new Thickness(0,3,14,3);row.Children.Add(button);}
-                panel.Children.Add(row);
-            }
-            else foreach(var button in radioButtons)panel.Children.Add(button);
-            if(!radioButtons.Any(button=>button.IsChecked==true))radioButtons[^1].IsChecked=true;
+            foreach(var button in radioButtons)target.Children.Add(button);
+            if(!radioButtons.Any(button=>button.IsChecked==true))radioButtons[0].IsChecked=true;
             return radioButtons;
         }
-        var enabled=Choices("VirtualEnabled",_appearance.VirtualFoldersEnabled?"On":"Off",
-            new[]{("On","Ein"),("Off","Aus (nur ausblenden)")},horizontal:true);
-        panel.Children.Add(new TextBlock{Text=UiLanguage.T("Position im Ordnerbaum"),Margin=new Thickness(0,12,0,5)});
-        var positions=Choices("VirtualPosition",_appearance.VirtualFolderPosition,
-            new[]{("Top","Oben"),("Bottom","Unten"),("Free","Verschiebbar")},horizontal:true);
-        foreach(var position in positions)position.IsEnabled=enabled[0].IsChecked==true;
-        foreach(var choice in enabled)choice.Checked+=(_,_)=>{foreach(var position in positions)position.IsEnabled=enabled[0].IsChecked==true;};
-
-        panel.Children.Add(new Separator{Margin=new Thickness(0,12,0,12)});
-        panel.Children.Add(new TextBlock{Text=UiLanguage.T("Favoritenordner"),Margin=new Thickness(0,0,0,5)});
-        var modes=Choices("FavoriteMode",_appearance.FavoriteFolderMode,
+        var modePanel=new StackPanel();Cell(modePanel,1,0);
+        var modes=Choices(modePanel,"FavoriteMode",_appearance.FavoriteFolderMode,
             new[]{("Physical","Physisch"),("Virtual","Virtuell"),("Ask","Nachfragen")});
-        panel.Children.Add(new TextBlock{Text=UiLanguage.T("Platzierung"),Margin=new Thickness(0,12,0,5)});
-        var placements=Choices("FavoritePlacement",_appearance.FavoriteFolderPlacement,
-            new[]{("Parallel","Parallelverzeichnis"),("Subdirectory","Unterverzeichnis"),("Custom","Freier Zielpfad")});
-        var pathPanel=new Grid{Margin=new Thickness(16,3,0,0)};
-        pathPanel.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});
-        pathPanel.ColumnDefinitions.Add(new ColumnDefinition{Width=GridLength.Auto});
-        var pathBox=new TextBox{Text=_appearance.FavoriteFolderCustomRoot,Margin=new Thickness(0,0,6,0)};
-        var browse=new Button{Content=UiLanguage.T("Durchsuchen"),MinWidth=90};
-        Grid.SetColumn(browse,1);pathPanel.Children.Add(pathBox);pathPanel.Children.Add(browse);
-        panel.Children.Add(pathPanel);
-        pathPanel.IsEnabled=placements[2].IsChecked==true;
-        foreach(var choice in placements)choice.Checked+=(_,_)=>pathPanel.IsEnabled=placements[2].IsChecked==true;
-        browse.Click+=(_,_) =>
+        TextBox Suffix(int column,string text)
         {
-            var picker=new Microsoft.Win32.OpenFolderDialog();
-            if(Directory.Exists(pathBox.Text))picker.InitialDirectory=pathBox.Text;
-            if(picker.ShowDialog(dialog)==true)pathBox.Text=picker.FolderName;
-        };
-        panel.Children.Add(new Border{Height=12});
-        panel.Children.Add(new TextBlock{Text=UiLanguage.T("Suffix des Favoritenordners"),Margin=new Thickness(0,0,0,5)});
-        var suffix=new TextBox{Text=_appearance.FavoriteFolderSuffix,Margin=new Thickness(0,0,0,14)};
-        panel.Children.Add(suffix);
+            var group=new StackPanel();group.Children.Add(new TextBlock{Text=UiLanguage.T("Namenssuffix")});
+            var field=new TextBox{Text=text};group.Children.Add(field);Cell(group,2,column);return field;
+        }
+        var suffix=Suffix(0,_appearance.FavoriteFolderSuffix);
+        var virtualSuffix=Suffix(2,_appearance.VirtualFolderSuffix);
+        (RadioButton[] Choices,TextBox Path) Placement(int column,string group,string selected,string path)
+        {
+            var stack=new StackPanel();stack.Children.Add(new TextBlock{Text=UiLanguage.T("Platzierung"),Margin=new Thickness(0,0,0,3)});
+            var choices=Choices(stack,group,selected,new[]{("Parallel","Parallelverzeichnis"),("Subdirectory","Unterverzeichnis"),("Custom","Freier Zielpfad")});
+            Cell(stack,3,column);
+            var pathPanel=new Grid();pathPanel.ColumnDefinitions.Add(new ColumnDefinition{Width=new GridLength(1,GridUnitType.Star)});
+            pathPanel.ColumnDefinitions.Add(new ColumnDefinition{Width=GridLength.Auto});
+            var box=new TextBox{Text=path,Margin=new Thickness(0,0,4,0)};
+            var browse=new Button{Content=UiLanguage.T("Durchsuchen")};
+            Grid.SetColumn(browse,1);pathPanel.Children.Add(box);pathPanel.Children.Add(browse);Cell(pathPanel,4,column);
+            pathPanel.IsEnabled=choices[2].IsChecked==true;
+            foreach(var choice in choices)choice.Checked+=(_,_)=>pathPanel.IsEnabled=choices[2].IsChecked==true;
+            browse.Click+=(_,_)=>{var picker=new Microsoft.Win32.OpenFolderDialog();if(Directory.Exists(box.Text))picker.InitialDirectory=box.Text;
+                if(picker.ShowDialog(dialog)==true)box.Text=picker.FolderName;};
+            return (choices,box);
+        }
+        var (placements,pathBox)=Placement(0,"FavoritePlacement",_appearance.FavoriteFolderPlacement,_appearance.FavoriteFolderCustomRoot);
+        var (virtualPlacements,virtualPathBox)=Placement(2,"VirtualPlacement",_appearance.VirtualFolderPlacement,_appearance.VirtualFolderCustomRoot);
         var buttons=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right};
         var ok=new Button{Content=UiLanguage.T("Speichern"),IsDefault=true,MinWidth=90,Margin=new Thickness(0,0,6,0)};
         var cancel=new Button{Content=UiLanguage.T("Abbrechen"),IsCancel=true,MinWidth=90};
@@ -136,33 +138,28 @@ public partial class MainWindow
         });
         ok.Click+=(_,_) =>
         {
-            if(!FavoriteRepository.ValidSuffix(suffix.Text))
+            if(!FavoriteRepository.ValidSuffix(suffix.Text)||virtualSuffix.Text.Length>0&&!FavoriteRepository.ValidSuffix(virtualSuffix.Text))
             {
                 PcasaDialog.Show(dialog,UiLanguage.T("Ungültiger Ordnername."),"PCasa",MessageBoxButton.OK,MessageBoxImage.Warning);
                 return;
             }
-            if(placements[2].IsChecked==true)
+            try
             {
-                try{pathBox.Text=FavoriteRepository.NormalizeCustomRoot(pathBox.Text);}
-                catch(Exception ex) when(ex is ArgumentException or IOException or NotSupportedException)
-                {PcasaDialog.Show(dialog,UiLanguage.T("Ungültiger Zielpfad."),"PCasa",MessageBoxButton.OK,MessageBoxImage.Warning);return;}
+                if(placements[2].IsChecked==true)pathBox.Text=FavoriteRepository.NormalizeCustomRoot(pathBox.Text);
+                if(virtualPlacements[2].IsChecked==true)virtualPathBox.Text=FavoriteRepository.NormalizeCustomRoot(virtualPathBox.Text);
             }
+            catch(Exception ex) when(ex is ArgumentException or IOException or NotSupportedException)
+            {PcasaDialog.Show(dialog,UiLanguage.T("Ungültiger Zielpfad."),"PCasa",MessageBoxButton.OK,MessageBoxImage.Warning);return;}
             dialog.DialogResult=true;
         };
         if(dialog.ShowDialog()!=true)return;
-        var enable=enabled[0].IsChecked==true;
-        var selectedPosition=(string)positions.Single(button=>button.IsChecked==true).Tag;
-        bool treeChanged=enable!=_appearance.VirtualFoldersEnabled||selectedPosition!=_appearance.VirtualFolderPosition;
+        var enable=enabled.IsChecked==true;
+        bool treeChanged=enable!=_appearance.VirtualFoldersEnabled;
         bool leftVirtual=!enable&&VirtualCollectionActive;
         _appearance.VirtualFoldersEnabled=enable;
-        _appearance.VirtualFolderPosition=selectedPosition;
-        // Returning the root to an endpoint is also a deliberate reset of
-        // its free position; switching back to Free keeps that endpoint.
-        if(selectedPosition is "Top" or "Bottom")
-        {
-            _appearance.VirtualFolderAnchorPath="";
-            _appearance.VirtualFolderAnchorPlacement=selectedPosition=="Top"?"Before":"After";
-        }
+        _appearance.VirtualFolderPlacement=(string)virtualPlacements.Single(button=>button.IsChecked==true).Tag;
+        _appearance.VirtualFolderSuffix=virtualSuffix.Text;
+        _appearance.VirtualFolderCustomRoot=virtualPathBox.Text;
         if(leftVirtual)ClearVirtualFavoriteScope();
         _appearance.FavoriteFolderMode=(string)modes.Single(button=>button.IsChecked==true).Tag;
         _appearance.FavoriteFolderPlacement=(string)placements.Single(button=>button.IsChecked==true).Tag;
@@ -214,6 +211,8 @@ public partial class MainWindow
         var item=new MenuItem{Visibility=Visibility.Collapsed};
         item.Click+=FavoriteFolderContext_Click;
         menu.Items.Add(item);
+        if(_appearance.VirtualFoldersEnabled)
+        {var create=new MenuItem{Header=UiLanguage.T("Virtuellen Ordner erstellen"),IsEnabled=!FaceFileOperationsBlocked};create.Click+=async (_,_)=>await CreateVirtualFolderAsync("",tag);menu.Items.Add(create);}
         if(IsRawFolder(tag))
         {
             var link=new MenuItem{Header=UiLanguage.T(DevelopmentLinkCaption)};
@@ -375,7 +374,7 @@ public partial class MainWindow
         if(!_appearance.VirtualFoldersEnabled)return;
         if(physical.Tag is not FolderTreeTag {PhotoFolderId:long id} tag||
             !_favoriteFolders.TryGetValue(id,out var definition)||definition.Mode!="Virtual")return;
-        if(definition.Placement=="Custom")return; // appended once at its chosen virtual destination
+        if(definition.Placement=="Custom"||_appearance.VirtualAlbumPlacements.ContainsKey("favorite:"+id))return; // appended once at its chosen virtual destination
         var row=CreateVirtualFavoriteRow(id,Path.GetFileName(FavoriteRepository.TargetPath(tag.FullPath,definition.Suffix,definition.Placement)));
         if(definition.Placement=="Subdirectory"&&!ReferenceEquals(parent,FlatFoldersTree))physical.Items.Add(row);
         else parent.Items.Add(row);
@@ -405,7 +404,8 @@ public partial class MainWindow
             if(Math.Abs(point.X-start.X)<SystemParameters.MinimumHorizontalDragDistance&&
                Math.Abs(point.Y-start.Y)<SystemParameters.MinimumVerticalDragDistance)return;
             pressed=false;args.Handled=true;
-            await ExportVirtualFavoriteDragAsync(row,virtualTag);
+            if((Keyboard.Modifiers&ModifierKeys.Alt)!=0)await ExportVirtualFavoriteDragAsync(row,virtualTag);
+            else {try{DragDrop.DoDragDrop(row,new DataObject(VirtualFolderDragFormat,"favorite:"+id),DragDropEffects.Move);}finally{ClearVirtualRootInsertion();HighlightDropFolder(null);}}
         };
         return row;
     }
@@ -416,7 +416,7 @@ public partial class MainWindow
     {
         if(!_appearance.VirtualFoldersEnabled)return;
         var groups=_favoriteFolders.Values
-            .Where(f=>f.Mode=="Virtual"&&f.Placement=="Custom"&&f.CustomRoot is not null&&f.TargetPath is not null)
+            .Where(f=>f.Mode=="Virtual"&&!_appearance.VirtualAlbumPlacements.ContainsKey("favorite:"+f.SourceId)&&f.Placement=="Custom"&&f.CustomRoot is not null&&f.TargetPath is not null)
             .GroupBy(f=>f.CustomRoot!,StringComparer.OrdinalIgnoreCase)
             .OrderBy(g=>g.Key,StringComparer.CurrentCultureIgnoreCase);
         var containers=new Dictionary<string,TreeViewItem>(StringComparer.OrdinalIgnoreCase);
@@ -532,6 +532,7 @@ public partial class MainWindow
         if(!_appearance.VirtualFoldersEnabled||_peopleWorkspace||_manualFaceReviewImages is not null||_viewerOpen)return;
         _virtualFolderId=null;
         _virtualFavoriteFolder=tag.SourceId;
+        if(_searchWithinTree){_searchVirtualFolderId=null;_searchVirtualFavoriteId=tag.SourceId;}
         MarkExplicitGalleryNavigation();
         _activePhotoFolderId=tag.SourceId;
         _selectedImageIds.Clear();_gallerySelection.Reset();ApplyGallerySelection();
@@ -581,6 +582,7 @@ public partial class MainWindow
         try
         {
             await Task.Run(()=>new FavoriteRepository(_database).RemoveVirtualFolder(id));
+            _appearance.VirtualAlbumPlacements.Remove("favorite:"+id);SaveAppearance();
             _favoriteFolders=await Task.Run(()=>new FavoriteRepository(_database).ReadFolders());
             if(_virtualFavoriteFolder==id)
             {

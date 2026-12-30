@@ -19,7 +19,11 @@ public partial class MainWindow
         public string Theme { get; set; } = "Dark";
         public Dictionary<string,string> InfoRenameTemplates { get; set; } = new();
         public bool VirtualFoldersEnabled { get; set; } = true;
-        public string VirtualFolderPosition { get; set; } = "Bottom";
+        public string VirtualFolderPosition { get; set; } = "Bottom"; // migration fallback for legacy grouped albums
+        public string VirtualFolderPlacement { get; set; } = "Parallel";
+        public string VirtualFolderCustomRoot { get; set; } = "";
+        public string VirtualFolderSuffix { get; set; } = "";
+        public Dictionary<string,VirtualAlbumPlacement> VirtualAlbumPlacements { get; set; } = new();
         public string VirtualFolderAnchorPath { get; set; } = "";
         public string VirtualFolderAnchorPlacement { get; set; } = "After";
         public string FavoriteFolderMode { get; set; } = "Ask";

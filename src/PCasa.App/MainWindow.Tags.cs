@@ -449,17 +449,10 @@ public partial class MainWindow
         var virtualPosition=_appearance.VirtualFolderPosition;
         var virtualAnchor=_appearance.VirtualFolderAnchorPath;
         var virtualPlacement=_appearance.VirtualFolderAnchorPlacement;
+        var albumPlacements=new Dictionary<string,VirtualAlbumPlacement>(_appearance.VirtualAlbumPlacements,StringComparer.Ordinal);
         bool hasVirtualFolders=_virtualHasFolders;
         var virtualFavorites=integratedVirtual?_favoriteFolders.Values.Where(f=>f.Mode=="Virtual").ToArray():[];
 
-        string? virtualName=null;
-        if(virtualId is long vid&&_favoriteFolders.TryGetValue(vid,out var definition))
-        {
-            if(definition.CustomRoot is not null)
-                virtualName=System.IO.Path.GetFileName(definition.TargetPath!);
-            else if((definition.SourcePath??folderSnapshot.FirstOrDefault(folder=>folder.Id==vid)?.LocalPath) is { } sourcePath)
-                virtualName=System.IO.Path.GetFileName(System.IO.Path.TrimEndingDirectorySeparator(sourcePath))+definition.Suffix;
-        }
         var hiddenGalleryFolders=(query.Length>0||attribute=="People")&&GalleryViewFilterToggle.IsChecked==true
             ?GetGalleryHiddenFolderIds():null;
         // Manual review is a small explicit membership projection. Publish it
@@ -470,6 +463,7 @@ public partial class MainWindow
             cancellationToken.ThrowIfCancellationRequested();
             IReadOnlyList<BrowseThumbnailIndexEntry> scope=indexSnapshot;
             HashSet<long>? comparisonSource=null,comparisonTarget=null;
+            HashSet<long>? scopedPhysicalFolders=null;
             if(duplicateActive&&duplicateScope=="Compare"&&duplicateComparison is { } comparison)
             {
                 HashSet<long> FolderIds(string path)=>folderSnapshot.Where(f=>comparison.Recursive
@@ -513,9 +507,10 @@ public partial class MainWindow
                         :IsPathWithinTagSearchRoot(folder.CanonicalPath,rootPath)||
                             IsPathWithinTagSearchRoot(folder.LocalPath,rootPath))
                         .Select(folder=>folder.Id).ToHashSet();
-                    scope=scope.Where(image=>included.Contains(image.PhotoFolderId)).ToArray();
+                    scopedPhysicalFolders=included;
+                    if(!integratedVirtual||countOnly is not null)scope=scope.Where(image=>included.Contains(image.PhotoFolderId)).ToArray();
                 }
-                else scope=Array.Empty<BrowseThumbnailIndexEntry>();
+                else {scopedPhysicalFolders=[];scope=Array.Empty<BrowseThumbnailIndexEntry>();}
             }
             if(recognizedImageIds is not null)
                 scope=recognizedImageIds.Count==0&&!invertPeople
@@ -565,7 +560,7 @@ public partial class MainWindow
                 desired=GalleryFolderOrdering.PlaceCopiesBesideSources(desired,copySources);
             if(integratedVirtual&&countOnly is null)
                 desired=ProjectVirtualGallery(desired,folderSnapshot,hasVirtualFolders,virtualFavorites,favorites,
-                    virtualPosition,virtualAnchor,virtualPlacement,projectionToken);
+                    virtualPosition,virtualAnchor,virtualPlacement,albumPlacements,projectionToken);
             if(integratedVirtual&&countOnly is null)
             {
                 if(scopedVirtualFolder is not null)
@@ -573,13 +568,44 @@ public partial class MainWindow
                     var folders=new VirtualFolderRepository(_database).ReadFolders();
                     var allowed=new HashSet<string>(StringComparer.Ordinal){scopedVirtualFolder};
                     if(!onlyCurrentFolder)
-                    {bool changed;do{changed=false;foreach(var folder in folders)if(allowed.Contains(folder.ParentId??"")&&allowed.Add(folder.Id))changed=true;}while(changed);}
+                    {bool added;do{added=false;foreach(var folder in folders)if(allowed.Contains(folder.ParentId??"")&&allowed.Add(folder.Id))added=true;}while(added);}
                     var sections=allowed.Where(id=>id.Length>0).Select(id=>VirtualGalleryId("folder:"+id)).ToHashSet();
                     desired=desired.Where(e=>e.VirtualSectionId is long id&&sections.Contains(id)).ToArray();
                 }
                 else if(scopedVirtualFavorite is long favorite)
                     desired=desired.Where(e=>e.VirtualSectionId==VirtualGalleryId("favorite:"+favorite)).ToArray();
-                if(hiddenGalleryFolders is {Count:>0})desired=desired.Where(e=>e.VirtualSectionId.HasValue||!hiddenGalleryFolders.Contains(e.PhotoFolderId)).ToArray();
+                else if(scopedPhysicalFolders is not null)
+                {
+                    var virtualSections=new HashSet<long>();
+                    if(!onlyCurrentFolder&&rootPath is not null)
+                    {
+                        var paths=folderSnapshot.ToDictionary(f=>f.Id,f=>f.LocalPath);
+                        var albums=new VirtualFolderRepository(_database).ReadFolders().ToLookup(f=>f.ParentId??"");
+                        void Include(string parent)
+                        {
+                            virtualSections.Add(VirtualGalleryId("folder:"+parent));
+                            foreach(var sub in albums[parent])Include(sub.Id);
+                        }
+                        foreach(var album in albums[""])
+                        {
+                            if(!albumPlacements.TryGetValue(album.Id,out var pos)||pos.Kind=="Legacy")continue;
+                            var path=pos.ResolvePath(paths);
+                            if(path is null)continue;
+                            var parent=pos.Kind=="Child"?path:System.IO.Path.GetDirectoryName(System.IO.Path.TrimEndingDirectorySeparator(path));
+                            if(parent is not null&&IsPathWithinTagSearchRoot(parent,rootPath))Include(album.Id);
+                        }
+                        foreach(var favorite in virtualFavorites)
+                        {
+                            var pos=albumPlacements.GetValueOrDefault("favorite:"+favorite.SourceId);
+                            var actual=pos?.ResolvePath(paths);
+                            var path=pos is not null&&actual is not null?(pos.Kind=="Child"?actual:System.IO.Path.GetDirectoryName(System.IO.Path.TrimEndingDirectorySeparator(actual))):
+                                favorite.TargetPath is null?null:System.IO.Path.GetDirectoryName(favorite.TargetPath);
+                            if(path is not null&&IsPathWithinTagSearchRoot(path,rootPath))virtualSections.Add(VirtualGalleryId("favorite:"+favorite.SourceId));
+                        }
+                    }
+                    desired=desired.Where(e=>e.VirtualSectionId is long section?virtualSections.Contains(section):scopedPhysicalFolders.Contains(e.PhotoFolderId)).ToArray();
+                }
+                if(hiddenGalleryFolders is {Count:>0})desired=desired.Where(e=>!hiddenGalleryFolders.Contains(e.GallerySectionId)).ToArray();
             }
             if(countOnly is not null)return (desired,false,false);
             bool changed=!ReferenceEquals(oldProjection,desired)&&

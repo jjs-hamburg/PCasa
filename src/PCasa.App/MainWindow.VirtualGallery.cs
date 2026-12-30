@@ -99,33 +99,33 @@ public partial class MainWindow
     private IReadOnlyList<BrowseThumbnailIndexEntry> ProjectVirtualGallery(
         IReadOnlyList<BrowseThumbnailIndexEntry> physical,IReadOnlyList<PhotoFolderSummary> folders,
         bool hasGeneral,FavoriteRepository.Folder[] favoriteFolders,IReadOnlySet<long> favorites,
-        string position,string? anchor,string placement,CancellationToken token)
+        string position,string? anchor,string placement,IReadOnlyDictionary<string,VirtualAlbumPlacement> albumPlacements,CancellationToken token)
     {
         if(!hasGeneral&&favoriteFolders.Length==0)return physical;
-        var general=new List<BrowseThumbnailIndexEntry>();
-        var byId=new Dictionary<long,(BrowseThumbnailIndexEntry Entry,int Ordinal)>(physical.Count);
-        for(int i=0;i<physical.Count;i++)byId.TryAdd(physical[i].ImageId,(physical[i],i));
+        var general=new List<(string Id,List<BrowseThumbnailIndexEntry> Rows)>();
         if(hasGeneral)
         {
+            var byId=new Dictionary<long,(BrowseThumbnailIndexEntry Entry,int Ordinal)>(physical.Count);
+            for(int i=0;i<physical.Count;i++)byId.TryAdd(physical[i].ImageId,(physical[i],i));
             var repo=new VirtualFolderRepository(_database);
             var memberships=repo.ReadGalleryMemberships(token);
             var children=repo.ReadFolders().ToLookup(f=>f.ParentId??"");
-            void Visit(string parent)
+            IEnumerable<VirtualFolderRepository.Folder> Ordered(string parent)=>children[parent]
+                .OrderBy(f=>albumPlacements.GetValueOrDefault(f.Id)?.Order??0)
+                .ThenBy(f=>f.Name,StringComparer.CurrentCultureIgnoreCase);
+            void Visit(VirtualFolderRepository.Folder folder,List<BrowseThumbnailIndexEntry> rows)
             {
-                foreach(var folder in children[parent])
+                token.ThrowIfCancellationRequested();
+                if(memberships.TryGetValue(folder.Id,out var ids))
                 {
-                    token.ThrowIfCancellationRequested();
-                    if(memberships.TryGetValue(folder.Id,out var ids))
-                    {
-                        var section=VirtualGalleryId("folder:"+folder.Id);
-                        general.AddRange(ids.Where(byId.ContainsKey).Select(id=>byId[id])
-                            .OrderBy(x=>x.Ordinal).Select(x=>x.Entry with
-                            {VirtualSectionId=section,VirtualSectionTitle=folder.Name}));
-                    }
-                    Visit(folder.Id);
+                    var section=VirtualGalleryId("folder:"+folder.Id);
+                    rows.AddRange(ids.Where(byId.ContainsKey).Select(id=>byId[id])
+                        .OrderBy(x=>x.Ordinal).Select(x=>x.Entry with
+                        {VirtualSectionId=section,VirtualSectionTitle=folder.Name}));
                 }
+                foreach(var child in Ordered(folder.Id))Visit(child,rows);
             }
-            Visit("");
+            foreach(var root in Ordered("")){var rows=new List<BrowseThumbnailIndexEntry>();Visit(root,rows);general.Add((root.Id,rows));}
         }
 
         var groups=physical.GroupBy(e=>e.PhotoFolderId).Select(g=>(Id:g.Key,Rows:g.ToArray())).ToArray();
@@ -140,15 +140,18 @@ public partial class MainWindow
         {
             if(string.IsNullOrEmpty(path))return before?0:groups.Length;
             var exact=Array.FindIndex(groups,g=>string.Equals(paths.GetValueOrDefault(g.Id),path,StringComparison.OrdinalIgnoreCase));
-            if(exact>=0)return exact+(before?0:1);
+            if(exact>=0&&before)return exact;
             var indices=Enumerable.Range(0,groups.Length).Where(i=>paths.TryGetValue(groups[i].Id,out var p)&&
                 FolderExclusionRules.IsAtOrBelow(p,path)).ToArray();
             return indices.Length==0?groups.Length:before?indices[0]:indices[^1]+1;
         }
-        if(general.Count>0)
+        var virtualRuns=new List<(int Gap,long Order,List<BrowseThumbnailIndexEntry> Rows)>();
+        foreach(var (id,rows) in general)
         {
-            int at=position=="Top"?0:position=="Free"?Gap(anchor,placement=="Before"):groups.Length;
-            Insert(at,general);
+            var album=albumPlacements.GetValueOrDefault(id);
+            int at=album is not null&&album.Kind!="Legacy"?Gap(album.ResolvePath(paths),album.Kind=="Before"):
+                position=="Top"?0:position=="Free"?Gap(anchor,placement=="Before"):groups.Length;
+            virtualRuns.Add((at,album?.Order??0,rows));
         }
         var groupById=groups.ToDictionary(g=>g.Id,g=>g.Rows);
         foreach(var favorite in favoriteFolders.OrderBy(f=>f.TargetPath,StringComparer.CurrentCultureIgnoreCase))
@@ -160,9 +163,12 @@ public partial class MainWindow
             var name=favorite.CustomRoot is not null&&favorite.TargetPath is not null?Path.GetFileName(favorite.TargetPath):
                 Path.GetFileName(Path.TrimEndingDirectorySeparator(source))+favorite.Suffix;
             var section=VirtualGalleryId("favorite:"+favorite.SourceId);
-            Insert(Gap(favorite.CustomRoot??source,false),rows.Where(e=>favorites.Contains(e.ImageId)).Select(e=>e with
-                {VirtualSectionId=section,VirtualSectionTitle=name,VirtualFavorite=true}));
+            var pos=albumPlacements.GetValueOrDefault("favorite:"+favorite.SourceId);
+            virtualRuns.Add((Gap(pos?.ResolvePath(paths)??favorite.CustomRoot??source,pos?.Kind=="Before"),pos?.Order??long.MaxValue,
+                rows.Where(e=>favorites.Contains(e.ImageId)).Select(e=>e with
+                {VirtualSectionId=section,VirtualSectionTitle=name,VirtualFavorite=true}).ToList()));
         }
+        foreach(var run in virtualRuns.OrderBy(r=>r.Order))Insert(run.Gap,run.Rows);
         if(inserts.Values.All(x=>x.Count==0))return physical;
         var result=new List<BrowseThumbnailIndexEntry>(physical.Count+inserts.Values.Sum(x=>x.Count));
         for(int i=0;i<=groups.Length;i++)

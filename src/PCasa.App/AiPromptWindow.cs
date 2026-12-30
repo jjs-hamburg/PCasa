@@ -12,7 +12,7 @@ using PCasa.App.Services.Ai;
 namespace PCasa.App;
 
 internal sealed record AiSelection(AiImageRequest Request, string? PromptTitle, bool Generated, Guid? PromptId, Guid? GroupId,
-    string? PromptTemplate=null, Dictionary<string,string>? ParameterValues=null, string? PromptDescription=null);
+    string? PromptTemplate=null, string? PromptDescription=null);
 
 internal sealed class AiPromptWindow : Window
 {
@@ -399,7 +399,7 @@ internal sealed class AiPromptWindow : Window
         if(values.Count>0&&!AskParameters(template,values))return;
         var expanded=AiPromptParameters.Expand(template,values);
         var request=new AiImageRequest(_provider,_model,expanded,null,_aspect,_resolution,_quality);
-        Selection=new(request,_draftOpen&&!string.IsNullOrWhiteSpace(_promptTitle.Text)?_promptTitle.Text.Trim():_selected?.Title,_generated,_selected?.Id,_selectedGroup,template,values,_draftOpen?_description.Text:_selected?.Description);
+        Selection=new(request,_draftOpen&&!string.IsNullOrWhiteSpace(_promptTitle.Text)?_promptTitle.Text.Trim():_selected?.Title,_generated,_selected?.Id,_selectedGroup,template,_draftOpen?_description.Text:_selected?.Description);
         DialogResult=true;
     }
     private bool AskParameters(string template,Dictionary<string,string> values)

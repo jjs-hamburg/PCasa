@@ -207,7 +207,23 @@ public partial class MainWindow
     // ordinary gallery and the optional search universe use this exact set;
     // no second tree walk with different hide semantics.
     private IReadOnlySet<long> GetGalleryHiddenFolderIds()
-        => GetHiddenFolderIdsFor(CurrentCountFolders());
+        {
+        var physical=GetHiddenFolderIdsFor(CurrentCountFolders());
+        if(!IntegratedVirtualGallery||!_appearance.HideCollapsedFolders)return physical;
+        var hidden=physical.ToHashSet();
+        void Visit(ItemsControl parent,bool ancestorHidden)
+        {
+            foreach(var row in parent.Items.OfType<TreeViewItem>())
+            {
+                if(ancestorHidden&&row.Tag is VirtualFolderTag {Id.Length:>0} album)
+                    hidden.Add(VirtualGalleryId("folder:"+album.Id));
+                else if(ancestorHidden&&row.Tag is VirtualFavoriteTag favorite)
+                    hidden.Add(VirtualGalleryId("favorite:"+favorite.SourceId));
+                Visit(row,ancestorHidden||!row.IsExpanded);
+            }
+        }
+        Visit(FoldersTree,false);return hidden;
+    }
 
     private IReadOnlySet<long> GetHiddenFolderIdsFor(IReadOnlyList<PhotoFolderSummary> folders)
     {

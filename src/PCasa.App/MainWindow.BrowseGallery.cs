@@ -1895,6 +1895,7 @@ public partial class MainWindow
         }
         if(item.Tag is not FolderTreeTag tag)return;
         bool leftVirtual=ClearVirtualFavoriteScope();
+        if(_searchWithinTree){_searchVirtualFolderId=null;_searchVirtualFavoriteId=null;_searchRootPath=tag.FullPath;}
 
         var clickStarted = System.Diagnostics.Stopwatch.GetTimestamp();
         var destinationId = ResolveTreePhotoFolder(tag);

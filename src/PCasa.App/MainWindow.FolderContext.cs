@@ -585,6 +585,8 @@ public partial class MainWindow
         if (sender is not ContextMenu menu) return;
         var tag = ContextFolder();
         UpdateFolderTransferMenu(tag);
+        ContextCreateVirtualFolderMenuItem.Visibility=_appearance.VirtualFoldersEnabled&&tag is not null?Visibility.Visible:Visibility.Collapsed;
+        ContextCreateVirtualFolderMenuItem.IsEnabled=!FaceFileOperationsBlocked;
         ContextLinkDevelopmentsMenuItem.Visibility=IsRawFolder(tag)?Visibility.Visible:Visibility.Collapsed;
         if(menu.Items.OfType<MenuItem>().FirstOrDefault(x=>x.Name=="ContextFavoriteFolderMenuItem") is { } favorite)
             ConfigureFavoriteFolderMenuItem(menu,favorite,tag?.PhotoFolderId);

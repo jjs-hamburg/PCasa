@@ -176,6 +176,33 @@ internal static class FolderPathDisplayFlow
             Verify("Free","Child",2,missing:true);
             Verify("Top","After",0,visible:false);
             Verify("Top","After",0); // Re-enable without losing hierarchy.
+            var positionsProperty=appearance.GetType().GetProperty("VirtualAlbumPlacements")!;
+            var originalPositions=positionsProperty.GetValue(appearance);
+            try
+            {
+                var secondId=Guid.NewGuid().ToString("N");var nestedId=Guid.NewGuid().ToString("N");
+                var independent=new[]{folders[0],new VirtualFolderRepository.Folder(secondId,null,"Second"),
+                    new VirtualFolderRepository.Folder(nestedId,id,"Child")};
+                positionsProperty.SetValue(appearance,new Dictionary<string,VirtualAlbumPlacement>
+                {
+                    [id]=new("After",firstPath,null,1),
+                    [secondId]=new("Child",secondPath,null,2)
+                });
+                var tree=new TreeView();var first=Physical(firstPath);var second=Physical(secondPath);
+                tree.Items.Add(first);tree.Items.Add(second);place.Invoke(main,new object[]{tree,independent});
+                var rows=Rows(tree);
+                if(rows.Length!=3||!ReferenceEquals(rows[0],first)||!IsVirtual(rows[1])||
+                    !ReferenceEquals(rows[2],second)||!IsVirtual(Rows(rows[1]).Single())||
+                    !IsVirtual(Rows(second).Single()))
+                    throw new Exception("Independent album placement lost the physical order or virtual hierarchy.");
+                if(Directory.Exists(firstPath)||Directory.Exists(secondPath))throw new Exception("Virtual placement created a physical directory.");
+                var serialized=System.Text.Json.JsonSerializer.Serialize(positionsProperty.GetValue(appearance));
+                var restored=System.Text.Json.JsonSerializer.Deserialize<Dictionary<string,VirtualAlbumPlacement>>(serialized)!;
+                if(restored[id].Kind!="After"||restored[secondId].AnchorPath!=secondPath)
+                    throw new Exception("Individual virtual positions did not round-trip.");
+            }
+            finally{positionsProperty.SetValue(appearance,originalPositions);}
+
         }
         finally
         {

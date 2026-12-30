@@ -1195,6 +1195,7 @@
                                 <MenuItem Header="{loc:Tr Key='Ordnerinformationen'}"
                                           Click="FolderContext_Info_Click" />
                                 <MenuItem x:Name="ContextFavoriteFolderMenuItem" Visibility="Collapsed" Header="{loc:Tr Key='Favoritenverzeichnis erstellen'}" Click="FavoriteFolderContext_Click"/>
+                                <MenuItem x:Name="ContextCreateVirtualFolderMenuItem" Header="{loc:Tr Key='Virtuellen Ordner erstellen'}" Click="CreateVirtualFolderContext_Click"/>
                                 <MenuItem x:Name="ContextLinkDevelopmentsMenuItem" Visibility="Collapsed" Header="{loc:Tr Key='Bildentwicklungen verknüpfen …'}" Click="FolderContext_LinkDevelopments_Click"/>
                                 <MenuItem x:Name="ContextRenameFolderMenuItem"
                                           Header="{loc:Tr Key='Umbenennen'}"

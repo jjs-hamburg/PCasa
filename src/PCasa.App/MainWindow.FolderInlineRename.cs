@@ -231,6 +231,7 @@ public partial class MainWindow
             {
                 await Task.Run(()=>new PCasa.App.Data.VirtualFolderRepository(_database).Rename(virtualTag.Id,name));
                 EndFolderInlineRename(focusItem:false);RebuildVirtualTrees();
+                await ApplyTagFilterAsync(scrollToTop:false);
             }
             catch(Exception ex){FolderInlineRenameError(session,ex.Message);}
             finally{session.Validating=false;}
