@@ -64,7 +64,7 @@ internal sealed class MainWindow : Window
         var originalMain=_ui.Node("MainLayout");
         _top=_ui.Build(originalMain.Elements().Single(e=>e.Name.LocalName=="Grid"&&(string?)e.Attribute("Grid.Row")=="0"));Put(root,_top,1);
         var menu=_ui.Get<Menu>("MainMenu");var file=(MenuItem)menu.Items[0]!;
-        var open=new MenuItem{Header="PCasa-Datenbank öffnen (nur lesend) …"};open.Click+=async(_,_)=>await PickCatalog();file.Items.Insert(0,open);
+        var open=new MenuItem{Header="PCasa-Datenverzeichnis öffnen (nur lesend) …"};open.Click+=async(_,_)=>await PickCatalog();file.Items.Insert(0,open);
         var demo=new MenuItem{Header="Beispieldaten"};demo.Click+=(_,_)=>{if(!_busy)LoadDemo();};file.Items.Insert(1,demo);
         _viewerToolbar=_ui.Build(originalMain.Elements().Single(e=>e.Name.LocalName=="Border"&&(string?)e.Attribute("Grid.Row")=="1"));Put(root,_viewerToolbar,2);_viewerToolbar.IsVisible=false;
         _ui.Get<Grid>("ViewerToolbar").IsVisible=true;_ui.Get<StackPanel>("PhotoZoomToolbar").IsVisible=true;
@@ -154,7 +154,7 @@ internal sealed class MainWindow : Window
         foreach(var key in new[]{"GalleryAttributeFilterSelectorButton","GallerySortSelectorButton"})
         {var button=_ui.Get<Button>(key);button.Click+=(_,_)=>button.ContextMenu?.Open(button);}
         LoadDemo();
-        if(!demoOnly)Opened+=async(_,_)=>{var candidates=LiveCatalog.DefaultDatabases();if(candidates.Length==1)await OpenCatalog(candidates[0]);else _status.Text=candidates.Length>1?"Mehrere PCasa-Kataloge gefunden – bitte über Datei auswählen.":"PCasa-Datenbank über Datei öffnen · nur lesend";};
+        if(!demoOnly)Opened+=async(_,_)=>{var candidates=LiveCatalog.DefaultDatabases();if(candidates.Length==1)await OpenCatalog(candidates[0]);else _status.Text=candidates.Length>1?"Mehrere PCasa-Kataloge gefunden – bitte über Datei auswählen.":"PCasa-Datenverzeichnis über Datei öffnen · nur lesend";};
     }
     private void Wire(string name,Action action){_wired.Add(name);_ui.On(name,action);}
     private void Filter(string key,Func<BrowseThumbnailIndexEntry,bool>? filter)
@@ -187,8 +187,10 @@ internal sealed class MainWindow : Window
     private async Task PickCatalog()
     {
         if(_busy)return;
-        var selected=await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions{Title="Bestehende PCasa-Datenbank auswählen",AllowMultiple=false,FileTypeFilter=[new FilePickerFileType("PCasa-Datenbank (*.db)"){Patterns=["*.db"]}]});
-        if(selected.Count>0&&selected[0].TryGetLocalPath() is {} path)await OpenCatalog(path);
+        var selected=await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions{
+            Title=OperatingSystem.IsMacOS()?"PCasa-Datenverzeichnis wählen (Windows-PCasa muss beendet sein)":"PCasa-Datenverzeichnis mit pcasa.db auswählen",
+            AllowMultiple=false});
+        if(selected.Count>0&&selected[0].TryGetLocalPath() is {} path)await OpenCatalog(Path.Combine(path,"pcasa.db"));
     }
     private async Task OpenCatalog(string path)
     {
@@ -219,7 +221,7 @@ internal sealed class MainWindow : Window
             _demo.Add(new BrowseThumbnailIndexEntry(id,1,384,"",0,0,bmp.PixelSize.Width,bmp.PixelSize.Height,Path.GetFileName(path),FileSize:bytes.Length,OriginalWidth:bmp.PixelSize.Width,OriginalHeight:bmp.PixelSize.Height));_demoBytes[id++]=bytes;
         }
         _folders[1]=new PhotoFolderSummary(1,1,"Standardtexturen","Standardtexturen","Standardtexturen",files.Length);
-        BuildTree();ApplyFilter();ShowGallery();_status.Text=$"{files.Length} Beispielbilder · Datenbank über Datei öffnen";
+        BuildTree();ApplyFilter();ShowGallery();_status.Text=$"{files.Length} Beispielbilder · Datenverzeichnis über Datei öffnen";
     }
     private void LayoutToolbar()
     {

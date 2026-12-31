@@ -8,6 +8,7 @@ public sealed class LocalDatabase
 {
     public string DatabasePath { get; }
     private readonly bool _readOnly;
+    private readonly bool _offlineReadOnly;
     internal bool IsReadOnly => _readOnly;
 
     // One admission gate per catalog, also shared by reopened repository
@@ -116,11 +117,14 @@ public sealed class LocalDatabase
         }
     }
 
-    public LocalDatabase(string? databasePath = null, bool readOnly = false)
+    public LocalDatabase(string? databasePath = null, bool readOnly = false, bool offlineReadOnly = false)
     {
         if (readOnly && string.IsNullOrWhiteSpace(databasePath))
             throw new ArgumentException("A read-only catalog requires an explicit path.", nameof(databasePath));
+        if (offlineReadOnly && !readOnly)
+            throw new ArgumentException("An offline catalog must be read-only.", nameof(offlineReadOnly));
         _readOnly = readOnly;
+        _offlineReadOnly = offlineReadOnly;
         DatabasePath = databasePath ?? Path.Combine(
             PCasa.App.Services.PcasaDataPaths.SharedDataRoot, "pcasa.db");
 
@@ -129,10 +133,21 @@ public sealed class LocalDatabase
 
     public SqliteConnection OpenConnection()
     {
+        // The prototype can read a closed, checkpointed catalog directly
+        // from read-only SMB. A live WAL cannot be shared across hosts.
+        // Never bypass locking on a catalog with outstanding journal files.
+        if (_offlineReadOnly)
+            foreach (var suffix in new[] { "-wal", "-shm", "-journal" })
+                if (File.Exists(DatabasePath + suffix))
+                    throw new IOException("PCasa auf dem Windows-Rechner vollständig beenden. Datenbank-Journal vorhanden: " + suffix);
+
         var connection = _readOnly
             ? new SqliteConnection(new SqliteConnectionStringBuilder
             {
-                DataSource = DatabasePath, Mode = SqliteOpenMode.ReadOnly,
+                DataSource = _offlineReadOnly
+                    ? new Uri(Path.GetFullPath(DatabasePath)).AbsoluteUri + "?immutable=1"
+                    : DatabasePath,
+                Mode = SqliteOpenMode.ReadOnly,
                 Cache = SqliteCacheMode.Private, Pooling = false
             }.ToString())
             : new SqliteConnection($"Data Source={DatabasePath};Mode=ReadWriteCreate;Cache=Private");

@@ -20,12 +20,12 @@ internal sealed class LiveCatalog
     public IReadOnlyDictionary<long,BrowseThumbnailIndexEntry> FolderRepresentatives { get; }
     internal readonly SemaphoreSlim FolderPreviewGate = new(4,4);
     public int Tier { get; }
-    public LiveCatalog(string databasePath,CancellationToken token)
+    public LiveCatalog(string databasePath,CancellationToken token,bool? offlineReadOnly=null)
     {
         DatabasePath=Path.GetFullPath(databasePath);
         if(!File.Exists(DatabasePath))throw new FileNotFoundException("PCasa-Datenbank nicht gefunden.",DatabasePath);
         DataRoot=Path.GetDirectoryName(DatabasePath)!;
-        Database=new LocalDatabase(DatabasePath,readOnly:true);
+        Database=new LocalDatabase(DatabasePath,readOnly:true,offlineReadOnly:offlineReadOnly??OperatingSystem.IsMacOS());
         _cache=new BrowseCacheRepository(Database);
         Tier=new BrowseThumbnailProfileRepository(Database).Get().LargestTier;
         Roots=new FolderRepository(Database).GetAll();
