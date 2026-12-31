@@ -12,6 +12,7 @@
     <PackageReference Include="Avalonia.Headless" />
     <ProjectReference Include="../../src/PCasa.Core/PCasa.Core.csproj" />
     <ProjectReference Include="../../src/PCasa.Imaging/PCasa.Imaging.csproj" />
+    <EmbeddedResource Include="../../src/PCasa.App/MainWindow.xaml" LogicalName="PCasa.WindowsMain.xaml" />
     <EmbeddedResource Include="../../src/PCasa.App/App.xaml" LogicalName="PCasa.WindowsTheme.xaml" />
     <AvaloniaResource Include="../../src/PCasa.App/Assets/Fonts/*.ttf" Link="Assets/Fonts/%(Filename)%(Extension)" />
     <Content Include="../../src/PCasa.App/Assets/CanvasDarkFine.jpg" Link="Assets/CanvasDarkFine.jpg" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
