@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   render:
-    name: Headless render and live read-only catalog smoke
+    name: Headless render, read-only catalog and rapid scrolling regression
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -44,10 +44,6 @@ jobs:
           - rid: win-x64
             os: windows-latest
             selfcontained: 'false'
-          - rid: osx-arm64
-            os: macos-15
-            selfcontained: 'true'
-            arch: arm64
           - rid: osx-x64
             os: macos-15-intel
             selfcontained: 'true'

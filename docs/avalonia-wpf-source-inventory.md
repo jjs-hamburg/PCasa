@@ -1,7 +1,7 @@
 # PCasa Alpha.279 – Quellindex zur Funktionsinventur
 
 Referenz: [5f070fcc](https://github.com/jjs-hamburg/PCasa/commit/5f070fccb7883ff4996e4a8b3e567c1aafe0d0c1).
-Vollständiger mechanischer Index der WPF-XAML-Ereignisbindungen, Anwendungs-C#-Dateien und Testquellen. Die semantischen Verträge stehen in der [Verhaltensinventur](avalonia-function-behavior-inventory.md). Dynamisch verdrahtete UI-Funktionen und Code-behind-Zustände müssen zusätzlich anhand der aufgelisteten Quellen abgeglichen werden. Der Index weist keine ausgeführten Tests nach.
+Mechanischer Index der deklarativen WPF-XAML-Ereignisbindungen, Anwendungs-C#-Dateien und Testquellen. Die semantischen Verträge stehen in der [Verhaltensinventur](avalonia-function-behavior-inventory.md). Dynamisch verdrahtete UI-Funktionen und Code-behind-Zustände müssen zusätzlich anhand der aufgelisteten Quellen abgeglichen werden. Der Index weist keine ausgeführten Tests nach.
 
 ## Deklarative WPF-Ereignisbindungen
 

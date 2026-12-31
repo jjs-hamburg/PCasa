@@ -36,7 +36,7 @@ internal static class Program
         using var release=new ManualResetEventSlim();
         int reads=0,cancelled=0;
         var first=catalog.Images[0].ImageId;var last=catalog.Images[^1].ImageId;
-        using var surface=new GallerySurface((source,entries,token)=>
+        var surface=new GallerySurface((source,entries,token)=>
         {
             if(Interlocked.Increment(ref reads)==1)
             {

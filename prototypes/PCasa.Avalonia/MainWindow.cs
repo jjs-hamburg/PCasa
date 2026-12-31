@@ -241,7 +241,7 @@ internal sealed class MainWindow : Window
             RecordPrevious(clock.Elapsed);step=LiveCatalog.LoadPhaseCount+1;label="Oberfläche aufbauen";started=clock.Elapsed;ShowProgress();
             // The expensive repository work is complete; preserve the
             // existing dispatcher-owned UI publication boundary.
-            await Dispatcher.UIThread.InvokeAsync(()=>ApplyCatalog(data),DispatcherPriority.Background);
+            await Dispatcher.UIThread.InvokeAsync(()=>{if(!_closed)ApplyCatalog(data);},DispatcherPriority.Background);
             if(_closed)return;
             RecordPrevious(clock.Elapsed);loading=false;
             _status.Text=$"{data.Images.Count:N0} Bilder · Katalog {clock.Elapsed.TotalSeconds:N1} s · nur lesend";

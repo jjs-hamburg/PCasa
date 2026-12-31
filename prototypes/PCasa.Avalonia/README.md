@@ -7,7 +7,7 @@ Freigabe. Die WPF-Produktion auf `main` bleibt unverändert.
 
 Test-Artefakt aus **Avalonia UI Prototype** entpacken. Windows:
 PCasa.Avalonia.exe starten (.NET 10 Runtime erforderlich). macOS: passende
-Architektur auswählen (Intel: **osx-x64**, Apple Silicon: osx-arm64),
+Intel-Testpaket **osx-x64** auswählen (Apple Silicon ist nicht Teil dieses Testlaufs),
 das enthaltene tar.gz entpacken und **PCasa Avalonia.app** öffnen.
 Die Mac-App enthält .NET 10; keine zusätzliche Runtime-Installation. Als
 ad-hoc signierter interner Testbuild ist sie nicht Apple-notarisiert.
