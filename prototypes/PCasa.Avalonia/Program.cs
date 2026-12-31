@@ -24,7 +24,13 @@ internal static class Program
             prompts.Show();
             Capture(prompts, "prompts.png");
             prompts.Close();
+            using var fixture=new BackupFixture();
+            gallery.LoadBackupForCapture(fixture.Archive);
+            Capture(gallery, "backup-gallery.png");
+            gallery.ShowSelectedImage();
+            Capture(gallery, "backup-viewer.png");
             gallery.Close();
+            fixture.VerifyArchiveUnchanged();
             return 0;
 
             void Capture(Avalonia.Controls.Window window, string name)

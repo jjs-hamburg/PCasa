@@ -23,6 +23,7 @@ internal sealed class MainWindow : Window
     private readonly TreeView _tree = new() { Background = Brushes.Transparent, BorderThickness = new Thickness(0) };
     private readonly WrapPanel _tiles = new();
     private readonly Grid _center = new();
+    private readonly Grid _gallery = new() { RowDefinitions=new RowDefinitions("38,*") };
     private readonly StackPanel _info = new() { Spacing = 7 };
     private readonly TextBlock _heading = Text("Standardtexturen", 16, true);
     private readonly TextBlock _status = Text("UI-Prototyp · nur lesend", 11, color:B("MutedText"));
@@ -82,10 +83,12 @@ internal sealed class MainWindow : Window
         Put(treeLayout, treeHeader, 0); Put(treeLayout, _tree,1);
         Put(content, Panel(treeLayout,padding:5),0);
         Put(content, new GridSplitter { ResizeDirection=GridResizeDirection.Columns, Background=B("Divider") },0,1);
+        Put(_gallery,Panel(_heading,"PanelAlt",6),0);
+        Put(_gallery,Scroll(_tiles),1);
         var gallerySurface = new Border { Background=B("Window"), Child=_center };
         Put(content, gallerySurface,0,2);
         Put(content, new GridSplitter { ResizeDirection=GridResizeDirection.Columns, Background=B("Divider") },0,3);
-        var tabs = new TabControl();
+        var tabs = new TabControl { SelectedIndex=0 };
         tabs.Items.Add(new TabItem { Header="Bildinfo", Content=Scroll(_info) });
         tabs.Items.Add(new TabItem { Header="Datum bearbeiten", Content=Column(Text("Nur lesender Prototyp.",11),new TextBox { IsEnabled=false, Watermark="Aufnahmedatum" }) });
         tabs.Items.Add(new TabItem { Header="Dateinamen bearbeiten", Content=Column(Text("Nur lesender Prototyp.",11),new TextBox { IsEnabled=false, Watermark="Dateiname" }) });
@@ -133,7 +136,7 @@ internal sealed class MainWindow : Window
         root.Items.Add(new TreeViewItem { Header="Standardtexturen" });
         _tree.Items.Add(root);
         var items = Directory.EnumerateFiles(Path.Combine(AppContext.BaseDirectory,"Demo"),"*.jpg")
-            .OrderBy(Path.GetFileName).Select(path => new Item(Path.GetFileName(path),"Standardtexturen",
+            .OrderBy(path=>Path.GetFileName(path)).Select(path => new Item(Path.GetFileName(path),"Standardtexturen",
                 File.ReadAllBytes(path),0,0,new FileInfo(path).Length)).ToArray();
         _heading.Text="Standardtexturen";
         _status.Text="Beispieltexturen aus PCasa · Sicherung über Datei öffnen";
@@ -153,22 +156,9 @@ internal sealed class MainWindow : Window
             var path = selected[0].TryGetLocalPath();
             if (path is null) throw new IOException("Die Sicherung muss als lokale Datei erreichbar sein.");
             _busy=true; _status.Text="Sicherung wird geprüft und Katalog isoliert geöffnet …";
-            var data = await Task.Run(() =>
-            {
-                var session = new DatabaseMaintenance.BackupPreview(path,_lifetime.Token);
-                try
-                {
-                    return new BackupData(session, new FolderRepository(session.Catalog).GetAll(),
-                        new ImageCatalogRepository(session.Catalog).GetPhotoFolders(),
-                        new FavoriteRepository(session.Catalog).ReadIds(),
-                        new BrowseThumbnailProfileRepository(session.Catalog).Get().LargestTier);
-                }
-                catch { session.Dispose(); throw; }
-            });
+            var data = await Task.Run(() => ReadBackup(path,_lifetime.Token));
             if (_closed) { data.Session.Dispose(); return; }
-            _backup?.Session.Dispose(); _backup=data;
-            BuildTree(data);
-            _folder=data.Folders.Select(ToFolder).FirstOrDefault(); _page=0;
+            ApplyBackup(data);
             _status.Text=$"Sicherung: {data.Folders.Sum(f=>(long)f.ImageCount):N0} Bilder · schreibgeschützt";
             _busy=false;
             await LoadPage();
@@ -176,6 +166,46 @@ internal sealed class MainWindow : Window
         catch (Exception ex) { if (!_closed) _status.Text="Sicherung konnte nicht geöffnet werden: "+ex.Message; }
         finally { _busy=false; if (_closed) CleanUp(); }
     }
+    private static BackupData ReadBackup(string path,CancellationToken token)
+    {
+        var session = new DatabaseMaintenance.BackupPreview(path,token);
+        try
+        {
+            return new BackupData(session,new FolderRepository(session.Catalog).GetAll(),
+                new ImageCatalogRepository(session.Catalog).GetPhotoFolders(),
+                new FavoriteRepository(session.Catalog).ReadIds(),
+                new BrowseThumbnailProfileRepository(session.Catalog).Get().LargestTier);
+        }
+        catch { session.Dispose(); throw; }
+    }
+
+    private void ApplyBackup(BackupData data)
+    {
+        _backup?.Session.Dispose(); _backup=data;
+        BuildTree(data);
+        _folder=data.Folders.Select(ToFolder).FirstOrDefault(); _page=0;
+    }
+
+    // Same production preview pipeline, called by the headless test without
+    // opening an OS picker or relying on a private user archive.
+    internal void LoadBackupForCapture(string path)
+    {
+        _busy=true;
+        try
+        {
+            var data=ReadBackup(path,CancellationToken.None);
+            ApplyBackup(data);
+            if(_folder is null)throw new InvalidDataException("Test catalog has no folder.");
+            var items=ReadPage(data,_folder,0,CancellationToken.None);
+            if(items.Length<1 || items.Any(item=>item.Preview is null))
+                throw new InvalidDataException("Backup preview lost catalog images or preview bytes.");
+            _heading.Text=_folder.Name;
+            _status.Text="Test-Sicherung · nur lesend";
+            SetItems(items);
+        }
+        finally { _busy=false; }
+    }
+
     private static Folder ToFolder(PhotoFolderSummary f) => new(f.Id,f.DisplayName,f.LocalPath,f.ImageCount);
 
     private void BuildTree(BackupData data)
@@ -342,9 +372,7 @@ internal sealed class MainWindow : Window
     private void ShowGallery()
     {
         _viewer=false; _center.Children.Clear();
-        var grid=new Grid { RowDefinitions=new RowDefinitions("38,*") };
-        var title=Panel(_heading,"PanelAlt",6);
-        Put(grid,title,0); Put(grid,Scroll(_tiles),1); _center.Children.Add(grid); RenderTiles();
+        _center.Children.Add(_gallery); RenderTiles();
     }
 
     public void ShowSelectedImage()
@@ -353,7 +381,7 @@ internal sealed class MainWindow : Window
         _viewer=true; _center.Children.Clear();
         var (item,bitmap)=_items[_selected];
         var grid=new Grid { ColumnDefinitions=new ColumnDefinitions("242,*"), RowDefinitions=new RowDefinitions("*,34") };
-        var quick=new TabControl();
+        var quick=new TabControl { SelectedIndex=0 };
         var tools=new WrapPanel();
         foreach(var label in new[]{"Zuschneiden","Begradigen","Auf gut Glück!","Kontrast (automatisch)","Farbe (automatisch)"})
         {
