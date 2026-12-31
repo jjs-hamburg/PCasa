@@ -64,6 +64,14 @@ jobs:
         shell: pwsh
         run: ./tools/prepare-dynamic-libvips.ps1 -PublishDir publish/PCasa -EvidenceDir license-audit/dynamic-libvips
 
+      - name: Verify maximized WPF status bar and restored window bounds
+        shell: pwsh
+        run: |
+          $env:PCASA_EXIFTOOL_PATH = Join-Path $PWD 'publish/PCasa/exiftool/exiftool.exe'
+          $env:Path = "$(Join-Path $PWD 'publish/PCasa');$env:Path"
+          dotnet run --project tests/PCasa.WindowSmokeTests/PCasa.WindowSmokeTests.csproj --configuration Release -- --workspace-chrome
+          if ($LASTEXITCODE -ne 0) { throw 'Maximized workspace layout regression' }
+
       - name: Build and verify pinned LibRaw viewer decoder
         shell: pwsh
         run: ./tools/Package-PCasaRawDecoder.ps1 -PublishDir publish/PCasa

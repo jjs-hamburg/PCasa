@@ -12,6 +12,105 @@ using PCasa.App.Services;
 
 internal static class Program
 {
+    private static void VerifyWorkspaceChromeGeometry()
+    {
+        const System.Reflection.BindingFlags flags=System.Reflection.BindingFlags.Static|
+            System.Reflection.BindingFlags.NonPublic;
+        var method=typeof(MainWindow).GetMethod("MaximizedWorkspaceInsets",flags)!;
+        Thickness Insets(Rect client,Rect work)=>(Thickness)method.Invoke(null,[client,work])!;
+        void Expect(Rect client,Rect work,Thickness expected)
+        {
+            var actual=Insets(client,work);
+            if(Math.Abs(actual.Left-expected.Left)>1e-8||Math.Abs(actual.Top-expected.Top)>1e-8||Math.Abs(actual.Right-expected.Right)>1e-8||Math.Abs(actual.Bottom-expected.Bottom)>1e-8)throw new Exception($"Maximized inset mismatch: {client} / {work}: {actual}, expected {expected}");
+        }
+        // Invisible frame and lower taskbar, secondary monitor with negative
+        // origin and taskbar on top/left, fractional-DIP geometry at mixed DPI.
+        Expect(new Rect(-8,-8,1936,1096),new Rect(0,0,1920,1040),new Thickness(8,8,8,48));
+        Expect(new Rect(-1928,-8,1936,1096),new Rect(-1880,40,1880,1040),new Thickness(48,48,8,8));
+        Expect(new Rect(-6.4,-6.4,1292.8,732.8),new Rect(0,0,1280,720),new Thickness(6.4,6.4,6.4,6.4));
+        Expect(new Rect(0,0,1280,720),new Rect(0,0,1280,720),default);
+        Expect(new Rect(0,0,1280,720),new Rect(1920,0,1280,720),default);
+    }
+
+    private static void CheckMaximizedWorkspace(MainWindow window)
+    {
+        const System.Reflection.BindingFlags flags=System.Reflection.BindingFlags.Static|
+            System.Reflection.BindingFlags.NonPublic;
+        var method=typeof(MainWindow).GetMethod("WorkspaceWorkArea",flags)!;
+        var work=(Rect)method.Invoke(null,[window])!;
+        var target=PresentationSource.FromVisual(window)?.CompositionTarget??throw new Exception("No native workspace presentation source.");
+        var matrix=target.TransformFromDevice;
+        Rect Screen(FrameworkElement element)=>new(
+            matrix.Transform(element.PointToScreen(new Point())),
+            matrix.Transform(element.PointToScreen(new Point(element.ActualWidth,element.ActualHeight))));
+        var outer=(Border)window.FindName("WorkspaceClientBounds");
+        var footer=(Border)window.FindName("WorkspaceFooter");
+        var root=Screen(outer);
+        var footerBounds=Screen(footer);
+        Console.WriteLine($"Workspace: state={window.WindowState}, native content={root}, work={work}, padding={outer.Padding}, footer={footerBounds}");
+        if(window.WindowState!=WindowState.Maximized||!footer.IsVisible||footer.ActualHeight<33)
+            throw new Exception("Maximized workspace lost the status row.");
+        // IsVisible alone is insufficient: a control can be laid out offscreen
+        // or behind the taskbar and still report IsVisible=true.
+        work.Inflate(1,1);
+        if(!work.Contains(footerBounds))throw new Exception("Maximized footer extends outside the monitor working area.");
+        foreach(var name in new[]{"StatusText","ThumbnailSizeSlider","ThumbnailSpacingSlider","FolderSidebarToggleButton","TagSidebarButton","GpsSidebarButton","InfoSidebarButton"})
+        {
+            if(window.FindName(name) is not FrameworkElement {IsVisible:true,ActualWidth:>0,ActualHeight:>0} element ||
+                !work.Contains(Screen(element)))
+                throw new Exception("Maximized footer control not fully inside monitor: "+name);
+        }
+        if(!work.Contains(Screen((Button)window.FindName("WorkspaceMaximizeButton"))))
+            throw new Exception("Maximized caption lies outside the monitor.");
+    }
+
+    private static void VerifyWorkspaceChrome(MainWindow window)
+    {
+        var original=window.WindowState;
+        var outer=(Border)window.FindName("WorkspaceClientBounds");
+        try
+        {
+            for(int i=0;i<2;i++)
+            {
+                window.WindowState=WindowState.Maximized;
+                Flush(window);
+                CheckMaximizedWorkspace(window);
+                window.WindowState=WindowState.Normal;
+                Flush(window);
+                if(outer.Padding!=default(Thickness))throw new Exception("Restored window retained maximized padding.");
+            }
+        }
+        finally {window.WindowState=original;Flush(window);}
+        Console.WriteLine("PASS: maximized status controls remain in the native monitor work area and restore clears all insets.");
+    }
+
+    private static int RunWorkspaceChrome()
+    {
+        MainWindow? window=null;
+        try
+        {
+            VerifyWorkspaceChromeGeometry();
+            var app=new PCasa.App.App { ShutdownMode=ShutdownMode.OnExplicitShutdown };
+            app.InitializeComponent();
+            window=new MainWindow { WindowState=WindowState.Maximized };
+            window.Show();
+            // Exercise the real startup path too, not only a later toggle.
+            Flush(window);
+            CheckMaximizedWorkspace(window);
+            VerifyWorkspaceChrome(window);
+            return 0;
+        }
+        catch(Exception ex){Console.Error.WriteLine("FAIL: Workspace chrome: "+ex);return 1;}
+        finally
+        {
+            if(window is not null)
+            {
+                window.Close();
+                Until(window,()=>!window.IsVisible,"Workspace chrome fixture did not close.");
+            }
+        }
+    }
+
     private static void VerifyWorkspaceWindows(MainWindow host)
     {
         const System.Reflection.BindingFlags flags=System.Reflection.BindingFlags.Instance|
@@ -709,6 +808,8 @@ internal static class Program
         if (args.Length == 2 &&
             string.Equals(args[0], "--chromium-credits", StringComparison.OrdinalIgnoreCase))
             return ChromiumCreditsFlow.Run(args[1]);
+        if (args.Contains("--workspace-chrome", StringComparer.OrdinalIgnoreCase))
+            return RunWorkspaceChrome();
         if (args.Contains("--alpha58-durable", StringComparer.OrdinalIgnoreCase))
             return Alpha58DurableFlow.Run();
         if (args.Contains("--crop-flow", StringComparer.OrdinalIgnoreCase))
@@ -851,6 +952,8 @@ internal static class Program
             if (typeof(PCasa.App.MainWindow).GetField(
                     "_startupGalleryPresented", startupFlags)!.GetValue(window) is not true)
                 throw new Exception("First gallery frame was not presented.");
+            VerifyWorkspaceChromeGeometry();
+            VerifyWorkspaceChrome(window);
             VerifyWorkspaceWindows(window);
             Alpha58WindowSmoke.Run(window);
             Alpha266GalleryFlow.Run();
