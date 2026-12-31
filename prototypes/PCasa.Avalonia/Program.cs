@@ -27,6 +27,7 @@ internal static class Program
             using var fixture=new CatalogFixture();
             gallery.LoadCatalogForCapture(fixture.CatalogPath);
             Capture(gallery, "catalog-gallery.png");
+            gallery.VerifyChromeForCapture();
             gallery.LoadViewerForCapture();
             Capture(gallery, "catalog-viewer.png");
             gallery.ShowInfoForCapture();

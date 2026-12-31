@@ -36,6 +36,21 @@ Templates können nicht exakt ausgeführt werden. Dynamisch erzeugte Inhalte
 werden separat visualisiert. Native Pixelgleichheit ist Gegenstand der Abnahme,
 nicht durch den Build allein belegt.
 
+Die originalen Viewbox-/Canvas-Glyphen werden zentral übersetzt; die Kopfzeile
+verwendet den dynamischen Platzbedarf von Register und Ordneransicht. Der
+Ordnerbaum hat wie WPF 22px hohe Zeilen, 20px hohe Header und 17×14px
+Vorschaurahmen. Sichtbare Header lesen die alphabetisch erste Cache-Vorschau
+(36px Dekodierbreite) über den gleichen Packleser. Strukturordner und fehlende
+Cachebytes behalten ein Ordnersymbol. Die Regler haben 2px Schiene, 12px
+sichtbaren Griff und 20×24px Trefferbereich. Die Galerie verwendet die
+22px-Bildscrollleiste mit Seiten-/Zeilenschritten und Geschwindigkeitsgriff
+anstelle einer Positionsscrollleiste; ihre Statussymbole sind plattformneutrale
+Vektoren (u.a. GPS, Tags, Gesichter, Restore, RAW/PSD/PAN). Schatten liegen
+hinter Bildern, nicht unter Beschriftungen oder Icons. Vorhandenes
+`appearance.json` wird für Größe, Abstand, Statussymbole, Beschriftungen und
+Schatten nur gelesen, nicht verändert; ohne Einstellung wird im Prototyp
+"Dezent" angezeigt. Andere persönliche Einstellungen bleiben unportiert.
+
 Die Galerie liest den gemeinsamen kompakten Produktionsindex, sortiert mit
 GalleryFolderOrdering und fordert Packpositionen/Vorschaubilder für die sichtbaren
 Zeilen an, ohne einen zweiten Katalog oder vollständige Thumbnail-Dekodierung.
@@ -50,5 +65,5 @@ Headless-Test: `dotnet run --project prototypes/PCasa.Avalonia/PCasa.Avalonia.cs
 Der Test erstellt eine isolierte SQLite-Datenbank mit dem echten PCasa-Schema,
 füllt echte Packbytes, prüft den Read-only-Zugriff bei gleichzeitigem WAL-Schreiber,
 abweichende uncommittete Daten, verweigerte Schreibversuche und unveränderte
-Datenbank-/Cachebytes. Anschließend rendert er UI-Screenshots. Native Windows- und
+Datenbank-/Cachebytes. Anschließend rendert er UI-Screenshots und prüft angeordnete Vektorsymbole, Regler, kompakte Ordnerheader, echte Vorschaubilder, überlappungsfreie Register sowie unveränderte Darstellungsdatei. Native Windows- und
 Mac-Abnahme sowie der Test mit dem Großkatalog stehen separat an.

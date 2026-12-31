@@ -13,6 +13,8 @@ internal sealed class CatalogFixture : IDisposable
     private string PackPath => Path.Combine(_root,"catalog","browse-cache","fixture.pack");
     private readonly byte[] _dbHash;
     private readonly byte[] _packHash;
+    private readonly byte[] _appearanceHash;
+    private string AppearancePath=>Path.Combine(Path.GetDirectoryName(CatalogPath)!,"appearance.json");
 
     public CatalogFixture()
     {
@@ -26,6 +28,7 @@ internal sealed class CatalogFixture : IDisposable
             Directory.CreateDirectory(profile);
             var dbPath=Path.Combine(catalogRoot,"pcasa.db");
             var db=new LocalDatabase(dbPath); db.Initialize();
+            File.WriteAllText(AppearancePath,"""{"ThumbnailWidth":190,"ThumbnailSpacing":10,"ThumbnailFilenameFontSize":10,"ShowThumbnailShadows":true,"ThumbnailShadowStrength":"Dezent"}""");
             new FolderRepository(db).Add(sources);
             var root=new FolderRepository(db).GetAll().Single();
             var cache=Path.Combine(catalogRoot,"browse-cache");
@@ -66,6 +69,7 @@ internal sealed class CatalogFixture : IDisposable
                 using var cmd=writer.CreateCommand();cmd.Transaction=pending;cmd.CommandText="UPDATE images SET file_name='UNCOMMITTED' WHERE id=1;";cmd.ExecuteNonQuery();
                 var reader=new LiveCatalog(CatalogPath,CancellationToken.None);
                 if(reader.Images.Count!=6||reader.Images.Any(e=>e.FileName=="UNCOMMITTED"))throw new InvalidDataException("Read-only WAL snapshot failed.");
+                if(reader.FolderRepresentatives.Count!=1||reader.FolderRepresentatives[1].FileName!=reader.Images.OrderBy(e=>e.FileName,StringComparer.OrdinalIgnoreCase).First().FileName)throw new InvalidDataException("Folder representative selection differs from the original filename rule.");
                 var previews=reader.ReadPreviews(reader.Images,CancellationToken.None);
                 if(previews.Count!=6||previews.Values.Any(b=>b is null))throw new InvalidDataException("Live cache read failed.");
                 using var read=reader.Database.OpenConnection();using var write=read.CreateCommand();write.CommandText="DELETE FROM images;";
@@ -75,13 +79,13 @@ internal sealed class CatalogFixture : IDisposable
                 pending.Rollback();
             }
             SqliteConnection.ClearAllPools();
-            _dbHash=SHA256.HashData(File.ReadAllBytes(CatalogPath));_packHash=SHA256.HashData(File.ReadAllBytes(PackPath));
+            _dbHash=SHA256.HashData(File.ReadAllBytes(CatalogPath));_packHash=SHA256.HashData(File.ReadAllBytes(PackPath));_appearanceHash=SHA256.HashData(File.ReadAllBytes(AppearancePath));
         }
         catch { Dispose(); throw; }
     }
     public void VerifyUnchanged()
     {
-        if(!_dbHash.SequenceEqual(SHA256.HashData(File.ReadAllBytes(CatalogPath)))||!_packHash.SequenceEqual(SHA256.HashData(File.ReadAllBytes(PackPath))))
+        if(!_dbHash.SequenceEqual(SHA256.HashData(File.ReadAllBytes(CatalogPath)))||!_packHash.SequenceEqual(SHA256.HashData(File.ReadAllBytes(PackPath)))||!_appearanceHash.SequenceEqual(SHA256.HashData(File.ReadAllBytes(AppearancePath))))
             throw new InvalidDataException("Prototype modified the catalog or packed thumbnail cache.");
     }
     public void Dispose()

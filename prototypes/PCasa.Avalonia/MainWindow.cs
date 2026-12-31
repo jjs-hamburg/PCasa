@@ -8,6 +8,7 @@ using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using PCasa.App.Models;
 using PCasa.App.Services;
 using static PCasa.AvaloniaPrototype.Ui;
@@ -315,7 +316,11 @@ internal sealed class MainWindow : Window
         }
         catch(OperationCanceledException){}catch(Exception ex){if(!_closed&&!token.IsCancellationRequested)_status.Text="Vorschau: "+ex.Message;}
     }
-    private void SetZoom(double value){_photo.Stretch=value==0?Stretch.Uniform:Stretch.None;_ui.Get<TextBlock>("PhotoZoomLabel").Text=value==0?"Fit":"100 % (Cache)";}
+    private void SetZoom(double value)
+    {
+        var slider=_ui.Get<Slider>("PhotoZoomSlider");if(slider.Value!=value)slider.Value=value;
+        _photo.Stretch=value==0?Stretch.Uniform:Stretch.None;_ui.Get<TextBlock>("PhotoZoomLabel").Text=value==0?"Fit":"100 % (Cache)";
+    }
     private void MoveImage(int delta){if(_gallery.SelectRelative(delta) is {} e){Select(e);ShowSelectedImage();}}
     private void ShowGallery(){if(_viewer){_viewer=false;_viewerLoad?.Cancel();_photo.Source=null;_viewerBitmap?.Dispose();_viewerBitmap=null;ApplyLayout();ScrollTo(_galleryOffset);}else ApplyLayout();}
     private void UpdateInfo()
@@ -360,4 +365,23 @@ internal sealed class MainWindow : Window
         using var stream=new MemoryStream(bytes,false);_viewerBitmap?.Dispose();_viewerBitmap=new Bitmap(stream);_photo.Source=_viewerBitmap;
     }
     internal void ShowInfoForCapture()=>SetSidebar("Info");
+    internal void VerifyChromeForCapture()
+    {
+        foreach(var name in new[]{"SlideshowStartButton","GallerySortDirectionButton","FolderExpandAllButton","GalleryNavigateFolderStartButton","GalleryNavigateGalleryEndButton","InfoSidebarButton"})
+        {
+            var button=_ui.Get<Button>(name);
+            if(button.Content is not Viewbox {Child:Canvas canvas} view||view.Bounds.Width<=0||view.Bounds.Height<=0||!canvas.Children.OfType<Avalonia.Controls.Shapes.Path>().Any(p=>p.Data is not null&&p.Bounds.Width>0&&p.Bounds.Height>0))
+                throw new InvalidDataException("Source vector icon not arranged: "+name);
+        }
+        foreach(var slider in new[]{_size,_spacing})
+        {
+            if(slider.Bounds.Height!=26||!slider.GetVisualDescendants().OfType<Thumb>().Any(t=>t.Bounds.Width==20&&t.Bounds.Height==24))
+                throw new InvalidDataException("Compact slider track/grip not arranged.");
+        }
+        var folder=_folderNodes.Values.First();
+        if(folder.Header is not Grid header||Math.Abs(header.Bounds.Height-20)>.5||_folderPreviews.Count==0||!_folderPreviews.Any(p=>p.Source is not null))
+            throw new InvalidDataException("Compact catalog header / representative preview not rendered.");
+        var tabs=_ui.Get<StackPanel>("WorkspaceModeTabs");var modes=_ui.Get<StackPanel>("FolderViewModeChoices");
+        if(tabs.Bounds.Right>modes.Bounds.Left+.5)throw new InvalidDataException("Workspace tabs overlap folder view modes.");
+    }
 }
