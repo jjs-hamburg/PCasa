@@ -1,49 +1,54 @@
 # PCasa Avalonia – visueller Machbarkeitsprototyp
 
-Separates Testprojekt auf Basis von Alpha.277. Keine Installation oder
-produktive Freigabe. Normaler PCasa-Katalog, Profile und Originalfotos
-werden nicht geöffnet oder verändert.
+Separates Testprojekt auf Basis von Alpha.277. Keine Installation oder produktive
+Freigabe. Die WPF-Produktion auf `main` bleibt unverändert.
 
-## Ausführen
+## Starten
 
-```sh
-dotnet run --project prototypes/PCasa.Avalonia/PCasa.Avalonia.csproj
-```
+Test-Artefakt aus **Avalonia UI Prototype** entpacken und PCasa.Avalonia.exe
+(Windows) bzw. PCasa.Avalonia (macOS, passende Architektur) starten. .NET 10
+Runtime erforderlich. Bei genau einer vorhandenen PCasa-Datenbank im bekannten
+LocalAppData-/ProgramData-Verzeichnis wird diese automatisch nur lesend geöffnet.
+Bei mehreren oder abweichender Lage: **Datei → PCasa-Datenbank öffnen (nur lesend)**,
+`pcasa.db` auswählen. Der Cache (`browse-cache`, `thumbnails`) muss im selben
+Datenverzeichnis liegen. Keine Sicherung, Kopie oder erneute Indexierung notwendig.
+Unter macOS einen lokal erreichbaren Katalog mit seinem Cache wählen; die
+ursprünglichen Windows-Bildpfade sind lediglich Beschriftungen.
 
-Alternativ das Test-Artefakt aus dem Workflow **Avalonia UI Prototype**
-entpacken und PCasa.Avalonia.exe (Windows) bzw. das ausführbare
-PCasa.Avalonia-Programm (macOS, passende Architektur) starten.
-Die Testpakete benötigen die .NET 10 Runtime; sie sind nicht signiert und
-nicht für die allgemeine Weitergabe als Release geprüft.
+## Sicherheitsgrenze
 
-Die mitgelieferten Bilder sind die vorhandenen PCasa-Standardtexturen.
-Über Datei → PCasa-Sicherung öffnen kann eine bestehende ZIP-Sicherung
-angezeigt werden. Mitgesicherte Galerie-Vorschaubilder werden bei Bedarf
-verifiziert und aus dem ZIP gelesen. Ohne gesicherte Vorschauen erscheinen
-Platzhalter. Es erfolgt kein Öffnen der Originaldateien oder Ersetzen
-des installierten Katalogs. Nur die temporäre Kopie der Datenbank wird
-geöffnet, und zwar mit SQLite ReadOnly. Beim Schließen wird der
-temporäre Arbeitsbereich entfernt. Bei großen Katalogen benötigt der
-isolierte SQLite-Snapshot entsprechenden freien Speicherplatz; die
-Packdateien werden seitenweise bei Bedarf ausgepackt. Windows-Pfade
-dienen ausschließlich als Beschriftungen.
+SQLite Mode=ReadOnly, query_only, keine Initialisierung oder Migration, keine
+Schreibverbindung, keine Scheduler-/Watcher-Instanz, kein Originalzugriff,
+keine Cache-Erzeugung oder seiteneffektbehaftete Reparatur, keine produktive
+Logdatei. Kurze Repository-Lesezugriffe und vorhandene Packdateien mit
+FileAccess.Read und FileShare.ReadWrite/Delete. SQLite-Koordination im WAL/SHM
+ist weiterhin erforderlich, wenn die produktive Anwendung gleichzeitig läuft;
+Leser können kurzfristig Checkpoints verzögern. Kein `immutable=1` auf einer
+aktiv beschriebenen Datenbank. Fehlende Vorschauen sind Platzhalter.
 
-Bedienbar: Ordnerwahl, 80er-Seiten, Dateinamensfilter je Seite,
-Thumbnail-Größe, Bildauswahl, Doppelklick, vorheriges/nächstes Bild,
-Bildinfo, Promptkacheln und temporärer Prompteditor. Tags, Bearbeitungen,
-API-Aufrufe, virtuelle Ordner, Live-TM, echte Viewer-Originalauflösung sowie
-vollständige Galerievirtualisierung sind nicht Teil dieses UI-Prototyps.
-Die Prototypen-Interaktionen sind zweckgebunden, keine zweite
-Produktimplementierung. Keine Einstellungen werden gespeichert.
+## Umfang
 
-Headless-Renderer-Test (keine echte Desktop-/OS-Abnahme):
-```sh
-dotnet run --project prototypes/PCasa.Avalonia/PCasa.Avalonia.csproj -- --capture /tmp/pcasa-avalonia-captures
-```
+Originales WPF-MainWindow.xaml als Vorlage für Hauptmenü, Titelleiste, Suche,
+Filter, Sortierung, Ordnerleiste, Galerienavigation, Viewerwerkzeuge, Statusleiste
+und Seitenleisten. Originale Glyphengeometrien, Palette, Schrift, Maße und
+Beschriftungen werden projiziert; Avalonia rendert nativ. WPF-Bindings und
+Templates können nicht exakt ausgeführt werden. Dynamisch erzeugte Inhalte
+werden separat visualisiert. Native Pixelgleichheit ist Gegenstand der Abnahme,
+nicht durch den Build allein belegt.
 
-Erzeugt Screenshots der Galerie, Einzelbildansicht, des Promptdialogs und
-der Galerie/Einzelansicht nach Öffnen eines im Test mit dem PCasa-Backup-
-Writer erzeugten Backups. Der Test prüft Schreibschutz des Kataloges,
-Packpfadgrenzen, ausgelesene Vorschauen und unveränderte ZIP-Bytes.
-Der Workflow baut das isolierte Projekt, nicht die produktive WPF-Anwendung.
-Siehe [Vorgehensplan](../../docs/avalonia-porting-plan.md).
+Die Galerie liest den gemeinsamen kompakten Produktionsindex, sortiert mit
+GalleryFolderOrdering und fordert Packpositionen/Vorschaubilder für die sichtbaren
+Zeilen an, ohne einen zweiten Katalog oder vollständige Thumbnail-Dekodierung.
+Die Vieweransicht arbeitet nur mit Cache-Auflösung. Auswahl, Ordnersprung,
+Dateinamenfilter, einfache Eigenschaftsfilter, Sortierung, Größe/Abstand,
+Seitenleisten und Bildwechsel sind Testinteraktionen. Keine produktive
+Bildbearbeitung, Tags-/GPS-Schreibfunktionen, Gesichtserkennung, externe Programme,
+KI-API oder virtuellen Ordner. Kein vollständiger Leistungsparitätsnachweis.
+
+Headless-Test: `dotnet run --project prototypes/PCasa.Avalonia/PCasa.Avalonia.csproj -- --capture /tmp/pcasa-avalonia-captures`
+
+Der Test erstellt eine isolierte SQLite-Datenbank mit dem echten PCasa-Schema,
+füllt echte Packbytes, prüft den Read-only-Zugriff bei gleichzeitigem WAL-Schreiber,
+abweichende uncommittete Daten, verweigerte Schreibversuche und unveränderte
+Datenbank-/Cachebytes. Anschließend rendert er UI-Screenshots. Native Windows- und
+Mac-Abnahme sowie der Test mit dem Großkatalog stehen separat an.

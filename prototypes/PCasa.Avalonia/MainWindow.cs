@@ -47,11 +47,9 @@ internal sealed class MainWindow : Window
     private long? _focusFolder;
     private double _galleryOffset;
     private IReadOnlyList<BrowseThumbnailIndexEntry> _rows=[];
-    private bool _demoOnly;
 
     public MainWindow(bool demoOnly=false)
     {
-        _demoOnly=demoOnly;
         Title="PCasa – Avalonia (nur lesend)";Width=1500;Height=920;MinWidth=1000;MinHeight=650;
         WindowStartupLocation=WindowStartupLocation.CenterScreen;SystemDecorations=SystemDecorations.BorderOnly;
         var root=new Grid{RowDefinitions=new RowDefinitions("34,Auto,Auto,*,34")};

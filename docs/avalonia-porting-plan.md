@@ -15,10 +15,11 @@ Ausgangsstand: Alpha.277, 31.12.2026. Dieser Plan ergänzt den siebenstufigen
 - Kein Redesign: PCasa-Farbpalette, Readex Pro, Abstände, Kacheln, Symbole,
   Verläufe und getrennte Schatten-/Textflächen erhalten.
 - Keine produktiven Daten, Einstellungen, Schlüssel oder laufenden Jobs
-  in der experimentellen Anwendung übernehmen. Eine ausgewählte PCasa-
-  ZIP-Sicherung darf in einem eigenen temporären Arbeitsbereich **nur lesend**
-  geöffnet werden. Originale, Sicherung und produktive Datenbank bleiben
-  unangetastet; keine Dateipfad-Umschreibung oder Bestandsprüfung im Prototyp.
+  in der experimentellen Anwendung übernehmen. Der Prototyp darf den bestehenden
+  PCasa-Katalog und Cache **nur lesend** öffnen. Kein Backup-Import, keine
+  Kopie, keine Initialisierung, Migration, Reparatur oder Originalzugriffe;
+  keine produktiven Diagnose-Logschreibvorgänge. SQLite WAL-Koordination
+  bleibt bei parallelem Betrieb erforderlich.
 - Änderungen an bestehenden fachlichen Diensten bleiben bis zur gesonderten
   Abnahme auf dem Entwicklungsbranch. Keine Redundanzen erzeugen, nur um
   die Oberfläche schnell nachbauen zu können.
@@ -29,10 +30,10 @@ Ziel ist eine echte Avalonia-Oberfläche, keine HTML-Mockup- oder WPF-Kopie.
 Testgegenstand: kompakte Ordnerleiste, Galerie, Einzelbildansicht,
 Bildinfo-Reiter, Prompt-Kapseln und Scroll-/Auswahlverhalten. Originale
 PCasa-Farbwerte und Schriften werden referenziert, Standard-Prompts kommen
-direkt aus Core. Prototyp öffnet den Katalog und archivierte Vorschaubilder
-eines Backups über die bestehenden Validierungs- und Lesemechanismen.
-Die Sicherung darf auch ohne erreichbare Windows-Pfade angezeigt werden.
-Einzelbildansicht zeigt die gesicherte Vorschau, keine RAW-Entwicklung.
+direkt aus Core. Prototyp übernimmt die Leisten und Glyphen aus dem vorhandenen WPF-MainWindow.xaml
+und verwendet denselben kompakten Galerieindex und gepackten Cache im ReadOnly-Modus.
+Windows-Pfade müssen nicht erreichbar sein.
+Einzelbildansicht zeigt die Cache-Vorschau, keine RAW-Entwicklung.
 Keine Schreib-, API-, Gesichts- oder Hintergrundjobs.
 
 Ergebnisartefakte: Windows-Testanwendung, macOS-Testpakete nach erfolgreichem
