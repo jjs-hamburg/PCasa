@@ -516,7 +516,7 @@ public partial class MainWindow
         foreach(var (path,item) in _folderCountItems)
             ApplyMatchingTreeItem(item,path,_folderCountLabels.GetValueOrDefault(path)??GetFolderPathHierarchy(path)[^1].DisplayName);
         var catalog=_photoFolders.ToDictionary(f=>f.Id);
-        foreach(var item in FlatFoldersTree.Items.OfType<TreeViewItem>())
+        foreach(var item in FlatFolderRows())
         {
             if(item.Tag is not FolderTreeTag{PhotoFolderId:long id} tag)continue;
             int count=_matchingFolderCounts is null?(_liveFolderCountSummaries.GetValueOrDefault(id)??catalog.GetValueOrDefault(id))?.ImageCount??0:

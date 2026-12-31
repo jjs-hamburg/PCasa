@@ -78,6 +78,14 @@ public partial class MainWindow
 
     private void PlaceVirtualRoot(TreeView tree,VirtualFolderRepository.Folder[]? folders=null)
     {
+        PlaceVirtualRootCore(tree,folders);
+        var converted=tree.Items.OfType<TreeViewItem>().FirstOrDefault(row=>row.Tag is FolderTreeTag tag&&IsConvertedVirtualFolderRoot(tag.FullPath));
+        if(converted is not null&&tree.Items.IndexOf(converted)>0)
+        {tree.Items.Remove(converted);tree.Items.Insert(0,converted);}
+    }
+
+    private void PlaceVirtualRootCore(TreeView tree,VirtualFolderRepository.Folder[]? folders)
+    {
         if(!_appearance.VirtualFoldersEnabled)return;
         var root=BuildVirtualTree(folders);
         if(GroupVirtualFolders)
@@ -183,9 +191,11 @@ public partial class MainWindow
 
     private bool TryIndividualVirtualPlacement(TreeView tree,TreeViewItem? hit,DragEventArgs e,bool drop)
     {
-        if(GroupVirtualFolders||WorkspaceWindows.Any(window=>window._virtualFolderShellDragActive)||e.Data.GetData(VirtualFolderDragFormat) is not string source||
+        if(GroupVirtualFolders||e.Data.GetData(VirtualFolderDragFormat) is not string source||
             hit?.Template?.FindName("PART_Header",hit) is not FrameworkElement header)return false;
         var gap=VirtualRootGapPlacement(e.GetPosition(header).Y,header.ActualHeight,hit.IsExpanded&&hit.HasItems);
+        if(hit.Tag is FolderTreeTag&&gap is null&&WorkspaceWindows.Any(window=>window._virtualFolderShellDragActive))
+        {ClearVirtualRootInsertion();return false;}
         if(hit.Tag is not FolderTreeTag&&!(VirtualPlacementKey(hit) is {Length:>0}&&gap is not null))
         {ClearVirtualRootInsertion();return false;}
         e.Handled=true;e.Effects=DragDropEffects.None;
@@ -193,18 +203,20 @@ public partial class MainWindow
         {ClearVirtualRootInsertion();return true;}
         if(gap is not null)ShowVirtualRootInsertion(header,gap=="Before");else ClearVirtualRootInsertion();
         HighlightDropFolder(gap is null?hit:null);
-        e.Effects=DragDropEffects.Move;
+        bool copy=e.KeyStates.HasFlag(DragDropKeyStates.ControlKey)&&!source.StartsWith("favorite:",StringComparison.Ordinal);
+        e.Effects=copy?DragDropEffects.Copy:DragDropEffects.Move;
         if(!drop)return true;
         ClearVirtualRootInsertion();HighlightDropFolder(null);
-        _virtualFolderInternalDropAccepted=true;
+        if(WorkspaceWindows.FirstOrDefault(window=>window._virtualFolderShellDragActive) is { } owner)
+            owner._virtualFolderInternalDropAccepted=true;
         if(hit.Tag is FolderTreeTag physical)
-            _=PlaceAlbumAsync(source,new VirtualAlbumPlacement(gap??"Child",physical.FullPath,physical.PhotoFolderId,NextVirtualOrder()),null,null,false);
+            _=PlaceAlbumAsync(source,new VirtualAlbumPlacement(gap??"Child",physical.FullPath,physical.PhotoFolderId,NextVirtualOrder()),null,null,false,copy);
         else if(VirtualPlacementKey(hit) is string target)
-            _=PlaceAlbumAsync(source,null,target,gap=="Before",true);
+            _=PlaceAlbumAsync(source,null,target,gap=="Before",true,copy);
         return true;
     }
 
-    private async Task PlaceAlbumAsync(string source,VirtualAlbumPlacement? position,string? relative,bool? before,bool reorder)
+    private async Task PlaceAlbumAsync(string source,VirtualAlbumPlacement? position,string? relative,bool? before,bool reorder,bool copy)
     {
         try
         {
@@ -215,7 +227,11 @@ public partial class MainWindow
             var target=relative is null||favoriteTarget?null:folders.Single(f=>f.Id==relative);
             var parent=target?.ParentId;
             if(favoriteSource&&parent is not null)throw new InvalidOperationException(UiLanguage.T("Favoritenordner sind eigenständige virtuelle Ordner."));
-            if(!favoriteSource)await Task.Run(()=>repo.Move(source,parent));
+            if(!favoriteSource)
+            {
+                if(copy)source=await Task.Run(()=>repo.Copy(source,parent));
+                else await Task.Run(()=>repo.Move(source,parent));
+            }
             if(reorder&&relative is not null)
             {
                 var targetPlacement=_appearance.VirtualAlbumPlacements.GetValueOrDefault(relative);

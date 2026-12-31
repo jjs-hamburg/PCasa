@@ -506,10 +506,19 @@ public partial class MainWindow : Window
 
         if (startupTreeClock is not null)
             LogStartupStage($"folder-tree-model: {startupTreeClock.ElapsedMilliseconds} ms");
-        foreach (var root in roots.Values.OrderBy(
-                     node => node.DisplayName,
-                     StringComparer.CurrentCultureIgnoreCase))
+        foreach (var root in roots.Values.OrderBy(node=>IsConvertedVirtualFolderRoot(node.FullPath)?0:1)
+                     .ThenBy(node=>node.DisplayName,StringComparer.CurrentCultureIgnoreCase))
         {
+            if(IsConvertedVirtualFolderRoot(root.FullPath))
+            {
+                if(root.Children.Count>0)
+                {
+                    var converted=CreateFolderTreeItem(root,pathsToExpand);
+                    if(useDefaultExpansion&&!_appearance.FolderExpansionsSaved)converted.IsExpanded=true;
+                    AddFolderWithFavorite(FoldersTree,converted);
+                }
+                continue;
+            }
             // Each monitored root under this drive/share is visible, together
             // with ALL its children and siblings. Only unnecessary ancestors
             // (such as Users/user in C:\Users\user\Pictures) disappear.
@@ -742,7 +751,7 @@ public partial class MainWindow : Window
         {
             // Count changes must not recreate the entire flat list every
             // 200 ms and unexpectedly scroll away from the selected folder.
-            var flatIds = FlatFoldersTree.Items.OfType<TreeViewItem>()
+            var flatIds = FlatFolderRows()
                 .Select(item => (item.Tag as FolderTreeTag)?.PhotoFolderId)
                 .Where(id => id.HasValue).Select(id => id!.Value).ToHashSet();
             var membershipChanged = changes.Any(change =>
@@ -883,6 +892,22 @@ public partial class MainWindow : Window
     {
         var normalized = Path.GetFullPath(path).Replace('/', '\\');
         var rootPath = Path.GetPathRoot(normalized)?.Replace('/', '\\');
+        // The conversion destination is an ordinary physical catalog path,
+        // presented once under its own top-level group instead of under C:.
+        if(IsConvertedVirtualFolder(normalized)||IsConvertedVirtualFolderRoot(normalized))
+        {
+            var converted=FolderExclusionRules.Normalize(ConvertedVirtualFolderRoot);
+            var projection=new List<(string DisplayName,string FullPath)>
+                {(UiLanguage.T("Konvertierte virtuelle Ordner"),converted)};
+            var current=converted;
+            foreach(var segment in Path.GetRelativePath(converted,normalized).Split(Path.DirectorySeparatorChar,StringSplitOptions.RemoveEmptyEntries))
+            {
+                if(segment==".")continue;
+                current=Path.Combine(current,segment);
+                projection.Add((segment,current));
+            }
+            return projection;
+        }
         var result = new List<(string DisplayName, string FullPath)>();
 
         if (string.IsNullOrEmpty(rootPath))

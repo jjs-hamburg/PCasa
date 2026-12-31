@@ -18,18 +18,29 @@ internal static class FolderPathDisplayFlow
         try
         {
             var album=staging.CreateSubdirectory("Album");
-            File.WriteAllText(Path.Combine(album.FullName,"copy.jpg"),"independent copy");
+            int copies=0;
+            Action prepare=()=>{copies++;File.WriteAllText(Path.Combine(album.FullName,"copy.jpg"),"independent copy");};
             var type=typeof(MainWindow).Assembly.GetType("PCasa.App.Services.ShellFolderDrag",true)!;
             var id=Guid.NewGuid().ToString("N");
-            using var shell=(IDisposable)Activator.CreateInstance(type,album.FullName,new DataObject("PCasa.VirtualFolderId",id))!;
+            using var shell=(IDisposable)Activator.CreateInstance(type,album.FullName,new DataObject("PCasa.VirtualFolderId",id),prepare)!;
             var data=(DataObject)type.GetProperty("Data")!.GetValue(shell)!;
+            if(!data.GetDataPresent(DataFormats.FileDrop,false)||!Equals(data.GetData("PCasa.VirtualFolderId",false),id)||copies!=0)
+                throw new Exception("Internal virtual drag or format query prematurely copied originals.");
             if(data.GetData(DataFormats.FileDrop) is not string[] paths||paths.Length!=1||
                 !string.Equals(paths[0],album.FullName,StringComparison.OrdinalIgnoreCase)||
                 !Equals(data.GetData("PCasa.VirtualFolderId",false),id)||
                 (bool)type.GetProperty("ConfirmedMove")!.GetValue(shell)!)
                 throw new Exception("Native virtual directory drag has no correct FileDrop/internal identity or fabricated move receipt.");
+            if(copies!=1||data.GetData(DataFormats.FileDrop) is not string[]||copies!=1||
+                !File.Exists(Path.Combine(album.FullName,"copy.jpg")))
+                throw new Exception("Native directory drag did not prepare a verified copy exactly once.");
         }
         finally{staging.Delete(true);}
+        var convertedRoot=(string)typeof(MainWindow).GetProperty("ConvertedVirtualFolderRoot",BindingFlags.Static|BindingFlags.NonPublic)!.GetValue(null)!;
+        var hierarchy=typeof(MainWindow).GetMethod("GetFolderPathHierarchy",BindingFlags.Static|BindingFlags.NonPublic)!;
+        var projected=(IReadOnlyList<(string DisplayName,string FullPath)>)hierarchy.Invoke(null,new object[]{Path.Combine(convertedRoot,"Album","Child")})!;
+        if(projected.Count!=3||projected[0].FullPath!=convertedRoot||projected[1].DisplayName!="Album"||projected[2].DisplayName!="Child")
+            throw new Exception("Converted physical folder duplicated the drive tree or lost its hierarchy.");
         var culture=CultureInfo.GetCultureInfo("de-DE");
         const string path=@"S:\Orte\Malediven (2014)";
         if(FolderPathDisplay.Format("Malediven (2014) (1.234)",path,true,culture)!=path+" (1.234)"||

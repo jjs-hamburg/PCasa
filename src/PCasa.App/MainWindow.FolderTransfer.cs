@@ -141,7 +141,7 @@ public partial class MainWindow
 
     private static bool FolderTransferSourceAllowed(string path)
         => !string.IsNullOrEmpty(Path.GetFileName(Path.TrimEndingDirectorySeparator(path))) &&
-           !FolderTreeCopyService.IsStagingPath(path);
+           !IsConvertedVirtualFolderRoot(path)&&!FolderTreeCopyService.IsStagingPath(path);
 
     private bool FolderMoveAllowed(string source,string targetParent)
     {

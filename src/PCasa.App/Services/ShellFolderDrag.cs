@@ -14,7 +14,9 @@ internal sealed class ShellFolderDrag : IDisposable
     private readonly NativeDataObject _native;
     public DataObject Data {get;}
 
-    public ShellFolderDrag(string folder,DataObject internalData)
+    public ShellFolderDrag(string folder,DataObject internalData) : this(folder,internalData,null) {}
+
+    public ShellFolderDrag(string folder,DataObject internalData,Action? materialize)
     {
         IntPtr parent=IntPtr.Zero,item=IntPtr.Zero;
         try
@@ -25,7 +27,7 @@ internal sealed class ShellFolderDrag : IDisposable
             Marshal.ThrowExceptionForHR(SHCreateDataObject(parent,1,[ILFindLastID(item)],
                 (NativeDataObject)internalData,ref iid,out var native));
             _native=native;
-            Data=new DataObject((object)native);
+            Data=new DataObject((object)(materialize is null?native:new DeferredShellData(native,materialize)));
             // A virtual folder has no drive of its own. Default to copy;
             // Windows Shift explicitly requests Move, Ctrl requests Copy.
             SetEffect("Preferred DropEffect",(int)DragDropEffects.Copy);
@@ -35,6 +37,37 @@ internal sealed class ShellFolderDrag : IDisposable
             Marshal.FreeCoTaskMem(item);
             Marshal.FreeCoTaskMem(parent);
         }
+    }
+
+    // Querying formats and reading PCasa's private folder ID must never
+    // copy photos. Only a native target asking for actual file identity
+    // receives a fully materialized directory. A failed preparation must
+    // not expose the empty/partially copied staging directory.
+    private sealed class DeferredShellData(NativeDataObject native,Action materialize) : NativeDataObject
+    {
+        private bool ready;
+        private Exception? failure;
+        private void Prepare(FORMATETC format)
+        {
+            var name=DataFormats.GetDataFormat((ushort)format.cfFormat).Name;
+            if(name is not ("FileDrop" or "Shell IDList Array" or "FileName" or "FileNameW" or
+                "FileGroupDescriptor" or "FileGroupDescriptorW" or "FileContents"))return;
+            if(ready)return;
+            if(failure is not null)throw new COMException(failure.Message,unchecked((int)0x80004005));
+            try{materialize();ready=true;}
+            catch(Exception ex){failure=ex;throw new COMException(ex.Message,unchecked((int)0x80004005));}
+        }
+        public void GetData(ref FORMATETC format,out STGMEDIUM medium)
+        {Prepare(format);native.GetData(ref format,out medium);}
+        public void GetDataHere(ref FORMATETC format,ref STGMEDIUM medium)
+        {Prepare(format);native.GetDataHere(ref format,ref medium);}
+        public int QueryGetData(ref FORMATETC format)=>native.QueryGetData(ref format);
+        public int GetCanonicalFormatEtc(ref FORMATETC input,out FORMATETC output)=>native.GetCanonicalFormatEtc(ref input,out output);
+        public void SetData(ref FORMATETC format,ref STGMEDIUM medium,bool release)=>native.SetData(ref format,ref medium,release);
+        public IEnumFORMATETC EnumFormatEtc(DATADIR direction)=>native.EnumFormatEtc(direction);
+        public int DAdvise(ref FORMATETC format,ADVF flags,IAdviseSink sink,out int connection)=>native.DAdvise(ref format,flags,sink,out connection);
+        public void DUnadvise(int connection)=>native.DUnadvise(connection);
+        public int EnumDAdvise(out IEnumSTATDATA enumerator)=>native.EnumDAdvise(out enumerator);
     }
 
     private static FORMATETC EffectFormat(string name)=>new()

@@ -48,7 +48,7 @@ public partial class MainWindow
                 rename.Click+=(_,_)=>{if(FindFolderRenameLabel(row) is { } label)BeginFolderInlineRename(row,label);};
                 menu.Items.Add(rename);
                 var convert=new MenuItem{Header=UiLanguage.T("In physischen Ordner umwandeln")};
-                convert.Click+=async (_,_)=>await ChooseVirtualExportAsync(id);
+                convert.Click+=async (_,_)=>await AdmitVirtualExportAsync(id,ConvertedVirtualFolderRoot,true);
                 menu.Items.Add(WorkspaceFolderMenuItem(row.Tag));
                 menu.Items.Add(convert);
                 var remove=new MenuItem{Header=UiLanguage.T("Virtuellen Ordner entfernen")};
@@ -79,13 +79,7 @@ public partial class MainWindow
                         try{DragDrop.DoDragDrop(row,new DataObject(VirtualRootDragFormat,true),DragDropEffects.Move);}
                         finally{ClearWorkspaceVirtualDrag();}
                     }
-                    else if((Keyboard.Modifiers&ModifierKeys.Alt)!=0)
-                        await DragVirtualFolderAsync(row,id); // explicit Explorer export
-                    else
-                    {
-                        try{DragDrop.DoDragDrop(row,new DataObject(VirtualFolderDragFormat,id),DragDropEffects.Move|DragDropEffects.Copy);}
-                        finally{ClearWorkspaceVirtualDrag();}
-                    }
+                    else await DragVirtualFolderAsync(row,id);
                 };
             }
             menu.Items.Add(new Separator());
@@ -119,69 +113,51 @@ public partial class MainWindow
     // as the durable internal conversion supplies hierarchy and collision names.
     private async Task DragVirtualFolderAsync(TreeViewItem row,string id)
     {
-        if(_virtualFolderShellDragActive||FaceFileOperationsBlocked||!row.CaptureMouse())return;
+        if(WorkspaceWindows.Any(window=>window._virtualFolderShellDragActive)||FaceFileOperationsBlocked)return;
         _virtualFolderShellDragActive=true;
         _virtualFolderInternalDropAccepted=false;
         var root=Path.Combine(FavoriteExportRoot,Guid.NewGuid().ToString("N"));
-        string? staged=null;
+        var staged=Path.Combine(root,((VirtualFolderTag)row.Tag).Name);
         VirtualFolderRepository.Plan? plan=null;
         bool handedToShell=false;
-        using var cancel=new CancellationTokenSource();
-        void Released(object sender,MouseButtonEventArgs e)=>cancel.Cancel();
-        void Lost(object sender,MouseEventArgs e)=>cancel.Cancel();
-        row.PreviewMouseLeftButtonUp+=Released;
-        row.LostMouseCapture+=Lost;
         try
         {
             var repo=new VirtualFolderRepository(_database);
-            StatusText.Text=UiLanguage.T("Virtuellen Ordner kopieren");
-            // Offline/unresolved originals must not prevent a purely virtual
-            // reorganization. In that case advertise only the internal format.
-            try
+            // Create only an empty directory for native Shell identity.
+            // The private PCasa drag format remains usable even when an
+            // original is offline; no image is copied for internal moves.
+            FolderTreeCopyService.RejectLinkedAncestors(root);
+            Directory.CreateDirectory(staged);
+            var data=new DataObject(VirtualFolderDragFormat,id);
+            using var shell=new ShellFolderDrag(staged,data,()=>
             {
-                (staged,plan)=await Task.Run(()=>
+                try
                 {
-                    ExpireFavoriteExports();
                     var snapshot=repo.ReadPlan(id);
-                    var target=Path.Combine(root,snapshot.Folders.Single(f=>f.Id==id).Name);
-                    Directory.CreateDirectory(root);
-                    FolderTreeCopyService.RejectLinkedAncestors(root);
+                    if(!string.Equals(snapshot.Folders.Single(f=>f.Id==id).Name,Path.GetFileName(staged),StringComparison.Ordinal))
+                        throw new IOException("Virtual folder was renamed during dragging.");
                     var relative=VirtualExportDirectories(id,snapshot);
                     foreach(var folder in snapshot.Folders)
-                        Directory.CreateDirectory(Path.Combine(target,relative[folder.Id]));
+                        Directory.CreateDirectory(Path.Combine(staged,relative[folder.Id]));
                     foreach(var entry in snapshot.Entries)
                     {
-                        cancel.Token.ThrowIfCancellationRequested();
                         var source=repo.ImagePath(entry.ImageId);
-                        var destination=Path.Combine(target,entry.RelativeDirectory,entry.FileName);
-                        using var pair=SourceFileLocks.EnterPair(source,destination,cancel.Token);
-                        FolderTreeCopyService.CopyVerifiedFile(source,destination,"virtual-shell:"+id,cancel.Token);
+                        var destination=Path.Combine(staged,entry.RelativeDirectory,entry.FileName);
+                        using var pair=SourceFileLocks.EnterPair(source,destination,CancellationToken.None);
+                        FolderTreeCopyService.CopyVerifiedFile(source,destination,"virtual-shell:"+id,CancellationToken.None);
                     }
-                    return (target,snapshot);
-                },cancel.Token);
-            }
-            catch(IOException ex){PCasaDiagnostics.Write("VirtualFolder.ShellPreparation",ex);}
-            catch(UnauthorizedAccessException ex){PCasaDiagnostics.Write("VirtualFolder.ShellPreparation",ex);}
-            if(cancel.IsCancellationRequested||Mouse.LeftButton!=MouseButtonState.Pressed||_shutdownStarted||FaceFileOperationsBlocked)return;
-            row.PreviewMouseLeftButtonUp-=Released;
-            row.LostMouseCapture-=Lost;
-            if(row.IsMouseCaptured)row.ReleaseMouseCapture();
-            var data=new DataObject(VirtualFolderDragFormat,id);
-            if(staged is null||plan is null)
-            {
-                using var interaction=_scheduler.BeginNativeDragInteraction();
-                DragDrop.DoDragDrop(row,data,DragDropEffects.Copy|DragDropEffects.Move);
-                return;
-            }
-            using var shell=new ShellFolderDrag(staged,data);
-            handedToShell=true;
+                    plan=snapshot;
+                    handedToShell=true;
+                }
+                catch(Exception ex){PCasaDiagnostics.Write("VirtualFolder.ShellPreparation",ex);throw;}
+            });
             using(_scheduler.BeginNativeDragInteraction())
                 DragDrop.DoDragDrop(row,shell.Data,DragDropEffects.Copy|DragDropEffects.Move);
             if(_virtualFolderInternalDropAccepted){handedToShell=false;return;}
             // Optimized Explorer moves may return NONE from DoDragDrop. Only
             // the logical shell receipt AND complete disappearance of the
             // staged directory authorize removing virtual assignments.
-            if(shell.ConfirmedMove && await Task.Run(()=>SourceFilePresence.Probe(staged)==FilePresence.ConfirmedMissing))
+            if(plan is not null&&shell.ConfirmedMove && await Task.Run(()=>SourceFilePresence.Probe(staged)==FilePresence.ConfirmedMissing))
             {
                 if(!await Task.Run(()=>repo.DeleteIfUnchanged(id,plan)))
                     throw new IOException("Virtual folder changed during copying; the virtual folder was retained.");
@@ -194,9 +170,6 @@ public partial class MainWindow
         catch(Exception ex){if(!_shutdownStarted)ShowFileActionError(ex);}
         finally
         {
-            row.PreviewMouseLeftButtonUp-=Released;
-            row.LostMouseCapture-=Lost;
-            if(row.IsMouseCaptured)row.ReleaseMouseCapture();
             _virtualFolderShellDragActive=false;
             ClearWorkspaceVirtualDrag();
             // Explorer may consume a successful copy after OLE returns.
@@ -611,7 +584,8 @@ public partial class MainWindow
         if(e.Data.GetData(VirtualFolderDragFormat) is string source&&source!=tag.Id&&!source.StartsWith("favorite:",StringComparison.Ordinal))
         {
             var copy=e.KeyStates.HasFlag(DragDropKeyStates.ControlKey);
-            _virtualFolderInternalDropAccepted=true;
+            if(WorkspaceWindows.FirstOrDefault(window=>window._virtualFolderShellDragActive) is { } dragOwner)
+                dragOwner._virtualFolderInternalDropAccepted=true;
             e.Effects=copy?DragDropEffects.Copy:DragDropEffects.Move;_=MoveVirtualFolderAsync(source,tag.Id,copy);return true;
         }
         if(tag.Id.Length==0||e.Data.GetDataPresent(VirtualFolderDragFormat,false))return true;
@@ -728,18 +702,27 @@ public partial class MainWindow
     private const string VirtualExportRecipeType="virtual-folder-export-v1";
     private sealed record VirtualExportRecipe(string Root,string Target,bool Convert,VirtualFolderRepository.Plan Plan);
 
-    private async Task ChooseVirtualExportAsync(string id)
-    {
-        var dialog=new Microsoft.Win32.OpenFolderDialog{Title=UiLanguage.T("Zielordner auswählen")};
-        if(dialog.ShowDialog(this)==true)await AdmitVirtualExportAsync(id,dialog.FolderName,true);
-    }
+    private static string ConvertedVirtualFolderRoot {get;}=Path.Combine(PcasaDataPaths.SharedDataRoot,"ConvertedFolders");
+    private static bool IsConvertedVirtualFolderRoot(string path)=>string.Equals(
+        FolderExclusionRules.Normalize(path),FolderExclusionRules.Normalize(ConvertedVirtualFolderRoot),StringComparison.OrdinalIgnoreCase);
+    private static bool IsConvertedVirtualFolder(string path)=>FolderExclusionRules.IsAtOrBelow(path,ConvertedVirtualFolderRoot)&&!IsConvertedVirtualFolderRoot(path);
 
     private async Task AdmitVirtualExportAsync(string id,string parent,bool convert)
     {
         try
         {
             var plan=await Task.Run(()=>new VirtualFolderRepository(_database).ReadPlan(id));
-            var target=Path.Combine(parent,plan.Folders.Single(f=>f.Id==id).Name);
+            var name=plan.Folders.Single(f=>f.Id==id).Name;
+            var target=Path.Combine(parent,name);
+            if(IsConvertedVirtualFolderRoot(parent))
+            {
+                // Same-name albums may come from different virtual branches.
+                // Keep both without asking; the existing durable publication
+                // still rejects any concurrent destination collision.
+                int suffix=2;
+                while(File.Exists(target)||Directory.Exists(target))
+                    target=Path.Combine(parent,name+" ("+suffix++ + ")");
+            }
             var recipe=new VirtualExportRecipe(id,target,convert,plan);
             var key="virtual:export:"+Guid.NewGuid().ToString("N");
             BeginVisibleManualOperationForDirectory(key,UiLanguage.T("Virtuellen Ordner kopieren"),plan.Entries.Length,target);
@@ -854,6 +837,15 @@ public partial class MainWindow
                     {
                         if(request.Convert&&_virtualFolderId is string id&&!repo.ReadFolders().Any(f=>f.Id==id))_virtualFolderId=null;
                         await RefreshFolderMutationProjectionAsync(copiedTarget:request.Target);
+                        if(request.Convert&&IsConvertedVirtualFolderRoot(Path.GetDirectoryName(request.Target)!))
+                        {
+                            var tree=SelectedGalleryNavigationTree;
+                            if(FindFolderTreeItemByPath(tree,request.Target) is { } row)
+                            {
+                                FolderTreeNavigation.ExpandAncestors(tree,row);
+                                row.IsSelected=true;row.BringIntoView();
+                            }
+                        }
                     }
                     catch(Exception ex){PCasaDiagnostics.Write("VirtualFolder.Projection",ex);}
                 }));

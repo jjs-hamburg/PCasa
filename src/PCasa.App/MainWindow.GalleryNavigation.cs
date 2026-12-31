@@ -402,7 +402,7 @@ public partial class MainWindow
 
         var selectedTreeItem = original.SelectedTreePath is string path
             ? _appearance.FlatFolderView
-                ? FlatFoldersTree.Items.OfType<TreeViewItem>().FirstOrDefault(item=>
+                ? FlatFolderRows().FirstOrDefault(item=>
                     item.Tag is FolderTreeTag tag&&string.Equals(tag.FullPath,path,StringComparison.OrdinalIgnoreCase))
                 : FindVisibleFolderTreeItemByPath(FoldersTree,path)
             : null;

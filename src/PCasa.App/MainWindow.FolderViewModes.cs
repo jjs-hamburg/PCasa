@@ -118,7 +118,7 @@ public partial class MainWindow
                 favoriteRow.IsSelected=true;
             else if (previousId is long id)
             {
-                var selection = FlatFoldersTree.Items.OfType<TreeViewItem>()
+                var selection = FlatFolderRows()
                     .FirstOrDefault(item =>
                         item.Tag is FolderTreeTag { PhotoFolderId: long folderId } &&
                         folderId == id);
@@ -218,7 +218,7 @@ public partial class MainWindow
             .ToHashSet(StringComparer.CurrentCultureIgnoreCase);
 
         var existing=FlatFoldersTree.Items.OfType<TreeViewItem>().ToArray();
-        var physicalRows=existing.Where(row=>row.Tag is FolderTreeTag {PhotoFolderId:not null})
+        var physicalRows=FlatFolderRows().Where(row=>row.Tag is FolderTreeTag {PhotoFolderId:not null})
             .ToDictionary(row=>((FolderTreeTag)row.Tag).PhotoFolderId!.Value);
         var virtualRows=existing.Where(row=>row.Tag is VirtualFavoriteTag)
             .ToDictionary(row=>((VirtualFavoriteTag)row.Tag).SourceId);
@@ -273,7 +273,29 @@ public partial class MainWindow
             }
         if(_appearance.VirtualFoldersEnabled)
             InsertFlatVirtualAlbums(desired);
-        if(existing.SequenceEqual(desired))return false;
+        // The flat view still lists individual photo folders, but the
+        // converted physical paths share a single top-level collection.
+        var convertedChildren=desired.Where(row=>row.Tag is FolderTreeTag tag&&IsConvertedVirtualFolder(tag.FullPath)).ToArray();
+        var convertedRoot=existing.FirstOrDefault(row=>row.Tag is FolderTreeTag tag&&IsConvertedVirtualFolderRoot(tag.FullPath));
+        bool convertedChanged=false;
+        if(convertedChildren.Length>0)
+        {
+            convertedRoot??=new TreeViewItem{Tag=CreateFolderTreeTag(ConvertedVirtualFolderRoot,null),
+                Header=UiLanguage.T("Konvertierte virtuelle Ordner"),IsExpanded=true,AllowDrop=true};
+            if(!convertedRoot.Items.OfType<TreeViewItem>().SequenceEqual(convertedChildren))
+            {
+                convertedChanged=true;
+                convertedRoot.Items.Clear();
+                foreach(var child in convertedChildren)
+                {
+                    if(FlatFoldersTree.Items.Contains(child))FlatFoldersTree.Items.Remove(child);
+                    convertedRoot.Items.Add(child);
+                }
+            }
+            foreach(var child in convertedChildren)desired.Remove(child);
+            desired.Insert(0,convertedRoot);
+        }
+        if(existing.SequenceEqual(desired))return convertedChanged;
         var keep=desired.ToHashSet();
         var present=existing.ToHashSet();
         for(int i=FlatFoldersTree.Items.Count-1;i>=0;i--)
@@ -287,6 +309,16 @@ public partial class MainWindow
         return true;
     }
 
+    private IEnumerable<TreeViewItem> FlatFolderRows()
+    {
+        foreach(var row in FlatFoldersTree.Items.OfType<TreeViewItem>())
+        {
+            yield return row;
+            if(row.Tag is FolderTreeTag tag&&IsConvertedVirtualFolderRoot(tag.FullPath))
+                foreach(var child in row.Items.OfType<TreeViewItem>())yield return child;
+        }
+    }
+
     private void RefreshFlatFolderCounts()
     {
         var catalog = _photoFolders.ToDictionary(folder => folder.Id);
@@ -295,7 +327,7 @@ public partial class MainWindow
             if (latest is null) catalog.Remove(id);
             else catalog[id] = latest;
         }
-        foreach (var item in FlatFoldersTree.Items.OfType<TreeViewItem>())
+        foreach (var item in FlatFolderRows())
         {
             if (item.Tag is not FolderTreeTag { PhotoFolderId: long id } tag ||
                 !catalog.TryGetValue(id, out var folder)) continue;

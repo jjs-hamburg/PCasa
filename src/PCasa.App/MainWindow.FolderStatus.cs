@@ -21,7 +21,7 @@ public partial class MainWindow
             if(latest?.IsRawFolder==true) ids.Add(id); else ids.Remove(id);
         if(!force && _rawFolderIds.SetEquals(ids)) return;
         _rawFolderIds=ids;
-        foreach(var row in _folderTreeItems.Values.Concat(FlatFoldersTree.Items.OfType<TreeViewItem>()))
+        foreach(var row in _folderTreeItems.Values.Concat(FlatFolderRows()))
             if(row.Tag is FolderTreeTag tag) tag.ShowRawBadge=_rawOutputOptions.ShowRawFolders&&IsRawFolder(tag);
     }
 
