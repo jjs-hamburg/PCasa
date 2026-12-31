@@ -16,6 +16,9 @@ internal sealed class LiveCatalog
     public IReadOnlyList<PhotoFolderSummary> Folders { get; }
     public IReadOnlyList<BrowseThumbnailIndexEntry> Images { get; }
     public HashSet<long> Favorites { get; }
+    public HashSet<long> AnalyzedImages { get; }
+    public IReadOnlyDictionary<long,BrowseThumbnailIndexEntry> FolderRepresentatives { get; }
+    internal readonly SemaphoreSlim FolderPreviewGate = new(4,4);
     public int Tier { get; }
     public LiveCatalog(string databasePath,CancellationToken token)
     {
@@ -29,8 +32,19 @@ internal sealed class LiveCatalog
         token.ThrowIfCancellationRequested();
         Folders=new ImageCatalogRepository(Database).GetPhotoFolders();
         Favorites=new FavoriteRepository(Database).ReadIds();
+        AnalyzedImages=new FacePersonFilter(Database).AnalyzedImages(token);
         var positions=Folders.Select((f,i)=>(f.Id,i)).ToDictionary(x=>x.Id,x=>x.i);
         Images=GalleryFolderOrdering.Order(_cache.GetGalleryProjection(Tier,token),positions);
+        // Same first-filename rule as the Windows folder-thumbnail service,
+        // using the already-loaded projection and the existing packed reader.
+        var representatives=new Dictionary<long,BrowseThumbnailIndexEntry>();
+        foreach(var entry in Images)
+        {
+            token.ThrowIfCancellationRequested();
+            if(!representatives.TryGetValue(entry.PhotoFolderId,out var previous)||StringComparer.OrdinalIgnoreCase.Compare(entry.FileName,previous.FileName)<0)
+                representatives[entry.PhotoFolderId]=entry;
+        }
+        FolderRepresentatives=representatives;
         token.ThrowIfCancellationRequested();
     }
     public static string[] DefaultDatabases() => new[]{Environment.SpecialFolder.LocalApplicationData,Environment.SpecialFolder.CommonApplicationData}

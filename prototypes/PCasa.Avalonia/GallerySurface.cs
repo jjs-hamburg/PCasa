@@ -24,7 +24,24 @@ internal sealed class GallerySurface : Control, IDisposable
     private readonly Dictionary<long,Rect> _hit=[];
     private LiveCatalog? _catalog;
     private double _width=1000,_top,_viewport=700,_size=190,_gap=10;
-    private int _columns=1;
+    private int _columns=1,_fontSize=10;
+    private bool _showFileNames=true,_boldFileNames,_showIcons=true;
+    private string _shadow="Dezent";
+    private double LabelHeight=>_showFileNames?_fontSize+8:0;
+    private static readonly double[] ShadowFactors=[1.8,1.4,1];
+    private static readonly Geometry FavoriteStar=Geometry.Parse("M6,0 L7.7,4 L12,4.6 L8.8,7.6 L9.5,12 L6,9.8 L2.5,12 L3.2,7.6 L0,4.6 L4.3,4 Z");
+    private static readonly Geometry GpsPin=Geometry.Parse("M4.5,0 C2,0 0,2 0,4.5 C0,7 4.5,12 4.5,12 C4.5,12 9,7 9,4.5 C9,2 7,0 4.5,0 Z");
+    private static readonly Geometry TagShape=Geometry.Parse("M0,0 L6,0 L10,4 L5,9 L0,4 Z");
+    private static readonly Geometry RestoreShape=Geometry.Parse("M4.7,0.8 C7,0.3 9.6,2.1 9.9,4.5 M8.2,3.5 L10,5 L11,3.1 M10.2,6.1 C9.7,8.6 7.5,10.2 5.2,9.7 M6.9,8.7 L4.7,9.7 L6.2,11.2 M3.9,9 C1.4,7.5 1.1,4.5 2.8,2.5 M2.8,4.7 L2.8,2.1 L0.6,2.7");
+    private static readonly Geometry PersonShape=Geometry.Parse("M5,0 A2.1,2.1 0 1 1 5,4.2 A2.1,2.1 0 1 1 5,0 Z M0,11 V9 C0,5 10,5 10,9 V11 Z");
+    private static readonly IBrush GpsBrush=new SolidColorBrush(Color.Parse("#E1444C"));
+    private static readonly IBrush RawBrush=new SolidColorBrush(Color.FromArgb(215,33,37,42));
+    private static readonly IBrush CompletedBrush=new SolidColorBrush(Color.Parse("#258B39"));
+    private static readonly Pen RestorePen=new(new SolidColorBrush(Color.Parse("#34AA4C")),1.55);
+    private static readonly Pen GpsOutline=new(Brushes.White,.5),TagOutline=new(Brushes.DimGray,.8),StarOutline=new(Brushes.DarkGoldenrod,.55);
+    private static readonly Dictionary<byte,IBrush> ShadowBrushes=new();
+    public void SetAppearance(PrototypeAppearance a)
+    { _fontSize=a.CaptionSize;_showFileNames=a.FileNames;_boldFileNames=a.Bold;_showIcons=a.StatusIcons;_shadow=a.Shadow;_size=a.Size;_gap=a.Spacing;Rebuild(); }
     private CancellationTokenSource? _request;
     private bool _disposed;
     private long? _selected;
@@ -70,7 +87,7 @@ internal sealed class GallerySurface : Control, IDisposable
             {
                 int count=Math.Min(_columns,end-i);double h=1;
                 for(int j=0;j<count;j++){var e=_index[i+j];double ratio=e.PixelWidth>0&&e.PixelHeight>0?(double)e.PixelHeight/e.PixelWidth:.72;h=Math.Max(h,Math.Min(maxHeight,_size*ratio));}
-                _rows.Add(new Row(i,count,folder,y,h));y+=h+18+Math.Max(0,_gap-2);i+=count;
+                _rows.Add(new Row(i,count,folder,y,h));y+=h+LabelHeight+Math.Max(0,_gap-2);i+=count;
             }
             y+=8;
         }
@@ -79,7 +96,7 @@ internal sealed class GallerySurface : Control, IDisposable
     private IEnumerable<Row> VisibleRows(double prefetch=0)
     {
         double start=Math.Max(0,_top-prefetch),end=_top+_viewport+prefetch;
-        int lo=0,hi=_rows.Count;while(lo<hi){int m=(lo+hi)/2;if(_rows[m].Top+_rows[m].Height+18+_gap<start)lo=m+1;else hi=m;}
+        int lo=0,hi=_rows.Count;while(lo<hi){int m=(lo+hi)/2;if(_rows[m].Top+_rows[m].Height+LabelHeight+_gap<start)lo=m+1;else hi=m;}
         for(int i=lo;i<_rows.Count&&_rows[i].Top<=end;i++)yield return _rows[i];
     }
     private BrowseThumbnailIndexEntry[] Wanted()=>VisibleRows(Math.Min(_viewport,500)).Where(r=>r.Count>0)
@@ -147,21 +164,57 @@ internal sealed class GallerySurface : Control, IDisposable
                 var pixelW=Math.Max(1,entry.PixelWidth);var pixelH=Math.Max(1,entry.PixelHeight);
                 var scale=Math.Min(_size/pixelW,row.Height/pixelH);double w=Math.Max(1,pixelW*scale),h=Math.Max(1,pixelH*scale);
                 var rect=new Rect(x+(_size-w)/2,row.Top+(row.Height-h)/2,w,h);
-                _hit[entry.ImageId]=new Rect(x,row.Top,_size,row.Height+18);
-                dc.DrawRectangle(new SolidColorBrush(Color.FromArgb(95,0,0,0)),null,new Rect(rect.X+2,rect.Y+2,rect.Width,rect.Height));
+                _hit[entry.ImageId]=new Rect(x,row.Top,_size,row.Height+LabelHeight);
                 if(_bitmaps.TryGetValue(entry.ImageId,out var bitmap)&&bitmap is not null)
+                {
+                    if(!entry.FileName.EndsWith(".png",StringComparison.OrdinalIgnoreCase))DrawShadow(dc,rect);
                     dc.DrawImage(bitmap,new Rect(bitmap.Size),rect);
+                    if(_showIcons)DrawStatus(dc,rect,entry);
+                }
                 else dc.DrawRectangle(Ui.B("Panel"),null,rect);
                 if(entry.ImageId==_selected)dc.DrawRectangle(null,new Pen(Ui.B("Accent"),2),rect.Deflate(1));
-                var caption=Text(entry.FileName,10,Ui.B("Text"));caption.MaxTextWidth=_size;caption.Trimming=TextTrimming.CharacterEllipsis;
-                dc.DrawText(caption,new Point(x+Math.Max(0,(_size-caption.Width)/2),rect.Bottom+4));
-                var status=new List<(string,IBrush)>();
-                if(_catalog?.Favorites.Contains(entry.ImageId)==true)status.Add(("★",Brushes.Gold));
-                if(entry.HasGps)status.Add(("●",Brushes.IndianRed));if(entry.HasTags)status.Add(("◆",Ui.B("Accent")));
-                if(entry.IsRaw)status.Add(("RAW",Brushes.White));if(entry.IsPanoramaResult)status.Add(("P",Brushes.White));
-                double iconX=rect.X+2;foreach(var (glyph,color) in status){var t=Text(glyph,10,color,true);dc.DrawRectangle(Brushes.Black,null,new Rect(iconX,rect.Bottom-14,t.Width+2,13));dc.DrawText(t,new Point(iconX+1,rect.Bottom-14));iconX+=t.Width+4;}
+                if(_catalog?.Favorites.Contains(entry.ImageId)==true&&rect.Width>=16&&rect.Height>=16)
+                    using(dc.PushTransform(Matrix.CreateTranslation(rect.Left+2,rect.Bottom-14)))dc.DrawGeometry(Brushes.Gold,StarOutline,FavoriteStar);
+                if(_showFileNames){var caption=Text(entry.FileName,_fontSize,Ui.B("Text"),_boldFileNames);caption.MaxTextWidth=_size;caption.Trimming=TextTrimming.CharacterEllipsis;
+                dc.DrawText(caption,new Point(x+Math.Max(0,(_size-caption.Width)/2),rect.Bottom+4));}
             }
         }
+    }
+    private void DrawShadow(DrawingContext dc,Rect rect)
+    {
+        if(_shadow=="Aus")return;
+        var (depth,outer,core)=_shadow switch{"Normal"=>(5d,(byte)41,(byte)112),"Stark"=>(8d,(byte)62,(byte)150),_=>(3d,(byte)24,(byte)76)};
+        foreach(var factor in ShadowFactors)
+        {
+            var alpha=factor>1.4?(byte)(outer/2):factor>1?outer:core;
+            if(!ShadowBrushes.TryGetValue(alpha,out var brush))ShadowBrushes[alpha]=brush=new SolidColorBrush(Color.FromArgb(alpha,0,0,0));
+            dc.DrawRectangle(brush,null,new Rect(rect.X+depth*factor,rect.Y+depth*factor,rect.Width,rect.Height));
+        }
+    }
+    private void DrawStatus(DrawingContext dc,Rect rect,BrowseThumbnailIndexEntry e)
+    {
+        if(rect.Width<16||rect.Height<16)return;
+        double x=rect.Right-11,y=rect.Bottom-14;
+        if(e.HasRestore){using(dc.PushTransform(Matrix.CreateTranslation(x-1,y+1)))dc.DrawGeometry(null,RestorePen,RestoreShape);x-=15;}
+        if(e.HasGps){using(dc.PushTransform(Matrix.CreateTranslation(x,y))){dc.DrawGeometry(GpsBrush,GpsOutline,GpsPin);dc.DrawEllipse(Brushes.White,null,new Point(4.5,4.3),1.6,1.6);}x-=15;}
+        if(_catalog?.AnalyzedImages.Contains(e.ImageId)==true){using(dc.PushTransform(Matrix.CreateTranslation(x,y)))dc.DrawGeometry(Brushes.White,null,PersonShape);x-=15;}
+        if(e.HasTags){using(dc.PushTransform(Matrix.CreateTranslation(x,y+2))){dc.DrawGeometry(Brushes.White,TagOutline,TagShape);dc.DrawEllipse(Brushes.DimGray,null,new Point(2.5,2.2),.8,.8);}x-=19;}
+        void Badge(string label,bool completed){var t=Text(label,8,Brushes.White,true);var w=t.Width+4;dc.DrawRectangle(completed?CompletedBrush:RawBrush,null,new Rect(x-w+9,y+1,w,11),2,2);dc.DrawText(t,new Point(x-w+11,y+1));x-=w+3;}
+        bool psd=e.FileName.EndsWith(".psd",StringComparison.OrdinalIgnoreCase);
+        if(e.IsRaw||psd)Badge(psd?"PSD":"RAW",e.IsRaw&&e.IsRawDeveloped);
+        if(e.IsPanoramaResult)Badge("PAN",false);if(e.IsPanoramaSource)Badge("PAN",true);
+        if(PCasa.App.Services.VideoFormats.IsVideo(e.FileName))
+        {
+            var b=new Rect(rect.X+7,rect.Y+7,25,23);dc.DrawRectangle(RawBrush,null,b,4,4);
+            using(dc.PushTransform(Matrix.CreateTranslation(b.X,b.Y)))dc.DrawGeometry(Brushes.White,null,Geometry.Parse("M9,5 L9,18 L19,11.5 Z"));
+        }
+    }
+    internal double AdjacentRow(double offset,int direction)
+    {
+        if(_rows.Count==0)return 0;
+        int lo=0,hi=_rows.Count;while(lo<hi){int m=(lo+hi)/2;if(_rows[m].Top<=offset+.1)lo=m+1;else hi=m;}
+        int next=direction>0?lo:Math.Max(0,lo-2);
+        return next>=_rows.Count?Height:_rows[next].Top;
     }
     private void OnPointer(object? sender,PointerPressedEventArgs e)
     {
