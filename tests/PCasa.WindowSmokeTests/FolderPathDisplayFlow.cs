@@ -187,6 +187,14 @@ internal static class FolderPathDisplayFlow
             Verify("Free","Child",2,missing:true);
             Verify("Top","After",0,visible:false);
             Verify("Top","After",0); // Re-enable without losing hierarchy.
+            var convertedPath=(string)type.GetProperty("ConvertedVirtualFolderRoot",BindingFlags.Static|BindingFlags.NonPublic)!.GetValue(null)!;
+            var withConverted=new TreeView();
+            var converted=Physical(convertedPath);
+            converted.Items.Add(Physical(Path.Combine(convertedPath,"Album")));
+            withConverted.Items.Add(converted);withConverted.Items.Add(Physical(firstPath));
+            place.Invoke(main,new object[]{withConverted,Array.Empty<VirtualFolderRepository.Folder>()});
+            if(!ReferenceEquals(Rows(withConverted).First(),converted)||!Rows(withConverted).Any(IsVirtual))
+                throw new Exception("Converted physical root must stay first and the empty virtual root must remain visible.");
             var positionsProperty=appearance.GetType().GetProperty("VirtualAlbumPlacements")!;
             var originalPositions=positionsProperty.GetValue(appearance);
             try

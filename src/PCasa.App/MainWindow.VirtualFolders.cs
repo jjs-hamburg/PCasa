@@ -840,7 +840,16 @@ public partial class MainWindow
                         if(request.Convert&&IsConvertedVirtualFolderRoot(Path.GetDirectoryName(request.Target)!))
                         {
                             var tree=SelectedGalleryNavigationTree;
-                            if(FindFolderTreeItemByPath(tree,request.Target) is { } row)
+                            var row=FindFolderTreeItemByPath(tree,request.Target);
+                            // The flat view only lists folders with photos. An empty
+                            // converted parent must still be selectable in the real tree.
+                            if(row is null&&ReferenceEquals(tree,FlatFoldersTree)&&
+                               FindFolderTreeItemByPath(FoldersTree,request.Target) is { } physicalRow)
+                            {
+                                FolderTreeViewRadio.IsChecked=true;
+                                tree=FoldersTree;row=physicalRow;
+                            }
+                            if(row is not null)
                             {
                                 FolderTreeNavigation.ExpandAncestors(tree,row);
                                 row.IsSelected=true;row.BringIntoView();
