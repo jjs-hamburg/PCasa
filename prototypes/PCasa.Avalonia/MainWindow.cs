@@ -214,7 +214,7 @@ internal sealed class MainWindow : Window
     private void LoadDemo()
     {
         _catalog=null;_folders.Clear();_demo.Clear();_demoBytes.Clear();_selected=null;
-        var files=Directory.EnumerateFiles(Path.Combine(AppContext.BaseDirectory,"Demo"),"*.jpg").OrderBy(p=>p).ToArray();
+        var files=Directory.EnumerateFiles(Path.Combine(Program.ContentRoot,"Demo"),"*.jpg").OrderBy(p=>p).ToArray();
         long id=1;foreach(var path in files)
         {
             var bytes=File.ReadAllBytes(path);using var stream=new MemoryStream(bytes,false);using var bmp=new Bitmap(stream);

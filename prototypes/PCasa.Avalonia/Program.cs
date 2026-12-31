@@ -6,6 +6,21 @@ namespace PCasa.AvaloniaPrototype;
 
 internal static class Program
 {
+    // One content root for the flat development/Windows package and the
+    // standard macOS app bundle, without duplicating resource files.
+    internal static string ContentRoot
+    {
+        get
+        {
+            var binaryDirectory=Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory);
+            if(OperatingSystem.IsMacOS()&&Path.GetFileName(binaryDirectory)=="MacOS"&&
+                Directory.GetParent(binaryDirectory) is { } contents&&
+                File.Exists(Path.Combine(contents.FullName,"Info.plist")))
+                return Path.Combine(contents.FullName,"Resources");
+            return binaryDirectory;
+        }
+    }
+
     [STAThread]
     public static int Main(string[] args)
     {

@@ -70,14 +70,28 @@ jobs:
           set -euo pipefail
           test "$(uname -m)" = "${{ matrix.arch }}"
           bundle="$RUNNER_TEMP/PCasa Avalonia.app"
-          mkdir -p "$bundle/Contents/MacOS"
+          mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
           cp -R "$RUNNER_TEMP/pcasa-test/." "$bundle/Contents/MacOS/"
+          # Non-code files belong in Resources, not in the code-signing
+          # location. In particular Licenses/Packages contains names with
+          # dots which codesign would otherwise try to treat as bundles.
+          for resource in Assets Demo Licenses README.md; do
+            mv "$bundle/Contents/MacOS/$resource" "$bundle/Contents/Resources/"
+          done
+          test -s "$bundle/Contents/Resources/Licenses/prototype-nuget-notices.json"
           cp prototypes/PCasa.Avalonia/macOS/Info.plist "$bundle/Contents/Info.plist"
           plutil -lint "$bundle/Contents/Info.plist"
           executable="$bundle/Contents/MacOS/PCasa.Avalonia"
           chmod +x "$executable"
           test "$(lipo -archs "$executable")" = "${{ matrix.arch }}"
-          codesign --force --deep --sign - "$bundle"
+          # Sign native code first and the outer bundle last. Managed
+          # assemblies and other non-Mach-O files are sealed as resources.
+          while IFS= read -r -d '' item; do
+            if [[ "$item" != "$executable" ]] && file -b "$item" | grep -q 'Mach-O'; then
+              codesign --force --sign - "$item"
+            fi
+          done < <(find "$bundle/Contents/MacOS" -type f -print0)
+          codesign --force --sign - "$bundle"
           codesign --verify --deep --strict "$bundle"
           # Run the published executable with the bundled runtime on the
           # actual target architecture, including the offline catalog test.

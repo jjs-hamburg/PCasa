@@ -34,7 +34,7 @@ internal sealed class CatalogFixture : IDisposable
             var root=new FolderRepository(db).GetAll().Single();
             var cache=Path.Combine(catalogRoot,"browse-cache");
             Directory.CreateDirectory(cache);
-            var photos=Directory.EnumerateFiles(Path.Combine(AppContext.BaseDirectory,"Demo"),"*.jpg").Take(6).ToArray();
+            var photos=Directory.EnumerateFiles(Path.Combine(Program.ContentRoot,"Demo"),"*.jpg").Take(6).ToArray();
             if(photos.Length!=6)throw new InvalidDataException("Demo assets missing.");
             var packName="fixture.pack";
             using(var output=File.Create(Path.Combine(cache,packName)))
