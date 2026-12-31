@@ -370,7 +370,7 @@ internal sealed class MainWindow : Window
         foreach(var name in new[]{"SlideshowStartButton","GallerySortDirectionButton","FolderExpandAllButton","GalleryNavigateFolderStartButton","GalleryNavigateGalleryEndButton","InfoSidebarButton"})
         {
             var button=_ui.Get<Button>(name);
-            if(button.Content is not Viewbox {Child:Canvas canvas} view||view.Bounds.Width<=0||view.Bounds.Height<=0||!canvas.Children.OfType<Avalonia.Controls.Shapes.Path>().Any(p=>p.Data is not null&&p.Bounds.Width>0&&p.Bounds.Height>0))
+            if(button.Content is not Viewbox {Child:Canvas canvas} view||view.Bounds.Width<=0||view.Bounds.Height<=0||!canvas.Children.OfType<Avalonia.Controls.Shapes.Shape>().Any(p=>p.Bounds.Width>0&&p.Bounds.Height>0&&(p is not Avalonia.Controls.Shapes.Path path||path.Data is not null)))
                 throw new InvalidDataException("Source vector icon not arranged: "+name);
         }
         foreach(var slider in new[]{_size,_spacing})
