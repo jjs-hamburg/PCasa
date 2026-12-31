@@ -41,6 +41,16 @@ Build, auf Linux headless gerenderte Vergleichsbilder der Avalonia-Oberfläche.
 Native Darstellung und Bedienung anschließend auf einem echten Windows- und
 Mac-Rechner prüfen. Headless-Screenshots ersetzen dies nicht.
 
+## Verbindliche Verhaltensinventur
+
+[Funktions- und Verhaltensinventur Alpha.279](avalonia-function-behavior-inventory.md)
+mit [Quellindex](avalonia-wpf-source-inventory.md) ergänzt die Abnahmeregeln.
+Vor produktiver UI-Portierung die WPF-Verträge im dann aktuellen Stand
+abgleichen; keine optische Portierung ohne Verhalten, insbesondere
+Galerieruhe, Live-Edge-Publikation, Ankererhalt und Cachepriorisierung.
+Der Intel-Mac-Prototyp ist im LAN mit bestehendem Katalog praktisch bestätigt;
+der reine Lesetest erfordert keine Schreib- oder Scanner-Zweitimplementierung.
+
 ## Reihenfolge der Konsolidierung
 
 | Stufe | Inhalt | Zeitpunkt |
