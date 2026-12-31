@@ -8,6 +8,7 @@ public sealed class LocalDatabase
 {
     public string DatabasePath { get; }
     private readonly bool _readOnly;
+    internal bool IsReadOnly => _readOnly;
 
     // One admission gate per catalog, also shared by reopened repository
     // instances. This is a transaction gate, NOT an additional job queue.
@@ -138,7 +139,8 @@ public sealed class LocalDatabase
         connection.Open();
 
         using var pragma = connection.CreateCommand();
-        pragma.CommandText = "PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;";
+        pragma.CommandText = "PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;"
+            + (_readOnly ? " PRAGMA query_only = ON;" : "");
         pragma.ExecuteNonQuery();
 
         return connection;

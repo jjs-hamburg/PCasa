@@ -159,7 +159,7 @@ public sealed class BrowseCacheRepository
                 using var reader = command.ExecuteReader();
                 var result = ReadCompactProjectionRows(reader,tier,
                     Interlocked.Increment(ref _locationSnapshot),CheckCurrent,derivationFlags);
-                if(folderIds is null) PCasaDiagnostics.WriteMessage("Gallery.ProjectionRead",
+                if(folderIds is null && !_database.IsReadOnly) PCasaDiagnostics.WriteMessage("Gallery.ProjectionRead",
                     $"Mode=compact; Tier={tier}; Rows={result.Count}; Derivations={derivationFlags.Count}; ReadMs={readClock.ElapsedMilliseconds}");
                 return result;
             }
@@ -170,7 +170,7 @@ public sealed class BrowseCacheRepository
             return folderIds.Distinct().SelectMany(id=>ReadIndex(tier,imageId:null,
                 includeMissing:true,photoFolderId:id,orderByPath:false,
                 cancellationToken:cancellationToken,isCurrent:isCurrent,deferLocations:true)).ToArray();
-        PCasaDiagnostics.WriteMessage("Gallery.ProjectionRead", $"Mode=source-fallback; Tier={tier}");
+        if (!_database.IsReadOnly) PCasaDiagnostics.WriteMessage("Gallery.ProjectionRead", $"Mode=source-fallback; Tier={tier}");
         return ReadIndex(tier, imageId: null, includeMissing: true, orderByPath: false,
             cancellationToken: cancellationToken, isCurrent: isCurrent, deferLocations: true);
     }
