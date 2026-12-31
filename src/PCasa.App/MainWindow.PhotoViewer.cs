@@ -1557,6 +1557,20 @@ public partial class MainWindow
             return;
         }
 
+        // A click in free image space dismisses the temporary person-tag
+        // overlay first. Panning and manual face-review frames are unchanged.
+        if(_viewerPersonFocus is not null)
+        {
+            var overlay=ActiveViewerCanvas.Children.OfType<Canvas>().FirstOrDefault(c=>Equals(c.Tag,ViewerFaceOverlayTag));
+            if(overlay is null||!_viewerPersonBounds.Any(face=>new Rect(face.X*overlay.Width,face.Y*overlay.Height,
+                face.Width*overlay.Width,face.Height*overlay.Height).Contains(e.GetPosition(overlay))))
+            {
+                ClearViewerPersonFocus();
+                ApplyViewerImageLayout();
+                return;
+            }
+        }
+
         // A Fit-mode double-click must do NOTHING, not leave the viewer:
         // defer the first click's gallery return until we know it was not
         // followed by the second click. The double-click handler cancels it.
