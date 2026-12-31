@@ -27,6 +27,7 @@ internal sealed class GallerySurface : Control, IDisposable
     private const int MaximumDecodedEntries=4096, BatchSize=12;
     private long _decodedBytes;
     private int _scrollDirection=1;
+    private long _viewportRevision;
     private bool _loadQueued,_loadRunning;
     private readonly Func<LiveCatalog,IReadOnlyList<BrowseThumbnailIndexEntry>,CancellationToken,Dictionary<long,byte[]?>> _readPreviews;
 
@@ -76,6 +77,7 @@ internal sealed class GallerySurface : Control, IDisposable
         if(_disposed||width<=0||height<=0)return;
         var next=Math.Max(0,offset);
         if(Math.Abs(next-_top)>.5)_scrollDirection=next>_top?1:-1;
+        if(next!=_top||height!=_viewport||Math.Abs(_width-width)>1)_viewportRevision++;
         _top=next;_viewport=height;
         if(Math.Abs(_width-width)>1){_width=width;Rebuild();}else{InvalidateVisual();QueueVisible();}
     }
@@ -92,6 +94,7 @@ internal sealed class GallerySurface : Control, IDisposable
     public void Select(long id){_selected=id;InvalidateVisual();}
     private void Rebuild()
     {
+        _viewportRevision++;
         _rows.Clear();_folderTops.Clear();_hit.Clear();
         var available=Math.Max(1,_width-20);_columns=Math.Max(1,(int)((available+_gap)/(_size+_gap)));
         var maxHeight=Math.Max(72,_size*.72);double y=0;
@@ -169,17 +172,17 @@ internal sealed class GallerySurface : Control, IDisposable
             // viewport, NEVER cancels a useful decoding/read operation.
             // Recompute the priorities against the latest viewport after
             // every batch instead of queuing stale viewport snapshots.
+            var attempted=new HashSet<long>();long revision=-1;
             while(!_disposed&&ReferenceEquals(_request,ticket)&&ReferenceEquals(_catalog,catalog))
             {
+                if(revision!=_viewportRevision){revision=_viewportRevision;attempted.Clear();}
                 var wanted=Wanted();
-                var missing=wanted.Where(e=>!_bitmaps.ContainsKey(e.ImageId)).Take(BatchSize).ToArray();
+                var missing=wanted.Where(e=>!_bitmaps.ContainsKey(e.ImageId)&&!attempted.Contains(e.ImageId)).Take(BatchSize).ToArray();
                 if(missing.Length==0)break;
+                foreach(var entry in missing)attempted.Add(entry.ImageId);
                 var bytes=await Task.Run(()=>_readPreviews(catalog,missing,token),token);
                 if(_disposed||!ReferenceEquals(_request,ticket)||token.IsCancellationRequested)return;
                 ApplyBytes(bytes);InvalidateVisual();
-                // If the cache is full of pinned visible images, do not spin
-                // reading the same evicted speculative rows indefinitely.
-                if(missing.All(e=>!_bitmaps.ContainsKey(e.ImageId)))break;
             }
         }
         catch(OperationCanceledException){}
