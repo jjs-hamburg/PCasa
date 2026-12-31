@@ -15,6 +15,21 @@ public static class CatalogChanges
     // Delivered only after the owning SQLite transaction commits.
     public static event Action<long>? PhotoFolderChanged;
 
+    // Portable XMP may change a RAW badge in a different directory from the
+    // file being scanned. Deliver only confirmed endpoints after commit.
+    public static event Action<IReadOnlyCollection<long>>? DerivationsChanged;
+
+    internal static void PublishDerivationsChanged(IReadOnlyCollection<long> ids)
+    {
+        if(ids.Count==0||DerivationsChanged is not { } listeners)return;
+        foreach(Action<IReadOnlyCollection<long>> listener in listeners.GetInvocationList())
+        {
+            try{listener(ids);}
+            catch(Exception ex){System.Diagnostics.Debug.WriteLine(ex);}
+        }
+    }
+
+
     // Resolve the affected folders inside the metadata transaction. The
     // observer is called only after commit; no read of originals or NAS.
     internal static long[] AffectedPhotoFolders(SqliteConnection db,SqliteTransaction tx,

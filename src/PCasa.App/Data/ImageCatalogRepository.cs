@@ -437,6 +437,7 @@ public sealed class CatalogScanSession : IDisposable
     private SqliteTransaction? _transaction;
     private IDisposable? _writeAdmission;
     private int _pendingWrites;
+    private readonly HashSet<long> _pendingDerivations=[];
     private bool _disposed;
     private readonly string? _sourcePath;
     private readonly long? _folderId;
@@ -967,7 +968,7 @@ public sealed class CatalogScanSession : IDisposable
     {
         ThrowIfDisposed();
         EnsureTransaction();
-        MetadataCatalogRevision.PublishImportedExif(_connection,_transaction,canonicalPath,ticks,size,exif);
+        _pendingDerivations.UnionWith(MetadataCatalogRevision.PublishImportedExif(_connection,_transaction,canonicalPath,ticks,size,exif));
         RegisterWrite();
     }
 
@@ -1113,6 +1114,7 @@ public sealed class CatalogScanSession : IDisposable
     private void CommitBatch()
     {
         if (_transaction is null) return;
+        long[] changed=[];
         try
         {
             _cancellationToken.ThrowIfCancellationRequested();
@@ -1136,6 +1138,7 @@ public sealed class CatalogScanSession : IDisposable
             }
             _cancellationToken.ThrowIfCancellationRequested();
             _transaction.Commit();
+            changed=_pendingDerivations.ToArray();
         }
         catch
         {
@@ -1147,6 +1150,7 @@ public sealed class CatalogScanSession : IDisposable
             try { _transaction.Dispose(); }
             finally { ClearTransactionState(); }
         }
+        CatalogChanges.PublishDerivationsChanged(changed);
     }
 
     private void ClearTransactionState()
@@ -1159,6 +1163,7 @@ public sealed class CatalogScanSession : IDisposable
         _updateCreatedUtc.Transaction = null;
         _upsert.Transaction = null;
         _pendingWrites = 0;
+        _pendingDerivations.Clear();
         _writeAdmission?.Dispose();
         _writeAdmission=null;
     }

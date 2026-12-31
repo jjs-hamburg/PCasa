@@ -187,11 +187,11 @@ public sealed class MediaDerivationRepository(LocalDatabase database)
 
     // Called only for a successfully published, current EXIF revision.
     // Portable identities share the existing assets/edges, not a second catalog.
-    internal static void ObservePortable(SqliteConnection db,SqliteTransaction? tx,long imageId,string json)
+    internal static long[] ObservePortable(SqliteConnection db,SqliteTransaction? tx,long imageId,string json)
     {
         var values=PortableMediaRelations.Values(json);
         var identity=PortableMediaRelations.Identity(values);
-        if(identity is null)return;
+        if(identity is null)return [];
         using var cmd=db.CreateCommand();cmd.Transaction=tx;
         object? Scalar(string sql,params (string Name,object? Value)[] args)
         {
@@ -252,8 +252,26 @@ public sealed class MediaDerivationRepository(LocalDatabase database)
                 """,("$image",id),("$key","pcasa:"+key),("$asset",asset));
             return asset;
         }
+        // Preserve old and new endpoints: the developed JPG may refer to a
+        // RAW original in another directory.
+        long[] SourceImages(long? outputId)
+        {
+            if(outputId is null)return [];
+            cmd.Parameters.Clear();
+            cmd.CommandText="""
+                SELECT DISTINCT a.image_id FROM media_derivations r
+                JOIN derivation_assets a ON a.id=r.source_asset_id
+                WHERE r.output_asset_id=$output AND a.image_id IS NOT NULL;
+                """;
+            cmd.Parameters.AddWithValue("$output",outputId.Value);
+            using var rows=cmd.ExecuteReader();
+            var ids=new List<long>();
+            while(rows.Read())ids.Add(rows.GetInt64(0));
+            return ids.ToArray();
+        }
+        var previous=SourceImages(Bound(imageId));
         var output=Attach(imageId,identity);
-        if(output is null)return;
+        if(output is null)return [];
         // The output's verified XMP is authoritative for its inbound edges.
         Execute("DELETE FROM media_derivations WHERE output_asset_id=$id;",("$id",output));
         var sources=PortableMediaRelations.Sources(values).Distinct().ToArray();
@@ -283,6 +301,7 @@ public sealed class MediaDerivationRepository(LocalDatabase database)
         }
         Execute("UPDATE derivation_assets SET panorama_result=$pan WHERE id=$id;",
             ("$id",output),("$pan",values.Contains(PortableMediaRelations.Panorama,StringComparer.Ordinal)||sources.Any(x=>x.Panorama)?1:0));
+        return previous.Concat(SourceImages(output)).Append(imageId).Distinct().ToArray();
     }
 
     public sealed record FolderLinkPlan(int Unmatched,int Ambiguous,IReadOnlyList<(long Source,long Output)> Pairs);

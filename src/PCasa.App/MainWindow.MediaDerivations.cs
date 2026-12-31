@@ -143,7 +143,7 @@ public partial class MainWindow
                 if(outcome==PortableLinkOutcome.Conflict)
                     PCasaDiagnostics.WriteMessage("Derivation.PairConflict",$"Source={pair.Source}; Output={pair.Output}");
                 else
-                    PublishDevelopmentPair(pair);
+                    CatalogChanges.PublishDerivationsChanged([pair.Source,pair.Output]);
                 _scheduler.ReportProgress(key,UiLanguage.T(DevelopmentLinkCaption),index+1,recipe.Pairs.Length,recipe.OutputDirectory);
                 return Task.CompletedTask;
             });
@@ -176,13 +176,12 @@ public partial class MainWindow
     private readonly HashSet<long> _developmentProjectionPending=[];
     private TaskCompletionSource<bool>? _developmentProjectionCompletion;
 
-    private void PublishDevelopmentPair(DevelopmentPair pair)
+    private void QueueDevelopmentProjection(IReadOnlyCollection<long> ids)
     {
         if(Dispatcher.HasShutdownStarted)return;
         lock(_developmentProjectionGate)
         {
-            _developmentProjectionPending.Add(pair.Source);
-            _developmentProjectionPending.Add(pair.Output);
+            _developmentProjectionPending.UnionWith(ids);
             if(_developmentProjectionCompletion is not null)return;
             _developmentProjectionCompletion=new(TaskCreationOptions.RunContinuationsAsynchronously);
         }

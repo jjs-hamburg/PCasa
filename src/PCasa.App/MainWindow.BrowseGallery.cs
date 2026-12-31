@@ -185,6 +185,7 @@ public partial class MainWindow
         CatalogChanges.ImageCommitted += OnCatalogImageCommitted;
         CatalogChanges.ImageIndexedWithRepair += OnCatalogImageIndexedWithRepair;
         CatalogChanges.PhotoFolderChanged += QueueLiveFolderCountUpdate;
+        CatalogChanges.DerivationsChanged += QueueDevelopmentProjection;
         Closed += BrowseWindow_Closed;
         // Publish the already-committed local catalog BEFORE any durable
         // recovery or first-import admission. Loading a view is not P0-P4
@@ -2556,6 +2557,7 @@ public partial class MainWindow
         CatalogChanges.ImageCommitted -= OnCatalogImageCommitted;
         CatalogChanges.ImageIndexedWithRepair -= OnCatalogImageIndexedWithRepair;
         CatalogChanges.PhotoFolderChanged -= QueueLiveFolderCountUpdate;
+        CatalogChanges.DerivationsChanged -= QueueDevelopmentProjection;
         _folderCountRefreshTimer?.Stop();
         _galleryInformationCancellation?.Cancel();
         _catalogPublicationTimer?.Stop();

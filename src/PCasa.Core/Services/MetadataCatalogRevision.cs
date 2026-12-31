@@ -73,13 +73,13 @@ internal static class MetadataCatalogRevision
         long imageId,FileInfo after,ImageExifData verified,string? captureDate)
         => PublishExifCore(db,tx,imageId,null,after.LastWriteTimeUtc.Ticks,after.Length,verified,captureDate);
 
-    internal static void PublishImportedExif(SqliteConnection db,SqliteTransaction? tx,
+    internal static long[] PublishImportedExif(SqliteConnection db,SqliteTransaction? tx,
         string canonicalPath,long ticks,long size,ImageExifData verified)
         => PublishExifCore(db,tx,null,canonicalPath,ticks,size,verified,verified.DateTimeOriginal);
 
     // One authoritative EXIF projection, with the appropriate identity
     // selector and revision guard. Callers still own transaction lifetime.
-    private static void PublishExifCore(SqliteConnection db,SqliteTransaction? tx,
+    private static long[] PublishExifCore(SqliteConnection db,SqliteTransaction? tx,
         long? imageId,string? canonicalPath,long ticks,long size,ImageExifData verified,string? captureDate)
     {
         using var cmd=db.CreateCommand();cmd.Transaction=tx;
@@ -115,8 +115,9 @@ internal static class MetadataCatalogRevision
         {
             cmd.CommandText=$"SELECT id FROM images WHERE {identity} AND modified_utc_ticks=$ticks AND file_size=$size;";
             if(cmd.ExecuteScalar() is long id)
-                MediaDerivationRepository.ObservePortable(db,tx,id,verified.Json);
+                return MediaDerivationRepository.ObservePortable(db,tx,id,verified.Json);
         }
+        return [];
     }
 
     internal static void RecordVerifiedWrite(SqliteConnection db,SqliteTransaction tx,

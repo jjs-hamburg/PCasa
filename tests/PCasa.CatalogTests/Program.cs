@@ -693,8 +693,13 @@ internal static class Program
     private static void PortableRelationsSecondCatalog()
     {
         using var sandbox=new Sandbox();
-        var original=Path.Combine(sandbox.Images,"source.jpg");
-        var output=Path.Combine(sandbox.Images,"output.jpg");
+        // Separate source and development folders, like the real RAW/JPG
+        // workflow. JPEG is a portable fixture for the unchanged SHA endpoint.
+        var rawFolder=Path.Combine(sandbox.Images,"originals");
+        var jpgFolder=Path.Combine(sandbox.Images,"developed");
+        Directory.CreateDirectory(rawFolder);Directory.CreateDirectory(jpgFolder);
+        var original=Path.Combine(rawFolder,"source.jpg");
+        var output=Path.Combine(jpgFolder,"output.jpg");
         WriteJpeg(original);WriteJpeg(output);
         // Distinct bytes: SHA identities must resolve uniquely, as for RAW.
         using var writer=new ExifToolKeywordWriter.Session{ForceStagedJpegWrites=true};
@@ -717,9 +722,23 @@ internal static class Program
             PortableMediaRelations.Relation(PortableMediaRelations.HashIdentity(Convert.ToHexString(rawHash))!,false)],CancellationToken.None);
         if(File.GetLastWriteTimeUtc(output)==oldStamp)
             throw new Exception("New XMP revision was invisible to the other catalog.");
-        secondScanner.Scan(secondRoot);
-        if(!new MediaDerivationRepository(secondDb).Related(outputId).Any(x=>x.ImageId==sourceId&&x.IsSource))
-            throw new Exception("Ordinary scan did not reconstruct the portable hash relationship.");
+        var relations=new MediaDerivationRepository(secondDb);
+        if(secondScanner.ScanDirectory(secondRoot,rawFolder,false).Updated!=0||
+            relations.Related(outputId).Any(x=>x.ImageId==sourceId))
+            throw new Exception("An unchanged source-only scan must not invent a relation or rehash the RAW.");
+        var updates=new HashSet<long>();bool committed=false;
+        void Observe(IReadOnlyCollection<long> ids)
+        {
+            updates.UnionWith(ids);
+            committed=relations.Related(outputId).Any(x=>x.ImageId==sourceId&&x.IsSource);
+        }
+        CatalogChanges.DerivationsChanged+=Observe;
+        try{secondScanner.ScanDirectory(secondRoot,jpgFolder,false);}
+        finally{CatalogChanges.DerivationsChanged-=Observe;}
+        if(!relations.Related(outputId).Any(x=>x.ImageId==sourceId&&x.IsSource))
+            throw new Exception("Ordinary developed-folder scan did not reconstruct the portable hash relationship.");
+        if(!committed||!updates.SetEquals([sourceId,outputId]))
+            throw new Exception("Cross-folder RAW and JPG badges were not published after the verified commit.");
         if(secondScanner.Scan(secondRoot).Updated!=0)
             throw new Exception("Unchanged catalog did unnecessary import work.");
         if(File.GetLastWriteTimeUtc(original)!=sourceStamp||
