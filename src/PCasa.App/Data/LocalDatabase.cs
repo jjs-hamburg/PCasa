@@ -7,6 +7,7 @@ namespace PCasa.App.Data;
 public sealed class LocalDatabase
 {
     public string DatabasePath { get; }
+    private readonly bool _readOnly;
 
     // One admission gate per catalog, also shared by reopened repository
     // instances. This is a transaction gate, NOT an additional job queue.
@@ -114,17 +115,26 @@ public sealed class LocalDatabase
         }
     }
 
-    public LocalDatabase(string? databasePath = null)
+    public LocalDatabase(string? databasePath = null, bool readOnly = false)
     {
+        if (readOnly && string.IsNullOrWhiteSpace(databasePath))
+            throw new ArgumentException("A read-only catalog requires an explicit path.", nameof(databasePath));
+        _readOnly = readOnly;
         DatabasePath = databasePath ?? Path.Combine(
             PCasa.App.Services.PcasaDataPaths.SharedDataRoot, "pcasa.db");
 
-        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(DatabasePath))!);
+        if (!readOnly) Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(DatabasePath))!);
     }
 
     public SqliteConnection OpenConnection()
     {
-        var connection = new SqliteConnection($"Data Source={DatabasePath};Mode=ReadWriteCreate;Cache=Private");
+        var connection = _readOnly
+            ? new SqliteConnection(new SqliteConnectionStringBuilder
+            {
+                DataSource = DatabasePath, Mode = SqliteOpenMode.ReadOnly,
+                Cache = SqliteCacheMode.Private, Pooling = false
+            }.ToString())
+            : new SqliteConnection($"Data Source={DatabasePath};Mode=ReadWriteCreate;Cache=Private");
         connection.Open();
 
         using var pragma = connection.CreateCommand();

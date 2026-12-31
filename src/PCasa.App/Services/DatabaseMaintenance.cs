@@ -198,6 +198,79 @@ public sealed class DatabaseMaintenance
             .ToDictionary(p=>p.Key,p=>p.Value,StringComparer.Ordinal)));
     }
 
+    /// <summary>
+    /// A preview owns an isolated, read-only snapshot, not a restored profile.
+    /// No settings, scheduler, original paths or live catalog are opened.
+    /// The normal archive format and CRC/integrity checks are shared.
+    /// </summary>
+    public sealed class BackupPreview : IDisposable
+    {
+        private readonly ZipArchive _archive;
+        private readonly string _work;
+        public LocalDatabase Catalog { get; }
+        public string CacheRoot => Path.Combine(_work, "browse-cache");
+        public bool HasGalleryPreviews { get; }
+
+        public BackupPreview(string archivePath, CancellationToken token = default)
+        {
+            _work = Path.Combine(Path.GetTempPath(), "PCasa-AvaloniaPreview-" + Guid.NewGuid().ToString("N"));
+            _archive = ZipFile.OpenRead(archivePath);
+            try
+            {
+                HasGalleryPreviews = VerifyArchive(_archive).HasGalleryPreviews;
+                Directory.CreateDirectory(_work);
+                string dbPath = Path.Combine(_work, CatalogName);
+                using (var output = new FileStream(dbPath, FileMode.CreateNew, FileAccess.Write))
+                    ReadVerifiedEntry(_archive.GetEntry(CatalogName)!, output, token);
+                Catalog = new LocalDatabase(dbPath, readOnly:true);
+                using var db = Catalog.OpenConnection();
+                VerifyIntegrity(db);
+            }
+            catch { Dispose(); throw; }
+        }
+
+        // Lazily extract only the verified pack needed by a visible page.
+        // Never follow a path supplied by the archived database.
+        public bool PreparePack(string packName, CancellationToken token = default)
+        {
+            if (string.IsNullOrWhiteSpace(packName) || packName.IndexOfAny(['/', '\\', ':']) >= 0 ||
+                packName is "." or "..") return false;
+            var entry = _archive.GetEntry("browse-cache/" + packName);
+            if (entry is null) return false;
+            Directory.CreateDirectory(CacheRoot);
+            var target = Path.Combine(CacheRoot, packName);
+            if (File.Exists(target)) return true;
+            try
+            {
+                using var output = new FileStream(target, FileMode.CreateNew, FileAccess.Write);
+                ReadVerifiedEntry(entry, output, token);
+            }
+            catch { File.Delete(target); throw; }
+            return true;
+        }
+
+        public byte[]? ReadLegacyPreview(string? archivedPath, CancellationToken token = default)
+        {
+            if (string.IsNullOrWhiteSpace(archivedPath)) return null;
+            var normalized = archivedPath.Replace('\\', '/');
+            var i = normalized.LastIndexOf("/thumbnails/", StringComparison.OrdinalIgnoreCase);
+            var name = i >= 0 ? normalized[(i+1)..] : normalized;
+            if (!name.StartsWith("thumbnails/", StringComparison.Ordinal) ||
+                name.Split('/').Any(part => part is "." or "..")) return null;
+            var entry = _archive.GetEntry(name);
+            if (entry is null || entry.Length > 32*1024*1024) return null;
+            using var output = new MemoryStream();
+            ReadVerifiedEntry(entry, output, token);
+            return output.ToArray();
+        }
+
+        public void Dispose()
+        {
+            _archive.Dispose();
+            if (Directory.Exists(_work)) Directory.Delete(_work, recursive:true);
+        }
+    }
+
     private static IReadOnlyList<string> DiscoverCategories(ZipArchive zip)
     {
         var found=new HashSet<string>(StringComparer.Ordinal);
