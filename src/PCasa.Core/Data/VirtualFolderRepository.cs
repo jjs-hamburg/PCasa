@@ -197,7 +197,7 @@ public sealed class VirtualFolderRepository(LocalDatabase database)
     {
         if(root.Length==0)throw new ArgumentException("Select a virtual folder.");
         using var c=database.OpenConnection();
-        using var tx=c.BeginTransaction();
+        using var tx=c.BeginTransaction(deferred:true);
         var result=ReadPlanCore(root,c,tx);
         tx.Commit();return result;
     }

@@ -43,6 +43,21 @@ internal static class VirtualFolderTests
         repo.Assign(album,new[]{image});repo.Assign(child,new[]{image});repo.Assign(other,new[]{image});
         if(!repo.ReadIds(album).SetEquals(new[]{image})||repo.ReadPlan(album).Entries.Length!=2)
             throw new Exception("Virtual subtree membership or export plan regression.");
+        // A virtual export plan is a read snapshot, not another SQLite writer.
+        // Leave an actual write transaction uncommitted while reading on a
+        // separate connection. The plan must see only the committed hierarchy.
+        using(var admission=db.EnterCatalogWrite())
+        using(var connection=db.OpenConnection())
+        using(var tx=connection.BeginTransaction())
+        {
+            using var update=connection.CreateCommand();update.Transaction=tx;
+            update.CommandText="UPDATE virtual_folders SET name='Uncommitted' WHERE id=$id";
+            update.Parameters.AddWithValue("$id",child);update.ExecuteNonQuery();
+            var snapshot=Task.Run(()=>repo.ReadPlan(album)).WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+            if(snapshot.Folders.Single(f=>f.Id==child).Name!="Child"||snapshot.Entries.Length!=2)
+                throw new Exception("Virtual plan did not read the committed snapshot while a writer was active.");
+            tx.Rollback();
+        }
         var plan=repo.ReadPlan(album);
         repo.Rename(child,"Renamed");
         if(repo.DeleteIfUnchanged(album,plan))throw new Exception("Changed virtual hierarchy was removed.");
