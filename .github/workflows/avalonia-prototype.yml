@@ -60,7 +60,14 @@ jobs:
       - name: Publish architecture-specific test files
         shell: bash
         run: |
-          dotnet publish prototypes/PCasa.Avalonia/PCasa.Avalonia.csproj --configuration Release -r ${{ matrix.rid }} --self-contained ${{ matrix.selfcontained }} -o "$RUNNER_TEMP/pcasa-test"
+          options=()
+          if [[ "$RUNNER_OS" == "macOS" ]]; then
+            # The CLR's managed PE assemblies are not macOS nested code.
+            # Bundle them into the native apphost, leaving Mach-O libraries
+            # alongside it so they can be independently signed and verified.
+            options+=(-p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=false -p:DebugType=embedded)
+          fi
+          dotnet publish prototypes/PCasa.Avalonia/PCasa.Avalonia.csproj --configuration Release -r ${{ matrix.rid }} --self-contained ${{ matrix.selfcontained }} "${options[@]}" -o "$RUNNER_TEMP/pcasa-test"
           cp prototypes/PCasa.Avalonia/README.md "$RUNNER_TEMP/pcasa-test/"
           python tools/collect-avalonia-prototype-notices.py prototypes/PCasa.Avalonia/obj/project.assets.json "$RUNNER_TEMP/pcasa-test/Licenses"
       - name: Build and verify native macOS app bundle
@@ -84,14 +91,27 @@ jobs:
           executable="$bundle/Contents/MacOS/PCasa.Avalonia"
           chmod +x "$executable"
           test "$(lipo -archs "$executable")" = "${{ matrix.arch }}"
-          # Sign native code first and the outer bundle last. Managed
-          # assemblies and other non-Mach-O files are sealed as resources.
-          while IFS= read -r -d '' item; do
-            if [[ "$item" != "$executable" ]] && file -b "$item" | grep -q 'Mach-O'; then
-              codesign --force --sign - "$item"
+          # Validate the actual output rather than relying on codesign to
+          # discover another incorrectly placed managed file or directory.
+          for item in "$bundle/Contents/MacOS/"*; do
+            if [[ "$item" == "$executable" ]]; then continue; fi
+            if [[ -f "$item" ]] && file -b "$item" | grep -q 'Mach-O'; then
+              # Keep valid SDK/vendor signatures. Ad-hoc signing must never
+              # depend on a remote timestamp service or the runner's clock.
+              if ! codesign --verify --strict "$item"; then
+                codesign --force --timestamp=none --sign - "$item"
+              fi
+            else
+              case "$item" in
+                *.pdb|*.xml|*.txt|*.md)
+                  mv "$item" "$bundle/Contents/Resources/" ;;
+                *)
+                  echo "::error::Unexpected non-native content in MacOS: $item"
+                  exit 1 ;;
+              esac
             fi
-          done < <(find "$bundle/Contents/MacOS" -type f -print0)
-          codesign --force --sign - "$bundle"
+          done
+          codesign --force --timestamp=none --sign - "$bundle"
           codesign --verify --deep --strict "$bundle"
           # Run the published executable with the bundled runtime on the
           # actual target architecture, including the offline catalog test.
