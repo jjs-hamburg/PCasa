@@ -20,6 +20,8 @@ public partial class MainWindow
     private Dictionary<MainWindow, WindowPlacement>? _workspacePlacements;
     private DispatcherTimer? _workspaceRefreshTimer;
     private MainWindow? _lastWorkspaceExternalOwner;
+    private bool _workspaceChromeUpdateQueued;
+    private bool _workspaceChromeClosed;
 
     private object? _pendingWorkspaceFolder;
     private event Action<string?>? WorkspaceFolderPicked;
@@ -112,7 +114,7 @@ public partial class MainWindow
             }
         }
         catch(System.IO.IOException) { }
-        StateChanged += (_, _) => UpdateWorkspaceCaption();
+        RegisterWorkspaceChrome();
         UpdateWorkspaceCaption();
         CaptureAppearanceBaseline();
         IsVisibleChanged += (_, _) => _workspaceHost.RefreshWorkspaceButtons();
@@ -202,6 +204,82 @@ public partial class MainWindow
         System.Windows.Automation.AutomationProperties.SetName(WorkspaceMaximizeButton,caption);
     }
 
+    private void RegisterWorkspaceChrome()
+    {
+        StateChanged += (_, _) =>
+        {
+            UpdateWorkspaceCaption();
+            // Restored and tiled windows must not inherit maximized padding.
+            if (WindowState != WindowState.Maximized)
+                WorkspaceClientBounds.Padding = default;
+            QueueWorkspaceChromeLayout();
+        };
+        WorkspaceClientBounds.Loaded += (_, _) => QueueWorkspaceChromeLayout();
+        WorkspaceClientBounds.SizeChanged += (_, _) => QueueWorkspaceChromeLayout();
+        LocationChanged += (_, _) => QueueWorkspaceChromeLayout();
+        DpiChanged += (_, _) => QueueWorkspaceChromeLayout();
+        SystemParameters.StaticPropertyChanged += WorkspaceChromeSystemParametersChanged;
+        Closed += (_, _) =>
+        {
+            _workspaceChromeClosed = true;
+            SystemParameters.StaticPropertyChanged -= WorkspaceChromeSystemParametersChanged;
+        };
+        QueueWorkspaceChromeLayout();
+    }
+
+    private void WorkspaceChromeSystemParametersChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        // Taskbar placement/visibility and display configuration can change
+        // the work area even while the native window keeps its bounds.
+        QueueWorkspaceChromeLayout();
+    }
+
+    private void QueueWorkspaceChromeLayout()
+    {
+        if (Dispatcher.HasShutdownStarted) return;
+        if (!Dispatcher.CheckAccess())
+        {
+            _ = Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(QueueWorkspaceChromeLayout));
+            return;
+        }
+        if (_workspaceChromeClosed || _workspaceChromeUpdateQueued || WindowState != WindowState.Maximized) return;
+        _workspaceChromeUpdateQueued = true;
+        _ = Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
+        {
+            _workspaceChromeUpdateQueued = false;
+            if (_workspaceChromeClosed || WindowState != WindowState.Maximized || !IsVisible ||
+                !WorkspaceClientBounds.IsLoaded || WorkspaceClientBounds.ActualWidth <= 0 ||
+                WorkspaceClientBounds.ActualHeight <= 0 ||
+                PresentationSource.FromVisual(WorkspaceClientBounds)?.CompositionTarget is not { } target ||
+                !TryWorkspaceWorkArea(this, out var workArea)) return;
+
+            // WindowChrome can expose the invisible maximized resize frame
+            // and/or taskbar-covered area as client space. Measure the REAL
+            // outer visual in screen coordinates, then inset only the portion
+            // outside this monitor's work area. No DPI/taskbar constants.
+            var fromDevice = target.TransformFromDevice;
+            var client = new Rect(
+                fromDevice.Transform(WorkspaceClientBounds.PointToScreen(new Point())),
+                fromDevice.Transform(WorkspaceClientBounds.PointToScreen(new Point(
+                    WorkspaceClientBounds.ActualWidth, WorkspaceClientBounds.ActualHeight))));
+            var padding = MaximizedWorkspaceInsets(client, workArea);
+            if (WorkspaceClientBounds.Padding != padding)
+                WorkspaceClientBounds.Padding = padding;
+        }));
+    }
+
+    private static Thickness MaximizedWorkspaceInsets(Rect client, Rect workArea)
+    {
+        // During a monitor/state transition an obsolete rectangle must never
+        // collapse the window. A subsequent size/location/DPI event retries.
+        if (client.IsEmpty || workArea.IsEmpty || !client.IntersectsWith(workArea)) return default;
+        return new Thickness(
+            Math.Max(0, workArea.Left - client.Left),
+            Math.Max(0, workArea.Top - client.Top),
+            Math.Max(0, client.Right - workArea.Right),
+            Math.Max(0, client.Bottom - workArea.Bottom));
+    }
+
     private void TileWorkspaceWindows_Click(object sender, RoutedEventArgs e)
     {
         if (_workspaceHost._workspacePlacements is not null)
@@ -252,7 +330,10 @@ public partial class MainWindow
         _workspaceHost.RefreshWorkspaceButtons();
     }
 
-    private static Rect WorkspaceWorkArea(Window window)
+    private static Rect WorkspaceWorkArea(Window window) =>
+        TryWorkspaceWorkArea(window, out var area) ? area : SystemParameters.WorkArea;
+
+    private static bool TryWorkspaceWorkArea(Window window, out Rect area)
     {
         var handle = new WindowInteropHelper(window).Handle;
         var monitor = MonitorFromWindow(handle, 2);
@@ -262,10 +343,12 @@ public partial class MainWindow
             source?.CompositionTarget is { } target)
         {
             var m = target.TransformFromDevice;
-            return new Rect(m.Transform(new Point(info.Work.Left, info.Work.Top)),
+            area = new Rect(m.Transform(new Point(info.Work.Left, info.Work.Top)),
                 m.Transform(new Point(info.Work.Right, info.Work.Bottom)));
+            return true;
         }
-        return SystemParameters.WorkArea;
+        area = Rect.Empty;
+        return false;
     }
 
     [StructLayout(LayoutKind.Sequential)]

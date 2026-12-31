@@ -497,6 +497,9 @@
             </Setter>
         </Style>
     </Window.Resources>
+    <!-- The outer visual keeps its native client bounds. Only its padding
+         changes when maximized, so measuring it never feeds back into the inset. -->
+    <Border x:Name="WorkspaceClientBounds">
     <DockPanel LastChildFill="True">
         <DockPanel DockPanel.Dock="Top" Height="34" Background="{DynamicResource PcasaTopBrush}">
             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
@@ -3004,7 +3007,7 @@
             </Grid>
         </Grid>
 
-        <Border Grid.Row="3"
+        <Border x:Name="WorkspaceFooter" Grid.Row="3"
                 Background="{DynamicResource PcasaPanelBrush}"
                 BorderBrush="{DynamicResource PcasaDividerBrush}"
                 BorderThickness="0,1,0,0">
@@ -3128,6 +3131,7 @@
         </Border>
     </Grid>
     </DockPanel>
+    </Border>
 </Window>
 
 
