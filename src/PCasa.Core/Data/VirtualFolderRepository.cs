@@ -386,9 +386,11 @@ public sealed class VirtualFolderRepository(LocalDatabase database)
         return Convert.ToInt32(cmd.ExecuteScalar());
     }
 
-    public int ResolvePending()
+    public int ResolvePending() => ResolvePending(manual:true,CancellationToken.None);
+
+    private int ResolvePending(bool manual,CancellationToken token)
     {
-        using var gate=database.EnterCatalogWrite(manual:true);
+        using var gate=database.EnterCatalogWrite(manual:manual,token:token);
         using var c=database.OpenConnection();using var tx=c.BeginTransaction();
         ResolvePendingCore(c,tx);
         int remaining=PendingCount(c,tx);tx.Commit();return remaining;
@@ -396,11 +398,14 @@ public sealed class VirtualFolderRepository(LocalDatabase database)
 
     // A completed full inventory may resolve remaining path aliases by
     // fingerprint, but never while another root's first import is incomplete.
-    public void ResolvePendingAfterInventory()
+    public void ResolvePendingAfterInventory(CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         using(var c=database.OpenConnection())
             if(!CanResolvePendingHashes(c,null))return;
-        ResolvePending();
+        // Inventory completion is background catalog maintenance, not an
+        // independent manual request. Preserve the existing priority boundary.
+        ResolvePending(manual:false,token);
     }
 
     private static bool CanResolvePendingHashes(SqliteConnection c,SqliteTransaction? tx)

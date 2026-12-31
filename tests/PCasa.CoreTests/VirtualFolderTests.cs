@@ -147,6 +147,51 @@ internal static class VirtualFolderTests
         }
         if(receivingRepo.ResolvePending()!=1||receivingRepo.ReadIds(aliasFolder).Count!=0)
             throw new Exception("Ambiguous imported fingerprint was bound to an arbitrary photo.");
+        // A full-inventory follow-up must wait as a background catalog
+        // operation, be cancellable even while the gate is held, and leave
+        // the unresolved association intact for a subsequent retry.
+        using(var lease=receiver.EnterCatalogWrite())
+        using(var cancel=new CancellationTokenSource())
+        {
+            var completed=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var worker=new Thread(()=>
+            {
+                try{receivingRepo.ResolvePendingAfterInventory(cancel.Token);completed.TrySetResult();}
+                catch(OperationCanceledException ex){completed.TrySetCanceled(ex.CancellationToken);}
+                catch(Exception ex){completed.TrySetException(ex);}
+            }){IsBackground=true};
+            worker.Start();
+            try
+            {
+                // A dedicated thread lets us observe the actual gate wait,
+                // rather than choosing an arbitrary delay on a queued task.
+                if(!SpinWait.SpinUntil(()=>completed.Task.IsCompleted||
+                    (worker.ThreadState&ThreadState.WaitSleepJoin)!=0,TimeSpan.FromSeconds(10))||
+                    completed.Task.IsCompleted||receiver.HasWaitingManualCatalogWrite)
+                    throw new Exception("Automatic virtual resolution did not wait at background priority.");
+                cancel.Cancel();
+                try
+                {
+                    completed.Task.WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult();
+                    throw new Exception("Automatic virtual resolution did not honor cancellation.");
+                }
+                catch(OperationCanceledException){}
+                if(receiver.HasWaitingManualCatalogWrite||receivingRepo.PendingCount()!=1)
+                    throw new Exception("Canceled virtual resolution lost its pending reference or left a manual reservation.");
+            }
+            finally{cancel.Cancel();}
+        }
+        // The explicit retry must still reserve manual priority and use the
+        // same core resolution, leaving an ambiguous hash unbound.
+        Task<int> manual;
+        using(var lease=receiver.EnterCatalogWrite())
+        {
+            manual=Task.Run(()=>receivingRepo.ResolvePending());
+            if(!SpinWait.SpinUntil(()=>receiver.HasWaitingManualCatalogWrite,TimeSpan.FromSeconds(10)))
+                throw new Exception("Explicit virtual resolution lost its manual priority.");
+        }
+        if(manual.WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult()!=1)
+            throw new Exception("Explicit retry incorrectly resolved an ambiguous hash.");
         // An authoritative catalog path is sufficient even with identical
         // content elsewhere; the update trigger must bind the correct ID.
         using(var c=receiver.OpenConnection())using(var cmd=c.CreateCommand())
@@ -156,6 +201,24 @@ internal static class VirtualFolderTests
         }
         if(receivingRepo.PendingCount()!=0||!receivingRepo.ReadDirectIds(aliasFolder).SetEquals(new[]{duplicate}))
             throw new Exception("Exact path did not take precedence over ambiguous fingerprints.");
+        // The automatic entry point must also actually resolve a unique
+        // fingerprint, not just return early or suppress all write work.
+        var unique=System.Security.Cryptography.SHA256.HashData("unique-virtual-fixture"u8);
+        var uniqueFolder=Guid.NewGuid().ToString("N");
+        var uniquePath=Path.Combine(root,"unique-alias.jpg");
+        var uniqueAlbum=new VirtualFolderRepository.PortableAlbum(1,
+            new[]{new VirtualFolderRepository.Folder(uniqueFolder,null,"Unique")},
+            new[]{new VirtualFolderRepository.PortableImage(uniqueFolder,uniquePath,uniquePath,Convert.ToHexString(unique))});
+        if(receivingRepo.Import(uniqueAlbum,target).Pending!=1)
+            throw new Exception("Missing hash must remain pending.");
+        using(var c=receiver.OpenConnection())using(var cmd=c.CreateCommand())
+        {
+            cmd.CommandText="UPDATE images SET content_sha256=$hash WHERE id=$id";
+            cmd.Parameters.AddWithValue("$hash",unique);cmd.Parameters.AddWithValue("$id",received);cmd.ExecuteNonQuery();
+        }
+        receivingRepo.ResolvePendingAfterInventory(CancellationToken.None);
+        if(receivingRepo.PendingCount()!=0||!receivingRepo.ReadDirectIds(uniqueFolder).SetEquals(new[]{received}))
+            throw new Exception("Automatic inventory resolution did not attach the unique pending reference.");
         repo.Delete(album);
         if(repo.ReadFolders().Any(f=>f.Id==child)||catalog.GetImageId(path)!=image||!File.Exists(path))
             throw new Exception("Virtual removal deleted an original or left a descendant.");

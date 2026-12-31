@@ -1299,7 +1299,7 @@ public sealed class FolderScanner
             _folderRepository.CompleteInitialScan(folder.Id, generation, scanEpoch);
             // The final first inventory may be empty: it can still unblock
             // pending fingerprint matches from earlier completed roots.
-            new VirtualFolderRepository(_catalog.Database).ResolvePendingAfterInventory();
+            new VirtualFolderRepository(_catalog.Database).ResolvePendingAfterInventory(cancellationToken);
         }
 
         // A fully enumerated scan is complete even if a picture was skipped.
