@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>PCasa.Avalonia</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Avalonia.Desktop" />
+    <PackageReference Include="Avalonia.Themes.Fluent" />
+    <PackageReference Include="Avalonia.Headless" />
+    <ProjectReference Include="../../src/PCasa.Core/PCasa.Core.csproj" />
+    <ProjectReference Include="../../src/PCasa.Imaging/PCasa.Imaging.csproj" />
+    <EmbeddedResource Include="../../src/PCasa.App/App.xaml" LogicalName="PCasa.WindowsTheme.xaml" />
+    <AvaloniaResource Include="../../src/PCasa.App/Assets/Fonts/*.ttf" Link="Assets/Fonts/%(Filename)%(Extension)" />
+    <Content Include="../../src/PCasa.App/Assets/CanvasDarkFine.jpg" Link="Assets/CanvasDarkFine.jpg" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="../../default-textures/*.jpg" Link="Demo/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="../../src/PCasa.App/Assets/Fonts/ReadexPro-OFL.txt" Link="Licenses/ReadexPro-OFL.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="../../LICENSE" Link="Licenses/PCasa-GPL-3.0.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

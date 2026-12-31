@@ -1,0 +1,68 @@
+<Application xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="PCasa.AvaloniaPrototype.App" RequestedThemeVariant="Dark">
+  <Application.Styles>
+    <FluentTheme />
+    <Style Selector="Window">
+      <Setter Property="FontFamily" Value="avares://PCasa.Avalonia/Assets/Fonts#Readex Pro"/>
+      <Setter Property="FontSize" Value="12"/>
+      <Setter Property="Background" Value="{DynamicResource PcasaWindowBrush}"/>
+      <Setter Property="Foreground" Value="{DynamicResource PcasaTextBrush}"/>
+    </Style>
+    <Style Selector="Button.chrome">
+      <Setter Property="Background" Value="{DynamicResource PcasaPanelAltBrush}"/>
+      <Setter Property="Foreground" Value="{DynamicResource PcasaTextBrush}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource PcasaDividerBrush}"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="CornerRadius" Value="4"/>
+      <Setter Property="Padding" Value="7,2"/>
+      <Setter Property="MinHeight" Value="25"/>
+      <Setter Property="HorizontalContentAlignment" Value="Center"/>
+      <Setter Property="VerticalContentAlignment" Value="Center"/>
+    </Style>
+    <Style Selector="Button.chrome:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource PcasaHoverBrush}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource PcasaToolbarFrameBrush}"/>
+    </Style>
+    <Style Selector="Button.chrome.active">
+      <Setter Property="Background" Value="{DynamicResource PcasaSelectionBrush}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource PcasaAccentBrush}"/>
+    </Style>
+    <Style Selector="Button.capsule">
+      <Setter Property="Foreground" Value="#F2FAFF"/>
+      <Setter Property="Background" Value="{DynamicResource PcasaCapsuleGradient}"/>
+      <Setter Property="BorderBrush" Value="#73C4E7"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="CornerRadius" Value="13"/>
+      <Setter Property="Padding" Value="10,1,10,3"/>
+      <Setter Property="Height" Value="25"/>
+      <Setter Property="Template">
+        <ControlTemplate>
+          <Grid>
+            <Border Background="#07334F" CornerRadius="13" BoxShadow="0 2 4 0 #73000000"/>
+            <Border Name="Chrome" Margin="0,0,0,2" CornerRadius="13"
+                    Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"/>
+            <ContentPresenter Name="PART_ContentPresenter" Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"
+                              Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+          </Grid>
+        </ControlTemplate>
+      </Setter>
+    </Style>
+    <Style Selector="Button.capsule:pointerover /template/ Border#Chrome">
+      <Setter Property="BorderThickness" Value="2"/>
+    </Style>
+    <Style Selector="Button.capsule.active /template/ Border#Chrome">
+      <Setter Property="BorderBrush" Value="#E4FAFF"/>
+      <Setter Property="BorderThickness" Value="2"/>
+    </Style>
+    <Style Selector="TabItem">
+      <Setter Property="FontSize" Value="11"/>
+      <Setter Property="Padding" Value="8,5"/>
+    </Style>
+    <Style Selector="TextBox">
+      <Setter Property="MinHeight" Value="25"/>
+      <Setter Property="FontSize" Value="12"/>
+      <Setter Property="Padding" Value="6,3"/>
+    </Style>
+  </Application.Styles>
+</Application>
