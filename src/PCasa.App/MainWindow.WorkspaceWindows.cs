@@ -22,6 +22,7 @@ public partial class MainWindow
     private MainWindow? _lastWorkspaceExternalOwner;
     private bool _workspaceChromeUpdateQueued;
     private bool _workspaceChromeClosed;
+    private HwndSource? _workspaceChromeSource;
 
     private object? _pendingWorkspaceFolder;
     private event Action<string?>? WorkspaceFolderPicked;
@@ -206,6 +207,11 @@ public partial class MainWindow
 
     private void RegisterWorkspaceChrome()
     {
+        SourceInitialized += (_, _) =>
+        {
+            _workspaceChromeSource = HwndSource.FromHwnd(new WindowInteropHelper(this).Handle);
+            _workspaceChromeSource?.AddHook(WorkspaceChromeMessage);
+        };
         StateChanged += (_, _) =>
         {
             UpdateWorkspaceCaption();
@@ -222,9 +228,42 @@ public partial class MainWindow
         Closed += (_, _) =>
         {
             _workspaceChromeClosed = true;
+            if (_workspaceChromeSource is { IsDisposed: false } source)
+                source.RemoveHook(WorkspaceChromeMessage);
+            _workspaceChromeSource = null;
             SystemParameters.StaticPropertyChanged -= WorkspaceChromeSystemParametersChanged;
         };
         QueueWorkspaceChromeLayout();
+    }
+
+    private IntPtr WorkspaceChromeMessage(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        const int WmGetMinMaxInfo = 0x0024;
+        if (message == WmGetMinMaxInfo && lParam != IntPtr.Zero &&
+            TryWorkspaceMonitorInfo(hwnd, out var monitor))
+        {
+            var info = Marshal.PtrToStructure<NativeMinMaxInfo>(lParam);
+            ApplyWorkspaceMaximizeBounds(ref info, monitor);
+            Marshal.StructureToPtr(info, lParam, false);
+            // Leave WPF's normal minimum/maximum tracking-size processing intact.
+        }
+        return IntPtr.Zero;
+    }
+
+    private static void ApplyWorkspaceMaximizeBounds(ref NativeMinMaxInfo info, MonitorInfo monitor)
+    {
+        // Win32 expects a monitor-relative position and physical pixel size,
+        // not an absolute virtual-desktop coordinate or a WPF DIP rectangle.
+        info.MaxPosition = new NativePoint
+        {
+            X = monitor.Work.Left - monitor.Monitor.Left,
+            Y = monitor.Work.Top - monitor.Monitor.Top
+        };
+        info.MaxSize = new NativePoint
+        {
+            X = monitor.Work.Right - monitor.Work.Left,
+            Y = monitor.Work.Bottom - monitor.Work.Top
+        };
     }
 
     private void WorkspaceChromeSystemParametersChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
@@ -251,7 +290,20 @@ public partial class MainWindow
                 !WorkspaceClientBounds.IsLoaded || WorkspaceClientBounds.ActualWidth <= 0 ||
                 WorkspaceClientBounds.ActualHeight <= 0 ||
                 PresentationSource.FromVisual(WorkspaceClientBounds)?.CompositionTarget is not { } target ||
-                !TryWorkspaceWorkArea(this, out var workArea)) return;
+                !TryWorkspaceMonitorInfo(new WindowInteropHelper(this).Handle, out var monitor)) return;
+
+            // Also cover a work-area change while already maximized, and
+            // native startup before SourceInitialized registered the hook.
+            // Unlike content insets, this actually frees the taskbar region.
+            var hwnd = new WindowInteropHelper(this).Handle;
+            if (IsZoomed(hwnd) && GetWindowRect(hwnd, out var bounds) && !bounds.Equals(monitor.Work))
+            {
+                const uint NoZOrder = 0x0004, NoActivate = 0x0010, NoOwnerZOrder = 0x0200;
+                SetWindowPos(hwnd, IntPtr.Zero, monitor.Work.Left, monitor.Work.Top,
+                    monitor.Work.Right - monitor.Work.Left, monitor.Work.Bottom - monitor.Work.Top,
+                    NoZOrder | NoActivate | NoOwnerZOrder);
+            }
+            var workArea = WorkspaceWorkAreaInDips(monitor, target.TransformFromDevice);
 
             // WindowChrome can expose the invisible maximized resize frame
             // and/or taskbar-covered area as client space. Measure the REAL
@@ -336,25 +388,49 @@ public partial class MainWindow
     private static bool TryWorkspaceWorkArea(Window window, out Rect area)
     {
         var handle = new WindowInteropHelper(window).Handle;
-        var monitor = MonitorFromWindow(handle, 2);
-        var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
         var source = PresentationSource.FromVisual(window);
-        if (monitor != IntPtr.Zero && GetMonitorInfo(monitor, ref info) &&
-            source?.CompositionTarget is { } target)
+        if (TryWorkspaceMonitorInfo(handle, out var info) && source?.CompositionTarget is { } target)
         {
-            var m = target.TransformFromDevice;
-            area = new Rect(m.Transform(new Point(info.Work.Left, info.Work.Top)),
-                m.Transform(new Point(info.Work.Right, info.Work.Bottom)));
+            area = WorkspaceWorkAreaInDips(info, target.TransformFromDevice);
             return true;
         }
         area = Rect.Empty;
         return false;
     }
 
+    private static Rect WorkspaceWorkAreaInDips(MonitorInfo info, System.Windows.Media.Matrix matrix) =>
+        new(matrix.Transform(new Point(info.Work.Left, info.Work.Top)),
+            matrix.Transform(new Point(info.Work.Right, info.Work.Bottom)));
+
+    private static bool TryWorkspaceMonitorInfo(IntPtr hwnd, out MonitorInfo info)
+    {
+        info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
+        if (hwnd == IntPtr.Zero) return false;
+        var monitor = MonitorFromWindow(hwnd, 2);
+        return monitor != IntPtr.Zero && GetMonitorInfo(monitor, ref info) &&
+            info.Work.Right > info.Work.Left && info.Work.Bottom > info.Work.Top;
+    }
+
     [StructLayout(LayoutKind.Sequential)]
     private struct NativeRect { public int Left, Top, Right, Bottom; }
     [StructLayout(LayoutKind.Sequential)]
     private struct MonitorInfo { public int Size; public NativeRect Monitor, Work; public int Flags; }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativePoint { public int X, Y; }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeMinMaxInfo
+    {
+        public NativePoint Reserved, MaxSize, MaxPosition, MinTrackSize, MaxTrackSize;
+    }
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsZoomed(IntPtr window);
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetWindowRect(IntPtr window, out NativeRect rect);
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetWindowPos(IntPtr window, IntPtr insertAfter, int x, int y, int width, int height, uint flags);
     [DllImport("user32.dll")] private static extern IntPtr MonitorFromWindow(IntPtr window, uint flags);
     [DllImport("user32.dll", CharSet = CharSet.Auto)]
     [return: MarshalAs(UnmanagedType.Bool)]
