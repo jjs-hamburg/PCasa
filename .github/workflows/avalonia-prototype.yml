@@ -43,24 +43,49 @@ jobs:
         include:
           - rid: win-x64
             os: windows-latest
+            selfcontained: 'false'
           - rid: osx-arm64
-            os: ubuntu-latest
+            os: macos-15
+            selfcontained: 'true'
+            arch: arm64
           - rid: osx-x64
-            os: ubuntu-latest
+            os: macos-15-intel
+            selfcontained: 'true'
+            arch: x86_64
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: '10.0.x'
-      - name: Publish framework-dependent test files
+      - name: Publish architecture-specific test files
         shell: bash
         run: |
-          dotnet publish prototypes/PCasa.Avalonia/PCasa.Avalonia.csproj --configuration Release -r ${{ matrix.rid }} --self-contained false -o "$RUNNER_TEMP/pcasa-test"
+          dotnet publish prototypes/PCasa.Avalonia/PCasa.Avalonia.csproj --configuration Release -r ${{ matrix.rid }} --self-contained ${{ matrix.selfcontained }} -o "$RUNNER_TEMP/pcasa-test"
           cp prototypes/PCasa.Avalonia/README.md "$RUNNER_TEMP/pcasa-test/"
           python tools/collect-avalonia-prototype-notices.py prototypes/PCasa.Avalonia/obj/project.assets.json "$RUNNER_TEMP/pcasa-test/Licenses"
-      - name: Archive preserving Unix execute permissions
-        if: runner.os != 'Windows'
-        run: tar -czf "$RUNNER_TEMP/PCasa-Avalonia-${{ matrix.rid }}.tar.gz" -C "$RUNNER_TEMP/pcasa-test" .
+      - name: Build and verify native macOS app bundle
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = "${{ matrix.arch }}"
+          bundle="$RUNNER_TEMP/PCasa Avalonia.app"
+          mkdir -p "$bundle/Contents/MacOS"
+          cp -R "$RUNNER_TEMP/pcasa-test/." "$bundle/Contents/MacOS/"
+          cp prototypes/PCasa.Avalonia/macOS/Info.plist "$bundle/Contents/Info.plist"
+          plutil -lint "$bundle/Contents/Info.plist"
+          executable="$bundle/Contents/MacOS/PCasa.Avalonia"
+          chmod +x "$executable"
+          test "$(lipo -archs "$executable")" = "${{ matrix.arch }}"
+          codesign --force --deep --sign - "$bundle"
+          codesign --verify --deep --strict "$bundle"
+          # Run the published executable with the bundled runtime on the
+          # actual target architecture, including the offline catalog test.
+          "$executable" --capture "$RUNNER_TEMP/mac-captures"
+          for f in gallery viewer prompts catalog-gallery catalog-viewer catalog-sidebar; do
+            test -s "$RUNNER_TEMP/mac-captures/$f.png"
+          done
+          tar -czf "$RUNNER_TEMP/PCasa-Avalonia-${{ matrix.rid }}.tar.gz" -C "$RUNNER_TEMP" "PCasa Avalonia.app"
       - uses: actions/upload-artifact@v4
         if: runner.os != 'Windows'
         with:
