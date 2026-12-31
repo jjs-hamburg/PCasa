@@ -87,7 +87,7 @@ internal sealed class SourceUi
             if(_resources.TryGetValue(key,out var definition))return BrushElement(definition);
             return null;
         }
-        if(s.StartsWith("{Binding Foreground",StringComparison.Ordinal))return Ui.B("Text");
+        if(s.StartsWith("{Binding Foreground",StringComparison.Ordinal)||s=="{TemplateBinding Foreground}")return Ui.B("Text");
         if(s.StartsWith('{'))return null;
         return new SolidColorBrush(Color.Parse(s));
     }
@@ -120,7 +120,7 @@ internal sealed class SourceUi
                 if(Attr(s,"Property") is {} p&&Attr(s,"Value") is {} v)result[p]=v;
         }
         // Default WPF buttons inherit the application status-button style.
-        if(e.Name.LocalName=="Button")Style("PcasaStatusButtonStyle");
+        if(e.Name.LocalName=="Button" && Attr(e,"Style") is null)Style("PcasaStatusButtonStyle");
         Style(Resource(Attr(e,"Style")));
         foreach(var a in e.Attributes().Where(a=>!a.IsNamespaceDeclaration))result[a.Name.LocalName]=a.Value;
         return result;
@@ -216,13 +216,20 @@ internal sealed class SourceUi
         }
         if(c is TextBox tb)tb.Text=Label(A("Text"));
         if(c is RangeBase range)
-        {range.Minimum=D(A("Minimum"));range.Maximum=D(A("Maximum"),100);range.Value=D(A("Value"));}
+        {
+            range.Minimum=D(A("Minimum"));range.Maximum=D(A("Maximum"),100);range.Value=D(A("Value"));
+            if(Num(A("SmallChange"),out var small))range.SmallChange=small;
+            if(Num(A("LargeChange"),out var large))range.LargeChange=large;
+        }
+        if(c is Slider slider){slider.Classes.Add("compact");slider.Height=26;slider.IsMoveToPointEnabled=true;}
+        if(c is TreeView tree){tree.Classes.Add("compact");ScrollViewer.SetHorizontalScrollBarVisibility(tree,ScrollBarVisibility.Disabled);}
         if(c is ToggleButton toggle)toggle.IsChecked=Bool(A("IsChecked"));
         if(c is RadioButton radio)radio.GroupName=A("GroupName");
         if(c is Button)
         {
             c.Classes.Add("chrome");
             if(A("Style")?.Contains("WorkspaceCaptionButton")==true)c.Classes.Add("caption");
+            if(A("Style")?.Contains("PcasaFolderIconButtonStyle")==true)c.Classes.Add("folder-icon");
             if(A("Style")?.Contains("PcasaSearchChoiceStyle")==true||A("Style")?.Contains("PcasaNavigationTabStyle")==true||A("Style")?.Contains("PcasaSearchInvertStyle")==true)c.Classes.Add("choice");
         }
         if(c is Shape shape)
@@ -246,11 +253,26 @@ internal sealed class SourceUi
             if(Enum.TryParse<HorizontalAlignment>(A("HorizontalContentAlignment"),out var hca))content.HorizontalContentAlignment=hca;
             if(Enum.TryParse<VerticalAlignment>(A("VerticalContentAlignment"),out var vca))content.VerticalContentAlignment=vca;
             if(c is Button){content.HorizontalContentAlignment=HorizontalAlignment.Center;content.VerticalContentAlignment=VerticalAlignment.Center;}
+            if(c is ContentControl && c is not Button && Resource(A("Template")) is not null)
+            {content.HorizontalContentAlignment=HorizontalAlignment.Stretch;content.VerticalContentAlignment=VerticalAlignment.Stretch;}
         }
         if(c is HeaderedContentControl hc)hc.Header=Label(A("Header"));
         if(c is MenuItem mi)mi.Header=Label(A("Header"));
         var children=VisualChildren(e).Where(n=>n.Name.LocalName!="Popup").ToArray();
-        if(c is Panel target){foreach(var child in children)target.Children.Add(Build(child));}
+        if(c is Viewbox view && children.Length>0)view.Child=Build(children[0]);
+        else if(c is Panel target)
+        {
+            foreach(var child in children)
+            {
+                var visual=Build(child);
+                // WPF Canvas coordinates are absolute; Avalonia shapes with no
+                // explicit extent must retain that coordinate space as well.
+                if(target is Canvas canvas && visual is ShapePath path && double.IsNaN(path.Width) && double.IsNaN(path.Height)
+                    && double.IsFinite(canvas.Width)&&double.IsFinite(canvas.Height))
+                {path.Width=canvas.Width;path.Height=canvas.Height;path.Stretch=Stretch.None;}
+                target.Children.Add(visual);
+            }
+        }
         else if(c is ItemsControl items){foreach(var child in children)items.Items.Add(Build(child));}
         else if(c is Decorator decorator && children.Length>0)decorator.Child=Build(children[0]);
         else if(c is ContentControl cc)

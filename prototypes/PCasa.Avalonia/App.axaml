@@ -91,6 +91,87 @@
       <Setter Property="BorderBrush" Value="#E4FAFF"/>
       <Setter Property="BorderThickness" Value="2"/>
     </Style>
+    <!-- Original WPF neutral rail and compact grip; keep native Avalonia
+         Slider/Track input, keyboard and accessibility behavior. -->
+    <Style Selector="Slider.compact">
+      <Setter Property="Height" Value="26"/>
+      <Setter Property="MinHeight" Value="26"/>
+      <Setter Property="Template">
+        <ControlTemplate>
+          <Grid Background="Transparent" Height="26">
+            <Border Height="2" CornerRadius="1" Background="#767D84" VerticalAlignment="Center" Margin="10,0"/>
+            <Track Name="PART_Track" Orientation="{TemplateBinding Orientation}" Minimum="{TemplateBinding Minimum}" Maximum="{TemplateBinding Maximum}" Value="{TemplateBinding Value, Mode=TwoWay}" VerticalAlignment="Center">
+              <Track.Thumb>
+                <Thumb Width="20" Height="24">
+                  <Thumb.Template>
+                    <ControlTemplate>
+                      <Grid Background="Transparent">
+                        <Ellipse Width="12" Height="12" Fill="#C1C6CA" Stroke="#737A81" StrokeThickness="1" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                      </Grid>
+                    </ControlTemplate>
+                  </Thumb.Template>
+                </Thumb>
+              </Track.Thumb>
+            </Track>
+          </Grid>
+        </ControlTemplate>
+      </Setter>
+    </Style>
+    <Style Selector="Button.chrome.folder-icon">
+      <Setter Property="Padding" Value="0"/>
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="BorderThickness" Value="0"/>
+    </Style>
+    <Style Selector="Button.chrome.folder-icon /template/ Border#Outline">
+      <Setter Property="BoxShadow" Value="0 0 0 0 Transparent"/>
+    </Style>
+    <Style Selector="TreeView.compact">
+      <Setter Property="Padding" Value="0"/>
+      <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled"/>
+    </Style>
+    <Style Selector="TreeViewItem.compact">
+      <Setter Property="Padding" Value="0"/>
+      <Setter Property="Margin" Value="0"/>
+      <Setter Property="MinHeight" Value="0"/>
+      <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+      <Setter Property="Template">
+        <ControlTemplate>
+          <Grid ColumnDefinitions="12,*" RowDefinitions="22,Auto">
+            <ToggleButton Name="Expander" Width="12" Height="22" Padding="0" Background="Transparent" BorderThickness="0" Focusable="False" IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}">
+              <ToggleButton.Template>
+                <ControlTemplate>
+                  <Grid Background="Transparent">
+                    <Path Name="Arrow" Data="M 3,2 L 7,6 L 3,10 Z" Fill="{DynamicResource PcasaMutedTextBrush}" Width="10" Height="12" Stretch="None" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                  </Grid>
+                </ControlTemplate>
+              </ToggleButton.Template>
+            </ToggleButton>
+            <Border Name="HeaderBorder" Grid.Column="1" Padding="1,0,2,0" CornerRadius="1" ClipToBounds="True">
+              <ContentPresenter Name="PART_Header" Content="{TemplateBinding Header}" ContentTemplate="{TemplateBinding HeaderTemplate}" HorizontalAlignment="Stretch" VerticalAlignment="Center"/>
+            </Border>
+            <ItemsPresenter Name="PART_ItemsPresenter" Grid.Row="1" Grid.Column="1" Margin="12,0,0,0" ItemsPanel="{TemplateBinding ItemsPanel}" IsVisible="{TemplateBinding IsExpanded}"/>
+          </Grid>
+        </ControlTemplate>
+      </Setter>
+    </Style>
+    <Style Selector="TreeViewItem.compact:empty /template/ ToggleButton#Expander">
+      <Setter Property="Opacity" Value="0"/>
+      <Setter Property="IsHitTestVisible" Value="False"/>
+    </Style>
+    <Style Selector="TreeViewItem.compact /template/ ToggleButton#Expander:checked /template/ Path#Arrow">
+      <Setter Property="Data" Value="M 1,4 L 9,4 L 5,8 Z"/>
+    </Style>
+    <Style Selector="TreeViewItem.compact:selected /template/ Border#HeaderBorder">
+      <Setter Property="Background" Value="{DynamicResource PcasaSelectionBrush}"/>
+    </Style>
+    <Style Selector="TreeViewItem.compact:pointerover /template/ Border#HeaderBorder">
+      <Setter Property="BorderBrush" Value="{DynamicResource PcasaDividerBrush}"/>
+    </Style>
+    <Style Selector="ScrollViewer.gallery-scroll">
+      <Setter Property="AllowAutoHide" Value="False"/>
+      <Setter Property="VerticalContentAlignment" Value="Top"/>
+      <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+    </Style>
     <Style Selector="TabItem">
       <Setter Property="FontSize" Value="11"/>
       <Setter Property="Padding" Value="8,5"/>
