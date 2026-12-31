@@ -1,4 +1,6 @@
 using System.IO;
+using System.Runtime.InteropServices;
+using System.Windows.Interop;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -12,6 +14,87 @@ using PCasa.App.Services;
 
 internal static class Program
 {
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ScreenRect
+    {
+        public int Left, Top, Right, Bottom;
+        public override string ToString() => $"({Left},{Top})-({Right},{Bottom})";
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ScreenMonitor
+    {
+        public int Size;
+        public ScreenRect Monitor, Work;
+        public int Flags;
+    }
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetWindowRect(IntPtr hwnd,out ScreenRect rect);
+    [DllImport("user32.dll")]
+    private static extern IntPtr MonitorFromWindow(IntPtr hwnd,uint flags);
+    [DllImport("user32.dll",CharSet=CharSet.Auto)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetMonitorInfo(IntPtr monitor,ref ScreenMonitor info);
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsZoomed(IntPtr hwnd);
+
+    private static ScreenRect NativeWindowBounds(Window window)
+    {
+        if(!GetWindowRect(new WindowInteropHelper(window).Handle,out var bounds))
+            throw new Exception("Cannot read the real HWND bounds.");
+        return bounds;
+    }
+
+    private static void VerifyNativeMaximizeGeometry()
+    {
+        const System.Reflection.BindingFlags flags=System.Reflection.BindingFlags.Static|
+            System.Reflection.BindingFlags.NonPublic;
+        var method=typeof(MainWindow).GetMethod("ApplyWorkspaceMaximizeBounds",flags)!;
+        Type rectType=typeof(MainWindow).GetNestedType("NativeRect",System.Reflection.BindingFlags.NonPublic)!;
+        Type monitorType=typeof(MainWindow).GetNestedType("MonitorInfo",System.Reflection.BindingFlags.NonPublic)!;
+        Type infoType=typeof(MainWindow).GetNestedType("NativeMinMaxInfo",System.Reflection.BindingFlags.NonPublic)!;
+        Type pointType=typeof(MainWindow).GetNestedType("NativePoint",System.Reflection.BindingFlags.NonPublic)!;
+        object Box(Type type,params (string Name,int Value)[] values)
+        {
+            var result=Activator.CreateInstance(type)!;
+            foreach(var (name,value) in values)type.GetField(name)!.SetValue(result,value);
+            return result;
+        }
+        object Rect(int l,int t,int r,int b)=>Box(rectType,("Left",l),("Top",t),("Right",r),("Bottom",b));
+        object Point(int x,int y)=>Box(pointType,("X",x),("Y",y));
+        void Expect(object screen,object work,int x,int y,int width,int height)
+        {
+            var monitor=Activator.CreateInstance(monitorType)!;
+            monitorType.GetField("Monitor")!.SetValue(monitor,screen);
+            monitorType.GetField("Work")!.SetValue(monitor,work);
+            var info=Activator.CreateInstance(infoType)!;
+            var minimum=Point(1000,650);
+            var maximum=Point(3840,2160);
+            infoType.GetField("MinTrackSize")!.SetValue(info,minimum);
+            infoType.GetField("MaxTrackSize")!.SetValue(info,maximum);
+            object?[] args=[info,monitor];
+            method.Invoke(null,args);
+            var result=args[0]!;
+            if(!Equals(infoType.GetField("MaxPosition")!.GetValue(result),Point(x,y))||
+                !Equals(infoType.GetField("MaxSize")!.GetValue(result),Point(width,height))||
+                !Equals(infoType.GetField("MinTrackSize")!.GetValue(result),minimum)||
+                !Equals(infoType.GetField("MaxTrackSize")!.GetValue(result),maximum))
+                throw new Exception("Native monitor-relative maximize geometry or tracking constraints changed.");
+        }
+        // Physical pixels on all taskbar edges, including negative desktop
+        // origins and a monitor with a different physical resolution.
+        var screen=Rect(-1920,-1080,0,0);
+        Expect(screen,Rect(-1920,-1080,0,-40),0,0,1920,1040);
+        Expect(screen,Rect(-1920,-1040,0,0),0,40,1920,1040);
+        Expect(screen,Rect(-1880,-1080,0,0),40,0,1880,1080);
+        Expect(screen,Rect(-1920,-1080,-40,0),0,0,1880,1080);
+        Expect(Rect(1920,0,4480,1440),Rect(1920,0,4480,1380),0,0,2560,1380);
+        Expect(screen,screen,0,0,1920,1080);
+    }
+
     private static void VerifyWorkspaceChromeGeometry()
     {
         const System.Reflection.BindingFlags flags=System.Reflection.BindingFlags.Static|
@@ -38,6 +121,16 @@ internal static class Program
             System.Reflection.BindingFlags.NonPublic;
         var method=typeof(MainWindow).GetMethod("WorkspaceWorkArea",flags)!;
         var work=(Rect)method.Invoke(null,[window])!;
+        var hwnd=new WindowInteropHelper(window).Handle;
+        var monitor=new ScreenMonitor { Size=Marshal.SizeOf<ScreenMonitor>() };
+        if(!GetMonitorInfo(MonitorFromWindow(hwnd,2),ref monitor))
+            throw new Exception("Cannot read the monitor's native work area.");
+        var native=NativeWindowBounds(window);
+        Console.WriteLine($"HWND={native}, monitor={monitor.Monitor}, work area={monitor.Work}");
+        if(!IsZoomed(hwnd)||Math.Abs(native.Left-monitor.Work.Left)>1||
+            Math.Abs(native.Top-monitor.Work.Top)>1||Math.Abs(native.Right-monitor.Work.Right)>1||
+            Math.Abs(native.Bottom-monitor.Work.Bottom)>1)
+            throw new Exception("Maximized native window does not fill exactly the taskbar-safe work area.");
         var target=PresentationSource.FromVisual(window)?.CompositionTarget??throw new Exception("No native workspace presentation source.");
         var matrix=target.TransformFromDevice;
         Rect Screen(FrameworkElement element)=>new(
@@ -70,18 +163,28 @@ internal static class Program
         var outer=(Border)window.FindName("WorkspaceClientBounds");
         try
         {
+            window.WindowState=WindowState.Normal;
+            Flush(window);
+            var normalBounds=NativeWindowBounds(window);
             for(int i=0;i<2;i++)
             {
-                window.WindowState=WindowState.Maximized;
+                if(i==0)window.WindowState=WindowState.Maximized;
+                else SystemCommands.MaximizeWindow(window);
                 Flush(window);
                 CheckMaximizedWorkspace(window);
-                window.WindowState=WindowState.Normal;
+                if(i==0)window.WindowState=WindowState.Normal;
+                else SystemCommands.RestoreWindow(window);
                 Flush(window);
                 if(outer.Padding!=default(Thickness))throw new Exception("Restored window retained maximized padding.");
+                var restored=NativeWindowBounds(window);
+                if(window.WindowState!=WindowState.Normal||Math.Abs(normalBounds.Left-restored.Left)>2||
+                    Math.Abs(normalBounds.Top-restored.Top)>2||Math.Abs(normalBounds.Right-restored.Right)>2||
+                    Math.Abs(normalBounds.Bottom-restored.Bottom)>2)
+                    throw new Exception($"Maximize/restore changed native normal bounds: {normalBounds} -> {restored}");
             }
         }
         finally {window.WindowState=original;Flush(window);}
-        Console.WriteLine("PASS: maximized status controls remain in the native monitor work area and restore clears all insets.");
+        Console.WriteLine("PASS: maximized HWND and status controls fit the monitor work area; restore preserves normal bounds and clears insets.");
     }
 
     private static int RunWorkspaceChrome()
@@ -90,6 +193,7 @@ internal static class Program
         try
         {
             VerifyWorkspaceChromeGeometry();
+            VerifyNativeMaximizeGeometry();
             var app=new PCasa.App.App { ShutdownMode=ShutdownMode.OnExplicitShutdown };
             app.InitializeComponent();
             window=new MainWindow { WindowState=WindowState.Maximized };
