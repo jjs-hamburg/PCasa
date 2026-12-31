@@ -5,6 +5,9 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Layout;
+using Avalonia.Input;
+using Avalonia.Interactivity;
+using Avalonia.VisualTree;
 using Avalonia.Media;
 using Avalonia.Controls.Shapes;
 using ShapePath = Avalonia.Controls.Shapes.Path;
@@ -221,7 +224,18 @@ internal sealed class SourceUi
             if(Num(A("SmallChange"),out var small))range.SmallChange=small;
             if(Num(A("LargeChange"),out var large))range.LargeChange=large;
         }
-        if(c is Slider slider){slider.Classes.Add("compact");slider.Height=26;slider.IsMoveToPointEnabled=true;}
+        if(c is Slider slider)
+        {
+            slider.Classes.Add("compact");slider.Height=26;
+            // Unlike WPF, Avalonia 11 has no IsMoveToPointEnabled property.
+            // Track clicks set the value directly; native thumb drag remains intact.
+            slider.AddHandler(InputElement.PointerPressedEvent,(_,e)=>
+            {
+                if(!e.GetCurrentPoint(slider).Properties.IsLeftButtonPressed||e.Source is Visual v&&(v is Thumb||v.GetVisualAncestors().OfType<Thumb>().Any()))return;
+                var point=e.GetPosition(slider);var fraction=Math.Clamp((point.X-10)/Math.Max(1,slider.Bounds.Width-20),0,1);
+                slider.Value=slider.Minimum+fraction*(slider.Maximum-slider.Minimum);
+            },RoutingStrategies.Tunnel);
+        }
         if(c is TreeView tree){tree.Classes.Add("compact");ScrollViewer.SetHorizontalScrollBarVisibility(tree,ScrollBarVisibility.Disabled);}
         if(c is ToggleButton toggle)toggle.IsChecked=Bool(A("IsChecked"));
         if(c is RadioButton radio)radio.GroupName=A("GroupName");
