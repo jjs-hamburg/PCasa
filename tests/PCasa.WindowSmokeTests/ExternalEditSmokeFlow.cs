@@ -59,6 +59,51 @@ internal static class ExternalEditSmokeFlow
                 throw new Exception("AI generation inherited anchor data or modified the source.");
             Console.WriteLine("PASS: new AI image uses durable copy publication without anchor metadata.");
 
+            // Keep both: pick the numeric AI filename, publish once to it,
+            // and leave the occupied target and anchor untouched.
+            var occupiedBytes=File.ReadAllBytes(generatedTarget);
+            WriteJpeg(generatedResult,117);
+            var keepBytes=File.ReadAllBytes(generatedResult);
+            ExternalEditSnapshot ClaimGenerated()
+            {
+                var info=new FileInfo(generatedResult);
+                return (ExternalEditSnapshot)aiClaim.Invoke(null,[aiSnapshot with {Id=Guid.NewGuid()},generatedResult,
+                    info.Length,info.LastWriteTimeUtc,"external:commit:"+Guid.NewGuid().ToString("N")])!;
+            }
+            string? PublishGenerated(ExternalEditSnapshot accepted,string target,string? existingHash)
+                =>(string?)aiCommit.Invoke(null,[accepted,accepted.BackupPath,ExternalEditDecision.SaveCopy,
+                    CancellationToken.None,null,(Action<string,string>)((_,_)=>{}),target,existingHash]);
+            var keepTarget=PCasa.App.Services.Ai.AiFileName.NextAvailable(generatedTarget);
+            if(Path.GetFileName(keepTarget)!="20261229_Model_Prompt-2.jpg"||
+                PublishGenerated(ClaimGenerated(),keepTarget,null)!=keepTarget||
+                !File.ReadAllBytes(keepTarget).SequenceEqual(keepBytes)||
+                !File.ReadAllBytes(generatedTarget).SequenceEqual(occupiedBytes))
+                throw new Exception("AI keep-both did not retain both images with numeric names.");
+
+            // Overwrite uses the shared save-target fingerprint, not simply
+            // permission to replace any file that may later appear at the path.
+            var selected=RawDevelopment.ResolveOccupiedTarget(0,generatedTarget,
+                RawOutputCollision.Overwrite,true,new HashSet<string>())!;
+            WriteJpeg(generatedResult,83);
+            var replaceBytes=File.ReadAllBytes(generatedResult);
+            if(PublishGenerated(ClaimGenerated(),selected.Target,selected.ExistingHash)!=generatedTarget||
+                !File.ReadAllBytes(generatedTarget).SequenceEqual(replaceBytes)||
+                !File.ReadAllBytes(photo).SequenceEqual(original))
+                throw new Exception("Confirmed AI overwrite did not publish exactly the selected copy.");
+            var stale=RawDevelopment.ResolveOccupiedTarget(0,generatedTarget,
+                RawOutputCollision.Overwrite,true,new HashSet<string>())!;
+            WriteJpeg(generatedTarget,64);
+            var intervening=File.ReadAllBytes(generatedTarget);
+            try
+            {
+                PublishGenerated(ClaimGenerated(),stale.Target,stale.ExistingHash);
+                throw new Exception("Stale AI overwrite confirmation was accepted.");
+            }
+            catch(System.Reflection.TargetInvocationException ex) when(ex.InnerException is IOException){}
+            if(!File.ReadAllBytes(generatedTarget).SequenceEqual(intervening))
+                throw new Exception("Stale AI overwrite modified another file.");
+            Console.WriteLine("PASS: AI keep-both and confirmed overwrite respect the durable target identity.");
+
 
             // Windows ReplaceFile may return ERROR_UNABLE_TO_REMOVE_REPLACED
             // while a short-lived image reader lacks FILE_SHARE_DELETE.
