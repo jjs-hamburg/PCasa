@@ -133,7 +133,6 @@
       <Setter Property="Padding" Value="0"/>
       <Setter Property="Margin" Value="0"/>
       <Setter Property="MinHeight" Value="0"/>
-      <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
       <Setter Property="Template">
         <ControlTemplate>
           <Grid ColumnDefinitions="12,*" RowDefinitions="22,Auto">
