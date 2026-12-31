@@ -12,6 +12,7 @@ using System.ComponentModel;
 using PCasa.App.Data;
 using PCasa.App.Models;
 using PCasa.App.Services;
+using PCasa.App.Services.Ai;
 
 namespace PCasa.App;
 
@@ -931,6 +932,16 @@ var saveKey = "external:commit:" + (review.Ai is not null?review.Snapshot.Id:Gui
                         var extension=Path.GetExtension(source);
                         string? target=decision==ExternalEditDecision.SaveCopy?ChooseAiCopyTarget(review,extension):review.Snapshot.OriginalPath;
                         if(target is null)return false;
+                        RawOutputTarget? copyTarget=null;
+                        if(decision==ExternalEditDecision.SaveCopy)
+                        {
+                            var plan=await ChooseSaveTargetsAsync([target],
+                                [review.Snapshot.OriginalPath],
+                                nextCopyName:AiFileName.NextAvailable);
+                            if(plan is null)return false; // keep the current result for a new decision
+                            copyTarget=plan.Single();
+                            target=copyTarget.Target;
+                        }
                         request=await Task.Run(()=>
                         {
                             var staged=source;
@@ -938,7 +949,7 @@ var saveKey = "external:commit:" + (review.Ai is not null?review.Snapshot.Id:Gui
                             if(internalSteps.Any(step=>step.Kind!="external"))
                                 staged=JpegCropWriter.MaterializeWorkingImage(review.Combined?review.Snapshot.OriginalPath:source,review.Snapshot.DirectoryPath,"save-"+Guid.NewGuid().ToString("N"),internalSteps,CancellationToken.None);
                             var info=new FileInfo(staged);
-                            return new ExternalCommitRecipe(review.ImageId,review.Snapshot,decision,staged,info.Length,info.LastWriteTimeUtc,[],StagedPath:staged,ChosenTarget:target,AiModel:ai.Selection.Request.Model,AiPrompt:ai.Selection.Request.Prompt,AiPromptTitle:ai.Selection.PromptTitle);
+                            return new ExternalCommitRecipe(review.ImageId,review.Snapshot,decision,staged,info.Length,info.LastWriteTimeUtc,[],StagedPath:staged,ChosenTarget:target,ExistingTargetHash:copyTarget?.ExistingHash,AiModel:ai.Selection.Request.Model,AiPrompt:ai.Selection.Request.Prompt,AiPromptTitle:ai.Selection.PromptTitle);
                         });
                     }
                     else if (review.Combined)
@@ -971,9 +982,18 @@ var saveKey = "external:commit:" + (review.Ai is not null?review.Snapshot.Id:Gui
                             decision, result, review.ResultSize, review.ResultWriteUtc,
                             review.InternalEditsStaged ? [] : internalSteps);
                     }
-                    // An explicit Save Copy has already made the conflict
-                    // decision. The durable writer selects and journals a free
-                    // -Kopie name without asking or overwriting anything.
+                    if(review.Ai is null&&decision==ExternalEditDecision.SaveCopy)
+                    {
+                        var desired=Path.Combine(Path.GetDirectoryName(review.Snapshot.OriginalPath)!,
+                            Path.GetFileNameWithoutExtension(review.Snapshot.OriginalPath)+Path.GetExtension(request.ResultPath));
+                        var plan=await ChooseSaveTargetsAsync([ExternalCopyNames.Candidate(desired,1)],
+                            [review.Snapshot.OriginalPath],
+                            nextCopyName:_=>ExternalCopyNames.NextAvailable(desired,requireCopySuffix:true));
+                        if(plan is null)return false;
+                        request=request with {ChosenTarget=plan[0].Target,ExistingTargetHash=plan[0].ExistingHash};
+                    }
+                    // Persist the confirmed destination and overwrite fingerprint
+                    // before claiming the result. A cancelled conflict keeps the review.
                     var claimed=await Task.Run(()=>review.Ai is not null?ExternalEditTransaction.ClaimIndependentResult(
                         request.Snapshot,request.ResultPath,request.ResultSize,request.ResultWriteUtc,saveKey):ExternalEditTransaction.ClaimAcceptedResult(
                         request.Snapshot,request.ResultPath,request.ResultSize,request.ResultWriteUtc,saveKey));

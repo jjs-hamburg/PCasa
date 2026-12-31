@@ -29,9 +29,9 @@ public partial class MainWindow
         panel.Children.Add(all);
         var buttons = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
         foreach (var (caption, choice) in new[] {
-            (UiLanguage.T("Überschreiben"), NameConflict.Replace),
-            (UiLanguage.T("Kopie erstellen"), NameConflict.KeepBoth),
-            (UiLanguage.T("Abbrechen"), NameConflict.Cancel) })
+            (UiLanguage.T("Abbrechen"), NameConflict.Cancel),
+            (UiLanguage.T("Beide behalten"), NameConflict.KeepBoth),
+            (UiLanguage.T("Überschreiben"), NameConflict.Replace) })
         {
             var button = new Button { Content = caption, Margin = new Thickness(4,0,0,0),
                 MinWidth = 100, Height = 30, IsCancel = choice == NameConflict.Cancel,
@@ -47,7 +47,8 @@ public partial class MainWindow
 
     private async Task<RawOutputTarget[]?> ChooseSaveTargetsAsync(
         string[] desired, IReadOnlyCollection<string>? protectedPaths = null, bool internalCopy = false,
-        RawOutputCollision collision = RawOutputCollision.Ask)
+        RawOutputCollision collision = RawOutputCollision.Ask,
+        Func<string,string>? nextCopyName = null)
     {
         var reserved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var targets = new List<RawOutputTarget>();
@@ -56,11 +57,16 @@ public partial class MainWindow
         {
             var target = desired[i];
             var occupied = reserved.Contains(target);
-            var presence = await Task.Run(() => SourceFilePresence.Probe(target));
-            string? hash = null;
-            if (occupied || presence == FilePresence.Present)
+            var protectedPath = protectedPaths?.Contains(target,StringComparer.OrdinalIgnoreCase) == true;
+            var (presence,directory) = await Task.Run(() =>
             {
-                bool canReplace = !occupied && !(protectedPaths?.Contains(target, StringComparer.OrdinalIgnoreCase) ?? false);
+                var state=SourceFilePresence.Probe(target);
+                return (state,state==FilePresence.Present&&Directory.Exists(target));
+            });
+            string? hash = null;
+            if (occupied || protectedPath || presence == FilePresence.Present)
+            {
+                bool canReplace = !occupied && !directory && !protectedPath;
                 var policy = collision;
                 if (policy == RawOutputCollision.Ask)
                 {
@@ -73,6 +79,8 @@ public partial class MainWindow
                 }
                 if (policy == RawOutputCollision.Copy && internalCopy)
                     target = await Task.Run(() => JpegCropWriter.GetAvailableCopyPath(protectedPaths!.Single()));
+                else if (policy == RawOutputCollision.Copy && nextCopyName is not null)
+                    target = await Task.Run(() => nextCopyName(target));
                 else
                 {
                     var resolved = await Task.Run(() => RawDevelopment.ResolveOccupiedTarget(

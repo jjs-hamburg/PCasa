@@ -277,7 +277,6 @@ public partial class MainWindow
             if(value.Length==0||value!=Path.GetFileName(value)||value.IndexOfAny(Path.GetInvalidFileNameChars())>=0||!Path.GetExtension(value).Equals(extension,StringComparison.OrdinalIgnoreCase))
             {PcasaDialog.Show(dialog,"Bitte einen gültigen Dateinamen mit "+extension+" wählen.",dialog.Title,MessageBoxButton.OK,MessageBoxImage.Warning);return;}
             var path=Path.Combine(Path.GetDirectoryName(original)!,value);
-            if(File.Exists(path)||Directory.Exists(path)){name.Text=Path.GetFileName(AiFileName.NextAvailable(path));PcasaDialog.Show(dialog,"Dieser Name existiert bereits. Bitte den neuen Vorschlag prüfen.",dialog.Title,MessageBoxButton.OK,MessageBoxImage.Warning);return;}
             target=path;dialog.DialogResult=true;
         };
         return dialog.ShowDialog()==true?target:null;
