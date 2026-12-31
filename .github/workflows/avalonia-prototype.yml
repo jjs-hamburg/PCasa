@@ -1,0 +1,75 @@
+name: Avalonia UI Prototype
+
+on:
+  push:
+    branches:
+      - avalonia-ui-prototype
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: avalonia-prototype-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  render:
+    name: Headless render and backup smoke
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - name: Build and test the actual Avalonia UI
+        run: dotnet run --project prototypes/PCasa.Avalonia/PCasa.Avalonia.csproj --configuration Release -- --capture "$RUNNER_TEMP/pcasa-captures"
+      - name: Check all screenshots exist
+        run: |
+          for f in gallery viewer prompts backup-gallery backup-viewer; do
+            test -s "$RUNNER_TEMP/pcasa-captures/$f.png"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PCasa-Avalonia-screenshots
+          path: ${{ runner.temp }}/pcasa-captures/*.png
+          if-no-files-found: error
+  build:
+    name: Build test package (${{ matrix.rid }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - rid: win-x64
+            os: windows-latest
+          - rid: osx-arm64
+            os: ubuntu-latest
+          - rid: osx-x64
+            os: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - name: Publish framework-dependent test files
+        shell: bash
+        run: |
+          dotnet publish prototypes/PCasa.Avalonia/PCasa.Avalonia.csproj --configuration Release -r ${{ matrix.rid }} --self-contained false -o "$RUNNER_TEMP/pcasa-test"
+          cp prototypes/PCasa.Avalonia/README.md "$RUNNER_TEMP/pcasa-test/"
+          python tools/collect-avalonia-prototype-notices.py prototypes/PCasa.Avalonia/obj/project.assets.json "$RUNNER_TEMP/pcasa-test/Licenses"
+      - name: Archive preserving Unix execute permissions
+        if: runner.os != 'Windows'
+        run: tar -czf "$RUNNER_TEMP/PCasa-Avalonia-${{ matrix.rid }}.tar.gz" -C "$RUNNER_TEMP/pcasa-test" .
+      - uses: actions/upload-artifact@v4
+        if: runner.os != 'Windows'
+        with:
+          name: PCasa-Avalonia-${{ matrix.rid }}
+          path: ${{ runner.temp }}/PCasa-Avalonia-${{ matrix.rid }}.tar.gz
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows'
+        with:
+          name: PCasa-Avalonia-${{ matrix.rid }}
+          path: ${{ runner.temp }}/pcasa-test/
+          if-no-files-found: error
