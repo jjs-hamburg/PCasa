@@ -36,6 +36,8 @@ internal sealed class SourceUi
     }
     public XElement Node(string name) => _window.Descendants().Single(e=> (string?)e.Attribute(X+"Name")==name);
     public T Get<T>(string name) where T:Control => (T)_controls[name];
+    public T? TryGet<T>(string name) where T:Control => _controls.GetValueOrDefault(name) as T;
+    public IEnumerable<(string Action,Control Control)> Actions => _actions.SelectMany(p=>p.Value.Select(c=>(p.Key,c)));
     public IEnumerable<Control> ActionControls(string name) => _actions.TryGetValue(name,out var list)?list:[];
     public void On(string action, Action invoke)
     {
@@ -87,7 +89,7 @@ internal sealed class SourceUi
         }
         if(s.StartsWith("{Binding Foreground",StringComparison.Ordinal))return Ui.B("Text");
         if(s.StartsWith('{'))return null;
-        return SolidColorBrush.Parse(s);
+        return new SolidColorBrush(Color.Parse(s));
     }
     private IBrush? BrushElement(XElement e)
     {
@@ -217,7 +219,7 @@ internal sealed class SourceUi
         {range.Minimum=D(A("Minimum"));range.Maximum=D(A("Maximum"),100);range.Value=D(A("Value"));}
         if(c is ToggleButton toggle)toggle.IsChecked=Bool(A("IsChecked"));
         if(c is RadioButton radio)radio.GroupName=A("GroupName");
-        if(c is Button or ToggleButton)
+        if(c is Button)
         {
             c.Classes.Add("chrome");
             if(A("Style")?.Contains("WorkspaceCaptionButton")==true)c.Classes.Add("caption");
@@ -243,7 +245,7 @@ internal sealed class SourceUi
         {
             if(Enum.TryParse<HorizontalAlignment>(A("HorizontalContentAlignment"),out var hca))content.HorizontalContentAlignment=hca;
             if(Enum.TryParse<VerticalAlignment>(A("VerticalContentAlignment"),out var vca))content.VerticalContentAlignment=vca;
-            if(c is Button or ToggleButton){content.HorizontalContentAlignment=HorizontalAlignment.Center;content.VerticalContentAlignment=VerticalAlignment.Center;}
+            if(c is Button){content.HorizontalContentAlignment=HorizontalAlignment.Center;content.VerticalContentAlignment=VerticalAlignment.Center;}
         }
         if(c is HeaderedContentControl hc)hc.Header=Label(A("Header"));
         if(c is MenuItem mi)mi.Header=Label(A("Header"));

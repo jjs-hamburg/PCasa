@@ -1,11 +1,13 @@
+using System.Diagnostics;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform.Storage;
-using PCasa.App.Data;
+using Avalonia.Threading;
 using PCasa.App.Models;
 using PCasa.App.Services;
 using static PCasa.AvaloniaPrototype.Ui;
@@ -14,396 +16,312 @@ namespace PCasa.AvaloniaPrototype;
 
 internal sealed class MainWindow : Window
 {
-    private sealed record Item(string Name, string Folder, byte[]? Preview, int Width, int Height,
-        long Size = 0, bool Tagged = false, bool Gps = false, bool Favorite = false);
-    private sealed record Folder(long Id, string Name, string Path, int Count);
-    private sealed record BackupData(DatabaseMaintenance.BackupPreview Session,
-        IReadOnlyList<MonitoredFolder> Roots, IReadOnlyList<PhotoFolderSummary> Folders,
-        HashSet<long> Favorites, int Tier);
-    private readonly TreeView _tree = new() { Background = Brushes.Transparent, BorderThickness = new Thickness(0) };
-    private readonly WrapPanel _tiles = new();
-    private readonly Grid _center = new();
-    private readonly Grid _gallery = new() { RowDefinitions=new RowDefinitions("38,*") };
-    private readonly StackPanel _info = new() { Spacing = 7 };
-    private readonly TextBlock _heading = Text("Standardtexturen", 16, true);
-    private readonly TextBlock _status = Text("UI-Prototyp · nur lesend", 11, color:B("MutedText"));
-    private readonly TextBlock _count = Text("", 11);
-    private readonly TextBox _search = new() { Watermark = "Dateiname auf dieser Seite", Width = 190 };
-    private readonly Slider _size = new() { Minimum = 100, Maximum = 255, Value = 152, Width = 125 };
-    private readonly List<Bitmap> _bitmaps = [];
-    private readonly List<(Item Item,Bitmap? Bitmap)> _items = [];
-    private readonly Dictionary<Item,Border> _frames = [];
-    private readonly CancellationTokenSource _lifetime = new();
-    private BackupData? _backup;
-    private Folder? _folder;
-    private int _page, _selected;
-    private const int PageSize = 80;
-    private bool _busy, _viewer, _closed;
-    private Button? _prevPage, _nextPage;
-    private Border? _sidebar;
+    private readonly SourceUi _ui=new();
+    private readonly GallerySurface _gallery=new();
+    private readonly ScrollViewer _scroll=new(){HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,VerticalScrollBarVisibility=ScrollBarVisibility.Visible};
+    private readonly TreeView _tree;
+    private readonly Grid _workspace=new(){ColumnDefinitions=new ColumnDefinitions("250,5,*,0,0")};
+    private readonly Grid _center=new(){RowDefinitions=new RowDefinitions("Auto,*")};
+    private readonly Grid _left=new(),_sideContent=new();
+    private readonly Control _top,_viewerToolbar,_folderPanel,_editor,_galleryNavigation,_sidebar,_tags,_gps;
+    private readonly Border _photoSurface=new(){Background=Brushes.Black,ClipToBounds=true};
+    private readonly Image _photo=new(){Stretch=Stretch.Uniform};
+    private readonly StackPanel _info=new(){Spacing=7};
+    private readonly TextBlock _status,_selection,_title;
+    private readonly Slider _size,_spacing;
+    private readonly TextBox _search;
+    private readonly CancellationTokenSource _lifetime=new();
+    private readonly Dictionary<long,TreeViewItem> _folderNodes=[];
+    private readonly Dictionary<long,PhotoFolderSummary> _folders=[];
+    private readonly List<BrowseThumbnailIndexEntry> _demo=[];
+    private readonly Dictionary<long,byte[]?> _demoBytes=[];
+    private readonly HashSet<string> _wired=[];
+    private LiveCatalog? _catalog;
+    private Bitmap? _viewerBitmap;
+    private CancellationTokenSource? _viewerLoad;
+    private BrowseThumbnailIndexEntry? _selected;
+    private bool _busy,_viewer,_closed,_leftVisible=true,_flat;
+    private string? _sidebarMode;
+    private GallerySortOptions _sort=GallerySortOptions.Default;
+    private Func<BrowseThumbnailIndexEntry,bool>? _attribute;
+    private long? _focusFolder;
+    private double _galleryOffset;
+    private IReadOnlyList<BrowseThumbnailIndexEntry> _rows=[];
+    private bool _demoOnly;
 
-    public MainWindow()
+    public MainWindow(bool demoOnly=false)
     {
-        Title = "PCasa – Avalonia-Prototyp";
-        Width = 1450; Height = 880; MinWidth = 1000; MinHeight = 650;
-        WindowStartupLocation = WindowStartupLocation.CenterScreen;
-        var layout = new Grid { RowDefinitions = new RowDefinitions("32,41,*,34") };
-        var menu = new Menu { Background = B("Top") };
-        var file = new MenuItem { Header = "Datei" };
-        var backup = new MenuItem { Header = "PCasa-Sicherung öffnen …" };
-        backup.Click += async (_,_) => await OpenBackup();
-        var textures = new MenuItem { Header = "Beispieldaten" };
-        textures.Click += (_,_) => { if (!_busy) LoadDemo(); };
-        file.Items.Add(backup); file.Items.Add(textures);
-        var options = new MenuItem { Header = "Optionen" };
-        var prompts = new MenuItem { Header = "Prompt-Editor" };
-        prompts.Click += (_,_) => new PromptWindow().ShowDialog(this);
-        options.Items.Add(prompts);
-        menu.Items.Add(file); menu.Items.Add(options);
-        Put(layout, menu, 0);
+        _demoOnly=demoOnly;
+        Title="PCasa – Avalonia (nur lesend)";Width=1500;Height=920;MinWidth=1000;MinHeight=650;
+        WindowStartupLocation=WindowStartupLocation.CenterScreen;SystemDecorations=SystemDecorations.BorderOnly;
+        var root=new Grid{RowDefinitions=new RowDefinitions("34,Auto,Auto,*,34")};
+        var caption=(DockPanel)_ui.Build(_ui.Node("WorkspaceNewButton").Parent!.Parent!);
+        var captionText=caption.Children.OfType<StackPanel>().Last().Children.OfType<TextBlock>().Last();captionText.Text=Title;
+        caption.PointerPressed+=(_,e)=>{if(e.Source is not Button&&e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)BeginMoveDrag(e);};
+        Put(root,caption,0);
+        var originalMain=_ui.Node("MainLayout");
+        _top=_ui.Build(originalMain.Elements().Single(e=>e.Name.LocalName=="Grid"&&(string?)e.Attribute("Grid.Row")=="0"));Put(root,_top,1);
+        var menu=_ui.Get<Menu>("MainMenu");var file=(MenuItem)menu.Items[0]!;
+        var open=new MenuItem{Header="PCasa-Datenbank öffnen (nur lesend) …"};open.Click+=async(_,_)=>await PickCatalog();file.Items.Insert(0,open);
+        var demo=new MenuItem{Header="Beispieldaten"};demo.Click+=(_,_)=>{if(!_busy)LoadDemo();};file.Items.Insert(1,demo);
+        _viewerToolbar=_ui.Build(originalMain.Elements().Single(e=>e.Name.LocalName=="Border"&&(string?)e.Attribute("Grid.Row")=="1"));Put(root,_viewerToolbar,2);_viewerToolbar.IsVisible=false;
+        _ui.Get<Grid>("ViewerToolbar").IsVisible=true;_ui.Get<StackPanel>("PhotoZoomToolbar").IsVisible=true;
+        _title=_ui.Get<TextBlock>("ViewerToolbarImageTitle");
 
-        var tool = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto"), Margin = new Thickness(7,3) };
-        Put(tool, Row(Button("◀ Galerie", ShowGallery), Button("▷", null, "Diashow – noch nicht portiert"),
-            Button("Sicherung öffnen", async () => await OpenBackup())), 0);
-        var search = Row(Text("WAS?",11), Button("Tags"), Text("Name",12,true), Text("WO?",11),
-            Text("Ordner",12,true), _search, Button("×", () => _search.Text = ""));
-        search.HorizontalAlignment = HorizontalAlignment.Right;
-        Put(tool, search, 0, 1);
-        Put(tool, Row(Button("−", () => _size.Value = Math.Max(_size.Minimum,_size.Value-15)),
-            _size, Button("+", () => _size.Value = Math.Min(_size.Maximum,_size.Value+15))), 0,2);
-        _search.TextChanged += (_,_) => { if (!_viewer) RenderTiles(); };
-        _size.PropertyChanged += (_,e) => { if (e.Property == Slider.ValueProperty && !_viewer) RenderTiles(); };
-        Put(layout, new Border { Background=B("Top"), Child=tool, BorderBrush=B("Divider"),
-            BorderThickness=new Thickness(0,1,0,1) }, 1);
-
-        var content = new Grid { ColumnDefinitions = new ColumnDefinitions("250,5,*,5,270") };
-        var treeLayout = new Grid { RowDefinitions = new RowDefinitions("32,*") };
-        var treeHeader = Row(Text("Ordner",16,true), Button("▤", () => ExpandRoots(true), "Ordner aufklappen"),
-            Button("▥", () => ExpandRoots(false), "Ordner zuklappen"), Button("▰", async () => await OpenBackup(),"Sicherung öffnen"));
-        Put(treeLayout, treeHeader, 0); Put(treeLayout, _tree,1);
-        Put(content, Panel(treeLayout,padding:5),0);
-        Put(content, new GridSplitter { ResizeDirection=GridResizeDirection.Columns, Background=B("Divider") },0,1);
-        Put(_gallery,Panel(_heading,"PanelAlt",6),0);
-        Put(_gallery,Scroll(_tiles),1);
-        var gallerySurface = new Border { Background=B("Window"), Child=_center };
-        Put(content, gallerySurface,0,2);
-        Put(content, new GridSplitter { ResizeDirection=GridResizeDirection.Columns, Background=B("Divider") },0,3);
-        var tabs = new TabControl { SelectedIndex=0 };
-        tabs.Items.Add(new TabItem { Header="Bildinfo", Content=Scroll(_info) });
-        tabs.Items.Add(new TabItem { Header="Datum bearbeiten", Content=Column(Text("Nur lesender Prototyp.",11),new TextBox { IsEnabled=false, Watermark="Aufnahmedatum" }) });
-        tabs.Items.Add(new TabItem { Header="Dateinamen bearbeiten", Content=Column(Text("Nur lesender Prototyp.",11),new TextBox { IsEnabled=false, Watermark="Dateiname" }) });
-        var side = new Grid { RowDefinitions = new RowDefinitions("32,*") };
-        Put(side, Text("Bildinformationen",16,true),0); Put(side,tabs,1);
-        _sidebar = Panel(side);
-        Put(content, _sidebar,0,4); Put(layout,content,2);
-
-        var footer = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto"), Margin=new Thickness(8,3) };
-        _prevPage = Button("‹", async () => await Page(-1), "Vorherige Seite");
-        _nextPage = Button("›", async () => await Page(1), "Nächste Seite");
-        Put(footer,_status,0); Put(footer,Row(_prevPage,_count,_nextPage),0,1);
-        Put(footer,Row(Button("KI", () => new PromptWindow().ShowDialog(this)),
-            Button("Bildinfo", () => _sidebar.IsVisible = !_sidebar.IsVisible)),0,2);
-        Put(layout, new Border { Background=B("Top"), Child=footer },3);
-        Content = layout;
-        _tree.SelectionChanged += async (_,_) =>
-        {
-            if (_busy || _tree.SelectedItem is not TreeViewItem { Tag: Folder folder } || _backup is null) return;
-            _folder = folder; _page=0; await LoadPage();
-        };
-        Closed += (_,_) => { _closed=true; _lifetime.Cancel(); if (!_busy) CleanUp(); };
+        // The same left shell changes between the actual folder and edit panes.
+        _folderPanel=_ui.Create("FolderTreePanel");_tree=_ui.Get<TreeView>("FoldersTree");
+        _editor=_ui.Create("ViewerEditingPanel");_editor.IsVisible=false;
+        _left.Children.Add(_folderPanel);_left.Children.Add(_editor);
+        Put(_workspace,new Border{Background=B("Panel"),Child=_left},0,0);
+        Put(_workspace,new GridSplitter{Width=5,ResizeDirection=GridResizeDirection.Columns,Background=B("Divider")},0,1);
+        _galleryNavigation=_ui.Create("GalleryNavigationBar");Put(_center,_galleryNavigation,0);
+        _selection=_ui.Get<TextBlock>("SelectionText");_scroll.Content=_gallery;
+        Put(_center,_scroll,1);_photoSurface.Child=_photo;Put(_center,_photoSurface,1);_photoSurface.IsVisible=false;
+        Put(_workspace,_center,0,2);
+        Put(_workspace,new GridSplitter{Width=5,ResizeDirection=GridResizeDirection.Columns,Background=B("Divider")},0,3);
+        var side=new Grid{RowDefinitions=new RowDefinitions("34,*"),Margin=new Thickness(10,0,10,12)};
+        Put(side,_ui.Create("InfoSidebarHeader"),0);
+        _tags=_ui.Create("TagSidebar");_gps=_ui.Create("GpsMapPanel");
+        _sideContent.Children.Add(_tags);_sideContent.Children.Add(_gps);
+        var tabs=BuildInfoTabs();_sideContent.Children.Add(tabs);tabs.Name="PrototypeInfoTabs";
+        Put(side,_sideContent,1);_sidebar=new Border{Background=B("Panel"),Child=side,IsVisible=false};Put(_workspace,_sidebar,0,4);
+        Put(root,_workspace,3);
+        var footer=_ui.Build(originalMain.Elements().Single(e=>e.Name.LocalName=="Border"&&(string?)e.Attribute("Grid.Row")=="3"));Put(root,footer,4);
+        _status=_ui.Get<TextBlock>("StatusText");_size=_ui.Get<Slider>("ThumbnailSizeSlider");_spacing=_ui.Get<Slider>("ThumbnailSpacingSlider");_search=_ui.Get<TextBox>("TagSearchBox");
+        Content=root;
+        InitializeEditor();
+        // Geometry, text and command positions are read from the original XAML;
+        // only the following non-mutating interactions receive implementations.
+        Wire("WorkspaceMinimize_Click",()=>WindowState=WindowState.Minimized);
+        Wire("WorkspaceMaximize_Click",()=>WindowState=WindowState==WindowState.Maximized?WindowState.Normal:WindowState.Maximized);
+        Wire("WorkspaceClose_Click",Close);Wire("FileExit_Click",Close);
+        Wire("NewWorkspaceWindow_Click",()=>{var w=new MainWindow(demoOnly:true);w.Show();if(_catalog is {} catalog)w.ApplyCatalog(catalog);});
+        Wire("BrowseFolderManager_Click",()=>_=PickCatalog());
+        Wire("BrowseScanCurrentFolder_Click",()=>{if(_catalog is {} c)_=OpenCatalog(c.DatabasePath);});
+        Wire("PromptLibrary_Click",()=>new PromptWindow().ShowDialog(this));
+        Wire("PhotoViewerBack_Click",ShowGallery);Wire("PhotoViewerPrev_Click",()=>MoveImage(-1));Wire("PhotoViewerNext_Click",()=>MoveImage(1));
+        Wire("EditCompareSingle_Click",ShowGallery);Wire("PhotoViewerFit_Click",()=>SetZoom(0));Wire("PhotoViewerActualSize_Click",()=>SetZoom(100));
+        Wire("FolderExpandAll_Click",()=>Expand(true));Wire("FolderCollapseAll_Click",()=>Expand(false));
+        Wire("FolderTreeToggle_Click",ToggleLeft);Wire("FolderSidebarToggle_Click",ToggleLeft);
+        Wire("ClearTagSearch_Click",()=>_search.Text="");
+        Wire("CloseSidebar_Click",()=>SetSidebar(null));
+        _ui.Get<Button>("InfoSidebarButton").Click+=(_,_)=>SetSidebar(_sidebarMode=="Info"?null:"Info");
+        _ui.Get<Button>("TagSidebarButton").Click+=(_,_)=>SetSidebar(_sidebarMode=="Tags"?null:"Tags");
+        _ui.Get<Button>("GpsSidebarButton").Click+=(_,_)=>SetSidebar(_sidebarMode=="GPS"?null:"GPS");
+        _wired.Add("SidebarMode_Click");_wired.Add("CycleSidebar_Click");
+        _ui.Get<Button>("PreviousSidebarButton").Click+=(_,_)=>CycleSidebar(-1);
+        _ui.Get<Button>("NextSidebarButton").Click+=(_,_)=>CycleSidebar(1);
+        _ui.Get<Button>("GalleryNavigateGalleryStartButton").Click+=(_,_)=>ScrollTo(0);
+        _ui.Get<Button>("GalleryNavigateGalleryEndButton").Click+=(_,_)=>ScrollTo(_gallery.Height);
+        _ui.Get<Button>("GalleryNavigateFolderStartButton").Click+=(_,_)=>{if(_focusFolder is long id)ScrollTo(_gallery.FolderTop(id));};
+        _ui.Get<Button>("GalleryNavigateFolderEndButton").Click+=(_,_)=>NavigateFolder(1,true);
+        _ui.Get<Button>("GalleryNavigatePreviousFolderButton").Click+=(_,_)=>NavigateFolder(-1);
+        _ui.Get<Button>("GalleryNavigateNextFolderButton").Click+=(_,_)=>NavigateFolder(1);
+        foreach(var (name,field) in new[]{("GallerySortNameMenu",GallerySortField.Name),("GallerySortCapturedMenu",GallerySortField.Captured),("GallerySortCreatedMenu",GallerySortField.Created),("GallerySortModifiedMenu",GallerySortField.Modified),("GallerySortSizeMenu",GallerySortField.Size),("GallerySortDimensionsMenu",GallerySortField.Dimensions)})
+            _ui.Get<MenuItem>(name).Click+=(_,_)=>{_sort=_sort with {Field=field};_ui.Get<TextBlock>("GallerySortSelectedFieldLabel").Text=_ui.Get<MenuItem>(name).Header?.ToString();ApplyFilter();};
+        _ui.Get<Button>("GallerySortDirectionButton").Click+=(_,_)=>{_sort=_sort with{Descending=!_sort.Descending};ApplyFilter();};
+        Filter("GalleryAttributeAllMediaMenu",null);Filter("GalleryAttributePhotosMenu",e=>!VideoFormats.IsVideo(e.FileName));Filter("GalleryAttributeVideoMenu",e=>VideoFormats.IsVideo(e.FileName));Filter("GalleryAttributeGpsMenu",e=>e.HasGps);Filter("GalleryAttributeTagsMenu",e=>e.HasTags);Filter("GalleryAttributeRawMenu",e=>e.IsRaw);Filter("GalleryAttributeRawDevelopedMenu",e=>e.IsRaw&&e.IsRawDeveloped);Filter("GalleryAttributeRawUndevelopedMenu",e=>e.IsRaw&&!e.IsRawDeveloped);Filter("GalleryAttributePanoramaSourceMenu",e=>e.IsPanoramaSource);Filter("GalleryAttributePanoramaResultMenu",e=>e.IsPanoramaResult);Filter("GalleryAttributeImportErrorMenu",e=>e.HasImportError);
+        _ui.Get<Button>("GalleryAttributeFilterClearButton").Click+=(_,_)=>{_attribute=null;_ui.Get<TextBlock>("GalleryAttributeFilterLabel").Text="Filter";ApplyFilter();};
+        _ui.Get<Button>("GalleryAttributeFilterInvertButton").Click+=(_,_)=>{if(_attribute is {} predicate){_attribute=e=>!predicate(e);ApplyFilter();}};
+        _ui.Get<RadioButton>("FolderTreeViewRadio").IsChecked=true;
+        _ui.Get<RadioButton>("FolderTreeViewRadio").IsCheckedChanged+=(_,_)=>{if(_ui.Get<RadioButton>("FolderTreeViewRadio").IsChecked==true){_flat=false;BuildTree();}};
+        _ui.Get<RadioButton>("FolderFlatViewRadio").IsCheckedChanged+=(_,_)=>{if(_ui.Get<RadioButton>("FolderFlatViewRadio").IsChecked==true){_flat=true;BuildTree();}};
+        _ui.Get<RadioButton>("SearchFileNameMode").IsChecked=true; // only the name filter is functional in this test
+        _search.TextChanged+=(_,_)=>{_ui.Get<Button>("ClearTagSearchButton").IsVisible=!string.IsNullOrEmpty(_search.Text);ApplyFilter();};
+        _ui.Get<ToggleButton>("InvertFilterToggle").IsCheckedChanged+=(_,_)=>ApplyFilter();
+        _tree.SelectionChanged+=(_,_)=>{if(_tree.SelectedItem is TreeViewItem{Tag:long id}){_focusFolder=id;ShowGallery();ScrollTo(_gallery.FolderTop(id));}};
+        _size.PropertyChanged+=(_,e)=>{if(e.Property==RangeBase.ValueProperty)_gallery.SetGeometry(_size.Value,_spacing.Value);};
+        _spacing.PropertyChanged+=(_,e)=>{if(e.Property==RangeBase.ValueProperty)_gallery.SetGeometry(_size.Value,_spacing.Value);};
+        _scroll.ScrollChanged+=(_,_)=>UpdateViewport();_scroll.SizeChanged+=(_,_)=>UpdateViewport();
+        _gallery.Picked+=(entry,openImage)=>{Select(entry);if(openImage)ShowSelectedImage();};_gallery.PreviewError+=error=>_status.Text="Vorschau nicht lesbar: "+error;
+        _ui.Get<Slider>("PhotoZoomSlider").PropertyChanged+=(_,e)=>{if(e.Property==RangeBase.ValueProperty&&_viewer)SetZoom(_ui.Get<Slider>("PhotoZoomSlider").Value);};
+        _status.PointerPressed+=(_,_)=>ShowReadOnlyStatus();
+        KeyDown+=(_,e)=>{if(e.Key==Key.Escape&&_viewer)ShowGallery();else if(_viewer&&e.Key==Key.Left)MoveImage(-1);else if(_viewer&&e.Key==Key.Right)MoveImage(1);};
+        Closed+=(_,_)=>{_closed=true;_lifetime.Cancel();_viewerLoad?.Cancel();_gallery.Dispose();_viewerBitmap?.Dispose();};
+        // All other original commands retain their visual representation, but
+        // no WPF event is forwarded and no write service is ever constructed.
+        foreach(var (action,control) in _ui.Actions)
+            if(!_wired.Contains(action)&&!action.StartsWith("GallerySort",StringComparison.Ordinal)&&!action.StartsWith("GalleryNavigate",StringComparison.Ordinal)&&!action.StartsWith("GalleryAttribute",StringComparison.Ordinal))
+            {
+                if(control is Button b)b.Click+=(_,_)=>{_status.Text="Nur lesender Oberflächentest – Funktion nicht aktiv.";};
+                else if(control is MenuItem m)m.Click+=(_,_)=>{if(m.Items.Count==0)_status.Text="Nur lesender Oberflächentest – Funktion nicht aktiv.";};
+            }
+        // Source buttons with context menus open the existing visual menus.
+        foreach(var key in new[]{"GalleryAttributeFilterSelectorButton","GallerySortSelectorButton"})
+        {var button=_ui.Get<Button>(key);button.Click+=(_,_)=>button.ContextMenu?.Open(button);}
         LoadDemo();
+        if(!demoOnly)Opened+=async(_,_)=>{var candidates=LiveCatalog.DefaultDatabases();if(candidates.Length==1)await OpenCatalog(candidates[0]);else _status.Text=candidates.Length>1?"Mehrere PCasa-Kataloge gefunden – bitte über Datei auswählen.":"PCasa-Datenbank über Datei öffnen · nur lesend";};
     }
-
-    private void ExpandRoots(bool expanded)
+    private void Wire(string name,Action action){_wired.Add(name);_ui.On(name,action);}
+    private void Filter(string key,Func<BrowseThumbnailIndexEntry,bool>? filter)
+    {var menu=_ui.Get<MenuItem>(key);menu.Click+=(_,_)=>{_attribute=filter;_ui.Get<TextBlock>("GalleryAttributeFilterLabel").Text=menu.Header?.ToString();ApplyFilter();};}
+    private void UpdateViewport()=>_gallery.SetViewport(_scroll.Viewport.Width,_scroll.Offset.Y,_scroll.Viewport.Height);
+    private void ScrollTo(double y){_scroll.Offset=new Vector(0,Math.Max(0,y));UpdateViewport();}
+    private void Expand(bool expand)
+    {void Visit(TreeViewItem node){node.IsExpanded=expand;foreach(var n in node.Items.OfType<TreeViewItem>())Visit(n);}foreach(var root in _tree.Items.OfType<TreeViewItem>())Visit(root);}
+    private void ToggleLeft(){_leftVisible=!_leftVisible;ApplyLayout();}
+    private void ApplyLayout()
     {
-        foreach (var root in _tree.Items.OfType<TreeViewItem>()) root.IsExpanded = expanded;
+        _left.IsVisible=_leftVisible;_workspace.ColumnDefinitions[0].Width=new GridLength(_leftVisible?(_viewer?Math.Max(250,Bounds.Width*.22):250):0);
+        _workspace.ColumnDefinitions[1].Width=new GridLength(_leftVisible?5:0);
+        _sidebar.IsVisible=_sidebarMode is not null;
+        _workspace.ColumnDefinitions[3].Width=new GridLength(_sidebar.IsVisible?5:0);_workspace.ColumnDefinitions[4].Width=new GridLength(_sidebar.IsVisible?420:0);
+        _folderPanel.IsVisible=!_viewer;_editor.IsVisible=_viewer;_galleryNavigation.IsVisible=!_viewer;_scroll.IsVisible=!_viewer;_photoSurface.IsVisible=_viewer;_viewerToolbar.IsVisible=_viewer;
+        _ui.Get<StackPanel>("ThumbnailSizeToolbar").IsVisible=!_viewer;_ui.Get<StackPanel>("ThumbnailSpacingToolbar").IsVisible=!_viewer;
+        _ui.Get<Button>("FolderSidebarToggleButton").Classes.Set("active",_leftVisible);
+        foreach(var (name,mode) in new[]{("InfoSidebarButton","Info"),("GpsSidebarButton","GPS"),("TagSidebarButton","Tags")})_ui.Get<Button>(name).Classes.Set("active",_sidebarMode==mode);
     }
-    private void CleanUp()
+    private void SetSidebar(string? mode)
     {
-        ClearItems(); _backup?.Session.Dispose(); _backup=null;
+        _sidebarMode=mode;_tags.IsVisible=mode=="Tags";_gps.IsVisible=mode=="GPS";
+        _sideContent.Children.OfType<TabControl>().Single().IsVisible=mode=="Info";
+        _ui.Get<TextBlock>("SidePanelHeading").Text=mode switch{"GPS"=>"GPS","Tags"=>"Tags",_=>"Bildinformationen"};
+        if(mode=="GPS")_ui.Get<TextBlock>("GpsMapStatus").Text="Kartenansicht · nur Oberflächentest";
+        ApplyLayout();UpdateInfo();
     }
-    private void ClearItems()
+    private void CycleSidebar(int delta){string[] modes=["Tags","GPS","Info"];var index=Array.IndexOf(modes,_sidebarMode);SetSidebar(modes[(index+delta+3)%3]);}
+    private async Task PickCatalog()
     {
-        _tiles.Children.Clear(); _center.Children.Clear();
-        foreach (var b in _bitmaps) b.Dispose();
-        _bitmaps.Clear(); _items.Clear(); _frames.Clear();
+        if(_busy)return;
+        var selected=await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions{Title="Bestehende PCasa-Datenbank auswählen",AllowMultiple=false,FileTypeFilter=[new FilePickerFileType("PCasa-Datenbank (*.db)"){Patterns=["*.db"]}]});
+        if(selected.Count>0&&selected[0].TryGetLocalPath() is {} path)await OpenCatalog(path);
+    }
+    private async Task OpenCatalog(string path)
+    {
+        if(_busy||_closed)return;_busy=true;_status.Text="PCasa-Katalog wird lesend geladen …";
+        try
+        {
+            var timer=Stopwatch.StartNew();var data=await Task.Run(()=>new LiveCatalog(path,_lifetime.Token),_lifetime.Token);
+            if(_closed)return;ApplyCatalog(data);_status.Text=$"{data.Images.Count:N0} Bilder · Katalog {timer.Elapsed.TotalSeconds:N1} s · nur lesend";
+        }
+        catch(OperationCanceledException){}catch(Exception ex){if(!_closed)_status.Text="Katalog nicht geöffnet: "+ex.Message;}
+        finally{_busy=false;}
+    }
+    private void ApplyCatalog(LiveCatalog data)
+    {
+        _catalog=data;_folders.Clear();foreach(var folder in data.Folders)_folders[folder.Id]=folder;
+        _selected=null;BuildTree();ApplyFilter();ShowGallery();_status.Text=$"{data.Images.Count:N0} Bilder · nur lesend";
+        ToolTip.SetTip(_status,data.DatabasePath+"\nCache: "+Path.Combine(data.DataRoot,"browse-cache"));
     }
     private void LoadDemo()
     {
-        _backup?.Session.Dispose(); _backup=null; _folder=null; _page=0;
-        _tree.Items.Clear();
-        var root = new TreeViewItem { Header="PCasa – Beispielmaterial", IsExpanded=true };
-        root.Items.Add(new TreeViewItem { Header="Standardtexturen" });
-        _tree.Items.Add(root);
-        var items = Directory.EnumerateFiles(Path.Combine(AppContext.BaseDirectory,"Demo"),"*.jpg")
-            .OrderBy(path=>Path.GetFileName(path)).Select(path => new Item(Path.GetFileName(path),"Standardtexturen",
-                File.ReadAllBytes(path),0,0,new FileInfo(path).Length)).ToArray();
-        _heading.Text="Standardtexturen";
-        _status.Text="Beispieltexturen aus PCasa · Sicherung über Datei öffnen";
-        SetItems(items);
-    }
-    private async Task OpenBackup()
-    {
-        if (_busy) return;
-        try
+        _catalog=null;_folders.Clear();_demo.Clear();_demoBytes.Clear();_selected=null;
+        var files=Directory.EnumerateFiles(Path.Combine(AppContext.BaseDirectory,"Demo"),"*.jpg").OrderBy(p=>p).ToArray();
+        long id=1;foreach(var path in files)
         {
-            var selected = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+            var bytes=File.ReadAllBytes(path);using var stream=new MemoryStream(bytes,false);using var bmp=new Bitmap(stream);
+            _demo.Add(new BrowseThumbnailIndexEntry(id,1,384,"",0,0,bmp.PixelSize.Width,bmp.PixelSize.Height,Path.GetFileName(path),FileSize:bytes.Length,OriginalWidth:bmp.PixelSize.Width,OriginalHeight:bmp.PixelSize.Height));_demoBytes[id++]=bytes;
+        }
+        _folders[1]=new PhotoFolderSummary(1,1,"Standardtexturen","Standardtexturen","Standardtexturen",files.Length);
+        BuildTree();ApplyFilter();ShowGallery();_status.Text=$"{files.Length} Beispielbilder · Datenbank über Datei öffnen";
+    }
+    private TreeViewItem FolderNode(string label,bool root=false)
+    {
+        var icon=new Avalonia.Controls.Shapes.Path{Width=16,Height=13,Stretch=Stretch.Fill,Data=Geometry.Parse("M 0.5,3.5 L 5,3.5 L 6.3,1.5 L 10.2,1.5 L 11.5,3.5 L 14.5,3.5 L 14.5,12.5 L 0.5,12.5 Z"),Fill=new SolidColorBrush(Color.Parse("#B89A61")),Stroke=new SolidColorBrush(Color.Parse("#7F6942")),StrokeThickness=.65};
+        return new TreeViewItem{Header=Row(icon,Text(label,12.5,root)),IsExpanded=root};
+    }
+    private void BuildTree()
+    {
+        _tree.Items.Clear();_folderNodes.Clear();if(_folders.Count==0)return;
+        if(_flat||_catalog is null)
+        {foreach(var folder in _folders.Values){var n=FolderNode(folder.DisplayName+$" ({folder.ImageCount:N0})",_catalog is null);n.Tag=folder.Id;_folderNodes[folder.Id]=n;_tree.Items.Add(n);}}
+        else foreach(var root in _catalog.Roots)
+        {
+            var node=FolderNode(root.LocalPath,true);var nodes=new Dictionary<string,TreeViewItem>(StringComparer.OrdinalIgnoreCase);
+            foreach(var f in _catalog.Folders.Where(f=>f.MonitoredFolderId==root.Id))
             {
-                Title="PCasa-Sicherung öffnen (nur lesend)", AllowMultiple=false,
-                FileTypeFilter=[new FilePickerFileType("PCasa-Sicherung (*.zip)") { Patterns=["*.zip"] }]
-            });
-            if (selected.Count == 0) return;
-            var path = selected[0].TryGetLocalPath();
-            if (path is null) throw new IOException("Die Sicherung muss als lokale Datei erreichbar sein.");
-            _busy=true; _status.Text="Sicherung wird geprüft und Katalog isoliert geöffnet …";
-            var data = await Task.Run(() => ReadBackup(path,_lifetime.Token));
-            if (_closed) { data.Session.Dispose(); return; }
-            ApplyBackup(data);
-            _status.Text=$"Sicherung: {data.Folders.Sum(f=>(long)f.ImageCount):N0} Bilder · schreibgeschützt";
-            _busy=false;
-            await LoadPage();
-        }
-        catch (Exception ex) { if (!_closed) _status.Text="Sicherung konnte nicht geöffnet werden: "+ex.Message; }
-        finally { _busy=false; if (_closed) CleanUp(); }
-    }
-    private static BackupData ReadBackup(string path,CancellationToken token)
-    {
-        var session = new DatabaseMaintenance.BackupPreview(path,token);
-        try
-        {
-            return new BackupData(session,new FolderRepository(session.Catalog).GetAll(),
-                new ImageCatalogRepository(session.Catalog).GetPhotoFolders(),
-                new FavoriteRepository(session.Catalog).ReadIds(),
-                new BrowseThumbnailProfileRepository(session.Catalog).Get().LargestTier);
-        }
-        catch { session.Dispose(); throw; }
-    }
-
-    private void ApplyBackup(BackupData data)
-    {
-        _backup?.Session.Dispose(); _backup=data;
-        BuildTree(data);
-        _folder=data.Folders.Select(ToFolder).FirstOrDefault(); _page=0;
-    }
-
-    // Same production preview pipeline, called by the headless test without
-    // opening an OS picker or relying on a private user archive.
-    internal void LoadBackupForCapture(string path)
-    {
-        _busy=true;
-        try
-        {
-            var data=ReadBackup(path,CancellationToken.None);
-            ApplyBackup(data);
-            if(_folder is null)throw new InvalidDataException("Test catalog has no folder.");
-            var items=ReadPage(data,_folder,0,CancellationToken.None);
-            if(items.Length<1 || items.Any(item=>item.Preview is null))
-                throw new InvalidDataException("Backup preview lost catalog images or preview bytes.");
-            _heading.Text=_folder.Name;
-            _status.Text="Test-Sicherung · nur lesend";
-            SetItems(items);
-        }
-        finally { _busy=false; }
-    }
-
-    private static Folder ToFolder(PhotoFolderSummary f) => new(f.Id,f.DisplayName,f.LocalPath,f.ImageCount);
-
-    private void BuildTree(BackupData data)
-    {
-        _tree.Items.Clear();
-        foreach (var root in data.Roots)
-        {
-            var rootNode = new TreeViewItem { Header=Text(root.LocalPath,12,true), IsExpanded=true };
-            var nodes = new Dictionary<string,TreeViewItem>(StringComparer.OrdinalIgnoreCase);
-            foreach (var f in data.Folders.Where(f=>f.MonitoredFolderId==root.Id))
-            {
-                // Stored Windows paths are labels on macOS, not local file paths.
-                var path=f.LocalPath.Replace('\\','/').TrimEnd('/');
-                var rootPath=root.LocalPath.Replace('\\','/').TrimEnd('/');
-                var relative=path.StartsWith(rootPath+"/",StringComparison.OrdinalIgnoreCase)
-                    ? path[(rootPath.Length+1)..] : path.Equals(rootPath,StringComparison.OrdinalIgnoreCase) ? "" : f.DisplayName;
-                var parent=rootNode; var prefix="";
-                foreach (var segment in relative.Split('/',StringSplitOptions.RemoveEmptyEntries))
-                {
-                    prefix+="/"+segment;
-                    if (!nodes.TryGetValue(prefix,out var next))
-                    {
-                        next=new TreeViewItem { Header=Text(segment), IsExpanded=false };
-                        nodes.Add(prefix,next); parent.Items.Add(next);
-                    }
-                    parent=next;
-                }
-                parent.Tag=ToFolder(f); parent.Header=Text((relative.Length==0?root.LocalPath:f.DisplayName)+$" ({f.ImageCount:N0})");
-                ToolTip.SetTip(parent,f.LocalPath);
+                var path=f.LocalPath.Replace('\\','/').TrimEnd('/');var rootPath=root.LocalPath.Replace('\\','/').TrimEnd('/');
+                var relative=path.StartsWith(rootPath+"/",StringComparison.OrdinalIgnoreCase)?path[(rootPath.Length+1)..]:path.Equals(rootPath,StringComparison.OrdinalIgnoreCase)?"":f.DisplayName;
+                var parent=node;var prefix="";
+                foreach(var segment in relative.Split('/',StringSplitOptions.RemoveEmptyEntries))
+                {prefix+="/"+segment;if(!nodes.TryGetValue(prefix,out var next)){next=FolderNode(segment);nodes[prefix]=next;parent.Items.Add(next);}parent=next;}
+                parent.Tag=f.Id;_folderNodes[f.Id]=parent;ToolTip.SetTip(parent,f.LocalPath);
+                if(parent.Header is StackPanel sp&&sp.Children.Last() is TextBlock t)t.Text+=(" ("+f.ImageCount.ToString("N0")+")");
             }
-            _tree.Items.Add(rootNode);
+            _tree.Items.Add(node);
         }
+        _ui.Get<TextBlock>("FolderImageTotalText").Text=$"({_folders.Values.Sum(f=>(long)f.ImageCount):N0})";
     }
-
-    private async Task Page(int delta)
+    private void ApplyFilter()
     {
-        if (_backup is null || _folder is null || _busy) return;
-        var next = _page + delta;
-        if(next<0 || next*PageSize>=_folder.Count)return;
-        _page=next; await LoadPage();
+        if(_catalog is null&&_demo.Count==0)return;
+        var source=_catalog?.Images??_demo;var query=_search.Text??"";bool inverse=_ui.Get<ToggleButton>("InvertFilterToggle").IsChecked==true;
+        var positions=_folders.Values.Select((f,i)=>(f.Id,i)).ToDictionary(x=>x.Id,x=>x.i);
+        IReadOnlyList<BrowseThumbnailIndexEntry> filtered=string.IsNullOrWhiteSpace(query)&&_attribute is null?source:source.Where(e=>(_attribute is null||_attribute(e))&&(string.IsNullOrWhiteSpace(query)||e.FileName.Contains(query,StringComparison.OrdinalIgnoreCase)!=inverse)).ToArray();
+        _rows=GalleryFolderOrdering.Order(filtered,positions,_sort);
+        if(_catalog is null)_gallery.SetDemo(_rows,_folders.Values.ToArray(),_demoBytes);else _gallery.SetData(_catalog,_rows,_folders.Values.ToArray());
+        _selected=null;_selection.Text="";ScrollTo(0);UpdateViewport();_status.Text=$"{_rows.Count:N0} Bilder · nur lesend";
     }
-
-    private async Task LoadPage()
+    private void NavigateFolder(int delta,bool end=false)
     {
-        if (_busy || _backup is null) return;
-        if (_folder is null) { _heading.Text="Keine Bilder in der Sicherung"; SetItems([]); return; }
-        var data=_backup; var folder=_folder; var page=_page;
-        _busy=true;
-        try
-        {
-            _heading.Text=folder.Name;
-            _status.Text="Gesicherte Vorschaubilder werden gelesen …";
-            var items=await Task.Run(() => ReadPage(data,folder,page,_lifetime.Token));
-            if (_closed) return;
-            SetItems(items);
-            _status.Text=$"Sicherung · {folder.Path} · nur lesend";
-        }
-        catch(Exception ex) { if(!_closed) _status.Text="Vorschau konnte nicht gelesen werden: "+ex.Message; }
-        finally { _busy=false; if(_closed)CleanUp(); }
+        var ids=_rows.Select(r=>r.PhotoFolderId).Distinct().ToArray();if(ids.Length==0)return;
+        var current=_focusFolder is long id?Array.IndexOf(ids,id):-1;var target=Math.Clamp(current+delta,0,ids.Length-1);
+        if(end){ScrollTo(target==current?_gallery.Height:Math.Max(0,_gallery.FolderTop(ids[target])-_scroll.Viewport.Height));return;}
+        _focusFolder=ids[target];ScrollTo(_gallery.FolderTop(ids[target]));
+        if(_folderNodes.TryGetValue(ids[target],out var n))n.IsSelected=true;
     }
-    private static Item[] ReadPage(BackupData data, Folder folder, int page, CancellationToken token)
-    {
-        var catalog=new ImageCatalogRepository(data.Session.Catalog);
-        var rows=catalog.GetImagesPage(folder.Id,page*PageSize,PageSize);
-        var cache=new BrowseCacheRepository(data.Session.Catalog);
-        var index=cache.GetPresentationEntries(data.Tier,rows.Select(r=>r.Id).ToArray(),token)
-            .ToDictionary(r=>r.ImageId);
-        using var pack=new PackedThumbnailBytes(data.Session.CacheRoot);
-        return rows.Select(row =>
-        {
-            token.ThrowIfCancellationRequested();
-            index.TryGetValue(row.Id,out var entry);
-            byte[]? bytes=null;
-            bool Valid(BrowseThumbnailIndexEntry candidate) => candidate.ByteOffset>=0 &&
-                candidate.ByteLength is >0 and <=32*1024*1024 &&
-                data.Session.PreparePack(candidate.PackFile,token);
-            if(entry is not null)
-            {
-                if(Valid(entry)) bytes=pack.Load(entry,token);
-                if(bytes is null) bytes=data.Session.ReadLegacyPreview(entry.LegacyThumbnailPath,token);
-                if(bytes is null)
-                    foreach(var fallback in cache.GetInactiveFallbacks(entry,token))
-                        if(Valid(fallback) && (bytes=pack.Load(fallback,token)) is not null)break;
-            }
-            bytes ??= data.Session.ReadLegacyPreview(row.ThumbnailPath,token);
-            return new Item(row.FileName,folder.Path,bytes,row.Width,row.Height,entry?.FileSize??0,
-                entry?.HasTags??false,entry?.HasGps??false,data.Favorites.Contains(row.Id));
-        }).ToArray();
-    }
-    private void SetItems(IEnumerable<Item> items)
-    {
-        ClearItems();
-        foreach(var item in items)
-        {
-            Bitmap? bitmap=null;
-            if(item.Preview is { } bytes)
-            {
-                try { using var stream=new MemoryStream(bytes,false); bitmap=new Bitmap(stream); _bitmaps.Add(bitmap); }
-                catch { /* Missing/unsupported image remains visibly unavailable. */ }
-            }
-            _items.Add((item,bitmap));
-        }
-        _selected=0; ShowGallery(); UpdateInfo();
-        _prevPage!.IsEnabled=_page>0;
-        _nextPage!.IsEnabled=_folder is {} f && (_page+1)*PageSize<f.Count;
-        _count.Text=_folder is {} folder ? $"{_page*PageSize+(_items.Count>0?1:0)}–{_page*PageSize+_items.Count} / {folder.Count:N0}" : $"{_items.Count} Bilder";
-    }
-
-    private void RenderTiles()
-    {
-        if(_viewer)return;
-        _tiles.Children.Clear(); _frames.Clear();
-        foreach(var (item,bitmap) in _items)
-        {
-            if (!item.Name.Contains(_search.Text??"",StringComparison.OrdinalIgnoreCase))continue;
-            var width=_size.Value;
-            var picture=new Border { Background=B("Top"), Height=width*.69, CornerRadius=new CornerRadius(3),
-                BoxShadow=BoxShadows.Parse("0 2 5 0 #70000000"), ClipToBounds=true,
-                Child=bitmap is null ? Text("Keine Vorschau",11,color:B("MutedText"))
-                    : new Image { Source=bitmap,Stretch=Stretch.Uniform } };
-            var name=Text((item.Favorite?"★ ":"")+item.Name,11);
-            var card=new Border { Width=width, Margin=new Thickness(5), Padding=new Thickness(3),
-                CornerRadius=new CornerRadius(4), BorderThickness=new Thickness(2),
-                BorderBrush=Brushes.Transparent, Child=Column(picture,name) };
-            _frames[item]=card;
-            card.PointerPressed += (_,e) =>
-            {
-                if(!e.GetCurrentPoint(card).Properties.IsLeftButtonPressed)return;
-                _selected=_items.FindIndex(pair=>ReferenceEquals(pair.Item,item));
-                SelectFrame(); UpdateInfo();
-                if(e.ClickCount==2)ShowSelectedImage();
-            };
-            _tiles.Children.Add(card);
-        }
-        SelectFrame();
-    }
-    private void SelectFrame()
-    {
-        var selected=_items.ElementAtOrDefault(_selected).Item;
-        foreach(var (item,frame) in _frames)
-        {
-            bool active=ReferenceEquals(item,selected);
-            frame.BorderBrush=active?B("Accent"):Brushes.Transparent;
-            frame.Background=active?B("Selection"):Brushes.Transparent;
-        }
-    }
-    private void UpdateInfo()
-    {
-        _info.Children.Clear();
-        if(_items.Count==0)return;
-        var (item,bitmap)=_items[_selected];
-        void Line(string caption,string value)
-        {
-            var text=Text(caption+": "+value);
-            text.TextWrapping=TextWrapping.Wrap; _info.Children.Add(text);
-        }
-        Line("Name",item.Name); Line("Ordner",item.Folder);
-        Line("Größe",item.Size>0?$"{item.Size/1048576d:N2} MB":"–");
-        Line("Abmessungen",item.Width>0?$"{item.Width} × {item.Height}":
-            bitmap is not null?$"{bitmap.PixelSize.Width} × {bitmap.PixelSize.Height}":"–");
-        Line("GPS",item.Gps?"Vorhanden":"–"); Line("Tags",item.Tagged?"Vorhanden":"–");
-    }
-
-    private void ShowGallery()
-    {
-        _viewer=false; _center.Children.Clear();
-        _center.Children.Add(_gallery); RenderTiles();
-    }
-
+    private void Select(BrowseThumbnailIndexEntry e){_selected=e;_focusFolder=e.PhotoFolderId;_selection.Text=e.FileName;_gallery.Select(e.ImageId);UpdateInfo();}
     public void ShowSelectedImage()
     {
-        if(_items.Count==0)return;
-        _viewer=true; _center.Children.Clear();
-        var (item,bitmap)=_items[_selected];
-        var grid=new Grid { ColumnDefinitions=new ColumnDefinitions("242,*"), RowDefinitions=new RowDefinitions("*,34") };
-        var quick=new TabControl { SelectedIndex=0 };
-        var tools=new WrapPanel();
-        foreach(var label in new[]{"Zuschneiden","Begradigen","Auf gut Glück!","Kontrast (automatisch)","Farbe (automatisch)"})
-        {
-            var button=Button(label); button.Margin=new Thickness(2); tools.Children.Add(button);
-        }
-        tools.Children.Add(Button("✦ KI",()=>new PromptWindow().ShowDialog(this)));
-        var external=Column(Text("Externe Programme",10,color:B("MutedText")),new Border { Height=1,Background=B("Divider") },
-            Text("Nur visuelle Vorschau",11,color:B("MutedText")));
-        quick.Items.Add(new TabItem { Header="Schnell",Content=Column(tools,external) });
-        foreach(var caption in new[]{"Licht","Farbe","Details"})
-            quick.Items.Add(new TabItem { Header=caption,Content=Text("Noch nicht portiert",11) });
-        Put(grid,Panel(quick),0);
-        Control photo=bitmap is null?Text("Keine gesicherte Vorschau",14):new Image { Source=bitmap,Stretch=Stretch.Uniform,
-            Margin=new Thickness(15) };
-        var background=new Border { Background=Brushes.Black,Child=photo };
-        Put(grid,background,0,1);
-        Put(grid,Row(Button("‹",()=>MoveImage(-1)),Button("Galerie",ShowGallery),Button("›",()=>MoveImage(1)),
-            Text(item.Name,12,true),Text(_backup is null?"Beispiel":"Gesicherte Vorschau",11,color:B("MutedText"))),1,1);
-        _center.Children.Add(grid); UpdateInfo();
+        if(_selected is null&&_rows.Count>0)Select(_rows[0]);if(_selected is null)return;
+        if(!_viewer)_galleryOffset=_scroll.Offset.Y;_viewer=true;ApplyLayout();_=LoadViewer(_selected);
     }
-    private void MoveImage(int delta)
+    private async Task LoadViewer(BrowseThumbnailIndexEntry e)
     {
-        _selected=Math.Clamp(_selected+delta,0,Math.Max(0,_items.Count-1)); ShowSelectedImage();
+        _viewerLoad?.Cancel();_viewerLoad?.Dispose();_viewerLoad=new CancellationTokenSource();var token=_viewerLoad.Token;var catalog=_catalog;
+        _title.Text=$"{e.FileName} · {e.OriginalWidth} × {e.OriginalHeight}";_photo.Source=null;_viewerBitmap?.Dispose();_viewerBitmap=null;
+        try
+        {
+            byte[]? bytes=catalog is null?_demoBytes.GetValueOrDefault(e.ImageId): (await Task.Run(()=>catalog.ReadPreviews([e],token),token)).GetValueOrDefault(e.ImageId);
+            if(_closed||!_viewer||token.IsCancellationRequested)return;
+            if(bytes is not null){using var stream=new MemoryStream(bytes,false);_viewerBitmap=new Bitmap(stream);_photo.Source=_viewerBitmap;}
+            SetZoom(0);_status.Text=bytes is null?"Keine Cache-Vorschau verfügbar · keine Reparatur":"Cache-Vorschau · nur lesend";
+        }
+        catch(OperationCanceledException){}catch(Exception ex){if(!_closed&&!token.IsCancellationRequested)_status.Text="Vorschau: "+ex.Message;}
     }
+    private void SetZoom(double value){_photo.Stretch=value==0?Stretch.Uniform:Stretch.None;_ui.Get<TextBlock>("PhotoZoomLabel").Text=value==0?"Fit":"100 % (Cache)";}
+    private void MoveImage(int delta){if(_gallery.SelectRelative(delta) is {} e){Select(e);ShowSelectedImage();}}
+    private void ShowGallery(){if(_viewer){_viewer=false;_viewerLoad?.Cancel();_photo.Source=null;_viewerBitmap?.Dispose();_viewerBitmap=null;ApplyLayout();ScrollTo(_galleryOffset);}else ApplyLayout();}
+    private void UpdateInfo()
+    {
+        _info.Children.Clear();if(_selected is not {} e)return;
+        void Line(string caption,string value){var t=Text(caption+": "+value,14);t.TextWrapping=TextWrapping.Wrap;_info.Children.Add(t);}
+        Line("Name",e.FileName);Line("Ordner",_folders.GetValueOrDefault(e.PhotoFolderId)?.LocalPath??"–");Line("Größe",$"{e.FileSize/1048576d:N2} MB");Line("Abmessungen",$"{e.OriginalWidth} × {e.OriginalHeight}");Line("GPS",e.HasGps?"Vorhanden":"–");Line("Tags",e.HasTags?"Vorhanden":"–");
+    }
+    private TabControl BuildInfoTabs()
+    {
+        var tabs=new TabControl{SelectedIndex=0};
+        var dates=Column(new ComboBox{ItemsSource=new[]{"Datum/Uhrzeit setzen","Datum/Uhrzeit verschieben","Datum aus Dateinamen","EXIF-Datumsfelder einzeln setzen"},SelectedIndex=0},Text("Vorhandene Werte / zu ändernde Felder",13));
+        foreach(var label in new[]{"Aufnahme","Digitalisierung","EXIF-Änderung","Erstellung","Änderung"})dates.Children.Add(new CheckBox{Content=label});
+        dates.Children.Add(Text("Neue Werte"));dates.Children.Add(Row(new TextBox{Watermark="Datum (auch nur Jahr)"},new TextBox{Watermark="Uhrzeit (HH:MM:SS)"}));dates.Children.Add(new DatePicker());dates.Children.Add(Button("Datum/Uhrzeit einfügen"));dates.Children.Add(Button("Änderungen speichern"));dates.Children.Add(Button("Aufnahmedatum übertragen"));
+        var names=Column(Text("Namensmuster"),new TextBox{Text="{Originalname}"});var tokens=new WrapPanel();foreach(var s in new[]{"Originalname","Datum","Uhrzeit","Nummer","Ordner","Kamera","Personen"})tokens.Children.Add(Button(s));names.Children.Add(tokens);names.Children.Add(Text("Datum"));names.Children.Add(new ComboBox{ItemsSource=new[]{"Aufnahmedatum","Digitalisierungsdatum","EXIF-Änderungsdatum","Erstellungsdatum","Änderungsdatum"},SelectedIndex=0});names.Children.Add(Row(new TextBox{Watermark="Präfix"},new TextBox{Watermark="Suffix"}));names.Children.Add(Row(new TextBox{Watermark="Suchen"},new TextBox{Watermark="Ersetzen"}));names.Children.Add(new CheckBox{Content="Regulärer Ausdruck"});names.Children.Add(new CheckBox{Content="Nummerierung"});names.Children.Add(Button("Änderungen speichern"));
+        tabs.Items.Add(new TabItem{Header="Bildinfo",Content=Scroll(_info)});tabs.Items.Add(new TabItem{Header="Datum bearbeiten",Content=Scroll(dates)});tabs.Items.Add(new TabItem{Header="Dateinamen bearbeiten",Content=Scroll(names)});dates.IsEnabled=false;names.IsEnabled=false;return tabs;
+    }
+    private void InitializeEditor()
+    {
+        var quick=_ui.Get<WrapPanel>("ViewerToolsList");var automatic=_ui.Get<StackPanel>("ViewerAutoToolsList");
+        Control Card(Control icon,string label,Action? action=null)
+        {
+            var button=Button("",action??(()=>_status.Text="Nur lesender Oberflächentest"));button.Content=icon;button.Width=64;button.Height=43;button.Padding=new Thickness(2);button.HorizontalAlignment=HorizontalAlignment.Center;
+            var caption=Text(label,10);caption.Width=76;caption.Height=26;caption.TextAlignment=TextAlignment.Center;caption.TextWrapping=TextWrapping.Wrap;caption.Margin=new Thickness(0,3,0,0);
+            return new StackPanel{Width=80,Margin=new Thickness(1,1,1,2),Children={button,caption}};
+        }
+        var crop=new Avalonia.Controls.Shapes.Path{Width=30,Height=27,Stretch=Stretch.Uniform,Stroke=Brushes.SlateGray,StrokeThickness=1.25,Data=Geometry.Parse("M4,3 L4,24 L25,24 M3,9 L24,9 L24,29 M9,3 L9,24 M3,19 L24,19")};
+        quick.Children.Add(Card(crop,"Zuschneiden"));quick.Children.Add(Card(Text("⟲",25),"Begradigen"));
+        automatic.Children.Add(Card(Text("✦",24),"Auf gut Glück!"));automatic.Children.Add(Card(Text("◐",24),"Kontrast (automatisch)"));automatic.Children.Add(Card(Text("◉",24),"Farbe (automatisch)"));automatic.Children.Add(Card(Text("✦",26),"KI",()=>new PromptWindow().ShowDialog(this)));
+        _ui.Get<StackPanel>("ExternalEditorsEmpty").IsVisible=true;
+        var toolTabs=_ui.Get<TabControl>("EditorToolTabs");var panels=new[]{"ViewerPanelQuick","ViewerPanelLight","ViewerPanelColor","ViewerPanelDetail"};
+        toolTabs.SelectionChanged+=(_,_)=>{for(int i=0;i<panels.Length;i++)_ui.Get<Control>(panels[i]).IsVisible=toolTabs.SelectedIndex==i;};
+        foreach(var key in new[]{"CropSaveButton","CropSaveCopyButton","CropCancelButton","CropUndoButton","CropRedoButton"})_ui.Get<Button>(key).IsEnabled=false;
+    }
+    private void ShowReadOnlyStatus()=>_status.Text=_catalog is null?"Oberflächentest · kein Scheduler":$"{_catalog.Images.Count:N0} Bilder · keine eigenen Hintergrundaufträge · Datenbank nur lesend";
+    internal void LoadCatalogForCapture(string path)
+    {ApplyCatalog(new LiveCatalog(path,CancellationToken.None));_gallery.SetViewport(1200,0,700);_gallery.FillForCapture();if(_rows.Count<1)throw new InvalidDataException("Empty test catalog.");Select(_rows[0]);}
+    internal void LoadViewerForCapture()
+    {
+        ShowSelectedImage();if(_selected is not {} e||_catalog is not {} catalog)return;
+        _viewerLoad?.Cancel();var bytes=catalog.ReadPreviews([e],CancellationToken.None)[e.ImageId]??throw new InvalidDataException("Missing preview.");
+        using var stream=new MemoryStream(bytes,false);_viewerBitmap?.Dispose();_viewerBitmap=new Bitmap(stream);_photo.Source=_viewerBitmap;
+    }
+    internal void ShowInfoForCapture()=>SetSidebar("Info");
 }

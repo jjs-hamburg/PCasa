@@ -1,17 +1,20 @@
 using System.Security.Cryptography;
 using PCasa.App.Data;
 using PCasa.App.Services;
+using Microsoft.Data.Sqlite;
 
 namespace PCasa.AvaloniaPrototype;
 
-// Actual PCasa backup writer + existing native SQLite schema; no user data.
-internal sealed class BackupFixture : IDisposable
+// Actual native PCasa schema and packed cache; no user data.
+internal sealed class CatalogFixture : IDisposable
 {
     private readonly string _root = Path.Combine(Path.GetTempPath(),"PCasa-AvaloniaFixture-"+Guid.NewGuid().ToString("N"));
-    public string Archive => Path.Combine(_root,"fixture.zip");
-    private readonly byte[] _hash;
+    public string CatalogPath => Path.Combine(_root,"catalog","pcasa.db");
+    private string PackPath => Path.Combine(_root,"catalog","browse-cache","fixture.pack");
+    private readonly byte[] _dbHash;
+    private readonly byte[] _packHash;
 
-    public BackupFixture()
+    public CatalogFixture()
     {
         Directory.CreateDirectory(_root);
         try
@@ -54,22 +57,32 @@ internal sealed class BackupFixture : IDisposable
                     cmd.Parameters.AddWithValue("$offset",offset); cmd.ExecuteNonQuery();
                 }
             }
-            new DatabaseMaintenance(catalogRoot,profile,_root).Backup(Archive);
-            _hash=SHA256.HashData(File.ReadAllBytes(Archive));
-            using var preview=new DatabaseMaintenance.BackupPreview(Archive);
-            using var read=preview.Catalog.OpenConnection();
-            using var write=read.CreateCommand(); write.CommandText="DELETE FROM images;";
-            try { write.ExecuteNonQuery(); throw new InvalidOperationException("Preview allowed a database write."); }
-            catch(Microsoft.Data.Sqlite.SqliteException e) when(e.SqliteErrorCode==8) {}
-            if(!preview.PreparePack(packName)||preview.PreparePack("../pcasa.db"))
-                throw new InvalidDataException("Packed-preview path boundary failed.");
+            // Simulate the productive app with a writable WAL connection
+            // while the actual prototype reader accesses the committed view.
+            using(var writer=db.OpenConnection())
+            {
+                using var enable=writer.CreateCommand();enable.CommandText="PRAGMA journal_mode=WAL;";enable.ExecuteScalar();
+                using var pending=writer.BeginTransaction();
+                using var cmd=writer.CreateCommand();cmd.Transaction=pending;cmd.CommandText="UPDATE images SET file_name='UNCOMMITTED' WHERE id=1;";cmd.ExecuteNonQuery();
+                var reader=new LiveCatalog(CatalogPath,CancellationToken.None);
+                if(reader.Images.Count!=6||reader.Images.Any(e=>e.FileName=="UNCOMMITTED"))throw new InvalidDataException("Read-only WAL snapshot failed.");
+                var previews=reader.ReadPreviews(reader.Images,CancellationToken.None);
+                if(previews.Count!=6||previews.Values.Any(b=>b is null))throw new InvalidDataException("Live cache read failed.");
+                using var read=reader.Database.OpenConnection();using var write=read.CreateCommand();write.CommandText="DELETE FROM images;";
+                try { write.ExecuteNonQuery(); throw new InvalidOperationException("Preview allowed a database write."); }
+                catch(SqliteException e) when(e.SqliteErrorCode==8) {}
+                if(LiveCatalog.ValidPack(reader.Images[0] with {PackFile="../pcasa.db",ByteLength=1}))throw new InvalidDataException("Unsafe cache path.");
+                pending.Rollback();
+            }
+            SqliteConnection.ClearAllPools();
+            _dbHash=SHA256.HashData(File.ReadAllBytes(CatalogPath));_packHash=SHA256.HashData(File.ReadAllBytes(PackPath));
         }
         catch { Dispose(); throw; }
     }
-    public void VerifyArchiveUnchanged()
+    public void VerifyUnchanged()
     {
-        if(!_hash.SequenceEqual(SHA256.HashData(File.ReadAllBytes(Archive))))
-            throw new InvalidDataException("Prototype changed its input backup.");
+        if(!_dbHash.SequenceEqual(SHA256.HashData(File.ReadAllBytes(CatalogPath)))||!_packHash.SequenceEqual(SHA256.HashData(File.ReadAllBytes(PackPath))))
+            throw new InvalidDataException("Prototype modified the catalog or packed thumbnail cache.");
     }
     public void Dispose()
     {

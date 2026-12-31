@@ -15,7 +15,7 @@ internal static class Program
                 .UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false })
                 .SetupWithoutStarting();
             Directory.CreateDirectory(args[1]);
-            var gallery = new MainWindow();
+            var gallery = new MainWindow(demoOnly:true);
             gallery.Show();
             Capture(gallery, "gallery.png");
             gallery.ShowSelectedImage();
@@ -24,13 +24,15 @@ internal static class Program
             prompts.Show();
             Capture(prompts, "prompts.png");
             prompts.Close();
-            using var fixture=new BackupFixture();
-            gallery.LoadBackupForCapture(fixture.Archive);
-            Capture(gallery, "backup-gallery.png");
-            gallery.ShowSelectedImage();
-            Capture(gallery, "backup-viewer.png");
+            using var fixture=new CatalogFixture();
+            gallery.LoadCatalogForCapture(fixture.CatalogPath);
+            Capture(gallery, "catalog-gallery.png");
+            gallery.LoadViewerForCapture();
+            Capture(gallery, "catalog-viewer.png");
+            gallery.ShowInfoForCapture();
+            Capture(gallery,"catalog-sidebar.png");
             gallery.Close();
-            fixture.VerifyArchiveUnchanged();
+            fixture.VerifyUnchanged();
             return 0;
 
             void Capture(Avalonia.Controls.Window window, string name)

@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   render:
-    name: Headless render and backup smoke
+    name: Headless render and live read-only catalog smoke
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -26,7 +26,7 @@ jobs:
         run: dotnet run --project prototypes/PCasa.Avalonia/PCasa.Avalonia.csproj --configuration Release -- --capture "$RUNNER_TEMP/pcasa-captures"
       - name: Check all screenshots exist
         run: |
-          for f in gallery viewer prompts backup-gallery backup-viewer; do
+          for f in gallery viewer prompts catalog-gallery catalog-viewer catalog-sidebar; do
             test -s "$RUNNER_TEMP/pcasa-captures/$f.png"
           done
       - uses: actions/upload-artifact@v4
