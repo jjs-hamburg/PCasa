@@ -186,22 +186,74 @@ internal sealed class MainWindow : Window
     private void CycleSidebar(int delta){string[] modes=["Tags","GPS","Info"];var index=Array.IndexOf(modes,_sidebarMode);SetSidebar(modes[(index+delta+3)%3]);}
     private async Task PickCatalog()
     {
-        if(_busy)return;
-        var selected=await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions{
-            Title=OperatingSystem.IsMacOS()?"PCasa-Datenverzeichnis wählen (Windows-PCasa muss beendet sein)":"PCasa-Datenverzeichnis mit pcasa.db auswählen",
-            AllowMultiple=false});
-        if(selected.Count>0&&selected[0].TryGetLocalPath() is {} path)await OpenCatalog(Path.Combine(path,"pcasa.db"));
+        if(_busy||_closed)return;
+        try
+        {
+            var selected=await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions{
+                Title=OperatingSystem.IsMacOS()?"PCasa-Datenverzeichnis wählen (Windows-PCasa muss beendet sein)":"PCasa-Datenverzeichnis mit pcasa.db auswählen",
+                AllowMultiple=false});
+            if(selected.Count==0)return;
+            if(selected[0].TryGetLocalPath() is not {} path)
+            {await ShowCatalogError("Der ausgewählte Ordner ist nicht als lokaler Pfad erreichbar. SMB-Freigabe zuerst im Finder verbinden.");return;}
+            await OpenCatalog(Path.Combine(path,"pcasa.db"));
+        }
+        catch(Exception ex){if(!_closed)await ShowCatalogError(ex.Message);}
+    }
+    private async Task ShowCatalogError(string message)
+    {
+        if(_closed)return;
+        _status.Text="Katalog nicht geöffnet: "+message;
+        var dialog=new Window{Title="PCasa – Datenverzeichnis öffnen",Width=580,Height=245,
+            MinWidth=420,MinHeight=200,WindowStartupLocation=WindowStartupLocation.CenterOwner};
+        var details=new TextBox{Text=message,IsReadOnly=true,AcceptsReturn=true,TextWrapping=TextWrapping.Wrap};
+        var close=Button("OK",dialog.Close);close.HorizontalAlignment=HorizontalAlignment.Right;
+        var panel=new Grid{RowDefinitions=new RowDefinitions("Auto,*,Auto"),Margin=new Thickness(12)};
+        Put(panel,Text("Der PCasa-Katalog konnte nicht geöffnet werden.",14,true),0);
+        Put(panel,details,1);Put(panel,close,2);dialog.Content=panel;
+        await dialog.ShowDialog(this);
     }
     private async Task OpenCatalog(string path)
     {
-        if(_busy||_closed)return;_busy=true;_status.Text="PCasa-Katalog wird lesend geladen …";
+        if(_busy||_closed)return;_busy=true;
+        var clock=Stopwatch.StartNew();
+        var phases=new List<string>();
+        int step=0;string label="Datenverzeichnis prüfen";TimeSpan started=TimeSpan.Zero;
+        bool loading=true;
+        void RecordPrevious(TimeSpan elapsed)
+        {if(step>0)phases.Add($"{step}. {label}: {(elapsed-started).TotalSeconds:N1} s");}
+        void ShowProgress()
+        {
+            if(!loading||_closed)return;
+            _status.Text=$"PCasa laden · {Math.Max(1,step)}/{LiveCatalog.LoadPhaseCount+1} {label} · {clock.Elapsed.TotalSeconds:N0} s";
+            ToolTip.SetTip(_status,string.Join("\n",phases.Append(path)));
+        }
+        var ticker=new DispatcherTimer{Interval=TimeSpan.FromSeconds(1)};
+        ticker.Tick+=(_,_)=>ShowProgress();ticker.Start();ShowProgress();
         try
         {
-            var timer=Stopwatch.StartNew();var data=await Task.Run(()=>new LiveCatalog(path,_lifetime.Token),_lifetime.Token);
-            if(_closed)return;ApplyCatalog(data);_status.Text=$"{data.Images.Count:N0} Bilder · Katalog {timer.Elapsed.TotalSeconds:N1} s · nur lesend";
+            var data=await Task.Run(()=>new LiveCatalog(path,_lifetime.Token,progress:(number,name,elapsed)=>
+                Dispatcher.UIThread.Post(()=>
+                {
+                    if(!loading||_closed)return;
+                    RecordPrevious(elapsed);step=number;label=name;started=elapsed;ShowProgress();
+                },DispatcherPriority.Normal)),_lifetime.Token);
+            if(_closed)return;
+            RecordPrevious(clock.Elapsed);step=LiveCatalog.LoadPhaseCount+1;label="Oberfläche aufbauen";started=clock.Elapsed;ShowProgress();
+            // The expensive repository work is complete; preserve the
+            // existing dispatcher-owned UI publication boundary.
+            await Dispatcher.UIThread.InvokeAsync(()=>ApplyCatalog(data),DispatcherPriority.Background);
+            if(_closed)return;
+            RecordPrevious(clock.Elapsed);loading=false;
+            _status.Text=$"{data.Images.Count:N0} Bilder · Katalog {clock.Elapsed.TotalSeconds:N1} s · nur lesend";
+            ToolTip.SetTip(_status,string.Join("\n",phases.Append(data.DatabasePath).Append("Cache: "+Path.Combine(data.DataRoot,"browse-cache"))));
         }
-        catch(OperationCanceledException){}catch(Exception ex){if(!_closed)_status.Text="Katalog nicht geöffnet: "+ex.Message;}
-        finally{_busy=false;}
+        catch(OperationCanceledException){}
+        catch(Exception ex)
+        {
+            loading=false;ticker.Stop();
+            if(!_closed)await ShowCatalogError($"{path}\n\n{label} · {clock.Elapsed.TotalSeconds:N1} s\n{ex.Message}");
+        }
+        finally{loading=false;ticker.Stop();_busy=false;}
     }
     private void ApplyCatalog(LiveCatalog data)
     {

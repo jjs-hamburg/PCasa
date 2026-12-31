@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using PCasa.App.Data;
 using PCasa.App.Models;
 using PCasa.App.Services;
@@ -20,21 +21,33 @@ internal sealed class LiveCatalog
     public IReadOnlyDictionary<long,BrowseThumbnailIndexEntry> FolderRepresentatives { get; }
     internal readonly SemaphoreSlim FolderPreviewGate = new(4,4);
     public int Tier { get; }
-    public LiveCatalog(string databasePath,CancellationToken token,bool? offlineReadOnly=null)
+    internal const int LoadPhaseCount=6;
+    public LiveCatalog(string databasePath,CancellationToken token,bool? offlineReadOnly=null,
+        Action<int,string,TimeSpan>? progress=null)
     {
+        var clock=Stopwatch.StartNew();
+        void Phase(int number,string label)
+        {token.ThrowIfCancellationRequested();progress?.Invoke(number,label,clock.Elapsed);}
+        Phase(1,"Datenbank und Cacheprofil öffnen");
         DatabasePath=Path.GetFullPath(databasePath);
         if(!File.Exists(DatabasePath))throw new FileNotFoundException("PCasa-Datenbank nicht gefunden.",DatabasePath);
         DataRoot=Path.GetDirectoryName(DatabasePath)!;
         Database=new LocalDatabase(DatabasePath,readOnly:true,offlineReadOnly:offlineReadOnly??OperatingSystem.IsMacOS());
         _cache=new BrowseCacheRepository(Database);
         Tier=new BrowseThumbnailProfileRepository(Database).Get().LargestTier;
+        Phase(2,"Ordnerstruktur laden");
         Roots=new FolderRepository(Database).GetAll();
         token.ThrowIfCancellationRequested();
         Folders=new ImageCatalogRepository(Database).GetPhotoFolders();
+        Phase(3,"Favoriten laden");
         Favorites=new FavoriteRepository(Database).ReadIds();
+        Phase(4,"Gesichtsinformationen laden");
         AnalyzedImages=new FacePersonFilter(Database).AnalyzedImages(token);
+        Phase(5,"Galerieindex lesen");
+        var projection=_cache.GetGalleryProjection(Tier,token);
+        Phase(6,"Galerie sortieren und Ordnervorschauen zuordnen");
         var positions=Folders.Select((f,i)=>(f.Id,i)).ToDictionary(x=>x.Id,x=>x.i);
-        Images=GalleryFolderOrdering.Order(_cache.GetGalleryProjection(Tier,token),positions);
+        Images=GalleryFolderOrdering.Order(projection,positions);
         // Same first-filename rule as the Windows folder-thumbnail service,
         // using the already-loaded projection and the existing packed reader.
         var representatives=new Dictionary<long,BrowseThumbnailIndexEntry>();
