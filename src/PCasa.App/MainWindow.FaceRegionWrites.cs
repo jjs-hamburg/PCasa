@@ -62,6 +62,7 @@ public partial class MainWindow
             local=>VipsFaceInference.MatchesPixelFingerprint(local,local,change.PixelFingerprint,token),token);
         var verified=writer.LastVerifiedExif??throw new InvalidDataException("Missing verified XMP receipt.");
         var after=new FileInfo(path);
+        _=after.Length; // load source stamps before the catalog admission
         using var admission=_database.EnterCatalogWrite();
         using var db=_database.OpenConnection();using var tx=db.BeginTransaction();
         if(!MetadataCatalogRevision.TryAdvanceStamp(db,tx,change.ImageId,path,size,ticks,after))

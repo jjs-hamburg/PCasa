@@ -56,6 +56,7 @@ public partial class MainWindow
         if(!PortableMediaRelations.Values(verified.Json).ToHashSet(StringComparer.Ordinal).SetEquals(values))
             throw new InvalidDataException("Portable XMP relation was not verified.");
         var after=new FileInfo(path);
+        _=after.Length; // load source stamps before the catalog admission
         using var admission=_database.EnterCatalogWrite();
         using var db=_database.OpenConnection();using var tx=db.BeginTransaction();
         if(!MetadataCatalogRevision.TryAdvanceStamp(db,tx,id,path,size,ticks,after)||
@@ -75,6 +76,7 @@ public partial class MainWindow
     private void PublishExistingPortableExif(long id,string path,ImageExifData exif)
     {
         var info=new FileInfo(path);
+        _=info.Length; // load source stamps before the catalog admission
         using var admission=_database.EnterCatalogWrite();
         using var db=_database.OpenConnection();using var tx=db.BeginTransaction();
         using var cmd=db.CreateCommand();cmd.Transaction=tx;
@@ -138,6 +140,7 @@ public partial class MainWindow
                 using var mutation=OriginalFileMutationReceipts.Begin(output.LocalPath);
                 SourceRevisionPolicy.MarkWritten(output.LocalPath,info.LastWriteTimeUtc);
                 var after=new FileInfo(output.LocalPath);
+                _=after.Length; // load source stamps before the catalog admission
                 using var admission=_database.EnterCatalogWrite();
                 using var db=_database.OpenConnection();using var tx=db.BeginTransaction();
                 if(!MetadataCatalogRevision.TryAdvanceStamp(db,tx,outputId,output.LocalPath,size,ticks,after))

@@ -30,6 +30,8 @@ jobs:
           dotnet-version: '10.0.x'
       - name: Enforce previous-release catalog schema upgrade
         run: python3 tools/test_catalog_schema_upgrade.py
+      - name: Guard metadata source reads before catalog admission
+        run: python3 tools/test_metadata_publication_order.py
       - name: Test portable core
         run: dotnet run --project tests/PCasa.CoreTests/PCasa.CoreTests.csproj --configuration Release
       - name: Install native imaging dependencies (Linux)
