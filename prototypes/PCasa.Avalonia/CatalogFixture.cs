@@ -9,8 +9,9 @@ namespace PCasa.AvaloniaPrototype;
 internal sealed class CatalogFixture : IDisposable
 {
     private readonly string _root = Path.Combine(Path.GetTempPath(),"PCasa-AvaloniaFixture-"+Guid.NewGuid().ToString("N"));
-    public string CatalogPath => Path.Combine(_root,"catalog","pcasa.db");
-    private string PackPath => Path.Combine(_root,"catalog","browse-cache","fixture.pack");
+    private string CatalogRoot => Path.Combine(_root,"PCasa Freigabe #1");
+    public string CatalogPath => Path.Combine(CatalogRoot,"pcasa.db");
+    private string PackPath => Path.Combine(CatalogRoot,"browse-cache","fixture.pack");
     private readonly byte[] _dbHash;
     private readonly byte[] _packHash;
     private readonly byte[] _appearanceHash;
@@ -21,7 +22,7 @@ internal sealed class CatalogFixture : IDisposable
         Directory.CreateDirectory(_root);
         try
         {
-            var catalogRoot=Path.Combine(_root,"catalog");
+            var catalogRoot=CatalogRoot;
             var profile=Path.Combine(_root,"profile");
             var sources=Path.Combine(_root,"Fotos");
             Directory.CreateDirectory(sources);
@@ -39,9 +40,18 @@ internal sealed class CatalogFixture : IDisposable
             using(var output=File.Create(Path.Combine(cache,packName)))
             using(var conn=db.OpenConnection())
             {
+                // A Windows catalog on macOS contains Windows path strings,
+                // even though the original files are not accessible there.
+                const string windowsPath=@"S:\Fotos";
+                using(var rootPath=conn.CreateCommand())
+                {
+                    rootPath.CommandText="UPDATE monitored_folders SET local_path=$path,canonical_path=$path WHERE id=$root;";
+                    rootPath.Parameters.AddWithValue("$path",windowsPath);rootPath.Parameters.AddWithValue("$root",root.Id);
+                    rootPath.ExecuteNonQuery();
+                }
                 using var folder=conn.CreateCommand();
                 folder.CommandText="INSERT INTO photo_folders(id,monitored_folder_id,local_path,canonical_path,display_name,indexed_utc) VALUES (1,$root,$path,$path,'Fotos','2026-01-01');";
-                folder.Parameters.AddWithValue("$root",root.Id); folder.Parameters.AddWithValue("$path",sources);
+                folder.Parameters.AddWithValue("$root",root.Id); folder.Parameters.AddWithValue("$path",windowsPath);
                 folder.ExecuteNonQuery();
                 for(int i=0;i<photos.Length;i++)
                 {
@@ -54,7 +64,7 @@ internal sealed class CatalogFixture : IDisposable
                         VALUES($id,384,$pack,$offset,$size,384,216,1);
                         """;
                     cmd.Parameters.AddWithValue("$id",i+1); cmd.Parameters.AddWithValue("$root",root.Id);
-                    cmd.Parameters.AddWithValue("$path",Path.Combine(sources,Path.GetFileName(photos[i])));
+                    cmd.Parameters.AddWithValue("$path",windowsPath+"\\"+Path.GetFileName(photos[i]));
                     cmd.Parameters.AddWithValue("$name",Path.GetFileName(photos[i]));
                     cmd.Parameters.AddWithValue("$size",bytes.Length); cmd.Parameters.AddWithValue("$pack",packName);
                     cmd.Parameters.AddWithValue("$offset",offset); cmd.ExecuteNonQuery();
@@ -67,7 +77,13 @@ internal sealed class CatalogFixture : IDisposable
                 using var enable=writer.CreateCommand();enable.CommandText="PRAGMA journal_mode=WAL;";enable.ExecuteScalar();
                 using var pending=writer.BeginTransaction();
                 using var cmd=writer.CreateCommand();cmd.Transaction=pending;cmd.CommandText="UPDATE images SET file_name='UNCOMMITTED' WHERE id=1;";cmd.ExecuteNonQuery();
-                var reader=new LiveCatalog(CatalogPath,CancellationToken.None);
+                try
+                {
+                    _=new LiveCatalog(CatalogPath,CancellationToken.None,offlineReadOnly:true);
+                    throw new InvalidOperationException("Offline network reader accepted an active WAL.");
+                }
+                catch(IOException ex) when(ex.Message.Contains("Datenbank-Journal")) {}
+                var reader=new LiveCatalog(CatalogPath,CancellationToken.None,offlineReadOnly:false);
                 if(reader.Images.Count!=6||reader.Images.Any(e=>e.FileName=="UNCOMMITTED"))throw new InvalidDataException("Read-only WAL snapshot failed.");
                 if(reader.FolderRepresentatives.Count!=1||reader.FolderRepresentatives[1].FileName!=reader.Images.OrderBy(e=>e.FileName,StringComparer.OrdinalIgnoreCase).First().FileName)throw new InvalidDataException("Folder representative selection differs from the original filename rule.");
                 var previews=reader.ReadPreviews(reader.Images,CancellationToken.None);
@@ -80,8 +96,36 @@ internal sealed class CatalogFixture : IDisposable
             }
             SqliteConnection.ClearAllPools();
             _dbHash=SHA256.HashData(File.ReadAllBytes(CatalogPath));_packHash=SHA256.HashData(File.ReadAllBytes(PackPath));_appearanceHash=SHA256.HashData(File.ReadAllBytes(AppearancePath));
+            // Model a read-only SMB mount: no permission to create SQLite
+            // sidecar files even though the closed DB retains its WAL header.
+            var before=Directory.GetFileSystemEntries(catalogRoot).Order().ToArray();
+            if(!OperatingSystem.IsWindows())
+            {
+                var oldMode=File.GetUnixFileMode(catalogRoot);
+                try
+                {
+                    File.SetUnixFileMode(catalogRoot,UnixFileMode.UserRead|UnixFileMode.UserExecute);
+                    VerifyOfflineCatalog();
+                }
+                finally{File.SetUnixFileMode(catalogRoot,oldMode);}
+            }
+            else VerifyOfflineCatalog();
+            if(!before.SequenceEqual(Directory.GetFileSystemEntries(catalogRoot).Order()))
+                throw new InvalidDataException("Offline network reader created sidecar files.");
+            VerifyUnchanged();
         }
         catch { Dispose(); throw; }
+    }
+    private void VerifyOfflineCatalog()
+    {
+        var reader=new LiveCatalog(CatalogPath,CancellationToken.None,offlineReadOnly:true);
+        if(reader.Roots.Single().LocalPath!=@"S:\Fotos"||reader.Images.Count!=6||
+            reader.ReadPreviews(reader.Images,CancellationToken.None).Values.Any(b=>b is null))
+            throw new InvalidDataException("Read-only offline Windows catalog/cache failed.");
+        using var conn=reader.Database.OpenConnection();using var write=conn.CreateCommand();
+        write.CommandText="DELETE FROM images;";
+        try {write.ExecuteNonQuery();throw new InvalidOperationException("Offline network reader allowed writes.");}
+        catch(SqliteException ex) when(ex.SqliteErrorCode==8) {}
     }
     public void VerifyUnchanged()
     {
