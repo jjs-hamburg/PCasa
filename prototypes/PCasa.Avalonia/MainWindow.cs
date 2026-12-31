@@ -55,7 +55,7 @@ internal sealed class MainWindow : Window
         var root=new Grid{RowDefinitions=new RowDefinitions("34,Auto,Auto,*,34")};
         var caption=(DockPanel)_ui.Build(_ui.Node("WorkspaceNewButton").Parent!.Parent!);
         var captionText=caption.Children.OfType<StackPanel>().Last().Children.OfType<TextBlock>().Last();captionText.Text=Title;
-        caption.PointerPressed+=(_,e)=>{if(e.Source is not Button&&e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)BeginMoveDrag(e);};
+        caption.Children.OfType<StackPanel>().Last().PointerPressed+=(_,e)=>{if(e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)BeginMoveDrag(e);};
         Put(root,caption,0);
         var originalMain=_ui.Node("MainLayout");
         _top=_ui.Build(originalMain.Elements().Single(e=>e.Name.LocalName=="Grid"&&(string?)e.Attribute("Grid.Row")=="0"));Put(root,_top,1);
