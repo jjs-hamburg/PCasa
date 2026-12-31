@@ -1436,10 +1436,11 @@ internal static class GalleryFileOperationFlow
                     }
                     scheduler.ProgressChanged+=BlockExternal;
                     Task<bool>? save=null;
-                    // Explicit Save Copy has an occupied original and first
-                    // copy. No conflict dialog is permitted. Close any unexpected
-                    // modal window to fail the test rather than hang headless CI.
+                    // The save conflict must offer exactly the three standard
+                    // choices. First exercise cancellation, then keep both.
                     string? unexpectedDialog=null;
+                    int conflictDialogs=0;
+                    bool cancelConflict=!leaveViewer;
                     var dialogDriver=new DispatcherTimer(DispatcherPriority.Input,window.Dispatcher)
                     {Interval=TimeSpan.FromMilliseconds(50)};
                     void DriveDialog(object? sender,EventArgs args)
@@ -1449,6 +1450,18 @@ internal static class GalleryFileOperationFlow
                             !ReferenceEquals(w,window)&&w.IsVisible&&w.IsActive&&
                             w is not PCasa.App.BrowseCacheProgressWindow);
                         if(dialog is null)return;
+                        if(dialog.Title==UiLanguage.T("Datei bereits vorhanden")&&dialog.Content is StackPanel panel)
+                        {
+                            var choices=panel.Children.OfType<WrapPanel>().SelectMany(p=>p.Children.OfType<Button>()).ToArray();
+                            if(choices.Select(b=>b.Content?.ToString()).SequenceEqual(new[]{
+                                UiLanguage.T("Abbrechen"),UiLanguage.T("Beide behalten"),UiLanguage.T("Überschreiben")})&&
+                                choices.All(b=>b.IsEnabled)&&conflictDialogs<(leaveViewer?1:2))
+                            {
+                                conflictDialogs++;
+                                choices[cancelConflict?0:1].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                                return;
+                            }
+                        }
                         unexpectedDialog=dialog.Title;
                         Console.Error.WriteLine("FAIL: Unexpected modal dialog in external save: "+dialog.Title);
                         dialog.Close();
@@ -1458,14 +1471,26 @@ internal static class GalleryFileOperationFlow
                     dialogDriver.Start();
                     try
                     {
+                        if(cancelConflict)
+                        {
+                            var cancelled=(Task<bool>)mainType.GetMethod("CompleteExternalReviewAsync",privateInstance)!
+                                .Invoke(window,new object[]{ExternalEditDecision.SaveCopy,false})!;
+                            Until(window,()=>cancelled.IsCompleted||unexpectedDialog is not null,
+                                "External save conflict cancel did not return.");
+                            if(unexpectedDialog is not null||cancelled.GetAwaiter().GetResult()||enteredExternal.IsSet||
+                                !ReferenceEquals(reviewField.GetValue(window),review)||!ReferenceEquals(viewerImage.Source,resultPreview)||
+                                !File.ReadAllBytes(occupiedCopy).SequenceEqual(occupiedCopyBytes))
+                                throw new Exception("Cancelling the file conflict discarded the pending result or overwrote a file.");
+                            cancelConflict=false;
+                        }
                         save=(Task<bool>)mainType.GetMethod("CompleteExternalReviewAsync",privateInstance)!
                             .Invoke(window,new object[]{ExternalEditDecision.SaveCopy,false})!;
                         Until(window,()=>unexpectedDialog is not null||save.IsCompleted||
                             enteredExternal.IsSet&&(bool)reviewType.GetProperty("SaveAccepted")!.GetValue(review)!,
                             "External save did not reach its durable acceptance boundary.");
-                        if(unexpectedDialog is not null||save.IsCompleted||
+                        if(unexpectedDialog is not null||save.IsCompleted||conflictDialogs!=(leaveViewer?1:2)||
                             !enteredExternal.IsSet||!(bool)reviewType.GetProperty("SaveAccepted")!.GetValue(review)!)
-                            throw new Exception("External save copy did not reach acceptance without a conflict dialog: "+unexpectedDialog);
+                            throw new Exception("External save copy did not reach acceptance after the single conflict decision: "+unexpectedDialog);
                         if(leaveViewer)
                         {
                             mainType.GetMethod("ClosePhotoViewer",privateInstance)!.Invoke(window,null);
