@@ -20,7 +20,16 @@ internal sealed class GallerySurface : Control, IDisposable
     private readonly List<Row> _rows=[];
     private readonly Dictionary<long,double> _folderTops=[];
     private IReadOnlyDictionary<long,PhotoFolderSummary> _folders=new Dictionary<long,PhotoFolderSummary>();
-    private readonly Dictionary<long,Bitmap?> _bitmaps=[];
+    private sealed record Decoded(Bitmap? Bitmap,long Bytes,LinkedListNode<long> Node);
+    private readonly Dictionary<long,Decoded> _bitmaps=[];
+    private readonly LinkedList<long> _lru=new();
+    private const long MaximumDecodedBytes=512L*1024*1024;
+    private const int MaximumDecodedEntries=4096, BatchSize=12;
+    private long _decodedBytes;
+    private int _scrollDirection=1;
+    private bool _loadQueued,_loadRunning;
+    private readonly Func<LiveCatalog,IReadOnlyList<BrowseThumbnailIndexEntry>,CancellationToken,Dictionary<long,byte[]?>> _readPreviews;
+
     private readonly Dictionary<long,Rect> _hit=[];
     private LiveCatalog? _catalog;
     private double _width=1000,_top,_viewport=700,_size=190,_gap=10;
@@ -51,16 +60,23 @@ internal sealed class GallerySurface : Control, IDisposable
     public event Action<string>? PreviewError;
     public BrowseThumbnailIndexEntry? Selected => _index.FirstOrDefault(e=>e.ImageId==_selected);
     public int Count => _index.Count;
-    public GallerySurface(){ClipToBounds=true;Focusable=true;PointerPressed+=OnPointer;}
+    public GallerySurface():this((catalog,entries,token)=>catalog.ReadPreviews(entries,token)){}
+    internal GallerySurface(Func<LiveCatalog,IReadOnlyList<BrowseThumbnailIndexEntry>,CancellationToken,Dictionary<long,byte[]?>> readPreviews)
+    {_readPreviews=readPreviews;ClipToBounds=true;Focusable=true;PointerPressed+=OnPointer;}
     public void SetData(LiveCatalog? catalog,IReadOnlyList<BrowseThumbnailIndexEntry> index,IReadOnlyList<PhotoFolderSummary> folders)
     {
-        Cancel();ClearBitmaps();_catalog=catalog;_index=index;_folders=folders.ToDictionary(f=>f.Id);_selected=null;
+        // The read-only catalog is an immutable pixel identity for its
+        // lifetime. Filtering/reordering that same snapshot retains its bitmaps.
+        if(!ReferenceEquals(_catalog,catalog)||catalog is null){Cancel();ClearBitmaps();}
+        _catalog=catalog;_index=index;_folders=folders.ToDictionary(f=>f.Id);_selected=null;
         Rebuild();
     }
     public void SetViewport(double width,double offset,double height)
     {
         if(_disposed||width<=0||height<=0)return;
-        _top=Math.Max(0,offset);_viewport=height;
+        var next=Math.Max(0,offset);
+        if(Math.Abs(next-_top)>.5)_scrollDirection=next>_top?1:-1;
+        _top=next;_viewport=height;
         if(Math.Abs(_width-width)>1){_width=width;Rebuild();}else{InvalidateVisual();QueueVisible();}
     }
     public void SetGeometry(double size,double gap)
@@ -99,48 +115,103 @@ internal sealed class GallerySurface : Control, IDisposable
         int lo=0,hi=_rows.Count;while(lo<hi){int m=(lo+hi)/2;if(_rows[m].Top+_rows[m].Height+LabelHeight+_gap<start)lo=m+1;else hi=m;}
         for(int i=lo;i<_rows.Count&&_rows[i].Top<=end;i++)yield return _rows[i];
     }
-    private BrowseThumbnailIndexEntry[] Wanted()=>VisibleRows(Math.Min(_viewport,500)).Where(r=>r.Count>0)
-        .SelectMany(r=>Enumerable.Range(r.Start,r.Count).Select(i=>_index[i])).ToArray();
-    private void Cancel(){_request?.Cancel();_request?.Dispose();_request=null;}
-    private void ClearBitmaps(){foreach(var b in _bitmaps.Values)b?.Dispose();_bitmaps.Clear();}
-    private async void QueueVisible()
+    private static double Distance(Row row,double top,double bottom)=>row.Top<top?top-row.Top:Math.Max(0,row.Top-bottom);
+    private BrowseThumbnailIndexEntry[] Wanted()
     {
-        if(_disposed||_catalog is null)return;
-        var wanted=Wanted();var ids=wanted.Select(e=>e.ImageId).ToHashSet();
-        foreach(var id in _bitmaps.Keys.Where(k=>!ids.Contains(k)).ToArray()){_bitmaps[id]?.Dispose();_bitmaps.Remove(id);}
-        var missing=wanted.Where(e=>!_bitmaps.ContainsKey(e.ImageId)).ToArray();
-        if(missing.Length==0){Cancel();return;}
-        Cancel();_request=new CancellationTokenSource();var ticket=_request;var token=ticket.Token;var catalog=_catalog;
+        // Like Windows, visible work comes first. Prefer the next screen
+        // in travel direction and only then warm the reverse direction.
+        var visible=VisibleRows().Where(r=>r.Count>0).ToArray();
+        var visibleRows=visible.ToHashSet();
+        var nearby=VisibleRows(Math.Min(_viewport,1000)).Where(r=>r.Count>0&&!visibleRows.Contains(r))
+            .OrderBy(r=>_scrollDirection>0?r.Top<_top:r.Top>=_top)
+            .ThenBy(r=>Distance(r,_top,_top+_viewport));
+        return (_scrollDirection>0?visible:visible.Reverse()).Concat(nearby)
+            .SelectMany(r=>Enumerable.Range(r.Start,r.Count).Select(i=>_index[i])).ToArray();
+    }
+    private void Cancel(){_request?.Cancel();_request=null;}
+    private void ClearBitmaps()
+    {foreach(var b in _bitmaps.Values)b.Bitmap?.Dispose();_bitmaps.Clear();_lru.Clear();_decodedBytes=0;}
+    private void Touch(Decoded item){_lru.Remove(item.Node);_lru.AddLast(item.Node);}
+    private void Evict()
+    {
+        if(_decodedBytes<=MaximumDecodedBytes&&_bitmaps.Count<=MaximumDecodedEntries)return;
+        // Never evict the just-painted viewport merely because it exceeds a
+        // budget. The offscreen cache is bounded by bytes AND entry count.
+        var visible=VisibleRows().Where(r=>r.Count>0)
+            .SelectMany(r=>Enumerable.Range(r.Start,r.Count).Select(i=>_index[i].ImageId)).ToHashSet();
+        for(var node=_lru.First;node is not null&&(_decodedBytes>MaximumDecodedBytes||_bitmaps.Count>MaximumDecodedEntries);)
+        {
+            var next=node.Next;
+            if(!visible.Contains(node.Value))
+            {
+                var old=_bitmaps[node.Value];_bitmaps.Remove(node.Value);_lru.Remove(node);
+                _decodedBytes-=old.Bytes;old.Bitmap?.Dispose();
+            }
+            node=next;
+        }
+    }
+    private void QueueVisible()
+    {
+        if(_disposed||_catalog is null||_loadQueued||_loadRunning)return;
+        _loadQueued=true;
+        Dispatcher.UIThread.Post(()=>{_loadQueued=false;LoadVisible();},DispatcherPriority.Background);
+    }
+    private async void LoadVisible()
+    {
+        if(_disposed||_catalog is null||_loadRunning)return;
+        _loadRunning=true;
+        var catalog=_catalog;
+        using var ticket=new CancellationTokenSource();
+        _request=ticket;var token=ticket.Token;
         try
         {
-            // Bounded batches publish as they arrive, so first tiles are not
-            // held back by the rest of the viewport. No database handle lives
-            // longer than an individual repository read.
-            foreach(var batch in missing.Chunk(24))
+            // One in-flight batch; a stream of scroll events updates the
+            // viewport, NEVER cancels a useful decoding/read operation.
+            // Recompute the priorities against the latest viewport after
+            // every batch instead of queuing stale viewport snapshots.
+            while(!_disposed&&ReferenceEquals(_request,ticket)&&ReferenceEquals(_catalog,catalog))
             {
-                var bytes=await Task.Run(()=>catalog.ReadPreviews(batch,token),token);
-                if(_disposed||ticket!=_request||token.IsCancellationRequested)return;
+                var wanted=Wanted();
+                var missing=wanted.Where(e=>!_bitmaps.ContainsKey(e.ImageId)).Take(BatchSize).ToArray();
+                if(missing.Length==0)break;
+                var bytes=await Task.Run(()=>_readPreviews(catalog,missing,token),token);
+                if(_disposed||!ReferenceEquals(_request,ticket)||token.IsCancellationRequested)return;
                 ApplyBytes(bytes);InvalidateVisual();
+                // If the cache is full of pinned visible images, do not spin
+                // reading the same evicted speculative rows indefinitely.
+                if(missing.All(e=>!_bitmaps.ContainsKey(e.ImageId)))break;
             }
         }
         catch(OperationCanceledException){}
-        catch(Exception ex){if(!_disposed&&ticket==_request)PreviewError?.Invoke(ex.Message);}
+        catch(Exception ex){if(!_disposed&&ReferenceEquals(_request,ticket))PreviewError?.Invoke(ex.Message);}
+        finally
+        {
+            bool replaced=!ReferenceEquals(_request,ticket);
+            if(!replaced)_request=null;
+            _loadRunning=false;
+            if(replaced)QueueVisible();
+        }
     }
     private void ApplyBytes(Dictionary<long,byte[]?> bytes)
     {
         foreach(var (id,data) in bytes)
         {
-            if(_bitmaps.ContainsKey(id))continue;
+            if(_bitmaps.TryGetValue(id,out var existing)){Touch(existing);continue;}
             Bitmap? bitmap=null;
             if(data is not null)try{using var ms=new MemoryStream(data,false);bitmap=new Bitmap(ms);}catch(ArgumentException){}catch(InvalidOperationException){}
-            _bitmaps[id]=bitmap;
+            var size=bitmap is null?0:4L*bitmap.PixelSize.Width*bitmap.PixelSize.Height;
+            _bitmaps[id]=new Decoded(bitmap,size,_lru.AddLast(id));_decodedBytes+=size;
         }
+        Evict();
     }
+    internal bool IsDecodedForCapture(long id)=>_bitmaps.TryGetValue(id,out var entry)&&entry.Bitmap is not null;
+    internal bool VisibleDecodedForCapture()=>VisibleRows().Where(r=>r.Count>0)
+        .SelectMany(r=>Enumerable.Range(r.Start,r.Count)).All(i=>IsDecodedForCapture(_index[i].ImageId));
     // Same location/read/decode path for deterministic headless capture.
     internal void FillForCapture()
     {
         if(_catalog is null)return;Cancel();ApplyBytes(_catalog.ReadPreviews(Wanted(),CancellationToken.None));
-        if(_bitmaps.Count==0||_bitmaps.Values.All(x=>x is null))throw new InvalidDataException("No real cached thumbnail was rendered.");
+        if(_bitmaps.Count==0||_bitmaps.Values.All(x=>x.Bitmap is null))throw new InvalidDataException("No real cached thumbnail was rendered.");
         InvalidateVisual();
     }
     internal void SetDemo(IReadOnlyList<BrowseThumbnailIndexEntry> entries,IReadOnlyList<PhotoFolderSummary> folders,Dictionary<long,byte[]?> bytes)
@@ -165,8 +236,9 @@ internal sealed class GallerySurface : Control, IDisposable
                 var scale=Math.Min(_size/pixelW,row.Height/pixelH);double w=Math.Max(1,pixelW*scale),h=Math.Max(1,pixelH*scale);
                 var rect=new Rect(x+(_size-w)/2,row.Top+(row.Height-h)/2,w,h);
                 _hit[entry.ImageId]=new Rect(x,row.Top,_size,row.Height+LabelHeight);
-                if(_bitmaps.TryGetValue(entry.ImageId,out var bitmap)&&bitmap is not null)
+                if(_bitmaps.TryGetValue(entry.ImageId,out var cached)&&cached.Bitmap is { } bitmap)
                 {
+                    Touch(cached);
                     if(!entry.FileName.EndsWith(".png",StringComparison.OrdinalIgnoreCase))DrawShadow(dc,rect);
                     dc.DrawImage(bitmap,new Rect(bitmap.Size),rect);
                     if(_showIcons)DrawStatus(dc,rect,entry);
