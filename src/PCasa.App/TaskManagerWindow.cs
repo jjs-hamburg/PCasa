@@ -198,7 +198,7 @@ public sealed class TaskManagerWindow : Window
         AddColumn("Verzeichnis", nameof(TaskRow.Directory),
             new DataGridLength(1, DataGridLengthUnitType.Star));
         AddColumn("Fortschritt", nameof(TaskRow.Progress), new DataGridLength(92));
-        AddColumn("Status", nameof(TaskRow.LocalizedStatus), new DataGridLength(220));
+        AddColumn("Status", nameof(TaskRow.LocalizedStatus), new DataGridLength(92));
         _list.SelectionChanged += (_, _) => UpdateActions();
         // Reordering changes the scheduler's persisted dispatch sequence,
         // never merely the DataGrid's visual sort order.
@@ -694,7 +694,9 @@ public sealed class TaskManagerWindow : Window
                     (row.Key.StartsWith("gallery:file-transfer:",StringComparison.Ordinal)?" · "+row.Progress:"")
                 : row.Status == "Läuft"
                     ? UiLanguage.T("Läuft; Änderungen der Reihenfolge werden am nächsten sicheren Übergabepunkt wirksam.")
-                    : (row.Status is "Wartet" or TaskRow.WaitingForNextSlice)&&(row.WaitReason is {Length:>0}||IsContinuousReview(row))
+                    : row.Status == TaskRow.WaitingForNextSlice
+                        ? row.LocalizedStatus + (row.WaitReason is {Length:>0} ? " · " + row.WaitReason : "")
+                    : row.Status=="Wartet"&&(row.WaitReason is {Length:>0}||IsContinuousReview(row))
                         ? row.WaitReason??row.Progress : row.Directory;
         _detail.ToolTip = row is null ? null :
             _detail.Text + Environment.NewLine + row.Directory;
