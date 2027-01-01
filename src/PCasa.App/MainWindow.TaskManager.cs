@@ -1,6 +1,7 @@
 using System.IO;
 using System.Windows;
 using PCasa.App.Services;
+using PCasa.App.Data;
 
 namespace PCasa.App;
 
@@ -145,7 +146,20 @@ public partial class MainWindow
 
     private async Task<bool> StartTaskNowAsync(string key)
     {
-        if (key == PCasaScheduler.ContinuousReviewKey) return false;
+        if(key==FaceRegrouping.FollowUpKey)
+            return await Task.Run(()=>_scheduler.PromoteLiveTaskNow(key));
+        if(key==PCasaScheduler.ContinuousReviewKey)
+        {
+            if(!_backgroundScanInitialized||_backgroundScanSettings?.Enabled!=true)return false;
+            if(!await Task.Run(()=>
+                (!_scheduler.IsExternalTaskPaused(key)||_scheduler.SetExternalTaskPaused(key,false))&&
+                _scheduler.PromoteTaskNow(key)))return false;
+            ReconsiderBackgroundAdmissionOrder();
+            _backgroundDebounceTimer?.Start();
+            RefreshBackgroundMonitor();
+            _scheduler.NotifyTaskViewChanged();
+            return true;
+        }
         if (!TryInitialTaskId(key, out var folderId))
         {
             if (!key.StartsWith("automatic:", StringComparison.Ordinal))

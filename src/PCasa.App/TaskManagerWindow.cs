@@ -598,7 +598,7 @@ public sealed class TaskManagerWindow : Window
             _moveGlobalTasks(keys,target,accepted));
     }
     private bool CanStart(TaskRow row)=>!_deleting.Contains(row.Key)&&!InformationalExternal(row)&&
-        !IsContinuousReview(row)&&(row is {Status:"Fehler" or "Wartet" or "Nicht erreichbar",Retryable:true}||
+        (row is {Status:"Fehler" or "Wartet" or "Nicht erreichbar",Retryable:true}||
         (row is {Status:"Wartet" or "Angehalten"}&&(_startAutomaticNow is not null||row.Durable)));
     private bool CanResume(TaskRow row)=>!_deleting.Contains(row.Key)&&!InformationalExternal(row)&&
         row.Status=="Angehalten"&&(row.Durable||_resumePausedTask is not null||
@@ -694,7 +694,8 @@ public sealed class TaskManagerWindow : Window
                     (row.Key.StartsWith("gallery:file-transfer:",StringComparison.Ordinal)?" · "+row.Progress:"")
                 : row.Status == "Läuft"
                     ? UiLanguage.T("Läuft; Änderungen der Reihenfolge werden am nächsten sicheren Übergabepunkt wirksam.")
-                    : row.Directory;
+                    : row.Status=="Wartet"&&(row.WaitReason is {Length:>0}||IsContinuousReview(row))
+                        ? row.WaitReason??row.Progress : row.Directory;
         _detail.ToolTip = row is null ? null :
             _detail.Text + Environment.NewLine + row.Directory;
     }
@@ -767,7 +768,7 @@ public sealed class TaskManagerWindow : Window
                 else if(_startAutomaticNow is not null&&!await _startAutomaticNow(row.Key))return false;
             }
             return true;
-        });
+        },reportRejection:true);
     }
 
     private void Move(int direction)
@@ -897,14 +898,16 @@ public sealed class TaskManagerWindow : Window
         }
     }
 
-    private async Task PerformAsync(string key, Func<Task<bool>> action)
+    private async Task PerformAsync(string key, Func<Task<bool>> action,bool reportRejection=false)
     {
         if (_acting || _deleteBatchActive || _deleting.Contains(key)) return;
         _acting = true;
         UpdateActions();
         try
         {
-            await action();
+            if(!await action()&&reportRejection)
+                PcasaDialog.Show(this,UiLanguage.T("Der Auftrag kann momentan nicht ausgeführt werden."),UiLanguage.T("Taskmanager"),
+                    MessageBoxButton.OK,MessageBoxImage.Information);
             // ApplyFilters already preserves the currently selected task
             // by its stable key. Do NOT forcibly reselect the task whose
             // action just completed: another row may have been clicked

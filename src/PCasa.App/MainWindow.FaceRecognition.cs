@@ -346,6 +346,8 @@ public partial class MainWindow
         catch(Exception ex){PCasaDiagnostics.Write("Face.MatchingFollowUp",ex);}
         finally
         {
+            try{await _scheduler.CompleteTaskPromotionAsync(FaceRegrouping.FollowUpKey);}
+            catch(Exception ex){PCasaDiagnostics.Write("Face.MatchingPromotion",ex);}
             if(ReferenceEquals(_faceMatchingCancellation,cancellation))
             {
                 _faceMatchingCancellation=null;

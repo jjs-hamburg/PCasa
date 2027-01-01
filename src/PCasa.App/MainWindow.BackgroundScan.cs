@@ -529,6 +529,7 @@ public partial class MainWindow
                 _backgroundIdleStatus =
                     "Automatische Überwachung deaktiviert – keine Leerlaufprüfung";
                 _backgroundKnownFolderIds.Clear();
+                await _scheduler.CompleteTaskPromotionAsync(PCasaScheduler.ContinuousReviewKey);
                 return;
             }
 
@@ -575,7 +576,7 @@ public partial class MainWindow
             var idleSlotFree = !_backgroundWorkerRunning &&
                 !_backgroundPending.Values.Any(task=>IsRunnableBackgroundRequest(task)&&
                     (task.Kind==BackgroundFolderChangeKind.RescanRoot||
-                     _scheduler.EffectiveTaskPlacement(AutomaticTaskKey(task),
+                     _scheduler.EffectiveTaskPlacement(BackgroundSchedulerKey(task),
                         (SchedulerPriority)AutomaticTaskPriority(task.Kind,task.Origins),task.QueueOrder).Priority
                         <SchedulerPriority.Idle)) &&
                 !_initialScanActive && !_initialScanPumpRunning &&
@@ -591,6 +592,10 @@ public partial class MainWindow
                 ? dueRootReviews.FirstOrDefault(id =>
                     availability.TryGetValue(id, out var reachable) && reachable)
                 : 0L;
+            if(!_backgroundWorkerRunning&&!_backgroundPending.Values.Any(task=>task.Kind==BackgroundFolderChangeKind.RescanRoot)&&
+                (reachableDue==0||reviewPaused))
+                await _scheduler.CompleteTaskPromotionAsync(PCasaScheduler.ContinuousReviewKey);
+            var priorIdleStatus=_backgroundIdleStatus;
             _backgroundIdleStatus = reviewPaused ? "Angehalten" :
                 dueRootReviews.Count == 0
                 ? "Keine abgeschlossenen, prüfbaren Ordner verfügbar"
@@ -599,6 +604,9 @@ public partial class MainWindow
                     : !idleSlotFree
                         ? "Bestandsprüfung wartet auf andere Aufträge"
                         : "Nächster Ordner wird geprüft";
+            if(priorIdleStatus!=_backgroundIdleStatus)
+                PCasaDiagnostics.WriteMessage("Scan.IdleAdmission",
+                    $"Status={_backgroundIdleStatus}; Worker={_backgroundWorkerRunning}; Pending={_backgroundPending.Count}; Initial={_initialScanActive}/{_initialScanPumpRunning}; ManualScan={_manualContextScanActive}/{_manualScanAllActive}; Transfer={_manualFileTransferActive}; ReachableDue={reachableDue}");
             foreach (var folder in folders)
             {
                 if (!availability.TryGetValue(folder.Id, out var reachable) || !reachable)
@@ -712,11 +720,13 @@ public partial class MainWindow
 
     // Held or unreachable work remains accepted, but does not reserve the
     // idle slot. Use the same readiness predicate for admission and dispatch.
+    private static string BackgroundSchedulerKey(PendingBackgroundScan request)=>
+        request.Kind==BackgroundFolderChangeKind.RescanRoot?PCasaScheduler.ContinuousReviewKey:AutomaticTaskKey(request);
+
     private bool IsRunnableBackgroundRequest(PendingBackgroundScan request) =>
         !_filePackagesBeingDiscarded.Contains(AutomaticTaskKey(request)) &&
         !_automaticRetry.IsDeferred(AutomaticTaskKey(request)) &&
-        !_scheduler.IsExternalTaskPaused(request.Kind == BackgroundFolderChangeKind.RescanRoot
-            ? PCasaScheduler.ContinuousReviewKey : AutomaticTaskKey(request)) &&
+        !_scheduler.IsExternalTaskPaused(BackgroundSchedulerKey(request)) &&
         !IsPathKnownOffline(request.Path);
 
     private bool HasRunnableBackgroundRequests() =>
@@ -736,8 +746,7 @@ public partial class MainWindow
         var candidates = _backgroundPending.Values.Concat(batch.Skip(_backgroundInFlightIndex + 1))
             .Where(request => IsRunnableBackgroundRequest(request) &&
                 !_backgroundSuppressed.Contains(AutomaticTaskKey(request)))
-            .Select(request => (request.Kind == BackgroundFolderChangeKind.RescanRoot
-                    ? PCasaScheduler.ContinuousReviewKey : AutomaticTaskKey(request),
+            .Select(request => (BackgroundSchedulerKey(request),
                 (SchedulerPriority)AutomaticTaskPriority(request.Kind, request.Origins), request.QueueOrder))
             .ToArray();
         if (_scheduler.TryRequestProducerHandoff(current, candidates, cancellation))
@@ -1872,7 +1881,7 @@ public partial class MainWindow
                 var defaultOrder = request.QueueOrder;
                 return (Request: request, Placement:
                     _scheduler.EffectiveTaskPlacement(
-                        AutomaticTaskKey(request), defaultPriority, defaultOrder));
+                        BackgroundSchedulerKey(request), defaultPriority, defaultOrder));
             })
             .OrderBy(item => item.Placement.Priority)
             .ThenBy(item => item.Placement.QueueOrder)
@@ -1918,11 +1927,11 @@ public partial class MainWindow
                 var taskKey = AutomaticTaskKey(request);
                 // A newly accepted/promoted watcher job must not wait
                 // behind the remainder of an older in-flight array.
-                var placement = _scheduler.EffectiveTaskPlacement(taskKey,
+                var placement = _scheduler.EffectiveTaskPlacement(BackgroundSchedulerKey(request),
                     (SchedulerPriority)AutomaticTaskPriority(request.Kind,request.Origins), request.QueueOrder);
                 if (_backgroundPending.Values.Where(IsRunnableBackgroundRequest)
                     .Select(pending => _scheduler.EffectiveTaskPlacement(
-                        AutomaticTaskKey(pending),
+                        BackgroundSchedulerKey(pending),
                         (SchedulerPriority)AutomaticTaskPriority(pending.Kind,pending.Origins), pending.QueueOrder))
                     .Any(other => other.Priority < placement.Priority ||
                         (other.Priority == placement.Priority &&
@@ -2168,9 +2177,7 @@ public partial class MainWindow
                         PCasaDiagnostics.WriteMessage("Scan.RootStart",
                             $"Folder={folder.LocalPath}; Generation={sourceState.Value.Generation}; " +
                             $"ResumeInMemory={scanResume.ImageFilesSeen}; Kind={request.Kind}");
-                    schedulerScanKey = request.Kind == BackgroundFolderChangeKind.RescanRoot
-                        ? PCasaScheduler.ContinuousReviewKey
-                        : taskKey;
+                    schedulerScanKey = BackgroundSchedulerKey(request);
                     // Use the accepted task identity directly. Generation and
                     // scan receipts belong to the source, not the scheduler key.
                     var execution = _scheduler.EnqueueAsync(
@@ -2485,6 +2492,11 @@ public partial class MainWindow
                     if (ReferenceEquals(_backgroundCurrentScanCancellation, scanCancellation))
                     {
                         _backgroundCurrentScanCancellation = null;
+                    }
+                    if(request.Kind==BackgroundFolderChangeKind.RescanRoot&&(!_backgroundOrderChanged||reviewCompleted))
+                    {
+                        try{await _scheduler.CompleteTaskPromotionAsync(PCasaScheduler.ContinuousReviewKey);}
+                        catch(Exception ex){PCasaDiagnostics.Write("Scan.ReviewPromotion",ex);}
                     }
                 }
             }

@@ -28,6 +28,7 @@ internal static class DurablePauseFlow
             ExerciseLegacyFirstImportOrder(dir);
             ExerciseNewImportPreemptsOlderManualScan(dir).GetAwaiter().GetResult();
             ExerciseAcceptedRecipeReservesRank(dir).GetAwaiter().GetResult();
+            ExerciseFailedJobReleasesIdle(dir).GetAwaiter().GetResult();
             Console.WriteLine("DURABLE / AUTOMATIC PAUSE, RESUME, PRIORITY PASS");
             return 0;
         }
@@ -39,6 +40,64 @@ internal static class DurablePauseFlow
         finally
         {
             try { Directory.Delete(dir, true); } catch (IOException) { }
+        }
+    }
+
+    private static async Task ExerciseFailedJobReleasesIdle(string dir)
+    {
+        var database=new LocalDatabase(Path.Combine(dir,"alpha283-failed-idle.db"));
+        database.Initialize();
+        const string key="test:failed-write";
+        var journal=new DurablePackageJournal(database);
+        await using(var scheduler=new PCasaScheduler())
+        {
+            scheduler.EnableDurablePackages(database);
+            var entered=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var fail=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var package=new SchedulerTaskPackage(key);
+            package.AddStep(async _=>{entered.TrySetResult();await fail.Task;throw new IOException("intentional failure");});
+            var write=scheduler.EnqueueDurablePackageAsync(package,"test-write","{}",SchedulerPriority.ManualAction);
+            try
+            {
+                await entered.Task.WaitAsync(TimeSpan.FromSeconds(8));
+                var idle=scheduler.EnqueueAsync("test:idle-after-failure",SchedulerPriority.Idle,_=>Task.CompletedTask);
+                var until=DateTime.UtcNow.AddSeconds(5);
+                while(!scheduler.Snapshot().Any(x=>x.Key=="test:idle-after-failure"&&x.WaitReason?.Contains(key)==true)&&DateTime.UtcNow<until)
+                    await Task.Delay(20);
+                if(!scheduler.Snapshot().Any(x=>x.Key=="test:idle-after-failure"&&x.WaitReason?.Contains(key)==true)||idle.IsCompleted)
+                    throw new Exception("Real blocker was not reported.");
+                fail.TrySetResult();
+                try{await write.WaitAsync(TimeSpan.FromSeconds(8));throw new Exception("Expected write failure.");}
+                catch(IOException){}
+                await idle.WaitAsync(TimeSpan.FromSeconds(8));
+                if(!journal.Pending().Any(x=>x.Key==key&&x.State=="deferred"))
+                    throw new Exception("Fixture must leave a failed durable record.");
+                if(!await scheduler.DeleteDurableTaskAsync(key)||journal.Pending().Any(x=>x.Key==key))
+                    throw new Exception("Failed task did not retire.");
+                await scheduler.EnqueueAsync("test:idle-after-delete",SchedulerPriority.Idle,_=>Task.CompletedTask).WaitAsync(TimeSpan.FromSeconds(8));
+                var blockerEntered=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var blockerRelease=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var blocker=scheduler.EnqueueAsync("test:block-before-promote",SchedulerPriority.ManualAction,async _=>
+                {blockerEntered.TrySetResult();await blockerRelease.Task;});
+                try
+                {
+                    await blockerEntered.Task.WaitAsync(TimeSpan.FromSeconds(8));
+                    var matching=scheduler.EnqueueAsync(FaceRegrouping.FollowUpKey,SchedulerPriority.Idle,_=>Task.CompletedTask);
+                    if(!scheduler.PromoteLiveTaskNow(FaceRegrouping.FollowUpKey)||
+                       !scheduler.Snapshot().Any(x=>x.Key==FaceRegrouping.FollowUpKey&&x.Priority==SchedulerPriority.ManualAction))
+                        throw new Exception("Live face suggestion could not be promoted.");
+                    blockerRelease.TrySetResult();
+                    await matching.WaitAsync(TimeSpan.FromSeconds(8));
+                    scheduler.CompleteTaskPromotion(FaceRegrouping.FollowUpKey);
+                }
+                finally{blockerRelease.TrySetResult();await blocker.WaitAsync(TimeSpan.FromSeconds(8));}
+            }
+            finally{fail.TrySetResult();}
+        }
+        await using(var scheduler=new PCasaScheduler())
+        {
+            scheduler.EnableDurablePackages(database);
+            await scheduler.EnqueueAsync("test:idle-after-restart",SchedulerPriority.Idle,_=>Task.CompletedTask).WaitAsync(TimeSpan.FromSeconds(8));
         }
     }
 
@@ -682,11 +741,15 @@ internal static class DurablePauseFlow
             if (!scheduler.SetExternalTaskPaused(PCasaScheduler.ContinuousReviewKey, false) ||
                 scheduler.IsExternalTaskPaused(PCasaScheduler.ContinuousReviewKey))
                 throw new Exception("Continuous review did not resume");
-            if (scheduler.PromoteTaskNow(PCasaScheduler.ContinuousReviewKey) ||
+            if (!scheduler.PromoteTaskNow(PCasaScheduler.ContinuousReviewKey) ||
+                scheduler.EffectiveTaskPlacement(PCasaScheduler.ContinuousReviewKey,SchedulerPriority.Idle,15).Priority!=SchedulerPriority.ManualAction ||
                 scheduler.MoveTaskGlobally(PCasaScheduler.ContinuousReviewKey, ordinaryKey,
                     new[] { new SchedulerTaskOrderItem(ordinaryKey, SchedulerPriority.Background),
                         new SchedulerTaskOrderItem(PCasaScheduler.ContinuousReviewKey, SchedulerPriority.Idle) }))
-                throw new Exception("Permanent review accepted promotion or move");
+                throw new Exception("Permanent review must allow one-time start but not permanent reordering");
+            scheduler.CompleteTaskPromotion(PCasaScheduler.ContinuousReviewKey);
+            if(scheduler.EffectiveTaskPlacement(PCasaScheduler.ContinuousReviewKey,SchedulerPriority.Idle,15).Priority!=SchedulerPriority.Idle)
+                throw new Exception("Review promotion was not retired.");
             // Start Now is a fresh acceptance in the shared durable P0
             // sequence, not a special rank above all future manual requests.
             var journal = new DurablePackageJournal(database);

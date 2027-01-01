@@ -18,6 +18,7 @@ public sealed record SchedulerTaskViewItem(
     // Internal state remains stable German tokens for actions and filters.
     // Only the visible cell is translated at the presentation boundary.
     public string LocalizedStatus => UiLanguage.T(Status);
+    public string? WaitReason { get; init; }
 }
 
 public sealed record SchedulerTaskViewResult(
@@ -427,7 +428,16 @@ public sealed class SchedulerTaskView
                 var ordered = positioned.Where(row =>
                     row.Key != PCasaScheduler.ContinuousReviewKey).Concat(
                     positioned.Where(row => row.Key == PCasaScheduler.ContinuousReviewKey));
-                return new SchedulerTaskViewResult(ordered.ToList(), failedGroups);
+                return new SchedulerTaskViewResult(ordered.Select(row=>row.Status=="Wartet"&&
+                    latest.TryGetValue(row.Key,out var job)&&job.State==SchedulerJobState.Queued
+                    ?row with {WaitReason=LocalizedWaitReason(job.WaitReason)}:row).ToList(), failedGroups);
+    }
+
+    private static string? LocalizedWaitReason(string? reason)
+    {
+        if(reason is null)return null;
+        int split=reason.IndexOf(": ",StringComparison.Ordinal);
+        return split<0?UiLanguage.T(reason):UiLanguage.T(reason[..split])+reason[split..];
     }
 
     private IReadOnlyDictionary<long,string> LoadFirstImagePaths(

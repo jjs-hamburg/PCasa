@@ -25,6 +25,7 @@ public sealed record SchedulerJobSnapshot(
     public GalleryTransferOutcome? TransferOutcome { get; init; }
     public bool SessionWrite { get; init; }
     public bool Paused { get; init; }
+    public string? WaitReason { get; init; }
     public long QueueOrder { get; init; }
     // A priority alone is not proof of a write: interactive catalog reads
     // must never force shutdown to wait for a blocked network source.
@@ -445,9 +446,10 @@ public sealed class PCasaScheduler : IAsyncDisposable
 
     public bool PromoteTaskNow(string key)=>PromoteTaskNowCore(key,false);
 
-    private bool PromoteTaskNowCore(string key,bool requirePendingDurable,long? requirePendingInitial=null)
+    public bool PromoteLiveTaskNow(string key)=>PromoteTaskNowCore(key,false,requireLive:true);
+
+    private bool PromoteTaskNowCore(string key,bool requirePendingDurable,long? requirePendingInitial=null,bool requireLive=false)
     {
-        if (key == ContinuousReviewKey) return false;
         var store = _taskOrderStore ??
             throw new InvalidOperationException("Taskmanager-Reihenfolge nicht aktiviert.");
         List<WorkItem> changed = [];
@@ -463,6 +465,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             if (_pausedExternalTasks.Contains(key)) return false;
+            if(requireLive&&!_pending.Concat(_runningWork).Any(item=>item.Key==key&&IsLiveAdmission(item)))return false;
             // Even a running scan may already have a newer P0 waiting to
             // preempt it. Renew rank without canceling its existing worker.
             // Publish the in-flight promotion before the durable commit.
@@ -1013,14 +1016,20 @@ public sealed class PCasaScheduler : IAsyncDisposable
                     var represented = _pending.Concat(_runningWork)
                         .Select(item => RankOwner(item).Key).ToHashSet(StringComparer.Ordinal);
                     var preparing = accepted.Where(row => !represented.Contains(row.Key) &&
-                        _durableActiveTasks.ContainsKey(row.Key)).ToArray();
+                        !_cancelingDurableKeys.Contains(row.Key) &&
+                        _durableActiveTasks.TryGetValue(row.Key,out var task) && !task.IsCompleted).ToArray();
                     // An orphan journal row is not an executing or preparing
                     // owner. It must never reserve the lane indefinitely.
-                    var nonIdleWaiting = journalUnavailable ||
-                        accepted.Any(row => row.Priority < SchedulerPriority.Idle &&
-                            (represented.Contains(row.Key) || _durableActiveTasks.ContainsKey(row.Key)));
+                    var runnableOwners = _pending.Where(IsQueuedRunnableUnsafe).Concat(_runningWork)
+                        .Where(item=>!IsIndependentWorkItem(item))
+                        .Select(item=>RankOwner(item).Key).ToHashSet(StringComparer.Ordinal);
+                    var durableNonIdleBlock = journalUnavailable ? "Paketjournal nicht verfügbar" :
+                        accepted.FirstOrDefault(row=>row.Priority < SchedulerPriority.Idle &&
+                            (runnableOwners.Contains(row.Key)||preparing.Any(p=>p.Key==row.Key))).Key;
+                    var nonIdleWaiting = durableNonIdleBlock is not null;
+                    var waitReasons = new Dictionary<long,string>();
                     // Global rank, not per-lane callbacks, decides preemption.
-                    var highest = _pending.Where(p => IsLiveAdmission(p) && !IsIndependentWorkItem(p) && !p.Paused && !IsBlockedByInteraction(p))
+                    var highest = _pending.Where(IsQueuedRunnableUnsafe)
                         .OrderBy(p => RankOwner(p).Priority)
                         .ThenBy(p => RankOwner(p).QueueOrder)
                         .ThenBy(p => RankOwner(p).Id).FirstOrDefault();
@@ -1056,20 +1065,38 @@ public sealed class PCasaScheduler : IAsyncDisposable
                                 continue;
                             if (executor != ExecutorCatalog &&
                                 _runningWork.Count(work => work.ExecutionClass == executor) >=
-                                    ExecutorCapacity[executor]) continue;
+                                    ExecutorCapacity[executor])
+                            {
+                                var owner=_runningWork.First(work=>work.ExecutionClass==executor);
+                                foreach(var queued in _pending.Where(p=>!IsIndependentWorkItem(p)&&ExecutorFor(p.Priority,p.Kind)==executor))
+                                    waitReasons[queued.Id]="Ausführungskapazität: "+owner.Key;
+                                continue;
+                            }
                             var item = SelectNextJobUnsafe(executor,
-                                preparing, nonIdleWaiting);
+                                preparing, durableNonIdleBlock, waitReasons);
                             if (item is null) continue;
                             StartExecutionUnsafe(item, executor);
                             viewChanged = true;
                             available = true;
                         }
                     }
+                    // Report the reasons produced by the actual eligibility
+                    // check, not a second approximation in the task manager.
+                    for(int i=0;i<_history.Count;i++)
+                    {
+                        var queued=_history[i];
+                        if(queued.State!=SchedulerJobState.Queued||
+                           !waitReasons.TryGetValue(queued.Id,out var reason)||queued.WaitReason==reason)continue;
+                        _history[i]=queued with {WaitReason=reason};
+                        viewChanged=true;
+                        if(queued.Priority==SchedulerPriority.Idle||queued.Key==FaceRegrouping.FollowUpKey||queued.Key==ContinuousReviewKey)
+                            scanYieldDetails.Add($"Wait: Key={queued.Key}; Reason={reason}");
+                    }
                 }
-                // Publish only real dispatch/yield changes, outside the lock.
+                // Publish real dispatch/yield and wait-reason changes, outside the lock.
                 if (viewChanged) NotifyTaskViewChanged();
                 foreach (var detail in scanYieldDetails)
-                    PCasaDiagnostics.WriteMessage("Scheduler.ScanYield", detail);
+                    PCasaDiagnostics.WriteMessage(detail.StartsWith("Wait:",StringComparison.Ordinal)?"Scheduler.Wait":"Scheduler.ScanYield", detail);
                 // Never execute cancellation callbacks under scheduler lock.
                 foreach (var yield in cancel)
                 {
@@ -1497,6 +1524,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
                 if (_durableActiveTasks.TryGetValue(key, out var current) &&
                     ReferenceEquals(current, task))
                     _durableActiveTasks.Remove(key);
+                WakePendingWorkersUnsafe();
             }
             NotifyTaskViewChanged();
         }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously,
@@ -2193,10 +2221,27 @@ public sealed class PCasaScheduler : IAsyncDisposable
         }
         // Cooperative cancellation respects a file's atomic write/commit
         // boundary. Only once the worker exits may the journal record cancel.
+        var settlement=ActiveDurableCompletion(key);
         await running.UserCancellation.CancelAsync();
         try { await completion!; }
         catch (OperationCanceledException) { }
-        return true;
+        catch (Exception ex) { PCasaDiagnostics.Write("Scheduler.DeleteFailedWorker",ex); }
+        if(settlement is not null)
+        {
+            try{await settlement.ConfigureAwait(false);}
+            catch(OperationCanceledException){}
+            catch(Exception ex){PCasaDiagnostics.Write("Scheduler.DeleteFailedSettlement",ex);}
+        }
+        // Completion is signaled just before the worker's finally removes
+        // its ownership. Do not race the failure's journal continuation or
+        // silently leave a newly deferred error behind in the task manager.
+        while(true)
+        {
+            lock(_gate)if(!_runningWork.Contains(running))break;
+            await Task.Delay(10).ConfigureAwait(false);
+        }
+        return !journal.Pending().Any(row=>row.Key==key)||
+            await DeleteDurableTaskAsync(key).ConfigureAwait(false);
     }
 
     // Presentation may attach to a restored request without enqueuing it.
@@ -2439,8 +2484,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
         if (_maintenancePauseCount > 0 && IsCatalogMutation(running)) return "Maintenance";
         var owner = RankOwner(running);
         if (owner.Priority == SchedulerPriority.Idle &&
-            (nonIdleWaiting || _pending.Any(p => IsLiveAdmission(p) &&
-                !IsIndependentWorkItem(p) && !p.Paused && !IsBlockedByInteraction(p) &&
+            (nonIdleWaiting || _pending.Any(p => IsQueuedRunnableUnsafe(p) &&
                 RankOwner(p).Priority < SchedulerPriority.Idle)))
             return "NonIdleWork";
         if (IsBlockedByInteraction(running)) return "ForegroundInteraction";
@@ -2552,14 +2596,22 @@ public sealed class PCasaScheduler : IAsyncDisposable
             CompareRank(accepted.Priority, accepted.Order, owner.Priority, owner.QueueOrder) < 0;
     }
 
+    private bool IsQueuedRunnableUnsafe(WorkItem item)=>
+        IsLiveAdmission(item)&&!_cancelingDurableKeys.Contains(item.Key)&&
+        !IsIndependentWorkItem(item)&&!item.Paused&&(HasRunningParent(item)||!IsBlockedByInteraction(item));
+
     private WorkItem? SelectNextJobUnsafe(int executor,
         IReadOnlyList<(string Key, SchedulerPriority Priority, long Order)> preparing,
-        bool durableNonIdlePending)
+        string? durableNonIdleBlock,Dictionary<long,string> waitReasons)
     {
-        var candidates = _pending
-            .Where(x => IsLiveAdmission(x) && ExecutorFor(x.Priority, x.Kind) == executor &&
-                !_cancelingDurableKeys.Contains(x.Key) &&
-                !IsIndependentWorkItem(x) && !x.Paused && (HasRunningParent(x) || !IsBlockedByInteraction(x)));
+        var candidates = _pending.Where(x=>!IsIndependentWorkItem(x)&&ExecutorFor(x.Priority,x.Kind)==executor)
+            .Where(x=>
+            {
+                if(IsQueuedRunnableUnsafe(x))return true;
+                waitReasons[x.Id]=x.Paused?"Angehalten":_cancelingDurableKeys.Contains(x.Key)?"Auftrag wird gelöscht":
+                    IsBlockedByInteraction(x)?"Vordergrundaktion (Drag & Drop / externe Bearbeitung)":"Auftrag wird beendet";
+                return false;
+            });
         if (executor == ExecutorCatalog)
         {
             // A face decision is an explicitly local SQLite mutation with
@@ -2569,19 +2621,27 @@ public sealed class PCasaScheduler : IAsyncDisposable
             // actual writes. Backup/maintenance and other face decisions
             // remain exclusive; ordinary catalog owners never overlap.
             candidates = candidates.Where(candidate =>
-                !_runningWork.Any(active => IsCatalogMutation(active) &&
+            {
+                var blockingOwner=_runningWork.FirstOrDefault(active => IsCatalogMutation(active) &&
                     !ReferenceEquals(RankOwner(active), RankOwner(candidate)) &&
                     !CanOverlapIsolatedOriginal(candidate, active) &&
                     !(candidate.Kind == SchedulerWorkKind.LocalFaceDecision &&
-                      active.Kind is SchedulerWorkKind.Catalog or SchedulerWorkKind.CatalogScan or SchedulerWorkKind.InitialImport)));
+                      active.Kind is SchedulerWorkKind.Catalog or SchedulerWorkKind.CatalogScan or SchedulerWorkKind.InitialImport));
+                if(blockingOwner is null)return true;
+                waitReasons[candidate.Id]="Laufender Katalogauftrag: "+RankOwner(blockingOwner).Key;
+                return false;
+            });
         }
-        var candidate = candidates
+        var ranked = candidates
             .OrderByDescending(HasRunningParent)
             .ThenBy(x => RankOwner(x).Priority)
             .ThenBy(x => RankOwner(x).QueueOrder)
-            .ThenBy(x => RankOwner(x).Id)
-            .FirstOrDefault();
+            .ThenBy(x => RankOwner(x).Id).ToArray();
+        var candidate=ranked.FirstOrDefault();
         if (candidate is null) return null;
+        foreach(var waiting in ranked.Skip(1))
+            waitReasons[waiting.Id]="Vorrangiger Auftrag: "+RankOwner(candidate).Key;
+        WorkItem? Block(string reason){waitReasons[candidate.Id]=reason;return null;}
 
         var independentLocal = candidate.FixedLocalOnly &&
             _runningWork.Any(active => CanOverlapIsolatedOriginal(candidate, active));
@@ -2591,7 +2651,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
                 ReferenceEquals(RankOwner(active), RankOwner(candidate)));
         if (_maintenancePauseCount > 0 && IsCatalogMutation(candidate) &&
             !ownedCatalogStep)
-            return null;
+            return Block("Datenbankwartung");
 
         // Dependent work must reach its owner's safe boundary, even when
         // a higher-ranked task or a maintenance/interaction hold is waiting.
@@ -2600,9 +2660,9 @@ public sealed class PCasaScheduler : IAsyncDisposable
             return candidate;
 
         if (_restoringDurablePackages && WaitsForRestoredOrder(candidate))
-            return null;
+            return Block("Wiederherstellung gespeicherter Aufträge");
         if (IsBlockedByInteraction(candidate))
-            return null;
+            return Block("Vordergrundaktion (Drag & Drop / externe Bearbeitung)");
 
         // Do not wait for a queued file owner to reach its network boundary
         // before acknowledging a local decision. All other rank rules remain.
@@ -2610,51 +2670,51 @@ public sealed class PCasaScheduler : IAsyncDisposable
 
         // Idle verification yields to runnable requests. Deferred or paused
         // journal entries remain visible but do not reserve the worker.
-        if (RankOwner(candidate).Priority == SchedulerPriority.Idle &&
-            (durableNonIdlePending ||
-             _pending.Any(other => !ReferenceEquals(other, candidate) && IsLiveAdmission(other) &&
-                 !IsIndependentWorkItem(other) && !other.Paused && !IsBlockedByInteraction(other) &&
-                 RankOwner(other).Priority < SchedulerPriority.Idle) ||
-             _runningWork.Any(other => !IsIndependentWorkItem(other) &&
-                 RankOwner(other).Priority < SchedulerPriority.Idle)))
-            return null;
+        if (RankOwner(candidate).Priority == SchedulerPriority.Idle)
+        {
+            var blocker=_pending.FirstOrDefault(other=>!ReferenceEquals(other,candidate)&&
+                IsQueuedRunnableUnsafe(other)&&RankOwner(other).Priority<SchedulerPriority.Idle)
+                ??_runningWork.FirstOrDefault(other=>!IsIndependentWorkItem(other)&&
+                    RankOwner(other).Priority<SchedulerPriority.Idle);
+            if(blocker is not null)return Block("Vorrangiger Auftrag: "+RankOwner(blocker).Key);
+            if(durableNonIdleBlock is not null)return Block("Gespeicherter Auftrag / Journal: "+durableNonIdleBlock);
+        }
 
         // One package owns its dependent operations. They must never wait
         // behind an unrelated queued P0 while the owner awaits them.
         if (!childOfRunningPackage &&
-            _pending.Any(other => !ReferenceEquals(other, candidate) && IsLiveAdmission(other) &&
-                !IsIndependentWorkItem(other) && !other.Paused && !IsBlockedByInteraction(other) &&
+            _pending.FirstOrDefault(other => !ReferenceEquals(other, candidate) && IsQueuedRunnableUnsafe(other) &&
                 // A higher-ranked remote job cannot start while its protected
                 // owner settles. It must not reserve the independent local slot.
                 !(independentLocal && IsCatalogMutation(other) && !other.FixedLocalOnly) &&
-                  Precedes(other, candidate)))
-            return null;
+                  Precedes(other, candidate)) is { } queuedBlocker)
+            return Block("Vorrangiger Auftrag: "+RankOwner(queuedBlocker).Key);
         // Manual P0 packages form an actual LIFO interruption stack.
         // P1-P3 may run on independent read/executor capacity while an
         // older higher-priority operation is already in flight. P4 is
         // explicitly stricter and was checked above against ALL running jobs.
         if (!childOfRunningPackage &&
             RankOwner(candidate).Priority == SchedulerPriority.ManualAction &&
-            _runningWork.Any(active =>
+            _runningWork.FirstOrDefault(active =>
                 !IsIndependentWorkItem(active) &&
                 RankOwner(active).Priority == SchedulerPriority.ManualAction &&
                 !CanOverlapIsolatedOriginal(candidate, active) &&
-                Precedes(active, candidate)))
-            return null;
+                Precedes(active, candidate)) is { } manualBlocker)
+            return Block("Laufender manueller Auftrag: "+RankOwner(manualBlocker).Key);
 
         // Accepted-but-not-yet-constructed packages reserve their real
         // rank, not merely a broad P0-versus-background flag. A newer
         // accepted P0 may therefore overtake an older runnable P0.
         if (!childOfRunningPackage && IsCatalogMutation(candidate) &&
-            !independentLocal && preparing.Any(row => AcceptedPrecedes(row, candidate)))
-            return null;
+            !independentLocal && preparing.FirstOrDefault(row => AcceptedPrecedes(row, candidate)) is var reserved && reserved.Key is not null)
+            return Block("Auftrag wird vorbereitet: "+reserved.Key);
 
         // Source preflight retains its existing protection while it is
         // running or queued. Catalog-owner exclusion above replaces the
         // redundant foreground/background mutation counters.
         if (!childOfRunningPackage &&
             IsBulkWork(candidate) && HasManualSourceProbeUnsafe())
-            return null;
+            return Block("Manuelle Quellprüfung");
         return candidate;
     }
 
@@ -2805,6 +2865,7 @@ public sealed class PCasaScheduler : IAsyncDisposable
         {
             State = state, Priority = item.Priority, WorkKind = item.Kind, Error = error, QueueOrder = item.QueueOrder,
             Paused = item.Paused,
+            WaitReason = state==SchedulerJobState.Queued?_history[index].WaitReason:null,
             StartedAt = state == SchedulerJobState.Running
                 ? _history[index].StartedAt ?? now : _history[index].StartedAt,
             FinishedAt = state is SchedulerJobState.Completed or
