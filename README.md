@@ -1,40 +1,40 @@
-# PCasa – ein Picasa-inspirierter Fotomanager
+# PCasa – a Picasa-inspired photo manager
 
-Ich habe jahrelang nach einer Fotoverwaltung gesucht, die Picasa für meine Anforderungen ersetzen könnte. Da ich keine passende Alternative gefunden habe, habe ich PCasa selbst entwickelt – ausschließlich für meinen eigenen Bedarf.
+For years, I looked for a photo manager that could replace Picasa for my needs. Unable to find a suitable alternative, I developed PCasa myself, solely for my own use.
 
-![PCasa – Galerie, Ordnerbaum und GPS-Karte](docs/screenshots/pcasa-gallery.webp)
+![PCasa – gallery, folder tree and GPS map](docs/screenshots/pcasa-gallery.webp)
 
-## Was PCasa anders macht
+## What PCasa does differently
 
-- **Datenbank:** Ordner lassen sich jederzeit gezielt einlesen und aktualisieren. Bestandsprüfung, Sicherung und Wiederherstellung sind Bestandteil der Anwendung.
-- **Nicht erreichbare Ordner** bleiben mit ihrem katalogisierten Bestand sichtbar.
-- **Ordnerverwaltung:** Ordner lassen sich direkt in PCasa umbenennen, kopieren und verschieben. Beim Umbenennen und Verschieben wird der Katalog direkt aktualisiert, ohne die Bilder neu einzulesen. Das erleichtert die Organisation großer Fotosammlungen.
-- **Mehrere Fenster** mit fensterübergreifenden Datei- und Ordneroperationen.
-- **Metadaten** werden, soweit vom Dateiformat unterstützt, direkt in den Bilddateien gespeichert. RAW-Originale bleiben unverändert.
-- **Bildbearbeitung:** Neben grundlegenden internen Korrekturen können externe Bearbeitungsprogramme und optional KI-Anbieter eingebunden werden.
-- **Lokale Datenhaltung:** Keine Cloud-Anbindung erforderlich; lokale Laufwerke, Netzlaufwerke und NAS werden unterstützt.
+- **Database:** Individual folders can be indexed and refreshed at any time. Inventory checks, backup and restore are built into the application.
+- **Unavailable folders** remain visible, along with their catalogued contents.
+- **Folder management:** Folders can be renamed, copied and moved directly within PCasa. When renaming or moving folders, the catalogue is updated without re-indexing the images. This makes organising large photo collections easier.
+- **Multiple windows** with cross-window file and folder operations.
+- **Metadata** is stored directly in image files where supported by the file format. RAW originals remain unchanged.
+- **Image editing:** In addition to basic built-in adjustments, external editors and optional AI services can be integrated.
+- **Local data storage:** No cloud connection is required. Local drives, network drives and NAS devices are supported.
 
-## Funktionen
+## Features
 
-| Bereich | Funktionen |
+| Area | Features |
 |---|---|
-| Galerie | Durchgehende Galerie, Vorschaubilder, Einzelbildansicht, Diashow, animierte GIFs |
-| Organisation | Physische und virtuelle Ordner, Favoriten, Drag & Drop, Mehrfachauswahl, Stapelumbenennung |
-| Suche | Tags, Dateinamen, Datums- und Bildfilter, Duplikatsuche |
-| Metadaten | EXIF, IPTC/XMP, Tags, Datumsbearbeitung, GPS-Karte und GPX-Import |
-| Personen | Gesichtserkennung, Personenverwaltung, CardDAV- und GEDCOM-Anbindung |
-| Bildbearbeitung | Zuschneiden, Begradigen, Drehen, Tonwerte, Undo/Redo, externe Editoren |
-| RAW & Panorama | RAW-Vorschauen, datenbankunabhängige RAW/JPG-Verknüpfungen, Übernahme externer RAW-Entwicklungen und Panoramen |
-| KI (optional) | ChatGPT und Gemini, Bildbearbeitung und Bildgenerierung, Promptbibliothek mit Platzhaltern, Serienverarbeitung |
-| Taskmanager | Priorisierung und Wiederaufnahme von Hintergrundaufträgen, Fortschritts- und Fehleranzeige |
-| Datenbank | Bestandsprüfung, Backup, Restore, Optimierung |
+| Gallery | Continuous gallery, thumbnails, single-image viewer, slideshow, animated GIFs |
+| Organisation | Physical and virtual folders, favourites, drag and drop, multi-selection, batch renaming |
+| Search | Tags, filenames, date and image filters, duplicate search |
+| Metadata | EXIF, IPTC/XMP, tags, date editing, GPS map and GPX import |
+| People | Face recognition, people management, CardDAV and GEDCOM integration |
+| Image editing | Cropping, straightening, rotation, tonal adjustments, undo/redo, external editors |
+| RAW & panoramas | RAW previews, database-independent RAW/JPEG links, import of externally developed RAW images and panoramas |
+| AI (optional) | ChatGPT and Gemini, image editing and generation, prompt library with placeholders, batch processing |
+| Task Manager | Prioritisation and resumption of background jobs, progress and error reporting |
+| Database | Inventory checks, backup, restore, optimisation |
 
 ## Download
 
-[Windows-Installer (Releases)](https://github.com/jjs-hamburg/PCasa/releases) · [Entwicklungsstand und Tests](https://github.com/jjs-hamburg/PCasa/actions)
+[Windows installer (Releases)](https://github.com/jjs-hamburg/PCasa/releases) · [Development and tests](https://github.com/jjs-hamburg/PCasa/actions)
 
-**Plattform:** Windows x64 (.NET 10 / WPF) · **Sprachen:** Deutsch und Englisch · **Status:** Alpha
+**Platform:** Windows x64 (.NET 10 / WPF) · **Languages:** German and English · **Status:** Alpha
 
-Ein plattformübergreifender Avalonia-Prototyp wird separat erprobt.
+A cross-platform Avalonia prototype is being tested separately.
 
-[Architektur](docs/architecture.md) · [Datenhaltung](docs/database.md) · [Technik und Build](docs/technology.md) · [Lizenz](LICENSE)
+[Architecture](docs/architecture.md) · [Data storage](docs/database.md) · [Technology and build](docs/technology.md) · [Licence](LICENSE)
