@@ -252,7 +252,7 @@ public sealed class CatalogInventoryCheck(LocalDatabase database)
 
     public CatalogInventoryCheckResult CheckRoot(MonitoredFolder root,long generation,long epoch,
         IReadOnlyCollection<string> exclusions,IReadOnlyCollection<string> inclusions,
-        CancellationToken token,FolderScanner.ScanResumeState resume,Action<int,string>? progress=null)
+        CancellationToken token,FolderScanner.ScanResumeState resume,Action<int,string>? progress=null,Action? checkpoint=null)
     {
         var scanRoot=FolderExclusionRules.Normalize(root.LocalPath);
         using var db=database.OpenConnection();
@@ -344,7 +344,7 @@ public sealed class CatalogInventoryCheck(LocalDatabase database)
                         if(!state.Remaining.Remove(file.FullName,out var old)||IsChanged(root,old,file))
                             state.Changes.Add(new BackgroundFolderChange(root.Id,file.FullName,BackgroundFolderChangeKind.ScanFile,false,
                                 ForceExifRefresh:old is not null&&(old.NeedsDecoderRetry||CreationChanged(root,old,file))){DiagnosticReason=DescribeDifference(root,old,file),Origins=InventoryOrigins(root,old,file)});
-                        if(state.Checked%128==0)progress?.Invoke(count+state.Checked,directory);
+                        if(state.Checked%128==0){progress?.Invoke(count+state.Checked,directory);checkpoint?.Invoke();}
                     }
                 }
                 token.ThrowIfCancellationRequested();
@@ -385,6 +385,7 @@ public sealed class CatalogInventoryCheck(LocalDatabase database)
                 count+=state.Checked;completed++;resume.ImageFilesSeen=count;
                 state.Dispose();resume.RootReviewCursor=null;
                 progress?.Invoke(count,directory);
+                checkpoint?.Invoke();
             }
             var visited=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var results=new List<BackgroundFolderChange>();

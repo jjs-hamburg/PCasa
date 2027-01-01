@@ -2257,11 +2257,12 @@ public partial class MainWindow
                                     folder,sourceState.Value.Generation,reviewEpoch,
                                     _folderRepository.GetExcludedPaths(folder.Id),
                                     _folderRepository.GetIncludedPaths(folder.Id), token,scanResume,
-                                    (count, path) =>
+                                    (count, path) => scanProgress.Report(new ScanProgress(count, 0, count, 0, path)),
+                                    checkpoint:()=>
                                     {
-                                        scanProgress.Report(new ScanProgress(count, 0, count, 0, path));
-                                        // CheckRoot owns a resumable directory frontier and invokes
-                                        // progress only between entries or after a committed directory.
+                                        // CheckRoot owns the resumable directory frontier.
+                                        // Only entry/directory boundaries may rotate; the final
+                                        // reconciliation must finish instead of restarting.
                                         if(Environment.TickCount64-reviewSlice<2000)return;
                                         _scheduler.YieldToIdlePeer(token);
                                         reviewSlice=Environment.TickCount64;
