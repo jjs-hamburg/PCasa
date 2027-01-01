@@ -1,40 +1,40 @@
-# PCasa – meine Bildzentrale
+# PCasa – ein Picasa-inspirierter Fotomanager
 
-Ich habe PCasa ursprünglich ausschließlich für mich selbst entwickelt. Ich mochte die schnelle, intuitive Fotoverwaltung von Picasa, wollte aber eine moderne Lösung, mit der ich auch sehr große Fotosammlungen zuverlässig organisieren und bearbeiten kann.
+Ich habe PCasa ausschließlich für meinen eigenen Bedarf entwickelt. Ausgangspunkt war Picasa und der Wunsch, meine große Fotosammlung mit einer modernen Fotoverwaltung zu verwalten, bei der ich selbst die Kontrolle über das Einlesen der Bilder und die Datenbank habe.
 
-Im Mittelpunkt stehen für mich die Kontrolle über meine Bilder und die Datenbank, kurze Wege und die freie Wahl meiner Bildbearbeitungsprogramme. PCasa ist aus meinem eigenen Arbeitsalltag entstanden – nicht als kommerzielles Produkt.
+![PCasa – Galerie, Ordnerbaum und GPS-Karte](docs/screenshots/pcasa-gallery.webp)
 
-## Was PCasa für mich besser oder anders macht als Picasa
+## Was PCasa anders macht
 
-- **Volle Kontrolle über die Datenbank:** Ordner sofort einlesen oder aktualisieren, statt auf automatische Scans zu warten. Sicherung, Wiederherstellung und Wartung der Datenbank.
-- **Nicht erreichbare Ordner bleiben sichtbar:** Auch bei getrennten Netzlaufwerken bleibt die katalogisierte Ordnerstruktur erhalten.
-- **Ordnung direkt auf dem Datenträger:** Dateien und Ordner umbenennen, kopieren und verschieben; der Katalog wird entsprechend aktualisiert.
-- **Große Fotosammlungen:** Durchgehende, schnelle Galerie mit lokalem Vorschaubild-Cache, auch für Netzlaufwerke und NAS.
-- **Mehrere Fenster:** Ordner vergleichen und fensterübergreifend Dateien und Ordner organisieren.
-- **Offene Bildverwaltung:** Metadaten direkt in unterstützten Bilddateien statt ausschließlich in der Datenbank; RAW-Originale bleiben unverändert.
-- **Freie Bildbearbeitung:** Externe Programme mit ihren eigenen Presets sowie optional KI-Bildbearbeitung direkt aus PCasa heraus.
+- **Datenbank:** Ordner lassen sich jederzeit gezielt einlesen und aktualisieren. Bestandsprüfung, Sicherung und Wiederherstellung sind Bestandteil der Anwendung.
+- **Nicht erreichbare Ordner** bleiben mit ihrem katalogisierten Bestand sichtbar.
+- **Dateiverwaltung:** Beim Umbenennen und Verschieben innerhalb von PCasa wird der Katalog direkt aktualisiert, ohne die Bilder neu einzulesen.
+- **Mehrere Fenster** mit fensterübergreifenden Datei- und Ordneroperationen.
+- **Metadaten** werden, soweit vom Dateiformat unterstützt, direkt in den Bilddateien gespeichert. RAW-Originale bleiben unverändert.
+- **Bildbearbeitung:** Neben grundlegenden internen Korrekturen können externe Bearbeitungsprogramme und optional KI-Anbieter eingebunden werden.
+- **Lokale Datenhaltung:** Keine Cloud-Anbindung erforderlich; lokale Laufwerke, Netzlaufwerke und NAS werden unterstützt.
 
 ## Funktionen
 
 | Bereich | Funktionen |
 |---|---|
-| Galerie & Betrachter | Durchgehende Galerie, flexible Vorschaubildgrößen, Einzelbildansicht, Diashow, animierte GIFs |
-| Organisation | Physische und virtuelle Ordner, Favoritenordner, Drag & Drop, Mehrfachauswahl, Stapelumbenennung |
-| Suche & Filter | Dateinamen, Tags, Datum, Bildmerkmale, Ordnerbereich und Duplikatsuche |
-| Metadaten | EXIF, IPTC/XMP, Tags, Datumsbearbeitung, GPS und interaktive Karte |
+| Galerie | Durchgehende Galerie, Vorschaubilder, Einzelbildansicht, Diashow, animierte GIFs |
+| Organisation | Physische und virtuelle Ordner, Favoriten, Drag & Drop, Mehrfachauswahl, Stapelumbenennung |
+| Suche | Tags, Dateinamen, Datums- und Bildfilter, Duplikatsuche |
+| Metadaten | EXIF, IPTC/XMP, Tags, Datumsbearbeitung, GPS-Karte und GPX-Import |
 | Personen | Gesichtserkennung, Personenverwaltung, CardDAV- und GEDCOM-Anbindung |
 | Bildbearbeitung | Zuschneiden, Begradigen, Drehen, Tonwerte, Undo/Redo, externe Editoren |
 | RAW & Panorama | RAW-Vorschauen, datenbankunabhängige RAW/JPG-Verknüpfungen, Übernahme externer RAW-Entwicklungen und Panoramen |
-| KI | Optionale Bildbearbeitung und Bildgenerierung mit ChatGPT und Gemini, Promptbibliothek mit Platzhaltern, Serienverarbeitung |
-| Hintergrundaufgaben | Zentraler Taskmanager, priorisierte und wiederaufnehmbare Aufträge, Fortschritts- und Fehleranzeige |
-| Datenbank | Lokaler Katalog, Bestandsprüfung, Backup, Restore und Optimierung |
+| KI (optional) | ChatGPT und Gemini, Bildbearbeitung und Bildgenerierung, Promptbibliothek mit Platzhaltern, Serienverarbeitung |
+| Taskmanager | Priorisierung und Wiederaufnahme von Hintergrundaufträgen, Fortschritts- und Fehleranzeige |
+| Datenbank | Bestandsprüfung, Backup, Restore, Optimierung |
 
 ## Download
 
-**[Aktuelle Windows-Versionen (Releases)](https://github.com/jjs-hamburg/PCasa/releases)** · [Entwicklungsstand und Tests](https://github.com/jjs-hamburg/PCasa/actions)
+[Windows-Installer (Releases)](https://github.com/jjs-hamburg/PCasa/releases) · [Entwicklungsstand und Tests](https://github.com/jjs-hamburg/PCasa/actions)
 
-PCasa läuft unter Windows x64 (.NET 10 / WPF) und bietet eine deutsche und englische Oberfläche. Ein plattformübergreifender Avalonia-Prototyp befindet sich in Entwicklung; die Windows-Version wird unabhängig davon weitergeführt.
+**Plattform:** Windows x64 (.NET 10 / WPF) · **Sprachen:** Deutsch und Englisch · **Status:** Alpha
 
-**Hinweis:** PCasa ist in aktiver Alpha-Entwicklung. Bitte insbesondere vor Dateioperationen und Wiederherstellungen eine Sicherung der eigenen Fotosammlung vorhalten.
+Ein plattformübergreifender Avalonia-Prototyp wird separat erprobt.
 
 [Architektur](docs/architecture.md) · [Datenhaltung](docs/database.md) · [Technik und Build](docs/technology.md) · [Lizenz](LICENSE)
