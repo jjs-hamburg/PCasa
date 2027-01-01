@@ -859,7 +859,7 @@ public partial class MainWindow
                         }
                         if(request.Convert&&_virtualFolderId is string id&&!repo.ReadFolders().Any(f=>f.Id==id))_virtualFolderId=null;
                         await RefreshFolderMutationProjectionAsync(copiedTarget:request.Target);
-                        if(request.Convert&&IsConvertedVirtualFolderRoot(Path.GetDirectoryName(request.Target)!))
+                        if(request.Convert&&(favorite||IsConvertedVirtualFolderRoot(Path.GetDirectoryName(request.Target)!)))
                         {
                             var tree=SelectedGalleryNavigationTree;
                             var row=FindFolderTreeItemByPath(tree,request.Target);

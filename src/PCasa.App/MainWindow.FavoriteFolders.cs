@@ -27,11 +27,14 @@ public partial class MainWindow
         var definitions=_favoriteFolders.Values.Where(f=>f.Mode=="Physical"&&f.Created||
             f.Mode=="Virtual"&&_appearance.VirtualFoldersEnabled)
             .OrderBy(f=>f.DisplayName,StringComparer.CurrentCultureIgnoreCase).ThenBy(f=>f.SourceId).ToArray();
-        if(definitions.Length==0)return null;
+        // An old physical export definition is not proof of an existing
+        // folder. Keep valid physical shortcuts, but never offer dead ones.
+        var aliases=definitions.Select(f=>(Tag:bind(f),Name:f.DisplayName,Mode:f.Mode))
+            .Where(a=>a.Mode=="Virtual"||a.Tag.Target is not null).ToArray();
+        if(aliases.Length==0)return null;
         var root=previous??new TreeViewItem{Tag=new FavoriteShortcutsRootTag(),
             Header=UiLanguage.T("Favoritenordner"),IsExpanded=true,
             HeaderTemplate=(DataTemplate)FindResource("VirtualFavoriteHeaderTemplate")};
-        var aliases=definitions.Select(f=>(Tag:bind(f),Name:f.DisplayName)).ToArray();
         if(root.Items.OfType<TreeViewItem>().Select(row=>(row.Tag as FavoriteShortcutTag,row.Header as string))
             .SequenceEqual(aliases.Select(a=>((FavoriteShortcutTag?)a.Tag,(string?)a.Name))))return root;
         root.Items.Clear();
@@ -331,6 +334,17 @@ public partial class MainWindow
     {
         var revision=++_favoriteFolderMenuRevision;
         item.Tag=id;
+        var detach=menu.Items.OfType<MenuItem>().FirstOrDefault(m=>m.Name=="ContextDetachPhysicalFavoriteMenuItem");
+        if(detach is null)
+        {
+            detach=new MenuItem{Name="ContextDetachPhysicalFavoriteMenuItem",Header=UiLanguage.T("Favoritenordner-Verknüpfung entfernen")};
+            detach.Click+=DetachPhysicalFavorite_Click;
+            menu.Items.Insert(menu.Items.IndexOf(item)+1,detach);
+        }
+        bool physical=id is long physicalId&&_favoriteFolders.GetValueOrDefault(physicalId)?.Mode=="Physical";
+        detach.Tag=id;
+        detach.Visibility=physical?Visibility.Visible:Visibility.Collapsed;
+        detach.IsEnabled=physical&&!_favoriteFolderCommandActive&&!FaceFileOperationsBlocked;
         // Existing physical exports must remain updatable when their last
         // favorite is removed. New exports require at least one favorite.
         bool exists=id is long folder&&_favoriteFolders.ContainsKey(folder);
@@ -385,6 +399,27 @@ public partial class MainWindow
             cut.IsEnabled=state.Cut;copy.IsEnabled=state.Copy;paste.IsEnabled=state.Paste;
         };
         return menu;
+    }
+
+    private async void DetachPhysicalFavorite_Click(object sender,RoutedEventArgs e)
+    {
+        if(sender is not MenuItem {Tag:long id}||_favoriteFolderCommandActive||FaceFileOperationsBlocked||
+            _favoriteFolders.GetValueOrDefault(id) is not {Mode:"Physical"} definition)return;
+        if(PcasaDialog.Show(this,UiLanguage.T("Nur die Favoritenordner-Verknüpfung entfernen? Dateien und Favoritenmarkierungen bleiben erhalten.")+"\n\n"+definition.ResolvedTargetPath,
+            UiLanguage.T("Favoritenordner-Verknüpfung entfernen"),MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
+        _favoriteFolderCommandActive=true;
+        try
+        {
+            bool pending=await Task.Run(()=>DurablePackageJournal.OpenExisting(_database).Pending().Any(row=>
+                row.Type==FavoriteSyncRecipeType&&JsonSerializer.Deserialize<FavoriteSyncRecipe>(row.Payload)?.SourceId==id));
+            if(pending)throw new IOException(UiLanguage.T("Bitte zuerst den offenen Favoritenordner-Auftrag im Taskmanager beenden oder löschen."));
+            if(!await Task.Run(()=>new FavoriteRepository(_database).ForgetPhysicalFolder(definition)))
+                throw new IOException(UiLanguage.T("Die Favoritenordner-Verknüpfung wurde zwischenzeitlich geändert."));
+            await ReloadWorkspaceFavoriteFoldersAsync();
+            RefreshFolderTree(preserveGalleryAnchor:true);
+        }
+        catch(Exception ex){if(!_shutdownStarted)ShowFileActionError(ex);}
+        finally{_favoriteFolderCommandActive=false;}
     }
 
     private async void FavoriteFolderContext_Click(object sender,RoutedEventArgs e)
@@ -543,6 +578,21 @@ public partial class MainWindow
         else parent.Items.Add(row);
     }
 
+    // Resolve the existing placement, not the current global preference.
+    // Before/After share the anchor's physical parent; Child uses the anchor.
+    private string FavoriteConversionParent(FavoriteRepository.Folder definition)
+    {
+        if(_appearance.VirtualAlbumPlacements.TryGetValue("favorite:"+definition.SourceId,out var placement)&&placement.Kind!="Legacy")
+        {
+            var anchor=placement.ResolvePath(_photoFolders.ToDictionary(f=>f.Id,f=>f.LocalPath));
+            if(string.IsNullOrWhiteSpace(anchor))throw new IOException(UiLanguage.T("Ordner nicht verfügbar."));
+            return placement.Kind=="Child"?anchor:Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(anchor))??
+                throw new IOException(UiLanguage.T("Ordner nicht verfügbar."));
+        }
+        return Path.GetDirectoryName(definition.ResolvedTargetPath??throw new IOException(UiLanguage.T("Ordner nicht verfügbar.")))??
+            throw new IOException(UiLanguage.T("Ordner nicht verfügbar."));
+    }
+
     private TreeViewItem CreateVirtualFavoriteRow(long id,string name)
     {
         var virtualTag=new VirtualFavoriteTag(id,name);
@@ -553,7 +603,8 @@ public partial class MainWindow
         remove.Click+=async (_,_)=>await RemoveVirtualFavoriteAsync(id);
         menu.Items.Add(remove);
         var convert=new MenuItem{Header=UiLanguage.T("In physischen Ordner umwandeln")};
-        convert.Click+=async (_,_)=>{try{if(_favoriteFolders.ContainsKey(id))await AdmitVirtualExportAsync("favorite:"+id,ConvertedVirtualFolderRoot,true);}catch(Exception ex){ShowFileActionError(ex);}};
+        convert.Click+=async (_,_)=>{try{if(_favoriteFolders.TryGetValue(id,out var definition)&&definition.Mode=="Virtual")
+            await AdmitVirtualExportAsync("favorite:"+id,FavoriteConversionParent(definition),true);}catch(Exception ex){ShowFileActionError(ex);}};
         menu.Items.Add(WorkspaceFolderMenuItem(virtualTag));
         menu.Items.Add(convert);row.ContextMenu=menu;
         // A virtual folder is only a leaf in the existing navigation tree.
