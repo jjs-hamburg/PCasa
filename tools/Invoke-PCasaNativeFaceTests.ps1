@@ -5,7 +5,11 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-if (-not $RuntimeDirectory -or -not (Test-Path -LiteralPath $RuntimeDirectory -PathType Container)) {
+# Windows must supply the exact installed runtime; Linux uses the pinned
+# wheel loader configured by configure_face_ci_runtime.py (LD_LIBRARY_PATH).
+# Match IntelFacePipelineTests.RunNative's platform contract.
+if (($IsWindows -or $RuntimeDirectory) -and
+    (-not $RuntimeDirectory -or -not (Test-Path -LiteralPath $RuntimeDirectory -PathType Container))) {
   throw 'Missing native face runtime directory.'
 }
 if (-not $ModelDirectory -or -not (Test-Path -LiteralPath $ModelDirectory -PathType Container)) {
@@ -17,8 +21,10 @@ if (-not $ModelDirectory -or -not (Test-Path -LiteralPath $ModelDirectory -PathT
 # Scope the environment to this test process; do not modify PCasa's runtime,
 # the packaged files or persistent Windows settings.
 $settings = @{
-  PCASA_FACE_RUNTIME_TEST_DIR = (Resolve-Path -LiteralPath $RuntimeDirectory).Path
   PCASA_FACE_MODEL_TEST_DIR = (Resolve-Path -LiteralPath $ModelDirectory).Path
+}
+if ($RuntimeDirectory) {
+  $settings['PCASA_FACE_RUNTIME_TEST_DIR'] = (Resolve-Path -LiteralPath $RuntimeDirectory).Path
 }
 if ($IsWindows) {
   Get-CimInstance Win32_Processor | Select-Object Name, Manufacturer, NumberOfLogicalProcessors | Format-List
@@ -38,7 +44,11 @@ try {
   }
   $project = Join-Path $PSScriptRoot '../tests/PCasa.CoreTests/PCasa.CoreTests.csproj'
   $assembly = Join-Path $PSScriptRoot '../tests/PCasa.CoreTests/bin/Release/net10.0/PCasa.CoreTests.dll'
-  Write-Host "Native runtime: $($settings['PCASA_FACE_RUNTIME_TEST_DIR'])"
+  if ($RuntimeDirectory) {
+    Write-Host "Native runtime: $($settings['PCASA_FACE_RUNTIME_TEST_DIR'])"
+  } else {
+    Write-Host "Native runtime: platform loader (LD_LIBRARY_PATH=$env:LD_LIBRARY_PATH)"
+  }
   Write-Host "Native models: $($settings['PCASA_FACE_MODEL_TEST_DIR'])"
   dotnet build $project --configuration Release
   if ($LASTEXITCODE -ne 0) { throw "Native face test build failed (exit code $LASTEXITCODE)." }
