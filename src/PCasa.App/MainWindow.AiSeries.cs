@@ -147,33 +147,57 @@ public partial class MainWindow
                     "KI-Bildbearbeitung",MessageBoxButton.OK,MessageBoxImage.Warning);
             // Do not discard already-paid results after a cancellation or later
             // error. The user can individually approve or reject each one.
-            var protectedPaths=paths.Concat(references).ToArray();
+            var protectedPaths=paths.Concat(references).ToHashSet(StringComparer.OrdinalIgnoreCase);
             int saved=0,discarded=0;
-            foreach(var review in reviews)
+            ExternalEditDecision? bulkDecision=null;
+            RawOutputTarget[]? bulkPlan=null;
+            int bulkStart=0;
+            for(int index=0;index<reviews.Count;index++)
             {
+                var review=reviews[index];
                 if(_shutdownStarted)break;
                 while(true)
                 {
-                    var decision=await ReviewGalleryAiResultAsync(review,saved+discarded+1,reviews.Count);
-                    if(decision is null)goto ReviewEnded;
+                    var remaining=reviews.Skip(index).ToArray();
+                    var choice=bulkDecision is { } all?new AiReviewChoice(all,false):
+                        await ReviewGalleryAiResultAsync(review,index+1,reviews.Count,remaining.All(CanSaveAiOriginal));
+                    if(choice is null)goto ReviewEnded;
+                    var decision=choice.Decision;
                     if(decision==ExternalEditDecision.Cancel)
                     {TryDeleteAiDirectory(review.Snapshot.DirectoryPath);discarded++;break;}
+                    if(choice.All)
+                    {
+                        if(decision==ExternalEditDecision.SaveCopy)
+                        {
+                            var desired=remaining.Select(r=>SuggestedAiCopyTarget(r,Path.GetExtension(r.ResultPath!))).ToArray();
+                            bulkPlan=await ChooseSaveTargetsAsync(desired,protectedPaths,nextCopyName:AiFileName.NextAvailable);
+                            if(bulkPlan is null||bulkPlan.Length!=remaining.Length)continue;
+                        }
+                        else if(remaining.Any(r=>ExternalEditTransaction.FormatDiffers(r.Snapshot.OriginalPath,r.ResultPath!))&&
+                            !ConfirmAiFormatConversion())continue;
+                        bulkStart=index;bulkDecision=decision;
+                    }
                     var source=review.ResultPath!;
                     string? target=review.Snapshot.OriginalPath;
                     string? existingHash=null;
                     if(decision==ExternalEditDecision.SaveCopy)
                     {
-                        target=ChooseAiCopyTarget(review,Path.GetExtension(source));
-                        if(target is null)continue;
-                        var plan=await ChooseSaveTargetsAsync([target],protectedPaths,nextCopyName:AiFileName.NextAvailable);
-                        if(plan is null||plan.Length!=1)continue;
-                        target=plan[0].Target;existingHash=plan[0].ExistingHash;
-                        if(protectedPaths.Contains(target,StringComparer.OrdinalIgnoreCase))continue;
+                        RawOutputTarget copy;
+                        if(bulkDecision is not null)copy=bulkPlan![index-bulkStart];
+                        else
+                        {
+                            target=ChooseAiCopyTarget(review,Path.GetExtension(source));
+                            if(target is null)continue;
+                            var plan=await ChooseSaveTargetsAsync([target],protectedPaths,nextCopyName:AiFileName.NextAvailable);
+                            if(plan is null||plan.Length!=1)continue;
+                            copy=plan[0];
+                        }
+                        target=copy.Target;existingHash=copy.ExistingHash;
+                        if(protectedPaths.Contains(target))throw new IOException("KI-Kopieziel kollidiert mit einem geschützten Bild: "+target);
                     }
-                    else if(ExternalEditTransaction.FormatDiffers(review.Snapshot.OriginalPath,source)&&
-                        PcasaDialog.Show(this,"Das Ergebnis wird in das ursprüngliche Dateiformat umgewandelt. Transparenz, Farbtiefe oder Qualität können verloren gehen. Fortfahren?",
-                            "KI-Bildbearbeitung",MessageBoxButton.YesNo,MessageBoxImage.Warning)!=MessageBoxResult.Yes)continue;
-                    var recipe=new ExternalCommitRecipe(review.ImageId,review.Snapshot,decision.Value,source,
+                    else if(bulkDecision is null&&ExternalEditTransaction.FormatDiffers(review.Snapshot.OriginalPath,source)&&
+                        !ConfirmAiFormatConversion())continue;
+                    var recipe=new ExternalCommitRecipe(review.ImageId,review.Snapshot,decision,source,
                         review.ResultSize,review.ResultWriteUtc,[],StagedPath:source,ChosenTarget:target,ExistingTargetHash:existingHash,
                         AiModel:template.Model,AiPrompt:template.Prompt,AiPromptTitle:selected.PromptTitle);
                     var saveKey="external:commit:"+review.Snapshot.Id.ToString("N");
@@ -186,7 +210,7 @@ public partial class MainWindow
                     IsEnabled=false;
                     try{await accepted;}
                     finally{IsEnabled=true;}
-                    saved++;
+                    protectedPaths.Add(target!);saved++;
                     break;
                 }
             }
@@ -209,7 +233,14 @@ public partial class MainWindow
         }
     }
 
-    private async Task<ExternalEditDecision?> ReviewGalleryAiResultAsync(ExternalEditReview review,int index,int count)
+    private sealed record AiReviewChoice(ExternalEditDecision Decision,bool All);
+    private static bool CanSaveAiOriginal(ExternalEditReview review)
+        => !ExternalEditTransaction.RequiresNewFile(review.Snapshot.OriginalPath,review.ResultPath!);
+    private bool ConfirmAiFormatConversion()
+        => PcasaDialog.Show(this,"Das Ergebnis wird in das ursprüngliche Dateiformat umgewandelt. Transparenz, Farbtiefe oder Qualität können verloren gehen. Fortfahren?",
+            "KI-Bildbearbeitung",MessageBoxButton.YesNo,MessageBoxImage.Warning)==MessageBoxResult.Yes;
+
+    private async Task<AiReviewChoice?> ReviewGalleryAiResultAsync(ExternalEditReview review,int index,int count,bool canSaveAll)
     {
         var images=await Task.Run(()=>
         {
@@ -227,14 +258,16 @@ public partial class MainWindow
         dialog.SetResourceReference(ForegroundProperty,"PcasaTextBrush");
         var layout=new DockPanel{Margin=new Thickness(12)};
         var buttons=new WrapPanel{HorizontalAlignment=HorizontalAlignment.Right};
-        ExternalEditDecision? decision=null;
-        void Add(string title,ExternalEditDecision? choice,bool enabled=true)
+        AiReviewChoice? decision=null;
+        void Add(string title,ExternalEditDecision? choice,bool enabled=true,bool all=false)
         {
             var button=new Button{Content=title,Margin=new Thickness(4),Padding=new Thickness(10,4,10,4),IsEnabled=enabled};
-            button.Click+=(_,_)=>{decision=choice;dialog.Close();};buttons.Children.Add(button);
+            button.Click+=(_,_)=>{decision=choice is { } value?new AiReviewChoice(value,all):null;dialog.Close();};buttons.Children.Add(button);
         }
-        Add("Speichern",ExternalEditDecision.Save,!ExternalEditTransaction.RequiresNewFile(review.Snapshot.OriginalPath,review.ResultPath!));
+        Add("Speichern",ExternalEditDecision.Save,CanSaveAiOriginal(review));
         Add("Als Kopie speichern",ExternalEditDecision.SaveCopy);
+        Add("Alles speichern",ExternalEditDecision.Save,canSaveAll,true);
+        Add("Alles als Kopie speichern",ExternalEditDecision.SaveCopy,true,true);
         Add("Nicht speichern",ExternalEditDecision.Cancel);
         Add("Rest lokal behalten",null);
         DockPanel.SetDock(buttons,Dock.Bottom);layout.Children.Add(buttons);

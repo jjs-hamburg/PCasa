@@ -48,7 +48,7 @@ public partial class MainWindow
     private async Task<RawOutputTarget[]?> ChooseSaveTargetsAsync(
         string[] desired, IReadOnlyCollection<string>? protectedPaths = null, bool internalCopy = false,
         RawOutputCollision collision = RawOutputCollision.Ask,
-        Func<string,string>? nextCopyName = null)
+        Func<string,IReadOnlySet<string>,string>? nextCopyName = null)
     {
         var reserved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var targets = new List<RawOutputTarget>();
@@ -80,7 +80,7 @@ public partial class MainWindow
                 if (policy == RawOutputCollision.Copy && internalCopy)
                     target = await Task.Run(() => JpegCropWriter.GetAvailableCopyPath(protectedPaths!.Single()));
                 else if (policy == RawOutputCollision.Copy && nextCopyName is not null)
-                    target = await Task.Run(() => nextCopyName(target));
+                    target = await Task.Run(() => nextCopyName(target,reserved.Concat(protectedPaths??Array.Empty<string>()).ToHashSet(StringComparer.OrdinalIgnoreCase)));
                 else
                 {
                     var resolved = await Task.Run(() => RawDevelopment.ResolveOccupiedTarget(

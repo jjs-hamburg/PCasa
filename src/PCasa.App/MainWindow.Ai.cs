@@ -270,11 +270,18 @@ public partial class MainWindow
         if(review.Snapshot.GeneratedImage){CropSaveButton.IsEnabled=CropSaveCopyButton.IsEnabled;CropSaveCopyButton.IsEnabled=false;}
     }
 
-    private string? ChooseAiCopyTarget(ExternalEditReview review,string extension)
+    private string SuggestedAiCopyTarget(ExternalEditReview review,string extension)
     {
         var ai=review.Ai!;var original=review.Snapshot.OriginalPath;
         var stem=ai.Selection.Generated?null:OriginalAiName(original);
         var suggested=AiFileName.Suggest(stem,ai.Selection.Request.Model,ai.Selection.PromptTitle,extension.TrimStart('.'),DateTime.Today);
+        return Path.Combine(Path.GetDirectoryName(original)!,suggested);
+    }
+
+    private string? ChooseAiCopyTarget(ExternalEditReview review,string extension)
+    {
+        var original=review.Snapshot.OriginalPath;
+        var suggested=Path.GetFileName(SuggestedAiCopyTarget(review,extension));
         var dialog=new Window{Title="Dateiname",Owner=this,Width=480,SizeToContent=SizeToContent.Height,WindowStartupLocation=WindowStartupLocation.CenterOwner,ShowInTaskbar=false};
         dialog.SetResourceReference(BackgroundProperty,"PcasaPanelBrush");dialog.SetResourceReference(ForegroundProperty,"PcasaTextBrush");
         var panel=new StackPanel{Margin=new Thickness(12)};dialog.Content=panel;

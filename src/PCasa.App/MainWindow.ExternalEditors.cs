@@ -1013,7 +1013,7 @@ var saveKey = "external:commit:" + (review.Ai is not null?review.Snapshot.Id:Gui
                             Path.GetFileNameWithoutExtension(review.Snapshot.OriginalPath)+Path.GetExtension(request.ResultPath));
                         var plan=await ChooseSaveTargetsAsync([ExternalCopyNames.Candidate(desired,1)],
                             [review.Snapshot.OriginalPath],
-                            nextCopyName:_=>ExternalCopyNames.NextAvailable(desired,requireCopySuffix:true));
+                            nextCopyName:(_,reserved)=>ExternalCopyNames.NextAvailable(desired,reserved,requireCopySuffix:true));
                         if(plan is null)return false;
                         request=request with {ChosenTarget=plan[0].Target,ExistingTargetHash=plan[0].ExistingHash};
                     }

@@ -172,7 +172,9 @@ public static class AiFileName
             System.Text.RegularExpressions.RegexOptions.IgnoreCase|System.Text.RegularExpressions.RegexOptions.CultureInvariant);
     }
 
-    public static string NextAvailable(string desired)
+    public static string NextAvailable(string desired) => NextAvailable(desired, new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+
+    public static string NextAvailable(string desired,IReadOnlySet<string> reserved)
     {
         var folder=Path.GetDirectoryName(desired)??"";
         var stem=Path.GetFileNameWithoutExtension(desired);
@@ -180,7 +182,7 @@ public static class AiFileName
         for(int i=1;i<100000;i++)
         {
             var candidate=i==1?desired:Path.Combine(folder,stem+"-"+i.ToString(System.Globalization.CultureInfo.InvariantCulture)+extension);
-            if(!File.Exists(candidate)&&!Directory.Exists(candidate))return candidate;
+            if(!reserved.Contains(candidate)&&!File.Exists(candidate)&&!Directory.Exists(candidate))return candidate;
         }
         throw new IOException("Kein freier KI-Dateiname.");
     }
