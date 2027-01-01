@@ -66,6 +66,10 @@ public sealed partial class BrowseGallerySurface : FrameworkElement
         _filenameCaptions.Clear();InvalidateLayout();InvalidateContent();
     }
     private static readonly Brush VirtualTextBrush=new SolidColorBrush(Color.FromRgb(89,171,250));
+    private static readonly Brush ConvertedTextBrush=new SolidColorBrush(Color.FromRgb(181,139,221));
+    private HashSet<long> _convertedFolderIds=new();
+    private Brush FilenameBrush(BrowseThumbnailIndexEntry entry)=>IsVirtual(entry)?VirtualTextBrush:
+        _convertedFolderIds.Contains(entry.PhotoFolderId)?ConvertedTextBrush:_mutedBrush;
     private bool IsVirtual(BrowseThumbnailIndexEntry entry)=>entry.VirtualSectionId.HasValue||EffectiveSingleSectionName is not null&&_virtualFavoriteSectionName is not null;
     private string DisplayFilename(BrowseThumbnailIndexEntry entry)=>(entry.VirtualFavorite||VirtualFavoriteNames?"★ ":"")+entry.FileName;
     private bool _showFileNames = true;
@@ -399,6 +403,7 @@ public sealed partial class BrowseGallerySurface : FrameworkElement
         }
         _index = index;
         _folders = folders;
+        if(!sameFolders)_convertedFolderIds=folders.Where(f=>!string.IsNullOrEmpty(f.LocalPath)&&MainWindow.IsConvertedVirtualFolder(f.LocalPath)).Select(f=>f.Id).ToHashSet();
         if ((!sameIndex&&(!sameGeometry||DuplicateMode)) || !sameFolderIds)
             InvalidateLayout();
         else
@@ -1306,14 +1311,18 @@ public sealed partial class BrowseGallerySurface : FrameworkElement
         double pixelsPerDip)
     {
         var y = section.Top + HeaderTopMargin;
+        var physicalFavorite=section.Folder.Id>0&&!string.IsNullOrEmpty(section.Folder.LocalPath)&&
+            Window.GetWindow(this) is MainWindow window&&window.IsPhysicalFavoritePath(section.Folder.LocalPath);
         var name = new FormattedText(
-            section.Folder.DisplayName,
+            (physicalFavorite?"★ ":"")+section.Folder.DisplayName,
             CultureInfo.CurrentUICulture,
             FlowDirection.LeftToRight,
             PcasaTypography.SemiBold,
             15,
-            section.Folder.Id<0||_virtualFavoriteSectionName is not null?VirtualTextBrush:_headerBrush,
+            section.Folder.Id<0||_virtualFavoriteSectionName is not null?VirtualTextBrush:
+                _convertedFolderIds.Contains(section.Folder.Id)?ConvertedTextBrush:_headerBrush,
             pixelsPerDip);
+        if(physicalFavorite)name.SetForegroundBrush(Brushes.Gold,0,1);
         drawingContext.DrawText(name, new Point(HorizontalMargin, y));
 
         var count = new FormattedText(
@@ -1461,7 +1470,7 @@ public sealed partial class BrowseGallerySurface : FrameworkElement
                 }
                 if (ShowFileLabels && !string.IsNullOrEmpty(entry.FileName))
                 {
-                    var caption=GetFilenameCaption(DisplayFilename(entry),pixelsPerDip,IsVirtual(entry));
+                    var caption=GetFilenameCaption(DisplayFilename(entry),pixelsPerDip,FilenameBrush(entry));
                     drawingContext.DrawText(caption,
                         new Point(cellX + (_thumbnailWidth - caption.Width) / 2,
                                   CaptionTop(imageRect)));
@@ -1498,7 +1507,7 @@ public sealed partial class BrowseGallerySurface : FrameworkElement
 
     private readonly Dictionary<string,FormattedText> _filenameCaptions=new(StringComparer.Ordinal);
     private (double Width,double Height,double Dpi,bool Bold,int Font,Brush Brush,string Culture)? _captionStyle;
-    private FormattedText GetFilenameCaption(string filename,double dpi,bool virtualName=false)
+    private FormattedText GetFilenameCaption(string filename,double dpi,Brush color)
     {
         var style=(_thumbnailWidth,FileLabelHeight,dpi,_boldFileNames,_filenameFontSize,
             _mutedBrush,CultureInfo.CurrentUICulture.Name);
@@ -1506,10 +1515,10 @@ public sealed partial class BrowseGallerySurface : FrameworkElement
         {
             _filenameCaptions.Clear();_captionStyle=style;
         }
-        var cacheKey=(virtualName?"v:":"p:")+filename;
+        var cacheKey=(ReferenceEquals(color,VirtualTextBrush)?"v:":ReferenceEquals(color,ConvertedTextBrush)?"c:":"p:")+filename;
         if(_filenameCaptions.TryGetValue(cacheKey,out var existing))return existing;
         var text=new FormattedText(filename,CultureInfo.CurrentUICulture,FlowDirection.LeftToRight,
-            _boldFileNames?BoldFilenameTypeface:RegularFilenameTypeface,_filenameFontSize,virtualName?VirtualTextBrush:_mutedBrush,dpi)
+            _boldFileNames?BoldFilenameTypeface:RegularFilenameTypeface,_filenameFontSize,color,dpi)
         {MaxTextWidth=Math.Max(1,_thumbnailWidth),MaxTextHeight=_filenameFontSize+8,Trimming=TextTrimming.CharacterEllipsis};
         if(filename.StartsWith("★ ",StringComparison.Ordinal))text.SetForegroundBrush(Brushes.Gold,0,1);
         if(_filenameCaptions.Count>=2048)_filenameCaptions.Clear();
@@ -1530,7 +1539,7 @@ public sealed partial class BrowseGallerySurface : FrameworkElement
         if (section is null) return;
         var full = new FormattedText(DisplayFilename(entry),
             CultureInfo.CurrentUICulture, FlowDirection.LeftToRight,
-            _boldFileNames ? BoldFilenameTypeface : RegularFilenameTypeface, _filenameFontSize, IsVirtual(entry)?VirtualTextBrush:_headerBrush, pixelsPerDip);
+            _boldFileNames ? BoldFilenameTypeface : RegularFilenameTypeface, _filenameFontSize, IsVirtual(entry)?VirtualTextBrush:_convertedFolderIds.Contains(entry.PhotoFolderId)?ConvertedTextBrush:_headerBrush, pixelsPerDip);
         if(entry.VirtualFavorite||VirtualFavoriteNames)full.SetForegroundBrush(Brushes.Gold,0,1);
         if (full.WidthIncludingTrailingWhitespace <= _thumbnailWidth)
             return; // The caption is already fully visible.
@@ -1659,7 +1668,7 @@ public sealed partial class BrowseGallerySurface : FrameworkElement
         var image=FitInto(box,entry.PixelWidth,entry.PixelHeight);
         if(_pageCache is not null&&_pageCache.TryGet(index,out var cached)&&cached is not null)
             image=FitInto(box,cached.PixelWidth,cached.PixelHeight);
-        var label=GetFilenameCaption(DisplayFilename(entry),VisualTreeHelper.GetDpi(this).PixelsPerDip,IsVirtual(entry));
+        var label=GetFilenameCaption(DisplayFilename(entry),VisualTreeHelper.GetDpi(this).PixelsPerDip,FilenameBrush(entry));
         var y=ShowFileLabels?CaptionTop(image):Math.Max(image.Top,image.Bottom-label.Height);
         return new Rect(x+(_thumbnailWidth-label.Width)/2,y,Math.Max(1,label.Width),Math.Max(1,label.Height));
     }

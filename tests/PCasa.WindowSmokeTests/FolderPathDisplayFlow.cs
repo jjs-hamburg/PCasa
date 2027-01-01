@@ -348,6 +348,15 @@ internal static class FolderPathDisplayFlow
                 var favorite=placement=="Subdirectory"?Rows(sourceRow).Single():Rows(standardTree)[1];
                 if(!Equals(favorite.Header,"A-Best")||favorite.Tag?.GetType().Name!="VirtualFavoriteTag")
                     throw new Exception("Existing virtual placement regressed.");
+                var grouped=new TreeViewItem();
+                type.GetMethod("AddGroupedFavorites",flags)!.Invoke(main,new object[]{grouped});
+                if(Rows(grouped).Single().Header as string!="A-Best")
+                    throw new Exception("Pathless favorite missing from grouped virtual root.");
+                var shortcuts=(TreeViewItem)type.GetMethod("BuildFavoriteShortcutRoot",flags)!.Invoke(main,new object?[]{null})!;
+                var alias=Rows(shortcuts).Single();
+                if(alias.Tag?.GetType().Name!="FavoriteShortcutTag"||!Equals(alias.Header,"A-Best")||
+                    !ReferenceEquals(favorite,placement=="Subdirectory"?Rows(sourceRow).Single():Rows(standardTree)[1]))
+                    throw new Exception("Favorite shortcut duplicated or displaced its real tree row.");
             }
 
 

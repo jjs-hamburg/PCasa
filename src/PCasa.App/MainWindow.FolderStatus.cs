@@ -25,9 +25,22 @@ public partial class MainWindow
             if(row.Tag is FolderTreeTag tag) tag.ShowRawBadge=_rawOutputOptions.ShowRawFolders&&IsRawFolder(tag);
     }
 
+    private Dictionary<long,FavoriteRepository.Folder>? _favoriteColorDefinitions;
+    private HashSet<string> _physicalFavoritePaths=new(StringComparer.OrdinalIgnoreCase);
+    internal bool IsPhysicalFavoritePath(string path)
+    {
+        if(!ReferenceEquals(_favoriteColorDefinitions,_favoriteFolders))
+        {
+            _favoriteColorDefinitions=_favoriteFolders;
+            _physicalFavoritePaths=_favoriteFolders.Values.Where(f=>f.Mode=="Physical"&&f.Created&&f.TargetPath is not null)
+                .Select(f=>f.TargetPath!).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        }
+        return _physicalFavoritePaths.Contains(path);
+    }
+
     private FolderTreeTag CreateFolderTreeTag(string path, long? photoFolderId)
     {
-        var tag = new FolderTreeTag(path, photoFolderId);
+        var tag = new FolderTreeTag(path, photoFolderId){IsConverted=IsConvertedVirtualFolder(path)||IsConvertedVirtualFolderRoot(path),IsFavorite=IsPhysicalFavoritePath(path)};
         tag.ShowRawBadge = _rawOutputOptions.ShowRawFolders && IsRawFolder(tag);
         ApplyFolderStatus(tag);
 

@@ -51,7 +51,7 @@
                 <Path Width="16" Height="13" VerticalAlignment="Center" Fill="#649EB9" Stroke="#37667F" StrokeThickness="0.7" Stretch="Fill"
                       Data="M 0.5,3.5 L 5,3.5 L 6.3,1.5 L 10.2,1.5 L 11.5,3.5 L 14.5,3.5 L 14.5,12.5 L 0.5,12.5 Z"/>
                 <TextBlock Name="FolderNameText" Grid.Column="1" Text="{Binding}" FontSize="12.5" VerticalAlignment="Center"
-                           TextTrimming="CharacterEllipsis" Foreground="{DynamicResource PcasaTextBrush}"/>
+                           TextTrimming="CharacterEllipsis" Foreground="#59ABFA"/>
             </Grid>
         </DataTemplate>
         <DataTemplate x:Key="VirtualFavoriteHeaderTemplate">
@@ -65,7 +65,14 @@
                           Data="M12,1 L15.2,8 L23,9 L17.3,14.4 L18.8,22 L12,18.3 L5.2,22 L6.7,14.4 L1,9 L8.8,8 Z"/>
                 </Grid>
                 <TextBlock Grid.Column="1" Text="{Binding}" FontSize="12.5" VerticalAlignment="Center"
-                           TextTrimming="CharacterEllipsis" Foreground="{DynamicResource PcasaTextBrush}"/>
+                           TextTrimming="CharacterEllipsis">
+                    <TextBlock.Style><Style TargetType="TextBlock">
+                        <Setter Property="Foreground" Value="{DynamicResource PcasaTextBrush}"/>
+                        <Style.Triggers><DataTrigger Binding="{Binding RelativeSource={RelativeSource AncestorType=TreeViewItem},Path=Tag.IsVirtual}" Value="True">
+                            <Setter Property="Foreground" Value="#59ABFA"/>
+                        </DataTrigger></Style.Triggers>
+                    </Style></TextBlock.Style>
+                </TextBlock>
             </Grid>
         </DataTemplate>
         <Geometry x:Key="RotateLeftGeometry">M 3,3 V 10 H 10 M 3,10 A 9,9 0 1 1 5,19</Geometry>

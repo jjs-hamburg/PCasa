@@ -13,7 +13,70 @@ namespace PCasa.App;
 public partial class MainWindow
 {
     private Dictionary<long,FavoriteRepository.Folder> _favoriteFolders=new();
-    private sealed record VirtualFavoriteTag(long SourceId,string Name);
+    private sealed record VirtualFavoriteTag(long SourceId,string Name)
+    {public bool IsVirtual=>true;}
+    private sealed record FavoriteShortcutTag(long SourceId,bool IsVirtual);
+    private sealed record FavoriteShortcutsRootTag;
+
+    // Aliases are never FolderTreeTag / VirtualFavoriteTag: no second
+    // gallery section, scanner ownership, drag source or folder membership.
+    private TreeViewItem? BuildFavoriteShortcutRoot(TreeViewItem? previous)
+    {
+        var definitions=_favoriteFolders.Values.Where(f=>f.Mode=="Physical"&&f.Created||
+            f.Mode=="Virtual"&&_appearance.VirtualFoldersEnabled)
+            .OrderBy(f=>f.DisplayName,StringComparer.CurrentCultureIgnoreCase).ThenBy(f=>f.SourceId).ToArray();
+        if(definitions.Length==0)return null;
+        var root=previous??new TreeViewItem{Tag=new FavoriteShortcutsRootTag(),
+            Header=UiLanguage.T("Favoritenordner"),IsExpanded=true,
+            HeaderTemplate=(DataTemplate)FindResource("VirtualFavoriteHeaderTemplate")};
+        var aliases=definitions.Select(f=>(Tag:new FavoriteShortcutTag(f.SourceId,f.Mode=="Virtual"),Name:f.DisplayName)).ToArray();
+        if(root.Items.OfType<TreeViewItem>().Select(row=>(row.Tag as FavoriteShortcutTag,row.Header as string))
+            .SequenceEqual(aliases.Select(a=>((FavoriteShortcutTag?)a.Tag,(string?)a.Name))))return root;
+        root.Items.Clear();
+        foreach(var alias in aliases)
+            root.Items.Add(new TreeViewItem{Tag=alias.Tag,Header=alias.Name,
+                HeaderTemplate=(DataTemplate)FindResource("VirtualFavoriteHeaderTemplate")});
+        return root;
+    }
+
+    private void PlaceFavoriteShortcuts(TreeView tree)
+    {
+        var old=tree.Items.OfType<TreeViewItem>().FirstOrDefault(row=>row.Tag is FavoriteShortcutsRootTag);
+        var root=BuildFavoriteShortcutRoot(old);
+        if(old is not null)tree.Items.Remove(old);
+        if(root is not null)
+        {
+            int index=tree.Items.OfType<TreeViewItem>().FirstOrDefault()?.Tag is FolderTreeTag tag&&
+                IsConvertedVirtualFolderRoot(tag.FullPath)?1:0;
+            tree.Items.Insert(index,root);
+        }
+    }
+
+    private void NavigateFavoriteShortcut(FavoriteShortcutTag shortcut,TreeView tree)
+    {
+        if(!_favoriteFolders.TryGetValue(shortcut.SourceId,out var definition))return;
+        TreeViewItem? Find(TreeView target)
+        {
+            if(!shortcut.IsVirtual)
+                return definition.ResolvedTargetPath is string path?FindFolderTreeItemByPath(target,path):null;
+            var row=FindVirtualFavoriteNode(target,shortcut.SourceId);
+            if(row is not null)return row;
+            // Expand only the existing lazy source branch, not the entire
+            // catalog. The normal tree projection inserts its favorite.
+            if(definition.SourcePath is string source)FindFolderTreeItemByPath(target,source);
+            return FindVirtualFavoriteNode(target,shortcut.SourceId);
+        }
+        var actual=Find(tree);
+        if(actual is null&&ReferenceEquals(tree,FlatFoldersTree)&&Find(FoldersTree) is { } fallback)
+        {
+            FolderTreeViewRadio.IsChecked=true;tree=FoldersTree;actual=fallback;
+        }
+        if(actual is null){PublishPassiveStatus(UiLanguage.T("Ordner nicht verfügbar."));return;}
+        FolderTreeNavigation.ExpandAncestors(tree,actual);
+        actual.IsSelected=true;
+        if(FindTreeScrollViewer(tree) is { } scroll)FolderTreeNavigation.RevealHeader(tree,actual,scroll);
+        else actual.BringIntoView();
+    }
     // A projection-only ancestor is not a monitored or filesystem folder.
     // In particular, it can exist on a read-only or disconnected share.
     private sealed record VirtualFavoriteContainerTag(string FullPath);
@@ -21,7 +84,7 @@ public partial class MainWindow
     private long? _virtualFavoriteFolder;
     private const string FavoriteSyncRecipeType="favorite-folder-sync-v1";
     private sealed record FavoriteSyncRecipe(long SourceId,string Source,string Target,bool ConvertVirtual=false);
-    private bool _favoriteFolderCommandActive,_favoriteFolderExportActive;
+    private bool _favoriteFolderCommandActive;
 
     private async void VirtualFolderOptions_Click(object sender,RoutedEventArgs e)
     {
@@ -292,11 +355,11 @@ public partial class MainWindow
         finally{_favoriteFolderCommandActive=false;}
     }
 
-    private async Task AdmitFavoriteFolderSyncAsync(FavoriteRepository.Folder definition,bool convertVirtual=false)
+    private async Task AdmitFavoriteFolderSyncAsync(FavoriteRepository.Folder definition)
     {
         var source=await Task.Run(()=>new FavoriteRepository(_database).ReadSource(definition.SourceId).SourcePath);
-        var target=definition.TargetPath??(convertVirtual?FavoriteRepository.TargetPath(source,definition.Suffix,definition.Placement,definition.CustomRoot):throw new IOException("Favorites destination missing."));
-        var request=new FavoriteSyncRecipe(definition.SourceId,source,target,convertVirtual);
+        var target=definition.TargetPath??throw new IOException("Favorites destination missing.");
+        var request=new FavoriteSyncRecipe(definition.SourceId,source,target);
         // Retry the same accepted operation rather than queue duplicates.
         var existing=await Task.Run(()=>DurablePackageJournal.OpenExisting(_database).Pending()
             .Where(row=>row.Type==FavoriteSyncRecipeType)
@@ -403,23 +466,26 @@ public partial class MainWindow
         remove.Click+=async (_,_)=>await RemoveVirtualFavoriteAsync(id);
         menu.Items.Add(remove);
         var convert=new MenuItem{Header=UiLanguage.T("In physischen Ordner umwandeln")};
-        convert.Click+=async (_,_)=>{try{if(_favoriteFolders.TryGetValue(id,out var definition))await AdmitFavoriteFolderSyncAsync(definition,true);}catch(Exception ex){ShowFileActionError(ex);}};
+        convert.Click+=async (_,_)=>{try{if(_favoriteFolders.ContainsKey(id))await AdmitVirtualExportAsync("favorite:"+id,ConvertedVirtualFolderRoot,true);}catch(Exception ex){ShowFileActionError(ex);}};
         menu.Items.Add(WorkspaceFolderMenuItem(virtualTag));
         menu.Items.Add(convert);row.ContextMenu=menu;
         // A virtual folder is only a leaf in the existing navigation tree.
         // Capture the original press, not a recycled/changed selection.
         Point start=default;bool pressed=false;
-        row.PreviewMouseLeftButtonDown+=(_,args)=>{start=args.GetPosition(row);pressed=true;};
+        row.PreviewMouseLeftButtonDown+=(_,args)=>
+        {
+            if(FindInlineRenameAncestor<TreeViewItem>(args.OriginalSource as DependencyObject)!=row)return;
+            start=args.GetPosition(row);pressed=true;
+        };
         row.PreviewMouseLeftButtonUp+=(_,_)=>pressed=false;
         row.PreviewMouseMove+=async (_,args)=>
         {
-            if(!pressed||args.LeftButton!=MouseButtonState.Pressed||_favoriteFolderExportActive)return;
+            if(!pressed||args.LeftButton!=MouseButtonState.Pressed||FaceFileOperationsBlocked)return;
             var point=args.GetPosition(row);
             if(Math.Abs(point.X-start.X)<SystemParameters.MinimumHorizontalDragDistance&&
                Math.Abs(point.Y-start.Y)<SystemParameters.MinimumVerticalDragDistance)return;
             pressed=false;args.Handled=true;
-            if((Keyboard.Modifiers&ModifierKeys.Alt)!=0)await ExportVirtualFavoriteDragAsync(row,virtualTag);
-            else if(!GroupVirtualFolders){try{DragDrop.DoDragDrop(row,new DataObject(VirtualFolderDragFormat,"favorite:"+id),DragDropEffects.Move);}finally{ClearWorkspaceVirtualDrag();}}
+            await DragVirtualFolderAsync(row,"favorite:"+id);
         };
         return row;
     }
@@ -644,46 +710,4 @@ public partial class MainWindow
         }
     }
 
-    private async Task ExportVirtualFavoriteDragAsync(TreeViewItem row,VirtualFavoriteTag tag)
-    {
-        if(_favoriteFolderExportActive||FaceFileOperationsBlocked||!row.CaptureMouse())return;
-        _favoriteFolderExportActive=true;
-        string? staged=null;
-        bool keep=false;
-        var root=Path.Combine(FavoriteExportRoot,Guid.NewGuid().ToString("N"));
-        using var cancel=new CancellationTokenSource();
-        void Released(object sender,MouseButtonEventArgs e)=>cancel.Cancel();
-        row.PreviewMouseLeftButtonUp+=Released;
-        try
-        {
-            StatusText.Text=UiLanguage.T("Favoritenverzeichnis für Explorer vorbereiten");
-            staged=await Task.Run(()=>
-            {
-                ExpireFavoriteExports();
-                return new FavoriteRepository(_database).MaterializeVirtual(tag.SourceId,root,cancel.Token);
-            });
-            if(cancel.IsCancellationRequested||Mouse.LeftButton!=MouseButtonState.Pressed||_shutdownStarted)return;
-            row.PreviewMouseLeftButtonUp-=Released;
-            if(row.IsMouseCaptured)row.ReleaseMouseCapture();
-            using var interaction=_scheduler.BeginNativeDragInteraction();
-            var data=new DataObject(DataFormats.FileDrop,new[]{staged});
-            // Only independent staged copies can enter Explorer. In particular
-            // an external move cannot touch an original photo or virtual definition.
-            DragDrop.DoDragDrop(row,data,DragDropEffects.Copy);
-            // Explorer may consume the paths after OLE returns. Keep these
-            // copies for a day; a later export expires them.
-            keep=true;
-        }
-        catch(OperationCanceledException){}
-        catch(Exception ex){if(!_shutdownStarted)ShowFileActionError(ex);}
-        finally
-        {
-            row.PreviewMouseLeftButtonUp-=Released;
-            if(row.IsMouseCaptured)row.ReleaseMouseCapture();
-            _favoriteFolderExportActive=false;
-            if(!keep)
-                _=Task.Run(()=>{try{if(Directory.Exists(root))Directory.Delete(root,true);}catch(IOException){}catch(UnauthorizedAccessException){}});
-        }
-    }
 }
-

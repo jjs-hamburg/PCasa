@@ -252,6 +252,7 @@ public partial class MainWindow
                 item=new TreeViewItem{Tag=CreateFolderTreeTag(folder.LocalPath,folder.Id),AllowDrop=true};
                 ToolTipService.SetIsEnabled(item,false);
             }
+            if(item.Tag is FolderTreeTag favoriteTag)favoriteTag.IsFavorite=IsPhysicalFavoritePath(folder.LocalPath);
             var header=$"{label} ({(_matchingFolderCounts is not null?_matchingFolderCounts.GetValueOrDefault(folder.Id):folder.ImageCount):N0})";
             if(!Equals(item.Header,header))item.Header=header;
             item.Visibility=_matchingFolderCounts is not null&&_peopleWorkspace&&_matchingFolderCounts.GetValueOrDefault(folder.Id)==0?Visibility.Collapsed:Visibility.Visible;
@@ -295,6 +296,8 @@ public partial class MainWindow
             foreach(var child in convertedChildren)desired.Remove(child);
             desired.Insert(0,convertedRoot);
         }
+        var shortcuts=BuildFavoriteShortcutRoot(existing.FirstOrDefault(row=>row.Tag is FavoriteShortcutsRootTag));
+        if(shortcuts is not null)desired.Insert(convertedChildren.Length>0?1:0,shortcuts);
         if(existing.SequenceEqual(desired))return convertedChanged;
         var keep=desired.ToHashSet();
         var present=existing.ToHashSet();

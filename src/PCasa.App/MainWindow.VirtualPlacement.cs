@@ -12,9 +12,9 @@ public partial class MainWindow
 
     private void AddGroupedFavorites(TreeViewItem root)
     {
-        foreach(var favorite in _favoriteFolders.Values.Where(f=>f.Mode=="Virtual"&&f.TargetPath is not null)
-            .OrderBy(f=>f.TargetPath,StringComparer.CurrentCultureIgnoreCase))
-            root.Items.Add(CreateVirtualFavoriteRow(favorite.SourceId,System.IO.Path.GetFileName(favorite.TargetPath!)));
+        foreach(var favorite in _favoriteFolders.Values.Where(f=>f.Mode=="Virtual")
+            .OrderBy(f=>f.DisplayName,StringComparer.CurrentCultureIgnoreCase))
+            root.Items.Add(CreateVirtualFavoriteRow(favorite.SourceId,favorite.DisplayName));
     }
 
     private void SyncVirtualDisplayButtons()
@@ -82,6 +82,7 @@ public partial class MainWindow
         var converted=tree.Items.OfType<TreeViewItem>().FirstOrDefault(row=>row.Tag is FolderTreeTag tag&&IsConvertedVirtualFolderRoot(tag.FullPath));
         if(converted is not null&&tree.Items.IndexOf(converted)>0)
         {tree.Items.Remove(converted);tree.Items.Insert(0,converted);}
+        PlaceFavoriteShortcuts(tree);
     }
 
     private void PlaceVirtualRootCore(TreeView tree,VirtualFolderRepository.Folder[]? folders)
@@ -183,7 +184,7 @@ public partial class MainWindow
         foreach(var definition in _favoriteFolders.Values.Where(f=>f.Mode=="Virtual"))
         {
             if(!_appearance.VirtualAlbumPlacements.TryGetValue("favorite:"+definition.SourceId,out var position))continue;
-            var name=definition.TargetPath is null?null:System.IO.Path.GetFileName(definition.TargetPath);
+            var name=definition.DisplayName;
             if(string.IsNullOrEmpty(name))continue;
             placed.Add((CreateVirtualFavoriteRow(definition.SourceId,name),position));
         }

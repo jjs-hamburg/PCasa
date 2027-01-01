@@ -202,8 +202,48 @@ public sealed class VirtualFolderRepository(LocalDatabase database)
         tx.Commit();return result;
     }
 
+    private static bool IsFavorite(string root)=>root.StartsWith("favorite:",StringComparison.Ordinal);
+
+    // Both virtual album kinds expose the same immutable export plan. A
+    // favorite is a flat reference collection; it does not own source bytes.
+    private static Plan ReadFavoritePlan(string root,SqliteConnection c,SqliteTransaction tx)
+    {
+        using var cmd=c.CreateCommand();cmd.Transaction=tx;
+        cmd.CommandText="""
+            SELECT f.suffix,f.target_path,p.local_path FROM favorite_folders f
+            JOIN photo_folders p ON p.id=f.source_folder_id
+            WHERE f.source_folder_id=$id AND f.mode='Virtual'
+            """;
+        cmd.Parameters.AddWithValue("$id",long.Parse(root[9..],System.Globalization.CultureInfo.InvariantCulture));
+        string name;
+        using(var rd=cmd.ExecuteReader())
+        {
+            if(!rd.Read())throw new InvalidOperationException("Virtual favorite removed.");
+            name=rd.IsDBNull(1)?Path.GetFileName(Path.TrimEndingDirectorySeparator(rd.GetString(2)))+rd.GetString(0):Path.GetFileName(rd.GetString(1));
+        }
+        Validate(name);
+        cmd.CommandText="""
+            SELECT i.id,i.file_name FROM images i JOIN image_favorites f ON f.image_id=i.id
+            WHERE i.photo_folder_id=$id ORDER BY i.id
+            """;
+        var entries=new List<Entry>();
+        var names=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        using(var rd=cmd.ExecuteReader())
+            while(rd.Read())entries.Add(new(rd.GetInt64(0),"",UniqueExportName(rd.GetString(1),names)));
+        return new([new(root,null,name)],entries.ToArray());
+    }
+
+    private static string UniqueExportName(string name,HashSet<string> names)
+    {
+        if(!ValidName(name))throw new IOException("Invalid catalog file name: "+name);
+        var candidate=name;int number=0;
+        while(!names.Add(candidate))candidate=Path.GetFileNameWithoutExtension(name)+" ("+ ++number +")"+Path.GetExtension(name);
+        return candidate;
+    }
+
     private static Plan ReadPlanCore(string root,SqliteConnection c,SqliteTransaction tx)
     {
+        if(IsFavorite(root))return ReadFavoritePlan(root,c,tx);
         using var cmd=c.CreateCommand();cmd.Transaction=tx;
         cmd.CommandText=Subtree+" SELECT f.id,f.parent_id,f.name FROM virtual_folders f JOIN tree ON f.id=tree.id ORDER BY f.id";
         cmd.Parameters.AddWithValue("$root",root);
@@ -222,11 +262,8 @@ public sealed class VirtualFolderRepository(LocalDatabase database)
             while(rd.Read())
             {
                 var folder=rd.GetString(0);var image=rd.GetInt64(1);var name=rd.GetString(2);
-                if(!ValidName(name))throw new IOException("Invalid catalog file name: "+name);
                 if(!used.TryGetValue(folder,out var names))used[folder]=names=new(StringComparer.OrdinalIgnoreCase);
-                var candidate=name;int number=0;
-                while(!names.Add(candidate))candidate=Path.GetFileNameWithoutExtension(name)+" ("+ ++number +")"+Path.GetExtension(name);
-                entries.Add(new(image,Relative(folder),candidate));
+                entries.Add(new(image,Relative(folder),UniqueExportName(name,names)));
             }
         return new(folders.ToArray(),entries.ToArray());
     }
@@ -238,8 +275,10 @@ public sealed class VirtualFolderRepository(LocalDatabase database)
         var current=ReadPlanCore(root,c,tx);
         if(!current.Folders.SequenceEqual(expected.Folders)||!current.Entries.SequenceEqual(expected.Entries))return false;
         using var cmd=c.CreateCommand();cmd.Transaction=tx;
-        cmd.CommandText="DELETE FROM virtual_folders WHERE id=$id";
-        cmd.Parameters.AddWithValue("$id",root);cmd.ExecuteNonQuery();tx.Commit();return true;
+        cmd.CommandText=IsFavorite(root)?"DELETE FROM favorite_folders WHERE source_folder_id=$id AND mode='Virtual'":"DELETE FROM virtual_folders WHERE id=$id";
+        cmd.Parameters.AddWithValue("$id",IsFavorite(root)?(object)long.Parse(root[9..],System.Globalization.CultureInfo.InvariantCulture):root);
+        if(cmd.ExecuteNonQuery()!=1)return false;
+        tx.Commit();return true;
     }
 
     public string ImagePath(long id)

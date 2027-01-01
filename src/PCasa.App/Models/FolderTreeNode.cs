@@ -35,6 +35,9 @@ internal sealed class FolderTreeTag : INotifyPropertyChanged
 
     public string FullPath { get; }
     public long? PhotoFolderId { get; }
+    public bool IsConverted {get;init;}
+    private bool _isFavorite;
+    public bool IsFavorite {get=>_isFavorite;set{if(_isFavorite==value)return;_isFavorite=value;OnPropertyChanged();}}
 
     private bool _showRawBadge;
     public bool ShowRawBadge

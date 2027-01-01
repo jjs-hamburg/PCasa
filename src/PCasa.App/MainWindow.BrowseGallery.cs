@@ -1892,6 +1892,8 @@ public partial class MainWindow
         RoutedPropertyChangedEventArgs<object> e)
     {
         if (_syncingFolderSelection||_rebuildingFolderTree||e.NewValue is not TreeViewItem item)return;
+        if(item.Tag is FavoriteShortcutTag shortcut&&sender is TreeView shortcutTree)
+        {NavigateFavoriteShortcut(shortcut,shortcutTree);return;}
         if(item.Tag is VirtualFolderTag collection)
         {
             await OpenVirtualFolderAsync(collection);

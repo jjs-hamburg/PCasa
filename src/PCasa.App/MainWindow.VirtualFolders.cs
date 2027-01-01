@@ -117,7 +117,7 @@ public partial class MainWindow
         _virtualFolderShellDragActive=true;
         _virtualFolderInternalDropAccepted=false;
         var root=Path.Combine(FavoriteExportRoot,Guid.NewGuid().ToString("N"));
-        var staged=Path.Combine(root,((VirtualFolderTag)row.Tag).Name);
+        var staged=Path.Combine(root,row.Tag switch {VirtualFolderTag folder=>folder.Name,VirtualFavoriteTag favorite=>favorite.Name,_=>throw new InvalidOperationException("Invalid virtual album.")});
         VirtualFolderRepository.Plan? plan=null;
         bool handedToShell=false;
         try
@@ -152,7 +152,7 @@ public partial class MainWindow
                 catch(Exception ex){PCasaDiagnostics.Write("VirtualFolder.ShellPreparation",ex);throw;}
             });
             using(_scheduler.BeginNativeDragInteraction())
-                DragDrop.DoDragDrop(row,shell.Data,DragDropEffects.Copy|DragDropEffects.Move);
+                shell.Drag(new System.Windows.Interop.WindowInteropHelper(this).Handle);
             if(_virtualFolderInternalDropAccepted){handedToShell=false;return;}
             // Optimized Explorer moves may return NONE from DoDragDrop. Only
             // the logical shell receipt AND complete disappearance of the
@@ -162,7 +162,9 @@ public partial class MainWindow
                 if(!await Task.Run(()=>repo.DeleteIfUnchanged(id,plan)))
                     throw new IOException("Virtual folder changed during copying; the virtual folder was retained.");
                 if(_virtualFolderId is string current&&!repo.ReadFolders().Any(f=>f.Id==current))_virtualFolderId="";
-                RebuildVirtualTrees();
+                if(id.StartsWith("favorite:",StringComparison.Ordinal))
+                {await ReloadWorkspaceFavoriteFoldersAsync();ClearVirtualFavoriteScope();RefreshFolderTree(preserveGalleryAnchor:true);}
+                else RebuildVirtualTrees();
                 await ApplyTagFilterAsync();
             }
         }
@@ -703,9 +705,9 @@ public partial class MainWindow
     private sealed record VirtualExportRecipe(string Root,string Target,bool Convert,VirtualFolderRepository.Plan Plan);
 
     private static string ConvertedVirtualFolderRoot {get;}=Path.Combine(PcasaDataPaths.SharedDataRoot,"ConvertedFolders");
-    private static bool IsConvertedVirtualFolderRoot(string path)=>string.Equals(
+    internal static bool IsConvertedVirtualFolderRoot(string path)=>string.Equals(
         FolderExclusionRules.Normalize(path),FolderExclusionRules.Normalize(ConvertedVirtualFolderRoot),StringComparison.OrdinalIgnoreCase);
-    private static bool IsConvertedVirtualFolder(string path)=>FolderExclusionRules.IsAtOrBelow(path,ConvertedVirtualFolderRoot)&&!IsConvertedVirtualFolderRoot(path);
+    internal static bool IsConvertedVirtualFolder(string path)=>FolderExclusionRules.IsAtOrBelow(path,ConvertedVirtualFolderRoot)&&!IsConvertedVirtualFolderRoot(path);
 
     private async Task AdmitVirtualExportAsync(string id,string parent,bool convert)
     {
@@ -828,7 +830,10 @@ public partial class MainWindow
                 await scan.ExecuteAsync(token);
                 if(scan.Result is {Failed:>0})throw new IOException("Virtual folder catalog reconciliation failed.");
             }
-            if(request.Convert&&repo.ReadFolders().Any(f=>f.Id==request.Root))
+            bool favorite=request.Root.StartsWith("favorite:",StringComparison.Ordinal);
+            if(request.Convert&&(favorite?
+                new FavoriteRepository(_database).ReadFolders().GetValueOrDefault(long.Parse(request.Root[9..]))?.Mode=="Virtual":
+                repo.ReadFolders().Any(f=>f.Id==request.Root)))
             {
                 if(!repo.DeleteIfUnchanged(request.Root,request.Plan))throw new IOException("Virtual folder changed during copying; the virtual folder was retained.");
             }
@@ -839,6 +844,12 @@ public partial class MainWindow
                     if(_shutdownStarted)return;
                     try
                     {
+                        if(request.Convert&&favorite)
+                        {
+                            await ReloadWorkspaceFavoriteFoldersAsync();
+                            if(_virtualFavoriteFolder==long.Parse(request.Root[9..]))ClearVirtualFavoriteScope();
+                            _appearance.VirtualAlbumPlacements.Remove(request.Root);SaveAppearance();
+                        }
                         if(request.Convert&&_virtualFolderId is string id&&!repo.ReadFolders().Any(f=>f.Id==id))_virtualFolderId=null;
                         await RefreshFolderMutationProjectionAsync(copiedTarget:request.Target);
                         if(request.Convert&&IsConvertedVirtualFolderRoot(Path.GetDirectoryName(request.Target)!))

@@ -415,7 +415,19 @@ internal static class PersonCatalogUpgradeTests
         var nestedPath=Path.Combine(other,"virtual-Best of");
         Check(Path.GetFileName(nestedStage)=="virtual-Best of"&&File.Exists(Path.Combine(nestedStage,"4.jpg"))&&
             !Directory.Exists(nestedPath),"Virtual subdirectory exports copies without creating a source child");
-        favorite.RemoveVirtualFolder(2);
+        // Shared virtual-export plan uses the actual favorites membership,
+        // including definitions which intentionally have no physical path.
+        var albums=new VirtualFolderRepository(db);
+        var plan=albums.ReadPlan("favorite:2");
+        Check(nestedVirtual.DisplayName=="virtual-Best of"&&plan.Folders.Single().Name==nestedVirtual.DisplayName&&
+            plan.Entries.Single().ImageId==4,"Virtual favorite plan resolves a pathless definition");
+        favorite.Set(new[]{3L},true);
+        Check(!albums.DeleteIfUnchanged("favorite:2",plan)&&favorite.ReadFolders().ContainsKey(2),
+            "Changed favorite membership prevents deletion after export");
+        favorite.Set(new[]{3L},false);
+        Check(albums.DeleteIfUnchanged("favorite:2",plan)&&!favorite.ReadFolders().ContainsKey(2)&&
+            favorite.ReadIds().Contains(4)&&File.Exists(Path.Combine(other,"4.jpg")),
+            "Shared virtual export finalization preserves source files and favorite marks");
         var nestedPhysical=favorite.CreateFolder(2,"Physical","-Best of","Subdirectory");
         Check(nestedPhysical.TargetPath==nestedPath&&nestedPhysical.Placement=="Subdirectory",
             "Physical subdirectory uses the source as parent");

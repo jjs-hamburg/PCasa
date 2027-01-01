@@ -80,6 +80,9 @@ public sealed class FavoriteRepository(LocalDatabase database)
     public sealed record Folder(long SourceId,string Mode,string Suffix,string? TargetPath,bool Created,string Placement="Parallel",string? CustomRoot=null)
     {
         public string? SourcePath {get;init;}
+        public string? ResolvedTargetPath => TargetPath ?? (SourcePath is null ? null :
+            FavoriteRepository.TargetPath(SourcePath,Suffix,Placement,CustomRoot));
+        public string DisplayName => Path.GetFileName(ResolvedTargetPath) ?? Suffix;
     }
     public sealed record Source(long Id,string Path,string Name);
     public sealed record Snapshot(string SourcePath,Source[] Files);
