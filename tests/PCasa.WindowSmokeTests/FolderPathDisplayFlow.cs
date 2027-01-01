@@ -39,6 +39,13 @@ internal static class FolderPathDisplayFlow
                 throw new Exception("Native directory drag did not prepare a verified copy exactly once.");
         }
         finally{staging.Delete(true);}
+        var cursorType=typeof(MainWindow).Assembly.GetType("PCasa.App.Services.VirtualFolderDragFeedback",true)!;
+        var loadCursor=cursorType.GetMethod("Load",BindingFlags.Static|BindingFlags.NonPublic)!;
+        foreach(var name in new[]{"copy","move","none"})
+        {
+            using var cursor=(System.Windows.Input.Cursor?)loadCursor.Invoke(null,new object[]{name});
+            if(cursor is null)throw new Exception("Missing or invalid folder drag feedback cursor: "+name);
+        }
         var convertedRoot=(string)typeof(MainWindow).GetProperty("ConvertedVirtualFolderRoot",BindingFlags.Static|BindingFlags.NonPublic)!.GetValue(null)!;
         var hierarchy=typeof(MainWindow).GetMethod("GetFolderPathHierarchy",BindingFlags.Static|BindingFlags.NonPublic)!;
         var projected=(IReadOnlyList<(string DisplayName,string FullPath)>)hierarchy.Invoke(null,new object[]{Path.Combine(convertedRoot,"Album","Child")})!;
@@ -382,6 +389,22 @@ internal static class FolderPathDisplayFlow
                 }
                 finally{mode.SetValue(appearance,prevMode);}
             }
+            // Two same-named folders must not be resolved by caption. The
+            // physical target may not yet have a photo-folder ID (empty).
+            definitions.Clear();
+            const long physicalId=long.MaxValue-5;
+            var targetPath=nas+@"\A-Best";
+            definitions[physicalId]=new(physicalId,"Physical","-Best",targetPath,true){SourcePath=nas+@"\A"};
+            var physicalTree=new TreeView();
+            var decoy=new TreeViewItem{Header="A-Best",Tag=PhysicalTag(nas+@"\Other\A-Best",long.MaxValue-6)};
+            var exact=new TreeViewItem{Header="A-Best",Tag=PhysicalTag(targetPath)};
+            physicalTree.Items.Add(decoy);physicalTree.Items.Add(exact);
+            var physicalBind=type.GetMethod("BindFavoriteProjection",flags)!.Invoke(main,new object[]{physicalTree,Rows(physicalTree)});
+            var physicalShortcuts=(TreeViewItem)type.GetMethod("BuildFavoriteShortcutRoot",flags)!.Invoke(main,new object?[]{null,physicalBind})!;
+            var physicalAlias=Rows(physicalShortcuts).Single().Tag;
+            if(!ReferenceEquals(physicalAlias.GetType().GetProperty("Target")!.GetValue(physicalAlias),exact))
+                throw new Exception("Physical favorite shortcut did not bind to its exact actual folder.");
+
 
 
         }

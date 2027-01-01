@@ -54,7 +54,13 @@ public partial class MainWindow
     private Func<FavoriteRepository.Folder,FavoriteShortcutTag> BindFavoriteProjection(
         TreeView tree,IEnumerable<TreeViewItem> roots)
     {
-        var rows=FavoriteProjectionRows(roots).ToArray();
+        if(!_favoriteFolders.Values.Any(f=>f.Mode=="Physical"&&f.Created||
+            f.Mode=="Virtual"&&_appearance.VirtualFoldersEnabled))
+            return definition=>new FavoriteShortcutTag(definition.SourceId,tree,null);
+        var targetPaths=_favoriteFolders.Values.Where(f=>f.Mode=="Physical"&&f.Created)
+            .Select(f=>f.ResolvedTargetPath).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var rows=FavoriteProjectionRows(roots).Where(r=>r.Tag is VirtualFavoriteTag||
+            r.Tag is FolderTreeTag physicalTag&&targetPaths.Contains(physicalTag.FullPath)).ToArray();
         var physical=rows.Where(r=>r.Tag is FolderTreeTag)
             .ToLookup(r=>((FolderTreeTag)r.Tag).FullPath,StringComparer.OrdinalIgnoreCase);
         var virtualRows=rows.Where(r=>r.Tag is VirtualFavoriteTag)
@@ -83,7 +89,8 @@ public partial class MainWindow
         if(ReferenceEquals(tree,FoldersTree))
             foreach(var definition in _favoriteFolders.Values)
             {
-                if(definition.Mode=="Virtual"&&_appearance.VirtualFoldersEnabled)
+                if(definition.Mode=="Virtual"&&_appearance.VirtualFoldersEnabled&&definition.Placement!="Custom"&&
+                    !_appearance.VirtualAlbumPlacements.ContainsKey("favorite:"+definition.SourceId))
                     GetCatalogTreeFolder(definition.SourceId);
                 else if(definition.Mode=="Physical"&&definition.Created&&definition.ResolvedTargetPath is string path)
                     FindFolderTreeItemByPath(tree,path);
@@ -143,13 +150,14 @@ public partial class MainWindow
             var owner=shortcut.Owner;
             if(ReferenceEquals(owner,FoldersTree)&&ReferenceEquals(tree,FlatFoldersTree))
                 FolderTreeViewRadio.IsChecked=true;
+            var priorSync=_syncingFolderSelection;
             _syncingFolderSelection=true;
             try
             {
                 FolderTreeNavigation.ExpandAncestors(owner,actual);
                 actual.IsSelected=true;
             }
-            finally{_syncingFolderSelection=false;}
+            finally{_syncingFolderSelection=priorSync;}
             UpdateGalleryFolderVisibility(preserveGalleryAnchor:false);
             SaveFolderTreeState();
             BrowseFoldersTree_SelectedItemChanged(owner,new RoutedPropertyChangedEventArgs<object>(alias,actual));
@@ -670,7 +678,7 @@ public partial class MainWindow
         {
             if(row.Tag is VirtualFavoriteContainerTag||
                 row.Tag is VirtualFavoriteTag album&&_favoriteFolders.TryGetValue(album.SourceId,out var definition)&&
-                definition.Placement=="Custom")
+                definition.Placement=="Custom"&&!_appearance.VirtualAlbumPlacements.ContainsKey("favorite:"+album.SourceId))
                 parent.Items.Remove(row);
             else RemoveCustomVirtualFavoriteProjection(row);
         }

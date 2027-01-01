@@ -121,6 +121,8 @@ public partial class MainWindow
             }
             else tree.Items.Add(row);
         }
+        if(_appearance.VirtualFolderDisplayMode=="Bottom"&&tree.Items.IndexOf(root)!=tree.Items.Count-1)
+        {tree.Items.Remove(root);tree.Items.Add(root);}
     }
 
     private List<(TreeViewItem Row,VirtualAlbumPlacement Placement)> DetachPlacedAlbums(TreeViewItem root)
@@ -160,6 +162,8 @@ public partial class MainWindow
                 p.Kind==placement.Kind&&string.Equals(p.ResolvePath(paths),path,StringComparison.OrdinalIgnoreCase))index++;
             desired.Insert(index,Stable(row));
         }
+        if(_appearance.VirtualFolderDisplayMode=="Bottom"&&desired.IndexOf(root)!=desired.Count-1)
+        {desired.Remove(root);desired.Add(root);}
     }
 
     private static string? VirtualPlacementKey(TreeViewItem row)=>row.Tag switch
@@ -179,7 +183,7 @@ public partial class MainWindow
     private bool TryIndividualVirtualPlacement(TreeView tree,TreeViewItem? hit,DragEventArgs e,bool drop)
     {
         if(e.Data.GetData(VirtualFolderDragFormat) is not string source||
-            GroupVirtualFolders&&!source.StartsWith("favorite:",StringComparison.Ordinal)||
+            GroupVirtualFolders&&(!source.StartsWith("favorite:",StringComparison.Ordinal)||hit?.Tag is VirtualFolderTag)||
             hit?.Template?.FindName("PART_Header",hit) is not FrameworkElement header)return false;
         var gap=VirtualRootGapPlacement(e.GetPosition(header).Y,header.ActualHeight,hit.IsExpanded&&hit.HasItems);
         if(hit.Tag is FolderTreeTag&&gap is null&&WorkspaceWindows.Any(window=>window._virtualFolderShellDragActive))

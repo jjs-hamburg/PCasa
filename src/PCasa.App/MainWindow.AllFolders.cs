@@ -90,6 +90,8 @@ public partial class MainWindow
             {
                 RemoveCustomVirtualFavoriteProjection(FoldersTree);
                 AppendCustomVirtualFavorites(FoldersTree,false);
+                PlaceFavoriteShortcuts(FoldersTree);
+                UpdateFolderSectionDivider(FoldersTree);
                 if(_virtualFavoriteFolder is long virtualId&&FindVirtualFavoriteNode(FoldersTree,virtualId) is { } favoriteRow)
                     favoriteRow.IsSelected=true;
             }

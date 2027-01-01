@@ -84,7 +84,7 @@ public static class FolderTreeNavigation
         // The physical folder trees use CanContentScroll=false and a
         // nonvirtualized panel. Scroll in DIPs against the *content presenter*,
         // not the outer ScrollViewer (which includes its border and chrome).
-        if (scroll.Template.FindName("PART_ScrollContentPresenter", scroll)
+        if (scroll.Template?.FindName("PART_ScrollContentPresenter", scroll)
                 is not ScrollContentPresenter viewport ||
             viewport is not IScrollInfo info || info.ScrollOwner != scroll ||
             info.ViewportHeight <= 0 ||
