@@ -15,12 +15,14 @@ public partial class MainWindow
     private Dictionary<long,FavoriteRepository.Folder> _favoriteFolders=new();
     private sealed record VirtualFavoriteTag(long SourceId,string Name)
     {public bool IsVirtual=>true;}
-    private sealed record FavoriteShortcutTag(long SourceId,bool IsVirtual);
+    // A shortcut is bound to the exact normal row during projection, never
+    // resolved by name or path inside the selection event.
+    private sealed record FavoriteShortcutTag(long SourceId,TreeView Owner,TreeViewItem? Target);
     private sealed record FavoriteShortcutsRootTag;
+    private sealed record FolderSectionDividerTag;
 
-    // Aliases are never FolderTreeTag / VirtualFavoriteTag: no second
-    // gallery section, scanner ownership, drag source or folder membership.
-    private TreeViewItem? BuildFavoriteShortcutRoot(TreeViewItem? previous)
+    private TreeViewItem? BuildFavoriteShortcutRoot(TreeViewItem? previous,
+        Func<FavoriteRepository.Folder,FavoriteShortcutTag> bind)
     {
         var definitions=_favoriteFolders.Values.Where(f=>f.Mode=="Physical"&&f.Created||
             f.Mode=="Virtual"&&_appearance.VirtualFoldersEnabled)
@@ -29,7 +31,7 @@ public partial class MainWindow
         var root=previous??new TreeViewItem{Tag=new FavoriteShortcutsRootTag(),
             Header=UiLanguage.T("Favoritenordner"),IsExpanded=true,
             HeaderTemplate=(DataTemplate)FindResource("VirtualFavoriteHeaderTemplate")};
-        var aliases=definitions.Select(f=>(Tag:new FavoriteShortcutTag(f.SourceId,f.Mode=="Virtual"),Name:f.DisplayName)).ToArray();
+        var aliases=definitions.Select(f=>(Tag:bind(f),Name:f.DisplayName)).ToArray();
         if(root.Items.OfType<TreeViewItem>().Select(row=>(row.Tag as FavoriteShortcutTag,row.Header as string))
             .SequenceEqual(aliases.Select(a=>((FavoriteShortcutTag?)a.Tag,(string?)a.Name))))return root;
         root.Items.Clear();
@@ -39,43 +41,121 @@ public partial class MainWindow
         return root;
     }
 
-    private void PlaceFavoriteShortcuts(TreeView tree)
+    private static IEnumerable<TreeViewItem> FavoriteProjectionRows(IEnumerable<TreeViewItem> rows)
     {
-        var old=tree.Items.OfType<TreeViewItem>().FirstOrDefault(row=>row.Tag is FavoriteShortcutsRootTag);
-        var root=BuildFavoriteShortcutRoot(old);
-        if(old is not null)tree.Items.Remove(old);
-        if(root is not null)
+        foreach(var row in rows)
         {
-            int index=tree.Items.OfType<TreeViewItem>().FirstOrDefault()?.Tag is FolderTreeTag tag&&
-                IsConvertedVirtualFolderRoot(tag.FullPath)?1:0;
-            tree.Items.Insert(index,root);
+            if(row.Tag is FavoriteShortcutsRootTag or FolderSectionDividerTag)continue;
+            yield return row;
+            foreach(var child in FavoriteProjectionRows(row.Items.OfType<TreeViewItem>()))yield return child;
         }
     }
 
-    private void NavigateFavoriteShortcut(FavoriteShortcutTag shortcut,TreeView tree)
+    private Func<FavoriteRepository.Folder,FavoriteShortcutTag> BindFavoriteProjection(
+        TreeView tree,IEnumerable<TreeViewItem> roots)
     {
-        if(!_favoriteFolders.TryGetValue(shortcut.SourceId,out var definition))return;
-        TreeViewItem? Find(TreeView target)
+        var rows=FavoriteProjectionRows(roots).ToArray();
+        var physical=rows.Where(r=>r.Tag is FolderTreeTag)
+            .ToLookup(r=>((FolderTreeTag)r.Tag).FullPath,StringComparer.OrdinalIgnoreCase);
+        var virtualRows=rows.Where(r=>r.Tag is VirtualFavoriteTag)
+            .ToLookup(r=>((VirtualFavoriteTag)r.Tag).SourceId);
+        var fallback=ReferenceEquals(tree,FlatFoldersTree)
+            ?FoldersTree.Items.OfType<TreeViewItem>().Where(r=>r.Tag is FavoriteShortcutsRootTag)
+                .SelectMany(r=>r.Items.OfType<TreeViewItem>()).Select(r=>(FavoriteShortcutTag)r.Tag)
+                .ToDictionary(t=>t.SourceId)
+            :new Dictionary<long,FavoriteShortcutTag>();
+        return definition=>
         {
-            if(!shortcut.IsVirtual)
-                return definition.ResolvedTargetPath is string path?FindFolderTreeItemByPath(target,path):null;
-            var row=FindVirtualFavoriteNode(target,shortcut.SourceId);
-            if(row is not null)return row;
-            // Expand only the existing lazy source branch, not the entire
-            // catalog. The normal tree projection inserts its favorite.
-            if(definition.SourcePath is string source)FindFolderTreeItemByPath(target,source);
-            return FindVirtualFavoriteNode(target,shortcut.SourceId);
-        }
-        var actual=Find(tree);
-        if(actual is null&&ReferenceEquals(tree,FlatFoldersTree)&&Find(FoldersTree) is { } fallback)
+            var matches=definition.Mode=="Virtual"?virtualRows[definition.SourceId]:
+                definition.ResolvedTargetPath is string path?physical[path]:Enumerable.Empty<TreeViewItem>();
+            // An ambiguous projection must never navigate to an arbitrary row.
+            var candidates=matches.Take(2).ToArray();
+            var target=candidates.Length==1?candidates[0]:null;
+            return target is not null?new FavoriteShortcutTag(definition.SourceId,tree,target):
+                fallback.GetValueOrDefault(definition.SourceId)??new FavoriteShortcutTag(definition.SourceId,tree,null);
+        };
+    }
+
+    private void PlaceFavoriteShortcuts(TreeView tree)
+    {
+        // Materialize just the branches owning favorite definitions before
+        // binding aliases. This is projection work, not click-time navigation.
+        if(ReferenceEquals(tree,FoldersTree))
+            foreach(var definition in _favoriteFolders.Values)
+            {
+                if(definition.Mode=="Virtual"&&_appearance.VirtualFoldersEnabled)
+                    GetCatalogTreeFolder(definition.SourceId);
+                else if(definition.Mode=="Physical"&&definition.Created&&definition.ResolvedTargetPath is string path)
+                    FindFolderTreeItemByPath(tree,path);
+            }
+        var old=tree.Items.OfType<TreeViewItem>().FirstOrDefault(row=>row.Tag is FavoriteShortcutsRootTag);
+        var root=BuildFavoriteShortcutRoot(old,BindFavoriteProjection(tree,tree.Items.OfType<TreeViewItem>()));
+        int index=tree.Items.OfType<TreeViewItem>().FirstOrDefault()?.Tag is FolderTreeTag tag&&
+            IsConvertedVirtualFolderRoot(tag.FullPath)?1:0;
+        if(old is not null&&(root is null||tree.Items.IndexOf(old)!=index))tree.Items.Remove(old);
+        if(root is not null&&!tree.Items.Contains(root))tree.Items.Insert(index,root);
+    }
+
+    private static bool IsSpecialTopFolder(TreeViewItem row)
+        => row.Tag is FavoriteShortcutsRootTag or VirtualFolderTag {Id:""} ||
+            row.Tag is FolderTreeTag tag&&IsConvertedVirtualFolderRoot(tag.FullPath);
+
+    private TreeViewItem CreateFolderSectionDivider()
+    {
+        var line=new FrameworkElementFactory(typeof(Border));
+        line.SetValue(Border.HeightProperty,1d);
+        line.SetValue(Border.VerticalAlignmentProperty,VerticalAlignment.Center);
+        line.SetValue(Border.MarginProperty,new Thickness(4,0,4,0));
+        line.SetResourceReference(Border.BackgroundProperty,"PcasaDividerBrush");
+        return new TreeViewItem{Tag=new FolderSectionDividerTag(),IsEnabled=false,
+            Focusable=false,IsHitTestVisible=false,Height=5,
+            Template=new ControlTemplate(typeof(TreeViewItem)){VisualTree=line}};
+    }
+
+    private void InsertFolderSectionDivider(List<TreeViewItem> rows,TreeViewItem? existing)
+    {
+        rows.RemoveAll(r=>r.Tag is FolderSectionDividerTag);
+        int index=rows.TakeWhile(IsSpecialTopFolder).Count();
+        if(index>0&&index<rows.Count&&rows.Skip(index).Any(r=>r.Tag is FolderTreeTag))
+            rows.Insert(index,existing??CreateFolderSectionDivider());
+    }
+
+    private void UpdateFolderSectionDivider(TreeView tree)
+    {
+        var old=tree.Items.OfType<TreeViewItem>().FirstOrDefault(r=>r.Tag is FolderSectionDividerTag);
+        if(old is not null)tree.Items.Remove(old);
+        var rows=tree.Items.OfType<TreeViewItem>().ToList();
+        InsertFolderSectionDivider(rows,old);
+        var divider=rows.FirstOrDefault(r=>r.Tag is FolderSectionDividerTag);
+        if(divider is not null)tree.Items.Insert(rows.IndexOf(divider),divider);
+    }
+
+    private async Task NavigateFavoriteShortcutAsync(FavoriteShortcutTag shortcut,TreeView tree,TreeViewItem alias)
+    {
+        // WPF raises SelectedItemChanged during the selection transaction.
+        // Never select another row inside that transaction.
+        await Dispatcher.InvokeAsync(()=>
         {
-            FolderTreeViewRadio.IsChecked=true;tree=FoldersTree;actual=fallback;
-        }
-        if(actual is null){PublishPassiveStatus(UiLanguage.T("Ordner nicht verfügbar."));return;}
-        FolderTreeNavigation.ExpandAncestors(tree,actual);
-        actual.IsSelected=true;
-        if(FindTreeScrollViewer(tree) is { } scroll)FolderTreeNavigation.RevealHeader(tree,actual,scroll);
-        else actual.BringIntoView();
+            if(_shutdownStarted||_rebuildingFolderTree||!ReferenceEquals(tree.SelectedItem,alias))return;
+            if(shortcut.Target is not { } actual||
+                FolderTreeNavigation.VisibleAncestor(shortcut.Owner,actual) is null)
+            {PublishPassiveStatus(UiLanguage.T("Ordner nicht verfügbar."));return;}
+            var owner=shortcut.Owner;
+            if(ReferenceEquals(owner,FoldersTree)&&ReferenceEquals(tree,FlatFoldersTree))
+                FolderTreeViewRadio.IsChecked=true;
+            _syncingFolderSelection=true;
+            try
+            {
+                FolderTreeNavigation.ExpandAncestors(owner,actual);
+                actual.IsSelected=true;
+            }
+            finally{_syncingFolderSelection=false;}
+            UpdateGalleryFolderVisibility(preserveGalleryAnchor:false);
+            SaveFolderTreeState();
+            BrowseFoldersTree_SelectedItemChanged(owner,new RoutedPropertyChangedEventArgs<object>(alias,actual));
+            if(FindTreeScrollViewer(owner) is { } scroll)FolderTreeNavigation.RevealHeader(owner,actual,scroll);
+            else actual.BringIntoView();
+        },System.Windows.Threading.DispatcherPriority.Background);
     }
     // A projection-only ancestor is not a monitored or filesystem folder.
     // In particular, it can exist on a read-only or disconnected share.
@@ -397,8 +477,7 @@ public partial class MainWindow
             using var own=OriginalFileMutationReceipts.Begin(request.Target);
             store.SynchronizePhysical(request.SourceId,token,(done,total,path)=>
                 _scheduler.ReportProgress(key,"Favoritenverzeichnis aktualisieren",done,total,path),request.ConvertVirtual);
-            var covering=FolderExclusionRules.FindOwner(request.Target,_folderRepository.GetAll());
-            if(covering is null&&!IsRemovableFolderTarget(request.Target))
+            if(FavoriteTargetOwner(request.Target) is null&&!IsRemovableFolderTarget(request.Target))
                 new FolderManagerSelectionService(_database).EnsureMonitoredFolder(request.Target,token);
             var owner=FavoriteTargetOwner(request.Target);
             if(owner is not null&&!string.Equals(FolderExclusionRules.Normalize(owner.LocalPath),
@@ -447,7 +526,7 @@ public partial class MainWindow
     private void AddFolderWithFavorite(ItemsControl parent,TreeViewItem physical)
     {
         parent.Items.Add(physical);
-        if(!_appearance.VirtualFoldersEnabled||GroupVirtualFolders)return;
+        if(!_appearance.VirtualFoldersEnabled)return;
         if(physical.Tag is not FolderTreeTag {PhotoFolderId:long id} tag||
             !_favoriteFolders.TryGetValue(id,out var definition)||definition.Mode!="Virtual")return;
         if(definition.Placement=="Custom"||_appearance.VirtualAlbumPlacements.ContainsKey("favorite:"+id))return; // appended once at its chosen virtual destination
@@ -494,7 +573,7 @@ public partial class MainWindow
     // projection is not a second admission test for saved virtual albums.
     private void AppendCustomVirtualFavorites(ItemsControl tree,bool flat)
     {
-        if(!_appearance.VirtualFoldersEnabled||GroupVirtualFolders)return;
+        if(!_appearance.VirtualFoldersEnabled)return;
         var groups=_favoriteFolders.Values
             .Where(f=>f.Mode=="Virtual"&&!_appearance.VirtualAlbumPlacements.ContainsKey("favorite:"+f.SourceId)&&f.Placement=="Custom"&&f.CustomRoot is not null&&f.TargetPath is not null)
             .GroupBy(f=>f.CustomRoot!,StringComparer.OrdinalIgnoreCase)

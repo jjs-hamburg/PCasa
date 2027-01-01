@@ -579,7 +579,7 @@ public partial class MainWindow
                 else if(scopedPhysicalFolders is not null)
                 {
                     var virtualSections=new HashSet<long>();
-                    if(!onlyCurrentFolder&&rootPath is not null&&displayMode is not ("Top" or "Bottom"))
+                    if(!onlyCurrentFolder&&rootPath is not null)
                     {
                         var paths=folderSnapshot.ToDictionary(f=>f.Id,f=>f.LocalPath);
                         var albums=new VirtualFolderRepository(_database).ReadFolders().ToLookup(f=>f.ParentId??"");
@@ -588,7 +588,7 @@ public partial class MainWindow
                             virtualSections.Add(VirtualGalleryId("folder:"+parent));
                             foreach(var sub in albums[parent])Include(sub.Id);
                         }
-                        foreach(var album in albums[""])
+                        foreach(var album in albums[""].Where(_=>displayMode is not ("Top" or "Bottom")))
                         {
                             if(!albumPlacements.TryGetValue(album.Id,out var pos)||pos.Kind=="Legacy")continue;
                             var path=pos.ResolvePath(paths);

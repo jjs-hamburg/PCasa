@@ -164,8 +164,8 @@ public partial class MainWindow
             var name=(favorite with {SourcePath=source}).DisplayName;
             var section=VirtualGalleryId("favorite:"+favorite.SourceId);
             var pos=albumPlacements.GetValueOrDefault("favorite:"+favorite.SourceId);
-            virtualRuns.Add((displayMode=="Top"?0:displayMode=="Bottom"?groups.Length:Gap(pos?.ResolvePath(paths)??favorite.CustomRoot??source,pos?.Kind=="Before"),
-                displayMode is "Top" or "Bottom"?long.MaxValue:pos?.Order??long.MaxValue,
+            virtualRuns.Add((Gap(pos?.ResolvePath(paths)??favorite.CustomRoot??source,pos?.Kind=="Before"),
+                pos?.Order??long.MaxValue,
                 rows.Where(e=>favorites.Contains(e.ImageId)).Select(e=>e with
                 {VirtualSectionId=section,VirtualSectionTitle=name,VirtualFavorite=true}).ToList()));
         }

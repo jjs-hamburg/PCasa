@@ -1893,7 +1893,7 @@ public partial class MainWindow
     {
         if (_syncingFolderSelection||_rebuildingFolderTree||e.NewValue is not TreeViewItem item)return;
         if(item.Tag is FavoriteShortcutTag shortcut&&sender is TreeView shortcutTree)
-        {NavigateFavoriteShortcut(shortcut,shortcutTree);return;}
+        {try{await NavigateFavoriteShortcutAsync(shortcut,shortcutTree,item);}catch(Exception ex){ShowFileActionError(ex);}return;}
         if(item.Tag is VirtualFolderTag collection)
         {
             await OpenVirtualFolderAsync(collection);

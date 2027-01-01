@@ -152,7 +152,7 @@ internal static class FolderPathDisplayFlow
         TreeViewItem Physical(string path)=>new(){Header=path,Tag=Activator.CreateInstance(physicalTag,new object?[]{path,null})};
         var id=Guid.NewGuid().ToString("N");
         var folders=new[]{new VirtualFolderRepository.Folder(id,null,"Album")};
-        TreeViewItem[] Rows(ItemsControl root)=>root.Items.OfType<TreeViewItem>().ToArray();
+        TreeViewItem[] Rows(ItemsControl root)=>root.Items.OfType<TreeViewItem>().Where(r=>r.Tag?.GetType().Name!="FolderSectionDividerTag").ToArray();
         bool IsVirtual(TreeViewItem row)=>row.Tag?.GetType().Name=="VirtualFolderTag";
         void Verify(string mode,string relation,int expectedIndex,bool child=false,bool visible=true,bool missing=false)
         {
@@ -264,6 +264,7 @@ internal static class FolderPathDisplayFlow
         var type=typeof(MainWindow);
         var field=type.GetField("_favoriteFolders",flags)!;
         var prior=field.GetValue(main);
+        var appearance=type.GetField("_appearance",flags)!.GetValue(main)!;
         var append=type.GetMethod("AppendCustomVirtualFavorites",flags)!;
         var adopt=type.GetMethod("AdoptVirtualFavoriteContainer",flags)!;
         var remove=type.GetMethod("RemoveCustomVirtualFavoriteProjection",flags)!;
@@ -348,15 +349,38 @@ internal static class FolderPathDisplayFlow
                 var favorite=placement=="Subdirectory"?Rows(sourceRow).Single():Rows(standardTree)[1];
                 if(!Equals(favorite.Header,"A-Best")||favorite.Tag?.GetType().Name!="VirtualFavoriteTag")
                     throw new Exception("Existing virtual placement regressed.");
-                var grouped=new TreeViewItem();
-                type.GetMethod("AddGroupedFavorites",flags)!.Invoke(main,new object[]{grouped});
-                if(Rows(grouped).Single().Header as string!="A-Best")
-                    throw new Exception("Pathless favorite missing from grouped virtual root.");
-                var shortcuts=(TreeViewItem)type.GetMethod("BuildFavoriteShortcutRoot",flags)!.Invoke(main,new object?[]{null})!;
+                var bind=type.GetMethod("BindFavoriteProjection",flags)!.Invoke(main,new object[]{standardTree,Rows(standardTree)});
+                var shortcuts=(TreeViewItem)type.GetMethod("BuildFavoriteShortcutRoot",flags)!.Invoke(main,new object?[]{null,bind})!;
                 var alias=Rows(shortcuts).Single();
                 if(alias.Tag?.GetType().Name!="FavoriteShortcutTag"||!Equals(alias.Header,"A-Best")||
-                    !ReferenceEquals(favorite,placement=="Subdirectory"?Rows(sourceRow).Single():Rows(standardTree)[1]))
-                    throw new Exception("Favorite shortcut duplicated or displaced its real tree row.");
+                    !ReferenceEquals(alias.Tag.GetType().GetProperty("Target")!.GetValue(alias.Tag),favorite))
+                    throw new Exception("Favorite shortcut must reference the actual normal row.");
+                var mode=appearance.GetType().GetProperty("VirtualFolderDisplayMode")!;
+                var prevMode=mode.GetValue(appearance);
+                try
+                {
+                    foreach(var display in new[]{"Top","Bottom","Free"})
+                    {
+                        mode.SetValue(appearance,display);
+                        var model=new TreeView();
+                        var placedPhysical=new TreeViewItem{Header="A",Tag=PhysicalTag(nas+@"\A",sourceId)};
+                        add.Invoke(main,new object[]{model,placedPhysical});
+                        type.GetMethod("PlaceVirtualRoot",flags)!.Invoke(main,new object[]{model,Array.Empty<VirtualFolderRepository.Folder>()});
+                        var virtualRoot=Rows(model).SingleOrDefault(r=>r.Tag?.GetType().Name=="VirtualFolderTag");
+                        if(virtualRoot is not null&&Rows(virtualRoot).Any(r=>r.Tag?.GetType().Name=="VirtualFavoriteTag"))
+                            throw new Exception("Favorite was incorrectly placed inside the general virtual root.");
+                        var actual=placement=="Subdirectory"?Rows(placedPhysical).Single():Rows(model).Single(r=>r.Tag?.GetType().Name=="VirtualFavoriteTag");
+                        var shortcutRoot=Rows(model).Single(r=>r.Tag?.GetType().Name=="FavoriteShortcutsRootTag");
+                        var tag=Rows(shortcutRoot).Single().Tag;
+                        if(!ReferenceEquals(tag.GetType().GetProperty("Target")!.GetValue(tag),actual))
+                            throw new Exception("Favorite binding changed with grouped mode.");
+                        var all=model.Items.OfType<TreeViewItem>().ToArray();
+                        var divider=all.Single(r=>r.Tag?.GetType().Name=="FolderSectionDividerTag");
+                        if(divider.IsEnabled||divider.IsHitTestVisible||Array.IndexOf(all,divider)>=Array.IndexOf(all,placedPhysical))
+                            throw new Exception("Special folder separator is not before the physical tree.");
+                    }
+                }
+                finally{mode.SetValue(appearance,prevMode);}
             }
 
 
